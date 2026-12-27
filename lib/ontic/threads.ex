@@ -213,6 +213,10 @@ defmodule Ontic.Threads do
         )
       end
 
+      # A moved thread went on in its old folder until now.
+      if thread.worktree_state == :ready and thread.carry_from_id,
+        do: Ontic.Threads.Place.settle(thread)
+
       {:ok, thread}
     end
   end
@@ -400,8 +404,11 @@ defmodule Ontic.Threads do
   pending while `Ontic.Jobs.WorktreeCreate` makes it, in the caller's
   transaction. The branch is checked as `create_in_worktree/4` checks it.
   """
-  @spec bind_worktree(Thread.t(), String.t(), String.t()) :: {:ok, Thread.t()} | {:error, term()}
-  def bind_worktree(%Thread{worktree_state: nil} = thread, repo, branch) do
+  @spec bind_worktree(Thread.t(), String.t(), String.t(), map()) ::
+          {:ok, Thread.t()} | {:error, term()}
+  def bind_worktree(thread, repo, branch, args \\ %{})
+
+  def bind_worktree(%Thread{worktree_state: nil} = thread, repo, branch, args) do
     if Worktrees.valid_branch?(branch) do
       Repo.transact(fn ->
         with {:ok, thread} <-
@@ -410,11 +417,9 @@ defmodule Ontic.Threads do
                |> Repo.update(),
              {:ok, %Oban.Job{conflict?: false}} <-
                Oban.insert(
-                 Ontic.Jobs.WorktreeCreate.new(%{
-                   repo: repo,
-                   branch: branch,
-                   thread_id: thread.id
-                 })
+                 Ontic.Jobs.WorktreeCreate.new(
+                   Map.merge(args, %{repo: repo, branch: branch, thread_id: thread.id})
+                 )
                ) do
           {:ok, thread}
         else
@@ -430,7 +435,7 @@ defmodule Ontic.Threads do
     end
   end
 
-  def bind_worktree(_thread, _repo, _branch), do: {:error, :worktree_bound}
+  def bind_worktree(_thread, _repo, _branch, _args), do: {:error, :worktree_bound}
 
   @doc "The plain chat agent's slug."
   @spec plain_slug() :: String.t()
@@ -494,11 +499,12 @@ defmodule Ontic.Threads do
     end
   end
 
-  # Who the thread talks to in `project`.
-  defp agent_in(%Agent{project_id: nil} = agent, _project), do: agent
-  defp agent_in(%Agent{project_id: id} = agent, %Project{id: id}), do: agent
+  @doc "Who a thread that talks to `agent` talks to in `project`, or `:no_agent`."
+  @spec agent_in(Agent.t() | nil, Project.t() | nil) :: Agent.t() | :no_agent
+  def agent_in(%Agent{project_id: nil} = agent, _project), do: agent
+  def agent_in(%Agent{project_id: id} = agent, %Project{id: id}), do: agent
 
-  defp agent_in(_pm, project),
+  def agent_in(_pm, project),
     do: Agents.get(project && project.lead_agent_id) || default_agent() || :no_agent
 
   # The new project can have another repo, so the thread names its own from here on.
@@ -979,7 +985,10 @@ defmodule Ontic.Threads do
   def switches(session, chain, top?)
   def switches(nil, _chain, _top?), do: []
 
-  def switches(%Session{id: id} = session, chain, top?) do
+  def switches(%Session{} = session, chain, top?),
+    do: session |> run_rows(chain, top?) |> changes()
+
+  defp run_rows(%Session{id: id} = session, chain, top?) do
     rows =
       if chain in [[], [id]],
         do: [session],
@@ -989,10 +998,58 @@ defmodule Ontic.Threads do
           )
 
     case rows do
-      [oldest | _] when top? -> changes(List.wrap(before(oldest)) ++ rows)
-      rows -> changes(rows)
+      [oldest | _] when top? -> List.wrap(before(oldest)) ++ rows
+      rows -> rows
     end
   end
+
+  @doc "The `switches/3` and the `moves/1` of a thread's history, from one read."
+  @spec dividers(Session.t() | nil, [String.t()], boolean()) :: [map()]
+  def dividers(nil, _chain, _top?), do: []
+
+  def dividers(session, chain, top?) do
+    rows = run_rows(session, chain, top?)
+    changes(rows) ++ moves(rows)
+  end
+
+  @doc """
+  The moves among `sessions`, oldest first: each
+  session that runs in another folder or project than the one before it
+  (ontic.web.threads.req.place_button), with its folder, its project's name
+  and what of the conversation came along.
+  """
+  @spec moves([Session.t()]) :: [map()]
+  def moves(sessions) do
+    pairs =
+      for [a, b] <- Enum.chunk_every(sessions, 2, 1, :discard),
+          is_binary(a.thread_id) and is_binary(a.cwd) and is_binary(b.cwd),
+          a.cwd != b.cwd or a.project_id != b.project_id,
+          do: {a, b}
+
+    names = project_names(for {_a, b} <- pairs, b.project_id, uniq: true, do: b.project_id)
+
+    for {a, b} <- pairs do
+      came =
+        cond do
+          b.parent_session_id == a.id -> :all
+          b.handoff_from_id == a.id -> :summary
+          true -> :none
+        end
+
+      %{
+        id: b.id,
+        at: b.started_at,
+        project: names[b.project_id],
+        folder: Ontic.Threads.Place.words(b.cwd),
+        came: came
+      }
+    end
+  end
+
+  defp project_names([]), do: %{}
+
+  defp project_names(ids),
+    do: Map.new(Repo.all(from p in Project, where: p.id in ^ids, select: {p.id, p.name}))
 
   @doc """
   The switches among `sessions`, oldest first: each one whose harness,

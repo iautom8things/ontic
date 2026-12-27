@@ -578,7 +578,13 @@ defmodule Ontic.Runtime.Recovery do
 
   defp mid_turn?(row), do: row.status in [:running, :waiting] or Records.open_turn(row.id) != nil
 
-  defp resumable?(row) do
+  # A thread moved during the turn goes on in its new place, in a new row.
+  defp resumable?(%Session{kind: :chat, thread_id: id} = row) when is_binary(id),
+    do: not Ontic.Threads.Place.moved?(Ontic.Threads.get(id), row) and stored?(row)
+
+  defp resumable?(row), do: stored?(row)
+
+  defp stored?(row) do
     row.harness_session_id != nil and Harness.module(row.harness).resumable?(row.pointer)
   end
 

@@ -97,15 +97,16 @@ defmodule Ontic.Jobs.WorktreeCreate do
               {:error, message, _meta} -> {:error, message}
             end
 
-          {:ok, _thread} = Threads.worktree_made(thread, result)
+          {:ok, _thread} = made(thread, result, job.args["back"])
           :ok
         rescue
           error ->
             if job.attempt >= job.max_attempts do
               _ =
-                Threads.worktree_made(
+                made(
                   thread,
-                  {:error, "Worktree setup stopped on #{inspect(error.__struct__)}."}
+                  {:error, "Worktree setup stopped on #{inspect(error.__struct__)}."},
+                  job.args["back"]
                 )
             end
 
@@ -116,6 +117,10 @@ defmodule Ontic.Jobs.WorktreeCreate do
         :ok
     end
   end
+
+  # A thread that was moved here goes back to where it was.
+  defp made(thread, {:error, text}, %{} = back), do: Threads.Place.back(thread, back, text)
+  defp made(thread, result, _back), do: Threads.worktree_made(thread, result)
 
   defp vm_started_at do
     age =

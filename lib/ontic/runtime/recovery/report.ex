@@ -230,6 +230,7 @@ defmodule Ontic.Runtime.Recovery.Report do
   defp words({:refused, text}) when is_binary(text), do: text
   defp words(:archived), do: "The thread is archived."
   defp words(:worktree_gone), do: "Its worktree is gone and could not be brought back."
+  defp words(:folder_gone), do: "Its folder is not there any more."
   defp words(:worktree_busy), do: "Another session works in its worktree."
   defp words(:worktree_pending), do: "Its worktree is still being made."
   defp words(:worktree_failed), do: "Its worktree could not be made."

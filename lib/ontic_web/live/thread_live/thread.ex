@@ -721,7 +721,9 @@ defmodule OnticWeb.ThreadLive.Thread do
   """
   @spec end_for_switch(Session.t(), map()) :: :ok | {:error, term()}
   def end_for_switch(%Session{} = session, picked) do
-    if Ontic.Threads.switched?(session, picked),
+    thread = session.thread_id && Ontic.Threads.get(session.thread_id)
+
+    if Ontic.Threads.switched?(session, picked) or Ontic.Threads.Place.moved?(thread, session),
       do: Runtime.switch_after_turn(session.id),
       else: Runtime.keep_harness(session.id)
   end
@@ -1312,6 +1314,17 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   def start_refusal(%{kind: :worker}, :worktree_busy, _on),
     do: "Another live session works in this worker's worktree. End that one, then send again."
+
+  def start_refusal(_thread, :worktree_busy, _on),
+    do: "Another live session works in this thread's worktree. End that one, then send again."
+
+  def start_refusal(_thread, :worktree_pending, _on),
+    do: "This thread's worktree is still being made. Send again when it is ready."
+
+  def start_refusal(_thread, reason, _on)
+      when reason in [:folder_gone, :worktree_gone, :worktree_failed],
+      do:
+        "This thread's folder is not there. Pick another one next to the model, then send again."
 
   def start_refusal(thread, :not_resumable, _on) do
     words = "#{harness(thread)} can't resume this helper."

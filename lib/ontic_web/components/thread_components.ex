@@ -1652,7 +1652,8 @@ defmodule OnticWeb.ThreadComponents do
   # Open, the trigger takes the ink fill, and its mark, icon and chevron
   # go canvas with the text. A button sizes to its content, so w-full lets
   # the model's label truncate when its menu shrinks on a narrow card.
-  defp switch_trigger,
+  @doc "The look of a switch in the composer: harness and model, effort, speed and place."
+  def switch_trigger,
     do:
       "group flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 pl-2 max-desk:gap-1 max-desk:px-1.5 text-meta font-semibold text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-ink aria-expanded:text-canvas aria-expanded:hover:bg-ink-press aria-expanded:*:text-canvas max-desk:h-(--o-hit)"
 
