@@ -147,6 +147,21 @@ function hand(page, base) {
   return {go, rows, key, palette, open, paletteOnTop, fromEnd, inView, threads, composer: page.locator("#composer-input")}
 }
 
+// A row that needs the owner cuts neither its machine's name nor its state,
+// whatever the name's length: the state takes the next line.
+async function machineAndStateWhole(row) {
+  await until(() => row.evaluate(e => e.dataset.presence === "waiting"), "The row does not wait", 20000)
+  for (const name of ["harbor", "homebox", "buildserver1"]) {
+    const cut = await row.evaluate((e, name) => {
+      const tag = e.querySelector("[data-instance] .truncate")
+      tag.textContent = name
+      const meta = e.querySelector("[data-meta]")
+      return [tag, meta].filter(x => x.scrollWidth > x.clientWidth + 1).map(x => x.textContent)
+    }, name)
+    must(cut.length === 0, name + " cuts " + cut.join(" and "))
+  }
+}
+
 const checks = [
   {name: "palette opens a thread by its exact name", async run({page, go, palette, key, composer}) {
     await go("/")
@@ -703,6 +718,20 @@ const checks = [
     await page.goBack()
     await page.locator("#diff-sheet").waitFor({state: "detached"})
     must(page.url() === at, "Back left the thread")
+  }},
+  {name: "a waiting row shows its machine and its state whole", async run({other, page, go}) {
+    await other({ask: "Restore test of the backup", question: "Which copy first?"})
+    await go("/")
+    const row = page.locator("#rail-scroll [data-thread-row]", {hasText: "Restore test"}).filter({visible: true}).first()
+    await row.locator("[data-word], [data-ask]").first().waitFor({state: "attached", timeout: 20000})
+    await machineAndStateWhole(row)
+  }},
+  {name: "phone waiting row shows its machine and its state whole", size: "phone", async run({other, page, go}) {
+    await other({ask: "Restore test of the backup", question: "Which copy first?"})
+    await go("/threads")
+    const row = page.locator("[data-thread-row]", {hasText: "Restore test"}).filter({visible: true}).first()
+    await row.locator("[data-word], [data-ask]").first().waitFor({state: "attached", timeout: 20000})
+    await machineAndStateWhole(row)
   }},
   {name: "phone answers a linked machine's question", size: "phone", async run({other, page, go, threads}) {
     await other({ask: "Restore test of the backup", question: "Delete the old backups?"})

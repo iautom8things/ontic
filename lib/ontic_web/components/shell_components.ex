@@ -400,8 +400,12 @@ defmodule OnticWeb.ShellComponents do
           </span>
         </span>
         <%!-- One line, however much it says: where it runs, a worker's ref,
-             then what it does now. --%>
-        <span :if={@instance || (@ref && @working?)} class="flex min-w-0 items-center gap-1.5">
+             then what it does now. A row that needs the owner takes a second
+             line before it cuts either. --%>
+        <span
+          :if={@instance || (@ref && @working?)}
+          class={["flex min-w-0 items-center gap-x-1.5", needs_you?(@row) && "flex-wrap gap-y-0.5"]}
+        >
           <.instance_tag
             :if={@instance}
             name={@instance}
@@ -419,7 +423,7 @@ defmodule OnticWeb.ShellComponents do
             row={@row}
             quiet?={@working? or @quiet?}
             bare={@working?}
-            beside={@instance != nil and !@working?}
+            beside={if @instance && !@working?, do: beside(@row)}
             class={["text-meta", @working? && "shrink-0"]}
           />
         </span>
@@ -559,7 +563,7 @@ defmodule OnticWeb.ShellComponents do
   @doc "The line under a quiet row of another machine: its tag, then `row_meta/1`."
   def machine_line(assigns) do
     ~H"""
-    <span class="flex min-w-0 items-center gap-1.5">
+    <span class={["flex min-w-0 items-center gap-x-1.5", needs_you?(@row) && "flex-wrap gap-y-0.5"]}>
       <.instance_tag name={@instance} variant={:pill} />
       <.last_heard :if={@row[:offline]} at={@row[:heard_at]} />
       <.row_meta
@@ -567,12 +571,17 @@ defmodule OnticWeb.ShellComponents do
         row={@row}
         quiet?={@row[:presence] in [:idle, :off]}
         bare={@row[:presence] == :working}
-        beside
+        beside={beside(@row)}
         class="text-caption leading-caption"
       />
     </span>
     """
   end
+
+  # A row that needs the owner keeps the machine's name and its state whole, on
+  # two lines when one is too short (ontic.web.shell.req.machine_tag).
+  defp needs_you?(row), do: row[:presence] in [:waiting, :stuck]
+  defp beside(row), do: if(needs_you?(row), do: :wrap, else: :shrink)
 
   attr :row, :map, required: true
   attr :quiet?, :boolean, required: true, doc: "the word is for screen readers only"
@@ -583,9 +592,11 @@ defmodule OnticWeb.ShellComponents do
 
   attr :brief, :boolean, default: false, doc: "the time alone, at the end of a one-line row"
 
-  attr :beside, :boolean,
-    default: false,
-    doc: "a machine's pill shares the line: the project gives way, then the pill, never the state"
+  attr :beside, :atom,
+    default: nil,
+    values: [nil, :shrink, :wrap],
+    doc:
+      "a machine's pill comes first: the project gives way, then the pill shrinks or this takes the next line"
 
   attr :class, :any, default: nil
 
@@ -624,18 +635,21 @@ defmodule OnticWeb.ShellComponents do
         tight: if(assigns.brief || row[:why], do: "@max-sm:hidden max-desk:hidden")
       )
 
+    # Beside a pill that wraps, a time that does not fit wraps out of sight whole.
     ~H"""
     <span
       class={[
         "flex items-baseline overflow-hidden text-graphite",
-        if(@beside, do: "min-w-min grow", else: "min-w-0"),
+        if(@beside == :shrink, do: "min-w-min", else: "min-w-0"),
+        @beside && "grow",
+        @beside == :wrap && is_nil(@why) && "max-h-lh flex-wrap",
         @class
       ]}
       data-meta
       phx-no-format
     ><span class={if(@hidden?, do: "sr-only", else: "shrink-0")} data-word>{@word}</span><span
         :if={@why}
-        class={if(@hidden?, do: "sr-only", else: [@beside && "w-0 grow", "min-w-0 truncate"])}
+        class={if(@hidden?, do: "sr-only", else: [@beside == :shrink && "w-0 grow", "min-w-0 truncate"])}
         data-why
       >, {@why}</span><span
         :if={@ask}

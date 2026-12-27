@@ -118,10 +118,15 @@ defmodule OnticWeb.UsageStrip do
       title={@title}
       aria-label={@title}
       data-machine-cap={@name}
-      class="grid w-13.5 shrink-0 rounded-lg bg-well py-0.5 text-center inset-ring inset-ring-line-strong text-caption leading-caption text-ink-2"
+      class="w-13.5 shrink-0 rounded-sm bg-well px-0.5 py-1 text-center inset-ring inset-ring-line-strong text-caption text-ink-2"
     >
-      <span class="font-mono wrap-anywhere">{@name}</span>
-      <span :if={@logins} class="whitespace-nowrap text-graphite tabular-nums">{@logins}</span>
+      <span class="block font-mono text-code leading-tight wrap-anywhere">{@name}</span>
+      <span
+        :if={@logins}
+        class="block text-code leading-tight whitespace-nowrap text-graphite tabular-nums"
+      >
+        {@logins}
+      </span>
     </div>
     """
   end
