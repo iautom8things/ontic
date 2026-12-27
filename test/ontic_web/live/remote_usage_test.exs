@@ -134,6 +134,22 @@ defmodule OnticWeb.RemoteUsageTest do
     assert has_element?(view, "[id^=toolbar-ring-][aria-label*='7d 91%']")
   end
 
+  @tag spec: "ontic.web.threads.req.linked_header"
+  test "the message field warns by the linked login's limit, with no switch from here", %{
+    conn: conn
+  } do
+    here!([row("claude", "default", 5)])
+    {view, emit} = open!(conn)
+    emit.("usage", usage("default", 12))
+    refute has_element?(view, "#composer-quota")
+
+    emit.("usage", usage("default", 97))
+    assert has_element?(view, "#composer-quota[aria-label*='7d limit 97% used']")
+    assert has_element?(view, "#composer-quota-sheet #composer-quota-7d")
+    refute has_element?(view, "#composer-quota-switch")
+    refute has_element?(view, "#composer-quota-usage")
+  end
+
   @tag spec: @spec_id
   test "a login goes only to a machine that may see it, with no words of a failed read" do
     failed = %{row("claude", "broken", nil) | "state" => "error", "window" => "-"}

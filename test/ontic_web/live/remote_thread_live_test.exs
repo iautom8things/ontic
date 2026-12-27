@@ -175,6 +175,9 @@ defmodule OnticWeb.RemoteThreadLiveTest do
             :close_stream -> Plug.Conn.send_resp(conn, 200, "")
           end
 
+        {"GET", "/activity"} ->
+          Plug.Conn.send_resp(conn, 404, "")
+
         {"POST", "/switch"} ->
           {:ok, body, conn} = Plug.Conn.read_body(conn)
           send(test, {:posted_switch, Jason.decode!(body)})
@@ -543,6 +546,52 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0"})
   end
 
+  @tag spec: "ontic.web.threads.req.linked_header"
+  test "the header opens annex's project, and what stays on annex says why", %{conn: conn} do
+    annex_thread!(fn _act -> {404, ""} end)
+    path = "/instances/annex/chat/" <> @thread_id
+    {view, stream} = open!(conn, path)
+
+    assert has_element?(
+             view,
+             "#thread-project[href='/instances/annex/projects/triage']",
+             "Triage"
+           )
+
+    emit(stream, "thread", %{
+      "slug" => @thread_id,
+      "name" => "Fix the tunnel",
+      "kind" => "chat",
+      "record" => %{"id" => @thread_id, "title" => "Fix the tunnel"},
+      "project" => %{"name" => "Triage", "slug" => "triage", "domain" => "work"}
+    })
+
+    for {id, words} <- [
+          {"thread-definition-phone", "This agent is set up on annex."},
+          {"thread-watch-pr", "Pull requests are watched on annex."},
+          {"thread-more-diff", "code is on annex. Open the thread there to see its diff."},
+          {"thread-more-preview", "to see its preview."},
+          {"artifacts-more", "What this thread made is on annex."}
+        ] do
+      view |> element("#" <> id) |> render_click()
+      assert render(view) =~ words
+      render_click(view, "lv:clear-flash")
+    end
+
+    # An agent's own chat has the button by its name.
+    emit(stream, "thread", %{"slug" => "triage-pm", "name" => "Triage PM", "kind" => "chat"})
+    view |> element("#thread-title-line #thread-definition") |> render_click()
+    assert render(view) =~ "This agent is set up on annex."
+
+    # The keys of a thread here.
+    render_hook(view, "toggle_diff", %{})
+    assert render(view) =~ "to see its diff."
+    render_hook(view, "inspect_tab", %{"tab" => "ledger"})
+    assert render(view) =~ "The Ledger of this thread is on annex."
+    render_hook(view, "toggle_inspector", %{})
+    assert_patch(view, path <> "?evidence=latest")
+  end
+
   defp retry_row(profile),
     do: %{
       harness: "claude",
@@ -749,7 +798,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     view |> element("#inspector-toggle") |> render_click()
     render_async(view)
     assert has_element?(view, "#evidence-drawer #call-c-1", "Checked free space")
-    refute has_element?(view, "#evidence-drawer #inspector-tabs", "Ledger")
+    assert has_element?(view, "#evidence-drawer #inspector-tabs", "Ledger")
+    assert has_element?(view, "#activity-elsewhere", "helpers and the turn's diff show on annex")
 
     view |> element("#call-c-1") |> render_click()
     render_async(view)

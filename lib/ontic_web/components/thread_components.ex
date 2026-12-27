@@ -549,6 +549,47 @@ defmodule OnticWeb.ThreadComponents do
         >
           <.icon name="hero-pencil-mini" class="size-4" /> Rename thread
         </.button>
+        <.elsewhere_item
+          :if={@linked && @thread.kind == :chat && (@thread[:project] || !@thread.record)}
+          id="thread-definition-phone"
+          what="agent"
+          icon="hero-adjustments-horizontal-mini"
+          class={!@thread.record && "desk:hidden"}
+        >
+          Edit agent
+        </.elsewhere_item>
+        <.elsewhere_item
+          :if={@linked && @thread.kind in [:chat, :worker]}
+          id="thread-watch-pr"
+          what="watch"
+          icon="hero-code-bracket-square-mini"
+        >
+          Watch PR
+        </.elsewhere_item>
+        <.elsewhere_item
+          :if={@linked && @thread[:project]}
+          id="thread-more-diff"
+          what="diff"
+          icon="hero-code-bracket-square"
+        >
+          Diff
+        </.elsewhere_item>
+        <.elsewhere_item
+          :if={@linked && @thread[:project]}
+          id="thread-more-preview"
+          what="preview"
+          icon="hero-arrow-top-right-on-square-mini"
+        >
+          Open preview
+        </.elsewhere_item>
+        <.elsewhere_item
+          :if={@linked && @thread.kind == :chat}
+          id="artifacts-more"
+          what="artifacts"
+          icon="hero-window"
+        >
+          Artifacts
+        </.elsewhere_item>
         <.button
           :if={
             !@linked &&
@@ -639,6 +680,26 @@ defmodule OnticWeb.ThreadComponents do
         </.button>
       </div>
     </.sheet>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :what, :string, required: true
+  attr :icon, :string, required: true
+  attr :class, :any, default: nil
+  slot :inner_block, required: true
+
+  # More's button on a linked thread for what stays on its machine: a tap says so.
+  defp elsewhere_item(assigns) do
+    ~H"""
+    <.button
+      id={@id}
+      intent={:tertiary}
+      class={["w-full justify-start! gap-2", @class]}
+      phx-click={close_sheet("thread-more") |> JS.push("elsewhere", value: %{what: @what})}
+    >
+      <.icon name={@icon} class="size-4" /> {render_slot(@inner_block)}
+    </.button>
     """
   end
 
@@ -5098,7 +5159,6 @@ defmodule OnticWeb.ThreadComponents do
     >
       <OnticWeb.Inspector.tabs
         tab="evidence"
-        remote={@remote != nil}
         close_id="evidence-close"
         close={JS.patch(@close)}
       />
@@ -5149,6 +5209,10 @@ defmodule OnticWeb.ThreadComponents do
             id="evidence-drawer-body"
             class="grid min-h-0 min-w-0 flex-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 pt-3 pb-safe-sheet"
           >
+            <%!-- What the link does not carry (ontic.web.threads.req.linked_header). --%>
+            <p :if={@remote} id="activity-elsewhere" class="order-last text-caption text-graphite">
+              Subagent transcripts, councils, helpers and the turn's diff show on {@remote.instance}.
+            </p>
             <section :if={@run[:receipt]} id="citation-receipt" class="grid min-w-0 gap-1">
               <% receipt = @run.receipt %>
               <h3 class="text-meta font-semibold text-ink">{receipt_label(receipt)}</h3>
@@ -8187,14 +8251,15 @@ defmodule OnticWeb.ThreadComponents do
     required: true,
     doc: "`OnticWeb.ThreadLive.Quota.read/3`'s map with the `pair` it was read for"
 
-  attr :thread, :map, required: true
+  attr :thread, :map, default: nil, doc: "nil for a linked machine's, which offers no switch here"
   attr :pairs, :list, required: true
   attr :profile_domains, :map, default: %{}
 
   def quota_sheet(assigns) do
     # The pair the quota was read for: a worker's own session, never its template.
     {harness, profile} = assigns.quota.pair
-    runs = %{current_runs(assigns.thread) | harness: harness, profile: profile}
+    model = assigns.thread && current_runs(assigns.thread).model
+    runs = %{harness: harness, profile: profile, model: model}
 
     roomier =
       for choice <-
@@ -8259,6 +8324,7 @@ defmodule OnticWeb.ThreadComponents do
         </.button>
       </div>
       <.link
+        :if={@thread}
         id="composer-quota-usage"
         navigate="/usage"
         class="justify-self-start text-meta font-semibold text-ink underline decoration-line underline-offset-4 hover:decoration-ink"
