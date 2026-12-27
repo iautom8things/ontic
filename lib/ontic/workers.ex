@@ -3726,12 +3726,17 @@ defmodule Ontic.Workers do
     session_ids = for {_w, s, _report?} <- entries, s, do: s.id
     live_session_ids = for {_w, s, _report?} <- entries, s && s.status != :ended, do: s.id
     running_ids = for {_w, s, _report?} <- entries, s && s.status == :running, do: s.id
+
+    # Only a linked machine that started the worker asks for its last turn.
+    linked_ids =
+      for {%{start_ids: [_ | _]}, s, _report?} <- entries, s && s.status != :running, do: s.id
+
     workers = Enum.map(entries, &elem(&1, 0))
     agent_ids = Enum.flat_map(workers, &[&1.started_by_agent_id, &1.stopped_by_agent_id])
     project_ids = for w <- workers, w.project_id, uniq: true, do: w.project_id
     any_queued? = Enum.any?(workers, &(&1.status == :queued))
 
-    {holds, reports, agents, projects, queue, turns} =
+    {holds, reports, agents, projects, queue, turns, last_turns} =
       Repo.read_many([
         fn -> open_holds(live_session_ids) end,
         fn -> if mode == :all, do: open_reports(session_ids), else: MapSet.new() end,
@@ -3743,7 +3748,8 @@ defmodule Ontic.Workers do
           end
         end,
         fn -> if any_queued?, do: queue_positions(), else: %{} end,
-        fn -> turn_starts(running_ids) end
+        fn -> turn_starts(running_ids) end,
+        fn -> last_turns(linked_ids) end
       ])
 
     last = Server.last_actions(Enum.map(workers, & &1.ticket_ref))
@@ -3769,6 +3775,7 @@ defmodule Ontic.Workers do
         position: queue[worker.ticket_ref],
         last: live_last(last[worker.ticket_ref], session),
         turn_start: session && turns[session.id],
+        last_turn: session && last_turns[session.id],
         now: now
       }
     end
@@ -3788,6 +3795,19 @@ defmodule Ontic.Workers do
         where: t.session_id in ^session_ids and is_nil(t.ended_at),
         group_by: t.session_id,
         select: {t.session_id, max(t.started_at)}
+    )
+    |> Map.new()
+  end
+
+  # The number of the newest turn each session ended.
+  defp last_turns([]), do: %{}
+
+  defp last_turns(session_ids) do
+    Repo.all(
+      from t in Ontic.Sessions.Turn,
+        where: t.session_id in ^session_ids and not is_nil(t.ended_at),
+        group_by: t.session_id,
+        select: {t.session_id, max(t.seq)}
     )
     |> Map.new()
   end
@@ -3882,6 +3902,7 @@ defmodule Ontic.Workers do
       project: view.project && view.project.slug,
       session_id: (s && s.id) || w.session_id,
       state: answer_state(view.state, s),
+      turn: view.last_turn,
       end_reason: s && s.status == :ended && s.end_reason,
       harness: Harness.label((s && s.harness) || w.harness || version.harness),
       model: (s && s.model) || w.model || (version && version.model),

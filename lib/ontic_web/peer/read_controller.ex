@@ -462,6 +462,7 @@ defmodule OnticWeb.Peer.ReadController do
       "last_action" => last_action(view.last),
       "project" => view.project && view.project.slug,
       "session_id" => view.session && view.session.id,
+      "turn" => view[:last_turn],
       "harness" => view.session && view.session.harness,
       "mark" => pick_json(Ontic.Agents.Icon.mark_for(worker)),
       "at" => worker.stopped_at || worker.merged_at || worker.started_at || worker.inserted_at

@@ -66,7 +66,7 @@ defmodule Ontic.Tools.Workers do
           "limit" => int("Number of workers to list. Default 50, at most 500."),
           "instance" =>
             str(
-              "Another of #{Ontic.Identity.display_name()}'s machines to read, by its peers.json name."
+              "Another of #{Ontic.Identity.display_name()}'s machines to read, by its peers.json name. Default: this one, or for one worker the machine you started it on."
             )
         }
       ),
@@ -81,17 +81,20 @@ defmodule Ontic.Tools.Workers do
             ),
           "instance" =>
             str(
-              "Another of #{Ontic.Identity.display_name()}'s machines to read, by its peers.json name."
+              "Another of #{Ontic.Identity.display_name()}'s machines to read, by its peers.json name. Default: this one, or the machine you started the worker on."
             )
         },
         ["ticket_ref"]
       ),
       tool(
         "workers.stop",
-        "Stop a worker. A live one's session ends, and its worktree and branch stay as they are. A queued one leaves the queue. One whose session already ended, crashed or hit its quota is marked stopped and leaves the sidebar.",
+        "Stop a worker. A live one's session ends, and its worktree and branch stay as they are. A queued one leaves the queue. One whose session already ended, crashed or hit its quota is marked stopped and leaves the sidebar. When a linked machine does not answer, Ontic keeps the stop of a worker you started there and sends it once that machine is back.",
         %{
           "ticket_ref" => str("The worker's bw ticket id or adhoc- ref."),
-          "instance" => str("The machine the worker runs on, when not this one.")
+          "instance" =>
+            str(
+              "The machine the worker runs on. Default: this one, or the machine you started the worker on."
+            )
         },
         ["ticket_ref"]
       ),
@@ -101,7 +104,10 @@ defmodule Ontic.Tools.Workers do
         %{
           "ticket_ref" => str("The worker's bw ticket id or adhoc- ref."),
           "text" => str("What to tell the worker."),
-          "instance" => str("The machine the worker runs on, when not this one.")
+          "instance" =>
+            str(
+              "The machine the worker runs on. Default: this one, or the machine you started the worker on."
+            )
         },
         ["ticket_ref", "text"]
       ),
@@ -126,10 +132,21 @@ defmodule Ontic.Tools.Workers do
     route(tool, args, ctx)
   end
 
+  defp route("workers.start", args, ctx) do
+    instance = optional(args, "instance")
+    here = Ontic.Instances.name()
+
+    if instance in [nil, here],
+      do: "workers.start" |> local(args, ctx) |> also_on(args, nil, ctx),
+      else: "workers.start" |> remote(args, ctx, instance) |> also_on(args, instance, ctx)
+  end
+
   defp route(tool, args, ctx) do
+    args = named(args)
+
     case optional(args, "instance") do
       nil ->
-        local(tool, args, ctx)
+        elsewhere(tool, args, ctx)
 
       instance ->
         if instance == Ontic.Instances.name(),
@@ -137,6 +154,62 @@ defmodule Ontic.Tools.Workers do
           else: remote(tool, args, ctx, instance)
     end
   end
+
+  # `machine/ref` is a worker's full name, as the answer to its start gives it.
+  defp named(args) do
+    with nil <- optional(args, "instance"),
+         [machine, ref] when machine != "" and ref != "" <-
+           String.split(optional(args, "ticket_ref") || "", "/", parts: 2) do
+      Map.merge(args, %{"instance" => machine, "ticket_ref" => ref})
+    else
+      _plain -> args
+    end
+  end
+
+  # No machine named: a worker that runs here, else the last start of the two, here or
+  # by this chat on a linked machine.
+  defp elsewhere(tool, args, ctx) do
+    ref = optional(args, "ticket_ref")
+    peer = ref && linked(ref, ctx.session)
+
+    case peer && remote(tool, args, ctx, peer) do
+      nil -> local(tool, args, ctx)
+      {:ok, %{} = body} -> {:ok, Map.put_new(body, "instance", peer)}
+      answer -> answer
+    end
+  end
+
+  defp linked(ref, session) do
+    worker = Workers.get(ref)
+
+    here? =
+      worker != nil and
+        (worker.status in [:queued, :starting] or Workers.live_session(ref) != nil)
+
+    unless here?,
+      do: RemoteNotify.machine(ref, session, worker && (worker.started_at || worker.inserted_at))
+  end
+
+  # Nobody can stop a copy on a machine that sleeps, so whoever starts another hears of it.
+  defp also_on({:ok, %{} = body} = answer, args, peer, ctx) do
+    ref = optional(args, "ticket_ref")
+    answered_there? = body[:instance] || body["instance"]
+
+    case if(ref && !answered_there?, do: RemoteNotify.running_elsewhere(ref, peer, ctx.session)) do
+      [_ | _] = machines ->
+        key = if is_map_key(body, :ticket), do: :message, else: "message"
+
+        note =
+          "#{ref} was also started on #{Enum.join(machines, " and ")}, and this machine has not heard that it ended there."
+
+        {:ok, Map.update(body, key, note, &"#{&1} #{note}")}
+
+      _none ->
+        answer
+    end
+  end
+
+  defp also_on(answer, _args, _peer, _ctx), do: answer
 
   defp local("workers.start", args, ctx) do
     run = [
@@ -211,34 +284,65 @@ defmodule Ontic.Tools.Workers do
 
       request = {method, path, params, carried}
 
-      if tool == "workers.message" and from == :personal do
-        # Ask which key the worker requires before sending the message body.
-        case AgentRpc.request(
-               peer,
-               from,
-               method,
-               path,
-               Map.take(params, ["ticket_ref"]),
-               sender(ctx)
-             ) do
-          {:cross_domain, target} when target in [:work, :personal] ->
-            if target in peer.allowed_domains,
-              do: remote_send(ctx, peer, target, request, tool, false),
-              else: {:error, "The worker is in the #{target} domain."}
-
-          {:error, _} = error ->
-            error
-
-          _ ->
-            {:error, "The peer did not confirm the worker's domain."}
-        end
-      else
-        if tool == "workers.start",
-          do: remote_start(ctx, peer, from, request, notify(args["notify"])),
-          else: remote_send(ctx, peer, from, request, tool)
-      end
+      if tool == "workers.start",
+        do: remote_start(ctx, peer, from, request, notify(args["notify"])),
+        else: tool |> remote_call(ctx, peer, from, request) |> followed(tool, peer, params, ctx)
     end
   end
+
+  defp remote_call(tool, ctx, peer, from, {method, path, params, _carried} = request) do
+    if tool == "workers.message" and from == :personal do
+      # Ask which key the worker requires before sending the message body.
+      case AgentRpc.request(
+             peer,
+             from,
+             method,
+             path,
+             Map.take(params, ["ticket_ref"]),
+             sender(ctx)
+           ) do
+        {:cross_domain, target} when target in [:work, :personal] ->
+          if target in peer.allowed_domains,
+            do: remote_send(ctx, peer, target, request, tool, false),
+            else: {:error, "The worker is in the #{target} domain."}
+
+        {:error, _} = error ->
+          error
+
+        _ ->
+          {:error, "The peer did not confirm the worker's domain."}
+      end
+    else
+      remote_send(ctx, peer, from, request, tool)
+    end
+  end
+
+  # What a call means for the watch of the worker it was about.
+  defp followed({:ok, _body} = answer, "workers.message", peer, params, ctx) do
+    RemoteNotify.expect_round(peer.name, params["ticket_ref"], ctx.session)
+    answer
+  end
+
+  defp followed({:ok, _body} = answer, "workers.stop", peer, params, ctx) do
+    RemoteNotify.stopped(peer.name, params["ticket_ref"], ctx.session)
+    answer
+  end
+
+  defp followed(answer, "workers.stop", peer, %{"ticket_ref" => ref}, ctx) do
+    if RemoteNotify.no_answer?(answer) and RemoteNotify.keep_stop(peer.name, ref, ctx.session) do
+      {:ok,
+       %{
+         "ticket" => ref,
+         "status" => "stop waits",
+         "message" =>
+           "#{peer.name} does not answer, so #{ref} may still run there. Ontic keeps your stop, sends it when #{peer.name} is back and tells you."
+       }}
+    else
+      with {:unsure, why} <- answer, do: {:error, why}
+    end
+  end
+
+  defp followed(answer, _tool, _peer, _params, _ctx), do: answer
 
   # A start gets an id before it leaves, so the machine that gets it twice runs it
   # once and can say later what became of it (ontic.workers.start_once). An older
@@ -258,7 +362,7 @@ defmodule Ontic.Tools.Workers do
     case {remote_send(ctx, peer, from, {method, path, params, carried}, "workers.start"), opened} do
       {{:ok, %{} = body}, {_, watch}} ->
         watched? = RemoteNotify.started(watch, body)
-        body = body |> replaced(peer) |> Map.drop(["start_id", "start"])
+        body = body |> replaced(peer) |> full_name(peer) |> Map.drop(["start_id", "start"])
         {:ok, if(notify?, do: Map.put(body, "notify", watched?), else: body)}
 
       {{:ok, %{} = body}, nil} when notify? ->
@@ -271,7 +375,10 @@ defmodule Ontic.Tools.Workers do
               RemoteNotify.register(peer.name, ref, ctx.session, body["status"])
             )
 
-        {:ok, Map.put(body, "notify", watched?)}
+        {:ok, body |> full_name(peer) |> Map.put("notify", watched?)}
+
+      {{:ok, %{} = body}, nil} ->
+        {:ok, full_name(body, peer)}
 
       {{:unsure, _why}, {_, watch}} ->
         RemoteNotify.unanswered(watch)
@@ -307,6 +414,12 @@ defmodule Ontic.Tools.Workers do
   end
 
   defp replaced(body, _peer), do: body
+
+  # The name the other worker tools take from here. It may run on a third machine.
+  defp full_name(%{"ticket" => ref} = body, peer) when is_binary(ref),
+    do: Map.put(body, "handle", "#{body["instance"] || peer.name}/#{ref}")
+
+  defp full_name(body, _peer), do: body
 
   defp key_domain(ctx, peer) do
     key = hd(peer.allowed_domains)
@@ -375,7 +488,7 @@ defmodule Ontic.Tools.Workers do
 
     result =
       with {:ok, params} <- crossing(ctx, peer, key_domain, params, tool) do
-        if tool == "workers.start",
+        if tool in ["workers.start", "workers.stop"],
           do: AgentRpc.ask(peer, key_domain, method, path, params, sender(ctx)),
           else: AgentRpc.request(peer, key_domain, method, path, params, sender(ctx))
       end

@@ -137,6 +137,7 @@ defmodule OnticWeb.AgentRouter do
 
     post "/workers/start", AgentController, :start, log: false
     get "/workers/status", AgentController, :status, log: false
+    get "/workers/read", AgentController, :read, log: false
     post "/workers/stop", AgentController, :stop, log: false
     post "/workers/message", AgentController, :message, log: false
     post "/messages/deliver", AgentController, :deliver, log: false

@@ -9,6 +9,15 @@ defmodule Ontic.Fleet.RemoteNotify do
   delivers one durable completion notice back to the local starter session when
   the remote worker goes idle, finishes, merges, stops, or fails.
 
+  The end of a round is not the end of the worker. The row stays as `notified`
+  and counts as nothing that runs, and when its worker runs again it is `active`
+  again. `told` holds the session and turn the starter last heard of, so each
+  round is told once.
+
+  A stop that its machine could not take waits on the row (`keep_stop/3`) and goes
+  out as soon as that machine is back, by the start's id, so it never stops a
+  later run.
+
   A machine that stays silent for 6 hours is told once for that outage, and the
   watch stays active, so the finish still comes when it is back. A link that is
   removed ends the watch.
@@ -32,7 +41,11 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   @hint_table :ontic_remote_notify_hint
   @ref ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/
-  @terminal_states ~w(idle failed ended_early ended merged stopped dequeued)
+  @terminal_states ~w(idle failed ended_early ended merged stopped dequeued) ++
+                     ["crashed", "failed to start"]
+  # A worker in one of these can still get another round.
+  @round_ends ~w(idle ended)
+  @messaged "messaged"
   @unreachable "unreachable"
 
   @doc false
@@ -100,6 +113,8 @@ defmodule Ontic.Fleet.RemoteNotify do
     field :start_id, Ecto.UUID
     field :request, :string
     field :answered_at, :utc_datetime_usec
+    field :told, :string
+    field :stop_asked_at, :utc_datetime_usec
     timestamps()
   end
 
@@ -110,6 +125,14 @@ defmodule Ontic.Fleet.RemoteNotify do
   # What tells the agent that nobody follows a run of its start any more.
   @start_again ["lost", "cannot say", "unlinked", "no longer listed there"]
   @unanswered "unanswered"
+  # After these nothing of the start's run is left to follow.
+  @over ~w(merged stopped dequeued replaced) ++ @start_again
+  # How long a worker whose round is over is still looked for in the snapshots.
+  @follow_days 14
+  # How long a message may take to start a turn there. An older machine names no
+  # turn, so its idle is believed sooner.
+  @round_starts 300
+  @round_starts_unnamed 30
 
   @doc """
   Writes the row for the start `params` on `peer` before it is sent, and answers
@@ -133,12 +156,27 @@ defmodule Ontic.Fleet.RemoteNotify do
 
     since = DateTime.add(DateTime.utc_now(), -@repeat_for, :second)
 
+    # Who starts it there again no longer wants the stop that waits.
+    Repo.update_all(
+      from(w in __MODULE__,
+        where: w.peer == ^peer and w.ticket_ref == ^ref and not is_nil(w.stop_asked_at),
+        where: ^own(session)
+      ),
+      set: [stop_asked_at: nil]
+    )
+
     before =
       Repo.all(
         from w in __MODULE__,
           where: w.peer == ^peer and w.request == ^request,
           where: w.starter_session_id == ^session.id,
-          where: ^dynamic([w], ^open() or w.answered_at > ^since or w.notified_at > ^since),
+          # A later round is no repeat, so it does not make the row serve again.
+          where:
+            ^dynamic(
+              [w],
+              (^open() and is_nil(w.notified_at)) or w.answered_at > ^since or
+                w.notified_at > ^since
+            ),
           order_by: [desc: w.inserted_at]
       )
       |> Enum.find(&(not in_flight?(&1) and (opts[:new] || waits?(&1))))
@@ -215,6 +253,14 @@ defmodule Ontic.Fleet.RemoteNotify do
             where: w.starter_session_id == ^watch.starter_session_id,
             where: w.status == :active and (is_nil(w.start_id) or not is_nil(w.answered_at))
         )
+
+        Repo.update_all(
+          from(w in __MODULE__,
+            where: w.peer == ^watch.peer and w.ticket_ref == ^ref and w.id != ^watch.id,
+            where: w.starter_session_id == ^watch.starter_session_id and w.status == :notified
+          ),
+          set: [status: :cancelled]
+        )
       end
 
       update_open(watch,
@@ -228,13 +274,13 @@ defmodule Ontic.Fleet.RemoteNotify do
     end
   end
 
-  # What still waits for something: a worker's end, or the answer to a start.
+  # What still waits for something: a worker's end, the answer to a start, or a stop.
   defp open_rows, do: from(w in __MODULE__, where: ^open())
 
   defp open do
     dynamic(
       [w],
-      w.status == :active or
+      w.status == :active or not is_nil(w.stop_asked_at) or
         (w.status == :cancelled and not is_nil(w.start_id) and is_nil(w.answered_at))
     )
   end
@@ -312,7 +358,22 @@ defmodule Ontic.Fleet.RemoteNotify do
   """
   @spec on_snapshot(String.t(), map()) :: :ok
   def on_snapshot(peer, %{} = snapshot) when is_binary(peer) do
-    watches = Repo.all(from w in open_rows(), where: w.peer == ^peer)
+    since = DateTime.add(DateTime.utc_now(), -@follow_days, :day)
+
+    followed =
+      dynamic(
+        [w],
+        w.status == :notified and not is_nil(w.start_id) and w.updated_at > ^since and
+          w.last_state not in @over
+      )
+
+    watches =
+      Repo.all(
+        from w in __MODULE__, where: w.peer == ^peer, where: ^dynamic([w], ^open() or ^followed)
+      )
+
+    {stops, watches} = Enum.split_with(watches, & &1.stop_asked_at)
+    send_stops(peer, stops)
 
     # The list can be filtered or shortened, so a missing worker proves nothing.
     # It does prove that the machine is back, so its next outage is told again.
@@ -351,6 +412,8 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   defp by_id?(%{start_id: nil}, _snapshot), do: false
   defp by_id?(%{answered_at: nil}, _snapshot), do: true
+  # Its round was told, and a run by that name may be anybody's.
+  defp by_id?(%{status: :notified}, _snapshot), do: true
   defp by_id?(_watch, snapshot), do: knows_ids?(snapshot)
 
   defp knows_ids?(snapshot), do: get_in(snapshot, ["capabilities", "start_ids"]) == true
@@ -435,7 +498,7 @@ defmodule Ontic.Fleet.RemoteNotify do
         unless knows_ids?(snapshot), do: Enum.each(peer_watches, &cannot_say/1)
 
         peer_watches
-        |> Enum.reject(&(in_flight?(&1) or listed(&1, snapshot)))
+        |> Enum.reject(&(&1.stop_asked_at || in_flight?(&1) || listed(&1, snapshot)))
         |> Enum.map(&{&1, by_id?(&1, snapshot)})
         |> then(&ask(peer, &1))
 
@@ -460,7 +523,12 @@ defmodule Ontic.Fleet.RemoteNotify do
         since = silent_since(offline)
 
         if since != nil and DateTime.diff(now, since, :second) >= offline_seconds,
-          do: for(watch <- peer_watches, tell_unreachable(watch, since), do: watch.id),
+          do:
+            for(
+              %{stop_asked_at: nil} = watch <- peer_watches,
+              tell_unreachable(watch, since),
+              do: watch.id
+            ),
           else: []
     end
   end
@@ -535,8 +603,8 @@ defmodule Ontic.Fleet.RemoteNotify do
           _other when by_id? ->
             {:cont, :ok}
 
-          {:ok, %{"workers" => [%{"state" => state} | _]}} ->
-            answered(watch, state, nil)
+          {:ok, %{"workers" => [%{"state" => state} = worker | _]}} ->
+            answered(watch, state, Map.take(worker, ["session_id", "turn"]))
             {:cont, :ok}
 
           {:ok, %{"workers" => []}} ->
@@ -553,15 +621,18 @@ defmodule Ontic.Fleet.RemoteNotify do
   end
 
   # A start may have gone under the other key, and only that one sees its worker.
-  defp status(peer, domain, params, from) do
+  defp status(peer, domain, params, from), do: elem(find(peer, domain, params, from), 1)
+
+  # The answer with the domain whose key got it.
+  defp find(peer, domain, params, from) do
     ask = &AgentRpc.request(peer, &1, :get, "/workers/status", params, from)
 
     case ask.(domain) do
       {:cross_domain, other} when other != domain ->
-        if other in peer.allowed_domains, do: ask.(other), else: :unknown
+        if other in peer.allowed_domains, do: {other, ask.(other)}, else: {domain, :unknown}
 
       answer ->
-        answer
+        {domain, answer}
     end
   end
 
@@ -571,7 +642,13 @@ defmodule Ontic.Fleet.RemoteNotify do
          watch,
          %{"start" => "current", "workers" => [%{"state" => state} = w | _]} = body
        ),
-       do: watch |> found(w["ticket"]) |> answered(state, %{"start_ids" => body["start_ids"]})
+       do:
+         watch
+         |> found(w["ticket"])
+         |> answered(
+           state,
+           w |> Map.take(["session_id", "turn"]) |> Map.put("start_ids", body["start_ids"])
+         )
 
   defp start_answered(watch, %{"start" => "replaced", "workers" => [worker | _]}),
     do: watch |> found(worker["ticket"]) |> notify_once("replaced", nil)
@@ -596,10 +673,10 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   # Only words Ontic knows go into the notice, never the peer's own.
   defp answered(watch, state, run)
-       when state in ["crashed", "failed to start" | @terminal_states],
-       do: notify_once(watch, state, run)
+       when state in @terminal_states,
+       do: over(watch, state, run)
 
-  defp answered(watch, _state, run), do: notify_once(watch, "ended", run)
+  defp answered(watch, _state, run), do: over(watch, "ended", run)
 
   @doc "Cancels any active remote worker watch for `{peer, ticket_ref}`."
   @spec cancel(String.t(), String.t()) :: non_neg_integer()
@@ -617,16 +694,307 @@ defmodule Ontic.Fleet.RemoteNotify do
     count
   end
 
+  ## The rows of one starter
+
+  # A chat goes on in a later session of its thread, or of its agent when it has none.
+  defp own(%Session{thread_id: id} = session) when is_binary(id),
+    do: dynamic([w], w.starter_session_id == ^session.id or w.starter_thread_id == ^id)
+
+  defp own(%Session{kind: :chat} = session) do
+    dynamic(
+      [w],
+      w.starter_session_id == ^session.id or
+        (w.starter_agent_id == ^session.agent_id and is_nil(w.starter_thread_id))
+    )
+  end
+
+  defp own(session), do: dynamic([w], w.starter_session_id == ^session.id)
+
+  defp newest(query, session),
+    do: Repo.one(from w in query, where: ^own(session), order_by: [desc: w.inserted_at], limit: 1)
+
+  @doc """
+  The linked machine `session` last started `ref` on, or nil. With `since`, the
+  time of a run here, only a later start counts.
+  """
+  @spec machine(String.t(), Session.t(), DateTime.t() | nil) :: String.t() | nil
+  def machine(ref, session, since) do
+    with %{peer: peer, inserted_at: at} <-
+           newest(from(w in __MODULE__, where: w.ticket_ref == ^ref), session),
+         true <- since == nil or DateTime.after?(at, since),
+         {:ok, _linked} <- AgentRpc.peer(peer) do
+      peer
+    else
+      _here -> nil
+    end
+  end
+
+  @doc """
+  The linked machines other than `peer` where a start of `ref` has not ended yet,
+  as far as this machine knows. A work session hears only of work.
+  """
+  @spec running_elsewhere(String.t(), String.t() | nil, Session.t()) :: [String.t()]
+  def running_elsewhere(ref, peer, session) do
+    if maybe_active?() do
+      seen = if session.domain == :personal, do: [:work, :personal], else: [:work]
+
+      Repo.all(
+        from w in __MODULE__,
+          where: w.ticket_ref == ^ref and w.status == :active and w.domain in ^seen,
+          select: w.peer,
+          distinct: true
+      ) -- [peer]
+    else
+      []
+    end
+  end
+
+  @doc "`session` wrote to `ref` on `peer`, so the round that this starts is told too."
+  @spec expect_round(String.t(), String.t(), Session.t()) :: :ok
+  def expect_round(peer, ref, session) do
+    told =
+      from w in __MODULE__,
+        where: w.peer == ^peer and w.ticket_ref == ^ref and w.status == :notified,
+        where: not is_nil(w.start_id) and w.last_state not in @over
+
+    with %{} = watch <- newest(told, session), do: reopen(watch, @messaged)
+    :ok
+  end
+
+  @doc "`session` stopped `ref` on `peer` itself, so it is told nothing more of it."
+  @spec stopped(String.t(), String.t(), Session.t()) :: :ok
+  def stopped(peer, ref, session) do
+    now = DateTime.utc_now()
+
+    Repo.update_all(
+      from(w in __MODULE__,
+        where: w.peer == ^peer and w.ticket_ref == ^ref and w.status in [:active, :notified],
+        where: ^own(session)
+      ),
+      set: [
+        status: :cancelled,
+        request: nil,
+        answered_at: now,
+        stop_asked_at: nil,
+        updated_at: now
+      ]
+    )
+
+    :ok
+  end
+
+  @doc "Whether `Ontic.Fleet.AgentRpc.ask/6` got no answer, so the machine may be asleep."
+  @spec no_answer?(term()) :: boolean()
+  def no_answer?({:unsure, _why}), do: true
+  def no_answer?({:error, "Ontic could not reach " <> _}), do: true
+  def no_answer?(_answer), do: false
+
+  @doc """
+  Keeps `session`'s stop of `ref` until `peer` is back. Answers false for a
+  worker whose start has no id: a run by that name may be another one by then.
+  """
+  @spec keep_stop(String.t(), String.t(), Session.t()) :: boolean()
+  def keep_stop(peer, ref, session) do
+    known =
+      from w in __MODULE__,
+        where: w.peer == ^peer and w.ticket_ref == ^ref and not is_nil(w.start_id)
+
+    case newest(known, session) do
+      nil ->
+        false
+
+      watch ->
+        Repo.update_all(from(w in __MODULE__, where: w.id == ^watch.id),
+          set: [stop_asked_at: DateTime.utc_now()]
+        )
+
+        mark_active()
+        true
+    end
+  end
+
+  # The peer's own process reads the snapshot, so the calls run beside it. A stop
+  # sent twice is one stop.
+  defp send_stops(_name, []), do: :ok
+
+  defp send_stops(name, watches) do
+    callers = Ontic.Env.test_callers()
+
+    send = fn ->
+      Ontic.Env.adopt_callers(callers)
+
+      with {:ok, peer} <- AgentRpc.peer(name),
+           do: Enum.each(watches, &unless(in_flight?(&1), do: send_stop(peer, &1)))
+    end
+
+    if Process.whereis(Ontic.Workers.Tasks),
+      do: Task.Supervisor.start_child(Ontic.Workers.Tasks, send),
+      else: Task.start(send)
+
+    :ok
+  end
+
+  defp send_stop(peer, watch) do
+    from = %{agent: agent_slug(watch.starter_agent_id), session_id: watch.starter_session_id}
+
+    domain =
+      if watch.domain in peer.allowed_domains, do: watch.domain, else: hd(peer.allowed_domains)
+
+    case find(peer, domain, %{"start_id" => watch.start_id}, from) do
+      {domain, {:ok, %{"start" => "current", "workers" => [worker | _]}}} ->
+        watch = found(watch, worker["ticket"])
+        params = %{"ticket_ref" => watch.ticket_ref}
+
+        # A new start may have taken it back while that machine answered.
+        if Repo.exists?(
+             from w in __MODULE__, where: w.id == ^watch.id and not is_nil(w.stop_asked_at)
+           ) do
+          case AgentRpc.ask(peer, domain, :post, "/workers/stop", params, from) do
+            {:ok, _body} -> stop_over(watch, :sent)
+            answer -> unless no_answer?(answer), do: stop_over(watch, :refused)
+          end
+        end
+
+      {_domain, {:ok, %{"start" => "replaced"}}} ->
+        stop_over(watch, :replaced)
+
+      {_domain, {:ok, %{"start" => "unknown"}}} ->
+        if watch.answered_at || age(watch) >= @lost_after, do: stop_over(watch, :unknown)
+
+      _nothing_known ->
+        :ok
+    end
+  end
+
+  defp stop_over(watch, became) do
+    now = DateTime.utc_now()
+    # A worker that was not stopped goes on, and so does its watch. Else the same
+    # words are a new start from now on.
+    ended = if became == :refused, do: [], else: [status: :cancelled, request: nil]
+
+    {count, _} =
+      Repo.update_all(
+        from(w in __MODULE__, where: w.id == ^watch.id and not is_nil(w.stop_asked_at)),
+        set:
+          ended ++
+            [
+              stop_asked_at: nil,
+              ticket_ref: watch.ticket_ref,
+              answered_at: watch.answered_at || now,
+              updated_at: now
+            ]
+      )
+
+    if count == 1 do
+      id = message_id(watch) <> ":stop:#{DateTime.to_unix(watch.stop_asked_at, :microsecond)}"
+      text = stop_text(watch, became)
+      Notify.deliver_or_enqueue(watch.starter_session_id, text, "workers.notify", id)
+    end
+
+    :ok
+  end
+
+  defp stop_text(watch, :sent),
+    do: "#{watch.peer} is back and took your stop of #{watch.ticket_ref}. " <> check(watch)
+
+  defp stop_text(watch, :replaced),
+    do:
+      "Your stop of #{watch.ticket_ref} was not sent: a later start runs it on #{watch.peer} now. " <>
+        check(watch)
+
+  defp stop_text(watch, :unknown),
+    do:
+      "Your stop of #{watch.ticket_ref} was not needed: #{watch.peer} has no worker from your start."
+
+  defp stop_text(watch, :refused),
+    do: "#{watch.peer} did not take your stop of #{watch.ticket_ref}. " <> check(watch)
+
+  ## One look at a worker
+
   defp check_watch(%__MODULE__{} = watch, %{} = worker) do
     state = normalize_state(worker["state"], worker["stage"])
 
     cond do
-      state in @terminal_states ->
-        notify_once(watch, state, worker)
-
-      true ->
-        keep_state(watch, state)
+      state in @terminal_states -> over(watch, state, worker)
+      watch.status == :notified -> reopen(watch, state)
+      true -> keep_state(watch, state)
     end
+  end
+
+  # The worker's round, or the worker itself, is over in `state`.
+  defp over(%{status: :notified} = watch, state, worker) do
+    mark = mark(worker)
+
+    cond do
+      state == "merged" -> settle(watch, state, mark)
+      mark != nil and watch.told == nil -> settle(watch, state, mark)
+      mark != nil and mark != watch.told -> tell_again(watch, state, worker)
+      state in @round_ends or state == watch.last_state -> :ok
+      true -> tell_again(watch, state, worker)
+    end
+  end
+
+  defp over(watch, state, worker) do
+    mark = mark(worker)
+    heard? = mark != nil and mark == watch.told
+
+    cond do
+      state not in @round_ends -> notify_once(watch, state, worker)
+      watch.last_state == @messaged and round_may_start?(watch, mark) -> :ok
+      heard? -> settle(watch, state, mark)
+      true -> notify_once(watch, state, worker)
+    end
+  end
+
+  defp round_may_start?(watch, mark) do
+    waited = DateTime.diff(DateTime.utc_now(), watch.updated_at, :second)
+
+    cond do
+      mark == nil -> waited < @round_starts_unnamed
+      mark == watch.told -> waited < @round_starts
+      true -> false
+    end
+  end
+
+  # The session and the turn it ended last. An older machine names no turn.
+  defp mark(%{"session_id" => id, "turn" => turn}) when is_binary(id) and is_integer(turn) do
+    with {:ok, id} <- Ecto.UUID.cast(id), do: "#{id}:#{turn}", else: (_ -> nil)
+  end
+
+  defp mark(_worker), do: nil
+
+  # Nothing new to tell.
+  defp settle(watch, state, mark) do
+    Repo.update_all(
+      from(w in __MODULE__, where: w.id == ^watch.id and w.status in [:active, :notified]),
+      set: [
+        status: :notified,
+        last_state: state,
+        told: mark || watch.told,
+        updated_at: DateTime.utc_now()
+      ]
+    )
+
+    :ok
+  end
+
+  defp tell_again(watch, state, worker) do
+    if reopen(watch, state) == 1, do: notify_once(watch, state, worker)
+    :ok
+  end
+
+  # Another start of the same run can have told this turn a moment ago.
+  defp reopen(watch, state) do
+    told = if watch.told, do: dynamic([w], w.told == ^watch.told), else: true
+
+    {count, _} =
+      Repo.update_all(
+        from(w in __MODULE__, where: w.id == ^watch.id and w.status == :notified, where: ^told),
+        set: [status: :active, last_state: state, updated_at: DateTime.utc_now()]
+      )
+
+    if count == 1, do: mark_active()
+    count
   end
 
   # The start had no answer, and now its worker is there. The agent hears its name.
@@ -657,25 +1025,33 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   defp notify_once(%__MODULE__{} = watch, state, worker) do
     now = DateTime.utc_now()
+    mark = mark(worker)
+    # Without `notify` only this is told. No link can carry a stop that waits.
+    status = if watch.status == :cancelled, do: :cancelled, else: :notified
+    stop = if state == "unlinked", do: [stop_asked_at: nil], else: []
 
     case Repo.update_all(
            from(w in open_rows(), where: w.id == ^watch.id),
-           set: [
-             status: :notified,
-             ticket_ref: watch.ticket_ref,
-             last_state: state,
-             notified_at: now,
-             updated_at: now
-           ]
+           set:
+             stop ++
+               [
+                 status: status,
+                 answered_at: watch.answered_at || now,
+                 ticket_ref: watch.ticket_ref,
+                 last_state: state,
+                 told: mark || watch.told,
+                 notified_at: watch.notified_at || now,
+                 updated_at: now
+               ]
          ) do
       {1, _} ->
         if state in @start_again,
           do:
             Repo.update_all(from(w in __MODULE__, where: w.id == ^watch.id), set: [request: nil])
 
-        join_ended(watch, state, List.wrap(worker["start_ids"]), now)
+        join_ended(watch, state, List.wrap(worker["start_ids"]), mark, now)
         text = notice_text(watch, state, worker)
-        id = message_id(watch)
+        id = notice_id(watch, state, mark, now)
         Notify.deliver_or_enqueue(watch.starter_session_id, text, "workers.notify", id)
 
       _ ->
@@ -683,24 +1059,47 @@ defmodule Ontic.Fleet.RemoteNotify do
     end
   end
 
+  # The inbox takes an id once, so each round after the first has its own.
+  defp notice_id(%{notified_at: nil} = watch, _state, _mark, _now), do: message_id(watch)
+
+  defp notice_id(watch, state, mark, _now) when mark != nil and state in @round_ends,
+    do: message_id(watch) <> ":" <> mark
+
+  defp notice_id(watch, state, _mark, now),
+    do: message_id(watch) <> ":#{state}:#{DateTime.to_unix(now, :microsecond)}"
+
   # Two starts of one session can have found the same run. It ends once.
-  defp join_ended(watch, state, run, now) do
+  defp join_ended(watch, state, run, mark, now) do
     ids = for id <- run, {:ok, id} <- [Ecto.UUID.cast(id)], do: id
 
     Repo.update_all(
       from(w in open_rows(),
         where: w.peer == ^watch.peer and w.starter_session_id == ^watch.starter_session_id,
-        where: w.start_id in ^ids and w.id != ^watch.id
+        where: w.start_id in ^ids and w.id != ^watch.id,
+        update: [set: [notified_at: coalesce(w.notified_at, ^now)]]
       ),
-      set: [status: :notified, last_state: state, notified_at: now, updated_at: now]
+      set: [status: :notified, last_state: state, updated_at: now]
     )
+
+    if mark do
+      Repo.update_all(
+        from(w in __MODULE__,
+          where: w.peer == ^watch.peer and w.starter_session_id == ^watch.starter_session_id,
+          where: w.start_id in ^ids and w.id != ^watch.id
+        ),
+        set: [told: mark]
+      )
+    end
   end
 
   # The last action is the peer's own text and this notice wakes an agent, so
   # a peer that may not call here gets none of its words in.
-  defp notice_text(watch, "unlinked", _worker),
-    do:
-      "The link to #{watch.peer} was removed, so Ontic no longer follows the remote worker #{watch.ticket_ref} there."
+  defp notice_text(watch, "unlinked", _worker) do
+    stop = if watch.stop_asked_at, do: " Your stop never reached it.", else: ""
+
+    "The link to #{watch.peer} was removed, so Ontic no longer follows the remote worker #{watch.ticket_ref} there." <>
+      stop
+  end
 
   defp notice_text(watch, "arrived", _worker) do
     ends = if watch.status == :active, do: " You hear how it ends.", else: ""
