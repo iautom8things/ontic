@@ -108,6 +108,10 @@ defmodule OnticWeb.ThreadComponentsTest do
         id: "toolbar-rings",
         placement: :thread,
         current: false,
+        active: nil,
+        linked: nil,
+        machine: nil,
+        cap?: false,
         profiles: [antigravity, blocked_default]
       )
       |> LazyHTML.from_fragment()

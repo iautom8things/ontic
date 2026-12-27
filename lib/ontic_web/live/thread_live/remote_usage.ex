@@ -7,10 +7,10 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
   thread is open, and answers only a machine whose key serves that login's
   domain.
 
-  The machine the owner looks from draws the login's account with `profiles/3`:
-  the newest reading any machine has of it (`Ontic.Logins`). A login that is not
-  the one the thread runs on now gives nothing, so no ring ever shows another
-  account's numbers.
+  The machine the owner looks from draws that machine's logins with `profiles/4`,
+  each with the newest reading any machine has of its account (`Ontic.Logins`). A
+  login sent on the stream that is not the one the thread runs on now gives nothing,
+  so no ring ever shows another account's numbers.
   """
 
   alias Ontic.{Domains, Logins}
@@ -43,40 +43,44 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
   defp visible?(domain, domains), do: domain in domains
 
   @doc """
-  The one profile the thread's ring and panel draw, as a list. `sent` is what
-  `instance` sent on the thread's stream, if anything. Empty when no machine
-  has numbers for the account the thread's `runs` are signed in to.
+  The logins of the linked machine `instance`, as the toolbar's rings and the Usage
+  panel draw them, one with no numbers with an `error` and so without a ring: the one a thread there `runs` on first, whatever
+  its domain, then the others under `wall` (`OnticWeb.DomainFocus.wall/1`). `sent`
+  is what `instance` sent on the thread's stream, if anything.
   """
-  @spec profiles(map() | nil, map(), String.t()) :: [map()]
-  def profiles(sent, %{harness: harness, profile: profile}, instance)
-      when is_atom(harness) and is_binary(profile) do
+  @spec profiles(map() | nil, map() | nil, String.t(), :all | :work | :personal) :: [map()]
+  def profiles(sent, runs, instance, wall) do
+    pair = {runs[:harness], runs[:profile]}
     linked = Logins.linked()
 
     stream =
-      with %{harness: ^harness, profile: ^profile} = login <- Logins.from_json(sent, instance),
+      with %{} = login <- Logins.from_json(sent, instance),
+           true <- pair(login) == pair,
            do: login,
            else: (_other_login -> nil)
 
-    case stream || Logins.find(linked, instance, harness, profile) do
-      nil ->
-        []
+    all = Enum.reject([stream | Logins.here() ++ linked], &is_nil/1)
 
-      login ->
-        all = Enum.reject([stream | Logins.here() ++ linked], &is_nil/1)
-
-        for %{} = reading <- [Logins.newest(login.key, all) || login.usage] do
-          Map.merge(reading, %{
-            harness: harness,
-            profile: profile,
-            domain: login.domain,
-            account: login.account,
-            machine: instance,
-            signed_in: Logins.places(login, all),
-            error: nil
-          })
-        end
-    end
+    all
+    |> Enum.filter(&(&1.machine == instance))
+    |> Enum.uniq_by(&pair/1)
+    |> Enum.filter(&(pair(&1) == pair or wall in [:all, &1.domain]))
+    |> Enum.sort_by(&(pair(&1) != pair))
+    |> Enum.map(fn login ->
+      login.key
+      |> Logins.newest(all)
+      |> Kernel.||(login.usage)
+      |> Kernel.||(%{fetched_at: nil, windows: [], extra: [], error: "No limits reported"})
+      |> Map.put_new(:error, nil)
+      |> Map.merge(Map.take(login, [:harness, :profile, :domain, :account, :machine]))
+      |> Map.put(:signed_in, Logins.places(login, all))
+    end)
   end
 
-  def profiles(_sent, _runs, _instance), do: []
+  @doc "The one of `profiles/4` that a thread `runs` on, as a list."
+  @spec own([map()], map()) :: [map()]
+  def own(profiles, runs),
+    do: Enum.filter(profiles, &(pair(&1) == {runs[:harness], runs[:profile]}))
+
+  defp pair(login), do: {login.harness, login.profile}
 end

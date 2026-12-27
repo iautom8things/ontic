@@ -547,6 +547,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       usage: false,
       activity: nil,
       limits: nil,
+      logins: [],
       profiles: [],
       quota: nil,
       selected_profile: nil,
@@ -818,12 +819,22 @@ defmodule OnticWeb.ThreadLive.Remote do
     put(socket, worker: worker)
   end
 
-  # The ring, the panel and the toolbar's strip draw the login the thread
-  # runs on there, or none: this machine's numbers are another account's.
+  # The toolbar's strip and the panel draw that machine's logins, the thread's
+  # first. The ring and the gauge draw the thread's alone, or none: this
+  # machine's numbers are another account's.
   defp put_limits(%{assigns: %{remote: remote}} = socket) do
-    profiles = RemoteUsage.profiles(remote.limits, remote.thread.runs, remote.instance)
-    link_strip(socket, OnticWeb.Inspector.ring_profiles(profiles))
-    put(socket, profiles: profiles, quota: quota(profiles, remote.thread.runs))
+    %{instance: instance, thread: %{runs: runs}} = remote
+    wall = OnticWeb.DomainFocus.wall(socket.assigns.domain_focus)
+    logins = RemoteUsage.profiles(remote.limits, runs, instance, wall)
+    own = RemoteUsage.own(logins, runs)
+
+    link_strip(socket, %{
+      machine: instance,
+      profiles: OnticWeb.Inspector.ring_profiles(logins),
+      active: {runs[:harness], runs[:profile]}
+    })
+
+    put(socket, logins: logins, profiles: own, quota: quota(own, runs))
   end
 
   # The composer's gauge, by the numbers of the login the thread runs on there.
@@ -832,10 +843,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp quota(_none, _runs), do: nil
 
-  defp link_strip(socket, profiles) do
+  defp link_strip(socket, linked) do
     if connected?(socket) do
       for id <- ["toolbar-rings", "more-rings"],
-          do: Phoenix.LiveView.send_update(OnticWeb.UsageStrip, id: id, linked: profiles)
+          do: Phoenix.LiveView.send_update(OnticWeb.UsageStrip, id: id, linked: linked)
     end
   end
 
@@ -892,7 +903,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   # The stream brings the new place with the thread.
   def handle_info(:place_done, socket), do: {:noreply, put(socket, place: false)}
 
-  def handle_info({:domain_focus_changed, _focus}, socket), do: {:noreply, refresh_worker(socket)}
+  def handle_info({:domain_focus_changed, _focus}, socket),
+    do: {:noreply, socket |> refresh_worker() |> put_limits()}
 
   def handle_info(:fleet_refreshed, %{assigns: %{remote: remote}} = socket) do
     peer = Store.get(remote.instance)
@@ -2443,7 +2455,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           </div>
           <OnticWeb.Inspector.usage
             now={@usage_now}
-            profiles={@remote.profiles}
+            profiles={@remote.logins}
             selected={@remote.selected_profile}
             reveal={@remote.usage_reveal}
           />

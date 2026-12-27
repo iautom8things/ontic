@@ -1,54 +1,133 @@
 defmodule OnticWeb.UsageStrip do
   @moduledoc """
-  The shell pushes one focused usage reading to both navigation layouts.
-  While a linked machine's thread is open, `linked` holds that thread's
-  login there (or nothing) and stands in for this machine's rings.
+  The usage rings in the toolbar and in More (ontic.web.shell.req.ring_machine).
+
+  The shell pushes this machine's focused readings (`profiles`). In the toolbar
+  the rail says whose rings to draw: `machine` is a linked machine's name, of the
+  open thread or picked in the strip, with its logins in `theirs`, or nil for this
+  one. An open linked thread pushes the same logins with its own first (`linked`).
+  The two are kept apart, so neither undoes the other. While linked machines exist
+  (`cap?`) a cap names the machine above the rings, and `away` says in its tooltip
+  when one out of reach was last heard. A linked machine with no rings shows no Usage
+  icon, since that opens this machine's page.
   """
   use OnticWeb, :live_component
 
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, profiles: [], linked: nil)}
+  def mount(socket),
+    do:
+      {:ok,
+       assign(socket,
+         profiles: [],
+         active: nil,
+         linked: nil,
+         machine: nil,
+         theirs: [],
+         away: nil,
+         cap?: false
+       )}
 
   @impl Phoenix.LiveComponent
-  def render(assigns) do
-    assigns = assigns |> Map.put_new(:active, nil) |> Map.put_new(:linked, nil) |> linked()
+  def render(%{placement: :more} = assigns) do
+    # More's rings open this machine's Usage page, so it shows none of theirs.
+    assigns = assign(assigns, :rings, if(assigns.linked, do: [], else: assigns.profiles))
 
     ~H"""
     <div
       id={@id}
       class={[
-        @placement != :more && "mt-auto flex min-h-0 w-full flex-col items-center",
-        @placement != :more && @profiles != [] &&
-          "max-h-84 gap-1 overflow-y-auto overscroll-contain border-y border-line py-1.5 scrollbar-hidden",
-        @placement == :more && "flex min-w-0 shrink-0 overflow-x-auto overscroll-contain px-2",
-        @placement == :more && @profiles != [] && "pb-2"
+        "flex min-w-0 shrink-0 overflow-x-auto overscroll-contain px-2",
+        @rings != [] && "pb-2"
       ]}
     >
-      <.icon_button
-        :if={@placement != :more && @profiles == []}
-        id="toolbar-usage"
-        label="Usage"
-        title="Usage"
-        icon={OnticWeb.Nav.place(:usage).icon}
-        navigate="/usage"
-        tone={if @current, do: :primary, else: :quiet}
-      />
-      <OnticWeb.Inspector.rings
-        profiles={@profiles}
-        placement={@placement}
-        active={if @placement == :thread, do: @active}
-      />
+      <OnticWeb.Inspector.rings profiles={@rings} placement={:more} />
     </div>
     """
   end
 
-  defp linked(%{linked: nil} = assigns), do: assigns
+  def render(assigns) do
+    {rings, opens, active} = whose(assigns)
+    assigns = assign(assigns, rings: rings, opens: opens, lit: active)
 
-  # More's rings open this machine's Usage page, so it shows none of theirs.
-  defp linked(%{placement: :more} = assigns), do: assign(assigns, profiles: [])
+    ~H"""
+    <div class="mt-auto flex min-h-0 w-full flex-col items-center gap-1">
+      <.cap
+        :if={@cap?}
+        name={@machine || Ontic.Instances.name()}
+        count={length(@rings)}
+        away={@machine && @away}
+      />
+      <div
+        id={@id}
+        class={[
+          "flex min-h-0 w-full flex-col items-center",
+          @rings != [] &&
+            "max-h-84 gap-1 overflow-y-auto overscroll-contain border-y border-line py-1.5 scrollbar-hidden"
+        ]}
+      >
+        <.icon_button
+          :if={@rings == [] and is_nil(@machine)}
+          id="toolbar-usage"
+          label="Usage"
+          title="Usage"
+          icon={OnticWeb.Nav.place(:usage).icon}
+          navigate="/usage"
+          tone={if @current, do: :primary, else: :quiet}
+        />
+        <OnticWeb.Inspector.rings
+          profiles={@rings}
+          placement={@opens}
+          active={@lit}
+        />
+      </div>
+    </div>
+    """
+  end
 
-  defp linked(%{linked: profiles} = assigns) do
-    active = for p <- profiles, do: {p.harness, p.profile}
-    assign(assigns, profiles: profiles, placement: :thread, active: List.first(active))
+  # The rings, what a tap on one opens, and the login the open thread runs on.
+  defp whose(%{machine: nil, placement: :thread} = assigns),
+    do: {assigns.profiles, :thread, assigns.active}
+
+  defp whose(%{machine: nil} = assigns), do: {assigns.profiles, assigns.placement, nil}
+
+  defp whose(%{machine: machine, linked: %{machine: machine} = linked}),
+    do: {linked.profiles, :thread, linked.active}
+
+  defp whose(assigns), do: {assigns.theirs, :linked, nil}
+
+  attr :name, :string, required: true
+  attr :count, :integer, required: true
+  attr :away, :string, default: nil
+
+  # The exact name, on as many lines as it needs, and how many rings are drawn.
+  defp cap(assigns) do
+    logins =
+      case assigns.count do
+        0 -> nil
+        1 -> "1 login"
+        count -> "#{count} logins"
+      end
+
+    words = Enum.reject([assigns.name, logins, assigns.away], &is_nil/1)
+    assigns = assign(assigns, logins: logins, title: Enum.join(words, ", "))
+
+    ~H"""
+    <div
+      id="toolbar-machine"
+      role="group"
+      title={@title}
+      aria-label={@title}
+      data-machine-cap={@name}
+      class="w-13.5 shrink-0 rounded-sm bg-well px-0.5 py-1 text-center inset-ring inset-ring-line-strong text-caption text-ink-2"
+    >
+      <span class="block font-mono text-code leading-tight wrap-anywhere">{@name}</span>
+      <span
+        :if={@logins}
+        class="block text-code leading-tight whitespace-nowrap text-graphite tabular-nums"
+      >
+        {@logins}
+      </span>
+    </div>
+    """
   end
 end

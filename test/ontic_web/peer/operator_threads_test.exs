@@ -875,9 +875,9 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     runs = %{harness: harness, profile: profile}
 
     assert [%{machine: "annex", windows: [%{used: 33}]}] =
-             RemoteUsage.profiles(json, runs, "annex")
+             RemoteUsage.profiles(json, runs, "annex", :all)
 
-    assert RemoteUsage.profiles(json, %{runs | profile: "else"}, "annex") == []
+    assert RemoteUsage.profiles(json, %{runs | profile: "else"}, "annex", :all) == []
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"

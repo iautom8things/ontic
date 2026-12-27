@@ -621,12 +621,13 @@ defmodule OnticWeb.Components.Marks do
 
   @doc """
   The same rack and monospace nameplate identify local and peer machines.
-  `variant={:text}` drops the ink fill and the glyph for a line that repeats down a list,
-  such as a thread row's, where a column of ink plates would outweigh the names.
+  `variant={:pill}` is the quiet label for a line that repeats down a list, such as a
+  thread row's, where a column of ink plates would outweigh the names. A name too long
+  for its line is cut at the end and reads whole in the tooltip.
   """
   attr :name, :string, required: true
   attr :id, :string, default: nil
-  attr :variant, :atom, default: :plate, values: [:plate, :text]
+  attr :variant, :atom, default: :plate, values: [:plate, :pill]
   attr :class, :any, default: nil
 
   def instance_tag(assigns) do
@@ -636,15 +637,18 @@ defmodule OnticWeb.Components.Marks do
       data-instance={@name}
       title={@name}
       class={[
-        "inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-caption",
+        "inline-flex min-w-0 items-center gap-1 font-mono text-caption",
         if(@variant == :plate,
-          do: "rounded-sm bg-ink px-1.5 py-0.5 font-medium text-canvas",
-          else: "text-ink-2"
+          do: "max-w-full rounded-sm bg-ink px-1.5 py-0.5 font-medium text-canvas",
+          else: "max-w-full rounded-full bg-well px-1.5 text-ink-2 inset-ring inset-ring-line-strong"
         ),
         @class
       ]}
     >
-      <.icon :if={@variant == :plate} name="hero-server-stack-micro" class="size-3.5 shrink-0" />
+      <.icon
+        name="hero-server-stack-micro"
+        class={["shrink-0", if(@variant == :plate, do: "size-3.5", else: "size-3 text-icon")]}
+      />
       <span class="truncate">{@name}</span>
     </span>
     """
