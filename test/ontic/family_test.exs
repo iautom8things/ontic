@@ -15,7 +15,9 @@ defmodule Ontic.FamilyTest do
   defp soon(fun), do: eventually(fun, 20_000)
 
   setup do
-    put_env(Open, every: 50, tell_after: to_timeout(minute: 30))
+    # Stop ends a helper's watcher. One that is ended while it reads the database takes
+    # this test's only connection with it, so here none looks on a timer.
+    put_env(Open, every: to_timeout(minute: 30), tell_after: to_timeout(minute: 30))
     put_env(Ontic.Watches, ready: true)
     dir = Ontic.TestTmp.dir!("family")
     put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, dir))
