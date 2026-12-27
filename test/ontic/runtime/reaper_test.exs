@@ -32,6 +32,23 @@ defmodule Ontic.Runtime.ReaperTest do
     assert Reaper.select(procs, %{scan | group: nil}) == [10, 11, 12, 13]
   end
 
+  @tag spec: "ontic.runtime.session.req.leftovers_dry_run"
+  test "idle skips the port processes of an Erlang tool server, and cleanup still finds them" do
+    procs = %{
+      10 => %{ppid: 1, pgid: 10, command: "agy"},
+      11 => %{ppid: 10, pgid: 10, command: "beam.smp"},
+      12 => %{ppid: 11, pgid: 12, command: "erl_child_setup"},
+      13 => %{ppid: 12, pgid: 13, command: "/opt/erts/bin/inet_gethost"},
+      14 => %{ppid: 13, pgid: 13, command: "/opt/erts/bin/inet_gethost"},
+      15 => %{ppid: 12, pgid: 15, command: "npm"}
+    }
+
+    scan = %{group: 10, self_pid: 3, session_id: "s", envs: %{10 => "s"}, by_cwd: MapSet.new()}
+
+    assert Reaper.select(procs, scan) == [15]
+    assert Reaper.select(procs, %{scan | group: nil}) == [10, 11, 12, 13, 14, 15]
+  end
+
   @tag spec: "ontic.runtime.session.req.end_cleanup"
   test "lsof output with noise keeps only the pid and cwd pairs it can read" do
     # macOS lsof puts an fcwd line between each p line and its n line.
