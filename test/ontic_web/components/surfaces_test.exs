@@ -519,6 +519,24 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert "basis-80" in classes(html, "#one-head > div:first-child")
     assert "ml-auto" in classes(html, "#one-controls")
 
+    # The lamp takes a line of its own before the title gets under 240 px.
+    assert "desk:flex-wrap" in classes(html, "#one-head > div:first-child > div")
+    assert "desk:basis-60" in classes(html, "#one-head > div:first-child > div > div")
+
+    wide =
+      doc(~H"""
+      <Surfaces.object_card id="wide" wide_lamp>
+        <:title>Write your questions</:title>
+        <:lamp>annex</:lamp>
+        <:actions id="wide-open" type="button">Open on annex</:actions>
+      </Surfaces.object_card>
+      """)
+
+    # A machine's name in the lamp sends even one button to the row below, on the desk.
+    assert "desk:basis-full" in classes(wide, "#wide-head > div:first-child")
+    assert "desk:basis-full" in classes(wide, "#wide-controls")
+    refute "desk:basis-full" in classes(html, "#one-controls")
+
     # With a body the actions sit under it, still small.
     assert has?(html, "#two[data-rows='2'] #two-body #two-controls #two-ok")
     refute has?(html, "#two-head #two-controls")

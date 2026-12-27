@@ -2809,8 +2809,9 @@ defmodule OnticWeb.Components.Surfaces do
 
   With no body and no field the card is one row: the actions end the
   head, and take a row of their own when the title would get less than
-  320 px beside them. On the phone they always take their own row and
-  share its width. A one-row card has nothing to disclose, so a fold
+  320 px beside them, or when its lamp is wide (`wide_lamp`). The lamp drops below the title when the title would
+  get less than 240 px beside it. On the phone the actions always take their
+  own row and share its width. A one-row card has nothing to disclose, so a fold
   toggle in its title draws no chevron.
   """
   attr :id, :string, required: true
@@ -2818,6 +2819,10 @@ defmodule OnticWeb.Components.Surfaces do
   attr :raised, :boolean,
     default: false,
     doc: "it waits on their call: a stronger edge and a shadow"
+
+  attr :wide_lamp, :boolean,
+    default: false,
+    doc: "its lamp names a machine too, so on the desk even one button takes a row of its own"
 
   attr :class, :any, default: nil
   attr :rest, :global
@@ -2860,11 +2865,12 @@ defmodule OnticWeb.Components.Surfaces do
       >
         <div class={[
           "flex min-w-0 grow items-start gap-2 desk:items-center",
-          if(!@banded? and length(@buttons) > 1, do: "basis-full", else: "basis-80")
+          if(!@banded? and length(@buttons) > 1, do: "basis-full", else: "basis-80"),
+          @wide_lamp && !@banded? && "desk:basis-full"
         ]}>
           <span :if={@mark != []} class="flex shrink-0 max-desk:pt-0.5">{render_slot(@mark)}</span>
-          <div class="flex min-w-0 flex-1 flex-col items-start gap-1 desk:flex-row desk:items-center desk:gap-2">
-            <div class="w-full min-w-0 desk:flex-1">{render_slot(@title)}</div>
+          <div class="flex min-w-0 flex-1 flex-col items-start gap-1 desk:flex-row desk:flex-wrap desk:items-center desk:gap-x-2">
+            <div class="w-full min-w-0 desk:grow desk:basis-60">{render_slot(@title)}</div>
             <span
               :if={@lamp != []}
               class="flex max-w-full flex-wrap items-center gap-2 desk:shrink-0 desk:flex-nowrap"
@@ -2879,7 +2885,8 @@ defmodule OnticWeb.Components.Surfaces do
           buttons={@buttons}
           class={[
             "ml-auto max-desk:basis-full",
-            length(@buttons) > 1 && "basis-full justify-end pt-1"
+            length(@buttons) > 1 && "basis-full justify-end pt-1",
+            @wide_lamp && "desk:basis-full desk:pt-1"
           ]}
         />
       </div>
