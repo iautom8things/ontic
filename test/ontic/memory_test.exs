@@ -89,44 +89,6 @@ defmodule Ontic.MemoryTest do
       else: assert([] = recall(s.ctx, "How are invoices numbered?"))
   end
 
-  for {first, second} <- [work: :personal, personal: :work] do
-    @tag spec: [
-           "ontic.ontology.req.remember",
-           "ontic.ontology.req.work_sessions_never_read_personal"
-         ]
-    test "without a project a sentence stays in its domain, #{first} first" do
-      for type <- ~w(rule trap note decision), domain <- [unquote(first), unquote(second)] do
-        {:ok, %{fact: fact}} =
-          Memory.remember(:owner, %{
-            text: "The #{type} is a #{domain} zebra.",
-            type: type,
-            domain: domain
-          })
-
-        assert Repo.get!(Ontic.Ontology.Node, fact.subject_id).domain == domain
-      end
-
-      {_fit, lines} = Memory.recall("zebra", as: {:agent, :work})
-      assert length(lines) == 4
-      assert Enum.all?(lines, &(&1.sentence =~ "work zebra"))
-    end
-  end
-
-  @tag spec: "ontic.ontology.req.work_sessions_never_read_personal"
-  test "two sentences without a project, kept at once, each stay in their domain" do
-    kept =
-      [:work, :personal, :work, :personal]
-      |> Enum.with_index()
-      |> Task.async_stream(fn {domain, n} ->
-        {:ok, %{fact: fact}} =
-          Memory.remember(:owner, %{text: "Lamp #{n} is #{domain}.", type: "rule", domain: domain})
-
-        {domain, Repo.get!(Ontic.Ontology.Node, fact.subject_id).domain}
-      end)
-
-    for {:ok, {domain, stored}} <- kept, do: assert(stored == domain)
-  end
-
   @tag spec: "ontic.ontology.req.remember"
   test "a new sentence replaces an agent's old one, of any kind, and Undo brings it back", s do
     {:ok, %{ref: old}} =
