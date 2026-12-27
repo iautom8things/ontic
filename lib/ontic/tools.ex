@@ -36,7 +36,7 @@ defmodule Ontic.Tools do
 
   Families: memory, ontology, status, projects and agents, look, bw, conversations,
   outbox, archive, candidates, sources, workers, watches, pr, helpers, flows,
-  messages, logs, thread and media.
+  swarm, messages, logs, thread and media.
   """
   alias Ontic.Agents.Version
   alias Ontic.Ledger
@@ -84,7 +84,8 @@ defmodule Ontic.Tools do
     Ontic.Tools.Decisions,
     Ontic.Tools.Commitments,
     Ontic.Tools.Routines,
-    Ontic.Tools.Flows
+    Ontic.Tools.Flows,
+    Ontic.Tools.Swarm
   ]
 
   @always ["look.tokens", "remember", "recall"]
@@ -104,10 +105,16 @@ defmodule Ontic.Tools do
   @no_remember [:eval, :side_chat, :extractor]
 
   # A tool granted with another: media.generate_image shows its image the
-  # way thread.show_image does, so whatever may show images may make them.
+  # way thread.show_image does, so whatever may show images may make them. A
+  # swarm is workers who write to each other, so it has no switch of its own.
   @companions %{
     "media.generate_image" => "thread.show_image",
-    "workers.read" => "workers.status"
+    "workers.read" => "workers.status",
+    "swarm.start" => "workers.start",
+    "swarm.finish" => "workers.start",
+    "swarm.stop" => "workers.start",
+    "swarm.post" => "messages.send",
+    "swarm.read" => "messages.send"
   }
 
   @doc "The tools that start another agent and follow it. Every agent has them until they are switched off."
@@ -178,6 +185,7 @@ defmodule Ontic.Tools do
   defp specs(Ontic.Tools.Commitments), do: Ontic.Tools.Commitments.tools()
   defp specs(Ontic.Tools.Routines), do: Ontic.Tools.Routines.tools()
   defp specs(Ontic.Tools.Flows), do: Ontic.Tools.Flows.tools()
+  defp specs(Ontic.Tools.Swarm), do: Ontic.Tools.Swarm.tools()
   defp specs(extra), do: extra.tools()
 
   defp run(Ontic.Tools.Memory, name, args, ctx), do: Ontic.Tools.Memory.call(name, args, ctx)
@@ -219,6 +227,7 @@ defmodule Ontic.Tools do
 
   defp run(Ontic.Tools.Routines, name, args, ctx), do: Ontic.Tools.Routines.call(name, args, ctx)
   defp run(Ontic.Tools.Flows, name, args, ctx), do: Ontic.Tools.Flows.call(name, args, ctx)
+  defp run(Ontic.Tools.Swarm, name, args, ctx), do: Ontic.Tools.Swarm.call(name, args, ctx)
 
   defp run(extra, name, args, ctx), do: extra.call(name, args, ctx)
 

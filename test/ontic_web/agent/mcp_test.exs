@@ -204,7 +204,8 @@ defmodule OnticWeb.Agent.McpTest do
     # What it was granted, and what every agent has.
     assert Enum.sort(tool_names(b)) ==
              Enum.sort(
-               ~w(look.tokens ontology.get ontology.search recall remember status.waiting) ++
+               ~w(look.tokens ontology.get ontology.search recall remember status.waiting
+                  swarm.finish swarm.post swarm.read swarm.start swarm.stop) ++
                  Ontic.Tools.starts()
              )
 

@@ -57,6 +57,7 @@ surface:
   - lib/ontic/tools/shared.ex
   - lib/ontic/tools/helpers.ex
   - lib/ontic/tools/flows.ex
+  - lib/ontic/tools/swarm.ex
   - lib/ontic/tools/messages.ex
   - lib/ontic_web/agent_router.ex
   - lib/ontic_web/agent/mcp_controller.ex
@@ -110,6 +111,9 @@ decisions:
 - id: ontic.tools.flows
   priority: must
   statement: "`flows.start`, `flows.status`, and `flows.cancel` (`Ontic.Tools.Flows`) expose durable Oban-backed multi-stage flows over `/mcp`. Every agent holds them (ontic.helpers.any_agent), and eval and side-chat sessions omit them. `flows.start` validates `title`, `mode` (`sequential`, `parallel`, or `fan_out_join`), and 1 to 40 `steps`, binds `parent_thread_id`, `parent_session_id`, `project_id`, and `domain` from caller context, and returns `run_id` and initial step summaries. `flows.status` returns live status, stage progress, and secret-screened step summaries for a given `run_id` or lists active runs scoped to the caller's thread or project, enforcing domain visibility so work sessions never see personal runs. `flows.cancel` cancels a visible active run cleanly."
+- id: ontic.tools.swarm
+  priority: must
+  statement: "`swarm.start`, `swarm.post`, `swarm.read`, `swarm.finish` and `swarm.stop` (`Ontic.Tools.Swarm`) are the same five tools on every harness. They read their arguments and call `Ontic.Swarms`, which holds every rule. `swarm.start` takes a goal and members, each with a handle, a task or a ticket_ref, and the role author (the default) or reviewer. Without a goal it adds the members to the swarm that the caller runs. Whom a post wakes is the argument `wake` and is never read from the text. A `wake` that is not a list of handles is refused and not dropped, because a post that names nobody wakes the thread that started the swarm. `swarm.read` answers the goal, the members with their state and one line for each post, or the whole text of one post by its number. Without `swarm` a call means the caller's own swarm. Whoever holds `workers.start` holds start, finish and stop, and whoever holds `messages.send` holds post and read, so they have no switch of their own. Their descriptions and schemas together stay under 800 tokens."
 - id: ontic.tools.thread_lifecycle
   priority: must
   statement: "Both bare thread ids and ids after `thread:` must be hyphenated UUIDs. A 16-byte key cannot mutate the thread with the matching raw id. A non-helper with thread.* can settle, unsettle, rename, archive and unarchive a local thread in its project, or its own standalone thread. Ontic checks the project before locking, locks both profiles before the thread row and rechecks the project and profile on the locked row. If the profile changed while waiting, Ontic releases the locks and retries once. An unchanged title keeps its source and creates no ledger change. The caller needs current access to both its original session domain and the thread domain. Personal profiles can manage Work threads. Rename rejects Unicode line breaks and NUL before trimming, including at either end. It screens the entire trimmed line before locking and saves it in full. Thread labels show the first 120 code points. Rename also screens the previous title before locking and redacts it in the audit record if the scan fails, flags it or the locked title differs. Settle preserves the session and its first settlement time. Same-project agents can archive project threads without being blocked by `unowned_session?`, while out-of-project callers and open side chats are still refused. `thread.archive` also takes the ref of a worker the calling agent started: it stops that worker (ontic.workers.stop) and answers the ref, title and archived. The caller needs the same access as for a thread, checked again under the workers lock, so a ref it did not start, one in a domain it cannot reach, or any ref from a revoked Personal session answers \"No thread in your project has that id.\" Archive ends the live session as finished and revokes its bearer in the same transaction, even when shutdown times out. Each mutation records old and new values and the calling agent, session and turn in the ledger. Archive serializes its commit with chat turn changes and releases the turn lock before waiting for shutdown. After commit the thread announces presence once and notifies open pages once, even if session shutdown outlasts the archive wait."
@@ -840,6 +844,7 @@ decisions:
 ```spec-verification
 - kind: tagged_tests
   covers:
+    - ontic.tools.swarm
     - ontic.tools.thread_lifecycle
     - ontic.tools.propose_project
     - ontic.tools.entity_paths
