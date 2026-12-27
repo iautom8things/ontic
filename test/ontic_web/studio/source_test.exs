@@ -87,7 +87,7 @@ defmodule OnticWeb.Studio.SourceTest do
     trial
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "the last start at a place counts, and a bad end of its own is a failure", ctx do
     trial!(ctx, :today, ending: :not_its_fault, end_reason: "quota")
     trial!(ctx, :today, [attempt: 2], true)
@@ -103,7 +103,7 @@ defmodule OnticWeb.Studio.SourceTest do
     assert %{"today" => {1, 2}, "new" => {0, 1}} = hd(Source.experiments()).counts
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "a verdict brings its own counts to the list", ctx do
     Repo.insert!(%Verdict{
       experiment_id: ctx.experiment.id,
@@ -119,7 +119,7 @@ defmodule OnticWeb.Studio.SourceTest do
              Source.experiments()
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "a pair reads its kept steps, files and texts, and the matrix follows new runs", ctx do
     trial!(ctx, :today, [], false)
     {:ok, view, _html} = live(ctx.conn, ~p"/evals/#{ctx.experiment.id}")
@@ -142,7 +142,7 @@ defmodule OnticWeb.Studio.SourceTest do
     refute has_element?(view, "#files-new", "files/notes.md")
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "an id that is none leads back to the list", %{conn: conn} do
     assert {:error, {:live_redirect, %{to: "/evals"}}} = live(conn, ~p"/evals/nothing")
   end

@@ -63,10 +63,6 @@ surface:
   - lib/ontic/evals/tool_set.ex
   - lib/ontic/jobs/eval_run.ex
   - lib/ontic_web/live/project_live/acceptance.ex
-  - lib/ontic_web/live/studio_live.ex
-  - lib/ontic_web/components/studio_components.ex
-  - lib/ontic_web/studio.ex
-  - lib/ontic_web/studio/source.ex
 decisions:
   - ontic.decision.facts_with_sources
   - ontic.decision.one_launch_path
@@ -144,9 +140,6 @@ decisions:
 - id: ontic.evals.task_file
   priority: must
   statement: "An eval task is one Markdown file, and a suite is a folder of them. The file holds a title, the prompt and exactly one main check. It can also hold the two texts to compare, the files of the task, checks that say the situation came up, forbidden acts, what a trial needs, its role and the verdict a known case must get. A check looks at the last reply, a file, a tool call or a command's exit. Reading a file runs nothing. An unknown heading, check, role, need or verdict is an error that names the file, and so is a path outside the task's folder."
-- id: ontic.evals.studio
-  priority: must
-  statement: "/evals lists the owner's experiments and no other page links to it. The two questions, in your setup and clean room, stand in lists of their own and never in one table, and a question with nothing to show has no tab. An experiment shows its verdict in one of the six words, the counts of both sides and the range the real effect likely lies in, then each run as a mark by side and pair. A switch shows either the score or how the runs ended, never both in one mark. A trial that ended through no fault of its own shows as a place that waits, and the last start at a place counts. The open experiment follows its trials as they end. A pair opens at its own address with both runs' steps, texts, calls and files beside each other, says where their steps first differ, and shows no times when the two ran on different machines."
 ```
 
 ```spec-scenarios
@@ -630,6 +623,5 @@ decisions:
     - ontic.evals.drafting_check
     - ontic.evals.chief_rerun
     - ontic.evals.grading_verdict
-    - ontic.evals.studio
     - ontic.evals.task_file
 ```

@@ -13,14 +13,14 @@ defmodule OnticWeb.StudioLiveTest do
     :ok
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "with no experiment it says where one starts", %{conn: conn} do
     Ontic.TestEnv.put(:studio_source, OnticWeb.Studio.Source)
     {:ok, view, _html} = live(conn, ~p"/evals")
     assert has_element?(view, "#studio-empty")
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "the two questions never share a list", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/evals")
     assert has_element?(view, "#experiment-asks-first")
@@ -31,7 +31,7 @@ defmodule OnticWeb.StudioLiveTest do
     refute has_element?(view, "#experiment-asks-first")
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "a result says what could still hide, and its marks show score or ending", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/evals/greeting")
     assert has_element?(view, "#studio-result [data-verdict]", "No difference seen")
@@ -43,7 +43,7 @@ defmodule OnticWeb.StudioLiveTest do
     assert has_element?(view, "#matrix-first-5[aria-label*='Hung']")
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "a pair shows where its runs part, and only the text that differs", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/evals/asks-first/first/2")
     assert has_element?(view, "#pair-timeline-parts")
@@ -53,7 +53,7 @@ defmodule OnticWeb.StudioLiveTest do
     assert has_element?(view, "[data-layer=house]", "Same")
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "times of two machines are left out", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/evals/repo-tasks/flaky/5?left=claude&right=grok")
     refute has_element?(view, "#run-claude", "Time")
@@ -62,19 +62,19 @@ defmodule OnticWeb.StudioLiveTest do
     assert has_element?(view, "#run-claude", "Time")
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "a judge is only offered where one spoke", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/evals/greeting/first/1")
     refute has_element?(view, "#pair-view-judges")
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "a pair that does not exist leads back to its experiment", %{conn: conn} do
     assert {:error, {:live_redirect, %{to: "/evals/greeting"}}} =
              live(conn, ~p"/evals/greeting/first/99")
   end
 
-  @tag spec: "ontic.evals.studio"
+  @tag spec: "ontic.studio.results"
   test "a change is written, planned and started, and each step says what it takes", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/evals/new?agent=helper")
     refute has_element?(view, "#studio-next")
