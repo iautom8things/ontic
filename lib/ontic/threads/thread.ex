@@ -18,7 +18,8 @@ defmodule Ontic.Threads.Thread do
 
   `folder` is the plain folder a thread was moved to, never beside a
   `worktree`, and `carry_from_id` the session whose conversation the move
-  takes along (`Ontic.Threads.Place`). Neither is cast.
+  takes along (`Ontic.Threads.Place`). `away` says where a thread moved to another
+  machine goes on (`Ontic.Threads.Away`). None is cast.
 
   `settled_at` marks a thread the owner is done with for now, and
   `snoozed_until` one they put away until a time (`Ontic.Threads.settle/1`,
@@ -62,6 +63,7 @@ defmodule Ontic.Threads.Thread do
     field :worktree_repo, :string
     field :folder, :string
     field :carry_from_id, Ecto.UUID
+    field :away, :map
     field :settled_at, :utc_datetime_usec
     field :snoozed_until, :utc_datetime_usec
     field :pinned_at, :utc_datetime_usec

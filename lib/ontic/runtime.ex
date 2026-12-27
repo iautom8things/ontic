@@ -1717,8 +1717,7 @@ defmodule Ontic.Runtime do
       [
         "## This thread moved",
         "#{Ontic.Identity.display_name()} moved this thread. The conversation so far is complete and goes on here.",
-        path != old.cwd &&
-          "You now work in #{path}. Files you know from #{old.cwd} are still there and did not move.",
+        path != old.cwd && "You now work in #{path}. " <> old_files(old),
         if(project,
           do: "The thread is now in the project #{project.name}.",
           else: "The thread is in no project."
@@ -1731,6 +1730,16 @@ defmodule Ontic.Runtime do
       |> Enum.filter(&is_binary/1)
 
     headed_context(agent, project, version, plan.domain, now, thread, lines, opts)
+  end
+
+  defp old_files(old) do
+    case Ontic.Threads.Away.from(old) do
+      nil ->
+        "Files you know from #{old.cwd} are still there and did not move."
+
+      from ->
+        "You are on another machine: #{Ontic.Instances.name()}. Files you know from #{old.cwd} are on #{from} and did not come along."
+    end
   end
 
   defp takeover_context(agent, project, version, domain, now, bound, opts) do

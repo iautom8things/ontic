@@ -16,9 +16,11 @@ defmodule OnticWeb.PlaceMenu do
   import OnticWeb.ThreadComponents, only: [switch_trigger: 0]
 
   alias Ontic.Fleet.Remote, as: Fleet
-  alias Ontic.Threads.Place
+  alias Ontic.Fleet.Store
+  alias Ontic.Jobs.ThreadAway
+  alias Ontic.Threads.{Away, Place}
   alias OnticWeb.Glyphs
-  alias OnticWeb.ThreadLive.{Act, PlaceAct, Thread}
+  alias OnticWeb.ThreadLive.{Act, Entries, PlaceAct, Thread}
 
   @button "composer-place-button"
   @uncounted "Ontic could not count the uncommitted files. They stay where they are."
@@ -56,6 +58,8 @@ defmodule OnticWeb.PlaceMenu do
   or when that worktree could not be made.
   """
   attr :line, :any, required: true, doc: "`{kind, words}` from `line/4`, or nil"
+  attr :running, :boolean, default: false
+  attr :link, :string, default: nil, doc: "the thread it went on as, on another machine"
 
   def status(assigns) do
     ~H"""
@@ -66,15 +70,35 @@ defmodule OnticWeb.PlaceMenu do
       class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-meta text-ink-2"
     >
       <span class="min-w-0 wrap-anywhere">{elem(@line, 1)}</span>
-      <.button
-        :if={elem(@line, 0) == :after_turn}
-        id="place-stop-now"
-        type="button"
-        size="sm"
-        phx-click="stop"
+      <.link
+        :if={@link}
+        id="place-gone"
+        navigate={@link}
+        class="font-semibold text-ink underline-offset-4 hover:underline max-desk:min-h-(--o-hit)"
       >
-        Stop now
-      </.button>
+        Open it there
+      </.link>
+      <span :if={elem(@line, 0) in [:after_turn, :leaves, :failed_away]} class="flex gap-2">
+        <.button
+          :if={elem(@line, 0) in [:leaves, :failed_away]}
+          id="place-stay"
+          type="button"
+          size="sm"
+          intent={:tertiary}
+          phx-click="place_stay"
+        >
+          {if elem(@line, 0) == :leaves, do: "Stay here", else: "Dismiss"}
+        </.button>
+        <.button
+          :if={elem(@line, 0) == :after_turn or (elem(@line, 0) == :leaves and @running)}
+          id="place-stop-now"
+          type="button"
+          size="sm"
+          phx-click="stop"
+        >
+          Stop now
+        </.button>
+      </span>
     </p>
     """
   end
@@ -84,6 +108,17 @@ defmodule OnticWeb.PlaceMenu do
   being made, it could not be made, or the move waits for the turn that runs.
   """
   @spec line(map(), map() | nil, String.t() | nil, boolean()) :: {atom(), String.t()} | nil
+  def line(%{away: %{"state" => "waiting"} = away}, _session, _project, running),
+    do: {:leaves, "Moves to #{there(away)}#{if running, do: " after this turn"}."}
+
+  def line(%{away: %{"state" => "moving"} = away}, _session, _project, _running),
+    do: {:leaving, "Moving to #{there(away)}."}
+
+  def line(%{away: %{"state" => "failed"} = away}, _session, _project, _running),
+    do:
+      {:failed_away,
+       "The thread stays here, it did not move to #{away["instance"]}. #{away["words"]}"}
+
   def line(%{worktree_state: :pending, carry_from_id: id}, _session, project, _running)
       when is_binary(id),
       do: {:making, "Making a worktree in #{project}. The thread moves there when it is ready."}
@@ -97,7 +132,23 @@ defmodule OnticWeb.PlaceMenu do
       do: {:after_turn, "Moves to #{where(project, Place.path(record))} after this turn."}
   end
 
+  def line(%{away: %{"state" => "gone"} = away}, _session, _project, _running),
+    do: {:gone, "This thread went on as a thread in #{there(away)}."}
+
   def line(_record, _session, _project, _running), do: nil
+
+  defp there(%{"project" => project, "instance" => instance}),
+    do: "#{project || "no project"} on #{instance}"
+
+  @doc "The page of the thread that `record`, as this machine or the link has it, went on as, or nil."
+  @spec gone_path(map() | nil) :: String.t() | nil
+  def gone_path(%{away: %{"state" => "gone", "instance" => instance, "slug" => slug}}) do
+    if instance == Ontic.Instances.name(),
+      do: "/chat/" <> slug,
+      else: Fleet.thread_path(instance, slug)
+  end
+
+  def gone_path(_record), do: nil
 
   @doc """
   `line/4` for the page of a linked machine, as JSON. That page draws `after_turn` only
@@ -122,7 +173,7 @@ defmodule OnticWeb.PlaceMenu do
     %{
       id: id,
       type: :system,
-      text: "Moved to #{where}. #{PlaceAct.comes(record)}",
+      text: "#{Entries.moved(Away.carried_from(record))} #{where}. #{PlaceAct.comes(record)}",
       icon: "hero-folder-micro",
       at: DateTime.utc_now()
     }
@@ -134,7 +185,10 @@ defmodule OnticWeb.PlaceMenu do
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
+    # What a move that has gone on since refused is no longer true.
+    stale? = socket.assigns[:page] != nil and socket.assigns[:away] != assigns[:away]
     socket = assign(socket, assigns)
+    socket = if stale?, do: assign(socket, error: nil), else: socket
 
     if socket.assigns[:page] do
       {:ok, socket}
@@ -147,6 +201,9 @@ defmodule OnticWeb.PlaceMenu do
          target: nil,
          repo: false,
          folders: [],
+         machines: machines(socket.assigns.machine),
+         there: nil,
+         choices: [],
          pick: nil,
          notes: [],
          error: nil,
@@ -166,6 +223,26 @@ defmodule OnticWeb.PlaceMenu do
   def handle_event("folders", _params, socket),
     do: {:noreply, open_folders(socket, project(socket.assigns.place))}
 
+  def handle_event("machine", %{"name" => name}, socket) do
+    if name != socket.assigns.machine and
+         Enum.any?(socket.assigns.machines, &(&1.name == name and &1.reached?)),
+       do: {:noreply, socket |> assign(there: name, error: nil, busy: true) |> choices(name)},
+       else: {:noreply, socket}
+  end
+
+  def handle_event("away", %{"at" => at}, %{assigns: %{there: there}} = socket) do
+    choice = Enum.at(socket.assigns.choices, String.to_integer(at))
+
+    pick = %{
+      "machine" => there,
+      "project" => choice.project,
+      "name" => choice.project && choice.name,
+      "domain" => to_string(choice.domain)
+    }
+
+    {:noreply, socket |> assign(pick: pick, busy: true, error: nil) |> ask("place_left", pick)}
+  end
+
   def handle_event("folder", %{"pick" => pick}, socket) when pick in ~w(new own),
     do: {:noreply, pick(socket, %{"folder" => pick})}
 
@@ -180,12 +257,48 @@ defmodule OnticWeb.PlaceMenu do
   end
 
   def handle_event("back", _params, socket),
-    do: {:noreply, assign(socket, page: :main, error: nil, busy: false)}
+    do: {:noreply, assign(socket, page: :main, there: nil, error: nil, busy: false)}
 
-  def handle_event("move", _params, %{assigns: %{pick: %{} = pick}} = socket),
-    do: {:noreply, socket |> assign(busy: true) |> ask("place_go", pick)}
+  def handle_event("move", _params, %{assigns: %{pick: %{}}} = socket),
+    do: {:noreply, socket |> assign(busy: true) |> go()}
 
   def handle_event("move", _params, socket), do: {:noreply, socket}
+
+  defp go(%{assigns: %{pick: %{"machine" => _} = pick}} = socket),
+    do: ask(socket, "place_leave", Map.put(pick, "move", ThreadAway.id()))
+
+  defp go(%{assigns: %{pick: pick}} = socket), do: ask(socket, "place_go", pick)
+
+  # Every linked machine, the thread's own first. One out of reach says so.
+  defp machines(own) do
+    here = %{name: Ontic.Instances.name(), reached?: true}
+
+    peers =
+      for peer <- Store.list(),
+          peer.enabled,
+          do: %{name: peer.name, reached?: not Fleet.down?(peer)}
+
+    Enum.sort_by([here | peers], &(&1.name != own))
+  end
+
+  # The projects a thread can go on in there: those a new thread can start in.
+  defp choices(socket, name) do
+    if name == Ontic.Instances.name(),
+      do: answered("choices", {:ok, here()}, socket),
+      else:
+        start_async(socket, "choices", fn ->
+          with {:error, reason} <- Fleet.thread_choices(name, :all, leadless: true),
+               do: {:error, OnticWeb.ThreadLive.Remote.act_words(reason, name)}
+        end)
+  end
+
+  defp here do
+    projects =
+      for p <- Ontic.Projects.list(as: :owner),
+          do: %{project: p.slug, name: p.name, domain: p.domain}
+
+    [%{project: nil, name: nil, domain: Ontic.Threads.standalone_domain()} | projects]
+  end
 
   defp open_folders(socket, target),
     do:
@@ -240,11 +353,39 @@ defmodule OnticWeb.PlaceMenu do
       else: assign(socket, page: :folders, repo: repo?, folders: folders, busy: false)
   end
 
+  # They went back while that machine answered.
+  defp answered("choices", _answer, %{assigns: %{there: nil}} = socket), do: socket
+
+  defp answered("choices", {:ok, choices}, socket),
+    do:
+      assign(socket,
+        page: :machine,
+        choices: Enum.sort_by(choices, &(&1.project != nil)),
+        busy: false
+      )
+
+  # The move goes on from this machine, which reaches both.
+  defp answered("place_leave", {:ok, moved}, socket) do
+    %{pick: pick, instance: instance, slug: slug} = socket.assigns
+    here = Ontic.Instances.name()
+
+    {:ok, _job} =
+      ThreadAway.start(%{
+        move: moving(moved),
+        slug: slug,
+        from: instance,
+        to: if(pick["machine"] != here, do: pick["machine"]),
+        project: pick["project"]
+      })
+
+    send(self(), :place_done)
+    assign(socket, busy: false)
+  end
+
   # They went back while the files were counted.
   defp answered("place_left", _answer, %{assigns: %{busy: false}} = socket), do: socket
 
-  defp answered("place_left", {:ok, %{"notes" => []}}, socket),
-    do: ask(socket, "place_go", socket.assigns.pick)
+  defp answered("place_left", {:ok, %{"notes" => []}}, socket), do: go(socket)
 
   defp answered("place_left", {:ok, %{"notes" => notes}}, socket),
     do: assign(socket, page: :confirm, notes: notes, busy: false)
@@ -255,9 +396,18 @@ defmodule OnticWeb.PlaceMenu do
   end
 
   defp answered(_name, {:error, words}, socket) do
-    page = if socket.assigns.page == :confirm, do: :folders, else: socket.assigns.page
+    page =
+      case socket.assigns do
+        %{page: :confirm, there: nil} -> :folders
+        %{page: :confirm} -> :machine
+        %{page: page} -> page
+      end
+
     assign(socket, page: page, busy: false, error: words)
   end
+
+  defp moving(%{"record" => %{"away" => %{"move" => move}}}), do: move
+  defp moving(%{away: %{"move" => move}}), do: move
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
@@ -292,6 +442,15 @@ defmodule OnticWeb.PlaceMenu do
           <.main
             :if={@page == :main and @place != nil}
             place={@place}
+            machine={@machine}
+            machines={@machines}
+            busy={@busy}
+            target={@myself}
+          />
+          <.machine_page
+            :if={@page == :machine}
+            machine={@there}
+            choices={@choices}
             busy={@busy}
             target={@myself}
           />
@@ -329,7 +488,7 @@ defmodule OnticWeb.PlaceMenu do
           id="place-note"
           class="border-t border-line px-2.5 pt-2 text-meta text-pretty text-graphite"
         >
-          {if @running, do: "Moves after this turn. "}{@place["comes"]}
+          {if @running, do: "Moves after this turn. "}{@place[if(@there, do: "away", else: "comes")]}
         </p>
       </.sheet>
     </div>
@@ -337,6 +496,8 @@ defmodule OnticWeb.PlaceMenu do
   end
 
   attr :place, :map, required: true
+  attr :machine, :string, required: true
+  attr :machines, :list, required: true
   attr :busy, :boolean, required: true
   attr :target, :any, required: true
 
@@ -381,6 +542,66 @@ defmodule OnticWeb.PlaceMenu do
       <.icon name="hero-folder-mini" class="size-4 shrink-0 text-icon" />
       <span class="min-w-0 truncate">{@place["name"]}</span>
       <.icon name="hero-chevron-right-micro" class="ml-auto size-4 shrink-0 text-icon" />
+    </.choice>
+    <.heading :if={match?([_, _ | _], @machines)}>Machine</.heading>
+    <.choice
+      :for={machine <- if(match?([_, _ | _], @machines), do: @machines, else: [])}
+      id={"place-machine-" <> machine.name}
+      checked={machine.name == @machine}
+      busy={@busy or not machine.reached?}
+      phx-click="machine"
+      phx-value-name={machine.name}
+      phx-target={@target}
+    >
+      <.icon name="hero-server-stack-mini" class="size-4 shrink-0 text-icon" />
+      <span class="min-w-0 truncate">{machine.name}</span>
+      <span :if={not machine.reached?} class="shrink-0 font-normal text-graphite">
+        Cannot be reached now
+      </span>
+      <.icon
+        :if={machine.reached? and machine.name != @machine}
+        name="hero-chevron-right-micro"
+        class="ml-auto size-4 shrink-0 text-icon"
+      />
+    </.choice>
+    """
+  end
+
+  attr :machine, :string, required: true
+  attr :choices, :list, required: true
+  attr :busy, :boolean, required: true
+  attr :target, :any, required: true
+
+  defp machine_page(assigns) do
+    ~H"""
+    <div class="flex">
+      <.button
+        id="place-back"
+        type="button"
+        intent={:tertiary}
+        size="xs"
+        phx-click="back"
+        phx-target={@target}
+      >
+        <.icon name="hero-chevron-left-mini" class="size-4" /> {@machine}
+      </.button>
+    </div>
+    <.choice
+      :for={{choice, i} <- Enum.with_index(@choices)}
+      id={"place-away-#{i}"}
+      checked={false}
+      busy={@busy}
+      phx-click="away"
+      phx-value-at={i}
+      phx-target={@target}
+    >
+      <Glyphs.kind_glyph :if={choice.project} kind={:project} class="size-4 shrink-0" />
+      <span class="min-w-0 truncate">{if choice.project, do: choice.name, else: "No project"}</span>
+      <.domain_tag
+        :if={choice.project != nil and choice.domain != nil}
+        domain={choice.domain}
+        class="shrink-0"
+      />
     </.choice>
     """
   end

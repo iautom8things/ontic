@@ -441,7 +441,7 @@ defmodule OnticWeb.ThreadLive.Act do
     do:
       Map.new(
         ~w(id title title_source description settled_at snoozed_until archived_at
-           project_id folder worktree worktree_state)a,
+           project_id folder worktree worktree_state away)a,
         &{to_string(&1), Map.get(record, &1)}
       )
 end

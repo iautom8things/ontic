@@ -2,6 +2,7 @@ defmodule OnticWeb.PlaceMenuTest do
   # The button that says where a started thread runs, and its menu
   # (ontic.web.threads.req.place_button).
   use OnticWeb.ConnCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :web_threads
 
@@ -10,7 +11,7 @@ defmodule OnticWeb.PlaceMenuTest do
   import Ontic.RuntimeCase,
     only: [await_event: 2, await_status: 2, eventually: 1, eventually: 2, say!: 3]
 
-  alias Ontic.{FakeHarness, Projects, Runtime, Threads, ToolsHelpers}
+  alias Ontic.{FakeHarness, FleetStub, Projects, Runtime, Threads, ToolsHelpers}
   alias Ontic.Threads.Place
 
   setup :register_and_log_in_owner
@@ -194,5 +195,66 @@ defmodule OnticWeb.PlaceMenuTest do
     view |> element("#place-move") |> render_click()
     assert Threads.get(thread.id).project_id == work.id
     assert Projects.get(work.id, as: :owner).lead_thread_id == thread.id
+  end
+
+  @tag spec: "ontic.web.threads.req.place_button"
+  test "another machine takes the thread, one out of reach says so, and the line says what waits",
+       %{
+         conn: conn,
+         thread: thread
+       } do
+    FleetStub.use_stub!()
+
+    choices = [
+      %{project: "payroll", name: "Payroll", domain: "work"},
+      %{project: nil, name: "Standalone", domain: "work"}
+    ]
+
+    FleetStub.online!("annex", FleetStub.snapshot(), &Req.Test.json(&1, %{"choices" => choices}))
+    FleetStub.peer!("attic")
+
+    id = start!(thread, "hello")
+    await_status(id, :idle)
+    view = page(conn, thread)
+    open(view)
+    assert has_element?(view, "#place-machine-attic[disabled]", "Cannot be reached now")
+    refute has_element?(view, "#place-machine-annex", "Cannot be reached now")
+    view |> element("#place-machine-annex") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#place-away-0", "No project")
+    view |> element("#place-away-1", "Payroll") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#place-confirm", "Payroll is Work, but this login is Personal.")
+    assert has_element?(view, "#place-note", "The whole conversation comes along.")
+    assert Threads.get(thread.id).away == nil
+    view |> element("#place-move") |> render_click()
+    refute has_element?(view, "#place-sheet")
+    assert has_element?(view, "#composer-place-line", "Moves to Payroll on annex.")
+
+    assert [%{args: %{"to" => "annex", "project" => "payroll", "from" => nil}}] =
+             all_enqueued(worker: Ontic.Jobs.ThreadAway)
+
+    view |> element("#place-stay") |> render_click()
+    refute has_element?(view, "#composer-place-line")
+    assert Threads.get(thread.id).away == nil
+
+    # Where it went on is one tap away.
+    leave = %{move: Ontic.Jobs.ThreadAway.id(), instance: "annex", project: "Payroll"}
+    {:ok, left} = Ontic.Threads.Away.leave(Threads.get(thread.id), leave)
+
+    # A second move is refused, and the refusal goes once the first one is over.
+    open(view)
+    view |> element("#place-machine-annex") |> render_click()
+    render_async(view)
+    view |> element("#place-away-1", "Payroll") |> render_click()
+    render_async(view)
+    view |> element("#place-move") |> render_click()
+    assert has_element?(view, "#place-refused", "This thread is moving to annex already.")
+    {:ok, _} = Ontic.Threads.Away.gone(left, leave.move, leave.move)
+    assert eventually(fn -> not has_element?(view, "#place-refused") end)
+
+    assert eventually(fn ->
+             has_element?(view, "#place-gone[href='/instances/annex/chat/#{leave.move}']")
+           end)
   end
 end

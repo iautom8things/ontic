@@ -258,7 +258,8 @@ defmodule Ontic.Threads do
           permission: default_permission(harness, version.permission)
         }
 
-        save(%Thread{agent_id: agent.id}, nil, picks(defaults, attrs, harness), opts)
+        base = struct(%Thread{agent_id: agent.id}, opts[:bind] || %{})
+        save(base, nil, picks(defaults, attrs, harness), opts)
 
       nil ->
         if is_nil(agent) and opts[:by] == :owner and map_size(attrs) == 0 do
@@ -1041,6 +1042,7 @@ defmodule Ontic.Threads do
         at: b.started_at,
         project: names[b.project_id],
         folder: Ontic.Threads.Place.words(b.cwd),
+        from: Ontic.Threads.Away.from(a),
         came: came
       }
     end
