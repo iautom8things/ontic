@@ -99,13 +99,8 @@ defmodule OnticWeb.PaletteComponents do
   def update_requests(socket) do
     if connected?(socket) do
       rows = socket.assigns.attention.rows
-      focus = Map.get(socket.assigns, :domain_focus, :all)
-
-      requests =
-        rows
-        |> Enum.filter(&Attention.waits?/1)
-        |> requests_in_focus(focus)
-
+      # What waits on the owner is found under every focus.
+      requests = Enum.filter(rows, &Attention.waits?/1)
       waiting? = rows != []
 
       if {requests, waiting?} != socket.private[:palette_requests] do
@@ -117,18 +112,6 @@ defmodule OnticWeb.PaletteComponents do
     else
       socket
     end
-  end
-
-  # Under a focus the other domain's requests stay out of the search too.
-  defp requests_in_focus(rows, focus) when rows == [] or focus == :all, do: rows
-
-  defp requests_in_focus(rows, focus) do
-    hidden = rows |> Enum.reject(&(&1.source == :peer)) |> DomainFocus.hidden_rows(focus)
-
-    Enum.filter(rows, fn
-      %{source: :peer, data: %{domain: domain}} -> Fleet.in_focus?(domain, focus)
-      row -> not MapSet.member?(hidden, row.id)
-    end)
   end
 
   @doc false

@@ -22,10 +22,9 @@ defmodule Ontic.Fleet.Peer do
 
   Each request carries the key in `peers/<peer>.key` under the config
   directory as its bearer and this machine's name in `x-ontic-peer`.
-  Under the Work or Personal domain focus a snapshot read asks for that
-  domain alone (`snapshot_domains/1`), and a focus change reads it again,
-  so a work host holds none of a two-domain peer's personal rows until
-  the owner switches (ontic.domains.req.peer_domains).
+  A snapshot read asks for every domain the peer allows, under any domain
+  focus, so what waits there always counts here. The pages hide the rest
+  (ontic.domains.req.peer_domains).
 
   It is the one drainer of the messages agents send between the two
   machines (`Ontic.Fleet.Outbox`, ontic.tools.remote_messages), one drain
@@ -142,11 +141,9 @@ defmodule Ontic.Fleet.Peer do
   end
 
   @doc """
-  The domains a snapshot read asks the peer for under `focus`
-  (ontic.domains.req.peer_domains): `"work"` under Work, `"personal"`
-  under Personal, and nil under All, which asks for everything. A work
-  host starts at Work, so the other machine's personal rows stay there
-  until the owner switches. A space asks for its domain's rows.
+  The domains a message search asks the peer for under `focus`:
+  `"work"` under Work, `"personal"` under Personal, and nil under All,
+  which asks for everything. A space asks for its domain's rows.
   """
   @spec snapshot_domains(OnticWeb.DomainFocus.focus()) :: String.t() | nil
   def snapshot_domains(:all), do: nil
@@ -176,7 +173,6 @@ defmodule Ontic.Fleet.Peer do
   defp init_state(opts) do
     Process.flag(:trap_exit, true)
     Phoenix.PubSub.subscribe(Ontic.PubSub, Outbox.topic())
-    Phoenix.PubSub.subscribe(Ontic.PubSub, OnticWeb.DomainFocus.topic())
 
     state = %{
       name: Keyword.fetch!(opts, :name),
@@ -275,11 +271,6 @@ defmodule Ontic.Fleet.Peer do
 
   # A new focus asks the peer for its domains again, so a switch to All or
   # Personal brings the other domain's rows and Work drops them.
-  def handle_info({:domain_focus_changed, _focus}, %{online?: true} = state),
-    do: {:noreply, fetch(state)}
-
-  def handle_info({:domain_focus_changed, _focus}, state), do: {:noreply, state}
-
   def handle_info({:outbox_queued, name}, %{name: name} = state), do: {:noreply, push(state)}
   def handle_info({:outbox_queued, _other}, state), do: {:noreply, state}
 
@@ -467,19 +458,15 @@ defmodule Ontic.Fleet.Peer do
 
   defp fetch(%{fetch: nil} = state) do
     req = request(state, :rpc)
-    domains = snapshot_domains(OnticWeb.DomainFocus.get())
-    %{state | fetch: Task.async(fn -> get_snapshot(req, domains) end), again?: false}
+    %{state | fetch: Task.async(fn -> get_snapshot(req) end), again?: false}
   end
 
   defp fetch(state), do: %{state | again?: true}
 
   @doc false
-  # One snapshot read, of `domains` alone when given: the decoded map, or
-  # why it failed.
-  def get_snapshot(req, domains \\ nil) do
-    params = if domains, do: [domains: domains], else: []
-
-    case Req.get(req, url: "/peer/v1/snapshot", params: params) do
+  # One snapshot read: the decoded map, or why it failed.
+  def get_snapshot(req) do
+    case Req.get(req, url: "/peer/v1/snapshot") do
       {:ok, %Req.Response{status: 200, body: body}} when byte_size(body) > @snapshot_max ->
         {:error, :degraded,
          "Its snapshot is #{div(byte_size(body), 1024)} KiB, over the #{div(@snapshot_max, 1024)} KiB Ontic reads."}

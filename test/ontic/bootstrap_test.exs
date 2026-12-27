@@ -38,7 +38,7 @@ defmodule Ontic.BootstrapTest do
     assert parsed.enabled_harnesses == [:claude, :codex, :antigravity, :grok]
     assert parsed.domains == [:personal]
     assert parsed.tailnet_opt_in == false
-    assert parsed.default_domain_focus == :personal
+    assert parsed.default_domain_focus == :all
 
     secret_before = File.read!(Path.join(config_dir, "secret_key_base"))
     ops_before = File.read!(Path.join(config_dir, "ops.key"))

@@ -24,12 +24,10 @@ defmodule OnticWeb.ThreadLive.Home do
       (ontic.attention.undo_rule).
 
   Under a domain focus other than All (`OnticWeb.DomainFocus`), Home hides
-  the other domain's Waiting on you rows and Your agents rows, and a quiet
-  line says how many waiting items it hides, with Show all
-  (ontic.attention.domain_focus). The title, the rail, the dock and the
-  Threads tab count the rows the focus shows (`Shell.waiting/2`), as the
-  lead line does, and the line counts the rest, so nothing that waits is
-  lost. The chief of staff's and Diagnose's rows always show.
+  the other domain's Your agents rows that need nothing, and a quiet line
+  says how many, with Show all (ontic.attention.domain_focus). Everything
+  that waits on the owner shows and counts under every focus. The chief of
+  staff's and Diagnose's rows always show.
 
   The owner's other machines join Home from their last snapshots
   (ontic.attention.federated_home): their waiting items as rows that
@@ -790,9 +788,9 @@ defmodule OnticWeb.ThreadLive.Home do
     })
   end
 
-  # What the focus hides on Home, kept on the lead: the ids of the rows and
-  # the slugs of Your agents of the other domain. Nil under All, which
-  # reads nothing.
+  # What the focus hides on Home, kept on the lead: the slugs of Your agents
+  # of the other domain that need nothing from the owner. Nil under All,
+  # which reads nothing.
   defp put_focus(%{assigns: %{home_lead: %{} = lead, attention: state}} = socket) do
     focus = Map.get(socket.assigns, :domain_focus, :all)
     assign(socket, :home_lead, Map.put(lead, :focus, focus_view(state, focus)))
@@ -802,31 +800,19 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp focus_view(_state, :all), do: nil
 
-  defp focus_view(%Attention{rows: rows, agents: agents}, focus) do
-    sessions = DomainFocus.row_sessions(rows) ++ Enum.map(agents, & &1.session_id)
-
-    lookup =
-      DomainFocus.lookup(
-        sessions: sessions,
-        boards: Enum.any?(rows, &(&1.kind == :bw)),
-        focus: focus
-      )
-
+  defp focus_view(%Attention{agents: agents}, focus) do
+    lookup = DomainFocus.lookup(sessions: Enum.map(agents, & &1.session_id), focus: focus)
     hidden? = &(not DomainFocus.matches?(DomainFocus.domain_of(&1, lookup), focus))
-
-    remote_hidden? = &(not Remote.in_focus?(&1, focus))
 
     %{
       focus: focus,
-      rows:
-        for(
-          row <- rows,
-          if(row.source == :peer, do: remote_hidden?.(row.data.domain), else: hidden?.(row)),
-          into: MapSet.new(),
-          do: row.id
-        ),
       agents:
-        for(a <- agents, a.slug != "chief-of-staff", hidden?.(a), into: MapSet.new(), do: a.slug)
+        for(
+          a <- agents,
+          a.slug != "chief-of-staff" and a.presence not in [:waiting, :stuck] and hidden?.(a),
+          into: MapSet.new(),
+          do: a.slug
+        )
     }
   end
 
@@ -887,11 +873,7 @@ defmodule OnticWeb.ThreadLive.Home do
          %{assigns: %{home_on: true, attention: %Attention{} = state, home_lead: %{} = lead}} =
            socket
        ) do
-    focus = lead[:focus]
-
-    rows =
-      if focus, do: Enum.reject(state.rows, &MapSet.member?(focus.rows, &1.id)), else: state.rows
-
+    rows = state.rows
     socket = keep_answered(socket, state)
 
     kept =
@@ -1599,12 +1581,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp visible_batch_candidates(socket) do
     state = socket.assigns.attention
-    focus = socket.assigns.home_lead && socket.assigns.home_lead[:focus]
-
-    rows =
-      if focus, do: Enum.reject(state.rows, &MapSet.member?(focus.rows, &1.id)), else: state.rows
-
-    Attention.batch_candidates(rows, now: socket.assigns.home_now, state: state)
+    Attention.batch_candidates(state.rows, now: socket.assigns.home_now, state: state)
   end
 
   defp act("att_remote", %Row{source: :peer} = row, %{"decision" => decision}, socket),
@@ -2383,9 +2360,7 @@ defmodule OnticWeb.ThreadLive.Home do
   def home(assigns) do
     state = assigns.attention
     focus = assigns.lead[:focus]
-
-    rows =
-      if focus, do: Enum.reject(state.rows, &MapSet.member?(focus.rows, &1.id)), else: state.rows
+    rows = state.rows
 
     group_by = assigns.lead[:group_by] || :action
     row_projects = assigns.lead[:row_projects] || %{}
@@ -2394,7 +2369,7 @@ defmodule OnticWeb.ThreadLive.Home do
     assigns =
       assign(assigns,
         focus: focus,
-        hidden: length(state.rows) - length(rows),
+        hidden: if(focus, do: MapSet.size(focus.agents), else: 0),
         waits: Enum.count(rows, &Attention.waits?/1),
         agents:
           if(focus,
@@ -2403,7 +2378,7 @@ defmodule OnticWeb.ThreadLive.Home do
           ) ++
             Enum.filter(
               assigns.lead[:remote_agents] || [],
-              &Remote.in_focus?(&1.domain, (focus && focus.focus) || :all)
+              &Remote.shown?(&1, (focus && focus.focus) || :all)
             ),
         peers_down: assigns.lead[:peers_down] || [],
         peer_sheet: assigns.lead[:peer_sheet],
@@ -2462,6 +2437,7 @@ defmodule OnticWeb.ThreadLive.Home do
           id="home-focus"
           focus={@focus.focus}
           hidden={@hidden}
+          noun="agent"
           class="min-w-0 flex-1"
         />
       </div>
@@ -2492,7 +2468,7 @@ defmodule OnticWeb.ThreadLive.Home do
         </.failure>
       </div>
       <section
-        :if={@lead && @rows == [] && @hidden == 0 && !@lead[:kept?]}
+        :if={@lead && @rows == [] && !@lead[:kept?]}
         id="home-empty"
         class="flex flex-col items-center gap-3 px-6 pt-10 pb-4 text-center"
       >

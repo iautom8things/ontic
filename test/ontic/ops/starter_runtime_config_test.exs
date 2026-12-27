@@ -98,7 +98,6 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
     assert ontic[Ontic.Jobs.Backup][:database] == "ontic_prod"
     assert ontic[Ontic.Instances.Config][:seed_set] == :starter
     assert ontic[Ontic.Instances.Config][:domains] == [:personal]
-    assert ontic[:default_domain_focus] == :personal
     assert ontic[:hidden_skills] == []
     assert ontic[:github_accounts] == %{}
     assert ontic[Ontic.Repos] == [roots: [], domain_rules: [], work_owners: []]

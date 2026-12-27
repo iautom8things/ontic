@@ -148,6 +148,11 @@ defmodule Ontic.Fleet.Remote do
   def in_focus?(_domain, {:space, _slug}), do: false
   def in_focus?(domain, focus), do: domain == focus
 
+  @doc "Whether a peer's agent shows under `focus`. One that needs the owner always does."
+  @spec shown?(map(), atom() | {:space, String.t()}) :: boolean()
+  def shown?(%{presence: presence}, _focus) when presence in [:waiting, :stuck], do: true
+  def shown?(%{domain: domain}, focus), do: in_focus?(domain, focus)
+
   @doc "The kinds of waiting row a peer's snapshot may carry; any other is skipped."
   @spec kinds() :: [atom()]
   def kinds, do: @kinds

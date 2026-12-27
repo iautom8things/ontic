@@ -69,7 +69,6 @@ if config_env() == :dev do
     if File.exists?(file) do
       instance = Ontic.Instances.Config.read_instance!(home, file)
       config :ontic, Ontic.Instances.Config, Map.to_list(instance)
-      config :ontic, :default_domain_focus, instance.default_domain_focus
     end
 
     config :ontic, :setup_mode, :public_dev
@@ -141,7 +140,6 @@ if config_env() == :prod do
   instance = Ontic.Instances.Config.read_instance!(home, Path.join(config_dir, "instance"))
   config :ontic, Ontic.Identity, Ontic.Identity.read!(config_dir)
   config :ontic, Ontic.Instances.Config, Map.to_list(instance)
-  config :ontic, :default_domain_focus, instance.default_domain_focus
 
   starter? = instance.seed_set == :starter
 

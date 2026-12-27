@@ -141,7 +141,7 @@ defmodule OnticWeb.DomainFocusTest do
   end
 
   @tag spec: "ontic.attention.domain_focus"
-  test "Home hides the other domain's waiting rows and says how many", ctx do
+  test "a focus hides nothing that waits on Home and says how many agents it hides", ctx do
     work = item!("Cedar report #{ctx.u}", ctx.work)
     personal = item!("Garden report #{ctx.u}", ctx.personal)
 
@@ -153,25 +153,30 @@ defmodule OnticWeb.DomainFocusTest do
     pick(view, :work)
 
     assert has_element?(view, "#waiting-row-item-#{work.id}")
-    refute has_element?(view, "#waiting-row-item-#{personal.id}")
-    assert has_element?(view, "#home-focus [data-hidden]", "personal item")
-
-    # The rail and the dock count only the rows the focus shows.
-    [hidden] =
-      view
-      |> render()
-      |> LazyHTML.from_fragment()
-      |> LazyHTML.query("#home-focus [data-hidden]")
-      |> LazyHTML.attribute("data-hidden")
-
-    assert waiting(view) == all - String.to_integer(hidden)
-    assert has_element?(view, "#nav-home-count", Integer.to_string(waiting(view)))
-    refute has_element?(view, "#your-agents a[href='/chat/#{ctx.personal.pm.slug}']")
+    assert has_element?(view, "#waiting-row-item-#{personal.id}")
+    assert waiting(view) == all
+    assert has_element?(view, "#nav-home-count", Integer.to_string(all))
+    refute has_element?(view, "#thread-row-#{ctx.personal.pm.slug}")
+    assert has_element?(view, "#home-focus [data-hidden]", "personal agent")
 
     view |> element("#home-focus-all") |> render_click()
-
-    assert has_element?(view, "#waiting-row-item-#{personal.id}")
     refute has_element?(view, "#home-focus")
+  end
+
+  @tag spec: "ontic.web.shell.req.domain_focus"
+  test "a stuck thread of the other domain stays in the lists", ctx do
+    ToolsHelpers.session!(ctx.personal.pm, %{
+      status: :ended,
+      end_reason: :crashed,
+      ended_at: DateTime.utc_now()
+    })
+
+    DomainFocus.set(:work)
+    {:ok, list, _html} = live(ctx.conn, ~p"/threads")
+    render_async(list)
+    assert has_element?(list, "#threads-list #thread-row-#{ctx.personal.pm.slug}")
+    {:ok, home, _html} = live(ctx.conn, ~p"/")
+    assert has_element?(home, "#rail #thread-row-#{ctx.personal.pm.slug}")
   end
 
   # The orange count on the phone header's Threads link.
@@ -218,8 +223,8 @@ defmodule OnticWeb.DomainFocusTest do
 
     assert has_element?(view, "#waiting-row-item-#{chief_item.id}")
     assert has_element?(view, "#waiting-row-cross-#{cross.ref}")
-    refute has_element?(view, "#waiting-row-item-#{personal.id}")
-    assert waiting(view) == all - 1
+    assert has_element?(view, "#waiting-row-item-#{personal.id}")
+    assert waiting(view) == all
 
     {:ok, sessions, _html} = live(ctx.conn, ~p"/sessions")
     render_async(sessions)

@@ -190,6 +190,15 @@ defmodule OnticWeb.MemoryLiveTest do
     assert has_element?(view, "#fact-row-#{confirmed_fact.ref}")
     refute has_element?(view, "#fact-row-#{unreviewed_fact.ref}")
 
+    view |> form("#memory-filters", %{"filters" => %{"q" => "zzqxv"}}) |> render_change()
+    render_async(view)
+
+    assert has_element?(
+             view,
+             "#memory-facts-empty",
+             ~r/matches these filters\.\s+\d+ facts are hidden/
+           )
+
     # Clear filters restores both
     view |> element("#memory-filters-clear") |> render_click()
     render_async(view)

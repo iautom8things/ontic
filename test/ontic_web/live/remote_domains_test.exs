@@ -162,20 +162,15 @@ defmodule OnticWeb.RemoteDomainsTest do
          "ontic.web.shell.req.domain_focus",
          "ontic.web.threads.req.remote_thread"
        ]
-  test "a work host starts at Work, shows a peer's personal thread on All, opens and messages it with a quiet note, and hides it again on Work",
+  test "a work host starts at All, opens a peer's personal thread with a quiet note, and hides it on Work",
        %{conn: conn} do
     Ontic.TestEnv.put(Instances.Config, domains: [:work])
-    Ontic.TestEnv.put(:default_domain_focus, :work)
     assert Instances.work_default?()
     homebox!()
 
     {:ok, threads, _html} = live(conn, "/threads")
     render_async(threads)
     assert has_element?(threads, "#peer-thread-homebox--triage-pm")
-    refute has_element?(threads, "#peer-thread-homebox--home-pm")
-    refute Enum.any?(Ontic.Fleet.Remote.agents(), &(&1.slug == "home-pm"))
-
-    DomainFocus.set(:all)
     assert shows?(threads, "#peer-thread-homebox--home-pm")
 
     assert has_element?(

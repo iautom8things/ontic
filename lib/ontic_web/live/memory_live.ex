@@ -74,6 +74,7 @@ defmodule OnticWeb.MemoryLive do
        rows_more?: false,
        tab_counts: %{facts: 0, decisions: 0, people: 0},
        has_source?: false,
+       failed?: false,
        people: [],
        people_total: 0,
        people_cursor: nil,
@@ -748,7 +749,7 @@ defmodule OnticWeb.MemoryLive do
 
     {:noreply,
      socket
-     |> assign(loading?: false)
+     |> assign(loading?: false, failed?: true)
      |> put_flash(:error, "Could not load memory. Try reloading.")}
   end
 
@@ -1282,6 +1283,7 @@ defmodule OnticWeb.MemoryLive do
     |> put_private(:row_index, Map.new(data.rows, &{&1.fact.ref, &1}))
     |> assign(
       loading?: false,
+      failed?: false,
       rows_count: length(data.rows),
       rows_total: data.total,
       rows_cursor: data.cursor,
@@ -1296,6 +1298,7 @@ defmodule OnticWeb.MemoryLive do
   defp apply_memory_payload(socket, {:people, data}) do
     assign(socket,
       loading?: false,
+      failed?: false,
       people: data.people,
       people_total: data.total,
       people_cursor: data.cursor,
@@ -1306,7 +1309,7 @@ defmodule OnticWeb.MemoryLive do
   end
 
   defp apply_memory_payload(socket, {:schema, data}) do
-    assign(socket, loading?: false, schema: data.schema)
+    assign(socket, loading?: false, failed?: false, schema: data.schema)
   end
 
   defp select_rows(%{assigns: %{tab: tab, fact_ref: ref}} = socket, previous)
@@ -1745,6 +1748,14 @@ defmodule OnticWeb.MemoryLive do
       assigns.kind_filter != "" or assigns.review_filter != "" or assigns.subject_filter != nil
   end
 
+  # How many rows of the tab a filter that matches none of them hides.
+  defp hidden(assigns) do
+    if filtered?(assigns), do: assigns.tab_counts[String.to_existing_atom(assigns.tab)], else: 0
+  end
+
+  defp hidden_words(1, one, _many), do: "1 #{one} is hidden."
+  defp hidden_words(n, _one, many), do: "#{n} #{many} are hidden."
+
   defp focus_domain({:space, _slug} = focus), do: focus_domain(OnticWeb.DomainFocus.wall(focus))
   defp focus_domain(:work), do: "work"
   defp focus_domain(:personal), do: "personal"
@@ -1976,19 +1987,23 @@ defmodule OnticWeb.MemoryLive do
                   >
                     <.spinner size="sm" /> Loading
                   </div>
+                <% @failed? -> %>
+                  <.empty_state id="memory-failed" icon="hero-exclamation-triangle">
+                    Could not load memory.
+                  </.empty_state>
                 <% @tab in ["facts", "decisions"] -> %>
                   <.facts_list
                     tab={@tab}
                     rows={@streams.rows}
                     rows_count={@rows_count}
                     more?={@rows_more?}
-                    filtered={filtered?(assigns)}
+                    hidden={hidden(assigns)}
                   />
                 <% @tab == "people" -> %>
                   <.people_list
                     people={@people}
                     more?={@people_more?}
-                    filtered={filtered?(assigns)}
+                    hidden={hidden(assigns)}
                   />
                 <% @tab == "schema" -> %>
                   <.schema_view schema={@schema} glyphs={@glyphs} />
@@ -2054,7 +2069,7 @@ defmodule OnticWeb.MemoryLive do
   attr :rows, :any, required: true
   attr :rows_count, :integer, required: true
   attr :more?, :boolean, required: true
-  attr :filtered, :boolean, required: true
+  attr :hidden, :integer, required: true
 
   defp facts_list(assigns) do
     ~H"""
@@ -2064,14 +2079,16 @@ defmodule OnticWeb.MemoryLive do
       icon={if(@tab == "decisions", do: "hero-scale", else: "hero-book-open")}
     >
       <%= cond do %>
-        <% @filtered -> %>
-          Nothing matches these filters.
+        <% @hidden > 0 -> %>
+          Nothing matches these filters. {if @tab == "decisions",
+            do: hidden_words(@hidden, "decision", "decisions"),
+            else: hidden_words(@hidden, "fact", "facts")}
         <% @tab == "decisions" -> %>
           No decisions recorded yet. Add one to keep it in session context.
         <% true -> %>
           No facts recorded yet. Add a fact to carry it across sessions.
       <% end %>
-      <:action :if={not @filtered}>
+      <:action :if={@hidden == 0}>
         <.button
           id="memory-empty-add"
           intent={:secondary}
@@ -2118,12 +2135,14 @@ defmodule OnticWeb.MemoryLive do
 
   attr :people, :list, required: true
   attr :more?, :boolean, default: false
-  attr :filtered, :boolean, required: true
+  attr :hidden, :integer, required: true
 
   defp people_list(assigns) do
     ~H"""
     <.empty_state :if={@people == []} id="memory-people-empty" icon="hero-users">
-      {if @filtered, do: "No people match these filters.", else: "No people recorded yet."}
+      {if @hidden > 0,
+        do: "No people match these filters. " <> hidden_words(@hidden, "person", "people"),
+        else: "No people recorded yet."}
     </.empty_state>
 
     <.row_menus

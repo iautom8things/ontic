@@ -702,8 +702,7 @@ decisions:
     UUID of the host's instances row), domains, seed_set (home, work or
     starter), enabled_harnesses (default all four), tailnet_opt_in,
     pg_port (default 5432), browser_port (4848), agent_port (4849) and
-    default_domain_focus (work on a host serving work only, personal on a
-    starter host serving personal only, else all). In :prod
+    default_domain_focus (all; only older releases read it). In :prod
     config/runtime.exs reads both at boot and stops with a message naming
     the instance file when it is missing or wrong; :dev and :test read
     config :ontic, Ontic.Instances.Config over a home host's defaults.
@@ -714,7 +713,7 @@ decisions:
     use different commands even though both use starter seeds. Only a starter
     release with a nonempty ONTIC_LOCAL_DATABASE uses launcher setup.
     Other releases keep the host command and ontic_prod. The boot drives
-    default_domain_focus, the Health shims, the default bw boards (only
+    the Health shims, the default bw boards (only
     those of a domain the host serves), the Grok launch path (only when
     Grok is enabled) and the nightly backup's pg_dump port from it. Before
     staging, bin/ontic-ship and a follower's ship write the instance file

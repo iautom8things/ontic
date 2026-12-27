@@ -1715,7 +1715,6 @@ defmodule OnticWeb.ThreadLive.Remote do
               <:question>
                 <QuickAct.question_line
                   attention={@attention}
-                  focus={@domain_focus}
                   shown={Enum.map(@holds, & &1.id)}
                 />
               </:question>
