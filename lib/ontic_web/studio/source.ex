@@ -31,7 +31,7 @@ defmodule OnticWeb.Studio.Source do
       Repo.all(
         from v in Verdict,
           where: v.experiment_id in ^ids and v.round != :safety,
-          order_by: [asc: v.inserted_at, asc: v.id]
+          order_by: [asc: v.inserted_at]
       )
       |> Map.new(&{&1.experiment_id, &1})
 
