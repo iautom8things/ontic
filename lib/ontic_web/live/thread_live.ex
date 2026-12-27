@@ -1980,7 +1980,7 @@ defmodule OnticWeb.ThreadLive do
       )
 
     entries = message_entries(entries, chain, receipts? or length(chain) > 1)
-    receipt_keys = for %{turn_key: key} <- entries, do: key
+    {late_receipts, receipt_keys} = receipt_keys(entries)
 
     {hold_entries, resolved_links, turn_receipts} =
       Repo.read_many([
@@ -2044,6 +2044,7 @@ defmodule OnticWeb.ThreadLive do
       state: state,
       links: links,
       prepared: %{focus: domain_focus, links: resolved_links, receipts: turn_receipts},
+      late_receipts: late_receipts,
       hold_entries: hold_entries,
       chain: chain,
       sessions: sessions,
@@ -2281,6 +2282,7 @@ defmodule OnticWeb.ThreadLive do
       |> then(&if(live?, do: settle_queued(&1, load, waiting, buffer), else: &1))
       |> drop_empty_since()
       |> subscribe_ship_receipt(load[:verifying_session_id])
+      |> load_late_receipts(load.late_receipts)
 
     # With no live session, only a message kept during the load is still to show.
     socket =
@@ -4278,6 +4280,22 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_async({:history, _}, _result, socket), do: {:noreply, socket}
+
+  # The entries as they are now, since a turn may have reported its own receipt
+  # and another page may have come. A page about to be drawn again reads them again.
+  def handle_async({:receipts, _}, {:ok, {focus, receipts}}, socket) do
+    runs =
+      for {_, %{turn_key: key} = run} <- socket.assigns.runs,
+          is_nil(run[:receipt]) and is_map_key(receipts, key),
+          do: run
+
+    opts = if focus == socket.assigns.domain_focus, do: [receipts: receipts], else: []
+    # A long page drops its first rows, and they must not come back at its end.
+    opts = [update_only: true] ++ opts
+    {:noreply, if(socket.assigns.rejoining?, do: socket, else: put_entries(socket, runs, opts))}
+  end
+
+  def handle_async({:receipts, _}, _result, socket), do: {:noreply, socket}
 
   def handle_async(
         {:earlier, _},
@@ -9239,7 +9257,7 @@ defmodule OnticWeb.ThreadLive do
 
       if needs_content?(entry),
         do: stream_insert(socket, :entries, placeholder_content(entry)),
-        else: insert(socket, entry)
+        else: insert(socket, entry, Keyword.take(opts, [:update_only]))
     end)
     |> drop_empty_since()
   end
@@ -9380,6 +9398,26 @@ defmodule OnticWeb.ThreadLive do
     }
 
     entry |> Map.delete(:signoff_loading) |> Map.put(:preparation_failure, failure)
+  end
+
+  # Receipts are the one slow read of a page, so the messages do not wait for them.
+  # A turn whose row stands without a receipt gets it later, inside that row. Any
+  # other turn would grow by a line, so its receipt comes with the messages.
+  defp receipt_keys(entries) do
+    {late, now} =
+      entries
+      |> Enum.filter(&is_map_key(&1, :turn_key))
+      |> Enum.split_with(&(&1.type == :run and Entries.tally(&1) != nil))
+
+    {Enum.map(late, & &1.turn_key), Enum.map(now, & &1.turn_key)}
+  end
+
+  defp load_late_receipts(socket, []), do: socket
+
+  defp load_late_receipts(%{assigns: %{domain_focus: focus}} = socket, keys) do
+    start_async(socket, {:receipts, make_ref()}, fn ->
+      {focus, Ontic.Turns.Evidence.receipts(keys, focus)}
+    end)
   end
 
   defp turn_receipts(_, []), do: %{}

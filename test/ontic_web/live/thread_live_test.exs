@@ -469,6 +469,133 @@ defmodule OnticWeb.ThreadLiveTest do
     end
   end
 
+  @tag spec: "ontic.web.threads.req.evidence_fold"
+  test "messages do not wait for the receipts of rows that already stand", %{conn: conn, s: s} do
+    fact = decision!(s.triage, "Poller")
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.end_session(id)
+    await_status(id, :ended)
+    at = DateTime.utc_now()
+
+    history =
+      for {seq, tools} <- [{41, [%{name: "Bash", call_id: "c1", input: %{}}]}, {42, []}] do
+        Repo.insert!(%Turn{
+          session_id: id,
+          seq: seq,
+          by: :owner,
+          project_id: s.triage.id,
+          started_at: DateTime.add(at, seq),
+          ended_at: DateTime.add(at, seq),
+          cited_refs: [fact.ref]
+        })
+
+        pin = Ontic.Context.TruthSet.pin(fact, "decision")
+        Ontic.Turns.Evidence.record(id, seq, :brief, [pin])
+        stamp = at |> DateTime.add(seq) |> DateTime.to_iso8601()
+
+        [
+          %{message_id: "p#{seq}", role: :user, text: "Ask #{seq}", tools: [], at: stamp},
+          %{
+            message_id: "a#{seq}",
+            role: :assistant,
+            text: "Answer #{seq}",
+            tools: tools,
+            turn_seq: seq,
+            at: stamp
+          }
+        ]
+      end
+
+    FakeHarness.put_env(FakeHarness, history: List.flatten(history))
+
+    # Holds the read of turn 41's receipt until the test lets it go.
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      handler,
+      [:ontic, :repo, :query],
+      fn _, _, %{query: sql, params: params}, _ ->
+        if sql =~ "turn_truth_refs" and id_in?(params, id) and 41 in List.flatten(params) do
+          send(test, {:held, self()})
+
+          receive do
+            :go -> :ok
+          after
+            10_000 -> :ok
+          end
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+    assert_receive {:held, reader}
+    wait_for(view, "#entries", "Answer 41")
+
+    # The row stands without its receipt. A turn with no row has its receipt at once.
+    assert has_element?(view, "#entry-run-c1 [data-activity-row]")
+    refute has_element?(view, "#entry-run-c1 [data-citation-receipt]")
+    assert has_element?(view, "#entry-run-m-a42 [data-citation-receipt]", "1 fact cited")
+
+    send(reader, :go)
+    wait_for(view, "#entry-run-c1 [data-citation-receipt]", "1 fact cited (1 decision)")
+  end
+
+  @tag spec: "ontic.web.threads.req.evidence_fold"
+  test "a late receipt brings no row back that the page dropped", %{conn: conn, s: s} do
+    fact = decision!(s.triage, "Poller")
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    :ok = Runtime.end_session(id)
+    await_status(id, :ended)
+    at = DateTime.utc_now()
+
+    Repo.insert!(%Turn{
+      session_id: id,
+      seq: 41,
+      by: :owner,
+      project_id: s.triage.id,
+      started_at: at,
+      ended_at: at,
+      cited_refs: [fact.ref]
+    })
+
+    Ontic.Turns.Evidence.record(id, 41, :brief, [Ontic.Context.TruthSet.pin(fact, "decision")])
+
+    said =
+      &%{message_id: &1, role: :assistant, text: "Said #{&1}", tools: &2, turn_seq: 41, at: &3}
+
+    stamp = DateTime.to_iso8601(at)
+    later = at |> DateTime.add(60) |> DateTime.to_iso8601()
+
+    FakeHarness.put_env(FakeHarness,
+      history:
+        [
+          %{message_id: "p1", role: :user, text: "Ask", tools: [], at: stamp},
+          said.("a1", [%{name: "Bash", call_id: "c1", input: %{}}], stamp),
+          %{message_id: "p2", role: :user, text: "Go on", tools: [], at: later}
+        ] ++
+          for(
+            n <- 1..130,
+            do: "b#{n}" |> said.([], later) |> Map.delete(:turn_seq)
+          )
+    )
+
+    view = page(conn, ~p"/chat/triage-pm")
+    run = fn -> :sys.get_state(view.pid).socket.assigns.runs["run-c1"] end
+    wait(fn -> match?(%{receipt: %{cited: 1}}, run.()) end)
+
+    refute has_element?(view, "#entry-run-c1")
+    assert has_element?(view, "#entries", "Said b130")
+  end
+
+  defp id_in?(params, id),
+    do: id in List.flatten(params) or Ecto.UUID.dump!(id) in List.flatten(params)
+
   @tag spec: "ontic.web.threads.req.sent_messages"
   @tag spec: "ontic.web.threads.req.session_reader"
   test "sender rows survive reload, including commands with harness ids", %{
