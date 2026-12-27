@@ -17,6 +17,7 @@ surface:
   - lib/ontic/swarms/mention.ex
   - lib/ontic/swarms/roster.ex
   - lib/ontic/swarms/board.ex
+  - lib/ontic/swarms/shows.ex
   - lib/ontic/swarms/wakes.ex
   - lib/ontic/jobs/swarm_wake.ex
   - lib/ontic/jobs/swarm_quiet.ex
@@ -38,6 +39,9 @@ decisions:
 - id: ontic.swarms.post
   priority: must
   statement: "Members, the coordinator and the owner post. A post has 1 to 8,000 characters. Its secrets are taken out before it is saved, and when the scanner gives no verdict the built-in patterns decide and the post lands. Handles are an argument and are never read from the text. An unknown handle, the author's own, or more than 3 for a member that does not coordinate is refused, and nothing is written. When an agent writes the newest post of the board again within 10 minutes, with the same text and names, it is the same post. An agent outside the swarm can neither read nor post. A post after the end is refused. After the commit `{:swarm_changed, id}` goes to `subscribe/1`."
+- id: ontic.swarms.shows
+  priority: must
+  statement: "An agent's post can hold up to 4 pictures and changed files. A picture is named by an `Ontic.Attachments` id of the author's own conversation, a changed file by its path as `changes/1` lists it for the author. A name is never opened as a path. Anything else, and any name from the owner, refuses the post before it is written. The post keeps the id, name, type and size of a picture, and the path, status and line counts of a file, so reading a board opens no file. `posts/2` answers them as `shows`, and `read/3` answers kind and name. `change_lines/3` answers the changed lines of one file as the author's branch is now."
 - id: ontic.swarms.wakes
   priority: must
   statement: "One transaction writes the post, a mention for each member it wakes and the `Ontic.Jobs.SwarmWake` for each, so a crash after it loses no wake. The wake has the fixed message id `swarm:<post>:<handle>`, so a second delivery starts no second turn. A post that names nobody wakes the coordinator, and one of the coordinator that names nobody wakes nobody. While a wake of the coordinator waits unread, further posts without a name join it, and it keeps the deepest round of them."
@@ -65,6 +69,7 @@ decisions:
     - ontic.swarms.reads
     - ontic.swarms.members
     - ontic.swarms.post
+    - ontic.swarms.shows
     - ontic.swarms.wakes
     - ontic.swarms.rounds
     - ontic.swarms.wake_job

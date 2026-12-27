@@ -11,12 +11,13 @@ defmodule Ontic.Swarms.SwarmTest do
   import Ecto.Query, only: [from: 2]
   import Ontic.WorkersHelpers
 
-  alias Ontic.{FakeHarness, Repo, Runtime, Swarms, ToolsHelpers, Workers}
+  alias Ontic.{Attachments, FakeHarness, Repo, Runtime, Swarms, ToolsHelpers, Workers}
   alias Ontic.Jobs.{SwarmQuiet, SwarmWake}
   alias Ontic.Pending.Item
   alias Ontic.Sessions.Session
   alias Ontic.Swarms.{Mention, Post, Swarm, Wakes}
   alias Ontic.Watches.Deliver
+  alias Ontic.Worktrees.Diff
 
   @members [
     %{handle: "api", ticket_ref: "bw-9k1"},
@@ -407,6 +408,64 @@ defmodule Ontic.Swarms.SwarmTest do
     assert {:ok, %{post: 3}} = Swarms.post(api, nil, "Done")
     assert {:ok, %{post: 4}} = Swarms.post(Workers.owner(), id, "Go on")
     assert {:ok, %{post: 5}} = Swarms.post(Workers.owner(), id, "Go on")
+  end
+
+  @tag spec: "ontic.swarms.shows"
+  test "a post holds the author's own pictures and changed files, and no other", %{
+    pm: pm,
+    log: log
+  } do
+    id = swarm!(pm)
+    api = caller("bw-9k1")
+    png = <<137, "PNG\r\n", 26, 10, 13::32, "IHDR", 40::32, 30::32, 8, 6, 0, 0, 0>>
+    scope = &Attachments.scope(Repo.get!(Session, &1.session_id))
+    {:ok, %{id: mine}} = Attachments.put(scope.(api), png, "screen.png")
+    {:ok, %{id: theirs}} = Attachments.put(scope.(pm), png, "screen.png")
+
+    put_env(Diff,
+      impl: Diff.Stub,
+      answers: %{
+        worker!("bw-9k1").worktree => %{
+          branch: [%{path: "lib/a.ex", added: 5, deleted: 1}],
+          patches: %{"lib/a.ex" => "@@ -1,1 +1,1 @@\n-old\n+new"}
+        }
+      }
+    )
+
+    for name <- [theirs, "lib/b.ex", "/etc/passwd", mine <> "x"] do
+      assert {:error, why} = Swarms.post(api, nil, "Look", ["ui"], shows: ["lib/a.ex", name])
+      assert why =~ "#{name} is no picture you have shown and no file your branch changed"
+    end
+
+    assert {:error, "A post holds at most 4" <> _} =
+             Swarms.post(api, nil, "Look", [], shows: ~w(a b c d e))
+
+    assert {:error, "Only a member" <> _} =
+             Swarms.post(Workers.owner(), id, "Look", [], shows: [mine])
+
+    assert Swarms.posts(id) == []
+
+    assert {:ok, %{woke: ["ui"]}} =
+             Swarms.post(api, nil, "Look", ["ui"], shows: [mine, "lib/a.ex"])
+
+    assert [%{shows: [image, change]}] = Swarms.posts(id)
+
+    assert %{kind: :image, id: ^mine, mime: "image/png", width: 40, height: 30} = image
+    assert change == %{kind: :change, path: "lib/a.ex", status: :modified, added: 5, deleted: 1}
+
+    assert {:ok, %{posts: [%{shows: [%{kind: :image}, %{kind: :change, name: "lib/a.ex"}]}]}} =
+             Swarms.read(caller("bw-7q2"), nil)
+
+    wake!()
+
+    assert eventually(fn ->
+             List.last(read(log, "bw-7q2")) =~ "With it: picture.png, lib/a.ex."
+           end)
+
+    assert {:ok, %{lines: lines}} = Swarms.change_lines(id, "api", "lib/a.ex")
+    assert Enum.any?(lines, &match?(%{kind: :add, text: "new"}, &1))
+    assert {:error, _sentence} = Swarms.change_lines(id, "api", "/etc/passwd")
+    assert {:error, "The branch of @ui" <> _} = Swarms.change_lines(id, "ui", "lib/a.ex")
   end
 
   @tag spec: "ontic.swarms.post"
