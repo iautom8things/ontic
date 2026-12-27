@@ -474,7 +474,7 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
-  presence, harness, mark, session_id, last_active_at, created_at, waiting,
+  presence, own_presence, harness, mark, session_id, last_active_at, created_at, waiting,
   down, open, pinned, project, project_slug, repo_key, no_repo?, lead?, domain,
   started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
   active_descendants, completed_24h, completed_7d}`, where `peer_key` is
@@ -513,6 +513,7 @@ defmodule Ontic.Fleet.Remote do
         label: (worker && worker["title"]) || name,
         ref: worker && slug,
         presence: presence,
+        own_presence: own_presence(presence, agent["own_presence"]),
         harness: atom(agent["harness"], @harnesses),
         mark: mark(agent["mark"]) || harness_mark(agent),
         session_id: agent["session_id"],
@@ -534,6 +535,10 @@ defmodule Ontic.Fleet.Remote do
       |> Map.merge(tree(agent, get_in(snapshot, ["capabilities", "thread_tree"]) == true))
     end
   end
+
+  # What it does itself, which its ring says. An older Ontic sends one state for both.
+  defp own_presence(:working, sent) when is_binary(sent), do: atom(sent, @presences) || :working
+  defp own_presence(presence, _sent), do: presence
 
   # What stands under what on that machine (`Ontic.Threads.Tree`). It leaves out what is
   # empty or 0. An older Ontic knows none of it, and there each is nil.

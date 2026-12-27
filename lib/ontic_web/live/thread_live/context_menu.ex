@@ -261,7 +261,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   def targets(open) do
     groups = Shell.threads()
     rows = for key <- ["needs-you", "quiet", "working"], row <- Map.get(groups, key, []), do: row
-    rows = for row <- rows, r <- [row | row[:threads] || []], is_nil(r[:ref]), do: r
+    rows = Enum.filter(rows, &is_nil(&1[:ref]))
     lookup = OnticWeb.DomainFocus.lookup()
     domains = thread_domains(for(r <- rows, r[:thread_id], do: r.thread_id))
 

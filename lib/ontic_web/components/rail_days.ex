@@ -1,18 +1,19 @@
 defmodule OnticWeb.RailDays do
   @moduledoc """
   The quiet threads by day (ontic.web.shell.req.rail_days): Pinned, then
-  Today, Yesterday and Earlier by when each was last active, with the
+  Today, Yesterday and Earlier by when the owner last wrote in each, with the
   first 8 shown and the rest behind one Show more. The rail and /threads
   split their entries (`OnticWeb.Rail.grouped/4`) with `split/2`, so the
   desk and the phone read the same list.
 
   What needs the owner never hides behind Show more: a row that waits, is
-  stuck or works, one with a reply they have not read or a helper at work, a
-  pinned one and the open thread's own row always show.
+  stuck or works, one with something at work below it, one with a reply they have
+  not read, a pinned one and the open thread's own row always show.
   """
 
   alias Ontic.Agents.Presence
   alias Ontic.Stamp
+  alias OnticWeb.RailTree
 
   @shown 8
   @max_visible 24
@@ -38,7 +39,7 @@ defmodule OnticWeb.RailDays do
 
     * `open` - the open thread's slug, whose row always shows
     * `all?` - Show more was tapped
-    * `at` - a row's time, its `last_active_at` by default
+    * `at` - a row's time, `written_at/1` by default
     * `older` - slugs that go behind Show more however few rows there are
       (the older project managers of `Ontic.Agents.Presence.fold/2`)
     * `now` - what today is read against
@@ -48,7 +49,7 @@ defmodule OnticWeb.RailDays do
   @spec split([OnticWeb.Rail.entry()], keyword()) :: {[day()], non_neg_integer()}
   def split(entries, opts \\ []) do
     open = opts[:open]
-    at = Keyword.get(opts, :at, & &1[:last_active_at])
+    at = Keyword.get(opts, :at, &written_at/1)
     older = Keyword.get(opts, :older, MapSet.new())
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
@@ -84,19 +85,18 @@ defmodule OnticWeb.RailDays do
   @doc """
   `entries` by `Ontic.Agents.Presence.recency/2`, keeping their order
   (ontic.web.shell.req.inbox_recency). A group goes to the inbox when any
-  member does, and to `:stale_stuck` when none does and one is stale.
+  member does.
   Options are `recency/2`'s.
   """
   @spec by_recency([OnticWeb.Rail.entry()], keyword()) :: %{
           inbox: [OnticWeb.Rail.entry()],
-          older: [OnticWeb.Rail.entry()],
-          stale_stuck: [OnticWeb.Rail.entry()]
+          older: [OnticWeb.Rail.entry()]
         }
   def by_recency(entries, opts \\ []) do
     opts = Keyword.put_new_lazy(opts, :now, &DateTime.utc_now/0)
 
     Map.merge(
-      %{inbox: [], older: [], stale_stuck: []},
+      %{inbox: [], older: []},
       Enum.group_by(entries, &entry_recency(&1, opts))
     )
   end
@@ -104,8 +104,7 @@ defmodule OnticWeb.RailDays do
   defp entry_recency({:row, row}, opts), do: Presence.recency(row, opts)
 
   defp entry_recency({:group, %{members: members}}, opts) do
-    found = Enum.map(members, &Presence.recency(&1, opts))
-    Enum.find([:inbox, :stale_stuck], :older, &(&1 in found))
+    if Enum.any?(members, &(Presence.recency(&1, opts) == :inbox)), do: :inbox, else: :older
   end
 
   # Strictly caps default visible entries to `max_visible` (plus the currently
@@ -116,10 +115,13 @@ defmodule OnticWeb.RailDays do
   defp keep(ordered, open, older, max_visible) do
     indexed = Enum.with_index(ordered)
 
-    # Select indexes to keep: open is unconditionally kept; all other items
-    # compete for up to `max_visible` slots by priority tier.
+    # Select indexes to keep: open is unconditionally kept, and so is a project's row with
+    # work below it, since it always stands last; all other items compete for up to
+    # `max_visible` slots by priority tier.
     {open_idxs, rest} =
-      Enum.split_with(indexed, fn {{_day, entry}, _i} -> open_entry?(entry, open) end)
+      Enum.split_with(indexed, fn {{_day, entry}, _i} ->
+        open_entry?(entry, open) or busy_project?(entry)
+      end)
 
     open_set = MapSet.new(open_idxs, &elem(&1, 1))
     budget = max(max_visible - MapSet.size(open_set), 0)
@@ -169,6 +171,9 @@ defmodule OnticWeb.RailDays do
     end)
   end
 
+  defp busy_project?({:row, %{project_row?: true} = row}), do: RailTree.active_count(row) > 0
+  defp busy_project?(_entry), do: false
+
   defp older?({:row, row}, older), do: MapSet.member?(older, row.slug)
   defp older?({:group, _group}, _older), do: false
 
@@ -176,32 +181,31 @@ defmodule OnticWeb.RailDays do
   defp day({:group, %{members: [first | _] = members}}, at, now) do
     if first[:pinned?] == true,
       do: :pinned,
-      else: members |> Enum.flat_map(&times(&1, at)) |> newest(now)
+      else: members |> Enum.map(at) |> newest(now)
   end
 
   defp day({:row, %{pinned?: true}}, _at, _now), do: :pinned
-  defp day({:row, row}, at, now), do: row |> times(at) |> newest(now)
+  defp day({:row, row}, at, now), do: newest([at.(row)], now)
 
-  # A project manager is as recent as the project threads drawn under it.
-  defp times(row, at) do
-    nested = for thread <- row[:threads] || [], thread.presence != :off, do: at.(thread)
-    Enum.reject([at.(row) | nested], &is_nil/1)
+  @doc """
+  When the owner last wrote in a row's thread, else when it was made. What an agent
+  does there never moves it (ontic.web.shell.req.rail_days).
+  """
+  @spec written_at(map()) :: DateTime.t()
+  def written_at(row),
+    do: row[:owner_last_wrote_at] || row[:created_at] || ~U[1970-01-01 00:00:00Z]
+
+  defp newest(times, now) do
+    case Enum.reject(times, &is_nil/1) do
+      [] -> :earlier
+      times -> times |> Enum.max(DateTime) |> Stamp.day(now)
+    end
   end
-
-  defp newest([], _now), do: :earlier
-  defp newest(times, now), do: times |> Enum.max(DateTime) |> Stamp.day(now)
 
   defp open_entry?({:group, %{members: members}}, open),
-    do: Enum.any?(members, &open_row?(&1, open))
+    do: Enum.any?(members, &RailTree.holds?(&1, open))
 
-  defp open_entry?({:row, row}, open), do: open_row?(row, open)
-
-  defp open_row?(_row, nil), do: false
-
-  defp open_row?(row, open) do
-    row.slug == open or Enum.any?(row[:threads] || [], &(&1.slug == open)) or
-      Enum.any?(row[:helpers] || [], &(&1.slug == open))
-  end
+  defp open_entry?({:row, row}, open), do: RailTree.holds?(row, open)
 
   defp urgent_entry?({:group, %{members: members}}), do: Enum.any?(members, &urgent_row?/1)
   defp urgent_entry?({:row, row}), do: urgent_row?(row)
@@ -209,11 +213,7 @@ defmodule OnticWeb.RailDays do
   defp urgent_row?(row) do
     (row[:count] || 0) > 0 or
       row[:presence] in [:waiting, :stuck, :working] or
-      (row[:helpers] || []) != [] or
-      Enum.any?(
-        row[:threads] || [],
-        &(&1.presence in [:waiting, :stuck, :working] or (&1[:count] || 0) > 0)
-      )
+      (row[:helpers] || []) != [] or RailTree.active_count(row) > 0
   end
 
   defp pinned_entry?({:group, %{members: members}}),

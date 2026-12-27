@@ -328,11 +328,15 @@ defmodule OnticWeb.ShellComponentsTest do
   end
 
   @tag spec: ["ontic.web.shell.req.harness_column", "ontic.web.shell.req.worker_count"]
-  test "a row keeps its model and effort on the harness mark and counts its workers with an icon" do
+  test "a row keeps its model and effort on the harness mark and room for what works below it" do
     assigns = %{
       full:
-        live_row(:working, harness: :claude, runs: "Claude Opus 5.5 · High", delegated_count: 1),
-      compact: live_row(:idle, harness: :codex, delegated_count: 2, helper_count: 1),
+        live_row(:working,
+          harness: :claude,
+          runs: "Claude Opus 5.5 · High",
+          active: %{threads: 0, workers: 1, helpers: 0}
+        ),
+      compact: live_row(:idle, harness: :codex, active: %{threads: 1, workers: 2, helpers: 1}),
       plain: live_row(:idle, harness: nil),
       worker:
         live_row(:working,
@@ -359,9 +363,10 @@ defmodule OnticWeb.ShellComponentsTest do
     assert has?(html, ~s(#compact #{slot}[data-tip="Codex"]))
     refute has?(html, "#plain [data-tip]")
 
-    assert has?(html, ~s(#full > [data-delegated][aria-label="1 active worker"]), "1")
-    assert has?(html, ~s(#compact > [data-delegated][data-tip="2 active workers, 1 helper"]), "3")
-    refute has?(html, "[data-meta] [data-delegated]")
+    # The count itself is a button beside the link, so the link only keeps its room.
+    assert has?(html, "#full > [data-delegated][aria-hidden=true] + [data-harness-slot]")
+    assert has?(html, "#compact > [data-delegated][aria-hidden=true] + [data-harness-slot]")
+    refute has?(html, "#plain [data-delegated], #worker [data-delegated]")
 
     # A running worker keeps its PR and checks, and still shows no time.
     assert has?(html, "#worker [data-pr]", "PR #361")

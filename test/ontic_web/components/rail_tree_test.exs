@@ -52,11 +52,22 @@ defmodule OnticWeb.RailTreeTest do
     mine = row("mine", leads: ["chat:pm"], home: home)
 
     assert build([orphan, mine, lead]) == ["mine", {"PM", ["orphan"]}]
-    assert build([orphan, mine, other]) == [{"Billing", ["orphan", "other"]}, "mine"]
+    assert build([orphan, mine, other]) == ["mine", {"Billing", ["orphan", "other"]}]
     assert build([Map.delete(orphan, :home)]) == ["orphan"]
 
     # A project's row with nothing left to hold is not drawn.
     assert build([orphan], lifted: fn _row -> true end) == ["orphan"]
+  end
+
+  test "one project's threads on two machines stand under one row, this machine's" do
+    home = &%{key: "project:docs", label: "Docs", path: &1}
+    far = row("far", by_agent?: true, instance: "annex", home: home.("/there"))
+    old = %{last_active_at: DateTime.add(@now, -1, :day), home: home.("/here"), by_agent?: true}
+
+    assert [%{path: "/here"} = docs] = RailTree.build([far, Map.merge(row("near"), old)])
+    assert shape([docs]) == [{"Docs", ["far", "near"]}]
+    # It is as recent as what stands under it.
+    assert docs.last_active_at == old.last_active_at
   end
 
   test "a lead that an agent started stands on top and takes its own opener" do

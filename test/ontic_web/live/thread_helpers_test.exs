@@ -412,14 +412,17 @@ defmodule OnticWeb.ThreadHelpersTest do
     {:ok, %{session_id: hid}} = ask(pm, %{"brief" => "!hang", "harness" => "claude"})
 
     {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
-    row = "#rail-working #thread-row-" <> hid
-    pm_row = "#rail-working #thread-row-triage-pm"
+    row = "#rail-quiet #thread-row-" <> hid
 
-    # Its parent's row counts it, and its own waits in the folded Running.
-    assert has_element?(view, pm_row <> " [data-delegated][data-tip='1 helper']", "1")
-    assert has_element?(view, "#rail-working-fold:not([open]) #thread-row-" <> hid)
-    view |> element("#rail-filter-all") |> render_click()
-    refute has_element?(view, pm_row <> " [data-delegated]")
+    # Its parent's row counts it, and draws it once it is unfolded.
+    assert has_element?(
+             view,
+             "#rail-quiet #tree-count-thread-row-triage-pm[title='1 helper']",
+             "1"
+           )
+
+    refute has_element?(view, row)
+    view |> element("#tree-count-thread-row-triage-pm") |> render_click()
     assert has_element?(view, row <> " [data-name]", "Claude Opus")
     refute has_element?(view, row <> " [data-meta]")
 

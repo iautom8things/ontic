@@ -2842,18 +2842,19 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
    pointer is on the row, the keyboard is in it or its Snooze menu is open. The
    link makes room for them, so nothing floats over the name. Holding Cmd shows
    the jump hints instead. */
-.o-triage-row { position: relative; }
+/* --row-end is the room its link keeps free at the end. */
+.o-triage-row { position: relative; --row-end: var(--o-sp-2_5); }
 
 /* A row's name takes at most two lines, its ref included. */
 .o-row-name { max-block-size: calc(var(--o-lh-meta) * 2); }
 
 /* The orange count as a button (QuickAct.row_count/1), right over the one the
-   link draws: left of the harness column, and of the worker count when a row
+   link draws: left of the harness column, and of the green count when a row
    has one. */
 .o-row-count {
   position: absolute;
   inset-block: 0;
-  inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-3));
+  inset-inline-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-3));
   display: flex;
   align-items: center;
   pointer-events: none;
@@ -2862,8 +2863,42 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 }
 
 .o-triage-row:has(> a > [data-delegated]) > .o-row-count {
-  inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-3) + var(--o-sp-7) - var(--o-sp-1_5) + var(--o-sp-3));
+  inset-inline-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-3) + var(--o-sp-9) - var(--o-sp-1_5) + var(--o-sp-3));
 }
+
+/* What unfolds a row's branch (Rail.tree_buttons/1): the chevron in the gutter
+   before the mark, one step further in for each level, and the green count right
+   over the room the link keeps for it. */
+.o-row-fold, .o-row-active {
+  position: absolute;
+  inset-block: 0;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+
+  & > button { pointer-events: auto; }
+}
+
+.o-row-fold { inset-inline-start: calc(var(--o-sp-3) * -1); }
+.o-row-fold[data-level="1"] { inset-inline-start: var(--o-sp-2_5); }
+.o-row-fold:not([data-level="0"], [data-level="1"]) { inset-inline-start: calc(var(--o-sp-8) + var(--o-sp-0_5)); }
+@media (width < 47.5625rem) {
+  /* The screen's edge would cut the finger's 44 px, so they start there. */
+  .o-row-fold[data-level="0"] > button::after { inset-inline-start: calc(50% + var(--o-sp-2_5)); }
+}
+
+/* The dot before "under NAME" hangs in the gap, so a wrapped line starts without one. */
+.o-row-dot { position: relative; }
+.o-row-dot::before {
+  content: "·";
+  position: absolute;
+  inset-inline-start: calc(var(--o-sp-2) * -1);
+}
+
+.o-row-active { inset-inline-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-1_5)); }
+
+/* The bar that marks the open row stands left of its chevron, not under it. */
+.o-triage-row:has(> .o-row-fold[data-level="0"]) > a::before { inset-inline-start: calc(var(--o-sp-2) * -1); }
 
 .o-row-actions {
   position: absolute;
@@ -2874,7 +2909,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 }
 
 @media (width >= 47.5625rem) {
-  /* Left of the harness column, and of the worker count when a row has one. */
+  /* Left of the harness column, and of the green count when a row has one. */
   .o-row-actions {
     inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1));
     opacity: 0;
@@ -2882,7 +2917,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
   }
 
   .o-triage-row:has(> a > [data-delegated]) > .o-row-actions {
-    inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1_5) + var(--o-sp-7) + var(--o-sp-1));
+    inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1_5) + var(--o-sp-9) + var(--o-sp-1));
   }
 
   html:not([data-cmd-held="true"]) .o-triage-row:is(:hover, :has(:focus-visible), :has(> .o-row-actions [aria-expanded="true"])) {
@@ -2944,8 +2979,9 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 
 @media (width < 47.5625rem) {
   .o-row-actions:not([data-touch]) { display: none; }
-  .o-triage-row:has(> .o-row-actions[data-touch]) > a { padding-inline-end: calc(var(--o-hit) + var(--o-sp-1)); }
-  .o-triage-row:has(> .o-row-actions[data-touch][data-count="2"]) > a { padding-inline-end: calc(var(--o-hit) * 2 + var(--o-sp-1)); }
+  .o-triage-row:has(> .o-row-actions[data-touch]) { --row-end: calc(var(--o-hit) + var(--o-sp-1)); }
+  .o-triage-row:has(> .o-row-actions[data-touch][data-count="2"]) { --row-end: calc(var(--o-hit) * 2 + var(--o-sp-1)); }
+  .o-triage-row:has(> .o-row-actions[data-touch]) > a { padding-inline-end: var(--row-end); }
 }
 
 /* A thread group's rows (OnticWeb.Rail.group_tree/1) hang off one curved

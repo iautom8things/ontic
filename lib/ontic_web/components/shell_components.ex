@@ -232,13 +232,11 @@ defmodule OnticWeb.ShellComponents do
   (ontic.web.shell.req.thread_pins).
   A row that shows the count
   drops the orange ring; a stuck row shows the red ring alone. A working
-  row sits under the Running heading, so its word is for screen readers
-  only and its second line holds still: the machine's tag and a worker's
+  row's second line holds still: the machine's tag and a worker's
   ref, PR and checks, with no time and nothing about the step it is on. Hovering the title
   says the ref or the project
-  (ontic.web.shell.req.presence_words). A working row with no Running
-  heading over it (`say_working?`, Keep threads in place) shows its word
-  like any other row, so its state never rests on the ring's color.
+  (ontic.web.shell.req.presence_words). `say_working?` shows a working
+  row's word, so its state never rests on the ring's color.
 
   The second line (`row_meta/1`, ontic.web.shell.req.row_meta) tells rows
   with one name apart: the presence word while it is Working, Waiting on
@@ -247,7 +245,7 @@ defmodule OnticWeb.ShellComponents do
   and Off are for screen readers only, since the time says as much.
 
   In the desk rail a quiet row (`compact_row?/2`: Idle or Off, with no
-  count, its machine in reach) is drawn closer, `[data-compact]`: a 20 px mark
+  count) is drawn closer, `[data-compact]`: a 20 px mark
   in the same slot width, so the text edge holds, and its name in regular
   ink-2 (medium ink while current), quieter than the rows that need a
   look. The pinned chief (`pinned`) keeps the full row whatever its state
@@ -292,6 +290,9 @@ defmodule OnticWeb.ShellComponents do
           not assigns.pinned and
             compact_row?(Map.put(row, :instance, assigns.instance), assigns.size),
         tokens: if(count == 0, do: row[:tokens]),
+        done: if(row[:count] in [nil, 0], do: done_words(row)),
+        heard?: assigns.offline and waited?(row),
+        beside?: row[:from] != nil or done_words(row) != nil,
         # On a live row the name keeps the width: the bolt, the token size and
         # the watch mark wait for a wider rail.
         tight: if(row[:presence] in [:working, :waiting], do: "@max-sm:hidden")
@@ -337,7 +338,7 @@ defmodule OnticWeb.ShellComponents do
         <.machine_line :if={@instance} row={@row} instance={@instance} />
         <%!-- The time stands under the name, so the name has the row. --%>
         <.row_meta
-          :if={!@instance and @row[:finished_at] != nil}
+          :if={!@instance and (@row[:finished_at] != nil or done_words(@row) != nil)}
           row={@row}
           quiet?={true}
           brief
@@ -348,13 +349,13 @@ defmodule OnticWeb.ShellComponents do
       <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />
       <.pin_mark :if={@pin?} />
       <.row_meta
-        :if={!@instance and is_nil(@row[:finished_at])}
+        :if={!@instance and is_nil(@row[:finished_at]) and is_nil(done_words(@row))}
         row={@row}
         quiet?={true}
         brief
         class="shrink-0 text-caption leading-caption"
       />
-      <.worker_mark row={@row} />
+      <.active_slot row={@row} />
       <.harness_slot harness={@row[:harness]} runs={harness_tip(@row)} />
     </.nav_row>
     <.nav_row
@@ -401,15 +402,20 @@ defmodule OnticWeb.ShellComponents do
         </span>
         <%!-- One line, however much it says: where it runs, a worker's ref,
              then what it does now. A row that needs the owner takes a second
-             line before it cuts either. --%>
+             line before it cuts either, and says whose it is. --%>
         <span
-          :if={@instance || (@ref && @working?)}
-          class={["flex min-w-0 items-center gap-x-1.5", needs_you?(@row) && "flex-wrap gap-y-0.5"]}
+          :if={@instance || @row[:from] || @done || (@ref && @working?)}
+          class={[
+            "flex min-w-0 items-center",
+            if(@beside?, do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5"),
+            (@done || @heard? || needs_you?(@row)) && "flex-wrap gap-y-0.5"
+          ]}
         >
           <.instance_tag
             :if={@instance}
             name={@instance}
             variant={:pill}
+            class={@beside? && "-mr-1.5"}
           />
           <span
             :if={@ref && @working?}
@@ -417,21 +423,49 @@ defmodule OnticWeb.ShellComponents do
           >
             {@ref}
           </span>
-          <.last_heard :if={@offline} at={@row[:heard_at]} />
+          <span
+            :if={@heard?}
+            class="shrink-0 text-meta text-graphite"
+          >
+            {Presence.word(@row.was)}
+          </span>
+          <.last_heard :if={@heard?} at={@row[:heard_at]} />
           <.row_meta
-            :if={!@offline}
-            row={@row}
+            :if={!@heard?}
+            row={Map.delete(@row, :done)}
             quiet?={@working? or @quiet?}
             bare={@working?}
-            beside={if @instance && !@working?, do: beside(@row)}
+            beside={
+              cond do
+                @working? -> nil
+                @row[:from] || @done -> :alone
+                @instance -> beside(@row)
+                true -> nil
+              end
+            }
             class={["text-meta", @working? && "shrink-0"]}
           />
+          <span
+            :if={@row[:from]}
+            class="o-row-dot flex max-w-full min-w-0 text-meta text-graphite"
+            data-under
+          >
+            <span class="min-w-0 truncate">under {@row.from}</span>
+          </span>
+          <span
+            :if={@done}
+            class="o-row-dot shrink-0 text-meta text-graphite tabular-nums"
+            data-done
+          >
+            {@done}
+          </span>
         </span>
         <.row_meta
-          :if={!@instance and !(@ref && @working?)}
+          :if={!@instance and !@row[:from] and !@done and !(@ref && @working?)}
           row={@row}
           quiet?={@working? or @quiet?}
           bare={@working?}
+          beside={if needs_you?(@row), do: :wrap}
           class={["text-meta", is_nil(@row.sub) && "min-h-(--o-lh-meta)"]}
         />
       </span>
@@ -446,7 +480,7 @@ defmodule OnticWeb.ShellComponents do
       <.pin_mark :if={@pin?} />
       <.unread_dot :if={@unread?} id={@id <> "-unread"} />
       <.badge :if={@count > 0} id={@id <> "-count"}>{@count}</.badge>
-      <.worker_mark row={@row} />
+      <.active_slot row={@row} />
       <.harness_slot harness={@row[:harness]} runs={harness_tip(@row)} />
     </.nav_row>
     """
@@ -481,38 +515,20 @@ defmodule OnticWeb.ShellComponents do
   def harness_tip(row), do: row[:runs] || (row[:harness] && harness_text(row.harness))
 
   @doc """
-  How many of a thread's workers are active and how many helpers it has
-  running (`helper_count`, while the list draws none of them), as a person and
-  one count beside the harness column (ontic.web.shell.req.worker_count), with
-  the words on hover and for screen readers. One width, so the marks line up;
-  nothing at zero.
+  The room in a row's link for the green count beside it
+  (`OnticWeb.Rail.tree_buttons/1`, ontic.web.shell.req.worker_count), left of
+  the harness column. Nothing while nothing works below the row.
   """
   attr :row, :map, required: true
 
-  def worker_mark(assigns) do
-    workers = assigns.row[:delegated_count] || 0
-    helpers = assigns.row[:helper_count] || 0
-
-    label =
-      [
-        workers > 0 && "#{workers} active #{if workers == 1, do: "worker", else: "workers"}",
-        helpers > 0 && "#{helpers} #{if helpers == 1, do: "helper", else: "helpers"}"
-      ]
-      |> Enum.filter(& &1)
-      |> Enum.join(", ")
-
-    assigns = assign(assigns, count: workers + helpers, label: label)
-
+  def active_slot(assigns) do
     ~H"""
     <span
-      :if={@count > 0}
-      class="relative -mr-1.5 flex w-7 shrink-0 items-center justify-end gap-0.5 text-caption text-graphite tabular-nums"
+      :if={OnticWeb.RailTree.active_count(@row) > 0}
+      class="-mr-1.5 w-9 shrink-0"
       data-delegated
-      data-tip={@label}
-      role="img"
-      aria-label={@label}
+      aria-hidden="true"
     >
-      <.icon name="hero-user-micro" class="size-3.5 text-icon" />{@count}
     </span>
     """
   end
@@ -565,9 +581,9 @@ defmodule OnticWeb.ShellComponents do
     ~H"""
     <span class={["flex min-w-0 items-center gap-x-1.5", needs_you?(@row) && "flex-wrap gap-y-0.5"]}>
       <.instance_tag name={@instance} variant={:pill} />
-      <.last_heard :if={@row[:offline]} at={@row[:heard_at]} />
+      <.last_heard :if={waited?(@row)} at={@row[:heard_at]} />
       <.row_meta
-        :if={!@row[:offline]}
+        :if={!waited?(@row)}
         row={@row}
         quiet?={@row[:presence] in [:idle, :off]}
         bare={@row[:presence] == :working}
@@ -580,7 +596,12 @@ defmodule OnticWeb.ShellComponents do
 
   # A row that needs the owner keeps the machine's name and its state whole, on
   # two lines when one is too short (ontic.web.shell.req.machine_tag).
-  defp needs_you?(row), do: row[:presence] in [:waiting, :stuck]
+  defp needs_you?(row), do: row[:needs?] == true or row[:presence] in [:waiting, :stuck]
+
+  # What waited for the owner or was stuck when its machine was last heard. The strip says it
+  # for the machine's other rows.
+  defp waited?(row), do: row[:offline] == true and row[:was] in [:waiting, :stuck]
+
   defp beside(row), do: if(needs_you?(row), do: :wrap, else: :shrink)
 
   attr :row, :map, required: true
@@ -594,9 +615,9 @@ defmodule OnticWeb.ShellComponents do
 
   attr :beside, :atom,
     default: nil,
-    values: [nil, :shrink, :wrap],
+    values: [nil, :shrink, :wrap, :alone],
     doc:
-      "a machine's pill comes first: the project gives way, then the pill shrinks or this takes the next line"
+      "what shares its line: after a machine's pill the project gives way, then the pill shrinks or this takes the next line; alone, what does not fit leaves whole"
 
   attr :class, :any, default: nil
 
@@ -625,12 +646,16 @@ defmodule OnticWeb.ShellComponents do
         ask: ask,
         checks: row[:checks],
         hidden?: quiet? or ask != nil,
+        # Beside a machine's name what works now needs no time.
         at:
-          if(!assigns.bare and is_nil(ask),
-            do: if(replied?, do: row.finished_at, else: row[:last_active_at])
+          if(
+            !assigns.bare and is_nil(ask) and
+              not (row[:presence] == :working and assigns.beside == :shrink),
+            do: if(replied?, do: row.finished_at, else: row[:shown_at] || row[:last_active_at])
           ),
         why: if(!replied?, do: row[:why]),
-        project: if(!assigns.bare and is_nil(ask), do: row[:project]),
+        done: if(is_nil(ask), do: done_words(row)),
+        project: if(!assigns.bare and is_nil(ask) and is_nil(row[:from]), do: row[:project]),
         pr: if(!assigns.brief, do: row[:pr]),
         tight: if(assigns.brief || row[:why], do: "@max-sm:hidden max-desk:hidden")
       )
@@ -641,8 +666,8 @@ defmodule OnticWeb.ShellComponents do
       class={[
         "flex items-baseline overflow-hidden text-graphite",
         if(@beside == :shrink, do: "min-w-min", else: "min-w-0"),
-        @beside && "grow",
-        @beside == :wrap && is_nil(@why) && "max-h-lh flex-wrap",
+        @beside in [:shrink, :wrap] && "grow",
+        @beside in [:wrap, :alone] && is_nil(@why) && "max-h-lh flex-wrap",
         @class
       ]}
       data-meta
@@ -660,13 +685,26 @@ defmodule OnticWeb.ShellComponents do
         :if={@at}
         class={["shrink-0 whitespace-pre tabular-nums", @why && "@max-sm:hidden max-desk:hidden"]}
       ><span :if={!@hidden?} aria-hidden="true">{" · "}</span><span data-stamp>{Ontic.Stamp.stamp(@at)}</span></span><span
+        :if={@done}
+        class="min-w-0 truncate whitespace-pre tabular-nums"
+        data-done
+      ><span :if={@at || !@hidden?} aria-hidden="true">{" · "}</span>{@done}</span><span
         :if={@project}
-        class={[@beside && "w-0 grow", "min-w-0 truncate whitespace-pre", @tight]}
-      ><span :if={@at || !@hidden?} aria-hidden="true">{" · "}</span><span data-project>{@project}</span></span><span
+        class={[@beside in [:shrink, :wrap] && "w-0 grow", "min-w-0 truncate whitespace-pre", @tight]}
+      ><span :if={@at || @done || !@hidden?} aria-hidden="true">{" · "}</span><span data-project>{@project}</span></span><span
         :if={@pr}
         class={["shrink-0 whitespace-pre tabular-nums", @tight]}
       ><span aria-hidden="true">{" · "}</span><span data-pr>PR #{@pr}</span><.checks :if={@checks} state={@checks} /></span></span>
     """
+  end
+
+  # What was finished below a row: today's, else the last week's.
+  defp done_words(row) do
+    case row[:done] do
+      %{day: day} when day > 0 -> "#{day} done today"
+      %{week: week} when week > 0 -> "#{week} done in 7 days"
+      _none -> nil
+    end
   end
 
   # A worker's ref can end in its session's UUID, which says nothing to a reader.
@@ -742,13 +780,13 @@ defmodule OnticWeb.ShellComponents do
 
   @doc """
   Whether a thread row draws compact: in the desk rail (`size` 32), Idle or
-  Off, its machine in reach, with nothing waiting. Every other row keeps its
+  Off, with nothing waiting, also when its machine was last heard. Every other row keeps its
   full height, and /threads keeps it for touch.
   """
   @spec compact_row?(map(), 32 | 40) :: boolean()
   def compact_row?(row, 32),
     do:
-      row[:presence] in [:idle, :off] and row[:offline] != true and
+      row[:presence] in [:idle, :off] and not waited?(row) and
         (row[:count] || 0) == 0 and row[:unread?] != true
 
   def compact_row?(_row, _size), do: false

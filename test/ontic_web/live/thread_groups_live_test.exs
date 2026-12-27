@@ -80,9 +80,7 @@ defmodule OnticWeb.ThreadGroupsLiveTest do
     refute has_element?(view, "#{g(group)} [data-rollup]")
 
     assert ids(view, "#{g(group)}-rows .o-group-member > .o-triage-row > [id^='thread-row-']") ==
-             ["thread-row-" <> stuck.slug, "thread-row-" <> working.slug]
-
-    refute has_element?(view, "#rail-working #thread-row-#{working.slug}")
+             ["thread-row-" <> working.slug, "thread-row-" <> stuck.slug]
 
     :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
     view |> element("#{g(group)}-toggle") |> render_click()
@@ -137,7 +135,7 @@ defmodule OnticWeb.ThreadGroupsLiveTest do
 
     view |> element("#{g(group)}-ungroup") |> render_click()
     refute has_element?(view, g(group))
-    assert has_element?(view, "#rail-working #thread-row-#{working.slug}")
+    assert has_element?(view, "#rail-quiet #thread-row-#{working.slug}")
     assert ThreadGroups.get(group.id) == nil
   end
 

@@ -39,12 +39,16 @@ defmodule Ontic.Threads.Tree do
         }
 
   @typedoc """
-  One row: the key of its parent, that one's domain, what its thread keeps of who started it
-  (on an agent's own chat only when the owner last wrote) and the counts below it by domain.
+  One row: the key of its parent, that one's domain, the lead of its project, what its thread
+  keeps of who started it (on an agent's own chat only when the owner last wrote) and the
+  counts below it by domain. `moved` is where a conversation between it and its parent went on,
+  as `moved_to/1` names it.
   """
   @type node_info :: %{
           parent: Presence.key() | nil,
           parent_domain: atom(),
+          lead: Presence.key() | nil,
+          moved: String.t() | nil,
           thread: map(),
           below: %{atom() => counts()}
         }
@@ -109,6 +113,8 @@ defmodule Ontic.Threads.Tree do
        %{
          parent: parent,
          parent_domain: domain(parent, tree),
+         lead: lead_of(key, tree),
+         moved: moved(key, tree),
          thread: thread_of(key, tree),
          below: Map.get(below, key, %{})
        }}
@@ -122,6 +128,43 @@ defmodule Ontic.Threads.Tree do
       sum -> add(sum, counts)
     end
   end
+
+  @doc """
+  Whether a reply there is for the owner: they or a routine of theirs started it, or they
+  wrote in it. What agents write to each other asks nothing of them.
+  """
+  @spec theirs?(node_info()) :: boolean()
+  def theirs?(%{thread: thread}),
+    do: thread.started_by in [:owner, :routine] or thread.owner_last_wrote_at != nil
+
+  @doc "A row's key as a thread keeps it: `thread:<id>`, `chat:<agent id>` or `worker:<ref>`."
+  @spec key(Presence.key() | nil) :: String.t() | nil
+  def key(nil), do: nil
+  def key({kind, id}), do: "#{kind}:#{id}"
+
+  @doc "The key a thread goes on under on another machine, `<machine>:thread:<id>`, or nil."
+  @spec moved_to(map() | nil) :: String.t() | nil
+  def moved_to(%{"state" => "gone", "instance" => machine, "slug" => id}),
+    do: "#{machine}:thread:#{id}"
+
+  def moved_to(_here), do: nil
+
+  # What stands between a row and its parent has no row. One of them may have moved.
+  defp moved(key, tree) do
+    key
+    |> walk(tree, [])
+    |> Enum.take_while(&(not open?(&1, tree)))
+    |> Enum.find_value(fn
+      {:thread, id} -> moved_to(tree.threads[id].away)
+      _other -> nil
+    end)
+  end
+
+  defp lead_of({:thread, id}, tree) do
+    with %{} = thread <- tree.threads[id], do: lead(thread, tree)
+  end
+
+  defp lead_of(_other, _tree), do: nil
 
   defp bare({:above, key}), do: key
   defp bare(key), do: key

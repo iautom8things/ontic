@@ -21,6 +21,7 @@ defmodule OnticWeb.RailTriage do
   alias Ontic.Agents.Agent
   alias Ontic.Threads.Thread
   alias OnticWeb.Live.Shell
+  alias OnticWeb.RailTree
   alias OnticWeb.WorkerCards
 
   @type action :: :settle | :snooze | :dismiss | :retry | :stop | :unsettle | :wake
@@ -47,7 +48,11 @@ defmodule OnticWeb.RailTriage do
   # Another machine's chats are settled there.
   def for_row(%{instance: name}) when is_binary(name), do: []
   def for_row(%{presence: :stuck}), do: [:dismiss, :retry]
-  def for_row(%{presence: presence}) when presence in [:idle, :off], do: [:settle, :snooze]
+
+  # It does nothing itself, but what it started still works.
+  def for_row(%{presence: presence} = row) when presence in [:idle, :off],
+    do: if(RailTree.active_count(row) == 0, do: [:settle, :snooze], else: [])
+
   def for_row(_row), do: []
 
   attr :row, :map, required: true
@@ -165,6 +170,34 @@ defmodule OnticWeb.RailTriage do
         end
     end
   end
+
+  @doc "What `dismiss_all` sends of a stuck row."
+  @spec ask(map()) :: map()
+  def ask(row),
+    do: %{slug: if(row[:instance], do: row.ref, else: row.slug), instance: row[:instance]}
+
+  @doc """
+  Dismisses every stuck row a `dismiss_all` event names. This machine's go at once
+  with one toast, and another machine's each like a tap of their own.
+  """
+  @spec dismiss_all(map(), Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def dismiss_all(%{"rows" => rows}, socket) when is_list(rows) do
+    asked = for %{"slug" => slug} = row when is_binary(slug) <- rows, do: {slug, row["instance"]}
+    {here, there} = Enum.split_with(asked, &(elem(&1, 1) == nil))
+    results = for {slug, nil} <- here, do: run(:dismiss, slug)
+    done = Enum.count(results, &match?({:info, _toast}, &1))
+
+    if done > 0, do: say({:info, "Dismissed #{done}."})
+
+    if done < length(results),
+      do: say({:error, "#{length(results) - done} could not be dismissed."})
+
+    Enum.reduce(there, socket, fn {slug, instance}, socket ->
+      handle(%{"do" => "dismiss", "slug" => slug, "instance" => instance}, socket)
+    end)
+  end
+
+  def dismiss_all(_params, socket), do: socket
 
   defp pending(socket), do: socket.private[:triage] || MapSet.new()
 

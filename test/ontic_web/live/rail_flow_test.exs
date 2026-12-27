@@ -31,6 +31,10 @@ defmodule OnticWeb.RailFlowTest do
         ended = DateTime.add(now, -ago, :second)
         finish!(session, ended)
         Sessions.visit(agent, ended)
+        # They wrote in each, so its replies are for them.
+        {:ok, _} =
+          Ontic.Runtime.Inbox.put(session.id, %{message_id: "m", text: "Hello", by: :owner})
+
         %{agent: agent, session: session, slug: agent.slug}
       end
 
@@ -39,7 +43,7 @@ defmodule OnticWeb.RailFlowTest do
 
   describe "attention flow" do
     @tag spec: "ontic.web.shell.req.attention_flow"
-    test "the open thread holds its place while background work runs above Recent and returns to Needs you unread",
+    test "work in the background moves no row, and its reply brings it to Needs you",
          %{conn: conn, a: a, b: b, c: c} do
       {:ok, view, _html} = live(conn, "/chat/" <> b.slug)
       assert order(view, "quiet", [a, b, c]) == ids([c, b, a])
@@ -48,37 +52,41 @@ defmodule OnticWeb.RailFlowTest do
       start!(b.session, 2)
       tick(view, b.session)
       assert order(view, "quiet", [a, b, c]) == ids([c, b, a])
-      refute has_element?(view, "#rail-working #thread-row-" <> b.slug)
+      assert has_element?(view, "#thread-row-#{b.slug}[data-presence=working]")
 
       finish!(b.session, DateTime.utc_now())
       tick(view, b.session)
       assert order(view, "quiet", [a, b, c]) == ids([c, b, a])
       refute has_element?(view, "#thread-row-#{b.slug}-unread")
 
-      # Alpha, in the background, runs under Running, above Recent, and its
-      # reply brings it to Needs you with its dot.
+      # Alpha works in the background where it stands, and its reply brings it
+      # to Needs you with its dot.
       start!(a.session, 2)
       tick(view, a.session)
-
-      groups = Enum.filter(sections(view), &(&1 in ~w(rail-needs-you rail-quiet rail-working)))
-      assert Enum.take(groups, -2) == ~w(rail-working rail-quiet)
-
-      fold = "#rail-working details#rail-working-fold:not([open])[phx-mounted*=ignore_attrs]"
-      assert has_element?(view, fold <> " summary #rail-working-count", "1")
-      assert has_element?(view, fold <> " #thread-row-" <> a.slug)
-      assert has_element?(view, "#thread-row-#{a.slug} [data-word].sr-only", "Working")
+      assert order(view, "quiet", [a, b, c]) == ids([c, b, a])
+      assert Enum.all?(sections(view), &(&1 not in ~w(rail-working)))
+      assert has_element?(view, "#thread-row-#{a.slug} [data-word]:not(.sr-only)", "Working")
 
       finish!(a.session, DateTime.utc_now())
       tick(view, a.session)
       assert order(view, "quiet", [a, b, c]) == ids([c, b])
       assert has_element?(view, "#rail-needs-you #thread-row-#{a.slug}-unread[data-unread]")
 
-      # Opening Alpha clears its dot where it stands; Beta takes its newer reply's place.
+      # Opening Alpha clears its dot where it stands.
       render_patch(view, "/chat/" <> a.slug)
       assert order(view, "needs-you", [a, b, c]) == ids([a])
-      assert order(view, "quiet", [a, b, c]) == ids([b, c])
+      assert order(view, "quiet", [a, b, c]) == ids([c, b])
       refute has_element?(view, "#thread-row-#{a.slug}-unread")
       refute has_element?(view, "#thread-row-#{b.slug}-unread")
+
+      # Nor does an answer to that reply move it, while it works and once it is done.
+      start!(a.session, 3)
+      tick(view, a.session)
+      assert has_element?(view, "#thread-row-#{a.slug}[data-presence=working]")
+      assert order(view, "needs-you", [a]) == ids([a])
+      finish!(a.session, DateTime.utc_now())
+      tick(view, a.session)
+      assert order(view, "needs-you", [a]) == ids([a])
     end
 
     @tag spec: "ontic.web.shell.req.unread_dot"
@@ -115,8 +123,7 @@ defmodule OnticWeb.RailFlowTest do
       render_patch(view, "/chat/" <> c.slug)
       refute has_element?(view, "#thread-row-#{b.slug}-unread")
 
-      view |> element("#rail-older-toggle") |> render_click()
-      assert has_element?(view, "#rail-older-rows #thread-row-bw-dot")
+      assert has_element?(view, "#rail-recent #thread-row-bw-dot")
       refute has_element?(view, "#thread-row-bw-dot [data-unread]")
     end
   end
@@ -125,8 +132,17 @@ defmodule OnticWeb.RailFlowTest do
     @tag spec: ["ontic.web.shell.req.keep_in_place", "ontic.web.shell.req.rail_days"]
     test "fixed mode holds across renders and day buckets, and Settings switches it live",
          %{conn: conn, a: a, b: b, c: c} do
-      Repo.update_all(from(t in Turn, where: t.session_id == ^a.session.id),
-        set: [ended_at: DateTime.add(DateTime.utc_now(), -5, :day)]
+      {:ok, _} =
+        Ontic.Ledger.transact({:system, :test}, "Made earlier", fn _change ->
+          {:ok,
+           Repo.update_all(from(x in Agents.Agent, where: x.id == ^a.agent.id),
+             set: [inserted_at: DateTime.add(DateTime.utc_now(), -5, :day)]
+           )}
+        end)
+
+      Repo.update_all(
+        from(r in Ontic.Runtime.Inbox.Row, where: r.session_id == ^a.session.id),
+        set: [inserted_at: DateTime.add(DateTime.utc_now(), -5, :day)]
       )
 
       fixed_conn = put_req_cookie(conn, RailModeCookie.cookie(), "fixed")
@@ -144,7 +160,7 @@ defmodule OnticWeb.RailFlowTest do
       assert order(view, "threads", [a, b, c]) == ids([c, b, a])
       assert order(view, "earlier", [a]) == ids([a])
 
-      # Activity never moves rows or day buckets until switching threads.
+      # A turn never moves a row or its day.
       start!(b.session, 2)
       tick(view, b.session)
       assert has_element?(view, "#thread-row-#{b.slug}[data-presence=working]")
@@ -153,11 +169,12 @@ defmodule OnticWeb.RailFlowTest do
       start!(a.session, 2)
       finish!(a.session, DateTime.utc_now())
       tick(view, a.session)
-      assert order(view, "earlier", [a]) == ids([a])
+      assert order(view, "threads", [b, c]) == ids([c, b])
+      # A reply lifts it to Needs you here too, where it stays while they read it.
+      assert order(view, "needs-you", [a]) == ids([a])
 
       render_patch(view, "/chat/" <> a.slug)
-      assert order(view, "earlier", [a]) == []
-      assert order(view, "today", [a]) == ids([a])
+      assert order(view, "needs-you", [a]) == ids([a])
 
       # Settings toggles fixed <-> flow immediately.
       view |> element("#rail-settings") |> render_click()

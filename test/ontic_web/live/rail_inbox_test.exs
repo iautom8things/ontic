@@ -91,7 +91,7 @@ defmodule OnticWeb.RailInboxTest do
 
   describe "what the inbox keeps" do
     @tag spec: ["ontic.web.shell.req.inbox", "ontic.web.shell.req.put_away"]
-    test "unread replies join Needs you, and old threads, idle workers and stale stuck ones wait aside" do
+    test "Needs you holds questions, then what is stuck, then replies, and old threads wait aside" do
       sections = %{
         "needs-you" => [
           row("asks", :waiting, count: 1),
@@ -111,18 +111,20 @@ defmodule OnticWeb.RailInboxTest do
 
       list = list(sections, open: "open")
 
-      assert slugs(list.needs) == ~w(asks crashed unread)
-      assert slugs(list.working) == ~w(runs builds)
+      # What is stuck never ages out.
+      assert ["asks" | rest] = slugs(list.needs)
+      assert Enum.sort(Enum.take(rest, 2)) == ~w(crashed stale)
+      assert Enum.drop(rest, 2) == ~w(unread)
       assert [%{key: "recent", label: "Recent"} = recent] = list.days
-      assert Enum.sort(slugs(recent)) == ~w(fresh open pinned)
-      assert ["stale" | rest] = slugs(list.aside)
-      assert Enum.sort(rest) == ~w(old rests)
+      assert ["pinned" | rest] = slugs(recent)
+      assert Enum.sort(rest) == ~w(builds fresh open rests runs)
+      assert slugs(list.aside) == ~w(old)
 
       # All puts every row back in the list, by day.
       all = list(sections, open: "open", view: :all)
       assert all.aside == []
       assert "stale" in slugs(all.needs)
-      assert Enum.map(all.days, & &1.key) == ~w(pinned today earlier)
+      assert Enum.map(all.days, & &1.key) == ~w(pinned today)
     end
 
     @tag spec: ["ontic.web.shell.req.inbox", "ontic.web.shell.req.thread_groups"]
@@ -133,63 +135,390 @@ defmodule OnticWeb.RailInboxTest do
       }
 
       list = list(sections, index: grouped(pair: ["a", "d"], lone: ["c"]))
-      assert slugs(list.working) == ~w(c)
       assert [recent] = list.days
-      assert Enum.sort(slugs(recent)) == Enum.sort(["b", {:pair, ["d", "a"]}])
+      assert Enum.sort(slugs(recent)) == Enum.sort(["b", "c", {:pair, ["d", "a"]}])
     end
 
-    @tag spec: ["ontic.web.shell.req.helper_rows", "ontic.web.shell.req.worker_count"]
-    test "helpers count on their thread's row, and draw under Running, under All or when open" do
-      helpers = [%{slug: "h1"}, %{slug: "h2"}]
-      nested = row("t", :working, helpers: helpers)
-      pm = row("pm", :working, helpers: helpers, threads: [nested])
+    # What `Shell.threads/0` says of where a row stands.
+    defp child(slug, up, attrs \\ []) do
+      attrs = Map.new(attrs)
 
-      drawn = fn view, open ->
-        pm = Rail.roll_up(pm, view, open)
-        for r <- [pm | pm.threads], do: {Enum.map(r.helpers, & &1.slug), r[:helper_count]}
+      place =
+        Map.merge(%{key: "thread:" <> slug, up: [up], by_agent?: true}, attrs[:place] || %{})
+
+      slug
+      |> row(attrs[:presence] || :working, attrs)
+      |> Map.merge(%{place: place, theirs?: false})
+    end
+
+    defp lead(slug, attrs \\ []) do
+      place = %{key: "thread:" <> slug, up: [], lead?: true}
+      slug |> row(:idle, attrs) |> Map.merge(%{place: place, project_slug: "harbor"})
+    end
+
+    defp block(row, opts \\ []) do
+      (&Rail.thread_block/1)
+      |> render_component([row: row, link: &[navigate: &1]] ++ opts)
+      |> LazyHTML.from_fragment()
+    end
+
+    defp ids(doc, selector), do: doc |> LazyHTML.query(selector) |> LazyHTML.attribute("id")
+
+    @tag spec: ["ontic.web.shell.req.rail_tree", "ontic.web.shell.req.worker_count"]
+    test "a lead counts what works below it, and only unfolding draws it" do
+      helpers = [
+        %{slug: "h1", presence: :working, label: "Helper", mark: :template, path: "/chat/h1"}
+      ]
+
+      rows = [
+        lead("lead", done: %{day: 6, week: 9}),
+        child("a", "thread:lead", helpers: helpers),
+        child("b", "thread:a"),
+        child("c", "thread:b"),
+        child("asks", "thread:lead", presence: :waiting, count: 1)
+      ]
+
+      sections = Enum.group_by(rows, &if(&1.slug == "asks", do: "needs-you", else: "quiet"))
+      list = list(sections)
+
+      # The question stands in Needs you, says whose it is and still counts.
+      assert [{:row, %{slug: "asks", from: "lead"}}] = list.needs.entries
+      assert [%{entries: [{:row, lead}]}] = list.days
+      assert lead.active == %{threads: 4, workers: 0, helpers: 1}
+
+      folded = block(lead)
+      assert ids(folded, "a[data-thread-row]") == ["thread-row-lead"]
+
+      assert [button] =
+               LazyHTML.query(folded, "#tree-count-thread-row-lead")
+               |> LazyHTML.attribute("aria-label")
+
+      assert button == "Show 5 running under lead: 4 threads, 1 helper"
+      assert folded |> LazyHTML.query("[data-done]") |> LazyHTML.text() =~ "6 done today"
+      # Its own ring says what it does itself, which is nothing.
+      assert ids(folded, "#thread-row-lead[data-presence=idle]") != []
+
+      open = block(lead, unfolded: MapSet.new(["thread:lead", "thread:a", "thread:b"]))
+
+      assert ids(open, "a[data-thread-row]") ==
+               ~w(thread-row-lead thread-row-a thread-row-h1 thread-row-b thread-row-c)
+
+      # The indent stops at the second step.
+      level = &(open |> LazyHTML.query("#thread-row-#{&1}") |> LazyHTML.attribute("data-level"))
+      assert {level.("a"), level.("b"), level.("c")} == {["1"], ["2"], ["3"]}
+
+      assert Enum.count(LazyHTML.query(open, "#thread-row-b.pl-14\\!, #thread-row-c.pl-14\\!")) ==
+               2
+    end
+
+    @tag spec: "ontic.web.shell.req.rail_trees"
+    test "a folded tree still draws the open thread, at any depth, and nothing else" do
+      rows = [
+        lead("lead"),
+        child("a", "thread:lead"),
+        child("b", "thread:a"),
+        child("c", "thread:a")
+      ]
+
+      %{days: [%{entries: [{:row, lead}]}]} = list(%{"quiet" => rows}, open: "b")
+
+      below = fn doc, slug ->
+        doc
+        |> LazyHTML.query("#thread-row-#{slug} + .o-row-fold")
+        |> LazyHTML.attribute("data-below")
+        |> Enum.flat_map(&Jason.decode!/1)
+        |> Enum.sort()
       end
 
-      assert drawn.(:inbox, nil) == [{[], 2}, {[], 2}]
-      assert drawn.(:inbox, "h2") == [{["h2"], 1}, {["h2"], 1}]
-      assert drawn.(:all, nil) == [{["h1", "h2"], nil}, {["h1", "h2"], nil}]
+      # A folded row speaks for the drafts of all that is out of sight below it, an unfolded
+      # one for none that shows.
+      assert below.(block(lead), "lead") == ~w(a b c)
+      half = block(lead, unfolded: MapSet.new(["thread:lead"]))
+      assert {below.(half, "lead"), below.(half, "a")} == {[], ~w(b c)}
 
-      # Running starts folded, so its rows count and wait there.
-      %{working: %{entries: [{:row, row}]}} = list(%{"working" => [pm]})
-      assert {length(row.helpers), row.helper_count} == {2, 2}
+      doc = block(lead, open: "b")
+      assert ids(doc, "a[data-thread-row]") == ~w(thread-row-lead thread-row-b)
+      assert ids(doc, "[aria-current=page]") == ["thread-row-b"]
+    end
+
+    @tag spec: "ontic.web.shell.req.rail_tree"
+    test "a thread opened from a project manager's own chat stands under that chat" do
+      pm = "pm" |> row(:idle) |> Map.put(:place, %{key: "chat:1", lead?: true})
+      mine = for n <- 1..18, do: row("mine#{n}", :off, place: %{key: "thread:mine#{n}"})
+      list = list(%{"quiet" => [pm, child("opened", "chat:1") | mine]}, view: :all, all?: true)
+      tops = Enum.flat_map(list.days, &slugs/1)
+      assert Enum.sort(tops) == Enum.sort(["pm" | Enum.map(mine, & &1.slug)])
+
+      {:row, pm} =
+        list.days |> Enum.flat_map(& &1.entries) |> Enum.find(&(elem(&1, 1).slug == "pm"))
+
+      assert Enum.map(pm.branch.shown, & &1.slug) == ["opened"]
+    end
+
+    @tag spec: "ontic.web.shell.req.rail_tree"
+    test "without a lead's row a project holds what agents started, and only that" do
+      home = %{
+        key: "project:docs",
+        slug: "project:docs",
+        label: "Docs",
+        path: "/projects/docs",
+        project_row?: true,
+        presence: :off,
+        ref: nil,
+        helpers: []
+      }
+
+      place = &%{key: "thread:" <> &1, up: [], by_agent?: true, leads: ["chat:pm"], home: home}
+      orphan = Map.put(child("orphan", "x"), :place, place.("orphan"))
+      asks = Map.merge(child("asks", "x", presence: :waiting, count: 1), %{place: place.("asks")})
+      # The owner's own, one from an older Ontic, and one whose opener has a row.
+      mine = row("mine", :idle, place: %{place.("mine") | by_agent?: false}, theirs?: true)
+      unknown = row("unknown", :idle)
+      opened = Map.put(child("opened", "x"), :place, %{place.("opened") | up: ["thread:mine"]})
+      quiet = [orphan, mine, unknown, opened]
+      # Its row stands last whenever an agent starts something there.
+      late = Map.put(orphan, :created_at, DateTime.add(DateTime.utc_now(), 60))
+      assert [%{entries: entries}] = list(%{"quiet" => [late, mine, unknown]}).days
+      assert {:row, %{slug: "project:docs"}} = List.last(entries)
+
+      list = list(%{"needs-you" => [asks], "quiet" => quiet})
+      assert [{:row, %{slug: "asks", from: "Docs"}}] = list.needs.entries
+      rows = for {:row, row} <- hd(list.days).entries, into: %{}, do: {row.slug, row}
+      assert rows |> Map.keys() |> Enum.sort() == ~w(mine project:docs unknown)
+      assert Enum.map(rows["project:docs"].branch.shown, & &1.slug) == ["orphan"]
+      assert Enum.map(rows["mine"].branch.shown, & &1.slug) == ["opened"]
+
+      doc = block(rows["project:docs"])
+      assert ids(doc, "a[href='/projects/docs']") == ["tree-project-docs"]
+
+      assert ids(doc, "#tree-fold-tree-project-docs, #tree-count-tree-project-docs") |> length() ==
+               2
+
+      # Last in the list, it never waits behind Show more while something works below it.
+      for presence <- [:idle, :working] do
+        many = for n <- 1..40, do: row("q#{n}", presence)
+        long = list(%{"quiet" => [orphan | many]})
+        assert long.more > 0
+        assert List.last(slugs(hd(long.days))) == "project:docs"
+      end
+
+      # The lead has a row again: the thread goes under it, and the project's row is gone.
+      pm = "pm" |> row(:idle) |> Map.put(:place, %{key: "chat:pm", lead?: true})
+      list = list(%{"quiet" => [pm | quiet]})
+      assert list.days |> hd() |> slugs() |> Enum.sort() == ~w(mine pm unknown)
+    end
+
+    @tag spec: "ontic.web.shell.req.rail_trees"
+    test "a project's row grows old with its threads and keeps them in reach" do
+      home = %{key: "project:docs", slug: "project:docs", label: "Docs", path: "/projects/docs"}
+      home = Map.merge(home, %{project_row?: true, presence: :off, ref: nil, helpers: []})
+      place = %{key: "thread:x", up: [], home: home}
+      old = child("x", "gone", presence: :off, last_active_at: ago(24 * 30), place: place)
+
+      list = list(%{"quiet" => [Map.put(old, :place, Map.put(old.place, :up, []))]})
+      assert list.days == []
+      assert [{:row, %{slug: "project:docs"} = docs}] = list.aside
+      assert Enum.map(docs.branch.finished, & &1.slug) == ["x"]
+    end
+
+    @tag spec: "ontic.web.shell.req.federated_views"
+    test "another machine's thread goes to the project's lead, not to every chat of the project" do
+      lead = lead("lead")
+      pm = row("pm", :idle, project_slug: "harbor", place: %{key: "chat:pm"})
+
+      peers =
+        peer_rows([
+          peer_agent("annex", "far", :working,
+            peer_key: "thread:far",
+            project_slug: "harbor",
+            started_by: :agent,
+            completed_7d: 3
+          )
+        ])
+
+      list = list(%{"quiet" => [lead, pm]}, peers: peers)
+      rows = for {:row, row} <- hd(list.days).entries, into: %{}, do: {row.slug, row}
+      assert [%{slug: "peer:annex--far"} = far] = rows["lead"].under
+      assert rows["pm"].under == []
+
+      # That machine counts every domain, so a focus shows no number of its own.
+      assert far.done.week == 3
+      assert [%{entries: [{:row, row}]}] = list(%{}, peers: peers, focus: :work).days
+      assert row[:done] == nil
+    end
+
+    @tag spec: "ontic.web.shell.req.attention_flow"
+    test "a reply they have not read needs them while the thread works on, when it is for them" do
+      rows = [
+        row("works", :working, unread?: true, theirs?: true),
+        row("agents", :idle, unread?: true, theirs?: false)
+      ]
+
+      list = list(%{"quiet" => rows})
+      assert slugs(list.needs) == ["works"]
+      assert slugs(hd(list.days)) == ["agents"]
+    end
+
+    @tag spec: "ontic.web.shell.req.rail_trees"
+    test "a child whose session ended stays two days after they wrote, then waits behind a count" do
+      off = &child(&1, "thread:lead", [presence: :off] ++ &2)
+
+      rows = [
+        lead("lead"),
+        off.("wrote", owner_last_wrote_at: ago(5)),
+        off.("long", owner_last_wrote_at: ago(60)),
+        off.("agents", last_active_at: ago(1))
+      ]
+
+      assert [%{entries: [{:row, lead}]}] = list(%{"quiet" => rows}).days
+      assert Enum.map(lead.branch.shown, & &1.slug) == ["wrote"]
+      assert Enum.sort(Enum.map(lead.branch.finished, & &1.slug)) == ~w(agents long)
+    end
+
+    @tag spec: ["ontic.web.shell.req.worker_count", "ontic.web.shell.req.federated_views"]
+    test "the count holds what another machine runs without a row here, each once" do
+      agent = &peer_agent("annex", &1, &2, [peer_key: "thread:" <> &1] ++ &3)
+
+      agents = [
+        # Three below it: a child with a row, and two helpers, one of them the child's.
+        agent.("top", :idle, active_descendants: 3),
+        agent.("child", :working, active_descendants: 1, parent_slug: "top")
+      ]
+
+      assert [%{entries: [{:row, top}]}] = list(%{}, peers: peer_rows(agents)).days
+      assert top.active == %{threads: 1, workers: 0, helpers: 2}
+      assert [%{active: %{helpers: 1}}] = top.under
+
+      # A focus shows no number that may count the other domain, and an older Ontic sends none.
+      assert [%{entries: [{:row, top}]}] =
+               list(%{}, peers: peer_rows(agents), focus: :work).days
+
+      assert top.active == %{threads: 1, workers: 0, helpers: 0}
+    end
+
+    @tag spec: ["ontic.web.shell.req.rail_tree", "ontic.web.shell.req.worker_count"]
+    test "a worker started on another machine stands under its starter here" do
+      keys = ~w(annex:worker:ev-1 annex:worker:ev-2)
+      lead = Map.put(lead("lead"), :away_workers, keys)
+      worker = peer_agent("annex", "ev-1", :working, ref: "ev-1", peer_key: "worker:ev-1")
+
+      assert [%{entries: [{:row, lead}]}] =
+               list(%{"quiet" => [lead]}, peers: peer_rows([worker])).days
+
+      # The second has no row yet, and still counts.
+      assert Enum.map(lead.under, & &1.slug) == ["peer:annex--ev-1"]
+      assert lead.active == %{threads: 0, workers: 2, helpers: 0}
+
+      # The chief of staff's stand under Home.
+      home = %{slug: "chief", label: "Chief", presence: :idle, helpers: []}
+      home = Map.merge(home, %{place: %{key: "chat:chief"}, away_workers: keys})
+
+      assert %{under: [_], active: %{workers: 2}} =
+               list(%{}, peers: peer_rows([worker]), home: home).home
+    end
+
+    @tag spec: "ontic.web.project.req.threads"
+    test "a project's page counts what works below a thread and lists that one first" do
+      busy = row("busy", :idle, last_active_at: ago(30), place: %{key: "thread:busy"})
+      quiet = row("rests", :idle, place: %{key: "thread:rests"})
+      groups = %{"quiet" => [quiet, busy], "working" => [child("below", "thread:busy")]}
+      open = [%{id: "rests"}, %{id: "busy"}]
+      rows = OnticWeb.ProjectComponents.thread_rows(open, groups, [], nil)
+      assert Enum.map(rows, &{&1.slug, &1.active.threads}) == [{"busy", 1}, {"rests", 0}]
+    end
+
+    @tag spec: "ontic.web.shell.req.rail_days"
+    test "no agent's turn moves a row: the owner's last word orders it and gives its day" do
+      quiet = [
+        row("a", :working, owner_last_wrote_at: ago(72), last_active_at: ago(0)),
+        row("b", :off, owner_last_wrote_at: ago(26), last_active_at: ago(20)),
+        row("c", :off, owner_last_wrote_at: ago(30), last_active_at: ago(1), pinned?: true)
+      ]
+
+      assert [%{key: "recent"} = recent] = list(%{"quiet" => quiet}).days
+      assert slugs(recent) == ~w(c b a)
+      # Each says the time it is sorted by, not when an agent last did something.
+      assert Enum.map(recent.entries, fn {:row, row} -> row.shown_at end) ==
+               Enum.map(["c", "b", "a"], fn slug ->
+                 Enum.find(quiet, &(&1.slug == slug)).owner_last_wrote_at
+               end)
+
+      all = list(%{"quiet" => quiet}, view: :all)
+      assert List.last(all.days).key == "earlier"
+      assert "a" in slugs(List.last(all.days))
+    end
+
+    @tag spec: "ontic.web.shell.req.rail_tree"
+    test "three stuck for one reason stand as one line that dismisses them all" do
+      stuck = fn slug, why -> row(slug, :stuck, why: why, ref: slug) end
+      rows = [stuck.("a", "crashed") | for(n <- 1..3, do: stuck.("q#{n}", "quota ran out"))]
+      assert entries = list(%{"needs-you" => rows}).needs.entries
+
+      assert [{:failures, %{why: "quota ran out", rows: same}}] =
+               Enum.filter(entries, &(elem(&1, 0) == :failures))
+
+      assert length(same) == 3
+
+      # Folded, the line still draws the open thread and the row it stands under.
+      under = child("under", "thread:q1", presence: :idle)
+      rows = for row <- rows, do: Map.put(row, :place, %{key: "thread:" <> row.slug})
+
+      for {open, drawn} <- [
+            {"under", ~w(thread-row-q1 thread-row-under)},
+            {"q2", ~w(thread-row-q2)},
+            {"a", []}
+          ] do
+        needs = list(%{"needs-you" => rows, "quiet" => [under]}, open: open).needs
+        assert {:failures, line} = Enum.find(needs.entries, &(elem(&1, 0) == :failures))
+        assert length(line.rows) == 3
+
+        doc =
+          (&Rail.entry/1)
+          |> render_component(entry: {:failures, line}, open: open, link: &[navigate: &1])
+          |> LazyHTML.from_fragment()
+
+        assert ids(doc, "a[data-thread-row]") == drawn
+      end
+
+      doc =
+        (&Rail.entry/1)
+        |> render_component(
+          entry: {:failures, %{why: "quota ran out", rows: same}},
+          link: &[navigate: &1]
+        )
+        |> LazyHTML.from_fragment()
+
+      assert LazyHTML.text(doc) =~ "3 stuck, quota ran out"
+      assert ids(doc, "[phx-click*=dismiss_all]") == ["failures-quota-ran-out-dismiss"]
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
     test "a picked machine keeps its own rows, and the open thread of another one stands apart" do
-      nested = row("open", :working)
-
       sections = %{
         "quiet" => [row("here", :off)],
-        "working" => [row("pm", :working, threads: [nested, row("other", :working)])]
+        "working" => [row("pm", :working), row("open", :working)]
       }
 
       peers =
         peer_rows([
           peer_agent("annex", "ev-1", :working, ref: "ev-1"),
-          peer_agent("depot", "ev-2", :working, ref: "ev-2")
+          peer_agent("depot", "ev-2", :working, ref: "ev-2"),
+          peer_agent("depot", "ev-3", :waiting, waiting: 1)
         ])
 
       there = list(sections, peers: peers, machine: "annex", open: "open")
-      assert %{count: 1} = there.working
-      assert slugs(there.working) == ~w(peer:annex--ev-1)
-      assert there.days == []
+      assert Enum.map(there.days, &slugs/1) == [~w(peer:annex--ev-1)]
       assert slugs(there.elsewhere) == ["open"]
+      # A question on a machine the filter hides is never lost.
+      assert %{entries: [], elsewhere: [{"depot", 1}]} = there.needs
 
-      # Nothing runs on the picked machine, so Running is gone.
       none = list(sections, machine: "annex", open: "pm")
-      assert none.working == nil
       assert Rail.list_empty?(none)
-      assert [{:row, %{slug: "pm"} = pm}] = none.elsewhere
-      refute pm[:threads]
+      assert [{:row, %{slug: "pm"}}] = none.elsewhere
 
       own = Ontic.Instances.name()
       here = list(sections, peers: peers, machine: own, open: "peer:depot--ev-2")
-      assert slugs(here.working) == ~w(pm)
-      assert Enum.flat_map(here.days, &slugs/1) == ~w(here)
+      assert here.days |> Enum.flat_map(&slugs/1) |> Enum.sort() == ~w(here open pm)
       assert slugs(here.elsewhere) == ~w(peer:depot--ev-2)
 
       # A thread of the picked machine keeps its place, and so does every one with no filter.
@@ -200,84 +529,81 @@ defmodule OnticWeb.RailInboxTest do
     @tag spec: "ontic.web.shell.req.federated_views"
     test "another machine's idle threads stand among this machine's by the same rules" do
       quiet = [
-        row("new", :idle, last_active_at: ago(1)),
-        row("pm", :idle, last_active_at: ago(3), project_slug: "harbor", domain: nil),
-        row("old", :idle, last_active_at: ago(5))
+        row("new", :idle, created_at: ago(1)),
+        row("pm", :idle,
+          created_at: ago(3),
+          project_slug: "harbor",
+          place: %{key: "chat:pm", lead?: true}
+        ),
+        row("old", :idle, created_at: ago(5))
       ]
+
+      by_agent = &(&1 ++ [project_slug: "harbor", started_by: :agent])
 
       peers =
         peer_rows([
-          peer_agent("annex", "idle", :idle, last_active_at: ago(2)),
-          peer_agent("annex", "off", :off, last_active_at: ago(4)),
+          peer_agent("annex", "idle", :idle, created_at: ago(2)),
+          peer_agent("annex", "off", :off, created_at: ago(4)),
           peer_agent("annex", "aged", :idle, last_active_at: ago(72)),
           peer_agent("annex", "away", :idle, open: false),
-          peer_agent("annex", "far", :waiting, down: true, waiting: 1, last_active_at: ago(7)),
-          peer_agent("annex", "ours", :off, project_slug: "harbor"),
-          peer_agent("annex", "busy", :working, project_slug: "harbor"),
-          peer_agent("annex", "theirs", :idle, project_slug: "quay", last_active_at: ago(6))
+          peer_agent("annex", "far", :waiting, down: true, waiting: 1, created_at: ago(7)),
+          # Started by an agent there, where the project has no lead with a row.
+          peer_agent("annex", "ours", :off, by_agent.([])),
+          peer_agent("annex", "busy", :working, by_agent.(parent_slug: "idle")),
+          peer_agent(
+            "annex",
+            "opened",
+            :working,
+            by_agent.(opener: Ontic.Instances.name() <> ":thread:old")
+          ),
+          peer_agent("annex", "theirs", :idle, project_slug: "harbor", created_at: ago(6))
         ])
 
-      list = list(%{"quiet" => quiet}, peers: peers)
+      old = &Map.put(&1, :place, %{key: "thread:old"})
+      list = list(%{"quiet" => List.update_at(quiet, 2, old)}, peers: peers)
 
+      # A question there still waits while the machine is out of reach.
+      assert slugs(list.needs) == ~w(peer:annex--far)
       assert [%{key: "recent", entries: recent}] = list.days
+      assert slugs(recent) == ~w(new peer:annex--idle pm peer:annex--off old peer:annex--theirs)
 
-      assert slugs(recent) ==
-               ~w(new peer:annex--idle pm peer:annex--off old peer:annex--theirs peer:annex--far)
+      under =
+        for {:row, row} <- recent,
+            row.branch.shown != [],
+            do: {row.slug, Enum.map(row.branch.shown, & &1.slug)}
 
-      # A thread of a project that exists here goes under its lead's row, and
-      # one that runs stands in Running, as this machine's do.
-      {:row, pm} = Enum.at(recent, 2)
-      assert Enum.map(pm.threads, & &1.slug) == ~w(peer:annex--ours)
-      assert slugs(list.working) == ~w(peer:annex--busy)
+      assert under == [
+               {"peer:annex--idle", ~w(peer:annex--busy)},
+               {"pm", ~w(peer:annex--ours)},
+               {"old", ~w(peer:annex--opened)}
+             ]
+
       assert slugs(list.aside) == ~w(peer:annex--aged)
     end
 
     @tag spec: "ontic.web.shell.req.project_thread_rows"
-    test "All draws a project's ended threads and folds what is over five, the inbox leaves them out" do
-      threads = for n <- 1..7, do: row("t#{n}", :off)
-      sections = %{"quiet" => [row("pm", :off, threads: threads)]}
+    test "a tree folds the ended threads and what is over five, each behind its count" do
+      ended = for n <- 1..7, do: child("off#{n}", "thread:lead", presence: :off)
+      idle = for n <- 1..7, do: child("idle#{n}", "thread:lead", presence: :idle)
+      sections = %{"quiet" => [lead("lead") | ended ++ idle]}
 
-      links = fn view ->
-        [%{entries: [{:row, pm}]}] = list(sections, view: view).days
-
-        html =
-          render_component(&Rail.project_thread_rows/1,
-            threads: pm.threads,
-            link: &[navigate: &1]
-          )
-          |> LazyHTML.from_fragment()
-
-        count = &(html |> LazyHTML.query(&1) |> Enum.count())
-        {count.("a[data-thread-row]"), count.("details a[data-thread-row]")}
+      parts = fn view ->
+        [%{entries: [{:row, lead}]}] = list(sections, view: view).days
+        {lead, Map.new(lead.branch, fn {part, rows} -> {part, length(rows)} end)}
       end
 
-      assert links.(:all) == {7, 2}
-      assert links.(:inbox) == {0, 0}
-    end
+      {lead, counts} = parts.(:all)
+      assert counts == %{shown: 5, more: 2, finished: 7}
+      doc = block(lead, unfolded: MapSet.new(["thread:lead"]))
+      assert length(ids(doc, "a[data-thread-row]")) == 6
 
-    @tag spec: "ontic.web.shell.req.federated_views"
-    test "a hundred linked threads under one project draw five and fold the rest" do
-      agents =
-        for n <- 1..100,
-            do:
-              peer_agent("annex", "t#{n}", :idle,
-                project_slug: "harbor",
-                last_active_at: ago((n / 60) |> ceil())
-              )
+      assert doc |> LazyHTML.query("#tree-finished-thread-row-lead") |> LazyHTML.text() =~
+               "7 finished"
 
-      pm = row("pm", :idle, project_slug: "harbor", domain: nil)
-      list = list(%{"quiet" => [pm]}, peers: peer_rows(agents))
-      assert [%{entries: [{:row, %{threads: threads}}]}] = list.days
+      doc = block(lead, unfolded: MapSet.new(["thread:lead", "finished:thread:lead"]))
+      assert length(ids(doc, "a[data-thread-row]")) == 13
 
-      html =
-        render_component(&Rail.project_thread_rows/1, threads: threads, link: &[navigate: &1])
-        |> LazyHTML.from_fragment()
-
-      assert html |> LazyHTML.query("a[data-thread-row]") |> Enum.count() == 100
-      assert html |> LazyHTML.query("details a[data-thread-row]") |> Enum.count() == 95
-
-      assert html |> LazyHTML.query("details summary") |> LazyHTML.text() =~
-               "95 more on annex"
+      assert {_lead, %{shown: 5, more: 2, finished: 7}} = parts.(:inbox)
     end
   end
 
@@ -293,7 +619,7 @@ defmodule OnticWeb.RailInboxTest do
 
     for {path, prefix} <- [{"/projects", "rail"}, {"/threads", "threads"}] do
       view = page(conn, path)
-      assert has_element?(view, "##{prefix}-working #{row}")
+      assert has_element?(view, "##{prefix}-quiet #{row}")
       assert has_element?(view, row <> "-stop")
 
       heard = ~U[2026-11-02 20:55:00Z]
@@ -301,14 +627,15 @@ defmodule OnticWeb.RailInboxTest do
       fleet_read(view)
       said = Ontic.Stamp.stamp(heard)
       assert has_element?(view, "##{prefix}-machines-offline", "annex last heard #{said}")
-      assert has_element?(view, "##{prefix}-quiet #{row} [data-offline]", "Last heard #{said}")
-      refute has_element?(view, "##{prefix}-working #{row}")
+      # The strip says it, so a row that asks nothing stays quiet.
+      assert has_element?(view, "##{prefix}-quiet #{row} [data-instance=annex]")
+      refute has_element?(view, "#{row} [data-offline]")
       refute has_element?(view, "[id^='peer-thread-annex--'][id$='-count']")
       refute has_element?(view, row <> "-stop")
 
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :online})
       fleet_read(view)
-      assert has_element?(view, "##{prefix}-working #{row}")
+      assert has_element?(view, "##{prefix}-quiet #{row}")
     end
   end
 
@@ -340,7 +667,8 @@ defmodule OnticWeb.RailInboxTest do
       load = HostLoad.snapshot({9.0, 1.0, 1.0}, 10)
 
       rows = [
-        row("pm", :idle, threads: [row("t", :working)]),
+        row("pm", :idle),
+        row("t", :working),
         row("w", :working, ref: "w"),
         row("stale", :stuck, ref: "stale", ended_at: ago(72))
       ]
@@ -358,7 +686,7 @@ defmodule OnticWeb.RailInboxTest do
         )
 
       assert %{online: [here, annex], offline: [{"depot", nil}]} = machines
-      assert %{local?: true, running: 2, blocked: 0, stuck: 0} = here
+      assert %{local?: true, running: 2, blocked: 0, stuck: 1} = here
       assert %{name: "annex", running: 0, blocked: 1, load: nil} = annex
       assert MachineStrip.picked("annex", machines) == "annex"
       assert MachineStrip.picked("depot", machines) == nil
@@ -745,12 +1073,39 @@ defmodule OnticWeb.RailInboxTest do
       assert Enum.any?(Presence.threads(Agents.list()), &(&1.slug == thread.id))
     end
 
+    @tag spec: ["ontic.web.shell.req.row_triage", "ontic.web.shell.req.attention_flow"]
+    test "Dismiss all clears every thread one failure stopped", %{conn: conn} do
+      s = ToolsHelpers.seed!()
+
+      ids =
+        for n <- 1..3 do
+          {:ok, thread} = Threads.create(s.triage, %{title: "Job #{n}"}, by: :owner)
+
+          ToolsHelpers.session!(s.pm, %{
+            thread_id: thread.id,
+            status: :ended,
+            end_reason: :crashed,
+            ended_at: ago(100)
+          })
+
+          thread.id
+        end
+
+      view = page(conn, "/projects")
+      assert has_element?(view, "#rail-needs-you [data-failures='3']")
+      view |> element("#rail-needs-you [id^=failures-][id$=-dismiss]") |> render_click()
+      assert has_element?(view, "#toast-info", "Dismissed 3.")
+      tick(view)
+      refute has_element?(view, "#rail-needs-you")
+      assert Enum.all?(ids, &Threads.get(&1).settled_at)
+    end
+
     @tag spec: "ontic.web.shell.req.row_triage"
     test "a running worker offers Stop, and a peer out of reach says so in words", %{conn: conn} do
       s = ToolsHelpers.seed!()
       ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-run"})
       view = page(conn, "/projects")
-      assert has_element?(view, "#rail-working #thread-row-bw-run-stop[phx-click*=triage]")
+      assert has_element?(view, "#rail-quiet #thread-row-bw-run-stop[phx-click*=triage]")
       refute has_element?(view, "#thread-row-bw-run-dismiss")
 
       assert {:error, text} = RailTriage.run(:stop, "bw-far", "nowhere")

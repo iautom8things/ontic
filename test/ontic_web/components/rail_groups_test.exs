@@ -73,7 +73,7 @@ defmodule OnticWeb.RailGroupsTest do
   end
 
   @tag spec: "ontic.web.shell.req.harness_column"
-  test "a helper's row and a project thread's row end in the harness slot, after the count" do
+  test "a helper's row and a row under another end in the harness slot, after the count" do
     import Phoenix.LiveViewTest, only: [render_component: 2]
 
     helper = %{slug: "h-1", label: "Astra high", title: "Review the split", mark: :template}
@@ -104,8 +104,18 @@ defmodule OnticWeb.RailGroupsTest do
            row: Map.merge(helper, %{slug: "h-2", presence: :working, harness: nil}),
            link: [navigate: "/chat/h-2"]
          ) <>
-         render_component(&Rail.project_thread_rows/1,
-           threads: [thread.("t-1", []), thread.("t-2", harness: nil, count: 0)],
+         render_component(&Rail.branch/1,
+           row: %{
+             key: "pm",
+             slug: "pm",
+             branch: %{
+               shown: [thread.("t-1", []), thread.("t-2", harness: nil, count: 0)],
+               more: [],
+               finished: []
+             }
+           },
+           dom: "thread-row-pm",
+           unfolded: MapSet.new(["pm"]),
            link: link
          ))
       |> LazyHTML.from_fragment()

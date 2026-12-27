@@ -21,6 +21,9 @@ defmodule OnticWeb.RailTree do
     * `leads` - the keys of its project's lead, the best first
     * `home` - the project's own row, a map with a key, drawn when no lead has one
     * `domain` - rows of two domains never nest; nil nests under any
+    * `unseen_workers` - how many workers it runs that have no row on any page
+    * `descendants` - on another machine's row, how much that machine says works below it.
+      What of that has no row here counts too, as helpers
   """
 
   @typedoc "A row as it is drawn: the ones under it, and what works at any depth below it."
@@ -42,7 +45,7 @@ defmodule OnticWeb.RailTree do
   @busy [:working, :waiting]
 
   @doc """
-  The rows on top, each with the ones under it, in the order of `rows`.
+  The rows on top, each with the ones under it, in the order of `rows`, the projects' rows last.
 
     * `lifted` - whether a row stands on top whatever is above it
     * `known` - by key, the `up` and `moved_to` of conversations with no row here, so the
@@ -56,7 +59,16 @@ defmodule OnticWeb.RailTree do
     known = Map.merge(Keyword.get(opts, :known, %{}), here)
 
     above = rows |> Map.new(&{&1.key, above(&1, here, known)}) |> without_loops(here)
-    homes = for {_key, %{key: key} = home} <- above, uniq: true, do: {key, home}
+
+    # Threads on two machines can name one project. This machine's page of it goes first.
+    homes =
+      for(
+        row <- Enum.sort_by(rows, &(&1[:instance] != nil)),
+        %{key: key} = home <- [above[row.key]],
+        do: {key, home}
+      )
+      |> Enum.uniq_by(&elem(&1, 0))
+
     above = Map.new(above, fn {key, up} -> {key, key_of(up)} end)
 
     all = Map.merge(Map.new(homes), here)
@@ -65,10 +77,10 @@ defmodule OnticWeb.RailTree do
     {top, under} = Enum.split_with(rows, &(above[&1.key] == nil or lifted.(&1)))
     under = Enum.group_by(under, &above[&1.key])
 
-    # A project's row stands where the first one under it would.
-    drawn_homes = for {key, home} <- homes, is_map_key(under, key), do: home
-    order = rows |> Enum.with_index() |> Map.new(fn {row, i} -> {row.key, i} end)
-    first = fn key -> order[key] || order[hd(under[key]).key] end
+    # The owner writes in no project's row, so those stand last, by name, and never move.
+    drawn_homes =
+      for({key, home} <- homes, is_map_key(under, key), do: put_last_active(home, under[key]))
+      |> Enum.sort_by(&{&1[:label], &1.key})
 
     draw = fn row, draw ->
       Map.merge(row, %{
@@ -78,18 +90,35 @@ defmodule OnticWeb.RailTree do
       })
     end
 
-    (top ++ drawn_homes)
-    |> Enum.sort_by(&first.(&1.key))
-    |> Enum.map(&draw.(&1, draw))
+    Enum.map(top ++ drawn_homes, &draw.(&1, draw))
   end
 
   @doc "Every row of `trees`, each before the ones under it."
   @spec rows([tree()]) :: [tree()]
   def rows(trees), do: Enum.flat_map(trees, &[&1 | rows(&1.under)])
 
+  @doc "What `active` reads with nothing below."
+  @spec none() :: active()
+  def none, do: @none
+
   @doc "How many work or wait below a row, of any kind."
-  @spec active_count(tree()) :: non_neg_integer()
+  @spec active_count(map()) :: non_neg_integer()
   def active_count(%{active: active}), do: active.threads + active.workers + active.helpers
+  def active_count(_row_of_no_tree), do: 0
+
+  @doc "The row under `row`, at any depth, that is the open thread's or has its helper, or nil."
+  @spec find(map(), String.t()) :: map() | nil
+  def find(row, open) do
+    Enum.find_value(row[:under] || [], &if(own?(&1, open), do: &1, else: find(&1, open)))
+  end
+
+  @doc "Whether a row is the open thread's, has its helper or stands above it."
+  @spec holds?(map(), String.t() | nil) :: boolean()
+  def holds?(_row, nil), do: false
+  def holds?(row, open), do: own?(row, open) or find(row, open) != nil
+
+  defp own?(row, open),
+    do: row.slug == open or Enum.any?(row[:helpers] || [], &(&1.slug == open))
 
   ## Upwards
 
@@ -180,6 +209,14 @@ defmodule OnticWeb.RailTree do
     {if(at, do: DateTime.to_unix(at, :microsecond), else: 0), row.key}
   end
 
+  # A project's row is as recent as the threads under it.
+  defp put_last_active(home, rows) do
+    case for(%{last_active_at: %DateTime{} = at} <- rows, do: at) do
+      [] -> home
+      times -> Map.put(home, :last_active_at, Enum.max(times, DateTime))
+    end
+  end
+
   defp key_of(%{key: key}), do: key
   defp key_of(key), do: key
 
@@ -191,11 +228,39 @@ defmodule OnticWeb.RailTree do
       kind = if row[:ref], do: :workers, else: :threads
       busy = if row[:presence] in @busy, do: 1, else: 0
 
-      sums = add(sums, row.key, :helpers, helpers)
+      unseen = row[:unseen_workers] || 0
+      sums = sums |> add(row.key, :helpers, helpers) |> add(row.key, :workers, unseen)
 
       Enum.reduce(line(above[row.key], above), sums, fn key, sums ->
-        sums |> add(key, :helpers, helpers) |> add(key, kind, busy)
+        sums |> add(key, :helpers, helpers) |> add(key, :workers, unseen) |> add(key, kind, busy)
       end)
+    end)
+    |> unseen_there(rows, above)
+  end
+
+  # Another machine counts everything below its row, the helpers too, which have no row here.
+  # The deepest rows go first, so what one adds counts once in those above it.
+  defp unseen_there(sums, rows, above) do
+    here = Map.new(rows, &{&1.key, &1})
+
+    rows
+    |> Enum.filter(&((&1[:descendants] || 0) > 0))
+    |> Enum.sort_by(&length(line(above[&1.key], above)), :desc)
+    |> Enum.reduce({sums, %{}}, fn row, {sums, seen} ->
+      rest = max(row.descendants - Map.get(seen, row.key, 0), 0)
+      rest = max(rest - busy_below(row, rows, above), 0)
+      line = line(above[row.key], above)
+      sums = Enum.reduce([row.key | line], sums, &add(&2, &1, :helpers, rest))
+      there = Enum.filter(line, &(here[&1][:instance] == row.instance))
+      {sums, Enum.reduce(there, seen, &Map.update(&2, &1, rest, fn n -> n + rest end))}
+    end)
+    |> elem(0)
+  end
+
+  defp busy_below(row, rows, above) do
+    Enum.count(rows, fn other ->
+      other[:presence] in @busy and other[:instance] == row.instance and
+        row.key in line(above[other.key], above)
     end)
   end
 

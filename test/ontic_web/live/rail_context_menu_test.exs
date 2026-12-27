@@ -153,9 +153,9 @@ defmodule OnticWeb.RailContextMenuTest do
     assert %{pinned?: true} = Enum.find(rows, &(&1.slug == older.id))
     assert %{pinned?: false} = Enum.find(rows, &(&1.slug == thread.id))
 
-    # An off pinned thread stands as its own row, not folded under its PM.
-    assert older.id in top_rows()
-    refute thread.id in top_rows()
+    # The owner's own threads stand on top, a pinned one first.
+    assert [first, second | _] = quiet_rows()
+    assert {first, second} == {older.id, thread.id}
 
     now = DateTime.utc_now()
     newest = %{slug: "a", presence: :stuck, last_active_at: now}
@@ -175,10 +175,9 @@ defmodule OnticWeb.RailContextMenuTest do
 
     {:ok, _unpinned} = Threads.unpin(Repo.reload!(older))
     refute Enum.find(Presence.threads(Agents.list()), &(&1.slug == older.id)).pinned?
-    refute older.id in top_rows()
   end
 
-  defp top_rows, do: for({_key, rows} <- Shell.threads(), row <- rows, do: row.slug)
+  defp quiet_rows, do: for(row <- Shell.threads()["quiet"], row[:thread_id], do: row.slug)
 
   defp open_menu(view, row, x \\ 120, y \\ 200) do
     view |> with_target("#rail") |> render_hook("ctx_open", %{"row" => row, "x" => x, "y" => y})

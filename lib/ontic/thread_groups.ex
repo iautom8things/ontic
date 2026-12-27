@@ -510,45 +510,36 @@ defmodule Ontic.ThreadGroups do
   end
 
   @doc """
-  Puts `opened`, a thread `threads.open` just opened, in its opener's group
-  (ontic.thread_groups.req.auto_group). `caller` is the opening session;
-  `name`, when given, is a group's id or name. A named group that exists
-  takes it. Else the group the caller sits in does, or a new group, named
-  `name` or `default_name`, holding the caller first and then `opened`.
-  The chief of staff joins no group, so its threads gather under a group
-  named after it, with no lead row.
+  Puts `opened`, a thread `thread.open` just opened, in the group its call
+  named (ontic.thread_groups.req.auto_group). `caller` is the opening
+  session; `name` is a group's id or name. The group takes it when it exists.
+  Else a new group of that name holds the caller first and then `opened`.
+  The chief of staff joins no group, so a group it names holds `opened` alone.
+  A call that names no group makes none: the rail shows the thread under its
+  opener (`OnticWeb.RailTree`).
 
   One advisory lock per caller (`"thread_groups:" <> <caller key>`) holds
   the read and the writes, so two threads the same caller opens at once
   land in one group. Broadcasts the change once it commits. Answers the
   group's id and name.
   """
-  @spec gather(Session.t() | nil, target(), String.t() | nil, String.t()) ::
+  @spec gather(Session.t() | nil, target(), String.t()) ::
           {:ok, %{id: Ecto.UUID.t(), name: String.t()}} | {:error, term()}
-  def gather(caller, opened, name, default_name) do
+  def gather(caller, opened, name) do
     lead = target_of(caller)
     lead = if lead && not_chief(lead) == :ok, do: lead
 
     Repo.transaction(fn ->
       Repo.advisory_lock!("thread_groups:" <> lock_key(lead, caller))
 
-      # With no lead row (the chief), its own group goes by its name.
-      group =
-        cond do
-          name -> named(name)
-          lead -> in_group(lead)
-          true -> named(default_name)
-        end
-
       result =
-        case group do
+        case named(name) do
           %Group{} = group ->
             with {:ok, _member} <- insert_member(group.id, opened), do: {:ok, group}
 
           nil ->
-            fresh = Group.fit_name(name || default_name)
-
-            with {:ok, group} <- %Group{} |> Group.changeset(%{name: fresh}) |> Repo.insert(),
+            with {:ok, group} <-
+                   %Group{} |> Group.changeset(%{name: Group.fit_name(name)}) |> Repo.insert(),
                  :ok <- put_all(group.id, Enum.reject([lead, opened], &is_nil/1)) do
               {:ok, group}
             end
@@ -581,16 +572,6 @@ defmodule Ontic.ThreadGroups do
             limit: 1
         )
     end
-  end
-
-  defp in_group(target) do
-    Repo.one(
-      from m in Member,
-        join: g in Group,
-        on: g.id == m.group_id,
-        where: ^on_target(target),
-        select: g
-    )
   end
 
   defp caller_target(%{session_id: id}) when is_binary(id), do: target_of(id)

@@ -664,7 +664,7 @@ defmodule OnticWeb.Nav do
   @doc """
   Home's children: the thread rows the rail lists under the chief of staff,
   Needs you first, then Working and Quiet (`OnticWeb.Live.Shell.threads/0`),
-  each PM's project threads that are not off right after its row. A failed
+  a project thread that is off left out. A failed
   read lists none, so the rail never takes a page down.
   """
   @spec thread_children() :: [child()]
@@ -673,8 +673,8 @@ defmodule OnticWeb.Nav do
 
     for {key, _label} <- Shell.groups(),
         row <- Map.get(groups, key, []),
-        child <- [row | Enum.reject(row[:threads] || [], &(&1.presence == :off))],
-        do: %{key: child.slug, label: child.label, path: child.path}
+        row[:thread_id] == nil or row.presence != :off,
+        do: %{key: row.slug, label: row.label, path: row.path}
   rescue
     _error -> []
   end
