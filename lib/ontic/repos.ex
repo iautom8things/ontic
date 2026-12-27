@@ -46,7 +46,11 @@ defmodule Ontic.Repos do
   @spec ensure_project(Ledger.actor(), String.t(), keyword()) ::
           {:ok, Project.t()} | {:error, term()}
   def ensure_project(actor, repo_key, opts \\ []) do
-    with {:ok, entry} <- entry(repo_key, opts[:entry]) do
+    # A tracked repo keeps its project even when the catalog does not list it.
+    tracked = is_nil(opts[:entry]) && Repo.get_by(Project, repo_key: repo_key)
+
+    with nil <- tracked || nil,
+         {:ok, entry} <- entry(repo_key, opts[:entry]) do
       case Repo.get_by(Project, repo_key: entry.repo_key) do
         %Project{} = project ->
           {:ok, project}
@@ -63,6 +67,9 @@ defmodule Ontic.Repos do
             error -> error
           end
       end
+    else
+      %Project{} = project -> {:ok, project}
+      error -> error
     end
   end
 

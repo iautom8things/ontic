@@ -403,6 +403,17 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     assert Repo.reload!(shop).lead_agent_id == nil
   end
 
+  @tag spec: "ontic.web.shell.req.diagnose_thread"
+  test "a new install makes Diagnose with its first agents, on a login that is ready" do
+    ready_starter!()
+    login = Ontic.HostCatalog.snapshot()
+    Ontic.HostCatalog.put_for_test(%{readiness: %{harnesses: %{codex: %{ready: false}}}})
+    assert {:error, :no_agent} = Ontic.Threads.with_first_agent(&{:ok, &1})
+    Ontic.HostCatalog.put_for_test(login)
+    assert {:ok, %{slug: "plain"}} = Ontic.Threads.with_first_agent(&{:ok, &1})
+    assert %{archived_at: nil} = Agents.get("diagnose")
+  end
+
   @tag spec: "ontic.attention.no_agent"
   test "the reason no agent can run names what to install or sign in to" do
     configure_starter!()

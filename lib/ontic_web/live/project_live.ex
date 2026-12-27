@@ -1816,11 +1816,11 @@ defmodule OnticWeb.ProjectLive do
       end
 
     cond do
-      socket.assigns.starter not in [nil, :failed, :missing_bundle] ->
+      not is_nil(socket.assigns.starter) and not match?({:failed, _}, socket.assigns.starter) ->
         {:noreply, socket}
 
       is_nil(entry) ->
-        {:noreply, assign(socket, starter: :failed)}
+        {:noreply, assign(socket, starter: {:failed, :stale_repo})}
 
       true ->
         request = {:starter, entry.path, make_ref()}
@@ -2878,11 +2878,11 @@ defmodule OnticWeb.ProjectLive do
       {:ok, {:ok, %{workdir: ^path} = project, items}} ->
         next_decision(socket, project, items)
 
-      {:ok, {:error, :missing_bundle}} ->
-        {:noreply, assign(socket, starter: :missing_bundle)}
+      {:ok, {:error, reason}} ->
+        {:noreply, assign(socket, starter: {:failed, reason})}
 
-      _ ->
-        {:noreply, assign(socket, starter: :failed)}
+      other ->
+        {:noreply, assign(socket, starter: {:failed, other})}
     end
   end
 
@@ -3284,7 +3284,11 @@ defmodule OnticWeb.ProjectLive do
   end
 
   defp starter_board(assigns) do
-    assigns = assign(assigns, :pending?, match?({:starter, _, _}, assigns.starter))
+    assigns =
+      assign(assigns,
+        pending?: match?({:starter, _, _}, assigns.starter),
+        failed: with({:failed, reason} <- assigns.starter, do: board_message(reason))
+      )
 
     ~H"""
     <section id="starter-board" class="grid min-w-0 gap-2">
@@ -3365,21 +3369,11 @@ defmodule OnticWeb.ProjectLive do
           Without a local board, Ontic uses a private board if the checkout is read-only, your Git identity is missing, or a remote is unreachable and no other remote has a board.
         </p>
         <.failure
-          :if={@starter in [:failed, :missing_bundle]}
+          :if={is_binary(@failed)}
           id="local-board-failure"
-          failure={
-            %{
-              what: "Add board",
-              error: "Could not attach the local board.",
-              modules: ["Ontic.Bw.Provision"]
-            }
-          }
+          failure={%{what: "Add board", error: @failed, modules: ["Ontic.Bw.Provision"]}}
         >
-          <%= if @starter == :missing_bundle do %>
-            Beadwork is missing or cannot run. Reinstall Ontic and try again.
-          <% else %>
-            Could not attach the board. Check the repo and try again.
-          <% end %>
+          {@failed}
         </.failure>
         <.button id="add-local-board" phx-click="add-local-board" disabled={@pending?}>
           {if @pending?, do: "Adding board", else: "Add repo and local board"}
@@ -3389,8 +3383,46 @@ defmodule OnticWeb.ProjectLive do
     """
   end
 
+  # Why no board was attached, with the way out where the owner has one.
+  defp board_message(:missing_bundle),
+    do: "Beadwork is missing or cannot run. Reinstall Ontic and try again."
+
+  defp board_message(:git_unavailable),
+    do: "Git is not installed on this machine. Install it, then add the board."
+
+  defp board_message(:no_commit),
+    do: "Git found no commit in this repo. Make its first commit, then add the board."
+
+  defp board_message(:stale_repo),
+    do: "This repo moved or changed since the list loaded. Refresh the list and review it again."
+
+  defp board_message({:tracked_elsewhere, %Project{name: name, workdir: path}}),
+    do: "#{name} already tracks this repo in #{path || "another folder"}. Add the board there."
+
+  defp board_message(:tracking_failed),
+    do:
+      "This repo's beadwork branch does not match its remote's. Fix the branch with git, then add the board."
+
+  defp board_message(:invalid_board),
+    do: "This repo has a beadwork branch, but bw cannot read a board in it."
+
+  defp board_message(:invalid_repo),
+    do: "This folder is not the top folder of a git repo. Review the top folder."
+
+  defp board_message(reason) when reason in [:seed_failed, :companion_failed],
+    do: "bw could not make a board for this repo. Diagnose finds out why."
+
+  defp board_message({:domain_mismatch, _project} = reason), do: repo_message({:error, reason})
+  defp board_message(:domain_mismatch), do: repo_message({:error, :domain_mismatch})
+  defp board_message(text) when is_binary(text), do: text
+
+  defp board_message(reason) do
+    Logger.warning("Could not attach a board: #{inspect(reason)}")
+    "Could not attach the board. Ontic's log on this machine has the reason."
+  end
+
   defp repo_message({:error, :unknown_repo}),
-    do: "That repo is no longer on this Mac. Refresh the list and try again."
+    do: "Ontic no longer lists that repo. Refresh the list, or review the repo by its folder."
 
   defp repo_message({:error, {:domain_mismatch, %Project{name: name}}}),
     do:
@@ -3399,8 +3431,9 @@ defmodule OnticWeb.ProjectLive do
   defp repo_message({:error, :domain_mismatch}),
     do: "That repo's domain changed since the list loaded. Refresh the list and try again."
 
-  defp repo_message({:error, {:no_allowed_profile, domain}}),
-    do: "This Mac has no #{domain} profile a project manager can run on."
+  # Any login of either domain would do, so this machine has none at all.
+  defp repo_message({:error, {:no_allowed_profile, _domain}}),
+    do: OnticWeb.Live.Shell.thread_error(:no_agent)
 
   defp repo_message({:error, {:domain_rule, reason}}), do: reason
   defp repo_message(_error), do: message(:failed)
@@ -3489,8 +3522,8 @@ defmodule OnticWeb.ProjectLive do
 
     why =
       case reason do
-        {:no_allowed_profile, domain} ->
-          "This Mac has no #{domain} profile a project manager can run on."
+        {:no_allowed_profile, _domain} ->
+          OnticWeb.Live.Shell.thread_error(:no_agent)
 
         _other ->
           "Making it failed."
@@ -3499,7 +3532,7 @@ defmodule OnticWeb.ProjectLive do
     put_flash(
       socket,
       :error,
-      "Created #{project.name}, but not its project manager. #{why} Pick a lead with Edit project."
+      "Created #{project.name}, but not its project manager. #{why}"
     )
   end
 
@@ -4047,7 +4080,7 @@ defmodule OnticWeb.ProjectLive do
             field={@form[:workdir]}
             id="project-workdir"
             label="Working folder"
-            placeholder="An absolute path on this Mac"
+            placeholder="An absolute path on this machine"
             autocomplete="off"
           />
           <.refusal :if={@workdir_refusal} id="workdir-refusal" class="-mt-1 mb-2">
@@ -4691,7 +4724,7 @@ defmodule OnticWeb.ProjectLive do
       {cond do
         @lead -> "No facts yet. Upload a transcript, or ask #{@lead.name} to add what it knows."
         @project.repo_key -> "No facts yet. Upload a transcript, or chat with its PM."
-        true -> "No facts yet. Upload a transcript, or pick a lead agent in Edit."
+        true -> "No facts yet. Upload a transcript to add some."
       end}
     </.empty_state>
     <.row_menus

@@ -566,7 +566,7 @@ defmodule OnticWeb.ProjectComponents do
                 ", no lead agent yet."
 
               true ->
-                " with no lead agent. Pick one in Edit."
+                " with no lead agent."
             end}
             <span :if={@project.handover_from}>Takes over from {@project.handover_from}.</span>
           </p>

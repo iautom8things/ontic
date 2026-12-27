@@ -3,14 +3,21 @@ defmodule Ontic.Repos.Starter do
   import Ecto.Query, only: [from: 2]
   alias Ontic.{Bw, Ontology, Repo, Repos, Secrets}
   alias Ontic.Bw.Provision
-  alias Ontic.Projects.BoardLinks
+  alias Ontic.Projects.{BoardLinks, Project}
 
+  @doc """
+  Tracks the repo of a catalog `entry` as a project, attaches its local board
+  and answers the project with up to 3 decisions to offer. An error is the real
+  reason: a stale entry, no commit, the project already in that folder, or
+  what `Provision.ensure/3` said.
+  """
   def add(%{repo_key: key, path: path, domain: domain} = entry) do
     current = if entry[:selected?], do: Repos.Catalog.selected(path), else: Repos.by_key(key)
 
     with %{path: ^path, domain: ^domain, repo_key: ^key} <- current,
          :ok <- Bw.CLI.check_bundle(),
-         {:ok, commit} <- Provision.git(path, ~w(rev-parse --verify HEAD^{commit})),
+         {:commit, {:ok, commit}} <-
+           {:commit, Provision.git(path, ~w(rev-parse --verify HEAD^{commit}))},
          {:ok, %{domain: ^domain, workdir: ^path} = project} <-
            Repos.ensure_project(:owner, key, entry: entry),
          {:ok, board} <- Provision.ensure(path, prefix(entry.basename), project.id),
@@ -33,8 +40,11 @@ defmodule Ontic.Repos.Starter do
       Bw.Store.warm()
       {:ok, project, suggestions(path, commit)}
     else
-      {:error, :missing_bundle} = error -> error
-      _ -> {:error, :attach_failed}
+      {:error, _reason} = error -> error
+      {:commit, {:error, :git_unavailable} = error} -> error
+      {:commit, _failed} -> {:error, :no_commit}
+      {:ok, %Project{} = project} -> {:error, {:tracked_elsewhere, project}}
+      _moved -> {:error, :stale_repo}
     end
   end
 
