@@ -111,4 +111,41 @@ defmodule Ontic.Harness.History.SearchTest do
     assert page.prompts == 30
     assert Enum.any?(page.messages, &(&1.message_id == "m-3"))
   end
+
+  @tag spec: "ontic.web.threads.req.thread_find"
+  test "the raw filter lets no hit slip, whatever the letters or the length of a line" do
+    at = "2026-12-09T07:00:00Z"
+    # Past two chunks of 256 KiB, so letters are cut and a line spans several.
+    long = String.duplicate("Überfahrt ", 60_000)
+
+    {_id, pointer} =
+      write!(
+        [
+          prompt("Der BRÜCKENZOLL steigt", at, "u-1"),
+          said("m-1", long <> "am Ende die Fähre", at),
+          thinks_and_calls("m-2", "plan", "t-2", "Read", %{}, at),
+          result("t-2", "Brückenzoll in tool output " <> long, at),
+          said("m-3", "ΟΔΟΣ und Straße", at)
+        ],
+        "letters"
+      )
+
+    source = %{harness: :claude, pointer: pointer}
+
+    ids = fn q ->
+      for m <- Search.run(source, q, words: true, budget_ms: :infinity).matches,
+          do: m.message.message_id
+    end
+
+    assert ids.("brückenzoll") == ["u-1"]
+    assert ids.("fähre") == ["m-1"]
+    assert ids.("οδος") == ["m-3"]
+    assert ids.("STRAßE") == ["m-3"]
+
+    assert %{matches: [%{cursor: nil, snippet: "Der BRÜCKENZOLL steigt"}], more?: false} =
+             Search.run(source, "steigt brückenzoll",
+               words: true,
+               positions: false
+             )
+  end
 end

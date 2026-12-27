@@ -39,6 +39,8 @@ defmodule OnticWeb.PaletteComponents do
   # letter cancels it.
   @transcripts_pause_ms Application.compile_env(:ontic, :message_search_pause_ms, 250)
 
+  @marks_wait_ms 4_000
+
   # Each task runs on its own and its groups show as it lands. The order
   # here is the order on screen, so a late group moves only what stands lowest:
   # sessions and, after them, finished workers (ontic.web.shell.req.palette_streaming).
@@ -157,8 +159,19 @@ defmodule OnticWeb.PaletteComponents do
 
       {:halt,
        Enum.reduce(tasks, socket, fn task, socket ->
+         page = self()
+
+         # Messages take a while, so what they found so far shows before the end.
+         tell = fn result, note ->
+           send_update(page, __MODULE__,
+             id: "palette-content",
+             so_far: result && {query, task, result},
+             note: {query, task, note}
+           )
+         end
+
          start_async(socket, {:palette_search, task}, fn ->
-           {query, run(task, search, query, focus)}
+           {query, run(task, search, query, focus, tell)}
          end)
        end)}
     end
@@ -251,11 +264,25 @@ defmodule OnticWeb.PaletteComponents do
   defp linked(_focus), do: Enum.filter(Store.list(), & &1.enabled)
 
   # One task's groups as `{[{key, rows}], ticket errors}`, or :error.
-  defp run(:transcripts, _search, query, focus) do
+  defp run(:transcripts, _search, query, focus, tell) do
     Process.sleep(@transcripts_pause_ms)
-    %{hits: hits, left: left} = Transcripts.scan(query, transcript_domain(focus))
-    rows = hits |> transcripts_in_focus(focus) |> Enum.map(&transcript_row(&1, query))
-    {[{"Messages", rows}], [], searched(left)}
+
+    groups = fn hits ->
+      rows = hits |> transcripts_in_focus(focus) |> Enum.map(&transcript_row(&1, query))
+      {[{"Messages", rows}], []}
+    end
+
+    # Until a hit or a few seconds pass, no session below is marked before a message.
+    late = System.monotonic_time(:millisecond) + @marks_wait_ms
+
+    progress = fn found ->
+      show? = found.hits != [] or System.monotonic_time(:millisecond) >= late
+      tell.(if(show?, do: groups.(found.hits)), searched(found))
+    end
+
+    found = Transcripts.scan(query, transcript_domain(focus), progress: progress)
+    {groups, errors} = groups.(found.hits)
+    {groups, errors, searched(found)}
   rescue
     error ->
       Logger.warning("Palette transcript search failed: #{inspect(error.__struct__)}")
@@ -264,17 +291,69 @@ defmodule OnticWeb.PaletteComponents do
 
   # Each machine searches its own messages, and one that cannot is named. It
   # waits twice as long for a pause, since every search is work over there.
-  defp run(:linked, _search, query, focus) do
+  defp run(:linked, _search, query, focus, tell) do
     Process.sleep(2 * @transcripts_pause_ms)
+    focus |> linked() |> Enum.map(&{&1, nil}) |> ask(query, focus, tell)
+  rescue
+    error ->
+      Logger.warning("Palette search of linked machines failed: #{inspect(error.__struct__)}")
+      :error
+  end
 
-    answers =
-      focus
-      |> linked()
-      |> Task.async_stream(&{&1.name, linked_messages(&1, query, focus)},
+  defp run(task, search, query, focus, _tell) do
+    search_groups(@tasks[task], search, query, focus, @limit)
+  end
+
+  # A machine answers for as far as it came in one call, so those with more to read
+  # are asked again until all of it was read.
+  defp ask(peers, query, focus, tell) do
+    peers =
+      peers
+      |> Task.async_stream(fn {peer, sofar} -> {peer, read_on(peer, sofar, query, focus)} end,
         max_concurrency: 8,
         timeout: :infinity
       )
       |> Enum.map(fn {:ok, answer} -> answer end)
+
+    {groups, errors, note} = result = linked_groups(peers, query)
+
+    if Enum.any?(peers, &match?({_peer, {:ok, %{next: next}}} when next != nil, &1)) do
+      tell.({groups, errors}, note)
+      ask(peers, query, focus, tell)
+    else
+      result
+    end
+  end
+
+  defp read_on(peer, nil, query, focus), do: linked_messages(peer, query, focus, 0)
+
+  defp read_on(peer, {:ok, %{next: next} = sofar}, query, focus) when next != nil do
+    case linked_messages(peer, query, focus, next) do
+      {:ok, found} -> {:ok, add(sofar, found)}
+      # The link went away. What was found stays, and the rest counts as not read.
+      {:error, _reason} -> {:ok, %{sofar | next: nil}}
+    end
+  end
+
+  defp read_on(_peer, answer, _query, _focus), do: answer
+
+  # A call that came no further helped the next one, which finds the file in memory.
+  # After three of them the conversation is passed over.
+  defp add(sofar, found) do
+    stuck = if found.next == sofar.next, do: Map.get(sofar, :stuck, 0) + 1, else: 0
+    skip? = found.next != nil and stuck == 3
+
+    %{
+      hits: Enum.uniq_by(sofar.hits ++ found.hits, & &1.path),
+      left: found.left,
+      failed: sofar.failed + found.failed + if(skip?, do: 1, else: 0),
+      next: if(skip?, do: found.next + 1, else: found.next),
+      stuck: if(skip?, do: 0, else: stuck)
+    }
+  end
+
+  defp linked_groups(peers, query) do
+    answers = for {peer, answer} <- peers, do: {peer.name, answer}
 
     rows =
       for({_name, {:ok, found}} <- answers, hit <- found.hits, do: hit)
@@ -283,19 +362,11 @@ defmodule OnticWeb.PaletteComponents do
       |> Enum.map(&linked_row(&1, query))
 
     {[{@linked, rows}], [], searched_linked(answers)}
-  rescue
-    error ->
-      Logger.warning("Palette search of linked machines failed: #{inspect(error.__struct__)}")
-      :error
-  end
-
-  defp run(task, search, query, focus) do
-    search_groups(@tasks[task], search, query, focus, @limit)
   end
 
   # These tasks are linked to the page, so one that raises would take it down.
-  defp linked_messages(peer, query, focus) do
-    Fleet.search_messages(peer, query, focus)
+  defp linked_messages(peer, query, focus, from) do
+    Fleet.search_messages(peer, query, focus, from)
   rescue
     error ->
       Logger.warning("Message search on #{peer.name} failed: #{inspect(error.__struct__)}")
@@ -444,45 +515,46 @@ defmodule OnticWeb.PaletteComponents do
     Enum.filter(hits, &DomainFocus.matches?(DomainFocus.domain_of(&1, lookup), focus))
   end
 
-  # How far the message search went, so no match never reads as never said.
-  defp searched(left) do
-    unread =
-      case left do
-        0 -> nil
-        1 -> "One conversation was too long to finish."
-        n -> "#{n} conversations were not finished."
-      end
-
+  # How far the message search went as `{line, all read?}`, so no match never reads
+  # as never said.
+  defp searched(%{left: left, failed: failed}) do
     text = "Messages of the last #{Transcripts.days()} days on this machine."
-    [text, unread] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+    {Enum.join([text | unread(left, failed, "")], " "), left + failed == 0}
   end
 
   defp searched_linked(answers) do
     done = for {name, {:ok, _found}} <- answers, do: name
 
     rest =
-      Enum.map(answers, fn
-        {_name, {:ok, %{left: 0}}} ->
-          nil
-
-        {name, {:ok, %{left: 1}}} ->
-          "One conversation on #{name} was not finished."
-
-        {name, {:ok, %{left: n}}} ->
-          "#{n} conversations on #{name} were not finished."
+      Enum.flat_map(answers, fn
+        {name, {:ok, %{left: left, failed: failed}}} ->
+          unread(left, failed, " on #{name}")
 
         {name, {:error, :updating}} ->
-          "#{name} needs an update before its messages can be searched."
+          ["#{name} needs an update before its messages can be searched."]
 
         {name, {:error, :offline}} ->
-          "#{name} is out of reach, so its messages were not searched."
+          ["#{name} is out of reach, so its messages were not searched."]
 
         {name, {:error, _reason}} ->
-          "Messages on #{name} could not be searched."
+          ["Messages on #{name} could not be searched."]
       end)
 
-    also = if done != [], do: "Also on #{Enum.join(done, ", ")}."
-    [also | rest] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+    also = if done != [], do: ["Also on #{Enum.join(done, ", ")}."], else: []
+    all? = Enum.all?(answers, &(not match?({_, {:ok, %{left: l, failed: f}}} when l + f > 0, &1)))
+    {Enum.join(also ++ rest, " "), all?}
+  end
+
+  defp unread(left, failed, where) do
+    for {n, one, many} <- [
+          {left, "is not read yet", "are not read yet"},
+          {failed, "could not be read", "could not be read"}
+        ],
+        n > 0 do
+      if n == 1,
+        do: "One conversation#{where} #{one}.",
+        else: "#{n} conversations#{where} #{many}."
+    end
   end
 
   # A hit is named as the rail names its thread, with the agent before what it said.
@@ -761,8 +833,9 @@ defmodule OnticWeb.PaletteComponents do
   def update(assigns, socket) do
     socket =
       socket
-      |> assign(Map.drop(assigns, [:search, :group, :note]))
+      |> assign(Map.drop(assigns, [:search, :group, :so_far, :note]))
       |> start(assigns[:search])
+      |> so_far(assigns[:so_far])
       |> landed(assigns[:group])
       |> noted(assigns[:note])
 
@@ -797,6 +870,12 @@ defmodule OnticWeb.PaletteComponents do
       more_failed: false
     )
   end
+
+  # What a task found before its end. It stays pending.
+  defp so_far(%{assigns: %{query: query}} = socket, {query, task, result}),
+    do: update(socket, :results, &Map.put(&1, task, result))
+
+  defp so_far(socket, _none_or_stale), do: socket
 
   defp landed(socket, {query, task, result}) when query in [:current, socket.assigns.query] do
     socket
@@ -957,6 +1036,8 @@ defmodule OnticWeb.PaletteComponents do
     places = places(chief)
     results = assigns.results
 
+    notes = for task <- [:transcripts, :linked], note = assigns[:notes][task], do: note
+
     groups = palette_groups(assigns)
     labels = for {_, rows} <- groups, row <- rows, do: row.label
     frequencies = Enum.frequencies(labels)
@@ -990,11 +1071,8 @@ defmodule OnticWeb.PaletteComponents do
               &label_hit?(&1, assigns.query)
             ),
         searching: searching(assigns.pending),
-        searched_note:
-          case for task <- [:transcripts, :linked], note = assigns[:notes][task], do: note do
-            [] -> nil
-            notes -> Enum.join(notes, " ")
-          end
+        searched_note: if(notes != [], do: Enum.map_join(notes, " ", &elem(&1, 0))),
+        all_read?: Enum.all?(notes, &elem(&1, 1))
       )
 
     ~H"""
@@ -1003,7 +1081,7 @@ defmodule OnticWeb.PaletteComponents do
       class="contents"
       data-query={@query || ""}
       data-named={@named}
-      data-said={@query && :transcripts not in @pending}
+      data-said={@query && (:transcripts not in @pending or is_map_key(@results, :transcripts))}
       phx-hook=".Palette"
     >
       <.form
@@ -1050,7 +1128,9 @@ defmodule OnticWeb.PaletteComponents do
           role="status"
           class="px-2 py-3 text-body-sm text-graphite"
         >
-          No matches. Try another search.
+          {if @all_read?,
+            do: "No matches. Try another search.",
+            else: "Nothing found so far. Not every conversation was read."}
         </p>
         <.row_menus
           id="palette-options"

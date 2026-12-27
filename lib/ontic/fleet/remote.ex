@@ -1236,17 +1236,22 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   What was said on `peer` in the last 30 days that holds `text`, under
-  `focus`: `GET /peer/v1/messages`. Each hit carries the thread's `name`,
+  `focus`, past the newest `from` conversations: `GET /peer/v1/messages`. Each hit carries the thread's `name`,
   its `agent`, `mark`, `snippet`, `at`, the machine as `instance` and the
   `path` that opens it here at the match, and `whole`, that it holds the words
-  whole. `left` counts the conversations the peer did not finish. A peer on an
-  older release answers `:updating`, or finds parts of words, which are left
-  out here.
+  whole. `left` counts the conversations the peer has not read yet, `failed` those
+  it cannot read, and `next` is the `from` that reads on, nil at the end. A peer
+  on an older release answers `:updating`, has no `next`, or finds parts of words,
+  which are left out here.
   """
-  @spec search_messages(map(), String.t(), OnticWeb.DomainFocus.focus()) ::
-          {:ok, %{hits: [map()], left: non_neg_integer()}} | {:error, term()}
-  def search_messages(peer, text, focus) do
-    params = [q: text, domains: Peer.snapshot_domains(focus)]
+  @spec search_messages(
+          map(),
+          String.t(),
+          OnticWeb.DomainFocus.focus(),
+          non_neg_integer()
+        ) :: {:ok, Ontic.Search.Transcripts.found()} | {:error, term()}
+  def search_messages(peer, text, focus, from \\ 0) do
+    params = [q: text, domains: Peer.snapshot_domains(focus), from: if(from > 0, do: from)]
     query = params |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> URI.encode_query()
 
     with false <- down?(peer) && {:error, :offline},
@@ -1271,7 +1276,8 @@ defmodule Ontic.Fleet.Remote do
           }
         end
 
-      {:ok, %{hits: hits, left: found["left"] || 0}}
+      {:ok,
+       %{hits: hits, left: found["left"] || 0, failed: found["failed"] || 0, next: found["next"]}}
     else
       {:ok, _unknown} -> {:error, :updating}
       {:error, _reason} = error -> error
