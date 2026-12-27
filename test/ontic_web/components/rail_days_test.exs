@@ -117,6 +117,8 @@ defmodule OnticWeb.RailDaysTest do
 
     assert recency.(old, []) == :older
     assert recency.(%{old | presence: :idle}, []) == :older
+    # An ended thread goes with its reply unread.
+    assert recency.(Map.put(old, :unread?, true), []) == :older
     assert recency.(row("edge", 0, hours.(48)), []) == :inbox
     assert recency.(row("past", 0, hours.(49)), []) == :older
     assert recency.(row("day", 1), hours: 12) == :older
@@ -126,7 +128,7 @@ defmodule OnticWeb.RailDaysTest do
 
     for kept <- [
           %{pinned?: true},
-          %{unread?: true},
+          %{unread?: true, presence: :idle},
           %{count: 1},
           %{waiting: 1},
           %{presence: :working},

@@ -435,6 +435,9 @@ defmodule OnticWeb.Rail do
   def handle_event("dismiss_all", params, socket),
     do: {:noreply, RailTriage.dismiss_all(params, socket)}
 
+  def handle_event("mark_replies", params, socket),
+    do: {:noreply, RailTriage.mark_replies(params, socket)}
+
   def handle_event("set_view", %{"view" => view}, socket),
     do: {:noreply, assign(socket, :view, view(view))}
 
@@ -1110,7 +1113,10 @@ defmodule OnticWeb.Rail do
           </div>
 
           <section :if={@list.needs} id="rail-needs-you" aria-label={@list.needs.label}>
-            <h2 class={group_heading_class()}>{@list.needs.label}</h2>
+            <div class="-mb-1 flex items-baseline">
+              <h2 class={group_heading_class()}>{@list.needs.label}</h2>
+              <.mark_replies prefix="rail" replies={@list.needs.replies} target={@myself} />
+            </div>
             <.needs_elsewhere machines={@list.needs.elsewhere} prefix="rail" target={@myself} />
             <.section_rows
               entries={@list.needs.entries}
@@ -1660,6 +1666,35 @@ defmodule OnticWeb.Rail do
     """
   end
 
+  attr :prefix, :string, required: true
+  attr :replies, :list, required: true, doc: "what stands in Needs you only for a reply"
+  attr :target, :any, default: nil
+
+  @doc """
+  The button at the end of the Needs you heading that reads every reply at once
+  (`OnticWeb.RailTriage.mark_replies/2`). One reply is read by opening it.
+  """
+  def mark_replies(assigns) do
+    ~H"""
+    <.button
+      :if={match?([_, _ | _], @replies)}
+      id={@prefix <> "-mark-replies"}
+      type="button"
+      intent={:tertiary}
+      size="xs"
+      class="-my-3 ml-auto"
+      phx-click={
+        JS.push(
+          "mark_replies",
+          [value: %{rows: @replies}] ++ if(@target, do: [target: @target], else: [])
+        )
+      }
+    >
+      Mark replies read
+    </.button>
+    """
+  end
+
   attr :id, :string, required: true
   attr :machine, :string, required: true, doc: "the picked machine's name"
   attr :target, :any, default: nil
@@ -2099,14 +2134,20 @@ defmodule OnticWeb.Rail do
       |> placed(peers, opts[:focus])
       |> Enum.split_with(&(opts[:machine] == nil or machine(&1) == opts[:machine]))
 
+    needs? = &needs?(&1, now, open)
+
     {needs, rest} =
-      rows |> tree(opts) |> Enum.map(&arrange(&1, now, open)) |> Enum.split_with(&needs?/1)
+      rows |> tree(opts, needs?) |> Enum.map(&arrange(&1, now, open)) |> Enum.split_with(needs?)
 
     needs =
       needs
       |> Enum.map(&Map.merge(&1, %{needs?: true, from: &1.above && &1.above.label}))
       |> then(&Shell.order("needs-you", &1))
       |> Enum.sort_by(&need/1)
+
+    # An old reply waits aside, where its machine's name needs the room it had in Needs you.
+    rest =
+      Enum.map(rest, &if(&1[:instance] && &1[:unread?], do: Map.put(&1, :needs?, true), else: &1))
 
     rest = if fixed?, do: Shell.in_place(rest), else: rest
     tops = [{"needs-you", needs}, {key, rest}]
@@ -2131,7 +2172,7 @@ defmodule OnticWeb.Rail do
 
     %{
       key: key,
-      needs: needs_section(shown["needs-you"], away, open),
+      needs: needs_section(shown["needs-you"], Enum.filter(away, needs?), open),
       days: sorted_times(days),
       more: more,
       aside: aside,
@@ -2221,20 +2262,25 @@ defmodule OnticWeb.Rail do
 
   defp machine(row), do: row[:instance] || instance_name()
 
-  defp tree(rows, opts) do
+  defp tree(rows, opts, needs?) do
     rows
     |> Enum.sort_by(& &1.slug)
     |> Enum.sort_by(&RailDays.written_at/1, {:desc, DateTime})
     |> Enum.sort_by(&(&1[:pinned?] != true))
     |> RailTree.build(
       known: opts[:known] || %{},
-      lifted: &(needs?(&1) or &1[:pinned?] == true)
+      lifted: &(needs?.(&1) or &1[:pinned?] == true)
     )
   end
 
   # A reply they have not read needs them, also while the thread works on, unless only agents
-  # write there.
-  defp needs?(row), do: row[:section] == "needs-you" or unread?(row)
+  # write there or its thread ended and the inbox let it go. What stands below a row says
+  # nothing of its own reply.
+  defp needs?(row, now, open) do
+    row[:section] == "needs-you" or
+      (unread?(row) and
+         row |> Map.drop([:under, :active]) |> Presence.recency(now: now, open: open) == :inbox)
+  end
 
   defp unread?(row) do
     (row[:unread?] == true or row[:was_unread?] == true) and row[:theirs?] != false
@@ -2282,7 +2328,7 @@ defmodule OnticWeb.Rail do
   # Under a picked machine a question on another one still counts.
   defp needs_section(entries, away, open) do
     elsewhere =
-      for(row <- away, needs?(row), row.slug != open, do: machine(row))
+      for(row <- away, row.slug != open, do: machine(row))
       |> Enum.frequencies()
       |> Enum.sort()
 
@@ -2292,9 +2338,23 @@ defmodule OnticWeb.Rail do
         label: "Needs you",
         count: length(entries),
         entries: same_failures(entries),
+        replies: replies(entries),
         elsewhere: elsewhere
       }
     end
+  end
+
+  # The rows that stand here only for a reply, each with the turn they have not seen.
+  defp replies(entries) do
+    rows =
+      Enum.flat_map(entries, fn
+        {:row, row} -> [row]
+        {:group, group} -> group.members
+      end)
+
+    for %{unread?: true, finished_at: %DateTime{} = at} = row <- rows,
+        need(row) == 2 and (row[:count] || 0) == 0,
+        do: %{slug: row[:there] || row.slug, instance: row[:instance], at: at}
   end
 
   # Three or more that stopped for one reason stand as one entry, where the first of them
@@ -2990,6 +3050,7 @@ defmodule OnticWeb.Rail do
     %{
       key: agent.key,
       slug: "peer:" <> agent.key,
+      there: agent.slug,
       id: "peer-thread-" <> agent.key,
       instance: agent.instance,
       label: label,

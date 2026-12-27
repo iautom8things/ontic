@@ -559,6 +559,17 @@ const checks = [
     await page.locator("#rail-filter").getByText("All", {exact: true}).click()
     await until(() => row.count(), "It is not under All", 4000)
   }},
+  {name: "Mark replies read reads both machines' replies, and Undo brings them back", async run({page, go}) {
+    await go("/projects")
+    const replies = page.locator("#rail-needs-you a[data-thread-row]:not([data-presence=waiting]):not([data-presence=stuck])")
+    const there = replies.and(page.locator("[id^=peer-thread-]"))
+    await until(() => there.count(), "No reply from the linked machine", 20000)
+    const before = await replies.count()
+    await page.locator("#rail-mark-replies").click()
+    await until(async () => await replies.count() === 0, "A reply is still unread", 15000)
+    await page.locator("#toast-info").getByRole("button", {name: "Undo"}).click()
+    await until(async () => await replies.count() === before, "Undo left a reply read", 15000)
+  }},
   {name: "a linked thread shows the text of a fact there", async run({page, open}) {
     await open("Payments lead")
     const chip = page.locator("#entries [data-chip]").first()

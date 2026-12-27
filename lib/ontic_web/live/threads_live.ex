@@ -190,6 +190,9 @@ defmodule OnticWeb.ThreadsLive do
   def handle_event("dismiss_all", params, socket),
     do: {:noreply, RailTriage.dismiss_all(params, socket)}
 
+  def handle_event("mark_replies", params, socket),
+    do: {:noreply, RailTriage.mark_replies(params, socket)}
+
   def handle_event("toggle_fold", %{"fold" => fold}, socket),
     do: {:noreply, Rail.toggle_fold(socket, fold)}
 
@@ -506,9 +509,12 @@ defmodule OnticWeb.ThreadsLive do
   defp section(assigns) do
     ~H"""
     <section id={@id || "threads-" <> @section.key} aria-label={@section.label} class="mt-3">
-      <h2 class="mx-2.5 mb-1 text-meta leading-meta font-semibold text-graphite">
-        {@section.label}
-      </h2>
+      <div class="-mb-1 flex items-baseline">
+        <h2 class="mx-2.5 mb-1 text-meta leading-meta font-semibold text-graphite">
+          {@section.label}
+        </h2>
+        <Rail.mark_replies prefix="threads" replies={@section[:replies] || []} />
+      </div>
       <Rail.needs_elsewhere machines={@section[:elsewhere] || []} prefix="threads" />
       <.rows section={@section} rename={@rename} here={@here} unfolded={@unfolded} />
     </section>

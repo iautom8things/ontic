@@ -653,7 +653,8 @@ defmodule Ontic.Agents.Presence do
   #{@inbox_window_hours} hours (ontic.web.shell.req.inbox_recency):
 
     * `:older` - a quiet row (Idle or Off) last active before the window,
-      and not pinned, open, unread, held or with something at work below it
+      and not pinned, open, held, Idle with an unread reply or with something at
+      work below it. An ended thread goes with its reply unread, and keeps its dot
     * `:inbox` - every other row: a pending hold, a running turn and a
       stuck one always stay
 
@@ -685,7 +686,8 @@ defmodule Ontic.Agents.Presence do
   defp holds?(row), do: row.presence == :waiting or (row[:count] || row[:waiting] || 0) > 0
 
   defp kept?(row, open) do
-    row.slug == open or row[:pinned?] == true or row[:unread?] == true or
+    row.slug == open or row[:pinned?] == true or
+      (row[:unread?] == true and row.presence != :off) or
       (row[:helpers] || []) != [] or active?(row)
   end
 

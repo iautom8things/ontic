@@ -22,6 +22,7 @@ defmodule OnticWeb.RailTriage do
   alias Ontic.Threads.Thread
   alias OnticWeb.Live.Shell
   alias OnticWeb.RailTree
+  alias OnticWeb.ThreadLive.Act
   alias OnticWeb.WorkerCards
 
   @type action :: :settle | :snooze | :dismiss | :retry | :stop | :unsettle | :wake
@@ -199,13 +200,132 @@ defmodule OnticWeb.RailTriage do
 
   def dismiss_all(_params, socket), do: socket
 
+  @doc """
+  Reads the replies a `mark_replies` event names (ontic.web.shell.req.mark_replies). This
+  machine's go at once, another machine's over the link, and one toast with Undo says how
+  many. A machine that does not take it keeps its replies unread, and the page says so.
+  """
+  @spec mark_replies(map(), Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def mark_replies(%{"rows" => rows}, socket) when is_list(rows) do
+    key = {nil, :replies}
+    rows = for %{"slug" => slug, "at" => at} = row when is_binary(slug) <- rows, do: {row, at}
+    {here, there} = Enum.split_with(rows, fn {row, _at} -> row["instance"] == nil end)
+
+    if key in pending(socket) do
+      socket
+    else
+      read = for {row, at} <- here, seen = read_here(row["slug"], at), do: seen(row, seen)
+
+      if there == [] do
+        say(replies_read(read, []))
+        socket
+      else
+        socket
+        |> put_private(:triage, MapSet.put(pending(socket), key))
+        |> start_async({:triage, key}, fn -> read_replies(read, there) end)
+      end
+    end
+  end
+
+  def mark_replies(_params, socket), do: socket
+
+  @doc false
+  # The rows of other machines, each with the time of its reply, after the ones `read` here.
+  def read_replies(read, there) do
+    {far, failed} = each_machine(there, &read_there/2)
+    replies_read(read ++ far, failed)
+  end
+
+  @doc "Undo of `mark_replies/2`: the dots it took away come back. Answers the errors in words."
+  @spec unmark_replies([map()]) :: [String.t()]
+  def unmark_replies(rows) do
+    {here, there} = Enum.split_with(rows, &(&1["instance"] == nil))
+
+    for %{"slug" => slug, "seen" => seen} <- here,
+        {agent, thread_id} <- [owner_of(slug)],
+        {:ok, seen, _offset} <- [DateTime.from_iso8601(seen)],
+        do: Act.unread(agent, thread_id, seen)
+
+    {_done, failed} =
+      there
+      |> Enum.map(&{&1, &1["seen"]})
+      |> each_machine(&act_there(&1, "unread", %{"seen" => &2}))
+
+    Enum.map(failed, &(&1 <> " Its replies stay read."))
+  end
+
+  defp seen(row, seen), do: row |> Map.take(~w(slug instance)) |> Map.put("seen", seen)
+
+  defp read_here(slug, at) do
+    with {:ok, at, _offset} <- DateTime.from_iso8601(at),
+         {agent, thread_id} <- owner_of(slug),
+         do: Act.read(agent, thread_id, at),
+         else: (_gone -> nil)
+  end
+
+  defp owner_of(slug) do
+    case record(slug) do
+      %Thread{} = thread -> {Agents.get(thread.agent_id), thread.id}
+      %Agent{} = agent -> {agent, nil}
+      nil -> nil
+    end
+  end
+
+  defp read_there(row, at) do
+    with {:ok, answer} <- act_there(row, "read", %{"at" => at}),
+         do: {:ok, answer["seen"] && seen(row, answer["seen"])}
+  end
+
+  defp act_there(row, act, body),
+    do: Ontic.Fleet.Remote.thread_act(row["instance"], row["slug"], act, body)
+
+  # Machines side by side, the rows of one after each other. One that does not answer or does
+  # not know the act is asked once.
+  defp each_machine(rows, act) do
+    rows
+    |> Enum.group_by(fn {row, _at} -> row["instance"] end)
+    |> Task.async_stream(
+      fn {name, rows} ->
+        Enum.reduce_while(rows, {[], []}, fn {row, value}, {done, _failed} ->
+          case act.(row, value) do
+            {:ok, answer} -> {:cont, {[answer | done], []}}
+            # The thread is gone or outside what this machine may see.
+            {:error, {:refused, _words}} -> {:cont, {done, []}}
+            {:error, reason} -> {:halt, {done, [unanswered(reason, name)]}}
+          end
+        end)
+      end,
+      timeout: :infinity
+    )
+    |> Enum.reduce({[], []}, fn {:ok, {done, failed}}, {all, problems} ->
+      {all ++ Enum.reject(done, &is_nil/1), problems ++ failed}
+    end)
+  end
+
+  defp unanswered(:updating, name), do: "#{name} runs an older Ontic, which cannot do this."
+  defp unanswered(_reason, name), do: "#{name} did not answer."
+
+  defp replies_read(read, failed) do
+    count = length(read)
+
+    info =
+      if count > 0 do
+        words = if count == 1, do: "Marked 1 reply read.", else: "Marked #{count} replies read."
+        [{:info, Shell.replies_undo_flash(words, read)}]
+      else
+        []
+      end
+
+    info ++ for(words <- failed, do: {:error, words <> " Its replies stay unread."})
+  end
+
   defp pending(socket), do: socket.private[:triage] || MapSet.new()
 
   @doc "Puts up what `row`'s slow action answered and lets the row act again."
   @spec finished(
           Phoenix.LiveView.Socket.t(),
-          {String.t() | nil, String.t()},
-          {:ok, toast()} | {:exit, term()}
+          {String.t() | nil, String.t() | :replies},
+          {:ok, toast() | [toast()]} | {:exit, term()}
         ) :: Phoenix.LiveView.Socket.t()
   def finished(socket, row, result) do
     case result do
@@ -215,6 +335,8 @@ defmodule OnticWeb.RailTriage do
 
     put_private(socket, :triage, MapSet.delete(pending(socket), row))
   end
+
+  defp say(toasts) when is_list(toasts), do: Enum.each(toasts, &say/1)
 
   defp say({kind, message}) do
     Shell.flash(kind, message)

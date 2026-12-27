@@ -13,6 +13,7 @@ defmodule OnticWeb.RailInboxTest do
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
   alias OnticWeb.{MachineStrip, Rail, RailTriage}
+  alias OnticWeb.ThreadLive.Act
 
   setup :register_and_log_in_owner
 
@@ -379,6 +380,56 @@ defmodule OnticWeb.RailInboxTest do
       list = list(%{"quiet" => rows})
       assert slugs(list.needs) == ["works"]
       assert slugs(hd(list.days)) == ["agents"]
+    end
+
+    @tag spec: ["ontic.web.shell.req.attention_flow", "ontic.web.shell.req.inbox_recency"]
+    test "a reply in a thread that ended before the window waits in Older, with its dot" do
+      old = [unread?: true, theirs?: true, last_active_at: ago(72)]
+
+      rows = [
+        row("ended", :off, old),
+        row("lives", :idle, old),
+        row("pinned", :off, [pinned?: true] ++ old),
+        row("open", :off, old),
+        row("fresh", :off, unread?: true, theirs?: true)
+      ]
+
+      sections = %{"quiet" => rows, "needs-you" => [row("asks", :waiting, [count: 1] ++ old)]}
+
+      list = list(sections, open: "open")
+      assert Enum.sort(slugs(list.needs)) == ~w(asks fresh lives open pinned)
+      assert [{:row, %{slug: "ended", unread?: true}}] = list.aside
+
+      # All keeps it among the quiet ones too.
+      refute "ended" in slugs(list(sections, view: :all).needs)
+    end
+
+    @tag spec: "ontic.web.shell.req.mark_replies"
+    test "the button names what stands in Needs you only for a reply" do
+      at = ago(1)
+      reply = [unread?: true, theirs?: true, finished_at: at]
+
+      sections = %{
+        "needs-you" => [row("asks", :waiting, [count: 1] ++ reply), row("stuck", :stuck, reply)],
+        "quiet" => [row("read", :off), row("one", :off, reply), row("works", :working, reply)]
+      }
+
+      peers =
+        peer_rows([
+          peer_agent("annex", "far", :idle, unread_reply?: true, last_active_at: at),
+          peer_agent("annex", "far-asks", :waiting, waiting: 1, unread_reply?: true)
+        ])
+
+      list = list(sections, peers: peers)
+
+      assert Enum.sort_by(list.needs.replies, & &1.slug) == [
+               %{slug: "far", instance: "annex", at: at},
+               %{slug: "one", instance: nil, at: at},
+               %{slug: "works", instance: nil, at: at}
+             ]
+
+      # Nothing is read on a machine whose rows the filter hides.
+      assert [%{slug: "far"}] = list(sections, peers: peers, machine: "annex").needs.replies
     end
 
     @tag spec: "ontic.web.shell.req.rail_trees"
@@ -1115,6 +1166,127 @@ defmodule OnticWeb.RailInboxTest do
       assert Enum.all?(ids, &Threads.get(&1).settled_at)
     end
 
+    @tag spec: "ontic.web.shell.req.mark_replies"
+    test "Mark replies read reads every reply, leaves the rest, and one Undo brings them back", %{
+      conn: conn
+    } do
+      s = ToolsHelpers.seed!()
+
+      thread = fn title, attrs ->
+        {:ok, thread} = Threads.create(s.triage, %{title: title}, by: :owner)
+        ended = %{thread_id: thread.id, status: :ended, end_reason: :idle, ended_at: ago(1)}
+        session = ToolsHelpers.session!(s.pm, Map.merge(ended, attrs))
+
+        Repo.update_all(from(t in Sessions.Turn, where: t.session_id == ^session.id),
+          set: [started_at: ago(2), ended_at: ago(1)]
+        )
+
+        {thread.id, session.id}
+      end
+
+      replies = for n <- 1..3, do: thread.("Reply #{n}", %{})
+      {stuck, _session} = thread.("Stuck one", %{end_reason: :crashed})
+      waiting = OnticWeb.Live.Shell.threads()["needs-you"] |> length()
+
+      for {path, list} <- [{"/projects", "rail"}, {"/threads", "threads"}] do
+        view = page(conn, path)
+        needs = "##{list}-needs-you"
+        row = &"#{needs} #thread-row-#{&1}"
+        for {id, _session} <- replies, do: assert(has_element?(view, row.(id)))
+
+        view |> element("##{list}-mark-replies", "Mark replies read") |> render_click()
+        assert has_element?(view, "#toast-info", "Marked 3 replies read.")
+        tick(view)
+        for {id, _session} <- replies, do: refute(has_element?(view, row.(id)))
+        assert has_element?(view, row.(stuck))
+        refute has_element?(view, "##{list}-mark-replies")
+        # What waits is counted as before: a reply was never in the number.
+        assert length(OnticWeb.Live.Shell.threads()["needs-you"]) == waiting
+
+        # The turn is stamped and not the tap, so what happened since stays in the list.
+        for {_id, session} <- replies do
+          seen = Repo.get!(Sessions.Session, session).last_visit_at
+          assert DateTime.diff(DateTime.utc_now(), seen, :minute) >= 59
+        end
+
+        # They look at one before Undo, so that one stays read.
+        {looked, _session} = hd(replies)
+        Sessions.visit(s.pm, DateTime.utc_now(), looked)
+        view |> element("#toast-info button", "Undo") |> render_click()
+
+        assert Ontic.RuntimeCase.eventually(
+                 fn ->
+                   tick(view)
+                   Enum.all?(tl(replies), &has_element?(view, row.(elem(&1, 0))))
+                 end,
+                 2_000
+               )
+
+        refute has_element?(view, row.(looked))
+
+        # As before for the next page.
+        Repo.update_all(from(x in Sessions.Session, where: x.agent_id == ^s.pm.id),
+          set: [last_visit_at: nil, unread_mark_at: nil]
+        )
+      end
+    end
+
+    @tag spec: "ontic.web.shell.req.mark_replies"
+    test "the act read stops at the time it is given, and unread takes back only that" do
+      s = ToolsHelpers.seed!()
+      {:ok, thread} = Threads.create(s.triage, %{title: "Fix login"}, by: :owner)
+      ToolsHelpers.session!(s.pm, %{thread_id: thread.id, status: :ended, end_reason: :idle})
+      act = &Act.run(OnticWeb.ThreadLive.Thread.load(thread.id), &1, &2, [:work])
+      visit = fn -> Ontic.Context.Since.last_visit(s.pm, thread.id) end
+      [early, late] = [ago(3), ago(1)]
+
+      assert {:ok, %{"seen" => ^early}} = act.("read", %{"at" => DateTime.to_iso8601(early)})
+      Sessions.visit(s.pm, late, thread.id)
+
+      # They looked later: nothing left to read, and Undo leaves it.
+      assert {:ok, %{"seen" => nil}} = act.("read", %{"at" => DateTime.to_iso8601(early)})
+      assert visit.() == late
+      act.("unread", %{"seen" => DateTime.to_iso8601(early)})
+      refute Enum.find(Presence.threads(Agents.list()), &(&1.slug == thread.id)).unread?
+
+      act.("unread", %{"seen" => DateTime.to_iso8601(late)})
+      assert Enum.find(Presence.threads(Agents.list()), &(&1.slug == thread.id)).unread?
+      assert {:error, _words} = act.("read", %{"at" => "soon"})
+    end
+
+    @tag spec: "ontic.web.shell.req.mark_replies"
+    test "replies on other machines are read there, and an older release says so once" do
+      test = self()
+      FleetStub.use_stub!()
+      at = DateTime.to_iso8601(ago(1))
+
+      FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test, {:posted, conn.request_path, Jason.decode!(body)})
+        Req.Test.json(conn, %{"seen" => at})
+      end)
+
+      rows = for slug <- ~w(a b), do: %{"slug" => slug, "instance" => "annex", "at" => at}
+      assert [{:info, toast}] = replies(rows)
+      assert %{text: "Marked 2 replies read.", undo_value: %{rows: rows_json}} = toast
+      assert_received {:posted, "/peer/v1/operator/threads/a/act/read", %{"at" => ^at}}
+      assert_received {:posted, "/peer/v1/operator/threads/b/act/read", %{"at" => ^at}}
+
+      assert RailTriage.unmark_replies(Jason.decode!(rows_json)) == []
+      assert_received {:posted, "/peer/v1/operator/threads/a/act/unread", %{"seen" => ^at}}
+
+      FleetStub.serve(&FleetStub.snapshot_json(&1, FleetStub.snapshot()), fn conn ->
+        send(test, {:posted, conn.request_path, nil})
+        Plug.Conn.send_resp(conn, 404, "")
+      end)
+
+      assert_received {:posted, "/peer/v1/operator/threads/b/act/unread", _body}
+      assert [{:error, words}] = replies(rows)
+      assert words == "annex runs an older Ontic, which cannot do this. Its replies stay unread."
+      assert_received {:posted, _path, nil}
+      refute_received {:posted, _path, nil}
+    end
+
     @tag spec: "ontic.web.shell.req.row_triage"
     test "a running worker offers Stop, and a peer out of reach says so in words", %{conn: conn} do
       s = ToolsHelpers.seed!()
@@ -1218,6 +1390,9 @@ defmodule OnticWeb.RailInboxTest do
 
     view
   end
+
+  # What Mark replies read says of other machines' `rows`.
+  defp replies(rows), do: RailTriage.read_replies([], for(row <- rows, do: {row, row["at"]}))
 
   # Plays the armed 200 ms read of the rows.
   defp tick(view) do
