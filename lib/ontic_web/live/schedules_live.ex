@@ -16,6 +16,10 @@ defmodule OnticWeb.SchedulesLive do
   prompt's here, a command's in `OnticWeb.CommandSheet`, which a new routine
   switches between. Delete lives in the drawer and leaves a toast with Undo.
   A prompt's run history opens a drawer, a command's its own page.
+
+  The routines and watches of linked machines stand in the same lists
+  (`OnticWeb.LinkedSchedules`). Each machine is asked on its own, so a slow one
+  holds up nothing, and what a row there does goes over the link.
   """
   use OnticWeb, :live_view
 
@@ -27,11 +31,12 @@ defmodule OnticWeb.SchedulesLive do
   alias Ontic.{Agents, CommandRoutines, Domains, PrWatcher, Repo, Schedules, Watches, Workers}
   alias Ontic.Agents.Icon
   alias Ontic.CommandRoutines.{Log, Routine, Run}
+  alias Ontic.Fleet.Remote
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Schedules.Schedule
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
-  alias OnticWeb.{CadenceForm, CommandSheet, DomainFocus}
+  alias OnticWeb.{CadenceForm, CommandSheet, DomainFocus, LinkedSchedules}
   alias OnticWeb.Components.CommandComponents
   alias Phoenix.LiveView.AsyncResult
 
@@ -39,6 +44,17 @@ defmodule OnticWeb.SchedulesLive do
   @pr_page_size 15
   @coalesce_ms 150
   @strip_runs 14
+
+  # A linked machine says nothing when a routine changes there, so an open page asks again.
+  @ask_again_ms 30_000
+  # What a tap started there shows soon after.
+  @look_again_ms 3_000
+
+  # What a linked machine's row does here. Edit, history and Delete stay on its machine.
+  @linked_events ~w(run_now toggle set_enabled run_command stop_command toggle_command
+                    enable_command keep_watch stop_watch stop_pr_watch)
+  @own_picks ["Run history", "Edit schedule", "Delete schedule", "Stop and delete", "Open"] ++
+               ["Copy command"]
 
   @starters [
     %{
@@ -75,8 +91,10 @@ defmodule OnticWeb.SchedulesLive do
         watch_page: 1,
         pr_page: 1,
         filters: %{"state" => "", "agent" => ""},
+        linked: %{},
         page: AsyncResult.loading()
       )
+      |> put_private(:schedules_taps, MapSet.new())
       |> put_private(:schedules_ctx_data, %{routines: [], watches: [], prs: [], maintenance: []})
       |> put_private(:schedules_refresh_timer, nil)
       |> put_private(:schedules_skip_broadcast, nil)
@@ -91,7 +109,8 @@ defmodule OnticWeb.SchedulesLive do
           ],
           do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
 
-      {:ok, load(socket)}
+      Process.send_after(self(), :ask_linked_again, @ask_again_ms)
+      {:ok, socket |> ask_linked(:all) |> load()}
     else
       {:ok, socket}
     end
@@ -105,6 +124,7 @@ defmodule OnticWeb.SchedulesLive do
     |> stream(:routines, [])
     |> stream(:watches, [])
     |> stream(:prs, [])
+    |> attach_hook(:linked_rows, :handle_event, &linked_event/3)
   end
 
   defp init_schedule_streams(socket), do: socket
@@ -118,59 +138,152 @@ defmodule OnticWeb.SchedulesLive do
     pr_page = Map.get(socket.assigns, :pr_page, 1)
     filters = Map.get(socket.assigns, :filters, %{"state" => "", "agent" => ""})
 
+    linked = linked_rows(socket.assigns.linked)
+
     start_async(socket, :load_schedules, fn ->
-      read(focus, watch_page, filters, pr_page)
+      read(focus, watch_page, filters, pr_page, linked)
     end)
+  end
+
+  ## Linked machines
+
+  # What each linked machine shows, by name: its `rows`, and in `note` why there are none.
+  # `:all` asks each again, `:new` only one that has come, gone or been updated.
+  defp ask_linked(socket, which) do
+    was = socket.assigns.linked
+
+    linked =
+      Map.new(LinkedSchedules.machines(), fn {name, silent} ->
+        rows = if silent == nil, do: was[name][:rows]
+        {name, %{silent: silent, rows: rows, note: silent || late(was[name])}}
+      end)
+
+    for {name, %{silent: nil}} <- linked,
+        which == :all or not match?(%{silent: nil}, was[name]),
+        reduce: assign(socket, linked: linked) do
+      socket -> start_async(socket, {:linked, name}, fn -> LinkedSchedules.read(name) end)
+    end
+  end
+
+  # A machine that did not answer keeps its line until it does.
+  defp late(%{silent: nil, note: note}), do: note
+  defp late(_was), do: nil
+
+  defp linked_rows(linked) do
+    rows = for {_name, %{rows: %{} = rows}} <- linked, do: rows
+
+    %{
+      routines: Enum.flat_map(rows, & &1.routines),
+      watches: Enum.flat_map(rows, & &1.watches),
+      prs: if(linked == %{}, do: [], else: LinkedSchedules.prs())
+    }
+  end
+
+  defp linked_notes(linked),
+    do: for({name, %{note: note}} when note != nil <- linked, do: {name, note})
+
+  # A tap on a linked machine's row goes there, once until it answers.
+  defp linked_event(event, params, socket) when event in @linked_events do
+    case linked_row(event, params, socket.private.schedules_ctx_data) do
+      %{instance: _machine} = row -> {:halt, tap(socket, row, event, params)}
+      _own -> {:cont, socket}
+    end
+  end
+
+  defp linked_event(_event, _params, socket), do: {:cont, socket}
+
+  defp linked_row("stop_command", %{"run" => id}, %{routines: routines}),
+    do: Enum.find(routines, &match?(%{run: %Run{id: ^id}}, &1))
+
+  defp linked_row("stop_pr_watch", %{"id" => id}, %{prs: prs}),
+    do: Enum.find(prs, &(&1.watch.id == id))
+
+  defp linked_row(event, %{"id" => id}, %{watches: watches})
+       when event in ["keep_watch", "stop_watch"],
+       do: Enum.find(watches, &(&1.watch.id == id))
+
+  defp linked_row(_event, %{"id" => id}, %{routines: routines}),
+    do: Enum.find(routines, &(routine(&1).id == id))
+
+  defp linked_row(_event, _params, _rows), do: nil
+
+  defp tap(socket, %{instance: name, remote_id: id} = row, event, params) do
+    taps = socket.private.schedules_taps
+
+    if id in taps do
+      socket
+    else
+      {ask, said} = linked_ask(event, row, params)
+
+      socket
+      |> put_private(:schedules_taps, MapSet.put(taps, id))
+      |> start_async({:linked_tap, name, id, said}, ask)
+    end
+  end
+
+  defp linked_ask("stop_pr_watch", %{instance: name, remote_id: id}, _params) do
+    {fn ->
+       case Remote.operate_pr_watch(name, :stop, %{"watch_id" => id}) do
+         {:ok, _stopped} -> :ok
+         {:error, {:refused, why}} -> {:error, why}
+         {:error, reason} -> {:error, OnticWeb.WorkerCards.peer_error(reason, name)}
+       end
+     end, "Stopped watching on #{name}."}
+  end
+
+  defp linked_ask(event, %{remote_id: id, instance: name} = row, params) do
+    {action, said} = linked_action(event, row, params)
+
+    ask =
+      Map.merge(
+        %{"kind" => linked_kind(row), "id" => id, "action" => action},
+        Map.take(params, ["run"])
+      )
+
+    {fn -> LinkedSchedules.act(row, ask) end, String.replace(said, "%", name)}
+  end
+
+  defp linked_kind(%{schedule: _}), do: "routine"
+  defp linked_kind(%{command: _}), do: "command"
+  defp linked_kind(%{watch: _}), do: "watch"
+
+  defp linked_action(event, row, _params) when event in ["run_now", "run_command"],
+    do: {"run", "Started #{routine(row).name} on %."}
+
+  defp linked_action("stop_command", row, _params),
+    do: {"stop", "Asked #{row.command.name} on % to stop."}
+
+  defp linked_action("keep_watch", _row, _params), do: {"keep", "Kept the watch on %."}
+  defp linked_action("stop_watch", _row, _params), do: {"stop", "Stopped the watch on %."}
+
+  defp linked_action(_switch, row, params) do
+    on? = Map.get(params, "enabled", not routine(row).enabled)
+    name = routine(row).name
+    if on?, do: {"on", "Resumed #{name} on %."}, else: {"off", "Paused #{name} on %."}
   end
 
   ## Reading the page
 
+  @no_rows %{routines: [], watches: [], prs: []}
+
   @doc false
-  def read(focus, watch_page \\ 1, filters \\ %{}, pr_page \\ 1) do
+  def read(focus, watch_page \\ 1, filters \\ %{}, pr_page \\ 1, linked \\ @no_rows) do
     state_filter = Map.get(filters, "state", "")
     agent_filter = Map.get(filters, "agent", "")
 
     {{watches, total, page, pages}, {chat_agents, agents}, {schedules, last},
      {commands, latest, recent}, {prs, pr_total, pr_page_num, pr_pages}, maintenance} =
       Repo.read_many([
-        fn -> watches(focus, watch_page, state_filter, agent_filter) end,
-        fn ->
-          chat_agents = Schedules.agents()
-          {chat_agents, agent_views(chat_agents)}
-        end,
-        fn ->
-          schedules = Schedules.list()
-          {schedules, Schedules.latest_runs(Enum.map(schedules, & &1.id))}
-        end,
-        fn ->
-          commands = CommandRoutines.list()
-          ids = Enum.map(commands, & &1.id)
-
-          {commands, CommandRoutines.latest_runs(ids),
-           CommandRoutines.recent_runs(ids, @strip_runs)}
-        end,
-        fn -> prs(focus, pr_page, state_filter, agent_filter) end,
+        fn -> watches(focus, watch_page, state_filter, agent_filter, linked.watches) end,
+        &agents_read/0,
+        &schedules_read/0,
+        &commands_read/0,
+        fn -> prs(focus, pr_page, state_filter, agent_filter, linked.prs) end,
         &Schedules.maintenance/0
       ])
 
-    by_id = Map.new(agents, &{&1.id, &1})
-
-    # A routine of an agent with no project, such as the chief of staff,
-    # shows under every focus, as that agent does.
-    prompts =
-      Enum.map(schedules, fn s ->
-        %{
-          schedule: s,
-          agent: by_id[s.agent_id] || %{name: "Unknown agent", mark: :unknown},
-          last: last[s.id],
-          domain: if(s.project_id, do: s.domain)
-        }
-      end)
-
-    commands = Enum.map(commands, &command_view(&1, latest[&1.id], recent[&1.id] || [], agents))
-
     routines =
-      (prompts ++ commands)
+      (own_routines(agents, {schedules, last}, {commands, latest, recent}) ++ linked.routines)
       |> Enum.filter(&DomainFocus.matches?(&1.domain, focus))
       |> filter_routines(state_filter, agent_filter)
       |> Enum.sort_by(
@@ -192,6 +305,55 @@ defmodule OnticWeb.SchedulesLive do
       pr_pages: pr_pages,
       maintenance: maintenance
     }
+  end
+
+  @doc "Every routine and agent watch here, for the same page on a linked machine."
+  @spec own_rows() :: %{routines: [map()], watches: [map()]}
+  def own_rows do
+    {watches, {_chat_agents, agents}, schedules, commands} =
+      Repo.read_many([
+        fn -> watch_items(Watches.list(include_paused: true)) end,
+        &agents_read/0,
+        &schedules_read/0,
+        &commands_read/0
+      ])
+
+    %{routines: own_routines(agents, schedules, commands), watches: watches}
+  end
+
+  defp agents_read do
+    chat_agents = Schedules.agents()
+    {chat_agents, agent_views(chat_agents)}
+  end
+
+  defp schedules_read do
+    schedules = Schedules.list()
+    {schedules, Schedules.latest_runs(Enum.map(schedules, & &1.id))}
+  end
+
+  defp commands_read do
+    commands = CommandRoutines.list()
+    ids = Enum.map(commands, & &1.id)
+    {commands, CommandRoutines.latest_runs(ids), CommandRoutines.recent_runs(ids, @strip_runs)}
+  end
+
+  defp own_routines(agents, {schedules, last}, {commands, latest, recent}) do
+    by_id = Map.new(agents, &{&1.id, &1})
+
+    # A routine of an agent with no project, such as the chief of staff,
+    # shows under every focus, as that agent does.
+    prompts =
+      Enum.map(schedules, fn s ->
+        %{
+          schedule: s,
+          agent: by_id[s.agent_id] || %{name: "Unknown agent", mark: :unknown},
+          last: last[s.id],
+          domain: if(s.project_id, do: s.domain)
+        }
+      end)
+
+    prompts ++
+      Enum.map(commands, &command_view(&1, latest[&1.id], recent[&1.id] || [], agents))
   end
 
   # What `command_row/1` draws. The log of an open run is read once here. After that
@@ -257,17 +419,19 @@ defmodule OnticWeb.SchedulesLive do
     end
   end
 
-  defp watches(focus, requested, state_filter, agent_filter) do
-    all_rows =
+  defp watch_items(watches) do
+    targets = targets(Enum.map(watches, &{&1.target_type, &1.target_id}))
+    for w <- watches, do: Map.put(targets[{w.target_type, w.target_id}], :watch, w)
+  end
+
+  defp watches(focus, requested, state_filter, agent_filter, linked) do
+    own =
       for w <- Watches.list(include_paused: true), DomainFocus.matches?(w.domain, focus), do: w
 
-    targets = targets(Enum.map(all_rows, &{&1.target_type, &1.target_id}))
+    there = Enum.filter(linked, &DomainFocus.matches?(&1.watch.domain, focus))
 
     items =
-      for w <- all_rows,
-          item = Map.put(targets[{w.target_type, w.target_id}], :watch, w),
-          watch_matches?(item, state_filter, agent_filter),
-          do: item
+      Enum.filter(watch_items(own) ++ there, &watch_matches?(&1, state_filter, agent_filter))
 
     total = length(items)
     pages = max(div(total + @watch_page_size - 1, @watch_page_size), 1)
@@ -278,7 +442,7 @@ defmodule OnticWeb.SchedulesLive do
 
   # Paginated lightweight PR watch projection (LIMIT 15 per page, excluding
   # heavy `details` JSONB — link to `/prs` for full board).
-  defp prs(focus, requested, state_filter, agent_filter) do
+  defp prs(focus, requested, state_filter, agent_filter, linked) do
     raw_rows =
       Repo.all(
         from w in PrWatch,
@@ -304,23 +468,25 @@ defmodule OnticWeb.SchedulesLive do
           }
       )
 
-    rows =
-      for w <- raw_rows,
-          DomainFocus.matches?(w.domain, focus),
-          pr_state_matches?(w, state_filter),
-          do: w
+    shown? = &(DomainFocus.matches?(&1.domain, focus) and pr_state_matches?(&1, state_filter))
+    rows = Enum.filter(raw_rows, shown?)
 
     if agent_filter == "" do
+      rows = rows ++ Enum.filter(linked, &shown?.(&1.watch))
       total = length(rows)
       pages = max(div(total + @pr_page_size - 1, @pr_page_size), 1)
       page = min(max(requested, 1), pages)
       paged_rows = Enum.slice(rows, (page - 1) * @pr_page_size, @pr_page_size)
-      targets = targets(Enum.map(paged_rows, &{&1.target_kind, &1.target_ref}))
+      own = Enum.reject(paged_rows, &is_map_key(&1, :instance))
+      targets = targets(Enum.map(own, &{&1.target_kind, &1.target_ref}))
 
       paged =
-        for w <- paged_rows do
-          Map.put(targets[{w.target_kind, w.target_ref}], :watch, w)
-        end
+        for w <- paged_rows,
+            do:
+              if(w[:instance],
+                do: w,
+                else: Map.put(targets[{w.target_kind, w.target_ref}], :watch, w)
+              )
 
       {paged, total, page, pages}
     else
@@ -490,6 +656,43 @@ defmodule OnticWeb.SchedulesLive do
   def handle_async(:load_schedules, {:exit, reason}, socket) do
     {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
   end
+
+  def handle_async({:linked, name}, result, socket) do
+    case {socket.assigns.linked, result} do
+      {%{^name => %{silent: nil} = was} = linked, _answered} ->
+        now =
+          case result do
+            {:ok, {:ok, rows}} -> %{was | rows: rows, note: nil}
+            {:ok, {:error, why}} -> %{was | rows: nil, note: why}
+            {:exit, _why} -> %{was | rows: nil, note: "Ontic could not read #{name}."}
+          end
+
+        {:noreply, socket |> assign(linked: %{linked | name => now}) |> load()}
+
+      _gone ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async({:linked_tap, name, id, said}, result, socket) do
+    toast =
+      case result do
+        {:ok, :ok} -> command_toast(said)
+        {:ok, {:error, why}} -> command_toast(why, kind: :error)
+        {:exit, _why} -> command_toast("Ontic could not ask #{name}.", kind: :error)
+      end
+
+    Process.send_after(self(), :look_linked_again, @look_again_ms)
+
+    {:noreply,
+     socket
+     |> tap_answered(id)
+     |> assign(toast: toast)
+     |> ask_linked(:all)}
+  end
+
+  defp tap_answered(socket, id),
+    do: put_private(socket, :schedules_taps, MapSet.delete(socket.private.schedules_taps, id))
 
   ## Events
 
@@ -708,7 +911,18 @@ defmodule OnticWeb.SchedulesLive do
 
   ## PubSub updates (150 ms leading + trailing coalesce)
 
+  # The shell says so when a linked machine comes, goes or changes, a PR watch there too.
   @impl Phoenix.LiveView
+  def handle_info(:fleet_refreshed, socket),
+    do: {:noreply, socket |> ask_linked(:new) |> coalesce_refresh()}
+
+  def handle_info(:ask_linked_again, socket) do
+    Process.send_after(self(), :ask_linked_again, @ask_again_ms)
+    {:noreply, ask_linked(socket, :all)}
+  end
+
+  def handle_info(:look_linked_again, socket), do: {:noreply, ask_linked(socket, :all)}
+
   def handle_info({:schedules, id}, socket) do
     socket =
       case socket.assigns.history do
@@ -1021,8 +1235,9 @@ defmodule OnticWeb.SchedulesLive do
   end
 
   defp schedule_context("routine-" <> id, params, %{routines: routines}) do
-    with %{schedule: schedule} <- Enum.find(routines, &match?(%{schedule: %{id: ^id}}, &1)) do
-      row_context(params, schedule.name, [
+    with %{schedule: schedule} = row <-
+           Enum.find(routines, &match?(%{schedule: %{id: ^id}}, &1)) do
+      own_context(row, params, schedule.name, [
         schedule_pick("Run history", "hero-clock-mini", "history", id, :open),
         schedule_pick("Edit schedule", "hero-pencil-mini", "edit", id, :act),
         schedule_pick("Run now", "hero-play-mini", "run_now", id, :act),
@@ -1037,7 +1252,8 @@ defmodule OnticWeb.SchedulesLive do
   end
 
   defp schedule_context("command-" <> id, params, %{routines: routines}) do
-    with %{command: r, run: run} <- Enum.find(routines, &match?(%{command: %{id: ^id}}, &1)) do
+    with %{command: r, run: run} = row <-
+           Enum.find(routines, &match?(%{command: %{id: ^id}}, &1)) do
       open? = run != nil and Run.open?(run)
 
       # Stop presses the row's own button, which names the run.
@@ -1056,7 +1272,8 @@ defmodule OnticWeb.SchedulesLive do
         on_pick: JS.push("enable_command", value: %{id: id, enabled: not r.enabled})
       }
 
-      row_context(
+      own_context(
+        row,
         params,
         r.name,
         [
@@ -1151,6 +1368,11 @@ defmodule OnticWeb.SchedulesLive do
 
   defp schedule_context(_row, _params, _page), do: nil
 
+  defp own_context(row, params, name, picks) do
+    picks = if row[:instance], do: Enum.reject(picks, &(&1.label in @own_picks)), else: picks
+    row_context(params, name, picks)
+  end
+
   defp schedule_pick(label, icon, event, id, group),
     do: %{label: label, icon: icon, group: group, on_pick: JS.push(event, value: %{id: id})}
 
@@ -1219,6 +1441,11 @@ defmodule OnticWeb.SchedulesLive do
               options={[{"Every agent", ""} | Enum.map(page.agents, &{&1.name, &1.id})]}
             />
           </.filter_bar>
+          <.linked_note
+            :for={{name, text} <- linked_notes(@linked)}
+            name={name}
+            text={text}
+          />
           <.row_menus
             id="schedules-menus"
             rows="li:is([id^=routine-], [id^=command-], [id^=starter-], [id^=watch-], [id^=pr-watch-], [id^=maintenance-])"

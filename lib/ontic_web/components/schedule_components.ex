@@ -15,6 +15,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   alias Ontic.{Diagnose, Stamp}
   alias Ontic.CommandRoutines.{Routine, Run}
+  alias Ontic.Fleet.Remote
   alias Ontic.Schedules.Cadence
   alias OnticWeb.CadenceForm
   alias OnticWeb.Components.CommandComponents
@@ -42,19 +43,42 @@ defmodule OnticWeb.Components.ScheduleComponents do
     """
   end
 
+  attr :name, :string, required: true
+  attr :text, :string, required: true
+
+  @doc "Why a linked machine's routines and watches are not in the lists."
+  def linked_note(assigns) do
+    ~H"""
+    <p
+      id={"schedules-linked-" <> @name}
+      role="status"
+      class="mb-4 flex items-start gap-2 px-1 text-body-sm text-graphite"
+    >
+      <.icon name="hero-server-stack-mini" class="mt-0.5 size-4 shrink-0" />
+      <span class="min-w-0 wrap-anywhere">{@text}</span>
+    </p>
+    """
+  end
+
   ## Routines
 
   @doc """
   One routine: its agent's mark, its name with Edit, its domain under All,
   its switch, the cadence and where it lands, its last run and its next.
-  `routine` is `%{schedule:, agent:, last:, domain:}`.
+  `routine` is `%{schedule:, agent:, last:, domain:}`, and one of a linked machine
+  names it as `instance`. Such a row has no Edit and no Run history.
   """
   attr :routine, :map, required: true
   attr :focus, :atom, required: true
   attr :now, DateTime, required: true
 
   def routine_row(assigns) do
-    assigns = assign(assigns, s: assigns.routine.schedule, agent: assigns.routine.agent)
+    assigns =
+      assign(assigns,
+        s: assigns.routine.schedule,
+        agent: assigns.routine.agent,
+        instance: assigns.routine[:instance]
+      )
 
     ~H"""
     <li id={"routine-" <> @s.id} class="flex gap-3 px-4 py-3">
@@ -67,6 +91,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 {@s.name}
               </span>
               <.icon_button
+                :if={!@instance}
                 id={"routine-edit-" <> @s.id}
                 icon="hero-pencil-mini"
                 size="xs"
@@ -76,6 +101,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 phx-value-id={@s.id}
               />
             </span>
+            <.instance_tag :if={@instance} name={@instance} variant={:pill} />
             <.domain_tag :if={@focus == :all and @routine.domain} domain={@routine.domain} />
           </div>
           <.button
@@ -108,6 +134,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
             id={"routine-last-" <> @s.id}
             run={@routine.last}
             now={@now}
+            instance={@instance}
+            diagnose={!@instance}
             class={@routine.last.status == :failed && "desk:basis-full"}
           />
           <span
@@ -118,7 +146,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
             ·
           </span>
           <.next_run id={"routine-next-" <> @s.id} routine={@s} now={@now} />
-          <span aria-hidden="true" class="max-desk:hidden">·</span>
+          <span :if={!@instance} aria-hidden="true" class="max-desk:hidden">·</span>
           <div class="flex items-center gap-2">
             <.button
               id={"routine-run-phone-" <> @s.id}
@@ -132,6 +160,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
               Run now
             </.button>
             <.button
+              :if={!@instance}
               id={"routine-history-" <> @s.id}
               intent={:tertiary}
               size="sm"
@@ -205,7 +234,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
   `command` is `%{command:, run:, runs:, line:, tells:, paused_by:, domain:}`:
   the routine, its newest run, its last runs, the last line of an open run's
   log, and the names of the agent that hears it (nil for the owner) and of the
-  one that paused it.
+  one that paused it. One of a linked machine names it as `instance`: its page, Edit
+  and Diagnose are there.
   """
   attr :command, :map, required: true
   attr :focus, :atom, required: true
@@ -218,6 +248,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
     assigns =
       assign(assigns,
         r: assigns.command.command,
+        instance: assigns.command[:instance],
         run: run,
         open?: run != nil and Run.open?(run),
         failed?: state in [:failed, :timed_out],
@@ -233,7 +264,11 @@ defmodule OnticWeb.Components.ScheduleComponents do
         <div class="flex min-h-(--o-hit) min-w-0 items-center gap-2">
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
             <span class="flex min-w-0 items-center gap-1">
+              <span :if={@instance} class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">
+                {@r.name}
+              </span>
               <.link
+                :if={!@instance}
                 id={"command-open-" <> @r.id}
                 navigate={Routine.path(@r)}
                 class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere hover:underline"
@@ -241,6 +276,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 {@r.name}
               </.link>
               <.icon_button
+                :if={!@instance}
                 id={"command-edit-" <> @r.id}
                 icon="hero-pencil-mini"
                 size="xs"
@@ -250,12 +286,14 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 phx-value-id={@r.id}
               />
             </span>
+            <.instance_tag :if={@instance} name={@instance} variant={:pill} />
             <.domain_tag :if={@focus == :all and @command.domain} domain={@command.domain} />
           </div>
           <.run_strip
             id={"command-strip-" <> @r.id}
             runs={@command.runs}
             max={@strip_runs}
+            links={!@instance}
             class="max-desk:hidden"
           />
           <.run_or_stop routine={@r} run={@run} open={@open?} class="max-desk:hidden" />
@@ -303,7 +341,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 class="desk:hidden"
               />
               <.diagnose
-                :if={@failed?}
+                :if={@failed? && !@instance}
                 id={"command-diagnose-" <> @r.id}
                 failure={CommandComponents.run_failure(@run)}
                 class="desk:ml-3"
@@ -359,13 +397,14 @@ defmodule OnticWeb.Components.ScheduleComponents do
   attr :now, DateTime, required: true
   attr :diagnose, :boolean, default: true
   attr :at, :boolean, default: true, doc: "says when inside the lamp"
+  attr :instance, :string, default: nil, doc: "the linked machine it ran on"
   attr :class, :any, default: nil
 
   defp last_run(%{run: %{status: :sent}} = assigns) do
     ~H"""
     <span id={@id}>
       <%= if @run.thread_id do %>
-        <.link navigate={"/chat/" <> @run.thread_id} class="hover:underline">
+        <.link navigate={thread_path(@instance, @run.thread_id)} class="hover:underline">
           <.lamp kind="done" variant={:text}>Sent{when_words(@at, @run, @now)}</.lamp>
         </.link>
       <% else %>
@@ -389,7 +428,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
     ~H"""
     <span id={@id} class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
       <.lamp kind="quiet" variant={:text}>Skipped{when_words(@at, @run, @now)}</.lamp>
-      <span class="text-ink">{skip_words(@run.error)}</span>
+      <span class="text-ink">{skip_words(@run.error, @instance)}</span>
     </span>
     """
   end
@@ -397,8 +436,14 @@ defmodule OnticWeb.Components.ScheduleComponents do
   defp when_words(false, _run, _now), do: ""
   defp when_words(true, run, now), do: " " <> Stamp.at(run.started_at, now)
 
-  defp skip_words(@missed), do: @missed <> "."
-  defp skip_words(rule), do: rule <> " Edit the routine to pick another agent."
+  defp thread_path(nil, id), do: "/chat/" <> id
+  defp thread_path(instance, id), do: Remote.thread_path(instance, id)
+
+  defp skip_words(nil, _instance), do: ""
+  defp skip_words(@missed, nil), do: @missed <> "."
+  defp skip_words(@missed, instance), do: "Missed while #{instance} was off."
+  defp skip_words(rule, nil), do: rule <> " Edit the routine to pick another agent."
+  defp skip_words(rule, instance), do: "#{rule} Edit the routine on #{instance}."
 
   defp run_failure(run) do
     Diagnose.failure(
@@ -443,7 +488,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   @doc """
   One agent watch: its target's mark, its label, when it runs, its stop
   condition, Open thread and Stop watch. `watch` is `%{watch:, name:,
-  mark:, path:}`.
+  mark:, path:}`, with the linked machine it runs on as `instance`.
   """
   attr :watch, :map, required: true
 
@@ -454,7 +499,10 @@ defmodule OnticWeb.Components.ScheduleComponents do
     <li id={"watch-" <> @w.id}>
       <.object_card id={"agent-watch-" <> @w.id} raised>
         <:mark><.agent_mark mark={@watch.mark} size={24} /></:mark>
-        <:title><span class="line-clamp-2 font-semibold wrap-anywhere">{@w.label}</span></:title>
+        <:title>
+          <span class="line-clamp-2 font-semibold wrap-anywhere">{@w.label}</span>
+          <.instance_tag :if={@watch[:instance]} name={@watch.instance} variant={:pill} />
+        </:title>
         <:lamp>
           <.lamp kind="turn" variant={:text}>Paused</.lamp>
         </:lamp>
@@ -508,7 +556,10 @@ defmodule OnticWeb.Components.ScheduleComponents do
     <li id={"watch-" <> @w.id} class="flex gap-2 rounded-xl border border-line bg-raised px-4 py-3">
       <.agent_mark mark={@watch.mark} size={24} class="mt-0.5" />
       <div class="grid min-w-0 flex-1 gap-1">
-        <span class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">{@w.label}</span>
+        <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">{@w.label}</span>
+          <.instance_tag :if={@watch[:instance]} name={@watch.instance} variant={:pill} />
+        </div>
         <p class="text-body-sm text-ink-2">
           {@watch.name}. {watch_when(@w)}<span
             :if={@w.status == :active && @w.next_run_at}
@@ -599,7 +650,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
   @doc """
   One PR watch: the title, then the repo and number muted, what GitHub
   last said, what wakes the agent, when it last checked, and Stop
-  watching. `pr` is `%{watch:, title:, mark:}`.
+  watching. `pr` is `%{watch:, title:, mark:}`, with the linked machine that
+  watches it as `instance`.
   """
   attr :pr, :map, required: true
   attr :now, DateTime, required: true
@@ -633,8 +685,17 @@ defmodule OnticWeb.Components.ScheduleComponents do
           <span class="font-semibold text-ink">{@pr.title}</span>
           <.ref_after ref={"#{@w.repo_slug} ##{@w.pr_number}"} />
         </p>
+        <.instance_tag
+          :if={@pr[:instance]}
+          name={@pr.instance}
+          variant={:pill}
+          class="justify-self-start"
+        />
+        <.lamp :if={@errored? && @pr[:instance]} kind="stuck" variant={:text}>
+          {pr_error_words(@w)}
+        </.lamp>
         <.failure
-          :if={@errored?}
+          :if={@errored? && !@pr[:instance]}
           id={"pr-watch-failure-" <> @w.id}
           failure={pr_failure(@w)}
           class="my-0.5"

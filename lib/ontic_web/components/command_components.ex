@@ -463,6 +463,11 @@ defmodule OnticWeb.Components.CommandComponents do
   attr :current, :string, default: nil, doc: "the id of the run that is open"
   attr :patch, :boolean, default: false, doc: "the page that draws it shows the runs itself"
   attr :open, :any, default: nil
+
+  attr :links, :boolean,
+    default: true,
+    doc: "false for a linked machine's runs, whose page is there"
+
   attr :now, DateTime, default: nil
   attr :class, :any, default: nil
 
@@ -484,7 +489,17 @@ defmodule OnticWeb.Components.CommandComponents do
     <div :if={@marks != []} id={@id} class={@class}>
       <ol aria-label="Last runs" class={["flex h-7 items-end", @open && "max-desk:hidden"]}>
         <li :for={mark <- @marks} class="flex">
+          <span
+            :if={!@links}
+            role="img"
+            title={mark.title}
+            aria-label={mark.title}
+            class="flex h-7 w-2.5 items-end justify-center pb-1.5"
+          >
+            <.run_mark state={mark.state} />
+          </span>
           <.link
+            :if={@links}
             {if(@patch, do: [patch: mark.path], else: [navigate: mark.path])}
             id={@id <> "-" <> mark.id}
             data-state={mark.state}

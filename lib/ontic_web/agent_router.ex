@@ -183,6 +183,15 @@ defmodule OnticWeb.AgentRouter do
     post "/change", TicketsController, :change, log: false
   end
 
+  # The routines and watches here for the owner's Schedules page on another machine
+  # (ontic.web.shell.req.linked_schedules).
+  scope "/peer/v1/operator/schedules", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", SchedulesController, :index, log: false
+    post "/", SchedulesController, :act
+  end
+
   # What that machine answers to a question it read on its event stream
   # (OnticWeb.Peer.AnswerController). Answers stay out of the request log.
   scope "/peer/v1", OnticWeb.Peer do

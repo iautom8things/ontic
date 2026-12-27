@@ -1,0 +1,376 @@
+defmodule OnticWeb.LinkedSchedules do
+  @moduledoc """
+  The routines and watches of linked machines on /schedules
+  (ontic.web.shell.req.linked_schedules).
+
+  `OnticWeb.Peer.SchedulesController` answers with `answer/1` and `run/2`, in the
+  domains the link serves. `read/1` and `act/2` ask it from the other side. What comes
+  back takes the shape `OnticWeb.SchedulesLive.read/5` gives its own rows, with the
+  machine's name as `instance` and an id that names the machine too, so the same
+  components draw both. Only what a row shows crosses: no prompt, no script and no folder.
+
+  PR watches are in the snapshot already, and `Ontic.Fleet.Remote` stops them.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Agents, CommandRoutines, Instances, Repo, Schedules, Threads, Watches}
+  alias Ontic.CommandRoutines.{Routine, Run}
+  alias Ontic.Fleet.{Peer, Remote, Store}
+  alias Ontic.Projects.Project
+  alias Ontic.Schedules.Schedule
+  alias Ontic.Watches.Watch
+  alias Ontic.Workers.Worker
+  alias OnticWeb.Components.CommandComponents
+  alias OnticWeb.{DomainFocus, SchedulesLive}
+
+  @path "/peer/v1/operator/schedules"
+  @wait_ms to_timeout(second: 5)
+
+  @schedule ~w(id name domain cron delivery enabled next_run_at inserted_at)a
+  @sent ~w(id status error thread_id started_at)a
+  @command ~w(id name domain cron enabled pause_note next_run_at failing_since inserted_at)a
+  @run ~w(id attempt pid started_at retry_at stop_requested_at stopped_by finished_at outcome
+          exit_code reason last_line result time_limit_minutes)a
+  @watch ~w(id kind status domain label stop_condition next_run_at interval_seconds backoff
+            max_interval_seconds runs_count max_runs quiet_streak held budget_until budget_count)a
+
+  @said 300
+
+  @typedoc "What a machine shows: its rows, or why there are none."
+  @type rows :: %{routines: [map()], watches: [map()]}
+
+  ## The machine that answers
+
+  @doc """
+  The routines and watches here that a link for `domains` shares, as JSON-ready maps, each
+  with the domain it is shared under.
+  """
+  @spec answer([:work | :personal]) :: map()
+  def answer(domains) do
+    %{routines: routines, watches: watches} = SchedulesLive.own_rows()
+    rows = routines ++ watches
+    domain = rows |> Enum.map(&thing/1) |> shared_domains(domains)
+    rows = for row <- rows, shared = domain[thing(row).id], do: put_domain(row, shared)
+
+    %{
+      "routines" => for(%{schedule: _} = row <- rows, do: routine_json(row)),
+      "commands" => for(%{command: _} = row <- rows, do: command_json(row)),
+      "watches" => for(%{watch: _} = row <- rows, do: watch_json(row))
+    }
+  end
+
+  defp thing(%{schedule: schedule}), do: schedule
+  defp thing(%{command: command}), do: command
+  defp thing(%{watch: watch}), do: watch
+
+  defp put_domain(%{schedule: s} = row, domain), do: %{row | schedule: %{s | domain: domain}}
+  defp put_domain(%{command: r} = row, domain), do: %{row | command: %{r | domain: domain}}
+  defp put_domain(%{watch: w} = row, domain), do: %{row | watch: %{w | domain: domain}}
+
+  # The domain of each thing a link for `domains` shares, by its id. A thing keeps the domain of
+  # a login, but its project counts first, as it is now: its own, that of the thread or worker it
+  # wakes and that of its agent. Where those differ, and for Ontic's own agents, it has none. A
+  # link for one domain does not share what has none.
+  defp shared_domains(things, domains) do
+    read = read_places(things)
+    one? = match?([_one], Enum.uniq(domains))
+
+    for thing <- things,
+        domain = domain_of(thing, read, one?),
+        domain in domains,
+        into: %{},
+        do: {thing.id, domain}
+  end
+
+  defp read_places(things) do
+    wakes = fn type -> for %Watch{target_type: ^type, target_id: id} <- things, do: id end
+    threads = Repo.all(from t in Threads.Thread, where: t.id in ^wakes.(:thread))
+    workers = Repo.all(from w in Worker, where: w.ticket_ref in ^wakes.(:worker))
+    asked = for %{agent_id: "" <> _ = id} <- things ++ threads, do: id
+
+    %{
+      projects: Repo.all(from p in Project, select: map(p, [:id, :domain, :lead_agent_id])),
+      threads: Map.new(threads, &{&1.id, &1}),
+      workers: Map.new(workers, &{&1.ticket_ref, &1}),
+      agents: Agents.by_ids(wakes.(:agent) ++ asked)
+    }
+  end
+
+  defp domain_of(thing, read, one?) do
+    {wakes, agent, login} = woken(thing, read)
+    ids = [thing.project_id, wakes && wakes.project_id, agent && agent.project_id]
+    its? = &(&1.id in ids or (agent != nil and &1.lead_agent_id == agent.id))
+    own? = agent != nil and agent.slug in DomainFocus.own_agents()
+
+    case Enum.uniq(for p <- read.projects, its?.(p), do: p.domain) do
+      [domain] -> domain
+      [] when not own? -> login
+      _none_or_both -> if not one?, do: login
+    end
+  end
+
+  # What a thing wakes: the thread or worker, the agent, and the domain of the login. A thread
+  # in a project is that project's, whoever answers in it.
+  defp woken(%Watch{target_type: :thread, target_id: id} = watch, read) do
+    case read.threads[id] do
+      nil ->
+        {nil, nil, watch.domain}
+
+      %{project_id: nil} = thread ->
+        {thread, read.agents[thread.agent_id], Threads.domain(thread)}
+
+      thread ->
+        {thread, nil, watch.domain}
+    end
+  end
+
+  defp woken(%Watch{target_type: :worker, target_id: ref} = watch, read) do
+    worker = read.workers[ref]
+    {worker, nil, (worker && worker.domain) || watch.domain}
+  end
+
+  defp woken(%Watch{target_id: id} = watch, read), do: {nil, read.agents[id], watch.domain}
+  defp woken(routine, read), do: {nil, read.agents[routine.agent_id], routine.domain}
+
+  defp routine_json(%{schedule: schedule, agent: agent, last: last}) do
+    %{
+      "schedule" => Map.take(schedule, @schedule),
+      "agent" => agent.name,
+      "mark" => pick(agent.mark),
+      "last" => last && Map.take(last, @sent)
+    }
+  end
+
+  defp command_json(%{command: command} = row) do
+    %{
+      "command" => Map.take(command, @command),
+      "run" => row.run && run_json(row.run),
+      "runs" => Enum.map(row.runs, &run_json/1),
+      "line" => row.line && String.slice(row.line, 0, @said),
+      "tells" => row.tells,
+      "paused_by" => row.paused_by
+    }
+  end
+
+  # The line shows the first line of a result, never the rest.
+  defp run_json(run) do
+    said = CommandComponents.headline(run.result)
+    %{Map.take(run, @run) | result: said && String.slice(said, 0, @said)}
+  end
+
+  defp watch_json(%{watch: watch} = row) do
+    %{
+      "watch" => Map.take(watch, @watch),
+      "name" => row.name,
+      "mark" => pick(row.mark),
+      "thread" => row.path && String.replace_prefix(row.path, "/chat/", "")
+    }
+  end
+
+  defp pick(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
+  defp pick(_mark), do: nil
+
+  @doc """
+  Does what the owner asked for from a linked machine: `kind` and `id` name the row and
+  `action` is run, on, off, stop or keep. A row the link does not share reads as gone.
+  """
+  @spec run(map(), [:work | :personal]) :: :ok | {:error, String.t()}
+  def run(%{"kind" => kind, "id" => id, "action" => action} = params, domains)
+      when is_binary(id) do
+    row = found(kind, id)
+
+    if row && shared_domains([row], domains)[row.id],
+      do: do_it(row, action, params),
+      else: gone()
+  end
+
+  def run(_params, _domains), do: {:error, "Name a routine or a watch, and what to do."}
+
+  defp found("routine", id), do: standing(Schedules.get(id))
+  defp found("command", id), do: standing(CommandRoutines.get(id))
+  defp found("watch", id), do: Enum.find(Watches.list(include_paused: true), &(&1.id == id))
+  defp found(_kind, _id), do: nil
+
+  defp standing(%{deleted_at: nil} = row), do: row
+  defp standing(_gone), do: nil
+
+  defp do_it(%Schedule{} = schedule, "run", _params), do: done(Schedules.run_now(schedule))
+
+  defp do_it(%Schedule{} = schedule, action, _params) when action in ["on", "off"],
+    do: done(Schedules.set_enabled(schedule, action == "on"))
+
+  defp do_it(%Routine{} = routine, "run", _params),
+    do: done(CommandRoutines.run_now(routine, :owner))
+
+  defp do_it(%Routine{} = routine, action, _params) when action in ["on", "off"],
+    do: done(CommandRoutines.set_enabled(routine, action == "on", by: "owner"))
+
+  defp do_it(%Routine{id: id}, "stop", %{"run" => run}) when is_binary(run) do
+    case CommandRoutines.get_run(run) do
+      %Run{routine_id: ^id} -> done(CommandRoutines.stop(run, :owner))
+      _another -> gone()
+    end
+  end
+
+  defp do_it(%Watch{id: id}, "stop", _params), do: done(Watches.cancel_by_owner(id))
+  defp do_it(%Watch{id: id}, "keep", _params), do: done(Ontic.Jobs.WatchReaper.keep(id))
+  defp do_it(_row, _action, _params), do: {:error, "#{Instances.name()} cannot do that."}
+
+  defp done(:ok), do: :ok
+  defp done({:ok, _row}), do: :ok
+  defp done({:error, {:running, _run}}), do: {:error, "It is already running."}
+  defp done({:error, {:refused, why}}), do: {:error, why}
+  defp done({:error, gone}) when gone in [:ended, :not_active, :not_paused], do: gone()
+  defp done({:error, _why}), do: {:error, "#{Instances.name()} could not do that."}
+
+  defp gone, do: {:error, "That is not there any more."}
+
+  ## The machine that asks
+
+  @doc "Every linked machine, with nil when it can be asked now, else why its rows are not here."
+  @spec machines() :: [{String.t(), String.t() | nil}]
+  def machines do
+    for peer <- Store.list(),
+        peer.enabled or Instances.connects?(peer),
+        peer.allowed_domains != [],
+        do: {peer.name, silent(peer)}
+  end
+
+  defp silent(%{enabled: false, name: name}),
+    do: "This machine cannot connect to #{name}, so its schedules are not shown."
+
+  defp silent(%{status: :online} = peer) do
+    if get_in(peer, [:snapshot, "capabilities", "schedules"]) != true,
+      do: "#{peer.name} runs an older Ontic, so its routines and agent watches are not shown."
+  end
+
+  defp silent(%{name: name}), do: "#{name} is out of reach, so its schedules are not shown."
+
+  @doc "The routines and watches of the machine `name`, or why there are none."
+  @spec read(String.t()) :: {:ok, rows()} | {:error, String.t()}
+  def read(name) do
+    with %{allowed_domains: domains} <- Store.get(name),
+         {:ok, req} <- Peer.rpc(name),
+         {:ok, body} <-
+           req |> Req.get(url: @path, redirect: false, receive_timeout: @wait_ms) |> reply() do
+      {:ok, rows(name, domains, body)}
+    else
+      {:error, why} when is_binary(why) -> {:error, why}
+      {:error, :late} -> {:error, "#{name} did not answer in time."}
+      _offline -> {:error, "#{name} is out of reach, so its schedules are not shown."}
+    end
+  end
+
+  @doc "Sends the owner's tap to the machine of `row`. It is never sent twice."
+  @spec act(map(), map()) :: :ok | {:error, String.t()}
+  def act(%{instance: name}, params) do
+    with {:ok, req} <- Peer.rpc(name),
+         {:ok, _done} <-
+           req
+           |> Req.post(url: @path, json: params, redirect: false, receive_timeout: @wait_ms)
+           |> reply() do
+      :ok
+    else
+      {:error, why} when is_binary(why) -> {:error, why}
+      {:error, :late} -> {:error, "#{name} did not answer. Look at the row before you try again."}
+      _offline -> {:error, "#{name} is out of reach right now."}
+    end
+  end
+
+  defp reply({:ok, %Req.Response{status: status, body: body}}) do
+    case {status, decoded(body)} do
+      {200, %{} = body} -> {:ok, body}
+      {_refused, %{"error" => why}} when is_binary(why) -> {:error, why}
+      _other -> {:error, "It answered in a way Ontic could not read."}
+    end
+  end
+
+  defp reply({:error, %{reason: :timeout}}), do: {:error, :late}
+  defp reply({:error, _dropped}), do: {:error, :offline}
+
+  defp decoded(%{} = body), do: body
+
+  defp decoded(body) do
+    case Jason.decode(body) do
+      {:ok, json} -> json
+      {:error, _why} -> nil
+    end
+  end
+
+  defp rows(name, domains, body) do
+    routines =
+      for %{"schedule" => %{"id" => id} = json} = row <- List.wrap(body["routines"]),
+          schedule = struct_of(%Schedule{}, json, @schedule),
+          schedule.domain in domains do
+        %{
+          instance: name,
+          remote_id: id,
+          schedule: %{schedule | id: Remote.key(name, id)},
+          agent: %{name: text(row["agent"]), mark: Remote.mark_of(row["mark"]) || :unknown},
+          last: row["last"] && struct_of(%Schedules.Run{}, row["last"], @sent),
+          domain: schedule.domain
+        }
+      end
+
+    commands =
+      for %{"command" => %{"id" => id} = json} = row <- List.wrap(body["commands"]),
+          command = struct_of(%Routine{}, json, @command),
+          command.domain in domains do
+        %{
+          instance: name,
+          remote_id: id,
+          command: %{command | id: Remote.key(name, id)},
+          run: row["run"] && struct_of(%Run{}, row["run"], @run),
+          runs: for(run <- List.wrap(row["runs"]), do: struct_of(%Run{}, run, @run)),
+          line: row["line"],
+          tells: row["tells"],
+          paused_by: row["paused_by"],
+          domain: command.domain
+        }
+      end
+
+    watches =
+      for %{"watch" => %{"id" => id} = json} = row <- List.wrap(body["watches"]),
+          watch = struct_of(%Watch{}, json, @watch),
+          watch.domain in domains do
+        %{
+          instance: name,
+          remote_id: id,
+          watch: %{watch | id: Remote.key(name, id)},
+          agent_id: nil,
+          name: text(row["name"]),
+          title: text(row["name"]),
+          mark: Remote.mark_of(row["mark"]) || :unknown,
+          path: if(is_binary(row["thread"]), do: Remote.thread_path(name, row["thread"]))
+        }
+      end
+
+    %{routines: routines ++ commands, watches: watches}
+  end
+
+  # A cast drops what this Ontic does not know, such as a status of a newer one.
+  defp struct_of(struct, json, fields),
+    do: struct |> Ecto.Changeset.cast(json, fields) |> Ecto.Changeset.apply_changes()
+
+  defp text(value) when is_binary(value), do: value
+  defp text(_none), do: "Unknown agent"
+
+  @doc "The PR watches that run on the linked machines in reach, from their snapshots."
+  @spec prs() :: [map()]
+  def prs do
+    for %{down: false, watches: watches, instance: name} <- Remote.pr_watches(),
+        w <- watches,
+        w.status in [:active, :paused, :errored] do
+      %{
+        instance: name,
+        remote_id: w.remote_id,
+        agent_id: nil,
+        title: w.target_name,
+        mark: w.target_mark,
+        path: if(w.target_kind != :agent, do: Remote.thread_path(name, w.target_ref)),
+        watch:
+          Map.put(w, :error, if(w.has_error, do: "#{name} could not check this pull request."))
+      }
+    end
+  end
+end
