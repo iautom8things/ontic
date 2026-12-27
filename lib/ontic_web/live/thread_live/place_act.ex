@@ -54,6 +54,7 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
 
     notes = [
       left_words(Place.left_behind(path), path),
+      unpushed_words(Place.unpushed(path)),
       watches(Away.watches(record)),
       away_caution(record, params["name"], domain(params["domain"]))
     ]
@@ -183,6 +184,16 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
     if Place.own?(path),
       do: "#{files} #{stay} behind in the thread's own folder.",
       else: "#{files} with uncommitted changes #{stay} behind in #{Path.basename(path)}."
+  end
+
+  # A thread's work reaches the other machine only over origin.
+  defp unpushed_words(nil), do: nil
+
+  defp unpushed_words({branch, n}) do
+    {commits, stay} = if n == 1, do: {"1 commit", "is"}, else: {"#{n} commits", "are"}
+    on = if branch, do: " on #{branch}", else: ""
+
+    "#{commits}#{on} #{stay} not pushed. That machine does not get #{if n == 1, do: "it", else: "them"}."
   end
 
   # At most one line. A lead's says more than a mark.
