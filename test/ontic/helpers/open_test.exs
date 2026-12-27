@@ -24,13 +24,10 @@ defmodule Ontic.Helpers.OpenTest do
 
   defp ask!(asker, brief) do
     {:ok, %{session_id: id}} =
-      Helpers.ask(asker(asker), %{brief: brief, harness: "claude"})
+      Helpers.ask(Repo.get!(Session, asker), %{brief: brief, harness: "claude"})
 
     id
   end
-
-  # The ban on helpers that ask is lifted on its own. The rule holds before it.
-  defp asker(id), do: %{Repo.get!(Session, id) | kind: :chat}
 
   defp said(log, id), do: for(p <- FakeHarness.prompts(log), p["session"] == id, do: p["text"])
   defp heard?(log, id, text), do: Enum.any?(said(log, id), &(&1 =~ text))

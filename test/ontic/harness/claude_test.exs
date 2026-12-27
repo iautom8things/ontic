@@ -30,6 +30,14 @@ defmodule Ontic.Harness.ClaudeTest do
 
   ## Fixtures and the fake
 
+  defp house_lines(version) do
+    Ontic.Agents.HouseLines.text(Ontic.Tools.held(version),
+      code_mode?: true,
+      harness: :claude,
+      runs_workers?: false
+    )
+  end
+
   defp records(name) do
     @fixtures
     |> Path.join(name)
@@ -256,7 +264,7 @@ defmodule Ontic.Harness.ClaudeTest do
               "--append-system-prompt",
               "Triage PM v4.\n\n" <>
                 Ontic.Agents.WritingRule.text() <>
-                "\n\n" <> Ontic.Agents.HouseLines.text([], code_mode?: true, harness: :claude)
+                "\n\n" <> house_lines(version)
             ],
             ["--session-id", "0193f1c2-7a4e-7b10-9c3d-5e6f7a8b9c0d"],
             ["--permission-mode", "default"],
@@ -301,7 +309,7 @@ defmodule Ontic.Harness.ClaudeTest do
 
       house =
         Ontic.Agents.WritingRule.text() <>
-          "\n\n" <> Ontic.Agents.HouseLines.text([], code_mode?: true, harness: :claude)
+          "\n\n" <> house_lines(resume_version)
 
       assert ["--append-system-prompt", house] in pairs
     end

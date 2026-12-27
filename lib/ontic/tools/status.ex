@@ -726,7 +726,7 @@ defmodule Ontic.Tools.Status do
         left_join: s in Session,
         on: s.id == h.session_id,
         left_join: p in Session,
-        on: p.id == s.parent_session_id and s.kind == :helper,
+        on: p.id == coalesce(s.root_session_id, s.parent_session_id) and s.kind == :helper,
         where: ^Hold.waiting(),
         where: h.kind in ^Presence.hold_kinds() and h.inserted_at <= ^now,
         select:

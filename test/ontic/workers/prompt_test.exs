@@ -114,6 +114,37 @@ defmodule Ontic.Workers.PromptTest do
              Ontic.Tools.Workers.call("workers.status", %{}, Context.for_session(session))
   end
 
+  @tag spec: "ontic.workers.prompt_workers"
+  @tag spec: "ontic.helpers.any_agent"
+  test "a helper starts a worker, which counts in the thread that asked the helper", %{
+    t: t,
+    seeded: s,
+    pm: pm
+  } do
+    repo!(t, "api", :work)
+
+    helper =
+      Ontic.ToolsHelpers.session!(Ontic.Agents.get("helper"), %{
+        kind: :helper,
+        parent_session_id: pm.id,
+        project_id: s.triage.id,
+        profile: "work",
+        domain: :work
+      })
+
+    args = %{"prompt" => "!hang", "repo" => "octocat/api"}
+
+    assert {:ok, %{ticket: ref}} =
+             Ontic.Tools.call(Context.for_session(helper), "workers.start", args)
+
+    assert eventually(fn -> Workers.live_session(ref) end)
+    live = Workers.live_session(ref)
+    assert live.parent_session_id == helper.id
+    assert live.root_session_id == pm.id
+    # The helper and its worker.
+    assert Ontic.Agents.Presence.children()[{:chat, s.pm.id}] == 2
+  end
+
   @tag spec: "ontic.domains.req.scoped_reads"
   test "a work session reads and stops a brief on its own personal project, and no other",
        %{t: t} do

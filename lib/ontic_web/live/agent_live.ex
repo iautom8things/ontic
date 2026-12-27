@@ -175,6 +175,7 @@ defmodule OnticWeb.AgentLive do
       kind: :chat,
       instructions: "",
       tools: ["ontology.*", "status.*"],
+      tools_off: [],
       skills: [],
       mcpd_mounts: [],
       builtin_tools: true,
@@ -529,6 +530,9 @@ defmodule OnticWeb.AgentLive do
   # current version on an agent page.
   defp definition(%{assigns: %{live_action: :new, draft: draft}}), do: draft
   defp definition(%{assigns: %{version: version}}), do: Version.definition(version)
+
+  defp tools_off(%{assigns: %{live_action: :new, draft: draft}}), do: draft.tools_off
+  defp tools_off(%{assigns: %{version: version}}), do: Agents.tools_off(version)
 
   # A change from the shared parts: on /agents/new it edits the draft, and
   # the grid shows the draft's harness; on an agent page it saves a version.
@@ -892,16 +896,20 @@ defmodule OnticWeb.AgentLive do
 
   def handle_event("toggle_tool", %{"grant" => grant}, socket) do
     tools = definition(socket).tools
+    off = tools_off(socket)
 
     cond do
-      grant in tools ->
-        {:noreply, change(socket, %{tools: List.delete(tools, grant)}, "tools")}
+      AgentComponents.tool_on?(grant, tools, off) ->
+        off = Enum.uniq(off ++ Ontic.Tools.starts([grant]))
+        {:noreply, change(socket, %{tools: List.delete(tools, grant), tools_off: off}, "tools")}
 
       not known_grant?(socket, grant) ->
         {:noreply, put_flash(socket, :error, "That read is unavailable for this profile.")}
 
       true ->
-        {:noreply, change(socket, %{tools: tools ++ [grant]}, "tools")}
+        tools = tools ++ [grant]
+        off = off -- Ontic.Tools.starts(tools)
+        {:noreply, change(socket, %{tools: tools, tools_off: off}, "tools")}
     end
   end
 
@@ -1805,6 +1813,7 @@ defmodule OnticWeb.AgentLive do
             <.tool_switches
               local_choices={@local_choices}
               tools={@draft.tools}
+              tools_off={@draft.tools_off}
               builtin_tools={@draft.builtin_tools}
               harness={@draft.harness}
             />
@@ -2049,6 +2058,7 @@ defmodule OnticWeb.AgentLive do
                 <.tool_switches
                   local_choices={@local_choices}
                   tools={@version.tools}
+                  tools_off={Agents.tools_off(@version)}
                   builtin_tools={@version.builtin_tools}
                   harness={@version.harness}
                 />

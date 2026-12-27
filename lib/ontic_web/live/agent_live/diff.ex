@@ -44,6 +44,7 @@ defmodule OnticWeb.AgentLive.Diff do
     lists =
       for {label, items} <- [
             {"Tools", v.tools},
+            {"Tools switched off", v.tools_off},
             {"Skills", v.skills},
             {"mcpd mounts", v.mcpd_mounts}
           ],

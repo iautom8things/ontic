@@ -55,6 +55,8 @@ defmodule Ontic.Sessions.Session do
     field :reset_at, :utc_datetime_usec
     field :usage, :map, default: %{}
     field :parent_session_id, Ecto.UUID
+    # The session at the top of a line of helpers, for a helper that a helper asked.
+    field :root_session_id, Ecto.UUID
     field :handoff_from_id, Ecto.UUID
     field :last_seq, :integer, default: 0
     field :last_visit_at, :utc_datetime_usec
@@ -90,6 +92,13 @@ defmodule Ontic.Sessions.Session do
     field :external_path, :string
     timestamps()
   end
+
+  @doc """
+  The session whose thread shows helper `session` and its holds: the one that
+  asked for it, or the top of the line when that is a helper itself.
+  """
+  @spec shown_in(map()) :: String.t() | nil
+  def shown_in(session), do: session.root_session_id || session.parent_session_id
 
   @doc "Whether the session has ended."
   @spec ended?(t()) :: boolean()

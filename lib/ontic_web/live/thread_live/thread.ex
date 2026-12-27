@@ -1488,12 +1488,12 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   # The session and the helpers it has live, whose holds show in its thread.
   defp with_helpers(session_id),
-    do: [session_id | Enum.map(Ontic.Helpers.live(session_id), & &1.id)]
+    do: [session_id | Ontic.Helpers.live_below(session_id)]
 
   @doc "Whether `session_id` is a live helper of session `parent_id`."
   @spec helper_of?(String.t() | nil, String.t() | nil) :: boolean()
   def helper_of?(session_id, parent_id) when is_binary(session_id) and is_binary(parent_id),
-    do: Enum.any?(Ontic.Helpers.live(parent_id), &(&1.id == session_id))
+    do: session_id in Ontic.Helpers.live_below(parent_id)
 
   def helper_of?(_session_id, _parent_id), do: false
 
@@ -1603,7 +1603,9 @@ defmodule OnticWeb.ThreadLive.Thread do
 
     helpers =
       from(s in Session,
-        where: s.kind == :helper and s.parent_session_id in subquery(ids),
+        where:
+          s.kind == :helper and
+            coalesce(s.root_session_id, s.parent_session_id) in subquery(ids),
         select: s.id
       )
 

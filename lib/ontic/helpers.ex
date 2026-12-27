@@ -5,8 +5,11 @@ defmodule Ontic.Helpers do
   its own Ontic session inside the floor. `helpers.ask`
   (`Ontic.Tools.Helpers`) is the one way in.
 
-  `ask/2` checks before it writes anything: the caller is no helper itself
-  (depth 1), the brief is present, the model and
+  Any agent may ask, a helper too, at any depth. What a helper's parent reads
+  is final only when everything that helper asked has answered
+  (`Ontic.Helpers.Open`), and `Ontic.Runtime.Places` limits how many run at once.
+
+  `ask/2` checks before it writes anything: the brief is present, the model and
   effort level are ones the harness takes (`Ontic.Harness.Models`), the
   profile is one the harness has (`Ontic.Runtime.Profiles`; Antigravity's
   are the ones the owner mapped) and may run the caller's project
@@ -170,8 +173,7 @@ defmodule Ontic.Helpers do
   """
   @spec ask(Session.t(), map()) :: {:ok, map()} | {:error, String.t()}
   def ask(%Session{} = parent, args) do
-    with :ok <- depth(parent),
-         {:ok, brief} <- brief(args[:brief]),
+    with {:ok, brief} <- brief(args[:brief]),
          {:ok, title} <- helper_title(args[:topic]),
          {:ok, harness} <- harness(args[:harness]),
          project = project(parent),
@@ -198,11 +200,6 @@ defmodule Ontic.Helpers do
   # before the session lock so a starting row has time to register its process.
   defp locked(parent, fun),
     do: :global.trans({{__MODULE__, parent.id}, self()}, fun, [node()], :infinity)
-
-  defp depth(%Session{kind: :helper}),
-    do: {:error, "A helper cannot ask another helper. Answer the brief yourself."}
-
-  defp depth(_parent), do: :ok
 
   defp brief(text) when is_binary(text) do
     case String.trim(text) do
@@ -500,6 +497,32 @@ defmodule Ontic.Helpers do
     )
   end
 
+  @doc "The ids of the live helpers whose thread is session `id`'s, at any depth."
+  @spec live_below(String.t()) :: [String.t()]
+  def live_below(id) do
+    Repo.all(
+      from s in Session,
+        where: s.kind == :helper and s.status != :ended,
+        where: coalesce(s.root_session_id, s.parent_session_id) == type(^id, :binary_id),
+        order_by: [asc: s.inserted_at],
+        select: s.id
+    )
+  end
+
+  @doc """
+  The session whose thread shows an agent that `parent_id` starts, when that is
+  a helper: the one at the top of its line. Nil when it is no helper.
+  """
+  @spec root(String.t() | nil) :: String.t() | nil
+  def root(nil), do: nil
+
+  def root(parent_id) do
+    case Repo.get(Session, parent_id) do
+      %Session{kind: :helper} = parent -> Session.shown_in(parent)
+      _asker -> nil
+    end
+  end
+
   @doc "The live helpers of `parent_id` that still owe it their answer."
   @spec answering(String.t()) :: [Session.t()]
   def answering(parent_id), do: parent_id |> live() |> Enum.filter(&answering?(&1.id))
@@ -740,7 +763,7 @@ defmodule Ontic.Helpers do
                profile: run.profile,
                thread: thread_url(id),
                message:
-                 "Asked #{label}.#{waits(if place == :in_line, do: 1, else: 0)} Its answer comes to you as a message when it finishes, so you can end your turn now."
+                 "Asked #{label}.#{waits(if place == :in_line, do: 1, else: 0)} Its answer comes to you as a message when it finishes, so you can end your turn now.#{own_answer(parent)}"
              }}
 
           {:error, reason} ->
@@ -877,6 +900,11 @@ defmodule Ontic.Helpers do
     do:
       " All #{Places.limit()} places for agents on this machine are taken, so #{n} wait in line and start by themselves."
 
+  defp own_answer(%Session{kind: :helper}),
+    do: " Your own answer goes to your parent after that, from the turn that reads it."
+
+  defp own_answer(_parent), do: ""
+
   defp kickoff(brief, parent), do: brief <> parent_line(parent)
 
   defp parent_line(parent) do
@@ -906,8 +934,7 @@ defmodule Ontic.Helpers do
   """
   @spec council(Session.t(), map()) :: {:ok, map()} | {:error, String.t()}
   def council(%Session{} = parent, args) do
-    with :ok <- depth(parent),
-         {:ok, topic} <- council_label(args[:topic], "topic"),
+    with {:ok, topic} <- council_label(args[:topic], "topic"),
          {:ok, brief} <- brief(args[:brief]),
          {:ok, members} <- members(args[:members]),
          project = project(parent),
@@ -1123,6 +1150,7 @@ defmodule Ontic.Helpers do
             }),
           project_id: project && project.id,
           parent_session_id: parent.id,
+          root_session_id: root(parent.id),
           status: :ended,
           end_reason: :error,
           started_at: now,
@@ -1189,7 +1217,7 @@ defmodule Ontic.Helpers do
              }
            end,
          message:
-           "Asked a council of #{started} on #{council.topic}.#{waits(Enum.count(seats, &(&1.id && &1.place == :in_line)))} One message with every answer comes to you when all of them finish, so you can end your turn now."
+           "Asked a council of #{started} on #{council.topic}.#{waits(Enum.count(seats, &(&1.id && &1.place == :in_line)))} One message with every answer comes to you when all of them finish, so you can end your turn now.#{own_answer(parent)}"
        }}
     end
   end

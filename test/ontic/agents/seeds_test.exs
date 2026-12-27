@@ -225,7 +225,8 @@ defmodule Ontic.Agents.SeedsTest do
             "\n\n" <>
             WritingRule.text() <>
             "\n\n" <>
-            HouseLines.text(definition.tools,
+            HouseLines.text(Ontic.Tools.held(definition),
+              runs_workers?: Ontic.Tools.grants?(definition.tools, "workers.start"),
               code_mode?: harness == :claude and Map.get(definition, :builtin_tools) != false,
               harness: if(Map.get(definition, :builtin_tools) != false, do: harness)
             )

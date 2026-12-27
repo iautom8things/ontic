@@ -190,7 +190,7 @@ defmodule Ontic.Projects.Lead do
   @spec render_for(Project.t()) ::
           {:ok, String.t()} | {:error, {:unknown_placeholders, [String.t()]}}
   def render_for(%Project{} = project) do
-    {template, _tools, _builtin_tools} = template_defaults()
+    {template, _tools, _off, _builtin_tools} = template_defaults()
     render_charter(template, project)
   end
 
@@ -249,7 +249,9 @@ defmodule Ontic.Projects.Lead do
 
   defp insert(change, actor, project, runtime) do
     starter? = Instances.starter?()
-    {template_instructions, template_tools, template_builtin_tools} = template_defaults()
+
+    {template_instructions, template_tools, template_off, template_builtin_tools} =
+      template_defaults()
 
     with {:ok, instructions} <- render_charter(template_instructions, project) do
       attrs =
@@ -260,6 +262,7 @@ defmodule Ontic.Projects.Lead do
           project_id: project.id,
           instructions: instructions,
           tools: template_tools,
+          tools_off: template_off,
           skills: if(starter?, do: [], else: default_skills(project)),
           mcpd_mounts: if(starter?, do: [], else: default_mounts(project, runtime)),
           builtin_tools: template_builtin_tools,
@@ -278,10 +281,10 @@ defmodule Ontic.Projects.Lead do
     case Agents.get(@template_slug) do
       %Agent{kind: :worker_template, project_id: nil} = agent ->
         version = Agents.current_version(agent)
-        {version.instructions, version.tools, version.builtin_tools}
+        {version.instructions, version.tools, Agents.tools_off(version), version.builtin_tools}
 
       _ ->
-        {@default_charter, @tools, true}
+        {@default_charter, @tools, [], true}
     end
   end
 

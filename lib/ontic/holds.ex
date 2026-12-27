@@ -653,8 +653,8 @@ defmodule Ontic.Holds do
 
   def stir(%Hold{session_id: id}) do
     case Repo.get(Session, id) do
-      %Session{kind: :helper, parent_session_id: parent} when is_binary(parent) ->
-        Agents.stir(Repo.get(Session, parent))
+      %Session{kind: :helper, parent_session_id: parent} = helper when is_binary(parent) ->
+        Agents.stir(Repo.get(Session, Session.shown_in(helper)))
 
       session ->
         Agents.stir(session)
@@ -1766,6 +1766,10 @@ defmodule Ontic.Holds do
       "hold-decision:" <> hold.id
     )
   end
+
+  # A helper that waited for this answer when Ontic restarted has no program.
+  defp relaunch(_hold, %Session{kind: :helper, status: :idle} = session, text),
+    do: Runtime.wake_for_system(session, text, "hold decision")
 
   defp relaunch(_hold, %Session{status: status} = session, text) when status != :ended,
     do: keep(session, text)

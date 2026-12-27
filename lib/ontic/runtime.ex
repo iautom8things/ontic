@@ -288,7 +288,7 @@ defmodule Ontic.Runtime do
 
   @doc "Wakes only the original session and queues the notice before another wake can read its inbox."
   def wake_for_system(%Session{kind: kind, id: id} = row, text, via)
-      when kind in [:chat, :worker] do
+      when kind in [:chat, :worker, :helper] do
     agent = Agents.get(row.agent_id)
 
     opts = [
@@ -2172,6 +2172,10 @@ defmodule Ontic.Runtime do
                      if(plan.resume_id && plan.previous,
                        do: plan.previous.id,
                        else: opts[:parent_session_id]
+                     ),
+                   root_session_id:
+                     if(kind in [:helper, :worker],
+                       do: Ontic.Helpers.root(opts[:parent_session_id])
                      ),
                    handoff_from_id: if(plan.handoff, do: plan.previous.id),
                    source: if(external_source?, do: "external", else: "ontic"),

@@ -154,7 +154,8 @@ defmodule Ontic.Agents.HouseLines do
   The lines for a version whose grants are `grants`. `code_mode?: true`
   adds the batching line for a Claude session in Code Mode, and `harness:`
   the line on where a page goes, with `exoterm?:` for a session that mounts
-  Exoterm's tools.
+  Exoterm's tools. `runs_workers?: false` leaves out the lines for an agent that
+  has workers as its job.
   """
   @spec text([String.t()], keyword()) :: String.t()
   def text(grants, opts \\ []) do
@@ -163,6 +164,8 @@ defmodule Ontic.Agents.HouseLines do
     helpers? = Ontic.Tools.grants?(grants, "helpers.ask")
     council? = Ontic.Tools.grants?(grants, "helpers.council")
     workers? = Ontic.Tools.grants?(grants, "workers.start")
+    # Who runs workers as its job, not only may start one.
+    runs_workers? = Keyword.get(opts, :runs_workers?, workers?)
 
     messages? = Ontic.Tools.grants?(grants, "messages.send")
 
@@ -205,8 +208,8 @@ defmodule Ontic.Agents.HouseLines do
           Ontic.Tools.grants?(grants, "commitments.track") && @commitments,
           Ontic.Tools.grants?(grants, "routines.propose") && @routines,
           workers? && @notify,
-          workers? && @worker_fallback,
-          workers? && not starter? && review_limit_copy(),
+          runs_workers? && @worker_fallback,
+          runs_workers? && not starter? && review_limit_copy(),
           autonomy_line(grants, opts[:autonomy]),
           Keyword.get(opts, :code_mode?, false) && @code_mode
         ],

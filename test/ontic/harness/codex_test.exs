@@ -646,7 +646,10 @@ defmodule Ontic.Harness.CodexTest do
     assert start["params"]["developerInstructions"] ==
              instructions
              |> Ontic.Agents.WritingRule.append()
-             |> Ontic.Agents.HouseLines.append(version.tools, harness: :codex)
+             |> Ontic.Agents.HouseLines.append(Ontic.Tools.held(version),
+               harness: :codex,
+               runs_workers?: Ontic.Tools.grants?(version.tools, "workers.start")
+             )
 
     assert [%{"params" => %{"threadId" => "thr_01", "input" => [%{"text" => first}]}}] =
              sent(fake.log, "turn/start")

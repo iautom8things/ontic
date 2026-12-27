@@ -230,8 +230,10 @@ defmodule Ontic.Harness.AntigravityTest do
                  "append" =>
                    "Cite every claim with its source.\n\n"
                    |> Kernel.<>(Ontic.Agents.WritingRule.text())
-                   |> Ontic.Agents.HouseLines.append(Agents.current_version(agent).tools,
-                     harness: :antigravity
+                   |> Ontic.Agents.HouseLines.append(
+                     Ontic.Tools.held(Agents.current_version(agent)),
+                     harness: :antigravity,
+                     runs_workers?: false
                    )
                }
              }

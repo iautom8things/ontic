@@ -775,7 +775,7 @@ defmodule Ontic.Flows.FlowsTest do
 
   describe "MCP tools (flows.start, flows.status, flows.cancel)" do
     @tag spec: "ontic.tools.flows"
-    test "PM/chief roles receive flows.* automatically while helper template does not, and full tool lifecycle obeys domain scoping",
+    test "every agent receives flows.*, a helper too, and full tool lifecycle obeys domain scoping",
          %{seeded: s} do
       assert Enum.map(Ontic.Tools.Flows.tools(), & &1.name) == [
                "flows.start",
@@ -783,20 +783,12 @@ defmodule Ontic.Flows.FlowsTest do
                "flows.cancel"
              ]
 
-      # Companion grant check: PM and Chief hold helpers.*, so flows.* are granted automatically.
-      for agent <- [s.pm, s.chief] do
-        granted = agent |> Agents.current_version() |> Tools.granted() |> Enum.map(& &1.name)
-        assert "flows.start" in granted
-        assert "flows.status" in granted
-        assert "flows.cancel" in granted
+      for agent <- [s.pm, s.chief, Agents.get("helper")] do
+        granted = agent |> Agents.current_version() |> Tools.list() |> Enum.map(& &1["name"])
+        assert "flows_start" in granted
+        assert "flows_status" in granted
+        assert "flows_cancel" in granted
       end
-
-      helper_template = Agents.get("helper")
-
-      helper_granted =
-        helper_template |> Agents.current_version() |> Tools.granted() |> Enum.map(& &1.name)
-
-      refute "flows.start" in helper_granted
 
       {:ok, thread} = Threads.create(s.triage, %{title: "Flow tool thread"}, by: :owner)
       pm_session = ToolsHelpers.session!(s.pm, %{thread_id: thread.id})
@@ -878,18 +870,22 @@ defmodule Ontic.Flows.FlowsTest do
       assert {:ok, ignored} = Flows.record_step_result(first_step.id, {:ok, "Late answer"})
       assert ignored.status == :cancelled
 
-      # 6. Helper sessions are refused even if explicitly granted flows.start.
+      # 6. A helper starts one too.
       helper_session =
-        ToolsHelpers.session!(s.pm, %{kind: :helper, parent_session_id: pm_session.id})
+        ToolsHelpers.session!(Agents.get("helper"), %{
+          kind: :helper,
+          parent_session_id: pm_session.id,
+          project_id: s.triage.id
+        })
 
-      assert {:error, helper_err} =
+      assert {:ok, nested} =
                Tools.call(ToolsHelpers.ctx(helper_session), "flows.start", %{
                  "title" => "Nested",
                  "mode" => "sequential",
                  "steps" => [%{"name" => "x", "prompt" => "No"}]
                })
 
-      assert helper_err =~ "helper session cannot start a flow"
+      assert Flows.get_run(nested.run_id).parent_session_id == helper_session.id
     end
   end
 end

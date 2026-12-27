@@ -1155,7 +1155,7 @@ defmodule Ontic.Agents.Presence do
     Repo.all(
       from h in Session,
         join: p in Session,
-        on: p.id == h.parent_session_id,
+        on: p.id == coalesce(h.root_session_id, h.parent_session_id),
         where: h.kind == :helper and h.status != :ended,
         order_by: [asc: h.inserted_at],
         select:
@@ -1233,7 +1233,7 @@ defmodule Ontic.Agents.Presence do
         left_join: s in Session,
         on: s.id == h.session_id,
         left_join: p in Session,
-        on: p.id == s.parent_session_id and s.kind == :helper,
+        on: p.id == coalesce(s.root_session_id, s.parent_session_id) and s.kind == :helper,
         where: ^Hold.waiting(),
         where: h.kind in ^@hold_kinds,
         order_by: [asc: h.inserted_at],
@@ -1270,7 +1270,7 @@ defmodule Ontic.Agents.Presence do
         where: s.status != :ended and not is_nil(s.parent_session_id),
         select: %{
           id: s.id,
-          parent_id: s.parent_session_id,
+          parent_id: coalesce(s.root_session_id, s.parent_session_id),
           agent_id: s.agent_id,
           kind: s.kind,
           ticket_ref: s.ticket_ref,
@@ -1289,7 +1289,7 @@ defmodule Ontic.Agents.Presence do
             not is_nil(p.parent_session_id),
         select: %{
           id: u.id,
-          parent_id: p.parent_session_id,
+          parent_id: coalesce(p.root_session_id, p.parent_session_id),
           agent_id: u.agent_id,
           kind: u.kind,
           ticket_ref: u.ticket_ref,
@@ -1358,7 +1358,7 @@ defmodule Ontic.Agents.Presence do
         left_join: s in Session,
         on: s.id == h.session_id,
         left_join: p in Session,
-        on: p.id == s.parent_session_id and s.kind == :helper,
+        on: p.id == coalesce(s.root_session_id, s.parent_session_id) and s.kind == :helper,
         where: ^Hold.waiting(),
         where: h.kind in ^@hold_kinds,
         windows: [

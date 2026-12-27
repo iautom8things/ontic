@@ -111,13 +111,27 @@ defmodule Ontic.Tools.ThreadOpenTest do
   end
 
   @tag spec: "ontic.tools.thread_open"
+  test "a helper opens a thread", %{seeded: s} do
+    pm = ctx(s.pm, "work").session
+
+    helper =
+      Ontic.ToolsHelpers.session!(Ontic.Agents.get("helper"), %{
+        kind: :helper,
+        parent_session_id: pm.id,
+        project_id: s.triage.id,
+        profile: "work",
+        domain: :work
+      })
+
+    assert {:ok, %{thread: %{project: "triage"}}} = open(Ontic.ToolsHelpers.ctx(helper), args())
+  end
+
+  @tag spec: "ontic.tools.thread_open"
   test "the thread soft limit warns without blocking, after project and domain checks", %{
     seeded: s
   } do
     ctx = ctx(s.pm, "work")
-    helper = %{ctx | session: %{ctx.session | kind: :helper}}
 
-    assert {:error, "A helper cannot open threads." <> _} = open(helper, args())
     assert {:error, missing} = open(ctx, Map.delete(args(), "project"))
     assert missing =~ "helpers.ask"
 
