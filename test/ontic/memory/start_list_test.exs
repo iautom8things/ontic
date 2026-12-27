@@ -167,6 +167,13 @@ defmodule Ontic.Memory.StartListTest do
     assert new_answer =~ "Reports go out on Mondays."
     assert before == for(t <- ~w(facts changes served_refs sessions turns), do: count(t))
 
+    printed =
+      ExUnit.CaptureIO.capture_io(fn ->
+        assert Ontic.Release.print_comparison("triage", ["When?", "Reports?"]) == :ok
+      end)
+
+    assert printed =~ "Question: When?" and printed =~ "Question: Reports?"
+
     assert Compare.text("no-such-project", "Anything?") == {:error, :unknown_project}
     assert Compare.text(nil, "Anything?") =~ "Project: none"
     assert %Fact{} = Repo.reload!(decision)

@@ -521,7 +521,9 @@ decisions:
     Ontic.Memory.Compare.print/3 takes a project, or none, and a question and
     prints the start list and the answer an agent gets the old way (by date, and
     ontology.search) and the new way (in order, and recall), each with its tokens.
-    It reads only, and records nothing as looked up.
+    It reads only, and records nothing as looked up. In an installed build,
+    Ontic.Release.compare_memory/2 opens the store by itself, prints it for one or
+    more questions, and has the database refuse writes.
 - id: ontic.ontology.req.put_away
   priority: must
   statement: >-
