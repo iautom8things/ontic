@@ -52,12 +52,13 @@ defmodule Ontic.Compat.HostDefaults do
   def shim_dir, do: value(:shim_dir, ".local/bin")
   def shim(name), do: "#{shim_dir()}/#{name}"
 
+  # A path in the file starts at the home folder, unless it is absolute.
   def repos(home) do
     %{roots: roots, domain_rules: rules} = value(:repos, %{roots: [], domain_rules: []})
 
     [
-      roots: Enum.map(roots, &Path.join(home, &1)),
-      domain_rules: for({path, domain} <- rules, do: {Path.join(home, path), domain}),
+      roots: Enum.map(roots, &Path.expand(&1, home)),
+      domain_rules: for({path, domain} <- rules, do: {Path.expand(path, home), domain}),
       work_owners: work_owners()
     ]
   end

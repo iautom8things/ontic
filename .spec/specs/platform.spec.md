@@ -737,7 +737,10 @@ decisions:
     runs on the last file that worked, which it keeps as host.json.good in the
     state folder with mode 600, or on the public defaults when there is none.
     A key it does not know is left out. Home names the file and what is wrong
-    until a start reads a good one.
+    until a start reads a good one. Every kind of install takes its repo
+    folders, work rules and work owners from it, a starter too. A path there
+    starts at the home folder unless it is absolute, and ONTIC_REPOS_ROOTS still
+    wins for the folders.
   priority: must
   stability: evolving
 - id: ontic.platform.peer_registry
