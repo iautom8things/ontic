@@ -42,7 +42,8 @@ defmodule Ontic.Jobs.FlowAdvance do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"flow_run_id" => run_id}}) when is_binary(run_id) do
-    if Ontic.Ops.Quiet.draining?() do
+    # No step starts while an update waits or Recovery still brings sessions back.
+    if Ontic.Ops.Quiet.draining?() or not Ontic.Watches.ready?() do
       {:snooze, 10}
     else
       case Flows.advance(run_id) do
