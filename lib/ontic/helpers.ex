@@ -62,7 +62,7 @@ defmodule Ontic.Helpers do
   alias Ontic.{Agents, Domains, Ledger, Pending, Repo, Runtime, Workers}
   alias Ontic.Agents.Version
   alias Ontic.Harness.Models
-  alias Ontic.Helpers.Watcher
+  alias Ontic.Helpers.{Open, Watcher}
   alias Ontic.Projects.Project
   alias Ontic.Runtime.{Inbox, Profiles, Records}
   alias Ontic.Sessions.{Session, Turn}
@@ -544,15 +544,20 @@ defmodule Ontic.Helpers do
   @doc "Recovers a completed helper turn before checking whether the harness can resume."
   @spec settle_completed(Session.t()) :: :settled | :pending
   def settle_completed(%Session{council_id: cid} = row) when is_binary(cid) do
-    case council_turn(row.id) do
-      nil when row.status == :ended ->
+    turn = council_turn(row.id)
+
+    cond do
+      row.status != :ended and Open.list(row.id) != [] ->
+        :pending
+
+      turn == nil and row.status == :ended ->
         finish_council_member(cid, row.id, {:ended, row.end_reason})
         :settled
 
-      nil ->
+      turn == nil ->
         :pending
 
-      turn ->
+      true ->
         finish_council_member(cid, row.id, recovered_outcome(row, turn))
         :settled
     end
@@ -562,7 +567,8 @@ defmodule Ontic.Helpers do
       when is_binary(parent) do
     with %{ended_at: %DateTime{}} = turn <- Records.last_turn(row.id),
          nil <- Records.open_turn(row.id),
-         [] <- Inbox.waiting(row.id) do
+         [] <- Inbox.waiting(row.id),
+         true <- row.status == :ended or Open.list(row.id) == [] do
       finish(watched(row, parent), recovered_outcome(row, turn))
       :settled
     else
@@ -587,13 +593,40 @@ defmodule Ontic.Helpers do
 
   defp recovered_outcome(_row, _turn), do: {:ended, :host_restarted}
 
+  @doc """
+  Follows helper `row` again when its last turn ended and it waited for an
+  agent it started: nothing to continue, so it starts with that agent's answer.
+  """
+  @spec watch_waiting(Session.t()) :: :ok | :none
+  def watch_waiting(%Session{kind: :helper, parent_session_id: parent} = row)
+      when is_binary(parent) do
+    with %{ended_at: %DateTime{}} = turn <- Records.last_turn(row.id),
+         nil <- Records.open_turn(row.id),
+         [] <- Inbox.waiting(row.id),
+         [_ | _] <- Open.list(row.id) do
+      open_work_item(row)
+      text = if turn.stop_reason in @answer_stops, do: stored_answer(row, turn)
+      start_watcher(row, awaiting_launch: true, held: {turn.seq, text})
+    else
+      _ -> :none
+    end
+  end
+
+  def watch_waiting(_row), do: :none
+
+  defp open_work_item(%Session{council_id: nil} = row),
+    do:
+      Runtime.work(
+        row.parent_session_id,
+        {:work_started, %{work_id: work_id(row.id), kind: :helper}}
+      )
+
+  defp open_work_item(_seat), do: :ok
+
   @doc "Restores the watcher and the caller's work item before relaunch."
   @spec watch(Session.t()) :: :ok
-  def watch(%Session{kind: :helper, parent_session_id: parent_id} = row)
-      when is_binary(parent_id) do
-    if row.council_id == nil,
-      do: Runtime.work(parent_id, {:work_started, %{work_id: work_id(row.id), kind: :helper}})
-
+  def watch(%Session{kind: :helper, parent_session_id: parent} = row) when is_binary(parent) do
+    open_work_item(row)
     start_watcher(row, awaiting_launch: true)
   end
 
@@ -606,6 +639,8 @@ defmodule Ontic.Helpers do
         :awaiting_launch,
         opts[:awaiting_launch] == true
       )
+
+    args = if opts[:held], do: Map.put(args, :held, opts[:held]), else: args
 
     case Watcher.start(args) do
       {:ok, _pid} -> :ok
@@ -1387,6 +1422,7 @@ defmodule Ontic.Helpers do
     # Refusals use inserted_at as delivered_at, so the delivery cannot
     # fall after the end of a turn that had this row waiting.
     refused = for row <- Inbox.waiting(id), Ontic.Commands.side_chat(row.text), do: row.id
+    since = (council? && last_reply_at(id)) || ~U[2000-01-01 00:00:00.000000Z]
 
     # Immediate successors share the end timestamp. After a restart, a
     # queued prompt is delivered in the transaction that starts its turn.
@@ -1400,6 +1436,7 @@ defmodule Ontic.Helpers do
             queued.id not in ^refused and
             (is_nil(queued.delivered_at) or
                (queued.delivered_at > t.ended_at and queued.delivered_at >= next.started_at)),
+        where: t.ended_at >= ^since,
         where:
           t.session_id == ^id and t.stop_reason in @completed_stops and not is_nil(t.ended_at) and
             (is_nil(next.id) or (^council? and next.started_at != t.ended_at)) and
@@ -1407,6 +1444,20 @@ defmodule Ontic.Helpers do
         order_by: t.seq,
         limit: 1,
         select: map(t, [:seq, :stop_reason, :via])
+    )
+  end
+
+  # A seat that asked others answers after the last of them did. An earlier
+  # turn only said that it asked.
+  @replies ["helpers.answer", "helpers.open", "flows", "workers.notify", "hold decision"]
+  defp last_reply_at(id) do
+    Repo.one(
+      from r in Inbox.Row,
+        where: r.session_id == ^id and not is_nil(r.delivered_at),
+        where: r.via in @replies or (r.via == "helpers.council" and is_nil(r.sender_session_id)),
+        order_by: [desc: r.delivered_at],
+        limit: 1,
+        select: r.delivered_at
     )
   end
 
@@ -1890,6 +1941,11 @@ defmodule Ontic.Helpers do
       {:error, reason} -> classify_relaunch_error(reason)
     end
   end
+
+  # The helper that asked is gone, so the agent that asked it takes the answer.
+  defp relaunch(%Session{kind: :helper, parent_session_id: parent}, text, from)
+       when is_binary(parent),
+       do: send_to_result(parent, text, from)
 
   defp relaunch(%Session{}, _text, _from), do: {:error, :undeliverable}
 

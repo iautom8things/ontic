@@ -74,6 +74,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * stale `Fleet.RemoteNotify` watches;
     * stuck or interrupted `Ontic.Flows` runs missing a `FlowAdvance` job or with finished sessions;
     * queued workers that no freed place started, which report nothing here;
+    * idle workers whose starter has not heard of their last turn, the same;
     * periodic `TruthSnapshot` peer sync for configured grants.
   """
   @spec run(DateTime.t()) :: %{
@@ -108,6 +109,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     remote_watches = RemoteNotify.reconcile_stale(now, peer_lookup: &Store.get/1)
     flows = Flows.reconcile_stuck(now: now)
     if Ontic.Runtime.Recovery.ready?(), do: Ontic.Workers.promote_async()
+    Ontic.Workers.notify_waiting()
     truth_sync = sweep_truth_snapshots()
 
     report = %{

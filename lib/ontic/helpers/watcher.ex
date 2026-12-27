@@ -33,6 +33,10 @@ defmodule Ontic.Helpers.Watcher do
   its answer, before the helper's session starts, so it hears the resumed
   turn from its first word.
 
+  A turn that ends while something it started is still open is no answer yet
+  (`Ontic.Helpers.Open`). The watcher keeps its text and waits for the turn
+  that takes the last answer. If none comes, the kept text is the answer.
+
   A council member's watcher (`:council` in its args) settles the member's
   seat through `Ontic.Helpers.finish_council_member/3` in place of
   `Ontic.Helpers.finish/2`, so the parent hears once for the whole
@@ -48,6 +52,7 @@ defmodule Ontic.Helpers.Watcher do
 
   alias Ontic.{Helpers, Repo, Runtime}
   alias Ontic.Agents.Presence
+  alias Ontic.Helpers.Open
   alias Ontic.Runtime.{Asks, Launch, Reaper, Records}
   alias Ontic.Runtime.Session.Core
   alias Ontic.Sessions.Session
@@ -57,7 +62,8 @@ defmodule Ontic.Helpers.Watcher do
 
   @doc """
   Starts the watcher of a helper: `%{helper_id:, parent_id:, label:}`, and
-  optionally `:harness` and `:council` (`%{id:, position:}`).
+  optionally `:harness`, `:council` (`%{id:, position:}`) and `:held`, the
+  `{seq, text}` of a turn that waited for its helpers when Ontic stopped.
   """
   @spec start(map()) :: DynamicSupervisor.on_start_child()
   def start(args) do
@@ -103,6 +109,7 @@ defmodule Ontic.Helpers.Watcher do
       args
       |> Map.put_new(:council, nil)
       |> Map.put_new(:awaiting_launch, false)
+      |> Map.update(:held, nil, fn {seq, text} -> Open.hold(nil, seq, text) end)
       |> Map.merge(%{
         texts: %{},
         order: [],
@@ -147,6 +154,20 @@ defmodule Ontic.Helpers.Watcher do
   end
 
   def handle_info(_late, %{awaiting_delivery: _} = state), do: {:noreply, state}
+
+  def handle_info(:look_again, %{held: held} = state) do
+    case Open.look(held, state.helper_id) do
+      {:final, nil} ->
+        finish(state, {:ended, :no_text})
+
+      {:final, text} ->
+        finish(state, {:answered, Open.with_left(text, state.helper_id)})
+
+      {:open, held, open} ->
+        :ok = Open.tell(state.helper_id, state.parent_id, held, open)
+        {:noreply, %{state | held: held}}
+    end
+  end
 
   def handle_info({:DOWN, mon, :process, pid, reason}, %{helper_monitor: {pid, mon}} = state) do
     state = %{state | helper_monitor: nil}
@@ -318,10 +339,11 @@ defmodule Ontic.Helpers.Watcher do
     end
   end
 
-  defp event({:turn_done, info}, state) do
+  defp event({:turn_done, %{turn: seq} = info}, state) do
     case completion(state, info) do
       :superseded -> {:noreply, %{state | texts: %{}, order: []}}
-      :completed -> done(state)
+      :completed -> done(state, seq, answer(state))
+      :no_text -> done(state, seq, nil)
       reason -> finish(state, {:ended, reason})
     end
   end
@@ -340,10 +362,16 @@ defmodule Ontic.Helpers.Watcher do
       else: Helpers.single_stop(state.helper_id, seq)
   end
 
-  defp done(state) do
-    case answer(state) do
-      nil -> finish(state, {:ended, :no_text})
-      text -> finish(state, {:answered, text})
+  defp done(state, seq, text) do
+    cond do
+      Open.list(state.helper_id) != [] ->
+        {:noreply, %{state | held: Open.hold(state.held, seq, text), texts: %{}, order: []}}
+
+      text == nil ->
+        finish(state, {:ended, :no_text})
+
+      true ->
+        finish(state, {:answered, Open.with_left(text, state.helper_id)})
     end
   end
 

@@ -1338,7 +1338,7 @@ defmodule Ontic.Agents.Presence do
         join: p in Session,
         on: p.id == u.parent_id,
         where:
-          p.agent_id == u.agent_id and p.kind == u.kind and
+          u.kind != "helper" and p.agent_id == u.agent_id and p.kind == u.kind and
             fragment("? IS NOT DISTINCT FROM ?", p.ticket_ref, u.ticket_ref) and
             fragment("? IS NOT DISTINCT FROM ?", p.thread_id, u.thread_id) and
             not is_nil(p.parent_session_id),
@@ -1355,9 +1355,10 @@ defmodule Ontic.Agents.Presence do
       join: p in Session,
       on: p.id == u.parent_id,
       where:
-        not (p.agent_id == u.agent_id and p.kind == u.kind and
-               fragment("? IS NOT DISTINCT FROM ?", p.ticket_ref, u.ticket_ref) and
-               fragment("? IS NOT DISTINCT FROM ?", p.thread_id, u.thread_id)),
+        u.kind == "helper" or
+          not (p.agent_id == u.agent_id and p.kind == u.kind and
+                 fragment("? IS NOT DISTINCT FROM ?", p.ticket_ref, u.ticket_ref) and
+                 fragment("? IS NOT DISTINCT FROM ?", p.thread_id, u.thread_id)),
       group_by: [p.agent_id, p.kind, p.ticket_ref, p.thread_id],
       select: {p.agent_id, p.kind, p.ticket_ref, p.thread_id, count(u.id)}
     )

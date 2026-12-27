@@ -2005,6 +2005,7 @@ defmodule Ontic.Workers do
           {:started, String.t()}
           | {:idle, String.t()}
           | {:idle, String.t(), pos_integer()}
+          | {:waiting, String.t(), pos_integer()}
           | {:ended, String.t(), atom() | nil}
           | {:failed, String.t()}
           | {:failed, String.t(), String.t()}
@@ -2057,8 +2058,14 @@ defmodule Ontic.Workers do
   end
 
   defp send_notice(worker, {:idle, id, seq} = event) do
+    open = still_open(worker, id)
+
     cond do
       stale_idle_notice?(worker, id, seq) ->
+        :skipped
+
+      # It only asked others so far. `notify_waiting/0` looks again.
+      open != [] ->
         :skipped
 
       pending_blocking_hold?(id) ->
@@ -2070,7 +2077,23 @@ defmodule Ontic.Workers do
     end
   end
 
+  # Its last turn ended long ago and something still holds it.
+  defp send_notice(worker, {:waiting, id, seq}) do
+    with %Session{status: :idle} <- Repo.get(Session, id),
+         %{seq: ^seq} <- Records.last_turn(id),
+         nil <- Records.open_turn(id),
+         [] <- Inbox.waiting(id),
+         false <- pending_blocking_hold?(id),
+         [_ | _] = open <- still_open(worker, id) do
+      deliver_notice(worker, {:idle_open, id, seq, open})
+    else
+      _ -> :skipped
+    end
+  end
+
   defp send_notice(worker, event), do: deliver_notice(worker, event)
+
+  defp still_open(worker, id), do: Ontic.Helpers.Open.list(Enum.uniq([id | worker.session_ids]))
 
   # Drop stale idle notices when the worker has already stopped, been replaced,
   # started a newer turn, or has queued messages waiting to run (F8c).
@@ -2104,6 +2127,37 @@ defmodule Ontic.Workers do
             true
         end
     end
+  end
+
+  @doc """
+  Looks again at each idle worker whose last turn its starter has not heard
+  of, such as one that waits for an agent it started.
+  """
+  @spec notify_waiting() :: :ok
+  def notify_waiting do
+    since = DateTime.add(DateTime.utc_now(), -1, :day)
+
+    Repo.all(
+      from w in Worker,
+        join: s in Session,
+        on: s.id == w.session_id,
+        join: t in Ontic.Sessions.Turn,
+        on: t.session_id == s.id and t.ended_at > ^since,
+        where: w.notify_starter and s.status == :idle and is_nil(w.stopped_at),
+        group_by: [w.ticket_ref, s.id],
+        select: {w.ticket_ref, s.id, max(t.seq), max(t.ended_at)}
+    )
+    |> Enum.reject(fn {_ref, id, seq, _at} ->
+      Repo.exists?(from r in Inbox.Row, where: r.message_id == ^idle_id(id, seq))
+    end)
+    |> Enum.each(fn {ref, id, seq, at} ->
+      late? = Ontic.Helpers.Open.late_since?(at)
+
+      unless late? and notify_starter(ref, {:waiting, id, seq}) == :ok,
+        do: notify_async(ref, {:idle, id})
+    end)
+
+    :ok
   end
 
   defp pending_blocking_hold?(session_id) do
@@ -2302,6 +2356,12 @@ defmodule Ontic.Workers do
     label = if length(refs) == 1, do: "pending hold", else: "pending holds"
 
     {"Worker notice: #{subject(worker.ticket_ref)} finished its turn and is idle, with #{length(refs)} #{label} (#{Enum.join(refs, ", ")}) waiting on #{Ontic.Identity.display_name()}. " <>
+       others(worker, target), idle_id(id, seq), id}
+  end
+
+  # copy: agent
+  defp notice(worker, {:idle_open, id, seq, open}, target) do
+    {"Worker notice: #{subject(worker.ticket_ref)} finished its turn and waits. Still open: #{Enum.join(open, ", ")}. " <>
        others(worker, target), idle_id(id, seq), id}
   end
 

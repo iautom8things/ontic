@@ -648,7 +648,7 @@ defmodule OnticWeb.SessionsLive do
   defp successors(ids) do
     Repo.all(
       from s in Session,
-        where: s.parent_session_id in ^ids or s.handoff_from_id in ^ids,
+        where: (s.parent_session_id in ^ids and s.kind != :helper) or s.handoff_from_id in ^ids,
         order_by: [asc: s.inserted_at],
         select:
           struct(s, [

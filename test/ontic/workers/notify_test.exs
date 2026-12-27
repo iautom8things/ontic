@@ -90,6 +90,37 @@ defmodule Ontic.Workers.NotifyTest do
     assert length(notices(pm)) == 2
   end
 
+  @tag spec: "ontic.helpers.final_answer"
+  @tag spec: "ontic.workers.notify_starter"
+  test "a worker that waits for the agent it asked is not idle yet", %{bearer: bearer, pm: pm} do
+    put_env(Ontic.Helpers.Open, tell_after: to_timeout(minute: 30))
+    id = launched!(bearer, "bw-3m8", %{"notify" => true})
+    assert eventually(fn -> length(notices(pm)) == 1 end)
+
+    {:ok, %{session_id: asked}} =
+      Ontic.Helpers.ask(Repo.get!(Session, id), %{
+        brief: "!approval Bash\n!reply Checked.",
+        harness: "claude"
+      })
+
+    :ok = Runtime.send_message(id, "m-2", "!reply I asked another agent.")
+    assert eventually(fn -> match?(%{status: :idle, turn_seq: 2}, Runtime.info(id)) end)
+    drain_notices()
+    assert Workers.notify_starter("bw-3m8", {:idle, id, 2}) == :skipped
+    assert length(notices(pm)) == 1
+
+    # Past the set time the starter reads what the worker waits for.
+    put_env(Ontic.Helpers.Open, tell_after: 0)
+    :ok = Workers.notify_waiting()
+    :ok = Workers.notify_waiting()
+    assert eventually(fn -> length(notices(pm)) == 2 end)
+    assert List.last(notices(pm)).text =~ "finished its turn and waits. Still open: "
+
+    :ok = Runtime.answer_waiting(asked, "req-1", :allow)
+    assert eventually(fn -> length(notices(pm)) == 3 end)
+    assert List.last(notices(pm)).text =~ "finished its turn and is idle."
+  end
+
   @tag spec: "ontic.workers.notify_starter"
   @tag spec: "ontic.workers.stop"
   test "the starter stops a worker and its watches without another notice", %{

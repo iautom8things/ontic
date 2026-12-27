@@ -445,6 +445,7 @@ defmodule Ontic.Runtime.Session do
       recent_calls: recent_calls(s.core),
       stderr: utf8_tail(s.stderr, @stderr_persist_bytes),
       work: Core.live_subagents(s.core),
+      background: Background.names(s.core),
       finished_work: Core.finished_subagents(s.core),
       os_pid: s.os_pid
     })
@@ -689,6 +690,7 @@ defmodule Ontic.Runtime.Session do
   @doc "Whether this session still has live children or leftover processes."
   def still_busy?(%__MODULE__{} = s) do
     live_children?(resumed_ids(s.session, [])) or
+      (s.session.kind == :helper and Ontic.Helpers.Open.recorded(s.session.id) != []) or
       Reaper.leftovers(s.session.id, s.launch.cwd, s.os_pid, s.session.harness) != []
   end
 
@@ -710,7 +712,8 @@ defmodule Ontic.Runtime.Session do
         join: parent in SessionRow,
         on: parent.id == child.parent_id,
         where:
-          parent.agent_id == child.agent_id and parent.kind == child.kind and
+          child.kind != "helper" and parent.agent_id == child.agent_id and
+            parent.kind == child.kind and
             fragment("? IS NOT DISTINCT FROM ?", parent.ticket_ref, child.ticket_ref),
         where: not is_nil(parent.parent_session_id),
         select: %{
@@ -725,8 +728,9 @@ defmodule Ontic.Runtime.Session do
       on: parent.id == child.parent_id,
       where: parent.id in ^ids,
       where:
-        not (parent.agent_id == child.agent_id and parent.kind == child.kind and
-               fragment("? IS NOT DISTINCT FROM ?", parent.ticket_ref, child.ticket_ref))
+        child.kind == "helper" or
+          not (parent.agent_id == child.agent_id and parent.kind == child.kind and
+                 fragment("? IS NOT DISTINCT FROM ?", parent.ticket_ref, child.ticket_ref))
     )
     |> recursive_ctes(true)
     |> with_cte("child_parents", as: ^union(live, ^up))
@@ -1014,23 +1018,29 @@ defmodule Ontic.Runtime.Session do
   end
 
   # Quiet already counts an admitted helper until it answers. Holding its
-  # first prompt would leave the controller waiting for itself.
+  # first prompt, or the answer of an agent it started, would leave the
+  # controller waiting for itself.
+  @replies ["helpers.answer", "helpers.council", "helpers.open", "flows", "workers.notify"]
+
   defp admit_effects(
-         %{session: %{kind: :helper, parent_session_id: parent}, core: %{turn_seq: 0}} = s,
+         %{session: %{kind: :helper, parent_session_id: parent}, core: %{turn_seq: seq}} = s,
          input,
          core,
          effects
        ) do
-    kickoff? =
+    owed? =
       Enum.any?(effects, fn
-        {:authorize_inbox, %{by: :peer, sender_session_id: ^parent, via: via}, _} ->
+        {:authorize_inbox, %{by: :peer, sender_session_id: ^parent, via: via}, _} when seq == 0 ->
           via in ["helpers.ask", "helpers.council"]
+
+        {:authorize_inbox, %{by: :peer, via: via}, _} ->
+          via in @replies
 
         _ ->
           false
       end)
 
-    if kickoff?, do: apply_effects(s, core, effects), else: admit_turn(s, input, core, effects)
+    if owed?, do: apply_effects(s, core, effects), else: admit_turn(s, input, core, effects)
   end
 
   defp admit_effects(s, input, core, effects), do: admit_turn(s, input, core, effects)
