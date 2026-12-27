@@ -463,6 +463,14 @@ const checks = [
     await page.locator("#chat-lead", {hasText: "on buildbox"}).click()
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
   }},
+  {name: "a project's lead moves here and back with one tap each", async run({page, go}) {
+    await go("/projects/payments-api")
+    const place = page.locator("#lead-place")
+    await page.locator("#move-lead").click()
+    await place.getByText("Led on laptop, this machine").waitFor()
+    await page.locator("#move-lead-buildbox").click()
+    await place.getByText("Led on buildbox.").waitFor()
+  }},
   {name: "a sidebar row keeps its name under the pointer", async run({page, go}) {
     await go("/")
     const names = page.locator("#rail .o-triage-row:visible")

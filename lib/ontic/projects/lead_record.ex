@@ -75,6 +75,10 @@ defmodule Ontic.Projects.LeadRecord do
     end
   end
 
+  @doc "Whether this machine keeps lead records."
+  @spec on?() :: boolean()
+  def on?, do: url() != nil
+
   @doc "Whether `key` names a repository every machine can share, not a folder of this one."
   @spec shared?(String.t() | nil) :: boolean()
   def shared?(key), do: is_binary(key) and key =~ @key

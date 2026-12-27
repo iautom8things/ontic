@@ -13,7 +13,8 @@ same project. A small record in a private git repository says which machine lead
    { "lead_records": "git@github.com:you/ontic-leads.git" }
    ```
 
-3. Open the project on the machine that should lead and press **Move lead here**.
+3. Open the project on the machine that should lead and press **Move lead here**. When the machines are
+   linked, you can also press **Move lead to NAME** on another one, or on your phone.
 
 A project is its code repository, so the machines may use different names for it. Ontic finds the
 repository from the project's folder when nothing else names it. A project without a remote has no record.
@@ -26,8 +27,13 @@ Linked machines match it by its short name.
   before the move pause. They go on when the lead comes back.
 - The new lead starts from the board at once. The handover follows when the old machine is online, and
   the project page says while it is missing.
-- Every other machine shows **Led on NAME** with a link to that chat. Work you start there by hand runs
-  as always. The lead does not know about it.
+- Every other machine shows **Led on NAME**, and its chat button opens that lead. The project page lists the
+  open threads of all linked machines. Work you start there by hand runs as always. The lead does not
+  know about it.
 
 Machines read the record every five minutes and when you open the project. When the repository cannot be
 reached, the last record counts and nothing can be moved.
+
+**Move lead to NAME** shows only while that machine is online, runs a build that can take the lead, and
+has lead records. Otherwise the page says which of these is missing. **Move lead here** works while the
+old machine is offline. That machine's lead stops when it is back and has read the record.

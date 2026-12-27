@@ -151,6 +151,60 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#new-thread")
   end
 
+  @tag spec: ["ontic.web.project.req.lead_place", "ontic.agents.lead_move_there"]
+  test "Move lead to a linked machine asks it once, and one that cannot take it says why", %{
+    conn: conn
+  } do
+    Ontic.FleetStub.use_stub!()
+    hub = Path.join(Ontic.TestTmp.dir!("lead-there"), "hub.git")
+    {_, 0} = System.cmd("git", ["init", "--quiet", "--bare", hub])
+    Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
+    Ontic.TestEnv.put(:host_file, %{lead_records: hub})
+    repo = "owner/there-#{System.unique_integer([:positive])}"
+    {:ok, project} = Projects.create(:owner, %{name: "There", domain: :work, repo_key: repo})
+    :ok = LeadRecord.move(project, nil, nil)
+    {:here, %{move: move}} = LeadRecord.place(project)
+
+    moves = &%{"capabilities" => %{"lead_moves" => &1}}
+    Ontic.FleetStub.peer!("asleep", %{snapshot: moves.(true)})
+    Ontic.FleetStub.peer!("older", %{status: :online, snapshot: %{"capabilities" => %{}}})
+    Ontic.FleetStub.peer!("unset", %{status: :online, snapshot: moves.(false)})
+    Ontic.FleetStub.peer!("private", %{status: :online, allowed_domains: [:personal]})
+
+    test = self()
+
+    Ontic.FleetStub.online!("cedar", moves.(true), fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:posted, conn.request_path, Jason.decode!(body)})
+
+      conn
+      |> Plug.Conn.put_status(409)
+      |> Req.Test.json(%{error: "It cannot reach the lead record."})
+    end)
+
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    render_async(view)
+    assert has_element?(view, "#lead-move-does", "the old one to stop planning")
+    assert has_element?(view, "#lead-target-asleep", "asleep is offline")
+    assert has_element?(view, "#lead-target-older", "older needs a newer Ontic")
+    assert has_element?(view, "#lead-target-unset", "unset has no lead records yet")
+    refute has_element?(view, "#lead-place", "private")
+    for name <- ~w(asleep older unset), do: refute(has_element?(view, "#move-lead-#{name}"))
+
+    view |> element("#move-lead-cedar", "Move lead to cedar") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/lead", %{"repo" => ^repo, "seen" => ^move}}, 5_000
+    render_async(view, 5_000)
+
+    assert has_element?(
+             view,
+             "#lead-place-error",
+             "The lead did not move to cedar. It cannot reach the lead record."
+           )
+
+    refute_received {:posted, _path, _body}
+    assert has_element?(view, "#move-lead-cedar:not([disabled])")
+  end
+
   ## Fixtures
 
   defp seeded(_ctx) do
