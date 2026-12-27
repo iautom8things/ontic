@@ -331,13 +331,27 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
-  test "a personal project reads as a work one does" do
+  test "a project reads only for a key that serves its domain" do
     slug = "home-#{System.unique_integer([:positive])}"
+    path = "/peer/v1/projects/#{slug}"
+    absent = %{"error" => "no project #{slug}"}
+    allow!(["work"])
+    assert read(path) |> json_response(404) == absent
 
     {:ok, _} = Ontic.Projects.create(:owner, %{slug: slug, name: "Home", domain: :personal})
+    assert read(path) |> json_response(404) == absent
+    assert read("/peer/v1/projects/triage") |> json_response(200)
+
+    allow!(["personal"])
 
     assert %{"slug" => ^slug, "domain" => "personal", "workers" => []} =
-             read("/peer/v1/projects/#{slug}") |> json_response(200)
+             read(path) |> json_response(200)
+
+    assert read("/peer/v1/projects/triage") |> json_response(404)
+
+    # A key that peers.json does not place serves no domain.
+    File.rm!(Ontic.Instances.peers_path())
+    assert read(path) |> json_response(404) == absent
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
