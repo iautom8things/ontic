@@ -200,7 +200,8 @@ defmodule OnticWeb.LiveRailTest do
         # helpers, the projects the agents lead [via subquery], their open
         # project threads, their newest sessions' turns and the workers'
         # rows), what stands under what (the threads, the workers, the helpers
-        # that ended and when the owner last wrote), the Workers count, the
+        # that ended and when the owner last wrote), the handles of all the
+        # workers that are in a swarm, the Workers count, the
         # thread groups, and the threads and chats that are put away.
         assert Map.delete(read, nil) == %{
                  "agents" => 2,
@@ -208,6 +209,7 @@ defmodule OnticWeb.LiveRailTest do
                  "lines" => 1,
                  "session_inbox" => 1,
                  "sessions" => 4,
+                 "swarm_members" => 1,
                  "thread_groups" => 1,
                  "threads" => 3,
                  "turns" => 1,
