@@ -69,6 +69,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       thread_find: 1,
       find_keys: 1,
       find_phone: 1,
+      quota_sheet: 1,
       project_picker: 1,
       group_picker: 1,
       remote_harness_picker: 1
@@ -88,7 +89,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.ThreadLive
   alias OnticWeb.Live.Shell
   alias OnticWeb.Components.SideChatComponents
-  alias OnticWeb.ThreadLive.{Act, Entries, Kept, RemoteActivity, RemoteUsage, Thread, TurnEnd}
+  alias OnticWeb.ThreadLive.{Act, Entries, Kept, Quota, RemoteActivity, RemoteUsage, Thread}
+  alias OnticWeb.ThreadLive.TurnEnd
   alias OnticWeb.ThreadLive.ContextMenu
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
 
@@ -521,6 +523,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       activity: nil,
       limits: nil,
       profiles: [],
+      quota: nil,
       selected_profile: nil,
       usage_reveal: 0,
       turn_at: nil,
@@ -779,8 +782,14 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp put_limits(%{assigns: %{remote: remote}} = socket) do
     profiles = RemoteUsage.profiles(remote.limits, remote.thread.runs, remote.instance)
     link_strip(socket, OnticWeb.Inspector.ring_profiles(profiles))
-    put(socket, profiles: profiles)
+    put(socket, profiles: profiles, quota: quota(profiles, remote.thread.runs))
   end
+
+  # The composer's gauge, by the numbers of the login the thread runs on there.
+  defp quota([_ | _] = profiles, %{harness: harness, profile: profile}),
+    do: Quota.for_pair(profiles, harness, profile)
+
+  defp quota(_none, _runs), do: nil
 
   defp link_strip(socket, profiles) do
     if connected?(socket) do
@@ -1481,6 +1490,24 @@ defmodule OnticWeb.ThreadLive.Remote do
      )}
   end
 
+  # Ledger and Context are not read over the link (ontic.web.threads.req.linked_header).
+  def handle_event("inspect_tab", %{"tab" => tab}, socket) when tab in ["ledger", "context"],
+    do: {:noreply, put_flash(socket, :info, elsewhere(tab, socket.assigns.remote.instance))}
+
+  def handle_event("toggle_inspector", _params, socket) do
+    %{remote: remote} = socket.assigns
+
+    to =
+      if remote.activity,
+        do: Fleet.thread_path(remote.instance, remote.slug),
+        else: activity_path(remote, "latest")
+
+    {:noreply, push_patch(socket, to: to)}
+  end
+
+  def handle_event("toggle_diff", _params, socket),
+    do: {:noreply, put_flash(socket, :info, elsewhere("diff", socket.assigns.remote.instance))}
+
   def handle_event("stop", _params, socket), do: {:noreply, action(socket, :stop, %{})}
 
   def handle_event("pick_permission", %{"permission" => value}, socket)
@@ -1736,6 +1763,21 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp elsewhere("folder", instance),
     do: "This folder is on #{instance}, so an editor here cannot open it."
+
+  defp elsewhere("agent", instance),
+    do: "This agent is set up on #{instance}. Open the thread there to edit it."
+
+  defp elsewhere("watch", instance),
+    do: "Pull requests are watched on #{instance}. Open the thread there to add one."
+
+  defp elsewhere("artifacts", instance),
+    do: "What this thread made is on #{instance}. Open the thread there to see it."
+
+  defp elsewhere(what, instance) when what in ["diff", "preview"],
+    do: "This thread's code is on #{instance}. Open the thread there to see its #{what}."
+
+  defp elsewhere(tab, instance) when tab in ["ledger", "context"],
+    do: "The #{String.capitalize(tab)} of this thread is on #{instance}. Open it there."
 
   defp elsewhere(_what, instance), do: not_here(instance)
 
@@ -2235,6 +2277,11 @@ defmodule OnticWeb.ThreadLive.Remote do
         />
         <.thread_sheets thread={@remote.thread} />
         <.turn_index />
+        <.quota_sheet
+          :if={@remote.quota && @remote.quota.warning}
+          quota={@remote.quota}
+          pairs={[]}
+        />
         <SideChatComponents.side_chat_drawer :if={@remote.side} view={@remote.side} />
       </:overlays>
       <div
@@ -2409,6 +2456,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               harness={@remote.thread.runs[:harness]}
               quote_author={@remote.thread.name}
               quote_mark={@remote.thread.mark}
+              quota={@remote.quota && @remote.quota.warning}
               slash
             >
               <:question>
@@ -2502,6 +2550,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold max-desk:basis-full"
         >
           <span id="thread-title" class="truncate">{@remote.thread.name}</span>
+          <.edit_elsewhere :if={@remote.thread.kind == :chat and @remote.thread.record == nil} />
           <.icon_button
             :if={@remote.thread.record}
             id="thread-rename"
@@ -2539,6 +2588,15 @@ defmodule OnticWeb.ThreadLive.Remote do
           >
             {Presence.word(@presence)}
           </span>
+          <.link
+            :if={@remote.thread.record && @remote.thread[:project] && @remote.thread.project.slug}
+            id="thread-project"
+            navigate={Fleet.project_path(@remote.instance, @remote.thread.project.slug)}
+            class="flex min-w-0 items-center gap-1 text-graphite hover:text-ink hover:underline @max-md:hidden max-desk:hidden"
+          >
+            <OnticWeb.Glyphs.kind_glyph kind={:project} class="size-3.5 shrink-0" />
+            <span class="truncate">{@remote.thread.project.name}</span>
+          </.link>
           <span
             :if={@remote.thread.record && @remote.thread.record.archived_at}
             id="thread-archived"
@@ -2846,7 +2904,6 @@ defmodule OnticWeb.ThreadLive.Remote do
     >
       <OnticWeb.Inspector.tabs
         tab="evidence"
-        remote
         close_id="evidence-close"
         close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
       />
@@ -2861,6 +2918,21 @@ defmodule OnticWeb.ThreadLive.Remote do
         <% end %>
       </div>
     </.sheet>
+    """
+  end
+
+  # Edit agent in its place on a thread here, which says where the agent is set up.
+  defp edit_elsewhere(assigns) do
+    ~H"""
+    <.icon_button
+      id="thread-definition"
+      icon="hero-pencil-mini"
+      label="Edit agent"
+      size="xs"
+      class="shrink-0 max-desk:hidden"
+      phx-click="elsewhere"
+      phx-value-what="agent"
+    />
     """
   end
 

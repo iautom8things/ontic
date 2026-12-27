@@ -18,10 +18,6 @@ defmodule OnticWeb.Inspector do
     doc:
       "a detail pushed inside the sheet, %{label, event}: on the phone its Back takes the tabs' place"
 
-  attr :remote, :boolean,
-    default: false,
-    doc: "a thread of another machine, which has no Ledger and no Context here"
-
   def tabs(assigns) do
     # Four tabs (Activity | Ledger | Context | Usage) staying within STYLE.md's
     # 2-5 segmented cap. Activity uses value "evidence" so existing evidence
@@ -72,7 +68,7 @@ defmodule OnticWeb.Inspector do
         value={@selected}
         name="tab"
         on_pick="inspect_tab"
-        options={for o <- tab_options(), !@remote or o.value in ~w(evidence usage), do: o}
+        options={tab_options()}
       />
     </div>
     """
