@@ -59,6 +59,7 @@ defmodule Ontic.Runtime.Session do
 
   alias Ontic.{Holds, Repo, Threads, Turns}
   alias Ontic.Agents.Presence
+  alias Ontic.Evals.Layers.Sent, as: SentLayers
   alias Ontic.Mcpd.{Client, Policy, Poller, SessionTasks}
   alias Ontic.Ontology.Impact
   alias Ontic.Runtime.{Asks, Gate, Inbox, Places, Reaper, Records}
@@ -118,6 +119,7 @@ defmodule Ontic.Runtime.Session do
     ontic_seen?: false,
     stdout_seen?: false,
     setpgid_retried?: false,
+    instructed?: false,
     pre_exec_writes: []
   ]
 
@@ -1374,19 +1376,19 @@ defmodule Ontic.Runtime.Session do
           end
 
         snapshot = if delivery, do: s.truth_snapshot, else: nil
-        {:ok, {data, hstate, pending, snapshot}}
+        {:ok, {data, hstate, pending, snapshot, {prompt.turn_seq, prompt.context}}}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  defp send_encoded_prompt(s, {data, hstate, pending, snapshot}, row, after_commit) do
+  defp send_encoded_prompt(s, {data, hstate, pending, snapshot, sent}, row, after_commit) do
     s = %{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot}
 
     case send_stdin_checked(s, data) do
       {:ok, next} ->
-        next = sync_skills_timer(next)
+        next = next |> sync_skills_timer() |> save_layers(sent)
         run_effects(after_commit, next)
 
       {:error, next} ->
@@ -1396,6 +1398,13 @@ defmodule Ontic.Runtime.Session do
 
         fail_transport(next, row)
     end
+  end
+
+  # What the program was sent goes on record once it has it (ontic.evals.layers_saved).
+  defp save_layers(s, {turn, context}) do
+    instructions = if s.instructed?, do: [], else: SentLayers.instructions(s.launch)
+    SentLayers.save(s.session.id, turn, instructions ++ SentLayers.context(context))
+    %{s | instructed?: true}
   end
 
   defp restore_inbox_row(%Inbox.Row{id: id, text: text}) when is_binary(text) do
@@ -1424,12 +1433,12 @@ defmodule Ontic.Runtime.Session do
 
   defp effect({:harness, {:prompt, original}}, s) do
     case encode_prompt(s, original) do
-      {:ok, {data, hstate, pending, snapshot}} ->
+      {:ok, {data, hstate, pending, snapshot, sent}} ->
         s = %{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot}
 
         case send_stdin_checked(s, data) do
           {:ok, next} ->
-            sync_skills_timer(next)
+            next |> sync_skills_timer() |> save_layers(sent)
 
           {:error, next} ->
             Logger.error("Harness stdin write failed on prompt for session #{s.session.id}")

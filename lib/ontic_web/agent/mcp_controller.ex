@@ -21,6 +21,7 @@ defmodule OnticWeb.Agent.McpController do
   """
   use OnticWeb, :controller
 
+  alias Ontic.Evals.Layers.Sent, as: SentLayers
   alias Ontic.Runtime.Session
   alias Ontic.Tools
   alias Ontic.Tools.Context
@@ -101,7 +102,11 @@ defmodule OnticWeb.Agent.McpController do
   defp handle("tools/list", _params, session) do
     Session.ontic_seen(session.id)
 
-    {:ok, %{"tools" => Tools.list(Context.for_session(session))}}
+    ctx = Context.for_session(session)
+    tools = Tools.list(ctx)
+    SentLayers.save(session.id, ctx.turn, SentLayers.tools(tools))
+
+    {:ok, %{"tools" => tools}}
   end
 
   defp handle("tools/call", %{"name" => name} = params, session) when is_binary(name) do
