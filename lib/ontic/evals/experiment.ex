@@ -11,7 +11,7 @@ defmodule Ontic.Evals.Experiment do
   `rule_on` names the side that holds the tested rule: `:today` when the change leaves it out.
   `always_present` marks a rule that is never left out, so it is tested only with the rule there.
 
-  `status_reason` says why a paused or stopped experiment is so. The program's version and the
+  `:waiting` is one that goes on once the known cases came out right. `status_reason` says why a paused or stopped experiment is so. The program's version and the
   model it reported are fixed by the first trial, and a trial with another one does not count.
   """
   use Ontic, :schema
@@ -28,7 +28,7 @@ defmodule Ontic.Evals.Experiment do
     field :always_present, :boolean, default: false
 
     field :status, Ecto.Enum,
-      values: [:planned, :running, :paused, :done, :stopped],
+      values: [:planned, :waiting, :running, :paused, :done, :stopped],
       default: :planned
 
     field :status_reason, :string

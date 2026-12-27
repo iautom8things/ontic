@@ -122,7 +122,9 @@ defmodule Ontic.Runtime do
   in, and `:council` (`%{id:, topic:, role:, position:}`) for a helper that
   sits on a council (`Ontic.Helpers.council/2`): its row records the seat
   with outcome running, and `:in_line` for a helper that waits for a place
-  (`Ontic.Runtime.Places`): its row is written and no program starts. An archived thread answers `{:error, :archived}`
+  (`Ontic.Runtime.Places`): its row is written and no program starts. An eval takes `:instructions`,
+  `:builtin_tools`, `:context` and `:folder` in place of the version's, the block and its own
+  folder. An archived thread answers `{:error, :archived}`
   and one that is not the agent's `{:error, :no_thread}`, having written
   nothing.
   """
@@ -1316,7 +1318,7 @@ defmodule Ontic.Runtime do
 
   defp launch_session(agent, kind, thread, opts) do
     resume = opts[:resume]
-    version = version(agent, resume)
+    version = agent |> version(resume) |> tried(kind, opts)
     harness = (resume && resume.harness) || opts[:harness] || pick(thread, :harness, version)
     profile = (resume && resume.profile) || opts[:profile] || pick(thread, :profile, version)
 
@@ -1517,6 +1519,12 @@ defmodule Ontic.Runtime do
 
   defp permission(_resume, version), do: version.permission
 
+  # A trial tries a text that is not saved (ontic.evals.trial_runs_once).
+  defp tried(version, :eval, opts),
+    do: struct!(version, Keyword.take(opts, [:instructions, :builtin_tools]))
+
+  defp tried(version, _kind, _opts), do: version
+
   # An eval session runs the PM's definition read-only
   # (ontic.visibility.eval_tools_read_only): the eval tool set, run free
   # with nothing to ask the owner, and no mcpd mount.
@@ -1673,6 +1681,9 @@ defmodule Ontic.Runtime do
 
           plan.resume_id != nil ->
             {changed_context(agent, project, version, plan, bound, now, opts), nil}
+
+          kind == :eval and is_binary(opts[:context]) ->
+            {fn _domain, _now -> {opts[:context], []} end, nil}
 
           true ->
             Context.prepare(
@@ -1870,6 +1881,7 @@ defmodule Ontic.Runtime do
          do: folder
   end
 
+  defp place_folder(:eval, opts), do: opts[:folder]
   defp place_folder(_kind, _opts), do: nil
 
   # A chat in a thread bound to a worktree (ontic.worktrees.thread_binding).

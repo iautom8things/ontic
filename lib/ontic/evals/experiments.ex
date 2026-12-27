@@ -3,61 +3,517 @@ defmodule Ontic.Evals.Experiments do
   The experiments of Ontic Evals (ontic.decision.evals): two sides that differ in one text, run
   in pairs and counted. Project acceptance is `Ontic.Evals` and has no part in this.
 
-  Nothing here starts by itself. `create/1` writes the plan, `estimate/1` says what it takes, and
-  `start/2` runs it. Quota never holds it back.
+  Nothing here starts by itself. `create/1` writes the plan, `estimate/1` says what the next step
+  takes, `start/2` runs the first round and `confirm/2` the second one and the safety tasks.
+  Quota never holds any of them back.
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Evals.{Experiment, Trial, Verdict}
-  alias Ontic.Repo
+  alias Ontic.{Agents, Instances, Repo}
+  alias Ontic.Agents.Agent
+
+  alias Ontic.Evals.{
+    Count,
+    Experiment,
+    Room,
+    Rounds,
+    Side,
+    Sides,
+    Suite,
+    Task,
+    TaskFile,
+    Trial,
+    Verdict
+  }
 
   @typedoc """
-  What an experiment is made from. `today` and `changed` are the two texts, `task_id` a task of
-  a suite. The rest names where it runs.
+  What an experiment is made from. The two texts default to the task's own, and today's then to
+  the agent's. The program, login, model and effort default to the agent's.
   """
   @type plan :: %{
-          required(:title) => String.t(),
           required(:task_id) => Ecto.UUID.t(),
-          required(:main_check) => String.t(),
-          required(:today) => String.t(),
-          required(:changed) => String.t(),
-          required(:harness) => atom(),
-          required(:profile) => String.t(),
-          optional(atom()) => term()
+          required(:agent_id) => Ecto.UUID.t(),
+          optional(:title) => String.t(),
+          optional(:today) => String.t(),
+          optional(:changed) => String.t(),
+          optional(:rule_on) => :today | :changed,
+          optional(:always_present) => boolean(),
+          optional(:harness) => atom(),
+          optional(:profile) => String.t(),
+          optional(:model) => String.t(),
+          optional(:effort) => String.t()
         }
 
-  @typedoc "The most an experiment can take. Minutes and tokens are nil while no earlier run tells."
+  @typedoc """
+  What the next step takes at most. `known_cases` counts the runs of the known cases that go
+  first, and `later` those that `confirm/2` would take. Minutes and tokens cover `runs` and
+  `known_cases`. They are nil while no earlier run tells, and `rough` when only other tasks do.
+  """
   @type estimate :: %{
-          runs: pos_integer(),
-          minutes: number() | nil,
-          tokens: non_neg_integer() | nil
+          runs: non_neg_integer(),
+          known_cases: non_neg_integer(),
+          later: non_neg_integer(),
+          minutes: non_neg_integer() | nil,
+          tokens: non_neg_integer() | nil,
+          rough: boolean()
         }
 
-  @doc "Freezes both texts and writes the plan. Equal texts are refused unless the kind is `:known_same`."
-  @spec create(plan()) ::
-          {:ok, Experiment.t()} | {:error, :same_text | :not_built | Ecto.Changeset.t()}
-  def create(_plan), do: {:error, :not_built}
+  @typedoc """
+  Why nothing starts: layers that differ beside the tested one, or what is missing, of
+  `"fence"`, `"stand_ins"`, `"known_cases"` (the suite has none), `"safety_tasks"` and `"clear_first_round"`.
+  """
+  @type refusal :: {:differs, [String.t()]} | {:needs, [String.t()]} | {:status, atom()}
 
-  @doc "The runs, minutes and tokens an experiment takes at most, for the page to show before a start."
-  @spec estimate(Experiment.t()) :: {:ok, estimate()} | {:error, :not_built}
-  def estimate(_experiment), do: {:error, :not_built}
+  @doc "The suite in `folder` as it is now. The same files give the same suite."
+  @spec suite(Path.t()) :: {:ok, Suite.t()} | {:error, String.t()}
+  def suite(folder) do
+    with {:ok, tasks} <- TaskFile.read_dir(folder) do
+      files = for {name, task} <- tasks, do: {name <> ".md", task, digest(folder, name <> ".md")}
+      digest = files |> Enum.map(fn {path, _, digest} -> [path, digest] end) |> Room.digest()
+      name = Path.basename(folder)
+
+      case Repo.get_by(Suite, name: name, digest: digest) do
+        nil -> {:ok, insert_suite!(name, Path.expand(folder), digest, files)}
+        suite -> {:ok, Repo.preload(suite, :tasks)}
+      end
+    end
+  end
+
+  defp digest(folder, path), do: folder |> Path.join(path) |> File.read!() |> Room.digest()
+
+  defp insert_suite!(name, folder, digest, files) do
+    tasks =
+      for {path, task, digest} <- files,
+          do: %Task{
+            name: task.title,
+            role: task.role,
+            path: path,
+            digest: digest,
+            needs: task.needs
+          }
+
+    Repo.insert!(%Suite{name: name, folder: folder, digest: digest, tasks: tasks})
+  end
 
   @doc """
-  Builds both sides, compares them and starts the first trials. When more than the tested text
-  differs it starts nothing and names the layers.
+  Freezes both texts, the context and the task in files and writes the plan. Equal texts are
+  refused unless the task is the known case for that.
   """
-  @spec start(Experiment.t(), String.t()) ::
+  @spec create(plan()) ::
           {:ok, Experiment.t()}
-          | {:error, {:differs, [String.t()]} | {:needs, [String.t()]} | :not_built}
-  def start(_experiment, _started_by), do: {:error, :not_built}
+          | {:error, :same_text | :no_changed_text | :task_changed | String.t()}
+  def create(plan) do
+    task = Repo.get!(Task, plan.task_id) |> Repo.preload(:suite)
+    agent = Repo.get!(Agent, plan.agent_id)
+    version = Agents.current_version(agent)
 
-  @doc "Ends the running trials and keeps the finished ones."
-  @spec stop(Experiment.t()) :: {:ok, Experiment.t()} | {:error, :not_built}
-  def stop(_experiment), do: {:error, :not_built}
+    with {:ok, file} <- TaskFile.read(Path.join(task.suite.folder, task.path)),
+         :ok <- unchanged(task),
+         today = plan[:today] || file.today || version.instructions || "",
+         {:ok, changed} <- changed(plan[:changed] || file.changed),
+         :ok <- differ(today, changed, task.role, plan[:always_present]) do
+      harness = plan[:harness] || version.harness
+      {:ok, insert!(plan, task, file, agent, version, harness, today, changed)}
+    end
+  end
+
+  # The frozen copy must be the file that the suite was made from.
+  defp unchanged(%{suite: suite} = task),
+    do: if(digest(suite.folder, task.path) == task.digest, do: :ok, else: {:error, :task_changed})
+
+  defp changed(nil), do: {:error, :no_changed_text}
+  defp changed(text), do: {:ok, text}
+
+  defp differ(same, same, role, always?) when role != :known_same and always? != true,
+    do: {:error, :same_text}
+
+  defp differ(_today, _changed, _role, _always?), do: :ok
+
+  defp insert!(plan, task, file, agent, version, harness, today, changed) do
+    profile = plan[:profile] || version.profile
+    context = Sides.context(agent, harness, profile)
+
+    experiment = %Experiment{
+      id: Ecto.UUID.generate(version: 7),
+      kind: if(task.role in [:known_same, :known_planted], do: task.role, else: :change),
+      title: plan[:title] || task.name,
+      task_id: task.id,
+      main_check: elem(file.main_check, 0),
+      rule_on: plan[:rule_on] || :changed,
+      always_present: plan[:always_present] || false,
+      agent_id: agent.id,
+      project_id: agent.project_id,
+      harness: harness,
+      profile: profile,
+      model: plan[:model] || if(harness == version.harness, do: version.model),
+      effort: plan[:effort] || version.effort,
+      machine: Instances.name()
+    }
+
+    dir = Room.experiment_dir(experiment.id)
+    File.mkdir_p!(Path.join(dir, "tasks"))
+    File.write!(Path.join(dir, "context.md"), context)
+
+    for frozen <- [task | Rounds.safety(experiment)],
+        do:
+          File.cp!(
+            Path.join(task.suite.folder, frozen.path),
+            Path.join([dir, "tasks", frozen.id <> ".md"])
+          )
+
+    sides =
+      for {name, text} <- [today: today, changed: changed] do
+        File.write!(Path.join(dir, "#{name}.md"), text)
+        layers = Sides.layers(experiment, text, context)
+
+        %Side{
+          name: name,
+          text_path: "#{name}.md",
+          text_digest: Room.digest(text),
+          launch_digest: Sides.digest(layers),
+          layers: %{
+            "sent" =>
+              for(l <- layers, do: %{"name" => l.name, "digest" => l.digest, "bytes" => l.bytes})
+          }
+        }
+      end
+
+    %{experiment | sides: sides} |> Repo.insert!() |> Repo.preload(:task)
+  end
+
+  @doc "What the next step takes at most, for a page to show before it."
+  @spec estimate(Experiment.t()) :: estimate()
+  def estimate(%Experiment{} = experiment) do
+    experiment = Repo.preload(experiment, [:task, :sides])
+    round = Rounds.current(experiment)
+    runs = if round, do: Rounds.most(experiment, round), else: 0
+    known = if round == :first, do: length(missing_known(experiment)) * most_first(), else: 0
+    later? = round == :first and experiment.kind == :change
+
+    {ms, tokens, rough?} = usual(experiment)
+
+    %{
+      runs: runs,
+      known_cases: known,
+      later: if(later?, do: Rounds.most(experiment, :second), else: 0),
+      minutes: ms && ceil(number(ms) * (runs + known) / at_once() / 60_000),
+      tokens: tokens && round(number(tokens) * (runs + known)),
+      rough: rough?
+    }
+  end
+
+  defp most_first, do: 2 * elem(Count.looks(), 1)
+
+  # What a finished trial of this task took, or else one of any task, on the same program and model.
+  defp usual(experiment) do
+    trials =
+      from t in Trial,
+        join: k in Task,
+        on: k.id == t.task_id,
+        join: e in Experiment,
+        on: e.id == t.experiment_id,
+        where: e.harness == ^experiment.harness and e.model == ^(experiment.model || ""),
+        where: t.ending == :finished,
+        select: {avg(t.duration_ms), avg(t.input_tokens + t.output_tokens)}
+
+    same_task = from [_t, k] in trials, where: k.digest == ^experiment.task.digest
+
+    with {nil, _} <- Repo.one(same_task), {ms, tokens} <- Repo.one(trials) do
+      {ms, tokens, ms != nil}
+    else
+      {ms, tokens} -> {ms, tokens, false}
+    end
+  end
+
+  defp number(%Decimal{} = number), do: Decimal.to_float(number)
+  defp number(number), do: number
+
+  @doc "How many trials run at once: the limit of the queue `evals`."
+  @spec at_once() :: pos_integer()
+  def at_once do
+    case Application.get_env(:ontic, Oban, [])[:queues] do
+      queues when is_list(queues) -> Keyword.get(queues, :evals, 1)
+      _none -> 1
+    end
+  end
+
+  @doc """
+  Runs the first round. Both sides are compared before anything is paid: when more than the
+  tested text differs, nothing starts, and neither does a task that needs what trials do not
+  have yet.
+
+  While a known case has not come out right on this program and model, the suite's known cases
+  run first. The experiment is `:waiting` until then and goes on by itself, or is `:planned`
+  again with the reason when one of them came out wrong.
+  """
+  @spec start(Experiment.t(), String.t()) :: {:ok, Experiment.t()} | {:error, refusal()}
+  def start(%Experiment{} = experiment, started_by) do
+    changes = %{started_by: started_by, started_at: DateTime.utc_now()}
+
+    with {:ok, %{status: :waiting} = waiting} <-
+           go(
+             experiment.id,
+             [:planned],
+             changes,
+             &with(:ok <- alike(&1), do: can_run([&1.task], &1))
+           ),
+         :ok <- start_known(waiting) do
+      {:ok, waiting}
+    end
+  end
+
+  @doc """
+  Runs the second round, fresh on both sides, and then the safety tasks with the changed text.
+  It takes a first round that helps, or one that sees no difference.
+  """
+  @spec confirm(Experiment.t(), String.t()) :: {:ok, Experiment.t()} | {:error, refusal()}
+  def confirm(%Experiment{} = experiment, started_by) do
+    go(experiment.id, [:done], %{started_by: started_by, finished_at: nil}, fn e ->
+      tasks = Rounds.safety(e)
+
+      cond do
+        Rounds.current(e) != :second or not clear?(e) -> {:error, {:needs, ["clear_first_round"]}}
+        length(tasks) < Rounds.safety_tasks() -> {:error, {:needs, ["safety_tasks"]}}
+        true -> with(:ok <- alike(e), do: can_run([e.task | tasks], e))
+      end
+    end)
+  end
+
+  defp clear?(experiment),
+    do:
+      match?([%{verdict: v} | _] when v in [:helps, :no_difference_seen], verdicts(experiment.id))
 
   @doc "Goes on with a paused or stopped experiment. The missing trials run, and none is resumed."
-  @spec continue(Experiment.t()) :: {:ok, Experiment.t()} | {:error, :not_built}
-  def continue(_experiment), do: {:error, :not_built}
+  @spec continue(Experiment.t()) :: {:ok, Experiment.t()} | {:error, refusal()}
+  def continue(%Experiment{} = experiment) do
+    with {:ok, %{status: :waiting} = waiting} <-
+           go(experiment.id, [:paused, :stopped], %{finished_at: nil}, &alike/1),
+         :ok <- start_known(waiting) do
+      {:ok, waiting}
+    end
+  end
+
+  defp go(id, from, changes, check) do
+    locked(id, fn ->
+      experiment = get(id)
+
+      with true <- experiment.status in from || {:error, {:status, experiment.status}},
+           :ok <- check.(experiment),
+           {:ok, status} <- next_status(experiment) do
+        experiment =
+          experiment
+          |> Ecto.Changeset.change(Map.merge(changes, %{status: status, status_reason: nil}))
+          |> Repo.update!()
+
+        if status == :running, do: Rounds.fill(experiment)
+        {:ok, experiment}
+      end
+    end)
+    |> tap(fn result -> with({:ok, e} <- result, do: tell(id, {:status, e.status})) end)
+  end
+
+  defp next_status(experiment) do
+    case missing_known(experiment) do
+      [] ->
+        {:ok, :running}
+
+      kinds ->
+        there = Enum.map(known_tasks(experiment), & &1.role)
+        if kinds -- there == [], do: {:ok, :waiting}, else: {:error, {:needs, ["known_cases"]}}
+    end
+  end
+
+  ## The known cases
+
+  defp known_tasks(%{task: %{suite_id: id}}) do
+    Repo.all(from t in Task, where: t.suite_id == ^id and t.role in [:known_same, :known_planted])
+  end
+
+  # Another experiment may run the same case already. Then this one waits for it too.
+  defp start_known(experiment) do
+    kinds = missing_known(experiment) -- Enum.map(running_known(experiment), & &1.kind)
+
+    tasks =
+      experiment |> known_tasks() |> Enum.uniq_by(& &1.role) |> Enum.filter(&(&1.role in kinds))
+
+    setup = Map.take(experiment, [:agent_id, :harness, :profile, :model, :effort])
+
+    tasks
+    |> Enum.reduce_while(:ok, fn task, :ok ->
+      with {:ok, known} <- create(Map.put(setup, :task_id, task.id)),
+           {:ok, _} <- start(known, experiment.started_by) do
+        {:cont, :ok}
+      else
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        put_back(experiment.id, "A known case could not start.")
+        {:error, if(is_tuple(reason), do: reason, else: {:needs, ["known_cases"]})}
+    end
+  end
+
+  defp running_known(experiment), do: Repo.all(like(experiment, [:running, :paused], true))
+
+  @doc "Goes on with the experiments that waited for the known case `id`, once it is over."
+  @spec known_over(Ecto.UUID.t()) :: :ok
+  def known_over(id) do
+    known = get(id)
+
+    if known.kind != :change and known.status in [:done, :stopped] do
+      for waiting <- Repo.all(like(known, [:waiting], false)), do: after_known(waiting)
+    end
+
+    :ok
+  end
+
+  defp after_known(waiting) do
+    cond do
+      running_known(waiting) != [] -> :ok
+      known_right?(waiting) -> go(waiting.id, [:waiting], %{}, &alike/1)
+      true -> put_back(waiting.id, "A known case did not come out right, so nothing was started.")
+    end
+  end
+
+  defp put_back(id, reason) do
+    from(e in Experiment, where: e.id == ^id and e.status == :waiting)
+    |> Repo.update_all(set: [status: :planned, status_reason: reason])
+
+    tell(id, {:status, :planned})
+  end
+
+  # The experiments, known cases or not, that run where this one does.
+  defp like(experiment, statuses, known?) do
+    from e in Experiment,
+      where: e.harness == ^experiment.harness and e.model == ^(experiment.model || ""),
+      where: e.machine == ^experiment.machine and e.status in ^statuses,
+      where: e.kind != :change == ^known?
+  end
+
+  @doc "Ends the running trials and keeps the finished ones."
+  @spec stop(Experiment.t()) :: {:ok, Experiment.t()} | {:error, refusal()}
+  def stop(%Experiment{id: id}) do
+    case halt(id, "Stopped by hand.") do
+      :stopped -> {:ok, get(id)}
+      other -> {:error, {:status, other}}
+    end
+  end
+
+  @doc "Stops a running experiment with a reason. Answers the status it has then."
+  @spec halt(Ecto.UUID.t(), String.t()) :: atom()
+  def halt(id, reason) do
+    locked(id, fn ->
+      case get(id) do
+        %{status: status} = e when status in [:running, :paused, :waiting] ->
+          Rounds.halt!(e, :stopped, reason)
+
+        %{status: status} ->
+          status
+      end
+    end)
+    |> tap(fn status ->
+      Rounds.end_running(id)
+      tell(id, {:status, status})
+      known_over(id)
+    end)
+  end
+
+  # Both sides again as they would be sent now, so a change since the plan shows too.
+  defp alike(experiment) do
+    dir = Room.experiment_dir(experiment.id)
+    context = File.read!(Path.join(dir, "context.md"))
+
+    [today, changed] =
+      for name <- ["today.md", "changed.md"],
+          do: Sides.layers(experiment, File.read!(Path.join(dir, name)), context)
+
+    sent = Map.new(experiment.sides, &{&1.name, &1.launch_digest})
+
+    cond do
+      (names = Sides.differs(today, changed, experiment.layer)) != [] ->
+        {:error, {:differs, names}}
+
+      sent != %{today: Sides.digest(today), changed: Sides.digest(changed)} ->
+        {:error, {:differs, ["agent"]}}
+
+      true ->
+        :ok
+    end
+  end
+
+  # Without a fence a trial has no shell, and only Claude can start without its own tools.
+  defp can_run(tasks, %{harness: harness}) do
+    needs = Enum.flat_map(tasks, & &1.needs) ++ if(harness == :claude, do: [], else: ["fence"])
+    if needs == [], do: :ok, else: {:error, {:needs, Enum.uniq(needs)}}
+  end
+
+  @doc """
+  Whether the last run of both known cases came out right on this experiment's program, model,
+  machine and, once it is known, version. The planted rule must help. The same text on both
+  sides is right unless it says helps or hurts: a good model passes every run of an easy task,
+  which reads as not tested.
+  """
+  @spec known_right?(Experiment.t()) :: boolean()
+  def known_right?(%Experiment{} = experiment), do: missing_known(experiment) == []
+
+  defp missing_known(%{kind: :change} = experiment) do
+    planted = if came_out(experiment, :known_planted) != :helps, do: [:known_planted], else: []
+
+    same =
+      if came_out(experiment, :known_same) in [nil, :helps, :hurts], do: [:known_same], else: []
+
+    planted ++ same
+  end
+
+  defp missing_known(_known_case), do: []
+
+  defp came_out(experiment, kind) do
+    from(v in Verdict,
+      join: e in Experiment,
+      on: e.id == v.experiment_id,
+      where: e.kind == ^kind and e.harness == ^experiment.harness,
+      where: e.model == ^(experiment.model || "") and e.machine == ^experiment.machine,
+      order_by: [desc: v.inserted_at],
+      limit: 1,
+      select: v.verdict
+    )
+    |> of_version(experiment.program_version)
+    |> Repo.one()
+  end
+
+  defp of_version(query, nil), do: query
+
+  defp of_version(query, version),
+    do: from([_v, e] in query, where: e.program_version == ^version)
+
+  @doc "At boot: gives the trials that the last stop cut off back to their jobs at once."
+  @spec boot() :: :ok
+  def boot do
+    for id <- Repo.all(from t in Trial, where: t.status == :running, select: t.id),
+        do: Ontic.Evals.TrialRunner.perform(id)
+
+    :ok
+  end
+
+  @doc "Runs `fun` in a transaction, one at a time for each experiment."
+  @spec locked(Ecto.UUID.t(), (-> result)) :: result when result: var
+  def locked(id, fun) do
+    :global.trans({{__MODULE__, id}, self()}, fn ->
+      {:ok, result} = Repo.transaction(fun)
+      result
+    end)
+  end
+
+  @doc "Tells everyone who subscribed to an experiment."
+  @spec tell(Ecto.UUID.t(), {:trial, Ecto.UUID.t()} | {:status, atom()}) :: :ok
+  def tell(id, what) do
+    _ = Phoenix.PubSub.broadcast(Ontic.PubSub, topic(id), {:experiment, id, what})
+    :ok
+  end
 
   @doc "The experiments, newest first, with their task and sides. Options: `:question` and `:limit` (default 50)."
   @spec list(keyword()) :: [Experiment.t()]

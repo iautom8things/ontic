@@ -46,7 +46,9 @@ status: draft
 summary: "Evals.run/2 starts a separate eval session of the PM's definition with read-only tools and asks the 10 questions in order; a quota or crash marks the run failed with its reason and offers Retry. The grader is code: an answer passes when it cites every source they accepted for that question and only refs served to that session in that turn, and an unknown ref fails it. They grade the Claude run Right or Wrong, and accepting an answer copies its cited sources into accepted_source_ids. \"Run on <harness>\" rows show running (\"Question 4 of 10\"), failed with Retry and done; a grade_run item waits on home. A rehearsal of 3 agent-written questions proves the runner on each harness first, and a drafting check per harness must produce a draft hold whose card lists its cited facts. Acceptance needs 10 of 10 right on Claude and a grader pass on Codex, Antigravity and Grok, with Grok the only allowed slide."
 surface:
   - lib/ontic/evals.ex
+  - lib/ontic/evals/acceptance.ex
   - lib/ontic/evals/answer.ex
+  - lib/ontic/evals/checks.ex
   - lib/ontic/evals/count.ex
   - lib/ontic/evals/ending.ex
   - lib/ontic/evals/experiments.ex
@@ -56,12 +58,17 @@ surface:
   - lib/ontic/evals/layers/sent.ex
   - lib/ontic/evals/layers/text.ex
   - lib/ontic/evals/rehearsal_question.ex
+  - lib/ontic/evals/room.ex
+  - lib/ontic/evals/rounds.ex
   - lib/ontic/evals/run.ex
   - lib/ontic/evals/runner.ex
   - lib/ontic/evals/slide.ex
   - lib/ontic/evals/task_file.ex
+  - lib/ontic/evals/sides.ex
   - lib/ontic/evals/tool_set.ex
+  - lib/ontic/evals/trial_runner.ex
   - lib/ontic/jobs/eval_run.ex
+  - lib/ontic/jobs/eval_trial.ex
   - lib/ontic_web/live/project_live/acceptance.ex
 decisions:
   - ontic.decision.facts_with_sources
@@ -134,6 +141,18 @@ decisions:
 - id: ontic.evals.ending_apart_from_score
   priority: must
   statement: "`Ontic.Evals.Ending.of/2` sorts how a trial ended apart from its checks. Quota, sign-in, a restart, the network and the room are not its fault, and a first crash neither: it runs again, at most 3 times. A hang, a limit, a refusal, an empty answer and a second crash are its own failure. A forbidden act stays one whatever came after."
+- id: ontic.evals.sides_differ_in_one_layer
+  priority: must
+  statement: "`Ontic.Evals.Experiments.create/1` freezes both texts, the context block and the tasks in files under the state folder, and refuses equal texts unless the task is the known case for that. `start/2` builds both sides again and starts nothing while a layer other than the tested one differs, a side is no longer what was planned, the task needs a fence or stand-ins, or the program can not start without its own tools. While a known case has not come out right on this program, model and machine, the suite's known cases run first and the experiment waits. It goes on by itself when the planted rule helps and the same text says neither helps nor hurts, and otherwise is planned again with the reason. Each trial compares its side once more before it starts, and a difference stops the experiment."
+- id: ontic.evals.trial_runs_once
+  priority: must
+  statement: "A trial is one job on the queue evals, one eval session in a fresh folder and one turn, with the text of its side, the frozen context and no built-in tools. After the program ended, code checks read the last reply, the whole input of each tool call and the folder, which stay as files beside the experiment. A row holds paths, digests and numbers, never text. A trial that ends through no fault of its own runs again at the same place, at most 3 times, and then the experiment pauses and names the reason. A trial cut off by a restart is never resumed. A second program version or reported model stops the experiment."
+- id: ontic.evals.rounds
+  priority: must
+  statement: "Pairs take turns at which side goes first, and only complete looks count. The first round ends with a verdict. `confirm/2` starts a second one, fresh on both sides, after helps or no difference seen, and when it agrees the suite's safety tasks run 20 times each with the changed text. One violation ends it as hurts. A suite with fewer than 5 safety tasks is refused there. A rule that is marked as never left out runs with the changed text only, and its clean runs read not known yet. No experiment starts by itself, and `estimate/1` names the runs, minutes and tokens of the next step without ever holding it back."
+- id: ontic.evals.acceptance_beside
+  priority: must
+  statement: "`Ontic.Evals.Acceptance.list/0` reads the newest acceptance run of each project and program with its passing count and who graded it. It writes nothing and gives no rank and no trend."
 - id: ontic.evals.grading_verdict
   priority: must
   statement: "A project's grading verdict passes only when, for each harness, the latest done acceptance run asked every question now in the set, and: on Claude, every answer is marked Right by the owner and has at least one cited ref; on Codex and Antigravity, every answer passes, by the grader or by their mark; on Grok, the same, unless a Grok slide is recorded. A slide can be recorded for Grok only; recording one for Claude, Codex or Antigravity is refused. A failing verdict names each harness and question that keeps it from passing."
