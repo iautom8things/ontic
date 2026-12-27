@@ -30,7 +30,8 @@ defmodule Ontic.Memory do
           why: String.t() | nil,
           who: String.t(),
           at: DateTime.t(),
-          from: String.t() | nil
+          from: String.t() | nil,
+          confirmed?: boolean()
         }
 
   @doc "What a sentence can be."
@@ -370,7 +371,8 @@ defmodule Ontic.Memory do
         why: fact.qualifiers["note"],
         who: who(fact, authors[fact.id]),
         at: at(fact),
-        from: Enum.find_value(from, & &1.words)
+        from: Enum.find_value(from, & &1.words),
+        confirmed?: fact.review in [:confirmed, :corrected]
       }
     end
   end

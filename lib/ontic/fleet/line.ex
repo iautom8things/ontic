@@ -19,10 +19,11 @@ defmodule Ontic.Fleet.Line do
   require Logger
 
   alias Ontic.Instances
+  alias Ontic.Memory.Linked
   alias Ontic.Tools.{Conversations, Status}
 
   @registry Ontic.Runtime.Registry
-  @kinds ~w(threads session)
+  @kinds ~w(threads session recall)
   @max_question 16 * 1024
   @max_answer 512 * 1024
 
@@ -37,6 +38,7 @@ defmodule Ontic.Fleet.Line do
   @spec question(:get | :post, String.t(), map()) :: {kind(), map()} | nil
   def question(:get, "/threads", params), do: {"threads", params}
   def question(:get, "/sessions/" <> id, _params), do: {"session", %{"id" => URI.decode(id)}}
+  def question(:get, "/recall", params), do: {"recall", params}
   def question(_method, _path, _params), do: nil
 
   ## The machine that asks
@@ -189,6 +191,8 @@ defmodule Ontic.Fleet.Line do
 
   defp read("session", _peer, domain, %{"id" => id}) when is_binary(id),
     do: Conversations.read_session(id, domain == :work)
+
+  defp read("recall", peer, domain, params), do: {:ok, Linked.answer(peer, domain, params)}
 
   defp read(_kind, peer, _domain, _params),
     do: {:error, "#{Instances.name()} could not read the question of #{peer}."}

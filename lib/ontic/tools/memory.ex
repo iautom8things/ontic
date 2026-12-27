@@ -10,6 +10,7 @@ defmodule Ontic.Tools.Memory do
   import Ontic.Tools.Schema
 
   alias Ontic.{Memory, Ontology, Projects}
+  alias Ontic.Memory.Linked
   alias Ontic.Ontology.Fact
   alias Ontic.Tools.Context
 
@@ -88,13 +89,31 @@ defmodule Ontic.Tools.Memory do
 
     with {:ok, question} <- required(args, "question"),
          {:ok, project} <- project(ctx, optional(args, "project")) do
-      {_fit, lines} =
-        answer =
+      search = fn ->
         Memory.recall(question, as: Context.read_scope(ctx), project: project, limit: limit)
+      end
+
+      {{_fit, lines} = answer, linked, missing} = beside(search, project, question, ctx)
+      note = [note(answer, linked), missing] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
 
       said = %{sentences: Enum.map(lines, &Memory.text/1)}
-      {:ok, if(note = Memory.note(answer), do: Map.put(said, :note, note), else: said)}
+      said = if note == "", do: said, else: Map.put(said, :note, note)
+      {:ok, if(linked == [], do: said, else: Map.put(said, :linked_machines, linked))}
     end
+  end
+
+  # "Nothing is remembered" would be false beside what a linked machine has to say.
+  defp note({:near, _lines}, [_ | _]),
+    do: "Nothing on this machine fits this question. What linked machines remember does."
+
+  defp note(answer, _linked), do: Memory.note(answer)
+
+  # An eval is answered from this machine alone, so that it can be repeated.
+  defp beside(search, _project, _question, %{session: %{kind: :eval}}), do: {search.(), [], nil}
+
+  defp beside(search, project, question, ctx) do
+    from = %{agent: ctx.agent.slug || ctx.agent.id, session_id: ctx.session.id}
+    Linked.beside(search, project, question, elem(ctx.scope, 1), from)
   end
 
   defp lines(facts, ctx) do
