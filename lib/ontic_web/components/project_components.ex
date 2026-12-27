@@ -800,8 +800,9 @@ defmodule OnticWeb.ProjectComponents do
   end
 
   @doc """
-  The leads that linked machines have for the project, each with a button to its chat, and
-  which thread to pick when none leads here yet.
+  The leads that linked machines have for the project, each with a button to its chat,
+  which thread to pick when none leads here yet, and a row for each linked machine that can
+  set the project up or says why not.
   """
   attr :others, :list,
     default: [],
@@ -810,6 +811,8 @@ defmodule OnticWeb.ProjectComponents do
   attr :pick?, :boolean,
     default: false,
     doc: "whether no conversation leads here yet: the plain chat agent has none of its own"
+
+  attr :places, :list, default: [], doc: "from `OnticWeb.ProjectLive.SetUp.rows/3`"
 
   def lead_place(assigns) do
     ~H"""
@@ -835,6 +838,31 @@ defmodule OnticWeb.ProjectComponents do
         Open chat on {lead.instance}
       </.button>
     </section>
+    <ul
+      :if={@places != []}
+      id="project-places"
+      class="mb-4 grid gap-2 text-body-sm text-graphite"
+    >
+      <li
+        :for={place <- @places}
+        id={"project-place-" <> place.instance}
+        class="flex flex-wrap items-center gap-x-3 gap-y-2"
+      >
+        <p class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
+          {place.say}
+        </p>
+        <.button
+          :if={place.button?}
+          id={"set-up-" <> place.instance}
+          size="sm"
+          phx-click="set-up-project"
+          phx-value-instance={place.instance}
+          disabled={place.busy?}
+        >
+          Set up on {place.instance}
+        </.button>
+      </li>
+    </ul>
     """
   end
 

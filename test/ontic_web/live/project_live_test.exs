@@ -97,7 +97,96 @@ defmodule OnticWeb.ProjectLiveTest do
     refute has_element?(view, "#project-thread-#{thread.id}")
   end
 
+  @tag spec: "ontic.web.project.req.set_up_there"
+  test "one click sets the project up on a linked machine, and a second one is safe",
+       %{conn: conn} do
+    project = place_project!()
+    linked!("cedar")
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+
+    assert_receive {:asked, peer, "GET", %{"slug" => slug, "domain" => "work"}}
+    assert slug == project.slug
+    refute has_element?(view, "#project-places button")
+    send(peer, {:answer, %{state: :can}})
+    render_async(view)
+    assert has_element?(view, "#project-place-cedar", "cedar does not have this project yet.")
+
+    view |> element("#set-up-cedar", "Set up on cedar") |> render_click()
+    assert_receive {:asked, peer, "POST", %{"slug" => ^slug}}
+    assert has_element?(view, "#set-up-cedar[disabled]")
+    render_click(view, "set-up-project", %{"instance" => "cedar"})
+    render_click(view, "set-up-project", %{"instance" => "elsewhere"})
+    refute_receive {:asked, _, _, _}, 50
+    send(peer, :time_out)
+    render_async(view)
+    assert has_element?(view, "#project-place-cedar", "A second click is safe.")
+
+    view |> element("#set-up-cedar:not([disabled])") |> render_click()
+    assert_receive {:asked, peer, "POST", _}
+    there = %{slug: slug, name: project.name, lead: %{slug: "cedar-pm", name: "Cedar PM"}}
+    send(peer, {:answer, %{project: there, note: "Its repository has no ticket board on cedar."}})
+    render_async(view)
+
+    assert has_element?(view, "#lead-place", "cedar has a lead for this project too.")
+    assert has_element?(view, "#lead-place a[href='/instances/cedar/chat/cedar-pm']")
+    assert has_element?(view, "#project-place-cedar", "no ticket board on cedar.")
+    refute has_element?(view, "#set-up-cedar")
+
+    # A fleet change redraws from what is known, and a machine out of reach has no row.
+    send(view.pid, :fleet_refreshed)
+    render(view)
+    refute_receive {:asked, _, _, _}, 50
+    Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: Ontic.FleetStub.snapshot()})
+    send(view.pid, :fleet_refreshed)
+    refute has_element?(view, "#project-places")
+    refute has_element?(view, "#lead-place")
+  end
+
+  @tag spec: "ontic.web.project.req.set_up_there"
+  test "a linked machine that cannot take the project says why in one line", %{conn: conn} do
+    project = place_project!()
+    linked!("cedar")
+    why = "cedar has no checkout of owner/tree for work projects."
+
+    for {answer, line} <- [
+          {{:answer, %{state: :cannot, why: why}}, why},
+          {:unknown, "Update Ontic on cedar to set up projects there."}
+        ] do
+      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+      assert_receive {:asked, peer, "GET", _}
+      send(peer, answer)
+      render_async(view)
+      assert has_element?(view, "#project-place-cedar", line)
+      refute has_element?(view, "#set-up-cedar")
+    end
+  end
+
   ## Fixtures
+
+  defp place_project! do
+    u = System.unique_integer([:positive])
+    {:ok, project} = Projects.create(:owner, %{name: "Tree #{u}", domain: :work})
+    project
+  end
+
+  # A linked machine that asks the test for each answer about projects.
+  defp linked!(name) do
+    test = self()
+    Ontic.FleetStub.use_stub!()
+
+    Ontic.FleetStub.online!(name, Ontic.FleetStub.snapshot(), fn conn ->
+      "/peer/v1/operator/projects" = conn.request_path
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      asked = if body == "", do: URI.decode_query(conn.query_string), else: Jason.decode!(body)
+      send(test, {:asked, self(), conn.method, asked})
+
+      receive do
+        {:answer, answer} -> Req.Test.json(conn, answer)
+        :time_out -> Req.Test.transport_error(conn, :timeout)
+        :unknown -> Plug.Conn.send_resp(conn, 404, "")
+      end
+    end)
+  end
 
   defp seeded(_ctx) do
     Ontology.Seeds.run!()

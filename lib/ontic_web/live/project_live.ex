@@ -68,7 +68,7 @@ defmodule OnticWeb.ProjectLive do
   alias Ontic.Workers.Tickets
   alias OnticWeb.{FactComponents, Glyphs, WorkerComponents}
   alias OnticWeb.Components.FactAuthorSheet
-  alias OnticWeb.ProjectLive.{Facts, Form, Truth}
+  alias OnticWeb.ProjectLive.{Facts, Form, SetUp, Truth}
   alias OnticWeb.ProjectLive.Backfill, as: BackfillTab
   alias OnticWeb.ProjectLive.Handover, as: HandoverTab
   alias OnticWeb.ThreadLive.Thread, as: ThreadView
@@ -97,6 +97,8 @@ defmodule OnticWeb.ProjectLive do
         archive_toast: nil,
         peer_leads: [],
         peer_threads: [],
+        set_up_places: %{},
+        set_up_online: [],
         lead_chat: nil
       )
 
@@ -576,6 +578,7 @@ defmodule OnticWeb.ProjectLive do
       peer_leads: peers.leads,
       peer_threads: OnticWeb.Rail.peer_rows(peers.threads, [], :all)
     )
+    |> SetUp.ask(project)
   end
 
   # The project page says which thread to pick when none leads yet.
@@ -1718,6 +1721,13 @@ defmodule OnticWeb.ProjectLive do
   end
 
   def handle_event("remote-new-thread", _params, socket), do: {:noreply, socket}
+
+  def handle_event(
+        "set-up-project",
+        %{"instance" => instance},
+        %{assigns: %{live_action: :show}} = socket
+      ),
+      do: {:noreply, SetUp.run(socket, instance)}
 
   ## The list's filters and repos
 
@@ -2876,6 +2886,10 @@ defmodule OnticWeb.ProjectLive do
   def handle_async(:remote_project, {:exit, reason}, socket),
     do: {:noreply, put_remote(socket, {:error, reason})}
 
+  def handle_async({kind, _instance} = key, result, socket)
+      when kind in [:project_offer, :set_up_project],
+      do: {:noreply, SetUp.answered(socket, key, result)}
+
   def handle_async(:remote_new_thread, {:ok, {:ok, path}}, socket),
     do: {:noreply, push_navigate(socket, to: path)}
 
@@ -3055,8 +3069,11 @@ defmodule OnticWeb.ProjectLive do
   def handle_info(:fleet_refreshed, %{assigns: %{live_action: :index}} = socket),
     do: {:noreply, assign(socket, peer_projects: Remote.projects())}
 
-  def handle_info(:fleet_refreshed, %{assigns: %{project: %Project{} = project}} = socket),
-    do: {:noreply, put_peers(socket, project)}
+  def handle_info(
+        :fleet_refreshed,
+        %{assigns: %{live_action: :show, project: project}} = socket
+      ),
+      do: {:noreply, put_peers(socket, project)}
 
   def handle_info(:fleet_refreshed, %{assigns: %{live_action: :remote}} = socket),
     do: {:noreply, put_remote(socket, socket.assigns.remote)}
@@ -4174,7 +4191,8 @@ defmodule OnticWeb.ProjectLive do
         </.project_head>
         <.lead_place
           :if={is_nil(@project.archived_at)}
-          others={@peer_leads}
+          others={@peer_leads ++ SetUp.leads(@set_up_places, @set_up_online, @peer_leads)}
+          places={SetUp.rows(@set_up_places, @set_up_online, @peer_leads)}
           pick?={@lead != nil and @lead_chat == nil}
         />
         <.upload_list upload={@uploads.transcript} />
