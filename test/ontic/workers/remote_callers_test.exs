@@ -219,6 +219,24 @@ defmodule Ontic.Workers.RemoteCallersTest do
   defp runs(ref),
     do: Repo.aggregate(from(s in Session, where: s.ticket_ref == ^ref), :count)
 
+  @tag spec: "ontic.workers.admission"
+  test "a start that names no machine gets a word, and a machine without personal hears why" do
+    entry = %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => ["work"]}
+    path = Ontic.Instances.peers_path()
+    File.write!(path, Jason.encode!([Map.put(entry, "spillover_here", true)]))
+    File.chmod!(path, 0o600)
+
+    ticket = %{"ticket_ref" => "bw-9k1", "place" => "auto"}
+    assert %{"error" => _} = start(%{ticket | "place" => "anywhere"}, 422)
+    assert %{"admission" => "ineligible"} = start(%{ticket | "ticket_ref" => "bw-none"})
+    assert %{"admission" => "accepted"} = start(ticket)
+    assert eventually(fn -> worker!("bw-9k1").status == :started end)
+
+    path = "/peer/v1/agent/workers/status"
+    assert %{"error" => why} = call("personal-key", :get, path) |> json_response(422)
+    assert why =~ "does not let annex see anything personal."
+  end
+
   @tag spec: "ontic.workers.start_once"
   test "the same start twice is one worker, also when both come at once or it was stopped", %{
     t: t

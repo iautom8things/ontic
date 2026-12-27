@@ -14,7 +14,8 @@ defmodule OnticWeb.Peer.PeerAuth do
   cookie get 401; a key whose scope the route does not take gets 403.
   A machine this one calls but that never calls back
   (`Ontic.Instances.may_call_here?/1`) gets the wrong key's 401 for every
-  scope, even with the right key. Every key file is read on each request, so a
+  scope, even with the right key. The personal agent key of a machine that is listed
+  without personal gets 422 in words. Every key file is read on each request, so a
   rotated key works at once.
 
   A quiet boot (`Ontic.Application.quiet?/0`) answers 503 to every request, so
@@ -43,17 +44,34 @@ defmodule OnticWeb.Peer.PeerAuth do
     with {:ok, name} <- peer_name(conn),
          {:ok, presented} <- bearer(conn),
          {:ok, scope} <- scope(name, presented) do
-      if scope in allow do
-        conn
-        |> assign(:peer_name, name)
-        |> assign(:peer_scope, scope)
-        |> assign(:peer_domains, domains(name))
-      else
-        refuse(conn, 403, "this key may not read #{conn.request_path}")
+      domains = domains(name)
+
+      cond do
+        scope not in allow ->
+          refuse(conn, 403, "this key may not read #{conn.request_path}")
+
+        unticked?(scope, domains) ->
+          refuse(conn, 422, unticked(name))
+
+        true ->
+          conn
+          |> assign(:peer_name, name)
+          |> assign(:peer_scope, scope)
+          |> assign(:peer_domains, domains)
       end
     else
       {:error, reason} -> refuse(conn, 401, reason)
     end
+  end
+
+  # A machine peers.json does not list has no domains and passes.
+  defp unticked?(:agent_personal, [_ | _] = domains), do: :personal not in domains
+  defp unticked?(_scope, _domains), do: false
+
+  defp unticked(name) do
+    here = Ontic.Instances.name()
+
+    "#{here} does not let #{name} see anything personal. The owner can tick it in #{here}'s link to #{name}."
   end
 
   defp peer_name(conn) do

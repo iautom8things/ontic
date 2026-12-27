@@ -17,6 +17,9 @@ defmodule OnticWeb.Peer.AgentController do
       personal board or repo (`Ontic.Bw.scope/1`). `start_id` is the caller's own id
       for this start: the same one again answers its worker in any state and starts
       nothing (ontic.workers.start_once), and `start` says whether that run is current.
+      `place` ("auto" or "spread") says that nobody named this machine. Then
+      `admission` in the answer is accepted, existing, busy or ineligible, with a
+      `message`, and `work` "light" needs only a free place (ontic.workers.admission).
     * `GET /peer/v1/agent/workers/status` - every worker, or `ticket_ref`'s;
       a work key sees work workers only. With `start_id` it answers what became of
       that start: `start` is current, replaced or unknown.
@@ -56,16 +59,25 @@ defmodule OnticWeb.Peer.AgentController do
   alias Ontic.ThreadGroups.Open
   alias Ontic.Tools.Conversations
   alias Ontic.Workers
+  alias Ontic.Workers.Admission
 
   @run ~w(harness model profile account target board)
   @brief ~w(repo project title name)
   @label ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
 
   def start(conn, params) do
+    place = text(params["place"])
+
+    if place in [nil | Admission.places()],
+      do: start(conn, params, place),
+      else: reply(conn, {:error, "This Ontic does not know the place #{place}."})
+  end
+
+  defp start(conn, params, place) do
     caller = Workers.remote_caller(actor(conn))
 
     run = for key <- @run, do: {String.to_existing_atom(key), text(params[key])}
-    run = [{:start_id, start_id(params)} | run]
+    run = [start_id: start_id(params), place: place, work: text(params["work"])] ++ run
 
     case {params["mode"], text(params["ticket_ref"]), text(params["prompt"])} do
       {mode, ref, nil} when mode in [nil, "ticket"] and is_binary(ref) ->
@@ -223,10 +235,12 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   def open_thread(conn, params) do
-    with [session] when byte_size(session) == 36 <- get_req_header(conn, "x-ontic-session"),
+    with :ok <- Admission.allowed(actor(conn), nil),
+         [session] when byte_size(session) == 36 <- get_req_header(conn, "x-ontic-session"),
          {:ok, id} <- Ecto.UUID.cast(session) do
       open_thread(conn, params, id)
     else
+      {:error, _why} = refused -> reply(conn, refused)
       _ -> reply(conn, {:error, "A valid sender session ID is required."})
     end
   end

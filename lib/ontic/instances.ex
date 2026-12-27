@@ -146,7 +146,9 @@ defmodule Ontic.Instances do
           ssh_key_path: String.t() | nil,
           allowed_domains: [:work | :personal],
           enabled: boolean(),
-          may_call_here: boolean()
+          may_call_here: boolean(),
+          may_start_here: boolean(),
+          spillover_here: boolean()
         }
 
   @doc "Where the peer list lives: peers.json in the config directory."
@@ -157,8 +159,10 @@ defmodule Ontic.Instances do
   Reads the peer list at `path`: a JSON array of objects with `name`,
   `ssh_target` (none needed when `enabled` is false), `remote_port` (default
   4849), `ssh_key_path`,
-  `allowed_domains` (work, personal or both), `enabled` (default true) and
-  `may_call_here` (default true, `may_call_here?/1`). A missing file is no
+  `allowed_domains` (work, personal or both), `enabled` (default true),
+  `may_call_here` (default true, `may_call_here?/1`), `may_start_here` (as
+  `may_call_here` when missing, `may_start_here?/1`) and `spillover_here` (default false,
+  `spillover_here?/1`). A missing file is no
   peers. An entry with a bad field, a name that repeats, or this machine's
   name is refused with the reason, and the rest still load. A file other
   users can read loads with a warning.
@@ -228,7 +232,10 @@ defmodule Ontic.Instances do
          {:ok, domains} <- allowed_domains(entry["allowed_domains"]),
          {:ok, enabled} <- flag("enabled", Map.get(entry, "enabled", true)),
          {:ok, target} <- ssh_target(entry["ssh_target"], enabled),
-         {:ok, may_call_here} <- flag("may_call_here", Map.get(entry, "may_call_here", true)) do
+         {:ok, may_call_here} <- flag("may_call_here", Map.get(entry, "may_call_here", true)),
+         {:ok, may_start_here} <-
+           flag("may_start_here", Map.get(entry, "may_start_here", may_call_here)),
+         {:ok, spillover_here} <- flag("spillover_here", Map.get(entry, "spillover_here", false)) do
       {:ok,
        %{
          name: name,
@@ -237,7 +244,9 @@ defmodule Ontic.Instances do
          ssh_key_path: key_path,
          allowed_domains: domains,
          enabled: enabled,
-         may_call_here: may_call_here
+         may_call_here: may_call_here,
+         may_start_here: may_start_here,
+         spillover_here: spillover_here
        }}
     end
   end
@@ -300,12 +309,29 @@ defmodule Ontic.Instances do
   in the part it could not read.
   """
   @spec may_call_here?(String.t()) :: boolean()
-  def may_call_here?(name) do
+  def may_call_here?(name), do: allows?(name, :may_call_here, true)
+
+  @doc """
+  Whether an agent on the machine `name` may start work here by naming this
+  machine. False when its entry says `"may_start_here": false`: it may still
+  write to agents here. Otherwise as `may_call_here?/1`.
+  """
+  @spec may_start_here?(String.t()) :: boolean()
+  def may_start_here?(name), do: allows?(name, :may_start_here, true)
+
+  @doc """
+  Whether work from the machine `name` may come here by itself. Only an entry
+  that says `"spillover_here": true` lets it (ontic.decision.where_work_starts).
+  """
+  @spec spillover_here?(String.t()) :: boolean()
+  def spillover_here?(name), do: allows?(name, :spillover_here, false)
+
+  defp allows?(name, field, unlisted) do
     case read_peers() do
       {:ok, %{peers: peers, refused: refused}} ->
         case Enum.find(peers, &(&1.name == name)) do
-          %{may_call_here: allowed?} -> allowed?
-          nil -> not List.keymember?(refused, name, 0)
+          nil -> unlisted and not List.keymember?(refused, name, 0)
+          peer -> Map.fetch!(peer, field)
         end
 
       {:error, _why} ->
