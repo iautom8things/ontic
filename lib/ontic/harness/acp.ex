@@ -505,7 +505,8 @@ defmodule Ontic.Harness.ACP do
 
   defp on_response("session/prompt", _info, %{"result" => result}, state) do
     {closing, state} = close_message(state)
-    usage = if state.tokens?, do: [], else: [{:usage, tokens(result["usage"])}]
+    counted = if state.tokens?, do: %{}, else: tokens(result["usage"])
+    usage = [usage(counted, result["usage"]["modelUsage"], state)]
     stop = if state.cancelling, do: :cancelled, else: stop(result["stopReason"])
     {jobs, state} = end_jobs(state, stop)
 
@@ -851,8 +852,8 @@ defmodule Ontic.Harness.ACP do
 
   defp update("usage_update", update, state) do
     case tokens(update) do
-      usage when map_size(usage) == 0 -> {[{:usage, usage}], [], state}
-      usage -> {[{:usage, usage}], [], %{state | tokens?: true}}
+      usage when map_size(usage) == 0 -> {[usage(usage, nil, state)], [], state}
+      usage -> {[usage(usage, nil, state)], [], %{state | tokens?: true}}
     end
   end
 
@@ -1599,6 +1600,15 @@ defmodule Ontic.Harness.ACP do
   defp message(error), do: inspect(error)
 
   defp label(state), do: Ontic.Harness.label(state.harness)
+
+  # `used` is a result's usage per model, which Grok alone reports. Without
+  # it the model is the one Ontic asked for, unconfirmed.
+  defp usage(tokens, used, state) do
+    {:usage,
+     tokens
+     |> Map.merge(Event.answered_by(used, state.model))
+     |> Map.put(:binary_version, state.info["version"])}
+  end
 
   @doc "An ACP usage object's token counts as a `usage` event reads them."
   @spec tokens(map() | nil) :: map()

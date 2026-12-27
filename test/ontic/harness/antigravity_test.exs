@@ -17,7 +17,7 @@ defmodule Ontic.Harness.AntigravityTest do
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.{Gate, Launch}
   alias Ontic.Runtime.Gate.Rows
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
 
   @endpoint OnticWeb.Endpoint
 
@@ -493,6 +493,15 @@ defmodule Ontic.Harness.AntigravityTest do
 
     assert %Session{end_reason: :quota, reset_at: ~U[2026-12-08 06:03:59.000000Z]} =
              Repo.get!(Session, id)
+
+    assert eventually(fn -> Repo.get_by!(Turn, session_id: id, seq: 1).ended_at end)
+
+    # agy never names the model that answered, so the one asked for is kept.
+    asked = Repo.get!(Session, id).model
+    assert is_binary(asked)
+
+    assert %{"input" => 1_200, "model" => ^asked, "model_confirmed" => false} =
+             Repo.get_by!(Turn, session_id: id, seq: 1).usage
   end
 
   @tag spec: "ontic.harness.acp.req.resume_or_load"

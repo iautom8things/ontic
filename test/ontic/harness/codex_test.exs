@@ -1109,7 +1109,59 @@ defmodule Ontic.Harness.CodexTest do
              Repo.get!(Session, id).usage
 
     refute Map.has_key?(two.usage, "cost_usd")
+
+    assert %{"model" => "gpt-5.6-luna", "model_confirmed" => true, "binary_version" => "0.173.0"} =
+             two.usage
+
+    refute Map.has_key?(two.usage, "models")
+    refute Map.has_key?(Repo.get!(Session, id).usage, "model")
   end
+
+  @tag spec: "ontic.runtime.session.req.turn_model"
+  test "a turn Codex moves to another model, and a thread switched between turns, keep the names that answered" do
+    thread = "thr_01"
+
+    # Codex names the new model just before it counts the turn's tokens.
+    {records, _turn} =
+      Enum.flat_map_reduce(records("usage_two_turns.jsonl"), 0, fn
+        %{"msg" => %{"method" => "thread/tokenUsage/updated", "params" => params}} = record, 0 ->
+          rerouted = %{
+            "threadId" => thread,
+            "turnId" => params["turnId"],
+            "fromModel" => "gpt-5.6-luna",
+            "toModel" => "gpt-5.6-terra",
+            "reason" => "highRiskCyberActivity"
+          }
+
+          {[record, notice("model/rerouted", rerouted), record], 1}
+
+        %{"msg" => %{"method" => "turn/completed"}} = record, 1 ->
+          settings = %{"threadId" => thread, "threadSettings" => %{"model" => "gpt-5.6-sol"}}
+          {[record, notice("thread/settings/updated", settings)], 2}
+
+        record, seen ->
+          {[record], seen}
+      end)
+
+    fake_codex!(script!(records))
+    id = start!(agent!())
+    say!(id, "m-1", "What's open?")
+    await_event(id, {:turn_done, _})
+    say!(id, "m-2", "And ONT-14?")
+    await_event(id, {:turn_done, _})
+    assert eventually(fn -> Repo.get_by!(Turn, session_id: id, seq: 2).ended_at end)
+
+    [one, two] = Repo.all(from t in Turn, where: t.session_id == ^id, order_by: t.seq)
+
+    assert %{"model" => "gpt-5.6-terra", "models" => ["gpt-5.6-luna", "gpt-5.6-terra"]} =
+             one.usage
+
+    assert %{"model" => "gpt-5.6-sol", "model_confirmed" => true} = two.usage
+    refute Map.has_key?(two.usage, "models")
+  end
+
+  defp notice(method, params),
+    do: %{"dir" => "in", "msg" => %{"method" => method, "params" => params}}
 
   @tag spec: "ontic.harness.codex.quota_and_login"
   @tag spec: "ontic.harness.codex.scenario.quota_reset_in_error"

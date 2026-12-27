@@ -125,7 +125,7 @@ defmodule Ontic.Harness.Claude do
   require Logger
 
   alias Ontic.Mcpd.Keys
-  alias Ontic.Harness.Command
+  alias Ontic.Harness.{Command, Event}
   alias Ontic.Harness.History.Claude, as: History
   alias Ontic.Harness.Workflow
   alias Ontic.Runtime.Launch
@@ -273,6 +273,8 @@ defmodule Ontic.Harness.Claude do
       hidden_tools: MapSet.new(),
       error: nil,
       cost: 0.0,
+      model: nil,
+      version: nil,
       next: 1,
       asks: %{},
       servers: %{},
@@ -448,7 +450,9 @@ defmodule Ontic.Harness.Claude do
       | foreign: state.foreign ++ new_foreign,
         checked?: true,
         in_turn?: true,
-        replayed?: false
+        replayed?: false,
+        model: msg["model"],
+        version: msg["claude_code_version"]
     }
 
     # Claude sends system/init at the start of every turn; the session
@@ -1538,8 +1542,12 @@ defmodule Ontic.Harness.Claude do
       output: u["output_tokens"],
       cache_read: u["cache_read_input_tokens"],
       cache_write: u["cache_creation_input_tokens"],
-      cost_usd: cost
+      cost_usd: cost,
+      binary_version: state.version
     }
+
+    models = Event.answered_by(msg["model_usage_since_last_result"], state.model)
+    usage = Map.merge(usage, models)
 
     {{:usage, usage}, %{state | cost: if(is_number(total), do: total, else: state.cost)}}
   end

@@ -207,7 +207,8 @@ class Grok:
 
     def end(self, stop):
         usage = {"inputTokens": 22255, "outputTokens": 114, "totalTokens": 22369,
-                 "cachedReadTokens": 22144, "cacheCreationTokens": 0, "reasoningTokens": 52}
+                 "cachedReadTokens": 22144, "cacheCreationTokens": 0, "reasoningTokens": 52,
+                 "modelUsage": {"grok-4.5-build": {"inputTokens": 22255, "outputTokens": 114}}}
         self.update({"sessionUpdate": "turn_completed", "stop_reason": stop, "usage": usage},
                     method="_x.ai/session/update")
         out({"jsonrpc": "2.0", "id": self.prompt, "result": {

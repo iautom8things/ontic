@@ -29,13 +29,17 @@ defmodule Ontic.Usage.SummaryTest do
       "cache_write" => 50,
       "output" => 20,
       "cost_usd" => 0.5,
-      "context_used" => -5_000
+      "context_used" => -5_000,
+      "model" => "claude-opus-5-5",
+      "models" => ["claude-opus-5-5", "claude-haiku-5-5"],
+      "model_confirmed" => true,
+      "binary_version" => "2.1.358"
     })
 
     turn!(claude, 2, hours(48), %{"input" => 10, "output" => 5, "cost_usd" => 0.25})
     turn!(claude, 3, hours(24 * 10), %{"input" => 7})
     turn!(codex, 1, hours(3), %{"input" => 200, "cache_read" => 70, "output" => 30})
-    turn!(agy, 1, hours(4), %{})
+    turn!(agy, 1, hours(4), %{"model" => "gemini-4-neon", "model_confirmed" => false})
 
     session!(pm, :claude, "personal", :personal,
       end_reason: :quota,

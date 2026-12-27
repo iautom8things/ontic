@@ -13,7 +13,7 @@ defmodule Ontic.Harness.GrokTest do
   alias Ontic.Harness.{ACP, Grok}
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.Launch
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
 
   @fixtures Path.expand("../../fixtures/grok", __DIR__)
   @fake Path.join(@fixtures, "bin/grok")
@@ -418,6 +418,12 @@ defmodule Ontic.Harness.GrokTest do
 
     assert [%{input: 22_255, output: 114, cache_read: 22_144, thinking: 52}] =
              for({:usage, u} <- events, do: u)
+
+    assert eventually(fn -> Repo.get_by!(Turn, session_id: id, seq: 1).ended_at end)
+
+    # Grok was asked for grok-4.5-low and names the build that answered.
+    assert %{"model" => "grok-4.5-build", "model_confirmed" => true} =
+             Repo.get_by!(Turn, session_id: id, seq: 1).usage
 
     events = turn!(id, "m-2", "!usage 1200 340\n!quota")
     assert [%{input: 1_200, output: 340}] = for({:usage, u} <- events, map_size(u) > 0, do: u)

@@ -816,8 +816,18 @@ defmodule Ontic.Harness.ClaudeTest do
     id = start!(asking(s.pm))
     say!(id, "m-1", "Turn one.")
     await_event(id, {:turn_done, _})
+    assert eventually(fn -> Repo.get_by!(Turn, session_id: id, seq: 1).ended_at end)
+
+    assert %{
+             "model" => "claude-haiku-5-5",
+             "model_confirmed" => true,
+             "binary_version" => "2.1.337"
+           } = usage = Repo.get_by!(Turn, session_id: id, seq: 1).usage
+
+    refute Map.has_key?(usage, "models")
 
     row = Repo.get!(Session, id)
+    refute Map.has_key?(row.usage, "model")
     assert row.binary_version == "2.1.337"
     assert row.harness_session_id == @claude_id
     assert row.pointer["home"] =~ "claude-work"
@@ -835,6 +845,36 @@ defmodule Ontic.Harness.ClaudeTest do
     refute_received {:session, ^id, {:event, %{event: {:turn_done, _}}}}
     assert {:error, :not_live} = Runtime.send_message(id, "m-3", "Turn three.")
     assert length(for(%{"type" => "user"} <- stdin(log), do: :user)) == 2
+  end
+
+  @tag spec: "ontic.runtime.session.req.turn_model"
+  test "a turn two models answered keeps both names, the session's own as the main one", %{
+    seeded: s
+  } do
+    helper = %{"inputTokens" => 10, "outputTokens" => 9_000, "costUSD" => 0.01}
+
+    records =
+      for record <- records("turn_text_tool.jsonl") do
+        case record do
+          %{"msg" => %{"model_usage_since_last_result" => %{}}} ->
+            put_in(record["msg"]["model_usage_since_last_result"]["claude-sonnet-5-5"], helper)
+
+          _ ->
+            record
+        end
+      end
+
+    fake_claude!(script!(init_exchange() ++ Enum.drop(records, 3)))
+    id = start!(asking(s.pm))
+    say!(id, "m-1", "Turn one.")
+    await_event(id, {:turn_done, _})
+    assert eventually(fn -> Repo.get_by!(Turn, session_id: id, seq: 1).ended_at end)
+
+    assert %{
+             "model" => "claude-haiku-5-5",
+             "models" => ["claude-haiku-5-5", "claude-sonnet-5-5"],
+             "model_confirmed" => true
+           } = Repo.get_by!(Turn, session_id: id, seq: 1).usage
   end
 
   @tag spec: "ontic.harness.claude.req.limit_ends_turn"

@@ -303,7 +303,8 @@ defmodule Ontic.Harness.Grok do
     ACP.handle_line(line, state)
   end
 
-  # Grok puts a turn's tokens in the result's _meta.usage.
+  # Grok puts a turn's tokens and the models that answered in the result's
+  # _meta.usage.
   defp response("session/prompt", %{"result" => %{} = result} = msg, line, state) do
     case get_in(result, ["_meta", "usage"]) do
       %{} = usage when not is_map_key(result, "usage") ->
@@ -328,7 +329,8 @@ defmodule Ontic.Harness.Grok do
       "outputTokens" => usage["outputTokens"],
       "cachedReadTokens" => usage["cachedReadTokens"],
       "cachedWriteTokens" => usage["cacheCreationTokens"],
-      "thoughtTokens" => usage["reasoningTokens"]
+      "thoughtTokens" => usage["reasoningTokens"],
+      "modelUsage" => usage["modelUsage"]
     }
   end
 
