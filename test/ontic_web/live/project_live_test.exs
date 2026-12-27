@@ -594,7 +594,7 @@ defmodule OnticWeb.ProjectLiveTest do
 
     @tag spec: "ontic.web.project.req.overview_sections"
     @tag spec: "ontic.web.shell.req.button_kinds"
-    test "with no lead its one ink button makes the PM; a plain project still says Pick one in Edit",
+    test "with no lead its one ink button makes the PM; a plain project asks for no lead",
          %{conn: conn} do
       entry = catalog!(:personal)
       {:ok, project} = Ontic.Repos.ensure_project(:owner, entry.repo_key)
@@ -626,8 +626,22 @@ defmodule OnticWeb.ProjectLiveTest do
       {:ok, view, _} = live(conn, ~p"/projects/#{plain.slug}")
       render_async(view)
       refute has_element?(view, "#chat-lead")
-      assert has_element?(view, "#project-about", "Pick one in Edit.")
-      assert has_element?(view, "#overview-empty", "or pick a lead agent in Edit.")
+      assert has_element?(view, "#project-about", "with no lead agent.")
+      refute has_element?(view, "#project-about", "Edit")
+      assert has_element?(view, "#overview-empty", "Upload a transcript to add some.")
+    end
+
+    @tag spec: "ontic.web.project.req.add_local_board"
+    test "Chat finds a tracked repo the catalog no longer lists", %{conn: conn} do
+      entry = catalog!(:personal)
+      {:ok, project} = Ontic.Repos.ensure_project(:owner, entry.repo_key)
+      Ontic.Repos.Catalog.reset!()
+
+      assert {:error, :unknown_repo} = Ontic.Repos.ensure_project(:owner, "nobody/nothing")
+      {:ok, view, _} = live(conn, ~p"/projects")
+      render_click(view, "chat-repo", %{"key" => entry.repo_key})
+      pm = Agents.get(Projects.get(project.id, as: :owner).lead_agent_id)
+      assert_redirect(view, "/chat/#{pm.slug}")
     end
 
     @tag spec: "ontic.web.project.req.overview_sections"

@@ -49,6 +49,26 @@ defmodule Ontic.Host.StarterPickerTest do
     do: view |> form("#repo-picker", repo: %{folder: folder}) |> render_submit()
 
   @tag spec: "ontic.web.project.req.add_local_board"
+  test "a board that cannot attach says why", %{
+    conn: conn,
+    repo: repo
+  } do
+    {:ok, _} =
+      Ontic.Projects.create(:owner, %{slug: "shop", name: "Shop", domain: :work, workdir: repo})
+
+    {:ok, view, _} = live(conn, "/projects")
+    choose(view, repo)
+    view |> element("#add-local-board") |> render_click()
+    render_async(view, 5000)
+
+    assert has_element?(
+             view,
+             "#local-board-failure",
+             "Shop already works in this folder in the other domain."
+           )
+  end
+
+  @tag spec: "ontic.web.project.req.add_local_board"
   @tag spec: "ontic.ontology.req.starter_confirmation"
   test "an unscanned folder supports Keep, Edit and Skip and preselects the new ticket board", %{
     conn: conn,

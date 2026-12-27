@@ -13,7 +13,8 @@ defmodule OnticWeb.Live.Diagnose do
   """
   import Phoenix.LiveView, only: [attach_hook: 4, push_navigate: 2, put_flash: 3]
 
-  alias Ontic.{Agents, Diagnose}
+  alias Ontic.{Agents, Diagnose, Threads}
+  alias OnticWeb.Live.Shell
 
   @salt "diagnose failure"
 
@@ -22,7 +23,7 @@ defmodule OnticWeb.Live.Diagnose do
 
   defp handle_event("diagnose", %{"failure" => token}, socket) do
     with {:ok, failure} <- verify(token),
-         %{} <- Agents.get(Diagnose.slug()) do
+         %{} <- Agents.get(Diagnose.slug()) || first_agents() do
       failure = Map.put(failure, :page, failure[:page] || socket.assigns[:current_path])
       query = URI.encode_query(diagnose: sign(failure))
       {:halt, push_navigate(socket, to: Diagnose.path() <> "?" <> query)}
@@ -31,17 +32,24 @@ defmodule OnticWeb.Live.Diagnose do
         {:halt,
          put_flash(socket, :error, "That Diagnose button is out of date. Reload the page.")}
 
+      {:error, reason} ->
+        {:halt, put_flash(socket, :error, Shell.thread_error(reason))}
+
       nil ->
         {:halt,
-         put_flash(
-           socket,
-           :error,
-           "The Diagnose agent is missing. Ontic adds it on the next deploy."
-         )}
+         put_flash(socket, :error, "The Diagnose agent is missing. Restart Ontic to add it.")}
     end
   end
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  # A new install makes its agents with the first thread, Diagnose with them.
+  defp first_agents do
+    if is_nil(Threads.default_agent()) do
+      with {:ok, _agent} <- Threads.with_first_agent(&{:ok, &1}),
+           do: Agents.get(Diagnose.slug())
+    end
+  end
 
   @doc "A failure signed for a Diagnose button or the thread's URL."
   @spec sign(map()) :: String.t()

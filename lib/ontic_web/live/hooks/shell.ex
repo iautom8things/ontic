@@ -987,7 +987,9 @@ defmodule OnticWeb.Live.Shell do
           Ontic.Threads.create(id, %{}, by: :owner)
 
         %{"agent" => slug} when is_binary(slug) and slug != "" ->
-          Ontic.Threads.create_standalone(%{agent: slug}, by: :owner)
+          if Agents.get(slug),
+            do: Ontic.Threads.create_standalone(%{agent: slug}, by: :owner),
+            else: {:error, "That agent is gone. Reload the page."}
 
         _standalone ->
           Ontic.Threads.create_standalone(%{}, by: :owner)
@@ -1028,9 +1030,6 @@ defmodule OnticWeb.Live.Shell do
 
       is_nil(host.checked_at) ->
         "Ontic is still checking which agents can run here. Try again in a moment."
-
-      Ontic.Threads.default_agent() ->
-        "That agent is gone. Reload the page."
 
       true ->
         "Ontic found no login a new thread can use. Turn one on under Profiles and models in Settings."
