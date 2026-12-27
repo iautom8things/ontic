@@ -4770,7 +4770,7 @@ defmodule OnticWeb.ObjectComponents do
       )
 
     ~H"""
-    <.object_card id={@id} raised={@buttons != [] and not @off?} data-kind={@row.kind}>
+    <.object_card wide_lamp id={@id} raised={@buttons != [] and not @off?} data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} ref={@meta[:ref]} /></:title>
       <:lamp>
