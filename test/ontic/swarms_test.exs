@@ -1,7 +1,12 @@
+Code.require_file("workers/helpers.exs", __DIR__)
+
 defmodule Ontic.SwarmsTest do
   use Ontic.DataCase, async: true
 
   @moduletag :workers
+
+  import Ontic.ToolsHelpers, only: [put_env: 2]
+  import Ontic.WorkersHelpers, only: [insert_worker!: 1]
 
   alias Ontic.{Repo, Swarms}
   alias Ontic.Swarms.{Member, Mention, Post, Swarm}
@@ -77,6 +82,35 @@ defmodule Ontic.SwarmsTest do
 
       running |> Ecto.Changeset.change(status: :stopped) |> Repo.update!()
       assert Swarms.of_coordinator({:thread, thread}).id == ended.id
+    end
+
+    @tag spec: "ontic.swarms.reads"
+    test "changes name each author's branch and files, and leave out who changed nothing" do
+      swarm = swarm()
+      [api, idle, review] = for _ <- 1..3, do: "ref-" <> Ecto.UUID.generate()
+      member(swarm, "api", :worker, api)
+      member(swarm, "idle", :worker, idle)
+      member(swarm, "review", :worker, review, :reviewer)
+
+      for ref <- [api, idle, review] do
+        insert_worker!(%{
+          ticket_ref: ref,
+          status: :started,
+          repo: "/repo",
+          worktree: "/wt/" <> ref
+        })
+      end
+
+      put_env(Ontic.Worktrees.Diff,
+        impl: Ontic.Worktrees.Diff.Stub,
+        answers: %{
+          ("/wt/" <> api) => %{branch: [%{path: "lib/a.ex"}]},
+          ("/wt/" <> review) => %{branch: [%{path: "lib/b.ex"}]}
+        }
+      )
+
+      assert [%{handle: "api", branch: ^api, files: [%{path: "lib/a.ex", status: _}]}] =
+               Swarms.changes(swarm.id)
     end
 
     @tag spec: "ontic.swarms.reads"
