@@ -105,10 +105,12 @@ defmodule OnticWeb.Components.Controls do
   `failure` is what Diagnose sends the Diagnose agent: `:what`,
   `:error`, `:at`, `:records` and `:modules` (`Ontic.Diagnose`).
   A failure object that draws its own message and Retry puts `diagnose/1`
-  beside them instead.
+  beside them instead. With `linked`, another machine did not answer: nothing
+  here broke, so it carries no red and no Diagnose.
   """
   attr :id, :string, required: true
   attr :failure, :map, required: true
+  attr :linked, :boolean, default: false
   attr :class, :any, default: nil
   slot :inner_block, required: true
   slot :title
@@ -132,15 +134,18 @@ defmodule OnticWeb.Components.Controls do
         <p
           id={@id <> "-message"}
           role="alert"
-          class="flex items-start gap-1.5 text-body-sm text-stuck-ink"
+          class={[
+            "flex items-start gap-1.5 text-body-sm",
+            if(@linked, do: "text-graphite", else: "text-stuck-ink")
+          ]}
         >
-          <.icon name="hero-exclamation-circle-mini" class="mt-0.5 size-4 shrink-0" />
+          <.icon :if={!@linked} name="hero-exclamation-circle-mini" class="mt-0.5 size-4 shrink-0" />
           <span class="min-w-0 wrap-anywhere">{render_slot(@inner_block)}</span>
         </p>
       </div>
       <div class="flex shrink-0 flex-wrap items-center gap-2">
         {render_slot(@retry)}
-        <.diagnose id={@id <> "-diagnose"} failure={@failure} />
+        <.diagnose :if={!@linked} id={@id <> "-diagnose"} failure={@failure} />
       </div>
     </div>
     """

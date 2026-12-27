@@ -198,7 +198,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   defp mark_json(%{shape: shape, hue: hue}), do: %{shape: shape, hue: hue}
   defp mark_json(_none), do: nil
 
-  # A held call has no domain of its own: it is its session's, else its project's. A
+  # A held call has no domain of its own: it is its project's, else its session's. A
   # message between two domains shows only to a machine that may see both.
   defp seen_holds(holds, :all), do: holds
 
@@ -210,7 +210,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
 
     for hold <- holds,
         payload = hold.payload || %{},
-        seen?(sessions[hold.session_id] || projects[hold.project_id], focus),
+        seen?(projects[hold.project_id] || sessions[hold.session_id], focus),
         Enum.all?(["sender_domain", "target_domain"], fn side ->
           payload[side] in [nil, to_string(focus)]
         end),
@@ -231,13 +231,13 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
 
   defp rows_json(rows, fields, :all), do: Enum.map(rows, &Map.take(&1, fields))
 
-  # A row with no domain has its project's, or its own record's.
+  # A row is its project's before it is its login's.
   defp rows_json(rows, fields, focus) do
     projects = project_domains(rows)
 
     for row <- rows,
         seen?(
-          Map.get(row, :domain) || record_domain(row) || projects[Map.get(row, :project_id)],
+          projects[Map.get(row, :project_id)] || Map.get(row, :domain) || record_domain(row),
           focus
         ),
         do: Map.take(row, fields)

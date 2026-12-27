@@ -40,6 +40,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       push_event: 3,
       push_patch: 2,
       put_flash: 3,
+      send_update: 2,
       start_async: 3,
       stream: 4,
       stream_insert: 3,
@@ -91,6 +92,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Search.Words
 
   alias OnticWeb.{
+    ArtifactsDrawer,
+    DiffDrawer,
     DomainFocus,
     FactComponents,
     LinkedRows,
@@ -311,7 +314,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "permission" => permission,
       "cwd" => Thread.cwd(thread, session),
       # What this machine takes and answers, for one that asks (req.remote_activity).
-      "takes" => ["files", "activity", "work", "place" | RemoteTabs.names()],
+      "takes" =>
+        ["files", "activity", "work", "place" | RemoteTabs.names()] ++ files(thread, session),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
       "watch" => watch_json(ThreadGuard.watch_target(thread)),
       "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
@@ -331,6 +335,12 @@ defmodule OnticWeb.ThreadLive.Remote do
       "record" => Act.json(thread.record),
       "chat" => Act.chat_json(thread)
     }
+  end
+
+  # An artifact is an agent's, and a diff needs a folder with a git repository.
+  defp files(thread, session) do
+    if(thread.agent, do: ["artifacts"], else: []) ++
+      if(DiffDrawer.available?(thread, session), do: ["diff"], else: [])
   end
 
   defp watch_json({kind, ref}), do: "#{kind}:#{ref}"
@@ -592,7 +602,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       info: false,
       usage: false,
       activity: nil,
-      # Ledger or Context while it is open, and whether Watch PR is.
+      # Ledger, Context or Artifacts while it is open, and whether Watch PR is.
       tab: nil,
       watching: false,
       limits: nil,
@@ -946,6 +956,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # Artifacts holds the place of a tab, so whatever closes a tab closes it.
+  def handle_info({:inspect_artifacts, true}, socket),
+    do:
+      {:noreply, if(takes?(socket, "artifacts"), do: open_tab(socket, "artifacts"), else: socket)}
+
+  def handle_info({:inspect_artifacts, false}, socket), do: {:noreply, put(socket, tab: nil)}
+
   def handle_info(:watch_pr_closed, socket), do: {:noreply, put(socket, watching: false)}
 
   def handle_info({:watch_pr_started, watch, _renewed?}, socket) do
@@ -1052,7 +1069,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp on_event({"status", data}, socket),
-    do: socket |> status(data) |> follow_turn() |> read_tab_later()
+    do: socket |> status(data) |> follow_turn() |> read_tab_later() |> count_made(socket)
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
@@ -1715,6 +1732,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp home(remote), do: Fleet.thread_path(remote.instance, remote.slug)
 
+  # The Artifacts pane reads for itself.
+  defp read_tab(%{assigns: %{remote: %{tab: %{name: "artifacts"}}}} = socket), do: socket
+
   defp read_tab(%{assigns: %{remote: %{tab: %{name: name}} = remote}} = socket) do
     %{instance: instance, slug: slug, key: key} = remote
 
@@ -1739,6 +1759,18 @@ defmodule OnticWeb.ThreadLive.Remote do
   # A tab that machine does not answer is not drawn.
   defp tabs(%{thread: thread}),
     do: ["evidence", "usage" | Enum.filter(RemoteTabs.names(), &(&1 in (thread[:takes] || [])))]
+
+  defp takes?(%{assigns: %{remote: remote}}, what), do: what in (remote.thread[:takes] || [])
+
+  # A turn that ended may have made something.
+  defp count_made(socket, %{assigns: %{remote: was}}) do
+    running = [:running, :waiting]
+
+    if was.status in running and socket.assigns.remote.status not in running,
+      do: ArtifactsDrawer.refresh()
+
+    socket
+  end
 
   ## Taps
 
@@ -1817,8 +1849,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, push_patch(socket, to: to)}
   end
 
-  # Cmd+D has nothing to open while the page draws no Diff.
-  def handle_event("toggle_diff", _params, socket), do: {:noreply, socket}
+  def handle_event("toggle_diff", _params, socket) do
+    if takes?(socket, "diff"), do: send_update(DiffDrawer, id: "diff-drawer", toggle: true)
+    {:noreply, socket}
+  end
 
   def handle_event("stop", _params, socket), do: {:noreply, action(socket, :stop, %{})}
 
@@ -2593,7 +2627,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         linked_presence: if(holds != [], do: :waiting, else: remote.presence),
         running: remote.status in [:running, :waiting],
         permission?: remote.thread.permission != nil,
-        files?: "files" in (remote.thread[:takes] || [])
+        files?: "files" in (remote.thread[:takes] || []),
+        artifacts?: "artifacts" in (remote.thread[:takes] || []),
+        diff?: "diff" in (remote.thread[:takes] || [])
       )
 
     ~H"""
@@ -2641,7 +2677,22 @@ defmodule OnticWeb.ThreadLive.Remote do
           />
         </.sheet>
         <.remote_activity :if={@remote.activity} remote={@remote} links={assigns[:links]} />
-        <.remote_tab :if={@remote.tab} remote={@remote} />
+        <.remote_tab :if={@remote.tab && @remote.tab.name != "artifacts"} remote={@remote} />
+        <.live_component
+          :if={@artifacts?}
+          module={ArtifactsDrawer}
+          id="artifacts-drawer"
+          active={match?(%{name: "artifacts"}, @remote.tab)}
+          only={tabs(@remote)}
+          of={{:linked, Map.take(@remote, [:instance, :slug])}}
+        />
+        <.live_component
+          :if={@diff?}
+          module={DiffDrawer}
+          id="diff-drawer"
+          linked={@remote.instance}
+          thread={@remote.thread}
+        />
         <.live_component
           :if={@remote.watching}
           module={WatchPrSheet}
@@ -2661,7 +2712,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           thread={@remote.thread}
           linked={Fleet.thread_path(@remote.instance, @remote.slug)}
           profiles={@remote.profiles}
-          diff_available={false}
+          diff_available={@diff?}
+          artifacts={@artifacts?}
           mode={@remote.mode}
           info_open={@remote.info}
           find_open={@remote.search != nil}
@@ -2696,6 +2748,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             remote={@remote}
             presence={@linked_presence}
             permission?={@permission?}
+            diff?={@diff?}
           />
           <OnticWeb.WorkerComponents.thread_worker :if={@remote.worker} identity={@remote.worker.key}>
             <OnticWeb.WorkerComponents.remote_worker_object worker={@remote.worker} in_thread />
@@ -2948,6 +3001,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :remote, :map, required: true
   attr :presence, :atom, required: true
   attr :permission?, :boolean, required: true
+  attr :diff?, :boolean, required: true
 
   defp remote_header(assigns) do
     helper_label = assigns.remote.thread[:helper_label]
@@ -3088,6 +3142,15 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="permission-switch"
         thread={%{version: %{permission: @remote.thread.permission}}}
         mode={@remote.mode}
+        class="max-desk:hidden"
+      />
+      <.icon_button
+        :if={@diff?}
+        id="header-diff-toggle"
+        icon="hero-code-bracket-square"
+        label="Diff"
+        title="Diff (⌘D)"
+        phx-click="toggle_diff"
         class="max-desk:hidden"
       />
       <.button

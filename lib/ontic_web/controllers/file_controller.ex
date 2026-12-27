@@ -14,6 +14,7 @@ defmodule OnticWeb.FileController do
   use OnticWeb, :controller
 
   alias Ontic.{Artifacts, Attachments, Files}
+  alias Ontic.Fleet.Remote
 
   def show(conn, %{"source_id" => source_id}) do
     conn = file_headers(conn)
@@ -57,13 +58,26 @@ defmodule OnticWeb.FileController do
 
   # The same from another of the owner's machines, through this one.
   def remote_attachment(conn, %{"instance" => instance, "id" => id} = params) do
+    through(conn, id, params["name"], fn path ->
+      Remote.get_file(instance, id, params["thumb"] == "1", path)
+    end)
+  end
+
+  # An image a linked machine's thread made (ontic.web.threads.req.linked_artifacts).
+  def remote_artifact(conn, %{"instance" => instance, "slug" => slug, "key" => key}) do
+    conn
+    |> put_resp_header("cache-control", "private, no-cache")
+    |> through(key, nil, &Remote.get_artifact_image(instance, slug, key, &1))
+  end
+
+  defp through(conn, id, name, read) do
     conn = file_headers(conn)
     path = Path.join(System.tmp_dir!(), "ontic-file-" <> Ecto.UUID.generate() <> Path.extname(id))
 
     try do
-      case Ontic.Fleet.Remote.get_file(instance, id, params["thumb"] == "1", path) do
+      case read.(path) do
         {:ok, mime} ->
-          conn |> served_as(mime, params["name"], path) |> send_file(200, path)
+          conn |> served_as(mime, name, path) |> send_file(200, path)
 
         {:error, _reason} ->
           conn |> put_resp_content_type("text/plain") |> send_resp(404, "Not found")

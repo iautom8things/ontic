@@ -120,6 +120,14 @@ defmodule OnticWeb.AgentRouter do
     get "/operator/threads/:slug/work/:id", OperatorController, :thread_work, log: false
     get "/operator/threads/:slug/ledger", ThreadTabsController, :ledger, log: false
     get "/operator/threads/:slug/context", ThreadTabsController, :context, log: false
+    get "/operator/threads/:slug/artifacts", ThreadFilesController, :artifacts, log: false
+    get "/operator/threads/:slug/artifacts/:key", ThreadFilesController, :artifact, log: false
+
+    get "/operator/threads/:slug/artifacts/:key/image", ThreadFilesController, :artifact_image,
+      log: false
+
+    get "/operator/threads/:slug/diff", ThreadFilesController, :diff, log: false
+    get "/operator/threads/:slug/diff/file", ThreadFilesController, :diff_file, log: false
     post "/operator/threads/:slug/files", OperatorController, :thread_file, log: false
 
     # A thread that moves from one machine to another (ontic.runtime.session.req.thread_away).

@@ -3,7 +3,9 @@ defmodule OnticWeb.ArtifactsDrawer do
   The Artifacts pane (ontic.artifacts.drawer): everything agents made that
   the owner can open again, from the thread's header, an agent's page or a
   project's page. `of` names where it sits: `{:thread, thread}`,
-  `{:agent, agent}` or `{:project, project}`.
+  `{:agent, agent}` or `{:project, project}`, or `{:linked, %{instance: name, slug: slug}}` for a
+  thread of another machine, which is asked for everything
+  (`OnticWeb.ThreadLive.RemoteArtifacts`).
 
   Closed it is one button with a quiet count, read once in `start_async/3`
   and again when a turn made something (`refresh: true`). It holds no row.
@@ -29,7 +31,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   alias Ontic.{Artifacts, Stamp}
   alias Ontic.Projects.Project
   alias OnticWeb.{DrawerToggle, PartComponents}
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
   alias Phoenix.LiveView.AsyncResult
 
   @page_rows 60
@@ -61,7 +63,7 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   @impl Phoenix.LiveComponent
   def mount(socket),
-    do: {:ok, socket |> reset() |> assign(of: nil, load_seq: 0)}
+    do: {:ok, socket |> reset() |> assign(of: nil, only: nil, load_seq: 0)}
 
   @impl Phoenix.LiveComponent
   def update(%{open: true}, socket), do: {:ok, show(socket)}
@@ -87,9 +89,9 @@ defmodule OnticWeb.ArtifactsDrawer do
     end
   end
 
-  def update(%{id: id, of: of}, socket) do
+  def update(%{id: id, of: of} = attrs, socket) do
     previous = socket.assigns.of
-    socket = assign(socket, id: id, of: of)
+    socket = assign(socket, id: id, of: of, only: attrs[:only])
 
     if key(of) != key(previous) do
       if previous, do: send_update(DrawerToggle, id: "artifacts-trigger", open: false, count: 0)
@@ -108,7 +110,13 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp key(nil), do: nil
   defp key({:thread, thread}), do: {:thread, thread.key}
+  defp key({:linked, of}), do: {:linked, of}
   defp key({kind, %{id: id}}), do: {kind, id}
+
+  # A thread's pane sits in its Inspector, wherever the thread runs.
+  defp thread?({kind, _subject}), do: kind in [:thread, :linked]
+
+  defp linked?({kind, _subject}), do: kind == :linked
 
   # The scopes a page offers, the narrowest first.
   defp scopes({:thread, thread}) do
@@ -125,6 +133,9 @@ defmodule OnticWeb.ArtifactsDrawer do
       end
   end
 
+  defp scopes({:linked, _of} = scope),
+    do: [%{value: "thread", label: "This thread", scope: scope}]
+
   defp scopes({kind, subject}),
     do: [%{value: Atom.to_string(kind), label: "All", scope: {kind, subject}}]
 
@@ -136,11 +147,23 @@ defmodule OnticWeb.ArtifactsDrawer do
   defp count(socket) do
     if connected?(socket) do
       scope = hd(scopes(socket.assigns.of)).scope
-      start_async(socket, :count, fn -> Artifacts.count(scope) end)
+      start_async(socket, :count, fn -> count_of(scope) end)
     else
       socket
     end
   end
+
+  defp count_of({:linked, of}) do
+    with rows when is_list(rows) <- RemoteArtifacts.list(of), do: length(rows)
+  end
+
+  defp count_of(scope), do: Artifacts.count(scope)
+
+  defp rows_of({:linked, of}), do: RemoteArtifacts.list(of)
+  defp rows_of(scope), do: Artifacts.list(scope)
+
+  defp older_of({:linked, of}, _rows), do: RemoteArtifacts.older(of)
+  defp older_of(scope, rows), do: Artifacts.past_parts(scope, rows)
 
   defp show(%{assigns: %{of: nil}} = socket), do: socket
 
@@ -164,12 +187,12 @@ defmodule OnticWeb.ArtifactsDrawer do
       older?: true,
       ctx: nil
     )
-    |> start_async({:rows, seq}, fn -> {scope, Artifacts.list(scope)} end)
+    |> start_async({:rows, seq}, fn -> {scope, rows_of(scope)} end)
   end
 
   @impl Phoenix.LiveComponent
-  def handle_event(action, _, %{assigns: %{of: {:thread, _}}} = socket)
-      when action in ["open", "close"] do
+  def handle_event(action, _, %{assigns: %{of: {kind, _}}} = socket)
+      when action in ["open", "close"] and kind in [:thread, :linked] do
     send(self(), {:inspect_artifacts, action == "open"})
     {:noreply, socket}
   end
@@ -283,22 +306,31 @@ defmodule OnticWeb.ArtifactsDrawer do
         socket
 
       row ->
+        of = socket.assigns.of
+
         socket
         |> clear_preview()
         |> assign(picked: key, preview: AsyncResult.loading(), ctx: nil)
-        |> start_async(:preview, fn -> {key, preview(row)} end)
+        |> start_async(:preview, fn -> {key, preview(of, row)} end)
     end
   end
 
-  defp preview(row) do
+  defp read({:linked, of}, row), do: RemoteArtifacts.preview(of, row)
+  defp read(_of, row), do: Artifacts.preview(row, &Thread.stored_call/2)
+
+  defp preview(of, row) do
     id = "artifact-" <> row.key
 
-    with {:ok, preview} <- Artifacts.preview(row, &Thread.stored_call/2) do
+    with {:ok, preview} <- read(of, row) do
       drawn =
         case preview do
           %{kind: :part, entry: entry} ->
             entry = Map.merge(entry, %{id: id, mode: "chart"})
-            %{entry: Map.put(entry, :validation, PartComponents.validate(entry))}
+
+            %{
+              entry:
+                Map.put_new_lazy(entry, :validation, fn -> PartComponents.validate(entry) end)
+            }
 
           %{kind: :html, source: html} ->
             %{entry: PartComponents.page(id, row.name, html)}
@@ -336,27 +368,31 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   # A result for a closed drawer, another scope or another row is dropped.
   @impl Phoenix.LiveComponent
-  def handle_async(:count, {:ok, count}, socket) do
+  def handle_async(:count, {:ok, count}, socket) when is_integer(count) do
     send_update(DrawerToggle, id: "artifacts-trigger", count: count)
     {:noreply, socket}
   end
 
-  def handle_async(:count, {:exit, _reason}, socket), do: {:noreply, socket}
+  def handle_async(:count, _unread, socket), do: {:noreply, socket}
   def handle_async(_task, _result, %{assigns: %{open: false}} = socket), do: {:noreply, socket}
+
+  def handle_async(
+        {:rows, seq},
+        {:ok, {_scope, {:error, words}}},
+        %{assigns: %{load_seq: seq}} = socket
+      ),
+      do: {:noreply, rows_failed(socket, words)}
 
   def handle_async({:rows, seq}, {:ok, {scope, rows}}, %{assigns: %{load_seq: seq}} = socket) do
     {:noreply,
      socket
      |> assign(rows: AsyncResult.ok(rows))
      |> drop_hidden_pick()
-     |> start_async({:older, seq}, fn -> Artifacts.past_parts(scope, rows) end)}
+     |> start_async({:older, seq}, fn -> older_of(scope, rows) end)}
   end
 
-  def handle_async({:rows, seq}, {:exit, _reason}, %{assigns: %{load_seq: seq}} = socket) do
-    words = "The artifacts could not be read. Try again."
-    rows = AsyncResult.failed(socket.assigns.rows || AsyncResult.loading(), words)
-    {:noreply, assign(socket, rows: rows, older?: false)}
-  end
+  def handle_async({:rows, seq}, {:exit, _reason}, %{assigns: %{load_seq: seq}} = socket),
+    do: {:noreply, rows_failed(socket, "The artifacts could not be read. Try again.")}
 
   def handle_async(
         {:older, seq},
@@ -397,6 +433,11 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   def handle_async(:preview, _stale, socket), do: {:noreply, socket}
 
+  defp rows_failed(socket, words) do
+    rows = AsyncResult.failed(socket.assigns.rows || AsyncResult.loading(), words)
+    assign(socket, rows: rows, older?: false)
+  end
+
   @impl Phoenix.LiveComponent
   def render(assigns) do
     ~H"""
@@ -409,15 +450,16 @@ defmodule OnticWeb.ArtifactsDrawer do
         detents={[:large]}
         pad={false}
         role="dialog"
-        aria-labelledby={if match?({:thread, _}, @of), do: "inspector-title", else: "artifacts-title"}
+        aria-labelledby={if thread?(@of), do: "inspector-title", else: "artifacts-title"}
         data-keys-dialog
         keep="#inspector-toggle, #usage-rings"
-        class={if match?({:thread, _}, @of), do: "o-inspector", else: "o-wide-drawer"}
+        class={if thread?(@of), do: "o-inspector", else: "o-wide-drawer"}
       >
         <OnticWeb.Inspector.tabs
-          :if={match?({:thread, _}, @of)}
+          :if={thread?(@of)}
           tab="artifacts"
           close_id="artifacts-close"
+          only={@only}
         />
         <.drawer {assigns} />
       </.sheet>
@@ -465,7 +507,7 @@ defmodule OnticWeb.ArtifactsDrawer do
       "grid shrink-0 gap-3 border-b border-line px-4 pt-2 pb-3 desk:pt-4",
       @row && "max-desk:hidden [.o-inspector_&]:hidden"
     ]}>
-      <div :if={!match?({:thread, _}, @of)} class="flex min-w-0 items-center gap-2">
+      <div :if={!thread?(@of)} class="flex min-w-0 items-center gap-2">
         <h2
           id="artifacts-title"
           class="min-w-0 flex-1 text-body leading-body-sm font-semibold text-ink"
@@ -582,7 +624,12 @@ defmodule OnticWeb.ArtifactsDrawer do
             </p>
           </:loading>
           <:failed :let={words}>
-            <.failure id="artifacts-failed" failure={failure(@of, words)} class="px-4 py-3">
+            <.failure
+              id="artifacts-failed"
+              failure={failure(@of, words)}
+              linked={linked?(@of)}
+              class="px-4 py-3"
+            >
               {words}
               <:retry>
                 <.button id="artifacts-retry" size="sm" phx-click="reload" phx-target={@myself}>
@@ -610,7 +657,7 @@ defmodule OnticWeb.ArtifactsDrawer do
                 row={row}
                 picked={@picked == row.key}
                 scope={@scope}
-                here={match?({:thread, _}, @of)}
+                here={thread?(@of)}
                 myself={@myself}
               />
             </ol>
@@ -651,7 +698,8 @@ defmodule OnticWeb.ArtifactsDrawer do
           row={@row}
           preview={@preview}
           scope={@scope}
-          here={match?({:thread, _}, @of)}
+          here={thread?(@of)}
+          linked={if linked?(@of), do: elem(@of, 1).instance}
           myself={@myself}
         />
       </section>
@@ -809,6 +857,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   attr :preview, AsyncResult, required: true
   attr :scope, :string, required: true
   attr :here, :boolean, required: true
+  attr :linked, :string, default: nil, doc: "the machine that has it, when it is another one"
   attr :myself, :any, required: true
 
   defp picked(assigns) do
@@ -901,7 +950,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           </p>
         </:loading>
         <:failed :let={words}>
-          <.failure id="artifact-failed" failure={failure(@row, words)}>
+          <.failure id="artifact-failed" failure={failure(@row, words)} linked={@linked != nil}>
             {words}
             <:retry>
               <.button
@@ -917,7 +966,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           </.failure>
         </:failed>
         <p :if={preview[:local?]} id="artifact-local" class="text-meta text-graphite">
-          This is the file on this machine. The published page may differ.
+          This is the file on {@linked || "this machine"}. The published page may differ.
         </p>
         <p
           :if={!preview[:entry] && !preview[:prose] && !preview[:image]}
@@ -926,7 +975,17 @@ defmodule OnticWeb.ArtifactsDrawer do
         >
           {elsewhere_words(@row)}
         </p>
-        <PartComponents.part :if={preview[:entry]} entry={preview.entry} reader />
+        <%= case preview[:entry] do %>
+          <% nil -> %>
+          <% %{input: %{"kind" => "chart"}} = entry -> %>
+            <.live_component
+              module={OnticWeb.SessionLive.Chart}
+              id={"artifact-chart-" <> @row.key}
+              entry={entry}
+            />
+          <% entry -> %>
+            <PartComponents.part entry={entry} reader />
+        <% end %>
         <figure
           :if={preview[:image]}
           id={"artifact-image-frame-" <> @row.key}

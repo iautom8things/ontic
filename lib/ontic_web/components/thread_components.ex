@@ -444,6 +444,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :info_open, :boolean, required: true
   attr :find_open, :boolean, required: true
   attr :diff_available, :boolean, required: true
+  attr :artifacts, :boolean, default: false, doc: "a linked machine that answers its Artifacts"
   attr :preview, :map, default: nil
 
   attr :profiles, :list,
@@ -625,7 +626,7 @@ defmodule OnticWeb.ThreadComponents do
           <.icon name="hero-stop-circle-mini" class="size-4" /> Stop preview
         </.button>
         <.live_component
-          :if={@thread && @thread.agent}
+          :if={@artifacts || (@thread && @thread.agent)}
           module={OnticWeb.DrawerToggle}
           id="artifacts-trigger"
           more={true}
