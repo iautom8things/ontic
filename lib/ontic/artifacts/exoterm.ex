@@ -13,6 +13,8 @@ defmodule Ontic.Artifacts.Exoterm do
   `EXOTERM_HARNESS_TOKEN` the `exoterm` CLI reads; nil for none).
   """
 
+  require Logger
+
   alias Ontic.Artifacts.Cache
   alias Ontic.{HostCatalog, Mcpd}
 
@@ -79,7 +81,8 @@ defmodule Ontic.Artifacts.Exoterm do
       {:ok, %{status: status}} ->
         {:error, "Exoterm answered #{status}. Try again in a moment."}
 
-      {:error, _reason} ->
+      {:error, error} ->
+        Logger.warning("Exoterm did not answer: " <> Exception.message(error))
         {:error, "Exoterm did not answer. Try again in a moment."}
     end
   end

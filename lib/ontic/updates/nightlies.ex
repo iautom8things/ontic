@@ -10,7 +10,6 @@ defmodule Ontic.Updates.Nightlies do
   """
   require Logger
 
-  alias Ontic.PrWatcher.GitHub
   alias Ontic.Updates.Updater
 
   # The repository bin/ontic-fetch takes builds from is the one to ask.
@@ -115,16 +114,13 @@ defmodule Ontic.Updates.Nightlies do
   end
 
   defp get(path, params \\ []) do
-    req_options = Ontic.Env.get(:req_options, [])
-
     [
       url: "https://api.github.com/repos/#{@repo}/#{path}",
       params: [per_page: 100] ++ params,
       retry: false,
       receive_timeout: 10_000
     ]
-    |> Keyword.merge(GitHub.tls_options(req_options))
-    |> Keyword.merge(req_options)
+    |> Keyword.merge(Ontic.Env.get(:req_options, []))
     |> Req.get()
     |> case do
       {:ok, %{status: 200, body: body}} when is_list(body) -> {:ok, body}
@@ -132,7 +128,7 @@ defmodule Ontic.Updates.Nightlies do
       {:error, error} -> failed(:connection, "#{path}: #{Exception.message(error)}")
     end
   rescue
-    # Setting up TLS raises on a certificate it cannot read.
+    # A client can raise while it sets up TLS.
     error -> failed(:connection, "#{path}: #{Exception.format_banner(:error, error)}")
   end
 

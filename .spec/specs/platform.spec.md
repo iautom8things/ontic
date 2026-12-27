@@ -587,6 +587,16 @@ decisions:
     loads in a directory that pins no version of its own.
   priority: must
   stability: evolving
+- id: ontic.platform.readable_certificates
+  statement: >-
+    At boot Ontic.Certificates shall leave each system certificate that the HTTP
+    client cannot read out of OTP's store, before anything makes a request, so
+    one such certificate breaks no HTTPS request of this VM and no request needs
+    options of its own for it. The other certificates still verify each server.
+    A slow keychain holds the boot for at most 5 seconds. A request to GitHub,
+    Linear or Exoterm that gets no answer leaves the reason in the log.
+  priority: must
+  stability: evolving
 - id: ontic.platform.no_real_sockets
   statement: >-
     In the CI tier, an HTTP request made through Req that no Req.Test stub
