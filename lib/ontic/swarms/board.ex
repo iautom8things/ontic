@@ -97,30 +97,23 @@ defmodule Ontic.Swarms.Board do
     end
   end
 
-  # An agent whose turn was cut may write the same post again.
-  defp same(_swarm_id, :ontic, _text, _handles), do: nil
+  # An agent whose turn was cut may write its last post again. With anything written
+  # since, or by the owner, the same words are a new post.
+  defp same(swarm_id, %Member{id: id}, text, handles) do
+    last =
+      Repo.one(from p in Post, where: p.swarm_id == ^swarm_id, order_by: [desc: p.n], limit: 1)
 
-  defp same(swarm_id, author, text, handles) do
-    since = DateTime.add(DateTime.utc_now(), -@same_minutes, :minute)
-
-    query =
-      from p in Post,
-        where: p.swarm_id == ^swarm_id and p.inserted_at > ^since and p.text == ^text,
-        order_by: [desc: p.n]
-
-    query =
-      case author do
-        %Member{id: id} -> where(query, [p], p.member_id == ^id)
-        :owner -> where(query, [p], p.by == :owner)
-      end
-
-    query
-    |> Repo.all()
-    |> Enum.find(fn post ->
-      named = for %{named: true, member_id: id} <- mentions(post.id), do: id
-      Enum.sort(handles) == named |> handles_by_id() |> Enum.sort()
-    end)
+    with %Post{member_id: ^id, text: ^text} <- last,
+         true <- DateTime.diff(DateTime.utc_now(), last.inserted_at, :minute) < @same_minutes,
+         named = for(%{named: true, member_id: id} <- mentions(last.id), do: id),
+         true <- Enum.sort(handles) == named |> handles_by_id() |> Enum.sort() do
+      last
+    else
+      _another -> nil
+    end
   end
+
+  defp same(_swarm_id, _owner, _text, _handles), do: nil
 
   defp insert(swarm, members, author, text, named, depth) do
     post = post!(swarm.id, author, text)

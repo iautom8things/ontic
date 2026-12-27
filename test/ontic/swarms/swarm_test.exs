@@ -398,6 +398,18 @@ defmodule Ontic.Swarms.SwarmTest do
   end
 
   @tag spec: "ontic.swarms.post"
+  test "the same words after another post, or by the owner, are a new post", %{pm: pm} do
+    id = swarm!(pm)
+    api = caller("bw-9k1")
+    assert {:ok, %{post: 1}} = Swarms.post(api, nil, "Done")
+    assert {:ok, %{post: 1}} = Swarms.post(api, nil, "Done")
+    assert {:ok, %{post: 2}} = Swarms.post(api, nil, "Done", ["ui"])
+    assert {:ok, %{post: 3}} = Swarms.post(api, nil, "Done")
+    assert {:ok, %{post: 4}} = Swarms.post(Workers.owner(), id, "Go on")
+    assert {:ok, %{post: 5}} = Swarms.post(Workers.owner(), id, "Go on")
+  end
+
+  @tag spec: "ontic.swarms.post"
   test "the owner posts from the page, and an open page hears of it", %{pm: pm} do
     id = swarm!(pm)
     :ok = Swarms.subscribe(id)
