@@ -733,8 +733,8 @@ defmodule OnticWeb.ProjectLiveTest do
     assert_redirect(view, "/instances/cedar/chat/#{id}")
   end
 
-  @tag spec: "ontic.web.project.req.lead_place"
-  test "a linked lead's row keeps its new reply and its program's mark",
+  @tag spec: ["ontic.web.project.req.lead_place", "ontic.web.project.req.threads"]
+  test "a linked thread that leads stands in its lead row, and under Threads again after",
        %{conn: conn} do
     project = place_project!()
 
@@ -766,6 +766,7 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#lead-row-cedar--t1", "Water the tree")
     assert has_element?(view, "#lead-row-cedar--t1 [data-unread]")
     assert has_element?(view, "#lead-row-cedar--t1 [data-harness=codex]")
+    refute has_element?(view, "#project-thread-cedar--t1")
 
     snapshot = snapshot.(%{thread | "lead" => false})
     Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot})
