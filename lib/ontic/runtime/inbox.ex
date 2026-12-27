@@ -429,6 +429,7 @@ defmodule Ontic.Runtime.Inbox do
   defp origin(:peer, %{via: "schedules" = via}), do: {nil, via}
   defp origin(:peer, %{via: "lead.move" = via}), do: {nil, via}
   defp origin(:peer, %{via: "command.routine" = via}), do: {nil, via}
+  defp origin(:peer, %{via: "swarm" = via}), do: {nil, via}
   defp origin(:system, %{via: via}), do: {nil, via}
   defp origin(:owner, %{via: "pm.workspace"}), do: {nil, "pm.workspace"}
   defp origin(_by, _from), do: {nil, nil}
@@ -464,6 +465,19 @@ defmodule Ontic.Runtime.Inbox do
 
   defp stamp(:peer, id, body, %{via: "lead.move"}, _sender),
     do: {id, "[Ontic: Which machine leads this project]\n\n" <> body}
+
+  # A post names its author itself. It has no sender to reply to, since the answer
+  # goes on the board (ontic.swarms.wake_job).
+  defp stamp(:peer, id, body, %{via: "swarm"} = from, _sender) do
+    owner = Ontic.Identity.display_name()
+
+    header =
+      if from[:owner?],
+        do: "#{owner} on the swarm's board",
+        else: "Swarm board. Not from #{owner}."
+
+    {id, "[Ontic: #{header}]\n\n" <> body}
+  end
 
   # A council's one message to its parent comes from no single session:
   # its header names every member it gathered (Ontic.Helpers).

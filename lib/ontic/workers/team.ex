@@ -124,7 +124,10 @@ defmodule Ontic.Workers.Team do
   """
   @spec intro(Worker.t()) :: String.t()
   # copy: agent
-  def intro(%Worker{} = worker) do
+  def intro(%Worker{} = worker), do: Ontic.Swarms.intro(worker) || starter_intro(worker)
+
+  # copy: agent
+  defp starter_intro(worker) do
     domain = domain(worker)
 
     case starter(worker, domain) do

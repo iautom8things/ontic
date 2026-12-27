@@ -12,12 +12,17 @@ defmodule Ontic.Swarms do
   """
   import Ecto.Query
 
-  alias Ontic.{Repo, Watches, Workers}
-  alias Ontic.Swarms.{Member, Mention, Post, Swarm}
+  alias Ontic.{Messages, Repo, Secrets, Watches, Workers}
+  alias Ontic.Sessions.Session
+  alias Ontic.Swarms.{Board, Member, Mention, Post, Roster, Swarm, Wakes}
+  alias Ontic.Watches.Deliver
   alias Ontic.Workers.Worker
+  alias Ontic.Worktrees.{Diff, Inventory}
 
-  @not_yet {:error, "This version of Ontic cannot run a swarm yet."}
   @page 50
+  @line 200
+  @max_text 8_000
+  @max_goal 2_000
 
   @typedoc """
   A member to start. `ticket_ref` names a bw ticket, or `task` holds a brief, which
@@ -177,18 +182,45 @@ defmodule Ontic.Swarms do
   What each member's branch changed so far, read from its worktree. A file that two
   members changed stands in both.
   """
-  @spec changes(String.t()) :: [%{handle: String.t(), branch: String.t(), files: [String.t()]}]
-  def changes(_id), do: []
+  @spec changes(String.t()) :: [%{handle: String.t(), branch: String.t(), files: [Diff.entry()]}]
+  def changes(id) do
+    for %{role: :author, ref: ref} = member when is_binary(ref) <- members(id),
+        %Worker{worktree: path} = worker when is_binary(path) <- [Workers.get(ref)],
+        {:ok, %{files: [_ | _] = files}} <- [Diff.files(path, :branch)] do
+      %{handle: member.handle, branch: branch(worker), files: files}
+    end
+  end
+
+  defp branch(%Worker{worktree: path} = worker) do
+    case Enum.find(Inventory.list(worker.repo), &(&1.path == path)) do
+      %{branch: branch} when is_binary(branch) -> branch
+      _detached -> worker.ticket_ref
+    end
+  end
 
   @doc "Subscribes to `{:swarm_changed, id}`, sent after a post, a member or a status was saved."
   @spec subscribe(String.t()) :: :ok | {:error, term()}
-  def subscribe(id), do: Phoenix.PubSub.subscribe(Ontic.PubSub, "swarm:" <> id)
+  def subscribe(id), do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic(id))
+
+  defp topic(id), do: "swarm:" <> id
+
+  @doc false
+  def changed(id) do
+    Repo.after_commit(fn ->
+      Phoenix.PubSub.broadcast(Ontic.PubSub, topic(id), {:swarm_changed, id})
+    end)
+  end
+
+  @doc "What the first message of `worker` says of its swarm, or nil for one that is in none."
+  @spec intro(Worker.t()) :: String.t() | nil
+  defdelegate intro(worker), to: Roster
 
   ## Work
 
   @doc """
   Starts a swarm that the caller coordinates, with its first members. A caller has
-  one running swarm at a time.
+  one running swarm at a time. All members are checked before anything is written.
+  `:project` and `:repo` serve for a member with a task that names neither.
   """
   @spec start(Workers.caller(), %{
           required(:goal) => String.t(),
@@ -196,15 +228,70 @@ defmodule Ontic.Swarms do
           optional(:repo) => String.t(),
           optional(:members) => [new_member()]
         }) :: {:ok, %{swarm: String.t(), members: [map()]}} | {:error, String.t()}
-  def start(_caller, _attrs), do: @not_yet
+  def start(caller, attrs) do
+    members = with_place(attrs[:members] || [], attrs)
+
+    with {:ok, session, target} <- conversation(caller),
+         {:ok, goal, _note} <- text(attrs[:goal], @max_goal, "goal"),
+         domain = domain(session),
+         :ok <- Roster.check(caller, domain, members),
+         {:ok, swarm} <- create(target, goal, domain, caller.project),
+         {:ok, answers} <- Roster.add(caller, swarm, members) do
+      {:ok, %{swarm: swarm.id, members: answers}}
+    end
+  end
+
+  defp with_place(members, attrs) do
+    place = for key <- [:project, :repo], value = attrs[key], into: %{}, do: {key, value}
+
+    Enum.map(members, fn member ->
+      if member[:project] || member[:repo] || member[:ticket_ref],
+        do: member,
+        else: Map.merge(member, place)
+    end)
+  end
+
+  defp create({type, id} = target, goal, domain, project) do
+    Repo.transact(fn ->
+      Repo.advisory_lock!("swarm_start:#{type}:#{id}")
+
+      case of_coordinator(target) do
+        %Swarm{status: :running} = swarm ->
+          {:error,
+           "You run a swarm already (#{swarm.id}): #{line(swarm.goal)} Add members to it, or finish it first."}
+
+        _none_or_over ->
+          swarm =
+            Repo.insert!(%Swarm{goal: goal, domain: domain, project_id: project && project.id})
+
+          Repo.insert!(%Member{
+            swarm_id: swarm.id,
+            handle: "coordinator",
+            role: :coordinator,
+            target_type: type,
+            target_id: id
+          })
+
+          {:ok, swarm}
+      end
+    end)
+  end
 
   @doc """
   Adds members to a running swarm and starts their workers. Only its coordinator may.
-  Each answer has the `handle` and what `Ontic.Workers.start/3` said, or an `error`.
+  Each answer has the `handle`, its worker's `ref`, `session_id` and `status`, or an
+  `error`. The session is nil while the worker waits for a place.
   """
   @spec add(Workers.caller(), String.t() | nil, [new_member()]) ::
           {:ok, %{swarm: String.t(), members: [map()]}} | {:error, String.t()}
-  def add(_caller, _swarm_id, _members), do: @not_yet
+  def add(caller, swarm_id, members) do
+    with {:ok, swarm, member} <- find(caller, swarm_id),
+         :ok <- leads(member, "adds members"),
+         :ok <- Roster.check(caller, swarm.domain, members),
+         {:ok, answers} <- Roster.add(caller, swarm, members) do
+      {:ok, %{swarm: swarm.id, members: answers}}
+    end
+  end
 
   @doc """
   Writes a post and wakes the members in `handles`, or the coordinator when it names
@@ -216,26 +303,294 @@ defmodule Ontic.Swarms do
   @spec post(Workers.caller(), String.t() | nil, String.t(), [String.t()]) ::
           {:ok, %{post: pos_integer(), woke: [String.t()], note: String.t() | nil}}
           | {:error, String.t()}
-  def post(_caller, _swarm_id, _text, _handles \\ []), do: @not_yet
+  def post(caller, swarm_id, text, handles \\ []) do
+    handles = handles |> Enum.map(&String.trim_leading(&1, "@")) |> Enum.uniq()
+
+    with {:ok, swarm, member} <- find(caller, swarm_id),
+         {:ok, text, removed} <- text(text, @max_text, "post"),
+         depth = if(caller.session_id, do: Board.depth(caller.session_id), else: 0),
+         {:ok, answer} <- Board.write(swarm.id, member, text, handles, depth) do
+      {:ok, Map.update!(answer, :note, &join(removed, &1))}
+    end
+  end
 
   @doc """
   The board for an agent: the swarm, its members with their state, and one line for
   each post after `:after`, by default after the last one the caller read. With
-  `:post` it is the whole text of that post.
+  `:post` it is the whole text of that post. At most #{@page} posts come at once, and
+  `more` says how many follow.
   """
   @spec read(Workers.caller(), String.t() | nil, keyword()) :: {:ok, map()} | {:error, String.t()}
-  def read(_caller, _swarm_id, _opts \\ []), do: @not_yet
+  def read(caller, swarm_id, opts \\ []) do
+    with {:ok, swarm, member} <- find(caller, swarm_id) do
+      if n = opts[:post], do: whole(swarm, n), else: {:ok, board(swarm, member, opts[:after])}
+    end
+  end
+
+  defp whole(swarm, n) do
+    case posts(swarm.id, after: n - 1, before: n + 1) do
+      [post] -> {:ok, post}
+      [] -> {:error, "The board has no post ##{n}."}
+    end
+  end
+
+  defp board(swarm, reader, last) do
+    last = last || (match?(%Member{}, reader) && reader.read_to) || 0
+    fresh = from p in Post, where: p.swarm_id == ^swarm.id and p.n > ^last
+    count = Repo.aggregate(fresh, :count)
+    posts = posts(swarm.id, after: last, before: last + @page + 1)
+    read!(reader, posts)
+
+    %{
+      swarm: swarm.id,
+      goal: swarm.goal,
+      status: swarm.status,
+      summary: swarm.summary,
+      members: states(swarm.id),
+      posts: Enum.map(posts, &%{&1 | text: line(&1.text)}),
+      more: count - length(posts)
+    }
+  end
+
+  defp read!(%Member{id: id}, [_ | _] = posts) do
+    n = List.last(posts).n
+
+    from(m in Member, where: m.id == ^id and m.read_to < ^n)
+    |> Repo.update_all(set: [read_to: n])
+  end
+
+  defp read!(_owner, _none), do: :ok
+
+  defp states(swarm_id) do
+    for member <- rows(swarm_id) do
+      %{
+        handle: member.handle,
+        role: member.role,
+        ref: if(member.target_type == :worker, do: member.target_id),
+        state: Wakes.activity(member)
+      }
+    end
+  end
+
+  # One line of at most #{@line} letters. The whole text is there by its number.
+  defp line(text) do
+    line = text |> String.split() |> Enum.join(" ")
+    if String.length(line) > @line, do: String.slice(line, 0, @line - 1) <> "…", else: line
+  end
 
   @doc """
   Finishes a swarm with a summary. Nobody is woken after it. Members end their turn,
-  and their worktrees and branches stay. `open` names who still works.
+  and their worktrees and branches stay. One that still waits for a place never
+  starts. `open` names who still works or had mail that is not delivered any more.
+  Only the coordinator and the owner may.
   """
   @spec finish(Workers.caller(), String.t() | nil, String.t()) ::
           {:ok, %{status: Swarm.status(), open: [String.t()]}} | {:error, String.t()}
-  def finish(_caller, _swarm_id, _summary), do: @not_yet
+  def finish(caller, swarm_id, summary) do
+    with {:ok, swarm, member} <- find(caller, swarm_id),
+         :ok <- leads(member, "finishes the swarm"),
+         {:ok, summary, _note} <- text(summary, @max_text, "summary"),
+         {:ok, unread} <- close(swarm.id, :finished, summary) do
+      workers = workers(swarm.id)
+      open = for m <- workers, Wakes.activity(m) in [:working, :starting], do: m.handle
 
-  @doc "Stops a swarm and then its members. Their worktrees and branches stay."
+      for %{target_id: ref} when is_binary(ref) <- workers,
+          match?(%Worker{status: :queued}, Workers.get(ref)),
+          do: Workers.stop(caller, ref, quiet: true)
+
+      {:ok, %{status: :finished, open: Enum.uniq(open ++ unread)}}
+    end
+  end
+
+  @doc """
+  Stops a swarm and then its members. Their worktrees and branches stay. Stopping it
+  again stops who still runs. Only the coordinator and the owner may.
+  """
   @spec stop(Workers.caller(), String.t() | nil) ::
           {:ok, %{status: Swarm.status(), members: [String.t()]}} | {:error, String.t()}
-  def stop(_caller, _swarm_id), do: @not_yet
+  def stop(caller, swarm_id) do
+    with {:ok, swarm, member} <- find(caller, swarm_id),
+         :ok <- leads(member, "stops the swarm"),
+         {:ok, _unread} <- close(swarm.id, :stopped, nil) do
+      stopped =
+        for %{target_id: ref} = m when is_binary(ref) <- workers(swarm.id),
+            Wakes.activity(m) != :stopped,
+            match?({:ok, _}, Workers.stop(caller, ref, quiet: true)),
+            do: m.handle
+
+      {:ok, %{status: :stopped, members: stopped}}
+    end
+  end
+
+  # New wakes stop first. What still waits is taken back in the same step.
+  defp close(swarm_id, status, summary) do
+    locked(swarm_id, fn swarm ->
+      if swarm.status == :running or (swarm.status == :stopped and status == :stopped) do
+        waiting =
+          from t in Mention,
+            join: m in Member,
+            on: m.id == t.member_id,
+            where: m.swarm_id == ^swarm_id and t.state == :waiting
+
+        handles = Repo.all(from [_t, m] in waiting, distinct: true, select: m.handle)
+        ids = Repo.all(from [t, _m] in waiting, select: t.id)
+
+        Repo.update_all(from(t in Mention, where: t.id in ^ids),
+          set: [state: :skipped, reason: "the swarm was #{status}"]
+        )
+
+        swarm
+        |> Ecto.Changeset.change(
+          status: status,
+          summary: summary || swarm.summary,
+          ended_at: swarm.ended_at || DateTime.utc_now()
+        )
+        |> Repo.update!()
+
+        changed(swarm_id)
+        {:ok, handles}
+      else
+        {:error, "This swarm is #{swarm.status} already."}
+      end
+    end)
+  end
+
+  defp workers(swarm_id),
+    do: for(%{role: role} = m <- rows(swarm_id), role != :coordinator, do: m)
+
+  defp rows(swarm_id) do
+    Repo.all(from m in Member, where: m.swarm_id == ^swarm_id, order_by: [asc: m.inserted_at])
+  end
+
+  ## Who asks
+
+  # The swarm the caller means and the member it is there, or :owner.
+  defp find(%{actor: :owner}, nil), do: {:error, "Name the swarm."}
+
+  defp find(%{actor: :owner}, id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> if swarm = get(id), do: {:ok, swarm, :owner}, else: no_such()
+      :error -> no_such()
+    end
+  end
+
+  defp find(caller, id) do
+    with {:ok, _session, target} <- conversation(caller), do: seat(joined(target), id)
+  end
+
+  defp seat(found, nil) do
+    case Enum.filter(found, fn {swarm, _member} -> swarm.status == :running end) do
+      [{swarm, member}] ->
+        {:ok, swarm, member}
+
+      [] ->
+        {:error, "You are in no running swarm. swarm_start with a goal starts one."}
+
+      several ->
+        names = Enum.map_join(several, " ", fn {s, _} -> "#{s.id}: #{line(s.goal)}" end)
+        {:error, "You are in several swarms, so name one. #{names}"}
+    end
+  end
+
+  defp seat(found, id) do
+    case Enum.find(found, fn {swarm, _member} -> swarm.id == String.downcase(id) end) do
+      {swarm, member} -> {:ok, swarm, member}
+      nil -> no_such()
+    end
+  end
+
+  defp no_such, do: {:error, "You are in no such swarm."}
+
+  defp joined({type, id}) do
+    Repo.all(
+      from m in Member,
+        join: s in Swarm,
+        on: s.id == m.swarm_id,
+        where: m.target_type == ^type and m.target_id == ^id,
+        select: {s, m}
+    )
+  end
+
+  defp leads(:owner, _does), do: :ok
+  defp leads(%Member{role: :coordinator}, _does), do: :ok
+  defp leads(_member, does), do: {:error, "Only @coordinator #{does}. Ask on the swarm's board."}
+
+  # The conversation outlives its sessions, so the swarm hangs on that.
+  defp conversation(%{session_id: id}) when is_binary(id) do
+    session = Repo.get!(Session, id)
+
+    case Watches.target(session) do
+      {:ok, target} ->
+        {:ok, session, target}
+
+      {:error, _task} ->
+        {:error, "A helper is in no swarm. Leave that to the agent that asked you."}
+    end
+  end
+
+  defp conversation(_caller),
+    do: {:error, "A swarm belongs to a conversation on this machine, and you ask from none."}
+
+  defp domain(session),
+    do:
+      if(Messages.personal_project(session),
+        do: :personal,
+        else: Messages.session_domain(session)
+      )
+
+  @doc "The newest session of a member's conversation or worker, or nil."
+  @spec session(Member.t()) :: Session.t() | nil
+  def session(%Member{target_id: nil}), do: nil
+  def session(%Member{target_type: type, target_id: id}), do: Deliver.newest({type, id})
+
+  @doc false
+  def session_id(member) do
+    case session(member) do
+      %Session{id: id} -> id
+      nil -> nil
+    end
+  end
+
+  ## Shared by the parts
+
+  # Everything that writes to one swarm waits in one line, so its posts have an order.
+  @doc false
+  def locked(swarm_id, fun) do
+    Repo.transact(fn ->
+      Repo.advisory_lock!("swarm:" <> swarm_id)
+      fun.(Repo.get!(Swarm, swarm_id))
+    end)
+  end
+
+  # Checked before the transaction. Without a verdict of the scanner the built-in one decides,
+  # so a broken scanner silences nobody.
+  defp text(text, max, what) do
+    text = String.trim(text || "")
+
+    cond do
+      text == "" ->
+        {:error, "The #{what} is empty."}
+
+      String.length(text) > max ->
+        {:error,
+         "The #{what} has #{String.length(text)} characters and #{max} fit. Shorten it, or put the rest in a file and name that."}
+
+      true ->
+        screened(text)
+    end
+  end
+
+  defp screened(text) do
+    with {:error, _no_verdict} <- Secrets.screen(text),
+         {:error, _none} <- Secrets.Builtin.screen(text, []) do
+      {:ok, text, nil}
+    else
+      :clean -> {:ok, text, nil}
+      {:found, found} -> {:ok, Secrets.redact(text, found), "A secret was taken out of the text."}
+    end
+  end
+
+  defp join(nil, note), do: note
+  defp join(removed, nil), do: removed
+  defp join(removed, note), do: removed <> " " <> note
 end
