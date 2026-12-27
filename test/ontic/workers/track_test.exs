@@ -98,37 +98,6 @@ defmodule Ontic.Workers.TrackTest do
         do: refute(values =~ text)
   end
 
-  @tag spec: "ontic.workers.devbox_track"
-  @tag spec: "ontic.workers.scenario.devbox_track_walk"
-  test "a devbox worker's checks, ship and lane removal move its track" do
-    worker = %{ticket_ref: "bw-9k1", worktree: "/state/workers/bw-9k1"}
-    bash = &{:tool_started, %{call_id: &1, name: "Bash", summary: &2}}
-    done = &{:tool_updated, %{call_id: &1, status: :completed, summary: &2}}
-
-    step = fn calls, id, command, result ->
-      {calls, started} = Track.step(calls, bash.(id, command), worker)
-      {calls, finished} = Track.step(calls, done.(id, result), worker)
-      {calls, started ++ finished}
-    end
-
-    {calls, moves} = step.(%{}, "c1", "devbox run bw-9k1 mix test test/foo_test.exs", "ok")
-    assert moves == [{:stage, :checks}]
-
-    {calls, moves} = step.(calls, "c2", "devbox ship bw-9k1 --no-pr", "pushed")
-    assert moves == []
-
-    {calls, moves} =
-      step.(calls, "c3", "devbox ship bw-9k1 --fill", "https://github.com/o/r/pull/42")
-
-    assert moves == [{:stage, :pr_open}, {:pr, 42}, {:pr_repo, "o/r"}]
-
-    {calls, moves} = step.(calls, "c4", "devbox rm bw-7q2", "")
-    assert moves == []
-
-    {_calls, moves} = step.(calls, "c5", "devbox rm bw-9k1", "")
-    assert moves == [:worktree_removed]
-  end
-
   @tag spec: "ontic.workers.track_from_own_events"
   @tag spec: "ontic.workers.scenario.failed_and_auto_merge"
   @tag spec: "ontic.workers.scenario.other_session_events"

@@ -1637,7 +1637,6 @@ defmodule Ontic.Runtime.Session do
       domain: session.domain,
       mcpd_tools: Policy.snapshot(),
       autonomy: Map.get(launch, :autonomy) || Ontic.Autonomy.defaults(),
-      devbox?: devbox?(session),
       mode: launch.permission
     ]
     |> then(fn opts ->
@@ -1665,13 +1664,6 @@ defmodule Ontic.Runtime.Session do
 
   defp gate_project(nil), do: nil
   defp gate_project(id), do: Ontic.Projects.get(id, as: :owner)
-
-  # A devbox worker's gate allows its own lane (ontic.workers.devbox_target).
-  # Its row says so, so every launch, resume and wake reads the same.
-  defp devbox?(%{kind: :worker, ticket_ref: ref}) when is_binary(ref),
-    do: match?(%{target: :devbox}, Ontic.Workers.get(ref))
-
-  defp devbox?(_session), do: false
 
   defp arm_timer(s, name, ms, token) do
     s = cancel_timer(s, name)

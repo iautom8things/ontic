@@ -1,7 +1,6 @@
 defmodule Ontic.Runtime.SessionTest do
-  # The gate row a session opens at launch (Ontic.Runtime.Session): a
-  # worker whose row targets the devbox gets devbox? true, and every other
-  # session false (ontic.workers.devbox_target). Fake harness.
+  # A session's drain and the records it keeps (Ontic.Runtime.Session).
+  # Fake harness.
   use Ontic.RuntimeCase, async: true
 
   @moduletag :runtime
@@ -9,24 +8,6 @@ defmodule Ontic.Runtime.SessionTest do
   alias Ontic.{Ledger, Repo, Runtime}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Workers.Worker
-
-  defp worker!(ref, target) do
-    {:ok, {_change, worker}} =
-      Ledger.transact({:system, :test}, "A worker for the test", fn _change ->
-        {:ok,
-         Repo.insert!(%Worker{
-           ticket_ref: ref,
-           title: "Ticket #{ref}",
-           board: "/tmp/board",
-           repo: "/tmp/repo",
-           status: :started,
-           target: target,
-           session_ids: []
-         })}
-      end)
-
-    worker
-  end
 
   defp launch!(ref) do
     worktree = Ontic.TestTmp.dir!("session-" <> ref)
@@ -53,20 +34,6 @@ defmodule Ontic.Runtime.SessionTest do
     assert %{core: %{turn_seq: 0, queue: [_]}} = :sys.get_state(pid)
     File.rm!(marker)
     assert eventually(fn -> :sys.get_state(pid).core.turn_seq == 1 end)
-  end
-
-  @tag spec: "ontic.workers.devbox_target"
-  test "a devbox worker's gate row says devbox, and a local worker's and a chat's do not", %{
-    seeded: s
-  } do
-    worker!("bw-dbx1", :devbox)
-    worker!("bw-loc1", :local)
-
-    assert Rows.get(launch!("bw-dbx1")).devbox? == true
-    assert Rows.get(launch!("bw-loc1")).devbox? == false
-
-    {:ok, chat} = Runtime.start_session(s.pm)
-    assert Rows.get(chat).devbox? == false
   end
 
   @tag spec: "ontic.runtime.session.req.session_records"

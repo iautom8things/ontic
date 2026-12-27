@@ -62,14 +62,11 @@ defmodule OnticWeb.DiffDrawer do
     end
   end
 
-  # A local worker's worktree that is still there; a devbox worker's is
-  # an empty scratch folder.
+  # A worker's worktree that is still there.
   defp worker_root(ref) do
     Ontic.Repo.one(
       from w in Worker,
-        where:
-          w.ticket_ref == ^ref and not is_nil(w.worktree) and is_nil(w.worktree_removed_at) and
-            w.target == :local,
+        where: w.ticket_ref == ^ref and not is_nil(w.worktree) and is_nil(w.worktree_removed_at),
         select: w.worktree,
         limit: 1
     )

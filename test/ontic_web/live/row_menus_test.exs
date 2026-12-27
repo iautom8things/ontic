@@ -295,7 +295,6 @@ defmodule OnticWeb.RowMenusTest do
          Repo.insert!(%Worker{
            ticket_ref: ref,
            worktree: attrs[:worktree],
-           target: attrs[:target] || :local,
            title: "Menu work #{ref}",
            repo: "octocat/ontic",
            status: status,

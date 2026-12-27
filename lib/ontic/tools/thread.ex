@@ -686,7 +686,7 @@ defmodule Ontic.Tools.Thread do
   ## Secrets
 
   @secret_dirs ~w(.ssh .gnupg .aws .kube .docker .password-store)
-  @secret_config ~w(ontic mcpd op gh gcloud devbox)
+  @secret_config ~w(ontic mcpd op gh gcloud)
   @secret_names ~w(.env .envrc .netrc .pgpass .npmrc .pypirc id_rsa id_dsa id_ecdsa id_ed25519
                    credentials credentials.json oauth_creds.json auth.json token client.token
                    admin.token mcp-servers.json kubeconfig)
@@ -699,7 +699,7 @@ defmodule Ontic.Tools.Thread do
   @doc """
   Whether a path can hold secrets, so the thread never shows it: anything
   under Ontic's config folder (as configured or where a link leads) or any
-  .config/ontic, mcpd's, 1Password's, gh's, gcloud's or devbox's config, or an ssh,
+  .config/ontic, mcpd's, 1Password's, gh's or gcloud's config, or an ssh,
   gnupg, aws, kube or docker folder; the fleet's tunnel sockets under
   /tmp/ontic-<uid>; a `.env` file other than a template
   (`.env.example`); keys, certificates and keystores; and credential and

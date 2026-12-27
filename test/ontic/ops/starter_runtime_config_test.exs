@@ -1,7 +1,7 @@
 defmodule Ontic.Ops.StarterRuntimeConfigTest do
   # Verifies config/runtime.exs in :prod for a starter instance: empty hidden
   # skills, zero hardcoded employer repo roots/owners, zero private boards,
-  # zero dotfiles agent shims, no external mcpd URL, and no devbox.
+  # zero dotfiles agent shims, and no external mcpd URL.
   # async: false -- moves OS HOME to read config/runtime.exs in :prod
   use ExUnit.Case, async: false
 
@@ -107,7 +107,6 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
     assert ontic[Ontic.Ops.Health][:shims] == []
     refute Keyword.has_key?(ontic[Ontic.Ops.Health], :mcpd_url)
     refute Keyword.has_key?(ontic, Ontic.Diagnose)
-    assert ontic[Ontic.Workers][:devbox] == false
 
     launcher =
       read_prod_runtime(home,

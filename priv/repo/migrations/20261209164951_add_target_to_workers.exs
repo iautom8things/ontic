@@ -1,8 +1,8 @@
 defmodule Ontic.Repo.Migrations.AddTargetToWorkers do
-  # W3 (ontic.workers.devbox_target). A worker runs its code either in a
-  # local git worktree or in a lane on the devbox, whose name comes from the
-  # worker's ref, so no lane column is needed. Rows from before read local.
-  # Reversible: rolling back drops the column and its check.
+  # Nothing reads or writes this column since worker targets went away, and
+  # every row reads local by its default. It stays so that a build from before
+  # still starts after Go back. Drop it, with its check, one release after the
+  # first release without targets (.spec/decisions/postgres.md).
   use Ecto.Migration
 
   def change do

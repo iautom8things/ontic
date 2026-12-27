@@ -26,14 +26,14 @@ defmodule OnticWeb.StartRefusalTest do
     assert Thread.start_refusal(@thread, {:native_unavailable, :claude}) ==
              "work is not signed in. Sign in to Claude on this machine, then send again."
 
-    assert Thread.start_refusal(@thread, {:native_unavailable, :claude}, "devbox") ==
-             "work is not signed in. Sign in to Claude on devbox, then send again."
+    assert Thread.start_refusal(@thread, {:native_unavailable, :claude}, "laptop") ==
+             "work is not signed in. Sign in to Claude on laptop, then send again."
 
     catalog!(true)
 
     for reason <- [{:native_unavailable, :claude}, {:no_executable, :claude}, :enoent] do
-      assert Thread.start_refusal(@thread, reason, "devbox") ==
-               "Claude does not run on devbox. Install it there and sign in, then send again."
+      assert Thread.start_refusal(@thread, reason, "laptop") ==
+               "Claude does not run on laptop. Install it there and sign in, then send again."
     end
   end
 
@@ -41,15 +41,15 @@ defmodule OnticWeb.StartRefusalTest do
   test "a refusal in words names the machine on a linked page" do
     assert Thread.start_refusal(@thread, {:refused, "It is off."}) == "It is off."
 
-    assert Thread.start_refusal(@thread, {:refused, "It is off."}, "devbox") ==
-             "On devbox: It is off."
+    assert Thread.start_refusal(@thread, {:refused, "It is off."}, "laptop") ==
+             "On laptop: It is off."
   end
 
   @tag spec: "ontic.domains.req.launch_refuses"
   test "a profile this machine lacks names the way out" do
     catalog!(true)
 
-    assert Thread.start_refusal(@thread, {:unknown_profile, :claude, "gone"}, "devbox") ==
-             "devbox has no Claude profile named gone. Pick another one in the model menu."
+    assert Thread.start_refusal(@thread, {:unknown_profile, :claude, "gone"}, "laptop") ==
+             "laptop has no Claude profile named gone. Pick another one in the model menu."
   end
 end

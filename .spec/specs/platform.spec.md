@@ -215,9 +215,7 @@ decisions:
     which names an ad-hoc worker's brief file workers/briefs/<ref>.md under
     the state root and raises ArgumentError unless the ref is one path
     segment of letters, digits, dots, underscores and dashes that starts
-    with a letter or digit, and worker_scratch/1, which names a devbox
-    worker's scratch folder workers/<ref> under the state root and raises
-    ArgumentError for a ref worker_brief/1 refuses and for briefs.
+    with a letter or digit.
     Two read-only roots outside Ontic's own tree come the same way, from the
     downloads and vault keys through roots/1, downloads_dir/0 and vault_dir/0:
     Downloads, where an archive import reads, and the vault, which /files

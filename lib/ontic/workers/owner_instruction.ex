@@ -118,7 +118,7 @@ defmodule Ontic.Workers.OwnerInstruction do
   end
 
   # Accept explicit trailing steering notes (`start bw-9x1: use opus` or
-  # `start bw-9x1 -- run on devbox`) without admitting conditional clauses.
+  # `start bw-9x1 -- run on laptop`) without admitting conditional clauses.
   defp split_steering(target) do
     case Regex.run(~r/\A(\S+?)(?:\s*:\s+|\s+--\s+)(.+)\z/u, target, capture: :all_but_first) do
       [head, note] ->

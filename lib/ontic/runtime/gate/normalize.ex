@@ -124,14 +124,14 @@ defmodule Ontic.Runtime.Gate.Normalize do
     subs = for word <- cmd.words, inner <- word.subs, do: inner
     from_subs = Enum.flat_map(subs, &nested(&1, cwd, env, depth))
 
-    case command_words(cmd.words, env) do
-      {[], _env} ->
+    case command_words(cmd.words) do
+      [] ->
         {from_subs, cwd}
 
-      {[%{text: "cd", dynamic?: false} | args], env} ->
+      [%{text: "cd", dynamic?: false} | args] ->
         {from_subs, cd(args, cwd, env)}
 
-      {words, env} ->
+      words ->
         {from_subs ++ run(words, cmd, cwd, env, depth), cwd}
     end
   end
@@ -170,9 +170,6 @@ defmodule Ontic.Runtime.Gate.Normalize do
 
       name in Ontic.Compat.HostDefaults.terminal_runners() ->
         [item(words, cmd, cwd, env) | runner(args, cmd, cwd, env, depth)]
-
-      name == "devbox" ->
-        [devbox_item(words, cmd, cwd, env) | devbox_inner(args, cmd, env, depth)]
 
       true ->
         [item(words, cmd, cwd, env)]
@@ -240,55 +237,11 @@ defmodule Ontic.Runtime.Gate.Normalize do
   defp run_command(words, cwd, _env), do: {words, cwd}
 
   defp run_words(words, cmd, cwd, env, depth) do
-    case command_words(words, env) do
-      {[], _env} -> []
-      {words, env} -> run(words, cmd, cwd, env, depth)
+    case command_words(words) do
+      [] -> []
+      words -> run(words, cmd, cwd, env, depth)
     end
   end
-
-  defp devbox_item(words, cmd, cwd, env) do
-    Map.put(item(words, cmd, cwd, env), :devbox_overrides, Map.get(env, :devbox_overrides, []))
-  end
-
-  # The remote lane has its own working directory, so relative paths in
-  # its commands cannot be compared to the local session's roots. Each
-  # command carries the lane's static name, so a script piped into it is
-  # read without the devbox sink.
-  defp devbox_inner([%{text: "run", dynamic?: false}, lane | rest], cmd, env, depth),
-    do: run_in_devbox(lane, rest, cmd, env, depth)
-
-  defp devbox_inner(
-         [%{text: "serve", dynamic?: false}, %{text: text} = lane, _name | rest],
-         cmd,
-         env,
-         depth
-       )
-       when text != "--stop",
-       do: run_in_devbox(lane, rest, cmd, env, depth)
-
-  defp devbox_inner(_args, _cmd, _env, _depth), do: []
-
-  defp run_in_devbox(lane, rest, cmd, env, depth) do
-    case devbox_command(rest) do
-      [] ->
-        []
-
-      _words when depth >= @max_depth ->
-        [%{unreadable: "devbox commands nested too deep"}]
-
-      words ->
-        lane = if lane.dynamic?, do: nil, else: lane.text
-        env = Map.drop(env, ["PWD", "HOME", "TMPDIR"])
-
-        for item <- run_words(words, cmd, nil, env, depth + 1) do
-          if Map.has_key?(item, :argv), do: Map.put_new(item, :devbox_lane, lane), else: item
-        end
-    end
-  end
-
-  @doc false
-  def devbox_command([%{text: "--", dynamic?: false} | rest]), do: rest
-  def devbox_command(words), do: words
 
   defp shell_script(words, args, cmd, cwd, env, depth) do
     case Enum.split_while(args, &(not script_flag?(&1))) do
@@ -324,11 +277,11 @@ defmodule Ontic.Runtime.Gate.Normalize do
           else: word
       end)
 
-    case command_words(inner, env) do
-      {[], _env} ->
+    case command_words(inner) do
+      [] ->
         []
 
-      {inner, env} ->
+      inner ->
         for item <- run(inner, %{cmd | stdin: nil}, cwd, env, depth) do
           if Map.has_key?(item, :argv), do: %{item | via: :xargs}, else: item
         end
@@ -479,38 +432,29 @@ defmodule Ontic.Runtime.Gate.Normalize do
     "caffeinate" => ~w(-t -w)
   }
 
-  # FOO=bar cmd runs cmd. Keep the devbox overrides past wrappers for the
-  # lane check and the digest. Substitutions are expanded by expand_cmd.
-  defp command_words([%{text: text} | rest] = words, env) do
-    cond do
-      text =~ ~r/\ADEVBOX_(NAME|CONFIG|CONFIG_DIR)=/ ->
-        env = Map.update(env, :devbox_overrides, [text], &[text | &1])
-        command_words(rest, env)
-
-      text =~ ~r/^[A-Za-z_][A-Za-z0-9_]*=/ ->
-        command_words(rest, env)
-
-      true ->
-        unwrap(words, env)
-    end
+  # FOO=bar cmd runs cmd. Substitutions are expanded by expand_cmd.
+  defp command_words([%{text: text} | rest] = words) do
+    if text =~ ~r/^[A-Za-z_][A-Za-z0-9_]*=/,
+      do: command_words(rest),
+      else: unwrap(words)
   end
 
-  defp command_words([], env), do: {[], env}
+  defp command_words([]), do: []
 
-  defp unwrap([%{text: name, dynamic?: false} | rest] = words, env) do
+  defp unwrap([%{text: name, dynamic?: false} | rest] = words) do
     name = Path.basename(name)
 
     if name in @wrappers do
       rest
       |> skip_options(Map.get(@wrapper_values, name, []))
       |> then(fn rest -> if name == "timeout", do: Enum.drop(rest, 1), else: rest end)
-      |> command_words(env)
+      |> command_words()
     else
-      {words, env}
+      words
     end
   end
 
-  defp unwrap(words, env), do: {words, env}
+  defp unwrap(words), do: words
 
   defp skip_options([%{text: "--"} | rest], _with_value), do: rest
 
@@ -590,9 +534,6 @@ defmodule Ontic.Runtime.Gate.Normalize do
   ## The digest's parts
 
   defp digest_words(%{unreadable: text}), do: [String.split(text)]
-
-  defp digest_words(%{devbox_overrides: [_ | _] = overrides, argv: argv, stdin: stdin}),
-    do: [Enum.reverse(overrides) ++ Enum.map(argv, & &1.text), stdin]
 
   defp digest_words(%{argv: argv, stdin: stdin}), do: [Enum.map(argv, & &1.text), stdin]
 

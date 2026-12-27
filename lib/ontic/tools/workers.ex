@@ -34,7 +34,7 @@ defmodule Ontic.Tools.Workers do
     [
       tool(
         "workers.start",
-        "Start a worker session on one bw ticket, or on an ad-hoc brief for a repo with no board or a one-off job: its own git worktree, the Worker template's definition, run by Ontic. Pass ticket_ref or prompt, never both. The ticket must be on a configured board. If the ticket needs #{Ontic.Identity.display_name()} to decide, review or grant access, apply the #{Ontic.Identity.board_label()} label. A prompt needs a repo or a project (default: your project's repo), and its worker goes by a new adhoc- ref the answer names. Harness, model and profile default to the Worker template's and apply to this worker only. At most #{Workers.cap()} workers run at once; past that the worker queues and starts when a slot frees, and the answer says so. A ticket that already has a worker answers with that worker's state. A problem while its worktree was set up never stops it: the answer and the worker's first message name the problem. target devbox runs the code in a lane on the shared devbox instead of a local worktree, for work repos only, when this Mac has the devbox set up.",
+        "Start a worker session on one bw ticket, or on an ad-hoc brief for a repo with no board or a one-off job: its own git worktree, the Worker template's definition, run by Ontic. Pass ticket_ref or prompt, never both. The ticket must be on a configured board. If the ticket needs #{Ontic.Identity.display_name()} to decide, review or grant access, apply the #{Ontic.Identity.board_label()} label. A prompt needs a repo or a project (default: your project's repo), and its worker goes by a new adhoc- ref the answer names. Harness, model and profile default to the Worker template's and apply to this worker only. At most #{Workers.cap()} workers run at once; past that the worker queues and starts when a slot frees, and the answer says so. A ticket that already has a worker answers with that worker's state. A problem while its worktree was set up never stops it: the answer and the worker's first message name the problem.",
         %{
           "board" =>
             str("The configured board path. Required when several boards share a ticket id."),
@@ -48,11 +48,6 @@ defmodule Ontic.Tools.Workers do
           "harness" => enum(~w(claude codex antigravity grok), "Default: the Worker template's."),
           "model" => str("Default: the Worker template's, or the harness's first model."),
           "profile" => str("Default: a login of the ticket's domain."),
-          "target" =>
-            enum(
-              ~w(local devbox),
-              "Where the code runs: local, a git worktree on this Mac, or devbox, a lane on the shared devbox. Default: local."
-            ),
           "instance" =>
             str(
               "Another of #{Ontic.Identity.display_name()}'s machines to start the worker on, by its peers.json name, such as laptop. Default: this one. notify: true also routes completion notices back when the remote worker finishes or goes idle."
@@ -154,7 +149,6 @@ defmodule Ontic.Tools.Workers do
       harness: optional(args, "harness"),
       model: optional(args, "model"),
       profile: optional(args, "profile"),
-      target: optional(args, "target"),
       notify: notify(args["notify"])
     ]
 
@@ -282,7 +276,7 @@ defmodule Ontic.Tools.Workers do
 
   defp remote_request("workers.start", args) do
     params =
-      for key <- ~w(ticket_ref board prompt repo project title name harness model profile target),
+      for key <- ~w(ticket_ref board prompt repo project title name harness model profile),
           value = optional(args, key),
           into: %{},
           do: {key, value}

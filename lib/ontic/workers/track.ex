@@ -11,18 +11,15 @@ defmodule Ontic.Workers.Track do
       start whatever the harness emits.
     * Checks at a shell `tool_started` whose command runs `mix precommit`,
       `make gates` or `mix test`.
-    * PR open when a `gh pr create` call completes, or a `devbox ship`
-      without `--no-pr`; the PR number and its repo come from the URL in
-      its result, and `Ontic.Workers.apply_moves/3` registers a PR watch
+    * PR open when a `gh pr create` call completes; the PR number and its
+      repo come from the URL in its result, and `Ontic.Workers.apply_moves/3` registers a PR watch
       on them (ontic.workers.pr_watch).
     * Merged when a `gh pr merge` call without `--auto` completes. The PR
       watcher also moves a worker to Merged when GitHub reads its PR
       merged (`Ontic.PrWatcher.Poller`), which no event of its own shows
       when the owner merges on GitHub.
     * The worker's own cleanup when `git worktree remove` or `wt rm` of its
-      worktree, or `git branch -d` or `-D` of its ticket's branch completes,
-      or a devbox worker's `devbox rm` of its own lane (`Worker.lane/1` of its
-      ticket), which counts as its worktree removed.
+      worktree, or `git branch -d` or `-D` of its ticket's branch completes.
 
   A failed call moves nothing. Whether a stage move is forward is the
   caller's check (`Ontic.Workers.Worker.after?/2`), so the track never
@@ -30,8 +27,6 @@ defmodule Ontic.Workers.Track do
   shows on the card's PR chip instead. Nothing here reads GitHub
   (ontic.workers.no_github_poller).
   """
-
-  alias Ontic.Workers.Worker
 
   @type move ::
           {:stage, :working | :checks | :pr_open | :merged}
@@ -126,7 +121,7 @@ defmodule Ontic.Workers.Track do
 
   defp moves(segment, result, worker) do
     cond do
-      Regex.match?(~r/^(?:[\w]+=\S+\s+)*gh\s+pr\s+create\b/, segment) or devbox_ship?(segment) ->
+      Regex.match?(~r/^(?:[\w]+=\S+\s+)*gh\s+pr\s+create\b/, segment) ->
         [{:stage, :pr_open}] ++
           created_pr(result)
 
@@ -136,7 +131,7 @@ defmodule Ontic.Workers.Track do
         [{:stage, :merged}, :merged] ++
           pr(Regex.run(~r/^(?:[\w]+=\S+\s+)*gh\s+pr\s+merge\s+#?(\d+)\b/, segment))
 
-      worktree_remove?(segment, worker) or lane_remove?(segment, worker) ->
+      worktree_remove?(segment, worker) ->
         [:worktree_removed]
 
       branch_delete?(segment, worker) ->
@@ -170,23 +165,6 @@ defmodule Ontic.Workers.Track do
   end
 
   defp created_pr(_result), do: []
-
-  # devbox ship pushes the lane and opens its PR unless --no-pr.
-  defp devbox_ship?(segment) do
-    case Regex.run(~r/^devbox\s+ship\b(.*)$/, segment) do
-      [_, args] -> "--no-pr" not in words(args)
-      nil -> false
-    end
-  end
-
-  defp lane_remove?(segment, %{ticket_ref: ref}) when is_binary(ref) do
-    case Regex.run(~r/\bdevbox\s+rm\s+(\S+)/, segment) do
-      [_, lane] -> unquote_word(lane) == Worker.lane(ref)
-      nil -> false
-    end
-  end
-
-  defp lane_remove?(_segment, _worker), do: false
 
   defp worktree_remove?(segment, %{worktree: worktree}) when is_binary(worktree) do
     case Regex.run(~r/\b(?:git(?:\s+-C\s+\S+)?\s+worktree\s+remove|wt\s+rm)\b(.*)$/, segment) do

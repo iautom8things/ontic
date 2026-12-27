@@ -76,7 +76,7 @@ defmodule Ontic.Tools.ThreadToolsTest do
   end
 
   @tag spec: "ontic.tools.show_file"
-  test "show_file refuses secret paths by name, case, config link, devbox config, or symlink target",
+  test "show_file refuses secret paths by name, case, config link, or symlink target",
        %{ctx: ctx, repo: repo} do
     config = Path.join(Paths.config_dir(), "ontic_app.password")
     File.mkdir_p!(Paths.config_dir())
@@ -101,7 +101,7 @@ defmodule Ontic.Tools.ThreadToolsTest do
     refute Jason.encode!(result) =~ "not-a-real"
 
     for path <-
-          ~w(~/.ssh/id_ed25519 ~/.SSH/config ~/.config/devbox/id_ed25519 /srv/app/.env.production /x/.config/mcpd/token /x/tls/server.pem),
+          ~w(~/.ssh/id_ed25519 ~/.SSH/config /srv/app/.env.production /x/.config/mcpd/token /x/tls/server.pem),
         do: assert(Tools.Thread.secret?(path), path)
 
     for path <- ~w(/srv/app/.env.example /x/lib/env.ex /x/id_ed25519.pub /x/README.md),

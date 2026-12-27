@@ -15,8 +15,7 @@ defmodule OnticWeb.WorkerComponents do
   turn-ended object instead, with "Run it again on" (`quota_object/1`),
   and the setup object (`setup_object/1`) starts a worker, on a ticket or an
   ad-hoc brief, on any login. A worker on a
-  brief carries a quiet Ad-hoc tag beside its ref, and one whose code lives
-  in a devbox lane a quiet Devbox tag (ontic.workers.devbox_target). A merged worker reads "Merged <HH:MM>", never
+  brief carries a quiet Ad-hoc tag beside its ref. A merged worker reads "Merged <HH:MM>", never
   Done or Finished.
 
   A worker whose PR Ontic watches (ontic.workers.pr_watch) carries one
@@ -38,7 +37,6 @@ defmodule OnticWeb.WorkerComponents do
 
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Workers
-  alias Ontic.Workers.Worker
   alias Ontic.Stamp
 
   @doc """
@@ -298,16 +296,6 @@ defmodule OnticWeb.WorkerComponents do
                 ]}
               >
                 Ad-hoc
-              </span>
-              <span
-                :if={@view.worker.target == :devbox}
-                id={@id <> "-devbox"}
-                class={[
-                  "mb-0.5 shrink-0 rounded-xs bg-well px-1.5 text-caption font-semibold whitespace-nowrap text-graphite",
-                  @row? && "max-desk:hidden"
-                ]}
-              >
-                Devbox
               </span>
             </.worker_title>
             <p
@@ -836,9 +824,7 @@ defmodule OnticWeb.WorkerComponents do
   Ticket or Ad-hoc brief choice (ontic.workers.prompt_workers), then a
   ticket, or a repo, a title and the brief, then Claude, Codex, Antigravity
   and Grok, each with its model and every profile. A profile that is signed out or
-  not installed stays listed, disabled, with the reason. With `devbox` on, a Local or
-  Devbox choice says where the code lives (ontic.workers.devbox_target);
-  `devbox_refusal` disables Devbox with its reason. Start worker goes
+  not installed stays listed, disabled, with the reason. Start worker goes
   through the workers.start path with the owner as the actor.
 
   With `machines` (this machine first, then the peers), a Machine choice
@@ -857,9 +843,6 @@ defmodule OnticWeb.WorkerComponents do
   attr :pick, :string, default: nil
   attr :mode, :atom, default: :ticket, values: [:ticket, :prompt]
   attr :repos, :list, default: [], doc: "{name, repo_key} for each listed repo"
-  attr :devbox, :boolean, default: false
-  attr :devbox_refusal, :string, default: nil
-  attr :target, :atom, default: :local, values: [:local, :devbox]
   attr :machine, :string, default: nil
   attr :machines, :list, default: [], doc: "%{value, label, disabled, reason} per machine"
   attr :suggest, :string, default: nil, doc: "another machine whose boards hold the ticket"
@@ -1011,38 +994,6 @@ defmodule OnticWeb.WorkerComponents do
                 </.failure>
             <% end %>
           </div>
-        </div>
-
-        <div :if={@devbox} id="worker-setup-target-field">
-          <p
-            id="worker-setup-target-label"
-            class="mb-2 text-caption font-semibold tracking-snug text-graphite"
-          >
-            Worktree
-          </p>
-          <.segmented
-            id="worker-setup-target"
-            label="Worktree"
-            value={@target}
-            name="target"
-            on_pick="setup_target"
-            options={[
-              %{value: :local, label: "Local"},
-              %{
-                value: :devbox,
-                label: "Devbox",
-                disabled: @devbox_refusal != nil,
-                reason: @devbox_refusal
-              }
-            ]}
-          />
-          <p
-            :if={@target == :devbox}
-            id="worker-setup-target-help"
-            class="mt-1 text-meta text-graphite"
-          >
-            The worker makes its own lane on the devbox and ships from there.
-          </p>
         </div>
 
         <fieldset class="grid gap-3">
@@ -1739,8 +1690,7 @@ defmodule OnticWeb.WorkerComponents do
     [
       w.board && {"Board", w.board},
       w.mode == :prompt && {"Repo", w.repo},
-      w.target == :devbox && {"Devbox lane", Worker.lane(w.ticket_ref)},
-      w.target != :devbox && w.worktree && {"Worktree", w.worktree},
+      w.worktree && {"Worktree", w.worktree},
       {"Branch", w.ticket_ref},
       {"Track", Workers.stage_label(w.stage)},
       w.pr_number && {"PR", "##{w.pr_number}"},
@@ -1749,8 +1699,8 @@ defmodule OnticWeb.WorkerComponents do
       s && s.status == :ended && {"Why it ended", ended_label(s.end_reason)},
       view.holds != [] && {"Waiting on", Enum.map_join(view.holds, ", ", & &1.ref)},
       w.worktree_removed_at &&
-        {"Cleanup", "#{removed(w)} removed #{Stamp.at(w.worktree_removed_at, view.now)}"},
-      w.target != :devbox && w.branch_deleted_at &&
+        {"Cleanup", "Worktree removed #{Stamp.at(w.worktree_removed_at, view.now)}"},
+      w.branch_deleted_at &&
         {"Cleanup", "Branch #{w.ticket_ref} deleted #{Stamp.at(w.branch_deleted_at, view.now)}"},
       w.session_ids != [] && {"Sessions", "#{length(w.session_ids)}"}
     ]
@@ -1830,9 +1780,6 @@ defmodule OnticWeb.WorkerComponents do
     do: "Its worktree setup reported a problem: #{String.slice(problem, 0, 300)}"
 
   def setup_problem(_worker), do: nil
-
-  defp removed(%{target: :devbox}), do: "Lane"
-  defp removed(_worker), do: "Worktree"
 
   defp reason(:ended_by_owner), do: "stopped"
   defp reason(:harness_switched), do: "harness switched"

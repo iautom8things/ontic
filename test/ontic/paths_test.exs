@@ -14,7 +14,6 @@ defmodule Ontic.PathsTest do
 
   describe "single source" do
     @tag spec: "ontic.platform.paths_single_source"
-    @tag spec: "ontic.workers.devbox_target"
     test "accessors, roots, tilde expansion and path segment guards share one source" do
       roots = Paths.roots(Application.fetch_env!(:ontic, Paths))
 
@@ -28,11 +27,6 @@ defmodule Ontic.PathsTest do
       assert Paths.archive_dir("triage") == Path.join(roots.archive, "triage")
       assert Paths.uploads_dir("triage") == Path.join(roots.uploads, "triage")
       assert Paths.workdir("triage") == Path.join(roots.projects, "triage")
-      assert Paths.worker_scratch("bw-9k1") == Path.join([Paths.state_dir(), "workers", "bw-9k1"])
-
-      for ref <- ["briefs", "../x", "a/b", "", nil] do
-        assert_raise ArgumentError, ~r/not a worker ref/, fn -> Paths.worker_scratch(ref) end
-      end
 
       assert_raise ArgumentError, ~r/needs :logs/, fn ->
         Paths.roots(Keyword.delete(@cfg, :logs))

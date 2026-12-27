@@ -12,9 +12,6 @@ defmodule OnticWeb.WorkersLive do
   `#start-worker` opens the setup object `#worker-setup`, whose picker
   offers every login. It starts from a bw ticket or, with Ad-hoc brief
   picked, from a brief on a listed repo (ontic.workers.prompt_workers).
-  On a Mac with the devbox, a Local or Devbox choice says where the code
-  lives (ontic.workers.devbox_target), read from config with no command
-  run; Devbox is disabled with its reason for a repo outside its domain.
   Retry runs a worker again the way it first ran (`Workers.retry/3`).
   Stop, Dismiss (a stop on a worker whose turn ended early), Start now
   anyway, Start worker and Retry go through `Ontic.Workers` with the owner
@@ -860,7 +857,7 @@ defmodule OnticWeb.WorkersLive do
 
   # A focus change may dismiss the sheet while its events are in flight.
   def handle_event(event, _, %{assigns: %{setup: nil}} = socket)
-      when event in ~w(setup_change setup_start setup_target setup_mode clear_setup retry_ticket_lookup),
+      when event in ~w(setup_change setup_start setup_mode clear_setup retry_ticket_lookup),
       do: {:noreply, socket}
 
   def handle_event("setup_machine", %{"machine" => name}, socket) do
@@ -873,8 +870,7 @@ defmodule OnticWeb.WorkersLive do
           account: account(setup),
           found: nil,
           suggest: nil,
-          duplicate: nil,
-          target: :local
+          duplicate: nil
       }
 
       {:noreply, refresh_setup(socket, setup)}
@@ -965,12 +961,6 @@ defmodule OnticWeb.WorkersLive do
     {:noreply, refresh_setup(socket, setup)}
   end
 
-  def handle_event("setup_target", %{"target" => target}, socket)
-      when target in ~w(local devbox) do
-    setup = %{socket.assigns.setup | target: String.to_existing_atom(target)}
-    {:noreply, assign(socket, :setup, setup_picker(setup, socket.assigns.project))}
-  end
-
   def handle_event(
         "setup_change",
         %{"brief" => _},
@@ -1059,8 +1049,7 @@ defmodule OnticWeb.WorkersLive do
           repo: repo,
           title: title,
           harness: harness,
-          profile: profile,
-          target: setup.target
+          profile: profile
         ]
 
         {:noreply,
@@ -1141,7 +1130,6 @@ defmodule OnticWeb.WorkersLive do
             board_key: board && board.key,
             harness: harness,
             profile: profile,
-            target: setup.target,
             anyway: anyway?
           ]
 
@@ -1507,9 +1495,6 @@ defmodule OnticWeb.WorkersLive do
       repo: project_repo(socket.assigns.project, repos),
       title: "",
       brief: "",
-      devbox: Workers.devbox?(),
-      devbox_refusal: nil,
-      target: :local,
       local: socket.assigns.local,
       machine: socket.assigns.local,
       suggest: nil,
@@ -1686,7 +1671,7 @@ defmodule OnticWeb.WorkersLive do
   defp setup_project(_setup, filter), do: filter
 
   defp setup_picker(%{machine: machine, local: local} = setup, _filter) when machine != local do
-    setup_form(%{setup | rows: remote_rows(setup), devbox_refusal: nil, target: :local})
+    setup_form(%{setup | rows: remote_rows(setup)})
     |> then(fn setup ->
       setup_form(%{setup | pick: default_pick(setup, setup.rows, nil)})
     end)
@@ -1702,10 +1687,7 @@ defmodule OnticWeb.WorkersLive do
       end
 
     pick = default_pick(setup, rows, project)
-    refusal = devbox_refusal(setup, project)
-    target = if refusal, do: :local, else: setup.target
-
-    setup_form(%{setup | rows: rows, pick: pick, devbox_refusal: refusal, target: target})
+    setup_form(%{setup | rows: rows, pick: pick})
   end
 
   # The owner's own pick stays while the rows offer it. Until they make one, the
@@ -1758,24 +1740,6 @@ defmodule OnticWeb.WorkersLive do
     changed? = pair != setup.pick
     account = if changed?, do: nil, else: setup.account
     %{setup | pick: pair, picked?: setup.picked? or changed?, account: account}
-  end
-
-  # Devbox takes only its domain's repos. With nothing picked yet it stays
-  # open, and the start checks again.
-  defp devbox_refusal(%{devbox: false}, _where), do: nil
-
-  defp devbox_refusal(setup, where) do
-    domain =
-      case {setup, where} do
-        {%{mode: :ticket, found: %{board: _} = ticket}, _where} -> Workers.ticket_domain(ticket)
-        {_setup, %Projects.Project{domain: domain}} -> domain
-        {_setup, domain} when domain in [:work, :personal] -> domain
-        _none -> nil
-      end
-
-    if domain in [nil, Workers.devbox_domain()],
-      do: nil,
-      else: "Devbox runs #{Workers.devbox_domain()} repos only."
   end
 
   defp setup_form(setup) do
@@ -1950,9 +1914,6 @@ defmodule OnticWeb.WorkersLive do
             found={@setup.found}
             pick={@setup.pick}
             repos={@setup.repos}
-            devbox={@setup.devbox && @setup.machine == @setup.local}
-            devbox_refusal={@setup.devbox_refusal}
-            target={@setup.target}
             machine={@setup.machine}
             machines={if(@peers != [], do: @machines, else: [])}
             suggest={@setup.suggest}

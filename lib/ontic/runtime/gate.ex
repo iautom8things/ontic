@@ -46,11 +46,13 @@ defmodule Ontic.Runtime.Gate do
       hosts such as hooks.slack.com.
     * `:remote_delete`: `git push --delete`, `git push <remote> :<branch>`,
       `gh api -X DELETE`, `gh <thing> delete`, cloud CLI deletes such as
-      `aws s3 rm`, `kubectl delete`, `terraform destroy`.
+      `aws s3 rm`, `kubectl delete`, `terraform destroy`. A command with no
+      rule here is held when its subcommand is delete, destroy or terminate.
     * `:sql_delete`: SQL with DELETE, TRUNCATE or DROP against a database
       whose name does not end in `_test`, and `dropdb` of one.
     * `:spending`: `terraform apply`, `pulumi up` and CLIs that create cloud
-      instances or servers, such as `aws ec2 run-instances`.
+      instances or servers, such as `aws ec2 run-instances`, or any other
+      command's `create` of one.
     * `:outside_agent`: an agent started outside Ontic, which would run
       without the floor: `agents spawn`, any `agx`, an agent CLI (`claude`,
       `cl`, `codex`, `cxy`, `agy`, `agx`, `gemini`, `grok`) as the
@@ -120,8 +122,8 @@ defmodule Ontic.Runtime.Gate do
   shared folder), `:tmpdir`,
   `:home`, `:ticket`, `:mounts` (the definition's mcpd mounts),
   `:foreign` (servers the harness loaded that it does not mount), `:domain`,
-  `:mcpd_tools` (the manifest snapshot), `:kind`, `:devbox?` (defaults to
-  false) and `:mode` (the session's permission mode: `:run_free` and
+  `:mcpd_tools` (the manifest snapshot), `:kind` and `:mode` (the session's
+  permission mode: `:run_free` and
   `:gate_answered` run with no shell floor; `:ask` and nil keep it).
   """
   @spec context(keyword()) :: map()
@@ -143,7 +145,6 @@ defmodule Ontic.Runtime.Gate do
         |> Enum.uniq(),
       ticket: opts[:ticket],
       kind: opts[:kind],
-      devbox?: Keyword.get(opts, :devbox?, false),
       mounts: Enum.uniq(["ontic" | Keyword.get(opts, :mounts, [])]),
       foreign: Keyword.get(opts, :foreign, []),
       domain: opts[:domain],
@@ -279,6 +280,7 @@ defmodule Ontic.Runtime.Gate do
   @http ~w(curl wget http https xh httpie)
   @sql ~w(psql mysql mariadb sqlite3 pgcli mycli duckdb clickhouse-client)
   @clouds ~w(gcloud az doctl hcloud linode-cli vultr-cli oci)
+  @servers ~w(instance instances vm vms droplet droplets server servers machine machines cluster clusters linodes node-pools)
   @interpreter ~r/^(python[0-9.]*|node|nodejs|ruby|perl|php|deno|bun|osascript)$/
   @shells ~w(sh bash zsh dash ksh fish)
   @agent_clis ~w(claude cl codex cxy agy agx gemini grok)
@@ -305,12 +307,6 @@ defmodule Ontic.Runtime.Gate do
 
       name == "git" ->
         git(args, cmd, context)
-
-      name == "devbox" ->
-        devbox(args, cmd, call, context)
-
-      name in ~w(ssh scp rsync) and Enum.any?(args, &devbox_ssh?/1) ->
-        {:hold, :remote_delete}
 
       name == "rsync" ->
         rsync(args, context)
@@ -361,97 +357,36 @@ defmodule Ontic.Runtime.Gate do
         piped_shell(args, cmd, call, context)
 
       true ->
-        :allow
+        other(name, args)
     end
   end
 
-  @devbox_lane ~r/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,62}\z/
+  # Commands whose words are text or paths, never a subcommand.
+  @plain ~w(echo printf cat head tail less ls cd mkdir touch cp mv test [ which type man sed awk jq
+            grep egrep fgrep zgrep rg ag ack wc sort diff open)
 
-  # xargs supplies words the gate cannot see, so it could name any
-  # subcommand or lane.
-  defp devbox(_args, %{via: :xargs}, _call, _context), do: {:hold, :remote_delete}
-  defp devbox([], _cmd, _call, _context), do: :allow
+  # A command with no rule of its own, read by its subcommand.
+  defp other(name, _args) when name in @plain, do: :allow
 
-  defp devbox([%{text: subcommand, dynamic?: false} | args], cmd, call, context) do
-    case subcommand do
-      subcommand when subcommand in ~w(status logs help -h --help) ->
-        :allow
+  defp other(_name, args) do
+    subcommands = subcommands(args)
 
-      subcommand when subcommand in ~w(up extend) ->
-        {:hold, :spending}
-
-      subcommand when subcommand in ~w(watch shell) ->
-        {:deny, "Use devbox status or logs to check the box, or devbox run to run a command."}
-
-      "down" ->
-        if context[:kind] == :worker,
-          do: {:deny, "Ask #{Ontic.Identity.display_name()} to stop the devbox."},
-          else: :allow
-
-      subcommand when subcommand in ~w(new rm run edit write apply serve ship) ->
-        devbox_lane_command(subcommand, args, cmd, call, context)
-
-      _other ->
-        {:hold, :remote_delete}
+    cond do
+      Enum.any?(subcommands, &(&1 in ~w(delete destroy terminate))) -> {:hold, :remote_delete}
+      "create" in subcommands and text?(args, @servers) -> {:hold, :spending}
+      true -> :allow
     end
   end
 
-  defp devbox(_args, _cmd, _call, _context), do: {:hold, :remote_delete}
+  # The words that can be the subcommand. A word after a leading option is
+  # that option's value or the subcommand, so both it and the next one count.
+  defp subcommands([%{text: "-" <> _}, %{text: "-" <> _} = flag | rest]),
+    do: subcommands([flag | rest])
 
-  defp devbox_lane_command(subcommand, args, cmd, call, context) do
-    lane = devbox_lane(subcommand, args)
-
-    if context[:devbox?] == true and cmd[:devbox_overrides] in [nil, []] and
-         is_binary(lane) and lane =~ @devbox_lane and lane == lane_of_branch(context[:ticket]) do
-      case {subcommand, args} do
-        {"run", [_lane | rest]} ->
-          case Normalize.devbox_command(rest) do
-            [] ->
-              unreadable(
-                cmd.stdin || if(cmd.piped?, do: piped_text(call, lane), else: ""),
-                context
-              )
-
-            _inner ->
-              :allow
-          end
-
-        _other ->
-          :allow
-      end
-    else
-      {:hold, :remote_delete}
-    end
-  end
-
-  defp devbox_lane("new", args), do: new_devbox_lane(args, [])
-  defp devbox_lane("serve", [%{text: "--stop", dynamic?: false}, lane | _]), do: static(lane)
-  defp devbox_lane(_subcommand, [lane | _]), do: static(lane)
-  defp devbox_lane(_subcommand, []), do: nil
-
-  defp new_devbox_lane([%{text: flag, dynamic?: false}, %{dynamic?: false} | rest], positional)
-       when flag in ~w(--from --into),
-       do: new_devbox_lane(rest, positional)
-
-  defp new_devbox_lane([%{text: "-" <> _} | _], _positional), do: nil
-
-  defp new_devbox_lane([%{text: word, dynamic?: false} | rest], positional)
-       when word != "" and length(positional) < 2,
-       do: new_devbox_lane(rest, [word | positional])
-
-  defp new_devbox_lane([], [branch, _repo]), do: lane_of_branch(branch)
-  defp new_devbox_lane(_args, _positional), do: nil
-
-  defp lane_of_branch(branch) when is_binary(branch), do: String.replace(branch, "/", "-")
-  defp lane_of_branch(_branch), do: nil
-
-  defp static(%{text: text, dynamic?: false}), do: text
-  defp static(_word), do: nil
-
-  defp devbox_ssh?(%{text: text}) do
-    text =~ ~r{\.config/devbox\b(?![.-])} or
-      text =~ ~r{\bdbx-(?:[A-Za-z0-9._-]+)-admin\b(?!-)}
-  end
+  defp subcommands([%{text: "-" <> _}, %{text: word} | rest]), do: [word | subcommands(rest)]
+  defp subcommands([%{text: "-" <> _}]), do: []
+  defp subcommands([%{text: word} | _]), do: [word]
+  defp subcommands([]), do: []
 
   # agents spawn starts a terminal agent; reading or closing one does not.
   defp agents(args, context) do
@@ -1037,8 +972,6 @@ defmodule Ontic.Runtime.Gate do
   defp aws_operands([op | rest]), do: [op | aws_operands(rest)]
   defp aws_operands([]), do: []
 
-  @servers ~w(instance instances vm vms droplet droplets server servers machine machines cluster clusters linodes node-pools)
-
   defp cloud(args) do
     cond do
       text?(args, ~w(delete destroy)) -> {:hold, :remote_delete}
@@ -1055,7 +988,7 @@ defmodule Ontic.Runtime.Gate do
         [] ->
           case Enum.reject(args, &flag?/1) do
             [%{text: "eval"}, %{text: code} | _] -> code
-            [] -> cmd.stdin || if(cmd.piped?, do: piped_text(call, cmd[:devbox_lane]))
+            [] -> cmd.stdin || if(cmd.piped?, do: call.command || "")
             _script -> nil
           end
 
@@ -1071,18 +1004,8 @@ defmodule Ontic.Runtime.Gate do
   # program. A script file is not read.
   defp piped_shell(args, cmd, call, context) do
     if cmd.piped? and Enum.all?(args, &flag?/1),
-      do: unreadable(piped_text(call, cmd[:devbox_lane]), context),
+      do: unreadable(call.command || "", context),
       else: :allow
-  end
-
-  # The call's text as a piped script reads it. A devbox run or serve that
-  # carries the script to its lane is the pipe's sink, not part of the
-  # script, so its own devbox token is left out.
-  defp piped_text(call, nil), do: call.command || ""
-
-  defp piped_text(call, lane) do
-    sink = ~r/\bdevbox\s+(?:run|serve)\s+#{Regex.escape(lane)}(?=\s|$)/
-    String.replace(call.command || "", sink, "")
   end
 
   defp text?(args, texts) when is_list(texts), do: Enum.any?(args, &(&1.text in texts))
@@ -1093,7 +1016,7 @@ defmodule Ontic.Runtime.Gate do
     ~r/(?:^|[;&|(`'"\n])\s*(?:sudo\s+|env\s+)?(?:rm|rmdir|unlink)\s+(?:-[a-zA-Z0-9]+\s+)*[^\s;|&]+/,
     ~r/\b(?:terraform|tofu)\s+(?:apply|destroy)\b/,
     ~r/\bpulumi\s+(?:up|update|destroy)\b/,
-    ~r/\bdevbox\s+(?:up|extend|down|rm|destroy)\b/,
+    ~r/(?:^|[;&|(`'"\n])\s*(?:sudo\s+|env\s+)?[\w.\/-]+\s+destroy\b/,
     ~r/\b(?:sendmail|mailx|mutt|msmtp|smtplib)\b/,
     ~r/\b(?:DELETE\s+FROM|DROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW)|TRUNCATE\s+(?:TABLE\s+)?[A-Za-z_])/i,
     ~r/\b(?:aws|gcloud|az|doctl|hcloud)\b[^\n;|&]*\b(?:delete(?:-[a-z-]+)?|terminate(?:-[a-z-]+)?|run-instances|create-(?:instances|db-instance|db-cluster|cluster|nodegroup|fleet)|rb)\b/
@@ -1104,7 +1027,7 @@ defmodule Ontic.Runtime.Gate do
   @doc """
   Whether text carries a floor token as a word: rm, unlink, rmtree,
   os.remove, DELETE, DROP, TRUNCATE, a mail command, a webhook host,
-  terraform, devbox, or a cloud CLI create or delete.
+  terraform, a command's destroy, or a cloud CLI create or delete.
   """
   @spec floor_token?(String.t()) :: boolean()
   def floor_token?(text) do
