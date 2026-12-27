@@ -186,6 +186,8 @@ defmodule OnticWeb.ThreadLive do
        thread: nil,
        diff_available: false,
        presence: :off,
+       own_work: [],
+       own_work_count: 0,
        chief: socket.assigns.chief_pick,
        threads: socket.assigns[:threads],
        msg_ctx: nil,
@@ -8485,6 +8487,7 @@ defmodule OnticWeb.ThreadLive do
     |> shown(changed)
     |> follow(stamped, shown_seq)
     |> after_event(stamped)
+    |> assign_own_work()
     |> subagent_finished(stamped)
   end
 
@@ -8685,8 +8688,9 @@ defmodule OnticWeb.ThreadLive do
   defp after_event(socket, %{event: {:turn_done, _}}),
     do: socket |> assign(working: false) |> refill_detail()
 
-  defp after_event(socket, %{event: {kind, _}}) when kind in [:work_started, :work_done],
-    do: assign_presence(socket)
+  defp after_event(socket, %{event: {kind, _}})
+       when kind in [:work_started, :work_done, :job_started, :job_done],
+       do: assign_presence(socket)
 
   defp after_event(socket, _stamped), do: socket
 
@@ -10197,7 +10201,15 @@ defmodule OnticWeb.ThreadLive do
   # starting session is working; a session the page is launching with no
   # prompt is idle. The thread's pending holds, from any of its sessions,
   # win, as they do on its row.
-  defp assign_presence(socket), do: assign(socket, :presence, presence(socket.assigns))
+  defp assign_presence(socket),
+    do: socket |> assign(:presence, presence(socket.assigns)) |> assign_own_work()
+
+  # Beside the state, which every streamed word changes, so only a change of
+  # the work itself redraws the header and Activity. A timer only waits.
+  defp assign_own_work(%{assigns: %{state: state}} = socket) do
+    items = Entries.live_work(state) ++ Entries.live_jobs(state)
+    assign(socket, own_work: items, own_work_count: Enum.count(items, &(&1.kind != :timer)))
+  end
 
   # Home's header reads what the rail's Home row reads (Presence.home/2),
   # as Home's Your agents does for the chief's row.
@@ -10251,6 +10263,12 @@ defmodule OnticWeb.ThreadLive do
     |> Map.get(:councils, %{})
     |> Enum.any?(&running_council?/1)
   end
+
+  # It opens inside the newest turn's Evidence, which takes the Inspector's place.
+  defp own_work_href(path, query, %{id: run}),
+    do: &subagent_path(path, Map.put(query, "evidence", run), &1)
+
+  defp own_work_href(path, query, nil), do: &subagent_path(path, query, &1)
 
   defp running_council?({_id, card}), do: Enum.any?(card.members, &(&1.outcome == :running))
 
@@ -10506,6 +10524,8 @@ defmodule OnticWeb.ThreadLive do
                 do: evidence_path(@path, @call_query, run.id)
             }
             has_artifacts={@thread != nil and @thread.agent != nil}
+            own_work={@own_work}
+            own_work_href={own_work_href(@path, @call_query, latest_evidence(@runs, @progress))}
           />
           <ThreadTrustComponents.inspector_ledger
             :if={@inspector == "ledger"}
@@ -10607,7 +10627,7 @@ defmodule OnticWeb.ThreadLive do
             activity_count={
               Enum.count(@delegated_workers, &ThreadGuard.active_worker?/1) +
                 length(@active_flows) + length(@helpers) +
-                Enum.count(@councils, &running_council?/1)
+                Enum.count(@councils, &running_council?/1) + @own_work_count
             }
             activity_waiting={(@thread_ledger && @thread_ledger.waiting_count) || 0}
             activity_failed={

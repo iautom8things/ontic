@@ -373,4 +373,31 @@ defmodule OnticWeb.ThreadSubagentsTest do
 
     assert has_element?(cold, "#subagent-drawer #subagent-message-0", "Brief")
   end
+
+  @tag spec: "ontic.web.threads.req.own_work"
+  test "a background command counts and lists in Activity, and the thread rests when it ends", %{
+    conn: conn,
+    agent: agent
+  } do
+    id = live_session!(agent)
+    view = page(conn, agent)
+
+    say(view, "!tool c-j Bash\n!tool_done c-j\n!job_started j1 local_bash", "m-start")
+    await_event(id, {:turn_done, _})
+    assert eventually(fn -> has_element?(view, "#inspector-toggle", "1") end, 5_000)
+    assert has_element?(view, "#thread-state[data-presence=working]")
+
+    view |> element("#inspector-toggle") |> render_click()
+    assert has_element?(view, "#inspector-jobs #inspector-job-j1", "Running")
+
+    view |> element("#inspector-job-j1-open") |> render_click()
+    assert has_element?(view, "#evidence-drawer #subagent-drawer-title", "Background command")
+    view |> element("#subagent-back") |> render_click()
+
+    # It ends between turns, so no turn's end tells the page.
+    line = ~s({"event": "job_done", "job_id": "j1"}\n)
+    send(Runtime.whereis(id), {:stdout, Runtime.info(id).os_pid, line})
+    assert eventually(fn -> has_element?(view, "#thread-state[data-presence=idle]") end, 5_000)
+    refute has_element?(view, "#inspector-jobs")
+  end
 end

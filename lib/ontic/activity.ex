@@ -1640,7 +1640,16 @@ defmodule Ontic.Activity do
 
   defp created?(_call, _output), do: nil
 
+  # Grok starts these and tells nothing of what goes on after the call.
+  @unseen ~w(workflow spawn_subagent scheduler_create monitor)
+
   defp hint(%{hint: hint}, _input, _output, _json) when is_binary(hint), do: hint
+
+  defp hint(%{tool: tool}, _input, _output, _json) when tool in @unseen,
+    do: "Ontic cannot see inside"
+
+  defp hint(%{shell?: true}, %{"is_background" => true}, _output, _json),
+    do: "Ontic cannot see inside"
 
   defp hint(%{tool: "thread.show_file"}, _input, _output, %{} = json) do
     n =

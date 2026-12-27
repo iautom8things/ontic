@@ -34,6 +34,32 @@ defmodule Ontic.ActivityTest do
     end
   end
 
+  @tag spec: "ontic.web.threads.req.activity_copy"
+  test "a call whose work goes on inside Grok says that Ontic cannot see it" do
+    update = fn name, input ->
+      %{
+        "toolCallId" => "c-1",
+        "rawInput" => input,
+        "_meta" => %{"x.ai/tool" => %{"name" => name}}
+      }
+    end
+
+    for {name, input} <- [
+          {"workflow", %{"name" => "review"}},
+          {"spawn_subagent", %{"prompt" => "Count the files"}},
+          {"scheduler_create", %{"prompt" => "Check", "interval" => "5m"}},
+          {"monitor", %{"command" => "tail -f app.log"}},
+          {"run_terminal_command", %{"command" => "make serve", "background" => true}}
+        ] do
+      tool = Ontic.Harness.Grok.tool(update.(name, input), %{mounts: [], foreign: []})
+      call = %{name: tool.name, input: tool.gate.input, output: "Started. Task id: t-1"}
+      assert settled(call).hint == "Ontic cannot see inside", name
+    end
+
+    plain = %{name: "Bash", input: %{"command" => "ls"}, output: "a\nb"}
+    refute settled(plain).hint == "Ontic cannot see inside"
+  end
+
   @tag spec: "ontic.web.threads.req.code_mode_script"
   test "a Code Mode script reads as a script, and its calls name the run" do
     script = Activity.call("REPL", %{"code" => "await $`ls`"})
