@@ -6,6 +6,7 @@ defmodule Ontic.Memory.StartListTest do
   @moduletag :ontology
 
   import Ontic.ToolsHelpers
+  require Ontic.Repo.Dialect
 
   alias Ontic.{Context, Memory, Ontology, Repo}
   alias Ontic.Memory.{Compare, StartList}
@@ -171,6 +172,13 @@ defmodule Ontic.Memory.StartListTest do
       ExUnit.CaptureIO.capture_io(fn ->
         assert Ontic.Release.print_comparison("triage", ["When?", "Reports?"]) == :ok
       end)
+
+    # The database itself refuses a write there.
+    assert_raise Ontic.Repo.Dialect.query_error(), fn ->
+      Repo.transaction(fn ->
+        Ontic.Repo.Dialect.read_only(Repo, fn -> Repo.query!("DELETE FROM pending_items") end)
+      end)
+    end
 
     assert printed =~ "Question: When?" and printed =~ "Question: Reports?"
 

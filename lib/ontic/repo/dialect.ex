@@ -384,6 +384,7 @@ defmodule Ontic.Repo.Dialect do
   """
   @spec stored_id(String.t(), :postgres | :sqlite) :: binary()
   def stored_id(id, db \\ @db)
+
   def stored_id(id, :postgres), do: Ecto.UUID.dump!(id)
   def stored_id(id, :sqlite), do: Ecto.UUID.cast!(id)
 
@@ -392,6 +393,22 @@ defmodule Ontic.Repo.Dialect do
   def stored_list(list, db \\ @db)
   def stored_list(list, :postgres), do: list
   def stored_list(list, :sqlite), do: Jason.encode!(list)
+
+  @doc "Runs `fun` in the open transaction of `repo` with every write refused by the database."
+  @spec read_only(module(), (-> result), :postgres | :sqlite) :: result when result: var
+  def read_only(repo, fun, db \\ @db)
+
+  def read_only(repo, fun, :postgres) do
+    repo.query!("SET TRANSACTION READ ONLY")
+    fun.()
+  end
+
+  def read_only(repo, fun, :sqlite) do
+    repo.query!("PRAGMA query_only = ON")
+    fun.()
+  after
+    repo.query!("PRAGMA query_only = OFF")
+  end
 
   @doc "The exception a failed query raises, for a `rescue`."
   defmacro query_error, do: pick(__CALLER__, postgres: Postgrex.Error, sqlite: Exqlite.Error)

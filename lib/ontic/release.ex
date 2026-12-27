@@ -204,7 +204,7 @@ defmodule Ontic.Release do
   def print_comparison(project, questions) do
     {:ok, :ok} =
       Ontic.Repo.transaction(fn ->
-        read_only(fn ->
+        Ontic.Repo.Dialect.read_only(Ontic.Repo, fn ->
           for question <- List.wrap(questions) do
             case Ontic.Memory.Compare.print(project, question) do
               :ok -> IO.puts("")
@@ -217,20 +217,6 @@ defmodule Ontic.Release do
       end)
 
     :ok
-  end
-
-  if @db == :sqlite do
-    defp read_only(fun) do
-      Ontic.Repo.query!("PRAGMA query_only = ON")
-      fun.()
-    after
-      Ontic.Repo.query!("PRAGMA query_only = OFF")
-    end
-  else
-    defp read_only(fun) do
-      Ontic.Repo.query!("SET TRANSACTION READ ONLY")
-      fun.()
-    end
   end
 
   @doc """
