@@ -6945,14 +6945,24 @@ defmodule OnticWeb.ThreadLive do
     |> stream_delete_by_dom_id(:entries, "entry-" <> id)
   end
 
-  @doc "What runs after this turn: the pair as well when it moves."
-  @spec switch_words(Thread.t(), Session.t()) :: String.t()
+  @doc """
+  What runs after this turn: the pair as well when it moves. Nil when the same runs on,
+  as after a move to another place.
+  """
+  @spec switch_words(Thread.t(), Session.t()) :: String.t() | nil
   def switch_words(thread, session) do
     picked = current_runs(thread)
 
-    if {session.harness, session.profile} == {picked.harness, picked.profile},
-      do: switch_label(picked),
-      else: "#{Thread.pair_label(picked.harness, picked.profile)}, #{switch_label(picked)}"
+    cond do
+      not Threads.switched?(session, picked) ->
+        nil
+
+      {session.harness, session.profile} == {picked.harness, picked.profile} ->
+        switch_label(picked)
+
+      true ->
+        "#{Thread.pair_label(picked.harness, picked.profile)}, #{switch_label(picked)}"
+    end
   end
 
   # The session's end line goes in first, under the id its end event
@@ -10568,7 +10578,8 @@ defmodule OnticWeb.ThreadLive do
           :if={@thread && @thread.record && @composer_picker == :place}
           module={OnticWeb.PlaceMenu}
           id="place-menu"
-          record={@thread.record}
+          slug={@thread.slug}
+          instance={nil}
           machine={Ontic.Instances.name()}
           running={@status in [:running, :waiting]}
         />
@@ -10957,10 +10968,14 @@ defmodule OnticWeb.ThreadLive do
                 />
                 <OnticWeb.PlaceMenu.status
                   :if={@thread.record}
-                  record={@thread.record}
-                  session={@session}
-                  project={@thread.project && @thread.project.name}
-                  running={@status in [:running, :waiting]}
+                  line={
+                    OnticWeb.PlaceMenu.line(
+                      @thread.record,
+                      @session,
+                      @thread.project && @thread.project.name,
+                      @status in [:running, :waiting]
+                    )
+                  }
                 />
                 <p
                   :if={@switching && @session && Threads.switched?(@session, current_runs(@thread))}

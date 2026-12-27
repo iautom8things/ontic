@@ -19,7 +19,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{PlaceAct, Thread}
 
   @record_acts ~w(rename suggest_name restore_name settle unsettle snooze wake archive unarchive)
   @no_decision "Decision not saved. Use a new topic in a project or change it in Decisions."
@@ -178,6 +178,16 @@ defmodule OnticWeb.ThreadLive.Act do
     %{harness: harness, profile: profile} = OnticWeb.ThreadComponents.current_runs(thread)
     Ontic.Harness.Models.Catalog.refresh(harness, profile)
     {:ok, %{"on" => Thread.pair_label(harness, profile)}}
+  end
+
+  # The place menu (ontic.web.threads.req.place_button).
+  def run(%Thread{record: %Record{} = record} = thread, "place" <> _ = name, params, domains) do
+    # A page that is open there draws the new place at once.
+    with {:ok, %Record{}} = moved <-
+           PlaceAct.run(record, name, params, &offered?(thread, &1, domains)) do
+      broadcast(thread, :switched)
+      moved
+    end
   end
 
   # The projects the thread can move to: those a linked machine may start a thread in.
@@ -430,7 +440,8 @@ defmodule OnticWeb.ThreadLive.Act do
   def json(record),
     do:
       Map.new(
-        ~w(id title title_source description settled_at snoozed_until archived_at)a,
+        ~w(id title title_source description settled_at snoozed_until archived_at
+           project_id folder worktree worktree_state)a,
         &{to_string(&1), Map.get(record, &1)}
       )
 end

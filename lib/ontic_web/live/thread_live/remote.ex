@@ -86,7 +86,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Fleet.Store
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
-  alias OnticWeb.{DomainFocus, FactComponents, Nav, QuickAct, ThreadComponents}
+  alias OnticWeb.{DomainFocus, FactComponents, Nav, PlaceMenu, QuickAct, ThreadComponents}
   alias OnticWeb.ThreadLive
   alias OnticWeb.Live.Shell
   alias OnticWeb.Components.SideChatComponents
@@ -211,6 +211,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     {entries, state} =
       Entries.reattach(history, ring, running && running - before, holds, before, work)
 
+    top? = page.cursor == nil
+    moves = for %{came: _} = move <- Ontic.Threads.dividers(session, chain, top?), do: move
+    entries = Entries.place_switches(entries, moves, top?)
+
     working = live? and info.status in [:running, :waiting]
 
     queued =
@@ -265,7 +269,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "permission" => permission,
       "cwd" => Thread.cwd(thread, session),
       # What this machine takes and answers, for one that asks (req.remote_activity).
-      "takes" => ["files", "activity", "work"],
+      "takes" => ["files", "activity", "work", "place"],
       "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
       "switch" => switch_json(thread),
       "switching" => switching(thread, session),
@@ -279,6 +283,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             "domain" => to_string(thread.project.domain)
           },
       "fits" => OnticWeb.NewThread.fits?(thread),
+      "place" => PlaceMenu.line_json(thread.record, session, thread.project),
       "record" => Act.json(thread.record)
     }
   end
@@ -524,6 +529,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       # Find in this thread while it is open, and what each entry this page drew says.
       search: nil,
       said: %{},
+      # Whether the place menu is open.
+      place: false,
       ref: nil,
       pid: nil,
       buffer: "",
@@ -864,6 +871,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # A peer that comes back or drops out moves the strip at once.
+  # The stream brings the new place with the thread.
+  def handle_info(:place_done, socket), do: {:noreply, put(socket, place: false)}
+
   def handle_info({:domain_focus_changed, _focus}, socket), do: {:noreply, refresh_worker(socket)}
 
   def handle_info(:fleet_refreshed, %{assigns: %{remote: remote}} = socket) do
@@ -1155,6 +1165,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       may_lead: json["may_lead"] == true,
       project: project(json["project"]),
       fits: json["fits"] != false,
+      place: json["place"],
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
     |> page_fields(json["slug"] || was.slug, json["record"])
@@ -1658,6 +1669,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("close_inspector", _, socket), do: {:noreply, put(socket, usage: false)}
+
+  def handle_event("open_composer_picker", %{"picker" => "place"}, socket),
+    do: {:noreply, put(socket, place: true)}
+
+  def handle_event("close_composer_picker", _params, socket),
+    do: {:noreply, put(socket, place: false)}
 
   def handle_event("info", _params, %{assigns: %{remote: remote}} = socket) do
     socket = put(socket, info: not remote.info, usage: false)
@@ -2263,10 +2280,15 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp acted(socket, _name, _was, _at), do: socket
 
-  defp act_refused({:ok, {:error, :updating}}, instance),
+  defp act_refused({:ok, {:error, reason}}, instance), do: act_words(reason, instance)
+  defp act_refused(result, instance), do: refused(result, instance)
+
+  @doc "Why `instance` did not run an act, in words."
+  @spec act_words(term(), String.t()) :: String.t()
+  def act_words(:updating, instance),
     do: "#{instance} runs an older Ontic that cannot do this from here yet. Update it first."
 
-  defp act_refused(result, instance), do: refused(result, instance)
+  def act_words(reason, instance), do: refused_text(reason, instance)
 
   defp keep(%{assigns: %{remote: %{instance: instance, slug: slug}}} = socket, mid, text, refs) do
     socket
@@ -2417,6 +2439,15 @@ defmodule OnticWeb.ThreadLive.Remote do
           pairs={[]}
         />
         <SideChatComponents.side_chat_drawer :if={@remote.side} view={@remote.side} />
+        <.live_component
+          :if={@remote.place}
+          module={PlaceMenu}
+          id="place-menu"
+          slug={@remote.slug}
+          instance={@remote.instance}
+          machine={@remote.instance}
+          running={@running}
+        />
       </:overlays>
       <div
         id="thread"
@@ -2613,6 +2644,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   machine={@remote.instance}
                   fits={@remote.thread.fits}
                 />
+                <PlaceMenu.status line={place_line(@remote, @running)} />
                 <p
                   :if={@running && @remote.thread[:switching]}
                   id="composer-switching"
@@ -2625,10 +2657,17 @@ defmodule OnticWeb.ThreadLive.Remote do
                   </.button>
                 </p>
               </:above_card>
-              <:controls :if={@remote.thread[:switch]}>
+              <:controls :if={@remote.thread[:switch] || place?(@remote)}>
                 <.remote_switch
+                  :if={@remote.thread[:switch]}
                   harness={@remote.thread.runs[:harness]}
                   switch={@remote.thread.switch}
+                />
+                <PlaceMenu.place_button
+                  :if={place?(@remote)}
+                  project={@remote.thread.project && @remote.thread.project.name}
+                  machine={@remote.instance}
+                  open={@remote.place}
                 />
               </:controls>
             </.composer>
@@ -2640,6 +2679,22 @@ defmodule OnticWeb.ThreadLive.Remote do
     </Layouts.app>
     """
   end
+
+  # A thread that started, on a machine whose Ontic can move it.
+  defp place?(%{thread: thread} = remote),
+    do:
+      "place" in (thread[:takes] || []) and thread.record != nil and thread[:new] != true and
+        not remote.offline
+
+  defp place_line(%{thread: %{place: %{"kind" => kind, "words" => words}}} = remote, running) do
+    case kind do
+      "after_turn" -> if running, do: {:after_turn, words}
+      "moved" -> if remote.status in [nil, :ended], do: {:moved, words}
+      _making_or_failed -> {:waits, words}
+    end
+  end
+
+  defp place_line(_remote, _running), do: nil
 
   defp work_line(%{live: %{"text" => text} = live}) when is_binary(text),
     do: %{text: text, call: nil, waiting?: live["waiting"] == true}

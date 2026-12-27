@@ -1,0 +1,137 @@
+defmodule OnticWeb.ThreadLive.PlaceAct do
+  @moduledoc """
+  The acts behind the place menu (ontic.web.threads.req.place_button), on the machine
+  that runs the thread. `OnticWeb.PlaceMenu` asks for them through
+  `OnticWeb.ThreadLive.Act`, here or over the link.
+
+    * `place` answers where the thread runs, the projects and what of the conversation
+      a move takes along.
+    * `place_folders` answers the folders of a project.
+    * `place_left` answers what the person reads before the move: how many files stay
+      behind, and at most one line of caution.
+    * `place_go` moves the thread (`Ontic.Threads.Place.go/3`).
+
+  A linked machine sees and picks only projects of the domains it may see.
+  """
+  import OnticWeb.Components.Marks, only: [domain_word: 1, harness_text: 1]
+
+  alias Ontic.{Domains, Projects}
+  alias Ontic.Threads.{Place, Thread}
+  alias OnticWeb.Live.Shell
+
+  @elsewhere "That project does not take this thread from here."
+
+  @spec run(Thread.t(), String.t(), map(), (atom() -> boolean())) ::
+          {:ok, map() | Thread.t()} | {:error, String.t()} | :unknown
+  def run(%Thread{} = record, "place", _params, offered?) do
+    path = Place.path(record)
+
+    projects =
+      for p <- Projects.list(as: :owner),
+          p.id == record.project_id or offered?.(p.domain),
+          do: %{"id" => p.id, "name" => p.name, "domain" => p.domain && to_string(p.domain)}
+
+    {:ok,
+     %{
+       "projects" => projects,
+       "project" => record.project_id,
+       "path" => path,
+       "name" => Place.name(path),
+       "own" => path != nil and Place.own?(path),
+       "comes" => comes(record)
+     }}
+  end
+
+  def run(record, name, params, offered?) when name in ~w(place_folders place_left place_go) do
+    with {:ok, project} <- project(record, params["project"], offered?),
+         do: act(record, name, project, params)
+  end
+
+  def run(_record, _name, _params, _offered?), do: :unknown
+
+  defp project(_record, none, _offered?) when none in [nil, ""], do: {:ok, nil}
+
+  defp project(record, id, offered?) do
+    case Enum.find(Projects.list(as: :owner), &(&1.id == id)) do
+      %{} = project ->
+        if project.id == record.project_id or offered?.(project.domain),
+          do: {:ok, project},
+          else: {:error, @elsewhere}
+
+      nil ->
+        {:error, @elsewhere}
+    end
+  end
+
+  defp act(_record, "place_folders", project, _params) do
+    folders =
+      for f <- Place.folders(project),
+          do: %{"path" => f.path, "name" => f.name, "branch" => f.branch}
+
+    {:ok, %{"repo" => project != nil and Place.repo(project) != nil, "folders" => folders}}
+  end
+
+  defp act(record, "place_left", project, params) do
+    path = Place.path(record)
+
+    left =
+      if folder(params) in [:keep, {:path, path}], do: 0, else: Place.left_behind(path)
+
+    {:ok, %{"notes" => List.wrap(left_words(left, path)) ++ List.wrap(caution(record, project))}}
+  end
+
+  defp act(record, "place_go", project, params) do
+    with {:ok, moved} <- Place.go(record, project, folder(params)) do
+      Shell.moved(moved)
+      {:ok, moved}
+    end
+  end
+
+  defp folder(%{"folder" => "new"}), do: :new
+  defp folder(%{"folder" => "own"}), do: :own
+  defp folder(%{"path" => path}) when is_binary(path), do: {:path, path}
+  defp folder(_keep), do: :keep
+
+  @doc "What of the conversation a move takes along, in words."
+  @spec comes(Thread.t()) :: String.t()
+  def comes(record) do
+    case Place.comes(record) do
+      :all -> "The whole conversation comes along."
+      :summary -> "#{harness_text(record.harness)} takes a summary of the conversation along."
+      :none -> "No conversation comes along."
+    end
+  end
+
+  defp left_words(0, _path), do: nil
+
+  defp left_words(:unknown, path),
+    do: "Ontic could not count the uncommitted files in #{Place.words(path)}. They stay there."
+
+  defp left_words(n, path) do
+    {files, stay} = if n == 1, do: {"1 file", "stays"}, else: {"#{n} files", "stay"}
+
+    if Place.own?(path),
+      do: "#{files} #{stay} behind in the thread's own folder.",
+      else: "#{files} with uncommitted changes #{stay} behind in #{Path.basename(path)}."
+  end
+
+  # At most one line. A lead's says more than a mark.
+  defp caution(record, target) do
+    case Place.lead_there(record, target) do
+      :leads ->
+        "This thread leads #{led(record)}. After the move it leads #{target.name}."
+
+      :has_lead ->
+        "#{target.name} has its own lead, so this thread stops leading #{led(record)}."
+
+      nil ->
+        login = {record.harness, record.profile}
+
+        if target && target.id != record.project_id && not Domains.fits?(target, login),
+          do:
+            "#{target.name} is #{domain_word(target.domain)}, but this login is #{domain_word(Domains.domain_of(login))}."
+    end
+  end
+
+  defp led(record), do: Projects.get(record.project_id, as: :owner).name
+end
