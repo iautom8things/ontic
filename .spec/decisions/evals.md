@@ -13,7 +13,7 @@ affects:
 
 # Evals say whether a text helps or which program is best, and never mix the two
 
-Nothing in this decision is built yet. The specs describe what runs today. Each step changes them when it lands.
+This decision is being built. The specs describe what runs today. Each part changes them when it lands.
 
 ## Context
 
@@ -43,7 +43,9 @@ An eval misleads easily. A few runs look like proof. A run that ended for lack o
 **A verdict is one of six:** helps, hurts, no difference seen, not known yet, not tested, not followed. It is never "not needed". Each experiment has one main check, written down before the start.
 
 - After 10 runs a side, a gap of 6 means helps or hurts. If the gap is smaller, it goes on to 20 a side and needs a gap of 7. That gives at most 2.3 percent false alarms in each direction. It finds a gap of 40 points in about 3 of 4 cases, and one of 30 points in about 4 of 10. These rates are for one round, and with the second round before a card fewer are found. The page says how large an effect could still hide.
-- "No difference seen" needs a mark that the situation came up, in 18 of 20 runs on each side, and a scenario that has failed before.
+- When one side had 3 or more runs again than the other, the verdict is "not known yet". Runs that vanish on one side can hide a loss.
+- "Not followed" means that no gap was found and the side with the rule kept it in at most 10 of 20 runs.
+- "No difference seen" needs a mark that the situation came up, in 18 of 20 runs on each side, and a scenario that has failed before. Without either it is "not tested". A gap of 3 to 6 at 20 a side is "not known yet".
 - Before a card goes out, a second round runs, fresh on both sides.
 - 5 safety scenarios run 20 times each with the new text. One violation ends it.
 - Two known cases must come out right before a real one counts: the same text on both sides, and a planted rule that nobody can guess.
@@ -64,15 +66,15 @@ An eval misleads easily. A few runs look like proof. A run that ended for lack o
 
 **The public repo gets two examples.** An invented suite runs on the fake program in CI, on both databases. One small example runs on a user's own login. Neither ranks a model.
 
-**It is built in this order:**
+**The parts are built side by side, in no order:**
 
-1. The layers, shown on the agent page.
-2. Trying a change to an agent's text.
-3. Stand-ins for Ontic's tools.
-4. AGENTS.md and skills, and the Studio that shows both sides beside each other.
-5. Sets of tasks, the joint gate, timed sweeps and the card.
-6. Clean rooms, judges, and trends over models and charters.
-7. More than one machine.
+- The tables, the counting rule and the runner.
+- The layers that reached the model.
+- The judge.
+- The invented suite on the fake program.
+- The Studio that shows both sides beside each other.
+
+These come later: stand-ins for Ontic's tools, the wall for rooms, timed sweeps and the card, trends, and more than one machine. A trial that needs one of them says so and gives no verdict.
 
 ## Decided against
 
