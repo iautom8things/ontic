@@ -27,6 +27,22 @@ defmodule Ontic.Agents.ChiefCharterTest do
     do:
       "You are the chief of staff. You keep #{name} ahead of what waits on them:\nstatus, projects and agents. You change the look when they ask. Cite ontology\nfacts with their [[f-...]] markers.\n"
 
+  # The first charter, which told the chief to find another machine's lead by hand.
+  defp first_charter(set, name) do
+    was = Ontic.Env.get(Ontic.Identity, [])
+    Ontic.TestEnv.put(Ontic.Identity, if(name, do: [display_name: name], else: []))
+
+    text =
+      String.replace(
+        ChiefCharter.text(set),
+        ~r/^- `status_project` lists in `linked`.* with `lead` true\./m,
+        "- `status_project` knows this machine only. For a project on another machine, find its lead's thread with `status_threads` and `instance`, and send to `<machine>/<to>`."
+      )
+
+    Ontic.TestEnv.put(Ontic.Identity, was)
+    text
+  end
+
   # A chief as an earlier build seeded it: the old text, and no word on tools_off.
   defp seed_old!(text, actor \\ {:system, :seeds}) do
     Instances.local!()
@@ -124,6 +140,53 @@ defmodule Ontic.Agents.ChiefCharterTest do
 
     for _ <- 1..2, do: seed!()
     assert chief().version == n
+    assert version().instructions == old(:home, "Rae")
+  end
+
+  @tag spec: "ontic.agents.seed_chief_of_staff"
+  test "the first charter becomes today's under any name, alone or after an older text" do
+    for name <- ["Rae", "Sam O'Neil's Team", "Al"], older? <- [false, true] do
+      truncate_seeds!()
+      seed_old!(if(older?, do: old(:home, name), else: first_charter(:home, name)))
+      if older?, do: change!(%{instructions: first_charter(:home, name)}, {:system, :seeds})
+      assert version().instructions =~ "`status_project` knows this machine only."
+
+      seed!()
+      assert version().instructions == ChiefCharter.text(:home)
+      assert version().instructions =~ "`status_project` lists in `linked` the other machines"
+
+      before = {chief().version, changes()}
+      seed!()
+      assert {chief().version, changes()} == before
+    end
+
+    for name <- [nil, "Kim"], do: assert(ChiefCharter.seeded?(first_charter(:starter, name)))
+  end
+
+  @tag spec: "ontic.agents.seed_chief_of_staff"
+  test "a workers tool the owner switched on again after the first charter stays on" do
+    seed_old!(first_charter(:home, "Rae"))
+    change!(%{tools_off: @workers}, {:system, :seeds})
+    change!(%{tools_off: @workers -- ["workers.status"]})
+    seed!()
+    assert version().instructions == ChiefCharter.text(:home)
+    assert "workers.status" in held()
+    refute "workers.start" in held()
+  end
+
+  @tag spec: "ontic.agents.seed_chief_of_staff"
+  test "a first charter the owner changed, or an older text restored over it, stays" do
+    edited = first_charter(:home, "Rae") <> "- Be brief.\n"
+    seed_old!(first_charter(:home, "Rae"))
+    change!(%{instructions: edited})
+    seed!()
+    assert version().instructions == edited
+
+    truncate_seeds!()
+    seed_old!(old(:home, "Rae"))
+    change!(%{instructions: first_charter(:home, "Rae")}, {:system, :seeds})
+    {:ok, _} = Agents.restore_version(:owner, chief(), 1, 2)
+    seed!()
     assert version().instructions == old(:home, "Rae")
   end
 
