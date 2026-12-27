@@ -161,6 +161,14 @@ defmodule OnticWeb.AgentRouter do
     post "/ack", OutboxController, :ack, log: false
   end
 
+  # What that machine answers to a question it read on its event stream
+  # (OnticWeb.Peer.AnswerController). Answers stay out of the request log.
+  scope "/peer/v1", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    post "/answers/:id", AnswerController, :create, log: false
+  end
+
   # A repo backfill on another of the owner's machines lists this one's Claude
   # sessions of a repo and pulls them one at a time
   # (OnticWeb.Peer.BackfillController). Paths and bytes stay out of the

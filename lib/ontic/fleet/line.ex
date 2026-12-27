@@ -1,0 +1,195 @@
+defmodule Ontic.Fleet.Line do
+  @moduledoc """
+  A question to a linked machine over the event stream it holds open here
+  (ontic.platform.open_line). Some machines can be reached from one side only. The side that
+  cannot open a connection writes the question on the stream the other one follows
+  (`GET /peer/v1/events`), and the other one sends the answer to
+  `POST /peer/v1/answers/:id`.
+
+  It carries reads and nothing else: `kinds/0` names them all. The machine that answers
+  checks the question as its own agent routes would, since none of its keys was shown: the
+  link is on, agents of the asking machine may ask here, and the link serves the domain.
+
+  The reader of a stream says which kinds it answers (`?asks=`). An older Ontic says none,
+  so it is never asked and nobody waits for it.
+
+  Agents' tools reach this module, so it names no part of the fleet that holds the operator
+  key (ontic.tools.agent_key_only).
+  """
+  require Logger
+
+  alias Ontic.Instances
+  alias Ontic.Tools.{Conversations, Status}
+
+  @registry Ontic.Runtime.Registry
+  @kinds ~w(threads session)
+  @max_question 16 * 1024
+  @max_answer 512 * 1024
+
+  @type kind :: String.t()
+  @type domain :: :work | :personal
+
+  @doc "The reads this machine answers, as it names them when it opens a stream."
+  @spec kinds() :: [kind()]
+  def kinds, do: @kinds
+
+  @doc "The kind and parameters that stand for a call to an agent route, or nil when none does."
+  @spec question(:get | :post, String.t(), map()) :: {kind(), map()} | nil
+  def question(:get, "/threads", params), do: {"threads", params}
+  def question(:get, "/sessions/" <> id, _params), do: {"session", %{"id" => URI.decode(id)}}
+  def question(_method, _path, _params), do: nil
+
+  ## The machine that asks
+
+  @doc "Notes that this process writes the event stream of `peer`, which answers `kinds`."
+  @spec open(String.t(), [kind()]) :: :ok
+  def open(peer, kinds) do
+    {:ok, _} =
+      Registry.register(@registry, stream_key(peer, self()), {System.monotonic_time(), kinds})
+
+    :ok
+  end
+
+  @doc "The stream ended. Its process can go on with another request."
+  @spec close(String.t()) :: :ok
+  def close(peer), do: Registry.unregister(@registry, stream_key(peer, self()))
+
+  @doc "Whether `peer` follows this machine's events now."
+  @spec open?(String.t()) :: boolean()
+  def open?(peer), do: newest(peer) != nil
+
+  @doc """
+  Asks `peer` and waits at most `wait_ms`. Answers the status and body its agent route would
+  give, or why there is none: `:offline` with no open stream, `:outdated` when that Ontic does
+  not know the kind, `:late` when it did not answer in time.
+  """
+  @spec ask(String.t(), domain(), {kind(), map()}, timeout()) ::
+          {:ok, pos_integer(), map()} | {:error, :offline | :outdated | :late}
+  def ask(peer, domain, {kind, params}, wait_ms) do
+    id = Ecto.UUID.generate()
+    text = Jason.encode!(%{id: id, kind: kind, domain: domain, params: params})
+
+    case newest(peer) do
+      nil ->
+        {:error, :offline}
+
+      {stream, kinds} ->
+        cond do
+          kind not in kinds ->
+            {:error, :outdated}
+
+          byte_size(text) > @max_question ->
+            {:ok, 422, %{"error" => "That question is too long."}}
+
+          true ->
+            put(peer, stream, id, text, wait_ms)
+        end
+    end
+  end
+
+  # The alias ends with the monitor, so an answer that comes too late reaches nobody.
+  defp put(peer, stream, id, text, wait_ms) do
+    ref = Process.monitor(stream, alias: :demonitor)
+    {:ok, _} = Registry.register(@registry, question_key(id), {peer, ref})
+    send(stream, {:line_question, text})
+
+    receive do
+      {:line_answer, ^ref, status, body} -> {:ok, status, body}
+      {:DOWN, ^ref, :process, _pid, _why} -> {:error, :offline}
+    after
+      wait_ms -> {:error, :late}
+    end
+  after
+    Registry.unregister(@registry, question_key(id))
+  end
+
+  @doc "Hands the answer of `peer` to the process that asked, or says that nobody waits for it."
+  @spec take(String.t(), String.t(), pos_integer(), map()) :: :ok | :gone
+  def take(peer, id, status, body) do
+    case Registry.lookup(@registry, question_key(id)) do
+      [{_pid, {^peer, ref}}] ->
+        send(ref, {:line_answer, ref, status, body})
+        :ok
+
+      _nobody_or_another_machine ->
+        :gone
+    end
+  end
+
+  # For a moment after a reconnect a machine has two streams.
+  defp newest(peer) do
+    @registry
+    |> Registry.select([{{stream_key(peer, :"$1"), :_, :"$2"}, [], [{{:"$2", :"$1"}}]}])
+    |> Enum.max_by(fn {{at, _kinds}, _pid} -> at end, fn -> nil end)
+    |> case do
+      nil -> nil
+      {{_at, kinds}, pid} -> {pid, kinds}
+    end
+  end
+
+  defp stream_key(peer, pid), do: Ontic.Runtime.registry_key({__MODULE__, :stream, peer, pid})
+  defp question_key(id), do: Ontic.Runtime.registry_key({__MODULE__, :question, id})
+
+  ## The machine that answers
+
+  @doc "Reads what `peer` asked for: the status and the JSON body to send back."
+  @spec answer(String.t(), map()) :: {pos_integer(), String.t()}
+  def answer(peer, question) do
+    {status, body} =
+      case checked(peer, question) do
+        {:ok, answer} -> {200, Jason.encode!(answer)}
+        {:cross_domain, domain} -> {409, Jason.encode!(%{domain: domain})}
+        {:error, why} -> refused(why)
+      end
+
+    if byte_size(body) > @max_answer,
+      do: refused("That answer is over 512 KiB. Read it on #{Instances.name()}."),
+      else: {status, body}
+  rescue
+    error ->
+      Logger.warning("Could not answer a question of #{peer}: #{Exception.message(error)}")
+      refused("#{Instances.name()} could not read that.")
+  end
+
+  defp refused(why), do: {422, Jason.encode!(%{error: why})}
+
+  defp checked(peer, %{"kind" => kind, "domain" => domain, "params" => %{} = params})
+       when kind in @kinds and domain in ["work", "personal"] do
+    domain = String.to_existing_atom(domain)
+
+    cond do
+      not Instances.may_ask_here?(peer) ->
+        {:error, Instances.refusal(peer, :ask)}
+
+      domain not in domains(peer) ->
+        {:error, "#{Instances.name()} does not let #{peer} see anything #{domain}."}
+
+      true ->
+        read(kind, peer, domain, params)
+    end
+  end
+
+  defp checked(peer, _other), do: {:error, "#{Instances.name()} does not answer that to #{peer}."}
+
+  defp domains(peer) do
+    with {:ok, %{peers: peers}} <- Instances.read_peers(),
+         %{enabled: true, allowed_domains: domains} <- Enum.find(peers, &(&1.name == peer)) do
+      domains
+    else
+      _unlisted_or_off -> []
+    end
+  end
+
+  # What `OnticWeb.Peer.AgentController` answers on the route of the same name.
+  defp read("threads", _peer, domain, params) do
+    params
+    |> Map.take(~w(q status project agent limit))
+    |> Status.list_threads(DateTime.utc_now(), work_only: domain == :work)
+  end
+
+  defp read("session", _peer, domain, %{"id" => id}) when is_binary(id),
+    do: Conversations.read_session(id, domain == :work)
+
+  defp read(_kind, peer, _domain, _params),
+    do: {:error, "#{Instances.name()} could not read the question of #{peer}."}
+end

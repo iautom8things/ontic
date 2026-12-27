@@ -27,7 +27,9 @@ defmodule OnticWeb.Peer.ReadController do
       machine's CPU load when its band changes or at most every 30 s,
       `outbox` at once when an agent
       here queues a message for the reading machine
-      (`Ontic.Fleet.Outbox`), and a comment heartbeat every 15 s. It
+      (`Ontic.Fleet.Outbox`), `ask` with a question for the reading machine
+      when it named the kind in `?asks=` (`Ontic.Fleet.Line`), and a comment
+      heartbeat every 15 s. It
       never listens on `fleet`, so a peer's own updates never come back
       to it.
     * `GET /peer/v1/projects/:slug`, `GET /peer/v1/sessions/:id` (turns
@@ -45,7 +47,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers}
   alias Ontic.Agents.{Agent, Icon, Presence}
-  alias Ontic.Fleet.{Outbox, Peer, Remote}
+  alias Ontic.Fleet.{Line, Outbox, Peer, Remote}
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad}
@@ -872,7 +874,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   ## Events
 
-  def events(conn, _params) do
+  def events(conn, params) do
     Enum.each(local_topics(), &Phoenix.PubSub.subscribe(Ontic.PubSub, &1))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Outbox.topic())
 
@@ -887,20 +889,29 @@ defmodule OnticWeb.Peer.ReadController do
         peer = conn.assigns.peer_name
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
         retry = schedule_outbox_retry(nil, Ontic.Fleet.Outbox.next_retry_at(peer))
+        :ok = Line.open(peer, asks(params["asks"]))
 
-        stream(conn, %{
-          flush: nil,
-          heartbeat: heartbeat,
-          outbox_retry: retry,
-          peer: peer,
-          band: HostLoad.current().band,
-          load: nil
-        })
+        conn =
+          stream(conn, %{
+            flush: nil,
+            heartbeat: heartbeat,
+            outbox_retry: retry,
+            peer: peer,
+            band: HostLoad.current().band,
+            load: nil
+          })
+
+        Line.close(peer)
+        conn
 
       {:error, _closed} ->
         conn
     end
   end
+
+  # The questions the reader answers. An older release names none.
+  defp asks(kinds) when is_binary(kinds), do: String.split(kinds, ",", trim: true)
+  defp asks(_none), do: []
 
   @doc """
   The local topics a peer's event stream follows: attention, threads,
@@ -941,6 +952,10 @@ defmodule OnticWeb.Peer.ReadController do
       {:outbox_queued, peer} when peer == timers.peer ->
         cancel_outbox_retry(timers.outbox_retry)
         send_event(conn, "event: outbox\ndata: {}\n\n", %{timers | outbox_retry: nil})
+
+      # A question of an agent here to the reading machine (`Ontic.Fleet.Line`).
+      {:line_question, text} ->
+        send_event(conn, "event: ask\ndata: #{text}\n\n", timers)
 
       {:outbox_retry, peer, %DateTime{} = at} when peer == timers.peer ->
         retry = schedule_outbox_retry(timers.outbox_retry, at)

@@ -1,0 +1,226 @@
+defmodule Ontic.Fleet.LineTest do
+  # annex opens the connection, and this machine cannot. Both ends run here: annex's peer
+  # process reads the event stream that the real agent endpoint writes, and sends its answers
+  # back to it. Its entry is on for the end that answers and off for the end that asks.
+  use Ontic.DataCase, async: true
+
+  @moduletag :projects
+
+  import Ecto.Query, only: [from: 2]
+  import Ontic.RuntimeCase, only: [eventually: 1]
+
+  alias Ontic.{FleetStreamAdapter, FleetStub, Instances, Messages, Repo, ToolsHelpers}
+  alias Ontic.Fleet.{AgentRpc, Line, Outbox, Peer}
+  alias Ontic.Tools.Context
+
+  @asking %{name: "annex", ssh_target: nil, enabled: false, they_connect: true}
+  @from %{agent: "coordinator", session_id: "6f1c1f0e-8a52-4b38-9d1a-0c2f1f7d9a11"}
+
+  setup do
+    FleetStub.use_stub!()
+    ToolsHelpers.put_env(Ontic.Instances.Config, name: "homebox")
+    FleetStub.peer!("annex")
+    entry!(%{})
+    %{s: ToolsHelpers.seed!()}
+  end
+
+  defp entry!(fields) do
+    entry = %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => ["work"]}
+    File.mkdir_p!(Path.dirname(Instances.peers_path()))
+    File.write!(Instances.peers_path(), Jason.encode!([Map.merge(entry, fields)]))
+    File.chmod!(Instances.peers_path(), 0o600)
+  end
+
+  defp connects!, do: entry!(%{"enabled" => false, "they_connect" => true, "ssh_target" => nil})
+
+  defp connect! do
+    test = self()
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      conn = Plug.Conn.put_req_header(conn, "x-ontic-peer", "annex")
+      send(test, {:called, conn.method, conn.request_path})
+
+      if conn.request_path == "/peer/v1/events" do
+        {owner, gen} = conn.private.req_private.ontic_fleet
+        endpoint(FleetStreamAdapter.wrap(conn, owner, gen))
+      else
+        endpoint(conn)
+      end
+    end)
+
+    pid = start_supervised!({Peer, name: "annex", callers: [self()]})
+    assert eventually(fn -> Line.open?("annex") end)
+    pid
+  end
+
+  defp endpoint(conn), do: OnticWeb.AgentEndpoint.call(conn, OnticWeb.AgentEndpoint.init([]))
+
+  defp ask(method, path, params \\ %{}, opts \\ []),
+    do: AgentRpc.request(@asking, opts[:domain] || :work, method, path, params, @from, opts)
+
+  # This process as a stream of annex that answers `kinds` when the test says so.
+  defp stream!(kinds) do
+    test = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         Process.put(:"$callers", [test])
+         Line.open("annex", kinds)
+         send(test, :streaming)
+
+         receive do
+           {:line_question, text} -> send(test, {:asked, Jason.decode!(text)})
+         end
+
+         receive do: (:close -> :ok)
+       end},
+      restart: :temporary
+    )
+
+    assert_receive :streaming
+  end
+
+  @tag spec: "ontic.platform.open_line"
+  test "threads and a session are read over the stream that the other machine opened", %{s: s} do
+    pm = ToolsHelpers.session!(s.pm, status: :running, domain: :work)
+    connect!()
+
+    assert {:ok, %{"threads" => threads}} = ask(:get, "/threads", %{"limit" => 5})
+    assert Enum.any?(threads, &(&1["session_id"] == pm.id))
+    assert_received {:called, "POST", "/peer/v1/answers/" <> _}
+
+    # The same words as on the route, and the same with only an open connection.
+    assert {:error, missing} = ask(:get, "/sessions/" <> Ecto.UUID.generate())
+    assert missing =~ "No session has the id"
+    assert ask(:get, "/sessions/nope", %{}, open_only: true) == ask(:get, "/sessions/nope")
+  end
+
+  @tag spec: "ontic.platform.open_line"
+  test "a start, a stop and a message are never asked over it" do
+    pid = connect!()
+
+    for path <- ["/workers/start", "/workers/stop", "/workers/message", "/messages/deliver"] do
+      assert Line.question(:post, path, %{}) == nil
+      assert {:error, why} = ask(:post, path, %{"ticket_ref" => "bw-1"})
+      assert why =~ "This machine cannot open a connection to annex"
+      assert {:error, :outdated} = ask(:post, path, %{}, open_only: true)
+    end
+
+    # Nor does the machine that answers take one that is written there by hand.
+    for kind <- ~w(start stop message workers) do
+      question = %{"kind" => kind, "domain" => "work", "params" => %{}}
+      assert {422, body} = Line.answer("annex", question)
+      assert body =~ "homebox does not answer that to annex."
+    end
+
+    assert Process.alive?(pid)
+    refute_received {:called, "POST", _}
+  end
+
+  @tag spec: "ontic.platform.open_line"
+  test "the machine that answers checks the link, the domain and whether agents may ask", %{s: s} do
+    home = ToolsHelpers.session!(s.chief, domain: :personal)
+
+    ask =
+      &Line.answer("annex", %{"kind" => "session", "domain" => &1, "params" => %{"id" => home.id}})
+
+    # A link for work reads nothing personal, whatever the question says.
+    assert {422, body} = ask.("work")
+    assert body =~ "personal"
+    refute body =~ "turns"
+    assert {422, body} = ask.("personal")
+    assert body =~ "homebox does not let annex see anything personal."
+
+    entry!(%{"may_ask_here" => false})
+    assert {422, body} = ask.("work")
+    assert Jason.decode!(body)["error"] == Instances.refusal("annex", :ask)
+
+    # Only the answer for asking counts, not the one for the whole link.
+    entry!(%{"may_call_here" => false, "may_ask_here" => true})
+    threads = %{"kind" => "threads", "domain" => "work", "params" => %{}}
+    assert {200, _} = Line.answer("annex", threads)
+
+    entry!(%{"enabled" => false})
+    assert {422, _} = Line.answer("annex", threads)
+    assert {422, _} = Line.answer("cedar", threads)
+  end
+
+  @tag spec: "ontic.platform.open_line"
+  test "with no stream, an older reader or one that goes away nobody waits" do
+    assert {:error, :offline} = ask(:get, "/threads", %{}, open_only: true)
+    assert {:error, why} = ask(:get, "/threads")
+    assert why =~ "annex is not connected now"
+
+    stream!([])
+    assert {:error, :outdated} = ask(:get, "/threads", %{}, open_only: true)
+    assert {:error, why} = ask(:get, "/threads")
+    assert why =~ "Update it there."
+
+    # The newest stream is asked. It ends in the middle.
+    test = self()
+
+    stream =
+      spawn(fn ->
+        Process.put(:"$callers", [test])
+        Line.open("annex", ["threads"])
+        send(test, :newest)
+        receive do: ({:line_question, _} -> :gone)
+      end)
+
+    assert_receive :newest
+    assert {:error, :offline} = ask(:get, "/threads", %{}, open_only: true, receive_ms: 5_000)
+    refute Process.alive?(stream)
+  end
+
+  @tag spec: "ontic.platform.open_line"
+  test "a late answer and one of another machine reach nobody" do
+    stream!(["threads"])
+    asker = Task.async(fn -> ask(:get, "/threads", %{}, open_only: true, receive_ms: 300) end)
+    assert_receive {:asked, %{"id" => id, "kind" => "threads", "domain" => "work"}}
+    assert Line.take("cedar", id, 200, %{"threads" => []}) == :gone
+    assert Task.await(asker) == {:error, :late}
+    assert Line.take("annex", id, 200, %{"threads" => []}) == :gone
+  end
+
+  @tag spec: ["ontic.platform.open_line", "ontic.tools.remote_messages"]
+  test "a message to a machine that only connects here waits for its fetch, with no try", %{s: s} do
+    ctx = s.pm |> ToolsHelpers.session!(domain: :work) |> Context.for_session()
+    entry!(%{"enabled" => false})
+    assert {:error, why} = Messages.send(ctx, "annex/env-pm", "Hello", "messages.send")
+    assert why =~ "annex is disabled"
+    assert {:error, _} = AgentRpc.peer("annex")
+
+    connects!()
+    assert {:ok, %{message_id: id}} = Messages.send(ctx, "annex/env-pm", "Hello", "messages.send")
+    assert Outbox.push("annex") == nil
+    row = Repo.one!(from o in Outbox, where: o.message_id == ^id)
+    assert {row.status, row.attempts, row.last_error} == {:queued, 0, nil}
+    assert [%{"message_id" => ^id}] = Outbox.pending_for("annex")
+  end
+
+  @tag spec: "ontic.platform.fleet_peer"
+  test "a peer that is switched off while it is online is not online any more" do
+    FleetStub.online!("annex", FleetStub.snapshot())
+    assert %{status: :online} = Ontic.Fleet.Store.get("annex")
+    Ontic.Fleet.Store.update("annex", &Map.merge(&1, %{enabled: false, they_connect: true}))
+    :ok = stop_supervised({Peer, "annex"})
+    assert %{status: :offline} = Ontic.Fleet.Store.get("annex")
+  end
+
+  @tag spec: ["ontic.platform.open_line", "ontic.platform.peer_registry"]
+  test "such a machine counts as on, and as online while its stream is open" do
+    status = fn -> Enum.find(Instances.peer_statuses(), &(&1.name == "annex")) end
+    Ontic.Fleet.Store.update("annex", &Map.merge(&1, %{enabled: false, they_connect: true}))
+    assert %{enabled: true, status: :offline} = status.()
+    stream!([])
+    assert %{enabled: true, status: :online} = status.()
+
+    connects!()
+    assert {:ok, %{peers: [peer], refused: []}} = Instances.read_peers()
+    assert %{enabled: false, they_connect: true, may_ask_here: true, ssh_target: nil} = peer
+    assert Instances.may_start_here?("annex") and Instances.may_write_here?("annex")
+    entry!(%{"they_connect" => true})
+    assert {:ok, %{peers: [%{enabled: true, they_connect: false}]}} = Instances.read_peers()
+  end
+end

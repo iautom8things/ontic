@@ -34,6 +34,9 @@ defmodule Ontic.Fleet.Peer do
   opens, on each `outbox` event and a minute after a pull that failed, so
   the peer needs no key for this machine. From a peer whose agents may not
   write here (`Ontic.Instances.may_write_here?/1`) it pulls nothing.
+
+  A peer that cannot open a connection here asks over the stream instead, with an `ask`
+  event. `Ontic.Fleet.Line` checks and reads, and the answer goes back on this channel.
   """
   use GenServer
 
@@ -41,7 +44,7 @@ defmodule Ontic.Fleet.Peer do
 
   require Logger
 
-  alias Ontic.Fleet.{Outbox, Store, Transport}
+  alias Ontic.Fleet.{Line, Outbox, Remote, Store, Transport}
   alias Ontic.Projects.Instance
   alias Ontic.Repo
 
@@ -52,6 +55,7 @@ defmodule Ontic.Fleet.Peer do
   @silent_ms to_timeout(second: 35)
   @seen_every_ms to_timeout(minute: 5)
   @pull_again_ms to_timeout(minute: 1)
+  @max_answers 8
   @snapshot_max 256 * 1024
   @stderr_max 4_096
 
@@ -195,6 +199,7 @@ defmodule Ontic.Fleet.Peer do
       heard_at: nil,
       drain: nil,
       drain_more: [],
+      answers: [],
       drain_timer: nil,
       pull_timer: nil
     }
@@ -240,8 +245,10 @@ defmodule Ontic.Fleet.Peer do
   end
 
   def handle_info({:fleet_stream, gen, data}, %{gen: gen} = state) do
-    {events, rest} = parse_events(state.buffer <> data)
+    {read, rest} = Remote.parse_events(state.buffer <> data)
+    events = Enum.map(read, &elem(&1, 0))
     state = %{state | buffer: rest, heard_at: DateTime.utc_now()}
+    state = for {"ask", question} <- read, reduce: state, do: (state -> answer(state, question))
 
     state =
       if Enum.any?(events, &(&1 in ["ready", "outbox"])), do: drain(state, :pull), else: state
@@ -303,7 +310,8 @@ defmodule Ontic.Fleet.Peer do
     end
   end
 
-  def handle_info({:EXIT, _pid, _why}, state), do: {:noreply, state}
+  def handle_info({:EXIT, pid, _why}, state),
+    do: {:noreply, %{state | answers: List.delete(state.answers, pid)}}
 
   def handle_info(message, %{handle: handle} = state) when handle != nil do
     case state.transport.handle_message(handle, message) do
@@ -321,7 +329,14 @@ defmodule Ontic.Fleet.Peer do
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl GenServer
-  def terminate(_reason, state), do: _ = drop_channel(state)
+  def terminate(_reason, state) do
+    _ = drop_channel(state)
+
+    # Switched off while it was online: nobody else would say that it is not any more, and
+    # the messages for a machine that fetches its own would stay hidden from it.
+    with %{enabled: false} <- Store.get(state.name),
+         do: Store.update(state.name, &Map.put(&1, :status, :offline))
+  end
 
   ## Connecting
 
@@ -413,7 +428,17 @@ defmodule Ontic.Fleet.Peer do
     # Wait briefly for an in-flight outbox drain to finish its DB queries cleanly
     # instead of killing it mid-checkout (which also kills the test sandbox owner).
     if state.drain, do: Task.yield(state.drain, 5_000) || Task.shutdown(state.drain, :brutal_kill)
-    %{state | listener: nil, fetch: nil, drain: nil, drain_more: [], handle: nil, again?: false}
+
+    %{
+      state
+      | listener: nil,
+        fetch: nil,
+        drain: nil,
+        drain_more: [],
+        handle: nil,
+        again?: false,
+        answers: []
+    }
   end
 
   ## The event stream
@@ -438,7 +463,14 @@ defmodule Ontic.Fleet.Peer do
 
     silent_ms = cfg(:silent_ms, @silent_ms)
 
-    case Req.get(req, url: "/peer/v1/events", into: into, receive_timeout: silent_ms) do
+    opts = [
+      url: "/peer/v1/events",
+      params: [asks: Enum.join(Line.kinds(), ",")],
+      into: into,
+      receive_timeout: silent_ms
+    ]
+
+    case Req.get(req, opts) do
       {:ok, %Req.Response{status: 200}} -> exit(:ended)
       {:ok, %Req.Response{status: status}} -> exit({:status, status})
       {:error, %{reason: :timeout}} -> exit(:silent)
@@ -446,24 +478,35 @@ defmodule Ontic.Fleet.Peer do
     end
   end
 
-  @doc """
-  Splits server-sent events out of `buffer`: the event names of every
-  complete event, and the text after the last one. Comments (the
-  heartbeat) name no event.
-  """
-  @spec parse_events(String.t()) :: {[String.t()], String.t()}
-  def parse_events(buffer) do
-    blocks = String.split(buffer, ~r/\r?\n\r?\n/)
-    {complete, [rest]} = Enum.split(blocks, -1)
+  ## Its questions
 
-    events =
-      for block <- complete,
-          line <- String.split(block, ~r/\r?\n/),
-          "event:" <> name <- [line],
-          do: String.trim(name)
-
-    {events, rest}
+  # A process of its own reads and answers, so this one goes on. Past the limit the asking
+  # machine hears nothing, and tells its agent that no answer came in time.
+  defp answer(%{answers: answers} = state, _question) when length(answers) >= @max_answers do
+    Logger.warning("#{state.name} asks too much at once. One question was left out.")
+    state
   end
+
+  defp answer(state, %{"id" => id} = question) when is_binary(id) do
+    name = state.name
+    req = request(state, :rpc)
+    callers = [self() | Process.get(:"$callers", [])]
+
+    pid =
+      spawn_link(fn ->
+        Process.put(:"$callers", callers)
+        {status, body} = Line.answer(name, question)
+
+        Req.post(req,
+          url: "/peer/v1/answers/" <> URI.encode(id, &URI.char_unreserved?/1),
+          json: %{status: status, body: Jason.Fragment.new(body)}
+        )
+      end)
+
+    %{state | answers: [pid | state.answers]}
+  end
+
+  defp answer(state, _unreadable), do: state
 
   ## The snapshot
 

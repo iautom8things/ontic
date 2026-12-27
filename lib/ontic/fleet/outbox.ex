@@ -475,6 +475,10 @@ defmodule Ontic.Fleet.Outbox do
     expire_and_notify!()
 
     case AgentRpc.peer(name) do
+      # It fetches its messages. A push could only fail and leave its error on the row.
+      {:ok, %{enabled: false}} ->
+        nil
+
       {:ok, peer} ->
         Enum.each(due(name), &push_one(peer, &1))
         next_attempt_at(name)
@@ -729,11 +733,10 @@ defmodule Ontic.Fleet.Outbox do
     case Ontic.Instances.read_peers() do
       {:ok, %{peers: peers, refused: refused}} ->
         case Enum.find(peers, &(&1.name == instance)) do
-          %{enabled: true, allowed_domains: domains} ->
-            {:configured, domains}
-
-          %{enabled: false} ->
-            {:disabled, []}
+          %{allowed_domains: domains} = peer ->
+            if peer.enabled or Ontic.Instances.connects?(peer),
+              do: {:configured, domains},
+              else: {:disabled, []}
 
           nil ->
             if List.keymember?(refused, instance, 0),
