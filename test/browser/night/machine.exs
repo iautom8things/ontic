@@ -272,6 +272,43 @@ defmodule Ontic.Night.Seed do
     thread
   end
 
+  # A worker that ended `days` ago.
+  def old_worker!(title, ref, days) do
+    at = DateTime.add(DateTime.utc_now(), -days, :day)
+
+    {:ok, _} =
+      Ontic.Ledger.transact(:owner, "Add a worker for the night checks", fn _change ->
+        {:ok,
+         Repo.insert!(%Ontic.Workers.Worker{
+           ticket_ref: ref,
+           title: title,
+           board: "payments",
+           repo: "acme/payments-api",
+           status: :started,
+           stage: :merged,
+           started_at: at,
+           merged_at: at
+         })}
+      end)
+  end
+
+  # A decision of the project that says `value`.
+  def fact!(project, name, value) do
+    {:ok, node} =
+      Ontic.Ontology.create_node(:owner, %{kind: :decision, name: name, project_id: project.id})
+
+    {:ok, %{fact: fact}} =
+      Ontic.Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "status",
+        value: value,
+        project_id: project.id,
+        valid_from: DateTime.utc_now()
+      })
+
+    fact
+  end
+
   defp ran(name, input, output, stamp) do
     id = "toolu_" <> Ecto.UUID.generate()
     [thinks_and_calls("c-" <> id, "", id, name, input, stamp), result(id, output, stamp)]
@@ -384,27 +421,24 @@ if name == "laptop" do
   bind = %{worktree: tree, worktree_state: :ready, worktree_branch: "fix/cents"}
   Seed.past!(payments, "Store money as cents", 0, talk.(2), root, bind: bind)
 
+  # Words that hold, begin with or look like the ones search must tell apart.
+  for title <- ["Card reader installed", "Stale prices on the sale page"],
+      do: Seed.past!(payments, title, 1, talk.(2), root)
+
+  for n <- 1..10, do: Seed.old_worker!("Back up shelf #{n}", "shelf-#{n}", 20)
+  Seed.old_worker!("Backstops of the harbour wall", "wall-1", 20)
+  Seed.fact!(payments, "Night import", "nothing is paid twice")
+
+  retry = {"What catches a lost payment?", "A backstop runs at ten and sends it again."}
+  Seed.past!(payments, "Retry of the evening import", 0, [retry], root)
+
   Seed.live!(payments, "Checkout on narrow screens", "The pay button falls off the screen.")
   Seed.live!(payments, "Load test for the sale", "Run the load test until I say stop.")
   {:ok, _} = Ontic.Runtime.start_session(Ontic.Agents.get(garden.lead_agent_id), kind: :chat)
 else
   Seed.live!(garden, "Garden lead", "Plan the beds for spring.")
 
-  {:ok, plan} =
-    Ontic.Ontology.create_node(:owner, %{
-      kind: :decision,
-      name: "Import plan",
-      project_id: payments.id
-    })
-
-  {:ok, %{fact: fact}} =
-    Ontic.Ontology.assert(:owner, %{
-      subject_id: plan.id,
-      predicate: "status",
-      value: "daily before the bank opens",
-      project_id: payments.id,
-      valid_from: DateTime.utc_now()
-    })
+  fact = Seed.fact!(payments, "Import plan", "daily before the bank opens")
 
   cites = {"When does the import run?", "The import follows [[#{fact.ref}]] on this machine."}
   Seed.past!(payments, "Payments lead", 1, talk.(4) ++ [cites], root)
@@ -423,6 +457,10 @@ else
      "Keep the nightly copies for ninety days, then only the monthly one."}
 
   Seed.past!(payments, "Backup policy", 6, List.insert_at(talk.(60), 4, keep), root)
+  # The same traps on the other side of the link.
+  Seed.past!(payments, "Pump installed", 1, talk.(2), root)
+  Seed.old_worker!("Back door of the depot", "depot-1", 20)
+
   Seed.live!(payments, "Restore test of the backup", "Restore the backup and compare the rows.")
 end
 

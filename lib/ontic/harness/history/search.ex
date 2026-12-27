@@ -40,6 +40,7 @@ defmodule Ontic.Harness.History.Search do
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok.Store, as: GrokStore
   alias Ontic.Harness.History.{Claude, Codex, OffsetIndex}
+  alias Ontic.Search.Words
   alias Ontic.Sessions.Session
 
   @max 200
@@ -93,7 +94,8 @@ defmodule Ontic.Harness.History.Search do
   When a `window` function is passed alongside `session: %Session{}`, the fast
   prefilter path is used automatically when the transcript is on disk.
 
-  Options: `:session`, `:session_id`, `:max`, `:budget_ms`, `:deliveries`.
+  Options: `:session`, `:session_id`, `:max`, `:budget_ms`, `:deliveries`, and
+  `:words`, to match as search does (`Ontic.Search.Words`) and not the text as typed.
   """
   @spec run(window() | Session.t() | map(), String.t(), keyword()) :: %{
           matches: [match()],
@@ -157,7 +159,7 @@ defmodule Ontic.Harness.History.Search do
   end
 
   defp run_window(window, needle, opts) do
-    regex = Regex.compile!(Regex.escape(needle), "iu")
+    find = finder(needle, opts)
     max = Keyword.get(opts, :max, @max)
     deadline = now() + Keyword.get(opts, :budget_ms, @budget_ms)
 
@@ -165,7 +167,7 @@ defmodule Ontic.Harness.History.Search do
       window,
       nil,
       %{
-        regex: regex,
+        find: find,
         id: opts[:session_id],
         max: max,
         deadline: deadline,
@@ -248,13 +250,13 @@ defmodule Ontic.Harness.History.Search do
   defp fast_search(_harness, _pointer, _needle, _opts), do: :fallback
 
   defp fast_jsonl_search(harness, path, needle, opts, decode_prose) do
-    regex = Regex.compile!(Regex.escape(needle), "iu")
-    raw_match? = raw_matcher(needle)
+    find = finder(needle, opts)
+    raw_match? = raw_matcher(needle, opts)
     max = Keyword.get(opts, :max, @max)
     deadline = now() + Keyword.get(opts, :budget_ms, @budget_ms)
 
     ctx = %{
-      regex: regex,
+      find: find,
       id: opts[:session_id],
       max: max,
       deadline: deadline,
@@ -444,7 +446,7 @@ defmodule Ontic.Harness.History.Search do
     else
       {images, ctx} = image_prompts([msg], state.ctx)
 
-      case match(msg, ctx.regex, images) do
+      case match(msg, ctx.find, images) do
         nil ->
           %{state | ctx: ctx}
 
@@ -678,12 +680,12 @@ defmodule Ontic.Harness.History.Search do
   # prefilter by skipping all non-prose lines (tools, thoughts, notices) before
   # JSON decoding, then fold only prose chunks per turn span newest-first.
   defp fast_grok_search(path, session_id, needle, opts) do
-    regex = Regex.compile!(Regex.escape(needle), "iu")
+    find = finder(needle, opts)
     max = Keyword.get(opts, :max, @max)
     deadline = now() + Keyword.get(opts, :budget_ms, @budget_ms)
 
     ctx = %{
-      regex: regex,
+      find: find,
       id: opts[:session_id],
       max: max,
       deadline: deadline,
@@ -771,13 +773,13 @@ defmodule Ontic.Harness.History.Search do
   # Antigravity SQLite: single query fetching ONLY prompt (14) and reply (15)
   # steps newest-first, skipping all tool BLOBs.
   defp fast_agy_sqlite_search(pointer, needle, opts) do
-    regex = Regex.compile!(Regex.escape(needle), "iu")
+    find = finder(needle, opts)
     max = Keyword.get(opts, :max, @max)
     budget = Keyword.get(opts, :budget_ms, @budget_ms)
     deadline = now() + budget
 
     ctx = %{
-      regex: regex,
+      find: find,
       id: opts[:session_id],
       max: max,
       deadline: deadline,
@@ -810,7 +812,7 @@ defmodule Ontic.Harness.History.Search do
                 turn = if msg.role == :user, do: seen, else: seen + 1
                 {images, ctx} = image_prompts([msg], ctx)
 
-                case match(msg, ctx.regex, images) do
+                case match(msg, ctx.find, images) do
                   nil ->
                     {:cont, {acc, false, ctx, seen}}
 
@@ -877,6 +879,35 @@ defmodule Ontic.Harness.History.Search do
     end
   end
 
+  # Where a text holds the needle, as Find in this thread takes it, or with
+  # `:words` as search does, each word whole or the start of one.
+  defp finder(needle, opts) do
+    if opts[:words] do
+      words = Words.new(needle)
+      &Words.find(&1, words)
+    else
+      regex = Regex.compile!(Regex.escape(needle), "iu")
+
+      fn text ->
+        with [at] <- Regex.run(regex, text, return: :index), do: at
+      end
+    end
+  end
+
+  # Each part of each word must stand somewhere in the bytes.
+  defp raw_matcher(needle, opts) do
+    parts = if opts[:words], do: Enum.flat_map(Words.new(needle).words, & &1.runs), else: []
+
+    case Enum.uniq(parts) do
+      [] ->
+        raw_matcher(needle)
+
+      parts ->
+        matchers = Enum.map(parts, &raw_matcher/1)
+        fn bytes -> Enum.all?(matchers, & &1.(bytes)) end
+    end
+  end
+
   # Fast raw-byte prefilter matching either the plain needle or its JSON-escaped
   # form (so strings containing quotes/backslashes/newlines still match raw lines).
   defp raw_matcher(needle) do
@@ -914,7 +945,7 @@ defmodule Ontic.Harness.History.Search do
       count = if starts?, do: count + 1, else: count
       turn = if starts?, do: count, else: count + 1
 
-      case match(message, ctx.regex, images) do
+      case match(message, ctx.find, images) do
         nil ->
           {found, count}
 
@@ -962,20 +993,20 @@ defmodule Ontic.Harness.History.Search do
     {images, ctx}
   end
 
-  defp match(%{role: role, text: text, message_id: id}, regex, images)
+  defp match(%{role: role, text: text, message_id: id}, find, images)
        when role in [:user, :assistant] and is_binary(text) and is_binary(id) do
     text =
       if role == :user and not MapSet.member?(images, id),
         do: String.replace(text, @context, ""),
         else: shown(role, text)
 
-    case Regex.run(regex, text, return: :index) do
-      [{at, length}] -> snippet(text, at, length)
+    case find.(text) do
+      {at, length} -> snippet(text, at, length)
       nil -> nil
     end
   end
 
-  defp match(_message, _regex, _images), do: nil
+  defp match(_message, _find, _images), do: nil
 
   @doc "Visible prose for a prompt with screenshot details or an assistant reply."
   @spec shown(:user | :assistant, String.t()) :: String.t()

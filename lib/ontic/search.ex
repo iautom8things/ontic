@@ -5,11 +5,17 @@ defmodule Ontic.Search do
   alias Ontic.{Repo, Repos}
   alias Ontic.Agents.Agent
   alias Ontic.Bw.Store
+  alias Ontic.Ontology.{Fact, FactSource, Node}
   alias Ontic.Projects.Project
+  alias Ontic.Search.Words
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
-  @db Application.compile_env(:ontic, :db, :postgres)
+  # Whether a row holds a word, asked in the SQL of the build's database.
+  @sql if Application.compile_env(:ontic, :db, :postgres) == :sqlite,
+         do: Ontic.Search.Sqlite,
+         else: Ontic.Search.Postgres
 
   @empty %{
     threads: [],
@@ -45,18 +51,23 @@ defmodule Ontic.Search do
   memory (`Ontic.Fleet.Remote.search/2`), so it sends nothing over the
   network.
 
-  Threads and workers match through the expression indexes of
-  20261211140000_search_indexes, and facts through the union of the
-  facts, nodes and fact_sources text indexes, so no group reads a whole
-  table (ontic.web.shell.req.palette_streaming). A SQLite build answers the
-  same through `Ontic.Search.Sqlite`.
+  A row matches when it holds each word of the query, whole or as the start of
+  a word, in whichever of its texts (`Ontic.Search.Words`). In each kind the
+  exact name comes first, then rows whose own text holds the words whole, then
+  those where one only starts a word, then what matched by other text, the
+  newest first in each.
+
+  Threads and workers match through the search indexes of the database, and
+  facts through the union of what matches in facts, nodes and fact_sources, so
+  none of them is read whole (ontic.web.shell.req.palette_streaming). Agents
+  and projects are few, so their names are read.
   """
   def search(query, opts \\ []) do
-    case String.trim(query) do
-      "" ->
+    case Words.new(query) do
+      %{words: []} ->
         @empty
 
-      text ->
+      words ->
         limit = Keyword.get(opts, :limit, 12)
 
         fleet_limit = Keyword.get(opts, :fleet_limit, Keyword.get(opts, :limit, 5))
@@ -65,29 +76,29 @@ defmodule Ontic.Search do
         |> Keyword.get(:only, @groups)
         |> Enum.reduce(@empty, fn key, acc ->
           count = if key == :fleet, do: fleet_limit, else: limit
-          Map.merge(acc, group(key, text, count))
+          Map.merge(acc, group(key, words, count))
         end)
     end
   end
 
   @doc """
-  How well `name` answers `query`, best first: 0 the name itself, 1 its
-  start, 2 the start of a word, 3 inside a word, 4 found by other text or a
-  near spelling.
+  How well `name` answers `query`, best first: 0 the name itself, 1 it starts
+  with the query and holds its words whole, 2 it holds them whole, 3 and 4 the
+  same where one only starts a word of the name, 5 found by other text.
   """
-  @spec rank(String.t() | nil, String.t()) :: 0..4
-  def rank(nil, _query), do: 4
+  @spec rank(String.t() | nil, String.t() | Words.t()) :: 0..5
+  def rank(nil, _query), do: 5
 
   def rank(name, query) do
+    words = Words.new(query)
     name = name |> String.trim() |> String.downcase()
-    query = query |> String.trim() |> String.downcase()
+    first? = String.starts_with?(name, words.text)
 
-    cond do
-      name == query -> 0
-      String.starts_with?(name, query) -> 1
-      String.contains?(name, " " <> query) -> 2
-      String.contains?(name, query) -> 3
-      true -> 4
+    case Words.match(name, words) do
+      _ when name == words.text -> 0
+      :whole -> if first?, do: 1, else: 2
+      :start -> if first?, do: 3, else: 4
+      nil -> 5
     end
   end
 
@@ -143,291 +154,184 @@ defmodule Ontic.Search do
         do: w.id
   end
 
-  defp group(:threads, text, limit) do
-    agents = chat_agents(text, limit)
-    project_threads = project_threads(text, limit)
-    %{threads: Enum.take(agents ++ project_threads ++ workers(text, limit), limit)}
+  defp group(:threads, words, limit) do
+    agents = chat_agents(words, limit)
+    threads = threads(words, limit)
+    %{threads: Enum.take(agents ++ threads ++ workers(words, limit), limit)}
   end
 
-  defp group(:agents, text, limit), do: %{agents: chat_agents(text, limit)}
+  defp group(:agents, words, limit), do: %{agents: chat_agents(words, limit)}
 
-  defp group(:projects, text, limit),
-    do: %{projects: projects(text, limit), repos: repo_matches(text, limit)}
+  defp group(:projects, words, limit),
+    do: %{projects: best(all_projects(), words, limit), repos: repo_matches(words, limit)}
 
-  defp group(:facts, text, limit), do: %{facts: facts(text, limit)}
-  defp group(:sessions, text, limit), do: %{sessions: sessions(text, limit)}
+  defp group(:facts, words, limit), do: %{facts: facts(words, limit)}
+  defp group(:sessions, words, limit), do: %{sessions: sessions(words, limit)}
 
-  defp group(:tickets, text, limit) do
-    {tickets, errors} = ticket_matches(text, limit)
+  defp group(:tickets, words, limit) do
+    {tickets, errors} = ticket_matches(words, limit)
     %{tickets: tickets, ticket_errors: errors}
   end
 
-  defp group(:fleet, text, limit), do: %{fleet: Ontic.Fleet.Remote.search(text, limit)}
+  defp group(:fleet, words, limit), do: %{fleet: Ontic.Fleet.Remote.search(words.text, limit)}
 
-  if @db == :sqlite do
-    alias Ontic.Search.Sqlite
+  defp chat_agents(words, limit),
+    do: all_agents() |> Enum.filter(&(&1.kind == :chat)) |> best(words, limit)
 
-    defp chat_agents(text, limit),
-      do: Sqlite.named(from(a in Agent, where: a.kind == :chat), :agents, text, limit)
+  defp all_agents, do: Repo.all(from a in Agent, order_by: [desc: a.inserted_at])
 
-    defp projects(text, limit) do
-      order = [desc: :rail_pinned, desc: :inserted_at]
-      Sqlite.named(Project, :projects, text, limit, order)
-    end
+  defp all_projects,
+    do: Repo.all(from p in Project, order_by: [desc: p.rail_pinned, desc: p.inserted_at])
 
-    defp project_threads(text, limit) do
-      agent_ids = text |> name_matches(Agent) |> Enum.map(& &1.id)
-      project_ids = text |> projects(100) |> Enum.map(& &1.id)
-      Sqlite.threads(text, limit, agent_ids, project_ids)
-    end
+  # Those of `rows` that hold the words, the best name first.
+  defp best(rows, words, limit) do
+    rows
+    |> Enum.filter(&Words.match(names(&1), words))
+    |> Enum.sort_by(&rank(&1.name, words))
+    |> Enum.take(limit)
+  end
 
-    defp workers(text, limit), do: Sqlite.workers(text, limit)
-    defp name_matches(text, Agent), do: Sqlite.named(Agent, :agents, text, 100)
-    defp project_facts(text, limit), do: Sqlite.project_facts(text, limit)
-  else
-    alias Ontic.Ontology
+  defp names(%Agent{} = agent), do: "#{agent.name} #{agent.slug}"
 
-    defmacrop label(bindings, name, alias_name) do
-      quote do
+  defp names(%Project{} = project) do
+    folder = project.workdir && Path.basename(project.workdir)
+    Enum.join([project.name, project.slug, project.repo_key, folder, project.description], " ")
+  end
+
+  # The ids of the `rows` that hold one word.
+  defp with_word(rows, word),
+    do: for(row <- rows, Regex.match?(word.start, names(row)), do: row.id)
+
+  # A thread matches on its title or branch, a word of its description, or
+  # through its PM or its project. Plain and standalone threads have no project,
+  # so every title the rail shows is found.
+  defp threads(words, limit) do
+    agents = all_agents()
+    projects = all_projects()
+
+    found =
+      every(words, fn word ->
+        by_agent = with_word(agents, word)
+        by_project = with_word(projects, word)
+
         dynamic(
-          unquote(bindings),
-          fragment("concat_ws(' ', ?, ?)", unquote(name), unquote(alias_name))
+          [row: t],
+          ^@sql.holds(:threads, :label, word, :start) or
+            ^@sql.holds(:threads, :description, word, :start) or t.agent_id in ^by_agent or
+            t.project_id in ^by_project
         )
-      end
-    end
+      end)
 
-    defp chat_agents(text, limit) do
-      agents = from a in Agent, where: a.kind == :chat
-      ranked(agents, label([a], a.name, a.slug), text, limit)
-    end
+    Repo.all(
+      from t in Thread,
+        as: :row,
+        join: a in Agent,
+        on: a.id == t.agent_id,
+        left_join: p in Project,
+        on: p.id == t.project_id,
+        where: is_nil(t.archived_at),
+        where: ^found,
+        order_by:
+          ^[desc: dynamic([row: t], fragment("lower(coalesce(?, ''))", t.title) == ^words.text)],
+        order_by: ^by_words(words, &@sql.holds(:threads, :label, &1, &2)),
+        order_by: [desc: t.inserted_at],
+        limit: ^limit,
+        select: %{thread: t, agent: a, project: p}
+    )
+  end
 
-    defp projects(text, limit) do
-      ranked(
-        Project,
-        dynamic(
-          [p],
-          fragment(
-            "concat_ws(' ', ?, ?, ?, substring(rtrim(?, '/') from '[^/]*$'), ?)",
-            p.name,
-            p.slug,
-            p.repo_key,
-            p.workdir,
-            p.description
-          )
-        ),
-        text,
-        limit,
-        desc: :rail_pinned,
-        desc: :inserted_at
+  defp workers(words, limit) do
+    holds = &@sql.holds(:workers, :label, &1, &2)
+
+    Repo.all(
+      from w in Worker,
+        as: :row,
+        where: ^every(words, &holds.(&1, :start)),
+        order_by: [
+          desc:
+            fragment("lower(coalesce(?, ''))", w.title) == ^words.text or
+              fragment("lower(?)", w.ticket_ref) == ^words.text
+        ],
+        order_by: ^by_words(words, holds),
+        order_by: [desc: w.inserted_at],
+        limit: ^limit
+    )
+  end
+
+  # The standing facts of projects that hold each word in their value, in the
+  # name of a node on either end or in an excerpt they cite. Each arm of the
+  # union reads its own index.
+  defp project_facts(words, limit) do
+    shown = fn word, how ->
+      nodes = nodes(word, how)
+
+      dynamic(
+        [row: f],
+        ^@sql.holds(:facts, :value_text, word, how) or f.subject_id in subquery(nodes) or
+          f.object_node_id in subquery(nodes)
       )
     end
 
-    # The two expressions match the indexes of 20261211140000_search_indexes
-    # character for character, or Postgres reads the whole table.
-    defmacrop thread_text(t) do
-      quote do
-        fragment(
-          "lower(coalesce(?, '') || ' ' || coalesce(?, ''))",
-          unquote(t).title,
-          unquote(t).worktree_branch
-        )
-      end
-    end
+    Repo.all(
+      from f in Fact,
+        as: :row,
+        where: ^every(words, &dynamic([row: f], f.id in subquery(fact_ids(&1)))),
+        where: not is_nil(f.project_id) and f.status != :replaced and is_nil(f.retired_at),
+        order_by: ^by_words(words, shown),
+        order_by: [desc: f.inserted_at],
+        limit: ^limit,
+        preload: [:subject, :object_node]
+    )
+  end
 
-    defmacrop worker_text(w) do
-      quote do
-        fragment(
-          "lower(coalesce(?, '') || ' ' || coalesce(?, '') || ' ' || coalesce(substring(rtrim(?, '/') from '[^/]*$'), ''))",
-          unquote(w).title,
-          unquote(w).ticket_ref,
-          unquote(w).worktree
-        )
-      end
-    end
+  defp fact_ids(word) do
+    nodes = nodes(word, :start)
 
-    # A thread matches on its own title or branch, or through its PM or its
-    # project, which are few enough to match first. Plain and standalone
-    # threads have no project, so every title the rail shows is found.
-    defp project_threads(text, limit) do
-      key = String.downcase(text)
-      like = like(key)
-      agent_ids = text |> name_matches(Agent) |> Enum.map(& &1.id)
-      project_ids = text |> projects(100) |> Enum.map(& &1.id)
+    by_value =
+      from f in Fact,
+        as: :row,
+        where: ^@sql.holds(:facts, :value_text, word, :start),
+        select: f.id
 
-      own =
-        dynamic(
-          [t],
-          fragment("? <% ?", ^key, thread_text(t)) or like(thread_text(t), ^like) or
-            fragment(
-              "to_tsvector('simple', coalesce(?, '') || ' ' || coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-              t.title,
-              t.worktree_branch,
-              ^text
-            ) or
-            fragment(
-              "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-              t.description,
-              ^text
-            )
-        )
+    by_subject = from f in Fact, where: f.subject_id in subquery(nodes), select: f.id
+    by_object = from f in Fact, where: f.object_node_id in subquery(nodes), select: f.id
 
-      trigram(fn ->
-        Repo.all(
-          from t in Ontic.Threads.Thread,
-            join: a in Agent,
-            on: a.id == t.agent_id,
-            left_join: p in Project,
-            on: p.id == t.project_id,
-            where: is_nil(t.archived_at),
-            where:
-              ^dynamic([t], ^own or t.agent_id in ^agent_ids or t.project_id in ^project_ids),
-            order_by: [
-              desc:
-                fragment(
-                  "word_similarity(?, lower(concat_ws(' ', ?, ?, ?, ?)))",
-                  ^key,
-                  t.title,
-                  a.name,
-                  p.name,
-                  t.worktree_branch
-                ),
-              desc: t.inserted_at
-            ],
-            limit: ^limit,
-            select: %{thread: t, agent: a, project: p}
-        )
-      end)
-    end
+    by_excerpt =
+      from s in FactSource,
+        as: :row,
+        where: ^@sql.holds(:fact_sources, :excerpt, word, :start),
+        select: s.fact_id
 
-    defp workers(text, limit) do
-      key = String.downcase(text)
+    by_value |> union(^by_subject) |> union(^by_object) |> union(^by_excerpt)
+  end
 
-      trigram(fn ->
-        Repo.all(
-          from w in Worker,
-            where:
-              fragment("? <% ?", ^key, worker_text(w)) or like(worker_text(w), ^like(key)) or
-                fragment(
-                  "to_tsvector('simple', coalesce(?, '') || ' ' || coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-                  w.title,
-                  w.ticket_ref,
-                  ^text
-                ),
-            order_by: [
-              desc: fragment("word_similarity(?, ?)", ^key, worker_text(w)),
-              desc: :inserted_at
-            ],
-            limit: ^limit
-        )
-      end)
-    end
+  defp nodes(word, how) do
+    from n in Node,
+      as: :row,
+      where: is_nil(n.retired_at) and is_nil(n.merged_into_id),
+      where: ^@sql.holds(:nodes, :label, word, how),
+      select: n.id
+  end
 
-    # Agents of every kind and projects by name, the small tables a session
-    # names through.
-    defp name_matches(text, Agent), do: ranked(Agent, label([a], a.name, a.slug), text, 100)
+  # A row must meet the condition of every word.
+  defp every(%{words: words}, condition),
+    do: words |> Enum.map(condition) |> Enum.reduce(&dynamic(^&2 and ^&1))
 
-    # The palette's facts: the ids that match by value, by a matching node
-    # on either end, or by an excerpt they cite, unioned so each arm reads
-    # its own index, then the standing facts among them.
-    defp project_facts(text, limit) do
-      key = Ontology.Node.normalize(text)
-      like = like(key)
-
-      nodes =
-        from n in Ontology.Node,
-          where: is_nil(n.retired_at) and is_nil(n.merged_into_id),
-          where:
-            fragment(
-              "to_tsvector('simple', ontic_node_search_text(?, ?)) @@ plainto_tsquery('simple', ?)",
-              n.name,
-              n.alias_keys,
-              ^text
-            ) or fragment("? <% ?", ^key, n.name_key) or like(n.name_key, ^like),
-          select: n.id
-
-      by_value =
-        from f in Ontology.Fact,
-          where:
-            fragment(
-              "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-              f.value_text,
-              ^text
-            ) or fragment("? <% ?", ^key, f.value_text) or ilike(f.value_text, ^like),
-          select: f.id
-
-      by_subject = from f in Ontology.Fact, where: f.subject_id in subquery(nodes), select: f.id
-
-      by_object =
-        from f in Ontology.Fact, where: f.object_node_id in subquery(nodes), select: f.id
-
-      by_excerpt =
-        from fs in Ontology.FactSource,
-          where:
-            fragment(
-              "to_tsvector('simple', coalesce(?, '')) @@ plainto_tsquery('simple', ?)",
-              fs.excerpt,
-              ^text
-            ),
-          select: fs.fact_id
-
-      ids = by_value |> union(^by_subject) |> union(^by_object) |> union(^by_excerpt)
-
-      trigram(fn ->
-        Repo.all(
-          from f in Ontology.Fact,
-            where: f.id in subquery(ids),
-            where: not is_nil(f.project_id) and f.status != :replaced and is_nil(f.retired_at),
-            order_by: [
-              desc: fragment("word_similarity(?, coalesce(?, ''))", ^key, f.value_text),
-              desc: f.inserted_at
-            ],
-            limit: ^limit,
-            preload: [:subject, :object_node]
-        )
-      end)
-    end
-
-    defp like(key), do: "%" <> String.replace(key, ~w(\\ % _), &("\\" <> &1)) <> "%"
-
-    # `<%` reads pg_trgm.word_similarity_threshold, which only a transaction
-    # can set for its own queries.
-    defp trigram(fun) do
-      {:ok, rows} =
-        Repo.transaction(fn ->
-          Repo.query!("SET LOCAL pg_trgm.word_similarity_threshold = 0.4")
-          fun.()
-        end)
-
-      rows
-    end
-
-    defp ranked(query, label, text, limit, order \\ [desc: :inserted_at]) do
-      key = String.downcase(text)
-
-      match =
-        dynamic(
-          fragment("to_tsvector('simple', ?) @@ plainto_tsquery('simple', ?)", ^label, ^text) or
-            fragment("? <% lower(?)", ^key, ^label) or ilike(^label, ^like(key))
-        )
-
-      rank = dynamic(fragment("word_similarity(?, lower(?))", ^key, ^label))
-
-      trigram(fn ->
-        Repo.all(
-          from row in query, where: ^match, order_by: ^[{:desc, rank} | order], limit: ^limit
-        )
-      end)
-    end
+  # Rows that hold the words whole come first, then those where one starts a word.
+  # Postgres would put a condition that is null, as for a fact with no object, on top.
+  defp by_words(words, holds) do
+    for how <- [:whole, :start],
+        do: {:desc, dynamic(coalesce(^every(words, &holds.(&1, how)), false))}
   end
 
   # A session matches through its agent, its project or its worker, found
   # first, or by its ticket ref typed whole.
-  defp sessions(text, limit) do
-    agent_ids = text |> name_matches(Agent) |> Enum.map(& &1.id)
-    project_ids = text |> projects(100) |> Enum.map(& &1.id)
-    refs = text |> workers(100) |> Enum.map(& &1.ticket_ref)
+  defp sessions(words, limit) do
+    agent_ids = all_agents() |> best(words, 100) |> Enum.map(& &1.id)
+    project_ids = all_projects() |> best(words, 100) |> Enum.map(& &1.id)
+    refs = words |> workers(100) |> Enum.map(& &1.ticket_ref)
 
-    agent_ids |> session_query(project_ids, [text | refs], limit) |> Repo.all()
+    agent_ids |> session_query(project_ids, [words.text | refs], limit) |> Repo.all()
   end
 
   @doc false
@@ -451,45 +355,14 @@ defmodule Ontic.Search do
       select: %{session: s, agent: a, worker: w}
   end
 
-  defp facts(text, limit) do
-    facts = project_facts(text, limit)
+  defp facts(words, limit) do
+    facts = project_facts(words, limit)
 
     projects =
       Repo.all(from p in Project, where: p.id in ^Enum.map(facts, & &1.project_id))
       |> Map.new(&{&1.id, &1})
 
     for fact <- facts, project = projects[fact.project_id], do: {fact, project}
-  end
-
-  @doc """
-  `text` cut into `{segment, hit?}` pairs where each word of `query` (two
-  characters or more) shows, case aside, for the palette to mark. Never
-  HTML: the template escapes each segment.
-  """
-  @spec snippet(String.t() | nil, String.t()) :: [{String.t(), boolean()}]
-  def snippet(nil, _query), do: []
-
-  def snippet(text, query) do
-    words =
-      query
-      |> String.split()
-      |> Enum.filter(&(String.length(&1) >= 2))
-      |> Enum.sort_by(&(-String.length(&1)))
-      |> Enum.map(&Regex.escape/1)
-
-    case words do
-      [] ->
-        [{text, false}]
-
-      words ->
-        alternatives = Enum.join(words, "|")
-        split = Regex.compile!("(#{alternatives})", "iu")
-        whole = Regex.compile!("\\A(?:#{alternatives})\\z", "iu")
-
-        split
-        |> Regex.split(text, include_captures: true, trim: true)
-        |> Enum.map(&{&1, Regex.match?(whole, &1)})
-    end
   end
 
   if Mix.env() == :test do
@@ -540,20 +413,16 @@ defmodule Ontic.Search do
     defp ticket_projection(true), do: @ticket_text_and_labels
   end
 
-  defp ticket_matches(text, limit) do
+  defp ticket_matches(words, limit) do
     boards = Map.new(Store.boards(), &{&1.path, &1})
-    query = String.downcase(text)
-    pattern = :binary.compile_pattern(query)
 
-    matching_labels =
-      for {_path, board} <- boards,
-          label <- board.labels,
-          :binary.match(String.downcase(label), pattern) != :nomatch,
-          into: MapSet.new(),
-          do: label
+    labels? =
+      for {_path, board} <- boards, label <- board.labels, reduce: false do
+        any? -> any? or Enum.any?(words.words, &Regex.match?(&1.start, label))
+      end
 
     tickets =
-      for {path, id} <- ticket_hits(query, pattern, matching_labels, limit),
+      for {path, id} <- ticket_hits(words, labels?, limit),
           board = boards[path],
           ticket = Store.get_summary(path, id),
           do: {board, Map.take(ticket, ~w(id title))}
@@ -564,65 +433,55 @@ defmodule Ontic.Search do
     {tickets, Enum.sort_by(errors, & &1.position)}
   end
 
-  defp ticket_hits(_query, _pattern, _matching_labels, 0), do: []
+  # The id typed whole or its start first, then the title, then other text, and
+  # whole words before the start of one in each.
+  defp ticket_hits(words, labels?, limit) do
+    # A cheap look at the bytes leaves few texts for the rule itself.
+    parts =
+      for word <- words.words,
+          part <- if(word.runs == [], do: [word.text], else: word.runs),
+          do: part
 
-  defp ticket_hits(query, pattern, matching_labels, limit) do
-    query_bytes = byte_size(query)
-    projection = ticket_projection(MapSet.size(matching_labels) > 0)
+    parts = for part <- Enum.uniq(parts), do: :binary.compile_pattern(part)
 
-    {exact, prefixes, titles, text} =
-      :ets.select(:ontic_bw_tickets, projection)
-      |> Enum.reduce({[], [], [], []}, fn {path, id, search_text, title, labels},
-                                          {exact, prefixes, titles, text} = hits ->
-        key = {path, id}
-        id_bytes = byte_size(id)
-        higher = length(exact) + length(prefixes)
+    :ets.select(:ontic_bw_tickets, ticket_projection(labels?))
+    |> Enum.flat_map(fn {path, id, search_text, title, labels} ->
+      text =
+        if labels == [],
+          do: search_text,
+          else: String.downcase(Enum.join([search_text | labels], " "))
 
-        # Store puts the lowercased id at the start of search_text.
-        starts_with_query? =
-          id_bytes >= query_bytes && binary_part(search_text, 0, query_bytes) == query
+      with true <- Enum.all?(parts, &(:binary.match(text, &1) != :nomatch)),
+           found when found != nil <- Words.match(text, words) do
+        id_rank = rank(id, words)
+        name_rank = min(rank(title, words), if(id_rank < 5, do: 4, else: 5))
 
-        cond do
-          starts_with_query? && id_bytes == query_bytes ->
-            if length(exact) < limit, do: {[key | exact], prefixes, titles, text}, else: hits
+        tier =
+          cond do
+            id_rank == 0 -> 0
+            String.starts_with?(String.downcase(id), words.text) -> 1
+            name_rank < 5 -> 2 + name_rank
+            found == :whole -> 7
+            true -> 8
+          end
 
-          higher >= limit ->
-            hits
-
-          starts_with_query? ->
-            {exact, [key | prefixes], titles, text}
-
-          higher + length(titles) >= limit ->
-            hits
-
-          :binary.match(search_text, pattern) != :nomatch ->
-            if :binary.match(String.downcase(title || ""), pattern) != :nomatch do
-              {exact, prefixes, [key | titles], text}
-            else
-              if length(text) < limit, do: {exact, prefixes, titles, [key | text]}, else: hits
-            end
-
-          length(text) < limit && Enum.any?(labels, &MapSet.member?(matching_labels, &1)) ->
-            {exact, prefixes, titles, [key | text]}
-
-          true ->
-            hits
-        end
-      end)
-
-    [exact, prefixes, titles, text]
-    |> Enum.flat_map(&Enum.reverse/1)
+        [{tier, {path, id}}]
+      else
+        _no_match -> []
+      end
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
     |> Enum.take(limit)
+    |> Enum.map(&elem(&1, 1))
   end
 
-  # Scored from the catalog's in-memory snapshot: an exact folder name or
-  # repo key first, then a prefix, then a substring, newest activity first
-  # within a tier. Only a hit asks Postgres which repos are already tracked.
-  defp repo_matches(text, limit) do
-    query = String.downcase(text)
-
+  # Scored from the catalog's in-memory snapshot: an exact folder name or repo
+  # key first, then as names rank, newest activity first within a tier. Only a
+  # hit asks the database which repos are already tracked.
+  defp repo_matches(words, limit) do
     hits =
-      for entry <- Repos.list(), tier = repo_tier(entry, query) do
+      for entry <- Repos.list(), Words.match("#{entry.basename} #{entry.repo_key}", words) do
+        tier = min(rank(entry.basename, words), rank(entry.repo_key, words))
         {{tier, -DateTime.to_unix(entry.last_activity_at, :microsecond), entry.repo_key}, entry}
       end
 
@@ -633,17 +492,6 @@ defmodule Ontic.Search do
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.take(limit)
     |> Enum.map(&elem(&1, 1))
-  end
-
-  defp repo_tier(entry, query) do
-    names = [String.downcase(entry.basename), String.downcase(entry.repo_key)]
-
-    cond do
-      query in names -> 0
-      Enum.any?(names, &String.starts_with?(&1, query)) -> 1
-      Enum.any?(names, &String.contains?(&1, query)) -> 2
-      true -> nil
-    end
   end
 
   defp tracked_keys([]), do: MapSet.new()

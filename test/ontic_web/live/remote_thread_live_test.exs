@@ -700,7 +700,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0"})
     refute_received {:read, _query}
 
-    {view, _stream} = open!(conn, "/instances/annex/chat/triage-pm?find=older question")
+    {view, _stream} = open!(conn, "/instances/annex/chat/triage-pm?find=question older")
     assert_receive {:read, query}
     assert URI.decode_query(query) == %{"before" => "older", "limit" => "200"}
     assert_push_event(view, "thread-find:reveal", %{id: "entry-you-m-old"})

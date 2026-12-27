@@ -1,12 +1,13 @@
 defmodule Ontic.Search.SearchTest do
-  # What a search finds on either database: any text is safe to look for, near
-  # spellings, short and accented words, and nothing Personal in a work session.
+  # What a search finds on either database: any text is safe to look for, whole
+  # words in the palette and near spellings in the ontology, short and accented
+  # words, and nothing Personal in a work session.
   use Ontic.DataCase, async: true
 
   @moduletag :ontology
 
-  alias Ontic.{Agents, Ontology, Projects, Search, SearchTerms, Threads}
-  alias Ontic.Search.Trigram
+  alias Ontic.{Agents, Ledger, Ontology, Projects, Search, SearchTerms, Threads}
+  alias Ontic.Workers.Worker
 
   setup {Ontic.ToolsHelpers, :clean_secrets}
 
@@ -107,8 +108,6 @@ defmodule Ontic.Search.SearchTest do
     assert values("quokka NOT ledger") == []
     assert values("ledger quokka") == ["The quokka counts the ledger"]
 
-    # On Postgres a palette search lowers the near limit for the rest of a test,
-    # so it comes last.
     for q <- @hostile do
       found = Search.search(q, only: [:threads, :projects, :agents, :facts, :sessions])
       assert is_list(found.facts)
@@ -200,58 +199,140 @@ defmodule Ontic.Search.SearchTest do
         do: assert(values(q) == ["Visit the ÉCOLE soon"])
   end
 
-  @tag spec: "ontic.ontology.req.search_matches_near_spellings"
-  test "a slip in a word still finds a node, a fact, a thread and an agent", %{work: work} do
-    fact!(node!(work, "Quokka migration"), "Rotate the wombat token")
-
+  defp agent!(name, project) do
     {:ok, %{agent: agent}} =
       Agents.create(:owner, %{
-        slug: "numbat-keeper",
-        name: "Numbat Keeper",
+        slug: String.replace(String.downcase(name), " ", "-"),
+        name: name,
         harness: :claude,
         model: "opus",
         profile: "work",
         permission: :ask,
         kind: :chat,
-        project_id: work.id
+        project_id: project.id
       })
 
-    thread =
-      Repo.insert!(%Threads.Thread{
-        agent_id: agent.id,
-        title: "Bilby rollout",
-        harness: :claude,
-        profile: "work",
-        permission: :ask
-      })
+    agent
+  end
 
-    assert [%{name: "Quokka migration"}] = Ontology.search("quoka migration").nodes
-    assert values("wombt") == ["Rotate the wombat token"]
-    assert palette("wombta") == ["Rotate the wombat token"]
-    assert [%{thread: %{id: id}}] = Search.search("bilbi rollout", only: [:threads]).threads
-    assert id == thread.id
-    assert [%{id: found}] = Search.search("numbt", only: [:agents]).agents
-    assert found == agent.id
+  defp thread!(agent, title, opts \\ []) do
+    row = %Threads.Thread{
+      agent_id: agent.id,
+      title: title,
+      harness: :claude,
+      profile: "work",
+      permission: :ask
+    }
+
+    Repo.insert!(struct!(row, opts))
+  end
+
+  defp worker!(title, ref) do
+    {:ok, worker} =
+      Ledger.transact(:owner, "Add a worker for the test", fn _change ->
+        {:ok,
+         Repo.insert!(%Worker{
+           ticket_ref: ref,
+           title: title,
+           board: "harbor",
+           repo: "owner/repo",
+           status: :started,
+           worktree: "/w/tree-of-" <> ref,
+           started_at: DateTime.utc_now()
+         })}
+      end)
+
+    worker
+  end
+
+  defp threads(q, opts \\ []) do
+    for found <- Search.search(q, [only: [:threads]] ++ opts).threads do
+      case found do
+        %{thread: thread} -> thread.title
+        named -> Map.get(named, :title) || named.name
+      end
+    end
   end
 
   @tag spec: "ontic.ontology.req.search_matches_near_spellings"
-  test "the newest of many equal matches come first, whoever's thread they are", %{work: work} do
-    [plain, named] =
-      for name <- ["Harbor Keeper", "Bilby Keeper"] do
-        {:ok, %{agent: agent}} =
-          Agents.create(:owner, %{
-            slug: String.replace(String.downcase(name), " ", "-"),
-            name: name,
-            kind: :chat,
-            harness: :claude,
-            model: "opus",
-            profile: "work",
-            permission: :ask,
-            project_id: work.id
-          })
+  test "a slip in a word still finds a node and a fact in the ontology", %{work: work} do
+    fact!(node!(work, "Quokka migration"), "Rotate the wombat token")
 
-        agent.id
-      end
+    assert [%{name: "Quokka migration"}] = Ontology.search("quoka migration").nodes
+    assert values("wombt") == ["Rotate the wombat token"]
+  end
+
+  @tag spec: "ontic.ontology.req.search_whole_words"
+  test "the palette finds whole words and the start of one, never a part or a likeness", %{
+    work: work
+  } do
+    agent = agent!("Numbat Keeper", work)
+    for title <- ["Card reader installed", "Stale prices"], do: thread!(agent, title)
+    for n <- 1..3, do: worker!("Back up shelf #{n}", "shelf-#{n}")
+    node = node!(work, "Night import")
+    fact!(node, "nothing is paid twice")
+
+    all = [only: [:threads, :projects, :agents, :facts, :sessions]]
+
+    for q <- ["stalled", "backstop", "zzqxv nothing", "wombta", "umbat"] do
+      found = Search.search(q, all)
+      assert {q, found.threads, found.facts, found.agents} == {q, [], [], []}
+    end
+
+    worker!("Backstops of the wall", "wall-1")
+    thread!(agent, "Put a backstop behind it")
+    thread!(agent, "Backstop")
+    thread!(agent, "Backstopping again")
+
+    assert threads("backstop") ==
+             [
+               "Backstop",
+               "Put a backstop behind it",
+               "Backstopping again",
+               "Backstops of the wall"
+             ]
+
+    # The page is cut after the best ones, whatever is newer.
+    assert threads("backstop", limit: 1) == ["Backstop"]
+    assert palette("nothing") == ["nothing is paid twice"]
+    assert palette("paid noth") == ["nothing is paid twice"]
+    # One word may stand in the value and one in the name of what it is about.
+    assert palette("night twice") == ["nothing is paid twice"]
+
+    # A whole word comes first, then the start of one, then what only an excerpt says.
+    fact!(node, "Ferries leave at six")
+    fact!(node, "The ferry leaves at noon")
+    fact!(node, "Ferrying ends in May")
+    fact!(node, "Cranes", [%{kind: :manual, locator: %{note: "n"}, excerpt: "by ferry"}])
+
+    assert palette("ferr") |> List.last() == "Cranes"
+    assert ["The ferry leaves at noon", "Ferrying" <> _ | _] = palette("ferry")
+    assert List.last(palette("ferry")) == "Cranes"
+  end
+
+  @tag spec: "ontic.ontology.req.search_whole_words"
+  test "ids, branches and paths are found by their parts", %{work: work} do
+    agent = agent!("Numbat Keeper", work)
+    thread!(agent, "Bilby rollout", worktree_branch: "fix/harbour-crane-9c1e")
+    thread!(agent, "Potoroo", description: "Moves the ledger to the quay")
+    worker!("Wombat check", "adhoc-dingo-check-3f2a")
+    fact!(node!(work, "Loader"), "Read lib/harbour/loader_map.ex first")
+
+    for q <- ["harbour", "crane", "9c1e", "harbour-crane", "fix/harbour", "numbat bilby"],
+        do: assert({q, threads(q)} == {q, ["Bilby rollout"]})
+
+    assert threads("quay") == ["Potoroo"]
+
+    for q <- ["3f2a", "dingo", "adhoc-dingo", "tree-of-adhoc", "wombat 3f2a"],
+        do: assert({q, threads(q)} == {q, ["Wombat check"]})
+
+    for q <- ["loader_map.ex", "map", "harbour/loader", "lib/harbour/loader_map.ex"],
+        do: assert({q, palette(q)} == {q, ["Read lib/harbour/loader_map.ex first"]})
+  end
+
+  @tag spec: "ontic.ontology.req.search_whole_words"
+  test "the newest of many equal matches come first, whoever's thread they are", %{work: work} do
+    [plain, named] = for name <- ["Harbor Keeper", "Bilby Keeper"], do: agent!(name, work).id
 
     # Threads of the second agent share the word with its name as well.
     start = ~U[2026-12-01 00:00:00.000000Z]
@@ -278,80 +359,6 @@ defmodule Ontic.Search.SearchTest do
     # The agent of that name comes first.
     found = Search.search("bilby", only: [:threads], limit: 5).threads
     assert for(%{thread: thread} <- found, do: thread.id) == newest
-  end
-
-  @tag skip: only(:sqlite)
-  @tag spec: "ontic.ontology.req.search_matches_near_spellings"
-  test "the palette's page is the best of all matches and reads few of them", %{work: work} do
-    {:ok, %{agent: agent}} =
-      Agents.create(:owner, %{
-        slug: "xyz",
-        name: "Xyz",
-        kind: :chat,
-        harness: :claude,
-        model: "opus",
-        profile: "work",
-        permission: :ask,
-        project_id: work.id
-      })
-
-    # Few syllables, so most titles share trigrams with the text and few match it.
-    :rand.seed(:exsss, {1, 2, 3})
-    word = fn -> Enum.map_join(1..3, fn _ -> Enum.random(~w(ka ten ro bar el mi)) end) end
-    start = ~U[2026-12-01 00:00:00.000000Z]
-
-    rows =
-      for n <- 1..3_000 do
-        at = DateTime.add(start, n)
-
-        %{
-          id: Ecto.UUID.generate(version: 7),
-          agent_id: agent.id,
-          title: Enum.map_join(1..4, " ", fn _ -> word.() end),
-          harness: :claude,
-          profile: "work",
-          permission: :ask,
-          inserted_at: at,
-          updated_at: at
-        }
-      end
-
-    for some <- Enum.chunk_every(rows, 500), do: Repo.insert_all(Threads.Thread, some)
-    test = self()
-
-    :telemetry.attach(
-      {__MODULE__, test},
-      [:ontic, :repo, :query],
-      fn _event, _times, %{query: sql, result: result}, _config ->
-        with true <- self() == test and sql =~ "concat_ws(' ', t0.\"title\"",
-             {:ok, %{num_rows: read}} <- result,
-             do: send(test, {:read, read})
-      end,
-      nil
-    )
-
-    on_exit(fn -> :telemetry.detach({__MODULE__, test}) end)
-
-    for q <- ["tenrok", "barroeel", "karomi elbar", "mikaten"] do
-      best =
-        for row <- rows,
-            near = Trigram.word_similarity(q, row.title),
-            near >= 0.4 or String.contains?(row.title, q),
-            do: {Trigram.word_similarity(q, "#{row.title} Xyz"), row.inserted_at, row.id}
-
-      best = best |> Enum.sort(:desc) |> Enum.take(5) |> Enum.map(&elem(&1, 2))
-      found = Search.search(q, only: [:threads], limit: 5).threads
-      assert for(%{thread: thread} <- found, do: thread.id) == best
-      assert read() in 1..1_499
-    end
-  end
-
-  defp read(sum \\ 0) do
-    receive do
-      {:read, read} -> read(sum + read)
-    after
-      0 -> sum
-    end
   end
 
   @tag spec: "ontic.ontology.req.agent_domain_scope"

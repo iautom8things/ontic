@@ -1011,6 +1011,7 @@ defmodule OnticWeb.Peer.ReadController do
       "domain" => hit.session.domain,
       "mark" => pick_json((hit.worker || hit.agent) && Icon.mark_for(hit.worker || hit.agent)),
       "snippet" => hit.snippet,
+      "whole" => hit.whole,
       "at" => hit.at
     }
   end

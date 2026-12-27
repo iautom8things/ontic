@@ -31,8 +31,10 @@ surface:
   - lib/ontic/turns/evidence.ex
   - lib/ontic/context/truth_set.ex
   - lib/ontic/search.ex
+  - lib/ontic/search/postgres.ex
   - lib/ontic/search/sqlite.ex
   - lib/ontic/search/trigram.ex
+  - lib/ontic/search/words.ex
   - lib/ontic/ontology/truth_snapshot.ex
   - lib/ontic/ontology/truth_import.ex
   - lib/ontic_web/live/project_live/truth.ex
@@ -602,18 +604,32 @@ decisions:
     Returned links retain their recorded order across kinds, with the fact
     ref breaking ties. The database returns at most 12 rows per visible
     kind and its full count.
-- id: ontic.ontology.req.search_matches_near_spellings
+- id: ontic.ontology.req.search_whole_words
   priority: must
   statement: >-
     Ontic.Search.search/2 returns matches grouped as threads, projects, agents,
-    facts and sessions, and with `:only` reads just the groups it names. It
-    matches whole words and near spellings by trigram word similarity (the
-    `<%` operator at a threshold of 0.4, set for its own transaction), so a
-    query missing one letter still finds the thing it names. A SQLite build has
-    no pg_trgm, so Ontic.Search.Trigram gives the same scores there, for this
-    search, Ontic.Ontology.search/2 at 0.6, near matches at 0.3 and the
-    duplicate audit. The palette shows no count there, so it scores only the rows
-    that can still place. A Postgres database with the C locale splits words at an
+    facts, sessions, tickets and the linked machines' names, and with `:only`
+    reads just the groups it names. A row matches when each word of the query is
+    a word of its texts or the start of one, in any order (Ontic.Search.Words).
+    Nothing matches inside a word or by likeness, so a query with a word nobody
+    used finds nothing, and neither does one with a slip in it. A word is a run
+    of letters and digits, so the parts of an id, a ticket ref, a branch and a
+    file path are words, and marks inside a query's word stand for any marks.
+    The words may stand in different texts of one row, such as a thread's title
+    and its project's name, or a fact's value and the name of its subject. The
+    exact name comes first, then rows whose own text holds the words whole, then
+    those where one only starts a word, then what matched by other text, the
+    newest first in each, and the limit cuts after that. The searches of
+    messages and of a linked machine's snapshot, and the browser's own filters
+    (assets/js/search_words.js), go by the same rule.
+- id: ontic.ontology.req.search_matches_near_spellings
+  priority: must
+  statement: >-
+    Ontic.Ontology.search/2 also matches near spellings by trigram word
+    similarity at 0.6, so an agent's query with a slip still finds the node or
+    the value it names. A SQLite build has no pg_trgm, so Ontic.Search.Trigram
+    gives the same scores there, for this search, near matches at 0.3 and the
+    duplicate audit. A Postgres database with the C locale splits words at an
     accented letter and scores those apart.
 - id: ontic.ontology.req.search_any_text
   priority: must
@@ -622,14 +638,17 @@ decisions:
     such as NEAR, AND and OR are looked for as they are and never read as search
     syntax or as a pattern, and none raises. Words of any script find their rows,
     also those with marks inside that SQLite splits them at. A blank text finds
-    nothing in the palette. SQLite takes a hyphen or a slash as the end of a word
-    where Postgres also reads the whole as one, so a search there can count more
-    matches.
+    nothing in the palette, and a text of marks alone finds what holds them.
+    SQLite takes a hyphen or a slash as the end of a word where Postgres also
+    reads the whole as one, so a search there can count more matches, and on
+    Postgres the palette finds a path in an excerpt, a description or an alias
+    only by its first part or typed whole.
 - id: ontic.ontology.req.search_short_text
   priority: must
   statement: >-
-    A text of one or two letters finds the names and values that hold it, words
-    that start with it first. Letter case does not count and accents do. The text
+    In Ontic.Ontology.search/2 a text of one or two letters finds the names and
+    values that hold it, words that start with it first. In the palette it finds
+    only the words that start with it. Letter case does not count and accents do. The text
     searched folds its letters outside ASCII too, except on a Postgres database
     with the C locale.
 - id: ontic.ontology.req.search_projects_by_repo
@@ -637,8 +656,8 @@ decisions:
   stability: evolving
   statement: >-
     The projects group of Ontic.Search.search/2 matches a project by its name,
-    slug, repo key and the last folder of its working folder. Projects rank by
-    word similarity, then a pinned project ahead of an unpinned one, then the
+    slug, repo key, description and the last folder of its working folder.
+    Projects rank by name (ontic.ontology.req.search_whole_words), then a pinned project ahead of an unpinned one, then the
     newer project first, so a pinned initiative outranks a repo project that
     matches as well.
 - id: ontic.ontology.req.search_unopened_repos
@@ -648,8 +667,8 @@ decisions:
     Ontic.Search.search/2 also returns a repos group: the local repos in the
     Ontic.Repos.Catalog snapshot whose folder name or repo key matches and
     that no project tracks by repo key. It scores them in memory, reading no
-    file: an exact folder name or repo key first, then a prefix, then a
-    substring, and within a tier the most recent activity first. It asks the
+    file: an exact folder name or repo key first, then as names rank
+    (ontic.ontology.req.search_whole_words), and within a tier the most recent activity first. It asks the
     database which repo keys are tracked only when a repo matches.
 - id: ontic.ontology.req.timeline_newest_first
   priority: must
@@ -1238,16 +1257,24 @@ decisions:
     - "neighbors/2 runs on it"
   then:
     - "it returns all 12 items and no fold entry"
+- id: ontic.ontology.scn.whole_word_search
+  covers:
+    - ontic.ontology.req.search_whole_words
+  given:
+    - "a thread named Card reader installed, one named Stale prices, workers named Back up shelf, one named Backstops of the wall, and the fact that nothing is paid twice"
+  when:
+    - "Ontic.Search.search/2 runs for stalled, for backstop and for zzqxv nothing"
+  then:
+    - "stalled and zzqxv nothing find nothing, and backstop finds only Backstops of the wall"
 - id: ontic.ontology.scn.misspelled_search
   covers:
     - ontic.ontology.req.search_matches_near_spellings
   given:
-    - "the project Support triage, the agent Triage PM and a thread with the Triage PM"
+    - "the node Quokka migration and a fact whose value is Rotate the wombat token"
   when:
-    - "Ontic.Search.search/2 runs for trage"
+    - "Ontic.Ontology.search/2 runs for quoka migration and for wombt"
   then:
-    - "the projects group holds Support triage and the agents group holds Triage PM"
-    - "results come grouped as threads, projects, agents, facts and sessions"
+    - "the first finds the node and the second the fact"
 - id: ontic.ontology.scn.repo_search
   covers:
     - ontic.ontology.req.search_projects_by_repo
@@ -1434,6 +1461,7 @@ decisions:
     - ontic.ontology.req.neighbors_filters
     - ontic.ontology.req.search_any_text
     - ontic.ontology.req.search_short_text
+    - ontic.ontology.req.search_whole_words
     - ontic.ontology.req.search_matches_near_spellings
     - ontic.ontology.req.search_projects_by_repo
     - ontic.ontology.req.search_unopened_repos

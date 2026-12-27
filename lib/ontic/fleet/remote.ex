@@ -38,6 +38,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Holds.Hold
   alias Ontic.Projects.{Project, Repository}
   alias Ontic.Runtime.Gate.Normalize
+  alias Ontic.Search.Words
   alias Ontic.Updates.Updater
 
   @decide_ms to_timeout(second: 5)
@@ -1228,9 +1229,9 @@ defmodule Ontic.Fleet.Remote do
   ## Search
 
   @doc """
-  The peers' agents, workers and projects whose name, title, ref or slug
-  holds `text`, at most `limit` in each group, from the snapshots alone. A
-  worker that ended a day ago or more is `old`.
+  The peers' agents, workers and projects whose name, title, ref or slug hold
+  each word of `text` (`Ontic.Search.Words`), at most `limit` in each group,
+  from the snapshots alone. A worker that ended a day ago or more is `old`.
   """
   @spec search(String.t(), pos_integer(), [map()]) :: %{
           threads: [item()],
@@ -1238,18 +1239,15 @@ defmodule Ontic.Fleet.Remote do
           projects: [item()]
         }
   def search(text, limit \\ 5, peers \\ Store.list()) do
-    q = text |> String.trim() |> String.downcase()
-
-    hit? = fn fields ->
-      Enum.any?(fields, &(is_binary(&1) and String.contains?(String.downcase(&1), q)))
-    end
+    words = Words.new(text)
+    hit? = fn fields -> fields |> Enum.join(" ") |> Words.match(words) end
 
     # The best name first and then the last used, before the limit cuts. A
     # worker that ended a day ago or more comes last, unless it is named exactly.
     best = fn items, names, used ->
       items
       |> Enum.sort_by(fn item ->
-        rank = item |> names.() |> Enum.map(&Ontic.Search.rank(&1, q)) |> Enum.min()
+        rank = item |> names.() |> Enum.map(&Ontic.Search.rank(&1, words)) |> Enum.min()
         {item[:old] == true and rank > 0, rank, -unix(used.(item))}
       end)
       |> Enum.take(limit)
@@ -1278,8 +1276,10 @@ defmodule Ontic.Fleet.Remote do
   What was said on `peer` in the last 30 days that holds `text`, under
   `focus`: `GET /peer/v1/messages`. Each hit carries the thread's `name`,
   its `agent`, `mark`, `snippet`, `at`, the machine as `instance` and the
-  `path` that opens it here at the match. `left` counts the conversations the
-  peer did not finish. A peer on an older release answers `:updating`.
+  `path` that opens it here at the match, and `whole`, that it holds the words
+  whole. `left` counts the conversations the peer did not finish. A peer on an
+  older release answers `:updating`, or finds parts of words, which are left
+  out here.
   """
   @spec search_messages(map(), String.t(), OnticWeb.DomainFocus.focus()) ::
           {:ok, %{hits: [map()], left: non_neg_integer()}} | {:error, term()}
@@ -1295,8 +1295,10 @@ defmodule Ontic.Fleet.Remote do
            ) do
       hits =
         for %{"id" => id, "snippet" => snippet} = hit <- hits,
-            in_focus?(domain(peer, hit), focus) do
+            in_focus?(domain(peer, hit), focus),
+            found = said(hit["whole"], snippet, text) do
           %{
+            whole: found == :whole,
             instance: peer.name,
             name: hit["name"] || id,
             agent: hit["agent"] || hit["name"] || id,
@@ -1313,6 +1315,10 @@ defmodule Ontic.Fleet.Remote do
       {:error, _reason} = error -> error
     end
   end
+
+  defp said(true, _snippet, _text), do: :whole
+  defp said(false, _snippet, _text), do: :start
+  defp said(nil, snippet, text), do: Words.match(snippet, text)
 
   defp hit_path(instance, %{"place" => "session", "id" => id}), do: session_path(instance, id)
   defp hit_path(instance, %{"id" => slug}), do: thread_path(instance, slug)

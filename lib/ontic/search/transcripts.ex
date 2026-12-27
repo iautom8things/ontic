@@ -10,11 +10,12 @@ defmodule Ontic.Search.Transcripts do
   reader Find in this thread uses, 6 at a time. One 4 second deadline covers
   the whole search and each session has a soft budget (400 ms by default),
   so a single huge transcript never starves the rest. A thread shows once, at
-  its newest match, since that is where its row lands. `scan/3` also counts
+  its newest match, since that is where its row lands, and those that hold the
+  words whole come first (`Ontic.Search.Words`). `scan/3` also counts
   the conversations it did not finish, so the palette can say so. Matching reads prose only and hides secret paths, as Find in
   this thread does.
 
-  Each hit is `%{session:, agent:, worker:, thread:, snippet:, at:, place:, path:}`,
+  Each hit is `%{session:, agent:, worker:, thread:, snippet:, whole:, at:, place:, path:}`,
   the shape `OnticWeb.DomainFocus.domain_of/2` reads. `place` is `{:chat, slug}`
   or `{:session, id}`, and `path` opens it at the match through `?find=`.
   `OnticWeb.Peer.ReadController` sends the same hits to another of the owner's
@@ -27,6 +28,7 @@ defmodule Ontic.Search.Transcripts do
   alias Ontic.Agents.Agent
   alias Ontic.Harness.History.Search
   alias Ontic.Repo
+  alias Ontic.Search.Words
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
@@ -47,7 +49,7 @@ defmodule Ontic.Search.Transcripts do
 
   @doc """
   Transcript hits for `query` under `domain` (`:work`, `:personal` or nil
-  for every domain), newest session first. Options: `:window`, a function
+  for every domain), whole words first, then newest session first. Options: `:window`, a function
   of a session and a cursor that returns that session's page (default
   uses `Search`'s fast raw-line prefilter with `Thread.window/3` fallback),
   `:deadline_ms` (total budget, default 4,000), and `:per_session_budget_ms`
@@ -89,7 +91,8 @@ defmodule Ontic.Search.Transcripts do
 
       hits = for {hits, _done?} <- read, hit <- hits, do: hit
       left = Enum.count(read, &(&1 == :left or match?({[], false}, &1)))
-      %{hits: Enum.uniq_by(hits, & &1.path), left: left + length(more)}
+      hits = hits |> Enum.uniq_by(& &1.path) |> Enum.sort_by(&(not &1.whole))
+      %{hits: hits, left: left + length(more)}
     end
   end
 
@@ -140,6 +143,7 @@ defmodule Ontic.Search.Transcripts do
               OnticWeb.ThreadLive.Thread.resume_chain(session)
             )
           end,
+          words: true,
           max: 1,
           budget_ms: budget
         ] ++ if(use_fast?, do: [session: session], else: [])
@@ -150,6 +154,7 @@ defmodule Ontic.Search.Transcripts do
         for match <- result.matches do
           Map.merge(row, %{
             snippet: match.snippet,
+            whole: Words.match(match.message.text, query) == :whole,
             at: parse_at(Map.get(match.message, :at)),
             place: place(row),
             path: path(place(row)) <> "?" <> URI.encode_query(find: query)
