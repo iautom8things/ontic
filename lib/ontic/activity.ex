@@ -393,6 +393,17 @@ defmodule Ontic.Activity do
     )
   end
 
+  # Codex's timer inside a turn.
+  defp describe({:builtin, "sleep"}, input, _raw) do
+    time = duration(input["duration_ms"]) || "a while"
+
+    base(:wait, :wait, "Waited #{time}", "Waiting #{time}", "hero-clock-micro",
+      family: :other,
+      clause: "waited #{time}",
+      many: "waited %n times"
+    )
+  end
+
   defp describe({:builtin, name}, _input, _raw) do
     base({:other, name}, {:other, name}, "Used #{name}", "Using #{name}", "hero-wrench-micro",
       family: :other,

@@ -1159,6 +1159,11 @@ defmodule Ontic.Runtime do
   @spec info(String.t()) :: map() | {:error, :not_live}
   def info(session_id), do: call(session_id, :info)
 
+  @doc "What a live session's background command printed (`Core.job_output/2`)."
+  @spec job_output(String.t(), String.t()) ::
+          {String.t(), boolean()} | nil | {:error, :not_live | term()}
+  def job_output(session_id, job_id), do: call(session_id, {:job_output, job_id})
+
   defp call(session_id, message, before_dispatch \\ nil) do
     case whereis(session_id) do
       nil -> {:error, :not_live}

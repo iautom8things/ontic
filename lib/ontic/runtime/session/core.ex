@@ -561,6 +561,14 @@ defmodule Ontic.Runtime.Session.Core do
     end
   end
 
+  # What a command prints stays here for the drawer, and goes to no page.
+  def handle(s, {:event, {:job_output, %{job_id: id, text: text}}, _now}) do
+    case s.jobs do
+      %{^id => job} -> {put_in(s.jobs[id], print(job, text)), []}
+      _none -> {s, []}
+    end
+  end
+
   def handle(s, {:event, {:job_done, info}, now}),
     do: {s, []} |> finish_job(info, now) |> idle_after_work(now) |> done()
 
@@ -749,13 +757,43 @@ defmodule Ontic.Runtime.Session.Core do
     end
   end
 
-  # A call still running when its turn ends never reports again.
-  defp stop_running(calls) do
+  # A call still running when its turn ends never reports again, unless it
+  # goes on as a background command.
+  defp stop_running(calls, jobs) do
+    left = for {_id, %{call_id: call}} <- jobs, into: MapSet.new(), do: call
+
     Map.new(calls, fn
-      {id, %{status: :running} = call} -> {id, %{call | status: :stopped}}
-      pair -> pair
+      {id, %{status: :running} = call} ->
+        {id, if(id in left, do: call, else: %{call | status: :stopped})}
+
+      pair ->
+        pair
     end)
   end
+
+  defp print(job, text) do
+    text = Map.get(job, :output, "") <> text
+    over = byte_size(text) - @payload_cap
+
+    if over > 0,
+      do: Map.merge(job, %{output: binary_part(text, over, @payload_cap), cut?: true}),
+      else: Map.put(job, :output, text)
+  end
+
+  # The call that became job `job` ends with it.
+  defp finish_call(s, %{call_id: id} = job) do
+    case s.calls do
+      %{^id => %{status: :running} = call} ->
+        {output, cut?} = cap_text(Map.get(job, :output) || "")
+        call = Map.merge(call, %{status: job.status, output: output, truncated?: cut?})
+        %{s | calls: Map.put(s.calls, id, call)}
+
+      _none ->
+        s
+    end
+  end
+
+  defp finish_call(s, _job), do: s
 
   # Past the cap, the oldest settled call goes first; a long call still
   # running stays until it reports.
@@ -1231,7 +1269,7 @@ defmodule Ontic.Runtime.Session.Core do
   defp end_turn({s, _} = acc, info, now) do
     turn = s.turn
     stop = recorded_stop(s, info)
-    calls = stop_running(s.calls)
+    calls = stop_running(s.calls, s.jobs)
     {orphaned_work, live_work} = split_orphaned_work(s.work, turn.seq, stop, calls)
     orphaned_ids = Map.keys(orphaned_work)
 
@@ -1485,6 +1523,18 @@ defmodule Ontic.Runtime.Session.Core do
   @spec finished_jobs(t()) :: [map()]
   def finished_jobs(%__MODULE__{finished_jobs: finished}), do: finished
 
+  @doc "What job `id` printed, as `{text, cut?}`, or nil when the session was told none."
+  @spec job_output(t(), String.t()) :: {String.t(), boolean()} | nil
+  def job_output(s, id) do
+    case s.jobs[id] || Enum.find(s.finished_jobs, &(&1.job_id == id)) do
+      %{output: text} = job when is_binary(text) ->
+        {String.replace_invalid(text), Map.get(job, :cut?, false)}
+
+      _none ->
+        nil
+    end
+  end
+
   # A timer or a loop waits, so unlike work that runs it never keeps a
   # restart waiting.
   defp put_job(s, %{job_id: id} = job, kind, now) do
@@ -1493,7 +1543,7 @@ defmodule Ontic.Runtime.Session.Core do
         do: %{s | schedules: Map.put(s.schedules, id, job)},
         else: %{s | jobs: Map.put(s.jobs, id, job)}
 
-    {s, []} |> stamp({kind, job}, now) |> done()
+    {s, []} |> stamp({kind, Map.drop(job, [:output, :cut?])}, now) |> done()
   end
 
   defp finish_job({s, effects} = acc, %{job_id: id} = info, now) do
@@ -1518,7 +1568,7 @@ defmodule Ontic.Runtime.Session.Core do
             finished_jobs: Enum.take([done | s.finished_jobs], @finished_work)
         }
 
-        stamp({s, effects}, {:job_done, done}, now)
+        stamp({finish_call(s, done), effects}, {:job_done, Map.drop(done, [:output, :cut?])}, now)
     end
   end
 

@@ -1,29 +1,29 @@
 defmodule Ontic.Runtime.OwnWorkTest do
-  # What Claude runs by itself, from real recordings (one run each, a cheap
-  # model) through the harness module, the session core and the page's state:
-  # a workflow, a background command, a monitor, a timer and both loops.
+  # What each program runs by itself, from real recordings (one run each, a
+  # cheap model) through the harness module, the session core and the page's
+  # state: workflows, background commands, monitors, timers and loops.
   use ExUnit.Case, async: true
 
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
-  alias Ontic.Harness.Claude
+  alias Ontic.Harness.{Claude, Codex}
   alias Ontic.Runtime.Launch
   alias Ontic.Runtime.Session.Core
   alias OnticWeb.OwnWorkComponents
   alias OnticWeb.ThreadLive.Entries
 
   @moduletag :runtime
-  @fixtures Path.expand("../../fixtures/claude", __DIR__)
+  @fixtures Path.expand("../../fixtures", __DIR__)
   @start ~U[2026-12-27 12:14:14Z]
 
   setup do: Ontic.TestEnv.mark_async()
 
-  defp harness do
+  defp harness(module \\ Claude, key \\ :claude) do
     {_lines, state} =
-      Claude.handshake(%Launch{
+      module.handshake(%Launch{
         session_id: "0193f1c2-7a4e-7b10-9c3d-5e6f7a8b9c0d",
-        harness: :claude,
-        executable: "/shims/claude",
+        harness: key,
+        executable: "/shims/#{key}",
         argv: [],
         env: [],
         cwd: "/tmp/ontic-work",
@@ -36,33 +36,65 @@ defmodule Ontic.Runtime.OwnWorkTest do
     state
   end
 
-  # The recording up to `until` seconds: the core and the page's state, with
-  # each finished turn's run.
-  defp replay(name, until \\ 1_000) do
+  defp recording(program, name) do
+    @fixtures
+    |> Path.join("#{program}/probe_own_#{name}.jsonl")
+    |> File.stream!()
+    |> Enum.map(&Jason.decode!/1)
+  end
+
+  defp acc(harness) do
     prompt = %{id: "row-1", message_id: "m-1", by: :owner, text: "go"}
     {core, _} = Core.handle(Core.new(id: "s1"), {:started, @start})
     {core, _} = Core.handle(core, {:message, prompt, @start})
-    acc = %{harness: harness(), core: core, page: Entries.open_turn(Entries.new()), runs: %{}}
+    %{harness: harness, core: core, page: Entries.open_turn(Entries.new()), runs: %{}}
+  end
 
-    @fixtures
-    |> Path.join("probe_own_#{name}.jsonl")
-    |> File.stream!()
-    |> Stream.map(&Jason.decode!/1)
+  # The recording up to `until` seconds: the core and the page's state, with
+  # each finished turn's run.
+  defp replay(name, until \\ 1_000) do
+    "claude"
+    |> recording(name)
     |> Enum.take_while(&(&1["dt"] <= until))
-    |> Enum.reduce(acc, fn
-      %{"dir" => "in", "msg" => msg, "dt" => dt}, acc ->
-        {events, _replies, harness} = Claude.handle_line(Jason.encode!(msg), acc.harness)
-        now = DateTime.add(@start, round(dt * 1000), :millisecond)
-        Enum.reduce(events, %{acc | harness: harness}, &event(&1, now, &2))
-
-      %{"msg" => %{"type" => "user"}}, acc ->
-        prompt = %{message_id: "m-1", text: "go", context: nil}
-        {:write, _line, harness} = Claude.command({:prompt, prompt}, acc.harness)
-        %{acc | harness: harness}
-
-      _init, acc ->
-        acc
+    |> Enum.reduce(acc(harness()), fn
+      %{"dir" => "in"} = record, acc -> line(Claude, record, acc)
+      %{"msg" => %{"type" => "user"}}, acc -> elem(prompt(Claude, acc), 0)
+      _init, acc -> acc
     end)
+  end
+
+  # Codex's recording from its prompt on. Its thread is open by then.
+  defp replay_codex(name, until \\ 1_000) do
+    records = recording("codex", name)
+    at = Enum.find_index(records, &match?(%{"msg" => %{"method" => "turn/start"}}, &1))
+    thread = Enum.at(records, at)["msg"]["params"]["threadId"]
+
+    state = %{
+      harness(Codex, :codex)
+      | phase: :ready,
+        thread: thread,
+        skills_ready?: true,
+        requests: %{}
+    }
+
+    {acc, _id} = prompt(Codex, acc(state))
+
+    records
+    |> Enum.drop(at + 1)
+    |> Enum.filter(&(&1["dir"] == "in" and is_map_key(&1["msg"], "method") and &1["dt"] <= until))
+    |> Enum.reduce(acc, &line(Codex, &1, &2))
+  end
+
+  defp prompt(module, acc) do
+    prompt = %{message_id: "m-1", text: "go", context: nil, turn_seq: 1}
+    {:write, line, harness} = module.command({:prompt, prompt}, acc.harness)
+    {%{acc | harness: harness}, line |> IO.iodata_to_binary() |> Jason.decode!() |> Map.get("id")}
+  end
+
+  defp line(module, %{"msg" => msg, "dt" => dt}, acc) do
+    {events, _replies, harness} = module.handle_line(Jason.encode!(msg), acc.harness)
+    now = DateTime.add(@start, round(dt * 1000), :millisecond)
+    Enum.reduce(events, %{acc | harness: harness}, &event(&1, now, &2))
   end
 
   defp event(event, now, acc) do
@@ -145,11 +177,9 @@ defmodule Ontic.Runtime.OwnWorkTest do
   end
 
   defp events(name) do
-    records = @fixtures |> Path.join("probe_own_#{name}.jsonl") |> File.stream!()
-
     {events, _harness} =
-      Enum.flat_map_reduce(records, harness(), fn line, harness ->
-        case Jason.decode!(line) do
+      Enum.flat_map_reduce(recording("claude", name), harness(), fn record, harness ->
+        case record do
           %{"dir" => "in", "msg" => msg} ->
             {events, _replies, harness} = Claude.handle_line(Jason.encode!(msg), harness)
             {events, harness}
@@ -283,5 +313,76 @@ defmodule Ontic.Runtime.OwnWorkTest do
 
     ambient = Map.merge(started, %{"task_id" => "b2", "ambient" => true})
     assert {[], [], _harness} = Claude.handle_line(Jason.encode!(ambient), harness)
+  end
+
+  describe "Codex" do
+    @tag spec: "ontic.harness.codex.req.own_work"
+    test "a command that outlives its turn runs on, never reads stopped, and settles in its turn" do
+      running = replay_codex("background", 20)
+      assert running.core.turn == nil
+      assert Core.idle_hold?(running.core)
+
+      assert [%{kind: :command, status: :running, command: command, work_id: id}] =
+               Entries.live_jobs(running.page)
+
+      assert command =~ "tick $i"
+      [run] = Map.values(running.runs)
+      assert [%{status: :running}] = run.calls
+      assert {printed, false} = Core.job_output(running.core, id)
+      assert printed =~ "tick 3"
+      assert %{status: :running} = Core.call_detail(running.core, id)
+
+      # What it prints goes to no page.
+      refute inspect(running.page) =~ "tick 3\\n"
+
+      done = replay_codex("background")
+      assert Entries.live_jobs(done.page) == []
+      [run] = Map.values(done.runs)
+      assert [%{status: :completed}] = run.calls
+      assert [%{status: :completed, summary: "Exit code 0", duration_ms: 29_857}] = run.jobs
+      assert {"tick 1\n" <> _, false} = Core.job_output(done.core, id)
+      assert %{status: :completed, output: "tick 1\n" <> _} = Core.call_detail(done.core, id)
+    end
+
+    @tag spec: "ontic.harness.codex.req.own_work"
+    test "a turn that was stopped takes its command with it" do
+      records = recording("codex", "background")
+      start = Enum.find(records, &(&1["msg"]["method"] == "turn/started"))
+      turn = put_in(start["msg"]["params"]["turn"]["status"], "interrupted")
+      stopped = put_in(turn["msg"]["method"], "turn/completed")
+
+      acc = line(Codex, stopped, replay_codex("background", 3))
+      assert Entries.live_jobs(acc.page) == []
+      [run] = Map.values(acc.runs)
+      assert [%{status: :stopped}] = run.calls
+    end
+
+    @tag spec: "ontic.harness.codex.req.own_work"
+    test "a goal is a loop: its own turns run like any other, count as rounds, and end it when met" do
+      working = replay_codex("goal", 10)
+      assert working.core.status == :running
+      assert working.core.turn.seq == 3
+
+      assert [%{kind: :loop, status: :running, rounds: 2, name: "Write files" <> _}] =
+               Entries.live_jobs(working.page)
+
+      done = replay_codex("goal")
+      assert done.core.status == :idle
+      assert Entries.live_jobs(done.page) == []
+
+      assert [%{job_id: "goal", status: :completed, rounds: 3, tokens: 6417}] =
+               Core.finished_jobs(done.core)
+
+      # Each of its turns has its own Activity.
+      assert map_size(done.runs) == 4
+    end
+
+    @tag spec: "ontic.harness.codex.req.own_work"
+    test "its sleep reads as waiting, for how long" do
+      asleep = replay_codex("sleep", 10)
+      assert Entries.live(asleep.page).text == "Waiting 20s"
+      done = replay_codex("sleep")
+      assert [%{calls: [%{verb: "Waited 20s", status: :completed}]}] = Map.values(done.runs)
+    end
   end
 end

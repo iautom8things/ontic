@@ -117,6 +117,9 @@ decisions:
 - id: ontic.harness.codex.req.skill_mentions
   priority: must
   statement: "A listed skill named anywhere in a prompt, as `/name` or `$name` at its start or after a space or line break and followed by a space, closing punctuation or the end, goes to `turn/start` as a `skill` input item with its name and path, once per skill in the order first named and after a leading one, and the text names it as `$name` (`Ontic.Commands.mentions/2`, `Ontic.Commands.dollar_mentions/2`). A name inside a fenced block or inline code, a path such as /tmp/x, a price such as $100, a built-in, an unlisted command or a hidden skill never counts. `Ontic.Commands.parse/1`, `command?/1`, `name/1` and `route/3` still read only a leading command, so a mid-sentence skill never makes a prompt a command turn. Claude, Antigravity and Grok get the text as typed."
+- id: ontic.harness.codex.req.own_work
+  priority: must
+  statement: "A commandExecution still open when its turn completes gives job_started as a background command with its item id and command, what it prints goes to the session as job_output, and its item/completed gives job_done with its status, exit code, time and whole output. Its call stays running until then. A turn that was interrupted takes its commands with it. A turn/started on the session's own thread that no prompt asked for is a turn the agent started, with its Stop, its usage and its Activity, and a message can steer it. thread/goal/updated with status active gives a loop named by its objective, which counts those turns as rounds and carries its tokens; any other status, or thread/goal/cleared, ends it. A sleep item is a call that says how long it waits."
 - id: ontic.harness.codex.req.subagent_transcript
   priority: must
   statement: "`Harness.Codex.subagent_history/3` (`History.Codex.subagent/3`) reads a subagent's transcript from its own rollout, `rollout-*-<thread id>.jsonl` under the pointer's home, kept inside `sessions/` or `archived_sessions/` by real path through `Ontic.Harness.Subagent`, with the same bounded read, the same items as `read/1` and no image restored. A thread Codex has not written yet is `{:error, :gone}`."
@@ -533,4 +536,5 @@ decisions:
     - ontic.harness.codex.swap_answers_and_drafts
     - ontic.harness.codex.child_threads
     - ontic.harness.codex.req.subagent_transcript
+    - ontic.harness.codex.req.own_work
 ```

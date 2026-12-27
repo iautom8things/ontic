@@ -1214,10 +1214,21 @@ defmodule OnticWeb.ThreadLive.Thread do
           {:ok, Ontic.Harness.Subagent.transcript()} | {:error, term()}
   def subagent_transcript(session, work_id), do: Ontic.Harness.Subagent.read(session, work_id)
 
-  @doc "The end of what one of the program's background commands printed so far, from its own file."
+  @doc """
+  The end of what one of the program's background commands printed so far:
+  from the live session when the program told it, else from the program's
+  own file.
+  """
   @spec job_output(Session.t() | nil, String.t()) ::
           {:ok, {String.t(), boolean()}} | {:error, term()}
-  def job_output(session, job_id), do: Ontic.Harness.Subagent.output(session, job_id)
+  def job_output(nil, _job_id), do: {:error, :gone}
+
+  def job_output(session, job_id) do
+    case Runtime.job_output(session.id, job_id) do
+      {text, cut?} when is_binary(text) -> {:ok, {text, cut?}}
+      _not_told -> Ontic.Harness.Subagent.output(session, job_id)
+    end
+  end
 
   @doc """
   The summary the harness wrote at compaction `id`

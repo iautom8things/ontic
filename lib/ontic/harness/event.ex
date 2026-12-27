@@ -158,6 +158,7 @@ defmodule Ontic.Harness.Event do
                optional(:every) => String.t(),
                optional(:next_at) => DateTime.t()
              }}
+          | {:job_output, %{job_id: String.t(), text: String.t()}}
           | {:job_updated, %{required(:job_id) => String.t(), optional(atom()) => term()}}
           | {:job_done,
              %{

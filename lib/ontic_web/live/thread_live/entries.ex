@@ -477,8 +477,27 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   @doc "A run with one of its subagents in its latest state, added when new."
   @spec settle_run(map(), subagent()) :: map()
-  def settle_run(run, item),
-    do: Map.put(run, list(item), put_work(Map.get(run, list(item), []), item))
+  def settle_run(run, item) do
+    run
+    |> Map.put(list(item), put_work(Map.get(run, list(item), []), item))
+    |> Map.update(:calls, [], &settle_calls(&1, [item]))
+  end
+
+  # A call that went on as a background command has that command's state.
+  defp settle_calls(calls, jobs) do
+    states =
+      for %{kind: :command, call_id: id} = job when id != nil <- jobs, into: %{}, do: {id, job}
+
+    Enum.map(calls, fn call ->
+      case states[call[:call_id]] do
+        %{status: status} = job when call.status in [:running, :stopped] ->
+          %{call | status: status, ended_at: job.ended_at}
+
+        _none ->
+          call
+      end
+    end)
+  end
 
   @doc """
   The session ended or died: every subagent still running stops at `at`,
@@ -788,7 +807,13 @@ defmodule OnticWeb.ThreadLive.Entries do
   # The jobs a run's own calls started.
   defp put_jobs(run, calls, jobs) do
     ids = MapSet.new(calls, & &1.call_id)
-    Map.put(run, :jobs, Enum.filter(jobs, &(&1.call_id != nil and &1.call_id in ids)))
+    jobs = Enum.filter(jobs, &(&1.call_id != nil and &1.call_id in ids))
+    run = Map.put(run, :jobs, jobs)
+
+    case run do
+      %{calls: calls} -> %{run | calls: settle_calls(calls, jobs)}
+      _open -> run
+    end
   end
 
   defp known_work(run, known) do
@@ -1333,9 +1358,12 @@ defmodule OnticWeb.ThreadLive.Entries do
   # pinned, its Evidence and its reply, at the turn's end. A turn that
   # said nothing and called nothing but plumbing leaves none.
   defp ended(%{run: run, reply: reply} = turn, at, stop) do
+    # A call that goes on as a background command did not stop.
+    left = for %{status: :running, call_id: id} <- Map.get(turn, :jobs, []), do: id
+
     calls =
       for call <- (run && run.calls) || [] do
-        if call.status in stop,
+        if call.status in stop and call.call_id not in left,
           do: %{call | status: :stopped, ended_at: call.ended_at || at},
           else: call
       end
