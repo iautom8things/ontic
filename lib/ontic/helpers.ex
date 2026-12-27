@@ -59,7 +59,7 @@ defmodule Ontic.Helpers do
 
   require Logger
 
-  alias Ontic.{Agents, Domains, Ledger, Repo, Runtime, Workers}
+  alias Ontic.{Agents, Domains, Ledger, Pending, Repo, Runtime, Workers}
   alias Ontic.Agents.Version
   alias Ontic.Harness.Models
   alias Ontic.Helpers.Watcher
@@ -1144,8 +1144,8 @@ defmodule Ontic.Helpers do
           true
 
         {:error, :undeliverable} ->
-          # Parent deleted, archived, or moved to another project: settle so
-          # council_outcome never stays :running and blocks Ops.Quiet forever.
+          # Parent deleted or archived: settle so council_outcome never stays
+          # :running and blocks Ops.Quiet forever.
           Logger.warning("council #{cid} is permanently undeliverable; settling final seat")
           true
 
@@ -1741,6 +1741,7 @@ defmodule Ontic.Helpers do
         {:ok, target_id}
 
       {:error, :undeliverable} ->
+        undelivered(parent_id, text, from)
         {:error, :undeliverable}
 
       {:error, {:transient, reason}} ->
@@ -1755,17 +1756,31 @@ defmodule Ontic.Helpers do
     end
   end
 
+  @doc """
+  Shows the owner under Needs you that nobody could take an answer. The answer
+  itself stays in the thread of the helper that wrote it.
+  """
+  @spec undelivered(String.t(), String.t(), map()) :: :ok
+  def undelivered(parent_id, text, from) do
+    # "Claude Opus answered:", or why it could not.
+    said = text |> String.split("\n", parts: 2) |> hd() |> String.trim_trailing(":")
+
+    Pending.undelivered(
+      from.message_id,
+      String.trim_trailing(said, ".") <> ". The thread that asked could not take it.",
+      from[:session_id] || parent_id
+    )
+  end
+
   defp send_to_result(id, text, from) do
     case Repo.get(Session, id) do
       nil ->
         {:error, :undeliverable}
 
       parent ->
-        if same_project?(parent, parent.project_id) and not archived_thread?(parent) do
-          send_to_parent(parent, text, from)
-        else
-          {:error, :undeliverable}
-        end
+        if archived_thread?(parent),
+          do: {:error, :undeliverable},
+          else: send_to_parent(parent, text, from)
     end
   end
 
@@ -1778,13 +1793,6 @@ defmodule Ontic.Helpers do
       _ -> false
     end
   end
-
-  defp same_project?(%Session{thread_id: nil, project_id: id}, id), do: true
-
-  defp same_project?(%Session{thread_id: thread, project_id: id}, id),
-    do: match?(%{project_id: ^id}, Ontic.Threads.get(thread))
-
-  defp same_project?(_, _), do: false
 
   defp send_to_parent(%Session{id: id} = parent, text, from) do
     case Runtime.send_peer(id, text, from) do
@@ -1808,8 +1816,7 @@ defmodule Ontic.Helpers do
     Repo.exists?(from r in Inbox.Row, where: r.session_id == ^id and r.message_id == ^message_id)
   end
 
-  defp relaunch(%Session{kind: :chat, thread_id: tid} = session, text, from)
-       when is_binary(tid) do
+  defp relaunch(%Session{kind: :chat, thread_id: tid}, text, from) when is_binary(tid) do
     case Ontic.Threads.get(tid) do
       nil ->
         {:error, :undeliverable}
@@ -1828,7 +1835,7 @@ defmodule Ontic.Helpers do
               Runtime.start_session(thread.agent_id, kind: :chat, thread_id: tid)
           end
 
-        continued(session, launch_result, text, from)
+        continued(launch_result, text, from)
     end
   end
 
@@ -1839,7 +1846,7 @@ defmodule Ontic.Helpers do
         nil -> Runtime.start_session(session.agent_id, kind: :chat, thread_id: nil)
       end
 
-    continued(session, launch_result, text, from)
+    continued(launch_result, text, from)
   end
 
   defp relaunch(%Session{kind: :worker, ticket_ref: ref} = session, text, from)
@@ -1864,38 +1871,32 @@ defmodule Ontic.Helpers do
           )
       end
 
-    continued(session, launch_result, text, from)
+    continued(launch_result, text, from)
   end
 
   defp relaunch(%Session{status: status} = session, text, from) when status != :ended do
     case Runtime.wake_for_message(session) do
       :unchanged -> {:error, {:transient, :not_live}}
-      {:ok, id} -> continued(session, {:ok, id}, text, from)
+      {:ok, id} -> continued({:ok, id}, text, from)
       {:error, reason} -> classify_relaunch_error(reason)
     end
   end
 
   defp relaunch(%Session{}, _text, _from), do: {:error, :undeliverable}
 
-  defp continued(session, {:ok, id}, text, from) do
-    target = Repo.get(Session, id)
+  defp continued({:ok, id}, text, from) do
+    case Runtime.send_peer(id, text, from) do
+      :ok ->
+        {:ok, id}
 
-    if target && same_project?(target, session.project_id) do
-      case Runtime.send_peer(id, text, from) do
-        :ok ->
-          {:ok, id}
-
-        {:error, reason} ->
-          if received?(id, from.message_id),
-            do: {:ok, id},
-            else: {:error, {:transient, reason}}
-      end
-    else
-      {:error, :undeliverable}
+      {:error, reason} ->
+        if received?(id, from.message_id),
+          do: {:ok, id},
+          else: {:error, {:transient, reason}}
     end
   end
 
-  defp continued(_session, {:error, reason}, _text, _from), do: classify_relaunch_error(reason)
+  defp continued({:error, reason}, _text, _from), do: classify_relaunch_error(reason)
 
   defp classify_relaunch_error(reason)
        when reason in [:archived, :no_thread, :gone, :not_found],

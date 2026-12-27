@@ -17,11 +17,11 @@ defmodule Ontic.Jobs.WorkerNotify do
   require Logger
 
   alias Ontic.Compat.LegacyOwner
+  alias Ontic.Jobs.HelperDeliver
   alias Ontic.Workers
 
   @permanent_errors [:gone, :archived, :not_found]
-  # Spans ~46 minutes across 9 retries so busy, updating, or quota-held targets
-  # never drop worker completion notices after 3 minutes.
+  # The first ten tries span ~46 minutes, then `HelperDeliver.again/3` goes on.
   @backoffs [10, 30, 60, 120, 240, 360, 480, 600, 900]
   @max_deploy_snoozes 15
 
@@ -96,9 +96,8 @@ defmodule Ontic.Jobs.WorkerNotify do
             :ok
 
           {:error, reason} when reason in @permanent_errors ->
-            Logger.info("worker notice for #{ticket_ref} dropped permanently: #{inspect(reason)}")
-
-            :ok
+            Logger.info("worker notice for #{ticket_ref} has no taker: #{inspect(reason)}")
+            Workers.undelivered(ticket_ref, event)
 
           {:error, :deploy_verifying} when job.attempt < @max_deploy_snoozes ->
             {:snooze, 15}
@@ -108,7 +107,7 @@ defmodule Ontic.Jobs.WorkerNotify do
               "worker notice for #{ticket_ref} attempt #{job.attempt}/#{job.max_attempts} failed: #{inspect(reason)}"
             )
 
-            {:error, reason}
+            HelperDeliver.again(job, reason, fn -> Workers.undelivered(ticket_ref, event) end)
         end
 
       :invalid ->

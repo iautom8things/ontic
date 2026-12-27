@@ -48,6 +48,36 @@ defmodule Ontic.Pending do
   end
 
   @doc """
+  Tells the owner once, with a link to session `session_id`, that nobody could
+  take the message `message_id` (an agent's answer or a worker's notice).
+  """
+  @spec undelivered(String.t(), String.t(), String.t() | nil) :: :ok
+  def undelivered(message_id, summary, session_id) do
+    actor = {:system, :delivery}
+
+    {:ok, _} =
+      Ledger.transact(actor, "Nobody could take an agent's answer", fn _change ->
+        Repo.advisory_lock!("undelivered:" <> message_id)
+
+        if open_for(:report, "message_id", message_id) == [] do
+          open!(actor, %{
+            kind: :report,
+            summary: summary,
+            refs: %{
+              "about" => "undelivered",
+              "message_id" => message_id,
+              "session_id" => session_id
+            }
+          })
+        end
+
+        {:ok, message_id}
+      end)
+
+    :ok
+  end
+
+  @doc """
   The items open at `now`, oldest first. Options: `:kind` and
   `:project_id`.
   """

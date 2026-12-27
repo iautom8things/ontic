@@ -669,7 +669,10 @@ defmodule Ontic.HelpersTest do
   end
 
   @tag spec: "ontic.helpers.answer_returns"
-  test "a late answer cannot restart a parent thread filed under another project", %{seeded: s} do
+  test "an answer reaches the thread that asked after the thread moved to another project", %{
+    seeded: s,
+    log: log
+  } do
     {:ok, thread} =
       Ontic.Threads.create_standalone(%{harness: :claude, model: "opus", profile: "work"},
         by: :owner
@@ -693,9 +696,13 @@ defmodule Ontic.HelpersTest do
       })
 
     {:ok, _} = Ontic.Threads.attach_project(thread, shared)
-    assert is_nil(Helpers.deliver(parent.id, "Original project only", helper.id))
-    refute Repo.get_by(Inbox.Row, message_id: Helpers.answer_id(helper.id))
-    assert Repo.aggregate(from(r in Session, where: r.thread_id == ^thread.id), :count) == 1
+    to = Helpers.deliver(parent.id, "Asked before the move.", helper.id)
+    assert %{thread_id: thread_id} = Repo.get!(Session, to)
+    assert thread_id == thread.id
+
+    assert eventually(fn ->
+             Enum.count(said(log, to), &(&1 =~ "Asked before the move.")) == 1
+           end)
   end
 
   @tag spec: "ontic.helpers"

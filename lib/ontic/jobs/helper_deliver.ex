@@ -17,10 +17,11 @@ defmodule Ontic.Jobs.HelperDeliver do
 
   alias Ontic.Helpers
 
-  # Spans ~46 minutes across 9 retries so busy, updating, or quota-held targets
-  # never drop helper or council answers after 3 minutes.
+  # The first ten tries span ~46 minutes. Then `again/3` tries four times an
+  # hour for a day, and at last shows the answer to the owner.
   @backoffs [10, 30, 60, 120, 240, 360, 480, 600, 900]
   @max_deploy_snoozes 15
+  @give_up_after 86_400
 
   @doc "Enqueues a durable delivery retry for a helper or council answer."
   @spec enqueue(String.t(), String.t(), map()) :: {:ok, Oban.Job.t()} | {:error, term()}
@@ -65,8 +66,22 @@ defmodule Ontic.Jobs.HelperDeliver do
           "helper delivery #{from.message_id} attempt #{job.attempt}/#{job.max_attempts} failed: #{inspect(reason)}"
         )
 
-        {:error, reason}
+        again(job, reason, fn -> Helpers.undelivered(parent_id, text, from) end)
     end
+  end
+
+  @doc """
+  What a failed delivery does next. A job whose tries ran out waits and tries
+  again, so nothing is dropped. After a day it runs `give_up` and ends.
+  """
+  @spec again(Oban.Job.t(), term(), (-> :ok)) :: :ok | {:error, term()} | {:snooze, pos_integer()}
+  def again(%Oban.Job{attempt: attempt, max_attempts: max}, reason, _give_up) when attempt < max,
+    do: {:error, reason}
+
+  def again(%Oban.Job{inserted_at: at}, _reason, give_up) do
+    if DateTime.diff(DateTime.utc_now(), at) < @give_up_after,
+      do: {:snooze, List.last(@backoffs)},
+      else: give_up.()
   end
 
   defp encode_from(from) do

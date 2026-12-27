@@ -74,6 +74,7 @@ defmodule Ontic.Workers do
   alias Ontic.Holds
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.TruthRevision
+  alias Ontic.Pending
   alias Ontic.Pending.Item
   alias Ontic.Projects.Project
   alias Ontic.Repos.Catalog
@@ -2432,7 +2433,7 @@ defmodule Ontic.Workers do
   defp run_notify_task(ref, event, oban_fallback?) do
     fun = fn ->
       case notify_starter(ref, event) do
-        {:error, reason} when reason not in [:gone, :archived, :not_found] ->
+        {:error, reason} ->
           if oban_fallback? do
             _ = Ontic.Jobs.WorkerNotify.enqueue(ref, event)
           else
@@ -2449,6 +2450,25 @@ defmodule Ontic.Workers do
     if Process.whereis(Ontic.Workers.Tasks),
       do: Task.Supervisor.start_child(Ontic.Workers.Tasks, fun),
       else: Task.start(fun)
+  end
+
+  @doc "Shows the owner under Needs you a notice of `ref`'s worker that nobody could take."
+  @spec undelivered(String.t(), notice_event()) :: :ok
+  def undelivered(ref, event) do
+    {did, session_id} =
+      case event do
+        {:failed, _message} -> {"did not start", nil}
+        {:failed, _message, _stamp} -> {"did not start", nil}
+        {:ended, id, _reason} -> {"ended", id}
+        {:idle, id} -> {"finished its turn", id}
+        {:idle, id, _seq} -> {"finished its turn", id}
+      end
+
+    Pending.undelivered(
+      "worker-#{session_id || ref}",
+      "#{subject(ref)} #{did}. The agent that started it could not be told.",
+      session_id
+    )
   end
 
   ## Stop and message
