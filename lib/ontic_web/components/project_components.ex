@@ -828,7 +828,7 @@ defmodule OnticWeb.ProjectComponents do
           <% :off -> %>
             <p>
               <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
-              To choose the one that leads, set lead_records in host.json on each machine.
+              To choose the one that leads, set up lead records on each machine.
             </p>
           <% :none -> %>
             <p>
