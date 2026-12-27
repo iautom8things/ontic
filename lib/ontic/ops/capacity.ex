@@ -86,6 +86,18 @@ defmodule Ontic.Ops.Capacity do
     end
   end
 
+  @doc """
+  `cpu_free` of the minute before the one in `current/1`, so the two share no
+  time and one short burst never fills both. Nil when unknown.
+  """
+  @spec cpu_before(atom()) :: float() | nil
+  def cpu_before(name \\ __MODULE__) do
+    case :ets.whereis(name) != :undefined and :ets.lookup(name, :cpu_before) do
+      [{:cpu_before, free}] -> free
+      _none -> nil
+    end
+  end
+
   @doc "Reads now and answers the new values."
   @spec tick(GenServer.server()) :: t()
   def tick(server \\ __MODULE__), do: GenServer.call(server, :tick)
@@ -159,6 +171,7 @@ defmodule Ontic.Ops.Capacity do
       poll?: Keyword.get(opts, :poll, true),
       read: Map.merge(Readings.all(), Map.new(opts[:read] || %{})),
       samples: [],
+      frees: [],
       linked?: false,
       kinds: nil,
       disk: {nil, nil},
@@ -213,11 +226,12 @@ defmodule Ontic.Ops.Capacity do
         |> Map.merge(safely(state.read.memory) || %{})
         |> Map.merge(%{disk_free: elem(state.disk, 1), speed: speed(state.speed)})
 
-      :ets.insert(state.table, {:current, capacity})
+      state = frees(state, now, capacity.cpu_free)
+      :ets.insert(state.table, [{:current, capacity}, {:cpu_before, before(state.frees, now)}])
       test_speed(state, capacity)
     else
-      :ets.insert(state.table, {:current, @unknown})
-      %{state | linked?: false, samples: [], disk: {nil, nil}}
+      :ets.insert(state.table, [{:current, @unknown}, {:cpu_before, nil}])
+      %{state | linked?: false, samples: [], frees: [], disk: {nil, nil}}
     end
   end
 
@@ -264,6 +278,15 @@ defmodule Ontic.Ops.Capacity do
       _unknown -> known
     end
   end
+
+  # The free shares of the last readings, for `cpu_before/1`.
+  defp frees(state, now, free) do
+    recent = Enum.filter(state.frees, fn {at, _free} -> now - at <= @stale_ms end)
+    %{state | frees: if(free, do: [{now, free} | recent], else: recent)}
+  end
+
+  defp before(frees, now),
+    do: Enum.find_value(frees, fn {at, free} -> if now - at >= @window_ms, do: free end)
 
   # The free share of each core between two counts, or nil when they do not fit.
   defp free(old, new) when length(old) == length(new) do

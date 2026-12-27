@@ -19,6 +19,9 @@ defmodule Ontic.Workers.Admission do
   alias Ontic.Workers.Worker
 
   @places ~w(auto spread)
+  # The ways that also need the owner's switch for work that comes by itself. Take
+  # "spread" out and one sent out on purpose needs only `may_start_here`.
+  @by_itself ~w(auto spread)
   @setups 2
   @poll_ms 250
   # A setup that hangs must not hold up the others for good.
@@ -45,7 +48,7 @@ defmodule Ontic.Workers.Admission do
       not Instances.may_start_here?(peer) ->
         {:error, Instances.refusal(peer, :start)}
 
-      place != nil and not Instances.spillover_here?(peer) ->
+      place in @by_itself and not Instances.spillover_here?(peer) ->
         {:error, "#{Instances.name()} takes no work from #{peer} by itself."}
 
       true ->
