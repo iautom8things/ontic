@@ -86,9 +86,10 @@ defmodule OnticWeb.ThreadLive.Entries do
   """
 
   alias Ontic.{Activity, Attachments, Messages}
-  alias Ontic.Agents.{HouseLines, Presence}
+  alias Ontic.Agents.Presence
   alias Ontic.Harness.{Subagent, Workflow}
   alias Ontic.Runtime.Inbox
+  alias Ontic.Threads.Said
   alias OnticWeb.Markdown
 
   @marker ~r/\[\[(f-\w+)\]\]/
@@ -1454,28 +1455,14 @@ defmodule OnticWeb.ThreadLive.Entries do
     end
   end
 
-  # Grok includes the launch instructions before the context on its first
-  # prompt when the harness has no system prompt channel. House lines can
-  # follow the provenance rule before the context begins.
   def prompt_text(text) when is_binary(text) do
-    with true <- String.contains?(text, "<ontic-context>"),
-         [_, tail] <- Regex.split(grok_context(), text, parts: 2) do
-      prompt_text("<ontic-context>" <> tail)
-    else
-      _ -> text
+    case Said.without_launch_lines(text) do
+      ^text -> text
+      block -> prompt_text(block)
     end
   end
 
   def prompt_text(_text), do: ""
-
-  defp grok_context do
-    provenance =
-      [HouseLines.provenance(:home), HouseLines.provenance(:starter)]
-      |> Enum.uniq()
-      |> Enum.map_join("|", &Regex.escape/1)
-
-    ~r/(?:#{provenance})(?:\n- [^\n]+)*\n\n<ontic-context>/
-  end
 
   defp at(%{at: at}), do: time(at)
   defp at(_message), do: nil

@@ -36,7 +36,7 @@ defmodule Ontic.House do
   alias Ontic.Ops.LocalZone
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.Thread
+  alias Ontic.Threads.{Said, Thread}
   alias Ontic.Workers.Worker
 
   # The owner's own tap (Suggest a name), which the daily cap never counts.
@@ -819,9 +819,11 @@ defmodule Ontic.House do
 
     lines =
       for %{role: role, text: text} <- messages(thread),
-          prose = prose(text),
+          is_binary(text),
+          {speaker, said} <- [said(role, text)],
+          prose = prose(said),
           prose != "",
-          do: "#{speaker(role)}: #{prose}"
+          do: "#{speaker}: #{prose}"
 
     text =
       if what == :name,
@@ -831,15 +833,21 @@ defmodule Ontic.House do
     if String.trim(text) == "", do: :skip, else: {:ok, text}
   end
 
-  defp speaker(role) when role in ["user", :user],
-    do: Ontic.Identity.house_speaker()
+  # A prompt that Ontic wrote gives nil, which the caller drops.
+  defp said(role, text) when role in ["user", :user] do
+    case Said.by(text) do
+      {:person, words} -> {Ontic.Identity.house_speaker(), words}
+      {:agent, words} -> {"Agent", words}
+      nil -> nil
+    end
+  end
 
-  defp speaker(_role), do: "Agent"
+  defp said(_role, text), do: {"Agent", text}
 
   # Tool calls, tool output and Ontic's headers are left out. A tool's
   # output runs over many lines and ends its message, so everything from
   # "[tool result]" on goes.
-  defp prose(text) when is_binary(text) do
+  defp prose(text) do
     text
     |> String.split("\n")
     |> Enum.take_while(&(not String.starts_with?(String.trim_leading(&1), "[tool result]")))
@@ -847,8 +855,6 @@ defmodule Ontic.House do
     |> Enum.join("\n")
     |> String.trim()
   end
-
-  defp prose(_text), do: ""
 
   # The newest of the thread's chat sessions that holds a conversation.
   defp messages(thread) do
