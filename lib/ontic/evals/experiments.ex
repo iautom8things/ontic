@@ -74,10 +74,14 @@ defmodule Ontic.Evals.Experiments do
 
       case Repo.get_by(Suite, name: name, digest: digest) do
         nil -> {:ok, insert_suite!(name, Path.expand(folder), digest, files)}
-        suite -> {:ok, Repo.preload(suite, :tasks)}
+        suite -> {:ok, moved!(suite, Path.expand(folder))}
       end
     end
   end
+
+  # The example comes with each release, in a folder of its own.
+  defp moved!(suite, folder),
+    do: suite |> Ecto.Changeset.change(folder: folder) |> Repo.update!() |> Repo.preload(:tasks)
 
   defp digest(folder, path), do: folder |> Path.join(path) |> File.read!() |> Room.digest()
 

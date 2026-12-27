@@ -6,6 +6,22 @@ defmodule Ontic.Evals.ExperimentsTest do
 
   @moduletag :evals
 
+  test "a suite that moved keeps its tasks and is read where it is now" do
+    [old, new] = for _ <- 1..2, do: Path.join(Ontic.TestTmp.dir!("suite"), "harbor")
+    File.mkdir_p!(old)
+
+    File.write!(
+      Path.join(old, "tide.md"),
+      "# Tide\n\n## Prompt\n\nWhen?\n\n## Main check\n\n- reply has \"09:10\"\n"
+    )
+
+    assert {:ok, %{tasks: [task]} = suite} = Experiments.suite(old)
+
+    File.rename!(old, new)
+    assert {:ok, %{tasks: [^task], folder: ^new, id: id}} = Experiments.suite(new)
+    assert id == suite.id
+  end
+
   test "reads an experiment back with its task, sides, trials, checks and verdict" do
     suite = Repo.insert!(%Suite{name: "Harbor", folder: "harbor", digest: "s1"})
 
