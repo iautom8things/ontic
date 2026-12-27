@@ -26,6 +26,65 @@ defmodule Ontic.Bw.Provision do
     end)
   end
 
+  @doc """
+  Uses the ticket board `repo` already has and never makes one: its local
+  beadwork branch, else a branch that tracks the remote one this clone fetched.
+  It asks no remote, so it works offline. A clone with neither answers `:no_board`.
+  """
+  @spec attach(Path.t()) ::
+          {:ok, Path.t()}
+          | {:error, :no_board | :invalid_board | :invalid_repo | :tracking_failed}
+  def attach(repo) do
+    repo = Path.expand(repo)
+
+    :global.trans({{__MODULE__, repo}, self()}, fn ->
+      with {:prefix, {:ok, ""}} <- {:prefix, git(repo, ~w(rev-parse --show-prefix))},
+           {:local, false} <- {:local, exists?(repo, @local)},
+           {:ok, name} <- fetched_board(repo) do
+        track_fetched(repo, name)
+      else
+        {:prefix, _} -> {:error, :invalid_repo}
+        {:local, true} -> with :ok <- board_at(repo, @local), do: {:ok, repo}
+        error -> error
+      end
+    end)
+  end
+
+  # The alphabetically first remote, as bw sync and `sync_target/1` pick it.
+  defp fetched_board(repo) do
+    with {:ok, keys} <- git(repo, ~w(config --local --no-includes --null --name-only --list)),
+         name when is_binary(name) <-
+           keys |> local_remotes() |> Enum.sort() |> Enum.find(&exists?(repo, remote_ref(&1))) do
+      {:ok, name}
+    else
+      nil -> {:error, :no_board}
+      _ -> {:error, :invalid_repo}
+    end
+  end
+
+  defp track_fetched(repo, name) do
+    remote = remote_ref(name)
+
+    # A deleted branch can leave config that a new one would inherit.
+    with :ok <- board_at(repo, remote),
+         {:ok, ""} <- upstream_ref(repo),
+         :ok <- ensure_fetch_mapping(repo, name),
+         {:ok, _} <- git(repo, ["branch", "--track", "beadwork", remote]),
+         {:ok, ^remote} <- upstream_ref(repo) do
+      {:ok, repo}
+    else
+      {:error, :invalid_board} = error -> error
+      _ -> {:error, :tracking_failed}
+    end
+  end
+
+  defp board_at(repo, ref) do
+    case git(repo, ["cat-file", "-e", ref <> ":.bwconfig"]) do
+      {:ok, _} -> :ok
+      _ -> {:error, :invalid_board}
+    end
+  end
+
   defp writable?(repo) do
     with {:ok, %{access: :read_write}} <- File.stat(repo),
          {:ok, dir} <- git(repo, ~w(rev-parse --path-format=absolute --git-common-dir)),
