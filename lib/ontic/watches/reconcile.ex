@@ -22,6 +22,14 @@ defmodule Ontic.Watches.Reconcile do
   alias Ontic.Watches.{Governance, Watch}
 
   @incomplete ~w(available scheduled executing retryable)
+  # What a stop can cut that has no boot reconciler of its own.
+  @cut_jobs [
+    inspect(WatchTick),
+    "Ontic.Jobs.HelperDeliver",
+    "Ontic.Jobs.WorkerNotify",
+    "Ontic.Jobs.FlowAdvance",
+    "Ontic.Holds.Notify"
+  ]
 
   @doc """
   Reconciles watches and marks them ready (unless `ready: false` is passed, in
@@ -97,7 +105,11 @@ defmodule Ontic.Watches.Reconcile do
     )
   end
 
-  @doc "Makes every watch tick left executing since before `before` available now, one attempt lower."
+  @doc """
+  Makes every watch tick, answer, worker notice and flow job left executing
+  since before `before` available now, one attempt lower. Oban itself would
+  free them only after 90 minutes.
+  """
   @spec requeue(DateTime.t()) :: [integer()]
   def requeue(before) do
     now = DateTime.utc_now()
@@ -106,7 +118,7 @@ defmodule Ontic.Watches.Reconcile do
       Repo.update_all(
         from(j in Oban.Job,
           where:
-            j.worker == ^inspect(WatchTick) and j.state == "executing" and
+            j.worker in ^@cut_jobs and j.state == "executing" and
               j.attempted_at < ^before,
           select: j.id,
           update: [

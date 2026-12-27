@@ -515,7 +515,8 @@ defmodule Ontic.Helpers do
   answer by itself, since a message the owner sent mid-turn makes the turn
   after it the one that answers. A council member owes its answer while
   its seat still runs (`council_outcome` running), so a seat that settled
-  never comes back as owed.
+  never comes back as owed. A flow's step owes its answer to the flow
+  (`Ontic.Flows.step_session?/1`), never to its caller.
   """
   @spec owed?(Session.t()) :: boolean()
   def owed?(%Session{kind: :helper, council_id: cid, council_outcome: outcome})
@@ -523,7 +524,9 @@ defmodule Ontic.Helpers do
       do: outcome == :running
 
   def owed?(%Session{kind: :helper, id: id}),
-    do: not Repo.exists?(from r in Inbox.Row, where: r.message_id == ^answer_id(id))
+    do:
+      not Repo.exists?(from r in Inbox.Row, where: r.message_id == ^answer_id(id)) and
+        not Ontic.Flows.step_session?(id)
 
   def owed?(_row), do: false
 
@@ -1735,7 +1738,13 @@ defmodule Ontic.Helpers do
     end
   end
 
-  defp deliver_with_retry(parent_id, text, from) do
+  @doc """
+  Sends `text` to the thread of session `parent_id` now, or keeps it in
+  `Ontic.Jobs.HelperDeliver` until that thread can take it.
+  """
+  @spec deliver_with_retry(String.t(), String.t(), map()) ::
+          {:ok, String.t()} | :queued_retry | {:error, term()}
+  def deliver_with_retry(parent_id, text, from) do
     case send_to_result(parent_id, text, from) do
       {:ok, target_id} ->
         {:ok, target_id}

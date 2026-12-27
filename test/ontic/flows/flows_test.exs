@@ -574,6 +574,154 @@ defmodule Ontic.Flows.FlowsTest do
     end
 
     @tag spec: "ontic.workers.req.oban_flows"
+    # A finished step's session as a stop of Ontic leaves it: idle, with no process.
+    defp step_row!(s, parent, attrs) do
+      template = Agents.get("helper")
+
+      Records.create!(
+        Map.merge(
+          %{
+            agent_id: template.id,
+            agent_version_id: Agents.current_version(template).id,
+            kind: :helper,
+            harness: :claude,
+            model: "opus",
+            profile: "work",
+            domain: :work,
+            project_id: s.triage.id,
+            cwd: Paths.workdir("triage"),
+            parent_session_id: parent.id,
+            harness_session_id: "h-step",
+            pointer: %{"id" => "h-step"},
+            status: :idle,
+            started_at: DateTime.utc_now()
+          },
+          attrs
+        )
+      )
+    end
+
+    defp one_step!(s, parent, session_id) do
+      put_env(Ontic.Flows, dispatcher: fn _, _, _ -> {:ok, %{session_id: session_id}} end)
+
+      {:ok, run} =
+        Flows.start_run(%{
+          title: "One step",
+          mode: :sequential,
+          project_id: s.triage.id,
+          parent_session_id: parent.id,
+          domain: :work,
+          steps: [%{name: "look", prompt: "Look"}]
+        })
+
+      assert :ok = perform_job(FlowAdvance, %{"flow_run_id" => run.id})
+      run
+    end
+
+    @tag spec: "ontic.workers.req.oban_flows"
+    test "a stop between the end of a flow and its notice does not lose the notice", %{seeded: s} do
+      parent = ToolsHelpers.session!(s.pm)
+
+      put_env(Ontic.Flows,
+        dispatcher: fn _, _, _ -> {:ok, %{output: "Done."}} end,
+        notifier: fn _, _, _ -> raise "Ontic stops here" end
+      )
+
+      {:ok, run} =
+        Flows.start_run(%{
+          title: "Cut at the end",
+          mode: :sequential,
+          project_id: s.triage.id,
+          parent_session_id: parent.id,
+          domain: :work,
+          steps: [%{name: "look", prompt: "Look"}]
+        })
+
+      Oban.drain_queue(queue: :orchestration, with_recursion: true)
+      assert Flows.get_run(run.id).status == :completed
+      assert Inbox.waiting(parent.id) == []
+
+      put_env(Ontic.Flows, dispatcher: fn _, _, _ -> flunk("nothing left to do") end)
+
+      for _ <- 1..3,
+          do: Oban.drain_queue(queue: :orchestration, with_scheduled: true)
+
+      assert [%{text: text}] = Inbox.waiting(parent.id)
+      assert text =~ "Flow completed: Cut at the end"
+    end
+
+    @tag spec: "ontic.workers.req.oban_flows"
+    test "a flow's notice that its parent cannot take now is kept for later", %{seeded: s} do
+      parent = ToolsHelpers.session!(s.pm, %{status: :ended, end_reason: :idle})
+      launch = Ontic.Env.get(Ontic.Runtime.Launch, [])
+      broken = Keyword.put(launch, :shim_dir, Ontic.TestTmp.dir!("flow-no-harness"))
+      put_env(Ontic.Runtime.Launch, broken)
+      put_env(Ontic.Flows, dispatcher: fn _, _, _ -> {:ok, %{output: "Done."}} end)
+
+      {:ok, run} =
+        Flows.start_run(%{
+          title: "Kept",
+          mode: :sequential,
+          project_id: s.triage.id,
+          parent_session_id: parent.id,
+          domain: :work,
+          steps: [%{name: "look", prompt: "Look"}]
+        })
+
+      Oban.drain_queue(queue: :orchestration, with_recursion: true)
+      message_id = Flows.completion_message_id(run.id)
+      assert [job] = all_enqueued(worker: Ontic.Jobs.HelperDeliver)
+      assert job.args["message_id"] == message_id
+    end
+
+    @tag spec: "ontic.workers.req.oban_flows"
+    test "after a restart the parent of a flow hears the flow, never a single step", %{seeded: s} do
+      parent = ToolsHelpers.session!(s.pm)
+      now = DateTime.utc_now()
+
+      # One step answered before the stop, and one was cut in its turn.
+      answered = step_row!(s, parent, %{council_answer_text: "All good."})
+      cut = step_row!(s, parent, %{status: :running, harness_session_id: "h-cut"})
+      turn = %Ontic.Sessions.Turn{seq: 1, by: :system, started_at: now}
+      Repo.insert!(%{turn | session_id: answered.id, ended_at: now, stop_reason: "end_turn"})
+      Repo.insert!(%{turn | session_id: cut.id})
+      run = one_step!(s, parent, answered.id)
+      cut_run = one_step!(s, parent, cut.id)
+
+      Ontic.Runtime.Recovery.run([Repo.reload!(answered), Repo.reload!(cut)], &{:ok, &1.id})
+      refute Ontic.Helpers.answering?(cut.id)
+      assert [%{status: :running}] = Flows.get_run(cut_run.id).steps
+
+      Flows.reconcile_stuck()
+      Oban.drain_queue(queue: :orchestration, with_recursion: true)
+      assert Flows.get_run(run.id).status == :completed
+
+      assert [%{text: text}] = Inbox.waiting(parent.id)
+      assert text =~ "Flow completed: One step"
+      assert text =~ "All good."
+    end
+
+    @tag spec: "ontic.workers.req.oban_flows"
+    test "a flow job and an answer that a stop cut run again at boot", %{seeded: s} do
+      parent = ToolsHelpers.session!(s.pm)
+
+      {:ok, flow} = FlowAdvance.enqueue(Ecto.UUID.generate())
+      from = %{message_id: "helper-cut", via: "helpers.answer"}
+      {:ok, answer} = Ontic.Jobs.HelperDeliver.enqueue(parent.id, "Cut.", from)
+      before = DateTime.utc_now()
+
+      for job <- [flow, answer] do
+        job
+        |> Ecto.Changeset.change(state: "executing", attempt: 1)
+        |> Ecto.Changeset.change(attempted_at: DateTime.add(before, -60))
+        |> Repo.update!()
+      end
+
+      Ontic.Watches.Reconcile.requeue(before)
+      assert %{state: "available", attempt: 0} = Repo.reload!(flow)
+      assert %{state: "available", attempt: 0} = Repo.reload!(answer)
+    end
+
     test "reconcile_stuck harvests crashed sessions without answer text and recovers jobless queued runs",
          %{seeded: s} do
       template = Agents.get("helper")

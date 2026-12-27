@@ -303,6 +303,7 @@ defmodule Ontic.Runtime.Recovery do
 
     cond do
       not Helpers.owed?(row) ->
+        Ontic.Flows.watch_step(row.id)
         recover_settled(row, launcher, now, idle_ms)
 
       Helpers.settle_completed(row) == :settled ->

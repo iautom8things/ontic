@@ -16,10 +16,9 @@ defmodule Ontic.Flows do
 
   require Logger
 
-  alias Ontic.{Agents, Domains, Helpers, Repo, Runtime}
+  alias Ontic.{Agents, Domains, Helpers, Pending, Repo, Runtime}
   alias Ontic.Flows.{Reducer, Run, Step}
   alias Ontic.Harness.Models
-  alias Ontic.Holds.Notify
   alias Ontic.Jobs.FlowAdvance
   alias Ontic.Projects.Project
   alias Ontic.Runtime.{Inbox, Records}
@@ -451,6 +450,10 @@ defmodule Ontic.Flows do
                   run
                 end
 
+              # Told right after the commit. If Ontic stops in between, this
+              # job finds the notice missing and sends it.
+              if plan.notify_parent, do: FlowAdvance.enqueue!(run.id, schedule_in: 30)
+
               {%{updated_run | steps: ordered_steps(run.id)}, plan}
           end
         end)
@@ -459,7 +462,7 @@ defmodule Ontic.Flows do
         {:ok, {run, plan}} ->
           stop_sessions(plan.stop_session_ids)
           Enum.each(plan.dispatch, &dispatch_step(run, &1, opts))
-          if plan.notify_parent, do: notify_parent(run, opts)
+          if run.status in [:completed, :failed], do: notify_parent(run, opts)
 
           if plan.changed? or plan.dispatch != [] or plan.cancel_step_ids != [] do
             broadcast_change(uuid)
@@ -835,6 +838,8 @@ defmodule Ontic.Flows do
 
       case Runtime.start_session(template, launch_opts) do
         {:ok, session_id} ->
+          # Before the prompt goes out, so a restart knows whose session it is.
+          attach_step_session(step.id, step.attempt, session_id, run.parent_thread_id)
           _ = start_step_watcher(step.id, step.attempt, session_id)
 
           case Runtime.send_peer(session_id, prompt, %{
@@ -900,6 +905,25 @@ defmodule Ontic.Flows do
     truncate("#{title} · S#{stage} #{name}", 120)
   end
 
+  @doc "Whether session `id` runs a flow's step. Its answer goes to the flow, never to the parent."
+  @spec step_session?(String.t()) :: boolean()
+  def step_session?(id) do
+    Repo.exists?(from s in Step, where: s.session_id == ^id) or
+      Repo.exists?(from r in Inbox.Row, where: r.session_id == ^id and r.via == "flows.step")
+  end
+
+  @doc "Follows a step's session again after a restart."
+  @spec watch_step(String.t()) :: :ok
+  def watch_step(session_id) do
+    step =
+      Repo.one(
+        from s in Step, where: s.session_id == ^session_id and s.status == :running, limit: 1
+      )
+
+    if step, do: start_step_watcher(step.id, step.attempt, session_id)
+    :ok
+  end
+
   defp start_step_watcher(step_id, attempt, session_id) do
     args = %{
       step_id: step_id,
@@ -954,23 +978,33 @@ defmodule Ontic.Flows do
             end
 
         if is_binary(fallback_session_id) do
-          Notify.deliver_or_enqueue(fallback_session_id, summary, "flows", message_id)
+          tell_session(fallback_session_id, run, summary, message_id)
         else
           Logger.warning(
             "Flow #{run.id} completion wake for thread #{tid} failed: #{inspect(reason)}"
           )
 
-          :ok
+          Pending.undelivered(
+            message_id,
+            "The flow \"#{run.title}\" ended. The thread that asked could not take it.",
+            nil
+          )
         end
     end
   end
 
-  defp deliver_parent_wake(%Run{parent_session_id: sid}, summary, message_id)
-       when is_binary(sid) do
-    Notify.deliver_or_enqueue(sid, summary, "flows", message_id)
-  end
+  defp deliver_parent_wake(%Run{parent_session_id: sid} = run, summary, message_id)
+       when is_binary(sid),
+       do: tell_session(sid, run, summary, message_id)
 
   defp deliver_parent_wake(_run, _summary, _message_id), do: :ok
+
+  # Kept and tried again like a helper's answer (`Ontic.Jobs.HelperDeliver`).
+  defp tell_session(sid, run, summary, message_id) do
+    from = %{session_id: run.parent_session_id, via: "flows", message_id: message_id}
+    _ = Helpers.deliver_with_retry(sid, summary, from)
+    :ok
+  end
 
   # -- Helpers --
 
