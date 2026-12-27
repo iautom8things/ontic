@@ -9,9 +9,11 @@ defmodule Ontic.Fleet.AgentRpc do
   `Ontic.Fleet.Transport.SshTunnel.socket_dir/0`, `AgentRpc` reuses that
   forward directly with this machine's agent key (never the operator key,
   and never touching the fleet store or live peer processes). If no live
-  socket is available or connecting fails before bytes are sent, it falls
-  back to opening an isolated ephemeral channel through `Ontic.Fleet.Transport`
-  for the single request and closing it afterward.
+  socket is available or connecting fails before bytes are sent, a read goes over
+  the event stream the peer holds open here, when it does (`Ontic.Fleet.Line`). Else it
+  opens an isolated ephemeral channel through `Ontic.Fleet.Transport`
+  for the single request and closes it afterward. For a peer that only connects to
+  this machine (`Ontic.Instances.connects?/1`) no channel is opened.
 
   The request names this machine in `x-ontic-peer`, and the calling agent
   and session in `x-ontic-agent` and `x-ontic-session`, which the other
@@ -19,23 +21,34 @@ defmodule Ontic.Fleet.AgentRpc do
   the key alone.
   """
 
+  alias Ontic.Fleet.Line
+
   @scopes %{work: :agent_work, personal: :agent_personal}
   @receive_ms to_timeout(minute: 2)
   @probe_ms 200
 
   @type domain :: :work | :personal
+  @type from :: %{agent: String.t(), session_id: String.t()}
 
   @doc """
-  The enabled peer `name` from peers.json, or why there is none.
+  The peer `name` from peers.json, when it is on or connects to this machine by itself, or
+  why there is none.
   """
   @spec peer(String.t()) :: {:ok, map()} | {:error, String.t()}
   def peer(name) do
     case Ontic.Instances.read_peers() do
       {:ok, %{peers: peers}} ->
         case Enum.find(peers, &(&1.name == name)) do
-          %{enabled: true} = peer -> {:ok, peer}
-          %{} -> {:error, "#{name} is turned off in peers.json on this machine."}
-          nil -> {:error, no_peer(name, peers)}
+          %{enabled: true} = peer ->
+            {:ok, peer}
+
+          %{} = peer ->
+            if Ontic.Instances.connects?(peer),
+              do: {:ok, peer},
+              else: {:error, "#{name} is turned off in peers.json on this machine."}
+
+          nil ->
+            {:error, no_peer(name, peers)}
         end
 
       {:error, why} ->
@@ -66,23 +79,38 @@ defmodule Ontic.Fleet.AgentRpc do
   Answers the decoded JSON of a 2xx answer, `{:cross_domain, domain}` when
   the peer says the worker sits in the other domain, or `{:error, why}`,
   which for a 404 says the peer runs an Ontic without that route yet.
+
+  With `open_only: true` it uses only a connection that is open already, either way, and
+  waits at most `receive_ms`. Then `{:error, :offline}` means that none is open,
+  `{:error, :late}` that no answer came in time and `{:error, :outdated}` that the peer runs
+  an Ontic without that request. Any other refusal stays a sentence.
   """
-  @spec request(map(), domain(), :get | :post, String.t(), map(), %{
-          agent: String.t(),
-          session_id: String.t()
-        }) :: {:ok, map()} | {:cross_domain, domain()} | {:error, String.t()}
-  def request(peer, domain, method, path, params, from) do
-    with {:unsure, why} <- ask(peer, domain, method, path, params, from), do: {:error, why}
+  @spec request(map(), domain(), :get | :post, String.t(), map(), from(), keyword()) ::
+          {:ok, map()}
+          | {:cross_domain, domain()}
+          | {:error, String.t() | :offline | :late | :outdated}
+  def request(peer, domain, method, path, params, from, opts \\ []) do
+    if opts[:open_only] do
+      wait_ms = opts[:receive_ms] || receive_ms()
+
+      case over_open(peer, domain, method, path, params, from, wait_ms) do
+        {:closed, :no_question} -> {:error, :outdated}
+        {:closed, why} -> {:error, why}
+        {:ok, {:error, %{reason: :timeout}}} -> {:error, :late}
+        {:ok, {:error, _dropped}} -> {:error, :offline}
+        {:ok, {:ok, %Req.Response{status: 404}}} -> {:error, :outdated}
+        {:ok, response} -> answer(response, peer.name, domain)
+      end
+    else
+      with {:unsure, why} <- ask(peer, domain, method, path, params, from), do: {:error, why}
+    end
   end
 
   @doc """
   `request/6` for a call that must not run twice. It answers `{:unsure, why}`
   when the request may have reached the peer and no answer came back.
   """
-  @spec ask(map(), domain(), :get | :post, String.t(), map(), %{
-          agent: String.t(),
-          session_id: String.t()
-        }) ::
+  @spec ask(map(), domain(), :get | :post, String.t(), map(), from()) ::
           {:ok, map()}
           | {:cross_domain, domain()}
           | {:error, String.t()}
@@ -131,35 +159,64 @@ defmodule Ontic.Fleet.AgentRpc do
   end
 
   defp call(peer, domain, method, path, params, from) do
-    transport = Ontic.Fleet.Transport.impl()
-
-    with {:ok, key} <- read_key(peer.name, domain) do
-      case try_reuse_socket(transport, peer, key, method, path, params, from) do
-        {:ok, response} ->
-          {:ok, response}
-
-        :fallback ->
-          run_isolated(transport, peer, key, method, path, params, from)
-      end
+    with {:closed, why} <- over_open(peer, domain, method, path, params, from, receive_ms()) do
+      if Ontic.Instances.connects?(peer),
+        do: {:error, cannot_connect(peer.name, why)},
+        else: over_new(peer, domain, method, path, params, from)
     end
+  end
+
+  defp over_new(peer, domain, method, path, params, from) do
+    with {:ok, key} <- read_key(peer.name, domain),
+         do: run_isolated(Ontic.Fleet.Transport.impl(), peer, key, method, path, params, from)
+  end
+
+  defp cannot_connect(name, :offline),
+    do:
+      "#{name} is not connected now, and this machine cannot open a connection to it. " <>
+        "A message waits until #{name} fetches it."
+
+  defp cannot_connect(name, :outdated),
+    do: "#{name} runs an Ontic that cannot answer over the connection it opened. Update it there."
+
+  defp cannot_connect(name, :no_question),
+    do:
+      "This machine cannot open a connection to #{name}, so that does not work from here. " <>
+        "Send a message instead. #{name} fetches it."
+
+  # What is open already: this machine's tunnel, else the stream the peer holds open here.
+  defp over_open(peer, domain, method, path, params, from, wait_ms) do
+    with :closed <- over_socket(peer, domain, method, path, params, from, wait_ms),
+         do: over_line(peer.name, domain, Line.question(method, path, params), wait_ms)
   end
 
   # Reuse an already-open persistent SSH tunnel Unix socket for `peer` when
   # available so agent RPCs don't spawn a new SSH handshake per call.
-  # Auth still uses only the caller's domain agent key. Falls back to an
-  # ephemeral tunnel if no live socket exists or connect fails before sending.
-  defp try_reuse_socket(transport, peer, key, method, path, params, from) do
-    case find_live_socket(transport, peer) do
-      {:ok, socket} ->
-        response =
-          transport
-          |> req(%{socket: socket}, key, from)
-          |> send_request(method, "/peer/v1/agent" <> path, params)
+  # Auth still uses only the caller's domain agent key. Closed when no live
+  # socket exists or connect fails before sending.
+  defp over_socket(peer, domain, method, path, params, from, wait_ms) do
+    transport = Ontic.Fleet.Transport.impl()
 
-        if connect_refused?(response), do: :fallback, else: {:ok, response}
+    with {:ok, key} <- read_key(peer.name, domain),
+         {:ok, socket} <- find_live_socket(transport, peer) do
+      response =
+        transport
+        |> req(%{socket: socket}, key, from, wait_ms)
+        |> send_request(method, "/peer/v1/agent" <> path, params)
 
-      :none ->
-        :fallback
+      if connect_refused?(response), do: :closed, else: {:ok, response}
+    else
+      _no_key_or_socket -> :closed
+    end
+  end
+
+  defp over_line(_name, _domain, nil, _wait_ms), do: {:closed, :no_question}
+
+  defp over_line(name, domain, question, wait_ms) do
+    case Line.ask(name, domain, question, wait_ms) do
+      {:ok, status, body} -> {:ok, {:ok, %Req.Response{status: status, body: body}}}
+      {:error, :late} -> {:ok, {:error, %Req.TransportError{reason: :timeout}}}
+      {:error, why} -> {:closed, why}
     end
   end
 
@@ -252,7 +309,7 @@ defmodule Ontic.Fleet.AgentRpc do
             try do
               response =
                 transport
-                |> req(handle, key, from)
+                |> req(handle, key, from, receive_ms())
                 |> send_request(method, "/peer/v1/agent" <> path, params)
 
               {:ok, response}
@@ -329,7 +386,7 @@ defmodule Ontic.Fleet.AgentRpc do
     end
   end
 
-  defp req(transport, handle, key, from) do
+  defp req(transport, handle, key, from, wait_ms) do
     [
       base_url: "http://127.0.0.1",
       retry: false,
@@ -341,7 +398,7 @@ defmodule Ontic.Fleet.AgentRpc do
       ]
     ]
     |> Keyword.merge(transport.req_options(handle, :rpc))
-    |> Keyword.put(:receive_timeout, receive_ms())
+    |> Keyword.put(:receive_timeout, wait_ms)
     |> Keyword.merge(Ontic.Env.get(:req_options, []))
     |> Req.new()
   end

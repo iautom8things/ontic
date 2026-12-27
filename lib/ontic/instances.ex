@@ -146,6 +146,7 @@ defmodule Ontic.Instances do
           ssh_key_path: String.t() | nil,
           allowed_domains: [:work | :personal],
           enabled: boolean(),
+          they_connect: boolean(),
           may_call_here: boolean(),
           may_write_here: boolean(),
           may_ask_here: boolean(),
@@ -162,6 +163,7 @@ defmodule Ontic.Instances do
   `ssh_target` (none needed when `enabled` is false), `remote_port` (default
   4849), `ssh_key_path`,
   `allowed_domains` (work, personal or both), `enabled` (default true),
+  `they_connect` (default false, `connects?/1`),
   `may_call_here` (default true, `may_call_here?/1`), `may_write_here`,
   `may_ask_here` and `may_start_here` (what that machine's agents may do here, each as
   `may_call_here` when missing) and `spillover_here` (default false,
@@ -234,6 +236,7 @@ defmodule Ontic.Instances do
          {:ok, key_path} <- key_path(entry["ssh_key_path"]),
          {:ok, domains} <- allowed_domains(entry["allowed_domains"]),
          {:ok, enabled} <- flag("enabled", Map.get(entry, "enabled", true)),
+         {:ok, they_connect} <- flag("they_connect", Map.get(entry, "they_connect", false)),
          {:ok, target} <- ssh_target(entry["ssh_target"], enabled),
          {:ok, may_call_here} <- flag("may_call_here", Map.get(entry, "may_call_here", true)),
          {:ok, may_write_here} <-
@@ -251,6 +254,7 @@ defmodule Ontic.Instances do
          ssh_key_path: key_path,
          allowed_domains: domains,
          enabled: enabled,
+         they_connect: they_connect and not enabled,
          may_call_here: may_call_here,
          may_write_here: may_write_here,
          may_ask_here: may_ask_here,
@@ -307,6 +311,15 @@ defmodule Ontic.Instances do
         :ok
     end
   end
+
+  @doc """
+  Whether `peer` is linked although this machine cannot open a connection to it: its entry
+  says `"enabled": false` and `"they_connect": true`. This machine then starts no tunnel. The
+  peer fetches its messages and answers questions on the stream it holds open here
+  (`Ontic.Fleet.Line`). An older release reads such an entry as switched off.
+  """
+  @spec connects?(map()) :: boolean()
+  def connects?(peer), do: Map.get(peer, :they_connect, false)
 
   @doc """
   Whether the machine `name` may call this one. False when its peers.json
@@ -461,7 +474,8 @@ defmodule Ontic.Instances do
   Merges live `Ontic.Fleet.Store` state with configured `peers.json` entries
   and strips transport/SSH fields (`ssh_target`, `ssh_key_path`, `remote_port`,
   `snapshot`, `error`) so callers outside the fleet layer never handle operator
-  connection details.
+  connection details. A peer that only connects to this machine counts as on, and as
+  online while its event stream is open.
   """
   @spec peer_statuses() :: [
           %{
@@ -488,11 +502,17 @@ defmodule Ontic.Instances do
   end
 
   defp sanitize_peer_status(peer) do
+    connects? = connects?(peer)
+
     %{
       name: peer.name,
-      enabled: Map.get(peer, :enabled, true),
+      enabled: Map.get(peer, :enabled, true) or connects?,
       allowed_domains: Map.get(peer, :allowed_domains, []),
-      status: Map.get(peer, :status) || :offline,
+      status:
+        if(connects? and Ontic.Fleet.Line.open?(peer.name),
+          do: :online,
+          else: Map.get(peer, :status) || :offline
+        ),
       last_seen_at: Map.get(peer, :last_seen_at)
     }
   end

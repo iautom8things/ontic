@@ -752,8 +752,11 @@ decisions:
     JSON array kept at mode 600 that holds no secret, each entry with
     name, ssh_target (none needed when enabled is false), remote_port
     (default 4849), ssh_key_path,
-    allowed_domains (work, personal or both), enabled (default true) and
-    may_call_here (default true). False means that this machine calls the
+    allowed_domains (work, personal or both), enabled (default true),
+    they_connect (default false) and may_call_here (default true).
+    they_connect beside enabled false names a machine that connects to this
+    one and that this one cannot reach (ontic.platform.open_line); an older
+    release ignores it and reads the entry as switched off. may_call_here false means that this machine calls the
     peer and the peer never calls this machine: it still shows the peer's
     threads, waiting items and workers and sends it messages and actions,
     but refuses its owner's calls (ontic.access.req.peer_bearer), asks it for
@@ -926,6 +929,29 @@ decisions:
     a two-domain peer's personal rows out of memory until the owner switches
     (ontic.domains.req.peer_domains). Ontic.Fleet.Peer.stream/1 gives
     the request a live thread's stream goes out on, the stream channel.
+  priority: must
+  stability: evolving
+- id: ontic.platform.open_line
+  statement: >-
+    A machine that this one cannot open a connection to shall still answer reads
+    here, over the event stream it holds open (Ontic.Fleet.Line). Its peer process
+    names the kinds it answers in GET /peer/v1/events?asks=, and an agent's call to
+    /threads or /sessions/:id (Ontic.Fleet.AgentRpc) then goes out as an ask event with
+    an id, a kind, a domain and the parameters. A start, a stop and a message have no
+    kind and are never asked. The peer process there reads in a process of its own, at
+    most 8 at a time, and sends the answer to POST /peer/v1/answers/:id, which takes
+    the operator key and hands it to the asking process only when the asked machine
+    sends it and that process still waits. Before it reads, the answering machine checks
+    that its entry for the asking one is on, that agents there may ask here
+    (ontic.access.req.peer_agent_acts) and that the link serves the domain, and refuses
+    in words. A question holds at most 16 KiB and an answer 512 KiB. The newest stream of
+    a machine is asked. With none, with a reader that names no such kind and with a stream
+    that ends, the call ends at once and says so. AgentRpc uses an open tunnel first, then
+    this line, then a new tunnel, and with open_only never a new one. With enabled false
+    and they_connect true in its entry no tunnel is started and nothing is pushed: its
+    messages wait for its fetch with no try and no error (ontic.tools.remote_messages), a
+    start there is refused in words, and Ontic.Instances.peer_statuses/0 gives it as
+    online while its stream is open.
   priority: must
   stability: evolving
 - id: ontic.platform.seed_sets
@@ -1745,6 +1771,7 @@ decisions:
     - ontic.platform.fleet_store
     - ontic.platform.fleet_transport
     - ontic.platform.fleet_peer
+    - ontic.platform.open_line
     - ontic.platform.seed_sets
     - ontic.platform.enabled_harnesses
     - ontic.platform.migration_lint_refuses
