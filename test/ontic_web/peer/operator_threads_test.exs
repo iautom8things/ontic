@@ -645,12 +645,23 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     menu = %{"text" => "Port: 4858", "message_id" => "msg-1", "side" => "run", "at" => nil}
     assert %{"value" => "Port: 4858"} = act.("operator-key", "decide", menu) |> json_response(200)
 
-    # A change that saved nothing for this project stays.
-    {:ok, _} = Ontic.Threads.update(thread, %{title: "Fix the login"}, by: :owner)
-    %{id: rename} = Repo.one!(from c in Change, order_by: [desc: c.id], limit: 1)
-    refute rename == change
-    assert act.("operator-key", "undo_saved", %{"change" => rename}).status == 422
-    assert act.("operator-key", "undo_saved", %{"change" => "nonsense"}).status == 422
+    # A change that saved nothing for this project stays: another project made, and a
+    # sentence kept there.
+    {:ok, other} = Ontic.Projects.create(:owner, %{name: "Elsewhere", domain: s.triage.domain})
+
+    made =
+      Repo.one!(
+        from r in "change_rows",
+          where: r.table_name == "projects" and r.op == "INSERT",
+          where: r.row_id == ^other.id,
+          select: type(r.change_id, Ecto.UUID)
+      )
+
+    {:ok, %{change_id: elsewhere}} =
+      Ontic.Memory.remember(:owner, %{text: "Logs rotate daily.", type: "rule", project: other})
+
+    for stays <- [made, elsewhere, "nonsense"],
+        do: assert(act.("operator-key", "undo_saved", %{"change" => stays}).status == 422)
 
     for saved <- [kept, change],
         do: assert(act.("operator-key", "undo_saved", %{"change" => saved}).status == 200)
