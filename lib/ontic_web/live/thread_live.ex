@@ -1207,9 +1207,6 @@ defmodule OnticWeb.ThreadLive do
   def slash_options(commands, project) do
     pinned? = Enum.any?(commands, & &1.pinned?)
 
-    # The page takes /remember, so a skill of that name could not be reached.
-    commands = Enum.reject(commands, &(&1.name == "remember"))
-
     remember = %{
       name: "remember",
       description: "Keep a rule in memory, or start with decision: or trap:",
@@ -1227,6 +1224,20 @@ defmodule OnticWeb.ThreadLive do
     }
 
     own = Ontic.Commands.ontic_entries() ++ [remember | if(project, do: [decide], else: [])]
+
+    # At the start of the field the page takes these. A skill of the same name
+    # still runs from inside a sentence, and its row says so.
+    taken = Enum.map(own, & &1.name)
+
+    commands =
+      for command <- commands do
+        if command.name in taken,
+          do: %{
+            command
+            | description: "In a sentence: please run /#{command.name}"
+          },
+          else: command
+      end
 
     Enum.map(commands, &(&1 |> slash_option(nil, pinned?) |> anywhere(&1))) ++
       Enum.map(own, &slash_option(&1, "Ontic", pinned?))

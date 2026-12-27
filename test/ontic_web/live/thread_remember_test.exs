@@ -84,4 +84,19 @@ defmodule OnticWeb.ThreadRememberTest do
     assert has_element?(view, "#memory-receipt", "Known already as a rule")
     refute has_element?(view, "#memory-undo")
   end
+
+  @tag spec: ["ontic.web.threads.req.remember", "ontic.web.threads.req.mid_sentence_skills"]
+  test "a skill named remember keeps its row and says how to run it" do
+    skill = %{"name" => "remember", "description" => "Its own", "path" => "/s/remember/SKILL.md"}
+    commands = Ontic.Commands.catalog([skill], hidden: []).commands
+
+    assert [%{tag: nil, anywhere: true, description: said}, %{tag: "Ontic"} = own] =
+             commands
+             |> OnticWeb.ThreadLive.slash_options(nil)
+             |> Enum.filter(&(&1.value == "remember"))
+
+    assert said =~ "please run /remember"
+    refute own[:anywhere]
+    assert Ontic.Commands.route("please run /remember", :claude) == :prompt
+  end
 end
