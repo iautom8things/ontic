@@ -233,29 +233,80 @@ defmodule Ontic.Tools.Workers do
             {:error, "The peer did not confirm the worker's domain."}
         end
       else
-        case remote_send(ctx, peer, from, request, tool) do
-          {:ok, %{} = body} when tool == "workers.start" ->
-            if notify(args["notify"]) do
-              ref = body["ticket"] || optional(args, "ticket_ref")
-
-              watched? =
-                is_binary(ref) and
-                  match?(
-                    {:ok, _watch},
-                    RemoteNotify.register(peer.name, ref, ctx.session, body["status"])
-                  )
-
-              {:ok, Map.put(body, "notify", watched?)}
-            else
-              {:ok, body}
-            end
-
-          other ->
-            other
-        end
+        if tool == "workers.start",
+          do: remote_start(ctx, peer, from, request, notify(args["notify"])),
+          else: remote_send(ctx, peer, from, request, tool)
       end
     end
   end
+
+  # A start gets an id before it leaves, so the machine that gets it twice runs it
+  # once and can say later what became of it (ontic.workers.start_once). An older
+  # machine is sent none. One not heard from yet gets it and is promised nothing.
+  defp remote_start(ctx, peer, from, {method, path, params, carried}, notify?) do
+    once? = Workers.starts_once?(peer.name)
+
+    opened =
+      RemoteNotify.open(peer.name, params, ctx.session, new: once? != false, notify: notify?)
+
+    params =
+      case opened do
+        {_new_or_again, watch} -> Map.put(params, "start_id", watch.start_id)
+        nil -> params
+      end
+
+    case {remote_send(ctx, peer, from, {method, path, params, carried}, "workers.start"), opened} do
+      {{:ok, %{} = body}, {_, watch}} ->
+        watched? = RemoteNotify.started(watch, body)
+        body = body |> replaced(peer) |> Map.drop(["start_id", "start"])
+        {:ok, if(notify?, do: Map.put(body, "notify", watched?), else: body)}
+
+      {{:ok, %{} = body}, nil} when notify? ->
+        ref = body["ticket"] || params["ticket_ref"]
+
+        watched? =
+          is_binary(ref) and
+            match?(
+              {:ok, _watch},
+              RemoteNotify.register(peer.name, ref, ctx.session, body["status"])
+            )
+
+        {:ok, Map.put(body, "notify", watched?)}
+
+      {{:unsure, _why}, {_, watch}} ->
+        RemoteNotify.unanswered(watch)
+
+        {:error,
+         "#{peer.name} did not answer, so the work may have started there. Nothing else was started. Ontic keeps asking #{peer.name} and tells you. Until then the work goes by #{watch.ticket_ref}." <>
+           if(once?, do: " The same call again starts no second worker.", else: "")}
+
+      {{:unsure, why}, nil} ->
+        {:error,
+         "#{String.trim_trailing(why, ".")}. The work may have started there, and an older Ontic there cannot say. Look with workers_status(instance: \"#{peer.name}\") before you start it again."}
+
+      # The first try of a start may still have arrived, so its row stays.
+      {{:error, _why} = refused, {:new, watch}} ->
+        RemoteNotify.refused(watch)
+        refused
+
+      {{:error, _why} = refused, {:again, watch}} ->
+        RemoteNotify.unanswered(watch)
+        refused
+
+      {answer, nil} ->
+        answer
+    end
+  end
+
+  defp replaced(%{"start" => "replaced"} = body, peer) do
+    Map.put(
+      body,
+      "message",
+      "This start already ran on #{peer.name}. A later start of #{body["ticket"]} took its place there, and this is that one's state. Nothing new started."
+    )
+  end
+
+  defp replaced(body, _peer), do: body
 
   defp key_domain(ctx, peer) do
     key = hd(peer.allowed_domains)
@@ -324,7 +375,9 @@ defmodule Ontic.Tools.Workers do
 
     result =
       with {:ok, params} <- crossing(ctx, peer, key_domain, params, tool) do
-        AgentRpc.request(peer, key_domain, method, path, params, sender(ctx))
+        if tool == "workers.start",
+          do: AgentRpc.ask(peer, key_domain, method, path, params, sender(ctx)),
+          else: AgentRpc.request(peer, key_domain, method, path, params, sender(ctx))
       end
 
     case result do

@@ -44,6 +44,8 @@ defmodule Ontic.Workers do
   GitHub anything. `Ontic.Jobs.WorktreeSweep` puts away worktrees nobody
   uses, and a worker's comes back when it starts again.
   """
+  import Ontic.Repo.Dialect, only: [overlaps: 2]
+
   import Ecto.Query,
     only: [from: 2, dynamic: 2, with_cte: 3, union_all: 2, subquery: 1]
 
@@ -153,6 +155,81 @@ defmodule Ontic.Workers do
   """
   @spec start(caller(), String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def start(caller, ticket_ref, opts \\ []) do
+    once(caller, opts[:start_id], fn -> start_ticket(caller, ticket_ref, opts) end)
+  end
+
+  # A start from a linked machine carries that machine's id for it
+  # (ontic.workers.start_once). A known id answers with its worker, whatever became of
+  # it, before anything reads the board. The answer names the id once the row holds it.
+  defp once(_caller, nil, start), do: start.()
+
+  defp once(caller, id, start) do
+    result =
+      case started_by_id(id) do
+        nil -> start.()
+        worker -> known(caller, worker, id)
+      end
+
+    with {:ok, answer} <- result do
+      case started_by_id(id) do
+        nil -> result
+        worker -> {:ok, Map.merge(answer, %{start_id: id, start: run_of(worker, id)})}
+      end
+    end
+  end
+
+  # The id came with a key that does not see its worker, so the answer names nothing.
+  defp known(caller, worker, id) do
+    if visible_worker(caller, worker),
+      do: existing_answer(caller, worker, id),
+      else: {:error, "That start is not one this key can see."}
+  end
+
+  defp started_by_id(nil), do: nil
+
+  defp started_by_id(id) do
+    Repo.one(
+      from w in Worker,
+        where:
+          overlaps(w.start_ids, type(^[id], {:array, Ecto.UUID})) or
+            overlaps(w.past_start_ids, type(^[id], {:array, Ecto.UUID})),
+        limit: 1
+    )
+  end
+
+  defp run_of(worker, id), do: if(id in worker.start_ids, do: "current", else: "replaced")
+
+  @doc """
+  What became of the start `id` that a linked machine sent
+  (ontic.workers.start_once): "current" or, when a later start runs the ticket
+  now, "replaced", with its worker as `status/3` answers it and the start ids of
+  the run that worker is on. `:hidden` when the caller's key does not see that
+  worker, and nil for a start that never came.
+  """
+  @spec start_status(String.t(), DateTime.t(), keyword()) ::
+          {String.t(), map(), [String.t()]} | :hidden | nil
+  def start_status(id, now, opts) do
+    with %Worker{} = worker <- started_by_id(id) do
+      answer = status(worker.ticket_ref, now, opts)
+
+      cond do
+        answer == [] -> :hidden
+        # A later run began in between, and the answer may be of that one.
+        started_by_id(id).start_ids != worker.start_ids -> start_status(id, now, opts)
+        true -> {run_of(worker, id), hd(answer), worker.start_ids}
+      end
+    end
+  end
+
+  @doc """
+  Whether the linked machine `name` keeps start ids, as its last snapshot
+  says. An older release does not. Nil while this machine has not heard from it,
+  as right after a restart.
+  """
+  @spec starts_once?(String.t()) :: boolean() | nil
+  def starts_once?(name), do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.start_ids?()
+
+  defp start_ticket(caller, ticket_ref, opts) do
     # A preview constrains lookup without turning a bare ticket into an explicit board claim.
     board = opts[:board] || opts[:preview_board]
 
@@ -174,7 +251,7 @@ defmodule Ontic.Workers do
 
       cond do
         worker && active(worker.ticket_ref) ->
-          existing_answer(caller, worker)
+          existing_answer(caller, worker, opts[:start_id])
 
         remote = elsewhere(caller, ticket_ref, board_key, opts) ->
           remote
@@ -283,6 +360,8 @@ defmodule Ontic.Workers do
           ticket_key_id: key.id,
           ticket_id: key.ticket_id,
           notify: opts[:notify] == true,
+          start_id: opts[:start_id],
+          again: opts[:again],
           domain: if(ticket.project, do: Map.get(ticket, :domain), else: ticket_domain(ticket))
         })
 
@@ -292,7 +371,7 @@ defmodule Ontic.Workers do
             refused = moved_on(ref, opts[:stuck]) ->
               {:error, refused}
 
-            worker = active(ref) ->
+            worker = started_by_id(opts[:start_id]) || active(ref) ->
               {:error, {:existing, worker}}
 
             queue_required?() ->
@@ -312,7 +391,7 @@ defmodule Ontic.Workers do
 
       case reserved do
         {:error, {:existing, worker}} ->
-          existing_answer(caller, worker)
+          existing_answer(caller, worker, opts[:start_id])
 
         {:error, message} ->
           {:error, message}
@@ -603,6 +682,7 @@ defmodule Ontic.Workers do
         error: nil,
         setup_log: nil
       }
+      |> Map.merge(start_ids(worker, ticket))
       |> Map.merge(starter_fields(caller, brief_domain(ticket.project, ticket.domain)))
       |> Map.merge(attrs)
 
@@ -616,6 +696,16 @@ defmodule Ontic.Workers do
         do: Ontic.Ontology.Impact.bind(:queue, row.id, row.project_id, run)
     end)
     |> tap(&Ontic.ThreadGroups.inherit(caller, &1.ticket_ref))
+  end
+
+  # A retry goes on with the same start, so whoever sent it still hears its end.
+  defp start_ids(_worker, %{again: true}), do: %{}
+
+  defp start_ids(worker, ticket) do
+    %{
+      start_ids: List.wrap(ticket[:start_id]),
+      past_start_ids: Enum.uniq(worker.past_start_ids ++ worker.start_ids)
+    }
   end
 
   @pending_hint_table :ontic_workers_pending_hint
@@ -1353,6 +1443,10 @@ defmodule Ontic.Workers do
   """
   @spec start_brief(caller(), String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def start_brief(caller, prompt, opts \\ []) do
+    once(caller, opts[:start_id], fn -> new_brief(caller, prompt, opts) end)
+  end
+
+  defp new_brief(caller, prompt, opts) do
     with :ok <- not_quiet(),
          {:ok, prompt} <- brief_text(prompt),
          {:ok, run} <- run_on(opts),
@@ -1372,7 +1466,8 @@ defmodule Ontic.Workers do
         title: title || brief_title(prompt),
         auto_title: is_nil(title),
         prompt: prompt,
-        notify: opts[:notify] == true
+        notify: opts[:notify] == true,
+        start_id: opts[:start_id]
       })
       |> then(&claim(caller, &1, run))
       |> screened(note)
@@ -1465,6 +1560,7 @@ defmodule Ontic.Workers do
               mode: :prompt,
               prompt: nil,
               notify: opts[:notify] == true,
+              again: true,
               stuck: opts[:stuck]
             },
             run
@@ -1472,7 +1568,7 @@ defmodule Ontic.Workers do
         end
 
       %Worker{} = worker ->
-        opts = Keyword.put(opts, :board, worker.board)
+        opts = Keyword.merge(opts, board: worker.board, again: true)
 
         if Bw.TicketKey.current?(worker) do
           start(caller, worker.ticket_id || worker.ticket_ref, opts)
@@ -1695,7 +1791,7 @@ defmodule Ontic.Workers do
           ref = target.ref || adhoc_ref(target.slug)
           target = %{target | ref: ref, title: Map.get(change.texts, :title, target.title)}
 
-          case moved_on(ref, target[:stuck]) || active(ref) do
+          case moved_on(ref, target[:stuck]) || started_by_id(target[:start_id]) || active(ref) do
             refused when is_binary(refused) ->
               {:error, refused}
 
@@ -1718,7 +1814,7 @@ defmodule Ontic.Workers do
     end
 
     case result do
-      {:error, {:existing, worker}} -> existing_answer(caller, worker)
+      {:error, {:existing, worker}} -> existing_answer(caller, worker, target[:start_id])
       {:error, message} -> {:error, message}
       {:queued, worker} -> queued(worker)
       {:go, worker} -> start_taken_bounded(worker, caller)
@@ -3421,8 +3517,30 @@ defmodule Ontic.Workers do
 
   # A work session never learns of a personal worker: a ticket's by its
   # board and project, a brief's by its project or else its repo's domain.
-  defp existing_answer(caller, worker) do
-    if visible_worker(caller, worker), do: {:ok, existing(worker)}, else: {:error, hidden(worker)}
+  defp existing_answer(caller, worker, start_id) do
+    if visible_worker(caller, worker) do
+      join!(caller, worker, start_id)
+      {:ok, existing(worker)}
+    else
+      {:error, hidden(worker)}
+    end
+  end
+
+  # The run also answers for the start that found it, so a repeat of that start
+  # does not run the ticket again once this run is over.
+  defp join!(_caller, %Worker{id: id}, start_id) when is_nil(id) or is_nil(start_id), do: :ok
+
+  defp join!(caller, worker, start_id) do
+    locked(caller.actor, "Another start found the worker on #{worker.ticket_ref}", fn ->
+      if started_by_id(start_id) do
+        {:error, :known}
+      else
+        worker = Repo.reload!(worker)
+        set!(worker, %{start_ids: worker.start_ids ++ [start_id]})
+      end
+    end)
+
+    :ok
   end
 
   # The one exception is the personal project the work session runs in: all
@@ -3486,9 +3604,14 @@ defmodule Ontic.Workers do
   defp existing(worker) do
     [view] = views([worker], DateTime.utc_now())
 
+    said =
+      if active(worker.ticket_ref),
+        do: "already has a worker",
+        else: "already ran, and its worker is not running now"
+
     view
     |> answer()
-    |> Map.put(:message, "#{worker.ticket_ref} already has a worker. Nothing new started.")
+    |> Map.put(:message, "#{worker.ticket_ref} #{said}. Nothing new started.")
   end
 
   # Each worker with what its state reads from: its newest session, its open

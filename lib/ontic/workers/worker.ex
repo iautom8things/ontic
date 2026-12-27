@@ -26,6 +26,11 @@ defmodule Ontic.Workers.Worker do
   `domain`. That agent and session live on the other machine, so the
   local `started_by_*` and `stopped_by_agent_id` columns stay nil.
 
+  `start_ids` are the ids of the starts from linked machines that this run
+  answers: the one that began it and any that found it running.
+  `past_start_ids` are those of the ticket's earlier runs. A start that comes
+  again is found in either, so it never runs twice (ontic.workers.start_once).
+
   `notify_starter` tells the starter when a turn leaves the worker idle,
   its session ends or a queued start fails
   (ontic.workers.notify_starter); it is false unless that start asked.
@@ -95,6 +100,8 @@ defmodule Ontic.Workers.Worker do
     field :started_at, :utc_datetime_usec
     field :session_id, Ecto.UUID
     field :session_ids, {:array, Ecto.UUID}, default: []
+    field :start_ids, {:array, Ecto.UUID}, default: []
+    field :past_start_ids, {:array, Ecto.UUID}, default: []
     field :worktree, :string
     field :stage, Ecto.Enum, values: @stages
     field :pr_number, :integer

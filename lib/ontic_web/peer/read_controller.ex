@@ -188,6 +188,7 @@ defmodule OnticWeb.Peer.ReadController do
         "home_actions" => true,
         "thread_pictures" => true,
         "thread_tree" => true,
+        "start_ids" => true,
         "pr_watches" => true,
         "flows" => true
       }
@@ -465,6 +466,7 @@ defmodule OnticWeb.Peer.ReadController do
       "mark" => pick_json(Ontic.Agents.Icon.mark_for(worker)),
       "at" => worker.stopped_at || worker.merged_at || worker.started_at || worker.inserted_at
     }
+    |> then(&if(worker.start_ids == [], do: &1, else: Map.put(&1, "start_ids", worker.start_ids)))
   end
 
   # The reader takes idle as the end, so a worker that waits for what it started runs.

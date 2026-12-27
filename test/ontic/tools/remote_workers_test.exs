@@ -97,6 +97,8 @@ defmodule Ontic.Tools.RemoteWorkersTest do
              )
 
     assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start", body: body}}
+    # annex was not heard from yet, so the id goes along and its answer says if it knows it.
+    assert {<<_::binary-size(36)>>, body} = Map.pop(body, "start_id")
     assert body == %{"prompt" => "Fix the upload.", "repo" => "octocat/api"}
 
     serve(fn conn, _request -> Plug.Conn.send_resp(conn, 403, "") end)
@@ -196,6 +198,387 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert eventually(fn -> length(said.()) == 1 end)
     assert [text] = said.()
     assert text =~ "Remote worker work-9 on annex is now crashed."
+  end
+
+  # annex on this release, with the workers its snapshot lists.
+  defp annex!(workers \\ []) do
+    peers!(["work", "personal"])
+    snapshot = %{"capabilities" => %{"start_ids" => true}, "workers" => workers}
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+  end
+
+  defp starter!(s, log) do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    said = fn -> for p <- FakeHarness.prompts(log), p["text"] =~ "annex", do: p["text"] end
+    {Ontic.Sessions.Session |> Repo.get!(id) |> ToolsHelpers.ctx(), said}
+  end
+
+  @brief %{"instance" => "annex", "prompt" => "Fix the upload.", "repo" => "octocat/api"}
+  @ticket %{"instance" => "annex", "ticket_ref" => "work-7"}
+
+  defp sweep!,
+    do: RemoteNotify.reconcile_stale(DateTime.utc_now(), peer_lookup: &Ontic.Fleet.Store.get/1)
+
+  # What annex answers a start and a question about one: `became` is nil for no answer.
+  defp serve_starts(answer, became) do
+    serve(fn conn, request ->
+      case request.path do
+        "/peer/v1/agent/workers/start" -> answer.(conn, request.body["start_id"])
+        "/peer/v1/agent/workers/status" -> became.(conn, request.query["start_id"])
+      end
+    end)
+  end
+
+  defp no_answer(conn, _id), do: Req.Test.transport_error(conn, :timeout)
+
+  defp ran(state, start \\ "current", ref \\ "adhoc-upload-1a2b") do
+    fn conn, id ->
+      workers = if start == "unknown", do: [], else: [%{"ticket" => ref, "state" => state}]
+      Req.Test.json(conn, %{"start_id" => id, "start" => start, "workers" => workers})
+    end
+  end
+
+  defp aged!(watch) do
+    at = DateTime.add(DateTime.utc_now(), -10, :minute)
+
+    Repo.update_all(Ecto.Query.from(w in RemoteNotify, where: w.id == ^watch.id),
+      set: [inserted_at: at]
+    )
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "a start is written down before it leaves, and only its own run ends the watch", %{
+    seeded: s,
+    log: log
+  } do
+    # The ticket ran there last week, and its worker is still listed.
+    old = %{"ref" => "work-7", "state" => "ended", "start_ids" => [Ecto.UUID.generate()]}
+    annex!([old])
+    {ctx, said} = starter!(s, log)
+
+    serve_starts(
+      fn conn, id ->
+        assert %{start_id: ^id, status: :active, answered_at: nil} = Repo.one!(RemoteNotify)
+        # A snapshot can come in between. It proves nothing about this start.
+        assert sweep!() == []
+        RemoteNotify.on_snapshot("annex", %{"workers" => [%{old | "start_ids" => [id]}]})
+
+        Req.Test.json(conn, %{
+          "ticket" => "work-7",
+          "status" => "running",
+          "start_id" => id,
+          "start" => "current"
+        })
+      end,
+      ran("running", "current", "work-7")
+    )
+
+    assert {:ok, %{"notify" => true} = answer} = Tool.call("workers.start", @ticket, ctx)
+    refute Map.has_key?(answer, "start_id")
+
+    assert %{status: :active, last_state: "running", start_id: id} = Repo.one!(RemoteNotify)
+    assert sweep!() == []
+    assert said.() == []
+
+    done = %{"ref" => "work-7", "state" => "idle", "start_ids" => [id]}
+    RemoteNotify.on_snapshot("annex", %{"workers" => [done]})
+    RemoteNotify.on_snapshot("annex", %{"workers" => [done]})
+    assert eventually(fn -> length(said.()) == 1 end)
+    assert hd(said.()) =~ "Remote worker work-7 on annex is now idle."
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "a start with no answer goes again under the same id, and the agent hears what became of it",
+       %{seeded: s, log: log} do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    serve_starts(&no_answer/2, &no_answer/2)
+
+    assert {:error, why} = Tool.call("workers.start", @brief, ctx)
+
+    assert why =~
+             "annex did not answer, so the work may have started there. Nothing else was started."
+
+    assert_received {:peer_request, %{body: %{"start_id" => id}}}
+
+    assert {:error, _} = Tool.call("workers.start", @brief, ctx)
+    assert_received {:peer_request, %{body: %{"start_id" => ^id}}}
+
+    # Another brief is another start.
+    assert {:error, _} = Tool.call("workers.start", %{@brief | "prompt" => "Test it."}, ctx)
+    assert_received {:peer_request, %{body: %{"start_id" => other}}}
+    assert other != id
+    Repo.get_by!(RemoteNotify, start_id: other) |> RemoteNotify.refused()
+
+    # No answer is never a no, however long it takes.
+    watch = Repo.one!(RemoteNotify)
+    assert why =~ watch.ticket_ref
+    aged!(watch)
+    assert sweep!() == []
+    assert said.() == []
+
+    serve_starts(&no_answer/2, ran("running"))
+    assert sweep!() == []
+    assert sweep!() == []
+    assert eventually(fn -> length(said.()) == 1 end)
+
+    assert hd(said.()) =~
+             "annex did get your start. Its worker there is adhoc-upload-1a2b. You hear how it ends."
+
+    serve_starts(&no_answer/2, ran("idle"))
+    assert sweep!() == [watch.id]
+    assert eventually(fn -> length(said.()) == 2 end)
+    assert List.last(said.()) =~ "Remote worker adhoc-upload-1a2b on annex is now idle."
+
+    # The agent may call again before it reads those. It still gets that worker.
+    serve_starts(
+      &Req.Test.json(&1, %{"ticket" => "adhoc-upload-1a2b", "state" => "idle", "start_id" => &2}),
+      &no_answer/2
+    )
+
+    assert {:ok, %{"notify" => false}} = Tool.call("workers.start", @brief, ctx)
+    assert_received {:peer_request, %{body: %{"start_id" => ^id}}}
+
+    # Now the agent has its answer, so the same words are new work.
+    assert {:ok, _} = Tool.call("workers.start", @brief, ctx)
+    assert_received {:peer_request, %{body: %{"start_id" => third}}}
+    assert third != id
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "a repeat after the sweep heard first is the same start, for an hour", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, _said} = starter!(s, log)
+
+    for notify <- [true, false] do
+      Repo.delete_all(RemoteNotify)
+      args = Map.put(@ticket, "notify", notify)
+      serve_starts(&no_answer/2, ran("running", "current", "work-7"))
+      assert {:error, _} = Tool.call("workers.start", args, ctx)
+      assert_received {:peer_request, %{body: %{"start_id" => id}}}
+      sweep!()
+      assert %{answered_at: %DateTime{}} = Repo.one!(RemoteNotify)
+
+      assert {:error, _} = Tool.call("workers.start", args, ctx)
+      assert_received {:peer_request, %{body: %{"start_id" => ^id}}}
+
+      old = DateTime.add(DateTime.utc_now(), -3_700, :second)
+      Repo.update_all(RemoteNotify, set: [status: :cancelled, answered_at: old])
+      assert {:error, _} = Tool.call("workers.start", args, ctx)
+      assert_received {:peer_request, %{body: %{"start_id" => later}}}
+      assert later != id
+    end
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "a start that never came is told once, and without notify only that is told", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    serve_starts(&no_answer/2, ran(nil, "unknown"))
+
+    assert {:error, _} = Tool.call("workers.start", @ticket, ctx)
+    # It may still be on its way.
+    assert sweep!() == []
+    aged!(Repo.one!(RemoteNotify))
+    assert [_] = sweep!()
+    assert sweep!() == []
+    assert eventually(fn -> length(said.()) == 1 end)
+    assert hd(said.()) =~ "annex never got your start of work-7, so nothing runs there for it."
+    assert %{request: nil} = Repo.one!(RemoteNotify)
+
+    Repo.delete_all(RemoteNotify)
+    quiet = Map.put(@ticket, "notify", false)
+    serve_starts(&no_answer/2, ran("running", "current", "work-7"))
+    assert {:error, _} = Tool.call("workers.start", quiet, ctx)
+    sweep!()
+    serve_starts(&no_answer/2, ran("idle", "current", "work-7"))
+    sweep!()
+    assert eventually(fn -> length(said.()) == 2 end)
+    assert List.last(said.()) =~ "annex did get your start. Its worker there is work-7. Check it"
+    assert %{status: :cancelled} = Repo.one!(RemoteNotify)
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "a refusal leaves no row, and a later start on the ticket ends the wait for this one", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, said} = starter!(s, log)
+
+    refuse = fn conn, _id ->
+      conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "No such repo."})
+    end
+
+    serve_starts(refuse, &no_answer/2)
+    assert {:error, "No such repo."} = Tool.call("workers.start", @ticket, ctx)
+    assert Repo.all(RemoteNotify) == []
+
+    # A refused repeat says nothing about the first try.
+    serve_starts(&no_answer/2, &no_answer/2)
+    assert {:error, _} = Tool.call("workers.start", @ticket, ctx)
+    serve_starts(refuse, ran("running", "replaced", "work-7"))
+    assert {:error, "No such repo."} = Tool.call("workers.start", @ticket, ctx)
+    assert [watch] = Repo.all(RemoteNotify)
+
+    assert sweep!() == [watch.id]
+    assert eventually(fn -> length(said.()) == 1 end)
+
+    assert hd(said.()) =~
+             "Your start of work-7 on annex is over: a later start runs it there now."
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "a call that dies keeps its start, and equal calls at one time are two starts", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, _said} = starter!(s, log)
+    test = self()
+
+    serve_starts(
+      fn conn, id ->
+        send(test, {:sent, id, self()})
+        receive(do: (:go -> Req.Test.json(conn, %{"ticket" => "work-7", "start_id" => id})))
+      end,
+      &no_answer/2
+    )
+
+    call = fn args ->
+      spawn(fn ->
+        Ontic.Env.adopt_callers([test])
+        Tool.call("workers.start", args, ctx)
+      end)
+    end
+
+    [first, second] =
+      for _ <- 1..2 do
+        pid = call.(@ticket)
+        assert_receive {:sent, id, _conn}, 5_000
+        {pid, id}
+      end
+
+    assert elem(first, 1) != elem(second, 1)
+    for {pid, _id} <- [first, second], do: Process.exit(pid, :kill)
+    assert eventually(fn -> not Enum.any?([first, second], &Process.alive?(elem(&1, 0))) end)
+
+    call.(@ticket)
+    assert_receive {:sent, again, _conn}, 5_000
+    assert again in [elem(first, 1), elem(second, 1)]
+
+    # The same ticket id on another board is other work.
+    call.(Map.put(@ticket, "board", "/boards/other"))
+    assert_receive {:sent, other, _conn}, 5_000
+    refute other in [elem(first, 1), elem(second, 1)]
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "two starts of one run end once, and a repeat hears that a later start took over", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, said} = starter!(s, log)
+
+    answer = fn fields ->
+      fn conn, id ->
+        Req.Test.json(conn, Map.merge(%{"ticket" => "work-7", "start_id" => id}, fields))
+      end
+    end
+
+    serve_starts(answer.(%{"status" => "running", "start" => "current"}), &no_answer/2)
+    assert {:ok, _} = Tool.call("workers.start", @ticket, ctx)
+    serve_starts(&no_answer/2, &no_answer/2)
+    assert {:error, _} = Tool.call("workers.start", @ticket, ctx)
+
+    ids = Enum.map(Repo.all(RemoteNotify), & &1.start_id)
+    assert length(ids) == 2
+    done = %{"ref" => "work-7", "state" => "idle", "start_ids" => ids}
+    snapshot = %{"capabilities" => %{"start_ids" => true}, "workers" => [done]}
+    RemoteNotify.on_snapshot("annex", snapshot)
+    RemoteNotify.on_snapshot("annex", snapshot)
+    assert Enum.all?(Repo.all(RemoteNotify), &(&1.status == :notified))
+    assert eventually(fn -> said.() != [] end)
+    assert [_once] = said.()
+
+    assert {:error, _} = Tool.call("workers.start", @ticket, ctx)
+    serve_starts(answer.(%{"state" => "running", "start" => "replaced"}), &no_answer/2)
+    assert {:ok, %{"notify" => false} = body} = Tool.call("workers.start", @ticket, ctx)
+
+    assert body["message"] =~
+             "This start already ran on annex. A later start of work-7 took its place"
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "a machine that goes back to an older release is followed by the worker's name", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, said} = starter!(s, log)
+
+    serve_starts(
+      fn conn, id ->
+        Req.Test.json(conn, %{"ticket" => "work-7", "status" => "running", "start_id" => id})
+      end,
+      &no_answer/2
+    )
+
+    assert {:ok, %{"notify" => true}} = Tool.call("workers.start", @ticket, ctx)
+    old = %{"workers" => [%{"ref" => "work-7", "state" => "idle"}]}
+    RemoteNotify.on_snapshot("annex", old)
+    assert eventually(fn -> length(said.()) == 1 end)
+
+    # A row that waits for an id is not taken for a worker that has none.
+    assert {:ok, _} = Tool.call("workers.start", @ticket, ctx)
+    {:ok, by_name} = RemoteNotify.register("annex", "work-7", ctx.session, "running")
+    assert by_name.start_id == nil
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "an older machine is sent no id, and a lost answer says that it cannot tell", %{
+    seeded: s,
+    log: log
+  } do
+    peers!(["work", "personal"])
+    FleetStub.peer!("annex", %{status: :online, snapshot: %{"workers" => []}})
+    {ctx, said} = starter!(s, log)
+    serve_starts(&no_answer/2, &no_answer/2)
+
+    assert {:error, why} = Tool.call("workers.start", @ticket, ctx)
+    assert why =~ "The work may have started there, and an older Ontic there cannot say."
+    assert_received {:peer_request, %{body: body}}
+    assert body == %{"ticket_ref" => "work-7"}
+    assert Repo.all(RemoteNotify) == []
+
+    # Right after a restart nothing is known of it. Then it turns out to be older.
+    FleetStub.peer!("annex", %{status: :offline, snapshot: nil})
+    assert {:error, why} = Tool.call("workers.start", @ticket, ctx)
+    assert why =~ "annex did not answer, so the work may have started there."
+    refute why =~ "starts no second worker"
+    FleetStub.peer!("annex", %{status: :online, snapshot: %{"workers" => []}})
+    assert [_] = sweep!()
+    assert sweep!() == []
+    assert eventually(fn -> length(said.()) == 1 end)
+
+    assert hd(said.()) =~
+             "annex runs an older Ontic, which cannot say whether your start of work-7 arrived."
+
+    Repo.delete_all(RemoteNotify)
+
+    # It went back to an older release after its last snapshot: its worker is known by name.
+    annex!()
+    serve_starts(fn conn, _id -> ok(conn, nil) end, &no_answer/2)
+    assert {:ok, %{"notify" => true}} = Tool.call("workers.start", @ticket, ctx)
+    assert %{ticket_ref: "work-1", start_id: nil, status: :active} = Repo.one!(RemoteNotify)
   end
 
   # A chat that follows work-9 on annex, and what it was told about it.

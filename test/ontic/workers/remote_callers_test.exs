@@ -29,7 +29,7 @@ defmodule Ontic.Workers.RemoteCallersTest do
     FleetStub.write_key!("annex", "work-key", :agent_work)
     FleetStub.write_key!("annex", "personal-key", :agent_personal)
     FleetStub.write_key!("annex", "operator-key", :operator)
-    t = boards!(%{"triage" => [project: "triage"]})
+    t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-9k1)]})
     {:ok, t: t}
   end
 
@@ -201,6 +201,108 @@ defmodule Ontic.Workers.RemoteCallersTest do
     refute Repo.exists?(
              from w in Ontic.Workers.Worker, where: w.repo == ^Path.join(t.root, "home")
            )
+  end
+
+  defp start(params, status \\ 200),
+    do: call("work-key", :post, "/peer/v1/agent/workers/start", params) |> json_response(status)
+
+  defp stop(ref),
+    do:
+      call("work-key", :post, "/peer/v1/agent/workers/stop", %{"ticket_ref" => ref})
+      |> json_response(200)
+
+  defp became(id, key \\ "work-key", status \\ 200),
+    do:
+      call(key, :get, "/peer/v1/agent/workers/status", %{"start_id" => id})
+      |> json_response(status)
+
+  defp runs(ref),
+    do: Repo.aggregate(from(s in Session, where: s.ticket_ref == ^ref), :count)
+
+  @tag spec: "ontic.workers.start_once"
+  test "the same start twice is one worker, also when both come at once or it was stopped", %{
+    t: t
+  } do
+    repo!(t, "api", :work)
+    id = Ecto.UUID.generate()
+    brief = %{"prompt" => "Review the retry logic.", "repo" => "octocat/api", "start_id" => id}
+
+    [%{"ticket" => ref}, %{"ticket" => ref}] =
+      1..2 |> Enum.map(fn _ -> Task.async(fn -> start(brief) end) end) |> Task.await_many(30_000)
+
+    assert %{"start_id" => ^id, "start" => "current"} = start(brief)
+    assert %{"start" => "current", "workers" => [%{"ticket" => ^ref}]} = became(id)
+    assert eventually(fn -> worker!(ref).session_id != nil end)
+
+    stop(ref)
+    again = start(brief)
+    assert %{"ticket" => ^ref, "start" => "current"} = again
+    assert again["message"] =~ "is not running now. Nothing new started."
+    assert runs(ref) == 1
+
+    # The same words under a new id are new work.
+    assert %{"ticket" => other} = start(%{brief | "start_id" => Ecto.UUID.generate()})
+    assert other != ref
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "a late repeat of an earlier start makes no third run", _ctx do
+    [first, second, third] = for _ <- 1..3, do: Ecto.UUID.generate()
+    ticket = &%{"ticket_ref" => "bw-9k1", "start_id" => &1}
+
+    assert %{"ticket" => "bw-9k1", "start" => "current"} = start(ticket.(first))
+    stop("bw-9k1")
+    assert %{"start" => "current"} = start(ticket.(second))
+    assert runs("bw-9k1") == 2
+
+    # Another start finds the second run, and is remembered with it.
+    assert %{"start" => "current", "message" => message} = start(ticket.(third))
+    assert message =~ "already has a worker"
+    stop("bw-9k1")
+
+    assert %{"start" => "replaced"} = start(ticket.(first))
+    assert %{"start" => "current"} = start(ticket.(second))
+    assert %{"start" => "current"} = start(ticket.(third))
+    assert runs("bw-9k1") == 2
+
+    assert %{"start" => "replaced", "workers" => [%{"ticket" => "bw-9k1"}]} = became(first)
+    assert %{"start" => "unknown", "workers" => []} = became(Ecto.UUID.generate())
+    assert %{"start" => "unknown"} = became("not an id")
+
+    listed =
+      &Enum.find(OnticWeb.Peer.ReadController.build_snapshot()["workers"], fn w ->
+        w["ref"] == &1
+      end)
+
+    assert listed.("bw-9k1")["start_ids"] == [second, third]
+
+    # A start from this machine is a run of its own.
+    assert {:ok, _} = Ontic.Workers.start(Ontic.Workers.owner(), "bw-9k1")
+    assert %{"start" => "replaced"} = became(second)
+    refute Map.has_key?(listed.("bw-9k1"), "start_ids")
+  end
+
+  @tag spec: "ontic.workers.start_once"
+  test "a retry goes on with its start, and a work key does not learn of a personal one" do
+    id = Ecto.UUID.generate()
+
+    insert_worker!(%{
+      ticket_ref: "adhoc-home-0003",
+      mode: :prompt,
+      repo: "/tmp/home",
+      domain: :personal,
+      status: :failed,
+      start_ids: [id]
+    })
+
+    assert %{"domain" => "personal"} = became(id, "work-key", 409)
+    assert %{"start" => "current"} = became(id, "personal-key")
+
+    brief = %{"prompt" => "Tidy.", "repo" => "octocat/api", "start_id" => id}
+    assert %{"error" => "That start is not one this key can see."} = start(brief, 422)
+
+    _ = Ontic.Workers.retry(Ontic.Workers.owner(), "adhoc-home-0003", stuck: true)
+    assert worker!("adhoc-home-0003").start_ids == [id]
   end
 
   @tag spec: "ontic.workers.remote_callers"
