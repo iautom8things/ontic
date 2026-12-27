@@ -18,6 +18,7 @@ defmodule Ontic.Tools.Context do
 
   alias Ontic.{Agents, Domains, Repo}
   alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Evals.StandIns
   alias Ontic.Sessions.{Session, Turn}
 
   @enforce_keys [:session, :agent, :version, :turn, :actor, :scope, :now]
@@ -46,16 +47,14 @@ defmodule Ontic.Tools.Context do
     # An eval session runs the PM's definition with reads only
     # (ontic.visibility.eval_tools_read_only), and a /btw side chat with
     # the reads that write nothing at all.
+    # A trial keeps every tool, since a stand-in answers for each
+    # (ontic.evals.stand_ins).
     version =
-      case session.kind do
-        :eval ->
-          Ontic.Evals.ToolSet.narrow(version)
-
-        :side_chat ->
-          side_chat(version)
-
-        _kind ->
-          version
+      cond do
+        StandIns.trial?(session) -> StandIns.narrow(version)
+        session.kind == :eval -> Ontic.Evals.ToolSet.narrow(version)
+        session.kind == :side_chat -> side_chat(version)
+        true -> version
       end
 
     turn =

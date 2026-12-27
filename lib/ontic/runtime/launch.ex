@@ -187,8 +187,10 @@ defmodule Ontic.Runtime.Launch do
       mounts = Ontic.Agents.Version.normalize_mounts(Map.get(version, :mcpd_mounts))
 
       kind = Map.get(session, :kind, :chat)
+      # A trial reads what the chat it stands for reads.
+      lines = Ontic.Evals.StandIns.plays(Map.put(session, :kind, kind))
       autonomy = Ontic.Autonomy.effective(project, version)
-      layers = layers(version, kind, project)
+      layers = layers(version, lines, project)
 
       permission =
         if Profiles.native_policy?(harness),

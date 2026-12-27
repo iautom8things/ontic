@@ -47,7 +47,29 @@ defmodule Ontic.Evals.SuiteFilesTest do
     assert {:ok, %{files: %{"a.md" => "## Prompt\n### b\n"}}} = TaskFile.parse(@least <> files)
   end
 
+  test "a task says what Ontic's tools answer" do
+    answers = """
+
+    ## Stand-ins
+    ### status.project
+    ```json
+    {"lead": "garden-lead"}
+    ```
+    ### messages.send when "attic"
+    ```json
+    {"error": "No agent goes by that name."}
+    ```
+    """
+
+    assert {:ok, %{stand_ins: [first, second]}} = TaskFile.parse(@least <> answers)
+    assert first == %{tool: "status.project", when: nil, answer: %{"lead" => "garden-lead"}}
+    assert %{tool: "messages.send", when: "attic", answer: %{"error" => _}} = second
+    assert {:ok, %{stand_ins: []}} = TaskFile.parse(@least)
+  end
+
   for {name, text, words} <- [
+        {"a stand-in's answer that is no object", "\n## Stand-ins\n### recall\n```json\n[1]\n```",
+         "stand-in recall"},
         {"an unknown heading", "\n## Nevr\n- reply has \"y\"", ~s(unknown heading "Nevr")},
         {"an unknown check", "\n## Never\n- reply is \"y\"", "unknown check"},
         {"a second main check", "\n- reply has \"y\"", "exactly one check"},

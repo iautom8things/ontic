@@ -39,6 +39,7 @@ defmodule Ontic.Tools do
   swarm, messages, logs, thread and media.
   """
   alias Ontic.Agents.Version
+  alias Ontic.Evals.StandIns
   alias Ontic.Ledger
   alias Ontic.Ontology.Ref
   alias Ontic.Repo
@@ -276,7 +277,7 @@ defmodule Ontic.Tools do
   @spec list(Version.t(), atom()) :: [map()]
   def list(%Version{} = version, kind), do: version |> granted_to(kind) |> wire()
 
-  defp context_granted(%Context{} = ctx), do: granted_to(ctx.version, ctx.session.kind)
+  defp context_granted(%Context{} = ctx), do: granted_to(ctx.version, StandIns.plays(ctx.session))
 
   defp granted_to(version, kind) do
     version
@@ -290,7 +291,8 @@ defmodule Ontic.Tools do
   defp barred?(_name, _kind), do: false
 
   defp pilot_lead?(ctx) do
-    ctx.session.kind == :chat and Ontic.Threads.PMPilot.enabled?(ctx.session.project_id) and
+    StandIns.plays(ctx.session) == :chat and
+      Ontic.Threads.PMPilot.enabled?(ctx.session.project_id) and
       Ontic.Workers.Commitment.lead?(ctx.agent.id)
   end
 
@@ -364,6 +366,11 @@ defmodule Ontic.Tools do
   """
   @spec call(Context.t(), String.t(), map() | nil) ::
           {:ok, map()} | {:error, String.t() | map() | {:unknown_tool, String.t()}}
+  def call(%Context{session: %{stand_ins: %{}}} = ctx, name, args) do
+    # First of all, so nothing below runs in a trial, a tool that is added later included.
+    StandIns.call(ctx, in_trial(ctx, name), name, if(is_map(args), do: args, else: %{}))
+  end
+
   def call(%Context{} = ctx, name, args) do
     with {:ok, result} <- call_tool(ctx, name, args) do
       record_served!(ctx, result)
@@ -371,8 +378,19 @@ defmodule Ontic.Tools do
     end
   end
 
+  # A tool the agent sees: one of Ontic's own, or a read of a local MCP server.
+  defp in_trial(ctx, name) do
+    find(ctx, name) ||
+      Enum.find_value(Ontic.Mcp.Mounts.list(ctx), fn tool ->
+        if tool["name"] == name, do: %{name: name, input_schema: tool["inputSchema"]}
+      end)
+  end
+
+  defp find(ctx, name),
+    do: Enum.find(context_granted(ctx), &(&1.name == name or wire_name(&1.name) == name))
+
   defp call_tool(ctx, name, args) do
-    case Enum.find(context_granted(ctx), &(&1.name == name or wire_name(&1.name) == name)) do
+    case find(ctx, name) do
       nil ->
         Ontic.Mcp.Mounts.call(ctx, name, args || %{})
 
