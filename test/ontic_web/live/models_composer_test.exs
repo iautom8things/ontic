@@ -10,9 +10,10 @@ defmodule OnticWeb.ModelsComposerTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 2]
 
-  alias Ontic.{FakeHarness, Projects, Threads}
+  alias Ontic.{FakeHarness, HostCatalog, Projects, Threads}
   alias Ontic.Harness.{Claude, Codex}
   alias Ontic.Harness.Models.Catalog
+  alias Ontic.HostCatalog.Accounts
   alias Ontic.Threads.Move
   alias OnticWeb.ObjectComponents
 
@@ -60,6 +61,49 @@ defmodule OnticWeb.ModelsComposerTest do
   end
 
   defp flash(view), do: :sys.get_state(view.pid).socket.assigns.flash
+
+  @tag spec: ["ontic.web.threads.req.composer_switch", "ontic.platform.profile_accounts"]
+  test "the composer's pill is short, and its title and the open menu keep the whole name",
+       %{conn: conn} do
+    account = fn org ->
+      status = %{"loggedIn" => true, "email" => "sam@example.test", "orgId" => org}
+      {:ok, true, name, key} = Accounts.claude(Map.put(status, "orgName", org))
+      %{signed_in?: true, name: name, key: key, since: nil, at: DateTime.utc_now()}
+    end
+
+    HostCatalog.put_for_test(%{
+      profiles: %{claude: ["work", "personal"], codex: ["personal"]},
+      accounts: %{
+        {:codex, "personal"} => %{account.("Acme") | key: "codex"},
+        {:claude, "work"} => account.("Acme"),
+        {:claude, "personal"} => account.("sam@example.test's Organization")
+      }
+    })
+
+    names = %{"work" => "sam@example.test, Acme", "personal" => "sam@example.test"}
+    pill = "#composer-model-picker-button [data-profile]"
+
+    for {profile, short} <- [{"work", "Acme"}, {"personal", "sam@example.test"}] do
+      {:ok, thread} = Threads.create_standalone(%{profile: profile}, by: :owner)
+      view = page(conn, "/chat/" <> thread.id)
+
+      assert view |> element(pill <> " > span.truncate") |> render() |> text() == short
+      assert has_element?(view, pill <> "[title='#{names[profile]}'].max-w-48\\!")
+
+      # The menu says every whole name, and lets a long one wrap.
+      for {other, name} <- names do
+        tag = "#composer-model-picker-menu [data-profile=#{other}]"
+        assert view |> element(tag <> " > span:last-child") |> render() |> text() == name
+        refute has_element?(view, tag <> ".max-w-64")
+      end
+
+      other = "#composer-model-picker-menu [data-value^='codex:'] [title]"
+      assert view |> element(other) |> render() |> text() == names["work"]
+      assert has_element?(view, other <> ".wrap-anywhere:not(.truncate)")
+    end
+  end
+
+  defp text(html), do: html |> LazyHTML.from_fragment() |> LazyHTML.text() |> String.trim()
 
   @tag spec: [
          "ontic.web.threads.req.composer_switch",

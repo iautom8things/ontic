@@ -29,6 +29,7 @@ defmodule OnticWeb.Components.Marks do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Harness
   alias Ontic.Harness.Models
+  alias Ontic.HostCatalog.Accounts
   alias OnticWeb.Glyphs
 
   ## Agents
@@ -524,13 +525,19 @@ defmodule OnticWeb.Components.Marks do
   A profile's tag, `[data-profile]`: its name tinted by its domain, after
   the domain's mark. A profile with no known domain reads neutral. With `account`, the
   name of the account it is signed in to, the tag reads that instead, as every picker does.
+  With `short` it reads the account's organization, or its email without one, and its
+  title still says the whole name.
   """
   attr :profile, :string, required: true
   attr :account, :string, default: nil
+  attr :short, :boolean, default: false
   attr :domain, :atom, default: nil, values: [nil, :work, :personal]
   attr :class, :any, default: nil
 
   def profile_tag(assigns) do
+    account = if assigns.short, do: Accounts.short(assigns.account), else: assigns.account
+    assigns = assign(assigns, :text, account || assigns.profile)
+
     ~H"""
     <span
       data-profile={@profile}
@@ -544,7 +551,7 @@ defmodule OnticWeb.Components.Marks do
         @class
       ]}
       phx-no-format
-    ><.icon :if={@domain} name={Map.fetch!(domain_icons(), @domain)} class="size-3 shrink-0" /><span class={@account && "truncate"}>{@account || @profile}</span></span>
+    ><.icon :if={@domain} name={Map.fetch!(domain_icons(), @domain)} class="size-3 shrink-0" /><span class={@account && "truncate"}>{@text}</span></span>
     """
   end
 

@@ -1333,8 +1333,9 @@ defmodule OnticWeb.ThreadComponents do
           :if={profile_shown?(@runs)}
           profile={@runs.profile}
           account={@runs.account}
+          short
           domain={@runs.domain}
-          class="max-w-48 whitespace-nowrap group-aria-expanded:bg-transparent max-desk:hidden"
+          class="max-w-48! whitespace-nowrap group-aria-expanded:bg-transparent max-desk:hidden"
         />
         <.domain_mark
           :if={profile_shown?(@runs) && @runs.domain}
@@ -1400,7 +1401,12 @@ defmodule OnticWeb.ThreadComponents do
           profile={choice.profile}
           account={choice.account}
           domain={Map.get(@profile_domains, {@runs.harness, choice.profile})}
-          class="max-w-64 whitespace-nowrap"
+          class={
+            if(choice.account,
+              do: "[&>span]:whitespace-normal [&>span]:wrap-anywhere",
+              else: "whitespace-nowrap"
+            )
+          }
         />
         <span :if={choice.left} class="ml-auto pl-3 whitespace-nowrap text-graphite tabular-nums">
           {choice.left}% left
@@ -1413,15 +1419,16 @@ defmodule OnticWeb.ThreadComponents do
         on_pick={pick_option("pick_model", value: %{pick: other.value})}
       >
         <.harness_name harness={other.harness} />
-        <span class="whitespace-nowrap text-graphite max-desk:min-w-0 max-desk:truncate">
-          {other.words}
-        </span>
-        <span
-          :if={other.account}
-          class="max-w-64 min-w-0 truncate text-graphite"
-          title={other.account}
-        >
-          {other.account}
+        <%!-- An account too long for the row takes the line under the model. --%>
+        <span class="flex min-w-0 flex-wrap items-center gap-x-2 whitespace-nowrap text-graphite">
+          <span class="max-desk:min-w-0 max-desk:truncate">{other.words}</span>
+          <span
+            :if={other.account}
+            class="min-w-0 whitespace-normal wrap-anywhere"
+            title={other.account}
+          >
+            {other.account}
+          </span>
         </span>
       </:item>
       <:note :if={@note != []}>

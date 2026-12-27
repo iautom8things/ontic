@@ -154,6 +154,52 @@ defmodule Ontic.HostCatalog.AccountsTest do
   end
 
   @tag spec: "ontic.platform.profile_accounts"
+  test "an organization that only repeats its owner is left out, and the key stays the same" do
+    sam = "sam@example.test"
+
+    claude = fn email, org ->
+      status = %{"loggedIn" => true, "email" => email, "orgName" => org, "orgId" => "a"}
+      {:ok, true, name, key} = Accounts.claude(status)
+      {name, key}
+    end
+
+    codex = fn email, org ->
+      account = %{"type" => "chatgpt", "email" => email, "workspaceName" => org}
+      routing = %{"chatgptAccountId" => "a"}
+
+      {:ok, true, name, key} =
+        Accounts.codex(%{"account" => account, "workspaceRouting" => routing})
+
+      {name, key}
+    end
+
+    for read <- [claude, codex] do
+      {^sam, key} = read.(sam, nil)
+
+      for own <- [sam, "SAM@Example.test's Organization", "Personal", "Personal workspace"],
+          do: assert(read.(sam, own) == {sam, key})
+
+      for org <- ["Acme", "Acme, Inc.", "Personal Finance"] do
+        name = sam <> ", " <> org
+        assert read.(sam, org) == {name, key}
+        assert Accounts.clean(name) == name
+        assert Accounts.short(name) == org
+      end
+
+      # With no email the organization is all there is to say.
+      for email <- [nil, ""], org <- ["Acme, Inc.", "Personal"] do
+        assert {^org, nil} = read.(email, org)
+        assert Accounts.clean(org) == org
+        assert Accounts.short(org) == org
+      end
+    end
+
+    assert Accounts.short(sam) == sam
+    assert Accounts.clean(nil) == nil
+    assert Accounts.short(nil) == nil
+  end
+
+  @tag spec: "ontic.platform.profile_accounts"
   test "a login file that changed is asked again, and a changed account says since when", %{
     dir: dir
   } do
