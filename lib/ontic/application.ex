@@ -48,6 +48,8 @@ defmodule Ontic.Application do
     Ontic.Workers.init_pending_hint()
     # What each agent last said, for the thread rows, in memory only.
     Ontic.Sessions.LastSaid.init()
+    # Which repository a project's folder is a checkout of (Ontic.Projects.Repository).
+    Ontic.Projects.Repository.init()
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options

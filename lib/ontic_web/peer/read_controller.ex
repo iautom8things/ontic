@@ -45,7 +45,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.HostLoad
-  alias Ontic.Projects.{LeadRecord, Project}
+  alias Ontic.Projects.Project
   alias Ontic.Search.Transcripts
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
@@ -318,7 +318,8 @@ defmodule OnticWeb.Peer.ReadController do
   # `open` says the other machine lists it too: an open thread, a chat that was
   # used or a worker. The threads put away here are not among the rows.
   # `repo` is the repository of its project, by which the other machine finds the
-  # same project, and goes only to a key that serves the row's domain.
+  # same project, and `no_repo` says that it has none, so its slug may match. Both go only to
+  # a key that serves the row's domain.
   defp agent_json(agent, lookup, workers, key_focus) do
     {key, domain} =
       cond do
@@ -331,6 +332,8 @@ defmodule OnticWeb.Peer.ReadController do
         true ->
           {"chat:" <> (agent.agent_id || agent.slug), DomainFocus.domain_of(agent, lookup)}
       end
+
+    served? = login_visible?(domain, key_focus)
 
     %{
       "key" => key,
@@ -350,9 +353,8 @@ defmodule OnticWeb.Peer.ReadController do
       "leads" => agent[:leader] == :here,
       "led_on" => if(is_binary(agent[:leader]), do: agent.leader),
       "repo" =>
-        if(LeadRecord.shared?(agent.repo_key) and login_visible?(domain, key_focus),
-          do: agent.repo_key
-        ),
+        if(served? and match?({:ok, _key}, agent.repository), do: elem(agent.repository, 1)),
+      "no_repo" => served? and agent.repository == :none,
       "project_slug" => agent.project_slug,
       "project_name" => agent.project
     }

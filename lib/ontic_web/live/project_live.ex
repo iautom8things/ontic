@@ -61,7 +61,7 @@ defmodule OnticWeb.ProjectLive do
 
   alias Ontic.Bw.{Boards, Workbench}
   alias Ontic.Fleet.Remote
-  alias Ontic.Projects.{Lead, LeadRecord, Project}
+  alias Ontic.Projects.{Lead, LeadRecord, Project, Repository}
   alias Ontic.Ontology.Resolver
   alias Ontic.Repos.Domain
 
@@ -554,9 +554,10 @@ defmodule OnticWeb.ProjectLive do
 
   # What the linked machines have of this project, read from their last snapshots.
   defp put_peers(socket, project) do
-    peers = Remote.of_project(project.repo_key)
+    peers = Remote.of_project(project)
 
     assign(socket,
+      repository: Repository.of(project),
       peer_leads: peers.leads,
       peer_threads: OnticWeb.Rail.peer_rows(peers.threads, [], :all)
     )
@@ -4124,6 +4125,7 @@ defmodule OnticWeb.ProjectLive do
           :if={is_nil(@project.archived_at)}
           place={@lead_place}
           others={@peer_leads}
+          repo?={@repository != :none}
           error={@lead_error}
           moving={@lead_moving?}
         />

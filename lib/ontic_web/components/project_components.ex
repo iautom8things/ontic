@@ -813,6 +813,7 @@ defmodule OnticWeb.ProjectComponents do
     default: [],
     doc: "the leads linked machines have for it, `Ontic.Fleet.Remote.of_project/2`"
 
+  attr :repo?, :boolean, default: true, doc: "false for a project with no shared repository"
   attr :error, :string, default: nil
   attr :moving, :boolean, default: false
 
@@ -828,7 +829,9 @@ defmodule OnticWeb.ProjectComponents do
           <% :off -> %>
             <p>
               <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
-              To choose the one that leads, set up lead records on each machine.
+              {if @repo?,
+                do: "To choose the one that leads, set up lead records on each machine.",
+                else: "Only a project with a shared repository can name the one that leads."}
             </p>
           <% :none -> %>
             <p>

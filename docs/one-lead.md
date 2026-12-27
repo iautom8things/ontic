@@ -15,8 +15,9 @@ same project. A small record in a private git repository says which machine lead
 
 3. Open the project on the machine that should lead and press **Move lead here**.
 
-A project is its code repository, so the machines may use different names for it. A project without a
-remote has no record.
+A project is its code repository, so the machines may use different names for it. Ontic finds the
+repository from the project's folder when nothing else names it. A project without a remote has no record.
+Linked machines match it by its short name.
 
 ## What a move does
 

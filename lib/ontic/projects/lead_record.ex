@@ -6,7 +6,7 @@ defmodule Ontic.Projects.LeadRecord do
   project. A private git repository is the referee. host.json names it as
   `lead_records`, and without that key nothing here runs or shows.
 
-  A project is its code repository, so its record is the branch `lead/<repo key>`. A
+  A project is its code repository (`Ontic.Projects.Repository`), so its record is the branch `lead/<repo key>`. A
   commit on it holds lead.json (machine, address, time and a new id for each move) and
   the handovers that came in for that move. A change is one push of a child of the commit
   that was read. Git takes it only if nobody pushed in between, so two machines that
@@ -18,8 +18,6 @@ defmodule Ontic.Projects.LeadRecord do
   repository cannot be reached, the last record that was read counts. Nothing refuses work
   that the owner starts by hand.
   """
-  import Ecto.Query, only: [from: 2]
-
   require Logger
 
   alias Ontic.{Instances, Paths, Repo, Secrets}
@@ -27,7 +25,7 @@ defmodule Ontic.Projects.LeadRecord do
   alias Ontic.Bw.GitEnv
   alias Ontic.Instances.Config
   alias Ontic.Ops.Cmd
-  alias Ontic.Projects.{Lead, Project}
+  alias Ontic.Projects.{Lead, Project, Repository}
   alias Ontic.Watches.Deliver
 
   @topic "lead_records"
@@ -54,7 +52,9 @@ defmodule Ontic.Projects.LeadRecord do
   project has no shared repository, `:none` without a record.
   """
   @spec place(Project.t()) :: :off | :none | {:here, t()} | {:elsewhere, t()}
-  def place(%Project{repo_key: key}) do
+  def place(%Project{} = project) do
+    key = url() && Repository.resolve(project).repo_key
+
     cond do
       not usable?(key) -> :off
       record = records()[key] -> {if(mine?(record), do: :here, else: :elsewhere), record}
@@ -106,6 +106,8 @@ defmodule Ontic.Projects.LeadRecord do
   @spec move(Project.t(), String.t() | nil, String.t() | nil) ::
           :ok | {:error, :changed | :offline | term()}
   def move(%Project{} = project, seen, address) do
+    project = Repository.resolve(project)
+
     if usable?(project.repo_key) do
       with {:ok, lead} <- Lead.ensure(:owner, project),
            :ok <- locked(fn -> take(project.repo_key, seen, chat(address, lead), 3) end) do
@@ -124,10 +126,9 @@ defmodule Ontic.Projects.LeadRecord do
     if url() do
       locked(fn ->
         fetch()
-        keys = Map.keys(records())
 
-        for project <-
-              Repo.all(from p in Project, where: p.repo_key in ^keys and is_nil(p.archived_at)),
+        for key <- Map.keys(records()),
+            %Project{} = project <- [Repository.project(key)],
             do: follow(project)
       end)
     end
