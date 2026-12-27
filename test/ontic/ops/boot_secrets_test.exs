@@ -178,7 +178,9 @@ defmodule Ontic.Ops.BootSecretsTest do
              Path.join(home, ".local/bin/claude")
            ]
 
+    # Every board of the host file, in its own domain.
     assert work_ontic[Ontic.Bw][:boards] == [
+             {Path.join(home, "dev/home/ontic"), :personal},
              {Path.join(home, "dev/work/birch"), :work},
              {Path.join(home, "dev/work/cedar"), :work}
            ]
