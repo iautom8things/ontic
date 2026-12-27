@@ -83,6 +83,7 @@ defmodule Ontic.Workers do
   @harnesses ~w(claude codex antigravity grok)a
   @system {:system, :workers}
   @status_cap 50
+  @work_files 20
   @slug_max 20
   @title_max 72
   @default_sync_start_wait_ms 25_000
@@ -238,6 +239,11 @@ defmodule Ontic.Workers do
   @spec starts_once?(String.t()) :: boolean() | nil
   def starts_once?(name), do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.start_ids?()
 
+  @doc "Whether the linked machine `name` can begin a worker at a named branch, as `starts_once?/1` says it."
+  @spec starts_from?(String.t()) :: boolean() | nil
+  def starts_from?(name),
+    do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.start_branch?()
+
   defp start_ticket(caller, ticket_ref, opts) do
     # A preview constrains lookup without turning a bare ticket into an explicit board claim.
     board = opts[:board] || opts[:preview_board]
@@ -254,6 +260,7 @@ defmodule Ontic.Workers do
 
     with :ok <- not_quiet(),
          :ok <- valid_ref(ticket_ref),
+         :ok <- valid_from(opts[:from]),
          {:ok, ticket} <- resolve.(start_scope(caller)),
          {:ok, identity, board_key} <- Bw.Identity.for_start(ticket.board, opts[:board_key]) do
       worker = Bw.TicketKey.worker(ticket.board, ticket_ref, identity)
@@ -270,6 +277,13 @@ defmodule Ontic.Workers do
       end
     end
   end
+
+  @doc "Whether `from`, the branch a start names to begin at, can be one. Nil is none."
+  @spec valid_from(String.t() | nil) :: :ok | {:error, String.t()}
+  def valid_from(nil), do: :ok
+
+  def valid_from(from),
+    do: if(Worktrees.valid_branch?(from), do: :ok, else: {:error, Worktrees.bad_branch()})
 
   # Asked before any row changes, so a queued worker keeps its place for the
   # next ordinary boot (ontic.platform.quiet_boot).
@@ -372,6 +386,7 @@ defmodule Ontic.Workers do
           notify: opts[:notify] == true,
           start_id: opts[:start_id],
           again: opts[:again],
+          from: opts[:from],
           domain: if(ticket.project, do: Map.get(ticket, :domain), else: ticket_domain(ticket))
         })
 
@@ -726,7 +741,8 @@ defmodule Ontic.Workers do
         stopped_at: nil,
         stopped_by_agent_id: nil,
         error: nil,
-        setup_log: nil
+        setup_log: nil,
+        from_branch: Map.get(ticket, :from)
       }
       |> Map.merge(start_ids(worker, ticket))
       |> Map.merge(starter_fields(caller, brief_domain(ticket.project, ticket.domain)))
@@ -1181,7 +1197,21 @@ defmodule Ontic.Workers do
 
   # copy: agent
   defp where(worker),
-    do: "Your worktree is #{worker.worktree}, #{checked_out(worker)}. " <> setup_problem(worker)
+    do:
+      "Your worktree is #{worker.worktree}, #{checked_out(worker)}. " <>
+        begins_at(worker) <> setup_problem(worker)
+
+  # A branch that was here before can be older than what another machine pushed.
+  # copy: agent
+  defp begins_at(%Worker{from_branch: from} = worker) do
+    began = if from, do: "The start asked for the branch #{from} as its base. ", else: ""
+
+    case Worktrees.Status.work_in(worker.worktree) do
+      %{behind: 1} -> began <> "This branch is 1 commit behind origin. "
+      %{behind: n} when n > 1 -> began <> "This branch is #{n} commits behind origin. "
+      _even_or_unknown -> began
+    end
+  end
 
   # copy: agent
   defp checked_out(%Worker{worktree: path} = worker) do
@@ -1503,8 +1533,8 @@ defmodule Ontic.Workers do
   end
 
   # At most two are built at once on this machine (ontic.workers.admission).
-  defp new_workspace(%{ticket_ref: ref}, repo, root) do
-    build = fn -> Worktrees.ensure_detailed(repo, ref, root: root) end
+  defp new_workspace(%{ticket_ref: ref, from_branch: from}, repo, root) do
+    build = fn -> Worktrees.ensure_detailed(repo, ref, root: root, from: from) end
 
     with nil <- Worktrees.registered(repo, ref),
          :cancelled <- Admission.in_turn(build, &cancelled_start?/0) do
@@ -1549,6 +1579,7 @@ defmodule Ontic.Workers do
   defp new_brief(caller, prompt, opts) do
     with :ok <- not_quiet(),
          {:ok, prompt} <- brief_text(prompt),
+         :ok <- valid_from(opts[:from]),
          {:ok, run} <- run_on(opts),
          {:ok, target} <- brief_target(caller, opts),
          run = place(run, brief_domain(target.project, target.domain), opts[:account]),
@@ -1569,6 +1600,7 @@ defmodule Ontic.Workers do
         prompt: prompt,
         notify: opts[:notify] == true,
         start_id: opts[:start_id],
+        from: opts[:from],
         place: opts[:place],
         work: opts[:work]
       })
@@ -1663,6 +1695,7 @@ defmodule Ontic.Workers do
               mode: :prompt,
               prompt: nil,
               notify: opts[:notify] == true,
+              from: worker.from_branch,
               again: true,
               stuck: opts[:stuck]
             },
@@ -1671,7 +1704,7 @@ defmodule Ontic.Workers do
         end
 
       %Worker{} = worker ->
-        opts = Keyword.merge(opts, board: worker.board, again: true)
+        opts = Keyword.merge(opts, board: worker.board, again: true, from: worker.from_branch)
 
         if Bw.TicketKey.current?(worker) do
           start(caller, worker.ticket_id || worker.ticket_ref, opts)
@@ -2475,7 +2508,7 @@ defmodule Ontic.Workers do
   # copy: agent
   defp notice(worker, {:idle, id, seq}, target) do
     {"Worker notice: #{subject(worker.ticket_ref)} finished its turn and is idle. " <>
-       others(worker, target), idle_id(id, seq), id}
+       work_words(worker) <> others(worker, target), idle_id(id, seq), id}
   end
 
   # copy: agent
@@ -2483,19 +2516,19 @@ defmodule Ontic.Workers do
     label = if length(refs) == 1, do: "pending hold", else: "pending holds"
 
     {"Worker notice: #{subject(worker.ticket_ref)} finished its turn and is idle, with #{length(refs)} #{label} (#{Enum.join(refs, ", ")}) waiting on #{Ontic.Identity.display_name()}. " <>
-       others(worker, target), idle_id(id, seq), id}
+       work_words(worker) <> others(worker, target), idle_id(id, seq), id}
   end
 
   # copy: agent
   defp notice(worker, {:idle_open, id, seq, open}, target) do
     {"Worker notice: #{subject(worker.ticket_ref)} finished its turn and waits. Still open: #{Enum.join(open, ", ")}. " <>
-       others(worker, target), idle_id(id, seq), id}
+       work_words(worker) <> others(worker, target), idle_id(id, seq), id}
   end
 
   # copy: agent
   defp notice(worker, {:ended, id, reason}, target) do
     {"Worker notice: #{subject(worker.ticket_ref)} ended#{ended_why(reason)}. " <>
-       others(worker, target), end_id(worker, id, reason), id}
+       work_words(worker) <> others(worker, target), end_id(worker, id, reason), id}
   end
 
   # copy: agent
@@ -2533,6 +2566,25 @@ defmodule Ontic.Workers do
     do: " because it was stopped"
 
   defp ended_why(reason), do: " (#{reason |> Atom.to_string() |> String.replace("_", " ")})"
+
+  # What another worker can take over, and what it cannot see (ontic.workers.pushed_work).
+  # copy: agent
+  defp work_words(%Worker{worktree: path}) do
+    case Worktrees.Status.work_in(path) do
+      %{commit: commit, files: files} = work ->
+        on = if work.branch, do: "on branch #{work.branch}", else: "on no branch"
+        pushed = if work.pushed, do: "pushed", else: "not pushed"
+
+        "Its work is #{on} at commit #{String.slice(commit, 0, 10)}, #{pushed}#{uncommitted(length(files))}. "
+
+      :unknown ->
+        ""
+    end
+  end
+
+  defp uncommitted(0), do: ""
+  defp uncommitted(1), do: ", with 1 file not committed"
+  defp uncommitted(n), do: ", with #{n} files not committed"
 
   # copy: agent
   defp others(%Worker{ticket_ref: ref, started_by_session_id: starter}, target) do
@@ -3071,7 +3123,27 @@ defmodule Ontic.Workers do
     |> Repo.all()
     |> views(now)
     |> Enum.map(&answer/1)
+    |> with_work(opts[:git] != false && ticket_ref)
   end
+
+  # One worker's answer says what of it another machine can get (ontic.workers.pushed_work).
+  defp with_work([%{worktree: path} = answer], ref) when is_binary(ref) do
+    case Worktrees.Status.work_in(path) do
+      %{} = work ->
+        {files, more} = Enum.split(work.files, @work_files)
+
+        answer
+        |> Map.merge(%{branch: work.branch, commit: work.commit, pushed: work.pushed})
+        |> Map.merge(%{uncommitted: files, more_uncommitted: length(more)})
+        |> Map.reject(fn {_key, value} -> value in [nil, [], 0] end)
+        |> List.wrap()
+
+      :unknown ->
+        [answer]
+    end
+  end
+
+  defp with_work(answers, _ref), do: answers
 
   # A worker with no project reads as its repo's domain.
   defp work_only(query, true, shared),

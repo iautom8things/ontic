@@ -50,6 +50,53 @@ defmodule Ontic.Workers.SetupTest do
            end)
   end
 
+  @tag spec: "ontic.workers.pushed_work"
+  @tag spec: "ontic.worktrees.start_branch"
+  test "a worker begins at the named branch and hears how old it is, and its work is named", %{
+    seeded: s,
+    log: harness_log
+  } do
+    t = boards!(%{"triage" => [project: "triage", tickets: ["bw-c3"]]})
+    path = Path.join(t.root, "triage-bw-c3")
+    File.mkdir_p!(path)
+    # The branch is here from before, so only wt is asked.
+    refs = Path.join(t.boards["triage"], ".git/refs/heads/feat")
+    File.mkdir_p!(refs)
+    File.write!(Path.join(refs, "y"), String.duplicate("a", 40) <> "\n")
+
+    log = fake_wt!(%{"new" => ~s(echo '[{"path":"#{path}","branch":"bw-c3","created":true}]')})
+    sha = String.duplicate("b", 40)
+    work = %{branch: "bw-c3", commit: sha, pushed: false, behind: 4, files: ["lib/a.ex"]}
+    put_env(Ontic.Worktrees.Status, impl: Ontic.Worktrees.Status.Stub, works: %{path => work})
+
+    %{bearer: bearer, session: pm} = caller!(s.pm)
+    workers_supervisor!()
+    answer = start_worker!(bearer, "bw-c3", %{"from" => "feat/y"})
+    assert git_calls(log) == ["new bw-c3 --from feat/y --json"]
+    assert worker!("bw-c3").from_branch == "feat/y"
+
+    assert eventually(fn ->
+             Enum.any?(FakeHarness.prompts(harness_log), fn p ->
+               p["session"] == answer["session_id"] and
+                 p["text"] =~ "asked for the branch feat/y as its base" and
+                 p["text"] =~ "This branch is 4 commits behind origin."
+             end)
+           end)
+
+    assert [%{branch: "bw-c3", commit: ^sha, pushed: false, uncommitted: ["lib/a.ex"]}] =
+             Workers.status("bw-c3")
+
+    said =
+      "Its work is on branch bw-c3 at commit bbbbbbbbbb, not pushed, with 1 file not committed."
+
+    assert eventually(fn ->
+             Enum.any?(Ontic.Runtime.Inbox.waiting(pm.id), &(&1.text =~ said))
+           end)
+
+    assert {:tool_error, "A branch name starts with" <> _} =
+             call!(bearer, "workers.start", %{"ticket_ref" => "bw-c3", "from" => "a..b"})
+  end
+
   @tag spec: "ontic.workers.worktree_made_by_wt_or_git"
   test "a worker started again gets the worktree wt put away, and hears which branch it is on",
        %{seeded: s, log: harness_log} do
