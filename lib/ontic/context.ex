@@ -129,6 +129,16 @@ defmodule Ontic.Context do
     |> Ontic.Runtime.Inbox.escape_headers()
   end
 
+  @doc false
+  def add(nil, lines), do: wrap([lines])
+
+  def add(block, lines) do
+    ["<ontic-context>\n\n" <> section, rest] =
+      [lines] |> wrap() |> String.split("\n\n</ontic-context>", parts: 2)
+
+    String.replace_suffix(block, "</ontic-context>", section <> "\n\n</ontic-context>" <> rest)
+  end
+
   @doc "The since list of `agent` at `now`; see `Ontic.Context.Since`."
   @spec since(Agent.t(), DateTime.t(), :work | :personal) :: Since.t()
   defdelegate since(agent, now, domain), to: Since, as: :build

@@ -64,6 +64,8 @@ defmodule Ontic.Threads.Thread do
     field :title_source, Ecto.Enum, values: [:manual, :agent, :first_message, :ontic]
     field :described_turn, :integer
     field :substantive_turns, :integer, default: 0
+    # How far the lead of a project has read what its other threads did.
+    field :siblings_read_at, :utc_datetime_usec
     timestamps()
   end
 
