@@ -19,6 +19,7 @@ defmodule Ontic.Tools.Workers do
   import Ontic.Tools.Schema
 
   alias Ontic.{Repo, Workers}
+  alias Ontic.Context.LinkedBrief
   alias Ontic.Domains.Crossing
   alias Ontic.Fleet.{AgentRpc, RemoteNotify}
   alias Ontic.Projects.Project
@@ -508,7 +509,7 @@ defmodule Ontic.Tools.Workers do
 
   defp crossing(ctx, peer, domain, params, "workers.start") do
     with :ok <- Crossing.check(ctx.session, domain, "A worker on #{peer.name} is #{domain} there"),
-         do: {:ok, params}
+         do: {:ok, with_background(params, peer, domain)}
   end
 
   # A peer takes a message to a personal worker once per id. An older one also
@@ -517,6 +518,12 @@ defmodule Ontic.Tools.Workers do
     do: {:ok, Map.put(params, "project_approval", Ecto.UUID.generate())}
 
   defp crossing(_ctx, _peer, _domain, params, _tool), do: {:ok, params}
+
+  # Only here, where the start has its id and the key that goes out is known.
+  defp with_background(%{"prompt" => prompt} = params, peer, domain),
+    do: %{params | "prompt" => LinkedBrief.add(prompt, params, peer, domain)}
+
+  defp with_background(params, _peer, _domain), do: params
 
   defp domain(ctx), do: if(Context.work?(ctx), do: :work, else: :personal)
 

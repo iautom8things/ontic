@@ -38,6 +38,7 @@ defmodule Ontic.Tools.Thread do
   import Ontic.Tools.Schema
 
   alias Ontic.{Attachments, Files, Messages, Parts, Paths, ThreadGroups}
+  alias Ontic.Context.LinkedBrief
   alias Ontic.Domains.Crossing
   alias Ontic.Fleet.AgentRpc
   alias Ontic.ThreadGroups.Open
@@ -884,6 +885,8 @@ defmodule Ontic.Tools.Thread do
 
     result =
       with :ok <- crossing(ctx, key, args, peer.name) do
+        # Not into the idempotency key: what is remembered changes, the start does not.
+        params = Map.replace_lazy(params, "brief", &LinkedBrief.add(&1, params, peer, key))
         AgentRpc.request(peer, key, :post, "/threads", params, sender(ctx))
       end
 
