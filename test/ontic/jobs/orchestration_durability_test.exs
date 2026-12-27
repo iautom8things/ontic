@@ -352,11 +352,23 @@ defmodule Ontic.Jobs.OrchestrationDurabilityTest do
     # Stale RemoteNotify watch against an online peer snapshot missing the worker.
     FleetStub.use_stub!()
     FleetStub.peer!("annex", %{status: :online, snapshot: %{"workers" => []}})
-    {:ok, rwatch} = RemoteNotify.register("annex", "bw-remote-stale", pm_session, nil)
+    FleetStub.write_key!("annex", "work-key", :agent_work)
+    File.mkdir_p!(Path.dirname(Ontic.Instances.peers_path()))
 
-    Repo.update_all(from(w in RemoteNotify, where: w.id == ^rwatch.id),
-      set: [updated_at: DateTime.add(now, -1800, :second)]
+    File.write!(
+      Ontic.Instances.peers_path(),
+      Jason.encode!([
+        %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => ["work"]}
+      ])
     )
+
+    File.chmod!(Ontic.Instances.peers_path(), 0o600)
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      Req.Test.json(conn, %{"workers" => [%{"state" => "ended"}]})
+    end)
+
+    {:ok, rwatch} = RemoteNotify.register("annex", "bw-remote-stale", pm_session, nil)
 
     Repo.delete_all(Oban.Job)
     report = ReliabilitySweep.run(now)
