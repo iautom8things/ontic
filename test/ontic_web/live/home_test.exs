@@ -34,6 +34,7 @@ defmodule OnticWeb.HomeTest do
   alias Ontic.Ontology.Fact
   alias Ontic.Pending.Item
   alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Workers.{Commitment, Promise}
   alias OnticWeb.{ObjectComponents, ThreadLive}
   alias OnticWeb.ThreadLive.{Home, Thread}
 
@@ -1537,6 +1538,15 @@ defmodule OnticWeb.HomeTest do
             uncited: true
           })
 
+    Repo.insert!(%Turn{
+      session_id: codex.id,
+      seq: 3,
+      by: :owner,
+      started_at: DateTime.add(DateTime.utc_now(), -8, :day),
+      inserted_at: DateTime.add(DateTime.utc_now(), -8, :day),
+      uncited: true
+    })
+
     {token, timer} = :sys.get_state(view.pid).socket.assigns.home_tick
     Process.cancel_timer(timer)
     send(view.pid, {:att_tick, token})
@@ -1550,7 +1560,7 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(
              view,
              "#home-uncited-codex",
-             "In 2 turns, Codex answered without citing the facts Ontic gave it."
+             "In 2 turns of the last 7 days, Codex answered without citing the facts Ontic gave it."
            )
 
     assert has_element?(view, "#rerun-codex[href='/projects/triage?tab=handover#acceptance']")
@@ -1954,5 +1964,103 @@ defmodule OnticWeb.HomeTest do
 
     for gone <- ~w(settle restore restart),
         do: refute(has_element?(view, "#object-#{id}-#{gone}"))
+  end
+
+  ## Cards the owner puts away
+
+  @summary "Check that the breaker thresholds hold after tonight's deploy, then report back to the team."
+
+  defp promise!(attrs) do
+    Repo.insert!(struct!(%Promise{summary: @summary, status: :blocked, domain: :personal}, attrs))
+  end
+
+  @tag spec: "ontic.attention.dismiss_commitment"
+  test "a blocked promise shows its words, and Dismiss cancels it with Undo", %{conn: conn, s: s} do
+    mcpd!(fn -> [] end)
+    asker = session!(s.pm, %{status: :idle, turn: 0})
+    promise = promise!(%{session_id: asker.id, agent_id: s.pm.id})
+    id = Row.dom_id(["commitment", promise.id])
+    object = "#object-" <> id
+    view = home(conn)
+
+    assert visible(view, "#waiting-row-#{id}-open") =~ @summary
+    assert has_element?(view, "#waiting-row-#{id}-retry", "Retry")
+
+    open_row(view, id)
+    assert visible(view, object) =~ @summary
+    assert has_element?(view, object <> "-retry:not([data-intent=tertiary])")
+
+    view |> element(object <> "-dismiss[data-intent=tertiary]", "Dismiss") |> render_click()
+    assert %{status: :cancelled, resolved_at: %DateTime{}} = Repo.reload!(promise)
+    assert has_element?(view, "#att-toast-text", "Dismissed.")
+    assert row(:failed_commitment) == nil
+
+    view |> element("#att-toast-undo") |> render_click()
+    assert %{status: :blocked, resolved_at: nil} = Repo.reload!(promise)
+    assert has_element?(view, "#waiting-row-" <> id)
+    refute Repo.exists?(from r in Ontic.Runtime.Inbox.Row, where: r.session_id == ^asker.id)
+  end
+
+  @tag spec: "ontic.attention.dismiss_commitment"
+  test "Dismiss on a ticket's commitment cancels the newest instruction alone, with Undo", %{
+    conn: conn,
+    s: s
+  } do
+    mcpd!(fn -> [] end)
+
+    commitment = fn revision ->
+      Repo.insert!(%Commitment{
+        project_id: s.triage.id,
+        owner_id: s.pm.id,
+        board: "/tmp/board",
+        ticket: "tri-88",
+        revision: revision,
+        instruction: "accept",
+        outcome: "Fix the flaky spec",
+        source: "/chat/triage-pm",
+        request_id: "req-#{System.unique_integer([:positive])}",
+        quote: "Start tri-88",
+        approved: true,
+        failure: "PM delivery failed"
+      })
+    end
+
+    first = commitment.(1)
+    failed = commitment.(2)
+    id = Row.dom_id(["commitment", failed.id])
+    view = home(conn) |> open_row(id)
+
+    view |> element("#object-#{id}-dismiss") |> render_click()
+    assert %{cancelled_at: %DateTime{}} = Repo.reload!(failed)
+    assert Repo.reload!(first).cancelled_at == nil
+    refute has_element?(view, "#waiting-row-#{id}[data-answered=false]")
+
+    view |> element("#att-toast-undo") |> render_click()
+    assert Repo.reload!(failed).cancelled_at == nil
+    assert has_element?(view, "#waiting-row-" <> id)
+
+    commitment.(3)
+    assert Commitment.dismiss(failed.id) == {:error, :changed_since}
+  end
+
+  @tag spec: "ontic.evals.grade_run_item"
+  test "Skip puts a run to grade away with Undo, and a handover step has none", %{
+    conn: conn,
+    s: s
+  } do
+    mcpd!(fn -> [] end)
+    grade = item!(:grade_run, "Grade the acceptance run", %{}, project_id: s.triage.id)
+    step = item!(:handover_step, "Write your questions", %{}, project_id: s.triage.id)
+    id = Row.dom_id(["item", grade.id])
+    view = home(conn)
+
+    refute has_element?(view, "#waiting-row-#{Row.dom_id(["item", step.id])}-skip")
+    view |> element("#waiting-row-#{id}-skip", "Skip") |> render_click()
+    assert Pending.get(grade.id).status == :settled
+    assert has_element?(view, "#att-toast-text", "Skipped.")
+
+    view |> element("#att-toast-undo") |> render_click()
+    assert Pending.get(grade.id).status == :open
+    assert has_element?(view, "#waiting-row-" <> id)
   end
 end

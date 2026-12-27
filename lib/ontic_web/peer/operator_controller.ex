@@ -1344,7 +1344,7 @@ defmodule OnticWeb.Peer.OperatorController do
   `ref`, `board`, `link` and `project_slug`, a Slack conversation's `link`
   and `kind`, a question's or a quota-ended turn's `chat_slug`, and a
   note's, conflict's, change's or handover's `project_slug` and `path`,
-  with `restore` on a change Restore undoes. Nil for a row whose object
+  with `restore` on a change Restore undoes and `skip` on a run to grade. Nil for a row whose object
   needs nothing more than its title. Plain JSON, so its digest
   (`Ontic.Fleet.Remote.digest/1`) reads the same on both machines.
   """
@@ -1417,7 +1417,8 @@ defmodule OnticWeb.Peer.OperatorController do
     compact(%{
       "project_slug" => project && project.slug,
       "path" => if(is_binary(item.refs["path"]), do: item.refs["path"]),
-      "restore" => kind == :agent_changed and not is_binary(item.refs["fact_id"])
+      "restore" => kind == :agent_changed and not is_binary(item.refs["fact_id"]),
+      "skip" => item.kind == :grade_run
     })
   end
 
@@ -1541,6 +1542,10 @@ defmodule OnticWeb.Peer.OperatorController do
   defp run(%Row{kind: kind} = row, "mark_handled", actor, _peer, _params)
        when kind in [:bw, :slack, :quota, :update_failed],
        do: Attention.ack(row, actor: actor)
+
+  defp run(%Row{kind: :handover, data: %{item: %{kind: kind}}}, "settle", _actor, _peer, _params)
+       when kind != :grade_run,
+       do: {:error, :wrong_decision}
 
   defp run(%Row{data: %{item: item}}, "settle", actor, _peer, _params),
     do: Attention.settle(item.id, actor: actor)

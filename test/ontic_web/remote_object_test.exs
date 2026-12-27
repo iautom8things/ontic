@@ -91,7 +91,8 @@ defmodule OnticWeb.RemoteObjectTest do
 
   defp detail(kind) when kind in [:question, :quota], do: %{"chat_slug" => "triage-pm"}
   defp detail(:agent_changed), do: Map.put(place(), "restore", true)
-  defp detail(kind) when kind in [:conflict, :note, :handover], do: place()
+  defp detail(:handover), do: Map.put(place(), "skip", true)
+  defp detail(kind) when kind in [:conflict, :note], do: place()
 
   defp detail(:update_approval),
     do: updater(UpdaterStub.approval())
@@ -172,6 +173,17 @@ defmodule OnticWeb.RemoteObjectTest do
 
     assert LazyHTML.text(LazyHTML.query(rich, "#object-peer-annex--x-agent_changed-settle")) =~
              "Keep the change"
+
+    assert render(row(:handover, false))
+           |> LazyHTML.query("[phx-value-decision]")
+           |> Enum.empty?()
+
+    assert LazyHTML.text(
+             LazyHTML.query(
+               render(row(:handover, true)),
+               "#object-peer-annex--x-handover-settle[data-intent=tertiary]"
+             )
+           ) =~ "Skip"
 
     note = render(row(:note, true))
 

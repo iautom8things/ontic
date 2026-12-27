@@ -15,9 +15,16 @@ defmodule Ontic.Attention.Slack do
   and the newest message's first line in plain words
   (`Ontic.Attention.SlackText`) as a preview. The preview stays in
   memory with the refresh's items, never in the database.
+
+  A direct message from a bot or an app waits on nobody, so it is left out.
+  The author is a bot when the message says so or its id is a bot's; an app
+  that posts under a user id with neither reads as a person. A mention in a
+  channel stays, whoever wrote it.
   """
   alias Ontic.Attention.SlackText
   alias Ontic.Mcpd.{Client, Poller}
+  alias Ontic.People
+  alias Ontic.People.Account
 
   @newest %{"include_messages" => true, "max_messages_per_channel" => 1, "max_channels" => 50}
   @reads [
@@ -99,14 +106,32 @@ defmodule Ontic.Attention.Slack do
   defp parse(text) do
     case Jason.decode(text) do
       {:ok, %{"channels" => channels}} when is_list(channels) ->
-        {:ok, Enum.flat_map(channels, &conversation/1)}
+        names = names(channels)
+        {:ok, channels |> Enum.reject(&from_bot?/1) |> Enum.flat_map(&conversation(&1, names))}
 
       _ ->
         {:error, "mcpd's slack_unreads answered something other than its channel list."}
     end
   end
 
-  defp conversation(%{"id" => id} = entry) when is_binary(id) and id != "" do
+  # The people the newest messages name, by Slack id.
+  defp names(channels) do
+    channels
+    |> Enum.flat_map(&SlackText.people(newest(&1["recent"])["text"]))
+    |> People.slack_names()
+  end
+
+  defp from_bot?(%{"kind" => "im", "recent" => recent}), do: recent |> newest() |> bot?()
+  defp from_bot?(_entry), do: false
+
+  defp bot?(%{"bot_id" => id}) when is_binary(id) and id != "", do: true
+  defp bot?(%{"is_bot" => true}), do: true
+  defp bot?(%{"subtype" => "bot_message"}), do: true
+  defp bot?(%{"user" => "USLACKBOT"}), do: true
+  defp bot?(%{"user" => id}) when is_binary(id), do: Account.slack_system(id) == :slack_bot
+  defp bot?(_message), do: false
+
+  defp conversation(%{"id" => id} = entry, names) when is_binary(id) and id != "" do
     mentions = count(entry["mention_count"])
 
     kind =
@@ -126,7 +151,7 @@ defmodule Ontic.Attention.Slack do
           mentions: mentions,
           unread: count(entry["unread_count"]),
           marker: to_string(newest["ts"] || entry["last_read"] || ""),
-          preview: preview(newest["text"])
+          preview: preview(newest["text"], names)
         }
       ]
     else
@@ -134,7 +159,7 @@ defmodule Ontic.Attention.Slack do
     end
   end
 
-  defp conversation(_entry), do: []
+  defp conversation(_entry, _names), do: []
 
   defp newest([%{} = message | _]), do: message
   defp newest(_recent), do: %{}
@@ -144,16 +169,16 @@ defmodule Ontic.Attention.Slack do
 
   # The first line in plain words (`Ontic.Attention.SlackText`), cleaned
   # before the cut so the cut never splits a link or a date token.
-  defp preview(text) when is_binary(text) do
+  defp preview(text, names) when is_binary(text) do
     text
     |> String.split("\n", parts: 2)
     |> hd()
-    |> SlackText.plain()
+    |> SlackText.plain(names)
     |> String.trim()
     |> String.slice(0, 140)
   end
 
-  defp preview(_text), do: ""
+  defp preview(_text, _names), do: ""
 
   @doc """
   Whether Slack marker `a` is newer than `b`: Slack ts strings compare as

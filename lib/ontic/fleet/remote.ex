@@ -93,6 +93,7 @@ defmodule Ontic.Fleet.Remote do
     slack: ~w(mark_handled),
     quota: ~w(mark_handled),
     note: ~w(settle),
+    handover: ~w(settle),
     conflict: ~w(settle),
     agent_changed: ~w(settle restore),
     update_approval: ~w(approve),
@@ -166,7 +167,8 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The decisions a peer's row offers now: none of Mark handled, Settle and
   Restore from a peer whose snapshot does not say `home_actions`, Restore
-  only on a change it undoes, and only Deny on a row that came without
+  only on a change it undoes, Settle on a handover row only where it skips
+  a run to grade, and only Deny on a row that came without
   the detail its decisions need. A routine without its detail offers none,
   since a machine that sends none takes no answer to it.
   """
@@ -180,6 +182,7 @@ defmodule Ontic.Fleet.Remote do
           "allow_session" in (data.hold.payload["offers"] || []),
         decision not in @home_decisions or data.home_actions?,
         decision != "restore" or data.meta[:restore?] == true,
+        kind != :handover or data.meta[:skip?] == true,
         do: decision
   end
 
@@ -244,7 +247,7 @@ defmodule Ontic.Fleet.Remote do
   what its object draws from the peer's detail: the `hold`, a draft's
   `signoff` view or the `card`, with the `digest` a decision sends back,
   and for a row Home settles its `meta` (`ref`, `board`, `link`,
-  `project_slug`, `chat_slug`, `slack_kind`, `path`, `restore?`), empty
+  `project_slug`, `chat_slug`, `slack_kind`, `path`, `restore?`, `skip?`), empty
   from an older snapshot (ontic.attention.remote_home_actions). Only a
   row whose decision a peer takes keeps its one-tap action, and a row of
   a kind that needs its detail but came without it (`blind?`) takes none.
@@ -392,7 +395,8 @@ defmodule Ontic.Fleet.Remote do
       chat_slug: present(detail["chat_slug"]),
       slack_kind: atom(detail["kind"], [:dm, :mention]),
       path: present(detail["path"]),
-      restore?: detail["restore"] == true
+      restore?: detail["restore"] == true,
+      skip?: detail["skip"] == true
     }
     |> Map.reject(fn {_key, value} -> value in [nil, false] end)
   end

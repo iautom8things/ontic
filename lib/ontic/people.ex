@@ -192,6 +192,22 @@ defmodule Ontic.People do
     |> Enum.group_by(& &1.node_id)
   end
 
+  @doc "The names of the people linked to these Slack user ids, by id. An id with none is left out."
+  @spec slack_names([String.t()]) :: %{String.t() => String.t()}
+  def slack_names([]), do: %{}
+
+  def slack_names(ids) do
+    Map.new(
+      Repo.all(
+        from a in Account,
+          join: n in Node,
+          on: n.id == a.node_id,
+          where: a.system == :slack_user and a.external_id in ^Enum.uniq(ids),
+          select: {a.external_id, n.name}
+      )
+    )
+  end
+
   @doc """
   The accounts that wrote sources of project `project_id`, last seen
   first, each with the person it is linked to when `scope` (`:owner`,

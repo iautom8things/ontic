@@ -74,6 +74,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Sessions.Session
   alias Ontic.Tools.Status
   alias Ontic.Updates.Updater
+  alias Ontic.Workers.Commitment
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.HomeOpsComponents
   alias OnticWeb.{DomainFocus, ObjectComponents, ThreadComponents, ThreadLive, UpdateComponents}
@@ -1449,6 +1450,29 @@ defmodule OnticWeb.ThreadLive.Home do
       }
     ]
 
+  defp waiting_actions(%Row{action: :skip, id: id}),
+    do: [
+      %{
+        label: "Skip",
+        icon: "hero-x-mark-mini",
+        on_pick: JS.push("att_settle", value: %{row: id})
+      }
+    ]
+
+  defp waiting_actions(%Row{kind: :failed_commitment, id: id}),
+    do: [
+      %{
+        label: "Retry",
+        icon: "hero-arrow-path-mini",
+        on_pick: JS.push("att_retry", value: %{row: id})
+      },
+      %{
+        label: "Dismiss",
+        icon: "hero-x-mark-mini",
+        on_pick: JS.push("att_deny", value: %{row: id})
+      }
+    ]
+
   defp waiting_actions(%Row{action: :mark_handled, id: id}),
     do: [
       %{
@@ -1664,7 +1688,7 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp tap("att_undo", %{"change" => change_id}, socket) do
-    case Attention.undo(change_id) do
+    case undo(change_id) do
       :ok ->
         socket
         |> assign(home_toast: nil)
@@ -1677,6 +1701,10 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp tap(_event, _params, socket), do: socket
+
+  # No ledger change records a commitment, so its toast names the commitment.
+  defp undo("commitment:" <> id), do: Commitment.undo_dismiss(id)
+  defp undo(change_id), do: Attention.undo(change_id)
 
   defp visible_batch_candidates(socket) do
     state = socket.assigns.attention
@@ -1836,6 +1864,18 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
+  defp act("att_settle", %Row{data: %{item: %{kind: :grade_run} = item}}, _params, socket) do
+    case Attention.settle(item.id) do
+      {:ok, skipped} ->
+        socket
+        |> settled()
+        |> toast("Skipped.", skipped.settled_change_id)
+
+      {:error, reason} ->
+        put_flash(socket, :error, message(reason))
+    end
+  end
+
   defp act("att_settle", %Row{data: %{item: item}}, _params, socket) do
     case Attention.settle(item.id) do
       {:ok, _} -> settled(socket)
@@ -1947,6 +1987,13 @@ defmodule OnticWeb.ThreadLive.Home do
   defp act("att_retry", %Row{kind: :failed_commitment, data: %{commitment: c}}, _params, socket) do
     _ = OnticWeb.ThreadGuard.retry_commitment(c.id)
     socket |> settled() |> put_flash(:info, "Retrying commitment.")
+  end
+
+  defp act("att_deny", %Row{kind: :failed_commitment, data: %{commitment: c}}, _params, socket) do
+    case Commitment.dismiss(c.id) do
+      :ok -> socket |> settled() |> toast("Dismissed.", "commitment:" <> c.id)
+      {:error, reason} -> socket |> settled() |> put_flash(:error, message(reason))
+    end
   end
 
   defp act("att_retry", %Row{kind: :failed_routine, data: %{schedule: s}}, _params, socket) do
@@ -2649,7 +2696,8 @@ defmodule OnticWeb.ThreadLive.Home do
           </div>
           <div :for={{harness, n} <- @lead.uncited} id={"home-uncited-" <> harness} class="grid gap-2">
             <p class="text-body text-ink">
-              In {turns(n)}, <.harness_name harness={harness_key(harness)} />
+              In {turns(n)} of the last {Status.uncited_days()} days,
+              <.harness_name harness={harness_key(harness)} />
               answered without citing the facts Ontic gave it.
             </p>
             <div>
@@ -3491,6 +3539,22 @@ defmodule OnticWeb.ThreadLive.Home do
       class={@class}
     >
       Retry
+    </.button>
+    """
+  end
+
+  defp row_action(%{row: %Row{action: :skip}} = assigns) do
+    ~H"""
+    <.button
+      id={"waiting-row-" <> @row.id <> "-skip"}
+      type="button"
+      size="sm"
+      phx-click="att_settle"
+      phx-value-row={@row.id}
+      disabled={@down}
+      class={@class}
+    >
+      Skip
     </.button>
     """
   end
