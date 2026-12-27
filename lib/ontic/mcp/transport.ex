@@ -1,10 +1,16 @@
 defmodule Ontic.Mcp.Transport do
   @moduledoc "One MCP session per call. A lost response never triggers a second request."
 
+  alias Ontic.Ops.Cmd
+
   # What the server may answer. The first one is asked for.
   @versions ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
   @timeout to_timeout(second: 5)
   @read_timeout to_timeout(second: 30)
+  # How long a server may take to leave once its input is closed. One that sends an
+  # approved draft may still be at it, and nothing sends that draft again.
+  @grace to_timeout(second: 1)
+  @draft_grace to_timeout(second: 60)
   @max_line 1_048_576
   @max_error 1_000
 
@@ -13,7 +19,7 @@ defmodule Ontic.Mcp.Transport do
 
   def call(transport, name, arguments) do
     transport
-    |> run(fn session ->
+    |> run(setting(:draft_grace, @draft_grace), fn session ->
       with {:ok, result, _} <-
              request(session, 2, "tools/call", %{name: name, arguments: arguments}),
            false <- Map.get(result, "isError", false),
@@ -34,10 +40,10 @@ defmodule Ontic.Mcp.Transport do
     do: {:error, :invalid_arguments}
 
   def read(transport, name, arguments) do
-    timeout = Keyword.get(Ontic.Env.get(__MODULE__, []), :read_timeout, @read_timeout)
+    timeout = setting(:read_timeout, @read_timeout)
 
     within(timeout, fn ->
-      exchange(transport, timeout, fn session ->
+      exchange(transport, timeout, @grace, fn session ->
         case request(session, 2, "tools/call", %{name: name, arguments: arguments}) do
           {:ok, %{"isError" => true} = result, _} -> {:error, {:tool, error_text(result)}}
           {:ok, result, _} -> {:ok, result}
@@ -46,6 +52,8 @@ defmodule Ontic.Mcp.Transport do
       end)
     end)
   end
+
+  defp setting(key, default), do: Keyword.get(Ontic.Env.get(__MODULE__, []), key, default)
 
   defp error_text(%{"content" => content}) when is_list(content) do
     for(%{"type" => "text", "text" => text} when is_binary(text) <- content, do: text)
@@ -69,7 +77,7 @@ defmodule Ontic.Mcp.Transport do
 
   @doc "The tools the server at `transport` lists, as it describes them."
   @spec tools(tuple()) :: {:ok, [map()]} | {:error, atom()}
-  def tools(transport), do: transport |> run(&pages(&1, 2, %{}, [])) |> own_words()
+  def tools(transport), do: transport |> run(@grace, &pages(&1, 2, %{}, [])) |> own_words()
 
   defp pages(_session, id, _params, _tools) when id > 20, do: {:error, :too_many_tools}
 
@@ -90,10 +98,10 @@ defmodule Ontic.Mcp.Transport do
   end
 
   # A trickle of response bytes keeps Finch's inactivity timer alive.
-  defp run({:http, _} = transport, work),
-    do: within(@timeout, fn -> exchange(transport, @timeout, work) end)
+  defp run({:http, _} = transport, grace, work),
+    do: within(@timeout, fn -> exchange(transport, @timeout, grace, work) end)
 
-  defp run(transport, work), do: exchange(transport, @timeout, work)
+  defp run(transport, grace, work), do: exchange(transport, @timeout, grace, work)
 
   defp within(timeout, work) do
     task = Task.async(work)
@@ -109,8 +117,8 @@ defmodule Ontic.Mcp.Transport do
   end
 
   # `timeout` is how long one answer may take.
-  defp exchange(transport, timeout, work) do
-    with {:ok, conn} <- open(transport, timeout) do
+  defp exchange(transport, timeout, grace, work) do
+    with {:ok, conn} <- open(transport, timeout, grace) do
       try do
         init = %{
           protocolVersion: hd(@versions),
@@ -166,11 +174,11 @@ defmodule Ontic.Mcp.Transport do
   defp valid_string?(value),
     do: is_binary(value) and String.valid?(value) and not String.contains?(value, <<0>>)
 
-  defp open(transport, timeout) do
-    if valid?(transport), do: connect(transport, timeout), else: {:error, :invalid_mount}
+  defp open(transport, timeout, grace) do
+    if valid?(transport), do: connect(transport, timeout, grace), else: {:error, :invalid_mount}
   end
 
-  defp connect({:stdio, executable, args}, timeout) do
+  defp connect({:stdio, executable, args}, timeout, grace) do
     unset =
       for {name, _} <- System.get_env(),
           name not in ~w(PATH HOME LANG),
@@ -192,11 +200,73 @@ defmodule Ontic.Mcp.Transport do
          ]}
       ])
 
+    with {:os_pid, pid} <- Port.info(port, :os_pid),
+         do: spawn(fn -> see_off(port, pid, grace) end)
+
     {:ok, {port, timeout}}
   end
 
-  defp connect({:http, url}, timeout),
+  defp connect({:http, url}, timeout, _grace),
     do: {:ok, {url, [{"accept", "application/json, text/event-stream"}], timeout}}
+
+  # The port closes when the call is over, when it ran out of time and when the
+  # caller died. A server that does not leave then is ended with the children it
+  # started: it leads a process group of its own. Nobody waits for this.
+  defp see_off(port, pid, grace) do
+    ref = :erlang.monitor(:port, port)
+    started = List.keyfind(group(pid), pid, 0)
+
+    receive do
+      {:DOWN, ^ref, :port, _port, _reason} -> :ok
+    end
+
+    with :still_there <- leaves(pid, started, grace),
+         :still_there <- signal(pid, "-TERM", started) do
+      signal(pid, "-KILL", started)
+    end
+  end
+
+  defp signal(pid, name, started) do
+    Cmd.run_leaf("/bin/kill", [name, "--", "-#{pid}"], timeout: @timeout, stderr_to_stdout: true)
+    leaves(pid, started, @grace)
+  end
+
+  defp leaves(pid, started, left) do
+    pause = if left > @timeout, do: 1_000, else: min(left, 100)
+    Process.sleep(pause)
+
+    cond do
+      not ours?(pid, group(pid), started) -> :gone
+      left <= pause -> :still_there
+      true -> leaves(pid, started, left - pause)
+    end
+  end
+
+  # The number of a group stays taken while one member lives. Only once all are gone
+  # can another program get it, and that one started at another time.
+  defp ours?(_pid, [], _started), do: false
+
+  defp ours?(pid, members, started) do
+    case List.keyfind(members, pid, 0) do
+      nil -> true
+      leader -> leader == started
+    end
+  end
+
+  # `pid` and the members of the group it leads, each with its start time.
+  defp group(pid) do
+    case Cmd.run_leaf("/bin/ps", ["-A", "-o", "pid=,pgid=,lstart="], timeout: @timeout) do
+      {:ok, {out, 0}} ->
+        for line <- String.split(out, "\n"),
+            [member, group | start] <- [String.split(line)],
+            # Right after its start the server may not lead its group yet.
+            Integer.to_string(pid) in [member, group],
+            do: {String.to_integer(member), start}
+
+      _failed ->
+        []
+    end
+  end
 
   defp close(port) do
     ref = :erlang.monitor(:port, port)
