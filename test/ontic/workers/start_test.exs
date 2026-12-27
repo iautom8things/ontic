@@ -38,7 +38,8 @@ defmodule Ontic.Workers.StartTest do
     {:ok, _} =
       Ontic.Ontology.capture_agreement(:owner, s.triage, Ecto.UUID.generate(), "protect:lib", %{})
 
-    assert {:error, "Peer policy" <> _} = Workers.start(caller, "bw-94b")
+    assert {:error, why} = Workers.start(caller, "bw-94b")
+    assert why =~ "cannot confirm with remote now. Start this work on remote"
     refute Workers.get("bw-94b")
     clear!(t.log)
     cap!(1)

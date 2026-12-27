@@ -75,8 +75,22 @@ defmodule Ontic.Instances.PeersTest do
            ] = peer_rows()
 
     assert [
-             %{name: ^a, status: :offline, enabled: true, may_call_here: true} = fleet_a,
-             %{name: ^b, status: :offline, enabled: false, may_call_here: false}
+             %{
+               name: ^a,
+               status: :offline,
+               enabled: true,
+               may_call_here: true,
+               may_start_here: true,
+               spillover_here: false
+             } = fleet_a,
+             # Its entry says nothing about starts, so they follow may_call_here.
+             %{
+               name: ^b,
+               status: :offline,
+               enabled: false,
+               may_call_here: false,
+               may_start_here: false
+             }
            ] = Store.list()
 
     assert fleet_a.last_seen_at == nil

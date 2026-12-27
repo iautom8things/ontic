@@ -758,7 +758,10 @@ decisions:
     messages (ontic.tools.remote_messages), asks it for no signed facts
     (ontic.ontology.req.signed_truth) and no sessions
     (ontic.repo_backfill.peer_pull), and puts none of its words into a
-    notice that wakes an agent (ontic.tools.remote_workers).
+    notice that wakes an agent (ontic.tools.remote_workers). An entry may
+    also hold may_start_here (missing, it is what may_call_here is) and spillover_here (default
+    false), which decide whether that machine's agents may start work here
+    (ontic.workers.admission).
     Ontic.Instances.may_call_here?/1 reads the file on each use, and
     answers false while the file cannot be read or for a refused entry.
     A missing file is no peers. An entry whose name is not lowercase

@@ -35,6 +35,7 @@ surface:
   - lib/ontic/workers/handoffs.ex
   - lib/ontic/workers/apply.ex
   - lib/ontic/workers/placement.ex
+  - lib/ontic/workers/admission.ex
   - lib/ontic/workers/preflight.ex
   - lib/ontic/workers/publish.ex
   - lib/ontic/workers/truth_check.ex
@@ -124,6 +125,9 @@ decisions:
 - id: ontic.workers.domain_rule_before_side_effects
   priority: must
   statement: "`workers.start` called by an agent asks `Domains.Crossing.login/3` about the ticket's project and the profile it names before it creates a worktree, queues or launches; the owner's own starts take any enabled login. A local work session can start ticket and brief workers on its own personal project. Status includes that project alongside work workers. Other personal projects remain private. When a personal project would run on a work login the owner did not pick, the call answers the caution of ontic.domains.req.crossing_caution and creates no worktree, no branch, no queue entry, no `sessions` row and no `mcp_tokens` row, even when the cap is full. The launch itself still goes through `Runtime.start_session/2`, which checks the rule again."
+- id: ontic.workers.admission
+  priority: must
+  statement: "A start from a linked machine that nobody sent here by name carries `place`: auto when it moved by itself, spread when it was sent out on purpose (ontic.decision.where_work_starts). `Ontic.Workers.Admission` answers it with one word in `admission` and a sentence, before any worktree, brief or row is made. Accepted means that its `starting` row, written under the ontic_workers lock, holds the place; setup goes on after the answer. Existing means that this start id or a worker on the same ticket is here, also when this machine would refuse a new start now. Busy means that it would wait: no free place, a queue, an update that waits to restart, two workers still being set up, or, unless `work` is light, too little free CPU, memory or disk as Ontic.Ops.Capacity reads them. A reading that is unknown never makes a machine busy. Ineligible names the reason, such as no checkout, a harness that is off or not installed, a login that is signed out, another domain, or project rules the two machines cannot confirm. Such a start never queues here. A start with no `place`, which names this machine, queues as ever and has no `admission`. The peers.json entry says what a machine may do: may_start_here (missing, it is what may_call_here is) covers workers and threads its agents start here, and spillover_here (default false) lets work come by itself, which needs both. A `place` this release does not know is refused. For every start on this machine, at most two worktrees are set up at once; the next waits its turn, a stop ends that wait, and after ten minutes it goes on anyway."
 - id: ontic.workers.cap_queues_extra
   priority: must
   statement: "The workspace worker limit defaults to 8 live sessions. Config overrides it. Increasing the limit starts queued workers oldest first. New arrivals wait behind them. A `workers.start` that would exceed it creates a queued worker and no worktree and no session, and answers with status queued, its position in the queue and the sentence \"All 8 worker slots are busy, so it starts when one frees up.\" with the cap's number. When a worker session ends for any reason and a worker is queued, the oldest queued worker gets its worktree and starts through `Runtime.start_session/2`. Queued workers are rows, so an app restart keeps them queued in the same order. While Ontic waits to restart for an update, the queue waits, and a start the update overtakes goes back in line instead of failing. The ReliabilitySweep starts queued workers when no freed place did. A worker whose session opened before the restart but never stored its first message waits again and starts with its brief. Promotion and Start now anyway preserve the original starter's mark, including a neutral tile for an owner start (ontic.web.shell.req.worker_pick). A queued worker's object on /workers offers Start now anyway: one tap by the owner gives that worker its worktree and starts it through `Runtime.start_session/2` at once, above the cap, and the other queued workers keep their order. If the worker session process is killed before reporting its end, the worker loses its last action, its session is marked ended, and its slot goes to the queue."
@@ -697,6 +701,7 @@ decisions:
     - ontic.workers.notify_starter
     - ontic.workers.start_runs_worker
     - ontic.workers.remote_callers
+    - ontic.workers.admission
     - ontic.workers.start_once
     - ontic.workers.work_profile_default
     - ontic.workers.configured_boards_only

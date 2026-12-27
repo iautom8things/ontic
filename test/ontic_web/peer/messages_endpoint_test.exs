@@ -256,8 +256,8 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
 
     list.(["work"])
 
-    assert %{"error" => "This machine takes no personal messages from annex."} =
-             deliver.("personal-key", env.id, 422)
+    assert %{"error" => why} = deliver.("personal-key", env.id, 422)
+    assert why =~ "does not let annex see anything personal."
 
     list.(["personal"])
     deliver.("work-key", pm.id, 200)

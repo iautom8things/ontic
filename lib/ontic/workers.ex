@@ -75,7 +75,7 @@ defmodule Ontic.Workers do
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Tools.{Render, Tokens}
-  alias Ontic.Workers.{Commitment, Server, Tickets, Worker}
+  alias Ontic.Workers.{Admission, Commitment, Server, Tickets, Worker}
 
   require Logger
 
@@ -152,10 +152,19 @@ defmodule Ontic.Workers do
   `ontic_workers` advisory lock, and two machines starting the same
   ticket within one snapshot's coalesce window, or a peer out of reach,
   still get past it.
+
+  `:place` and `:work` come with a start from a linked machine that nobody sent
+  here by name. It never queues, and its answer has an `:admission`
+  (`Ontic.Workers.Admission`).
   """
   @spec start(caller(), String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def start(caller, ticket_ref, opts \\ []) do
-    once(caller, opts[:start_id], fn -> start_ticket(caller, ticket_ref, opts) end)
+    caller
+    |> once(opts[:start_id], fn ->
+      with :ok <- Admission.allowed(caller.actor, opts[:place]),
+           do: start_ticket(caller, ticket_ref, opts)
+    end)
+    |> Admission.answer(opts[:place])
   end
 
   # A start from a linked machine carries that machine's id for it
@@ -347,7 +356,8 @@ defmodule Ontic.Workers do
          {:ok, run} <- run_on(opts),
          run = place(run, ticket_domain(ticket), opts[:account]),
          :ok <- domain(caller, ticket.project || ticket_domain(ticket), run),
-         :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), ticket.project) do
+         :ok <- Admission.login(run, opts[:place]),
+         :ok <- same_rules(caller, ticket.project) do
       key = Bw.TicketKey.claim!(identity, ref, not is_nil(opts[:board]))
       ref = key.worker_ref
 
@@ -374,6 +384,9 @@ defmodule Ontic.Workers do
             worker = started_by_id(opts[:start_id]) || active(ref) ->
               {:error, {:existing, worker}}
 
+            busy = Admission.busy(opts, queue_required?()) ->
+              {:error, {:busy, busy}}
+
             queue_required?() ->
               {:queued, worker} = enqueue!(ticket, run, caller)
               approve_start!(caller.actor, worker)
@@ -393,6 +406,9 @@ defmodule Ontic.Workers do
         {:error, {:existing, worker}} ->
           existing_answer(caller, worker, opts[:start_id])
 
+        {:error, {:busy, why}} ->
+          {:ok, %{admission: "busy", message: why}}
+
         {:error, message} ->
           {:error, message}
 
@@ -400,8 +416,38 @@ defmodule Ontic.Workers do
           queued(worker)
 
         {:go, worker} ->
-          start_taken_bounded(worker, caller, %{description: ticket[:description]})
+          begin(worker, caller, opts[:place], %{description: ticket[:description]})
       end
+    end
+  end
+
+  # A start with a place is answered before its worktree is made. Whoever sent it
+  # hears the rest by its start id (ontic.workers.start_once).
+  defp begin(worker, caller, place, kickoff_ctx \\ %{})
+
+  defp begin(worker, caller, nil, kickoff_ctx),
+    do: start_taken_bounded(worker, caller, kickoff_ctx)
+
+  defp begin(worker, caller, _place, kickoff_ctx) do
+    _ = start_taken_bounded(worker, caller, kickoff_ctx, 0)
+
+    {:ok,
+     %{
+       admission: "accepted",
+       ticket: worker.ticket_ref,
+       status: "starting",
+       message: "#{Ontic.Instances.name()} took #{worker.ticket_ref} and sets it up now."
+     }}
+  end
+
+  # A project's rules must be the same on both machines before one starts its work on
+  # the other.
+  defp same_rules(caller, project) do
+    peer = TruthRevision.peer(caller.actor)
+
+    with {:error, _why} <- TruthRevision.authorize(peer, project) do
+      {:error,
+       "#{project.name} has rules that #{Ontic.Instances.name()} cannot confirm with #{peer} now. Start this work on #{peer}, or let the owner start it on #{Ontic.Instances.name()}."}
     end
   end
 
@@ -1416,7 +1462,20 @@ defmodule Ontic.Workers do
          {:ok, meta} <- Worktrees.locked(path, fn -> Worktrees.undo(path, repo) end) do
       {:ok, path, meta}
     else
-      _none -> Worktrees.ensure_detailed(repo, worker.ticket_ref, root: root)
+      _none -> new_workspace(worker, repo, root)
+    end
+  end
+
+  # At most two are built at once on this machine (ontic.workers.admission).
+  defp new_workspace(%{ticket_ref: ref}, repo, root) do
+    build = fn -> Worktrees.ensure_detailed(repo, ref, root: root) end
+
+    with nil <- Worktrees.registered(repo, ref),
+         :cancelled <- Admission.in_turn(build, &cancelled_start?/0) do
+      {:error, "#{ref} was stopped before its session started.", %{}}
+    else
+      path when is_binary(path) -> build.()
+      built -> built
     end
   end
 
@@ -1443,7 +1502,12 @@ defmodule Ontic.Workers do
   """
   @spec start_brief(caller(), String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def start_brief(caller, prompt, opts \\ []) do
-    once(caller, opts[:start_id], fn -> new_brief(caller, prompt, opts) end)
+    caller
+    |> once(opts[:start_id], fn ->
+      with :ok <- Admission.allowed(caller.actor, opts[:place]),
+           do: new_brief(caller, prompt, opts)
+    end)
+    |> Admission.answer(opts[:place])
   end
 
   defp new_brief(caller, prompt, opts) do
@@ -1453,7 +1517,8 @@ defmodule Ontic.Workers do
          {:ok, target} <- brief_target(caller, opts),
          run = place(run, brief_domain(target.project, target.domain), opts[:account]),
          :ok <- domain(caller, target.project || target.domain, run),
-         :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), target.project),
+         :ok <- Admission.login(run, opts[:place]),
+         :ok <- same_rules(caller, target.project),
          {:ok, prompt, note} <- screen_brief(prompt),
          :ok <- authorize_brief(caller, target) do
       title = blank(opts[:title])
@@ -1467,7 +1532,9 @@ defmodule Ontic.Workers do
         auto_title: is_nil(title),
         prompt: prompt,
         notify: opts[:notify] == true,
-        start_id: opts[:start_id]
+        start_id: opts[:start_id],
+        place: opts[:place],
+        work: opts[:work]
       })
       |> then(&claim(caller, &1, run))
       |> screened(note)
@@ -1799,10 +1866,16 @@ defmodule Ontic.Workers do
               {:error, {:existing, worker}}
 
             nil ->
-              with :ok <- put_brief(ref, target.prompt) do
-                if queue_required?(),
+              queue? = queue_required?()
+
+              with nil <- Admission.busy(target, queue?),
+                   :ok <- put_brief(ref, target.prompt) do
+                if queue?,
                   do: enqueue!(target, run, caller),
                   else: {:go, upsert!(target, run, caller, %{status: :starting})}
+              else
+                busy when is_binary(busy) -> {:error, {:busy, busy}}
+                error -> error
               end
           end
         end,
@@ -1815,17 +1888,16 @@ defmodule Ontic.Workers do
 
     case result do
       {:error, {:existing, worker}} -> existing_answer(caller, worker, target[:start_id])
+      {:error, {:busy, why}} -> {:ok, %{admission: "busy", message: why}}
       {:error, message} -> {:error, message}
       {:queued, worker} -> queued(worker)
-      {:go, worker} -> start_taken_bounded(worker, caller)
+      {:go, worker} -> begin(worker, caller, target[:place])
     end
   end
 
-  defp start_taken_bounded(worker, caller, kickoff_ctx \\ %{}) do
-    wait_ms = sync_start_wait_ms()
-
+  defp start_taken_bounded(worker, caller, kickoff_ctx, wait_ms \\ sync_start_wait_ms()) do
     if wait_ms == :infinity or
-         Worktrees.registered(worker.repo, worker.ticket_ref) != nil do
+         (wait_ms > 0 and Worktrees.registered(worker.repo, worker.ticket_ref) != nil) do
       start_taken(worker, true, kickoff_ctx)
     else
       parent = self()
