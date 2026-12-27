@@ -147,6 +147,11 @@ defmodule Ontic.Fleet.RemoteTest do
     assert %{threads: [%{label: "Fix the tunnel"}], workers: [], projects: []} =
              Remote.search("tunnel")
 
+    # Whole words or the start of one, each of them, and never a part of one.
+    assert %{threads: [%{label: "Fix the tunnel"}]} = Remote.search("ev4 tunn")
+    assert %{threads: [], workers: [], projects: []} = Remote.search("unnel")
+    assert %{threads: [], workers: [], projects: []} = Remote.search("tunnel wombat")
+
     refute Remote.in_focus?(:work, :personal)
     assert Remote.in_focus?(nil, :personal)
   end

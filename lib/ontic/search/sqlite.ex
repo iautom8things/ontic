@@ -1,9 +1,9 @@
 defmodule Ontic.Search.Sqlite do
   @moduledoc """
-  Text search on a SQLite build, over the tables of `Ontic.Search.Index`. It
-  answers what `Ontic.Search` and `Ontic.Ontology` ask of pg_trgm and tsvector
-  on Postgres: rows that hold each word of a text, a part of it, or a near
-  spelling, best spelling first.
+  Text search on a SQLite build, over the tables of `Ontic.Search.Index`.
+  `holds/4` is the palette's rule. The rest answers what `Ontic.Ontology` asks of
+  pg_trgm and tsvector on Postgres: rows that hold each word of a text, a part
+  of it, or a near spelling, best spelling first.
 
   The database finds the rows of the caller's own query that may match and counts
   the trigrams each shares with the text. That count sets the highest score a row
@@ -18,13 +18,9 @@ defmodule Ontic.Search.Sqlite do
   import Ecto.Query
   import Ontic.Repo.Dialect, only: [least: 2]
 
-  alias Ontic.Agents.Agent
   alias Ontic.Ontology.{Fact, FactSource, Node}
-  alias Ontic.Projects.Project
   alias Ontic.Repo
   alias Ontic.Search.{Index, Trigram}
-  alias Ontic.Threads.Thread
-  alias Ontic.Workers.Worker
 
   # Past this many characters a text says nothing more about what it looks for,
   # and SQLite refuses a very long pattern.
@@ -40,23 +36,6 @@ defmodule Ontic.Search.Sqlite do
   like = &"#{&1} LIKE @ ESCAPE '\\'"
 
   @sources %{
-    agents: [table: "agents", columns: ~w(label), like: like.(Index.text("agents", :label, "t"))],
-    projects: [
-      table: "projects",
-      columns: ~w(label),
-      like: like.(Index.text("projects", :label, "t"))
-    ],
-    threads: [
-      table: "threads",
-      columns: ~w(label),
-      like: like.(Index.text("threads", :label, "t"))
-    ],
-    workers: [
-      table: "workers",
-      columns: ~w(label),
-      like: like.(Index.text("workers", :label, "t"))
-    ],
-    node_names: [table: "nodes", columns: ~w(name_key), like: like.("t.name_key")],
     nodes: [
       table: "nodes",
       columns: ~w(name_key aliases),
@@ -189,150 +168,33 @@ defmodule Ontic.Search.Sqlite do
 
   ## The palette
 
-  @doc "Rows of `source`, `:agents` or `:projects`, by name."
-  @spec named(Ecto.Queryable.t(), atom(), String.t(), pos_integer(), keyword()) :: [struct()]
-  def named(query, source, text, limit, order \\ [desc: :inserted_at]) do
-    search = search(text, String.downcase(text), 0.4)
-    label = Map.fetch!(%{agents: &agent_labels/1, projects: &project_labels/1}, source)
-    ties = for {way, field} <- order, do: {way, dynamic([row: r], field(r, ^field))}
+  @doc """
+  A condition on the row `:row` of `table`: its `column` has `word` as a word (`:whole`)
+  or as the start of one (`:start`), the rule of `Ontic.Search.Words`.
+  """
+  @spec holds(atom(), atom(), Ontic.Search.Words.word(), :whole | :start) ::
+          Ecto.Query.dynamic_expr()
+  def holds(table, column, word, how)
 
-    from(r in query, as: :row)
-    |> top(:row, candidates(source, search), search, limit, ties, label)
-  end
+  for {table, opts} <- Index.tables(), {column, text} <- opts[:words] do
+    words = "search_#{table}_words"
 
-  for {name, source} <- [agent_labels: "agents", project_labels: "projects"] do
-    label = Index.text(source, :label, "t")
-    sql = "(SELECT t.id AS id, #{label} AS label FROM #{source} t)"
+    match =
+      "? IN (SELECT t.id FROM #{words} w CROSS JOIN #{table} t ON t.rowid = w.rowid WHERE w.#{words} MATCH ?)"
 
-    defp unquote(name)(ids),
-      do:
-        from(l in fragment(unquote(sql)),
-          where: l.id in subquery(ids),
-          select: {l.id, l.label, l.label}
-        )
-  end
+    like =
+      "? IN (SELECT t.id FROM #{table} t WHERE #{String.replace(text, "@", "t")} LIKE ? ESCAPE '~')"
 
-  @doc "Open threads by title, branch or description, and those of the agents and projects given."
-  @spec threads(String.t(), pos_integer(), [Ecto.UUID.t()], [Ecto.UUID.t()]) :: [map()]
-  def threads(text, limit, agent_ids, project_ids) do
-    search = search(text, String.downcase(text), 0.4)
-
-    others = [
-      from(t in Thread, where: t.agent_id in ^agent_ids, select: %{id: t.id, sure: 1, shared: 0}),
-      from(t in Thread,
-        where: t.project_id in ^project_ids,
-        select: %{id: t.id, sure: 1, shared: 0}
-      )
-    ]
-
-    query =
-      from t in Thread,
-        as: :thread,
-        join: a in Agent,
-        as: :agent,
-        on: a.id == t.agent_id,
-        left_join: p in Project,
-        as: :project,
-        on: p.id == t.project_id,
-        where: is_nil(t.archived_at)
-
-    # The score reads the agent's and the project's name as well, so a thread
-    # shares at most what the three share.
-    shared =
-      dynamic(
-        [hit: h, agent_hit: a, project_hit: p],
-        h.shared + coalesce(a.shared, 0) + coalesce(p.shared, 0)
-      )
-
-    texts = fn ids ->
-      from t in Thread,
-        join: a in Agent,
-        on: a.id == t.agent_id,
-        left_join: p in Project,
-        on: p.id == t.project_id,
-        where: t.id in subquery(ids),
-        select:
-          {t.id, fragment("concat_ws(' ', ?, ?)", t.title, t.worktree_branch),
-           fragment("concat_ws(' ', ?, ?, ?, ?)", t.title, a.name, p.name, t.worktree_branch)}
+    def holds(unquote(String.to_atom(table)), unquote(column), %{runs: []} = word, _how) do
+      pattern = "%" <> String.replace(word.text, ~w(~ % _), &("~" <> &1)) <> "%"
+      dynamic([row: r], fragment(unquote(like), r.id, ^pattern))
     end
 
-    ties = [desc: dynamic([thread: t], t.inserted_at)]
-
-    rows =
-      from([agent: a, project: p] in query,
-        left_join: ah in subquery(candidates(:agents, search, [], 1)),
-        as: :agent_hit,
-        on: ah.id == a.id,
-        left_join: ph in subquery(candidates(:projects, search, [], 1)),
-        as: :project_hit,
-        on: ph.id == p.id
-      )
-      |> rows(:thread, candidates(:threads, search, others), search, ties, shared)
-
-    from([thread: t, agent: a, project: p] in query,
-      select: %{thread: t, agent: a, project: p}
-    )
-    |> load(:thread, best(rows, search, limit, texts), limit, ties)
-  end
-
-  @doc "Workers by title, ticket or the folder of their worktree."
-  @spec workers(String.t(), pos_integer()) :: [Worker.t()]
-  def workers(text, limit) do
-    search = search(text, String.downcase(text), 0.4)
-    ties = [desc: dynamic([worker: w], w.inserted_at)]
-
-    from(w in Worker, as: :worker)
-    |> top(:worker, candidates(:workers, search), search, limit, ties, &worker_labels/1)
-  end
-
-  worker_label = Index.text("workers", :label, "t")
-
-  defp worker_labels(ids) do
-    from l in fragment(unquote("(SELECT t.id AS id, #{worker_label} AS label FROM workers t)")),
-      where: l.id in subquery(ids),
-      select: {l.id, l.label, l.label}
-  end
-
-  @doc "Standing project facts by value, by a node on either end, or by an excerpt they cite."
-  @spec project_facts(String.t(), pos_integer()) :: [Fact.t()]
-  def project_facts(text, limit) do
-    search = search(text, Node.normalize(text), 0.4)
-
-    nodes =
-      from(n in Node, as: :node, where: is_nil(n.retired_at) and is_nil(n.merged_into_id))
-      |> rows(:node, candidates(:node_names, search), search, [])
-      |> matching(search, &name_keys/1)
-      |> Enum.map(& &1.id)
-      |> ids()
-
-    others = [
-      from(f in Fact,
-        where: f.subject_id in subquery(nodes),
-        select: %{id: f.id, sure: 1, shared: 0}
-      ),
-      from(f in Fact,
-        where: not is_nil(f.object_node_id) and f.object_node_id in subquery(nodes),
-        select: %{id: f.id, sure: 1, shared: 0}
-      ),
-      from(s in FactSource,
-        where: s.id in subquery(with_words("fact_sources", search)),
-        select: %{id: s.fact_id, sure: 1, shared: 0}
-      )
-    ]
-
-    from(f in Fact,
-      as: :fact,
-      where: not is_nil(f.project_id) and f.status != :replaced and is_nil(f.retired_at)
-    )
-    |> top(
-      :fact,
-      candidates(:facts, search, others),
-      search,
-      limit,
-      [desc: dynamic([fact: f], f.inserted_at)],
-      &values/1,
-      &preload(&1, [:subject, :object_node])
-    )
+    def holds(unquote(String.to_atom(table)), unquote(column), %{runs: runs}, how) do
+      match = "{#{unquote(column)}} : #{quoted(Enum.join(runs, " "))}"
+      match = if how == :start, do: match <> " *", else: match
+      dynamic([row: r], fragment(unquote(match), r.id, ^match))
+    end
   end
 
   ## The ontology
@@ -477,14 +339,8 @@ defmodule Ontic.Search.Sqlite do
     {rows, max(length(matching) - length(rows), 0)}
   end
 
-  # The page alone. With no count to give, it reads only the texts that can place.
-  defp top(query, name, candidates, search, limit, ties, texts, prepare \\ & &1) do
-    scores = query |> rows(name, candidates, search, ties) |> best(search, limit, texts)
-    query |> prepare.() |> load(name, scores, limit, ties)
-  end
-
   # The rows that may match, those that share the most trigrams first.
-  defp rows(query, name, candidates, search, ties, shared \\ dynamic([hit: h], h.shared)) do
+  defp rows(query, name, candidates, search, ties) do
     # A row with more than all of them has no higher ceiling, only later ties.
     wanted = length(uniq_grams(search.key))
 
@@ -492,10 +348,9 @@ defmodule Ontic.Search.Sqlite do
       join: h in subquery(candidates),
       as: :hit,
       on: h.id == as(^name).id,
-      order_by: ^[{:desc, dynamic(least(^shared, ^wanted))} | ties],
-      select: %{id: h.id, sure: h.sure}
+      order_by: ^[{:desc, dynamic([hit: h], least(h.shared, ^wanted))} | ties],
+      select: %{id: h.id, sure: h.sure, shared: h.shared}
     )
-    |> select_merge(^%{shared: shared})
     |> Repo.all()
   end
 

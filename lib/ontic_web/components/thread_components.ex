@@ -10004,21 +10004,30 @@ defmodule OnticWeb.ThreadComponents do
       </div>
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".ThreadFind">
+      import {places} from "@/js/search_words.js"
       // The words that matched, marked in the entry the page landed on, read
       // case-insensitively from its text nodes. The marks touch no element,
       // so the thread's stream patches the entry as before.
-      const ranges = (root, query) => {
+      // What a search found is marked by the search's own rule, word by word.
+      const ranges = (root, query, words) => {
         const found = []
         const needle = query.toLocaleLowerCase()
         if (!root || !needle) return found
+        const add = (node, from, to) => {
+          const range = new Range()
+          range.setStart(node, from)
+          range.setEnd(node, to)
+          found.push(range)
+        }
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (words) {
+            for (const [from, to] of places(node.data, query)) add(node, from, to)
+            continue
+          }
           const text = node.data.toLocaleLowerCase()
           for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
-            const range = new Range()
-            range.setStart(node, at)
-            range.setEnd(node, at + needle.length)
-            found.push(range)
+            add(node, at, at + needle.length)
           }
         }
         return found
@@ -10049,10 +10058,11 @@ defmodule OnticWeb.ThreadComponents do
           })
           this.observer = new MutationObserver(() => this.mark())
           this.observer.observe(this.entries, {childList: true, subtree: true, characterData: true, attributeFilter: ["open"]})
-          this.handleEvent("thread-find:reveal", ({id, query}) => {
+          this.handleEvent("thread-find:reveal", ({id, query, words}) => {
             if (this.input.value.trim() !== query) return
             this.current = id
             this.query = query
+            this.words = words
             this.mark()
           })
         },
@@ -10066,7 +10076,7 @@ defmodule OnticWeb.ThreadComponents do
               "[data-entry=sent][open] [data-sent-body], [data-system-body]"
             for (const message of this.entries.querySelectorAll(bodies)) {
               const group = entry?.contains(message) ? current : others
-              for (const range of ranges(message, this.query)) group.add(range)
+              for (const range of ranges(message, this.query, this.words)) group.add(range)
             }
           }
           CSS.highlights.set("thread-find-other", others)

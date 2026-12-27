@@ -65,6 +65,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Store
   alias Ontic.Runtime.Inbox
+  alias Ontic.Search.Words
   alias OnticWeb.{DomainFocus, FactComponents, Nav, QuickAct, ThreadComponents}
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.{Entries, Kept, RemoteActivity, RemoteUsage, Thread}
@@ -491,7 +492,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   @doc """
-  Lands on the newest message that holds `query`, where a search hit's
+  Lands on the newest message that holds the words of `query`, where a search hit's
   `?find=` points (ontic.web.threads.req.remote_find): in the newest page,
   else in the first older one that has it.
   """
@@ -510,8 +511,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp look(%{assigns: %{remote: %{find: nil}}} = socket, _entries), do: socket
 
   defp look(%{assigns: %{remote: %{find: find, cursor: cursor}}} = socket, entries) do
-    said = String.downcase(find.query)
-    holds? = &(is_binary(&1[:text]) and String.contains?(String.downcase(&1.text), said))
+    words = Words.new(find.query)
+    holds? = &(is_binary(&1[:text]) and Words.match(&1.text, words))
 
     case {entries |> Enum.reverse() |> Enum.find(holds?), cursor} do
       {%{id: id}, _cursor} ->

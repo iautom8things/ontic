@@ -44,7 +44,7 @@ defmodule Ontic.Search.Index do
     ],
     "workers" => [
       from: ~w(title ticket_ref worktree),
-      words: [label: "concat_ws(' ', @.title, @.ticket_ref)"],
+      words: [label: "concat_ws(' ', @.title, @.ticket_ref, #{folder.("@.worktree")})"],
       grams: [label: "concat_ws(' ', @.title, @.ticket_ref, #{folder.("@.worktree")})"]
     ],
     "nodes" => [

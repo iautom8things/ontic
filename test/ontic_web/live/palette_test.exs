@@ -5,7 +5,7 @@ defmodule OnticWeb.PaletteTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Holds, Ledger, Projects, Repo, Search, ToolsHelpers}
+  alias Ontic.{ClaudeTranscript, Holds, Ledger, Projects, Repo, Search, ToolsHelpers}
   alias Ontic.Holds.Hold
   alias Ontic.Workers.Worker
   alias OnticWeb.{Nav, PaletteComponents}
@@ -14,8 +14,8 @@ defmodule OnticWeb.PaletteTest do
 
   def search(_query, _opts), do: raise("test search error")
 
-  @tag spec: ["ontic.web.shell.req.palette", "ontic.ontology.req.search_matches_near_spellings"]
-  test "the palette starts with all places and searches by kind despite a missing letter", %{
+  @tag spec: "ontic.web.shell.req.palette"
+  test "the palette starts with all places and searches by kind", %{
     conn: conn
   } do
     ToolsHelpers.seed!()
@@ -40,9 +40,7 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-actions button", "Flip the theme")
     refute has_element?(view, "[data-request]:not([hidden])")
 
-    assert %{projects: [%{name: "Support triage"} | _]} = Search.search("trage", [])
-
-    search_palette(view, "trage")
+    search_palette(view, "triag")
     assert has_element?(view, "#palette-projects-0", "Support triage")
     assert has_element?(view, "#palette-agents-0", "Triage PM")
     assert has_element?(view, "#palette-threads-0", "Triage PM")
@@ -235,7 +233,7 @@ defmodule OnticWeb.PaletteTest do
     palette_hook =
       OnticWeb.HookSource.read!("lib/ontic_web/components/palette_components.ex", ".Palette")
 
-    assert palette_hook =~ "filterRailThreads(q)"
+    assert palette_hook =~ "filterRailThreads(q, holds)"
     assert palette_hook =~ "data-first"
   end
 
@@ -481,6 +479,26 @@ defmodule OnticWeb.PaletteTest do
     row = view |> element("#palette-tickets-0") |> render() |> LazyHTML.from_fragment()
     assert LazyHTML.text(row) =~ "Quokka"
     refute LazyHTML.text(row) =~ project.id
+
+    # The id's parts, a label and the start of a word count, the inside of one does not.
+    others = [
+      %{
+        "id" => "quo-7q2",
+        "title" => "Deploys on Sunday",
+        "status" => "open",
+        "labels" => ["harbour"]
+      },
+      %{"id" => "quo-9", "title" => "Redeploy", "status" => "open"}
+    ]
+
+    Ontic.Bw.Store.put_for_test(board, [ticket | others])
+    ids = fn q -> for {_board, t} <- Search.search(q, only: [:tickets]).tickets, do: t["id"] end
+
+    assert ids.("deploy") == ["quo-1", "quo-7q2"]
+    assert ids.("7q2") == ["quo-7q2"]
+    assert ids.("sunday harb") == ["quo-7q2"]
+    assert ids.("rotate sunday") == []
+    assert Enum.sort(ids.("quo")) == ["quo-1", "quo-7q2", "quo-9"]
   end
 
   @tag spec: "ontic.web.shell.req.palette_ranking"
@@ -533,9 +551,8 @@ defmodule OnticWeb.PaletteTest do
     {:ok, view, _html} = live(conn, ~p"/instances")
     search_palette(view, "kiln")
 
-    doc = view |> element("#palette-group-threads") |> render() |> LazyHTML.from_fragment()
-    labels = doc |> LazyHTML.query("[data-palette-row]") |> LazyHTML.attribute("data-label")
-    {first, last} = Enum.split(labels, 5)
+    first = labels(view, "#palette-group-threads")
+    last = labels(view, "#palette-group-finished-workers")
 
     assert hd(first) == "Kiln"
 
@@ -544,7 +561,95 @@ defmodule OnticWeb.PaletteTest do
 
     assert "Kiln check" in last and "Kiln door" in last and "Kiln far 1" in last
     assert has_element?(view, "#palette-group-threads [data-worktree='kln-3']")
-    refute has_element?(view, "#palette-group-threads [data-worktree='kln-2']")
+    refute has_element?(view, "#palette-options [data-worktree='kln-2']")
+  end
+
+  @tag spec: [
+         "ontic.ontology.req.search_whole_words",
+         "ontic.web.shell.req.palette_ranking",
+         "ontic.web.shell.req.palette_streaming"
+       ]
+  test "a word finds no part of another, and a message with it comes before old workers",
+       %{conn: conn} do
+    seeded = ToolsHelpers.seed!()
+    now = DateTime.utc_now()
+    long_ago = DateTime.add(now, -20, :day)
+
+    {:ok, _} =
+      Ledger.transact(:owner, "Add workers for the test", fn _change ->
+        for title <- ["Back up the shelf", "Back door", "Backstops of the wall"] do
+          Repo.insert!(%Worker{
+            ticket_ref: title |> String.downcase() |> String.replace(" ", "-"),
+            title: title,
+            board: "triage",
+            repo: "owner/repo",
+            status: :started,
+            started_at: long_ago,
+            stopped_at: long_ago
+          })
+        end
+
+        {:ok, :added}
+      end)
+
+    for title <- ["Card reader installed", "Stale prices"],
+        do: {:ok, _} = Ontic.Threads.create_standalone(%{title: title})
+
+    {:ok, node} =
+      Ontic.Ontology.create_node(:owner, %{
+        kind: :decision,
+        name: "Night import",
+        project_id: seeded.triage.id
+      })
+
+    {:ok, _} =
+      Ontic.Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "note",
+        value: "nothing is paid twice",
+        project_id: seeded.triage.id
+      })
+
+    said = "A backstop runs at ten and sends it again."
+    at = DateTime.to_iso8601(now)
+
+    {id, pointer} =
+      ClaudeTranscript.write!([
+        ClaudeTranscript.prompt("What catches a lost payment?", at),
+        ClaudeTranscript.said("m-1", said, at)
+      ])
+
+    ToolsHelpers.session!(seeded.pm, %{
+      harness: :claude,
+      status: :ended,
+      harness_session_id: id,
+      pointer: pointer,
+      started_at: now
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+
+    for q <- ["stalled", "zzqxv nothing"] do
+      search_palette(view, q)
+      assert {q, labels(view, "#palette-options section[id^='palette-group-']")} == {q, []}
+      assert has_element?(view, "#palette-no-results")
+    end
+
+    search_palette(view, "backstop")
+
+    assert labels(view, "#palette-options section[id^='palette-group-']") ==
+             ["Triage PM", "Backstops of the wall"]
+
+    assert has_element?(view, "#palette-messages-0 mark", "backstop")
+    assert has_element?(view, "#palette-group-finished-workers h3", "Finished workers")
+  end
+
+  defp labels(view, groups) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query(groups <> " [data-palette-row]")
+    |> LazyHTML.attribute("data-label")
   end
 
   # The browser pushes the event itself, once the sheet has closed.

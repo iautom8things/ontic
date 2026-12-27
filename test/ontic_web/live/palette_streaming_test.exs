@@ -9,7 +9,7 @@ defmodule OnticWeb.PaletteStreamingTest do
   import Phoenix.LiveViewTest
   import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2]
 
-  alias Ontic.{Ontology, Repo, Search}
+  alias Ontic.{Ontology, Repo}
   alias Ontic.Search.Transcripts
   alias OnticWeb.PaletteComponents
 
@@ -76,16 +76,6 @@ defmodule OnticWeb.PaletteStreamingTest do
 
     assert doc |> LazyHTML.query("#palette-searching[role=status]") |> LazyHTML.text() =~
              "Searching messages"
-
-    assert Search.snippet("Support triage · Wombat Keeper", "wombat keep") == [
-             {"Support triage · ", false},
-             {"Wombat", true},
-             {" ", false},
-             {"Keep", true},
-             {"er", false}
-           ]
-
-    assert Search.snippet("<b>x</b>", "b") == [{"<b>x</b>", false}]
   end
 
   @tag spec: "ontic.web.shell.req.palette_linked_messages"
@@ -108,6 +98,14 @@ defmodule OnticWeb.PaletteStreamingTest do
               "agent" => "Triage PM",
               "snippet" => "The wombat keeper is on duty.",
               "at" => "2026-12-09T09:00:00Z"
+            },
+            # An older release finds parts of words too.
+            %{
+              "place" => "chat",
+              "id" => "other",
+              "name" => "Pouch rota",
+              "snippet" => "The unwombatlike keeper.",
+              "at" => "2026-12-10T09:00:00Z"
             }
           ]
         })
@@ -127,6 +125,7 @@ defmodule OnticWeb.PaletteStreamingTest do
     assert has_element?(view, row, "Keeper rota")
     assert has_element?(view, row, "Triage PM: ")
     assert has_element?(view, row, "annex")
+    refute has_element?(view, "#palette-options", "Pouch rota")
     assert has_element?(view, "#palette-searched", "Also on annex.")
     assert has_element?(view, "#palette-searched", "2 conversations on annex were not finished.")
     assert has_element?(view, "#palette-searched", "barn is out of reach")

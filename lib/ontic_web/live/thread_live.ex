@@ -616,11 +616,13 @@ defmodule OnticWeb.ThreadLive do
         socket
 
       connected?(socket) and find_session(socket) ->
-        socket |> assign(find: new_find()) |> find(query)
+        socket |> assign(find: %{new_find() | words?: true}) |> find(query)
 
       # The session arrives with the history; find_landed/1 searches then.
       true ->
-        assign(socket, find: %{new_find() | query: query, searching: :after_load})
+        assign(socket,
+          find: %{new_find() | words?: true, query: query, searching: :after_load}
+        )
     end
   end
 
@@ -2017,7 +2019,10 @@ defmodule OnticWeb.ThreadLive do
 
   ## Find in this thread
 
-  defp new_find, do: %{query: "", matches: [], index: nil, more?: false, searching: nil}
+  # `words?` while it shows what a search found, by the search's own rule. What
+  # they type here is looked for as typed.
+  defp new_find,
+    do: %{query: "", words?: false, matches: [], index: nil, more?: false, searching: nil}
 
   # A query under two characters finds nothing; any other searches the
   # window's session from its newest page back, off the page's process.
@@ -2034,7 +2039,7 @@ defmodule OnticWeb.ThreadLive do
 
       socket
       |> assign(find: %{find | matches: [], searching: ref})
-      |> start_async({:find, ref}, fn -> search(session, chain, query) end)
+      |> start_async({:find, ref}, fn -> search(session, chain, query, find.words?) end)
     end
   end
 
@@ -2043,11 +2048,12 @@ defmodule OnticWeb.ThreadLive do
   defp find_session(_socket), do: nil
 
   # A prompt's entry id comes from its inbox delivery, as the thread draws it.
-  defp search(session, chain, query) do
+  defp search(session, chain, query, words?) do
     result =
       Search.run(&Thread.window(session, &1, nil), query,
         session: session,
         session_id: session.id,
+        words: words?,
         deliveries: fn -> search_deliveries(chain) end
       )
 
@@ -2084,7 +2090,7 @@ defmodule OnticWeb.ThreadLive do
     socket = assign(socket, find: %{find | index: index})
 
     if find_loaded?(socket.assigns.history_page, match) do
-      push_event(socket, "thread-find:reveal", %{id: match.entry_dom_id, query: find.query})
+      push_event(socket, "thread-find:reveal", found(match.entry_dom_id, find))
     else
       socket
       |> reset_entries()
@@ -2097,6 +2103,8 @@ defmodule OnticWeb.ThreadLive do
       |> load_history(socket.assigns.session_id, false, to: match.cursor, to_match: match)
     end
   end
+
+  defp found(id, find), do: %{id: id, query: find.query, words: find.words?}
 
   defp find_loaded?(%{cursor: nil, has_newer?: true, newer_cursor: newer}, %{cursor: at})
        when is_integer(newer) and is_integer(at),
@@ -2111,11 +2119,11 @@ defmodule OnticWeb.ThreadLive do
   defp find_loaded?(%{cursor: loaded}, %{cursor: at}) when at != nil, do: loaded <= at
   defp find_loaded?(_page, _match), do: false
 
-  defp find_landed(%{assigns: %{find_reveal: id, find: %{query: query}}} = socket)
+  defp find_landed(%{assigns: %{find_reveal: id, find: %{} = find}} = socket)
        when is_binary(id) do
     socket
     |> assign(find_reveal: nil)
-    |> push_event("thread-find:reveal", %{id: id, query: query})
+    |> push_event("thread-find:reveal", found(id, find))
   end
 
   defp find_landed(%{assigns: %{find: %{searching: :after_load, query: query}}} = socket),
@@ -6471,7 +6479,7 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, assign(socket, find: nil, find_reveal: nil)}
 
   def handle_event("find", %{"find" => %{"q" => query}}, %{assigns: %{find: %{}}} = socket),
-    do: {:noreply, find(socket, query)}
+    do: {:noreply, socket |> update(:find, &%{&1 | words?: false}) |> find(query)}
 
   def handle_event("find", _params, socket), do: {:noreply, socket}
 

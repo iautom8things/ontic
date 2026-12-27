@@ -135,6 +135,13 @@ defmodule OnticWeb.ThreadFindTest do
     assert has_element?(view, "#thread-find-input[value=needle]")
     assert eventually(fn -> has_element?(view, "#thread-find-count", "1 of 3") end, 5_000)
     assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-m-25", query: "needle"})
+
+    # A hit opens by the search's rule, and what they type there is a text as typed.
+    {:ok, view, _html} = live(conn, ~p"/chat/env-pm?find=eedle")
+    render_async(view)
+    assert eventually(fn -> has_element?(view, "#thread-find-count", "No matches") end, 5_000)
+    search(view, "eedle")
+    assert has_element?(view, "#thread-find-count", "1 of 3")
   end
 
   @tag spec: [

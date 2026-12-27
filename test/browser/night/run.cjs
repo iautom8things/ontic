@@ -343,6 +343,37 @@ const checks = [
     must(await inView("copies for ninety days"), "The message did not stay in view")
     await page.screenshot({path: path.join(proof, "linked-message-open.png")})
   }},
+  {name: "palette finds whole words, and nothing inside a word", async run({page, go, palette, rows}) {
+    await go("/")
+    await palette("")
+    const took = []
+    const search = async query => {
+      const at = Date.now()
+      await page.locator("#palette-query").fill(query)
+      await page.locator("#palette-content[data-query='" + query + "'][data-named]").waitFor()
+      took.push(Date.now() - at)
+      await page.locator("#palette-searching").waitFor({state: "detached", timeout: 15000})
+      await wait(300)
+      return (await rows.allInnerTexts()).map(row => row.replace(/\s+/g, " ").trim())
+    }
+    for (const [width, height] of [[390, 844], [760, 900], [1440, 900]]) {
+      await page.setViewportSize({width, height})
+      const shot = name => page.screenshot({path: path.join(proof, "words-" + name + "-" + width + ".png")})
+      const stalled = await search("stalled")
+      await shot("stalled")
+      const backstop = await search("backstop")
+      await shot("backstop")
+      must(await rows.first().getAttribute("aria-selected") === "true", "The first row for backstop is not marked")
+      const nothing = await search("zzqxv nothing")
+      await shot("nothing")
+      must(!stalled.length, "stalled finds " + stalled[0])
+      must(backstop.length === 2 && backstop[0].includes("Retry of the evening import") && backstop[1].includes("Backstops of the harbour wall"),
+        "backstop finds " + backstop.join(", "))
+      must(!nothing.length, "A word nobody used finds " + nothing[0])
+      must(await page.locator("#palette-no-results").isVisible(), "It does not say that nothing matches")
+    }
+    return took.join(", ") + " ms"
+  }},
   {name: "palette names the thread of a found message", async run({go, palette, rows}) {
     await go("/")
     await palette("matches the bank file")

@@ -5,7 +5,7 @@ defmodule OnticWeb.PaletteComponents do
   require Logger
 
   alias Ontic.{Attention, HostCatalog, Repos, Search, Workers}
-  alias Ontic.Search.Transcripts
+  alias Ontic.Search.{Transcripts, Words}
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Store
@@ -40,8 +40,8 @@ defmodule OnticWeb.PaletteComponents do
   @transcripts_pause_ms Application.compile_env(:ontic, :message_search_pause_ms, 250)
 
   # Each task runs on its own and its groups show as it lands. The order
-  # here is the order on screen, so a late group only ever appends:
-  # Transcripts and the linked machines', the slowest, come last (ontic.web.shell.req.palette_streaming).
+  # here is the order on screen, so a late group moves only what stands lowest:
+  # sessions and, after them, finished workers (ontic.web.shell.req.palette_streaming).
   # Names land together, so the best one is known when the first of them
   # shows, and another machine's stand among this machine's (:fleet).
   @tasks [
@@ -53,9 +53,9 @@ defmodule OnticWeb.PaletteComponents do
     ],
     host: [{"Machines", [:machines]}, {"Skills", [:skills]}, {"MCP servers", [:mcp]}],
     facts: [{"Facts", [:facts]}],
-    sessions: [{"Sessions", [:sessions]}],
     transcripts: [{"Messages", [:transcripts]}],
-    linked: [{@linked, [:linked]}]
+    linked: [{@linked, [:linked]}],
+    sessions: [{"Sessions", [:sessions]}]
   ]
   @named ["Threads", "Projects", "Agents", "Tickets"]
   @fleet_kinds %{"Threads" => [:threads, :workers], "Projects" => [:projects]}
@@ -297,6 +297,7 @@ defmodule OnticWeb.PaletteComponents do
     rows =
       for({_name, {:ok, found}} <- answers, hit <- found.hits, do: hit)
       |> Enum.sort_by(&(&1.at || ~U[1970-01-01 00:00:00Z]), {:desc, DateTime})
+      |> Enum.sort_by(&(not &1.whole))
       |> Enum.map(&linked_row(&1, query))
 
     {[{@linked, rows}], [], searched_linked(answers)}
@@ -340,11 +341,14 @@ defmodule OnticWeb.PaletteComponents do
       :error
   end
 
-  # The name itself first, whatever machine it is on, then its start, a word
-  # and a part of it; what was used last leads among equals. What matched by
-  # other text keeps the order its search gave it. A worker that ended a day
-  # ago or more comes last, without its branch, unless its name is typed whole.
+  # The name itself first, whatever machine it is on, then names with the words
+  # whole, then those where one starts a word (`Search.rank/2`); what was used
+  # last leads among equals. What matched by other text keeps the order its
+  # search gave it. A worker that ended a day ago or more goes to the last group,
+  # without its branch, unless its name is typed whole.
   defp best_first(rows, label, query, used, old) when label in @named do
+    words = Words.new(query)
+
     rows
     |> Enum.map(
       &if(&1[:old] || MapSet.member?(old, &1[:worker_id]),
@@ -352,12 +356,14 @@ defmodule OnticWeb.PaletteComponents do
         else: &1
       )
     )
-    |> Enum.sort_by(fn row ->
-      rank = min(Search.rank(row.label, query), Search.rank(row[:ref], query))
+    |> Enum.map(fn row ->
+      rank = min(Search.rank(row.label, words), Search.rank(row[:ref], words))
       at = row[:used] || used[row[:used_id]]
-      last? = row[:old] == true and rank > 0
-      {last?, rank, if(rank < 4 and at, do: -DateTime.to_unix(at), else: 0)}
+      row = Map.put(row, :last?, row[:old] == true and rank > 0)
+      {{row.last?, rank, if(rank < 5 and at, do: -DateTime.to_unix(at), else: 0)}, row}
     end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
   end
 
   defp best_first(rows, _label, _query, _used, _old), do: rows
@@ -524,7 +530,7 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   defp said(snippet, query),
-    do: snippet |> String.replace(~r/\*\*|`/, "") |> Search.snippet(query) |> near()
+    do: snippet |> String.replace(~r/\*\*|`/, "") |> Words.snippet(query) |> near()
 
   # A row is short, so only the last words before the match stay.
   defp near([{before, false} | [_match | _] = rest]) when byte_size(before) > 12 do
@@ -609,8 +615,8 @@ defmodule OnticWeb.PaletteComponents do
   @doc """
   The Machines, Skills and MCP servers groups for `query`: up to 5 each of
   the peers in `Ontic.Fleet.Store` and of this machine's shared skills and
-  mcpd mounts, read from their tables in the page's process, names that
-  start with the query first. A machine opens its drawer on /instances'
+  mcpd mounts, read from their tables in the page's process, the best name
+  first (`Ontic.Search.rank/2`). A machine opens its drawer on /instances'
   Machines tab, a skill or a mount its drawer on its own tab.
   """
   @spec host_groups(String.t()) :: [{String.t(), [map()]}]
@@ -618,7 +624,7 @@ defmodule OnticWeb.PaletteComponents do
 
   defp host_groups(query, limit) do
     host = HostCatalog.snapshot()
-    q = String.downcase(query)
+    words = Words.new(query)
 
     [
       {"Machines", Store.list(), "machines", "hero-computer-desktop-mini"},
@@ -628,8 +634,8 @@ defmodule OnticWeb.PaletteComponents do
     |> Enum.map(fn {label, entries, tab, icon} ->
       rows =
         entries
-        |> Enum.filter(&String.contains?(String.downcase(&1.name), q))
-        |> Enum.sort_by(&{not String.starts_with?(String.downcase(&1.name), q), &1.name})
+        |> Enum.filter(&Words.match(&1.name, words))
+        |> Enum.sort_by(&{Search.rank(&1.name, words), &1.name})
         |> Enum.take(limit + 1)
         |> Enum.map(&host_row(&1, tab, icon))
 
@@ -657,10 +663,10 @@ defmodule OnticWeb.PaletteComponents do
 
     %{
       label: label,
-      marked: Search.snippet(label, query),
+      marked: Words.snippet(label, query),
       path: ~p"/projects/#{project.slug}?#{[fact: fact.ref]}",
       glyph: (subject && glyphs[subject.kind_key]) || :note,
-      snippet: Search.snippet(project.name, query),
+      snippet: Words.snippet(project.name, query),
       domain: focus == :all && project.domain
     }
   end
@@ -929,8 +935,11 @@ defmodule OnticWeb.PaletteComponents do
     end
   end
 
-  # The group that holds the name itself leads, once every name has landed.
+  # The group that holds the name itself leads, once every name has landed, and
+  # old finished workers stand below all else.
   defp palette_groups(assigns) do
+    words = Words.new(assigns.query || "")
+
     groups =
       for {task, _groups} <- @tasks,
           {found, _errors} <- [assigns.results[task]],
@@ -939,8 +948,25 @@ defmodule OnticWeb.PaletteComponents do
           do: {task, label, capped(label, rows, assigns.expanded)}
 
     {names, rest} = Enum.split_with(groups, &(elem(&1, 0) in [:names, :host]))
-    exact? = fn {_, _, rows} -> Enum.any?(rows, &(Search.rank(&1.label, assigns.query) == 0)) end
-    for {_, label, rows} <- Enum.sort_by(names, &(not exact?.(&1))) ++ rest, do: {label, rows}
+    {names, finished} = finished_workers(names)
+    exact? = fn {_, _, rows} -> Enum.any?(rows, &(Search.rank(&1.label, words) == 0)) end
+    groups = Enum.sort_by(names, &(not exact?.(&1))) ++ rest
+    for({_, label, rows} <- groups, do: {label, rows}) ++ finished
+  end
+
+  # The next page of Threads is mostly theirs, so its Show more goes along.
+  defp finished_workers(names) do
+    case List.keytake(names, "Threads", 1) do
+      {{task, "Threads", rows}, rest} ->
+        case Enum.split_while(rows, &(not Map.get(&1, :last?, false))) do
+          {_all, []} -> {names, []}
+          {[], finished} -> {rest, [{"Finished workers", finished}]}
+          {rows, finished} -> {[{task, "Threads", rows} | rest], [{"Finished workers", finished}]}
+        end
+
+      nil ->
+        {names, []}
+    end
   end
 
   @impl Phoenix.LiveComponent
@@ -995,6 +1021,7 @@ defmodule OnticWeb.PaletteComponents do
       class="contents"
       data-query={@query || ""}
       data-named={@named}
+      data-said={@query && :transcripts not in @pending}
       phx-hook=".Palette"
     >
       <.form
@@ -1195,9 +1222,12 @@ defmodule OnticWeb.PaletteComponents do
         // frame 0. A row once marked for what they typed stays marked, known by
         // what it opens and not by its place, while results land around it, so
         // Enter runs the row they saw.
+        import {holder} from "@/js/search_words.js"
         const shown = el => el.getClientRects().length > 0
         const railRowSelector = "[data-thread-row], a[id^='thread-row-'], a[id^='peer-thread-']"
         const LOCAL = "#palette-waiting, #palette-here, #palette-places, #palette-local-threads, #palette-actions"
+        // They stand below the messages, so none is marked before those of this machine have landed.
+        const LATE = "#palette-group-sessions, #palette-group-finished-workers"
         const keyOf = row => row && (row.dataset.key || row.id)
         const words = el => (el.dataset.label || "").toLowerCase()
 
@@ -1258,11 +1288,12 @@ defmodule OnticWeb.PaletteComponents do
           },
           filter() {
             const q = this.text().toLowerCase()
+            const holds = holder(q)
             const places = this.el.querySelector("#palette-places")
             const actions = [...this.el.querySelectorAll("#palette-here, #palette-actions")]
             // What waits shows only for its verb or for words of what it asks.
             const asked = row => q !== "" && ((row.dataset.verbs || "").split(" ").some(verb => verb && verb.startsWith(q)) ||
-              (" " + row.dataset.request.toLowerCase()).includes(q.length > 2 ? q : " " + q))
+              holds(row.dataset.request) > 0)
             const keep = (section, hit) => {
               let any = false
               for (const row of section?.querySelectorAll("[data-palette-row]") || []) {
@@ -1273,17 +1304,17 @@ defmodule OnticWeb.PaletteComponents do
               return any
             }
             keep(this.el.querySelector("#palette-waiting"))
-            keep(places, label => label.includes(q))
-            for (const section of actions) keep(section, label => (" " + label).includes(" " + q))
+            keep(places, holds)
+            for (const section of actions) keep(section, holds)
             const none = this.el.querySelector("#palette-no-results")
             if (none) none.hidden = !!this.el.querySelector("[data-request]:not([hidden])")
-            this.filterRailThreads(q)
+            this.filterRailThreads(q, holds)
             // An action they named leads, unless something is called just that.
             const named = q !== "" && [...this.el.querySelectorAll("[data-palette-row]")]
               .some(row => words(row) === q && !actions.some(section => section.contains(row)) && (this.synced() || row.closest(LOCAL)))
             for (const section of actions) section.toggleAttribute("data-first", q !== "" && !named)
           },
-          filterRailThreads(q) {
+          filterRailThreads(q, holds) {
             const section = this.el.querySelector("#palette-local-threads")
             if (!section) return
             if (!q || (this.synced() && this.el.dataset.named === "true")) {
@@ -1298,11 +1329,12 @@ defmodule OnticWeb.PaletteComponents do
               const nameEl = row.querySelector("[data-name]")
               const label = (nameEl ? nameEl.textContent : row.textContent || "").replace(/\s+/g, " ").trim()
               const lower = label.toLowerCase()
-              if (!label || !lower.includes(q)) continue
+              const held = holds(label)
+              if (!held) continue
               seen.add(row.id)
               const href = row.getAttribute("href") || row.querySelector("a[href]")?.getAttribute("href")
               const machine = row.id.startsWith("peer-thread-") ? row.id.slice(12).split("--")[0] : ""
-              matches.push({id: row.id, label, href, machine, rank: lower === q ? 0 : lower.startsWith(q) ? 1 : 2})
+              matches.push({id: row.id, label, href, machine, rank: lower === q ? 0 : (2 - held) * 2 + (lower.startsWith(q) ? 1 : 2)})
             }
             // The rail lists what was used last first, so equals keep its order.
             matches.sort((a, b) => a.rank - b.rank)
@@ -1364,7 +1396,8 @@ defmodule OnticWeb.PaletteComponents do
             // only opens its card.
             const waiting = text !== "" && this.synced() && this.el.hasAttribute("data-query") &&
               this.el.querySelector("#palette-searching") && !this.el.dataset.named
-            this.mark(pick || rows.find(row => !waiting || row.closest(LOCAL)))
+            const said = "said" in this.el.dataset
+            this.mark(pick || rows.find(row => (!waiting || row.closest(LOCAL)) && (said || !row.closest(LATE))))
           },
           mark(pick) {
             this.key = keyOf(pick) || null
@@ -1419,7 +1452,7 @@ defmodule OnticWeb.PaletteComponents do
   # The .Palette hook's filter, so No matches waits for a place or an
   # action too.
   defp label_hit?(row, query),
-    do: String.contains?(String.downcase(row.label), String.downcase(query))
+    do: Words.match(row.label, query) != nil
 
   defp group_key(group), do: group |> String.downcase() |> String.replace(" ", "-")
 

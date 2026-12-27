@@ -95,6 +95,12 @@ defmodule Ontic.Harness.History.SearchTest do
     assert %{matches: [_one], more?: true} = Search.run(window, "asks", max: 1)
     assert %{matches: [], more?: false} = Search.run(window, "  ")
 
+    # As search matches: each word, whole or the start of one, in any order.
+    assert %{matches: [%{entry_dom_id: "entry-msg-m-20"}]} =
+             Search.run(window, "caps needl", words: true)
+
+    assert %{matches: []} = Search.run(window, "eedle", words: true)
+
     page = Search.window_to(window, newest.cursor)
     assert page.cursor == newest.cursor
     assert Enum.any?(page.messages, &(&1.message_id == "m-20"))
