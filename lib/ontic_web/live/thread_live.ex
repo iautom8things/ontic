@@ -1612,18 +1612,16 @@ defmodule OnticWeb.ThreadLive do
 
   # The groups and the thread's own, read as Session info opens. Home and a
   # helper join no group, so they show no picker.
-  defp load_groups(%{assigns: %{thread: thread}} = socket) do
-    case thread && group_target(thread) do
-      nil ->
-        assign(socket, group_picker: nil)
+  defp load_groups(%{assigns: %{thread: thread}} = socket),
+    do: assign(socket, group_picker: groups_for(thread && group_target(thread)))
 
-      target ->
-        groups = for g <- Ontic.ThreadGroups.index().groups, do: Map.take(g, [:id, :name])
+  @doc "What Session info's Group picker shows for `target`, or nil for a thread that joins none."
+  @spec groups_for(Ontic.ThreadGroups.target() | nil) :: map() | nil
+  def groups_for(nil), do: nil
 
-        assign(socket,
-          group_picker: %{groups: groups, current: Ontic.ThreadGroups.group_of(target)}
-        )
-    end
+  def groups_for(target) do
+    groups = for g <- Ontic.ThreadGroups.index().groups, do: Map.take(g, [:id, :name])
+    %{groups: groups, current: Ontic.ThreadGroups.group_of(target)}
   end
 
   # The projects a thread can move to, read as Session info opens. An agent's
@@ -6132,19 +6130,10 @@ defmodule OnticWeb.ThreadLive do
 
   # The composer's Fast control: a tier the model offers, or "" for its
   # default (ontic.web.threads.req.fast_tier).
-  def handle_event("pick_tier", %{"tier" => tier}, socket) do
-    current = current_runs(socket.assigns.thread)
-    tiers = Models.tiers(current.harness, current.profile, current.model)
-
-    cond do
-      tier == "" ->
-        {:noreply, request_switch(socket, %{current | service_tier: nil})}
-
-      Enum.any?(tiers, &(&1.id == tier)) ->
-        {:noreply, request_switch(socket, %{current | service_tier: tier})}
-
-      true ->
-        {:noreply, socket}
+  def handle_event("pick_tier", params, socket) do
+    case Thread.picked(socket.assigns.thread, params) do
+      {:ok, picked} -> {:noreply, request_switch(socket, picked)}
+      :error -> {:noreply, socket}
     end
   end
 

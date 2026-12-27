@@ -636,8 +636,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   @doc """
   What a tap on the quick switches picks, from the thread's own page and from
   another machine's alike: `"pick"` is "harness:profile:model" and keeps the
-  effort and the speed tier the new model takes, and `"effort"` is a level the
-  model takes, or "" for its default. `:error` for a pick no switch offers.
+  effort and the speed tier the new model takes, `"effort"` is a level the
+  model takes and `"tier"` a speed tier, or "" for its default. `:error` for a pick no switch offers.
   """
   @spec picked(t(), map()) :: {:ok, map()} | :error
   def picked(thread, %{"pick" => pick}) when is_binary(pick) do
@@ -665,6 +665,15 @@ defmodule OnticWeb.ThreadLive.Thread do
 
     if level == "" or level in Models.efforts(current.harness, current.profile, current.model),
       do: {:ok, %{current | effort: Ontic.Helpers.effort(level)}},
+      else: :error
+  end
+
+  def picked(%__MODULE__{record: %{}} = thread, %{"tier" => tier}) when is_binary(tier) do
+    current = ThreadComponents.current_runs(thread)
+    tiers = Models.tiers(current.harness, current.profile, current.model)
+
+    if tier == "" or Enum.any?(tiers, &(&1.id == tier)),
+      do: {:ok, %{current | service_tier: if(tier != "", do: tier)}},
       else: :error
   end
 

@@ -142,6 +142,13 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
   @thread_id "0197a000-0000-7000-8000-000000000001"
 
+  # An act a test does not answer is one annex does not know.
+  defp answered(answer, act) do
+    answer.(act)
+  rescue
+    FunctionClauseError -> {404, ""}
+  end
+
   # annex with one project thread. `answer` gets the act's name and body.
   defp annex_thread!(answer) do
     test = self()
@@ -168,11 +175,16 @@ defmodule OnticWeb.RemoteThreadLiveTest do
             :close_stream -> Plug.Conn.send_resp(conn, 200, "")
           end
 
+        {"POST", "/switch"} ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          send(test, {:posted_switch, Jason.decode!(body)})
+          Req.Test.json(conn, %{"outcome" => "switched"})
+
         {"POST", "/act/" <> act} ->
           {:ok, body, conn} = Plug.Conn.read_body(conn)
           send(test, {:act, act, Jason.decode!(body)})
 
-          case answer.(act) do
+          case answered(answer, act) do
             %{} = changed -> Req.Test.json(conn, %{"record" => Map.merge(record, changed)})
             {status, body} -> Plug.Conn.send_resp(conn, status, body)
           end
@@ -412,6 +424,75 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     render_click(view, "info")
     view |> element("#thread-find-phone") |> render_click()
     assert has_element?(view, "#thread-find")
+    refute has_element?(view, "#session-info")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_info"
+  test "Session info moves annex's thread, starts it fresh and says what stays there", %{
+    conn: conn,
+    s: s
+  } do
+    annex_thread!(fn
+      "projects" ->
+        projects = [%{id: s.triage.id, name: "Triage there", domain: "work"}]
+        {200, Jason.encode!(%{projects: projects, current: nil})}
+
+      "attach_project" ->
+        %{}
+
+      "fresh" ->
+        {200, ~s({"outcome":"fresh"})}
+
+      "refresh_models" ->
+        {200, ~s({"on":"Claude, work"})}
+    end)
+
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+
+    row = &%{"value" => &1, "label" => &2, "harness" => &3}
+
+    emit(stream, "thread", %{
+      "slug" => @thread_id,
+      "name" => "Fix the tunnel",
+      "cwd" => "/srv/tunnel",
+      "harness" => "claude",
+      "profile" => "work",
+      "domain" => "work",
+      "record" => %{"id" => @thread_id, "title" => "Fix the tunnel"},
+      "switch" => %{
+        "label" => "Opus",
+        "models" => [],
+        "others" => [row.("codex:work:gpt", "Codex", "codex")],
+        "tiers" => [%{"id" => "fast", "name" => "Fast"}],
+        "tier" => nil
+      }
+    })
+
+    emit(stream, "status", %{"status" => "idle"})
+    view |> element("#composer-fast") |> render_click()
+    assert_receive {:posted_switch, %{"tier" => "fast"}}
+
+    render_click(view, "info")
+    render_async(view)
+    assert has_element?(view, "#session-info-elsewhere", "active watches show on annex")
+    view |> element("#session-info-folder-open") |> render_click()
+    assert render(view) =~ "This folder is on annex, so an editor here cannot open it."
+
+    view |> element("#session-info-project-" <> s.triage.id) |> render_click()
+    assert_receive {:act, "attach_project", %{"id" => id}} when id == s.triage.id
+    view |> element("#session-info-group-new") |> render_click()
+    assert Ontic.ThreadGroups.group_of({:peer, "annex", "thread:" <> @thread_id})
+    view |> element("#session-info-group-leave") |> render_click()
+    refute Ontic.ThreadGroups.group_of({:peer, "annex", "thread:" <> @thread_id})
+
+    view |> element("#harness-select-phone-menu [data-value='codex:work:gpt']") |> render_click()
+    assert_receive {:posted_switch, %{"pick" => "codex:work:gpt"}}
+    view |> element("#refresh-models") |> render_click()
+    render_async(view)
+    assert render(view) =~ "Checking which models Claude, work offers."
+    view |> element("#session-rotate") |> render_click()
+    render_async(view)
+    assert render(view) =~ "Fresh session ready"
     refute has_element?(view, "#session-info")
   end
 

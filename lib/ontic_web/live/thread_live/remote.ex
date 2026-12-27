@@ -68,7 +68,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       memory_receipt: 1,
       thread_find: 1,
       find_keys: 1,
-      find_phone: 1
+      find_phone: 1,
+      project_picker: 1,
+      group_picker: 1,
+      remote_harness_picker: 1
     ]
 
   import OnticWeb.ObjectComponents, only: [home_object: 1]
@@ -524,6 +527,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       side: nil,
       decision: nil,
       memory: nil,
+      # Session info's Project picker, from that machine, and Group picker, from this one.
+      projects: nil,
+      groups: nil,
       error: nil
     }
 
@@ -1126,7 +1132,10 @@ defmodule OnticWeb.ThreadLive.Remote do
         ),
       effort: json["effort"],
       efforts: json["efforts"] || [],
-      default_effort: json["default_effort"]
+      default_effort: json["default_effort"],
+      # None from a machine whose Ontic does not send them yet.
+      tier: json["tier"],
+      tiers: for(%{"id" => id, "name" => name} <- json["tiers"] || [], do: %{id: id, name: name})
     }
   end
 
@@ -1463,6 +1472,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("pick_effort", %{"effort" => level}, socket),
     do: {:noreply, action(socket, :switch, %{"effort" => level})}
 
+  def handle_event("pick_tier", %{"tier" => tier}, socket),
+    do: {:noreply, action(socket, :switch, %{"tier" => tier})}
+
   def handle_event("show_earlier", _params, %{assigns: %{remote: %{cursor: cursor}}} = socket) do
     # A second tap may come after the last page.
     {:noreply, if(is_binary(cursor), do: earlier(socket, @limit), else: socket)}
@@ -1483,8 +1495,54 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("close_inspector", _, socket), do: {:noreply, put(socket, usage: false)}
 
-  def handle_event("info", _params, %{assigns: %{remote: remote}} = socket),
-    do: {:noreply, put(socket, info: not remote.info, usage: false)}
+  def handle_event("info", _params, %{assigns: %{remote: remote}} = socket) do
+    socket = put(socket, info: not remote.info, usage: false)
+
+    {:noreply,
+     cond do
+       remote.info -> socket
+       remote.thread.record && !remote.offline -> socket |> put_groups() |> act("projects")
+       true -> put_groups(socket)
+     end}
+  end
+
+  # This machine's groups hold threads of linked machines too.
+  def handle_event("put_group", %{"id" => id}, socket) do
+    if target = group_target(socket), do: Ontic.ThreadGroups.put_member(id, target)
+    {:noreply, put_groups(socket)}
+  end
+
+  def handle_event("new_group", _params, socket) do
+    name = Ontic.ThreadGroups.Group.fit_name(socket.assigns.remote.thread.name)
+
+    socket =
+      with target when target != nil <- group_target(socket),
+           {:error, _reason} <- Ontic.ThreadGroups.create(name, [target]) do
+        put_flash(socket, :error, "Could not make the group. Try again.")
+      else
+        _made_or_no_target -> socket
+      end
+
+    {:noreply, put_groups(socket)}
+  end
+
+  def handle_event("leave_group", _params, socket) do
+    if target = group_target(socket), do: Ontic.ThreadGroups.remove_member(target)
+    {:noreply, put_groups(socket)}
+  end
+
+  def handle_event("attach_project", %{"id" => id}, socket),
+    do: {:noreply, act(socket, "attach_project", %{"id" => id})}
+
+  def handle_event("rotate_session", _params, socket),
+    do: {:noreply, socket |> put(info: false) |> act("fresh")}
+
+  def handle_event("refresh_models", _params, socket),
+    do: {:noreply, act(socket, "refresh_models")}
+
+  # A button for what stays on that machine says so (ontic.web.threads.req.linked_info).
+  def handle_event("elsewhere", %{"what" => what}, socket),
+    do: {:noreply, put_flash(socket, :info, elsewhere(what, socket.assigns.remote.instance))}
 
   def handle_event("close_info", _params, socket), do: {:noreply, put(socket, info: false)}
 
@@ -1613,6 +1671,29 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event(event, _params, socket) do
     Logger.warning("a linked thread's page has no answer for #{event}")
     {:noreply, put_flash(socket, :info, not_here(socket.assigns.remote.instance))}
+  end
+
+  defp elsewhere("folder", instance),
+    do: "This folder is on #{instance}, so an editor here cannot open it."
+
+  defp elsewhere(_what, instance), do: not_here(instance)
+
+  defp put_groups(socket),
+    do: put(socket, groups: ThreadLive.groups_for(group_target(socket)))
+
+  # The thread's key in that machine's snapshot, which names it in a group here.
+  defp group_target(%{assigns: %{remote: %{instance: instance, slug: slug} = remote}}) do
+    case remote.thread.record do
+      %{id: "" <> id} ->
+        {:peer, instance, "thread:" <> id}
+
+      _none ->
+        agent = Enum.find(Fleet.agents(), &(&1.instance == instance and &1.slug == slug))
+
+        with %{peer_key: "" <> key, kind: kind} when kind != :helper <- agent,
+             do: {:peer, instance, key},
+             else: (_none -> nil)
+    end
   end
 
   defp not_here(instance),
@@ -1817,6 +1898,41 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket |> put(search: nil) |> put_flash(:error, text)}
     end
   end
+
+  def handle_async({:remote, :act, {_key, "projects", _}}, result, socket) do
+    # A machine on an older Ontic shows no picker.
+    picker =
+      with {:ok, {:ok, %{"projects" => projects} = json}} <- result do
+        projects =
+          for p <- projects,
+              do: %{id: p["id"], name: p["name"], domain: atom(p["domain"], [:work, :personal])}
+
+        %{projects: projects, current: json["current"]}
+      else
+        _none -> nil
+      end
+
+    {:noreply, put(socket, projects: picker)}
+  end
+
+  def handle_async({:remote, :act, {_key, "fresh", _}}, {:ok, {:ok, answer}}, socket) do
+    text =
+      if answer["outcome"] == "fresh",
+        do: "Fresh session ready; memory and watches preserved.",
+        else: "No live session running. Your next message starts fresh with memory."
+
+    {:noreply, put_flash(socket, :info, text)}
+  end
+
+  def handle_async({:remote, :act, {_key, "refresh_models", _}}, {:ok, {:ok, answer}}, socket) do
+    text =
+      "Checking which models #{answer["on"]} offers. The model menu updates within a minute."
+
+    {:noreply, put_flash(socket, :info, text)}
+  end
+
+  def handle_async({:remote, :act, {_key, "attach_project", _}}, {:ok, {:ok, _moved}}, socket),
+    do: {:noreply, act(socket, "projects")}
 
   def handle_async({:remote, :act, {_key, "remember", mid}}, {:ok, {:ok, kept}}, socket),
     do: {:noreply, socket |> put(memory: kept) |> push_event("composer:sent", %{message_id: mid})}
@@ -2481,6 +2597,25 @@ defmodule OnticWeb.ThreadLive.Remote do
           {if live?(@remote),
             do: "#{Presence.word(@presence)}.",
             else: "No live session. Your next message starts one."}
+          <.link
+            :if={@remote.session_id}
+            navigate={Fleet.session_path(@remote.instance, @remote.session_id)}
+            id="session-info-record"
+            class="font-semibold underline underline-offset-2"
+          >
+            Open session
+          </.link>
+          <p id="session-info-elsewhere" class="text-graphite">
+            Its usage, MCP servers, skills and active watches show on {@remote.instance}.
+          </p>
+        </dd>
+        <dt :if={@remote.projects} class="text-graphite">Project</dt>
+        <dd :if={@remote.projects} class="min-w-0">
+          <.project_picker projects={@remote.projects} />
+        </dd>
+        <dt :if={@remote.groups} class="text-graphite">Group</dt>
+        <dd :if={@remote.groups} class="min-w-0">
+          <.group_picker groups={@remote.groups} />
         </dd>
       </dl>
       <OnticWeb.Inspector.smart_ring
@@ -2506,9 +2641,39 @@ defmodule OnticWeb.ThreadLive.Remote do
         class="desk:hidden"
       />
       <div
-        :if={@remote.thread[:may_lead] or @remote.thread.record}
+        :if={
+          @remote.thread[:may_lead] or @remote.thread.record != nil or
+            @remote.thread[:switch] != nil or live?(@remote)
+        }
         class="grid gap-2 desk:flex desk:flex-wrap desk:justify-end"
       >
+        <.remote_harness_picker
+          :if={@remote.thread[:switch]}
+          runs={@remote.thread.runs}
+          name={@remote.thread.name}
+          switch={@remote.thread.switch}
+        />
+        <.button
+          :if={@remote.thread[:switch] && @remote.thread.runs[:harness] in [:claude, :codex]}
+          id="refresh-models"
+          type="button"
+          size="sm"
+          intent={:tertiary}
+          phx-click="refresh_models"
+        >
+          <.icon name="hero-arrow-path-micro" class="size-4" /> Refresh models
+        </.button>
+        <.button
+          :if={live?(@remote)}
+          id="session-rotate"
+          type="button"
+          size="sm"
+          intent={:secondary}
+          phx-click="rotate_session"
+          phx-disable-with="Rotating"
+        >
+          Fresh session (keep memory)
+        </.button>
         <.button
           :if={@remote.thread.record && !@remote.thread.record.archived_at}
           id="archive-thread"
