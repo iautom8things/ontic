@@ -106,6 +106,23 @@ defmodule Ontic.MessagesTest do
     Repo.get!(Session, id)
   end
 
+  @tag spec: "ontic.web.threads.req.remember"
+  @tag spec: "ontic.runtime.session.req.agent_message_sender"
+  test "an agent's message that starts with /remember arrives whole with its sender and keeps nothing",
+       %{seeded: s, log: log} do
+    receiver = start_chat(s.pm)
+    sender = seed_caller(s.chief)
+    text = "/remember is in my brief, so I build it."
+
+    assert {:ok, _} = Tools.call(sender, "messages_send", %{"to" => receiver, "text" => text})
+    await_event(receiver, {:turn_done, _})
+
+    assert [%{"text" => arrived}] = prompts(log, receiver)
+    assert arrived =~ text
+    assert arrived =~ s.chief.name
+    refute Repo.get_by(Ontic.Ontology.Fact, value_text: "is in my brief, so I build it.")
+  end
+
   @tag spec: "ontic.tools.agent_messages"
   @tag spec: "ontic.runtime.session.req.agent_message_delivery"
   @tag spec: "ontic.runtime.session.req.agent_message_sender"

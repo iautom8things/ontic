@@ -235,7 +235,7 @@ defmodule OnticWeb.ThreadLive do
     socket
     |> reset_entries()
     |> forget(worker_card: nil, worker_refresh: nil)
-    |> forget(council: nil, council_answers: %{}, decision_receipt: nil)
+    |> forget(council: nil, council_answers: %{}, decision_receipt: nil, memory_receipt: nil)
     |> assign(
       msg_ctx: nil,
       loading_history: nil,
@@ -1179,9 +1179,22 @@ defmodule OnticWeb.ThreadLive do
     harness = if catalog, do: catalog.commands, else: []
     pinned? = Enum.any?(harness, & &1.pinned?)
 
+    # The page takes /remember, so a skill of that name could not be reached.
+    harness = Enum.reject(harness, &(&1.name == "remember"))
+
     options =
       Enum.map(harness, &(&1 |> slash_option(nil, pinned?) |> anywhere(&1))) ++
         Enum.map(Ontic.Commands.ontic_entries(), &slash_option(&1, "Ontic", pinned?))
+
+    remember = %{
+      name: "remember",
+      description: "Keep a rule in memory, or start with decision: or trap:",
+      hint: "sentence",
+      aliases: [],
+      pinned?: false
+    }
+
+    options = options ++ [slash_option(remember, "Ontic", pinned?)]
 
     options =
       if socket.assigns.thread && socket.assigns.thread.project do
@@ -6312,6 +6325,15 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  def handle_event("undo-memory", %{"change" => change}, socket) do
+    with %{change_id: ^change} <- socket.assigns[:memory_receipt],
+         {:ok, _} <- Ontic.Ontology.undo(:owner, change) do
+      {:noreply, assign(socket, memory_receipt: nil)}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "This sentence changed. Review it in Memory.")}
+    end
+  end
+
   def handle_event("msg_ctx_close", _params, socket), do: {:noreply, assign(socket, msg_ctx: nil)}
 
   def handle_event(
@@ -7169,6 +7191,16 @@ defmodule OnticWeb.ThreadLive do
            assign(socket, composer_error: "Remove attachments before saving a decision.")}
         end
 
+      Regex.match?(~r{^/remember(?:\s|$)}, String.trim(typed)) ->
+        said = typed |> String.trim() |> String.replace_prefix("/remember", "")
+
+        if chips == [] and images == [] do
+          {:noreply, remember(socket, mid, said)}
+        else
+          {:noreply,
+           assign(socket, composer_error: "Remove attachments before saving a sentence.")}
+        end
+
       # /btw asks on the side and never reaches the thread's session.
       question = Ontic.Commands.side_chat(typed) ->
         {:noreply, SideChatLive.ask(socket, question, mid)}
@@ -7525,6 +7557,61 @@ defmodule OnticWeb.ThreadLive do
         text
       )
   end
+
+  # The person's own sentence, for the thread's project or for all of them
+  # (ontic.web.threads.req.remember). It never reaches the session.
+  defp remember(socket, mid, said) do
+    %{thread: thread, slug: slug, session_id: session} = socket.assigns
+    {type, text} = Ontic.Memory.parse(said)
+    project = thread && thread.project
+
+    source = %{
+      kind: :manual,
+      title: "Said in chat",
+      excerpt: text,
+      locator:
+        Map.reject(%{"thread" => slug, "message" => mid, "session" => session}, fn {_, v} ->
+          is_nil(v)
+        end)
+    }
+
+    case Ontic.Memory.remember(:owner, %{
+           text: text,
+           type: type,
+           project: project,
+           domain: memory_domain(thread),
+           sources: [source]
+         }) do
+      {:ok, kept} ->
+        socket
+        |> assign(memory_receipt: Map.put(kept, :type, Ontic.Memory.type(kept.fact)))
+        |> assign(composer_error: nil)
+        |> push_event("composer:sent", %{message_id: mid})
+
+      {:error, reason} ->
+        assign(socket, composer_error: not_remembered(reason))
+    end
+  end
+
+  defp memory_domain(%{project: %{domain: domain}}), do: domain
+  defp memory_domain(%{record: %{} = record}), do: Threads.domain(record)
+
+  defp memory_domain(%{agent: agent}) do
+    version = Agents.current_version(agent)
+    Ontic.Domains.domain_of({version.harness, version.profile})
+  end
+
+  defp memory_domain(_none), do: :personal
+
+  defp memory_receipt_words(%{outcome: :merged, type: type}), do: "Known already as a #{type}"
+  defp memory_receipt_words(%{type: type}), do: "Remembered as a #{type}"
+
+  defp not_remembered(text) when is_binary(text), do: text
+
+  defp not_remembered(:invalid_agreement),
+    do: "Not saved. The sentence looks like it holds a secret."
+
+  defp not_remembered(_reason), do: "Not saved. Try again."
 
   defp record_decision(socket, mid, text, mode, ctx \\ %{}) do
     evidence = %{
@@ -10172,6 +10259,7 @@ defmodule OnticWeb.ThreadLive do
       |> Map.put_new(:usage_reveal, 0)
       |> assign_new(:council, fn -> nil end)
       |> assign_new(:decision_receipt, fn -> nil end)
+      |> assign_new(:memory_receipt, fn -> nil end)
 
     ~H"""
     <Layouts.app
@@ -10697,6 +10785,26 @@ defmodule OnticWeb.ThreadLive do
                   </.button>
                 </div>
               </details>
+              <div
+                :if={@memory_receipt}
+                id="memory-receipt"
+                role="status"
+                class="flex min-w-0 items-center gap-2 py-3 text-meta text-graphite"
+              >
+                <p class="min-w-0 flex-1 break-words">
+                  {memory_receipt_words(@memory_receipt)} ·
+                  <span class="text-ink">{@memory_receipt.fact.value}</span>
+                </p>
+                <.button
+                  :if={@memory_receipt.change_id}
+                  id="memory-undo"
+                  intent={:tertiary}
+                  phx-click="undo-memory"
+                  phx-value-change={@memory_receipt.change_id}
+                >
+                  Undo
+                </.button>
+              </div>
               <.reference_sheet />
               <ContextMenu.menu
                 :if={@msg_ctx}

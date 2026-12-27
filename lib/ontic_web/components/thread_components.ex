@@ -9617,7 +9617,7 @@ defmodule OnticWeb.ThreadComponents do
           send() {
             const {attached, sendable} = this.syncButtons()
             const slot = document.getElementById("thread-pending")
-            const command = /^\/(btw|decide)(?:\s|$)/.test(this.input.value.trim())
+            const command = /^\/(btw|decide|remember)(?:\s|$)/.test(this.input.value.trim())
             if (this.sendButton.disabled || !sendable) return
             if (this.offline && (attached || command || !slot)) return
             this.save(true)
@@ -9626,7 +9626,8 @@ defmodule OnticWeb.ThreadComponents do
             const payload = this.payload(text, message_id)
             const isBtw = /^\/btw(?:\s|$)/.test(trimmed)
             const isDecide = /^\/decide(?:\s|$)/.test(trimmed)
-            const localCommand = isBtw || isDecide
+            const isRemember = /^\/remember(?:\s|$)/.test(trimmed)
+            const localCommand = isBtw || isDecide || isRemember
             const coldStart = this.el.dataset.session === "false" && !localCommand
             this.recordHistory(text)
             if (slot) {
@@ -9661,9 +9662,11 @@ defmodule OnticWeb.ThreadComponents do
                   ? "Asking on the side…"
                   : isDecide
                     ? "Saving decision…"
-                    : coldStart
-                      ? "Starting session…"
-                      : ""
+                    : isRemember
+                      ? "Remembering…"
+                      : coldStart
+                        ? "Starting session…"
+                        : ""
                 if (label) {
                   note.textContent = label
                   note.hidden = false

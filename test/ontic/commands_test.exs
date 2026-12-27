@@ -106,6 +106,14 @@ defmodule Ontic.CommandsTest do
 
       assert Commands.route("$bruh now", :claude) == :dollar_text
       assert Commands.route("hello /bruh", :claude) == :prompt
+
+      # The thread page takes these from a person's own field. Elsewhere they are text.
+      for text <- ["/remember is in my brief", "/decide it today"] do
+        assert Commands.route(text, :claude) == :prompt
+        refute Commands.name(text)
+      end
+
+      assert Commands.route("/remembering", :claude) == :slash_text
       assert Commands.route("/usr/bin/env ls", :claude) == :prompt
       assert Commands.route("$500 is the budget", :codex) == :prompt
 

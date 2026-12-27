@@ -167,11 +167,11 @@ defmodule OnticWeb.Components.FactAuthorSheet do
     domain = resolve_domain(project, params["domain"])
 
     cond do
-      title == "" ->
-        {:error, "Enter a topic for this decision."}
-
       text == "" ->
         {:error, "Write what was decided."}
+
+      title == "" ->
+        sentence("decision", text, project, domain)
 
       project != nil ->
         case Ontology.capture_agreement(:owner, project, title, text, %{
@@ -235,6 +235,9 @@ defmodule OnticWeb.Components.FactAuthorSheet do
     link_kind = Enum.find(assigns.link_kinds, &(&1.key == predicate))
 
     cond do
+      subject_id == "" and subject_name == "" and predicate == "note" and raw_value != "" ->
+        sentence("note", raw_value, project, domain)
+
       subject_id == "" and subject_name == "" ->
         {:error, "Choose a subject or enter a subject name."}
 
@@ -273,6 +276,33 @@ defmodule OnticWeb.Components.FactAuthorSheet do
         else
           {:error, reason} -> {:error, error_message(reason)}
         end
+    end
+  end
+
+  # One plain sentence, with nothing else to fill in.
+  defp sentence(type, text, project, domain) do
+    case Ontic.Memory.remember(:owner, %{
+           text: text,
+           type: type,
+           project: project,
+           domain: domain,
+           sources: [manual_source()]
+         }) do
+      {:ok, kept} ->
+        {:ok,
+         %{
+           fact: kept.fact,
+           change_id: kept.change_id,
+           undo_mode: :change,
+           mode: if(type == "decision", do: :decision, else: :fact),
+           outcome: kept.outcome
+         }}
+
+      {:error, text} when is_binary(text) ->
+        {:error, text}
+
+      {:error, reason} ->
+        {:error, error_message(reason)}
     end
   end
 
@@ -492,10 +522,9 @@ defmodule OnticWeb.Components.FactAuthorSheet do
               <.input
                 id="fact-author-subject-name"
                 field={@form[:subject_name]}
-                label="Topic"
+                label="Topic (optional)"
                 placeholder="Release freeze policy"
                 autocomplete="off"
-                required
               />
               <.input
                 id="fact-author-value"
@@ -528,10 +557,9 @@ defmodule OnticWeb.Components.FactAuthorSheet do
                 :if={@params["subject_id"] in [nil, ""]}
                 id="fact-author-subject-name"
                 field={@form[:subject_name]}
-                label="Subject name"
+                label="Subject name (optional for a note)"
                 placeholder="Name of the person, repo, or topic"
                 autocomplete="off"
-                required
               />
 
               <.picker
