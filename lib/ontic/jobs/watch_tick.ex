@@ -15,9 +15,7 @@ defmodule Ontic.Jobs.WatchTick do
        notice to the target's live session only, puts an early job back at
        `next_run_at`, and defers a worker's run 60 seconds while every
        worker slot is busy (`Ontic.Workers.active_count/0` against
-       `Ontic.Workers.cap/0`) and the worker has no live session. A chat's
-       run waits ten minutes at a time while another machine leads its project
-       (`Ontic.Projects.LeadRecord.paused_by/2`).
+       `Ontic.Workers.cap/0`) and the worker has no live session.
     2. Before dispatching a repeat, it commits the recipient and run
        to the next job so a crash cannot free a wake still in the mailbox.
     3. After `Ontic.Watches.Deliver.watch/4`, it records the run and
@@ -48,12 +46,10 @@ defmodule Ontic.Jobs.WatchTick do
   require Logger
 
   alias Ontic.{Repo, Runtime, Watches, Workers}
-  alias Ontic.Projects.LeadRecord
   alias Ontic.Watches.{Deliver, Governance, Watch}
 
   @error_waits [60, 180, 600]
   @worker_wait 60
-  @lead_wait 600
   @drain_wait 30
   # A timer tries every 15 minutes until it is a day late.
   @timer_wait 900
@@ -159,9 +155,6 @@ defmodule Ontic.Jobs.WatchTick do
       slots_full?(watch) ->
         put_off(watch, DateTime.add(now, @worker_wait, :second))
 
-      led_elsewhere?(watch) ->
-        put_off(watch, DateTime.add(now, @lead_wait, :second))
-
       true ->
         case Governance.reserve(watch, now) do
           :ok ->
@@ -178,10 +171,6 @@ defmodule Ontic.Jobs.WatchTick do
     schedule_or_log(watch, at)
     :deferred
   end
-
-  # A running worker finishes, whichever machine leads its project.
-  defp led_elsewhere?(%Watch{target_type: :worker}), do: false
-  defp led_elsewhere?(watch), do: !!LeadRecord.paused_by(watch.project_id, watch.inserted_at)
 
   # Resuming an ended worker takes a slot, so it waits while none is free.
   # A Recovery-idle worker already holds a DB-live slot (Runtime.live?/1 == true)

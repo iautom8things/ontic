@@ -40,7 +40,7 @@ defmodule Ontic.Agents.Presence do
 
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Holds.Hold
-  alias Ontic.Projects.{LeadRecord, Project, Repository}
+  alias Ontic.Projects.{Project, Repository}
   alias Ontic.Repo
   alias Ontic.Sessions.{LastSaid, Session, Turn}
   alias Ontic.Threads.Thread
@@ -243,8 +243,7 @@ defmodule Ontic.Agents.Presence do
   `project` names the project the thread belongs to (a lead's own, a
   project thread's, a worker's), nil with none, read in the same queries, and
   `project_slug` and `repository` its slug and `Ontic.Projects.Repository.of/1` on a chat agent's or a thread's row. `lead?` marks
-  the one chat or thread that leads its project, and `leader` on
-  a lead's row is the machine that leads its project (`LeadRecord.leader/1`).
+  the one chat or thread that leads its project.
   `blank?` says a thread they opened has had no message yet: no title, no
   session, no pin and no worktree, so the lists leave it out
   (ontic.web.threads.req.blank_thread). `repo_project?` (the agent leads a
@@ -398,7 +397,6 @@ defmodule Ontic.Agents.Presence do
       project_slug: project_slug,
       repository: repository,
       lead?: lead?,
-      leader: if(lead?, do: leader(repository)),
       repo_project?: repo?,
       rail_pinned?: pinned?
     })
@@ -407,9 +405,6 @@ defmodule Ontic.Agents.Presence do
     |> with_delegated(Map.get(counts.delegated, key, []))
     |> put_guard(Map.get(Map.get(counts, :guards, %{}), key, 0))
   end
-
-  defp leader({:ok, key}), do: LeadRecord.leader(key)
-  defp leader(_none), do: nil
 
   # A settled thread, or one snoozed until a time still ahead, leaves the
   # lists while nothing needs the owner there: a read-time rule on the threads
@@ -425,7 +420,6 @@ defmodule Ontic.Agents.Presence do
       agent
       |> thread_row(thread, in_threads[thread.id], counts)
       |> Map.merge(%{project: project, project_slug: slug, repository: repository, lead?: lead?})
-      |> Map.merge(if(lead?, do: %{leader: leader(repository)}, else: %{}))
 
     cond do
       Ontic.Threads.tucked?(thread, unseen(row.presence, thread, row.session), now) -> nil

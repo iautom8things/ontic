@@ -10,12 +10,14 @@ defmodule Ontic.Projects.Repository do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Projects.{LeadRecord, Project}
+  alias Ontic.Projects.Project
   alias Ontic.Repo
   alias Ontic.Repos.GitMeta
 
   # The thread rows ask on every change, so what a folder says is kept this long.
   @keep_ms to_timeout(second: 30)
+
+  @key ~r{\A[\w-][\w.-]*(/[\w-][\w.-]*)+\z}
 
   @typedoc "`:none` without a shared repository, `:unknown` when another project stands for it or its folder cannot be read."
   @type t :: {:ok, String.t()} | :none | :unknown
@@ -43,20 +45,9 @@ defmodule Ontic.Projects.Repository do
     end)
   end
 
-  @doc "`project` with the repository it stands for as its `repo_key`."
-  @spec resolve(Project.t()) :: Project.t()
-  def resolve(project) do
-    case of(project) do
-      {:ok, key} -> %{project | repo_key: key}
-      _none -> project
-    end
-  end
-
-  @doc "The open project that stands for the repository `key` here, resolved, or nil."
-  @spec project(String.t()) :: Project.t() | nil
-  def project(key) do
-    with %Project{} = project <- holders([key])[key], do: %{project | repo_key: key}
-  end
+  @doc "Whether `key` names a repository every machine can share, not a folder of this one."
+  @spec shared?(String.t() | nil) :: boolean()
+  def shared?(key), do: is_binary(key) and key =~ @key
 
   defp holders(keys) do
     open =
@@ -79,7 +70,7 @@ defmodule Ontic.Projects.Repository do
 
   defp read(%{repo_key: key, workdir: workdir}) do
     cond do
-      LeadRecord.shared?(key) -> {:ok, key}
+      shared?(key) -> {:ok, key}
       is_binary(workdir) and Path.type(workdir) == :absolute -> origin(workdir)
       true -> :none
     end
@@ -95,7 +86,7 @@ defmodule Ontic.Projects.Repository do
       _old ->
         origin =
           case GitMeta.read(folder) do
-            {:ok, %{repo_key: key}} -> if LeadRecord.shared?(key), do: {:folder, key}, else: :none
+            {:ok, %{repo_key: key}} -> if shared?(key), do: {:folder, key}, else: :none
             :ignored -> :none
             {:error, _reason} -> :unknown
           end

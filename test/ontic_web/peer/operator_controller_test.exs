@@ -13,7 +13,6 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Projects
-  alias Ontic.Projects.LeadRecord
   alias Ontic.Updates.Machine
   alias OnticWeb.Peer.{OperatorController, ReadController}
 
@@ -301,21 +300,8 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
     setup do
       serves!(["work", "personal"])
 
-      root = Ontic.TestTmp.dir!("operator-lead")
-      hub = Path.join(root, "hub.git")
-      {_, 0} = System.cmd("git", ["init", "--quiet", "--bare", hub])
-      paths = Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, Path.join(root, "state"))
-      Ontic.TestEnv.put(Ontic.Paths, paths)
-      Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
-      Ontic.TestEnv.put(:host_file, %{lead_records: hub})
-
-      repo = "owner/ash-#{System.unique_integer([:positive])}"
-      folder = Path.join(root, "ash")
-      {_, 0} = System.cmd("git", ["init", "--quiet", folder])
-      origin = "https://github.com/" <> repo
-      {_, 0} = System.cmd("git", ["-C", folder, "remote", "add", "origin", origin])
-      {:ok, project} = Projects.create(:owner, %{name: "Ash", domain: :work, workdir: folder})
-      %{hub: hub, repo: repo, project: project}
+      {:ok, project} = Projects.create(:owner, %{name: "Ash", domain: :work})
+      %{project: project}
     end
 
     defp serves!(domains) do
@@ -329,27 +315,16 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
       File.write!(Ontic.Instances.peers_path(), Jason.encode!([entry]))
     end
 
-    defp take(body, key \\ "operator-key") do
-      conn = send_decision(key, "/peer/v1/operator/lead", body)
-      {conn.status, Jason.decode!(conn.resp_body)}
-    end
+    @tag spec: "ontic.attention.remote_approvals"
+    test "an older Ontic that asks this machine to take a lead is told it cannot", ctx do
+      refute Map.has_key?(ReadController.build_snapshot()["capabilities"], "lead_moves")
 
-    @tag spec: "ontic.agents.lead_move_there"
-    test "the owner's key moves the lead here, once per move they saw", ctx do
-      assert {403, _} = take(%{repo: ctx.repo}, "work-key")
-      assert {422, _} = take(%{})
-      assert {422, %{"error" => "It has no project" <> _}} = take(%{repo: "owner/unknown"})
-      assert LeadRecord.place(ctx.project) == :none
-
-      assert {200, _} = take(%{repo: ctx.repo, seen: nil})
-      assert {:here, %{move: move}} = LeadRecord.place(ctx.project)
-      assert Projects.get(ctx.project.id, as: :owner).lead_agent_id
-
-      assert {409, %{"error" => "The lead moved since" <> _}} = take(%{repo: ctx.repo, seen: nil})
-      assert {:here, %{move: ^move}} = LeadRecord.place(ctx.project)
-
-      File.rename!(ctx.hub, ctx.hub <> ".away")
-      assert {409, %{"error" => "It cannot reach" <> _}} = take(%{repo: ctx.repo, seen: move})
+      # It reads a 404 with no "error" as a machine that has no such route.
+      body = %{repo: "owner/ash", seen: nil}
+      conn = send_decision("operator-key", "/peer/v1/operator/lead", body)
+      assert conn.status == 404
+      assert Jason.decode!(conn.resp_body) == %{"errors" => %{"detail" => "Not Found"}}
+      assert Projects.get(ctx.project.id, as: :owner).lead_agent_id == nil
     end
 
     @tag spec: "ontic.agents.lead_chat"
@@ -366,34 +341,17 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
       serves!(["personal"])
       assert lead.(thread.id) == 403
       serves!(["work", "personal"])
-      assert LeadRecord.place(ctx.project) == :none
+      assert Projects.get(ctx.project.id, as: :owner).lead_thread_id == nil
 
       assert lead.(thread.id) == 200
-      assert {:here, _record} = LeadRecord.place(ctx.project)
       project = Projects.get(ctx.project.id, as: :owner)
       assert %{target: {:thread, id}} = Projects.Lead.chat(project)
       assert id == thread.id
 
       rows = ReadController.build_snapshot()["agents"]
 
-      assert [%{"slug" => ^id, "leads" => true}] =
+      assert [%{"slug" => ^id}] =
                for(r <- rows, r["lead"] && r["project_slug"] == project.slug, do: r)
-    end
-
-    @tag spec: "ontic.agents.lead_move_there"
-    test "a key that does not serve the project's domain learns nothing of it", ctx do
-      serves!(["personal"])
-      assert {422, %{"error" => "It has no project" <> _}} = take(%{repo: ctx.repo})
-      assert LeadRecord.place(ctx.project) == :none
-    end
-
-    @tag spec: "ontic.agents.lead_move_there"
-    test "the snapshot says whether this machine can take a lead", ctx do
-      can = fn -> ReadController.build_snapshot()["capabilities"]["lead_moves"] end
-      assert can.()
-      Ontic.TestEnv.put(:host_file, %{})
-      refute can.()
-      assert {409, %{"error" => "It has no lead records."}} = take(%{repo: ctx.repo})
     end
   end
 

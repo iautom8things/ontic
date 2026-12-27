@@ -10,11 +10,12 @@ defmodule Ontic.Projects.LeadTest do
   import Ecto.Query, only: [from: 2]
   import Ontic.ToolsHelpers, only: [put_env: 2]
 
-  alias Ontic.{Agents, Domains, HostCatalog, Projects}
+  alias Ontic.{Agents, Domains, HostCatalog, Projects, ToolsHelpers}
   alias Ontic.Agents.Agent
   alias Ontic.Pending.Item
   alias Ontic.Projects.{Lead, Project}
   alias Ontic.Repos.Catalog
+  alias Ontic.Runtime.Inbox
 
   setup do
     on_exit(&Catalog.reset!/0)
@@ -180,5 +181,55 @@ defmodule Ontic.Projects.LeadTest do
 
     assert {:error, {:unknown_placeholders, [""]}} =
              Lead.render_charter("Blank {{}} placeholder.", project)
+  end
+
+  # As a project is that was set up by hand: its lead agent is the plain chat agent, and the
+  # owner leads it from one thread.
+  @tag spec: "ontic.agents.lead_chat"
+  test "the thread the owner leads from leads with its conversation, and nothing starts" do
+    plain = Agents.get("plain")
+    {:ok, project} = Projects.update(:owner, project!(:personal), %{lead_agent_id: plain.id})
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Elm lead"})
+    {:ok, other} = Ontic.Threads.create(project, %{title: "A job"})
+    session = ToolsHelpers.session!(plain, %{thread_id: thread.id, project_id: project.id})
+    count = Repo.aggregate(Ontic.Sessions.Session, :count)
+
+    # The plain agent has no chat of its own.
+    assert Lead.chat(project) == nil
+    assert :ok = Lead.lead_with(thread)
+    project = Projects.get(project.id, as: :owner)
+    assert %{name: "Elm lead", target: {:thread, id}} = Lead.chat(project)
+    assert id == thread.id
+    assert Inbox.waiting(session.id) == []
+    assert Repo.aggregate(Ontic.Sessions.Session, :count) == count
+
+    rows = Agents.Presence.threads([plain])
+    assert %{lead?: true} = Enum.find(rows, &(&1.slug == thread.id))
+    assert %{lead?: false} = Enum.find(rows, &(&1.slug == other.id))
+
+    # An archived thread leads nothing, and another lead agent starts over.
+    {:ok, _} = Ontic.Threads.archive(thread)
+    assert Lead.chat(project) == nil
+    {:ok, agent} = Lead.ensure(:owner, project!(:personal))
+    {:ok, _} = Projects.update(:owner, project, %{lead_agent_id: agent.id})
+    assert Projects.get(project.id, as: :owner).lead_thread_id == nil
+  end
+
+  @tag spec: "ontic.agents.lead_chat"
+  test "a PM's own chat steps aside for a thread" do
+    project = project!(:personal)
+    {:ok, lead} = Lead.ensure(:owner, project)
+    session = ToolsHelpers.session!(lead)
+    project = Projects.get(project.id, as: :owner)
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Planning"})
+    ToolsHelpers.session!(lead, %{thread_id: thread.id, project_id: project.id})
+
+    assert :ok = Lead.lead_with(thread)
+    assert [%{text: text}] = Inbox.waiting(session.id)
+    assert text =~ ~s(is led in the thread "Planning" from now on)
+
+    rows = Agents.Presence.threads([lead])
+    assert [%{thread_id: id}] = Enum.filter(rows, & &1[:lead?])
+    assert id == thread.id
   end
 end

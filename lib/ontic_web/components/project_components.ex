@@ -394,10 +394,6 @@ defmodule OnticWeb.ProjectComponents do
     default: nil,
     doc: "the conversation that leads here, `Ontic.Projects.Lead.chat/2`"
 
-  attr :lead_there, :map,
-    default: nil,
-    doc: "the lead on another machine, when that one leads: `%{machine:, name:, link:}`"
-
   attr :new_thread, :map, default: nil, doc: "the open New thread popover's pairs, or nil"
   attr :crumbs, :list, required: true
   attr :upload_ref, :string, required: true
@@ -550,12 +546,6 @@ defmodule OnticWeb.ProjectComponents do
             class="mt-1.5 max-w-(--o-measure) wrap-anywhere text-body-sm text-graphite"
           >
             {about(@project)}{cond do
-              @lead_there && @lead_there.name ->
-                ", led by #{@lead_there.name} on #{@lead_there.machine}."
-
-              @lead_there ->
-                ", led on #{@lead_there.machine}."
-
               @chat ->
                 ", led by #{@chat.name}."
 
@@ -598,19 +588,8 @@ defmodule OnticWeb.ProjectComponents do
             </.button>
             <.new_thread_sheet :if={@new_thread} project={@project} lead={@lead} picker={@new_thread} />
           </div>
-          <%!-- One lead: while another machine leads, its chat takes this place. --%>
           <.button
-            :if={@lead_there && @lead_there.link}
-            intent={:primary}
-            id="chat-lead"
-            class="max-w-full whitespace-normal! wrap-anywhere max-desk:min-w-0 max-desk:flex-1"
-            {@lead_there.link}
-          >
-            <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
-            Chat with {@lead_there.name || "the lead"} on {@lead_there.machine}
-          </.button>
-          <.button
-            :if={@chat && !@lead_there}
+            :if={@chat}
             intent={:primary}
             id="chat-lead"
             navigate={"/chat/" <> @chat.slug}
@@ -620,7 +599,7 @@ defmodule OnticWeb.ProjectComponents do
             Chat with {@chat.name}
           </.button>
           <.form
-            :if={!@lead and !@lead_there and @project.repo_key}
+            :if={!@lead and @project.repo_key}
             for={%{}}
             id="start-pm-form"
             phx-submit="start-pm"
@@ -811,147 +790,43 @@ defmodule OnticWeb.ProjectComponents do
   end
 
   @doc """
-  Which machine leads the project (`Ontic.Projects.LeadRecord`), and Move lead here.
-  A host with no lead records draws nothing.
+  The leads that linked machines have for the project, each with a button to its chat, and
+  which thread to pick when none leads here yet.
   """
-  attr :place, :any, required: true, doc: "from LeadRecord.place/1"
-
   attr :others, :list,
     default: [],
     doc: "the leads linked machines have for it, `Ontic.Fleet.Remote.of_project/2`"
-
-  attr :repo?, :boolean, default: true, doc: "false for a project with no shared repository"
-  attr :targets, :list, default: [], doc: "from `Ontic.Fleet.Remote.lead_targets/2`"
-  attr :error, :string, default: nil
-  attr :moving, :string, default: nil, doc: "the machine a move is on its way to, or \"here\""
 
   attr :pick?, :boolean,
     default: false,
     doc: "whether no conversation leads here yet: the plain chat agent has none of its own"
 
   def lead_place(assigns) do
-    leader =
-      case assigns.place do
-        {_where, record} -> record.machine
-        _none -> nil
-      end
-
-    {[leading], targets} =
-      case Enum.split_with(assigns.targets, &(&1.name == leader)) do
-        {[], targets} -> {[nil], targets}
-        found -> found
-      end
-
-    here? = assigns.place == :none or match?({:elsewhere, _}, assigns.place)
-
-    assigns =
-      assign(assigns,
-        leading: leading,
-        targets: if(assigns.place == :off, do: [], else: targets),
-        here?: here?,
-        moves?: here? or (assigns.place != :off and Enum.any?(targets, &(&1.state == :ready)))
-      )
-
     ~H"""
     <section
-      :if={@place != :off or @others != [] or @pick?}
+      :if={@others != [] or @pick?}
       id="lead-place"
       class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm text-ink-2"
     >
       <div class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
-        <%= case @place do %>
-          <% :off -> %>
-            <p :if={@others != []}>
-              <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
-              {if @repo?,
-                do: "To choose the one that leads, set up lead records on each machine.",
-                else: "Only a project with a shared repository can name the one that leads."}
-            </p>
-          <% :none -> %>
-            <p>
-              No machine is set as this project's lead yet. {if @others == [],
-                do: "Another machine may have one too.",
-                else: "#{machines(@others)} one too."}
-            </p>
-          <% {:here, record} -> %>
-            <p>
-              Led on {record.machine}, this machine, since {Ontic.Stamp.stamp(record.at)}.
-              <span :if={record.from not in [nil, record.machine] and record.handovers == %{}}>
-                The handover from {record.from} is missing so far.
-              </span>
-            </p>
-          <% {:elsewhere, record} -> %>
-            <p>
-              <b class="font-semibold text-ink">Led on {record.machine}.</b>
-              You can still start work here. The lead on {record.machine} does not know about it.
-            </p>
-        <% end %>
-        <p :if={@pick? && not match?({:elsewhere, _}, @place)} id="lead-pick">
+        <p :if={@others != []}>
+          <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
+        </p>
+        <p :if={@pick?} id="lead-pick">
           No thread leads it here yet. Open the one that should, then More, and pick Make this the project's lead.
-        </p>
-        <%!-- What a move does, and why a machine cannot take the lead now. --%>
-        <p :if={@moves?} id="lead-move-does" class="mt-1 text-meta text-graphite">
-          A move tells the new lead to start from the ticket board, and the old one to stop planning and write it a handover.
-          <span :if={@here? && @leading && @leading.state == :offline}>
-            {@leading.name} is offline, so its handover comes once it is back.
-          </span>
-        </p>
-        <p
-          :for={target <- @targets}
-          :if={target.state != :ready}
-          id={"lead-target-" <> target.name}
-          class="mt-1 text-meta text-graphite"
-        >
-          {cannot_move(target)}
-        </p>
-        <p :if={@error} id="lead-place-error" role="status" class="font-semibold text-ink">
-          {@error}
         </p>
       </div>
       <.button
-        :for={lead <- if(@place in [:off, :none], do: @others, else: [])}
+        :for={lead <- @others}
         id={"lead-chat-" <> lead.key}
         size="sm"
         navigate={lead.path}
       >
         Open chat on {lead.instance}
       </.button>
-      <.button
-        :if={@here?}
-        id="move-lead"
-        type="button"
-        size="sm"
-        phx-click="move-lead"
-        disabled={@moving != nil}
-      >
-        {if @moving == "here", do: "Moving", else: "Move lead here"}
-      </.button>
-      <.button
-        :for={target <- @targets}
-        :if={target.state == :ready}
-        id={"move-lead-" <> target.name}
-        type="button"
-        size="sm"
-        phx-click="move-lead"
-        phx-value-to={target.name}
-        disabled={@moving != nil}
-      >
-        {if @moving == target.name, do: "Moving", else: "Move lead to #{target.name}"}
-      </.button>
     </section>
     """
   end
-
-  defp cannot_move(%{state: :offline} = target) do
-    heard = if target.heard_at, do: ", last heard #{Ontic.Stamp.stamp(target.heard_at)}"
-    "#{target.name} is offline#{heard}. The lead can move there once it is back."
-  end
-
-  defp cannot_move(%{state: :old} = target),
-    do: "#{target.name} needs a newer Ontic before the lead can move there."
-
-  defp cannot_move(%{state: :off} = target),
-    do: "#{target.name} has no lead records yet, so the lead cannot move there."
 
   defp machines([lead]), do: lead.instance <> " has"
 

@@ -336,7 +336,6 @@ defmodule OnticWeb.ShellComponents do
         <%!-- Another machine's row says which on a line of its own, so the name
              keeps its width. --%>
         <.machine_line :if={@instance} id={@id} row={@row} instance={@instance} />
-        <.leader_line row={@row} />
         <.said_line :if={@instance} row={@row} />
         <%!-- The time stands before what was said, so the name has the row. --%>
         <span
@@ -437,7 +436,6 @@ defmodule OnticWeb.ShellComponents do
           bare={@working?}
           class={["text-meta", is_nil(@row.sub) && "min-h-(--o-lh-meta)"]}
         />
-        <.leader_line row={@row} />
         <.said_line row={@row} />
       </span>
       <span :if={@row[:run_free?]} class={["flex shrink-0 items-center", @tight]} data-run-free>
@@ -559,24 +557,6 @@ defmodule OnticWeb.ShellComponents do
     <.lamp kind="quiet" variant={:text} class="min-w-0" data-offline>
       {if @at, do: "Last heard " <> Ontic.Stamp.stamp(@at), else: "Offline"}
     </.lamp>
-    """
-  end
-
-  attr :row, :map, required: true
-
-  @doc """
-  Which machine leads the project, on its lead's row: "Leads this project", or
-  "Led on buildbox" on every other machine's lead (ontic.web.shell.req.lead_mark).
-  """
-  def leader_line(assigns) do
-    ~H"""
-    <span
-      :if={@row[:leader]}
-      class="min-w-0 truncate text-caption leading-caption font-semibold text-ink-2"
-      data-leader
-    >
-      {if @row.leader == :here, do: "Leads this project", else: "Led on " <> @row.leader}
-    </span>
     """
   end
 

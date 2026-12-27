@@ -42,6 +42,8 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Updates.Updater
 
   @decide_ms to_timeout(second: 5)
+  # The conversation that led before is told first, which can start its session.
+  @lead_ms to_timeout(second: 90)
   @worker_operate_ms to_timeout(second: 35)
   # A machine searches its messages for up to 4 seconds.
   @messages_ms to_timeout(second: 6)
@@ -516,7 +518,6 @@ defmodule Ontic.Fleet.Remote do
         created_at: time(agent["created_at"]),
         since: if(presence == :working, do: time(agent["since"])),
         said: present(agent["said"]),
-        leader: if(agent["leads"] == true, do: :here, else: present(agent["led_on"])),
         open: open?(agent, slug, presence, worker),
         pinned: agent["pinned"] == true,
         project: present(agent["project_name"]),
@@ -554,48 +555,6 @@ defmodule Ontic.Fleet.Remote do
       leads: Enum.filter(rows, & &1.lead?),
       threads: Enum.filter(rows, &(&1.open and match?("thread:" <> _, &1.peer_key)))
     }
-  end
-
-  @doc """
-  The linked machines the lead of a `domain` project could move to (ontic.agents.lead_move_there),
-  each `%{name:, state:, heard_at:}`: `:ready`, `:offline`, `:old` on a build that cannot take
-  it, or `:off` without lead records.
-  """
-  @spec lead_targets(atom(), [map()]) :: [map()]
-  def lead_targets(domain, peers \\ Store.list()) do
-    for %{enabled: true} = peer <- peers, domain in peer.allowed_domains do
-      state =
-        case peer[:snapshot] do
-          _any when peer.status != :online -> :offline
-          %{"capabilities" => %{"lead_moves" => true}} -> :ready
-          %{"capabilities" => %{"lead_moves" => false}} -> :off
-          _older -> :old
-        end
-
-      %{name: peer.name, state: state, heard_at: heard_at(peer)}
-    end
-  end
-
-  # A move reads and pushes the record there, each up to 20 seconds, twice at most.
-  @lead_ms to_timeout(second: 90)
-
-  @doc """
-  Moves the lead of the project of `repo_key` to the peer `instance`, as `POST
-  /peer/v1/operator/lead`, never retried. `seen` is the move the owner saw. Errors read as
-  `decide_approval/3` gives them.
-  """
-  @spec move_lead(String.t(), String.t(), String.t() | nil) :: :ok | {:error, term()}
-  def move_lead(instance, repo_key, seen) do
-    with {:ok, req} <- Peer.rpc(instance),
-         {:ok, _answer} <-
-           req
-           |> Req.post(
-             url: "/peer/v1/operator/lead",
-             json: %{repo: repo_key, seen: seen},
-             receive_timeout: @lead_ms
-           )
-           |> answer(),
-         do: :ok
   end
 
   # An older Ontic does not say it, and there only an agent's own chat leads.

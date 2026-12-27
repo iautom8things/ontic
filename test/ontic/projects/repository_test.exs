@@ -6,7 +6,7 @@ defmodule Ontic.Projects.RepositoryTest do
 
   alias Ontic.{Projects, Threads}
   alias Ontic.Fleet.Remote
-  alias Ontic.Projects.{Lead, LeadRecord, Repository}
+  alias Ontic.Projects.{Lead, Repository}
   alias OnticWeb.Peer.ReadController
 
   setup do
@@ -86,13 +86,10 @@ defmodule Ontic.Projects.RepositoryTest do
     second = project!(%{name: "Second #{u}", workdir: b})
     assert Repository.of(first) == {:ok, key}
     assert Repository.of(second) == :unknown
-    assert %{id: id, repo_key: ^key} = Repository.project(key)
-    assert id == first.id
 
     tracked = project!(%{name: "Tracked #{u}", repo_key: key})
     assert Repository.of(tracked) == {:ok, key}
     assert Repository.of(first) == :unknown
-    assert Repository.project(key).id == tracked.id
   end
 
   @tag spec: "ontic.agents.project_repository"
@@ -114,23 +111,11 @@ defmodule Ontic.Projects.RepositoryTest do
     assert Remote.of_project(with_repo, [peer]) == %{leads: [], threads: []}
   end
 
-  @tag spec: ["ontic.agents.project_repository", "ontic.agents.lead_record"]
-  test "a project with only a folder can be led, and its lead's row says so", %{root: root, u: u} do
-    hub = Path.join(root, "hub.git")
-    {_, 0} = System.cmd("git", ["init", "--quiet", "--bare", hub])
-    paths = Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, Path.join(root, "state"))
-    Ontic.TestEnv.put(Ontic.Paths, paths)
-    Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
-    Ontic.TestEnv.put(:host_file, %{lead_records: hub})
-
-    folder = checkout(root, "ash", "https://github.com/owner/ash-#{u}")
-    project = project!(%{name: "Ash #{u}", workdir: folder})
-    assert LeadRecord.place(project) == :none
-    assert :ok = LeadRecord.move(project, nil, nil)
-    assert {:here, _record} = LeadRecord.place(project)
-    assert LeadRecord.sync() == :ok
-
-    lead = Ontic.Agents.get(project.lead_agent_id)
-    assert [%{leader: :here}] = Ontic.Agents.Presence.threads([lead])
+  @tag spec: "ontic.agents.project_repository"
+  test "a folder of this machine is no repository that machines share" do
+    refute Repository.shared?(nil)
+    refute Repository.shared?("/srv/elm")
+    assert Repository.shared?("owner/elm")
+    assert Repository.of(%Projects.Project{id: "x", repo_key: "/srv/elm"}) == :none
   end
 end

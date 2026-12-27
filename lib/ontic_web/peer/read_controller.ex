@@ -45,7 +45,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.HostLoad
-  alias Ontic.Projects.{LeadRecord, Project}
+  alias Ontic.Projects.Project
   alias Ontic.Search.Transcripts
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
@@ -184,7 +184,6 @@ defmodule OnticWeb.Peer.ReadController do
         "backfill_tail" => true,
         "home_actions" => true,
         "thread_pictures" => true,
-        "lead_moves" => LeadRecord.on?(),
         "pr_watches" => true,
         "flows" => true
       }
@@ -352,8 +351,6 @@ defmodule OnticWeb.Peer.ReadController do
       "since" => agent.since,
       "said" => agent.said,
       "lead" => agent[:lead?] == true,
-      "leads" => agent[:leader] == :here,
-      "led_on" => if(is_binary(agent[:leader]), do: agent.leader),
       "repo" =>
         if(served? and match?({:ok, _key}, agent.repository), do: elem(agent.repository, 1)),
       "no_repo" => served? and agent.repository == :none,
