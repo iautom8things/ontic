@@ -1600,7 +1600,7 @@ defmodule OnticWeb.ThreadLive.Home do
   defp tap(event, %{"row" => id} = params, socket) do
     case Attention.row(socket.assigns.attention, id) do
       %Row{} = row -> act(event, row, params, socket)
-      nil -> put_flash(socket, :info, "Already settled. Nothing changed.")
+      nil -> put_flash(socket, :error, "Already settled. Nothing changed.")
     end
   end
 
@@ -1651,7 +1651,7 @@ defmodule OnticWeb.ThreadLive.Home do
         |> toast(batch_thumbs_text(n, confirmed), change_id)
 
       {:error, reason} ->
-        socket |> settled() |> put_flash(:info, message(reason))
+        socket |> settled() |> put_flash(:error, message(reason))
     end
   end
 
@@ -1670,7 +1670,7 @@ defmodule OnticWeb.ThreadLive.Home do
         |> put_flash(:info, batch_ack_text(n))
 
       {:error, reason} ->
-        socket |> settled() |> put_flash(:info, message(reason))
+        socket |> settled() |> put_flash(:error, message(reason))
     end
   end
 
@@ -1685,7 +1685,7 @@ defmodule OnticWeb.ThreadLive.Home do
         |> toast(batch_stale_text(n), change_id)
 
       {:error, reason} ->
-        socket |> settled() |> put_flash(:info, message(reason))
+        socket |> settled() |> put_flash(:error, message(reason))
     end
   end
 
@@ -1757,7 +1757,7 @@ defmodule OnticWeb.ThreadLive.Home do
         |> toast(thumbs_text(row.kind, n), change_id)
 
       {:error, reason} ->
-        socket |> settled() |> put_flash(:info, message(reason))
+        socket |> settled() |> put_flash(:error, message(reason))
     end
   end
 
@@ -1769,7 +1769,7 @@ defmodule OnticWeb.ThreadLive.Home do
         |> toast("Confirmed #{n} #{if n == 1, do: "fact", else: "facts"}.", change_id)
 
       {:error, reason} ->
-        socket |> settled() |> put_flash(:info, message(reason))
+        socket |> settled() |> put_flash(:error, message(reason))
     end
   end
 
@@ -1906,7 +1906,7 @@ defmodule OnticWeb.ThreadLive.Home do
         socket |> settled() |> put_flash(:info, ObjectComponents.approval_done(params))
 
       {:error, :decided} ->
-        socket |> settled() |> put_flash(:info, "Already decided elsewhere. Nothing changed.")
+        socket |> settled() |> put_flash(:error, "Already decided elsewhere. Nothing changed.")
 
       {:error, reason} ->
         put_flash(socket, :error, ObjectComponents.approval_failed(reason))
@@ -1979,7 +1979,7 @@ defmodule OnticWeb.ThreadLive.Home do
         socket |> settled() |> put_flash(:info, "Stopped watching pull request.")
 
       {:error, :not_found} ->
-        socket |> settled() |> put_flash(:info, "That pull request watch was already stopped.")
+        socket |> settled() |> put_flash(:error, "That pull request watch was already stopped.")
 
       {:error, reason} ->
         put_flash(socket, :error, message(reason))
@@ -2009,9 +2009,9 @@ defmodule OnticWeb.ThreadLive.Home do
          {:ok, _run} <- CommandRoutines.run_now(routine, :owner) do
       socket |> settled() |> put_flash(:info, started_text(data.agent))
     else
-      {:error, {:running, _run}} -> put_flash(socket, :info, "It is running now.")
+      {:error, {:running, _run}} -> put_flash(socket, :error, "It is running now.")
       {:error, reason} -> put_flash(socket, :error, message(reason))
-      _deleted -> socket |> settled() |> put_flash(:info, "Already settled. Nothing changed.")
+      _deleted -> socket |> settled() |> put_flash(:error, "Already settled. Nothing changed.")
     end
   end
 
@@ -2186,7 +2186,7 @@ defmodule OnticWeb.ThreadLive.Home do
       {:ok, "already"} ->
         socket
         |> decision_state(id, :settled)
-        |> put_flash(:info, "Already settled on #{instance}. Nothing changed.")
+        |> put_flash(:error, "Already settled on #{instance}. Nothing changed.")
 
       {:ok, _decided} ->
         socket
@@ -2208,7 +2208,7 @@ defmodule OnticWeb.ThreadLive.Home do
       {:error, reason} when reason in [:gone, :not_found] ->
         socket
         |> decision_state(id, :settled)
-        |> put_flash(:info, "Already settled on #{instance}. Nothing changed.")
+        |> put_flash(:error, "Already settled on #{instance}. Nothing changed.")
 
       {:error, reason} ->
         decision_state(socket, id, remote_refusal(reason, decision, instance))

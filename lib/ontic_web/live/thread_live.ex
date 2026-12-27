@@ -522,7 +522,7 @@ defmodule OnticWeb.ThreadLive do
       row == nil ->
         socket
         |> assign(turn_target: nil)
-        |> put_flash(:info, "That turn is not in this thread's history.")
+        |> put_flash(:error, "That turn is not in this thread's history.")
 
       row.session_id not in chain ->
         socket
@@ -547,7 +547,7 @@ defmodule OnticWeb.ThreadLive do
           nil ->
             socket
             |> assign(turn_target: nil)
-            |> put_flash(:info, "That turn is not in this thread's history.")
+            |> put_flash(:error, "That turn is not in this thread's history.")
 
           id ->
             socket
@@ -4568,7 +4568,7 @@ defmodule OnticWeb.ThreadLive do
           )
 
         count == 0 ->
-          put_flash(socket, :info, "They had all finished.")
+          put_flash(socket, :error, "They had all finished.")
 
         true ->
           put_flash(socket, :info, "Stopped #{ThreadTrustComponents.agents(count)}.")
@@ -5433,7 +5433,7 @@ defmodule OnticWeb.ThreadLive do
          |> push_event("composer:restore", %{thread: slug, text: text})}
 
       _ ->
-        {:noreply, put_flash(socket, :info, "That message is no longer queued.")}
+        {:noreply, put_flash(socket, :error, "That message is no longer queued.")}
     end
   end
 
@@ -5455,7 +5455,7 @@ defmodule OnticWeb.ThreadLive do
             {:noreply, socket}
 
           _ ->
-            {:noreply, put_flash(socket, :info, "This session has already ended.")}
+            {:noreply, put_flash(socket, :error, "This session has already ended.")}
         end
 
       _ ->
@@ -5497,7 +5497,7 @@ defmodule OnticWeb.ThreadLive do
          socket
          |> assign(info_open: false)
          |> put_flash(
-           :info,
+           :error,
            "No live session running. Your next message starts fresh with memory."
          )}
     end
@@ -5714,7 +5714,7 @@ defmodule OnticWeb.ThreadLive do
 
       {:error, {:already_finished, _status}} ->
         {:noreply,
-         socket |> reload_thread_flows() |> put_flash(:info, "That flow already finished.")}
+         socket |> reload_thread_flows() |> put_flash(:error, "That flow already finished.")}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not cancel that flow.")}
@@ -5797,7 +5797,7 @@ defmodule OnticWeb.ThreadLive do
         {:noreply,
          socket
          |> load_thread_trust()
-         |> put_flash(:info, "That pull request watch was already stopped.")}
+         |> put_flash(:error, "That pull request watch was already stopped.")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Could not stop watching: #{inspect(reason)}")}
@@ -5835,7 +5835,7 @@ defmodule OnticWeb.ThreadLive do
          |> sync_inline_hold(Holds.get(id))
          |> load_thread_trust()
          |> refresh_worker_starts()
-         |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not save that decision. Try again.")}
@@ -5858,7 +5858,7 @@ defmodule OnticWeb.ThreadLive do
          |> sync_inline_hold(Holds.get(id))
          |> load_thread_trust()
          |> refresh_worker_starts()
-         |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, :not_live} ->
         {:noreply,
@@ -5888,7 +5888,7 @@ defmodule OnticWeb.ThreadLive do
          |> sync_inline_hold(Holds.get(id))
          |> load_thread_trust()
          |> refresh_worker_starts()
-         |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, :not_live} ->
         {:noreply,
@@ -5923,7 +5923,7 @@ defmodule OnticWeb.ThreadLive do
          |> sync_inline_hold(Holds.get(id))
          |> load_thread_trust()
          |> refresh_worker_starts()
-         |> put_flash(:info, "Already decided elsewhere. Nothing changed.")}
+         |> put_flash(:error, "Already decided elsewhere. Nothing changed.")}
 
       {:error, :not_live} ->
         {:noreply,
@@ -6281,7 +6281,7 @@ defmodule OnticWeb.ThreadLive do
     {:noreply,
      put_flash(
        socket,
-       :info,
+       :error,
        "Checking which models #{Thread.pair_label(harness, profile)} offers. The model menu updates within a minute."
      )}
   end
@@ -6918,7 +6918,7 @@ defmodule OnticWeb.ThreadLive do
          socket
          |> put_hold(Holds.get(id))
          |> put_flash(
-           :info,
+           :error,
            "Already decided elsewhere, or the turn ended first. Nothing changed."
          )}
 
@@ -7137,7 +7137,7 @@ defmodule OnticWeb.ThreadLive do
   defp send_now(socket, params) do
     case Act.run(socket.assigns.thread, "send_now", params) do
       {:ok, _sent} -> socket
-      {:error, why} -> put_flash(socket, :info, why)
+      {:error, why} -> put_flash(socket, :error, why)
     end
   end
 
