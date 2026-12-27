@@ -177,6 +177,49 @@ defmodule OnticWeb.RailContextMenuTest do
     refute Enum.find(Presence.threads(Agents.list()), &(&1.slug == older.id)).pinned?
   end
 
+  @tag spec: ["ontic.web.shell.req.thread_pins", "ontic.web.shell.req.rail_menu"]
+  test "an agent's own chat pins and unpins from its menu", %{conn: conn, s: s} do
+    row = "thread-row-" <> s.pm.slug
+    view = page(conn, "/projects")
+
+    # The chief of staff's chat is one like any other.
+    open_menu(view, "thread-row-chief-of-staff")
+    view |> element("#rail-ctx-pin") |> render_click()
+    assert Repo.reload!(chief = Agents.get("chief-of-staff")).pinned_at
+    tick(view)
+    assert has_element?(view, "#thread-row-chief-of-staff [data-pinned]")
+    {:ok, _chief} = Agents.unpin(chief)
+
+    open_menu(view, row)
+    assert has_element?(view, "#rail-ctx-pin", "Pin to top")
+    refute has_element?(view, "#rail-ctx-rename")
+    view |> element("#rail-ctx-pin") |> render_click()
+    assert Repo.reload!(s.pm).pinned_at
+    tick(view)
+    assert has_element?(view, "##{row} [data-pinned]", "Pinned")
+    assert hd(Shell.threads()["quiet"]).slug == s.pm.slug
+
+    threads = page(conn, "/threads")
+    assert has_element?(threads, "#threads-recent ##{row} [data-pinned]")
+
+    open_menu(view, row)
+    refute has_element?(view, "#rail-ctx-pin")
+    view |> element("#rail-ctx-unpin", "Unpin") |> render_click()
+    refute Repo.reload!(s.pm).pinned_at
+    tick(view)
+    refute has_element?(view, "##{row} [data-pinned]")
+  end
+
+  defp tick(view) do
+    _ = render(view)
+
+    with {token, _timer} <- :sys.get_state(view.pid).socket.private[:ontic_threads],
+         do: send(view.pid, {:shell_threads, token})
+
+    _ = :sys.get_state(view.pid)
+    render(view)
+  end
+
   defp quiet_rows, do: for(row <- Shell.threads()["quiet"], row[:thread_id], do: row.slug)
 
   defp open_menu(view, row, x \\ 120, y \\ 200) do

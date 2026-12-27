@@ -518,9 +518,9 @@ defmodule Ontic.Agents do
   defp resolve_agent(id_or_slug) when is_binary(id_or_slug), do: get(id_or_slug)
   defp resolve_agent(_), do: nil
 
-  ## Settle and Snooze on a canonical chat (ontic.runtime.session.req.chat_settle_snooze)
+  ## Settle, Snooze and Pin on a canonical chat (ontic.runtime.session.req.chat_settle_snooze)
 
-  @doc "Whether the agent has a canonical chat that can leave the lists. Plain has none, only threads."
+  @doc "Whether the agent has a canonical chat to settle, snooze or pin. Plain has none, only threads."
   @spec tuckable?(Agent.t()) :: boolean()
   def tuckable?(%Agent{kind: :chat, archived_at: nil, slug: slug}), do: slug != "plain"
   def tuckable?(_agent), do: false
@@ -531,7 +531,7 @@ defmodule Ontic.Agents do
   brings it back (`stir/1`). It ends no session and cancels no watch. A chat
   already settled keeps its first time and writes nothing. An agent with no
   such chat (`tuckable?/1`) answers `{:error, :not_tuckable}`, here and in
-  the three calls below.
+  the calls below.
   """
   @spec settle(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
   def settle(%Agent{} = agent, actor \\ :owner) do
@@ -574,6 +574,23 @@ defmodule Ontic.Agents do
   @spec unsnooze(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
   def unsnooze(%Agent{} = agent, actor \\ :owner),
     do: tuck(actor, agent, "Woke", &if_tuckable(&1, fn -> [snoozed_until: nil] end))
+
+  @doc """
+  Pins the agent's canonical chat, as `Ontic.Threads.pin/1` does a thread, so
+  its row leads its section. A chat already pinned keeps its first time and
+  writes nothing.
+  """
+  @spec pin(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
+  def pin(%Agent{} = agent, actor \\ :owner) do
+    tuck(actor, agent, "Pinned", fn current ->
+      if_tuckable(current, fn -> [pinned_at: current.pinned_at || DateTime.utc_now()] end)
+    end)
+  end
+
+  @doc "Unpins a canonical chat, so its row takes its place among the others again."
+  @spec unpin(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
+  def unpin(%Agent{} = agent, actor \\ :owner),
+    do: tuck(actor, agent, "Unpinned", &if_tuckable(&1, fn -> [pinned_at: nil] end))
 
   @doc """
   Wakes the canonical chat of agent `id` when its snooze has run out by

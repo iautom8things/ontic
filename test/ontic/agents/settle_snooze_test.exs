@@ -1,6 +1,6 @@
 defmodule Ontic.Agents.SettleSnoozeTest do
-  # A chat agent's canonical chat settles and snoozes as a thread does, and a
-  # message, a finished turn or a hold brings it back.
+  # A chat agent's canonical chat settles, snoozes and pins as a thread does, and
+  # a message, a finished turn or a hold brings it back.
   use Ontic.RuntimeCase, async: true
   use Oban.Testing, repo: Ontic.Repo
 
@@ -93,10 +93,45 @@ defmodule Ontic.Agents.SettleSnoozeTest do
     refute_received {:thread_changed, ^key}
   end
 
+  @tag spec: ["ontic.runtime.session.req.chat_settle_snooze", "ontic.web.shell.req.thread_pins"]
+  test "a pin shows on the row, keeps its first time and outlasts a settle", %{pm: pm, key: key} do
+    row = fn -> Enum.find(Presence.threads(Agents.list()), &(&1.key == key)) end
+    assert %{pinned?: false} = row.()
+
+    {:ok, pinned} = Agents.pin(pm)
+    assert_receive {:thread_changed, ^key}
+    assert %{pinned?: true} = row.()
+
+    changes = count(Ledger.Change)
+    assert {:ok, %{pinned_at: at}} = Agents.pin(pm)
+    assert at == pinned.pinned_at
+    assert count(Ledger.Change) == changes
+
+    # A pin brings nothing back, and a chat that comes back is still pinned.
+    {:ok, settled} = Agents.settle(pinned)
+    refute listed?(key)
+    assert %{tuck: :settled, pinned?: true} = tucked(key)
+    {:ok, _pinned} = Agents.pin(settled)
+    refute listed?(key)
+    {:ok, back} = Agents.unsettle(settled)
+    assert %{pinned?: true} = row.()
+
+    {:ok, %{pinned_at: nil}} = Agents.unpin(back)
+    assert %{pinned?: false} = row.()
+  end
+
   @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
   test "eligibility is read from the row, not from the caller's copy", %{pm: pm} do
     plain = Agents.get("plain")
-    calls = [&Agents.settle/1, &Agents.unsettle/1, &Agents.snooze(&1, soon()), &Agents.unsnooze/1]
+
+    calls = [
+      &Agents.settle/1,
+      &Agents.unsettle/1,
+      &Agents.snooze(&1, soon()),
+      &Agents.unsnooze/1,
+      &Agents.pin/1,
+      &Agents.unpin/1
+    ]
 
     {:ok, _archived} = Agents.archive(:owner, pm)
     assert Agents.tuckable?(pm)
@@ -107,7 +142,7 @@ defmodule Ontic.Agents.SettleSnoozeTest do
     end
 
     assert count(Ledger.Change) == changes
-    assert %{settled_at: nil, snoozed_until: nil} = Repo.reload!(pm)
+    assert %{settled_at: nil, snoozed_until: nil, pinned_at: nil} = Repo.reload!(pm)
     refute_enqueued(worker: SnoozeWake)
 
     # The other way round: a copy from while it was archived.
