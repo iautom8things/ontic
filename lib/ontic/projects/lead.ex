@@ -507,6 +507,7 @@ defmodule Ontic.Projects.Lead do
 
     with {:ok, project} <- Projects.update(:owner, project, %{lead_thread_id: id}) do
       if before && before.target != {:thread, id}, do: step_aside(before, project)
+      Ontic.Context.SiblingThreads.begin(id)
       Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, :lead})
       :ok
     end

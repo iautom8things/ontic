@@ -1337,6 +1337,8 @@ defmodule Ontic.Runtime.Session do
     {prompt, delivery} =
       Ontic.Context.TruthSet.prompt(s.session, original, s.truth_snapshot, skills)
 
+    prompt = Ontic.Context.SiblingThreads.add(prompt, s.session, skills)
+
     prompt = Map.put(prompt, :turn_seq, s.core.turn_seq)
 
     case s.module.command({:prompt, prompt}, s.hstate) do
