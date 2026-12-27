@@ -49,6 +49,9 @@ defmodule OnticWeb.Peer.OperatorController do
   `commit` the build an `approve` is about, and `hours` how long a `pause`
   lasts, 0 until `resume`.
 
+  `POST /peer/v1/operator/lead` makes this machine lead the project of `repo`
+  (ontic.agents.lead_move_there), as Move lead here does. `seen` is the move the owner saw.
+
   GET /peer/v1/operator/threads lists the default chat and projects
   available to this peer. POST takes an optional project slug and returns
   the new thread's slug and path. Both accept a comma-separated domains
@@ -85,7 +88,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Mcpd.Poller
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{LeadRecord, Project, Repository}
   alias Ontic.PrWatcher
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Sessions.Session
@@ -386,6 +389,30 @@ defmodule OnticWeb.Peer.OperatorController do
       {:error, reason} -> reply(conn, 409, %{error: UpdateComponents.problem(reason)})
     end
   end
+
+  ## The lead of a project
+
+  # Another machine's owner moves the lead of the project with this repository here.
+  # `seen` is the move they saw, as on this machine's own page.
+  def take_lead(conn, %{"repo" => repo} = params) when is_binary(repo) do
+    with %Project{} = project <- Repository.project(repo),
+         true <- project.domain in conn.assigns.peer_domains,
+         :ok <- LeadRecord.move(project, text(params["seen"]), nil) do
+      Logger.info("peer #{conn.assigns.peer_name} moved the lead of #{project.slug} here")
+      json(conn, %{status: "leads"})
+    else
+      {:error, reason} -> reply(conn, 409, %{error: lead_problem(reason)})
+      _none -> reply(conn, 422, %{error: "It has no project for this repository yet."})
+    end
+  end
+
+  def take_lead(conn, _params), do: reply(conn, 422, %{error: "Name the repository."})
+
+  defp lead_problem(:changed), do: "The lead moved since this page showed it."
+  defp lead_problem(:offline), do: "It cannot reach the lead record."
+  defp lead_problem(:off), do: "It has no lead records."
+  defp lead_problem({:no_allowed_profile, _}), do: "No login there can run a lead for it."
+  defp lead_problem(_reason), do: "The lead could not start there."
 
   ## Threads
 

@@ -814,10 +814,33 @@ defmodule OnticWeb.ProjectComponents do
     doc: "the leads linked machines have for it, `Ontic.Fleet.Remote.of_project/2`"
 
   attr :repo?, :boolean, default: true, doc: "false for a project with no shared repository"
+  attr :targets, :list, default: [], doc: "from `Ontic.Fleet.Remote.lead_targets/2`"
   attr :error, :string, default: nil
-  attr :moving, :boolean, default: false
+  attr :moving, :string, default: nil, doc: "the machine a move is on its way to, or \"here\""
 
   def lead_place(assigns) do
+    leader =
+      case assigns.place do
+        {_where, record} -> record.machine
+        _none -> nil
+      end
+
+    {[leading], targets} =
+      case Enum.split_with(assigns.targets, &(&1.name == leader)) do
+        {[], targets} -> {[nil], targets}
+        found -> found
+      end
+
+    here? = assigns.place == :none or match?({:elsewhere, _}, assigns.place)
+
+    assigns =
+      assign(assigns,
+        leading: leading,
+        targets: if(assigns.place == :off, do: [], else: targets),
+        here?: here?,
+        moves?: here? or (assigns.place != :off and Enum.any?(targets, &(&1.state == :ready)))
+      )
+
     ~H"""
     <section
       :if={@place != :off or @others != []}
@@ -852,6 +875,21 @@ defmodule OnticWeb.ProjectComponents do
               You can still start work here. The lead on {record.machine} does not know about it.
             </p>
         <% end %>
+        <%!-- What a move does, and why a machine cannot take the lead now. --%>
+        <p :if={@moves?} id="lead-move-does" class="mt-1 text-meta text-graphite">
+          A move tells the new lead to start from the ticket board, and the old one to stop planning and write it a handover.
+          <span :if={@here? && @leading && @leading.state == :offline}>
+            {@leading.name} is offline, so its handover comes once it is back.
+          </span>
+        </p>
+        <p
+          :for={target <- @targets}
+          :if={target.state != :ready}
+          id={"lead-target-" <> target.name}
+          class="mt-1 text-meta text-graphite"
+        >
+          {cannot_move(target)}
+        </p>
         <p :if={@error} id="lead-place-error" role="status" class="font-semibold text-ink">
           {@error}
         </p>
@@ -865,18 +903,41 @@ defmodule OnticWeb.ProjectComponents do
         Open chat on {lead.instance}
       </.button>
       <.button
-        :if={@place == :none or match?({:elsewhere, _}, @place)}
+        :if={@here?}
         id="move-lead"
         type="button"
         size="sm"
         phx-click="move-lead"
-        disabled={@moving}
+        disabled={@moving != nil}
       >
-        {if @moving, do: "Moving", else: "Move lead here"}
+        {if @moving == "here", do: "Moving", else: "Move lead here"}
+      </.button>
+      <.button
+        :for={target <- @targets}
+        :if={target.state == :ready}
+        id={"move-lead-" <> target.name}
+        type="button"
+        size="sm"
+        phx-click="move-lead"
+        phx-value-to={target.name}
+        disabled={@moving != nil}
+      >
+        {if @moving == target.name, do: "Moving", else: "Move lead to #{target.name}"}
       </.button>
     </section>
     """
   end
+
+  defp cannot_move(%{state: :offline} = target) do
+    heard = if target.heard_at, do: ", last heard #{Ontic.Stamp.stamp(target.heard_at)}"
+    "#{target.name} is offline#{heard}. The lead can move there once it is back."
+  end
+
+  defp cannot_move(%{state: :old} = target),
+    do: "#{target.name} needs a newer Ontic before the lead can move there."
+
+  defp cannot_move(%{state: :off} = target),
+    do: "#{target.name} has no lead records yet, so the lead cannot move there."
 
   defp machines([lead]), do: lead.instance <> " has"
 

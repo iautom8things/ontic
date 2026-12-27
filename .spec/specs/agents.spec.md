@@ -104,6 +104,9 @@ decisions:
 - id: ontic.agents.project_repository
   priority: must
   statement: "`Ontic.Projects.Repository` says which repository a project is, for its match on linked machines, the snapshot and its lead record, with nothing for the owner to set. A tracked project has it as repo_key. A project with only a folder takes the remote that folder's checkout names (origin, else the first), read from the Git files at most every 30 seconds and never written to repo_key, which is unique. One open project per machine stands for a repository: the tracked one, else the oldest whose folder is a checkout of it, and any other matches nothing. When neither side has a shared repository, the same slug in the same domain matches, and the snapshot says no_repo for that. Such a project has no lead record."
+- id: ontic.agents.lead_move_there
+  priority: must
+  statement: "The owner moves a project's lead to a linked machine from any machine's page of the project. `POST /peer/v1/operator/lead` takes the project's repository and the move the owner saw, behind the operator key only, and runs the same move that machine's own Move lead here runs (ontic.agents.lead_record), for a project whose domain the key serves. Any other repository reads as no project there. The asking machine then reads the record at once, so its own lead is told to stop with the move and not at the next sync, and a lost answer still shows what the record says. A snapshot's capability lead_moves says whether its machine keeps lead records. The request is never retried, and a machine that is offline or on an older build is asked nothing."
 - id: ontic.agents.seed_chief_of_staff
   priority: must
   statement: "Seeds create `chief-of-staff`: kind chat, no project, Claude on a personal profile, permission run_free, holding the status, projects and agents tool families, `shared.*`, `look.set_tokens` and the read-only `ontology.search` and `ontology.explain`. It is the only seeded agent that holds `look.set_tokens`. A chief still at the seeded v1 from before the ontology reads gains them as v2 at the next seed run. A seed run never rewrites an agent that exists, so the seeded permission reaches fresh installs only and an install's chief and Triage PM keep theirs."
@@ -400,6 +403,7 @@ decisions:
     - ontic.agents.project_lead
     - ontic.agents.lead_record
     - ontic.agents.project_repository
+    - ontic.agents.lead_move_there
     - ontic.agents.starter_activation
     - ontic.agents.blueprint_autonomy_loops
     - ontic.agents.archive_lifecycle

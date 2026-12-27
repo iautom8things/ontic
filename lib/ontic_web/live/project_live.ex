@@ -99,7 +99,8 @@ defmodule OnticWeb.ProjectLive do
         peer_leads: [],
         peer_threads: [],
         lead_error: nil,
-        lead_moving?: false
+        lead_moving: nil,
+        lead_targets: []
       )
 
     mount_action(socket.assigns.live_action, params, socket)
@@ -558,10 +559,37 @@ defmodule OnticWeb.ProjectLive do
 
     assign(socket,
       repository: Repository.of(project),
+      lead_targets: Remote.lead_targets(project.domain),
       peer_leads: peers.leads,
       peer_threads: OnticWeb.Rail.peer_rows(peers.threads, [], :all)
     )
   end
+
+  # The other machine writes the record. This one reads it at once, so its own lead stops now
+  # and not at the next sync.
+  defp move_there(to, project, seen) do
+    result = Remote.move_lead(to, Repository.resolve(project).repo_key, seen)
+    LeadRecord.sync()
+    result
+  end
+
+  # The record says whether it moved, also when the answer got lost on the way.
+  defp moved_there(to, _result, {:elsewhere, %{machine: to}}), do: nil
+
+  defp moved_there(to, :ok, _place),
+    do:
+      "The lead moved to #{to}. This machine cannot reach the lead record yet, so its own lead is told later."
+
+  defp moved_there(to, {:error, :offline}, _place), do: "#{to} is offline. Nothing changed."
+
+  defp moved_there(to, {:error, :updating}, _place),
+    do: "#{to} needs a newer Ontic before the lead can move there. Nothing changed."
+
+  defp moved_there(to, {:error, {:refused, text}}, _place),
+    do: "The lead did not move to #{to}. #{text}"
+
+  defp moved_there(to, _error, _place),
+    do: "#{to} did not answer in time. Open this page again in a minute to see who leads."
 
   # The lead on the machine that leads, when that is another one. Its chat opens here over
   # the link, or without one at the address the owner's browser used for the move.
@@ -1860,7 +1888,7 @@ defmodule OnticWeb.ProjectLive do
     end
   end
 
-  def handle_event("move-lead", _params, %{assigns: %{project: project}} = socket) do
+  def handle_event("move-lead", params, %{assigns: %{project: project}} = socket) do
     seen =
       case socket.assigns.lead_place do
         {_where, record} -> record.move
@@ -1873,11 +1901,15 @@ defmodule OnticWeb.ProjectLive do
       port: socket.host_uri.port
     }
 
+    to = params["to"]
+
     {:noreply,
      socket
-     |> assign(lead_moving?: true, lead_error: nil)
+     |> assign(lead_moving: to || "here", lead_error: nil)
      |> start_async(:move_lead, fn ->
-       LeadRecord.move(project, seen, URI.to_string(address))
+       if to,
+         do: {to, move_there(to, project, seen)},
+         else: LeadRecord.move(project, seen, URI.to_string(address))
      end)}
   end
 
@@ -2867,6 +2899,7 @@ defmodule OnticWeb.ProjectLive do
         {:ok, :ok} -> nil
         {:ok, {:error, :changed}} -> "Another machine took the lead first. Nothing changed here."
         {:ok, {:error, :offline}} -> "Ontic cannot reach the lead record. Nothing changed."
+        {:ok, {to, result}} -> moved_there(to, result, LeadRecord.place(project))
         _failed -> "The lead did not move. Nothing changed."
       end
 
@@ -2875,7 +2908,7 @@ defmodule OnticWeb.ProjectLive do
        project: project,
        lead: lead(project),
        lead_place: LeadRecord.place(project),
-       lead_moving?: false,
+       lead_moving: nil,
        lead_error: error
      )}
   end
@@ -4126,8 +4159,9 @@ defmodule OnticWeb.ProjectLive do
           place={@lead_place}
           others={@peer_leads}
           repo?={@repository != :none}
+          targets={@lead_targets}
           error={@lead_error}
-          moving={@lead_moving?}
+          moving={@lead_moving}
         />
         <.upload_list upload={@uploads.transcript} />
         <.project_threads

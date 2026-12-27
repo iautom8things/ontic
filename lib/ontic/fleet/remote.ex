@@ -549,6 +549,48 @@ defmodule Ontic.Fleet.Remote do
     }
   end
 
+  @doc """
+  The linked machines the lead of a `domain` project could move to (ontic.agents.lead_move_there),
+  each `%{name:, state:, heard_at:}`: `:ready`, `:offline`, `:old` on a build that cannot take
+  it, or `:off` without lead records.
+  """
+  @spec lead_targets(atom(), [map()]) :: [map()]
+  def lead_targets(domain, peers \\ Store.list()) do
+    for %{enabled: true} = peer <- peers, domain in peer.allowed_domains do
+      state =
+        case peer[:snapshot] do
+          _any when peer.status != :online -> :offline
+          %{"capabilities" => %{"lead_moves" => true}} -> :ready
+          %{"capabilities" => %{"lead_moves" => false}} -> :off
+          _older -> :old
+        end
+
+      %{name: peer.name, state: state, heard_at: heard_at(peer)}
+    end
+  end
+
+  # A move reads and pushes the record there, each up to 20 seconds, twice at most.
+  @lead_ms to_timeout(second: 90)
+
+  @doc """
+  Moves the lead of the project of `repo_key` to the peer `instance`, as `POST
+  /peer/v1/operator/lead`, never retried. `seen` is the move the owner saw. Errors read as
+  `decide_approval/3` gives them.
+  """
+  @spec move_lead(String.t(), String.t(), String.t() | nil) :: :ok | {:error, term()}
+  def move_lead(instance, repo_key, seen) do
+    with {:ok, req} <- Peer.rpc(instance),
+         {:ok, _answer} <-
+           req
+           |> Req.post(
+             url: "/peer/v1/operator/lead",
+             json: %{repo: repo_key, seen: seen},
+             receive_timeout: @lead_ms
+           )
+           |> answer(),
+         do: :ok
+  end
+
   # The other machine's chief of staff is its Home, so it shows here only while
   # it works or needs them.
   defp open?(_agent, _slug, presence, _worker) when presence in [:working, :waiting, :stuck],
