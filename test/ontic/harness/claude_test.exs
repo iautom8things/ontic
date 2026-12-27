@@ -1242,9 +1242,17 @@ defmodule Ontic.Harness.ClaudeTest do
               %{
                 job_id: "b00ghe8d3",
                 kind: "local_bash",
-                name: "Sleep for 60 seconds in background"
+                name: "Sleep for 60 seconds in background",
+                shows: :command,
+                call_id: "toolu_011r3ayk3AiZHzErtVbQvh8B"
               }},
-             {:job_done, %{job_id: "b00ghe8d3"}}
+             {:job_done,
+              %{
+                job_id: "b00ghe8d3",
+                status: :stopped,
+                summary: "Sleep for 60 seconds in background",
+                duration_ms: 2022
+              }}
            ] == Enum.filter(events, fn {kind, _} -> kind in [:job_started, :job_done] end)
 
     marks =

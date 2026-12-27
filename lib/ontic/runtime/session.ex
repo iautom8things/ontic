@@ -447,6 +447,8 @@ defmodule Ontic.Runtime.Session do
       work: Core.live_subagents(s.core),
       background: Background.names(s.core),
       finished_work: Core.finished_subagents(s.core),
+      jobs: Core.live_jobs(s.core),
+      finished_jobs: Core.finished_jobs(s.core),
       os_pid: s.os_pid
     })
   end

@@ -152,10 +152,29 @@ defmodule Ontic.FakeHarness do
     {:work_done, present(info)}
   end
 
-  defp event("job_started", d),
-    do: {:job_started, %{job_id: d["job_id"], kind: d["kind"]}}
+  defp event("job_started", d) do
+    info = %{
+      job_id: d["job_id"],
+      kind: d["kind"],
+      shows: d["shows"] && String.to_existing_atom(d["shows"]),
+      name: d["name"],
+      command: d["command"],
+      call_id: d["call_id"],
+      every: d["every"]
+    }
 
-  defp event("job_done", d), do: {:job_done, %{job_id: d["job_id"]}}
+    {:job_started, present(info)}
+  end
+
+  defp event("job_done", d) do
+    info = %{
+      job_id: d["job_id"],
+      status: d["status"] && work_status(d["status"]),
+      summary: d["summary"]
+    }
+
+    {:job_done, present(info)}
+  end
 
   defp event("usage", d), do: {:usage, %{input: d["input"], output: d["output"]}}
   defp event("turn_done", d), do: {:turn_done, %{turn: d["turn"], stop: stop(d["stop"])}}

@@ -207,6 +207,56 @@ defmodule OnticWeb.ThreadSubagentsTest do
     assert has_element?(view, "#evidence-subagent-w1 [data-lamp=quiet]", "Stopped")
   end
 
+  @tag spec: "ontic.web.threads.req.own_work"
+  test "a background command shows in Activity while it runs, opens to its output, and settles",
+       %{conn: conn, agent: agent} do
+    dir = Ontic.TestTmp.dir!("thread-jobs")
+
+    started =
+      fixture!(dir, "job.jsonl", [
+        %{event: "tool_started", call_id: "c-b", name: "Bash", input: %{"command" => "make"}},
+        %{
+          event: "job_started",
+          job_id: "b1",
+          kind: "local_bash",
+          shows: "command",
+          name: "Build it",
+          command: "make",
+          call_id: "c-b"
+        },
+        %{event: "tool_updated", call_id: "c-b", status: "completed", output: "started"},
+        %{event: "text_delta", message_id: "m-1", text: "It builds."},
+        %{event: "message_done", message_id: "m-1"}
+      ])
+
+    done =
+      fixture!(dir, "job_done.jsonl", [
+        %{event: "job_done", job_id: "b1", status: "failed", summary: "exit code 2"}
+      ])
+
+    id = live_session!(agent)
+    view = page(conn, agent)
+    say(view, "!replay #{started}", "m-start")
+    await_event(id, {:turn_done, _})
+
+    # The strip stays what it was: subagents only.
+    refute has_element?(view, "#subagent-strip")
+
+    assert eventually(fn -> has_element?(view, "#run-c-b-evidence") end, 5_000)
+    view |> element("#run-c-b-evidence") |> render_click()
+    assert has_element?(view, "#evidence-job-b1 [data-lamp=live]", "Running")
+    assert has_element?(view, "#evidence-job-b1", "Background command")
+
+    view |> element("#evidence-job-b1-open") |> render_click()
+    assert has_element?(view, "#job-command", "make")
+    assert eventually(fn -> has_element?(view, "#job-no-output") end, 5_000)
+
+    say(view, "!replay #{done}", "m-done")
+    await_event(id, {:job_done, %{job_id: "b1"}})
+    assert eventually(fn -> has_element?(view, "#job-summary", "exit code 2") end, 5_000)
+    assert has_element?(view, "#subagent-drawer-caption", "Failed")
+  end
+
   ## The transcript drawer
 
   defp transcript(truncated?) do

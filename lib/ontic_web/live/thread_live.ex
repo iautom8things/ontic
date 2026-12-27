@@ -1915,7 +1915,7 @@ defmodule OnticWeb.ThreadLive do
 
     work =
       if live? and not has_newer?,
-        do: %{live: Map.get(info, :work, []), finished: Map.get(info, :finished_work, [])},
+        do: Entries.work_snapshot(info),
         else: %{live: [], finished: []}
 
     {entries, state} =
@@ -2734,7 +2734,9 @@ defmodule OnticWeb.ThreadLive do
       truncated?: false,
       error: nil,
       reason: nil,
-      request: nil
+      request: nil,
+      output: nil,
+      workflow: nil
     }
 
     socket = assign(socket, subagent_drawer: drawer)
@@ -2750,27 +2752,53 @@ defmodule OnticWeb.ThreadLive do
     do: assign(socket, subagent_drawer: %{drawer | state: :unavailable, reason: :gone})
 
   defp load_subagent(socket) do
-    %{session: session, subagent_drawer: drawer} = socket.assigns
+    %{session: session, subagent_drawer: drawer, state: state, runs: runs} = socket.assigns
     request = make_ref()
     id = drawer.work_id
 
+    case subagent_meta(state, runs, id) do
+      # The program tells all there is of these as they run.
+      %{kind: kind} when kind in [:timer, :loop] ->
+        assign(socket, subagent_drawer: %{drawer | state: :ok})
+
+      %{kind: :workflow, workflow: %{agents: [_ | _]}} ->
+        assign(socket, subagent_drawer: %{drawer | state: :ok})
+
+      %{kind: kind} when kind in [:command, :monitor] ->
+        read_subagent(socket, request, fn -> Thread.job_output(session, id) end)
+
+      _agent ->
+        read_subagent(socket, request, fn -> Thread.subagent_transcript(session, id) end)
+    end
+  end
+
+  # What was read before stays on screen while a refresh reads.
+  defp read_subagent(socket, request, read) do
+    drawer = socket.assigns.subagent_drawer
+    state = if drawer.output, do: drawer.state, else: :loading
+
     socket
-    |> assign(subagent_drawer: %{drawer | state: :loading, error: nil, request: request})
-    |> start_async({:subagent_transcript, request}, fn ->
-      Thread.subagent_transcript(session, id)
-    end)
+    |> assign(subagent_drawer: %{drawer | state: state, error: nil, request: request})
+    |> start_async({:subagent_transcript, request}, read)
   end
 
   # A subagent that finishes while its drawer shows reads again once, so
   # what it saved last shows without a tap.
   defp subagent_finished(
          %{assigns: %{subagent_drawer: %{work_id: id, state: state}}} = socket,
-         %{event: {:work_done, %{work_id: id}}}
+         %{event: {kind, info}}
        )
-       when state != :loading,
-       do: load_subagent(socket)
+       when kind in [:work_done, :job_done] and state != :loading do
+    if (info[:work_id] || info[:job_id]) == id, do: load_subagent(socket), else: socket
+  end
 
   defp subagent_finished(socket, _stamped), do: socket
+
+  defp subagent_result(drawer, {:ok, {:ok, {output, truncated?}}}),
+    do: %{drawer | state: :ok, output: output, truncated?: truncated?}
+
+  defp subagent_result(drawer, {:ok, {:ok, %{workflow: %{} = workflow}}}),
+    do: %{drawer | state: :ok, workflow: workflow}
 
   defp subagent_result(drawer, {:ok, {:ok, %{messages: [], truncated?: _}}}),
     do: %{drawer | state: :empty, messages: []}
@@ -2800,12 +2828,7 @@ defmodule OnticWeb.ThreadLive do
   # What the drawer's head shows of the subagent: the strip's record while
   # it runs, else the record its turn's run settled.
   @doc false
-  def subagent_meta(state, runs, id) do
-    Enum.find(Entries.live_work(state), &(&1 && &1.work_id == id)) ||
-      Enum.find_value(Map.values(runs), fn run ->
-        Enum.find(Map.get(run, :subagents, []), &(&1.work_id == id))
-      end)
-  end
+  def subagent_meta(state, runs, id), do: Entries.find_work(state, runs, id)
 
   defp subagent_view(nil, _state, _runs, _thread), do: nil
 
@@ -9492,7 +9515,10 @@ defmodule OnticWeb.ThreadLive do
 
   # Track work independently so text deltas do not resend the Inspector.
   defp put_state(socket, state) do
-    if Entries.open_run(state) == Entries.open_run(socket.assigns.state) do
+    before = socket.assigns.state
+
+    if Entries.open_run(state) == Entries.open_run(before) and
+         state.turn_work == before.turn_work do
       assign(socket, state: state)
     else
       assign(socket, state: state, progress: Entries.progress(state))
@@ -10099,6 +10125,14 @@ defmodule OnticWeb.ThreadLive do
 
   defp evidence_run(id, _runs, %{run: %{id: id} = run}), do: run
   defp evidence_run(id, runs, _progress), do: id && runs[id]
+
+  # The run with what goes on in it now. The latest turn's also shows what
+  # earlier turns left running.
+  defp activity_run(id, runs, progress, state) do
+    run = evidence_run(id, runs, progress)
+    latest = latest_evidence(runs, progress)
+    Entries.with_live(run, state, latest != nil and latest.id == run.id)
+  end
 
   defp latest_turn_files(runs, progress) do
     case latest_evidence(runs, progress) do
@@ -10858,7 +10892,7 @@ defmodule OnticWeb.ThreadLive do
           >
             <.evidence_drawer
               :if={evidence_run(@evidence, @runs, @progress)}
-              run={evidence_run(@evidence, @runs, @progress)}
+              run={activity_run(@evidence, @runs, @progress, @state)}
               links={@links}
               tickets={@tickets}
               domain_focus={@domain_focus}
@@ -10945,6 +10979,7 @@ defmodule OnticWeb.ThreadLive do
             :if={@subagent_drawer && !@detail && !evidence_run(@evidence, @runs, @progress)}
             drawer={subagent_view(@subagent_drawer, @state, @runs, @thread)}
             close={subagent_path(@path, @call_query, nil)}
+            href={&subagent_path(@path, @call_query, &1)}
           />
           <.compact_drawer
             :if={

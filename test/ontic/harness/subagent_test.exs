@@ -136,6 +136,64 @@ defmodule Ontic.Harness.SubagentTest do
     assert Subagent.read(session, "evil") == {:error, :gone}
   end
 
+  @tag spec: "ontic.harness.claude.req.workflow_agents"
+  test "a workflow's agent reads from its run's folder, and an ended workflow from what Claude wrote down" do
+    {session, file} = claude_session!()
+    root = Path.rootname(file)
+    File.write!(file, "")
+    run = Path.join(root, "subagents/workflows/wf_1")
+    File.mkdir_p!(run)
+    File.write!(Path.join(run, "agent-a1.jsonl"), Enum.map(claude_agent_lines(), &line/1))
+    assert {:ok, %{messages: [_ | _]}} = Subagent.read(session, "a1")
+
+    File.mkdir_p!(Path.join(root, "workflows"))
+
+    File.write!(
+      Path.join(root, "workflows/wf_1.json"),
+      Jason.encode!(%{
+        taskId: "w1",
+        workflowProgress: [
+          %{type: "workflow_phase", index: 1, title: "Collect"},
+          %{type: "workflow_agent", index: 1, label: "count", state: "done", resultPreview: "a"}
+        ]
+      })
+    )
+
+    assert {:ok, %{workflow: %{phases: ["Collect"], agents: [%{answer: "a"}]}}} =
+             Subagent.read(session, "w1")
+
+    assert Subagent.read(session, "w2") == {:error, :gone}
+  end
+
+  @tag spec: "ontic.harness.claude.req.job_output"
+  test "a background command's output reads its end from Claude's own file, and never one a link leads to" do
+    {session, file} = claude_session!()
+    File.write!(file, "")
+    tmp = Ontic.TestTmp.dir!("claude-output")
+
+    dir =
+      Path.join([
+        tmp,
+        "claude-#{File.stat!(file).uid}",
+        ClaudeHistory.project_dir("/tmp/sub2"),
+        Path.basename(file, ".jsonl"),
+        "tasks"
+      ])
+
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "b1.output"), "tick 1\ntick 2\n")
+    assert Subagent.output(session, "b1", tmp: tmp) == {:ok, {"tick 1\ntick 2\n", false}}
+
+    File.write!(Path.join(dir, "b2.output"), String.duplicate("a line of text\n", 10_000))
+    assert {:ok, {text, true}} = Subagent.output(session, "b2", tmp: tmp)
+    assert byte_size(text) <= 64 * 1024
+
+    File.ln_s!(file, Path.join(dir, "b3.output"))
+    assert Subagent.output(session, "b3", tmp: tmp) == {:error, :gone}
+    assert Subagent.output(session, "none", tmp: tmp) == {:error, :gone}
+    assert {:error, {:bad_pointer, _}} = Subagent.output(session, "../b1", tmp: tmp)
+  end
+
   @tag spec: "ontic.harness.codex.req.subagent_transcript"
   test "a Codex subagent reads from its own rollout under sessions, named for its thread" do
     home = Ontic.TestTmp.dir!("subagent-codex")

@@ -98,7 +98,13 @@ defmodule Ontic.Runtime.Session.Core do
       `work_updated` brings; its
       `work_done` moves it, with its status, summary and usage, to the
       newest 20 finished subagents. `live_subagents/1` and
-      `finished_subagents/1` read them, helpers left out.
+      `finished_subagents/1` read them, helpers left out. A workflow's item
+      also keeps its phases and agents (`Ontic.Harness.Workflow`).
+    * the program's own background commands, monitors, timers and loops
+      (`job_started` to `job_done`), stamped like any other event.
+      `live_jobs/1` and `finished_jobs/1` read them. A timer that was due when
+      the agent starts a turn by itself is the one that rang
+      (`Ontic.Runtime.Session.Schedule`).
     * the pace of the turn's text (ontic.runtime.session.req.paced_text).
       While a turn runs, `Ontic.Runtime.Session.Pace` holds each message's
       deltas and stamps one finished Markdown block at a time, so the ring,
@@ -136,8 +142,8 @@ defmodule Ontic.Runtime.Session.Core do
   import Ontic.Runtime.Inbox.Row, only: [scheduled_wake?: 1]
 
   alias Ontic.Activity
-  alias Ontic.Harness.Event
-  alias Ontic.Runtime.Session.Pace
+  alias Ontic.Harness.{Event, Workflow}
+  alias Ontic.Runtime.Session.{Pace, Schedule}
 
   @defaults %{
     idle_ms: 60 * 60_000,
@@ -206,6 +212,8 @@ defmodule Ontic.Runtime.Session.Core do
             work: %{},
             finished_work: [],
             jobs: %{},
+            schedules: %{},
+            finished_jobs: [],
             crons: %{recurring: 0, once: 0},
             timers: %{},
             next_token: 0,
@@ -485,7 +493,7 @@ defmodule Ontic.Runtime.Session.Core do
         {s, []}
       else
         s = %{s | crons: drop_once(s.crons)}
-        start_turn({s, []}, Map.get(info, :by, :agent), now)
+        {s, []} |> ring_schedules(now) |> start_turn(Map.get(info, :by, :agent), now)
       end
 
     acc |> stamp(event, now) |> rearm_hang() |> done()
@@ -549,11 +557,20 @@ defmodule Ontic.Runtime.Session.Core do
     |> done()
   end
 
-  def handle(s, {:event, {:job_started, %{job_id: id} = info}, _now}),
-    do: {%{s | jobs: Map.put(s.jobs, id, info)}, []}
+  def handle(s, {:event, {:job_started, %{job_id: id} = info}, now}) do
+    known = s.jobs[id] || s.schedules[id] || %{started_at: now}
+    put_job(s, known |> Map.merge(info) |> Schedule.set(now), :job_started, now)
+  end
 
-  def handle(s, {:event, {:job_done, %{job_id: id}}, now}),
-    do: {%{s | jobs: Map.delete(s.jobs, id)}, []} |> idle_after_work(now) |> done()
+  def handle(s, {:event, {:job_updated, %{job_id: id} = info}, now}) do
+    case s.jobs[id] || s.schedules[id] do
+      nil -> {s, []}
+      job -> put_job(s, Map.merge(job, info), :job_updated, now)
+    end
+  end
+
+  def handle(s, {:event, {:job_done, info}, now}),
+    do: {s, []} |> finish_job(info, now) |> idle_after_work(now) |> done()
 
   def handle(s, {:event, event, now}) do
     {s, event} = derive(s, event, now)
@@ -814,7 +831,8 @@ defmodule Ontic.Runtime.Session.Core do
           update =
             info |> Map.take([:model, :effort, :tokens, :tool_uses, :last_action]) |> present()
 
-          %{s | work: Map.put(s.work, id, Map.merge(item, update))}
+          item = item |> Map.merge(update) |> merge_workflow(info)
+          %{s | work: Map.put(s.work, id, item)}
 
         _ ->
           s
@@ -1262,6 +1280,7 @@ defmodule Ontic.Runtime.Session.Core do
            pace: %Pace{}
        }, effects}
     end)
+    |> end_unset_loop(now)
     |> clear_tools(turn)
     |> disarm(:hang)
     |> disarm(:cancel_wait)
@@ -1429,6 +1448,7 @@ defmodule Ontic.Runtime.Session.Core do
       background?: info[:background?] == true,
       model: info[:model],
       effort: info[:effort],
+      workflow: info[:workflow],
       turn: s.turn && s.turn.seq,
       started_at: now,
       tokens: nil,
@@ -1443,17 +1463,104 @@ defmodule Ontic.Runtime.Session.Core do
       |> Map.take([:status, :summary, :tokens, :tool_uses, :duration_ms])
       |> present()
 
-    settled = item |> Map.merge(%{summary: nil, duration_ms: nil}) |> Map.merge(done)
+    item = merge_workflow(item, info)
+
+    settled =
+      item
+      |> Map.merge(%{summary: nil, duration_ms: nil, workflow: Workflow.close(item.workflow)})
+      |> Map.merge(done)
+
     Enum.take([Map.put(settled, :ended_at, now) | finished], @finished_work)
   end
 
   defp finish_work(finished, _item, _info, _now), do: finished
 
+  defp merge_workflow(item, info),
+    do: Map.put(item, :workflow, Workflow.merge(item.workflow, info[:workflow]))
+
+  @doc """
+  What the program runs by itself beside its subagents, oldest first: its
+  background commands and monitors, then its timers and loops.
+  """
+  @spec live_jobs(t()) :: [map()]
+  def live_jobs(%__MODULE__{jobs: jobs, schedules: schedules}) do
+    for kept <- [jobs, schedules],
+        job <- kept |> Map.values() |> Enum.sort_by(& &1.started_at, DateTime),
+        do: job
+  end
+
+  @doc "The jobs that finished in this session, newest first, at most #{@finished_work}."
+  @spec finished_jobs(t()) :: [map()]
+  def finished_jobs(%__MODULE__{finished_jobs: finished}), do: finished
+
+  # A timer or a loop waits, so unlike work that runs it never keeps a
+  # restart waiting.
+  defp put_job(s, %{job_id: id} = job, kind, now) do
+    s =
+      if Schedule.schedule?(job),
+        do: %{s | schedules: Map.put(s.schedules, id, job)},
+        else: %{s | jobs: Map.put(s.jobs, id, job)}
+
+    {s, []} |> stamp({kind, job}, now) |> done()
+  end
+
+  defp finish_job({s, effects} = acc, %{job_id: id} = info, now) do
+    case s.jobs[id] || s.schedules[id] do
+      nil ->
+        acc
+
+      job ->
+        done =
+          job
+          |> Map.merge(%{
+            status: :completed,
+            duration_ms: DateTime.diff(now, job.started_at, :millisecond)
+          })
+          |> Map.merge(present(info))
+          |> Map.merge(%{ended_at: now, next_at: nil})
+
+        s = %{
+          s
+          | jobs: Map.delete(s.jobs, id),
+            schedules: Map.delete(s.schedules, id),
+            finished_jobs: Enum.take([done | s.finished_jobs], @finished_work)
+        }
+
+        stamp({s, effects}, {:job_done, done}, now)
+    end
+  end
+
+  # The agent started a turn by itself: the timers due by now rang.
+  defp ring_schedules({s, _} = acc, now) do
+    s.schedules
+    |> Map.values()
+    |> Enum.filter(&Schedule.due?(&1, now))
+    |> Enum.reduce(acc, fn job, {s, effects} = acc ->
+      if job.shows == :timer do
+        finish_job(acc, %{job_id: job.job_id, status: :completed}, now)
+      else
+        job = Schedule.rang(job, now)
+        stamp({put_in(s.schedules[job.job_id], job), effects}, {:job_updated, job}, now)
+      end
+    end)
+  end
+
+  # A loop the agent paces itself is over when a round sets no next one.
+  defp end_unset_loop({s, _} = acc, now) do
+    case s.schedules["wakeup"] do
+      %{next_at: nil, rounds: _} ->
+        finish_job(acc, %{job_id: "wakeup", status: :completed}, now)
+
+      _none ->
+        acc
+    end
+  end
+
   defp present(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
 
   @doc "Whether work known to the reducer holds this session open."
   def idle_hold?(s) do
-    s.work != %{} or s.approvals != %{} or s.jobs != %{} or
+    s.work != %{} or s.approvals != %{} or s.jobs != %{} or s.schedules != %{} or
       s.crons.recurring > 0 or s.crons.once > 0
   end
 

@@ -29,6 +29,7 @@ defmodule OnticWeb.ThreadComponents do
     Glyphs,
     Markdown,
     ObjectComponents,
+    OwnWorkComponents,
     SessionComponents,
     ShellComponents
   }
@@ -5001,6 +5002,7 @@ defmodule OnticWeb.ThreadComponents do
       assign(assigns,
         calls: calls,
         subagents: Map.get(run, :subagents, []),
+        jobs: Map.get(run, :jobs, []),
         refs: Entries.run_refs(run),
         sources: sources,
         copies: copies,
@@ -5039,7 +5041,12 @@ defmodule OnticWeb.ThreadComponents do
         <% @detail -> %>
           <.detail_parts detail={@detail} close={@close} back={@back} />
         <% @subagent -> %>
-          <.subagent_parts drawer={@subagent} close={@close} back={@back} />
+          <.subagent_parts
+            drawer={@subagent}
+            close={@close}
+            back={workflow_back(@subagent, @subagent_href, @back)}
+            href={@subagent_href}
+          />
         <% @preview -> %>
           <header class="flex shrink-0 items-center gap-2 px-3 py-2">
             <.button
@@ -5210,6 +5217,7 @@ defmodule OnticWeb.ThreadComponents do
                 />
               </ol>
             </section>
+            <OwnWorkComponents.section items={@jobs} href={@subagent_href} />
             <section :if={@calls != []} id="evidence-work" class="grid min-w-0 gap-1">
               <h3 class="text-caption font-semibold text-graphite">
                 Work<span :if={@run[:done?] == false}> · In progress</span>
@@ -5404,6 +5412,7 @@ defmodule OnticWeb.ThreadComponents do
   """
   attr :drawer, :map, required: true
   attr :close, :string, required: true
+  attr :href, :any, default: nil, doc: "turns an id into the link that opens it"
 
   def subagent_drawer(assigns) do
     ~H"""
@@ -5417,7 +5426,12 @@ defmodule OnticWeb.ThreadComponents do
       role="dialog"
       aria-labelledby="subagent-drawer-title"
     >
-      <.subagent_parts drawer={@drawer} close={@close} />
+      <.subagent_parts
+        drawer={@drawer}
+        close={@close}
+        back={@href && workflow_back(@drawer, @href, nil)}
+        href={@href}
+      />
     </.sheet>
     """
   end
@@ -5425,6 +5439,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :drawer, :map, required: true
   attr :close, :string, required: true
   attr :back, :string, default: nil, doc: "the evidence list's path, inside the drawer"
+  attr :href, :any, default: nil, doc: "turns a workflow agent's id into its link"
 
   @doc """
   A subagent transcript's head and body. The head reads its name, its
@@ -5439,6 +5454,7 @@ defmodule OnticWeb.ThreadComponents do
   def subagent_parts(assigns) do
     drawer = assigns.drawer
     meta = drawer[:meta] || %{}
+    own = if Map.get(meta, :kind, :subagent) != :subagent, do: meta
     status = Map.get(meta, :status)
     uses = Map.get(meta, :tool_uses) || 0
     tokens = Map.get(meta, :tokens) || 0
@@ -5456,19 +5472,22 @@ defmodule OnticWeb.ThreadComponents do
 
     assigns =
       assign(assigns,
+        own: own,
+        state: status && OwnWorkComponents.state(meta),
         meta: meta,
         status: status,
         running?: status == :running,
         model: subagent_words(%{model: meta[:model] || drawer[:model], effort: meta[:effort]}),
-        facts: facts,
-        summary: Map.get(meta, :summary),
+        facts: if(own, do: Enum.uniq(OwnWorkComponents.facts(own) ++ facts), else: facts),
+        summary: Map.get(meta, :summary) || Map.get(meta, :answer),
         messages: transcript_lines(drawer.messages)
       )
 
     ~H"""
     <div :if={@back} class="shrink-0 px-2 pt-1 desk:pt-2">
       <.button id="subagent-back" patch={@back} intent={:tertiary} size="xs" class="o-ghost">
-        <.icon name="hero-chevron-left-micro" class="size-3.5" /> Evidence
+        <.icon name="hero-chevron-left-micro" class="size-3.5" />
+        {if @meta[:workflow_id], do: "Workflow", else: "Evidence"}
       </.button>
     </div>
     <header
@@ -5481,17 +5500,17 @@ defmodule OnticWeb.ThreadComponents do
           id="subagent-drawer-title"
           class="text-body leading-body-sm font-semibold text-ink wrap-anywhere"
         >
-          {@meta[:name] || "Subagent"}
+          {if @own, do: OwnWorkComponents.title(@own), else: @meta[:name] || "Subagent"}
         </h2>
         <p
           id="subagent-drawer-caption"
           class="flex min-w-0 flex-wrap items-center gap-x-2 text-caption text-graphite tabular-nums"
         >
-          <ShellComponents.lamp :if={@status} kind={subagent_lamp(@status)} variant={:text}>
-            {subagent_word(@status)}
+          <ShellComponents.lamp :if={@state} kind={elem(@state, 0)} variant={:text}>
+            {elem(@state, 1)}
           </ShellComponents.lamp>
           <.clock
-            :if={@running? and @meta[:started_at] != nil}
+            :if={@running? and @meta[:started_at] != nil and @meta[:kind] not in [:timer, :loop]}
             id="subagent-drawer-clock"
             since={@meta.started_at}
             class="font-semibold text-live-ink"
@@ -5503,10 +5522,10 @@ defmodule OnticWeb.ThreadComponents do
         </p>
       </div>
       <.icon_button
-        :if={@running?}
+        :if={@running? and (@own == nil or OwnWorkComponents.output?(@own))}
         id="subagent-refresh"
         icon="hero-arrow-path"
-        label="Refresh transcript"
+        label={if @own, do: "Refresh output", else: "Refresh transcript"}
         phx-click="refresh_subagent"
         class="-mt-2"
       />
@@ -5526,8 +5545,10 @@ defmodule OnticWeb.ThreadComponents do
       <%= case @drawer.state do %>
         <% :loading -> %>
           <p id="subagent-loading" class="flex items-center gap-2 text-graphite" aria-busy="true">
-            <.spinner /> Loading transcript
+            <.spinner /> {if @own, do: "Loading", else: "Loading transcript"}
           </p>
+        <% state when @own != nil and state != :error -> %>
+          <OwnWorkComponents.body item={@own} drawer={@drawer} href={@href} />
         <% :error -> %>
           <.failure
             id="subagent-failure"
@@ -5597,6 +5618,12 @@ defmodule OnticWeb.ThreadComponents do
     </div>
     """
   end
+
+  # Back from a workflow's agent goes to its workflow.
+  defp workflow_back(%{meta: %{workflow_id: id}}, href, _list) when is_function(href, 1),
+    do: href.(id)
+
+  defp workflow_back(_drawer, _href, list), do: list
 
   # A prompt sits in a well box so it reads apart from the replies.
   defp prompt_box(:user), do: "rounded-md bg-well px-3 py-2"

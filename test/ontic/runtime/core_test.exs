@@ -49,6 +49,7 @@ defmodule Ontic.Runtime.Session.CoreTest do
   defp statuses(effects), do: for({:record, {:status, status, _}} <- effects, do: status)
   defp records(effects), do: for({:record, _} = r <- effects, do: r)
   defp prompts(effects), do: for({:harness, {:prompt, p}} <- effects, do: p.message_id)
+  defp broadcast(effects), do: for({:broadcast, {:event, stamped}} <- effects, do: stamped)
   defp cancels(effects), do: for({:harness, :cancel} <- effects, do: :cancel)
 
   defp ended(s), do: {s.status, s.end_reason}
@@ -459,28 +460,30 @@ defmodule Ontic.Runtime.Session.CoreTest do
 
   describe "idle holds" do
     @tag spec: "ontic.runtime.session.req.idle_holds"
-    test "a job holds the session and its end starts an hour without adding an event" do
+    test "a job shows, holds the session, and its end starts an hour" do
       start = {:job_started, %{job_id: "j1", kind: "local_bash"}}
       done = {:job_done, %{job_id: "j1"}}
       running = running()
 
-      assert {working, []} = Core.handle(running, {:event, start, at(9, 0)})
-      assert working == %{running | jobs: %{"j1" => elem(start, 1)}}
-      assert {^running, []} = Core.handle(working, {:event, done, at(9, 0)})
+      {working, effects} = Core.handle(running, {:event, start, at(9, 0)})
+      assert [%{event: {:job_started, %{job_id: "j1"}}}] = broadcast(effects)
+      assert arms(effects, :hang) == []
+      assert %{"j1" => %{started_at: _}} = working.jobs
+      {over, effects} = Core.handle(working, {:event, done, at(9, 0)})
+      assert [%{event: {:job_done, %{job_id: "j1", status: :completed}}}] = broadcast(effects)
+      assert over.jobs == %{}
 
       {idle, _} = finish_turn(running, at(9, 0))
-      assert {s, []} = Core.handle(idle, {:event, start, at(9, 1)})
-      assert s == %{idle | jobs: working.jobs}
+      {s, _} = Core.handle(idle, {:event, start, at(9, 1)})
+      assert s.status == :idle
 
       {s, effects} = fire_idle(s, at(10, 0), true)
       assert s.status == :idle
       assert [{:arm, :idle, 3_600_000, _}] = effects
 
-      assert {released, [{:arm, :idle, 3_600_000, token}]} =
-               Core.handle(s, {:event, done, at(10, 20)})
-
-      assert released.seq == s.seq
-      assert Core.ring(released) == Core.ring(s)
+      {released, effects} = Core.handle(s, {:event, done, at(10, 20)})
+      assert arms(effects, :idle) == [3_600_000]
+      token = token(effects, :idle)
       assert released.status == s.status
       assert released.jobs == %{}
 
