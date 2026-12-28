@@ -16,6 +16,7 @@ defmodule Ontic.Evals.Experiments do
   alias Ontic.Evals.{
     Count,
     Experiment,
+    FolderPath,
     Room,
     Rounds,
     Side,
@@ -439,9 +440,7 @@ defmodule Ontic.Evals.Experiments do
   end
 
   defp example_known do
-    folder = Ontic.Env.get(:evals_example) || Application.app_dir(:ontic, "priv/evals/example")
-
-    case suite(folder) do
+    case suite(FolderPath.example()) do
       {:ok, %{tasks: tasks}} -> Enum.filter(tasks, &(&1.role in [:known_same, :known_planted]))
       {:error, _words} -> []
     end

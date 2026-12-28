@@ -9,7 +9,7 @@ defmodule Ontic.Evals.Suite do
 
   schema "eval_suites" do
     field :name, :string
-    field :folder, :string
+    field :folder, Ontic.Evals.FolderPath
     field :digest, :string
     has_many :tasks, Ontic.Evals.Task
     timestamps()
