@@ -91,15 +91,16 @@ defmodule Ontic.Runtime.RestartTest do
 
   defp machine(dir, stage, env) do
     script = Path.expand("test/restart/machine.exs")
-    [web, agent] = for _ <- 1..2, do: to_string(free_port())
 
     # The VM itself, with this run's compiled code, so the signal reaches Ontic.
     args =
       Enum.flat_map(:code.get_path(), &["-pa", to_string(&1)]) ++
         ["-noshell", "-s", "elixir", "start_cli", "-extra"] ++
-        ["-S", "mix", "run", "--no-start", "--no-compile", script, dir, stage, web, agent]
+        ["-S", "mix", "run", "--no-start", "--no-compile", script, dir, stage]
 
-    env = for {k, v} <- [{"MIX_ENV", "test"} | env], do: {to_charlist(k), to_charlist(v)}
+    # It builds nothing, so it never waits for a process that holds the build directory.
+    env = [{"MIX_ENV", "test"}, {"MIX_OS_CONCURRENCY_LOCK", "0"} | env]
+    env = for {k, v} <- env, do: {to_charlist(k), to_charlist(v)}
 
     Port.open(
       {:spawn_executable, System.find_executable("erl")},
@@ -117,12 +118,5 @@ defmodule Ontic.Runtime.RestartTest do
     after
       90_000 -> flunk("Ontic never said #{start}")
     end
-  end
-
-  defp free_port do
-    {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
-    {:ok, port} = :inet.port(socket)
-    :gen_tcp.close(socket)
-    port
   end
 end

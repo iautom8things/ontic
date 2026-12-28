@@ -38,9 +38,7 @@ defmodule Ontic.Runtime.RuntimeGlobalTest do
       :sys.suspend(partition)
 
       try do
-        ref = Process.monitor(pid)
-        Process.exit(pid, :kill)
-        assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+        kill!(pid)
 
         assert [{^pid, {^id, ^jti}}] = Registry.lookup(Ontic.Runtime.Registry, {:chat, s.pm.id})
         assert Runtime.lookup({:chat, s.pm.id}) == nil

@@ -242,9 +242,7 @@ defmodule Ontic.Helpers.CouncilTest do
     assert Helpers.answering?(a) and Helpers.answering?(b)
 
     [{pid, {^a, _jti}}] = Registry.lookup(Ontic.Runtime.Registry, {:session, a})
-    # Kill between callbacks so the session cannot take the sandbox connection with it.
-    :ok = :sys.suspend(pid)
-    Process.exit(pid, :kill)
+    kill!(pid)
     assert eventually(fn -> Repo.get!(Session, a).council_outcome == :ended end)
     assert summaries(log, pm) == []
 

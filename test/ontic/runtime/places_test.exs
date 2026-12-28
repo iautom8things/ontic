@@ -154,8 +154,7 @@ defmodule Ontic.Runtime.PlacesTest do
     refute Enum.any?(Ontic.Ops.Quiet.report().waiting_on, &(&1 =~ "helper"))
 
     # Ontic stops: the line and the watcher go, the record stays.
-    [{watcher, _}] = Registry.lookup(Runtime.Registry, Helpers.Watcher.key(id))
-    :ok = DynamicSupervisor.terminate_child(Helpers.Watchers, watcher)
+    stop_watcher!(id)
     Places.give(id)
 
     row = Repo.get!(Session, id)

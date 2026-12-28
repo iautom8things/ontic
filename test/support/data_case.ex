@@ -101,6 +101,7 @@ defmodule Ontic.DataCase do
     on_exit(fn ->
       if tags[:async] do
         stop_sessions_for(owner)
+        stop_watchers(&(owner in &1))
         Ontic.Attention.Store.reset_owner!(owner)
         Ontic.PrWatcher.RateLimit.reset_owner!(owner)
         Ontic.Bw.Store.reset_owner!(owner)
@@ -108,6 +109,7 @@ defmodule Ontic.DataCase do
         Ontic.HostCatalog.reset_owner!(owner)
       else
         stop_sessions()
+        stop_watchers(fn _callers -> true end)
         Ontic.PrWatcher.RateLimit.reset_owner!(nil)
         Ontic.HostCatalog.reset!()
       end
@@ -238,6 +240,21 @@ defmodule Ontic.DataCase do
             do: DynamicSupervisor.terminate_child(Ontic.Runtime.SessionSupervisor, pid)
 
         stop_sessions()
+    end
+  end
+
+  # A watcher ends by itself once its session is gone, but one that still reads would
+  # lose the database under it. Each finishes the message it is on, then stops.
+  defp stop_watchers(mine?) do
+    for {_, pid, _, _} <- DynamicSupervisor.which_children(Ontic.Helpers.Watchers),
+        is_pid(pid),
+        {:dictionary, dictionary} <- [Process.info(pid, :dictionary)],
+        mine?.(Keyword.get(dictionary, :"$callers", [])) do
+      try do
+        GenServer.stop(pid, :shutdown, 5_000)
+      catch
+        :exit, _already_gone -> :ok
+      end
     end
   end
 

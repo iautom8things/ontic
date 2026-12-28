@@ -42,7 +42,8 @@ defmodule OnticWeb.ThreadShowFileTest do
   end
 
   defp history(long, short) do
-    at = DateTime.add(DateTime.utc_now(), -600)
+    # At noon, so that no day divider falls between two of the messages.
+    at = ~U[2026-12-05 12:00:00Z]
     iso = &DateTime.to_iso8601(DateTime.add(at, &1))
 
     output =

@@ -15,7 +15,8 @@ defmodule OnticWeb.ThreadLiveTest do
       await_status: 2,
       await_event: 2,
       eventually: 2,
-      env_pm!: 0
+      env_pm!: 0,
+      kill!: 1
     ]
 
   alias Ontic.{Agents, FakeHarness, Holds, Ledger, Repo, Runtime}
@@ -1443,13 +1444,11 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#work-row .o-live-dot")
 
     pid = Runtime.whereis(id)
-    ref = Process.monitor(pid)
     lost = "#failure-sys-lost-#{id}"
 
     {_, log} =
       with_log(fn ->
-        Process.exit(pid, :kill)
-        assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+        kill!(pid)
         wait_for(view, lost <> "-message", "The session stopped")
       end)
 

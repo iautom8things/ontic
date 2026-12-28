@@ -10,6 +10,8 @@ defmodule Ontic.RuntimeCase do
   """
   use ExUnit.CaseTemplate
 
+  require ExUnit.Assertions
+
   using do
     quote do
       import Ecto.Query
@@ -77,6 +79,24 @@ defmodule Ontic.RuntimeCase do
   def monitor!(id) do
     pid = Ontic.Runtime.whereis(id) || raise "session #{id} is not live"
     {pid, Process.monitor(pid)}
+  end
+
+  @doc """
+  Kills `pid` as a crash does and waits until it is gone. It finishes the message it
+  is on first: a process that dies in a query takes the test's connection along.
+  """
+  def kill!(pid) do
+    ref = Process.monitor(pid)
+    :ok = :sys.suspend(pid)
+    Process.exit(pid, :kill)
+    ExUnit.Assertions.assert_receive({:DOWN, ^ref, :process, ^pid, :killed}, 5_000)
+    :ok
+  end
+
+  @doc "Ends the watcher of helper `id` as a stop of Ontic does, also never in a query."
+  def stop_watcher!(id) do
+    [{watcher, _}] = Registry.lookup(Ontic.Runtime.Registry, Ontic.Helpers.Watcher.key(id))
+    :ok = GenServer.stop(watcher, :shutdown)
   end
 
   @doc "An open ask hold h-<n> on `session`, with its pending item offering Allow once and Deny."

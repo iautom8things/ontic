@@ -77,6 +77,8 @@ defmodule OnticWeb.LiveRailTest do
     assert has_element?(home, "#nav-home", "Home")
     refute has_element?(home, "#home-ask-chief")
 
+    # The page closes as it redirects, and a read it still runs would take the connection along.
+    render_async(home)
     home |> element("#restore-chief") |> render_click()
     assert_redirect(home, ~p"/")
     assert %{archived_at: nil} = Agents.get("chief-of-staff")
@@ -138,6 +140,14 @@ defmodule OnticWeb.LiveRailTest do
   # The read the page has armed: its token and its timer.
   defp armed(view), do: :sys.get_state(view.pid).socket.private[:ontic_threads]
 
+  # Runs a read that an earlier announcement armed while the page opened.
+  defp settle(view) do
+    with {token, _timer} <- armed(view) do
+      send(view.pid, {:shell_threads, token})
+      settle(view)
+    end
+  end
+
   @tag spec: ["ontic.web.shell.req.live_fields", "ontic.web.shell.req.attention_flow"]
   test "a working row stands in Recent in both lists and says Working", %{conn: conn} do
     s = ToolsHelpers.seed!()
@@ -170,7 +180,7 @@ defmodule OnticWeb.LiveRailTest do
 
       for {view, prefix} <- [{desk, "rail"}, {phone, "threads"}] do
         assert has_element?(view, "##{prefix}-recent #thread-row-bw-7q2[data-presence=idle]")
-        assert armed(view) == nil
+        settle(view)
       end
 
       # bw-7q2 starts a turn from the phone: its record holds the status,

@@ -183,10 +183,7 @@ defmodule Ontic.Runtime.ReliabilityTest do
       say!(id, "m-2", "Deliver after kill")
       assert [%{message_id: "m-2"}] = Inbox.waiting(id)
 
-      pid = Runtime.whereis(id)
-      ref = Process.monitor(pid)
-      Process.exit(pid, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
+      kill!(Runtime.whereis(id))
 
       assert eventually(fn ->
                match?(%{status: :ended, end_reason: :crashed}, Repo.get(Session, id))

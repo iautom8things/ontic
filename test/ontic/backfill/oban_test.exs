@@ -173,7 +173,8 @@ defmodule Ontic.Backfill.ObanTest do
     assert [%{chunk_id: ^stuck_id, reason: ^reason}] =
              Backfill.status(Repo.get!(Project, run.project_id)).failed
 
-    assert_enqueued(worker: Merge, args: %{"run_id" => run.id})
+    # The sweep enqueues the merge after it has recorded the failure.
+    assert eventually(fn -> all_enqueued(worker: Merge, args: %{"run_id" => run.id}) != [] end)
   end
 
   defp eventually(fun, ms \\ 5_000) do
