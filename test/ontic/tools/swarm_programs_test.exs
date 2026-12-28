@@ -12,9 +12,11 @@ defmodule Ontic.Tools.SwarmProgramsTest do
   import Ontic.ToolsHelpers, only: [call_tool: 3]
   import Ontic.WorkersHelpers, only: [boards!: 1, follow_idle!: 1, worker!: 1]
 
-  alias Ontic.{Runtime, Threads}
+  alias Ontic.{Attachments, Repo, Runtime, Threads}
+  alias Ontic.Sessions.Session
 
   @programs ~w(claude codex antigravity grok)a
+  @png <<137, "PNG\r\n", 26, 10, 13::32, "IHDR", 40::32, 30::32, 8, 6, 0, 0, 0>>
 
   setup do
     boards!(%{"triage" => [project: "triage", tickets: Enum.map(@programs, &"bw-#{&1}")]})
@@ -27,6 +29,8 @@ defmodule Ontic.Tools.SwarmProgramsTest do
     {_name, token} = List.keyfind(launch.env, "ONTIC_MCP_TOKEN", 0)
     token
   end
+
+  defp scope(id), do: Session |> Repo.get!(id) |> Attachments.scope()
 
   defp started!(agent, opts \\ []), do: agent |> start!(opts) |> bearer()
 
@@ -69,6 +73,19 @@ defmodule Ontic.Tools.SwarmProgramsTest do
       assert Jason.encode!(board) =~ "It is in the poller"
       assert {:ok, one} = call_tool(lead, "swarm_read", %{"post" => n})
       assert Jason.encode!(one) =~ "not in @api."
+
+      {:ok, %{id: picture}} = Attachments.put(scope(worker), @png, "leak.png")
+
+      assert {:ok, _posted} =
+               call_tool(api, "swarm_post", %{"text" => "Look.", "shows" => [picture]})
+
+      assert {:ok, %{"posts" => [%{"shows" => [%{"kind" => "image"}]}]}} =
+               call_tool(lead, "swarm_read", %{})
+
+      assert {:tool_error, foreign} =
+               call_tool(api, "swarm_post", %{"text" => "Look.", "shows" => ["/etc/hosts"]})
+
+      assert foreign =~ "/etc/hosts is no picture you have shown"
 
       assert {:ok, %{"woke" => ["api"]}} =
                call_tool(lead, "swarm_post", %{"text" => "Fix it.", "wake" => ["@api"]})

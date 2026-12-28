@@ -47,6 +47,9 @@ defmodule Ontic.Tools.SwarmToolsTest do
       assert refused(ctx, "swarm.post", %{"text" => "Hi", "wake" => wake}) =~ "list of handles"
     end
 
+    assert refused(ctx, "swarm.post", %{"text" => "Hi", "shows" => ["lib/a.ex", 7]}) =~
+             "list of image ids and paths"
+
     assert refused(ctx, "swarm.read", %{"post" => "the last"}) =~ "post must be the number"
     assert refused(ctx, "swarm.read", %{"after" => -1}) =~ "after must be the number"
     assert refused(ctx, "swarm.finish", %{}) =~ "summary is required"
