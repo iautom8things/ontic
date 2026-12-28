@@ -8,6 +8,7 @@ kind: module
 status: draft
 summary: "Ontic.Evals.Sweeps picks the next part an owner marked, reads the verdicts of its experiments together, and saves the text without the part as a version on the owner's yes, with Undo. One change is open per sweep, a skipped change never comes back, and a text that changed meanwhile is never overwritten."
 surface:
+  - lib/ontic/evals/folder_path.ex
   - lib/ontic/evals/sweeps.ex
   - lib/ontic/evals/sweeps/change.ex
   - lib/ontic/evals/sweeps/sweep.ex
@@ -31,6 +32,9 @@ decisions:
 - id: ontic.evals_sweeps.set_up
   priority: must
   statement: "`create/1` makes a sweep and its routine in one step, for the owner alone. It refuses a folder with no task, without both known cases or with fewer than 5 safety tasks, since no change could be proven there. `estimate/2` gives the most one change takes over both rounds, the safety tasks and the known cases: runs, minutes and tokens, the last two nil while no earlier run tells."
+- id: ontic.evals_sweeps.example_of_the_running_build
+  priority: must
+  statement: "A stored path to Ontic's example of tasks is read as the example of the build that runs, for a suite, for a saved sweep and for a folder on the owner's list. An update that deletes an older build breaks none of them. Any other path stays as it was written."
 - id: ontic.evals_sweeps.runs_on_a_routine
   priority: must
   statement: "The routine of a sweep starts its next change and wakes no agent. With nothing to try, or while a change is open, its run reads skipped, and when the sweep can not start it reads failed with the reason. Experiments that were paused go on. The marked part is the owner's answer for its own lines alone: when any other line would go, nothing starts."
@@ -55,6 +59,7 @@ decisions:
     - ontic.evals_sweeps.next_part
     - ontic.evals_sweeps.proven_twice
     - ontic.evals_sweeps.set_up
+    - ontic.evals_sweeps.example_of_the_running_build
     - ontic.evals_sweeps.runs_on_a_routine
     - ontic.evals_sweeps.moves_on
     - ontic.evals_sweeps.page

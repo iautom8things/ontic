@@ -6,7 +6,7 @@ defmodule OnticWeb.SweepLiveTest do
   import Phoenix.LiveViewTest
 
   alias Ontic.{Agents, Repo, Schedules}
-  alias Ontic.Evals.Sweeps
+  alias Ontic.Evals.{FolderPath, Suite, Sweeps}
   alias Ontic.Evals.Sweeps.Sweep
 
   setup :register_and_log_in_owner
@@ -92,6 +92,28 @@ defmodule OnticWeb.SweepLiveTest do
     assert has_element?(view, "#sweep-save[disabled]")
     render_click(view, "save", %{})
     assert Repo.all(Sweep) == []
+  end
+
+  @tag spec: "ontic.evals_sweeps.example_of_the_running_build"
+  test "the example of a build that is gone is read from the build that runs", c do
+    old = "/gone/ontic-0.0.1-linux/lib/ontic-0.0.1/priv/evals/example"
+    Repo.insert!(%Suite{name: "example", folder: old, digest: "old"})
+
+    {:ok, view, _} = live(c.conn, ~p"/evals/sweeps/#{c.agent.slug}")
+    assert has_element?(view, ~s(#sweep-folder[value="#{FolderPath.example()}"]))
+    assert has_element?(view, "#sweep-takes", "Up to 260")
+    refute has_element?(view, "#sweep-problem")
+
+    view |> element("#sweep-part-1") |> render_click()
+    view |> element("#sweep-sure") |> render_click()
+    view |> element("#sweep-save") |> render_click()
+
+    # A saved sweep holds the path of the build it was set up on.
+    Repo.update_all(Suite, set: [folder: old])
+    assert Sweeps.of_agent(c.agent.id).suite.folder == FolderPath.example()
+
+    Repo.update_all(Suite, set: [folder: "/mine/priv/evals/example"])
+    assert Sweeps.of_agent(c.agent.id).suite.folder == "/mine/priv/evals/example"
   end
 
   @tag spec: "ontic.evals_sweeps.page"

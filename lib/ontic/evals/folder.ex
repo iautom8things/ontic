@@ -5,7 +5,7 @@ defmodule Ontic.Evals.Folder do
   @type t :: %__MODULE__{}
 
   schema "eval_folders" do
-    field :path, :string
+    field :path, Ontic.Evals.FolderPath
     field :domain, Ecto.Enum, values: [:work, :personal]
     timestamps()
   end
