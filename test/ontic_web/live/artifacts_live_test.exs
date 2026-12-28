@@ -7,7 +7,8 @@ defmodule OnticWeb.ArtifactsLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, Ontology, Projects, Repo, Threads, Turns}
+  alias Ontic.{Agents, Artifacts, Ledger, Ontology, Projects, Repo, Threads, Turns}
+  alias Ontic.Artifacts.Thumbs
   alias Ontic.Sessions.Session
   alias OnticWeb.{ArtifactsLive, DomainFocus, PageBudget}
 
@@ -151,7 +152,7 @@ defmodule OnticWeb.ArtifactsLiveTest do
 
     @tag spec: ["ontic.artifacts.library_page", "ontic.artifacts.thumbs"]
     test "a page's words give way to its picture once it is drawn, in the page's theme", ctx do
-      Ontic.TestEnv.put(Ontic.Artifacts.Thumbs, enabled: true)
+      Ontic.TestEnv.put(Thumbs, enabled: true)
       Ontic.TestEnv.put(:part_snap, Ontic.Parts.SnapStub)
       path = Path.join(Ontic.TestTmp.dir!("library-thumb"), "retries.html")
       File.write!(path, "<h1>Retries</h1>")
@@ -175,6 +176,40 @@ defmodule OnticWeb.ArtifactsLiveTest do
       again = open!(ctx.conn)
       on_screen(again, [page], "dark")
       assert has_element?(again, picture)
+    end
+
+    @tag spec: ["ontic.artifacts.library_page", "ontic.artifacts.thumbs"]
+    test "a picture that comes late never shows on an artifact that moved to the other domain",
+         ctx do
+      page = node!("Retries", %{"path" => "/x/retries.html"})
+      "n-" <> id = page
+      work = Artifacts.get(page)
+      view = open!(ctx.conn)
+      picture = "#library-image-#{page}"
+
+      drawn = fn row ->
+        notice = %{stamp: Thumbs.stamp(row), theme: "light", shown: "0123456789abcdef"}
+        send(view.pid, {:artifact_thumb, notice})
+      end
+
+      drawn.(work)
+      assert has_element?(view, picture)
+
+      {:ok, _node} =
+        Ledger.transact({:system, :test}, "move artifact", fn _change ->
+          node = Repo.get!(Ontology.Node, id)
+          {:ok, Repo.update!(Ecto.Changeset.change(node, domain: :personal))}
+        end)
+
+      send(view.pid, :refresh)
+      render_async(view)
+      refute has_element?(view, picture)
+
+      drawn.(work)
+      refute has_element?(view, picture)
+
+      drawn.(Artifacts.get(page))
+      assert has_element?(view, picture)
     end
 
     defp on_screen(view, keys, theme \\ "light") do

@@ -55,9 +55,10 @@ defmodule Ontic.Artifacts.ThumbsTest do
 
   defp find(row, theme, server), do: Thumbs.find([row], theme, fn _, _ -> nil end, server)
 
-  defp drawn!(%{key: key} = row, theme, server) do
+  defp drawn!(row, theme, server) do
+    stamp = Thumbs.stamp(row)
     assert find(row, theme, server) == %{}
-    assert_receive {:artifact_thumb, %{key: ^key, theme: ^theme, version: version}}, 2_000
+    assert_receive {:artifact_thumb, %{stamp: ^stamp, theme: ^theme, shown: version}}, 2_000
     version
   end
 
@@ -67,7 +68,7 @@ defmodule Ontic.Artifacts.ThumbsTest do
     row = page!(ctx.dir, "retries.html")
     light = drawn!(row, "light", ctx.server)
 
-    assert find(row, "light", ctx.server) == %{row.key => light}
+    assert find(row, "light", ctx.server) == %{Thumbs.stamp(row) => light}
     assert {:ok, path} = file(row, "light", light)
     assert File.read!(path) == SnapStub.png()
     assert path =~ "/artifact-thumbs/work/"
@@ -84,8 +85,10 @@ defmodule Ontic.Artifacts.ThumbsTest do
     assert second != first
     assert file(row, "light", first) == {:error, :not_found}
 
-    later = %{row | at: DateTime.add(row.at, 60)}
-    assert drawn!(later, "light", ctx.server) not in [first, second]
+    "n-" <> id = row.key
+    published = row.at |> DateTime.add(60) |> DateTime.to_iso8601()
+    change!(id, props: %{"path" => row.path, "last_published_at" => published})
+    assert drawn!(Artifacts.get(row.key), "light", ctx.server) not in [first, second]
   end
 
   test "only what stands has a picture, and only in the domain it is in", ctx do
@@ -129,7 +132,79 @@ defmodule Ontic.Artifacts.ThumbsTest do
     send(first, :go)
     assert_receive {:drawing, second, _html, _opts}, 2_000
     send(second, :go)
-    for %{key: key} <- [one, two], do: assert_receive({:artifact_thumb, %{key: ^key}}, 2_000)
+
+    for stamp <- Enum.map([one, two], &Thumbs.stamp/1),
+        do: assert_receive({:artifact_thumb, %{stamp: ^stamp}}, 2_000)
+  end
+
+  test "an artifact that moves to the other domain gets a picture at a new address", ctx do
+    row = page!(ctx.dir, "retries.html")
+    "n-" <> id = row.key
+    work = drawn!(row, "light", ctx.server)
+
+    change!(id, domain: :personal)
+    moved = Artifacts.get(row.key)
+    assert Thumbs.stamp(moved) != Thumbs.stamp(row)
+    # The browser may hold the first address for a day.
+    assert drawn!(moved, "light", ctx.server) != work
+  end
+
+  test "one that moves while it is queued is drawn into the domain it is in by then", ctx do
+    band = start_supervised!({Agent, fn -> :hot end})
+    server = server!(load: fn -> %{band: Agent.get(band, & &1)} end)
+    row = page!(ctx.dir, "retries.html")
+    gone = page!(ctx.dir, "gone.html")
+    Thumbs.find([row, gone], "light", fn _, _ -> nil end, server)
+
+    change!(id(row), domain: :personal)
+    change!(id(gone), retired_at: DateTime.utc_now())
+    Agent.update(band, fn _hot -> :calm end)
+    send(server, {:host_load_changed, %{}})
+
+    moved = Thumbs.stamp(Artifacts.get(row.key))
+    assert_receive {:artifact_thumb, %{stamp: ^moved}}, 2_000
+
+    assert Ontic.RuntimeCase.eventually(fn ->
+             match?(%{queue: [], running: nil}, :sys.get_state(server))
+           end)
+
+    assert files(row) == ["personal"]
+    assert files(gone) == []
+  end
+
+  test "one that moves or changes while it is drawn is dropped", ctx do
+    Ontic.TestEnv.put(:part_snap, Held)
+    Ontic.TestEnv.put(:thumbs_test, self())
+    {moved, edited} = {page!(ctx.dir, "moved.html"), page!(ctx.dir, "edited.html")}
+
+    for {row, change} <- [
+          {moved, fn -> change!(id(moved), domain: :personal) end},
+          {edited, fn -> File.write!(edited.path, "<h1>Retries, week two</h1>") end}
+        ] do
+      find(row, "light", ctx.server)
+      assert_receive {:drawing, pid, _html, _opts}, 2_000
+      change.()
+      send(pid, :go)
+      settle(ctx.server)
+      assert files(row) == []
+    end
+
+    refute_received {:artifact_thumb, _notice}
+
+    # The next look draws it as it is now.
+    find(Artifacts.get(moved.key), "light", ctx.server)
+    assert_receive {:drawing, pid, _html, _opts}, 2_000
+    send(pid, :go)
+    settle(ctx.server)
+    assert files(moved) == ["personal"]
+  end
+
+  defp id(%{key: "n-" <> id}), do: id
+
+  # The domains whose folder holds something of the row.
+  defp files(row) do
+    for path <- Path.wildcard(Path.join(Thumbs.dir(), "*/#{id(row)}-*")),
+        do: path |> Path.dirname() |> Path.basename()
   end
 
   test "nothing is drawn while the machine is busy, and the queue goes on once it is calm", ctx do
@@ -170,7 +245,7 @@ defmodule Ontic.Artifacts.ThumbsTest do
     small = Path.join(ctx.dir, "small.png")
     File.write!(small, png(20, 10, 0))
     small = row!("small.png", %{"path" => small})
-    assert find(small, "light", ctx.server) == %{small.key => :original}
+    assert find(small, "light", ctx.server) == %{Thumbs.stamp(small) => :original}
 
     large = Path.join(ctx.dir, "large.png")
     File.write!(large, png(4_000, 1_000, 400_000))

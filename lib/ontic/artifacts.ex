@@ -863,7 +863,8 @@ defmodule Ontic.Artifacts do
   end
 
   def preview(%{provider: "exoterm", external_id: id} = row, _stored_call) do
-    case Exoterm.read(id, row[:version]) do
+    # One published through the CLI names no version, so its time tells two publishes apart.
+    case Exoterm.read(id, row[:version] || row[:at]) do
       {:ok, page} ->
         sized(page.source, fn ->
           {:ok,

@@ -3,13 +3,18 @@ defmodule Ontic.Artifacts.Thumbs do
   Small pictures of artifacts for the /artifacts page (ontic.artifacts.thumbs):
   an HTML page, an Exoterm page, a widget, or a large image drawn smaller.
 
-  `find/3` answers the pictures that are ready and queues the others, so a page
+  `find/4` answers the pictures that are ready and queues the others, so a page
   asks for the tiles it shows and nothing is drawn before someone looks. One
   picture is drawn at a time, under `Ontic.Artifacts.ThumbTasks`, apart from the
   two slots agents and Snap and draw use (`Ontic.Parts.Snap`). None starts
   while the machine is busy (`Ontic.Ops.HostLoad`): the queue waits for the load
   to come down. A finished one goes out on `topic/0` as
-  `{:artifact_thumb, %{key: key, theme: theme, version: version}}`.
+  `{:artifact_thumb, %{stamp: stamp, theme: theme, shown: shown}}`.
+
+  A picture belongs to a row's `stamp/1`, its domain and publish included, so one
+  that comes late never shows on an artifact that has moved or changed. A queued
+  picture reads its artifact again before it is drawn, and once more before it is
+  kept.
 
   The pictures are PNG files in `artifact-thumbs/<domain>` under
   `Ontic.Paths.cache_dir/0`, at most 256 MB, the least recently used deleted
@@ -38,6 +43,8 @@ defmodule Ontic.Artifacts.Thumbs do
 
   @type theme :: String.t()
   @type version :: String.t()
+  @type stamp :: String.t()
+  @type shown :: version() | :original
   @type stored_call :: (Ontic.Sessions.Session.t(), String.t() -> map() | nil)
 
   @doc """
@@ -51,10 +58,31 @@ defmodule Ontic.Artifacts.Thumbs do
   @spec topic() :: String.t()
   def topic, do: Ontic.Env.test_topic("artifact_thumbs")
 
-  @doc "Whether a row can have a picture. A chart, a note and a link stay words."
-  @spec drawable?(Artifacts.row()) :: boolean()
-  def drawable?(%{key: "n-" <> _} = row), do: source(row) != nil
-  def drawable?(_row), do: false
+  @doc """
+  What a row's picture stands for: the artifact, its domain and its last publish. It is nil
+  for a row that has no picture, as a chart, a note and a link stay words.
+  """
+  @spec stamp(Artifacts.row()) :: stamp() | nil
+  def stamp(%{key: "n-" <> _ = key} = row) do
+    if source = source(row) do
+      content =
+        case source do
+          :widget -> {row.session_id, row.call_id, row[:source]}
+          :exoterm -> {row.external_id, row[:version]}
+          _disk -> row.path
+        end
+
+      digest({key, row.domain, source, content, DateTime.to_iso8601(row.at)})
+    end
+  end
+
+  def stamp(_row), do: nil
+
+  defp digest(term) do
+    :crypto.hash(:sha256, :erlang.term_to_binary(term, [:deterministic]))
+    |> binary_part(0, 8)
+    |> Base.encode16(case: :lower)
+  end
 
   defp source(%{provider: "exoterm", external_id: _, content_type: "html"}), do: :exoterm
   defp source(%{provider: "widget", part_ref: _, call_id: _, session_id: _}), do: :widget
@@ -64,35 +92,35 @@ defmodule Ontic.Artifacts.Thumbs do
   defp source(_row), do: nil
 
   @doc """
-  What each row's tile can show now, by the row's key: the version of its
+  What each row's tile can show now, by the row's `stamp/1`: the version of its
   picture, or `:original` for an image small enough to show itself. A row left out
   has nothing yet. Its picture is queued, unless it lately failed.
   `stored_call` reads a widget's call, as for `Ontic.Artifacts.preview/2`. It
   reads the disk, so a page calls it off its own process.
   """
   @spec find([Artifacts.row()], theme(), stored_call(), GenServer.server()) ::
-          %{String.t() => version() | :original}
+          %{stamp() => shown()}
   def find(rows, theme, stored_call, server \\ __MODULE__) when theme in @themes do
-    looked = for row <- rows, drawable?(row), state = look(row, theme), do: {row, state}
+    looked = for row <- rows, state = look(row, theme), do: {row, state}
     missing = for {row, {:missing, version}} <- looked, do: job(row, theme, version, stored_call)
 
     if missing != [] and enabled?(), do: GenServer.cast(server, {:draw, missing})
 
-    for {row, {:ready, shown}} <- looked, into: %{}, do: {row.key, shown}
+    for {row, {:ready, shown}} <- looked, into: %{}, do: {stamp(row), shown}
   end
 
   defp look(row, theme) do
     source = source(row)
 
-    case stat(source, row) do
-      :gone ->
+    case source && stat(source, row) do
+      nil ->
         nil
 
       %File.Stat{size: size} when source == :image and size <= @small_image ->
         {:ready, :original}
 
       stat ->
-        version = version(source, row, stat)
+        version = version(row, stat)
         path = path(row.domain, id(row), theme, version)
 
         if File.regular?(path) do
@@ -108,26 +136,18 @@ defmodule Ontic.Artifacts.Thumbs do
   defp stat(source, row) when source in [:file, :image] do
     case Disk.stat(row.path) do
       {:ok, %File.Stat{type: :regular} = stat} -> stat
-      _gone -> :gone
+      _gone -> nil
     end
   end
 
-  defp stat(_source, _row), do: nil
+  defp stat(:widget, _row), do: {:look, Ontic.Look.Cache.current().css}
+  defp stat(:exoterm, _row), do: :published
 
-  defp version(source, row, stat) do
-    content =
-      case source do
-        :widget -> {row.call_id, row[:source], Ontic.Look.Cache.current().css}
-        :exoterm -> {row.external_id, row[:version]}
-        _disk -> {row.path, stat.mtime, stat.size}
-      end
+  # The stamp, and what can change under it: the file on disk or the look a widget wears.
+  defp version(row, %File.Stat{mtime: mtime, size: size}),
+    do: digest({@drawing, stamp(row), mtime, size})
 
-    {@drawing, source, content, DateTime.to_iso8601(row.at)}
-    |> :erlang.term_to_binary([:deterministic])
-    |> then(&:crypto.hash(:sha256, &1))
-    |> binary_part(0, 8)
-    |> Base.encode16(case: :lower)
-  end
+  defp version(row, state), do: digest({@drawing, stamp(row), state})
 
   defp job(row, theme, version, stored_call) do
     %{
@@ -200,10 +220,12 @@ defmodule Ontic.Artifacts.Thumbs do
     {:noreply, next(%{state | queue: queue, failed: failed})}
   end
 
+  # A task ends normally unless the picture could not be drawn. One that ended before it
+  # was watched gives no reason, so its file tells.
   @impl GenServer
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{running: {ref, job}} = state) do
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{running: {ref, job}} = state) do
     failed =
-      if File.regular?(job.path),
+      if reason == :normal or File.regular?(job.path),
         do: state.failed,
         else: Map.put(state.failed, job.path, now())
 
@@ -242,17 +264,41 @@ defmodule Ontic.Artifacts.Thumbs do
 
   ## Drawing
 
-  defp draw(%{row: row, theme: theme} = job) do
+  # The artifact may have moved, changed or been put away while the job waited, so what
+  # is drawn, and the folder it goes to, come from the artifact as it is now.
+  defp draw(%{theme: theme} = job) do
     Ontic.Env.adopt_callers(job.callers)
+    row = Artifacts.get(job.row.key)
 
-    with {:ok, html, shot} <- document(row, job),
-         {:ok, png} <- capture(html, theme, shot) do
-      keep(job, png)
-      Phoenix.PubSub.broadcast(Ontic.PubSub, job.topic, {:artifact_thumb, notice(job)})
+    case row && look(row, theme) do
+      nil ->
+        :gone
+
+      {:ready, shown} ->
+        announce(job, row, shown)
+
+      {:missing, version} ->
+        job = %{job | row: row, version: version, path: path(row.domain, id(row), theme, version)}
+
+        with {:ok, html, shot} <- document(row, job),
+             {:ok, png} <- capture(html, theme, shot) do
+          if keep(job, png) == :ok, do: announce(job, row, version)
+        else
+          _error -> exit({:shutdown, :not_drawn})
+        end
     end
   end
 
-  defp notice(job), do: %{key: job.row.key, theme: job.theme, version: job.version}
+  defp announce(job, row, shown) do
+    notice = %{stamp: stamp(row), theme: job.theme, shown: shown}
+    Phoenix.PubSub.broadcast(Ontic.PubSub, job.topic, {:artifact_thumb, notice})
+  end
+
+  # Whether the artifact still stands in the domain, and as the version, that was drawn.
+  defp current?(%{row: %{key: key}, theme: theme, version: version}) do
+    row = Artifacts.get(key)
+    row != nil and look(row, theme) == {:missing, version}
+  end
 
   defp capture(html, theme, shot) do
     snap = Ontic.Env.get(:part_snap, Snap)
@@ -300,15 +346,25 @@ defmodule Ontic.Artifacts.Thumbs do
 
   ## The files
 
-  # Written aside and moved into place, so nobody is served half a picture.
+  # Written aside and moved into place, so nobody is served half a picture. One whose
+  # artifact moved or changed while it was drawn is dropped.
   defp keep(job, png) do
     folder = Path.dirname(job.path)
     File.mkdir_p!(folder)
     File.chmod(dir(), 0o700)
     aside = job.path <> ".part"
     File.write!(aside, png)
-    File.rename!(aside, job.path)
 
+    if current?(job) do
+      File.rename!(aside, job.path)
+      tidy(job, folder)
+    else
+      File.rm(aside)
+      :stale
+    end
+  end
+
+  defp tidy(job, folder) do
     prefix = "#{id(job.row)}-#{job.theme}-"
     kept = Path.basename(job.path)
 

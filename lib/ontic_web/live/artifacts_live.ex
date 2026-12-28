@@ -206,11 +206,8 @@ defmodule OnticWeb.ArtifactsLive do
     {:noreply, assign(socket, preview: AsyncResult.failed(socket.assigns.preview, words))}
   end
 
-  # A read from before a change of focus may name rows that left, and no tile asks for those.
-  def handle_async({:thumbs, theme, _keys}, {:ok, found}, socket) do
-    found = Map.new(found, fn {key, shown} -> {{key, theme}, shown} end)
-    {:noreply, update(socket, :thumbs, &Map.merge(&1, found))}
-  end
+  def handle_async({:thumbs, theme, _keys}, {:ok, found}, socket),
+    do: {:noreply, pictured(socket, theme, found)}
 
   # What came back for an artifact that is no longer open.
   def handle_async(_task, _stale, socket), do: {:noreply, socket}
@@ -247,13 +244,21 @@ defmodule OnticWeb.ArtifactsLive do
       else: {:noreply, socket}
   end
 
-  def handle_info({:artifact_thumb, %{key: key, theme: theme, version: version}}, socket) do
-    if Enum.any?(rows(socket), &(&1.key == key)),
-      do: {:noreply, update(socket, :thumbs, &Map.put(&1, {key, theme}, version))},
-      else: {:noreply, socket}
-  end
+  def handle_info({:artifact_thumb, %{stamp: stamp, theme: theme, shown: shown}}, socket),
+    do: {:noreply, pictured(socket, theme, %{stamp => shown})}
 
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # A picture counts only for a row as it stands now. One read or drawn before the row
+  # left, moved to the other domain or was published again is dropped.
+  defp pictured(socket, theme, found) do
+    current = for row <- rows(socket), stamp = Thumbs.stamp(row), do: stamp
+
+    thumbs =
+      for {stamp, shown} <- Map.take(found, current), into: %{}, do: {{stamp, theme}, shown}
+
+    update(socket, :thumbs, &Map.merge(&1, thumbs))
+  end
 
   ## Events
 
@@ -426,7 +431,7 @@ defmodule OnticWeb.ArtifactsLive do
                     row={row}
                     grid?={@view == "grid"}
                     open?={@item == row.key}
-                    src={src(row, @thumbs[{row.key, @theme}], @theme)}
+                    src={src(row, @thumbs[{Thumbs.stamp(row), @theme}], @theme)}
                     path={address(assigns, %{"item" => row.key})}
                   />
                 </ol>
@@ -435,7 +440,7 @@ defmodule OnticWeb.ArtifactsLive do
           </div>
           <script :type={Phoenix.LiveView.ColocatedHook} name=".ArtifactTiles">
             // Asks for the pictures of the tiles on screen, in the page's theme, once for
-            // each publish of each one.
+            // each stamp of each one.
             const root = document.documentElement
             const night = matchMedia("(prefers-color-scheme: dark)")
             const theme = () => root.dataset.theme || (night.matches ? "dark" : "light")
@@ -480,9 +485,9 @@ defmodule OnticWeb.ArtifactsLive do
               push() {
                 const now = theme()
                 const keys = [...this.shown]
-                  .filter(el => this.asked.get(el.dataset.thumb + now) !== el.dataset.thumbAt)
+                  .filter(el => this.asked.get(el.dataset.thumb + now) !== el.dataset.thumbStamp)
                   .map(el => {
-                    this.asked.set(el.dataset.thumb + now, el.dataset.thumbAt)
+                    this.asked.set(el.dataset.thumb + now, el.dataset.thumbStamp)
                     return el.dataset.thumb
                   })
                 if (keys.length || now !== this.theme) this.pushEvent("thumbs", {theme: now, keys})
@@ -714,13 +719,13 @@ defmodule OnticWeb.ArtifactsLive do
         harness: provider_harness(assigns.row.provider),
         place: place(assigns.row),
         image?: Artifacts.kind(assigns.row) == "image",
-        asks?: Thumbs.drawable?(assigns.row)
+        stamp: Thumbs.stamp(assigns.row)
       )
 
     ~H"""
     <div
-      data-thumb={@asks? && @row.key}
-      data-thumb-at={@asks? && DateTime.to_unix(@row.at, :microsecond)}
+      data-thumb={@stamp && @row.key}
+      data-thumb-stamp={@stamp}
       class={[
         "relative aspect-16/10 w-24 shrink-0 self-start overflow-hidden rounded-lg border border-line bg-well group-hover:border-edge",
         @grid? && "desk:w-full"
