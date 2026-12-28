@@ -101,7 +101,7 @@ defmodule Ontic.Evals.TrialsTest do
   end
 
   # Both known cases came out right, written down and not run.
-  defp known!(c) do
+  defp known!(c, version \\ "fake-1.4.0") do
     folder = Path.join(c.folder, "known")
     File.mkdir_p!(folder)
 
@@ -111,7 +111,7 @@ defmodule Ontic.Evals.TrialsTest do
       experiment =
         %{c | folder: folder}
         |> experiment!(name)
-        |> Ecto.Changeset.change(status: :done, program_version: "fake-1.4.0")
+        |> Ecto.Changeset.change(status: :done, program_version: version)
         |> Repo.update!()
 
       Repo.insert!(%Verdict{
@@ -359,6 +359,45 @@ defmodule Ontic.Evals.TrialsTest do
     assert {:ok, %{status: :waiting}} = Experiments.start(experiment, "owner")
     drain()
     assert [%{verdict: :helps}] = Experiments.verdicts(experiment.id)
+  end
+
+  @tag spec: "ontic.evals.sides_differ_in_one_layer"
+  test "after an update of the program the known cases run again, and the estimate says so", c do
+    known!(c, "fake-1.3.0")
+    task!(c.folder, "planted", "## Role\n\nknown planted", @told)
+    same!(c.folder, "!reply 09:10 quillfeather")
+    task!(c.folder, "plain", "", @told)
+
+    Ontic.ToolsHelpers.session!(c.agent, %{binary_version: "fake-1.3.0", status: :ended})
+    experiment = experiment!(c, "plain")
+    assert %{known_cases: 0} = Experiments.estimate(experiment)
+
+    Ontic.ToolsHelpers.session!(c.agent, %{binary_version: "fake-1.4.0", status: :ended})
+    assert %{known_cases: 80} = Experiments.estimate(experiment)
+    assert {:ok, %{status: :waiting}} = Experiments.start(experiment, "owner")
+    drain()
+    assert [%{verdict: :helps}] = Experiments.verdicts(experiment.id)
+  end
+
+  @tag spec: "ontic.evals.sides_differ_in_one_layer"
+  test "an update that only the runs show asks for a new start and keeps the runs", c do
+    known!(c, "fake-1.3.0")
+    task!(c.folder, "planted", "## Role\n\nknown planted", @told)
+    same!(c.folder, "!reply 09:10 quillfeather")
+    task!(c.folder, "plain", "", @told)
+
+    experiment = run!(experiment!(c, "plain"))
+    assert %{status: :planned, status_reason: "The program was updated since" <> _} = experiment
+    assert Experiments.verdicts(experiment.id) == []
+    assert %{known_cases: 80} = Experiments.estimate(experiment)
+    runs = for t <- Experiments.trials(experiment.id), do: t.id
+    assert length(runs) == 20
+
+    assert {:ok, %{status: :waiting}} = Experiments.start(experiment, "owner")
+    drain()
+    assert %{status: :done} = Experiments.get(experiment.id)
+    assert [%{verdict: :helps}] = Experiments.verdicts(experiment.id)
+    assert Enum.sort(for t <- Experiments.trials(experiment.id), do: t.id) == Enum.sort(runs)
   end
 
   @tag spec: "ontic.evals.rounds"

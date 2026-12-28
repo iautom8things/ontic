@@ -264,13 +264,25 @@ defmodule Ontic.Evals.Rounds do
 
   ## The first and the second round
 
+  @updated "The program was updated since the known cases came out right. " <>
+             "Start again, and they run first. Finished runs are kept."
+
+  # Only the runs show an update that no session had met before. The known cases then need their
+  # own start, since nobody was told of those runs.
   defp count!(experiment, round, trials) do
+    experiment = note_program!(experiment, trials)
+
+    if round == :first and Experiments.known_due?(experiment),
+      do: halt!(experiment, :planned, @updated),
+      else: look!(experiment, round, trials)
+  end
+
+  defp look!(experiment, round, trials) do
     {first_look, _last_look} = Count.looks()
     {today, changed} = Enum.split_with(trials, &(&1.side_id == side(experiment, :today).id))
     {today, changed} = {tally(today), tally(changed)}
 
     opts = [rule_on: experiment.rule_on, failed_before?: failed_before?(experiment)]
-    experiment = note_program!(experiment, trials)
 
     case Count.look(today, changed, opts) do
       {:go_on, _runs} ->

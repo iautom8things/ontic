@@ -289,7 +289,8 @@ defmodule OnticWeb.SweepLive do
   defp known(%{known_cases: 0}), do: ""
 
   defp known(%{known_cases: n}),
-    do: " #{n} of these runs are for two known cases, which run only the first time."
+    do:
+      " #{n} of these runs are for two known cases, which run only the first time and after an update of the program."
 
   defp rough(%{rough: true}), do: " Time and tokens come from other tasks."
   defp rough(_estimate), do: ""

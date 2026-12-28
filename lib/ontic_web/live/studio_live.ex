@@ -701,7 +701,10 @@ defmodule OnticWeb.StudioLive do
         <section :if={!@asks || @protected != nil} class="grid gap-2 px-4">
           <h3 class="text-meta font-semibold text-ink-2">What it takes</h3>
           <dl id="studio-takes" class="grid border-t border-line text-body-sm">
-            <.takes :if={@start.known_cases > 0} label="Two known cases, once for this program">
+            <.takes
+              :if={@start.known_cases > 0}
+              label="Two known cases, once for this version of the program"
+            >
               up to {@start.known_cases} runs
             </.takes>
             <.takes label={

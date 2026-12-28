@@ -28,6 +28,8 @@ defmodule Ontic.Evals.Experiments do
     Verdict
   }
 
+  alias Ontic.Sessions.Session
+
   @typedoc """
   What an experiment is made from. The two texts default to the task's own, and today's then to
   the agent's. The program, login, model and effort default to the agent's.
@@ -320,7 +322,7 @@ defmodule Ontic.Evals.Experiments do
           {:ok, Experiment.t()} | {:error, refusal()}
   def start(%Experiment{} = experiment, started_by, opts \\ []) do
     protected? = opts[:protected?]
-    changes = %{started_by: started_by, started_at: DateTime.utc_now()}
+    changes = %{started_by: started_by, started_at: DateTime.utc_now(), finished_at: nil}
 
     # The rule is in today's text and gone from the changed one, so only today's runs.
     changes =
@@ -404,7 +406,13 @@ defmodule Ontic.Evals.Experiments do
         {:ok, experiment}
       end
     end)
-    |> tap(fn result -> with({:ok, e} <- result, do: tell(id, {:status, e.status})) end)
+    |> tap(fn result ->
+      with {:ok, e} <- result do
+        tell(id, {:status, e.status})
+        # Every run of the round can be over already, and then nothing else would count them.
+        if e.status == :running, do: Rounds.settle(id)
+      end
+    end)
   end
 
   defp next_status(experiment) do
@@ -581,12 +589,20 @@ defmodule Ontic.Evals.Experiments do
 
   @doc """
   Whether the last run of both known cases came out right on this experiment's program, model,
-  machine and, once it is known, version. The planted rule must help. The same text on both
+  machine and version. Before its first run the version is the one that the newest session of
+  the program had here, so an update brings the known cases back. The planted rule must help. The same text on both
   sides is right unless it says helps or hurts: a good model passes every run of an easy task,
   which reads as not tested.
   """
   @spec known_right?(Experiment.t()) :: boolean()
   def known_right?(%Experiment{} = experiment), do: missing_known(experiment) == []
+
+  @doc "Whether the known cases have to run first, and there are some to run."
+  @spec known_due?(Experiment.t()) :: boolean()
+  def known_due?(%Experiment{} = experiment) do
+    missing = missing_known(experiment)
+    missing != [] and missing -- Enum.map(known_tasks(experiment), & &1.role) == []
+  end
 
   defp missing_known(%{kind: :change} = experiment) do
     planted = if came_out(experiment, :known_planted) != :helps, do: [:known_planted], else: []
@@ -609,8 +625,18 @@ defmodule Ontic.Evals.Experiments do
       limit: 1,
       select: v.verdict
     )
-    |> of_version(experiment.program_version)
+    |> of_version(experiment.program_version || seen_version(experiment.harness))
     |> Repo.one()
+  end
+
+  defp seen_version(harness) do
+    Repo.one(
+      from s in Session,
+        where: s.harness == ^harness and s.source == "ontic" and not is_nil(s.binary_version),
+        order_by: [desc_nulls_last: s.started_at],
+        limit: 1,
+        select: s.binary_version
+    )
   end
 
   defp of_version(query, nil), do: query
