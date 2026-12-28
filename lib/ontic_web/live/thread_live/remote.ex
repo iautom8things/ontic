@@ -87,7 +87,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Reach, Store}
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
 
@@ -656,6 +656,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       attempt: 0,
       retry: nil,
       offline: Fleet.down?(Store.get(instance) || %{}),
+      # Why, in words, once something failed. Kept here so the page follows a new reason.
+      offline_why: Reach.why(Store.get(instance)),
       live: nil,
       # What the program there runs by itself: the strip's rows, and whether it works.
       work: [],
@@ -916,7 +918,14 @@ defmodule OnticWeb.ThreadLive.Remote do
         put(socket, ref: ref, pid: pid, buffer: "", retry: nil)
 
       {:error, _offline} ->
-        socket |> put(offline: true, ref: nil, pid: nil) |> reconnect_later()
+        socket
+        |> put(
+          offline: true,
+          offline_why: Reach.why(Store.get(remote.instance)),
+          ref: nil,
+          pid: nil
+        )
+        |> reconnect_later()
     end
   end
 
@@ -1061,7 +1070,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket =
       cond do
         offline ->
-          put(socket, offline: true)
+          put(socket, offline: true, offline_why: Reach.why(peer))
 
         remote.offline and remote.pid == nil ->
           socket |> cancel_retry() |> put(attempt: 0) |> connect()
@@ -2630,7 +2639,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp refused_text(_reason, instance), do: "#{instance} did not take that. Try again."
 
   defp offline_line(instance),
-    do: "#{instance} is offline. Try again once it is back."
+    do:
+      Reach.why(instance, "#{instance} is offline.") <>
+        " Try again once it is back."
 
   ## Reading values
 
@@ -2830,7 +2841,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 Offline
               </.lamp>
               <p id="remote-offline-words" class="min-w-0 text-body-sm text-ink">
-                Can't reach {@remote.instance}. Running turns keep going there.
+                Can't reach {@remote.instance}. Running turns keep going there. {@remote.offline_why}
               </p>
             </div>
             <.button
