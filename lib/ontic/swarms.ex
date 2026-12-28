@@ -282,6 +282,10 @@ defmodule Ontic.Swarms do
     end)
   end
 
+  @doc "Whether `worker` was started as a member of a swarm."
+  @spec member?(Worker.t()) :: boolean()
+  defdelegate member?(worker), to: Roster
+
   @doc "What the first message of `worker` says of its swarm, or nil for one that is in none."
   @spec intro(Worker.t()) :: String.t() | nil
   defdelegate intro(worker), to: Roster

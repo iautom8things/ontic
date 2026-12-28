@@ -2072,8 +2072,9 @@ defmodule Ontic.Workers do
         wait_ms ->
           Process.demonitor(worker_mon, [:flush])
 
+          # A swarm shows its members' starts on its board.
           if caller.session_id != nil and not worker.notify_starter and
-               is_nil(worker.pm_instruction_id) do
+               is_nil(worker.pm_instruction_id) and not Ontic.Swarms.member?(worker) do
             _ =
               write!(
                 @system,
@@ -2705,14 +2706,24 @@ defmodule Ontic.Workers do
 
   # copy: agent
   defp others(%Worker{ticket_ref: ref, started_by_session_id: starter}, target) do
-    mates = target |> logical_starter_session_ids(starter) |> Team.of(ref)
-    active = for mate <- mates, do: if(mate.queued?, do: "#{mate.name} (queued)", else: mate.name)
+    {idle, active} =
+      target
+      |> logical_starter_session_ids(starter)
+      |> Team.of(ref, ["idle"])
+      |> Enum.split_with(&(&1.idle? and not still_working?(&1.name)))
 
-    case active do
-      [] -> "No other worker you started is still running."
-      refs -> "Still running from you: #{Enum.join(refs, ", ")}."
-    end
+    who_works(active) <> who_is_idle(idle)
   end
+
+  defp who_works([]), do: "No other worker you started is still working."
+
+  defp who_works(mates) do
+    names = Enum.map_join(mates, ", ", &if(&1.queued?, do: "#{&1.name} (queued)", else: &1.name))
+    "Still working from you: #{names}."
+  end
+
+  defp who_is_idle([]), do: ""
+  defp who_is_idle(mates), do: " Idle: #{Enum.map_join(mates, ", ", & &1.name)}."
 
   defp logical_starter_session_ids(target, starter) do
     target_ids =

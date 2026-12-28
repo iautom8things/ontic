@@ -26,11 +26,11 @@ defmodule Ontic.Swarms.SwarmTest do
   ]
 
   setup %{seeded: s} do
-    boards!(%{"triage" => [project: "triage", tickets: ~w(bw-9k1 bw-7q2 bw-3m8)]})
+    t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-9k1 bw-7q2 bw-3m8)]})
     %{session: pm} = caller!(s.pm)
     # Its conversation has no program here, so a wake starts one.
     pm = pm |> Ecto.Changeset.change(status: :ended, end_reason: :finished) |> Repo.update!()
-    {:ok, pm: caller(pm)}
+    {:ok, pm: caller(pm), t: t}
   end
 
   defp caller(%Session{} = session) do
@@ -134,6 +134,42 @@ defmodule Ontic.Swarms.SwarmTest do
     assert why =~ "A swarm has one domain."
     assert Repo.aggregate(Swarm, :count) == 0
     assert Workers.get("bw-9k1") == nil
+  end
+
+  @tag :capture_log
+  @tag spec: "ontic.swarms.members"
+  test "a member whose worktree takes long sends no worker notice, and its failure is on the board",
+       %{pm: pm, t: t} do
+    workers_supervisor!()
+    env = Ontic.Env.get(Workers, [])
+    ToolsHelpers.put_env(Workers, Keyword.put(env, :sync_start_wait_ms, 40))
+    go = slow_git!(t, "api")
+
+    {:ok, %{swarm: id, members: [%{status: "starting"}]}} =
+      Swarms.start(pm, %{goal: "Ship the importer", members: [hd(@members)]})
+
+    File.touch!(go)
+    assert eventually(fn -> worker!("bw-9k1").session_id != nil end)
+    idle!("bw-9k1")
+    refute worker!("bw-9k1").notify_starter
+
+    go = slow_git!(t, "ui", [{"FAKE_GIT_EXIT", "128"}, {"FAKE_GIT_SAYS", "fatal: no space"}])
+    {:ok, _} = Swarms.add(pm, nil, [List.last(@members)])
+    File.touch!(go)
+    assert eventually(fn -> worker!("bw-7q2").status == :failed end)
+    refute worker!("bw-7q2").notify_starter
+
+    assert eventually(fn -> Wakes.look(id) == :quiet end)
+    assert [%{from: :ontic, text: text}] = Swarms.posts(id)
+    assert text =~ "@ui did not start or broke off."
+  end
+
+  # Git waits for the file this answers.
+  defp slow_git!(t, name, more \\ []) do
+    go = Path.join(t.root, "#{name}-go")
+    ready = Path.join(t.root, "#{name}-ready")
+    fake_env!([{"FAKE_GIT_READY_FILE", ready}, {"FAKE_GIT_WAIT_FILE", go} | more])
+    go
   end
 
   @tag spec: "ontic.swarms.post"
@@ -471,6 +507,30 @@ defmodule Ontic.Swarms.SwarmTest do
     assert {:ok, %{text: text}} = Swarms.read(api, nil, post: 1)
     assert text == String.trim(long)
     assert {:error, "The board has no post #9."} = Swarms.read(api, nil, post: 9)
+  end
+
+  @tag spec: "ontic.swarms.wake_job"
+  test "a wake counts as not read only the posts that did not come to its reader", %{
+    pm: pm,
+    log: log
+  } do
+    swarm!(pm)
+    {:ok, _} = Swarms.post(pm, nil, "The table is there.", ["api"])
+    wake!()
+    idle!("bw-9k1")
+    {:ok, _} = Swarms.post(pm, nil, "Add the index.", ["api"])
+    wake!()
+    assert eventually(fn -> List.last(read(log, "bw-9k1")) =~ "Add the index." end)
+    refute List.last(read(log, "bw-9k1")) =~ "You have not read"
+    idle!("bw-9k1")
+
+    {:ok, _} = Swarms.post(pm, nil, "Read the table.", ["ui"])
+    {:ok, _} = Swarms.post(pm, nil, "Now the query.", ["api"])
+    wake!()
+    assert eventually(fn -> List.last(read(log, "bw-9k1")) =~ "Now the query." end)
+
+    assert List.last(read(log, "bw-9k1")) =~
+             "You have not read 1 other post: swarm_read shows it."
   end
 
   @tag spec: "ontic.swarms.post"
