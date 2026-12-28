@@ -343,7 +343,8 @@ defmodule Ontic.Repo.SqliteUpgradeTest do
         "mix",
         ~w(run --no-start --no-compile --no-deps-check test/fixtures/sqlite/release_migrate.exs) ++
           [dir],
-        env: [{"MIX_ENV", "test"}, {"ONTIC_DB", "sqlite"}],
+        # No build lock: see machine/3 in test/ontic/runtime/restart_test.exs.
+        env: [{"MIX_ENV", "test"}, {"ONTIC_DB", "sqlite"}, {"MIX_OS_CONCURRENCY_LOCK", "0"}],
         stderr_to_stdout: true
       )
 

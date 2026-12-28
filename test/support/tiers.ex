@@ -6,17 +6,21 @@ defmodule Ontic.Tiers do
 
   @probes "test/lint/probes"
 
+  # The build is current, so the second mix takes no build lock: see machine/3 in
+  # test/ontic/runtime/restart_test.exs.
+  @no_lock {"MIX_OS_CONCURRENCY_LOCK", "0"}
+
   def probe(name), do: Path.join(@probes, "#{name}_probe.exs")
 
   @doc "Runs `make <target> VAR=value...`; returns {output, exit status}."
   def make(target, vars \\ []) do
     args = [target | Enum.map(vars, fn {k, v} -> "#{k}=#{v}" end)]
-    System.cmd("make", ["--no-print-directory" | args], stderr_to_stdout: true)
+    System.cmd("make", ["--no-print-directory" | args], stderr_to_stdout: true, env: [@no_lock])
   end
 
   @doc "Runs mix test with args; returns {output, exit status}."
   def mix_test(args, env \\ []) do
-    System.cmd("mix", ["test" | args], stderr_to_stdout: true, env: env)
+    System.cmd("mix", ["test" | args], stderr_to_stdout: true, env: [@no_lock | env])
   end
 
   @doc "The probes that ran, sorted, as printed by the probe files."

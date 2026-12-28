@@ -98,7 +98,8 @@ defmodule Ontic.Runtime.RestartTest do
         ["-noshell", "-s", "elixir", "start_cli", "-extra"] ++
         ["-S", "mix", "run", "--no-start", "--no-compile", script, dir, stage]
 
-    # It builds nothing, so it never waits for a process that holds the build directory.
+    # It builds nothing, so it takes no build lock. Before Elixir 1.21 a program that gets
+    # the port of an older lock file waits for itself, and never starts.
     env = [{"MIX_ENV", "test"}, {"MIX_OS_CONCURRENCY_LOCK", "0"} | env]
     env = for {k, v} <- env, do: {to_charlist(k), to_charlist(v)}
 
