@@ -220,6 +220,19 @@ defmodule OnticWeb.QuickAct do
     }
   end
 
+  @doc "Opens the dialog on what waits in the thread `key`, whose page has `slug`."
+  @spec open_thread(Presence.key(), String.t()) :: JS.t()
+  def open_thread(key, slug) do
+    row =
+      case key do
+        {:thread, id} -> %{thread_id: id}
+        {:worker, ref} -> %{ref: ref}
+        _chat -> %{slug: slug}
+      end
+
+    JS.push("open", target: "##{id()}", value: %{rows: [token(row)], from: "composer-input"})
+  end
+
   @doc "What names a row to the dialog, from the row the lists draw."
   @spec token(map()) :: String.t()
   def token(%{page: :home}), do: "home"

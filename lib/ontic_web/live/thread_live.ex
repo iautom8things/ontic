@@ -11396,6 +11396,8 @@ defmodule OnticWeb.ThreadLive do
               quota={@quota && @quota.warning}
               session={@session}
               live={@session_id != nil}
+              asks_open={@held}
+              open_asks={QuickAct.open_thread(@thread.key, @slug)}
               collapse_on_scroll
               slash
             >
