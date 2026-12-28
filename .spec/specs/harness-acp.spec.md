@@ -27,6 +27,7 @@ surface:
   - lib/ontic/harness/acp/canary.ex
   - lib/ontic/harness/acp/protobuf.ex
   - lib/ontic/harness/antigravity.ex
+  - lib/ontic/harness/antigravity/hook.ex
   - lib/ontic/harness/grok.ex
   - lib/ontic/harness/grok/store.ex
   - priv/bin/ontic-mcp-stdio
@@ -74,7 +75,7 @@ decisions:
   statement: "A JSON-RPC error with code -32000 in reply to `session/new`, `session/load`, `session/resume` or `session/prompt` ends the turn as `turn_failed` with reason :login_expired. S0a saw no quota error from agy or Grok, so on each a prompt error whose text names a quota, a rate limit or spent credits ends the turn as `turn_failed` with reason :quota, and the reset_at comes from an RFC 3339 time in its text or, failing that, from a fresh `Ontic.Usage` measurement. Antigravity reads `agy usage --json` for the unnamed profile and falls back to `agent-usage --tool antigravity --json` if the live read fails. Ontic ranks default windows by blocked state and then usage before checking their reset times. If the leading window lacks a valid reset, the reset stays unknown. Grok uses `agent-usage --tool grok` (`grok usage` reports one session's tokens, not the account's quota). Each `usage_update` becomes one `usage` event carrying the token counts it holds; the `session/prompt` result's usage becomes the turn's one usage event when no update carried tokens, so no turn counts its tokens twice. Grok puts that usage in the result's `_meta.usage`, which `Ontic.Harness.Grok` reads."
 - id: ontic.harness.acp.req.agy_unmodified
   priority: must
-  statement: "`Launch.build` for Antigravity runs the agy agent shim by its absolute path with `acp` as the first argument, and its argv never contains `--override_user_agent_name` or `--cloud_code_endpoint` for any definition, profile or permission. Every Antigravity session uses the one account: the launch env sets no HOME and no profile home, so agy runs on its one home, `~/.gemini` under Ontic's HOME (`Ontic.Harness.Antigravity.home/0` for the store), and the agy shim sets `AGENT_REALM_PROFILE=antigravity-default`. Ontic knows no second Antigravity profile and never rotates accounts."
+  statement: "`Launch.build` for Antigravity runs the agy agent shim by its absolute path with `acp` as the first argument, then `--add-dir` with the folder of Ontic's hook (ontic.harness.acp.req.agy_mcp_asks), and its argv never contains `--override_user_agent_name` or `--cloud_code_endpoint` for any definition, profile or permission. Every Antigravity session uses the one account: the launch env sets no HOME and no profile home, so agy runs on its one home, `~/.gemini` under Ontic's HOME (`Ontic.Harness.Antigravity.home/0` for the store), and the agy shim sets `AGENT_REALM_PROFILE=antigravity-default`. Ontic knows no second Antigravity profile and never rotates accounts."
 - id: ontic.harness.acp.req.agy_no_tokens
   priority: must
   statement: "Ontic never reads or reuses Antigravity's login tokens. No token value from agy's credential files appears in an agy argv or env, a line Ontic writes to agy, an event, a log line or a database row."
@@ -87,6 +88,9 @@ decisions:
 - id: ontic.harness.acp.req.agy_floor
   priority: must
   statement: "An agy argv never carries `--dangerously-skip-permissions`, whatever the definition's permission or the config, so the owner's live pick of Ask me still reaches agy. A run-free agy session runs gate-answered: Ontic answers each `session/request_permission` at once from `Gate.classify/2` with no approval object, selecting allow_once on allow and reject_once on deny or hold. Run free has no shell floor (ontic.runtime.floor.run_free_no_floor), so every request gets allow_once except an unmounted server's tool, a Slack, Jira or mcpd-questions write and a work session's rival call, and no tool hold opens. The reply carries no reason, so the agent does not read the gate's text. Plugin hooks fire under `agy acp` before agy asks (S0a). When a hook of the owner's took the call through `POST /gate`, Ontic answers agy's first prompt for it from the verdict that check recorded, never a second check: a recorded allow allows, so an allowance the owner approved is spent once, and a recorded hold or deny rejects, so a hook that timed out after the gate opened a hold lets nothing run; a repeat request in the same turn gets a check of its own. A plugin hook sees a subagent's call by agy's bare toolCall.id, so for a `<conversation uuid>:<call id>` request Ontic reads the recorded verdict under the bare call id while it counts a repeat by the full id. Subagent calls sit outside the turn's cross-check (no `tool_started`) and meet the gate through `session/request_permission`, as Claude's and Codex's subagent calls stay out of the thread. Prompt completion clears the session's recorded verdicts, so an id reused in a later turn needs a fresh check. The thread shows no hook notice."
+- id: ontic.harness.acp.req.agy_mcp_asks
+  priority: must
+  statement: "agy asks before every MCP call, whatever the owner's settings allow. agy loads the owner's own MCP servers, those of plugins and those of the project folder, and an allow rule or the Turbo preset would run their calls without a `session/request_permission`. So every Antigravity session starts with `--add-dir` on a folder of its own under the state root, whose `.agents/hooks.json` holds one `PreToolUse` hook for `call_mcp_tool`, `mcp_*`, `list_resources` and `read_resource` that answers `force_ask`. The hook is one shell `echo` with a fixed answer, since agy lets a call through when a hook fails. Its name holds the session id, the folders have mode 0500 and the file 0400. A hook that cannot be written starts nothing. A resumed session gets it again, and it goes when the session ends. Ontic writes nothing into the owner's files. The gate then answers each request: Ontic's own tools at once in every mode, and a server the definition does not mount is denied."
 - id: ontic.harness.acp.req.grok_launch
   priority: must
   statement: "`Launch.build` for Grok runs `grok agent stdio` from the installed 1.0.70 binary by its absolute path, with `GROK_HOME` set to the chosen profile's home from the Grok profile registry. Its env unsets every name listed in the secret-env names file. `Ontic.Harness.Grok.argv/1` never adds `--always-approve`, run free or ask: with it Grok approves every call for the life of the process, so the owner's live pick of Ask me (ontic.runtime.floor.live_permission) could not reach the session."
@@ -287,7 +291,7 @@ decisions:
   when:
     - "`Launch.build` runs for both"
   then:
-    - "each executable is the configured absolute path of the agy agent shim, each argv is exactly \"acp\" and contains neither --override_user_agent_name, --cloud_code_endpoint nor --dangerously-skip-permissions, each env sets no HOME and no profile home, so agy runs on its one home, and the shim sets AGENT_REALM_PROFILE to antigravity-default"
+    - "each executable is the configured absolute path of the agy agent shim, each argv is exactly \"acp\" and \"--add-dir\" with the folder of Ontic's hook and contains neither --override_user_agent_name, --cloud_code_endpoint nor --dangerously-skip-permissions, each env sets no HOME and no profile home, so agy runs on its one home, and the shim sets AGENT_REALM_PROFILE to antigravity-default"
 - id: ontic.harness.acp.scn.no_token_reuse
   covers:
     - ontic.harness.acp.req.agy_no_tokens
@@ -343,6 +347,15 @@ decisions:
     - "a session starts and the agent requests Bash `mix test`, then Bash `rm -rf /Users/example/Documents/old-exports`"
   then:
     - "the argv has no --dangerously-skip-permissions, the session runs at once and the thread shows no notice; both requests get the allow_once reply at once with no approval object and no hold"
+- id: ontic.harness.acp.scn.agy_mcp_asks
+  covers:
+    - ontic.harness.acp.req.agy_mcp_asks
+  given:
+    - "a run-free agent on Antigravity"
+  when:
+    - "a session starts, ends its first turn and is ended"
+  then:
+    - "agy started with `--add-dir` on a read-only folder whose one hook answers `force_ask` for every MCP tool with no program on the PATH, and the folder is gone after the end"
 - id: ontic.harness.acp.scn.agy_floor_holds_delete
   covers:
     - ontic.harness.acp.req.agy_floor
@@ -489,6 +502,7 @@ decisions:
     - ontic.harness.acp.req.same_agent_any_harness
     - ontic.harness.acp.req.mcp_bridge
     - ontic.harness.acp.req.agy_floor
+    - ontic.harness.acp.req.agy_mcp_asks
     - ontic.harness.acp.req.grok_launch
     - ontic.harness.acp.req.grok_hooks_floor
     - ontic.harness.acp.req.grok_ask_him

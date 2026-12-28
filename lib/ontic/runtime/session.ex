@@ -60,6 +60,7 @@ defmodule Ontic.Runtime.Session do
   alias Ontic.{Holds, Repo, Threads, Turns}
   alias Ontic.Agents.Presence
   alias Ontic.Evals.Layers.Sent, as: SentLayers
+  alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Mcpd.{Client, Policy, Poller, SessionTasks}
   alias Ontic.Ontology.Impact
   alias Ontic.Runtime.{Asks, Gate, Inbox, Launch, Places, Reaper, Records}
@@ -229,6 +230,7 @@ defmodule Ontic.Runtime.Session do
 
     with :ok <- check_module(module),
          :ok <- write_mcp_config(launch.mcp_config),
+         :ok <- Hook.write(launch.hook),
          :ok <- check_executable(launch.executable),
          :ok <- Impact.recheck(args.session),
          {:ok, exec_pid, os_pid} <- exec(launch, module) do
@@ -266,6 +268,7 @@ defmodule Ontic.Runtime.Session do
       {:error, reason} ->
         Rows.close(args.session.id)
         delete_mcp_config(launch.mcp_config)
+        if launch.hook, do: Hook.delete(launch.session_id)
         {:stop, {:launch_failed, reason}}
     end
   end
@@ -1807,6 +1810,7 @@ defmodule Ontic.Runtime.Session do
     Asks.settle([s.session.id])
     Asks.withdraw_messages(s.session.id)
     delete_mcp_config(s.launch.mcp_config)
+    if s.launch.hook, do: Hook.delete(s.session.id)
     Reaper.reap(s.session.id, s.launch.cwd)
     Enum.each(Map.values(s.timers), &Process.cancel_timer/1)
 
