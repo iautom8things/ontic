@@ -12,7 +12,7 @@ defmodule OnticWeb.RowMenusTest do
   alias Ontic.Agents.Presence
   alias Ontic.Bw.Store
   alias Ontic.Workers.Worker
-  alias OnticWeb.TicketComponents
+  alias OnticWeb.{TicketComponents, WorkersLive}
 
   setup :register_and_log_in_owner
 
@@ -210,6 +210,38 @@ defmodule OnticWeb.RowMenusTest do
       refute has_element?(view, "#thread-row-#{first}")
       refute has_element?(view, "#thread-row-#{second}")
       assert has_element?(view, "#worker-#{second}-state", "Stopped by you")
+    end
+
+    @tag spec: "ontic.workers.stop"
+    test "a list read before Dismiss and answered after it changes nothing", %{conn: conn, s: s} do
+      ref = "bw-rm#{System.unique_integer([:positive])}"
+      worker!(ref, :started)
+
+      ToolsHelpers.session!(s.worker, %{
+        kind: :worker,
+        ticket_ref: ref,
+        status: :ended,
+        end_reason: :crashed,
+        ended_at: DateTime.utc_now()
+      })
+
+      {:ok, view, _html} = live(conn, ~p"/workers")
+      render_async(view)
+
+      # The page's own callbacks, run here, so that the old answer waits in this mailbox.
+      {:noreply, socket} =
+        WorkersLive.handle_info(:reload, :sys.get_state(view.pid).socket)
+
+      assert_receive {_live_view, :async_result, {:start, {_ref, nil, :load_workers, old}}}, 5_000
+      assert {:ok, _read} = old
+      crashed = socket.assigns.cards[ref]
+
+      {:noreply, socket} = WorkersLive.handle_event("dismiss", %{"ticket" => ref}, socket)
+      dismissed = socket.assigns.cards[ref]
+      assert dismissed != crashed
+
+      {:noreply, socket} = WorkersLive.handle_async(:load_workers, old, socket)
+      assert socket.assigns.cards[ref] == dismissed
     end
   end
 
