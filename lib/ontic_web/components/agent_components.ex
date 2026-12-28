@@ -245,7 +245,7 @@ defmodule OnticWeb.AgentComponents do
       id={@id}
       class={["rounded-xl border border-line bg-raised px-5 pt-4.5 pb-5 shadow-hairline", @class]}
     >
-      <div class="mb-3 flex min-h-(--o-control-sm) items-center justify-between gap-3">
+      <div class="mb-3 flex min-h-(--o-control-sm) items-center justify-between gap-3 max-desk:flex-wrap">
         <h2 class="text-body font-semibold tracking-snug">{@title}</h2>
         {render_slot(@aside)}
       </div>

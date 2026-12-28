@@ -1372,6 +1372,9 @@ defmodule OnticWeb.PrsLive do
 
   defp non_empty(_), do: nil
 
+  defp empty?(page, filters),
+    do: page.total_unfiltered == 0 and !PrWatchView.filters_active?(filters)
+
   defp freshness_line(page, checking?, now) do
     f = page.freshness
 
@@ -1431,7 +1434,9 @@ defmodule OnticWeb.PrsLive do
         show_domain?: DomainFocus.wall(Map.get(assigns, :domain_focus, :all)) == :all,
         page_data: page_data,
         drawer_exhausted: drawer_exhausted,
-        show_ended_section?: show_ended_section?
+        show_ended_section?: show_ended_section?,
+        # On the phone the empty list says the line and has the button of the head.
+        empty?: page_data != nil and empty?(page_data, assigns.filters)
       )
 
     ~H"""
@@ -1446,7 +1451,13 @@ defmodule OnticWeb.PrsLive do
       <.page id="prs-page" width={:work}>
         <.page_head title="Pull requests" crumbs={@crumbs}>
           <:description :if={@page_data}>
-            <span id="prs-freshness" class="inline-flex items-center gap-1.5 tabular-nums">
+            <span
+              id="prs-freshness"
+              class={[
+                "inline-flex items-center gap-1.5 tabular-nums",
+                (@empty? and !@checking?) && "max-desk:hidden"
+              ]}
+            >
               <.spinner :if={@checking?} />
               <span>{freshness_line(@page_data, @checking?, @now)}</span>
             </span>
@@ -1466,6 +1477,7 @@ defmodule OnticWeb.PrsLive do
               type="button"
               intent={:primary}
               phx-click="open_watch_sheet"
+              class={@empty? && "max-desk:hidden"}
             >
               Watch PR
             </.button>
@@ -1557,7 +1569,7 @@ defmodule OnticWeb.PrsLive do
           </.filter_bar>
 
           <%= cond do %>
-            <% page.total_unfiltered == 0 && !PrWatchView.filters_active?(@filters) -> %>
+            <% empty?(page, @filters) -> %>
               <.empty_state id="prs-empty" icon="hero-code-bracket-square">
                 Watch a pull request here or open one with a worker.
                 <:action>

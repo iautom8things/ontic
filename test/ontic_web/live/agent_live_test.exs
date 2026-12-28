@@ -1110,6 +1110,21 @@ defmodule OnticWeb.AgentLiveTest do
       assert Repo.get!(Ontic.Watches.Watch, watch.id).status == :cancelled
     end
 
+    @tag spec: "ontic.web.shell.req.phone_rows"
+    test "only instructions past half a phone's screen offer their whole height", %{conn: conn} do
+      u = System.unique_integer([:positive])
+
+      for {name, text, long?} <- [
+            {"short", "Be brief.", false},
+            {"long", String.duplicate("a line\n", 20), true}
+          ] do
+        agent = create!("#{name}-#{u}", %{instructions: text})
+        {:ok, view, _html} = live(conn, ~p"/agents/#{agent.slug}")
+        render_async(view)
+        assert has_element?(view, "#instructions-full", "Show all") == long?
+      end
+    end
+
     @tag spec: "ontic.agents.archive_lifecycle"
     test "non-protected agents can be archived with Undo on /agents/:slug and /agents row menu, and restored via Show archived",
          %{conn: conn} do
@@ -1120,11 +1135,13 @@ defmodule OnticWeb.AgentLiveTest do
       {:ok, helper_view, _html} = live(conn, ~p"/agents/helper")
       render_async(helper_view)
       refute has_element?(helper_view, "#archive-agent")
+      refute has_element?(helper_view, "#agent-more")
 
       # Archive on /agents/:slug shows Undo toast and Undo restores.
       {:ok, show, _html} = live(conn, ~p"/agents/#{agent.slug}")
       render_async(show)
       assert has_element?(show, "#archive-agent", "Archive agent")
+      assert has_element?(show, "#agent-more-archive[phx-click*=archive_agent]", "Archive agent")
       show |> element("#archive-agent") |> render_click()
 
       assert %DateTime{} = Repo.reload!(agent).archived_at

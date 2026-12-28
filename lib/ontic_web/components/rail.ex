@@ -1073,6 +1073,18 @@ defmodule OnticWeb.Rail do
           icon="hero-home"
           tone={if @nav_active == :home, do: :primary, else: :quiet}
         />
+        <.icon_button
+          id="rail-open"
+          label="Threads"
+          icon="hero-bars-3"
+          class="hidden! phone-side:grid!"
+          aria-expanded="false"
+          aria-controls="rail"
+          phx-click={
+            JS.toggle_attribute({"data-open", "true"}, to: "#rail")
+            |> JS.toggle_attribute({"aria-expanded", "true", "false"})
+          }
+        />
         <.places_dock
           places={@shown_places}
           nav_active={@nav_active}
@@ -1451,8 +1463,15 @@ defmodule OnticWeb.Rail do
               }, 0)
             }
             window.addEventListener("ontic:open-import-cli", this.onImportCli)
+            // On a phone's side the threads make room for the one that was picked.
+            this.onNavigate = () => {
+              const toggle = document.getElementById("rail-open")
+              if (this.el.hasAttribute("data-open")) this.liveSocket.execJS(toggle, toggle.getAttribute("phx-click"))
+            }
+            window.addEventListener("phx:navigate", this.onNavigate)
           },
           destroyed() {
+            window.removeEventListener("phx:navigate", this.onNavigate)
             window.removeEventListener("ontic:open-import-cli", this.onImportCli)
           },
           saved() {

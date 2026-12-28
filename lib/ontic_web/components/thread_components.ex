@@ -406,10 +406,10 @@ defmodule OnticWeb.ThreadComponents do
         patch={"/chat/" <> @chief.slug}
         intent={:secondary}
         size="sm"
-        class="max-w-1/2 min-w-0"
+        class="max-w-1/2 min-w-0 max-desk:shrink-0 max-desk:px-3"
       >
         <.icon name="hero-chat-bubble-left-mini" class="size-4 shrink-0" />
-        <span class="truncate">Ask {@chief.name}</span>
+        <span class="truncate max-desk:sr-only">Ask {@chief.name}</span>
       </.button>
       <ShellComponents.search_button :if={@home} id="page-search" />
     </header>

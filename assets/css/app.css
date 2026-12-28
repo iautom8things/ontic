@@ -245,6 +245,9 @@
 @custom-variant phone-keys (&:where(:root[data-phone-keys] *));
 /* A touch screen: a phone or tablet, never the Mac app's window. */
 @custom-variant touch (@media (hover: none) and (pointer: coarse));
+/* A phone on its side: wide enough for the rail, too low to give it a third
+   of the width. A low window on a computer has a fine pointer. */
+@custom-variant phone-side (@media (pointer: coarse) and (height < 500px));
 
 /* The theme segment lights the choice html's data-theme holds, so it is right
    on first paint. */
@@ -476,6 +479,12 @@ html[data-snapping] [data-snap-ui] * {
   @media (width < 47.5625rem) {
     min-height: max(calc(var(--rows) * 1lh + var(--o-sp-4) + 2px), var(--o-hit));
   }
+}
+
+/* A long text field on the phone (AgentLive's instructions) leaves the rest of its
+   page in sight, and scrolls inside. */
+@utility max-h-half-screen {
+  max-height: 50dvh;
 }
 
 /* Quiet thread lines (ontic.web.threads.req.one_line_tool_rows): a 44 px
@@ -2291,6 +2300,19 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   border-radius: var(--o-radius-full);
 }
 
+/* On its side a phone shows the toolbar alone, whose #rail-open brings the
+   threads back beside the page (ontic.web.shell.req.phone_side). */
+@media (pointer: coarse) and (height < 500px) {
+  #rail:not([data-open]) {
+    inline-size: 0;
+    border-inline-end: 0;
+  }
+
+  #rail:not([data-open]) > :not(#rail-toolbar) {
+    display: none;
+  }
+}
+
 /* What stands above the card takes a dock row only while it shows. */
 #composer-above:not(:has(> *)) {
   display: none;
@@ -2539,6 +2561,12 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
 
 :root[data-keyboard-open] #composer-quota-slot:not(:has(> #composer-quota:is([data-level="near"], [data-level="used_up"]))) {
   display: none;
+}
+
+/* A field they type in keeps clear of the sheet's head and its row of buttons:
+   the browser scrolls only the cursor into view. */
+:root[data-keyboard-open] .o-sheet :not(textarea) {
+  scroll-padding-block: var(--o-sp-6);
 }
 
 /* While they type on a touch keyboard, a phone in either orientation, the
@@ -2845,8 +2873,9 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
    keeps for actions left of the harness column. */
 .o-triage-row { position: relative; --row-end: var(--o-sp-2_5); --row-acts: 0px; }
 
-/* A row's name takes at most two lines, its ref included. */
-.o-row-name { max-block-size: calc(var(--o-lh-meta) * 2); }
+/* A row's name takes at most two lines, its ref included. lh counts the lines as
+   large text draws them, where the token would cut the second one. */
+.o-row-name { max-block-size: 2lh; }
 
 /* The orange count as a button (QuickAct.row_count/1), right over the one the
    link draws: left of the harness column, and of the green count when a row

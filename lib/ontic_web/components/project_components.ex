@@ -855,10 +855,14 @@ defmodule OnticWeb.ProjectComponents do
     <section
       :if={@others != [] or @pick? or @leading}
       id="lead-place"
-      class="mb-4 grid gap-2 text-body-sm text-ink-2"
+      class="group/leads mb-4 grid gap-2 text-body-sm text-ink-2"
     >
-      <div class="min-w-0 max-w-(--o-measure) text-pretty wrap-anywhere">
-        <p :if={@others != [] and !@there}>
+      <.lead_place_line :if={@others != []} others={@others} there={@there} />
+      <div class={[
+        "min-w-0 max-w-(--o-measure) text-pretty wrap-anywhere",
+        if(@pick?, do: folded(@others), else: "max-desk:hidden")
+      ]}>
+        <p :if={@others != [] and !@there} class="max-desk:hidden">
           <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
         </p>
         <p :if={@pick?} id="lead-pick">
@@ -868,7 +872,7 @@ defmodule OnticWeb.ProjectComponents do
       <div
         :if={@leading && (@leading.says != [] or @leading.here?)}
         id="lead-pin"
-        class="flex flex-wrap items-center gap-x-3 gap-y-2"
+        class={["flex flex-wrap items-center gap-x-3 gap-y-2", folded(@others)]}
       >
         <p class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
           {Enum.join(@leading.says, " ")}
@@ -884,7 +888,7 @@ defmodule OnticWeb.ProjectComponents do
           Take lead here
         </.button>
       </div>
-      <ul :if={@others != []} class="grid gap-2">
+      <ul :if={@others != []} class={["grid gap-2", folded(@others)]}>
         <li
           :for={lead <- @others}
           id={"lead-row-" <> lead.key}
@@ -980,6 +984,64 @@ defmodule OnticWeb.ProjectComponents do
     </ul>
     """
   end
+
+  # On the phone the leads of other machines are one line that opens the rest. The chat of
+  # an only lead stays beside it, and wraps out of the line's height when it does not fit.
+  attr :others, :list, required: true
+  attr :there, :map, required: true
+
+  defp lead_place_line(assigns) do
+    assigns =
+      assign(assigns,
+        chat:
+          case assigns.others do
+            [lead] -> if !assigns.there || assigns.there.path != lead.path, do: lead
+            _ -> nil
+          end
+      )
+
+    ~H"""
+    <div class="flex h-(--o-hit) flex-wrap items-center justify-between gap-x-2 overflow-y-clip desk:hidden">
+      <button
+        id="lead-more"
+        type="button"
+        aria-expanded="false"
+        aria-controls="lead-place"
+        phx-click={
+          JS.toggle_attribute({"aria-expanded", "true", "false"})
+          |> JS.toggle_attribute({"data-open", "true"}, to: "#lead-place")
+        }
+        class="group flex min-h-(--o-hit) min-w-0 cursor-pointer items-center gap-1.5 text-left font-semibold text-ink"
+      >
+        <span class="min-w-0 truncate">{machines(@others)} a lead{if !@there, do: " too"}</span>
+        <span
+          :if={Enum.any?(@others, & &1.unread_reply?)}
+          class="flex shrink-0 items-center group-aria-expanded:hidden"
+          data-unread
+        >
+          <span class="size-2 rounded-full bg-ink" aria-hidden="true"></span>
+          <span class="sr-only">New reply</span>
+        </span>
+        <.icon
+          name="hero-chevron-down-micro"
+          class="size-3.5 shrink-0 text-icon group-aria-expanded:rotate-180"
+        />
+      </button>
+      <.button
+        :if={@chat}
+        id="lead-more-chat"
+        size="xs"
+        navigate={@chat.path}
+        class="group-data-open/leads:hidden"
+      >
+        Open chat<span class="sr-only"> on {@chat.instance}</span>
+      </.button>
+    </div>
+    """
+  end
+
+  defp folded([]), do: nil
+  defp folded(_others), do: "max-desk:group-not-data-open/leads:hidden"
 
   @doc """
   What each linked machine has of the project the form would make: a tick that sets it up
