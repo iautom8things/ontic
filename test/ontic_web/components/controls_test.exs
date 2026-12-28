@@ -209,6 +209,7 @@ defmodule OnticWeb.Components.ControlsTest do
         elapsed: 55,
         ends_at: ~U[2031-01-07 21:00:00Z]
       },
+      sliver: %{window: "5h", state: :ok, used: 99.6, elapsed: 78, ends_at: nil},
       out: %{window: "5h", state: :blocked, used: nil, elapsed: nil, ends_at: nil}
     }
 
@@ -224,6 +225,10 @@ defmodule OnticWeb.Components.ControlsTest do
     assert has?(near, "#q > span", "7d")
     assert has?(near, "#q [data-reset]", Ontic.Stamp.stamp(~U[2031-01-07 21:00:00Z]))
     refute LazyHTML.text(near) =~ "limit"
+
+    sliver = doc(~H|<Controls.quota_meter id="s" window={@sliver} />|)
+    assert has?(sliver, "#s[data-level=near] #s-bar[data-tone=ink][aria-valuenow='99']")
+    assert has?(sliver, "#s > span", "99%")
 
     out = doc(~H|<Controls.quota_meter id="o" window={@out} reset={false} variant={:inline} />|)
     assert has?(out, "#o[data-level=used_up] .w-8 #o-bar[data-tone=stuck]")

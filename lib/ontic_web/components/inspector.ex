@@ -207,7 +207,8 @@ defmodule OnticWeb.Inspector do
         true -> w.limit <> " · " <> w.window
       end
 
-    assigns = assign(assigns, label: label, status: Pace.status_words(w))
+    assigns =
+      assign(assigns, label: label, status: Pace.status_words(w), used: Pace.percent(w) || 100)
 
     ~H"""
     <div
@@ -225,14 +226,14 @@ defmodule OnticWeb.Inspector do
             "wrap-anywhere font-semibold",
             if(Pace.tone(@w) == :stuck, do: "text-stuck-ink", else: "text-ink")
           ]}>
-            {@label} {round(@w.used || 100)}%{if @status, do: " · " <> @status}
+            {@label} {@used}%{if @status, do: " · " <> @status}
           </span>
           <span :if={@w.ends_at} class="ml-auto">{Ontic.Stamp.deadline(@w.ends_at, @now)}</span>
         </div>
         <.meter
           id={@id}
           label={@label <> " used"}
-          value={@w.used || 100}
+          value={@used}
           mark={@w.elapsed}
           tone={Pace.tone(@w)}
         />
@@ -381,7 +382,9 @@ defmodule OnticWeb.Inspector do
     windows =
       for {w, _} <- slots(p) do
         used =
-          if is_number(w.used) and w.state != :inactive, do: "#{round(w.used)}% used · ", else: ""
+          if is_number(w.used) and w.state != :inactive,
+            do: "#{Pace.percent(w)}% used · ",
+            else: ""
 
         "#{w.window} #{used}#{state(w)}"
       end

@@ -315,7 +315,7 @@ defmodule OnticWeb.UsageLive do
             <span class="ml-auto flex items-baseline gap-2">
               <.state_word window={window} />
               <span class="text-title font-semibold text-ink tabular-nums">
-                {percent(window.used)}
+                {Pace.percent(window)}%
               </span>
             </span>
           </div>
@@ -323,7 +323,7 @@ defmodule OnticWeb.UsageLive do
             :if={is_number(window.used) and window.state != :error}
             id={closest_row_id(window, window) <> "-meter"}
             label={window_name(window.window) <> " used"}
-            value={window.used}
+            value={Pace.percent(window)}
             mark={window.state == :ok && window.elapsed}
             tone={Pace.tone(window)}
             size={:md}
@@ -405,7 +405,7 @@ defmodule OnticWeb.UsageLive do
             :if={is_number(window.used) and window.state != :error}
             id={window_id(@id, window) <> "-meter"}
             label={window_name(window.window) <> " used"}
-            value={window.used}
+            value={Pace.percent(window)}
             mark={window.state == :ok && window.elapsed}
             tone={Pace.tone(window)}
           />
@@ -755,13 +755,15 @@ defmodule OnticWeb.UsageLive do
       "usage-closest-" <>
         window_id(InstancesComponents.profile_key(profile.harness, profile.profile), window)
 
-  defp percent(used) when is_number(used), do: "#{round(used)}%"
-  defp percent(_used), do: ""
-
   defp used_words(%{state: :inactive}), do: "Not started"
   defp used_words(%{state: :error}), do: "Could not read"
-  defp used_words(%{used: used}) when is_number(used), do: "#{round(used)}% used"
-  defp used_words(_window), do: "Not reported"
+
+  defp used_words(window) do
+    case Pace.percent(window) do
+      nil -> "Not reported"
+      percent -> "#{percent}% used"
+    end
+  end
 
   # Under a window's meter: how much of it has gone and when it resets,
   # "21% of the week gone · resets on Thu at 09:00". The percent used

@@ -2,7 +2,7 @@ defmodule Ontic.Usage.Pace do
   @moduledoc """
   The one pace rule for a quota window (ontic.web.shell.req.usage_pace):
   /usage, the composer's quota line and Instances read a window's level,
-  meter tone and words here, so they never disagree.
+  percent, meter tone and words here, so they never disagree.
 
   A window is used up when agent-usage reports it blocked or at 100
   percent, near its limit at 80 percent or more, and ahead of pace when
@@ -63,6 +63,21 @@ defmodule Ontic.Usage.Pace do
   def level_words(:near), do: "Near limit"
   def level_words(:ahead), do: "Ahead of pace"
   def level_words(nil), do: nil
+
+  @doc """
+  The whole percent used that a page shows, or nil when the window reports
+  none. Only a used up window reads 100: 99.6 percent used is still near
+  its limit, so it shows 99.
+  """
+  @spec percent(map()) :: non_neg_integer() | nil
+  def percent(%{used: used} = window) when is_number(used) do
+    case level(window) do
+      :used_up -> round(used)
+      _room_left -> min(round(used), 99)
+    end
+  end
+
+  def percent(_window), do: nil
 
   @doc """
   Orders windows closest to a limit first: used up, near its limit, ahead

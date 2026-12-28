@@ -88,10 +88,10 @@ defmodule OnticWeb.ThreadLive.Quota do
   # 100 less the most used default window, as Usage.headroom/2 reads it.
   defp headroom(profiles) do
     for profile <- profiles,
-        used = for(w <- profile.windows, is_number(w.used), do: w.used),
+        used = for(w <- profile.windows, percent = Pace.percent(w), do: percent),
         used != [],
         into: %{},
-        do: {profile.profile, max(100 - round(Enum.max(used)), 0)}
+        do: {profile.profile, max(100 - Enum.max(used), 0)}
   end
 
   @doc """

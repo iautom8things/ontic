@@ -237,6 +237,25 @@ defmodule OnticWeb.ThreadQuotaTest do
     refute has_element?(view, "#usage-rings [data-level=idle]")
   end
 
+  @tag spec: ["ontic.web.shell.req.usage_pace", "ontic.web.threads.req.composer_quota"]
+  test "a window with a sliver left reads 99% and near its limit in the ring, Inspector and composer",
+       %{conn: conn, harness: harness, profile: profile} do
+    usage!([row(harness, profile, "5h", 99.6, 78, nil)])
+    assert %{headroom: %{^profile => 1}} = Quota.read(harness, profile)
+
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+    render_async(view)
+    view |> element("#inspector-toggle") |> render_click()
+    view |> element("#inspector-tabs-usage") |> render_click()
+
+    assert has_element?(view, "#toolbar-rings [data-level=near]")
+    refute has_element?(view, "#toolbar-rings [data-level=used_up]")
+    assert has_element?(view, "#toolbar-rings [aria-label*='5h 99% used · Near limit']")
+    assert has_element?(view, "#thread-inspector [data-level=near]", "5h 99% · Near limit")
+    assert has_element?(view, "#thread-inspector [role=meter][data-tone=ink][aria-valuenow='99']")
+    assert has_element?(view, "#composer-quota[data-level=near][aria-label*='99% used']", "99%")
+  end
+
   @tag spec: "ontic.web.threads.req.composer_quota"
   test "a weekly limit near its end shows an inline gauge that opens the limits, with no banner or dismiss",
        %{conn: conn, harness: harness, profile: profile} do
