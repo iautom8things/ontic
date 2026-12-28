@@ -56,6 +56,10 @@ defmodule Ontic.Tools.Swarm do
         %{
           "text" => str("At most 8,000 characters."),
           "wake" => strs("Handles to wake, at most 3 unless you started the swarm."),
+          "shows" =>
+            strs(
+              "At most 4: image ids your tools answered, or paths of files your branch changed."
+            ),
           "swarm" => swarm()
         },
         ["text"]
@@ -102,8 +106,10 @@ defmodule Ontic.Tools.Swarm do
 
   def call("swarm.post", args, ctx) do
     with {:ok, text} <- required(args, "text"),
-         {:ok, wake} <- wake(args["wake"]) do
-      Swarms.post(Context.caller(ctx), optional(args, "swarm"), text, wake)
+         {:ok, wake} <- names(args, "wake", "handles"),
+         {:ok, shows} <- names(args, "shows", "image ids and paths") do
+      wake = wake |> Enum.map(&bare/1) |> Enum.uniq()
+      Swarms.post(Context.caller(ctx), optional(args, "swarm"), text, wake, shows: shows)
     end
   end
 
@@ -161,17 +167,15 @@ defmodule Ontic.Tools.Swarm do
   defp role("reviewer", _handle), do: {:ok, :reviewer}
   defp role(_other, handle), do: {:error, "The role of #{handle} is author or reviewer."}
 
-  # A wake that cannot be read is refused: dropped, it would wake somebody else.
-  defp wake(nil), do: {:ok, []}
-  defp wake(handle) when is_binary(handle), do: wake([handle])
+  # A list that cannot be read is refused: dropped, a post would wake somebody else or
+  # miss what it should show.
+  defp names(args, key, what) do
+    given = List.wrap(args[key])
 
-  defp wake(handles) when is_list(handles) do
-    if Enum.all?(handles, &(is_binary(&1) and String.trim(&1) != "")),
-      do: {:ok, handles |> Enum.map(&bare/1) |> Enum.uniq()},
-      else: {:error, "wake must be a list of handles."}
+    if Enum.all?(given, &(is_binary(&1) and String.trim(&1) != "")),
+      do: {:ok, given},
+      else: {:error, "#{key} must be a list of #{what}."}
   end
-
-  defp wake(_other), do: {:error, "wake must be a list of handles."}
 
   defp bare(handle), do: handle |> String.trim() |> String.trim_leading("@")
 
