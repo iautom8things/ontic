@@ -2632,6 +2632,53 @@ defmodule OnticWeb.ThreadLiveTest do
     refute pill =~ ~r/scrollIntoView|scrollBy|scrollTo|focus\(|classList|o-flash/
   end
 
+  @tag spec: ["ontic.web.shell.req.placement", "ontic.web.shell.req.quick_act"]
+  test "the ask pill still counts and opens a question that a busy thread pushed off the page",
+       %{conn: conn, s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+
+    {:ok, hold} =
+      Holds.open_decision_ask(
+        %{agent_id: s.pm.id, session_id: id, project_id: nil, turn: 1},
+        %{
+          topic: "Rounding",
+          question: "Round each line or only the total?",
+          options: [%{"label" => "Only the total"}, %{"label" => "Each line"}]
+        }
+      )
+
+    view = page(conn, ~p"/chat/triage-pm")
+    card = "#entries #decision-ask-#{hold.ref}"
+    wait_for(view, card)
+
+    steps =
+      for n <- 1..130,
+          event <- [
+            %{event: "text_delta", message_id: "m-#{n}", text: "Step #{n}."},
+            %{event: "message_done", message_id: "m-#{n}"}
+          ],
+          do: event
+
+    say(view, "!replay #{replay!(steps)}", "busy")
+    wait_for(view, "#entries", "Step 130.")
+    refute has_element?(view, card)
+
+    pill = "#composer-dock #ask-pill"
+    assert has_element?(view, pill <> "[data-waiting='1'][data-open*='chat:triage-pm']")
+
+    view
+    |> with_target("#shell-quick-act")
+    |> render_hook("open", %{"rows" => ["chat:triage-pm"], "from" => "composer-input"})
+
+    view
+    |> element("#shell-quick-act-sheet #act-decision-ask-#{hold.ref}-opt-0")
+    |> render_click()
+
+    assert Repo.reload!(hold).status == :approved
+    wait_for(view, pill <> "[data-waiting='0']")
+  end
+
   ## One-line tool rows, rendered prose and the phone
 
   defp doc(view), do: view |> render() |> LazyHTML.from_fragment()

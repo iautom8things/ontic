@@ -8542,6 +8542,13 @@ defmodule OnticWeb.ThreadComponents do
   attr :collapse_on_scroll, :boolean, default: false
   attr :session, :map, default: nil
   attr :live, :boolean, default: false
+
+  attr :asks_open, :integer,
+    default: 0,
+    doc: "how many of the thread's questions wait, also those the page has no card of"
+
+  attr :open_asks, JS, default: nil, doc: "opens them over the page"
+
   slot :question, doc: "what another agent asks; unlike `above_card` it stays while they type"
   slot :above_card
 
@@ -8638,6 +8645,8 @@ defmodule OnticWeb.ThreadComponents do
           id="ask-pill"
           phx-hook=".AskPill"
           phx-update="ignore"
+          data-waiting={@asks_open}
+          data-open={@open_asks}
           class="hidden w-full justify-center pb-2 has-[button]:flex"
         >
           <template><.ask_pill /></template>
@@ -8659,10 +8668,18 @@ defmodule OnticWeb.ThreadComponents do
         // it in the band, focuses it and flashes it once the scroll arrives.
         // The tap raises phx:ask:reveal on window, the event a
         // push_event("ask:reveal") would raise, which Reveal's on= listens
-        // for. With nothing pending it measures nothing, so a delta or a
+        // for. A busy thread drops its oldest rows, and the page of an older
+        // turn has none of the newest, so an ask can wait with no card here.
+        // The server's count (data-waiting) then says how many wait, and a tap
+        // opens them over the page (data-open). An answer takes its card away a
+        // moment before the count, so a card is missing only after GRACE ms.
+        // The dialog's own cards never count.
+        // With nothing pending it measures nothing, so a delta or a
         // keystroke forces no layout here
         // (ontic.web.threads.req.typing_off_layout).
-        const PENDING = "section[data-pill][data-status='pending']"
+        const GRACE = 1500
+        const PENDING = "section[data-pill][data-status='pending']:not(#shell-quick-act *)"
+        const ROWS = "#entries " + PENDING
         const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 }
         const edges = (selector, side) => [...document.querySelectorAll(selector)].filter(shown).map(el => el.getBoundingClientRect()[side])
         export default {
@@ -8677,7 +8694,9 @@ defmodule OnticWeb.ThreadComponents do
             window.addEventListener("resize", this.queue)
             this.draw()
           },
+          updated() { this.queue() },
           destroyed() {
+            clearTimeout(this.timer)
             this.mo.disconnect()
             this.scroller.removeEventListener("scroll", this.queue)
             window.removeEventListener("resize", this.queue)
@@ -8689,8 +8708,21 @@ defmodule OnticWeb.ThreadComponents do
               bottom: Math.min(window.innerHeight, ...edges("[data-band=bottom]", "top")),
             }
           },
+          // How many wait with no card among the rows, once they do for GRACE ms.
+          missing(cards) {
+            const count = Number(this.el.dataset.waiting) - cards
+            if (count > 0) {
+              this.timer ||= setTimeout(() => { this.late = true; this.queue() }, GRACE)
+              return this.late ? count : 0
+            }
+            clearTimeout(this.timer)
+            this.timer = null
+            this.late = false
+            return 0
+          },
           draw() {
-            if (!document.querySelector(PENDING)) {
+            const missing = this.missing(document.querySelectorAll(ROWS).length)
+            if (!missing && !document.querySelector(PENDING)) {
               this.target = null
               this.el.querySelector("#ask-pill-button")?.remove()
               return
@@ -8698,15 +8730,18 @@ defmodule OnticWeb.ThreadComponents do
             const {top, bottom} = this.band()
             const seen = el => { const r = el.getBoundingClientRect(); return r.bottom > top && r.top < bottom }
             const objects = [...document.querySelectorAll(PENDING)].filter(shown)
-            const hidden = objects.filter(el => el.closest("#entries, #thread-asks") && !seen(el))
+            const hidden = objects.filter(el => el.closest("#entries, #remote-holds") && !seen(el))
             const first = objects.some(seen) ? null : hidden[0]
-            const words = first && (hidden.length > 1 ? hidden.length + " waiting on you" : first.dataset.pill)
-            const dir = first && (first.getBoundingClientRect().bottom <= top ? "up" : "down")
+            const show = first || (missing > 0 && !objects.some(seen))
+            const count = missing + hidden.length
+            const words = show && (missing || count > 1 ? count + " waiting on you" : first.dataset.pill)
+            const dir = show && (!missing && first.getBoundingClientRect().bottom <= top ? "up" : "down")
             this.target = first
+            this.over = missing > 0
             const now = this.el.querySelector("#ask-pill-button")
-            if (now && first && now.dataset.dir === dir && now.dataset.words === words) return
+            if (now && show && now.dataset.dir === dir && now.dataset.words === words) return
             now?.remove()
-            if (!first) return
+            if (!show) return
             const button = this.template.content.firstElementChild.cloneNode(true)
             button.dataset.dir = dir
             button.dataset.words = words
@@ -8715,7 +8750,8 @@ defmodule OnticWeb.ThreadComponents do
             this.el.append(button)
           },
           reveal() {
-            if (this.target) window.dispatchEvent(new CustomEvent("phx:ask:reveal", {detail: {id: this.target.id}}))
+            if (this.over) this.js().exec(this.el.dataset.open)
+            else if (this.target) window.dispatchEvent(new CustomEvent("phx:ask:reveal", {detail: {id: this.target.id}}))
           },
         }
       </script>
