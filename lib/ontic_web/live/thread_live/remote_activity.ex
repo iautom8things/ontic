@@ -12,13 +12,20 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   its own.
   """
 
-  alias Ontic.Runtime
+  alias Ontic.{Helpers, Runtime}
   alias Ontic.Runtime.Session, as: Live
+  alias Ontic.Sessions.Session
   alias OnticWeb.ThreadLive.{Entries, Remote, Thread}
 
   # How many pages of a thread's history a turn is looked for in.
   @windows 60
   @output_max 256 * 1024
+
+  # The newest helpers a page lists.
+  @helpers 20
+  @harnesses ~w(claude codex antigravity grok)a
+  # Ends without an answer.
+  @failed ~w(crashed hung quota login_expired error)a
 
   @texts ~w(call_id name tool verb running clause many icon target prep said head hint error
             script_id service file)a
@@ -58,6 +65,44 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
       true -> nil
     end
   end
+
+  @doc """
+  The newest helpers and council members the sessions of `thread` asked, as JSON,
+  newest first. Only those `seen` keeps cross the link, by what they run and their
+  title, never their brief, answer or login.
+  """
+  @spec helpers(Thread.t(), ([Session.t()] -> [Session.t()])) :: [map()]
+  def helpers(%Thread{} = thread, seen) do
+    session = Remote.session(thread, Runtime.lookup(thread.key))
+
+    session
+    |> Thread.helpers(Thread.resume_chain(session))
+    |> seen.()
+    |> Enum.take(-@helpers)
+    |> Enum.reverse()
+    |> Enum.map(&helper_json/1)
+  end
+
+  defp helper_json(%Session{} = helper) do
+    %{
+      "id" => helper.id,
+      "title" => helper.title,
+      "label" => Helpers.label(helper),
+      "harness" => helper.harness,
+      "council" => helper.council_topic,
+      "state" => helper_state(helper),
+      "since" => helper.started_at || helper.inserted_at,
+      "ended_at" => helper.ended_at
+    }
+  end
+
+  defp helper_state(%Session{council_outcome: :answered}), do: "answered"
+  defp helper_state(%Session{council_outcome: :ended}), do: "failed"
+  defp helper_state(%Session{status: :ended, end_reason: why}) when why in @failed, do: "failed"
+  defp helper_state(%Session{status: :ended}), do: "answered"
+
+  defp helper_state(%Session{id: id}),
+    do: if(Helpers.answering?(id), do: "running", else: "answered")
 
   @doc """
   What `id`, a piece of the program's own work in `thread`, holds, as JSON:
@@ -198,6 +243,27 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
         )
     }
   end
+
+  @doc "The helpers another machine sent, or nil from one on an older Ontic that names none."
+  @spec asked(map()) :: [map()] | nil
+  def asked(%{"helpers" => rows}) when is_list(rows) do
+    for %{"id" => id, "label" => label} = row <- rows,
+        {:ok, id} <- [Ecto.UUID.cast(id)],
+        is_binary(label) do
+      %{
+        id: id,
+        title: text(row["title"]),
+        label: label,
+        harness: Enum.find(@harnesses, &(Atom.to_string(&1) == row["harness"])),
+        council: text(row["council"]),
+        state: Enum.find([:running, :failed], :answered, &(Atom.to_string(&1) == row["state"])),
+        since: time(row["since"]),
+        ended_at: time(row["ended_at"])
+      }
+    end
+  end
+
+  def asked(_older), do: nil
 
   @doc "What the other machine says goes on by itself, as the thread's strip draws it."
   @spec rows(term()) :: [map()]

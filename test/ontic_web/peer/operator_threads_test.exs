@@ -15,6 +15,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   import Ontic.RuntimeCase,
     only: [await_event: 2, await_status: 2, env_pm!: 0, env_slug: 0, eventually: 1]
 
+  import Ontic.ToolsHelpers, only: [session!: 2]
+
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
   alias Ontic.Workers.Worker
@@ -168,7 +170,43 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert json_response(gone, 200) == %{"state" => "gone"}
 
     none = call("operator-key", :get, path <> "/activity", %{"run" => "run-x"})
-    assert json_response(none, 200) == %{"turn" => nil}
+    assert json_response(none, 200) == %{"turn" => nil, "helpers" => []}
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "activity names the helpers a thread asked, by title and model alone", %{s: s} do
+    asker = session!(s.pm, %{status: :ended, end_reason: :idle})
+    at = ~U[2026-12-09 08:00:00.000000Z]
+
+    helper = fn attrs ->
+      session!(
+        Agents.get("helper"),
+        Map.merge(%{kind: :helper, parent_session_id: asker.id, status: :ended, turn: 0}, attrs)
+      )
+    end
+
+    answered = helper.(%{title: "Check the rounding", end_reason: :finished, ended_at: at})
+    failed = helper.(%{end_reason: :crashed, council_topic: "Which ledger?"})
+    other = session!(Agents.get("helper"), %{status: :ended, end_reason: :idle})
+    helper.(%{parent_session_id: other.id, title: "Asked by another thread"})
+
+    path = "/peer/v1/operator/threads/triage-pm/activity"
+    assert call("operator-key", :get, path).status == 403
+
+    grant!([:work, :personal])
+    %{"helpers" => rows} = call("operator-key", :get, path) |> json_response(200)
+    assert Enum.sort(Enum.map(rows, & &1["id"])) == Enum.sort([answered.id, failed.id])
+
+    row = Enum.find(rows, &(&1["id"] == answered.id))
+
+    assert %{"title" => "Check the rounding", "state" => "answered", "ended_at" => "2026" <> _} =
+             row
+
+    assert Enum.sort(Map.keys(row)) ==
+             ~w(council ended_at harness id label since state title)
+
+    assert %{"state" => "failed", "council" => "Which ledger?"} =
+             Enum.find(rows, &(&1["id"] == failed.id))
   end
 
   @tag spec: "ontic.web.threads.req.remote_files"

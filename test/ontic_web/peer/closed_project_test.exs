@@ -471,4 +471,64 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
     assert differ == [], inspect(differ, limit: :infinity, printable_limit: 700, pretty: true)
     assert kept.() == before
   end
+
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "a thread's activity names only helpers of the link's domain", %{
+    work: work,
+    shared: shared
+  } do
+    crossed =
+      session!(work.agent, %{
+        kind: :helper,
+        parent_session_id: work.session.id,
+        project_id: shared.project.id
+      })
+
+    asked = fn thread ->
+      {200, body} = ask(:get, "/peer/v1/operator/threads/#{thread.id}/activity", %{})
+      for row <- Jason.decode!(body)["helpers"], do: row["id"]
+    end
+
+    assert asked.(work.thread) == [work.helper.id]
+    # The project they opened shows its threads. What was done there stays here.
+    assert {403, _} = ask(:get, "/peer/v1/operator/threads/#{shared.thread.id}/activity", %{})
+    # The page reads this again while a turn runs, so more helpers cost no more queries.
+    few = queries(fn -> asked.(work.thread) end)
+
+    for _ <- 1..200,
+        do:
+          session!(work.agent, %{
+            kind: :helper,
+            parent_session_id: work.session.id,
+            project_id: shared.project.id,
+            turn: 0
+          })
+
+    assert queries(fn -> asked.(work.thread) end) == few
+    assert asked.(work.thread) == [work.helper.id]
+
+    allow!(["work", "personal"])
+    rows = asked.(work.thread)
+    assert length(rows) == 20
+    refute crossed.id in rows
+  end
+
+  # The queries this process runs in `run`.
+  defp queries(run) do
+    id = make_ref()
+    test = self()
+    count = :counters.new(1, [])
+
+    :ok =
+      :telemetry.attach(
+        id,
+        [:ontic, :repo, :query],
+        fn _event, _took, _meta, _config -> if self() == test, do: :counters.add(count, 1, 1) end,
+        nil
+      )
+
+    run.()
+    :telemetry.detach(id)
+    :counters.get(count, 1)
+  end
 end

@@ -57,6 +57,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       permission_toggle: 1,
       edit_agent: 1,
       evidence_drawer: 1,
+      linked_helpers: 1,
       remote_switch: 1,
       work_row: 1,
       subagent_strip: 1,
@@ -2037,7 +2038,14 @@ defmodule OnticWeb.ThreadLive.Remote do
         else:
           socket
           |> put(
-            activity: %{asked: asked, state: :loading, run: nil, detail: nil, work: nil},
+            activity: %{
+              asked: asked,
+              state: :loading,
+              run: nil,
+              detail: nil,
+              work: nil,
+              helpers: nil
+            },
             tab: nil,
             info: false,
             usage: false
@@ -2161,14 +2169,21 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp runs_on?(_none), do: false
 
-  defp put_turn(socket, activity, {:ok, {:ok, %{"turn" => %{"id" => _} = json}}}),
-    do:
-      socket
-      |> put(activity: %{activity | state: :ok, run: RemoteActivity.run(json)})
-      |> work_changed(activity)
+  defp put_turn(socket, activity, {:ok, {:ok, %{"turn" => %{"id" => _} = turn} = json}}) do
+    now = %{
+      activity
+      | state: :ok,
+        run: RemoteActivity.run(turn),
+        helpers: RemoteActivity.asked(json)
+    }
 
-  defp put_turn(socket, activity, {:ok, {:ok, _none}}),
-    do: put(socket, activity: %{activity | state: if(activity.run, do: :ok, else: :none)})
+    socket |> put(activity: now) |> work_changed(activity)
+  end
+
+  defp put_turn(socket, activity, {:ok, {:ok, none}}) do
+    state = if activity.run, do: :ok, else: :none
+    put(socket, activity: %{activity | state: state, helpers: RemoteActivity.asked(none)})
+  end
 
   # A turn already on the page stays when one more read of it fails.
   defp put_turn(socket, %{run: %{}}, _failed), do: socket
@@ -4065,6 +4080,9 @@ defmodule OnticWeb.ThreadLive.Remote do
           <% :error -> %>
             {@remote.activity.error}
         <% end %>
+      </div>
+      <div class="px-4 pb-safe-sheet">
+        <.linked_helpers instance={@remote.instance} helpers={@remote.activity.helpers || []} />
       </div>
     </.sheet>
     """
