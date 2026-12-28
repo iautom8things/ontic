@@ -41,7 +41,7 @@ defmodule OnticWeb.ProjectLive.Acceptance do
   alias Ontic.Sessions.Session
   alias OnticWeb.{FactComponents, SessionComponents, ThreadComponents}
   alias OnticWeb.ProjectLive.Facts
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{Remote, Thread}
 
   import Ecto.Query, only: [from: 2]
 
@@ -1071,13 +1071,7 @@ defmodule OnticWeb.ProjectLive.Acceptance do
       "state" => step.state,
       "lamp" => Tuple.to_list(step.lamp),
       "verdict" => if(ready?, do: verdict_words(Evals.verdict(project), Evals.slide?(project))),
-      "facts" =>
-        for(
-          {ref, fact} <- facts,
-          label = ThreadComponents.prose_label(fact),
-          into: %{},
-          do: {ref, label}
-        ),
+      "facts" => Map.new(facts, fn {ref, fact} -> {ref, Remote.fact_json(fact)} end),
       "runs" =>
         if(questions == [],
           do: [],

@@ -45,7 +45,7 @@ defmodule OnticWeb.LinkedHandoverTest do
       "id" => "answer-1",
       "position" => 1,
       "question" => "Who opens the lock?",
-      "text" => "Zuri does. [f-1]",
+      "text" => "Zuri does. [[f-1abc234]]",
       "no_text" => nil,
       "mark" => nil,
       "cited" => [],
@@ -70,7 +70,9 @@ defmodule OnticWeb.LinkedHandoverTest do
       "state" => "call",
       "lamp" => ["turn", "1 to grade"],
       "verdict" => "Not passing yet. Codex has no finished run.",
-      "facts" => %{"f-1" => "Slack #harbour, Dec 5"},
+      "facts" => %{
+        "f-1abc234" => %{"text" => "Slack #harbour, Dec 5", "state" => "solid", "marks" => []}
+      },
       "runs" => [
         @claude,
         %{@claude | "harness" => "codex", "state" => "not_run", "word" => "Not run"}

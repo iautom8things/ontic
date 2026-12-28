@@ -20,6 +20,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
   alias Ontic.Fleet
   alias OnticWeb.ProjectLive.Acceptance
   alias OnticWeb.ThreadComponents
+  alias OnticWeb.ThreadLive.Remote
 
   @again_ms 10_000
 
@@ -354,7 +355,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
   attr :target, :boolean, required: true
 
   defp acceptance(assigns) do
-    facts = Map.new(assigns.acceptance["facts"], fn {ref, label} -> {ref, %{text: label}} end)
+    facts = Remote.cited_facts(assigns.acceptance["facts"])
     assigns = assign(assigns, facts: facts, verdict: assigns.acceptance["verdict"])
 
     ~H"""

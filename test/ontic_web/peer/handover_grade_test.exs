@@ -47,6 +47,7 @@ defmodule OnticWeb.Peer.HandoverGradeTest do
     assert %{"mark" => nil, "text" => nil, "cited" => [label]} = told
     assert told["no_text"] == "The harness no longer holds this answer."
     assert label != fact.ref
+    assert %{"state" => _, "text" => _} = state["acceptance"]["facts"][fact.ref]
 
     mark = %{"step" => "mark", "answer" => answer.id, "mark" => "right"}
     assert {200, state} = call(:create, project, mark)
