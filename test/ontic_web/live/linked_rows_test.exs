@@ -142,10 +142,10 @@ defmodule OnticWeb.LinkedRowsTest do
   end
 
   @tag spec: "ontic.web.shell.req.linked_rows"
-  test "Settle on the row itself moves it before its machine answered", %{conn: conn} do
+  test "Settle moves its row before its machine answered", %{conn: conn} do
     annex!(:hold)
     view = open!(conn)
-    view |> element("##{@row}-settle") |> render_click()
+    view |> menu() |> element("#rail-ctx-settle") |> render_click()
     assert_receive {:asked, _path, _body}
     refute agent().open
   end
@@ -156,7 +156,6 @@ defmodule OnticWeb.LinkedRowsTest do
     view = conn |> open!() |> menu()
     assert has_element?(view, "#rail-ctx-why", "annex runs an older Ontic.")
     refute has_element?(view, "#rail-ctx-settle")
-    refute has_element?(view, "##{@row}-settle")
 
     Store.update("annex", &%{&1 | status: :offline})
     view = conn |> open!() |> menu()
