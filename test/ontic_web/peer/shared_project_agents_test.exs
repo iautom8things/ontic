@@ -296,6 +296,22 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     assert reached("larkspur") == lead.id
   end
 
+  test "a closed lead changes no answer about a thread of the link's own domain", c do
+    {:ok, work} = Projects.create(:owner, %{name: "Bramble", slug: "bramble", domain: :work})
+    agent = agent!("bramble-pm", work)
+    for title <- ["quillfeather", "Quillfeather lead"], do: thread!(work, agent, title)
+
+    ask = fn ->
+      for to <- ["quillfeather", "Quillfeather lead"],
+          do: json_response(deliver(to), 422)["error"]
+    end
+
+    before = ask.()
+    assert Enum.all?(before, &(&1 =~ "No agent or session goes by"))
+    lead!(c.closed, c.clerk, "Quillfeather lead")
+    assert ask.() == before
+  end
+
   test "a machine that may not read the threads hears which leads it may write to", c do
     path = Ontic.Instances.peers_path()
 

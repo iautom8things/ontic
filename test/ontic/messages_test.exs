@@ -337,8 +337,11 @@ defmodule Ontic.MessagesTest do
       assert Repo.get!(Session, id).thread_id == lead.id
     end
 
-    # Work hears nothing of a personal project, whoever leads it.
+    # Work hears nothing of a personal project, whoever leads it, also beside a thread of its own.
     assert send_to(work, "garden", "Hello") == {:error, no_one("garden")}
+    {:ok, thread} = Threads.create(s.triage, %{title: "Garden"}, by: :owner)
+    assert {:ok, %{to: %{session: id}}} = send_to(work, "garden", "!reply ok")
+    assert Repo.get!(Session, id).thread_id == thread.id
 
     {:ok, twin} = Threads.create(s.triage, %{title: "Triage lead"}, by: :owner)
     assert {:error, "Several go by Triage lead: " <> ids} = send_to(work, "Triage lead", "Hello")

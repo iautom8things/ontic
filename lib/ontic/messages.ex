@@ -721,9 +721,11 @@ defmodule Ontic.Messages do
       found
     else
       _none_or_closed ->
-        case Enum.filter(candidates(to), &open?(&1, domain, Shared.with_link(domain))) do
-          [] -> {:error, nobody(to)}
-          seen -> only(seen, to)
+        shared = Shared.with_link(domain)
+
+        case candidates(to, &open?(&1, domain, shared)) do
+          {[], _closed} -> {:error, nobody(to)}
+          {seen, _closed} -> only(seen, to)
         end
     end
   end
@@ -1195,27 +1197,27 @@ defmodule Ontic.Messages do
   defp waiting(target), do: target
 
   defp by_name(to, titles) do
-    all = candidates(to)
-    seen = Enum.filter(all, &(&1.kind == :agent or seen?(&1, titles)))
-
-    case {seen, all, titles} do
+    case {candidates(to, &(&1.kind == :agent or seen?(&1, titles))), titles} do
       # The other machine sends it again under the domain it is in.
-      {[], [one], {:linked, _domain}} -> only([one], to)
-      {[], [_ | _], {:linked, _domain}} -> {:error, "Several go by #{to}. Name one by its id."}
-      {[], [], {:linked, _domain}} -> {:error, nobody(to)}
-      {[], _hidden, _here} -> by_title(to, titles)
-      _seen -> only(seen, to)
+      {{[], [one]}, {:linked, _domain}} -> only([one], to)
+      {{[], [_ | _]}, {:linked, _domain}} -> {:error, "Several go by #{to}. Name one by its id."}
+      {{[], []}, {:linked, _domain}} -> {:error, nobody(to)}
+      {{[], _hidden}, _here} -> by_title(to, titles)
+      {{seen, _hidden}, _titles} -> only(seen, to)
     end
   end
 
-  # Whom a name finds, each once: agents, the leads of projects, and beside a lead the open
-  # threads with the same title, since the sender may mean one of those.
-  defp candidates(to) do
+  # Whom a name finds that the sender sees, each once: agents, the leads of projects, and beside
+  # a lead the open threads with the same title, since the sender may mean one of those. A lead
+  # that is not seen changes nothing in that, and is given apart.
+  defp candidates(to, seen?) do
     agents = for agent <- named(to), do: candidate(agent)
     leads = for lead <- Lead.called(to), do: lead_candidate(lead)
-
+    {leads, hidden} = Enum.split_with(leads, seen?)
     threads = if leads == [], do: [], else: titled(to)
-    Enum.uniq_by(agents ++ leads ++ threads, & &1.id)
+    seen = Enum.filter(agents ++ threads, seen?) ++ leads
+
+    {Enum.uniq_by(seen, & &1.id), Enum.uniq_by(hidden, & &1.id)}
   end
 
   defp candidate(agent),
