@@ -446,13 +446,19 @@ defmodule OnticWeb.Peer.ScopeTest do
     assert %{"saved" => 2} = %{edit | "instructions" => "Oak"} |> save.() |> json_response(200)
     assert %{"stale" => 2} = %{edit | "instructions" => "Elm"} |> save.() |> json_response(200)
 
+    assert %{"archived" => true} = %{"archive" => true} |> save.() |> json_response(200)
+    assert %{"archived" => false} = %{"archive" => false} |> save.() |> json_response(200)
+
     allow!(["personal"])
     assert call(:get, path).status == 403
+    assert save.(%{"archive" => true}).status == 403
 
     # A thread of the other domain on the same agent makes it one for both.
     allow!(["work"])
     change!(c.personal.thread, %{agent_id: c.work.agent.id})
     assert call(:get, path).status == 404
+    assert save.(%{"archive" => true}).status == 404
+    assert Agents.get(c.work.agent.slug).archived_at == nil
     assert save.(%{edit | "instructions" => "Ash"}).status == 404
     page = json_response(call(:get, "/peer/v1/operator/threads/#{c.work.agent.slug}"), 200)
     assert page["thread"]["agent"] == nil
