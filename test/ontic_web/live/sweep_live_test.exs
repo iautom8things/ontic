@@ -92,4 +92,20 @@ defmodule OnticWeb.SweepLiveTest do
     render_click(view, "save", %{})
     assert Repo.all(Sweep) == []
   end
+
+  @tag spec: "ontic.evals_sweeps.page"
+  test "an agent's page leads here while its saved text has parts", c do
+    {:ok, view, _} = live(c.conn, ~p"/agents/#{c.agent.slug}")
+    render_async(view)
+    assert has_element?(view, ~s(#sweep-link[href="/evals/sweeps/#{c.agent.slug}"]), "Sweep")
+
+    view |> form("#instructions-form", instructions: "Not saved.") |> render_change()
+    refute has_element?(view, "#sweep-link")
+
+    {:ok, _} = Agents.update(:owner, c.agent, %{instructions: ""}, 1)
+    {:ok, view, _} = live(c.conn, ~p"/agents/#{c.agent.slug}")
+    render_async(view)
+    assert has_element?(view, "#try-change")
+    refute has_element?(view, "#sweep-link")
+  end
 end

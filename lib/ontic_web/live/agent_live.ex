@@ -59,6 +59,7 @@ defmodule OnticWeb.AgentLive do
 
   require Logger
   alias Ontic.Agents.{Agent, Blueprints, Version}
+  alias Ontic.Evals.Sweeps
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Harness.Models
   alias Ontic.Ledger.Change
@@ -2026,16 +2027,24 @@ defmodule OnticWeb.AgentLive do
                     dirty={@dirty?}
                     class={instructions_class()}
                   />
-                  <div class="mt-3 flex items-center justify-end gap-2">
-                    <.button
-                      :if={!@dirty?}
-                      id="try-change"
-                      intent={:secondary}
-                      class="mr-auto"
-                      navigate={~p"/evals/new?agent=#{@agent.slug}"}
-                    >
-                      Try a change
-                    </.button>
+                  <div class="mt-3 flex items-start justify-end gap-2">
+                    <div :if={!@dirty?} class="mr-auto flex min-w-0 flex-wrap items-center gap-2">
+                      <.button
+                        id="try-change"
+                        intent={:secondary}
+                        navigate={~p"/evals/new?agent=#{@agent.slug}"}
+                      >
+                        Try a change
+                      </.button>
+                      <.button
+                        :if={@agent.kind == :chat and Sweeps.parts(@version.instructions || "") != []}
+                        id="sweep-link"
+                        intent={:tertiary}
+                        navigate={~p"/evals/sweeps/#{@agent.slug}"}
+                      >
+                        Sweep
+                      </.button>
+                    </div>
                     <.button
                       :if={@dirty?}
                       id="discard-instructions"

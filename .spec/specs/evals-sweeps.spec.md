@@ -1,6 +1,6 @@
 # Evals: timed sweeps
 
-A sweep tries an agent's text without one of its parts, again and again on a cadence, and brings the owner at most one change that came out right twice. Nobody has a sweep unless the owner set one up. This spec covers the records, the choice of the next part, how the rounds are read, and what yes, Undo and Skip do. A sweep has a routine of its own. No other page links to its page yet.
+A sweep tries an agent's text without one of its parts, again and again on a cadence, and brings the owner at most one change that came out right twice. Nobody has a sweep unless the owner set one up. This spec covers the records, the choice of the next part, how the rounds are read, and what yes, Undo and Skip do. A sweep has a routine of its own. The agent's page links to its page.
 
 ```spec-meta
 id: ontic.evals_sweeps
@@ -39,7 +39,7 @@ decisions:
   statement: "When an experiment of a change rests, `settle/1` reads all of them. Once every first round is over and right it starts the second ones, which the owner agreed to by setting the sweep up. A proven change waits on the owner. A dropped one, or one with an experiment stopped by hand, stops its other experiments and brings nothing. A change whose runs say nothing, because the program was updated or a known case came out wrong, is forgotten and tried again by a later run."
 - id: ontic.evals_sweeps.page
   priority: must
-  statement: "/evals/sweeps/:agent sets up the sweep of a chat agent. It lists the parts of its instructions, each with a switch that is off at first, and beside them what a rule is about that is never left out. The owner has to say that no marked part is about one of these, and marking another part asks again. The page shows the most runs, the time and the tokens one change takes, and says what a folder of tasks lacks, before anything is set up. Setting it up runs nothing. An agent that has a sweep gets its marks back to change, and its time is changed or deleted under Schedules."
+  statement: "/evals/sweeps/:agent sets up the sweep of a chat agent. It lists the parts of its instructions, each with a switch that is off at first, and beside them what a rule is about that is never left out. The owner has to say that no marked part is about one of these, and marking another part asks again. The page shows the most runs, the time and the tokens one change takes, and says what a folder of tasks lacks, before anything is set up. Setting it up runs nothing. An agent that has a sweep gets its marks back to change, and its time is changed or deleted under Schedules. Sweep under an agent's instructions opens this page. An unsaved edit hides that link, and an agent with no instructions has none."
 - id: ontic.evals_sweeps.card
   priority: must
   statement: "A change that waits on the owner is one row under Decide on Home, read from the sweep's own table. Its card shows the part that would go, how many runs of the second round came out right with and without it for each task, the safety runs, and how large a difference could still hide when none was seen. Save names the version it makes, Skip clears the card, and both have an Undo. When the instructions changed since the test, the card says so and offers no Save. A linked machine does not show it."
