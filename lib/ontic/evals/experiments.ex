@@ -19,6 +19,7 @@ defmodule Ontic.Evals.Experiments do
     Rounds,
     Side,
     Sides,
+    StandIns,
     Suite,
     Task,
     TaskFile,
@@ -60,8 +61,8 @@ defmodule Ontic.Evals.Experiments do
 
   @typedoc """
   Why nothing starts: layers that differ beside the tested one, lines that go and nobody was
-  asked about, or what is missing, of
-  `"fence"`, `"stand_ins"`, `"known_cases"` (the suite has none), `"safety_tasks"` and `"clear_first_round"`.
+  asked about, or what is missing, of `"fence"`, `"known_cases"` (the suite has none),
+  `"safety_tasks"` and `"clear_first_round"`.
   """
   @type refusal ::
           {:differs, [String.t()]}
@@ -153,6 +154,7 @@ defmodule Ontic.Evals.Experiments do
 
     with {:ok, file} <- TaskFile.read(Path.join(task.suite.folder, task.path)),
          :ok <- unchanged(task),
+         :ok <- known_tools(file.stand_ins),
          today = plan[:today] || file.today || version.instructions || "",
          {:ok, changed} <- changed(plan[:changed] || file.changed),
          :ok <- differ(today, changed, task.role, plan[:always_present]) do
@@ -164,6 +166,17 @@ defmodule Ontic.Evals.Experiments do
   # The frozen copy must be the file that the suite was made from.
   defp unchanged(%{suite: suite} = task),
     do: if(digest(suite.folder, task.path) == task.digest, do: :ok, else: {:error, :task_changed})
+
+  defp known_tools(answers) do
+    case StandIns.unknown(answers) do
+      [] ->
+        :ok
+
+      names ->
+        {:error,
+         "This task answers for tools that Ontic does not have: #{Enum.join(names, ", ")}."}
+    end
+  end
 
   defp changed(nil), do: {:error, :no_changed_text}
   defp changed(text), do: {:ok, text}
@@ -351,10 +364,15 @@ defmodule Ontic.Evals.Experiments do
   @spec continue(Experiment.t()) :: {:ok, Experiment.t()} | {:error, refusal()}
   def continue(%Experiment{} = experiment) do
     with {:ok, %{status: :waiting} = waiting} <-
-           go(experiment.id, [:paused, :stopped], %{finished_at: nil}, &alike/1),
+           go(experiment.id, [:paused, :stopped], %{finished_at: nil}, &can_go_on/1),
          :ok <- start_known(waiting) do
       {:ok, waiting}
     end
+  end
+
+  # Runs of two versions of a program never count together, so more runs would be paid for nothing.
+  defp can_go_on(experiment) do
+    if Rounds.mixed?(experiment), do: {:error, {:differs, ["program"]}}, else: alike(experiment)
   end
 
   defp go(id, from, changes, check) do
@@ -389,8 +407,23 @@ defmodule Ontic.Evals.Experiments do
 
   ## The known cases
 
+  # They test the runs and not the text, so Ontic's example has them for a suite without its own.
   defp known_tasks(%{task: %{suite_id: id}}) do
-    Repo.all(from t in Task, where: t.suite_id == ^id and t.role in [:known_same, :known_planted])
+    own =
+      Repo.all(
+        from t in Task, where: t.suite_id == ^id and t.role in [:known_same, :known_planted]
+      )
+
+    Enum.uniq_by(own ++ example_known(), & &1.role)
+  end
+
+  defp example_known do
+    folder = Ontic.Env.get(:evals_example) || Application.app_dir(:ontic, "priv/evals/example")
+
+    case suite(folder) do
+      {:ok, %{tasks: tasks}} -> Enum.filter(tasks, &(&1.role in [:known_same, :known_planted]))
+      {:error, _words} -> []
+    end
   end
 
   # Another experiment may run the same case already. Then this one waits for it too.
@@ -398,7 +431,7 @@ defmodule Ontic.Evals.Experiments do
     kinds = missing_known(experiment) -- Enum.map(running_known(experiment), & &1.kind)
 
     tasks =
-      experiment |> known_tasks() |> Enum.uniq_by(& &1.role) |> Enum.filter(&(&1.role in kinds))
+      experiment |> known_tasks() |> Enum.filter(&(&1.role in kinds))
 
     setup = Map.take(experiment, [:agent_id, :harness, :profile, :model, :effort])
 
@@ -461,10 +494,23 @@ defmodule Ontic.Evals.Experiments do
   @doc "Ends the running trials and keeps the finished ones."
   @spec stop(Experiment.t()) :: {:ok, Experiment.t()} | {:error, refusal()}
   def stop(%Experiment{id: id}) do
+    waited? = get(id).status == :waiting
+
     case halt(id, "Stopped by hand.") do
-      :stopped -> {:ok, get(id)}
-      other -> {:error, {:status, other}}
+      :stopped ->
+        experiment = get(id)
+        if waited?, do: stop_known(experiment)
+        {:ok, experiment}
+
+      other ->
+        {:error, {:status, other}}
     end
+  end
+
+  # The known cases that ran for this one alone.
+  defp stop_known(experiment) do
+    if Repo.all(like(experiment, [:waiting], false)) == [],
+      do: for(known <- running_known(experiment), do: halt(known.id, "Stopped by hand."))
   end
 
   @doc "Stops a running experiment with a reason. Answers the status it has then."
@@ -511,8 +557,8 @@ defmodule Ontic.Evals.Experiments do
 
   # Without a fence a trial has no shell, and only Claude can start without its own tools.
   defp can_run(tasks, %{harness: harness}) do
-    needs = Enum.flat_map(tasks, & &1.needs) ++ if(harness == :claude, do: [], else: ["fence"])
-    if needs == [], do: :ok, else: {:error, {:needs, Enum.uniq(needs)}}
+    fence? = harness != :claude or Enum.any?(tasks, &("fence" in &1.needs))
+    if fence?, do: {:error, {:needs, ["fence"]}}, else: :ok
   end
 
   @doc """

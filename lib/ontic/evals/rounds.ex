@@ -13,6 +13,7 @@ defmodule Ontic.Evals.Rounds do
 
   alias Ontic.{Repo, Runtime}
   alias Ontic.Evals.{Check, Count, Ending, Experiment, Experiments, Task, Trial, TrialRunner}
+  alias Ontic.Evals.StandIns.Call
   alias Ontic.Evals.{Suite, Verdict}
   alias Ontic.Jobs.EvalTrial
 
@@ -227,6 +228,15 @@ defmodule Ontic.Evals.Rounds do
   }
   defp words(reason), do: Map.get(@reasons, reason, "the program ended early")
 
+  @doc "Whether the runs of the current round come from two versions of the program or two models."
+  @spec mixed?(Experiment.t()) :: boolean()
+  def mixed?(experiment) do
+    round = current(experiment)
+
+    round != nil and
+      changed_program(experiment, Map.values(last_trials(experiment, round))) != nil
+  end
+
   # Runs of two versions of a program, or of two models, are never counted together.
   defp changed_program(experiment, trials) do
     seen = fn field ->
@@ -265,7 +275,7 @@ defmodule Ontic.Evals.Rounds do
 
       {:verdict, verdict} ->
         {verdict, reason} = checked(experiment, round, verdict)
-        verdict!(experiment, round, verdict, reason, today, changed)
+        verdict!(experiment, round, verdict, reason || unanswered(trials), today, changed)
 
         if round == :second and verdict == first_verdict(experiment) do
           fill(experiment)
@@ -320,6 +330,23 @@ defmodule Ontic.Evals.Rounds do
         where: k.digest == ^digest and t.experiment_id != ^id and t.status == :ended,
         where: t.ending in [:own_failure, :forbidden_act] or c.passed == false
     )
+  end
+
+  # Both sides heard the same "not available", so the runs count, and the verdict names the tools.
+  defp unanswered(trials) do
+    ids = for %{session_id: "" <> _ = id} <- trials, do: id
+
+    tools =
+      Repo.all(
+        from c in Call,
+          where: c.session_id in ^ids and c.outcome == :no_answer,
+          distinct: true,
+          order_by: c.tool,
+          select: c.tool
+      )
+
+    if tools != [],
+      do: "The runs asked for tools that the task has no answer for: #{Enum.join(tools, ", ")}."
   end
 
   ## The safety round
