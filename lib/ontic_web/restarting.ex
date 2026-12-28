@@ -37,6 +37,7 @@ defmodule OnticWeb.Restarting do
       cond do
         stopping?() -> send_resp(conn, 503, "")
         Watch.answers?(1_000) -> send_resp(conn, 204, "")
+        Watch.needs_hand?() -> send_resp(conn, 503, "database needs a hand")
         true -> send_resp(conn, 503, "database")
       end
     end)

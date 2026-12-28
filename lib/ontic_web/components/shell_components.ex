@@ -2519,6 +2519,9 @@ defmodule OnticWeb.ShellComponents do
           </span>
           <span id="reconnect-database" class="hidden py-1.5 group-data-[state=database]:inline">
             The database on {@instance} does not answer. Nothing can be saved until it is back.
+            <span id="reconnect-hand" data-hand hidden>
+              Ontic could not bring it back, so it needs a hand.
+            </span>
           </span>
           <span id="reconnect-back" class="hidden py-1.5 group-data-[state=back]:inline">
             Reconnected at <span data-back-time></span>.

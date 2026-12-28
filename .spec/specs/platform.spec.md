@@ -87,6 +87,7 @@ surface:
   - lib/ontic/repo/pool.ex
   - lib/ontic/repo/sqlite_json.ex
   - lib/ontic/repo/snapshot.ex
+  - lib/ontic/repo/start_again.ex
   - lib/ontic/repo/watch.ex
   - lib/ontic/search/index.ex
   - lib/ontic/release.ex
@@ -985,6 +986,23 @@ decisions:
     call it offline. Back, the stream sends an empty database event and
     ready, so the reader reads again at once. Nothing is written to a
     database for it. A SQLite build runs no watch.
+  priority: must
+  stability: evolving
+- id: ontic.platform.database_started_again
+  statement: >-
+    When Ontic.Repo.Watch has said for 30 s that the database is gone,
+    Ontic.Repo.StartAgain shall try once to start it: only the managed
+    Postgres of local/install.json, only when pg_ctl status says that no
+    server runs on its folder, only when its ontic.conf names the socket and
+    port of Ontic.Repo, and never once Ontic stops, after ontic stop, or
+    when the bin/ontic that started this Ontic no longer runs. It reads no folder from
+    the environment. It is never a loop. When the start fails, when the
+    server runs and still does not answer, or when the database goes again
+    within 10 minutes of such a start, Watch.needs_hand?/0 is true and the
+    notice says here and on linked machines that it needs a hand. When it
+    worked the owner gets one report on Home with both times. A stop of
+    Ontic waits for a start that runs, so bin/ontic finds the server by its
+    folder and stops it.
   priority: must
   stability: evolving
 - id: ontic.platform.restart_storm
@@ -1896,6 +1914,7 @@ decisions:
     - ontic.platform.fleet_transport
     - ontic.platform.fleet_peer
     - ontic.platform.database_gone
+    - ontic.platform.database_started_again
     - ontic.platform.restart_storm
     - ontic.platform.stop_in_seconds
     - ontic.platform.low_disk

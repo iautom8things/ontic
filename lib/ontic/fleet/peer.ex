@@ -203,6 +203,7 @@ defmodule Ontic.Fleet.Peer do
       stderr: "",
       failure: nil,
       database_gone: nil,
+      database_hand: false,
       seen_at: nil,
       heard_at: nil,
       drain: nil,
@@ -623,12 +624,12 @@ defmodule Ontic.Fleet.Peer do
 
   # That machine runs and its database does not answer, or does again. What it has shown so
   # far stays, and the read after this one says how it goes on.
-  defp database(state, %{"gone_since" => since}) when is_binary(since) do
+  defp database(state, %{"gone_since" => since} = said) when is_binary(since) do
     case DateTime.from_iso8601(since) do
       {:ok, since, _offset} ->
         why = Answer.database(state.name)
         state = %{state | online?: false, database_gone: since, failure: {:degraded, why}}
-        publish(state, :degraded, why)
+        publish(%{state | database_hand: said["needs_hand"] == true}, :degraded, why)
 
       _unreadable ->
         state
@@ -743,16 +744,17 @@ defmodule Ontic.Fleet.Peer do
         status: status,
         error: why,
         database_gone: state.database_gone,
+        database_hand: state.database_gone != nil and state.database_hand,
         last_seen_at: state.heard_at || peer[:last_seen_at],
         failed_at: if(status == :online, do: nil, else: peer[:failed_at] || now)
       })
     end)
 
-    if before &&
-         {before[:status], before[:error], before[:database_gone]} !=
-           {status, why, state.database_gone},
-       do: announce(state, :status),
-       else: state
+    shown = [:status, :error, :database_gone, :database_hand]
+
+    if before && Map.take(before, shown) != Map.take(Store.get(state.name) || %{}, shown),
+      do: announce(state, :status),
+      else: state
   end
 
   defp announce(state, kind) do

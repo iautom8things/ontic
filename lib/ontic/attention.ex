@@ -77,7 +77,7 @@ defmodule Ontic.Attention do
   @refresh_registry Ontic.Runtime.Registry
   @no_answer "It did not answer within 45 seconds."
   @actor :owner
-  @notes ~w(quota undelivered swarm restart_storm low_disk)
+  @notes ~w(quota undelivered swarm restart_storm low_disk database_started)
 
   defstruct rows: [], snoozed: [], agents: [], sources: %{}, count: 0, at: nil
 

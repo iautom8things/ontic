@@ -858,8 +858,7 @@ defmodule OnticWeb.InstancesComponents do
     do: "#{peer[:error]} Check the tunnel key on both machines, then retry."
 
   def problem_line(%{database_gone: %DateTime{}} = peer),
-    do:
-      "#{Reach.why(peer)} Ontic runs there and cannot save. This goes away by itself once it is back."
+    do: "#{Reach.why(peer)} Ontic runs there and cannot save. This goes away once it is back."
 
   def problem_line(%{status: :degraded} = peer),
     do: "#{peer[:error]} Ontic reads it again on the next change."

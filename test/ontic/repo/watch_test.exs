@@ -11,7 +11,10 @@ defmodule Ontic.Repo.WatchTest do
   alias Ontic.Repo.Watch
 
   setup do
-    on_exit(fn -> :persistent_term.erase({Watch, :gone_since}) end)
+    on_exit(fn ->
+      for key <- [:gone_since, :needs_hand], do: :persistent_term.erase({Watch, key})
+    end)
+
     Phoenix.PubSub.subscribe(Ontic.PubSub, Watch.topic())
     test = self()
 
@@ -21,7 +24,9 @@ defmodule Ontic.Repo.WatchTest do
       receive do: ({:answers, answer} -> answer)
     end
 
-    watch = start_supervised!({Watch, name: nil, gone_after: 20, answers?: ask})
+    watch =
+      start_supervised!({Watch, name: nil, gone_after: 20, answers?: ask, ours?: fn -> false end})
+
     connection = spawn(fn -> receive do: (:never -> :ok) end)
     %{watch: watch, connection: connection}
   end
