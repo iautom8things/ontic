@@ -10,7 +10,7 @@ defmodule OnticWeb.LinkedAgentTest do
 
   alias Ontic.{Agents, FleetStub, Threads}
   alias OnticWeb.Peer.EditController
-  alias OnticWeb.ThreadLive.{Remote, Thread}
+  alias OnticWeb.ThreadLive.{Remote, RemoteAgent, Thread}
 
   setup :register_and_log_in_owner
 
@@ -157,6 +157,54 @@ defmodule OnticWeb.LinkedAgentTest do
     click!(view, "edit-agent-close")
     click!(view, "edit-agent-discard")
     refute has_element?(view, "#edit-agent")
+  end
+
+  test "the agent is archived there at once, and Undo or Restore brings it back", c do
+    archived? = fn -> Agents.get(c.agent.slug).archived_at != nil end
+    annex!(c.agent.slug)
+    view = sheet!(c.conn, c.agent.slug)
+
+    # An edit comes first.
+    type!(view, "Mine")
+    refute has_element?(view, "#edit-agent-archive")
+    type!(view, Agents.current_version(c.agent).instructions)
+
+    click!(view, "edit-agent-archive")
+    assert archived?.()
+    assert has_element?(view, "#edit-agent-saved", "Archived #{c.agent.name}.")
+    assert has_element?(view, "#edit-agent-archived")
+
+    click!(view, "edit-agent-undo")
+    refute archived?.()
+    assert has_element?(view, "#edit-agent-saved", "Restored #{c.agent.name}.")
+    refute has_element?(view, "#edit-agent-undo")
+    refute has_element?(view, "#edit-agent-archived")
+    click!(view, "edit-agent-done")
+
+    # One that is archived already is brought back from its sheet.
+    {:ok, _agent} = Agents.archive(:owner, c.agent)
+    view |> element("#thread-definition") |> render_click()
+    render_async(view)
+    view |> element("#edit-agent-archive", "Restore") |> render_click()
+    render_async(view)
+    refute archived?.()
+    assert Agents.get(c.agent.slug).version == c.agent.version
+  end
+
+  test "a core agent and one of an Ontic that cannot do it have no Archive", c do
+    refused = RemoteAgent.save_json(Agents.get("worker"), %{"archive" => true}, nil, :owner)
+    assert refused == {:error, "Core system agents cannot be archived."}
+
+    json = RemoteAgent.read_json(c.agent, nil)
+    older = json |> Map.delete("archived") |> Jason.encode!()
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, older)
+    end)
+
+    assert {:ok, %{archived?: nil}} = RemoteAgent.load("annex", c.agent.slug)
   end
 
   test "a project's thread names its agent and keeps its own login", c do
