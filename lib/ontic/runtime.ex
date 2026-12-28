@@ -1345,6 +1345,7 @@ defmodule Ontic.Runtime do
     version = agent |> version(resume) |> tried(kind, opts)
     harness = (resume && resume.harness) || opts[:harness] || pick(thread, :harness, version)
     profile = (resume && resume.profile) || opts[:profile] || pick(thread, :profile, version)
+    profile = Domains.name_here({harness, profile})
 
     model =
       model(resume, version, harness, opts, thread_model(thread, harness))
@@ -1945,7 +1946,11 @@ defmodule Ontic.Runtime do
     same? =
       opts[:fresh] != true and same_scope? and previous != nil and
         previous.harness == version.harness and
-        previous.profile == version.profile and
+        Ontic.Runtime.Profiles.same_login?(
+          version.harness,
+          previous.profile,
+          version.profile
+        ) and
         (carried? or
            (same_cwd?(previous, thread) and same_speaker?(previous, agent, kind))) and
         (previous.service_tier == opts[:service_tier] or
@@ -2258,7 +2263,7 @@ defmodule Ontic.Runtime do
            Impact.admit(project, version, fn ->
              case plan.row do
                %Session{} = row ->
-                 reopen!(row, version.permission)
+                 reopen!(row, version)
 
                nil ->
                  external_source? =
@@ -2519,10 +2524,16 @@ defmodule Ontic.Runtime do
   defp narrowed(launch, _session, _plan), do: launch
 
   # A row still live in the record starts again in place, with a new bearer.
-  defp reopen!(row, permission) do
+  defp reopen!(row, %{permission: permission, profile: profile}) do
     Tokens.revoke(row.id)
 
-    changes = [status: :starting, ended_at: nil, end_reason: nil, updated_at: DateTime.utc_now()]
+    changes = [
+      status: :starting,
+      profile: profile,
+      ended_at: nil,
+      end_reason: nil,
+      updated_at: DateTime.utc_now()
+    ]
 
     changes =
       if Ontic.Runtime.Profiles.native_policy?(row.harness),

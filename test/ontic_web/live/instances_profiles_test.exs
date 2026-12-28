@@ -255,4 +255,27 @@ defmodule OnticWeb.InstancesProfilesTest do
     render_click(view, "close-add-profile", %{})
     refute has_element?(view, "#add-profile-sheet")
   end
+
+  @tag spec: "ontic.domains.antigravity_login"
+  test "Antigravity that stayed Personal on a work-only host says why, and one tap makes it Work",
+       %{conn: conn} do
+    Ontic.TestEnv.put(Instances.Config,
+      id: Ecto.UUID.generate(),
+      domains: [:work],
+      seed_set: :work,
+      enabled_harnesses: [:claude, :antigravity]
+    )
+
+    HostCatalog.put_for_test(%{
+      profiles: %{claude: ["default"], codex: [], antigravity: ["default"], grok: []}
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/instances?tab=profiles")
+    render_async(view)
+    login = "#profile-antigravity-64656661756c74"
+    assert has_element?(view, login <> "-kept", "This machine still holds something personal")
+    view |> element(login <> "-make-work") |> render_click()
+    assert Domains.domain_of({:antigravity, "default"}) == :work
+    refute has_element?(view, login <> "-kept")
+  end
 end

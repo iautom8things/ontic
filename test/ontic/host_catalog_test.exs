@@ -202,7 +202,7 @@ defmodule Ontic.HostCatalogTest do
       read = collect_reads([])
 
       assert fields.profiles.claude == ["k3", "personal"]
-      assert fields.profiles.antigravity == ["personal"]
+      assert fields.profiles.antigravity == ["default"]
       assert fields.profiles.codex == []
       assert length(fields.skills) == 43
       assert fields.skills_error == nil

@@ -20,6 +20,7 @@ defmodule OnticWeb.AgentLive.Grid do
   """
   alias Ontic.{Domains, HostCatalog, Instances}
   alias Ontic.Harness.Models
+  alias Ontic.Runtime.Profiles
 
   @harnesses [
     %{key: :claude, name: "Claude"},
@@ -93,7 +94,8 @@ defmodule OnticWeb.AgentLive.Grid do
   @doc """
   The profiles of `harness`: the owner's table in its order, then the other
   profiles in `known` (`{harness, profile}` pairs that agents run on or
-  that have a domain row), sorted.
+  that have a domain row), sorted. Antigravity's one login comes once, whatever
+  names `known` has for it.
   """
   @spec profiles(atom(), [{atom(), String.t()}]) :: [String.t()]
   def profiles(harness, known) do
@@ -102,8 +104,13 @@ defmodule OnticWeb.AgentLive.Grid do
     extra =
       for {^harness, name} <- known, name not in table, uniq: true, do: name
 
-    table ++ Enum.sort(extra)
+    one_login(harness, table ++ Enum.sort(extra))
   end
+
+  defp one_login(:antigravity, names),
+    do: if("default" in names, do: ["default"], else: Enum.take(names, 1))
+
+  defp one_login(_harness, names), do: names
 
   @doc """
   Every harness with its profile rows for an agent of `project` (a project,
@@ -171,7 +178,14 @@ defmodule OnticWeb.AgentLive.Grid do
           into: %{},
           do: {pair.(login), %{signed_in?: true, name: login.account, key: login.key}}
 
-    marked = snapshot.profiles |> Map.drop(unmarked) |> Map.merge(marks)
+    marked =
+      snapshot.profiles
+      |> Map.reject(fn {{harness, name}, _mark} ->
+        Enum.any?(unmarked, fn {its, other} ->
+          its == harness and Profiles.same_login?(harness, name, other)
+        end)
+      end)
+      |> Map.merge(marks)
 
     build_rows(
       %{snapshot | settings: %{}, profiles: marked},
@@ -187,7 +201,7 @@ defmodule OnticWeb.AgentLive.Grid do
 
     for harness <- @harnesses, harness.key in shown do
       profiles =
-        for name <- profiles(harness.key, known),
+        for name <- shown_names(harness.key, host.profiles[harness.key], known),
             not Domains.disabled?(snapshot, {harness.key, name}),
             do: row(snapshot, host, {harness.key, name})
 
@@ -202,6 +216,10 @@ defmodule OnticWeb.AgentLive.Grid do
       })
     end
   end
+
+  # A linked machine on an older release has its own name for Antigravity's login.
+  defp shown_names(:antigravity, [name | _], _known), do: [name]
+  defp shown_names(harness, _here, known), do: profiles(harness, known)
 
   defp by_account(profiles) do
     profiles
@@ -219,8 +237,11 @@ defmodule OnticWeb.AgentLive.Grid do
   @doc "Whether `rows` allow `profile` on `harness`."
   @spec allowed?([harness_row()], atom(), String.t() | nil) :: boolean()
   def allowed?(rows, harness, profile) do
-    rows |> profiles_of(harness) |> Enum.any?(&(profile in &1.names and &1.allowed?))
+    rows |> profiles_of(harness) |> Enum.any?(&(&1.allowed? and names?(harness, &1, profile)))
   end
+
+  defp names?(harness, row, profile),
+    do: Enum.any?(row.names, &Profiles.same_login?(harness, &1, profile))
 
   @doc """
   The login a form shows while the owner has picked none, or nil when `rows`

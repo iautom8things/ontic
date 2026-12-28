@@ -15,8 +15,12 @@ defmodule Ontic.Domains.ProfileGrantsTest do
       CompatibilityFixtures.apply_env!(fixture)
       assert Ontic.Instances.work_default?() == expected.domains.work_default?
 
-      for {h, name, domain} <- expected.domains.table do
-        assert grants(h, name) == if(domain == :work, do: ["work"], else: ["personal", "work"])
+      for {h, name, _domain} <- expected.domains.table do
+        assert grants(h, name) ==
+                 if(Domains.domain_of({h, name}) == :work,
+                   do: ["work"],
+                   else: ["personal", "work"]
+                 )
       end
 
       assert grants(:claude, "default") == []

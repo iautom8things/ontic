@@ -30,7 +30,7 @@ defmodule Ontic.Tools.MediaTest do
 
     Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: false)
     {:ok, _row} = Domains.set_profile_domain(:owner, {:codex, "home"}, :personal)
-    {:ok, _row} = Domains.set_profile_domain(:owner, {:antigravity, "personal"}, :work)
+    {:ok, _row} = Domains.set_profile_domain(:owner, {:antigravity, "default"}, :work)
 
     test = self()
 

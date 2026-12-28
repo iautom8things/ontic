@@ -25,12 +25,21 @@ defmodule Ontic.Domains.ProfileDomain do
   @doc """
   The profile-domain table for `seed_set` (defaults to `Ontic.Instances.seed_set/0`).
   Starter installs seed and expose no private profile mappings; Home and Work-only
-  installs keep the owner's table.
+  installs keep the owner's table. Antigravity's one login is `default` in it, whatever the
+  owner's table calls it, and Work on a host that serves work only.
   """
   @spec table(Ontic.Instances.Config.seed_set()) :: [{atom(), String.t(), :work | :personal}]
   def table(seed_set \\ Ontic.Instances.seed_set())
   def table(:starter), do: []
 
   def table(seed_set) when seed_set in [:home, :work],
-    do: Ontic.Instances.Config.host().profiles()
+    do:
+      Ontic.Instances.Config.host().profiles()
+      |> Enum.map(&login/1)
+      |> Enum.uniq_by(fn {harness, name, _domain} -> {harness, name} end)
+
+  defp login({:antigravity, _name, domain}),
+    do: {:antigravity, "default", if(Ontic.Instances.work_default?(), do: :work, else: domain)}
+
+  defp login(login), do: login
 end

@@ -38,7 +38,7 @@ In review (07), the owner gave the profile domains, which replace reading 10. Co
 | Codex | team | personal |
 | Codex | personal | personal |
 | Grok | personal | personal |
-| Antigravity | the one account | personal |
+| Antigravity | the one account | personal, and work on a host that serves work only (2026-12-28) |
 
 - At launch: `Runtime.start_session/2`, the only launch path, refuses with "Work profiles never run personal projects."
 - In pickers: the agent page's Runs on grid, the worker setup object and the quota Retry list disable the options the rule forbids, with the same sentence.

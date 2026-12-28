@@ -73,7 +73,7 @@ defmodule Ontic.UsageWindowsTest do
              %{
                profiles: [
                  %{
-                   profile: "personal",
+                   profile: "default",
                    windows: [a, b],
                    extra: [idle, blocked],
                    fetched_at: fetched
@@ -90,7 +90,7 @@ defmodule Ontic.UsageWindowsTest do
     assert %{window: "7d", state: :ok, used: 50.0, ends_at: ^weekly} = b
     assert_in_delta a.elapsed, 50, 0.1
     assert_in_delta b.elapsed, 75, 0.1
-    assert {:ok, %{"personal" => 50.0}} = Usage.headroom(:antigravity)
+    assert {:ok, %{"default" => 50.0}} = Usage.headroom(:antigravity)
     assert calls(calls <> ".args") == ["usage --json"]
     assert {:ok, ^weekly} = Usage.reset_at(:antigravity, "")
     Usage.windows(only: [:antigravity], force: true)

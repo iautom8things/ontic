@@ -100,8 +100,8 @@ defmodule Ontic.Usage do
   profile carries its domain, when it was last fetched
   (`cache_fetched_at`), its default windows (5h, 7d) and its extra credits.
   A profile whose only row is an error carries that row's detail as
-  `error`. Antigravity's one unnamed profile reads as personal, and another
-  harness's as default unless a profile of that name is there too. An inactive window has no reset time. The four
+  `error`. An unnamed profile reads as default unless a profile of that name
+  is there too, and every name of Antigravity's one login as default. An inactive window has no reset time. The four
   harnesses run in parallel and read the cache `headroom/2` fills.
   `force: true` measures again past that cache, joining a measurement
   already running.
@@ -276,13 +276,15 @@ defmodule Ontic.Usage do
 
     Enum.map(
       rows,
-      &Map.update!(&1, "profile", fn name -> if(name == "", do: home, else: name) end)
+      &Map.update!(&1, "profile", fn name ->
+        if(name == "" or harness == :antigravity, do: home, else: name)
+      end)
     )
   end
 
   # A registry may have a default of its own, on another account. Then the home
   # keeps its empty name, so neither takes the other's domain or numbers.
-  defp home_name(:antigravity, _rows), do: "personal"
+  defp home_name(:antigravity, _rows), do: "default"
 
   defp home_name(_harness, rows),
     do: if(Enum.any?(rows, &(&1["profile"] == "default")), do: "", else: "default")
@@ -564,7 +566,11 @@ defmodule Ontic.Usage do
 
     with {:ok, rows} <- measure(harness, opts) do
       profile = to_string(profile)
-      name = if profile == "", do: home_name(harness, rows), else: profile
+
+      name =
+        if profile == "" or harness == :antigravity,
+          do: home_name(harness, rows),
+          else: profile
 
       harness
       |> named(rows)

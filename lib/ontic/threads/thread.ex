@@ -121,6 +121,7 @@ defmodule Ontic.Threads.Thread do
       :permission,
       :service_tier
     ])
+    |> Ontic.Domains.put_name_here()
     |> update_change(:title, &trim/1)
     |> update_change(:description, &trim/1)
     |> validate_required([:agent_id, :harness, :profile, :permission])

@@ -2,6 +2,7 @@ defmodule OnticWeb.Inspector do
   @moduledoc "The thread inspector's navigation and usage windows."
   use OnticWeb, :html
 
+  alias Ontic.Logins
   alias Ontic.Usage.Pace
 
   attr :tab, :string, required: true
@@ -256,11 +257,11 @@ defmodule OnticWeb.Inspector do
 
   def rings(assigns) do
     assigns =
-      assign(
-        assigns,
-        :profiles,
-        Enum.sort_by(assigns.profiles, &({&1.harness, &1.profile} != assigns.active))
-      )
+      assigns
+      |> assign(:active, Logins.pair(assigns.active))
+      |> update(:profiles, fn profiles, %{active: active} ->
+        Enum.sort_by(profiles, &(Logins.pair(&1) != active))
+      end)
 
     ~H"""
     <.button
@@ -268,7 +269,7 @@ defmodule OnticWeb.Inspector do
       id={if @placement == :more, do: "more-ring-" <> key(p), else: "toolbar-ring-" <> key(p)}
       intent={:tertiary}
       class={[current_bar(:row), "size-(--o-hit) shrink-0 p-0!"]}
-      aria-current={@active == {p.harness, p.profile} && "true"}
+      aria-current={@active == Logins.pair(p) && "true"}
       {ring_action(@placement, p)}
       title={summary(p)}
       aria-label={summary(p)}
@@ -325,7 +326,12 @@ defmodule OnticWeb.Inspector do
   end
 
   defp phone_ring(%{profiles: profiles, runs: runs} = assigns) do
-    own = Enum.find(profiles, &(&1.harness == runs[:harness] and &1.profile == runs[:profile]))
+    own =
+      Enum.find(
+        profiles,
+        &(&1.harness == runs[:harness] and
+            Ontic.Runtime.Profiles.same_login?(&1.harness, &1.profile, runs[:profile]))
+      )
 
     ranked =
       for p <- profiles, {w, _} <- slots(p), w.state != :inactive, do: Map.put(w, :owner, p)

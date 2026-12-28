@@ -302,7 +302,7 @@ defmodule Ontic.Backfill.SessionDiscoveryTest do
   test "Antigravity conversations match by workspace folder: another domain refuses the whole conversation and another repo marks it multi-repo",
        ctx do
     home = Path.join(ctx.root, "gemini")
-    {:ok, _} = Domains.set_profile_domain(:owner, {:antigravity, "personal"}, :work)
+    {:ok, _} = Domains.set_profile_domain(:owner, {:antigravity, "default"}, :work)
     sibling = Path.join(ctx.root, "hermes")
     :ok = Catalog.put_for_test(entry("acme/hermes", sibling, :work))
     diary = Path.join(ctx.root, "diary")

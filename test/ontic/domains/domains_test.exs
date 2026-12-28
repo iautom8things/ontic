@@ -18,7 +18,7 @@ defmodule Ontic.Domains.DomainsTest do
     {:codex, "team"},
     {:codex, "personal"},
     {:grok, "personal"},
-    {:antigravity, "personal"}
+    {:antigravity, "default"}
   ]
 
   @marked_work [{:claude, "work"}, {:claude, "k3"}, {:codex, "work"}]

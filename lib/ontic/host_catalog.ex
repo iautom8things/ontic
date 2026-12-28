@@ -185,15 +185,21 @@ defmodule Ontic.HostCatalog do
   def installed?(%{checked_at: nil}, _harness, _profile), do: nil
 
   def installed?(%{profiles: profiles}, harness, profile),
-    do: profile in Map.get(profiles, harness, [])
+    do: Enum.any?(Map.get(profiles, harness, []), &Profiles.same_login?(harness, &1, profile))
 
   @doc """
   The account `profile` of `harness` is signed in with, or nil when its CLI
   has not said. `signed_in?` false means that it has no login here.
   """
   @spec account(map(), atom(), String.t()) :: Accounts.account() | nil
-  def account(snapshot, harness, profile),
-    do: snapshot |> Map.get(:accounts, %{}) |> Map.get({harness, profile})
+  def account(snapshot, harness, profile) do
+    accounts = Map.get(snapshot, :accounts, %{})
+
+    Map.get(accounts, {harness, profile}) ||
+      Enum.find_value(accounts, fn {{its, name}, account} ->
+        its == harness and Profiles.same_login?(harness, name, profile) and account
+      end) || nil
+  end
 
   @doc "Whether the CLI said that `profile` has no login on this machine."
   @spec signed_out?(map(), atom(), String.t()) :: boolean()

@@ -1358,7 +1358,8 @@ defmodule Ontic.Ops.ShipReceipt do
           end
 
         {harness, profile} ->
-          row.harness == harness and row.profile == profile
+          row.harness == harness and
+            Ontic.Runtime.Profiles.same_login?(harness, row.profile, profile)
       end
   end
 
@@ -1371,8 +1372,12 @@ defmodule Ontic.Ops.ShipReceipt do
 
   defp matches_agent_version?(%Session{} = row, %{id: id, version: n}) do
     case Repo.get_by(Ontic.Agents.Version, agent_id: id, n: n) do
-      %{harness: harness, profile: profile} -> row.harness == harness and row.profile == profile
-      _ -> true
+      %{harness: harness, profile: profile} ->
+        row.harness == harness and
+          Ontic.Runtime.Profiles.same_login?(harness, row.profile, profile)
+
+      _ ->
+        true
     end
   end
 

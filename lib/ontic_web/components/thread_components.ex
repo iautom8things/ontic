@@ -19,7 +19,7 @@ defmodule OnticWeb.ThreadComponents do
   alias Ontic.Activity
   alias Ontic.Agents.Presence
   alias Ontic.Harness.Models
-  alias Ontic.Runtime.Launch
+  alias Ontic.Runtime.{Launch, Profiles}
   alias Ontic.Stamp
 
   alias OnticWeb.{
@@ -1260,7 +1260,11 @@ defmodule OnticWeb.ThreadComponents do
     runs = Map.put(runs, :account, account_in(assigns.pairs, runs.harness, runs.profile))
 
     active? =
-      Enum.any?(assigns.pairs, &(&1.harness == runs.harness and &1.profile == runs.profile))
+      Enum.any?(
+        assigns.pairs,
+        &(&1.harness == runs.harness and
+            Profiles.same_login?(runs.harness, &1.profile, runs.profile))
+      )
 
     {current, older} = if active?, do: choice_entries(runs), else: {[], []}
     antigravity? = runs.harness == :antigravity
@@ -1371,7 +1375,7 @@ defmodule OnticWeb.ThreadComponents do
         :for={{choice, i} <- Enum.with_index(@profiles)}
         value={choice.value}
         heading={i == 0 && "Profile"}
-        checked={choice.profile == @runs.profile}
+        checked={Profiles.same_login?(@runs.harness, choice.profile, @runs.profile)}
         on_pick={pick_option("pick_model", value: %{pick: choice.value})}
       >
         <.profile_tag
@@ -1498,7 +1502,7 @@ defmodule OnticWeb.ThreadComponents do
     runs = current_runs(assigns.thread)
     %{harness: harness, profile: profile} = assigns
     active? = runs.harness == harness
-    selected = if active? and runs.profile == profile, do: runs.model
+    selected = if active? and Profiles.same_login?(harness, runs.profile, profile), do: runs.model
     {current, older} = choice_entries(%{harness: harness, profile: profile, model: selected})
     tabs = Enum.map(assigns.harnesses, &%{value: &1, label: Models.name(&1), harness: &1})
     profiles = profile_choices(%{runs | harness: harness}, assigns.pairs, assigns.headroom)
@@ -1546,7 +1550,7 @@ defmodule OnticWeb.ThreadComponents do
           :for={choice <- @profiles}
           id={"composer-profile-" <> choice.profile}
           value={choice.value}
-          checked={choice.profile == @profile}
+          checked={Profiles.same_login?(@harness, choice.profile, @profile)}
           on_pick={
             if(@active?,
               do: pick_option("pick_model", value: %{pick: choice.value}),
@@ -1882,7 +1886,11 @@ defmodule OnticWeb.ThreadComponents do
   @spec switch_json(map(), [map()], [atom()]) :: map()
   def switch_json(thread, pairs, harnesses) do
     runs = current_runs(thread)
-    pair? = &(&1.harness == runs.harness and &1.profile == runs.profile)
+
+    pair? =
+      &(&1.harness == runs.harness and
+          Profiles.same_login?(runs.harness, &1.profile, runs.profile))
+
     {current, older} = if Enum.any?(pairs, pair?), do: choice_entries(runs), else: {[], []}
 
     models =
@@ -1896,7 +1904,8 @@ defmodule OnticWeb.ThreadComponents do
       end
 
     profiles =
-      for choice <- profile_choices(runs, pairs, nil), choice.profile != runs.profile do
+      for choice <- profile_choices(runs, pairs, nil),
+          not Profiles.same_login?(runs.harness, choice.profile, runs.profile) do
         %{
           "value" => choice.value,
           "harness" => to_string(runs.harness),
@@ -2097,7 +2106,7 @@ defmodule OnticWeb.ThreadComponents do
         models = Models.models(harness, profile)
 
         model =
-          if profile == runs.profile or runs.model in models,
+          if Profiles.same_login?(harness, profile, runs.profile) or runs.model in models,
             do: runs.model || List.first(models),
             else: List.first(models) || runs.model
 
@@ -2139,9 +2148,8 @@ defmodule OnticWeb.ThreadComponents do
     do: Enum.find_value(pairs, &({&1.harness, &1.profile} == {harness, profile} && &1.account))
 
   defp other_profile(harness, runs, pairs) do
-    if Enum.any?(pairs, &(&1.harness == harness and &1.profile == runs.profile)),
-      do: runs.profile,
-      else: Enum.find_value(pairs, &(&1.harness == harness && &1.profile))
+    names = for %{harness: ^harness, profile: name} <- pairs, do: name
+    Enum.find(names, &Profiles.same_login?(harness, &1, runs.profile)) || List.first(names)
   end
 
   defp model_words(%{model: nil, harness: harness}), do: harness_text(harness)

@@ -67,6 +67,7 @@ defmodule Ontic.Agents.Version do
   def changeset(version, attrs) do
     version
     |> Ecto.Changeset.cast(attrs, @definition)
+    |> Ontic.Domains.put_name_here()
     |> normalize_mounts_change()
     |> normalize_autonomy_change()
     |> Ecto.Changeset.update_change(:blueprint_role, &trim_optional/1)

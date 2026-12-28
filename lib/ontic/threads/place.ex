@@ -204,8 +204,10 @@ defmodule Ontic.Threads.Place do
     end
   end
 
-  defp same_login?(thread, session),
-    do: {thread.harness, thread.profile} == {session.harness, session.profile}
+  defp same_login?(%{harness: harness} = thread, session) do
+    session.harness == harness and
+      Runtime.Profiles.same_login?(harness, thread.profile, session.profile)
+  end
 
   @doc "Whether the harness of `session` resumes it whole in another folder."
   @spec whole?(Session.t()) :: boolean()

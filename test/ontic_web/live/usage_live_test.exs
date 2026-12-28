@@ -42,7 +42,7 @@ defmodule OnticWeb.UsageLiveTest do
     assert has_element?(view, profile <> "-third-party-7d", "31%")
     refute has_element?(view, profile <> "-third-party-5h")
     assert has_element?(view, profile, "$12 left")
-    assert has_element?(view, "#usage-antigravity-706572736f6e616c > p", "Idle")
+    assert has_element?(view, "#usage-antigravity-64656661756c74 > p", "Idle")
 
     fixture = Path.join(Ontic.TestTmp.dir!("usage-live-3p"), "agent_usage.json")
     future = DateTime.add(DateTime.utc_now(), 3_600) |> DateTime.to_iso8601()
@@ -77,9 +77,9 @@ defmodule OnticWeb.UsageLiveTest do
     {:ok, agy, _html} = live(conn, ~p"/usage")
     render_async(agy)
 
-    assert has_element?(agy, "#usage-antigravity-706572736f6e616c-7d", "26%")
-    assert has_element?(agy, "#usage-antigravity-706572736f6e616c-third-party-7d", "Third-party")
-    assert has_element?(agy, "#usage-antigravity-706572736f6e616c-third-party-7d", "Used up")
+    assert has_element?(agy, "#usage-antigravity-64656661756c74-7d", "26%")
+    assert has_element?(agy, "#usage-antigravity-64656661756c74-third-party-7d", "Third-party")
+    assert has_element?(agy, "#usage-antigravity-64656661756c74-third-party-7d", "Used up")
   end
 
   @tag spec: "ontic.web.shell.req.usage_pace"

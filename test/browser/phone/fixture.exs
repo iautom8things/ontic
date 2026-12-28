@@ -308,7 +308,7 @@ defmodule Ontic.PhoneProbes do
       })
 
     codex = %{weekly | "tool" => :codex, "profile" => "team", "used_percent" => 77}
-    gemini = %{weekly | "tool" => :antigravity, "profile" => "personal", "used_percent" => 36}
+    gemini = %{weekly | "tool" => :antigravity, "profile" => "default", "used_percent" => 36}
     third = %{gemini | "limit" => "3p", "state" => "blocked", "used_percent" => 100}
 
     idle = %{

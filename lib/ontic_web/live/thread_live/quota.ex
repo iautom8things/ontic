@@ -36,7 +36,7 @@ defmodule OnticWeb.ThreadLive.Quota do
 
   def for_pair(all, harness, profile) do
     profiles = Enum.filter(all, &(&1.harness == harness))
-    own = Enum.find(profiles, &(&1.profile == profile))
+    own = Enum.find(profiles, &Ontic.Runtime.Profiles.same_login?(harness, &1.profile, profile))
 
     %{
       pair: {harness, profile},
@@ -69,7 +69,9 @@ defmodule OnticWeb.ThreadLive.Quota do
         else: pin
 
     Enum.filter(profiles, fn p ->
-      running? = p.harness == thread.runs.harness and p.profile == thread.runs.profile
+      running? =
+        p.harness == thread.runs.harness and
+          Ontic.Runtime.Profiles.same_login?(p.harness, p.profile, thread.runs.profile)
 
       domain in [nil, "all"] or to_string(domain) == to_string(p.domain || :work) or
         (pin == "auto" and running? and is_nil(p.domain))

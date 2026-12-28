@@ -49,7 +49,7 @@ defmodule Ontic.Tools.Helpers do
           "effort" => effort,
           "profile" =>
             str(
-              "The login it runs on. Leave it out unless #{Ontic.Identity.display_name()} named one: it takes yours when the harness is yours, else the harness's first login that fits your project. A name the harness does not have starts nothing, and the answer lists the ones it has. Antigravity runs on personal."
+              "The login it runs on. Leave it out unless #{Ontic.Identity.display_name()} named one: it takes yours when the harness is yours, else the harness's first login that fits your project. A name the harness does not have starts nothing, and the answer lists the ones it has. Antigravity has one, default."
             )
         }
         |> Map.merge(Crossing.argument()),

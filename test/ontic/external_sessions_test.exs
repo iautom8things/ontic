@@ -137,7 +137,7 @@ defmodule Ontic.ExternalSessionsTest do
     roots = %{
       claude: [%{name: "work", home: claude_home, domain: :work}],
       codex: [%{name: "work", home: codex_home, domain: :work}],
-      antigravity: [%{name: "personal", home: agy_home, domain: :personal}],
+      antigravity: [%{name: "default", home: agy_home, domain: :personal}],
       grok: [%{name: "personal", home: grok_home, domain: :personal}]
     }
 
