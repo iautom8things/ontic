@@ -59,6 +59,7 @@ defmodule OnticWeb.TicketsLive do
        create_fields: nil,
        pick_links?: false,
        dependency_query: "",
+       dependencies_found: nil,
        edit: nil,
        comment: "",
        lifecycle: nil,
@@ -253,8 +254,22 @@ defmodule OnticWeb.TicketsLive do
   def handle_event("close-ticket-links", _params, socket),
     do: {:noreply, assign(socket, pick_links?: false)}
 
-  def handle_event("find-ticket-dependency", %{"dependency" => %{"q" => query}}, socket),
-    do: {:noreply, assign(socket, dependency_query: query)}
+  # The tickets here are at hand. The board of a linked machine is searched there.
+  def handle_event("find-ticket-dependency", %{"dependency" => %{"q" => query}}, socket) do
+    socket = assign(socket, dependency_query: query, dependencies_found: nil)
+
+    case socket.assigns.detail do
+      %{board: %{dependencies?: true} = board} ->
+        if String.trim(query) == "",
+          do: {:noreply, cancel_async(socket, :dependencies_found)},
+          else:
+            {:noreply,
+             start_async(socket, :dependencies_found, fn -> Tickets.search(board, query) end)}
+
+      _here ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_event("add-ticket-label", %{"label" => %{"name" => name}}, socket),
     do: ticket_write(socket, :label, %{"add" => [String.trim(name)]})
@@ -266,17 +281,11 @@ defmodule OnticWeb.TicketsLive do
   def handle_event(
         "ticket-dependency",
         %{"action" => action, "id" => other, "side" => side},
-        %{assigns: %{detail: %{board: %{path: path}, ticket: %{"id" => id}}}} = socket
+        socket
       )
-      when action in ["add", "remove"] and side in ["blocker", "blocked"] do
-    change = if action == "add", do: &Bw.dep_add/5, else: &Bw.dep_remove/5
-    {blocker, blocked} = if side == "blocker", do: {other, id}, else: {id, other}
-
-    {:noreply,
-     write(socket, :dependency, socket.assigns.selection, path, fn ->
-       change.(:owner, path, blocker, blocked, @links)
-     end)}
-  end
+      when action in ["add", "remove"] and side in ["blocker", "blocked"],
+      do:
+        ticket_write(socket, :dependency, %{"action" => action, "side" => side, "other" => other})
 
   def handle_event("show-ticket-lifecycle", %{"action" => action}, socket)
       when action in ["close", "defer"],
@@ -425,6 +434,15 @@ defmodule OnticWeb.TicketsLive do
 
   def handle_async(:linked_ticket, _left, socket), do: {:noreply, socket}
 
+  def handle_async(:dependencies_found, {:ok, found}, socket),
+    do: {:noreply, assign(socket, dependencies_found: found)}
+
+  def handle_async(:dependencies_found, {:exit, {:shutdown, _cancelled}}, socket),
+    do: {:noreply, socket}
+
+  def handle_async(:dependencies_found, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, dependencies_found: {:error, "The search stopped. Try again."})}
+
   def handle_async(key, _result, %{assigns: assigns} = socket)
       when key in [:body, :github, :history] and is_nil(:erlang.map_get(key, assigns)),
       do: {:noreply, socket}
@@ -479,7 +497,8 @@ defmodule OnticWeb.TicketsLive do
         lifecycle: nil,
         write_failure: nil,
         pick_links?: false,
-        dependency_query: ""
+        dependency_query: "",
+        dependencies_found: nil
       )
 
   defp ticket_fields(ticket) do
@@ -1054,6 +1073,7 @@ defmodule OnticWeb.TicketsLive do
     |> cancel_async(:body)
     |> cancel_async(:github)
     |> cancel_async(:history)
+    |> cancel_async(:dependencies_found)
     |> assign(
       source: source,
       detail: detail,
@@ -1382,6 +1402,9 @@ defmodule OnticWeb.TicketsLive do
   # A linked machine that takes no changes from here.
   defp editable_detail(%{detail: %{board: %{changes?: false}}} = assigns) do
     ~H"""
+    <p id="ticket-read-only" class="mb-3 text-meta text-graphite">
+      {Tickets.no_changes(@detail.board)}
+    </p>
     <.ticket_detail
       boards={@boards}
       focus={@domain_focus}
@@ -1418,6 +1441,7 @@ defmodule OnticWeb.TicketsLive do
       lifecycle={@lifecycle}
       pick_links?={@pick_links?}
       dependency_query={@dependency_query}
+      dependencies_found={@dependencies_found}
       panel={@panel}
     >
       <:link_failure>

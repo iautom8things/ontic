@@ -9,7 +9,7 @@ defmodule Ontic.Bw.Changes do
   @links [links: false]
   @fields ~w(title description priority type status assignee due defer parent)a
   @create_fields @fields -- [:status, :assignee]
-  @kinds ~w(create edit comment label close reopen defer undefer undo)a
+  @kinds ~w(create edit comment label dependency close reopen defer undefer undo)a
 
   @typedoc "What Undo needs: the ticket as the change left it, and what the change took away."
   @type checkpoint :: %{String.t() => String.t() | nil}
@@ -52,6 +52,17 @@ defmodule Ontic.Bw.Changes do
   def run(:label, path, id, params),
     do: Bw.label(:owner, path, id, texts(params["add"]), texts(params["remove"]), @links)
 
+  # `other` blocks the ticket, or the ticket blocks it.
+  def run(:dependency, path, id, %{"action" => action, "side" => side, "other" => other})
+      when action in ["add", "remove"] and side in ["blocker", "blocked"] do
+    {blocker, blocked} = if side == "blocker", do: {other, id}, else: {id, other}
+
+    if action == "add",
+      do: Bw.dep_add(:owner, path, blocker, blocked, @links),
+      else: Bw.dep_remove(:owner, path, blocker, blocked, @links)
+  end
+
+  def run(:dependency, _path, _id, _params), do: {:error, "Name a ticket and its side."}
   def run(:defer, path, id, params), do: Bw.defer(:owner, path, id, params["until"], @links)
   def run(:undefer, path, id, _params), do: Bw.undefer(:owner, path, id, @links)
   def run(:close, path, id, params), do: reversible(:close, path, id, params["reason"])
