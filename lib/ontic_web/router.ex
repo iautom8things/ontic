@@ -95,6 +95,11 @@ defmodule OnticWeb.Router do
       live "/agents", AgentLive, :index
       live "/agents/new", AgentLive, :new
       live "/agents/:slug", AgentLive, :show
+      live "/evals", StudioLive, :index
+      live "/evals/new", StudioLive, :new
+      live "/evals/sweeps/:agent", SweepLive, :edit
+      live "/evals/:id", StudioLive, :show
+      live "/evals/:id/:task/:n", StudioLive, :pair
       live "/memory", MemoryLive, :index
       live "/updates", UpdatesLive, :index
       live "/settings", SettingsLive, :index
@@ -119,23 +124,6 @@ defmodule OnticWeb.Router do
       live "/tickets", TicketsLive, :index
       live "/tickets/new", TicketsLive, :new
       live "/tickets/:board/:id", TicketsLive, :show
-    end
-
-    # The Studio. An agent's page leads to it, the bar and More do not yet, so it
-    # stands beside the places of OnticWeb.Nav, with the same shell.
-    live_session :studio,
-      on_mount: [
-        {OnticWeb.UserAuth, :require_authenticated},
-        OnticWeb.Live.Shell,
-        OnticWeb.Live.Look,
-        OnticWeb.Live.Diagnose,
-        OnticWeb.PaletteComponents
-      ] do
-      live "/evals", StudioLive, :index
-      live "/evals/new", StudioLive, :new
-      live "/evals/sweeps/:agent", SweepLive, :edit
-      live "/evals/:id", StudioLive, :show
-      live "/evals/:id/:task/:n", StudioLive, :pair
     end
 
     # A branch's app starting in its own tab, outside the shell

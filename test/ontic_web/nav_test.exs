@@ -20,7 +20,7 @@ defmodule OnticWeb.NavTest do
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.Ontology
+  alias Ontic.{Evals, Ontology, Repo}
   alias Ontic.Bw.Store
 
   alias OnticWeb.{
@@ -41,9 +41,11 @@ defmodule OnticWeb.NavTest do
   # Mounts each parent entry's page (its place, or the page `from` names)
   # and returns {child path, via id} for every via link the page lacks. A
   # via with a :param, such as session-row-:id, matches any id with its prefix.
-  defp missing_via(conn, parents) do
+  # `from` may name a record's page by its route, and `pages` says which one.
+  defp missing_via(conn, parents, pages) do
     for entry <- parents,
-        {:ok, view, _html} = live(conn, entry[:from] || Nav.place(entry.place).path),
+        from = entry[:from] || Nav.place(entry.place).path,
+        {:ok, view, _html} = live(conn, Map.get(pages, from, from)),
         _ = render_async(view),
         not has_element?(view, via_selector(entry.via)),
         do: {entry.path, entry.via}
@@ -54,6 +56,46 @@ defmodule OnticWeb.NavTest do
       [id] -> "#" <> id
       [prefix, _param] -> "a[id^='#{prefix}']"
     end
+  end
+
+  # An experiment with one pair of runs that ended.
+  defp experiment! do
+    suite = Repo.insert!(%Evals.Suite{name: "Harbor", folder: "harbor", digest: "s"})
+
+    task =
+      Repo.insert!(%Evals.Task{suite_id: suite.id, name: "Tide", path: "tide.md", digest: "t"})
+
+    experiment =
+      Repo.insert!(%Evals.Experiment{
+        title: "Ask before a push",
+        task_id: task.id,
+        main_check: "asks first",
+        harness: :claude,
+        profile: "work",
+        status: :running
+      })
+
+    for name <- [:today, :changed] do
+      side =
+        Repo.insert!(%Evals.Side{
+          experiment_id: experiment.id,
+          name: name,
+          text_path: "#{name}.md",
+          text_digest: "#{name}",
+          layers: %{"sent" => []}
+        })
+
+      Repo.insert!(%Evals.Trial{
+        experiment_id: experiment.id,
+        side_id: side.id,
+        task_id: task.id,
+        pair: 1,
+        status: :ended,
+        ending: :finished
+      })
+    end
+
+    experiment
   end
 
   defp hrefs(view, selector) do
@@ -81,6 +123,9 @@ defmodule OnticWeb.NavTest do
         script: "make test",
         domain: :personal
       })
+
+    # An experiment gives /evals its #experiment- link, and its pair the page's own.
+    pages = %{"/evals/:id" => "/evals/#{experiment!().id}"}
 
     # A peer's snapshot gives the rail its #peer-project- link, /threads its
     # live agent's #peer-thread- link and /workers its worker's
@@ -113,6 +158,11 @@ defmodule OnticWeb.NavTest do
                "/agents/new",
                "/chat/:slug",
                "/domains",
+               "/evals",
+               "/evals/:id",
+               "/evals/:id/:task/:n",
+               "/evals/new",
+               "/evals/sweeps/:agent",
                "/instances",
                "/instances/:instance/chat/:slug",
                "/instances/:instance/projects/:slug",
@@ -142,7 +192,7 @@ defmodule OnticWeb.NavTest do
     refute "/login" in paths
     assert Nav.uncovered() == []
     assert Nav.uncovered(Nav.live_routes(ReportsRouter)) == ["/reports"]
-    assert missing_via(conn, Nav.parents()) == []
+    assert missing_via(conn, Nav.parents(), pages) == []
 
     {:ok, tickets_view, _html} = live(conn, "/tickets")
     assert has_element?(tickets_view, "#palette-actions a[href='/tickets/new']", "New ticket")
@@ -181,6 +231,7 @@ defmodule OnticWeb.NavTest do
              :schedules,
              :tickets,
              :agents,
+             :evals,
              :memory,
              :sessions,
              :instances,
@@ -193,7 +244,7 @@ defmodule OnticWeb.NavTest do
 
     # The rail's dock is the phone's places in the phone's order.
     assert Enum.map(Nav.dock(), & &1.key) ==
-             ~w(projects workers prs schedules tickets agents memory)a
+             ~w(projects workers prs schedules tickets agents evals memory)a
 
     assert Nav.dock() == Enum.filter(Nav.places(), &(&1 in Nav.dock()))
 
@@ -311,6 +362,17 @@ defmodule OnticWeb.NavTest do
              %{label: "Agents", path: "/agents"},
              %{label: "New agent", path: "/agents/new"}
            ]
+  end
+
+  @tag spec: "ontic.web.shell.req.active_state"
+  test "Evals lights on its list, on Try a change and on an agent's sweep", %{conn: conn} do
+    Ontology.Seeds.run!()
+
+    for path <- [~p"/evals", ~p"/evals/new?agent=triage-pm", ~p"/evals/sweeps/triage-pm"] do
+      {:ok, view, _html} = live(conn, path)
+      assert has_element?(view, "#rail-places #nav-evals[href='/evals'][aria-current=page]")
+      assert has_element?(view, "#more-sheet #more-evals[href='/evals']")
+    end
   end
 
   @tag spec: ["ontic.web.shell.req.active_state", "ontic.web.shell.req.rail"]
