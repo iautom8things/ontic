@@ -296,7 +296,15 @@ defmodule OnticWeb.Peer.ScopeTest do
       assert {422, _, true} = update!()
 
       # A login marked personal is installed.
+      profiles = Ontic.Env.get(Ontic.Runtime.Profiles, [])
       put_env(Ontic.Runtime.Profiles, check_installed: false)
+      assert {403, _, false} = update!()
+      put_env(Ontic.Runtime.Profiles, profiles)
+      assert {422, _, true} = update!()
+
+      # A saved board whose folder is gone, so no list of boards has it.
+      insert!(%Ontic.Bw.Board{path: board <> "-gone", domain: :personal})
+      assert Ontic.Bw.boards({:domain, :personal}) == []
       assert {403, _, false} = update!()
     end
   end

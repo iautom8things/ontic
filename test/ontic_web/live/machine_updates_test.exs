@@ -6,6 +6,7 @@ defmodule OnticWeb.MachineUpdatesTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 1]
 
+  alias Ontic.Fleet.Remote
   alias Ontic.UpdaterStub
   alias Ontic.Updates.Machine
 
@@ -294,6 +295,53 @@ defmodule OnticWeb.MachineUpdatesTest do
     id = "object-" <> Ontic.Attention.Row.dom_id(["update", "annex"])
     view |> element("##{id}-approve") |> render_click()
     render_async(view)
+    assert has_element?(view, "##{id}-steps-annex", "Approve updates on annex.")
+    refute has_element?(view, "##{id}-approve")
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    render_async(view)
+    assert has_element?(view, "#peer-update-annex-elsewhere", "Approve updates on annex.")
+    refute has_element?(view, "#peer-update-annex button")
+
+    # It holds through a new snapshot of that build and a reload of the links.
+    peer = Ontic.Fleet.Store.get("annex")
+    Ontic.Fleet.Store.replace([Map.delete(peer, :refused_update)])
+    peer = Ontic.Fleet.Store.get("annex")
+    refute Remote.updates_from_here?(put_in(peer, [:snapshot, "at"], "later"))
+    # A new build is asked again, and one that says so is believed.
+    assert Remote.updates_from_here?(put_in(peer, [:snapshot, "build"], %{"sha" => "new"}))
+
+    assert Remote.updates_from_here?(
+             put_in(peer, [:snapshot, "capabilities"], %{"updates" => true})
+           )
+  end
+
+  @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
+  test "a machine that refused is not asked again with the others", %{conn: conn} do
+    Ontic.FleetStub.use_stub!()
+    dir = UpdaterStub.install!(UpdaterStub.approval())
+    assert eventually(fn -> Machine.status() != nil end)
+    UpdaterStub.refuses!(dir, "Not now.")
+    test = self()
+
+    Ontic.FleetStub.online!("annex", Map.delete(waits_there(nil), "capabilities"), fn conn ->
+      send(test, :asked)
+
+      conn
+      |> Plug.Conn.put_status(403)
+      |> Req.Test.json(%{error: "Nothing by that name is shared with your machine."})
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    render_async(view)
+    id = "object-" <> Ontic.Attention.Row.dom_id(["update", Ontic.Instances.name()])
+    view |> element("##{id}-approve") |> render_click()
+    render_async(view)
+    assert_receive :asked
+    view |> element("##{id}-approve") |> render_click()
+    render_async(view)
+    refute_received :asked
+    assert length(UpdaterStub.asked(dir)) == 2
     assert has_element?(view, "##{id}-steps-annex", "Approve updates on annex.")
   end
 

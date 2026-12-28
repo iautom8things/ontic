@@ -453,8 +453,6 @@ defmodule OnticWeb.UpdateComponents do
 
   # What a machine answers whose Ontic still ties an approval to one commit.
   @older_refusal "Another build waits now. Read its changes first."
-  # And one whose Ontic updates for no link with one domain, and does not say so.
-  @older_link "Nothing by that name is shared with your machine."
 
   @doc "Asks the updater of the linked `machine`, or of this one with nil."
   @spec ask(String.t() | nil, Updater.action()) :: {:ok, Updater.status()} | {:error, term()}
@@ -467,7 +465,7 @@ defmodule OnticWeb.UpdateComponents do
         _ = Remote.operate_update(machine, :check)
         refused
 
-      {:error, {:refused, @older_link}} ->
+      {:error, :not_from_here} ->
         {:error, {:refused, elsewhere(machine)}}
 
       answer ->

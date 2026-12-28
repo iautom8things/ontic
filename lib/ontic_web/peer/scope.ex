@@ -30,6 +30,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.{Threads, Workers}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
+  alias Ontic.Domains.ProfileDomain
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{Project, Shared}
@@ -154,7 +155,7 @@ defmodule OnticWeb.Peer.Scope do
   @doc """
   Whether a link for `only` may update this machine: it serves that domain alone, by its own
   settings, and holds nothing of the other one. A link with both domains has no `only` and may.
-  A login that nobody marked is no sign of the other domain here.
+  An unmarked login is no sign of work by itself, but a thread or a session on one is work.
   """
   @spec updates?(domain() | nil) :: boolean()
   def updates?(nil), do: true
@@ -164,10 +165,38 @@ defmodule OnticWeb.Peer.Scope do
     Instances.local_domains() == [only] and not holds?(other)
   end
 
+  # A saved board counts also when its folder is gone or cannot be read.
   defp holds?(domain) do
     Repo.exists?(from p in Project, where: p.domain == ^domain) or
       Repo.exists?(from w in Worker, where: is_nil(w.project_id) and w.domain == ^domain) or
-      Bw.boards({:domain, domain}) != [] or login?(domain)
+      Repo.exists?(threads(domain)) or Repo.exists?(sessions(domain)) or
+      Enum.any?(Bw.Boards.entries(), &(&1.domain == domain)) or login?(domain)
+  end
+
+  # The threads of `domain` without a project, as `Threads.domain/1` reads them.
+  defp threads(domain) do
+    from t in Threads.Thread,
+      left_join: d in ProfileDomain,
+      on: d.harness == t.harness and d.profile == t.profile,
+      where: is_nil(t.project_id),
+      where: d.domain == ^domain or (is_nil(d.domain) and ^(domain == :work))
+  end
+
+  # The sessions that `session_domain/1` gives `domain` by their login. The others have it from
+  # a project, a thread, a worker or the session that asked for them, which are asked themselves.
+  defp sessions(domain) do
+    from s in Session,
+      left_join: t in Threads.Thread,
+      on: t.id == s.thread_id,
+      left_join: w in Worker,
+      on: s.kind == :worker and w.ticket_ref == s.ticket_ref,
+      left_join: a in Agents.Agent,
+      on: a.id == s.agent_id,
+      where: s.domain == ^domain and is_nil(s.project_id) and is_nil(t.id) and is_nil(w.id),
+      where: s.kind != :helper or is_nil(s.parent_session_id),
+      where:
+        is_nil(a.id) or
+          (is_nil(a.project_id) and a.slug not in ^DomainFocus.own_agents())
   end
 
   defp login?(domain) do
