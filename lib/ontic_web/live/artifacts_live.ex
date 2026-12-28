@@ -20,6 +20,9 @@ defmodule OnticWeb.ArtifactsLive do
   Each linked machine is asked for its own page beside this one's, all at once and with a
   short limit (`OnticWeb.LinkedArtifacts`, ontic.artifacts.linked_library). The rows of this
   machine show without waiting, and the others join them as they come.
+
+  Back from another page puts the reader where they were. The browser remembers the row at the
+  top of the view for each visit, asks for more until that row is there, and lands on it.
   """
   use OnticWeb, :live_view
 
@@ -566,6 +569,11 @@ defmodule OnticWeb.ArtifactsLive do
           </:actions>
         </.page_head>
 
+        <.keep_place
+          page={@page.ok? && merged(@page.result, @linked, @filters["machine"])}
+          more?={@more?}
+          asking?={Enum.any?(@linked, fn {_name, page} -> page.reading? end)}
+        />
         <.async_result :let={own} assign={@page}>
           <:loading>
             <p id="library-loading" class="flex items-center gap-2 text-body-sm text-graphite">
@@ -767,6 +775,96 @@ defmodule OnticWeb.ArtifactsLive do
         </div>
       </.sheet>
     </Layouts.app>
+    """
+  end
+
+  attr :page, :any, required: true, doc: "the merged page, or false while it is read"
+  attr :more?, :boolean, required: true
+  attr :asking?, :boolean, required: true, doc: "whether a linked machine has yet to answer"
+
+  # It stands outside the rows, so it lives as long as the page. What it says of them wakes
+  # the hook when they change.
+  defp keep_place(assigns) do
+    ~H"""
+    <div
+      id="library-place"
+      hidden
+      phx-hook=".KeepPlace"
+      data-rows={if @page, do: length(@page.rows), else: 0}
+      data-more={@page && @page.more?}
+      data-busy={!@page || @more?}
+      data-asking={@asking?}
+    >
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".KeepPlace">
+      // Where the reader was on each visit, by the key app.js gives a history entry.
+      const places = new Map()
+      const PATIENCE = 10000
+      const visit = () => history.state?.onticVisit
+      const tops = ["wheel", "pointerdown", "touchstart", "keydown"]
+      export default {
+        mounted() {
+          this.main = this.el.closest("#main")
+          this.key = visit()
+          this.place = places.get(this.key)
+          this.until = performance.now() + PATIENCE
+          // It fires before a link leaves this page or changes its address.
+          this.leave = () => this.keep(visit())
+          // On Back and Forward the entry is another one already, and the rows still stand.
+          this.moved = ({detail}) => {
+            if (detail.pop) this.keep(this.key)
+            this.key = visit()
+          }
+          // Whoever scrolls or types meanwhile is not moved any more.
+          this.stop = () => { this.place = null }
+          window.addEventListener("phx:page-loading-start", this.leave)
+          window.addEventListener("phx:navigate", this.moved)
+          for (const type of tops) window.addEventListener(type, this.stop, {capture: true, passive: true})
+          this.land()
+        },
+        updated() { this.land() },
+        destroyed() {
+          window.removeEventListener("phx:page-loading-start", this.leave)
+          window.removeEventListener("phx:navigate", this.moved)
+          for (const type of tops) window.removeEventListener(type, this.stop, {capture: true})
+        },
+        keep(key) {
+          if (!key || !this.main.isConnected) return
+          if (this.place) return places.set(key, this.place)
+          const edge = this.main.getBoundingClientRect().top
+          const rows = [...this.main.querySelectorAll("[id^=library-row-]")]
+          const row = this.main.scrollTop > 0 && rows.find(el => el.getBoundingClientRect().bottom > edge)
+          if (!row) return places.delete(key)
+          places.set(key, {
+            id: row.id,
+            above: row.getBoundingClientRect().top - edge,
+            rows: rows.length
+          })
+        },
+        land() {
+          if (!this.place) return
+          if (performance.now() > this.until) return this.stop()
+          const {rows, more, busy, asking} = this.el.dataset
+          const row = document.getElementById(this.place.id)
+          if (row) {
+            const edge = this.main.getBoundingClientRect().top
+            this.main.scrollTop += row.getBoundingClientRect().top - edge - this.place.above
+          }
+          if (busy !== undefined) return void (this.reading = true)
+          // The answer to its press is on its way.
+          if (this.asked !== undefined && !this.reading) return
+          // A press that brought no row is not made again.
+          if (more !== undefined && Number(rows) < this.place.rows && Number(rows) !== this.asked) {
+            this.asked = Number(rows)
+            this.reading = false
+            return this.pushEvent("more", {})
+          }
+          // The rows of a machine that has yet to answer can still push it down. A row that is
+          // gone leaves the page at its top.
+          if (asking === undefined) this.stop()
+        }
+      }
+    </script>
     """
   end
 

@@ -944,6 +944,44 @@ defmodule Ontic.PhoneProbes do
       "path" => Path.join(tmp, "notes.md"),
       "summary" => "Three open questions."
     })
+
+    for n <- 1..60 do
+      artifact!("Dock log #{n}", %{
+        "summary" => "Boats at the dock.",
+        "last_published_at" => DateTime.to_iso8601(dock_at(n))
+      })
+    end
+  end
+
+  # The logs of the two machines take turns, one a minute.
+  defp dock_at(n), do: DateTime.add(~U[2026-12-08 07:00:00Z], -n, :minute)
+
+  defp dock_once(_q, nil, _gone), do: dock(nil)
+
+  defp dock_once(q, cursor, gone) do
+    seen? = Agent.get_and_update(gone, &{q in &1, MapSet.put(&1, q)})
+    if seen?, do: %{"rows" => [], "next" => nil}, else: dock(cursor)
+  end
+
+  # As many of the linked machine, a page of 48 at a time.
+  defp dock(cursor) do
+    from = if cursor, do: String.to_integer(cursor), else: 1
+
+    rows =
+      for n <- from..min(from + 47, 60)//1 do
+        %{
+          "key" => "n-dock-#{n}",
+          "name" => "Dock log of sparebox #{n}",
+          "at" => n |> dock_at() |> DateTime.add(-30) |> DateTime.to_iso8601(),
+          "provider" => "field_note",
+          "content_type" => "html",
+          "summary" => "Boats at the other dock.",
+          "domain" => "work",
+          "thread" => %{"path" => "/chat/triage-pm", "name" => "Harbor desk"}
+        }
+      end
+
+    %{"rows" => rows, "next" => if(from + 48 <= 60, do: to_string(from + 48))}
   end
 
   defp artifact!(name, props) do
@@ -1065,6 +1103,7 @@ defmodule Ontic.PhoneProbes do
     hold = Enum.find(snapshot["waiting"], &(&1["id"] == "hold-h-8"))
 
     thumbs = :counters.new(1, [])
+    gone = start_supervised!({Agent, fn -> MapSet.new() end})
     picture = IO.iodata_to_binary(photo(960, 600))
 
     # How many messages each linked thread gains between two opens.
@@ -1134,13 +1173,22 @@ defmodule Ontic.PhoneProbes do
 
       %{request_path: "/peer/v1/artifacts"} = conn ->
         # Only the probe that searches for them sees them.
-        rows =
-          case Plug.Conn.fetch_query_params(conn).query_params["q"] do
-            "harbor " <> width -> harbor(width)
-            _other -> []
+        params = Plug.Conn.fetch_query_params(conn).query_params
+
+        page =
+          case params["q"] do
+            "harbor " <> width -> %{"rows" => harbor(width), "next" => nil}
+            "dock log" -> dock(params["cursor"])
+            # Its second page is there on the first visit alone.
+            "dock gone " <> _width = q -> dock_once(q, params["cursor"], gone)
+            _other -> %{"rows" => [], "next" => nil}
           end
 
-        Req.Test.json(conn, %{"rows" => rows, "next" => nil})
+        Req.Test.json(conn, page)
+
+      %{path_info: ["peer", "v1", "artifacts", "n-dock-" <> n]} = conn ->
+        %{"rows" => [row | _]} = dock(n)
+        Req.Test.json(conn, %{"row" => row, "failed" => "Nothing to show."})
 
       # Drawn by the third time it is asked for.
       %{path_info: ["peer", "v1", "artifacts", "n-harbor-" <> width, "thumb"]} = conn ->
