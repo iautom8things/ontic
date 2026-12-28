@@ -283,6 +283,7 @@ defmodule OnticWeb.ShellComponents do
             {@ref}
           </span>
         </span>
+        <.act_room row={@row} />
         <%!-- One line, however much it says: where it runs, a worker's ref,
              then what it does now. A row that needs the owner takes a second
              line before it cuts either, and says whose it is. --%>
@@ -366,6 +367,20 @@ defmodule OnticWeb.ShellComponents do
       <.active_slot row={@row} />
       <.harness_slot harness={@row[:harness]} runs={harness_tip(@row)} />
     </.nav_row>
+    """
+  end
+
+  @doc """
+  The room in a stuck row's link for its actions and its green count
+  (`.o-row-room` in app.css, ontic.web.shell.req.row_triage), between the name
+  and the line of the state. It floats: it stands on the name's line where both
+  fit, else on the state's, and what stands beside the link follows it there.
+  """
+  attr :row, :map, required: true
+
+  def act_room(assigns) do
+    ~H"""
+    <span :if={@row[:presence] == :stuck} class="o-row-room" aria-hidden="true"></span>
     """
   end
 

@@ -166,6 +166,53 @@ async function machineAndStateWhole(row) {
   }
 }
 
+// A stuck row shows its name, its machine's and Stuck whole. Its buttons and its count stand on
+// the name's line where both fit, else on the state's, and nothing moves under the pointer.
+async function stuckRows({page, ask, go}, to, size) {
+  const long = "Invoice run for December", short = "Rates"
+  for (const title of [long, short]) await ask({stuck: title})
+  await go(to)
+  const row = title => page.locator(".o-triage-row:visible", {has: page.locator("a[data-presence=stuck]", {hasText: title})}).first()
+  const look = title => row(title).evaluate(el => {
+    const box = part => el.querySelector(part)?.getBoundingClientRect()
+    const cut = [...el.querySelectorAll("[data-name], [data-name] > *, [data-instance] .truncate, [data-word]")]
+      .filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" || e.scrollHeight > e.clientHeight + 3 && getComputedStyle(e).display !== "inline")
+      .map(e => e.textContent.trim())
+    const middle = at => at && at.top + at.height / 2
+    return {
+      cut,
+      high: el.offsetHeight,
+      name: box("[data-name]"),
+      state: middle(box("[data-word]")),
+      machine: middle(box("[data-instance]")),
+      acts: middle(box(".o-row-actions")),
+      count: middle(box(".o-row-active")),
+      left: Math.min(...[...el.querySelectorAll(".o-row-actions button")].map(e => e.getBoundingClientRect().left)),
+      text: Math.max(...["[data-word]", "[data-instance]"].map(part => box(part)?.right || 0))
+    }
+  })
+  // Three that stopped for one reason stand folded under one line.
+  await page.locator("[data-failures] [aria-expanded=false][aria-controls$=-rows]:visible").click()
+  await row("Nightly price sync").waitFor()
+  await row(short).scrollIntoViewIfNeeded()
+  await wait(300)
+  await page.screenshot({path: path.join(proof, size + "-stuck-rows.png")})
+  for (const title of ["Nightly price sync", long, short]) {
+    await page.mouse.move(700, 5)
+    const still = await look(title)
+    must(!still.cut.length, title + " cuts " + still.cut.join(" and "))
+    const beside = still.acts < still.name.bottom
+    if (title !== short) must(!beside, "The buttons stand on the name's line of " + title)
+    if (title === short) must(beside, "The buttons leave the name's line of " + title)
+    if (!beside) must(still.left >= still.text, "The buttons cover the state of " + title)
+    if (still.count) must(Math.abs(still.count - still.acts) < 2, "The count stands on another line than the buttons")
+    if (size === "desk") {
+      await row(title).hover()
+      must(JSON.stringify(await look(title)) === JSON.stringify(still), title + " moved under the pointer")
+    }
+  }
+}
+
 // Home has no message field that says the connection is gone, so this asks the page itself.
 const connected = (page, is) =>
   page.waitForFunction(is => window.liveSocket.isConnected() === is, is, {timeout: 20000})
@@ -1539,6 +1586,12 @@ const checks = [
     await page.locator("#project-autonomy-linked_messages").click()
     await page.locator("#project-autonomy-linked_messages[aria-checked=true]").scrollIntoViewIfNeeded()
     await picture("switch")
+  }},
+  {name: "stuck row shows its name and state whole in the sidebar", async run(hands) {
+    await stuckRows(hands, "/", "desk")
+  }},
+  {name: "stuck row shows its name and state whole on the phone", size: "phone", async run(hands) {
+    await stuckRows(hands, "/threads", "phone")
   }}
 ]
 

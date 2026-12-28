@@ -1192,6 +1192,9 @@ defmodule OnticWeb.RailInboxTest do
       view = page(conn, "/projects")
       assert has_element?(view, "#rail-needs-you #thread-row-#{thread.id}")
       assert has_element?(view, "#thread-row-#{thread.id}-retry[phx-click*='#{session.id}']")
+      # The room in the link that the buttons beside it stand on.
+      assert has_element?(view, "#thread-row-#{thread.id} [data-name] + .o-row-room")
+      assert has_element?(view, "#thread-row-#{thread.id} ~ .o-row-actions[data-stuck]")
       view |> element("#thread-row-#{thread.id}-dismiss") |> render_click()
       assert has_element?(view, "#toast-info", "Dismissed “Fix login”.")
       tick(view)
