@@ -572,18 +572,22 @@ defmodule OnticWeb.ThreadQuotaTest do
     render_async(view)
 
     key = &OnticWeb.Inspector.key(%{harness: h, profile: &1})
-    rings = &(view |> ids("##{&1} [id*=-ring-]") |> Enum.sort())
+    rings = &(view |> ids("##{&1}-rings [id*=-ring-]") |> Enum.sort())
+    drawn = fn strip, names -> names |> Enum.map(&"#{strip}-ring-#{key.(&1)}") |> Enum.sort() end
     # The open thread's login stands for its account, beside the other account.
-    assert rings.("toolbar-rings") ==
-             Enum.sort(["toolbar-ring-#{key.(p)}", "toolbar-ring-#{key.("second")}"])
-
-    assert length(rings.("more-rings")) == 2
+    for strip <- ["toolbar", "more"], do: assert(rings.(strip) == drawn.(strip, [p, "second"]))
 
     view |> element("#toolbar-ring-#{key.(p)}") |> render_click()
     view |> element("#usage-domain-all") |> render_click()
     assert view |> ids("#thread-inspector section[id^=profile-]") |> length() == 2
 
     assert has_element?(view, "#profile-#{key.(p)} [data-signed-in]", "as another")
+
+    # Home has no thread, so the account's first named profile stands for it.
+    render_patch(view, "/")
+    render_async(view)
+    first = ["another", "second"]
+    for strip <- ["toolbar", "more"], do: assert(rings.(strip) == drawn.(strip, first))
   end
 
   defp row(harness, profile, window, used, elapsed, ends_at) do

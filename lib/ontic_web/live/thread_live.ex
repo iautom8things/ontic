@@ -1105,7 +1105,10 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp mark_profile(socket, pair) do
-    if connected?(socket), do: send_update(OnticWeb.UsageStrip, id: "toolbar-rings", active: pair)
+    if connected?(socket) do
+      for id <- ["toolbar-rings", "more-rings"],
+          do: send_update(OnticWeb.UsageStrip, id: id, active: pair)
+    end
   end
 
   # Every read covers all profiles, so a patch to a peer can use the pending result.

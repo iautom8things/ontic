@@ -14,7 +14,7 @@ defmodule OnticWeb.UsageStrip do
   """
   use OnticWeb, :live_component
 
-  import Ontic.Logins, only: [one_reading_each: 1, one_reading_each: 2]
+  import Ontic.Logins, only: [one_reading_each: 2]
 
   @impl Phoenix.LiveComponent
   def mount(socket),
@@ -33,7 +33,7 @@ defmodule OnticWeb.UsageStrip do
   @impl Phoenix.LiveComponent
   def render(%{placement: :more} = assigns) do
     # More's rings open this machine's Usage page, so it shows none of theirs.
-    rings = if assigns.linked, do: [], else: one_reading_each(assigns.profiles)
+    rings = if assigns.linked, do: [], else: one_reading_each(assigns.profiles, assigns.active)
     assigns = assign(assigns, :rings, rings)
 
     ~H"""
