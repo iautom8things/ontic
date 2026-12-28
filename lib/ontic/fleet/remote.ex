@@ -242,6 +242,12 @@ defmodule Ontic.Fleet.Remote do
   def start_ids?(%{snapshot: %{}}), do: false
   def start_ids?(_peer), do: nil
 
+  @doc "Whether the peer can have members of a swarm of another machine. Nil as in `start_ids?/1`."
+  @spec swarms?(map() | nil) :: boolean() | nil
+  def swarms?(%{snapshot: %{"capabilities" => %{"swarms" => true}}}), do: true
+  def swarms?(%{snapshot: %{}}), do: false
+  def swarms?(_peer), do: nil
+
   @doc """
   Whether the peer answers a start that carries a `place` with whether it takes it. An older
   release ignores the place and starts or queues the work. Nil while this machine has not

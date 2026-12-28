@@ -9,7 +9,7 @@ defmodule Ontic.Swarms.Board do
   alias Ontic.{Ledger, Pending, Repo, Swarms}
   alias Ontic.Jobs.{SwarmQuiet, SwarmWake}
   alias Ontic.Runtime.{Inbox, Records}
-  alias Ontic.Swarms.{Member, Mention, Post, Shows, Swarm}
+  alias Ontic.Swarms.{Member, Mention, Post, Shows, Swarm, There}
   alias Ontic.Workers.Worker
 
   @rounds 6
@@ -49,22 +49,41 @@ defmodule Ontic.Swarms.Board do
           )
 
         posts = for "swarm:" <> <<post::binary-size(36), ":", _handle::binary>> <- ids, do: post
-        Repo.one(from t in Mention, where: t.post_id in ^posts, select: max(t.depth)) || 0
+        here = Repo.one(from t in Mention, where: t.post_id in ^posts, select: max(t.depth)) || 0
+        Enum.max([here | Enum.map(ids, &linked_depth/1)])
     end
   end
 
+  # A wake from the board's machine carries its round in its id (`Ontic.Swarms.Linked.wake/5`).
+  defp linked_depth("msg-swarm-" <> <<_mention::binary-size(36), "-", depth::binary>>) do
+    case Integer.parse(depth) do
+      {depth, ""} -> depth
+      _other -> 0
+    end
+  end
+
+  defp linked_depth(_id), do: 0
+
   @doc "Writes `text` and what it `shows` by `author`, whose turn has `depth`, naming `handles`."
-  @spec write(String.t(), author(), String.t(), [String.t()], non_neg_integer(), [Shows.t()]) ::
+  @spec write(
+          String.t(),
+          author(),
+          String.t(),
+          [String.t()],
+          non_neg_integer(),
+          [Shows.t()],
+          String.t() | nil
+        ) ::
           {:ok, %{post: pos_integer(), woke: [String.t()], note: String.t() | nil}}
           | {:error, String.t()}
-  def write(swarm_id, author, text, handles, depth, shows \\ []) do
+  def write(swarm_id, author, text, handles, depth, shows \\ [], id \\ nil) do
     Swarms.locked(swarm_id, fn swarm ->
       members = members(swarm_id)
 
       with :ok <- running(swarm),
            {:ok, named} <- named(members, author, handles) do
-        case same(swarm_id, author, {text, shows}, handles) do
-          nil -> {:ok, insert(swarm, members, author, {text, shows}, named, depth + 1)}
+        case (id && Repo.get(Post, id)) || same(swarm_id, author, {text, shows}, handles) do
+          nil -> {:ok, insert(swarm, members, author, {id, text, shows}, named, depth + 1)}
           post -> {:ok, answer(post, handles_of(members, mentions(post.id)), [])}
         end
       end
@@ -129,12 +148,13 @@ defmodule Ontic.Swarms.Board do
   defp targets(members, _author, []), do: {[coordinator(members)], false}
   defp targets(_members, _author, named), do: {named, true}
 
-  defp post!(swarm_id, author, {text, shows}) do
+  defp post!(swarm_id, author, {id, text, shows}) do
     last = Repo.one(from p in Post, where: p.swarm_id == ^swarm_id, select: max(p.n)) || 0
     {by, member_id} = if is_atom(author), do: {author, nil}, else: {:member, author.id}
     Swarms.changed(swarm_id)
 
     Repo.insert!(%Post{
+      id: id || Ecto.UUID.generate(version: 7),
       swarm_id: swarm_id,
       n: last + 1,
       by: by,
@@ -174,6 +194,10 @@ defmodule Ontic.Swarms.Board do
     })
   end
 
+  # Under the lock nobody is asked. One that was stopped there drops the wake itself.
+  defp stopped?(%Member{peer: peer, id: id} = member) when is_binary(peer),
+    do: There.activity(member, %{id => :working}) == :stopped
+
   defp stopped?(%Member{target_type: :worker, target_id: ref}) when is_binary(ref),
     do: Repo.exists?(from w in Worker, where: w.ticket_ref == ^ref and not is_nil(w.stopped_at))
 
@@ -207,7 +231,7 @@ defmodule Ontic.Swarms.Board do
   @doc "Writes `text` as Ontic, which wakes the coordinator when `wake?`. Needs the swarm's lock."
   @spec say(String.t(), String.t(), boolean()) :: Post.t()
   def say(swarm_id, text, wake?) do
-    post = post!(swarm_id, :ontic, {text, []})
+    post = post!(swarm_id, :ontic, {nil, text, []})
 
     if wake? do
       mention = row!(post, coordinator(members(swarm_id)), false, 0, :waiting, nil)

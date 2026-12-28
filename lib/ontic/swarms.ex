@@ -13,8 +13,9 @@ defmodule Ontic.Swarms do
   import Ecto.Query
 
   alias Ontic.{Messages, Repo, Secrets, Watches, Workers}
+  alias Ontic.Domains.Crossing
   alias Ontic.Sessions.Session
-  alias Ontic.Swarms.{Board, Member, Mention, Post, Roster, Shows, Swarm, Wakes}
+  alias Ontic.Swarms.{Board, Linked, Member, Mention, Post, Roster, Shows, Swarm, There, Wakes}
   alias Ontic.Watches.Deliver
   alias Ontic.Workers.Worker
   alias Ontic.Worktrees.{Diff, Inventory}
@@ -27,6 +28,7 @@ defmodule Ontic.Swarms do
   @typedoc """
   A member to start. `ticket_ref` names a bw ticket, or `task` holds a brief, which
   runs in `repo` or in the repo of the `project`. `role` is `:author` by default.
+  `machine` names a linked machine, by default it runs here.
   """
   @type new_member :: %{
           required(:handle) => String.t(),
@@ -34,6 +36,7 @@ defmodule Ontic.Swarms do
           optional(:task) => String.t(),
           optional(:repo) => String.t(),
           optional(:project) => String.t(),
+          optional(:machine) => String.t(),
           optional(:role) => :author | :reviewer,
           optional(:harness) => String.t(),
           optional(:model) => String.t(),
@@ -45,6 +48,7 @@ defmodule Ontic.Swarms do
           handle: String.t(),
           role: Member.role(),
           ref: String.t() | nil,
+          machine: String.t() | nil,
           thread_id: String.t() | nil,
           agent_id: String.t() | nil,
           title: String.t() | nil,
@@ -64,20 +68,31 @@ defmodule Ontic.Swarms do
   ## Read
 
   @doc """
-  The handles of the workers in `refs`, by ref. A worker that was in several swarms
-  answers with the newest. No refs, no query.
+  The handles of workers, by `{machine, ref}` as asked, with nil for this machine. A
+  worker that was in several swarms answers with the newest. No workers, no query. Refs
+  alone name workers here and answer by ref.
   """
+  @spec handles([{String.t() | nil, String.t()}]) :: %{
+          {String.t() | nil, String.t()} => String.t()
+        }
   @spec handles([String.t()]) :: %{String.t() => String.t()}
   def handles([]), do: %{}
 
-  def handles(refs) do
+  def handles([{_machine, _ref} | _] = workers) do
+    refs = workers |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+
     from(m in Member,
       where: m.target_type == :worker and m.target_id in ^refs and m.role != :coordinator,
       order_by: [asc: m.inserted_at],
-      select: {m.target_id, m.handle}
+      select: {{m.peer, m.target_id}, m.handle}
     )
     |> Repo.all()
     |> Map.new()
+    |> Map.take(workers)
+  end
+
+  def handles(refs) do
+    for {{nil, ref}, handle} <- handles(Enum.map(refs, &{nil, &1})), into: %{}, do: {ref, handle}
   end
 
   @doc "The swarm that `target` coordinates: the running one, else the newest, else nil."
@@ -107,17 +122,20 @@ defmodule Ontic.Swarms do
       Repo.all(
         from m in Member,
           left_join: w in Worker,
-          on: m.target_type == :worker and w.ticket_ref == m.target_id,
+          on: m.target_type == :worker and is_nil(m.peer) and w.ticket_ref == m.target_id,
           where: m.swarm_id == ^id,
           order_by: [asc: m.inserted_at],
           select: {m, w.title, w.harness}
       )
 
     for {%Member{target_type: type, target_id: target} = m, title, harness} <- rows do
+      {title, harness} = if m.peer, do: There.shown(m), else: {title, harness}
+
       %{
         handle: m.handle,
         role: m.role,
         ref: if(type == :worker, do: target),
+        machine: m.peer,
         thread_id: if(type == :thread, do: target),
         agent_id: if(type == :agent, do: target),
         title: title,
@@ -185,10 +203,19 @@ defmodule Ontic.Swarms do
   members changed stands in both.
   """
   @spec changes(String.t()) :: [%{handle: String.t(), branch: String.t(), files: [Diff.entry()]}]
-  def changes(id), do: for(member <- rows(id), found = change(member), do: found)
+  def changes(id) do
+    # Each reads a worktree, or asks a linked machine.
+    for {:ok, found} when found != nil <-
+          Task.async_stream(rows(id), &change/1, max_concurrency: 4, timeout: :infinity),
+        do: found
+  end
 
   @doc false
-  def change(%Member{role: :author, target_id: ref} = member) when is_binary(ref) do
+  def change(%Member{role: :author, peer: peer, target_id: ref} = member)
+      when is_binary(peer) and is_binary(ref),
+      do: There.change(member)
+
+  def change(%Member{role: :author, peer: nil, target_id: ref} = member) when is_binary(ref) do
     with %Worker{worktree: path} = worker when is_binary(path) <- Workers.get(ref),
          {:ok, %{files: [_ | _] = files}} <- Diff.files(path, :branch) do
       %{handle: member.handle, branch: branch(worker), files: files}
@@ -207,16 +234,33 @@ defmodule Ontic.Swarms do
           {:ok, %{lines: [Diff.line()], cut: non_neg_integer(), limit: pos_integer()}}
           | {:error, Diff.hold() | String.t()}
   def change_lines(id, handle, path) do
-    with %Member{role: :author, target_id: ref} when is_binary(ref) <-
-           Repo.get_by(Member, swarm_id: id, handle: handle),
-         %Worker{worktree: root} when is_binary(root) <- Workers.get(ref),
+    case Repo.get_by(Member, swarm_id: id, handle: handle) do
+      %Member{role: :author, peer: peer} = member when is_binary(peer) ->
+        There.lines(member, path)
+
+      %Member{role: :author} = member ->
+        lines_of(member, path)
+
+      _none ->
+        gone(handle)
+    end
+  end
+
+  @doc false
+  def lines_of(%Member{role: :author, target_id: ref, handle: handle}, path)
+      when is_binary(ref) do
+    with %Worker{worktree: root} when is_binary(root) <- Workers.get(ref),
          {:ok, listing} <- Diff.files(root, :branch) do
       Diff.hunks(root, listing, path)
     else
       {:error, _why} = error -> error
-      _none -> {:error, "The branch of @#{handle} is not here any more."}
+      _none -> gone(handle)
     end
   end
+
+  def lines_of(%Member{handle: handle}, _path), do: gone(handle)
+
+  defp gone(handle), do: {:error, "The branch of @#{handle} is not here any more."}
 
   defp branch(%Worker{worktree: path} = worker) do
     case Enum.find(Inventory.list(worker.repo), &(&1.path == path)) do
@@ -260,7 +304,8 @@ defmodule Ontic.Swarms do
 
     with {:ok, session, target} <- conversation(caller),
          {:ok, goal, _note} <- text(attrs[:goal], @max_goal, "goal"),
-         domain = domain(session),
+         domain = domain(session, caller.project),
+         :ok <- crosses(session, domain),
          :ok <- Roster.check(caller, domain, members),
          {:ok, swarm} <- create(target, goal, domain, caller.project),
          {:ok, answers} <- Roster.add(caller, swarm, members) do
@@ -313,11 +358,16 @@ defmodule Ontic.Swarms do
           {:ok, %{swarm: String.t(), members: [map()]}} | {:error, String.t()}
   def add(caller, swarm_id, members) do
     with {:ok, swarm, member} <- find(caller, swarm_id),
-         :ok <- leads(member, "adds members"),
-         :ok <- Roster.check(caller, swarm.domain, members),
-         {:ok, answers} <- Roster.add(caller, swarm, members) do
-      {:ok, %{swarm: swarm.id, members: answers}}
+         :ok <- leads(member, "adds members") do
+      if swarm.home, do: Linked.add(swarm, member, members), else: added(caller, swarm, members)
     end
+  end
+
+  @doc false
+  def added(caller, swarm, members) do
+    with :ok <- Roster.check(caller, swarm.domain, members),
+         {:ok, answers} <- Roster.add(caller, swarm, members),
+         do: {:ok, %{swarm: swarm.id, members: answers}}
   end
 
   @doc """
@@ -331,7 +381,7 @@ defmodule Ontic.Swarms do
   the id that the tool which showed it answered, a file by its path in `changes/1`.
   """
   @spec post(Workers.caller(), String.t() | nil, String.t(), [String.t()], keyword()) ::
-          {:ok, %{post: pos_integer(), woke: [String.t()], note: String.t() | nil}}
+          {:ok, %{post: pos_integer() | nil, woke: [String.t()], note: String.t() | nil}}
           | {:error, String.t()}
   def post(caller, swarm_id, text, handles \\ [], opts \\ []) do
     handles = handles |> Enum.map(&String.trim_leading(&1, "@")) |> Enum.uniq()
@@ -340,9 +390,23 @@ defmodule Ontic.Swarms do
          {:ok, text, removed} <- text(text, @max_text, "post"),
          {:ok, shows} <- Shows.find(member, opts[:shows] || []),
          depth = if(caller.session_id, do: Board.depth(caller.session_id), else: 0),
-         {:ok, answer} <- Board.write(swarm.id, member, text, handles, depth, shows) do
+         {:ok, answer} <- to_board(swarm, member, text, handles, shows, depth) do
       {:ok, Map.update!(answer, :note, &join(removed, &1))}
     end
+  end
+
+  defp to_board(%Swarm{home: nil} = swarm, member, text, handles, shows, depth),
+    do: Board.write(swarm.id, member, text, handles, depth, shows)
+
+  defp to_board(swarm, member, text, handles, shows, depth),
+    do: Linked.post(swarm, member, text, handles, shows, depth)
+
+  # A post of a member on a linked machine, checked for secrets there.
+  @doc false
+  def write(swarm, member, text, handles, depth, shows, id) do
+    if String.length(text) in 1..@max_text,
+      do: Board.write(swarm.id, member, text, handles, depth, shows, id),
+      else: {:error, "A post has 1 to #{@max_text} characters."}
   end
 
   @doc """
@@ -354,8 +418,13 @@ defmodule Ontic.Swarms do
   @spec read(Workers.caller(), String.t() | nil, keyword()) :: {:ok, map()} | {:error, String.t()}
   def read(caller, swarm_id, opts \\ []) do
     with {:ok, swarm, member} <- find(caller, swarm_id) do
-      if n = opts[:post], do: whole(swarm, n), else: {:ok, board(swarm, member, opts[:after])}
+      if swarm.home, do: Linked.read(swarm, member, opts), else: show(swarm, member, opts)
     end
+  end
+
+  @doc false
+  def show(swarm, member, opts) do
+    if n = opts[:post], do: whole(swarm, n), else: {:ok, board(swarm, member, opts[:after])}
   end
 
   defp whole(swarm, n) do
@@ -398,10 +467,15 @@ defmodule Ontic.Swarms do
         handle: member.handle,
         role: member.role,
         ref: if(member.target_type == :worker, do: member.target_id),
-        state: Wakes.activity(member)
+        machine: member.peer,
+        state: in_words(Wakes.activity(member))
       }
     end
   end
+
+  # copy: agent
+  defp in_words(:waiting), do: "waits for the owner"
+  defp in_words(state), do: state
 
   defp brief(post) do
     shows = for item <- post.shows, do: %{kind: item.kind, name: Shows.name(item)}
@@ -425,43 +499,91 @@ defmodule Ontic.Swarms do
   def finish(caller, swarm_id, summary) do
     with {:ok, swarm, member} <- find(caller, swarm_id),
          :ok <- leads(member, "finishes the swarm"),
-         {:ok, summary, _note} <- text(summary, @max_text, "summary"),
-         {:ok, unread} <- close(swarm.id, :finished, summary) do
-      workers = workers(swarm.id)
-      open = for m <- workers, Wakes.activity(m) in [:working, :starting], do: m.handle
-
-      for %{target_id: ref} when is_binary(ref) <- workers,
-          match?(%Worker{status: :queued}, Workers.get(ref)),
-          do: Workers.stop(caller, ref, quiet: true)
-
-      {:ok, %{status: :finished, open: Enum.uniq(open ++ unread)}}
+         {:ok, summary, _note} <- text(summary, @max_text, "summary") do
+      if swarm.home,
+        do: Linked.close(swarm, member, :finished, summary),
+        else: over(swarm, :finished, summary, caller)
     end
   end
 
   @doc """
-  Stops a swarm and then its members. Their worktrees and branches stay. Stopping it
-  again stops who still runs. Only the coordinator and the owner may.
+  Stops a swarm and then its members. Their worktrees and branches stay. One that is
+  finished or stopped keeps its summary, and who still runs is stopped. Only the coordinator and the owner may.
   """
   @spec stop(Workers.caller(), String.t() | nil) ::
           {:ok, %{status: Swarm.status(), members: [String.t()]}} | {:error, String.t()}
   def stop(caller, swarm_id) do
-    with {:ok, swarm, member} <- find(caller, swarm_id),
-         :ok <- leads(member, "stops the swarm"),
-         {:ok, _unread} <- close(swarm.id, :stopped, nil) do
-      stopped =
-        for %{target_id: ref} = m when is_binary(ref) <- workers(swarm.id),
-            Wakes.activity(m) != :stopped,
-            match?({:ok, _}, Workers.stop(caller, ref, quiet: true)),
-            do: m.handle
-
-      {:ok, %{status: :stopped, members: stopped}}
+    with {:ok, swarm, member} <- find(caller, swarm_id || led(caller)),
+         :ok <- leads(member, "stops the swarm") do
+      if swarm.home,
+        do: Linked.close(swarm, member, :stopped, nil),
+        else: over(swarm, :stopped, nil, caller)
     end
   end
+
+  # A coordinator that names none means the one it leads, or led last.
+  defp led(caller) do
+    with {:ok, _session, target} <- conversation(caller),
+         %Swarm{id: id} <- of_coordinator(target),
+         do: id,
+         else: (_none -> nil)
+  end
+
+  # Ends a swarm whose board is here.
+  @doc false
+  def over(swarm, :finished, summary, caller) do
+    with {:ok, unread} <- close(swarm.id, :finished, summary) do
+      open =
+        for m <- workers(swarm.id),
+            Wakes.activity(m) in [:working, :starting, :waiting],
+            do: m.handle
+
+      let_go(%{swarm | status: :finished}, caller)
+      {:ok, %{status: :finished, open: Enum.uniq(open ++ unread)}}
+    end
+  end
+
+  def over(swarm, :stopped, _summary, caller) do
+    with {:ok, _unread} <- close(swarm.id, :stopped, nil) do
+      there =
+        for %{peer: peer, handle: handle} when is_binary(peer) <- workers(swarm.id), do: handle
+
+      {:ok, %{status: :stopped, members: let_go(%{swarm | status: :stopped}, caller) ++ there}}
+    end
+  end
+
+  @doc """
+  The thread `id` went on on `machine` as the thread `there` (`Ontic.Threads.Away`). The
+  running swarm it coordinates follows it, and the board stays where it is.
+  """
+  @spec went_on(String.t(), String.t(), String.t()) :: :ok
+  def went_on(id, machine, there) do
+    for {%Swarm{status: :running} = swarm, %Member{role: :coordinator} = member} <-
+          joined({:thread, id}),
+        do: Linked.follow!(swarm, member, machine, there)
+
+    :ok
+  end
+
+  # What the end of a swarm means for its workers here: after a stop none runs on, after a
+  # finish none that still queues begins.
+  @doc false
+  def let_go(%Swarm{id: id, status: status}, caller) do
+    for %{peer: nil, target_id: ref} = m when is_binary(ref) <- workers(id),
+        goes?(status, m),
+        match?({:ok, _}, Workers.stop(caller, ref, quiet: true)),
+        do: m.handle
+  end
+
+  defp goes?(:stopped, member), do: Wakes.activity(member) != :stopped
+
+  defp goes?(:finished, member),
+    do: match?(%Worker{status: :queued}, Workers.get(member.target_id))
 
   # New wakes stop first. What still waits is taken back in the same step.
   defp close(swarm_id, status, summary) do
     locked(swarm_id, fn swarm ->
-      if swarm.status == :running or (swarm.status == :stopped and status == :stopped) do
+      if swarm.status == :running or status == :stopped do
         waiting =
           from t in Mention,
             join: m in Member,
@@ -482,6 +604,7 @@ defmodule Ontic.Swarms do
           ended_at: swarm.ended_at || DateTime.utc_now()
         )
         |> Repo.update!()
+        |> Linked.finish!()
 
         changed(swarm_id)
         {:ok, handles}
@@ -505,7 +628,7 @@ defmodule Ontic.Swarms do
 
   defp find(%{actor: :owner}, id) do
     case Ecto.UUID.cast(id) do
-      {:ok, id} -> if swarm = get(id), do: {:ok, swarm, :owner}, else: no_such()
+      {:ok, id} -> owners(get(id))
       :error -> no_such()
     end
   end
@@ -513,6 +636,12 @@ defmodule Ontic.Swarms do
   defp find(caller, id) do
     with {:ok, _session, target} <- conversation(caller), do: seat(joined(target), id)
   end
+
+  defp owners(nil), do: no_such()
+  defp owners(%Swarm{home: nil} = swarm), do: {:ok, swarm, :owner}
+
+  defp owners(%Swarm{home: home}),
+    do: {:error, "The board of this swarm is on #{home}. Open it there."}
 
   defp seat(found, nil) do
     case Enum.filter(found, fn {swarm, _member} -> swarm.status == :running end) do
@@ -542,7 +671,7 @@ defmodule Ontic.Swarms do
       from m in Member,
         join: s in Swarm,
         on: s.id == m.swarm_id,
-        where: m.target_type == ^type and m.target_id == ^id,
+        where: m.target_type == ^type and m.target_id == ^id and is_nil(m.peer),
         select: {s, m}
     )
   end
@@ -567,16 +696,28 @@ defmodule Ontic.Swarms do
   defp conversation(_caller),
     do: {:error, "A swarm belongs to a conversation on this machine, and you ask from none."}
 
-  defp domain(session),
-    do:
-      if(Messages.personal_project(session),
-        do: :personal,
-        else: Messages.session_domain(session)
-      )
+  # Another login than the project's needs the owner's yes, as for a single worker. Asked here,
+  # since a member on a linked machine starts under the swarm's domain.
+  defp crosses(session, domain) do
+    own =
+      if Messages.personal_project(session), do: :personal, else: Messages.session_domain(session)
+
+    Crossing.check(session, domain, "This project is #{domain}", own)
+  end
+
+  # Its project's, and the login's only without one.
+  defp domain(session, project) do
+    cond do
+      Messages.personal_project(session) -> :personal
+      project -> project.domain
+      true -> Messages.session_domain(session)
+    end
+  end
 
   @doc "The newest session of a member's conversation or worker, or nil."
   @spec session(Member.t()) :: Session.t() | nil
   def session(%Member{target_id: nil}), do: nil
+  def session(%Member{peer: peer}) when is_binary(peer), do: nil
   def session(%Member{target_type: type, target_id: id}), do: Deliver.newest({type, id})
 
   @doc false

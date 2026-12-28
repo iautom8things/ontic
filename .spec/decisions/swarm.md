@@ -42,7 +42,7 @@ A post that names nobody wakes the thread that started the swarm. A post of that
 
 **Reading is cheap.** The board gives one line for each post, and the whole text by its number.
 
-**Linked machines are the second step.** There is one copy of the board, on the coordinator's machine. Each machine keeps a small row for its own members, so that a stop also reaches a machine that slept.
+**Members can run on linked machines.** There is one copy of the board, on the coordinator's machine. Each machine keeps a small row for its own members, so that a stop also reaches a machine that slept. Posts, wakes and stops wait until the other machine takes them, and it does not matter which side opens the connection. When the coordinator's thread moves to another machine, the board stays where it is and the coordinator leads from there.
 
 ## Decided against
 
@@ -60,4 +60,4 @@ A mention that comes too deep is not lost. It is on the board, and the coordinat
 
 Two members can still change the same file. The board shows it early, and the member who merges settles it.
 
-Until the second step, all members run on the coordinator's machine. A swarm needs no linked machine and nothing new to set up.
+A swarm needs no linked machine and nothing new to set up. While the coordinator's machine sleeps, the board stands still. Members elsewhere go on with their own work, and their posts wait.

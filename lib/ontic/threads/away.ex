@@ -23,7 +23,7 @@ defmodule Ontic.Threads.Away do
   import Ecto.Query, only: [from: 2]
   import Ontic.Repo.Dialect, only: [json_text: 2]
 
-  alias Ontic.{Agents, Harness, Logins, Paths, Projects, Repo, Runtime, Threads, Watches}
+  alias Ontic.{Agents, Harness, Logins, Paths, Projects, Repo, Runtime, Swarms, Threads, Watches}
   alias Ontic.Backfill.Tail
   alias Ontic.Context.{Checkpoint, Handoff}
   alias Ontic.Fleet.Remote
@@ -198,7 +198,11 @@ defmodule Ontic.Threads.Away do
   @spec gone(Thread.t(), String.t(), String.t()) :: {:ok, Thread.t()} | {:error, String.t()}
   def gone(%Thread{away: %{"move" => move}} = thread, move, slug) do
     if project = leads(thread), do: Projects.update(:owner, project, %{lead_thread_id: nil})
-    put(thread, Map.merge(thread.away, %{"state" => "gone", "slug" => slug}))
+
+    Repo.transact(fn ->
+      Swarms.went_on(thread.id, thread.away["instance"], slug)
+      put(thread, Map.merge(thread.away, %{"state" => "gone", "slug" => slug}))
+    end)
   end
 
   def gone(_thread, _move, _slug), do: @cancelled

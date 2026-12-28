@@ -15,7 +15,7 @@ defmodule Ontic.Swarms.Wakes do
   alias Ontic.Helpers.Open
   alias Ontic.Runtime.{Inbox, Records}
   alias Ontic.Sessions.Session
-  alias Ontic.Swarms.{Board, Member, Mention, Post, Shows, Swarm}
+  alias Ontic.Swarms.{Board, Linked, Member, Mention, Post, Shows, Swarm, There}
   alias Ontic.Watches.Deliver
   alias Ontic.Workers.{Mail, Worker}
 
@@ -24,7 +24,7 @@ defmodule Ontic.Swarms.Wakes do
   @start_minutes 10
   @for_good [:gone, :archived, :not_found, :not_resumable, :stopped]
 
-  @type activity :: :starting | :working | :idle | :stopped | :failed
+  @type activity :: :starting | :working | :waiting | :idle | :stopped | :failed | :unreachable
 
   ## Wake
 
@@ -34,7 +34,7 @@ defmodule Ontic.Swarms.Wakes do
     case load(id) do
       {%Mention{state: :waiting} = mention, post, member, swarm} ->
         case ready(swarm, member) do
-          :ok -> wake(mention, post, member, last_try?)
+          :ok -> wake(swarm, mention, post, member, last_try?)
           {:wait, seconds} -> {:snooze, seconds}
           {:over, why} -> settle(mention, :skipped, why)
         end
@@ -61,6 +61,8 @@ defmodule Ontic.Swarms.Wakes do
   defp ready(%Swarm{status: status}, _member) when status != :running,
     do: {:over, "the swarm was #{status}"}
 
+  # Its own machine asks the rest, when it has the message.
+  defp ready(_swarm, %Member{peer: peer}) when is_binary(peer), do: :ok
   defp ready(_swarm, %Member{target_id: nil}), do: {:wait, @wait}
 
   defp ready(_swarm, %Member{target_type: :worker, target_id: ref}) do
@@ -75,23 +77,58 @@ defmodule Ontic.Swarms.Wakes do
 
   defp ready(_swarm, _coordinator), do: :ok
 
-  defp wake(mention, post, member, last_try?) do
-    from = %{via: "swarm", owner?: post.by == :owner}
-    message_id = Board.message_id(post.id, member.handle)
+  defp wake(swarm, mention, post, %Member{peer: peer} = member, last_try?)
+       when is_binary(peer) do
+    case Linked.wake(swarm, member, mention, post, text(mention, post, member)) do
+      :ok -> settle(mention, :woken, nil)
+      {:error, why} when last_try? -> settle(mention, :failed, why)
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  defp wake(_swarm, mention, post, member, last_try?) do
     text = text(mention, post, member)
     again = fn _session_id, _pid -> still_ready(mention.id) end
+    message_id = Board.message_id(post.id, member.handle)
 
-    result =
-      Deliver.to_target({member.target_type, member.target_id}, text, from, message_id, again)
-
-    stop_again(member)
-
-    case result do
+    case to_member(member, text, message_id, post.by == :owner, again) do
       :ok -> settle(mention, :woken, nil)
       {:error, {:over, why}} -> settle(mention, :skipped, why)
       {:error, :moving} -> {:snooze, 2 * @wait}
       {:error, reason} when reason in @for_good -> settle(mention, :failed, inspect(reason))
       {:error, reason} when last_try? -> settle(mention, :failed, inspect(reason))
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp to_member(member, text, message_id, owner?, again) do
+    target = {member.target_type, member.target_id}
+    result = Deliver.to_target(target, text, %{via: "swarm", owner?: owner?}, message_id, again)
+    stop_again(member)
+    result
+  end
+
+  @doc """
+  Hands `text`, a mention that came from the board's machine, to `member` here. What
+  cannot be handed over is dropped: the board's machine sees how its worker ended.
+  """
+  @spec hand_over(Swarm.t(), Member.t(), String.t(), String.t(), boolean()) ::
+          :ok | {:snooze, pos_integer()} | {:error, term()}
+  def hand_over(swarm, member, text, message_id, owner?) do
+    again = fn _session_id, _pid ->
+      with {:over, _why} = over <- ready(Repo.reload!(swarm), member),
+           do: {:error, over},
+           else: (_ -> :ok)
+    end
+
+    with :ok <- ready(swarm, member),
+         :ok <- to_member(member, text, message_id, owner?, again) do
+      :ok
+    else
+      {:wait, seconds} -> {:snooze, seconds}
+      {:over, _why} -> :ok
+      {:error, {:over, _why}} -> :ok
+      {:error, reason} when reason in @for_good -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
@@ -174,20 +211,65 @@ defmodule Ontic.Swarms.Wakes do
   """
   @spec look(String.t(), integer() | nil) :: :quiet | :busy
   def look(swarm_id, job_id \\ nil) do
+    # Asked before the lock, so a slow link holds up no post.
+    said = There.said(swarm_id)
+
     {:ok, answer} =
       Swarms.locked(swarm_id, fn swarm ->
-        members = Repo.all(from m in Member, where: m.swarm_id == ^swarm_id)
-        activity = for %{role: role} = m <- members, role != :coordinator, do: {m, activity(m)}
+        members =
+          Repo.all(
+            from m in Member, where: m.swarm_id == ^swarm_id, order_by: [asc: m.inserted_at]
+          )
+
+        all = for m <- members, do: {m, activity(m, said)}
+        activity = for {%{role: role}, _state} = one <- all, role != :coordinator, do: one
 
         cond do
           swarm.status != :running or newer?(swarm_id, job_id) -> {:ok, :quiet}
           Enum.all?(activity, fn {_, state} -> state == :stopped end) -> {:ok, :quiet}
-          busy?(members, activity) -> {:ok, :busy}
+          works?(activity) -> {:ok, told!(swarm, false)}
+          works?(all) or waits?(all -- activity) or mail?(members) -> {:ok, :busy}
+          waits?(activity) -> {:ok, tell_waits(swarm, activity)}
           true -> {:ok, tell(swarm, activity)}
         end
       end)
 
     answer
+  end
+
+  defp works?(activity),
+    do: Enum.any?(activity, fn {_, state} -> state in [:starting, :working] end)
+
+  defp waits?(activity), do: Enum.any?(activity, fn {_, state} -> state == :waiting end)
+
+  defp mail?(members) do
+    ids = Enum.map(members, & &1.id)
+    Repo.exists?(from t in Mention, where: t.member_id in ^ids and t.state == :waiting)
+  end
+
+  # Told once, until a member has worked again. The coordinator's own turn, which this line
+  # starts, does not count.
+  # copy: agent
+  defp tell_waits(%Swarm{waits_told: true}, _activity), do: :busy
+
+  defp tell_waits(swarm, activity) do
+    who = for {m, :waiting} <- activity, do: "@" <> m.handle
+    owner = Ontic.Identity.display_name()
+
+    Board.say(
+      swarm.id,
+      "The swarm stands still: #{Enum.join(who, ", ")} #{if match?([_], who), do: "waits", else: "wait"} for #{owner}, " <>
+        "who has an approval or a question to answer, and nobody else works. " <>
+        "It goes on by itself after the answer. Give the others work that does not need it, or end your turn.",
+      true
+    )
+
+    told!(swarm, true)
+  end
+
+  defp told!(%Swarm{waits_told: told} = swarm, now) do
+    if told != now, do: swarm |> Ecto.Changeset.change(waits_told: now) |> Repo.update!()
+    :busy
   end
 
   defp newer?(_swarm_id, nil), do: false
@@ -201,18 +283,10 @@ defmodule Ontic.Swarms.Wakes do
     )
   end
 
-  defp busy?(members, activity) do
-    coordinator = Enum.find(members, &(&1.role == :coordinator))
-    ids = Enum.map(members, & &1.id)
-
-    Enum.any?(activity, fn {_, state} -> state in [:starting, :working] end) or
-      Repo.exists?(from t in Mention, where: t.member_id in ^ids and t.state == :waiting) or
-      session_works?(Swarms.session(coordinator))
-  end
-
   # copy: agent
   defp tell(swarm, activity) do
     failed = for {m, :failed} <- activity, do: "@" <> m.handle
+    away = for {m, :unreachable} <- activity, do: "@#{m.handle} on #{m.peer}"
     unwoken = unwoken(swarm.id)
 
     Board.say(
@@ -220,6 +294,11 @@ defmodule Ontic.Swarms.Wakes do
       "The swarm is quiet: nobody works and nobody has mail. " <>
         if(failed != [], do: "#{Enum.join(failed, ", ")} did not start or broke off. ", else: "") <>
         if(unwoken != [], do: "#{Enum.join(unwoken, ", ")} could not be woken. ", else: "") <>
+        if(away != [],
+          do:
+            "#{Enum.join(away, ", ")} cannot be reached now, and mail waits until that changes. ",
+          else: ""
+        ) <>
         "Read the board, then go on or finish the swarm.",
       true
     )
@@ -239,25 +318,41 @@ defmodule Ontic.Swarms.Wakes do
     |> Enum.map(&("@" <> &1))
   end
 
-  @doc "What a member's worker does now."
-  @spec activity(Member.t()) :: activity()
-  def activity(%Member{target_id: nil} = member) do
+  @doc "What a member's worker does now. `said` has what a linked machine answered already, by member id."
+  @spec activity(Member.t(), %{String.t() => activity()}) :: activity()
+  def activity(member, said \\ %{})
+
+  def activity(%Member{peer: peer} = member, said) when is_binary(peer),
+    do: There.activity(member, said)
+
+  def activity(%Member{target_id: nil} = member, _said) do
     if DateTime.diff(DateTime.utc_now(), member.inserted_at, :minute) < @start_minutes,
       do: :starting,
       else: :failed
   end
 
-  def activity(%Member{target_type: :worker, target_id: ref} = member) do
+  def activity(%Member{target_type: :worker, target_id: ref} = member, _said) do
     case Workers.get(ref) do
       nil -> :failed
       %Worker{stopped_at: %DateTime{}} -> :stopped
       %Worker{status: :dequeued} -> :stopped
       %Worker{status: :failed} -> :failed
-      _worker -> if Mail.starting?(ref), do: :starting, else: working(Swarms.session(member))
+      _worker -> worker(ref, Swarms.session(member))
     end
   end
 
-  def activity(%Member{} = coordinator), do: working(Swarms.session(coordinator))
+  def activity(%Member{} = coordinator, _said), do: working(Swarms.session(coordinator))
+
+  # A question or an approval counts also when its turn is over, or a helper asked.
+  defp worker(ref, session) do
+    cond do
+      Presence.waiting({:worker, ref}) > 0 -> :waiting
+      Mail.starting?(ref) -> :starting
+      true -> working(session)
+    end
+  end
+
+  defp working(%Session{status: :waiting}), do: :waiting
 
   defp working(session) do
     cond do
@@ -272,7 +367,7 @@ defmodule Ontic.Swarms.Wakes do
   defp session_works?(%Session{status: :ended}), do: false
 
   defp session_works?(%Session{id: id, status: status, kind: kind}) do
-    status in [:running, :waiting] or (status == :starting and kind == :worker) or
+    status == :running or (status == :starting and kind == :worker) or
       Records.open_turn(id) != nil or Inbox.waiting(id) != [] or Presence.own_work?(id) or
       (kind == :worker and Open.recorded(id) != [])
   end
