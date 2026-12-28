@@ -564,20 +564,34 @@ defmodule Ontic.Agents.Presence do
   defp after?(at, visit), do: DateTime.compare(at, visit) == :gt
 
   # Per session: its newest turn's end or, for a turn still running, its
-  # start, and its newest turn's end. One statement for every session.
+  # start, and its newest turn's end. One statement for every session, which takes both
+  # from the ends of an index, however many turns a session has.
   defp activity([]), do: %{}
 
   defp activity(ids) do
-    Repo.all(
+    ended =
       from t in Turn,
-        where: t.session_id in ^ids,
-        group_by: t.session_id,
+        where: t.session_id == parent_as(:session).id,
+        select: max(t.ended_at)
+
+    newest =
+      from t in Turn,
+        where: t.session_id == parent_as(:session).id,
+        order_by: [desc: t.seq],
+        limit: 1,
+        select: coalesce(t.ended_at, t.started_at)
+
+    turns =
+      from s in Session,
+        as: :session,
+        where: s.id in ^ids,
         select:
-          {t.session_id,
-           {type(max(coalesce(t.ended_at, t.started_at)), :utc_datetime_usec),
-            type(max(t.ended_at), :utc_datetime_usec)}}
-    )
-    |> Map.new()
+          {s.id, type(fragment("?", subquery(newest)), :utc_datetime_usec),
+           type(fragment("?", subquery(ended)), :utc_datetime_usec)}
+
+    for {id, newest, ended} <- Repo.all(turns), newest != nil, into: %{} do
+      {id, {if(after?(ended, newest), do: ended, else: newest), ended}}
+    end
   end
 
   # Adds when the last reply to the owner ended, for a chat something happened in since
@@ -601,6 +615,12 @@ defmodule Ontic.Agents.Presence do
   # and the answer are by the id of the thread's newest session. They were in a turn when they or their routine sent a message it
   # read, or when they answered its question. What an agent sends asks for no reply to them,
   # also over the owner's route, where the message names its `starter`.
+  #
+  # The sidebar asks on every page, also for a chat nobody ever opened. So it looks back over
+  # the newest turns of a thread alone. A reply further back than that is not unread.
+  @look_back 500
+  @sessions_back 50
+
   defp replies(visits) when visits == %{}, do: %{}
 
   defp replies(visits) do
@@ -611,59 +631,118 @@ defmodule Ontic.Agents.Presence do
           n.agent_id == s.agent_id and
             (n.thread_id == s.thread_id or (is_nil(n.thread_id) and is_nil(s.thread_id))),
         where: s.kind == :chat and n.id in ^Map.keys(visits),
+        order_by: [desc: s.inserted_at],
         select: {s.id, n.id, s.ended_at}
 
     # One that ended before the visit holds nothing they have not seen.
-    newest =
-      for {id, newest, ended} <- Repo.all(sessions),
-          ended == nil or after?(ended, visits[newest]),
-          into: %{},
-          do: {id, newest}
+    threads =
+      for(
+        {id, newest, ended} <- Repo.all(sessions),
+        ended == nil or after?(ended, visits[newest]),
+        do: {id, newest}
+      )
+      |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
+      |> Map.new(fn {newest, ids} -> {newest, Enum.take(ids, @sessions_back)} end)
 
-    newest
-    |> Map.keys()
-    |> replies_in()
+    newest = for {newest, ids} <- threads, id <- ids, into: %{}, do: {id, newest}
+    counts = newest |> Map.keys() |> newest_seqs()
+
+    {long, short} =
+      threads
+      |> Enum.flat_map(fn {_newest, ids} -> newest_turns(ids, counts, @look_back) end)
+      |> Enum.split_with(fn {_id, from} -> from > 1 end)
+
+    [{Enum.map(short, &elem(&1, 0)), nil} | Enum.map(long, fn {id, from} -> {[id], from} end)]
+    |> Enum.flat_map(fn {ids, from} -> replies_in(ids, from) end)
     |> Enum.group_by(fn {id, _at} -> newest[id] end, fn {_id, at} -> at end)
     |> Map.new(fn {id, ats} -> {id, Enum.max(ats, DateTime)} end)
   end
 
-  defp replies_in(ids) do
+  defp newest_seqs(ids) do
+    newest = from t in Turn, where: t.session_id == parent_as(:session).id, select: max(t.seq)
+
+    Repo.all(
+      from s in Session, as: :session, where: s.id in ^ids, select: {s.id, subquery(newest)}
+    )
+    |> Map.new()
+  end
+
+  # The sessions of a thread that hold its newest `left` turns, each with the first turn to read.
+  defp newest_turns([id | older], counts, left) when left > 0 do
+    case counts[id] do
+      nil -> newest_turns(older, counts, left)
+      seq -> [{id, max(1, seq - left + 1)} | newest_turns(older, counts, left - seq)]
+    end
+  end
+
+  defp newest_turns(_ids, _counts, _none_left), do: []
+
+  defp replies_in([], _from), do: []
+
+  # `from` is the first turn to read in a long session, nil to read all of them.
+  defp replies_in(ids, from) do
+    turns = from t in Turn, where: t.session_id in ^ids
+    rows = from r in Row, where: r.session_id in ^ids
+    holds = from h in Hold, where: h.session_id in ^ids
+
+    # A message that began the first of them came during the turn before it, or after.
+    since =
+      from &&
+        Repo.one(
+          from t in turns,
+            where: t.seq < ^from,
+            order_by: [desc: t.seq],
+            limit: 1,
+            select: t.started_at
+        )
+
+    if since do
+      replies_among(
+        from(t in turns, where: t.seq >= ^from),
+        from(r in rows, where: r.inserted_at >= ^since),
+        from(h in holds, where: h.updated_at >= ^since)
+      )
+    else
+      replies_among(turns, rows, holds)
+    end
+  end
+
+  defp replies_among(turns, rows, holds) do
     said =
-      from r in Row,
-        where: r.session_id in ^ids and not is_nil(r.delivered_at),
+      from r in rows,
+        where: not is_nil(r.delivered_at),
         where: is_nil(r.attachments["skipped"]) and is_nil(r.attachments["starter"]),
         where: by_owner?(r.by) or r.via in ["schedules", "hold decision"],
         select: %{session_id: r.session_id, at: r.delivered_at}
 
     # An answer between two turns comes as a message of its own.
     answered =
-      from h in Hold,
-        join: t in Turn,
+      from h in holds,
+        join: t in subquery(turns),
         on:
           t.session_id == h.session_id and t.started_at <= h.updated_at and
             t.ended_at >= h.updated_at,
-        where: h.session_id in ^ids and h.status in [:approved, :denied],
+        where: h.status in [:approved, :denied],
         where: h.kind in [:question, :decision_ask],
         select: %{session_id: h.session_id, at: h.updated_at}
 
     # A session from before the inbox kept its messages.
     kept =
-      from r in Row,
-        where: r.session_id in ^ids and by_owner?(r.by),
+      from r in rows,
+        where: by_owner?(r.by),
         where: not is_nil(r.delivered_at),
         select: r.session_id
 
     asked =
-      from t in Turn,
-        where: t.session_id in ^ids and by_owner?(t.by),
+      from t in turns,
+        where: by_owner?(t.by),
         where: t.session_id not in subquery(kept),
         select: %{session_id: t.session_id, at: t.started_at}
 
     acts = said |> union_all(^answered) |> union_all(^asked)
 
     ended =
-      from t in Turn,
-        where: t.session_id in ^ids,
+      from t in turns,
         group_by: t.session_id,
         select: %{session_id: t.session_id, at: max(t.ended_at)}
 
@@ -677,7 +756,7 @@ defmodule Ontic.Agents.Presence do
 
     # Where the first message somebody else sent after that started a turn.
     next =
-      from t in Turn,
+      from t in turns,
         join: l in subquery(last),
         on: l.session_id == t.session_id,
         where: t.started_at > l.at,
@@ -686,7 +765,7 @@ defmodule Ontic.Agents.Presence do
         select: %{session_id: t.session_id, at: min(t.started_at)}
 
     Repo.all(
-      from t in Turn,
+      from t in turns,
         join: l in subquery(last),
         on: l.session_id == t.session_id,
         left_join: n in subquery(next),

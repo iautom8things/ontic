@@ -218,11 +218,11 @@ defmodule OnticWeb.LiveRailTest do
                  "holds" => 1,
                  "lines" => 1,
                  "session_inbox" => 1,
-                 "sessions" => 4,
+                 # One of these takes each session's newest turn with it.
+                 "sessions" => 5,
                  "swarm_members" => 1,
                  "thread_groups" => 1,
                  "threads" => 3,
-                 "turns" => 1,
                  "workers" => 3
                }
 
