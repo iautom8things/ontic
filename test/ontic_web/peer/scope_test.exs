@@ -23,7 +23,7 @@ defmodule OnticWeb.Peer.ScopeTest do
   alias OnticWeb.Peer.ScopeTest.LaterRouter
   alias OnticWeb.ThreadLive.Remote
 
-  @looked_up [:thread, :worker, :session, :file, :approval, :start, :watch, :repository, :update]
+  @looked_up [:thread, :worker, :session, :file, :approval, :start, :watch, :update]
 
   setup do
     FleetStub.use_stub!()
@@ -160,7 +160,6 @@ defmodule OnticWeb.Peer.ScopeTest do
       {%{},
        %{"target_kind" => "thread", "target_ref" => w.thread.id, "repo" => "a/b", "number" => 1}}
 
-  defp named(:repository, w), do: {%{}, %{"repo_key" => w.project.repo_key, "domain" => "work"}}
   defp named(:update, _w), do: {%{}, %{"ask" => "check"}}
 
   defp fill(path, parts), do: Regex.replace(~r/:(\w+)/, path, fn _all, part -> parts[part] end)

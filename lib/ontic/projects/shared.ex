@@ -104,6 +104,26 @@ defmodule Ontic.Projects.Shared do
   def open(%__MODULE__{projects: none}, _kind, _ids) when none == %{}, do: MapSet.new()
   def open(shared, kind, ids), do: shared |> holds(kind, Enum.uniq(ids)) |> MapSet.new()
 
+  @doc """
+  Those of the agents `ids` whose own project a link for `only` may not see. Such an agent can run
+  a thread of a project that the link does see, and there its name is left out.
+  """
+  @spec unnamed(:work | :personal | nil, [String.t()]) :: MapSet.t(String.t())
+  def unnamed(nil, _ids), do: MapSet.new()
+
+  def unnamed(only, ids) do
+    rows =
+      Repo.all(
+        from a in Agent,
+          join: p in Project,
+          on: p.id == a.project_id,
+          where: a.id in ^Enum.uniq(ids) and p.domain != ^only,
+          select: {a.id, p}
+      )
+
+    for {id, project} <- rows, not Autonomy.linked_messages?(project), into: MapSet.new(), do: id
+  end
+
   @doc "The conversation that leads the opened `project`, or nil when it is also of a closed one."
   @spec lead(t(), Project.t()) :: Ontic.Projects.Lead.chat() | nil
   def lead(shared, project) do

@@ -23,7 +23,9 @@ defmodule Ontic.Projects.Setup do
   @doc "Whether the project is here, can be set up here, or cannot, with the sentence that says why."
   @spec offer(request(), [atom()]) :: {:there, Project.t()} | :can | {:cannot, String.t()}
   def offer(request, domains) do
-    with {:ok, wanted} <- read(request), do: find(wanted, domains)
+    with {:ok, wanted} <- read(request),
+         {:taken, slug} <- find(wanted, domains),
+         do: {:cannot, not_free(slug)}
   end
 
   @doc """
@@ -48,10 +50,12 @@ defmodule Ontic.Projects.Setup do
   @doc "The project that `request` names, when it is here and in a domain of `domains`."
   @spec here(request(), [atom()]) :: {:ok, Project.t()} | {:cannot, String.t()}
   def here(request, domains) do
-    case offer(request, domains) do
-      {:there, project} -> {:ok, project}
-      :can -> {:cannot, "#{Instances.name()} does not have that project."}
-      {:cannot, _why} = cannot -> cannot
+    with {:ok, wanted} <- read(request) do
+      case find(wanted, domains) do
+        {:there, project} -> {:ok, project}
+        {:cannot, _why} = cannot -> cannot
+        _can_or_taken -> {:cannot, "#{Instances.name()} does not have that project."}
+      end
     end
   end
 
@@ -63,9 +67,14 @@ defmodule Ontic.Projects.Setup do
       {:cannot, "#{wanted.name} could not be made on #{Instances.name()}."}
     else
       {:there, project} -> {:ok, project}
+      {:taken, slug} -> {:cannot, not_free(slug)}
       made_or_refused -> made_or_refused
     end
   end
+
+  # One short name stands for one project, so a new one cannot take it. This is the one answer
+  # that tells a machine of a name in a domain it is not linked for, and it says no more.
+  defp not_free(slug), do: "The short name #{slug} is not free on #{Instances.name()}."
 
   defp read(%{"slug" => slug, "name" => name, "domain" => domain} = request)
        when is_binary(slug) and is_binary(name) and domain in ["work", "personal"] do
@@ -111,7 +120,7 @@ defmodule Ontic.Projects.Setup do
         {:cannot, "#{Instances.name()} has another project with the short name #{wanted.slug}."}
 
       true ->
-        {:cannot, "The short name #{wanted.slug} is not free on #{Instances.name()}."}
+        {:taken, wanted.slug}
     end
   end
 

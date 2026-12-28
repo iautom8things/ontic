@@ -29,6 +29,7 @@ defmodule Ontic.Threads.Away do
   alias Ontic.Fleet.Remote
   alias Ontic.Harness.History
   alias Ontic.Projects.{Lead, Project}
+  alias Ontic.Repo.Dialect
   alias Ontic.Runtime.{Inbox, Profiles}
   alias Ontic.Sessions.Session
   alias Ontic.Threads.{Lifecycle, Place, Starter, Thread}
@@ -352,6 +353,7 @@ defmodule Ontic.Threads.Away do
            folder = Place.own_path(project, thread),
            {:ok, carried} <- carry(thread, pack["session"], file, from) do
         File.mkdir_p!(folder)
+        came_from_elsewhere(thread)
         if pack["leads"] == true and project != nil, do: lead(thread, project)
 
         thread
@@ -359,6 +361,14 @@ defmodule Ontic.Threads.Away do
         |> Repo.update()
       end
     end)
+  end
+
+  # Its title and its words come from a project that nothing here tells, so a link with one
+  # domain counts it as of a closed one (`Ontic.Projects.Shared`): the list of what a thread was
+  # in before gets an id that is no project.
+  defp came_from_elsewhere(%Thread{id: id}) do
+    row = %{thing_id: Dialect.stored_id(id), project_id: Dialect.stored_id(id)}
+    Repo.insert_all("former_projects", [row], on_conflict: :nothing)
   end
 
   # The model may be one this machine does not offer. Then the thread takes the default here.

@@ -303,7 +303,7 @@ defmodule Ontic.MessagesTest do
           {"helper", "b", "Helper runs only inside a task. Name its session id."},
           {"project-manager", "a", "Project manager is a template. Name a project's PM instead."},
           {"TRIAGE PM", "c",
-           "Several agents go by TRIAGE PM: Triage PM, Triage PM. Name one by its slug."},
+           "Several agents go by TRIAGE PM: triage-pm, diagnose. Name one by its slug."},
           {"Other PM", "d",
            "No visible agent, thread, or session goes by Other PM. Call status.threads to search visible threads, or ask Owner for the thread id if it lives in the other domain."},
           {sender.session.id, "e", "That is this session."},

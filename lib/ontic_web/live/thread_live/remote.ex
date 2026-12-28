@@ -323,7 +323,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{
       "slug" => thread.slug,
       "kind" => to_string(thread.kind),
-      "name" => Thread.title(thread),
+      "name" => name(thread, only),
       "helper_label" => if(thread.kind == :helper, do: thread.name),
       "ref" => thread.ref,
       "mark" => mark_json(thread.mark),
@@ -356,6 +356,18 @@ defmodule OnticWeb.ThreadLive.Remote do
       "chat" => Act.chat_json(thread)
     }
   end
+
+  # With no title a thread goes by its agent, whose own project the link may not see.
+  defp name(
+         %Thread{agent: %{id: id}, project: %{name: project}, record: %{} = record} = thread,
+         only
+       ) do
+    if id in Shared.unnamed(only, [id]),
+      do: Ontic.Threads.label(record, project),
+      else: Thread.title(thread)
+  end
+
+  defp name(thread, _only), do: Thread.title(thread)
 
   # An artifact is an agent's, and a diff needs a folder with a git repository.
   defp files(thread, session) do

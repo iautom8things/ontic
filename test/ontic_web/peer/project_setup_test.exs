@@ -244,6 +244,15 @@ defmodule OnticWeb.Peer.ProjectSetupTest do
     assert %{"state" => "cannot"} = offer(%{"slug" => "../x", "name" => "X", "domain" => "work"})
   end
 
+  @tag spec: ["ontic.agents.project_setup", "ontic.access.req.one_domain_link"]
+  test "who asks for a project's lead by a name of the other domain hears of no project", %{u: u} do
+    {:ok, _} = Projects.create(:owner, %{slug: "diary-#{u}", name: "Diary", domain: :personal})
+    here = &Ontic.Projects.Setup.here(wanted(%{"slug" => &1, "name" => "X"}), &2)
+    assert here.("diary-#{u}", [:work]) == here.("nowhere-#{u}", [:work])
+    assert {:cannot, why} = here.("diary-#{u}", [:work, :personal])
+    assert why =~ "has another project with the short name"
+  end
+
   @tag spec: "ontic.agents.project_setup"
   test "a checkout whose folder is of the other domain is neither made nor attached", %{u: u} do
     # The scan called it personal because another checkout is, or work before a rule changed.

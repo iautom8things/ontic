@@ -376,6 +376,42 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     assert ask.() == before
   end
 
+  test "a thread of a work project does not name the agent of a closed one that runs it", c do
+    {:ok, work} = Projects.create(:owner, %{name: "Bramble", slug: "bramble", domain: :work})
+    pm = agent!("bramble-pm", work)
+    says = fn answer -> refute answer.resp_body =~ ~r/quillfeather-pm/i end
+
+    lead!(work, c.clerk, "Bed plan")
+    thread!(work, pm, "Bed plan")
+    several = deliver("Bed plan")
+    assert json_response(several, 422)["error"] =~ "(leads bramble); "
+    assert several.resp_body =~ "(in bramble)"
+    says.(several)
+
+    # With no title it goes by its project.
+    lead = lead!(work, c.clerk, nil)
+    reached = deliver("bramble")
+    assert json_response(reached, 200)["target_name"] == "Bramble"
+    says.(reached)
+
+    listed = call(:get, "/threads", %{"project" => "bramble"})
+    row = Enum.find(json_response(listed, 200)["threads"], &(&1["to"] == lead.id))
+    assert %{"title" => "bramble", "lead" => true} = row
+    says.(listed)
+
+    entry = %{
+      name: "annex",
+      ssh_target: "me@annex",
+      allowed_domains: ["work"],
+      may_ask_here: false
+    }
+
+    File.write!(Ontic.Instances.peers_path(), Jason.encode!([entry]))
+    refused = call(:get, "/threads", %{})
+    assert json_response(refused, 422)["error"] =~ "/#{lead.id} (Bramble, bramble)"
+    says.(refused)
+  end
+
   test "a machine that may not read the threads hears which leads it may write to", c do
     path = Ontic.Instances.peers_path()
 

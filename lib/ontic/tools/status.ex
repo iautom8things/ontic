@@ -498,18 +498,19 @@ defmodule Ontic.Tools.Status do
   @spec list_threads(map(), DateTime.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def list_threads(args, %DateTime{} = now, opts) do
     scope = if opts[:work_only], do: {:agent, :work}, else: {:agent, :personal}
-    link = opts[:link]
-    # A snoozed question still counts here, so it is weighed as well.
-    unseen = if link, do: OnticWeb.Peer.Scope.unseen(link, Hold.waiting()), else: MapSet.new()
-    threads(args, %{owner(now) | scope: scope}, Shared.with_link(link), unseen)
+    threads(args, %{owner(now) | scope: scope}, opts[:link])
   end
 
-  defp threads(args, ctx, shared \\ Shared.with_link(nil), unseen \\ MapSet.new()) do
+  defp threads(args, ctx, link \\ nil) do
+    shared = Shared.with_link(link)
+    # A snoozed question still counts here, so it is weighed as well.
+    unseen = if link, do: OnticWeb.Peer.Scope.unseen(link, Hold.waiting()), else: MapSet.new()
+
     with {:ok, filter} <- filter(args, ctx, @thread_statuses, @threads_default, shared) do
       {hidden, seen} = ctx |> thread_rows(unseen) |> Enum.split_with(&hidden?(&1, ctx))
 
       rows =
-        (seen ++ opened(hidden, shared))
+        (unnamed(seen, link) ++ opened(hidden, shared))
         |> Enum.filter(&thread_wanted?(&1, filter))
         |> Enum.sort_by(
           &{rank(&1.status), -DateTime.to_unix(&1.last_active_at, :microsecond), &1.to}
@@ -685,6 +686,20 @@ defmodule Ontic.Tools.Status do
     do:
       Context.work?(ctx) and row.domain == :personal and
         row.project_id not in List.wrap(ctx.shared_project_id)
+
+  # A row without the name of an agent whose own project the link may not see.
+  defp unnamed(rows, link) do
+    closed = Shared.unnamed(link, for(%{agent_id: "" <> _ = id} <- rows, do: id))
+
+    for row <- rows do
+      if row.agent_id in closed do
+        title = if row.title == row.agent, do: row.project, else: row.title
+        row |> Map.drop([:agent, :agent_slug, :agent_id]) |> Map.put(:title, title)
+      else
+        row
+      end
+    end
+  end
 
   # What is left of a row is what it is filtered by, so no filter tells of the rest.
   @opened [:to, :kind, :title, :project, :project_id, :status, :settled, :last_active_at]

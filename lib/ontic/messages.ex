@@ -687,7 +687,7 @@ defmodule Ontic.Messages do
             {:ok,
              %{
                session_id: answer.to.session,
-               target_name: answer.to.agent,
+               target_name: told_name(answer.to.agent, answer.to.session, from.instance),
                delivery: answer.delivery
              }}
           end
@@ -697,6 +697,21 @@ defmodule Ontic.Messages do
                do: follow(place, requested, from, text, message_id)
       end
     end
+  end
+
+  # Who got it, without the name of an agent whose own project that machine may not see. Its
+  # thread is of a project there, so it goes by that.
+  defp told_name(name, nil, _instance), do: name
+
+  defp told_name(name, session_id, instance) do
+    only = Ontic.Instances.only_domain(instance)
+    session = only && Repo.get(Session, session_id)
+
+    with %Session{agent_id: "" <> _ = agent, thread_id: "" <> _ = id} <- session,
+         true <- agent in Shared.unnamed(only, [agent]),
+         %Thread{project_id: "" <> _ = project} = thread <- Threads.get(id),
+         do: Threads.label(thread, Repo.get!(Project, project).name),
+         else: (_named -> name)
   end
 
   # A link with one domain hears the same of nobody and of a closed one, and it hears it before
@@ -725,7 +740,7 @@ defmodule Ontic.Messages do
 
         case candidates(to, &open?(&1, domain, shared)) do
           {[], _closed} -> {:error, nobody(to)}
-          {seen, _closed} -> only(seen, to)
+          {seen, _closed} -> seen |> Enum.map(&%{&1 | words: &1.place || &1.words}) |> only(to)
         end
     end
   end
@@ -757,8 +772,14 @@ defmodule Ontic.Messages do
         chat = Lead.chat(project),
         candidate = lead_candidate({project, chat}),
         if(only, do: open?(candidate, only, shared), else: project.domain == domain),
-        do: %{project: project.slug, name: chat.name, to: chat.slug}
+        do: %{project: project.slug, name: heard(chat, project, only), to: chat.slug}
   end
+
+  # A lead thread with no title goes by its agent, whose name a link with one domain may not hear.
+  defp heard(%{target: {:thread, id}}, project, only) when only != nil,
+    do: id |> Threads.get() |> Threads.label(project.name)
+
+  defp heard(chat, _project, _only), do: chat.name
 
   defp at_last(requested), do: requested |> waiting() |> effective_target()
 
@@ -947,7 +968,7 @@ defmodule Ontic.Messages do
       %Session{} = session ->
         %{
           session_id: session.id,
-          target_name: receipt_name(session, domain),
+          target_name: session |> receipt_name(domain) |> told_name(session.id, instance),
           delivery: "duplicate"
         }
 
@@ -1215,7 +1236,7 @@ defmodule Ontic.Messages do
     leads = for lead <- Lead.called(to), do: lead_candidate(lead)
     {leads, hidden} = Enum.split_with(leads, seen?)
     threads = if leads == [], do: [], else: titled(to)
-    seen = Enum.filter(agents ++ threads, seen?) ++ leads
+    seen = Enum.filter(agents, seen?) ++ leads ++ Enum.filter(threads, seen?)
 
     {Enum.uniq_by(seen, & &1.id), Enum.uniq_by(hidden, & &1.id)}
   end
@@ -1226,6 +1247,7 @@ defmodule Ontic.Messages do
       id: agent.id,
       to: agent.slug,
       words: agent.name,
+      place: nil,
       project: nil,
       domain: nil
     }
@@ -1238,6 +1260,8 @@ defmodule Ontic.Messages do
       id: id,
       to: chat.slug,
       words: with_agent(agent.name, project),
+      # What a link with one domain hears, which may not know the agent.
+      place: "leads #{project.slug}",
       project: project,
       domain: project.domain
     }
@@ -1258,7 +1282,7 @@ defmodule Ontic.Messages do
 
   defp only(several, to) do
     if Enum.all?(several, &(&1.kind == :agent)) do
-      names = Enum.map_join(several, ", ", & &1.words)
+      names = Enum.map_join(several, ", ", & &1.to)
       {:error, "Several agents go by #{to}: #{names}. Name one by its slug."}
     else
       ids = Enum.map_join(several, "; ", &"#{&1.to} (#{&1.words})")
@@ -1328,6 +1352,7 @@ defmodule Ontic.Messages do
         id: id,
         to: id,
         words: with_agent(agent, project),
+        place: if(project, do: "in #{project.slug}", else: "in no project"),
         project: project,
         domain: if(project, do: project.domain, else: login || :work)
       }

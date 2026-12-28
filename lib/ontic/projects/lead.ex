@@ -29,7 +29,7 @@ defmodule Ontic.Projects.Lead do
   alias Ontic.Bw.Boards
   alias Ontic.Fleet.Remote
   alias Ontic.Instances.Config
-  alias Ontic.Projects.{LeadPin, Project}
+  alias Ontic.Projects.{LeadPin, Project, Shared}
   alias Ontic.Repos.{Catalog, Domain}
   alias Ontic.Threads.Thread
   alias Ontic.Watches.Deliver
@@ -510,10 +510,22 @@ defmodule Ontic.Projects.Lead do
       %{target: {:agent, _id} = agent} = chat ->
         if Ontic.ThreadGroups.domain(agent) in domains, do: chat
 
-      thread_or_none ->
-        thread_or_none
+      %{target: {:thread, id}} = chat ->
+        %{chat | name: name_for(project, id, chat.name, domains)}
+
+      nil ->
+        nil
     end
   end
+
+  # A lead thread with no title goes by the lead agent's name, which may stay here.
+  defp name_for(%{lead_agent_id: "" <> _ = lead} = project, id, name, [only]) do
+    if lead in Shared.unnamed(only, [lead]),
+      do: id |> Ontic.Threads.get() |> Ontic.Threads.label(project.name),
+      else: name
+  end
+
+  defp name_for(_project, _id, name, _domains), do: name
 
   defp thread(%Project{id: project_id, lead_thread_id: id}) when is_binary(id) do
     case Ontic.Threads.get(id) do

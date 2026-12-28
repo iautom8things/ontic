@@ -1217,10 +1217,21 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp cancel_message(conn, thread, id, mid) do
-    case Thread.cancel_queued(thread, id, mid) do
-      {:ok, text} -> json(conn, %{outcome: "cancelled", text: text})
+    with false <- not_theirs?(id, mid),
+         {:ok, text} <- Thread.cancel_queued(thread, id, mid) do
+      json(conn, %{outcome: "cancelled", text: text})
+    else
       _ -> json(conn, %{outcome: "gone"})
     end
+  end
+
+  # The page there shows the owner's waiting messages alone. An agent's is not theirs to move.
+  defp not_theirs?(id, mid) do
+    is_binary(id) and is_binary(mid) and
+      Repo.exists?(
+        from r in Inbox.Row,
+          where: r.session_id == ^id and r.message_id == ^mid and r.by != :owner
+      )
   end
 
   def thread_stop(conn, %{"slug" => slug}) do
@@ -1251,7 +1262,9 @@ defmodule OnticWeb.Peer.OperatorController do
 
   @doc "Runs one of the thread's acts as its own page here does (ontic.web.threads.req.thread_acts)."
   def thread_act(conn, %{"slug" => slug, "act" => act} = params) do
-    with %Thread{} = thread <- allowed_thread(conn, slug) do
+    with %Thread{} = thread <- allowed_thread(conn, slug),
+         false <-
+           act == "send_now" and not_theirs?(Runtime.lookup(thread.key), params["message_id"]) do
       case Act.run(thread, act, params, conn.assigns.peer_domains) do
         {:ok, %Ontic.Threads.Thread{} = record} -> json(conn, %{"record" => Act.json(record)})
         {:ok, %Ontic.Agents.Agent{} = agent} -> json(conn, %{"chat" => Act.chat_json(agent)})
@@ -1259,6 +1272,9 @@ defmodule OnticWeb.Peer.OperatorController do
         {:error, words} -> reply(conn, 422, %{error: words})
         :unknown -> reply(conn, 404, %{})
       end
+    else
+      true -> reply(conn, 422, %{error: "That message is no longer queued."})
+      %Plug.Conn{} = conn -> conn
     end
   end
 

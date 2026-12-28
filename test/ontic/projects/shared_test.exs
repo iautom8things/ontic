@@ -240,6 +240,14 @@ defmodule Ontic.Projects.SharedTest do
     end
   end
 
+  test "a thread that arrived with no conversation is closed too, title and all", c do
+    pack = %{"title" => "The hedge", "harness" => "claude", "permission" => "ask"}
+    move = Ecto.UUID.generate(version: 7)
+    assert {:ok, thread} = Threads.Away.arrive(move, pack, c.opened, nil, "studio")
+    assert thread.project_id == c.opened.id
+    refute open?(:thread, thread.id)
+  end
+
   @tag leak: 20
   test "the chat of an agent that led a closed project stays closed, its threads do not", c do
     thread = thread!(c.opened, c.pm)
