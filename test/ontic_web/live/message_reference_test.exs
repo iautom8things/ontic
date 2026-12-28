@@ -92,6 +92,38 @@ defmodule OnticWeb.MessageReferenceTest do
     end
   end
 
+  # .ThreadScroll counts nothing as new and jumps to no message of theirs while newer ones
+  # are missing. A failed page takes Show newer away, so the page says it itself.
+  @tag spec: ["ontic.web.threads.req.last_seen_spot", "ontic.web.threads.req.last_sent_jump"]
+  test "an older part of a thread says so until its newest message is there, a failed page too",
+       %{conn: conn, agent: agent} do
+    session = stored!(agent, 30)
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?turn=8&session=#{session.id}")
+    assert eventually(fn -> assigns(view).turn_target == nil end, 5_000)
+    render_async(view)
+    assert has_element?(view, "#thread-body[data-has-newer=true]")
+
+    FakeHarness.put_env(Ontic.Harness, modules: %{claude: FakeHarness})
+    FakeHarness.put_env(FakeHarness, history: fn -> exit(:read_failed) end)
+    view |> element("#show-newer") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#retry-newer")
+    refute has_element?(view, "#show-newer")
+    assert has_element?(view, "#thread-body[data-has-newer=true]")
+
+    FakeHarness.put_env(Ontic.Harness, modules: %{})
+    view |> element("#retry-newer") |> render_click()
+    render_async(view)
+
+    if has_element?(view, "#show-newer") do
+      view |> element("#show-newer") |> render_click()
+      render_async(view)
+    end
+
+    assert has_element?(view, "#entry-you-s-u-30")
+    refute has_element?(view, "#thread-body[data-has-newer]")
+  end
+
   # A toast with a checkmark only says that something happened.
   test "a turn that is not there and a message no longer queued show as refusals",
        %{conn: conn, agent: agent} do

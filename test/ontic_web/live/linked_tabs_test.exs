@@ -289,6 +289,7 @@ defmodule OnticWeb.LinkedTabsTest do
   @sent %{
     "send" => %{"text" => "Dig on", "message_id" => "m-hook"},
     "copy_reply" => %{"id" => "run-a-0"},
+    "last_sent_missing" => %{"why" => "none"},
     "msg_ctx_open" => %{"kind" => "you", "id" => "m-hook"}
   }
 

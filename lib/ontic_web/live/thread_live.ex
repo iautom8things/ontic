@@ -11342,6 +11342,7 @@ defmodule OnticWeb.ThreadLive do
               data-centered={
                 to_string(!!(@history_page && @history_page[:has_newer?]) or @turn_target != nil)
               }
+              data-has-newer={@history_page && @history_page[:has_newer?] && "true"}
               data-rejoining={to_string(@rejoining?)}
               data-top={
                 (@live_action == :home or @item != nil) &&
@@ -11853,6 +11854,9 @@ defmodule OnticWeb.ThreadLive do
         // How many older pages Jump to my last message may load.
         const HUNT_PAGES = 12
         const HUNT_MS = 20000
+        // How many it may load to find the row they read, and for how long.
+        const SEEK_PAGES = 5
+        const SEEK_MS = 3000
         const UP = ["ArrowUp", "PageUp", "Home"]
         const DOWN = ["ArrowDown", "PageDown", "End", " "]
         const FIELD = "input, textarea, select, [contenteditable]"
@@ -11889,6 +11893,10 @@ defmodule OnticWeb.ThreadLive do
             this.tail = []
             this.unread = 0
             this.marked = null
+            // The row they saw last is older than the page, so what is stored of it stays
+            // until they move.
+            this.gapped = false
+            this.wasOlder = false
             // Their own last message on the page, looked up again once rows come or go.
             this.sent = undefined
             this.hunt = null
@@ -12084,6 +12092,7 @@ defmodule OnticWeb.ThreadLive do
           // which is what the thread opens with, so the place from before it stays.
           saveScroll({anchor, edge, scrollTop, centered} = this.measure()) {
             if (!this.place || centered || this.seeking || this.el.dataset.loading === "true") return
+            if (this.gapped && this.placed) return
             const state = this.mode === "end"
               ? {mode: "end", anchorId: null, offsetTop: 0, scrollTop, seen: this.tail}
               : {mode: "free", anchorId: anchor?.id || null, offsetTop: anchor ? anchor.top - edge : 0, scrollTop, pages: this.pages, seen: this.tail}
@@ -12250,6 +12259,9 @@ defmodule OnticWeb.ThreadLive do
             this.col = document.getElementById("thread-col")
             this.watchEarlier()
             if (this.hunt) this.later(() => this.hunting())
+            const older = this.older()
+            if (this.wasOlder && !older) this.passed()
+            this.wasOlder = older
             const nowRejoining = this.el.dataset.rejoining === "true"
             const finishedRejoin = this.wasRejoining && !nowRejoining
             this.wasRejoining = nowRejoining
@@ -12404,7 +12416,8 @@ defmodule OnticWeb.ThreadLive do
           },
           restoreOrLand(back = null, stay = false) {
             this.restoring = true
-            this.placed = false
+            this.placed = this.gapped = false
+            this.wasOlder = this.older()
             const s = this.scroller
             const top = this.el.dataset.top === "true"
             const centered = this.el.dataset.centered === "true"
@@ -12415,26 +12428,63 @@ defmodule OnticWeb.ThreadLive do
             } else if (centered) {
               this.mode = "free"
               this.last = s.scrollTop
-            } else if (saved && saved.mode === "free") {
+              if (!this.firstNew(this.loadScroll())) this.see(this.el.querySelector("#entries")?.lastElementChild || null)
+            } else if (!stay && this.lost(saved)) {
+              this.mode = "free"
+              this.restoreGuardUntil = Date.now() + 120
+              this.placed = true
+              // A linked machine that has not answered yet sends no older page.
+              if (document.getElementById("show-earlier").disabled) {
+                this.landGap(saved)
+              } else {
+                const seeking = this.seeking = {...saved, pages: Math.max(saved.pages || 0, SEEK_PAGES)}
+                this.seekTimer = setTimeout(() => this.stopSeek(), SEEK_MS)
+                this.later(() => { if (this.seeking === seeking) this.seek() })
+              }
+            } else {
+              this.resume(saved, stay)
+            }
+            this.restoring = false
+            this.drawPill(true)
+          },
+          resume(saved, stay = false) {
+            if (saved?.mode === "free") {
               this.mode = "free"
               this.markNew(this.firstNew(saved))
               this.restoreGuardUntil = Date.now() + 120
               this.placed = true
-              if (!this.savedRow(saved) && saved.pages > this.pages && document.getElementById("show-earlier")) {
-                this.seeking = saved
-                this.seekTimer = setTimeout(() => this.stopSeek(), 3000)
-                this.later(() => { if (this.seeking === saved) this.seek() })
-              } else {
-                this.land(saved)
-              }
-            } else {
-              const first = stay ? null : this.firstNew(saved)
-              this.mode = "end"
-              this.landEnd()
-              if (first && first.getBoundingClientRect().top < this.edge()) this.landNew(this.markNew(first))
+              this.land(saved)
+              return
             }
-            this.restoring = false
-            this.drawPill(true)
+            const first = stay ? null : this.firstNew(saved)
+            this.mode = "end"
+            this.landEnd()
+            if (first && first.getBoundingClientRect().top < this.edge()) this.landNew(this.markNew(first))
+          },
+          // A page opens with fewer turns than it had once a visit is stamped, and a linked one
+          // with its newest 50 rows. The row to come back to can be older than those.
+          lost(saved) {
+            if (!saved || !document.getElementById("show-earlier")) return false
+            if (saved.mode === "free") return !!saved.anchorId && !this.savedRow(saved)
+            return !!saved.seen?.length && !this.el.dataset.lastVisit && !document.getElementById("entry-new") &&
+              !saved.seen.some(id => document.getElementById(id))
+          },
+          // It is further up than the pages loaded for it, so every message here is new.
+          landGap(saved) {
+            const first = this.el.querySelector("#entries").firstElementChild
+            this.gapped = true
+            this.newest = null
+            this.tail = saved.seen || []
+            if (first) this.landNew(this.markNew(first))
+          },
+          // The server knows of newer messages than the page holds. Show newer leaves when a
+          // page fails, so no button says it.
+          older() { return this.el.dataset.hasNewer === "true" },
+          // They came to the end of the thread from an older part of it: what filled the page
+          // on the way is history, but for what stands under the server's marker.
+          passed() {
+            const marker = document.getElementById("entry-new")
+            this.see(marker ? marker.previousElementSibling : this.el.querySelector("#entries")?.lastElementChild || null)
           },
           // The first row they have not seen, null when no message is new. This browser knows
           // the row they saw last. The server's New since marker, or a last visit with no
@@ -12497,15 +12547,15 @@ defmodule OnticWeb.ThreadLive do
             this.last = s.scrollTop
             this.colAnchor = this.visibleAnchor()
           },
-          // A thread opens with its newest page. A place above it takes as many
-          // older pages as they had loaded, with the messages hidden until then.
+          // A thread opens with its newest page. A place above it takes as many older pages as
+          // they had loaded, or SEEK_PAGES, with the messages hidden until then.
           seek() {
             const btn = document.getElementById("show-earlier")
             const rows = this.el.querySelector("#entries").children
             const from = rows[0]?.id + rows[1]?.id
             this.setReady(false)
             if (btn && (btn.disabled || from === this.seekFrom)) return
-            if (!btn || this.savedRow(this.seeking) || this.pages >= this.seeking.pages) return this.stopSeek()
+            if (!btn || !this.lost(this.seeking) || this.pages >= this.seeking.pages) return this.stopSeek()
             this.seekFrom = from
             this.markEarlierBusy(btn)
             this.pushEvent("show_earlier", {})
@@ -12513,7 +12563,10 @@ defmodule OnticWeb.ThreadLive do
           stopSeek() {
             const saved = this.seeking
             this.dropSeek()
-            this.land(saved)
+            this.restoring = true
+            if (this.lost(saved)) this.landGap(saved)
+            else this.resume(saved)
+            this.restoring = false
             this.setReady(true)
             this.drawPill(true)
           },
@@ -12622,19 +12675,20 @@ defmodule OnticWeb.ThreadLive do
           // How many messages came below the newest row they have had in view.
           tally() {
             const rows = this.el.querySelector("#entries")
-            if (this.restoring || this.seeking || this.el.dataset.loading === "true" || !rows?.lastElementChild) return 0
+            if (this.restoring || this.seeking || this.el.dataset.loading === "true" || this.older() || !rows?.lastElementChild) return 0
             if (this.follows()) {
               this.see(rows.lastElementChild)
               return 0
             }
-            const known = this.newest?.isConnected ? this.newest : document.getElementById(this.tail[0])
+            const known = this.newest?.isConnected ? this.newest : this.tail.map(id => document.getElementById(id)).find(Boolean)
             const line = (this.dock || this.pill).getBoundingClientRect().top - 16
             let seen = known, next = known ? known.nextElementSibling : rows.firstElementChild
             while (next && next.getBoundingClientRect().top < line) {
               seen = next
               next = next.nextElementSibling
             }
-            this.see(seen)
+            if (this.gapped && this.placed) return this.messagesFrom(next)
+            this.see(seen || null)
             return this.messagesFrom(next)
           },
           count(n) {
@@ -12689,8 +12743,7 @@ defmodule OnticWeb.ThreadLive do
             const above = row
               ? row.getBoundingClientRect().bottom <= this.edge()
               : !!document.getElementById("show-earlier") && !!this.el.querySelector("#entries")?.lastElementChild
-            const hidden = !above || this.viewingHome() || this.el.dataset.loading === "true" || !!this.seeking ||
-              !!document.getElementById("show-newer")
+            const hidden = !above || this.viewingHome() || this.el.dataset.loading === "true" || !!this.seeking || this.older()
             if (pill.inert !== hidden) pill.inert = hidden
             if (!hidden) this.positionPill(pill, this.pill.inert ? Infinity : this.pill.getBoundingClientRect().top - 8)
           },
@@ -12698,7 +12751,7 @@ defmodule OnticWeb.ThreadLive do
           // this never lands on another one.
           jumpSent() {
             if (this.hunt || !this.el.querySelector("#entries")) return
-            if (document.getElementById("show-newer")) return this.pushEvent("last_sent_missing", {why: "newer"})
+            if (this.older()) return this.pushEvent("last_sent_missing", {why: "newer"})
             const row = this.sentRow()
             if (row) return this.toSent(row)
             this.release()

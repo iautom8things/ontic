@@ -10985,7 +10985,7 @@ defmodule OnticWeb.ThreadComponents do
           if (!this.rows) return
           const rows = []
           const mine = this.marks.filter(m => m.kind === "you" && !m.el.querySelector("[data-from]")).pop()
-          if (mine && !document.getElementById("show-newer")) {
+          if (mine && this.body.dataset.hasNewer !== "true") {
             // It stays in view while the list scrolls to the turn they read.
             const li = this.row({kind: "you", at: mine.at}, "last", "My last message")
             li.classList.add("sticky", "top-0", "layer-sticky", "bg-raised")

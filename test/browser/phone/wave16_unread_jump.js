@@ -71,6 +71,23 @@ async page => {
         check(!now.mine && now.sent, now)
         floats(check, now)
       })
+      // The visit is stamped now, so the page opens with its last ten turns only.
+      await step("it opens there again and again", async check => {
+        // The 22nd reply, the last they had seen.
+        const reading = async () => ({
+          top: await tab.locator("#entries article", {hasText: "Batch 22 matches"}).first()
+            .evaluate(el => Math.round(el.getBoundingClientRect().top)),
+          count: parseInt((await look()).words)
+        })
+        const before = await reading()
+        for (const time of [1, 2]) {
+          await tab.goto(new URL("/", page.url()).href)
+          await open("/chat/import-log-" + width)
+          const now = await reading()
+          // The composer can be a row taller by then, which hides or shows one message.
+          check(Math.abs(now.top - before.top) <= 2 && Math.abs(now.count - before.count) <= 1, {time, before, now})
+        }
+      })
       await step("the count falls as they read", async check => {
         const before = parseInt((await look()).words)
         await wheel(500)
@@ -154,6 +171,42 @@ async page => {
         await landed(check)
       })
 
+      // They read every message by now, so an older part of the thread has none that is new.
+      await open("/chat/import-log-" + width + "?turn=8&session=" + process.env["ONTIC_IMPORT_LOG_" + width])
+      await step("an older turn counts nothing as new", async check => {
+        await tab.waitForSelector("#show-newer", {state: "attached"})
+        const at = await look()
+        check(at.gap > 500 && !/new/.test(at.words || "") && at.sent === null, at)
+        const refused = async why => {
+          const top = () => tab.locator("#main").evaluate(s => Math.round(s.scrollTop))
+          const before = await top()
+          await tab.evaluate(() => window.dispatchEvent(new CustomEvent("ontic:last-sent")))
+          await tab.locator("#toast-info", {hasText: "older part of the thread"}).waitFor({timeout: 5000})
+          await tab.waitForTimeout(500)
+          check(await top() === before, {why, before, after: await top()})
+          await tab.locator("#toast-info button").last().click()
+          await tab.locator("#toast-info").waitFor({state: "detached"})
+        }
+        await refused("Show newer")
+        // A newer page that failed leaves Retry in place of Show newer.
+        await tab.evaluate(() => {
+          const button = document.querySelector("#show-newer")
+          button.id = "retry-newer"
+          button.textContent = "Retry"
+        })
+        await refused("Retry")
+        await open("/chat/import-log-" + width + "?turn=8&session=" + process.env["ONTIC_IMPORT_LOG_" + width])
+        while (await tab.locator("#show-newer").count()) {
+          const {rows} = await look()
+          await tab.locator("#show-newer").evaluate(el => el.click())
+          await tab.waitForFunction(n => document.querySelectorAll("#entries > *").length > n, rows, {timeout: 8000})
+            .catch(() => check(false, {rows, button: "brought nothing"}))
+          await tab.waitForTimeout(400)
+          const now = await look()
+          check(!/new/.test(now.words || ""), now)
+        }
+      })
+
       // This machine keeps no visits to a linked thread, so the browser does.
       const linked = "/instances/sparebox/chat/import-log-" + width
       await open(linked)
@@ -180,6 +233,21 @@ async page => {
         const now = await look()
         check(now.gap <= 2 && now.words === null && !now.mark, now)
       })
+
+      // The newest 50 messages no longer reach back to the one they saw last.
+      for (const [name, times, least] of [["leap", 1, 100], ["flood", 2, 200]]) {
+        const path = "/instances/sparebox/chat/import-" + name + "-" + width
+        await open(path)
+        await step("a linked " + name + " is new", async check => {
+          for (let time = 1; time <= times; time++) {
+            await tab.goto(new URL("/", page.url()).href)
+            await open(path)
+            const now = await look()
+            check(parseInt(now.words) >= least && now.mark && now.mark.top > now.edge - 1 && now.mark.top < now.dock, {time, now})
+            floats(check, now)
+          }
+        })
+      }
     } catch (error) {
       misses.push(width + " " + error.message.split("\n")[0])
     } finally {
