@@ -631,21 +631,26 @@ defmodule OnticWeb.ThreadContinuityTest do
     # 2. "You handed this thread off" banner disappears automatically
     # 3. continuity divider appears at the exact handoff seam between S1 and S2 turns
     # 4. Inspector Context refreshes live (3 runs + Fresh session button back)
-    assert eventually(
-             fn ->
-               assigns = :sys.get_state(view.pid).socket.assigns
-               html = render(view)
+    missing = fn ->
+      assigns = :sys.get_state(view.pid).socket.assigns
+      html = render(view)
 
-               assigns.session_id == s2_id and
-                 assigns.presence != :off and
-                 not (html =~ "You handed this thread off") and
-                 html =~ "continuity-divider" and
-                 html =~ "Watch wake live reply" and
-                 has_element?(view, "#context-watch-#{watch.id}", "3 runs") and
-                 has_element?(view, "#context-rotate-session", "Fresh session (keep memory)")
-             end,
-             5_000
-           )
+      seen = [
+        session: assigns.session_id == s2_id,
+        presence: assigns.presence != :off,
+        no_banner: not (html =~ "You handed this thread off"),
+        divider: html =~ "continuity-divider",
+        reply: html =~ "Watch wake live reply",
+        runs: has_element?(view, "#context-watch-#{watch.id}", "3 runs"),
+        fresh: has_element?(view, "#context-rotate-session", "Fresh session (keep memory)")
+      ]
+
+      for {what, false} <- seen, do: what
+    end
+
+    # A failure names what never came.
+    eventually(fn -> missing.() == [] end, 5_000)
+    assert missing.() == []
 
     html = render(view)
     {before_pos, _} = :binary.match(html, "Before handoff reply")

@@ -265,11 +265,7 @@ defmodule Ontic.Tools.ThreadOpenTest do
 
   # Recovery's launch, after the session's process died with the app.
   defp restart!(session_id) do
-    {pid, ref} = monitor!(session_id)
-    # A kill in the middle of a query would take the test's connection with it.
-    :ok = :sys.suspend(pid)
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+    kill!(Runtime.whereis(session_id))
     assert eventually(fn -> is_nil(Runtime.whereis(session_id)) end)
     row = Repo.get!(Session, session_id)
 

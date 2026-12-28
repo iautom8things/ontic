@@ -142,7 +142,7 @@ defmodule Ontic.Workers.QueueTest do
     end
 
     id = follow_idle!(start_worker!(bearer, "bw-7q2")["session_id"])
-    {pid, monitor} = monitor!(id)
+    pid = Runtime.whereis(id)
     assert Runtime.lookup({:worker, "bw-7q2"}) == id
     hold = ask_hold!(Repo.get!(Session, id), 51)
     {:ok, token} = Tokens.issue(id)
@@ -158,9 +158,7 @@ defmodule Ontic.Workers.QueueTest do
     :ok = Rows.checked!(id, "a-tool", :allow)
     :ok = Rows.allow_session!(id, "a-command")
 
-    Process.exit(pid, :kill)
-
-    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    kill!(pid)
     await_status(id, :ended)
     assert Repo.get!(Session, id).end_reason == :crashed
     assert %{status: :withdrawn, result: receipt} = Repo.reload!(hold)

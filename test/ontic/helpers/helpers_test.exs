@@ -558,9 +558,7 @@ defmodule Ontic.HelpersTest do
 
     watcher_monitor = Process.monitor(watcher)
     [{pid, {^id, _jti}}] = Registry.lookup(Ontic.Runtime.Registry, {:session, id})
-    # Kill between callbacks so the watcher can still use the sandbox connection.
-    :ok = :sys.suspend(pid)
-    Process.exit(pid, :kill)
+    kill!(pid)
 
     assert_receive {:DOWN, ^watcher_monitor, :process, ^watcher, :normal}, 5_000
     refute Helpers.answering?(id)

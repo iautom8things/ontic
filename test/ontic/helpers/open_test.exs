@@ -251,8 +251,7 @@ defmodule Ontic.Helpers.OpenTest do
 
       # Ontic stops: every process goes, the record stays as it was.
       for id <- [child, grandchild] do
-        [{watcher, _}] = Registry.lookup(Ontic.Runtime.Registry, Watcher.key(id))
-        :ok = DynamicSupervisor.terminate_child(Ontic.Helpers.Watchers, watcher)
+        stop_watcher!(id)
         {pid, ref} = monitor!(id)
         :ok = GenServer.stop(pid, :shutdown)
         assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000

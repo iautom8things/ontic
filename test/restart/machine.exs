@@ -1,6 +1,6 @@
 # A throwaway Ontic that test/ontic/runtime/restart_test.exs kills and starts again:
 #
-#   mix run --no-start test/restart/machine.exs DIR work|again PORT AGENT_PORT
+#   mix run --no-start test/restart/machine.exs DIR work|again
 #
 # Its database and folders stay in DIR, so the second start finds what the first one left.
 # "work" puts five agents in the middle of a turn, prints WORKING, and with a line "mark" on
@@ -14,7 +14,7 @@ import Ecto.Query
 Code.require_file("orders.exs", __DIR__)
 alias Ontic.RestartOrders
 
-[dir, stage, port, agent_port] = System.argv()
+[dir, stage] = System.argv()
 login = {:claude, "personal"}
 
 dirs =
@@ -78,8 +78,9 @@ put.(Oban,
 
 if RestartOrders.stage?(stage), do: RestartOrders.config(dir)
 
-for {endpoint, port} <- [{OnticWeb.Endpoint, port}, {OnticWeb.AgentEndpoint, agent_port}],
-    do: merge.(endpoint, http: [ip: {127, 0, 0, 1}, port: String.to_integer(port)], server: true)
+# Port 0: the system gives each a free one as it opens it.
+for endpoint <- [OnticWeb.Endpoint, OnticWeb.AgentEndpoint],
+    do: merge.(endpoint, http: [ip: {127, 0, 0, 1}, port: 0], server: true)
 
 db =
   Ontic.Repo.config()

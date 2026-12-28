@@ -76,16 +76,12 @@ defmodule OnticWeb.HandoverTest do
 
         receive do
           {:finish_downloads, result} -> result
-        after
-          2_000 -> {:error, "Could not read Downloads."}
         end
       end
     )
 
-    {elapsed, {:ok, view, _html}} =
-      :timer.tc(fn -> live(conn, "/projects/triage?tab=handover") end)
-
-    assert elapsed < 250_000
+    # Downloads answers only when told to, so a page that waited for it would never come.
+    {:ok, view, _html} = live(conn, "/projects/triage?tab=handover")
     assert_receive {:checking_downloads, first}
     assert has_element?(view, "#downloads-pending")
     refute has_element?(view, "#downloads-empty")
@@ -101,10 +97,7 @@ defmodule OnticWeb.HandoverTest do
 
     refute has_element?(view, "#downloads-empty")
 
-    {elapsed, _html} =
-      :timer.tc(fn -> view |> element("#downloads-refresh") |> render_click() end)
-
-    assert elapsed < 250_000
+    view |> element("#downloads-refresh") |> render_click()
     assert_receive {:checking_downloads, second}
     assert has_element?(view, "#downloads-pending")
 

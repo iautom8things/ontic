@@ -1575,10 +1575,8 @@ defmodule Ontic.Harness.CodexTest do
 
     # The BEAM dies: the session process and Gate.Rows go with its process
     # group, and the row stays live mid-turn as Recovery finds it at next boot.
-    {pid, ref} = monitor!(id)
     Ontic.Runtime.Gate.Rows.close(id)
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    kill!(Ontic.Runtime.whereis(id))
     [%{"pid" => os_pid}] = starts(fake.log)
     assert eventually(fn -> not os_alive?(os_pid) end)
 

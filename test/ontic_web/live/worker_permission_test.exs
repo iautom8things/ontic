@@ -8,7 +8,7 @@ defmodule OnticWeb.WorkerPermissionTest do
   @moduletag :web_threads
 
   import Phoenix.LiveViewTest
-  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 1, monitor!: 1]
+  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 1, kill!: 1, monitor!: 1]
 
   alias Ontic.{Agents, FakeHarness, Repo, Runtime}
   alias Ontic.Sessions.Session
@@ -59,9 +59,7 @@ defmodule OnticWeb.WorkerPermissionTest do
 
   # Recovery's launch, after the session's process died with the app.
   defp restart!(id) do
-    {pid, ref} = monitor!(id)
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+    kill!(Runtime.whereis(id))
     assert eventually(fn -> is_nil(Runtime.whereis(id)) end)
     assert {:ok, ^id} = start(resume: Repo.get!(Session, id))
     id
