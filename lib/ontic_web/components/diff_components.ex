@@ -33,9 +33,11 @@ defmodule OnticWeb.DiffComponents do
   A file that can open is a button that says whether it is open.
   """
   attr :file, :map, required: true
-  attr :index, :integer, required: true
+  attr :index, :any, required: true
   attr :open, :boolean, default: false
   attr :target, :any, required: true
+  attr :event, :string, default: "file"
+  attr :rest, :global, doc: "more phx-value-* for the event"
 
   def file_row(assigns) do
     ~H"""
@@ -43,9 +45,10 @@ defmodule OnticWeb.DiffComponents do
       :if={is_nil(@file.hold)}
       type="button"
       id={"diff-file-#{@index}"}
-      phx-click="file"
+      phx-click={@event}
       phx-value-path={@file.path}
       phx-target={@target}
+      {@rest}
       aria-expanded={to_string(@open)}
       aria-controls={"diff-lines-#{@index}"}
       class="flex w-full min-w-0 flex-1 cursor-pointer items-start gap-2 px-4 py-2 text-left hover:bg-hover"

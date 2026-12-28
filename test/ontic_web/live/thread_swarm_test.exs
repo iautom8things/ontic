@@ -8,7 +8,7 @@ defmodule OnticWeb.ThreadSwarmTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
 
-  alias Ontic.{Agents, FakeHarness, Repo, Runtime, ToolsHelpers}
+  alias Ontic.{Agents, Attachments, FakeHarness, Repo, Runtime, ToolsHelpers}
   alias Ontic.Swarms.{Member, Mention, Post, Swarm}
   alias Ontic.Workers.Worker
 
@@ -265,6 +265,90 @@ defmodule OnticWeb.ThreadSwarmTest do
 
     assert %{failure: %{error: error}} = socket.assigns.swarm_board.found
     assert error =~ "killed"
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
+  test "a post shows its pictures, and a changed file opens with its lines and closes",
+       %{conn: conn, swarm: swarm} = context do
+    rates = member!(context, "rates", :running)
+    root = Ontic.TestTmp.dir!("swarm-rates")
+
+    {:ok, _change} =
+      Ontic.Ledger.transact(:owner, "Give the worker a worktree", fn _change ->
+        Worker
+        |> Repo.get_by!(ticket_ref: "pay-rates")
+        |> Ecto.Changeset.change(worktree: root)
+        |> Repo.update()
+      end)
+
+    Ontic.TestEnv.put(Ontic.Worktrees.Diff,
+      impl: Ontic.Worktrees.Diff.Stub,
+      answers: %{
+        root => %{
+          branch: [%{path: "lib/rates.ex", added: 1, deleted: 1}],
+          patches: %{"lib/rates.ex" => "@@ -1,1 +1,1 @@\n-latest(currency)\n+rate_on(currency)"}
+        }
+      }
+    )
+
+    png = <<137, "PNG\r\n", 26, 10, 13::32, "IHDR", 40::32, 30::32, 8, 6, 0, 0, 0>>
+    session = Repo.get_by!(Ontic.Sessions.Session, ticket_ref: "pay-rates")
+    {:ok, %{id: picture}} = Attachments.put(Attachments.scope(session), png, "screen.png")
+
+    change = &%{kind: :change, path: &1, status: :modified, added: 1, deleted: 1}
+
+    image = %{
+      kind: :image,
+      id: picture,
+      name: "picture.png",
+      mime: "image/png",
+      width: 40,
+      height: 30
+    }
+
+    for {n, shows} <- [
+          {1, [image, change.("lib/rates.ex"), change.("lib/gone.ex")]},
+          {2, [image]}
+        ] do
+      Repo.insert!(%Post{
+        swarm_id: swarm.id,
+        n: n,
+        by: :member,
+        member_id: rates.id,
+        text: "Francs are in.",
+        shows: Ontic.Swarms.Shows.dump(shows)
+      })
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm?swarm=#{swarm.id}")
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-post-1-images img")
+    refute has_element?(view, "#swarm-post-1", "rate_on(currency)")
+
+    file = &element(view, "#swarm-post-1 button[phx-value-path='#{&1}']")
+    file.("lib/rates.ex") |> render_click()
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-post-1 button[aria-expanded=true]", "lib/rates.ex")
+    assert has_element?(view, "#swarm-post-1", "rate_on(currency)")
+
+    file.("lib/rates.ex") |> render_click()
+    refute has_element?(view, "#swarm-post-1", "rate_on(currency)")
+
+    # The branch has no such file any more: one sentence says so.
+    file.("lib/gone.ex") |> render_click()
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-post-1 [id^=diff-lines-] p", ~r/\w+\.$/)
+    refute has_element?(view, "#swarm-post-1", "Loading")
+
+    # Two posts show the picture, and Artifacts has it once.
+    view |> element("#swarm-tabs button", "Artifacts") |> render_click()
+    render_async(view, 5_000)
+    once = view |> element("#swarm-images-rates") |> render() |> LazyHTML.from_fragment()
+    assert Enum.count(LazyHTML.query(once, "button[id^=lightbox-][id$=-open]")) == 1
+
+    view |> element("#swarm-room button[phx-value-path='lib/rates.ex']") |> render_click()
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-room", "rate_on(currency)")
   end
 
   @tag spec: "ontic.web.threads.req.swarm_board"

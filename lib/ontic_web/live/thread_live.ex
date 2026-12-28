@@ -4883,6 +4883,18 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  def handle_async({:swarm_lines, id, key}, result, socket) do
+    case socket.assigns[:swarm_board] do
+      %{id: ^id, opened: %{^key => :loading} = opened} = board ->
+        lines = with {:exit, _reason} <- result, do: {:ok, "Ontic could not read this file."}
+        {:ok, lines} = lines
+        {:noreply, assign(socket, swarm_board: %{board | opened: %{opened | key => lines}})}
+
+      _closed ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_async({:swarm_found, id}, result, socket) do
     case {socket.assigns[:swarm_board], result} do
       {%{id: ^id} = board, {:ok, found}} ->
@@ -6202,6 +6214,23 @@ defmodule OnticWeb.ThreadLive do
     %{path: path, call_query: query} = socket.assigns
     part = if tab != "board", do: tab
     {:noreply, push_patch(socket, to: swarm_path(path, query, id, part), replace: true)}
+  end
+
+  def handle_event(
+        "swarm_file",
+        %{"path" => path, "by" => by, "at" => at},
+        %{assigns: %{swarm_board: %{id: id, opened: opened} = board}} = socket
+      ) do
+    key = ThreadSwarm.file_key(at, by, path)
+
+    if is_map_key(opened, key) do
+      {:noreply, assign(socket, swarm_board: %{board | opened: Map.delete(opened, key)})}
+    else
+      {:noreply,
+       socket
+       |> assign(swarm_board: %{board | opened: Map.put(opened, key, :loading)})
+       |> start_async({:swarm_lines, id, key}, fn -> ThreadSwarm.lines(id, by, path) end)}
+    end
   end
 
   def handle_event("swarm_earlier", _params, %{assigns: %{swarm_board: %{} = board}} = socket),

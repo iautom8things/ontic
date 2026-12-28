@@ -162,7 +162,11 @@ defmodule OnticWeb.SwarmComponents do
           <div class="mx-auto grid w-full max-w-(--o-layout-column) min-w-0 grid-cols-1 content-start gap-5">
             <.posts :if={@board.tab == "board"} board={@board} members={@swarm.members} />
             <.members :if={@board.tab == "members"} members={@swarm.members} />
-            <.artifacts :if={@board.tab == "artifacts"} found={@board.found} />
+            <.artifacts
+              :if={@board.tab == "artifacts"}
+              found={@board.found}
+              opened={@board.opened}
+            />
           </div>
         </div>
         <script :type={Phoenix.LiveView.ColocatedHook} name=".SwarmFollow">
@@ -326,8 +330,69 @@ defmodule OnticWeb.SwarmComponents do
           </div>
           <.change :if={is_map(part)} change={part} id={"swarm-diff-#{post.n}-#{i}"} />
         <% end %>
+        <ThreadComponents.shown_images
+          :if={post.images != []}
+          entry={%{id: "swarm-post-#{post.n}", images: post.images}}
+        />
+        <div
+          :if={post.changes != []}
+          class="grid min-w-0 grid-cols-1 divide-y divide-line overflow-hidden rounded-lg border border-line bg-raised"
+        >
+          <.file
+            :for={file <- post.changes}
+            file={file}
+            by={post.from}
+            at={"p#{post.n}"}
+            opened={@board.opened}
+          />
+        </div>
       </article>
     <% end %>
+    """
+  end
+
+  attr :file, :map, required: true
+  attr :by, :string, required: true, doc: "the member whose branch holds it"
+  attr :at, :string, required: true, doc: "where the row stands: a post or Artifacts"
+  attr :opened, :map, required: true
+
+  # A changed file opens on a click with the lines of the branch as it is now.
+  defp file(assigns) do
+    key = OnticWeb.ThreadLive.Swarm.file_key(assigns.at, assigns.by, assigns.file.path)
+    assigns = assign(assigns, key: key, lines: assigns.opened[key])
+
+    ~H"""
+    <div class="min-w-0">
+      <DiffComponents.file_row
+        file={@file}
+        index={@key}
+        open={@lines != nil}
+        event="swarm_file"
+        target={nil}
+        phx-value-by={@by}
+        phx-value-at={@at}
+      />
+      <div :if={@lines} id={"diff-lines-" <> @key}>
+        <p
+          :if={@lines == :loading}
+          class="flex items-center gap-2 px-4 pb-2 text-meta text-graphite"
+        >
+          <.spinner size="sm" /> Loading
+        </p>
+        <p :if={is_binary(@lines)} class="px-4 pb-2 text-meta text-graphite">{@lines}</p>
+        <DiffComponents.lines
+          :if={is_map(@lines)}
+          reading
+          id={"swarm-lines-" <> @key}
+          path={@file.path}
+          lines={@lines.lines}
+          target={nil}
+        />
+        <p :if={is_map(@lines) and @lines.cut > 0} class="px-4 py-2 text-meta text-graphite">
+          {@lines.cut} more lines
+        </p>
+      </div>
+    </div>
     """
   end
 
@@ -417,6 +482,7 @@ defmodule OnticWeb.SwarmComponents do
   end
 
   attr :found, :any, required: true, doc: "nil while the worktrees are read"
+  attr :opened, :map, required: true
 
   defp artifacts(%{found: nil} = assigns) do
     ~H"""
@@ -453,10 +519,8 @@ defmodule OnticWeb.SwarmComponents do
         <span class="min-w-0 truncate font-mono font-normal">{change.branch}</span>
         <.badge tone={:quiet}>{length(change.files)}</.badge>
       </h3>
-      <div class="grid min-w-0 grid-cols-1 divide-y divide-line rounded-lg border border-line bg-raised">
-        <div :for={file <- change.files} class="px-4 py-2">
-          <DiffComponents.file_parts file={file} />
-        </div>
+      <div class="grid min-w-0 grid-cols-1 divide-y divide-line overflow-hidden rounded-lg border border-line bg-raised">
+        <.file :for={file <- change.files} file={file} by={change.handle} at="a" opened={@opened} />
       </div>
     </section>
     <section
@@ -465,8 +529,18 @@ defmodule OnticWeb.SwarmComponents do
       class="grid min-w-0 grid-cols-1 gap-2"
     >
       <h3 class="px-1 text-meta font-semibold text-graphite">@{handle}</h3>
-      <div class="flex min-w-0 flex-wrap gap-2">
-        <a :for={image <- images} href={image.href} target="_blank" rel="noopener" class="max-w-full">
+      <ThreadComponents.shown_images
+        :if={images.shown != []}
+        entry={%{id: "swarm-shown-" <> handle, images: images.shown}}
+      />
+      <div :if={images.made != []} class="flex min-w-0 flex-wrap gap-2">
+        <a
+          :for={image <- images.made}
+          href={image.href}
+          target="_blank"
+          rel="noopener"
+          class="max-w-full"
+        >
           <img
             src={image.href}
             alt={image.name}
