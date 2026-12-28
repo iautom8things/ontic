@@ -170,9 +170,9 @@ defmodule OnticWeb.ThreadCraftTest do
     assert css =~
              ~r/#composer-tools:not\(:has\(> #composer-switch\)\) \{\s*justify-content: flex-end;/
 
-    # The strips step aside on any touch keyboard, landscape included.
+    # The strips step aside on any touch keyboard, landscape included. Where a new thread runs stays.
     assert css =~
-             ~r/^:root\[data-keyboard-open\] :is\(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above, #command-test\),$/m
+             ~r/^:root\[data-keyboard-open\] :is\(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above:not\(:has\(#new-where\)\), #command-test\),$/m
   end
 
   @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.web.threads.req.copy_reply"]

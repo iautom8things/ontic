@@ -2551,6 +2551,14 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   overflow: hidden;
 }
 
+/* The hint keeps to the one line an empty field has, whatever name it holds. */
+.o-grow > textarea:placeholder-shown,
+.o-grow > textarea::placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .o-grow > textarea,
 .o-grow::after {
   grid-area: 1 / 1 / 2 / 2;
@@ -2594,8 +2602,10 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
    conversation keeps the room the keyboard leaves: the header's Run free
    pill and guard with the dots before them, the worker's status under the
    header and the workers above the card step aside until it closes. So does
-   the test under a command's form, whose field needs the room. */
-:root[data-keyboard-open] :is(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above, #command-test),
+   the test under a command's form, whose field needs the room. Where a new
+   thread runs stays: it has no conversation yet, and they pick its project
+   before they send. */
+:root[data-keyboard-open] :is(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above:not(:has(#new-where)), #command-test),
 :root[data-keyboard-open] :has(+ :is(#thread-autonomy-pill, #thread-guard)) {
   display: none;
 }
