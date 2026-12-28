@@ -9,7 +9,7 @@ defmodule OnticWeb.ThreadSwarmTest do
   import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
 
   alias Ontic.{Agents, FakeHarness, Repo, Runtime, ToolsHelpers}
-  alias Ontic.Swarms.{Member, Post, Swarm}
+  alias Ontic.Swarms.{Member, Mention, Post, Swarm}
   alias Ontic.Workers.Worker
 
   setup :register_and_log_in_owner
@@ -155,5 +155,151 @@ defmodule OnticWeb.ThreadSwarmTest do
     render_click(view, "inspect_tab", %{"tab" => "work"})
     render_async(view, 5_000)
     refute has_element?(view, "#inspector-swarm")
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
+  test "the board shows who wrote to whom, a diff as a file, its members and earlier posts",
+       %{conn: conn, swarm: swarm} = context do
+    member!(context, "rates", :running)
+    member!(context, "review", :idle)
+
+    [rates, review] =
+      for h <- ~w(rates review), do: Repo.get_by!(Member, swarm_id: swarm.id, handle: h)
+
+    diff = """
+    I added `rate_on/2`.
+
+    ```diff
+    --- a/lib/rates.ex
+    +++ b/lib/rates.ex
+    @@ -11,2 +11,2 @@
+     def rate(currency)
+    -  latest(currency)
+    +  rate_on(currency, today())
+    ```
+    """
+
+    post = fn n, by, member, text ->
+      Repo.insert!(%Post{
+        swarm_id: swarm.id,
+        n: n,
+        by: by,
+        member_id: member && member.id,
+        text: text
+      })
+    end
+
+    for n <- 1..50, do: post.(n, :member, rates, "Step #{n}.")
+    said = post.(51, :member, rates, diff)
+    Repo.insert!(%Mention{post_id: said.id, member_id: review.id, depth: 0, state: :woken})
+    post.(52, :ontic, nil, "Round limit reached.")
+
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm?swarm=#{swarm.id}")
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-room", "Swarm on prices in francs")
+    assert has_element?(view, "#swarm-post-51", "@rates")
+    assert has_element?(view, "#swarm-post-51 [data-to]", "@review")
+    assert has_element?(view, "#swarm-diff-51-1 [data-kind=add]", "rate_on(currency, today())")
+    assert has_element?(view, "#swarm-post-51", "lib/rates.ex")
+    assert has_element?(view, "#swarm-post-52", "Round limit reached.")
+    refute has_element?(view, "#swarm-post-2")
+
+    view |> element("#swarm-earlier") |> render_click()
+    assert has_element?(view, "#swarm-post-1", "Step 1.")
+    refute has_element?(view, "#swarm-earlier")
+
+    # A new post joins at the end.
+    post.(53, :owner, nil, "Use the bank's rounding.")
+    Phoenix.PubSub.broadcast(Ontic.PubSub, "swarm:" <> swarm.id, {:swarm_changed, swarm.id})
+    assert has_element?(view, "#swarm-post-53", "You")
+
+    view |> element("#swarm-tabs button", "Members") |> render_click()
+    assert_patch(view, "/chat/triage-pm?part=members&swarm=#{swarm.id}")
+    assert has_element?(view, "#swarm-member-rates a[href='/chat/pay-rates']", "Working")
+    refute has_element?(view, "#swarm-form")
+
+    view |> element("#swarm-tabs button", "Artifacts") |> render_click()
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-artifacts-none")
+
+    # Another thread cannot open it, and one that is over takes no post.
+    {:ok, other, _html} = live(conn, ~p"/chat/chief-of-staff?swarm=#{swarm.id}")
+    refute has_element?(other, "#swarm-room")
+    swarm |> Ecto.Changeset.change(status: :finished) |> Repo.update!()
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm?swarm=#{swarm.id}")
+    assert has_element?(view, "#swarm-room", "Finished")
+    refute has_element?(view, "#swarm-form")
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
+  test "Artifacts shows the pictures each member made", %{conn: conn, swarm: swarm} = context do
+    member!(context, "rates", :running)
+    member!(context, "review", :idle)
+    session = Repo.get_by!(Ontic.Sessions.Session, ticket_ref: "pay-rates")
+    output = Jason.encode!(%{path: "/tmp/francs.png", caption: "In francs"})
+
+    Ontic.Turns.check(
+      session,
+      1,
+      [
+        {:tool_started, %{call_id: "c1", name: "mcp__ontic__media_generate_image", kind: :tool}},
+        {:tool_updated, %{call_id: "c1", status: :completed, summary: ""}}
+      ],
+      %{"c1" => %{input: %{"prompt" => "The checkout"}, output: output}}
+    )
+
+    [%{key: "n-" <> id, content_type: "image"}] =
+      Ontic.Artifacts.list({:thread, {:worker, "pay-rates"}})
+
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm?swarm=#{swarm.id}&part=artifacts")
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-images-rates a[href='/files/artifacts/#{id}'] img")
+    refute has_element?(view, "#swarm-images-review")
+    refute has_element?(view, "#swarm-artifacts-none")
+
+    # A read that stopped says so, and never that nothing changed.
+    socket = :sys.get_state(view.pid).socket
+
+    {:noreply, socket} =
+      OnticWeb.ThreadLive.handle_async({:swarm_found, swarm.id}, {:exit, :killed}, socket)
+
+    assert %{failure: %{error: error}} = socket.assigns.swarm_board.found
+    assert error =~ "killed"
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
+  test "the owner's post wakes whom they picked, never a name in the text, and a refusal keeps it",
+       %{conn: conn, swarm: swarm} = context do
+    for handle <- ~w(rates tax review cart), do: member!(context, handle, :idle)
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm?swarm=#{swarm.id}")
+    render_async(view, 5_000)
+    send_post = &render_submit(view, "swarm_post", %{"post" => &1, "to" => &2})
+
+    send_post.("Round like the bank, not like @tax.", "rates")
+    assert_push_event(view, "swarm:posted", %{})
+    assert has_element?(view, "#swarm-post-1", "Round like the bank")
+    assert has_element?(view, "#swarm-post-1 [data-to]", "@rates")
+    refute has_element?(view, "#swarm-post-1 [data-to]", "@tax")
+
+    # A name that is no member's is refused before anything is written.
+    send_post.("Hello", "nobody")
+    refute_push_event(view, "swarm:posted", %{}, 50)
+    assert has_element?(view, "#swarm-say", "nobody")
+    refute has_element?(view, "#swarm-post-2")
+
+    # Without a name the thread that started it is woken, and the line above the field goes.
+    send_post.("Which day counts?", "")
+    assert_push_event(view, "swarm:posted", %{})
+    assert has_element?(view, "#swarm-post-2", "Which day counts?")
+    refute has_element?(view, "#swarm-post-2 [data-to]")
+    refute has_element?(view, "#swarm-say")
+
+    send_post.("   ", "")
+    refute has_element?(view, "#swarm-post-3")
+
+    assert Enum.map(Ontic.Swarms.posts(swarm.id), &{&1.from, &1.to}) == [
+             {:owner, ["rates"]},
+             {:owner, []}
+           ]
   end
 end

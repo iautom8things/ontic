@@ -462,7 +462,7 @@ defmodule OnticWeb.Components.SurfacesTest do
 
     # The word before the caret, after a space or the start, a letter or
     # underscore first, never inside code or while an IME composes.
-    assert hook =~ ~S"(^|\s)([\/$])([\p{L}_][\p{L}\p{N}_:-]*)?$"
+    assert hook =~ ~S"(^|\s)([\/$@])([\p{L}_][\p{L}\p{N}_:-]*)?$"
     assert hook =~ "if (this.composing) return null"
     assert hook =~ "this.inCode(before)"
     assert hook =~ "sigils() { return this.root.dataset.sigils || this.prefix }"
