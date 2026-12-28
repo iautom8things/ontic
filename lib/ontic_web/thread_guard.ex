@@ -177,7 +177,9 @@ defmodule OnticWeb.ThreadGuard do
               from s in routines, where: subquery(last_status) == "failed", select: count(s.id)
             ),
           delegated_workers:
-            subquery(from w in live_workers(ids, lead_project_id), select: count(w.id)),
+            subquery(
+              from w in own_workers(live_workers(ids, lead_project_id), ids), select: count(w.id)
+            ),
           active_flows: subquery(from f in flows, select: count(f.id)),
           watch_at: next_run(from w in watches, where: w.status == :active),
           routine_at: next_run(routines)
@@ -283,6 +285,40 @@ defmodule OnticWeb.ThreadGuard do
       where: is_nil(w.stopped_at),
       where: w.status in [:queued, :starting] or (w.status == :started and exists(live)),
       where: ^any_of([owned(:started_by_agent_id, agent_id), owned(:project_id, project_id)])
+  end
+
+  # Of `workers`, those this very conversation started, by the rule of the sidebar's tree
+  # (`Ontic.Threads.Tree`): the thread of the session that started the worker, else the
+  # agent's own chat, and for a helper's worker the conversation that asked the helper.
+  defp own_workers(workers, %{thread: thread_id, agent: agent_id}) do
+    here =
+      if thread_id do
+        dynamic(
+          [starter: s, asker: a],
+          a.thread_id == ^thread_id or (is_nil(a.id) and s.thread_id == ^thread_id)
+        )
+      else
+        any_of([
+          dynamic([starter: s], is_nil(s.id) and ^owned(:started_by_agent_id, agent_id)),
+          dynamic(
+            [asker: a],
+            is_nil(a.thread_id) and a.kind != :worker and a.agent_id == ^agent_id
+          ),
+          dynamic(
+            [starter: s, asker: a],
+            is_nil(a.id) and is_nil(s.thread_id) and s.kind != :worker and s.agent_id == ^agent_id
+          )
+        ])
+      end
+
+    from [worker: w] in workers,
+      left_join: s in Session,
+      as: :starter,
+      on: s.id == w.started_by_session_id,
+      left_join: a in Session,
+      as: :asker,
+      on: s.kind == :helper and a.id == coalesce(s.root_session_id, s.parent_session_id),
+      where: ^here
   end
 
   @doc """
@@ -809,7 +845,8 @@ defmodule OnticWeb.ThreadGuard do
 
     all_workers = if wk?, do: list_thread_workers(thread), else: nil
 
-    workers =
+    # The ledger asks about every worker of the agent, the list shows this conversation's.
+    delegated =
       if wk? do
         all_workers
         |> filter_delegated_workers(thread)
@@ -818,8 +855,9 @@ defmodule OnticWeb.ThreadGuard do
         []
       end
 
-    delegated_sids = Enum.flat_map(workers, &worker_session_ids/1)
-    has_delegated_holds? = Enum.any?(workers, &((&1[:pending_holds] || []) != []))
+    workers = started_here(delegated, thread)
+    delegated_sids = Enum.flat_map(delegated, &worker_session_ids/1)
+    has_delegated_holds? = Enum.any?(delegated, &((&1[:pending_holds] || []) != []))
 
     ledger =
       if prop? or com? or hold? or dec? or has_delegated_holds? do
@@ -880,8 +918,9 @@ defmodule OnticWeb.ThreadGuard do
   defp uuid(_), do: nil
 
   @doc """
-  This chat's delegated workers that still have a live session: waiting
-  ones first, then the active rest, then idle ones (`active_worker?/1`).
+  The workers this conversation started that still have a live session: waiting
+  ones first, then the active rest, then idle ones (`active_worker?/1`). A
+  thread lists its own and an agent's chat those it started itself.
   """
   def delegated_workers(nil), do: []
   def delegated_workers(%{kind: :worker}), do: []
@@ -890,10 +929,20 @@ defmodule OnticWeb.ThreadGuard do
     thread
     |> list_thread_workers()
     |> filter_delegated_workers(thread)
+    |> started_here(thread)
     |> attach_worker_holds()
   end
 
   def delegated_workers(_), do: []
+
+  defp started_here([], _thread), do: []
+
+  defp started_here(views, thread) do
+    ids = Enum.map(views, & &1.worker.id)
+    query = from w in Worker, as: :worker, where: w.id in ^ids, select: w.id
+    own = query |> own_workers(scope_ids(thread)) |> Repo.all() |> MapSet.new()
+    Enum.filter(views, &(&1.worker.id in own))
+  end
 
   defp list_thread_workers(%{kind: :worker}), do: []
 
