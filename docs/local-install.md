@@ -183,6 +183,9 @@ the two packages it needs.
 
 ## Install a signed download
 
+This is for a stable release. There is none yet, so
+[get the newest build](install.md#choose-a-download) instead.
+
 Obtain the versioned installer and the release public key from a trusted
 source before downloading the archives. Check their authenticity independently.
 A key from the same unverified download cannot authenticate it. For example,
@@ -194,9 +197,7 @@ sh install-0.1.0.sh 0.1.0 "$HOME/update.pem"
 ```
 
 The script verifies the platform checksum list with OpenSSL, checks the
-exact archive name and digest, and unpacks under your account. On macOS the
-maintainer can put the generated ontic.rb in Formula/ in iautom8things/tap
-for installation with `brew install iautom8things/tap/ontic`.
+exact archive name and digest, and unpacks under your account.
 
 For offline updates, extract the matching platform-update.tar into a new
 directory and pass that directory to `ontic update`. The launcher verifies

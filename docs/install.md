@@ -6,7 +6,23 @@ whole directory together. Run the first start in a terminal so you can see the s
 
 ## Choose a download
 
-On macOS, run `brew install iautom8things/tap/ontic` when the tap is available.
+There is no stable release yet. Every commit of main that passed its tests is
+published as a build. To get the newest one, install the
+[GitHub CLI](https://cli.github.com) and run
+
+```sh
+git clone https://github.com/iautom8things/ontic
+build=$(ontic/bin/ontic-fetch --database sqlite) && "$build/bin/ontic" start
+```
+
+`ontic-fetch` checks GitHub's proof that the build came from this repository's
+main branch, and refuses it otherwise. It needs no GitHub login. The build is
+unpacked under `~/.local/lib/ontic/builds`. Keep that folder in place.
+
+SQLite builds exist for macOS and x86_64 Linux. On arm64 Linux, use
+`--database postgres` and have PostgreSQL 17 on your PATH.
+
+### A stable release, once there is one
 
 For the downloadable install.sh, first obtain the release public key and
 verify the versioned script through an independent trusted channel. Do this
