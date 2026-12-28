@@ -18,7 +18,7 @@ defmodule Ontic.Tools.Workers do
 
   import Ontic.Tools.Schema
 
-  alias Ontic.{Repo, Workers}
+  alias Ontic.{Messages, Repo, Workers}
   alias Ontic.Context.LinkedBrief
   alias Ontic.Domains.Crossing
   alias Ontic.Fleet.{AgentRpc, RemoteNotify, Scheduler, Starters}
@@ -470,32 +470,33 @@ defmodule Ontic.Tools.Workers do
     end
   end
 
-  defp remote_call(tool, ctx, peer, from, {method, path, params, _carried} = request) do
-    if tool == "workers.message" and from == :personal do
-      # Ask which key the worker requires before sending the message body.
-      case AgentRpc.request(
-             peer,
-             from,
-             method,
-             path,
-             Map.take(params, ["ticket_ref"]),
-             sender(ctx)
-           ) do
-        {:cross_domain, target} when target in [:work, :personal] ->
-          if target in peer.allowed_domains,
-            do: remote_send(ctx, peer, target, request, tool, false),
-            else: {:error, "The worker is in the #{target} domain."}
+  # That machine connects here, so the message waits for its next fetch.
+  defp remote_call("workers.message", ctx, %{enabled: false} = peer, _from, request) do
+    {_method, _path, %{"ticket_ref" => ref, "text" => text}, _carried} = request
+    Messages.send(ctx, "#{peer.name}/#{ref}", text, "messages.send")
+  end
 
-        {:error, _} = error ->
-          error
+  defp remote_call("workers.message" = tool, ctx, peer, :personal, request) do
+    {method, path, params, _carried} = request
+    asked = Map.take(params, ["ticket_ref"])
 
-        _ ->
-          {:error, "The peer did not confirm the worker's domain."}
-      end
-    else
-      remote_send(ctx, peer, from, request, tool)
+    # Ask which key the worker requires before sending the message body.
+    case AgentRpc.request(peer, :personal, method, path, asked, sender(ctx)) do
+      {:cross_domain, target} when target in [:work, :personal] ->
+        if target in peer.allowed_domains,
+          do: remote_send(ctx, peer, target, request, tool, false),
+          else: {:error, "The worker is in the #{target} domain."}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error, "The peer did not confirm the worker's domain."}
     end
   end
+
+  defp remote_call(tool, ctx, peer, from, request),
+    do: remote_send(ctx, peer, from, request, tool)
 
   # What a call means for the watch of the worker it was about.
   defp followed({:ok, _body} = answer, "workers.message", peer, params, ctx) do

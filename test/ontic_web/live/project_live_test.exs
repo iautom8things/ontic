@@ -2451,19 +2451,24 @@ defmodule OnticWeb.ProjectLiveTest do
       assert Repo.get!(Fact, authored.id).end_reason == :retracted
     end
 
-    @tag spec: "ontic.domains.req.one_domain_messages"
+    @tag spec: ["ontic.domains.req.one_domain_messages", "ontic.access.req.shared_project"]
+    @tag leak: 19
     test "the owner opens a project to the links for the other domain alone", %{conn: conn} do
-      for {domain, label} <- [
-            personal: "Write to agents on work-only links",
-            work: "Write to agents on personal-only links"
-          ] do
+      for {domain, other} <- [personal: "work", work: "personal"] do
         u = System.unique_integer([:positive])
         {:ok, project} = Projects.create(:owner, %{name: "Linked #{u}", domain: domain})
         {:ok, view, _html} = live(conn, ~p"/projects/#{project.slug}")
         render_async(view)
 
-        assert has_element?(view, "#project-autonomy", label)
-        assert has_element?(view, "#project-autonomy", "Messages only, both ways.")
+        assert has_element?(view, "#project-autonomy", "Share with #{other}-only machines")
+
+        assert has_element?(
+                 view,
+                 "#project-autonomy",
+                 "A linked machine that is only for #{other}"
+               )
+
+        assert has_element?(view, "#project-autonomy", "can be read there, also what it says")
         refute Ontic.Autonomy.linked_messages?(Repo.reload!(project))
 
         view |> element("#project-autonomy-linked_messages") |> render_click()

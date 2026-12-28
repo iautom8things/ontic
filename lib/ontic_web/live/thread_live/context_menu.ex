@@ -351,7 +351,8 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
 
       case off(peer, composer?) do
         nil ->
-          Enum.reject(threads, &opens?(reference, &1.path))
+          # A note from the page goes with a picture, which no shared thread takes.
+          Enum.reject(threads, &(opens?(reference, &1.path) or (&1.shared? and not composer?)))
 
         why ->
           words = Enum.map_join(threads, " ", & &1.label)
@@ -375,10 +376,15 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   defp quotes?(_peer), do: false
 
   defp linked(peer) do
-    for agent <- Remote.agents([peer]),
+    rows = Remote.agents([peer])
+    # A settled lead has no row.
+    leads = Remote.shared_leads([peer])
+    rows = rows ++ Enum.reject(leads, fn lead -> Enum.any?(rows, &(&1.slug == lead.slug)) end)
+
+    for agent <- rows,
         agent.lead? or agent.open,
         agent.ref == nil and not match?("worker:" <> _, agent.peer_key),
-        agent.domain == nil or agent.domain in peer.allowed_domains do
+        agent.domain == nil or agent.domain in peer.allowed_domains or agent.shared? do
       %{
         slug: "peer:" <> agent.key,
         address: "peer:#{peer.name}/#{agent.slug}",
@@ -387,6 +393,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         mark: agent.mark || :unknown,
         path: agent.path,
         domain: agent.domain,
+        shared?: agent.shared?,
         lead?: agent.lead?,
         instance: peer.name
       }
@@ -530,7 +537,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         Quote in reply
       </:item>
       <:item
-        :if={@message?}
+        :if={@message? and !Map.get(@thread, :shared?)}
         id="msg-ctx-comment"
         icon="hero-pencil-square-mini"
         on_pick={
@@ -567,7 +574,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         Send to another agent
       </:item>
       <:item
-        :if={@message? and match?(%{kind: :chat}, @thread)}
+        :if={@message? and match?(%{kind: :chat}, @thread) and !Map.get(@thread, :shared?)}
         id="msg-ctx-side"
         icon="hero-chat-bubble-left-right-mini"
         on_pick={
@@ -580,7 +587,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         Ask in side chat
       </:item>
       <:item
-        :if={@message? and match?(%{project: %{}}, @thread)}
+        :if={@message? and match?(%{project: %{}}, @thread) and !Map.get(@thread, :shared?)}
         id="msg-ctx-decision"
         icon="hero-check-circle-mini"
         on_pick={JS.push("msg_ctx_pick", value: %{do: "decision"})}
@@ -650,17 +657,25 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
           name="hero-server-stack-mini"
           class="mx-0.5 size-4 shrink-0 text-icon"
         />
-        <span class="min-w-0 flex-1 truncate">{target.label}</span>
-        <.instance_tag
-          :if={target[:instance]}
-          name={target.instance}
-          variant={:pill}
-          class="max-w-2/5 shrink-0"
-        />
-        <.lamp :if={target[:off]} kind="quiet" variant={:text} class="shrink-0" data-offline>
-          {target.off}
-        </.lamp>
-        <.domain_tag :if={target.domain} domain={target.domain} class="shrink-0" />
+        <%!-- The drawer is narrow, so there the tags take a line of their own before they cut
+        the name. --%>
+        <span class="contents desk:flex desk:min-w-0 desk:flex-1 desk:flex-wrap desk:items-center desk:gap-x-2.5 desk:gap-y-0.5 desk:py-1">
+          <span data-label class="min-w-0 flex-1 truncate desk:max-w-full desk:flex-auto">
+            {target.label}
+          </span>
+          <span class="contents desk:flex desk:max-w-full desk:items-center desk:gap-2.5">
+            <.instance_tag
+              :if={target[:instance]}
+              name={target.instance}
+              variant={:pill}
+              class="max-w-2/5 shrink-0 desk:max-w-full desk:shrink"
+            />
+            <.lamp :if={target[:off]} kind="quiet" variant={:text} class="shrink-0" data-offline>
+              {target.off}
+            </.lamp>
+            <.domain_tag :if={target.domain} domain={target.domain} class="shrink-0" />
+          </span>
+        </span>
       </button>
     </div>
     """

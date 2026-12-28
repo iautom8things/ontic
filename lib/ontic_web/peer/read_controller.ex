@@ -21,6 +21,8 @@ defmodule OnticWeb.Peer.ReadController do
       the rows Home settles (ontic.attention.remote_home_actions).
       `leads` lists the open projects of the domains the key serves, each
       with its repository and the conversation that leads it, and is never cut.
+      With `?shared=1` a machine whose link serves one domain also gets what the owner opened
+      to it, each marked `shared` (ontic.access.req.shared_project).
       `put_away` counts the settled and the snoozed threads, whose rows
       `GET /peer/v1/operator/rows` answers when asked.
     * `GET /peer/v1/events` - server-sent events: `ready` when the stream
@@ -52,7 +54,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad}
-  alias Ontic.Projects.{Lead, LeadPin, Project, Repository}
+  alias Ontic.Projects.{Lead, LeadPin, Project, Repository, Shared}
   alias Ontic.Search.Transcripts
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Workers.Worker
@@ -77,7 +79,9 @@ defmodule OnticWeb.Peer.ReadController do
       build_snapshot(
         DateTime.utc_now(),
         focus(params["domains"]),
-        key_focus(conn.assigns[:peer_domains])
+        key_focus(conn.assigns[:peer_domains]),
+        # An older Ontic would draw what is shared with buttons that are refused here.
+        params["shared"] == "1"
       )
 
     conn
@@ -125,9 +129,14 @@ defmodule OnticWeb.Peer.ReadController do
   serves no domain (`:none`), so the reading machine marks nothing missing
   from a list it never got.
   """
-  @spec build_snapshot(DateTime.t(), DomainFocus.focus(), DomainFocus.focus() | :none) ::
+  @spec build_snapshot(DateTime.t(), DomainFocus.focus(), DomainFocus.focus() | :none, boolean()) ::
           map()
-  def build_snapshot(now \\ DateTime.utc_now(), focus \\ :all, key_focus \\ :all) do
+  def build_snapshot(
+        now \\ DateTime.utc_now(),
+        focus \\ :all,
+        key_focus \\ :all,
+        shared? \\ false
+      ) do
     attention = Attention.state(now: now, fleet: false, open_threads: true)
     rows = for row <- attention.rows, local?(row), do: row
     views = Workers.list(nil, now)
@@ -140,6 +149,9 @@ defmodule OnticWeb.Peer.ReadController do
 
     # A link with one domain gets nothing that has none (`OnticWeb.Peer.Scope`).
     one = if key_focus in [:work, :personal], do: key_focus
+
+    # The projects of the other domain that the owner opened to it (ontic.access.req.shared_project).
+    opened = Shared.with_link(if shared? and focus in [:all, other(one)], do: one)
 
     workers = views |> workers_json(one) |> put_starters(views, key_focus)
     by_ref = Map.new(workers, &{&1["ref"], &1["domain"]})
@@ -170,7 +182,8 @@ defmodule OnticWeb.Peer.ReadController do
       end)
 
     shared = if one, do: agent_domains(attention.agents, lookup, by_ref)
-    agents = agents_json(attention.agents, lookup, by_ref, key_focus, shared, now)
+    theirs = opened_agents(opened, attention.agents, by_ref)
+    agents = agents_json(attention.agents, lookup, by_ref, key_focus, shared, theirs, now)
 
     # A repository of one domain can stand under a project of the other.
     domains_of = if one, do: Map.new(Repo.all(from p in Project, select: {p.slug, p.domain}))
@@ -199,14 +212,14 @@ defmodule OnticWeb.Peer.ReadController do
         |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
         |> Enum.filter(keep)
         |> Enum.map(&ScribeNote.withhold(&1, key_focus)),
-      "agents" => Enum.filter(agents, keep),
+      "agents" => Enum.filter(agents, &(&1["shared"] == true or keep.(&1))),
       # A machine Ontic cannot place learns of none, whatever it asks for.
       "put_away" =>
         PutAway.counts(
           if(key_focus == :none, do: :none, else: effective_domain_filter(focus, key_focus))
         ),
-      "leads" => key_focus |> leads_json() |> Enum.filter(keep),
-      "workers" => workers |> Enum.filter(keep) |> newest_first(),
+      "leads" => (key_focus |> leads_json() |> Enum.filter(keep)) ++ opened_leads(opened),
+      "workers" => newest_first(Enum.filter(workers, keep) ++ opened_workers(opened, workers)),
       "flows" => flows,
       "pr_watches" => pr_watches,
       "outbox_summary" => outbox_summary,
@@ -273,6 +286,100 @@ defmodule OnticWeb.Peer.ReadController do
       }
       |> Map.merge(repository_json(repositories[project.id]))
     end
+  end
+
+  defp other(:work), do: :personal
+  defp other(:personal), do: :work
+  defp other(nil), do: nil
+
+  ## What the owner opened to a link with one domain
+
+  # Its lead is named also when it has no row, as one that is settled.
+  defp opened_leads(opened) do
+    for {_id, project} <- opened.projects, project.archived_at == nil do
+      lead = Shared.lead(opened, project)
+
+      %{
+        "slug" => project.slug,
+        "name" => project.name,
+        "domain" => project.domain,
+        "shared" => true,
+        "lead" => lead && %{"slug" => lead.slug, "name" => lead.name}
+      }
+    end
+  end
+
+  # A worker with what a row shows and no button: not what it does now, nor why it stopped.
+  defp opened_workers(opened, workers) do
+    open = Shared.open(opened, :worker, Enum.map(workers, & &1["ref"]))
+
+    for %{"ref" => ref} = json <- workers, ref in open do
+      json
+      |> Map.take(~w(key domain ref ticket_id title state project harness mark at))
+      |> Map.put("shared", true)
+    end
+  end
+
+  # The project of each agent row that is opened, by the row's key.
+  defp opened_agents(%{projects: none}, _agents, _by_ref) when none == %{}, do: %{}
+
+  defp opened_agents(opened, agents, by_ref) do
+    {threads, others} = Enum.split_with(agents, &(&1.thread_id != nil))
+    {workers, chats} = Enum.split_with(others, &Map.has_key?(by_ref, &1.slug))
+
+    for {kind, rows, id} <- [
+          {:thread, threads, & &1.thread_id},
+          {:worker, workers, & &1.slug},
+          {:agent, chats, & &1.agent_id}
+        ],
+        ids = for(row <- rows, "" <> _ = one <- [id.(row)], do: one),
+        open = Shared.open(opened, kind, ids),
+        projects = projects_of(kind, open),
+        row <- rows,
+        id.(row) in open,
+        into: %{},
+        do: {row.key, opened.projects[projects[id.(row)]]}
+  end
+
+  defp projects_of(kind, ids) do
+    ids = MapSet.to_list(ids)
+
+    case kind do
+      :thread ->
+        from t in Thread, where: t.id in ^ids, select: {t.id, t.project_id}
+
+      :worker ->
+        from w in Worker, where: w.ticket_ref in ^ids, select: {w.ticket_ref, w.project_id}
+
+      :agent ->
+        from a in Agent, where: a.id in ^ids, select: {a.id, a.project_id}
+    end
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  # It names no parent and no starter that is not opened too, and no count.
+  defp opened_agent(json, agent, info, project, seen) do
+    theirs? = Tree.theirs?(info)
+
+    json
+    |> Map.take(
+      ~w(key domain slug name presence harness last_active_at mark open pinned created_at lead)
+    )
+    |> Map.merge(%{
+      "domain" => project.domain,
+      "shared" => true,
+      "project_slug" => project.slug,
+      "project_name" => project.name,
+      "parent_thread_slug" => seen[info.parent],
+      "started_by" => info.thread.started_by,
+      "owner_last_wrote_at" => info.thread.owner_last_wrote_at,
+      "unread_reply" => agent.unread? and theirs?,
+      "finished_at" => if(theirs?, do: agent[:finished_at])
+    })
+    |> Map.reject(fn {_field, value} -> value in [nil, false] end)
+    # Left out, it would read as a lead from an older Ontic.
+    |> Map.put("lead", json["lead"] == true)
   end
 
   # Neither field when another project here stands for the same repository.
@@ -366,6 +473,15 @@ defmodule OnticWeb.Peer.ReadController do
        |> Enum.take(@off_threads))
   end
 
+  # What a link with one domain does not get takes no place from what it gets, and the threads
+  # of an opened project have places of their own.
+  defp off_last(agents, nil, _key_focus, _theirs), do: off_last(agents)
+
+  defp off_last(agents, shared, key_focus, theirs) do
+    {opened, agents} = Enum.split_with(agents, &is_map_key(theirs, &1.key))
+    off_last(for(a <- agents, shared[a.key] == key_focus, do: a)) ++ off_last(opened)
+  end
+
   # Each waiting item carries what its object shows and the digest of it,
   # which a decision sent back must match (ontic.attention.remote_approvals).
   defp row_json(row, domain) do
@@ -402,17 +518,28 @@ defmodule OnticWeb.Peer.ReadController do
 
   # Each row with what `Ontic.Threads.Tree` says of it. The counts come from every row
   # and every archived child, so they hold when the list is cut.
-  defp agents_json(agents, lookup, by_ref, key_focus, shared, now) do
+  defp agents_json(agents, lookup, by_ref, key_focus, shared, theirs, now) do
     tree = Tree.read(agents, now)
 
     listed =
-      for agent <- agents |> parents_first(tree) |> off_last(),
+      for agent <- agents |> parents_first(tree) |> off_last(shared, key_focus, theirs),
           do: {agent, agent_json(agent, lookup, by_ref, key_focus, shared)}
 
     seen = Map.new(listed, fn {agent, json} -> {agent.key, {json["slug"], json["domain"]}} end)
 
-    for {agent, json} <- listed,
-        do: Map.merge(json, tree_json(agent, tree[agent.key], seen, key_focus))
+    opened =
+      for {%{key: key}, json} <- listed,
+          is_map_key(theirs, key),
+          into: %{},
+          do: {key, json["slug"]}
+
+    for {agent, json} <- listed do
+      info = tree[agent.key]
+
+      if project = theirs[agent.key],
+        do: opened_agent(json, agent, info, project, opened),
+        else: Map.merge(json, tree_json(agent, info, seen, key_focus))
+    end
   end
 
   # Where each agent row belongs for a link with one domain: by the thread's own project, the
@@ -1227,7 +1354,30 @@ defmodule OnticWeb.Peer.ReadController do
       })
     else
       # A project of a domain the key does not serve reads as one that is not here.
-      _missing_or_outside -> not_found(conn, "no project #{slug}")
+      _missing_or_outside -> opened_project(conn, slug)
+    end
+  end
+
+  defp opened_project(conn, slug) do
+    opened = conn |> Scope.one() |> Shared.with_link()
+
+    case Enum.find(Map.values(opened.projects), &(&1.slug == slug)) do
+      %{} = project ->
+        workers = project.id |> Workers.list() |> workers_json(Scope.one(conn))
+
+        json(conn, %{
+          "slug" => project.slug,
+          "name" => project.name,
+          "kind" => project.kind,
+          "domain" => project.domain,
+          "shared" => true,
+          "boards" => [],
+          "handover" => false,
+          "workers" => opened |> opened_workers(workers) |> newest_first()
+        })
+
+      nil ->
+        not_found(conn, "no project #{slug}")
     end
   end
 

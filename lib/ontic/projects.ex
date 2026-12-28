@@ -26,7 +26,7 @@ defmodule Ontic.Projects do
   import Ontic.Repo.Dialect, only: [current_change_id: 0]
 
   alias Ontic.{Agents, Autonomy, Domains, Instances, Ledger, Ontology, Pending, Repo}
-  alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Agents.{Agent, Presence, Version}
   alias Ontic.Ledger.Change
   alias Ontic.Mcpd.Sync, as: McpdSync
   alias Ontic.Ontology.{Impact, Node}
@@ -243,6 +243,10 @@ defmodule Ontic.Projects do
       {:write, changeset, held?} ->
         autonomy_changed? = Map.has_key?(changeset.changes, :autonomy)
 
+        # What a linked machine sees of the project can depend on these (Ontic.Projects.Shared).
+        told? =
+          Enum.any?([:autonomy, :lead_agent_id, :domain], &is_map_key(changeset.changes, &1))
+
         result =
           Ledger.transact(
             actor,
@@ -255,6 +259,9 @@ defmodule Ontic.Projects do
             {:ok, {:held, held}} -> {:held, held}
             other -> other
           end
+
+        if told? and match?({:ok, %Project{}}, result),
+          do: Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, :lead})
 
         case result do
           {:ok, %Project{} = updated} when autonomy_changed? ->

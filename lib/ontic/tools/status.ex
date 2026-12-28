@@ -42,7 +42,7 @@ defmodule Ontic.Tools.Status do
   alias Ontic.Ledger.Change
   alias Ontic.Ontology.{Conflict, FactSource, Node}
   alias Ontic.Pending.Item
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Project, Shared}
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Tools.{Context, Render, Visible}
@@ -489,20 +489,22 @@ defmodule Ontic.Tools.Status do
   What `status.threads` answers here for a caller on another machine
   (`GET /peer/v1/agent/threads`): the threads a `work_only` caller, or a
   personal one, sees at `now`, filtered by `args` (string keys `q`,
-  `status`, `project`, `agent`, `limit`) as the tool filters them.
+  `status`, `project`, `agent`, `limit`) as the tool filters them. `link` is the one domain
+  that the link to that machine serves, if it serves one. Then the threads and workers of the
+  projects that the owner opened to it are there too (`Ontic.Projects.Shared`).
   """
   @spec list_threads(map(), DateTime.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def list_threads(args, %DateTime{} = now, opts) do
     scope = if opts[:work_only], do: {:agent, :work}, else: {:agent, :personal}
-    threads(args, %{owner(now) | scope: scope})
+    threads(args, %{owner(now) | scope: scope}, Shared.with_link(opts[:link]))
   end
 
-  defp threads(args, ctx) do
-    with {:ok, filter} <- filter(args, ctx, @thread_statuses, @threads_default) do
+  defp threads(args, ctx, shared \\ Shared.with_link(nil)) do
+    with {:ok, filter} <- filter(args, ctx, @thread_statuses, @threads_default, shared) do
+      {hidden, seen} = ctx |> thread_rows() |> Enum.split_with(&hidden?(&1, ctx))
+
       rows =
-        ctx
-        |> thread_rows()
-        |> Enum.reject(&hidden?(&1, ctx))
+        (seen ++ opened(hidden, shared))
         |> Enum.filter(&thread_wanted?(&1, filter))
         |> Enum.sort_by(
           &{rank(&1.status), -DateTime.to_unix(&1.last_active_at, :microsecond), &1.to}
@@ -529,7 +531,7 @@ defmodule Ontic.Tools.Status do
       end
 
     status_ok? and (filter.project == nil or row.project_id == filter.project.id) and
-      (filter.agent == nil or row.agent_id == filter.agent.id) and
+      (filter.agent == nil or row[:agent_id] == filter.agent.id) and
       matches?({nil, row}, filter.q)
   end
 
@@ -672,6 +674,22 @@ defmodule Ontic.Tools.Status do
     do:
       Context.work?(ctx) and row.domain == :personal and
         row.project_id not in List.wrap(ctx.shared_project_id)
+
+  # What is left of a row is what it is filtered by, so no filter tells of the rest.
+  @opened [:to, :kind, :title, :project, :project_id, :status, :settled, :last_active_at]
+  @opened_chat [:lead, :agent, :agent_slug, :agent_id, :thread_id, :session_id, :description]
+
+  defp opened(hidden, shared) do
+    Enum.flat_map([agent: :chat, thread: :project_thread, worker: :worker], fn {is, kind} ->
+      rows = for %{kind: ^kind} = row <- hidden, do: row
+      open = Shared.open(shared, is, Enum.map(rows, &key/1))
+      keys = if is == :worker, do: @opened, else: @opened ++ @opened_chat
+      for row <- rows, key(row) in open, do: Map.take(row, keys)
+    end)
+  end
+
+  defp key(%{kind: :chat, agent_id: id}), do: id
+  defp key(%{to: to}), do: to
 
   # Each chat agent with the project its row names (its own, else the one
   # it leads) and its domain: its project's, else its led project's, else
@@ -931,14 +949,16 @@ defmodule Ontic.Tools.Status do
   # (one of `statuses`, the first by default for sessions, active for
   # threads), `project` and `agent` the caller can see, and `limit` within
   # 1..50.
-  defp filter(args, ctx, statuses, default_limit) do
+  defp filter(args, ctx, statuses, default_limit, shared \\ Shared.with_link(nil)) do
     default = if statuses == @thread_statuses, do: "active", else: hd(statuses)
     status = optional(args, "status") || default
     q = optional(args, "q")
 
     with :ok <- one_of(status, statuses),
-         {:ok, project} <- scoped(args, "project", &project(&1, ctx), "project"),
-         {:ok, agent} <- scoped(args, "agent", &visible_agent(&1, ctx), "agent") do
+         {:ok, project} <-
+           scoped(args, "project", &(project(&1, ctx) || opened_project(&1, shared)), "project"),
+         {:ok, agent} <-
+           scoped(args, "agent", &(visible_agent(&1, ctx) || opened_agent(&1, shared)), "agent") do
       {:ok,
        %{
          q: q && String.downcase(q),
@@ -964,6 +984,14 @@ defmodule Ontic.Tools.Status do
       value ->
         if found = find.(value), do: {:ok, found}, else: {:error, "Unknown #{noun} #{value}."}
     end
+  end
+
+  defp opened_project(key, %{projects: opened}),
+    do: opened[key] || Enum.find(Map.values(opened), &(&1.slug == key))
+
+  defp opened_agent(key, shared) do
+    with %Agent{} = agent <- Agents.get(key),
+         do: if(Shared.open?(shared, :agent, agent.id), do: agent)
   end
 
   # An agent the caller may see: a work caller gets the same answer for a

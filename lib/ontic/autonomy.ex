@@ -163,7 +163,7 @@ defmodule Ontic.Autonomy do
 
   @doc "The name of that switch, for a project that a link for `only` keeps out."
   @spec link_label(:work | :personal) :: String.t()
-  def link_label(only), do: "Write to agents on #{only}-only links"
+  def link_label(only), do: "Share with #{only}-only machines"
 
   @doc """
   Resolves the effective autonomy for a live or persisted session struct (or

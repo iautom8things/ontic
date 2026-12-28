@@ -27,7 +27,7 @@ defmodule OnticWeb.Peer.Scope do
 
   alias Ontic.{Agents, Attachments, Attention, Domains, Holds, Pending, Repo, Threads, Workers}
   alias Ontic.Attention.Row
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Project, Shared}
   alias Ontic.PrWatcher.Watch
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Tickets, Worker}
@@ -109,6 +109,13 @@ defmodule OnticWeb.Peer.Scope do
     {BackfillController, :fetch} => :repository
   }
 
+  # What the owner does with a thread of a project they opened to such a link
+  # (ontic.access.req.shared_project): reads it, follows it, writes and takes it back. An act is
+  # named by itself, since one route carries them all.
+  @opened for action <- ~w(thread thread_stream thread_send thread_cancel thread_stop)a,
+              do: {OperatorController, action}
+  @opened_acts ~w(read send_now take_back find)
+
   @type domain :: :work | :personal
 
   @doc "The rule of a route, or nil for one that nobody wrote down."
@@ -140,29 +147,43 @@ defmodule OnticWeb.Peer.Scope do
   end
 
   defp pass(conn, domain) do
-    rule =
-      case Phoenix.Router.route_info(
-             conn.private.phoenix_router,
-             conn.method,
-             conn.request_path,
-             conn.host
-           ) do
-        %{plug: controller, plug_opts: action} -> rule(controller, action)
-        :error -> nil
-      end
+    rule = with {controller, action} <- route(conn), do: rule(controller, action)
 
     case check(rule, conn.params, domain, conn) do
       :ok -> conn
+      :opened -> assign(conn, :opened, true)
       {:ok, board} -> assign(conn, :ticket_board, board)
       {status, words} -> refuse(conn, status, words)
       false -> refuse(conn, 403, @outside)
     end
   end
 
+  defp route(conn) do
+    case Phoenix.Router.route_info(
+           conn.private.phoenix_router,
+           conn.method,
+           conn.request_path,
+           conn.host
+         ) do
+      %{plug: controller, plug_opts: action} -> {controller, action}
+      :error -> nil
+    end
+  end
+
   defp check(rule, _params, _domain, _conn) when rule in [:open, :narrowed], do: :ok
 
-  defp check(:thread, %{"slug" => slug}, domain, _conn),
-    do: slug |> Thread.load() |> thread_domain() |> only(domain)
+  # A thread of an opened project passes for what `@opened` names. Its page is there, so what
+  # stays closed says where to do it.
+  defp check(:thread, %{"slug" => slug} = params, domain, conn) do
+    thread = Thread.load(slug)
+
+    cond do
+      thread_domain(thread) == domain -> :ok
+      not opened?(thread, domain) -> false
+      opens?(conn, params) -> :opened
+      true -> {403, "Do that on #{Ontic.Instances.name()}."}
+    end
+  end
 
   defp check(:worker, %{"ticket_ref" => ref}, domain, _conn) when is_binary(ref),
     do: ref |> Workers.get() |> worker_domain() |> only(domain)
@@ -218,6 +239,13 @@ defmodule OnticWeb.Peer.Scope do
   # No rule, `:never`, or a request that names nothing.
   defp check(_rule, _params, _domain, _conn), do: false
 
+  defp opens?(conn, params) do
+    case route(conn) do
+      {OperatorController, :thread_act} -> params["act"] in @opened_acts
+      route -> route in @opened
+    end
+  end
+
   defp only(domain, domain), do: :ok
   defp only(_other_or_none, _domain), do: false
 
@@ -240,6 +268,23 @@ defmodule OnticWeb.Peer.Scope do
 
   def thread_domain(%Thread{kind: :helper, slug: id}), do: id |> session() |> session_domain()
   def thread_domain(%Thread{agent: agent}), do: agent_domain(agent)
+
+  @doc """
+  Whether a link for `only` may see `thread`, which is of the other domain: a chat, a thread or a
+  worker of a project the owner opened (`Ontic.Projects.Shared`). A helper's stays here.
+  """
+  @spec opened?(Thread.t() | nil, domain()) :: boolean()
+  def opened?(thread, only) do
+    {kind, id} =
+      case thread do
+        %Thread{record: %Threads.Thread{id: id}} -> {:thread, id}
+        %Thread{kind: :worker, ref: ref} -> {:worker, ref}
+        %Thread{kind: :chat, agent: %{id: id}} -> {:agent, id}
+        _helper_or_none -> {:thread, nil}
+      end
+
+    only |> Shared.with_link() |> Shared.open?(kind, id)
+  end
 
   @doc "The domain of a session, a helper's from the one that asked for it."
   @spec session_domain(Session.t() | nil) :: domain() | nil

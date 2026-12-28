@@ -366,7 +366,8 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
       "take" => true,
       "title" => "A title",
       "brief" => "A brief",
-      "step" => "confirm"
+      "step" => "confirm",
+      "shared" => "1"
     }
 
     # A search, a recipient by another name, and a brief in place of a ticket.

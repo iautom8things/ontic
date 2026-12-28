@@ -11,7 +11,7 @@ defmodule OnticWeb.ThreadLive.Kept do
   can be cancelled, which returns the text.
 
   A message the thread refuses stays kept with the reason on its bubble, and
-  is tried again.
+  is tried again, unless its machine closed the thread to this one.
   """
   use Oban.Worker,
     queue: :delivery,
@@ -128,6 +128,7 @@ defmodule OnticWeb.ThreadLive.Kept do
       else
         {:error, reason} when reason in [:offline, :timeout, :updating] -> away(place, job)
         {:error, {:refused, words}} -> refused(place, job, words)
+        {:error, {:closed, words}} -> closed(place, job, words)
         {:error, _reason} -> refused(place, job, "#{instance} did not take it.")
       end
     end
@@ -199,6 +200,12 @@ defmodule OnticWeb.ThreadLive.Kept do
   defp refused(place, job, words) do
     note(place, job, "refused", words)
     {:snooze, @refused}
+  end
+
+  # That machine does not let this one write there, so no later try is taken either.
+  defp closed(place, job, words) do
+    note(place, job, "refused", words)
+    {:cancel, words}
   end
 
   defp note(place, %{id: id, args: args} = job, key, value) do

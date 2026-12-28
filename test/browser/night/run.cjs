@@ -1187,8 +1187,100 @@ const checks = [
     const why = page.locator("#entries").getByText("No agent or session goes by nobody.")
     await until(() => why.count(), "The sender does not hear that its message reached nobody", 30000)
     await page.screenshot({path: path.join(proof, "messages-across.png")})
+  }},
+  // It narrows the link for good, so nothing comes after it.
+  {name: "one personal project is shared over a link for work", async run({page, ask, other, open, go, there}) {
+    const picture = async name => {
+      for (const [size, width, height] of [["desk", 1440, 900], ["phone", 390, 844]]) {
+        await page.setViewportSize({width, height})
+        await wait(400)
+        await page.screenshot({path: path.join(proof, "shared-" + name + "-" + size + ".png")})
+      }
+      await page.setViewportSize({width: 1440, height: 900})
+    }
+    const hidden = async where => must(!/quillfeather/i.test(await page.content()), "The closed project shows on " + where)
+    const {lead} = await other({private: true})
+    await other({link: ["work"]})
+    await ask({link: ["work"], host: true})
+    await go("/projects")
+    await wait(4000)
+    must(!/larkspur/i.test(await page.content()), "The project shows before it is shared")
+
+    await other({share: true})
+    const row = page.locator("#peer-project-row-buildbox--larkspur")
+    await row.waitFor({timeout: 20000})
+    await hidden("Projects")
+    await picture("projects")
+    await page.setViewportSize({width: 390, height: 844})
+    await go("/threads")
+    await page.locator("[data-thread-row]", {hasText: "Larkspur lead"}).first().scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, "shared-sidebar-phone.png")})
+    await page.setViewportSize({width: 1440, height: 900})
+    await go("/instances/buildbox/projects/larkspur")
+    await page.locator("#remote-open-lead", {hasText: "Larkspur lead"}).waitFor()
+    await hidden("the project's page")
+    await picture("project")
+
+    await open("Fix duplicate invoice emails")
+    await page.locator("[data-entry]", {hasText: "matches the bank file"}).last().locator("p").first().click({button: "right"})
+    await page.click("#msg-ctx-forward")
+    const target = page.locator("[id^=forward-target-peer-buildbox]", {hasText: "Larkspur lead"})
+    await target.waitFor()
+    await hidden("Send to another agent")
+    await page.locator("#forward-message-form input").first().fill("larkspur")
+    await target.waitFor()
+    const cut = await page.locator("[id^=forward-target-] [data-label]").evaluateAll(names =>
+      names.filter(name => name.scrollWidth > name.clientWidth).map(name => name.innerText))
+    must(!cut.length, "Send to another agent cuts " + cut.join(" and "))
+    await picture("send-to")
+    await page.locator("#forward-message-form input").first().fill("")
+    await page.locator("#forward-target-chief-of-staff").waitFor()
+    await page.screenshot({path: path.join(proof, "shared-send-to-all.png")})
+    await target.click()
+    await page.locator("#forward-message-form").getByRole("button", {name: /^Open/}).click()
+    await page.waitForURL(url => url.pathname.endsWith("/instances/buildbox/chat/" + lead))
+    await page.locator("#composer-chips [data-chip=quote]").waitFor()
+    await page.locator("#composer-input").fill("Does this change your plan?")
+    await wait(800)
+    await picture("thread")
+    await page.click("#composer-send")
+    await page.locator("#entries").getByText("Does this change your plan?").waitFor()
+    await page.locator("#entries").getByText("The lock wait went from").last().waitFor({timeout: 20000})
+    must(await page.locator("#thread-rename, #inspector-toggle, #composer-add-image").count() === 0,
+      "The page draws a control that the other machine refuses")
+    await hidden("the lead's thread")
+    await picture("answer")
+
+    // Agents write to each other over the same link.
+    const title = "Checkout on narrow screens"
+    const send = {to: "buildbox/" + lead, text: "Reply with: The beds are planned."}
+    const url = page.url()
+    await open(title, {bare: true})
+    await ask({say: title, text: "!ontic messages_send " + JSON.stringify(send)})
+    await page.locator("[data-sender=peer]", {hasText: "The beds are planned."}).waitFor({timeout: 30000})
+
+    await page.goto(url)
+    await page.locator("#composer-input").waitFor()
+    await other({share: false})
+    await page.locator("#remote-closed").waitFor({timeout: 20000})
+    must(await page.locator("#composer").count() === 0, "A closed thread still takes a message")
+    await go("/projects")
+    await until(async () => !/larkspur/i.test(await page.content()), "The closed project stays on Projects", 10000)
+
+    await signIn(page, there)
+    await page.goto(there + "/projects/larkspur")
+    await page.locator("#project-autonomy-linked_messages").click()
+    await page.locator("#project-autonomy-linked_messages[aria-checked=true]").scrollIntoViewIfNeeded()
+    await picture("switch")
   }}
 ]
+
+async function signIn(page, base) {
+  await page.goto(base + "/login")
+  await page.locator(".phx-connected #login-password").fill("correct horse battery staple")
+  await page.click("#login-submit")
+  await page.waitForURL(base + "/")
+}
 
 async function main() {
   fs.mkdirSync(proof, {recursive: true})
@@ -1210,10 +1302,7 @@ async function main() {
     await line.plug()
     browser = await chromium.launch({executablePath: process.env.NIGHT_BROWSER || undefined})
     const first = await browser.newPage()
-    await first.goto(base + "/login")
-    await first.locator(".phx-connected #login-password").fill("correct horse battery staple")
-    await first.click("#login-submit")
-    await first.waitForURL(base + "/")
+    await signIn(first, base)
     const storageState = await first.context().storageState()
     await first.context().close()
 
@@ -1229,7 +1318,7 @@ async function main() {
       const at = Date.now()
       let error, note
       try {
-        note = await check.run({page, line, ask: laptop.ask, other: buildbox.ask, ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
+        note = await check.run({page, line, there: "http://localhost:" + ports.buildbox.web, ask: laptop.ask, other: buildbox.ask, ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
       } catch (e) {
         error = e.message.split("\n")[0]
         await page.screenshot({path: path.join(proof, check.name.replace(/\W+/g, "-") + ".png")}).catch(() => {})

@@ -16,7 +16,7 @@ defmodule Ontic.Messages.OneDomainTest do
   alias Ontic.Tools.Context
   alias Ontic.Tools.Workers, as: WorkerTools
 
-  @switch "Write to agents on work-only links"
+  @switch "Share with work-only machines"
 
   setup do
     FleetStub.use_stub!()
@@ -119,7 +119,7 @@ defmodule Ontic.Messages.OneDomainTest do
         assert why =~
                  "The link to annex is for work only, and this is not work, so the message stays here."
 
-        assert why =~ "in the card Autonomy, the switch \"#{@switch}\"."
+        assert why =~ "the switch \"#{@switch}\" on the project's page, in the card Autonomy."
         refute why =~ "personal"
         assert outbox(sender) == []
       end
@@ -153,7 +153,7 @@ defmodule Ontic.Messages.OneDomainTest do
       link!(["personal"])
       assert {:error, why} = write(caller(s.pm), "annex/env-pm")
       assert why =~ "The link to annex is for personal only, and this is not personal"
-      assert why =~ "Write to agents on personal-only links"
+      assert why =~ "Share with personal-only machines"
     end
 
     test "does not leave when the owner narrows the link while it waits", %{agent: pm} do
@@ -250,7 +250,7 @@ defmodule Ontic.Messages.OneDomainTest do
       ended = worker!(s.pm, project, :ended)
 
       for to <- [ended.id, ended.ticket_ref] do
-        said = "#{to} has no worker."
+        said = "#{to} is not running, and a message over this link does not start it."
         assert {:error, ^said} = from_annex(to)
       end
 

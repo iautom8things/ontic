@@ -216,6 +216,10 @@ defmodule Ontic.Fleet.Store do
     :ok
   end
 
+  @doc "Drops the page of the peer `name`'s thread `slug`, which that machine no longer shows here."
+  @spec drop_page(String.t(), String.t()) :: true
+  def drop_page(name, slug), do: :ets.delete(@pages, {scope(), {name, slug}})
+
   @doc """
   Remembers `value` under the idempotency `key` for 10 minutes, so a
   repeated request answers what the first one did.

@@ -70,7 +70,7 @@ defmodule Ontic.Workers do
   alias Ontic.Ontology.TruthRevision
   alias Ontic.Pending
   alias Ontic.Pending.Item
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Project, Shared}
   alias Ontic.Repos.Catalog
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
   alias Ontic.Sessions.{Session, Turn}
@@ -3332,6 +3332,34 @@ defmodule Ontic.Workers do
     |> views(now)
     |> Enum.map(&answer/1)
     |> with_work(opts[:git] != false && ticket_ref)
+  end
+
+  @doc """
+  The workers that a machine whose link serves `only` sees of the other domain, since the
+  owner opened their projects to it: newest first, or `ticket_ref`'s alone. Each says what it
+  works on and its state, and nothing of how it runs.
+  """
+  @spec opened(String.t() | nil, :work | :personal | nil, DateTime.t()) :: [map()]
+  def opened(ticket_ref, only, now) do
+    shared = Shared.with_link(only)
+    newest = [desc: dynamic([w], w.inserted_at), desc: dynamic([w], w.ticket_ref)]
+    one = if ticket_ref, do: dynamic([w], w.ticket_ref == ^ticket_ref), else: true
+
+    workers =
+      Repo.all(
+        from w in Worker,
+          where: w.project_id in ^Map.keys(shared.projects),
+          where: ^one,
+          order_by: ^newest,
+          limit: @status_cap
+      )
+
+    open = Shared.open(shared, :worker, Enum.map(workers, & &1.ticket_ref))
+
+    workers
+    |> Enum.filter(&(&1.ticket_ref in open))
+    |> views(now)
+    |> Enum.map(&(&1 |> answer() |> Map.take([:ticket, :title, :project, :state])))
   end
 
   # One worker's answer says what of it another machine can get (ontic.workers.pushed_work).

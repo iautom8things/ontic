@@ -637,15 +637,17 @@ defmodule Ontic.Messages do
         fn ->
           case received(instance, sid, message_id, domain) do
             nil ->
+              files? = message[:files] not in [nil, []]
+
               land = fn ->
                 Files.land(instance, message_id, message[:files], {domain, sid})
               end
 
               answer =
                 Relay.pass_on(sender, domain, to, text, message_id, land) ||
-                  receive_new(from, domain, to, text, message_id, land)
+                  receive_new(from, domain, to, text, message_id, land, files?)
 
-              if match?({:ok, _taken}, answer), do: Files.landed(instance, message_id)
+              if done?(answer), do: Files.landed(instance, message_id)
               answer
 
             answer ->
@@ -658,15 +660,20 @@ defmodule Ontic.Messages do
     end
   end
 
+  # A refused message does not come again under its id, unless it goes to the other domain.
+  defp done?({:ok, _taken}), do: true
+  defp done?({:error, why}), do: is_binary(why)
+  defp done?({:cross_domain, _domain, _name}), do: false
+
   defp text_or_nil(text), do: if(is_binary(text) and text != "", do: text)
 
-  defp receive_new(from, domain, to, text, message_id, land) do
+  defp receive_new(from, domain, to, text, message_id, land, files?) do
     actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
     caller = %{actor: actor, scope: Bw.scope(actor), to: to}
 
     may_reach = &may_reach(from.instance, domain, to, &1)
 
-    with {:ok, requested} <- resolve(to) do
+    with {:ok, requested} <- resolve_for(from.instance, domain, to, files?) do
       case moved(requested, to) do
         nil ->
           with {:ok, files} <- land.(),
@@ -689,6 +696,42 @@ defmodule Ontic.Messages do
       end
     end
   end
+
+  # A link with one domain hears the same of nobody and of a closed one, and it hears it before
+  # a file lands. An agent it does not see takes no name from one that it does.
+  defp resolve_for(instance, domain, to, files?) do
+    case {Outbox.pull_policy(instance), resolve(to)} do
+      {{:configured, [_only]} = policy, {:ok, requested}} ->
+        target = at_last(requested)
+
+        with :ok <- in_reach(policy, domain, to, target),
+             :ok <- takes_files(files? and reach(target, domain) == :opened, to),
+             do: {:ok, requested}
+
+      {{:configured, [_only]}, {:error, _several}} ->
+        seen =
+          for agent <- named(to),
+              {:ok, target} <- [agent_session(agent)],
+              reach(at_last(target), domain) != :closed,
+              do: agent
+
+        agent_session(one_of(seen, to))
+
+      {_both_or_unlisted, resolved} ->
+        resolved
+    end
+  end
+
+  defp at_last(requested), do: requested |> waiting() |> effective_target()
+
+  defp takes_files(false, _to), do: :ok
+
+  defp takes_files(true, to),
+    do: {:error, "#{to} takes no files over this link. Send text only."}
+
+  defp reach(target, domain), do: OneDomain.reach(target, target_domain(target), domain)
+
+  defp nobody(to), do: "No agent or session goes by #{to}."
 
   # The sender's machine tries again by itself.
   defp follow({:moving, _machine}, _requested, _from, _text, _id), do: {:error, :moving}
@@ -802,10 +845,10 @@ defmodule Ontic.Messages do
 
   # A link with one domain says nothing of the other one, not even that somebody is there.
   defp in_reach({:configured, [domain]}, domain, to, target) do
-    case OneDomain.reach(target, target_domain(target), domain) do
+    case reach(target, domain) do
       :own -> :ok
       :opened -> if ended_worker?(target), do: not_started(to), else: :ok
-      :closed -> {:error, "No agent or session goes by #{to}."}
+      :closed -> {:error, nobody(to)}
     end
   end
 
@@ -1118,22 +1161,23 @@ defmodule Ontic.Messages do
   defp waiting(target), do: target
 
   defp by_name(to, titles) do
-    name = String.downcase(to)
-
-    case Enum.filter(Agents.list(), &(String.downcase(&1.name) == name)) do
-      [agent] ->
-        agent
-
-      [] when titles == nil ->
-        {:error, "No agent or session goes by #{to}."}
-
-      [] ->
-        by_title(to, titles)
-
-      agents ->
-        names = Enum.map_join(agents, ", ", & &1.name)
-        {:error, "Several agents go by #{to}: #{names}. Name one by its slug."}
+    case named(to) do
+      [] when titles != nil -> by_title(to, titles)
+      agents -> one_of(agents, to)
     end
+  end
+
+  defp named(to) do
+    name = String.downcase(to)
+    Enum.filter(Agents.list(), &(String.downcase(&1.name) == name))
+  end
+
+  defp one_of([], to), do: {:error, nobody(to)}
+  defp one_of([agent], _to), do: agent
+
+  defp one_of(agents, to) do
+    names = Enum.map_join(agents, ", ", & &1.name)
+    {:error, "Several agents go by #{to}: #{names}. Name one by its slug."}
   end
 
   # An open thread whose stored title is `to`, in any case, among those the

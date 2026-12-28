@@ -543,7 +543,8 @@ defmodule Ontic.Fleet.Peer do
   @doc false
   # One snapshot read: the decoded map, or why it failed.
   def get_snapshot(req) do
-    case Req.get(req, url: "/peer/v1/snapshot") do
+    # This Ontic knows a row of a project shared with it (ontic.access.req.shared_project).
+    case Req.get(req, url: "/peer/v1/snapshot", params: [shared: 1]) do
       {:ok, %Req.Response{status: 200, body: body}} when byte_size(body) > @snapshot_max ->
         {:error, :degraded,
          "Its snapshot is #{div(byte_size(body), 1024)} KiB, over the #{div(@snapshot_max, 1024)} KiB Ontic reads."}
