@@ -17,8 +17,6 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # A build that cannot be published must not turn the tests red.
-    continue-on-error: true
     permissions:
       attestations: write
       contents: write
@@ -56,7 +54,13 @@ jobs:
       - name: Publish
         env:
           PROOF: ${{ steps.attest.outputs.bundle-path }}
+        # A failed platform leaves the others in the release. Running it again turns main green, and the
+        # next build has every platform.
         run: |
+          if gh release view "v$VERSION$SUFFIX" --json isDraft --jq .isDraft | grep -qx false; then
+            echo "::notice::$VERSION is out already, and a published release takes no file"
+            exit 0
+          fi
           cp "$PROOF" builds/proof.jsonl
           gh release create "v$VERSION$SUFFIX" --prerelease --target "$GITHUB_SHA" --title "$VERSION${ONLY:+ for $ONLY}" \
             --notes "Built from $GITHUB_SHA after its tests passed. bin/ontic-fetch checks the proof." builds/*

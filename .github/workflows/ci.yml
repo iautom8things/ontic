@@ -201,6 +201,7 @@ jobs:
 
   # Every push to main is also built for the machines that follow it, beside the
   # tests. The Intel Mac is too slow to wait for and has nightly-intel.yml.
+  # A platform that fails turns main red, and the others are published all the same.
   nightly:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
     permissions: {}
@@ -221,7 +222,10 @@ jobs:
       line: "0.2"
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !github.event.repository.private && needs.build.result == 'success' &&
+      needs.test.result == 'success' && needs.sqlite.result == 'success'
     needs: [build, test, sqlite, nightly]
     permissions:
       attestations: write
