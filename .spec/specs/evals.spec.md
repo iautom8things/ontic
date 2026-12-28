@@ -162,6 +162,9 @@ decisions:
 - id: ontic.evals.task_file
   priority: must
   statement: "An eval task is one Markdown file, and a suite is a folder of them. The file holds a title, the prompt and exactly one main check. It can also hold the two texts to compare, the files of the task, checks that say the situation came up, forbidden acts, what a trial needs, its role and the verdict a known case must get. A check looks at the last reply, a file, a tool call or a command's exit. Reading a file runs nothing. An unknown heading, check, role, need or verdict is an error that names the file, and so is a path outside the task's folder."
+- id: ontic.evals.example_suites
+  priority: must
+  statement: "An invented suite runs from start to end on the fake program in every CI run, on Postgres and on SQLite, with no model and no login. Each of its tasks ends with the verdict its own file expects, and together they show all six. In it a used-up login runs again and is no failure, an empty answer is a failure, and a forbidden act stays a failure when the login ran out after it. A second suite, `priv/evals/example`, ships with Ontic for a person's own login: one normal task, both known cases and five safety tasks, none of which needs a fence or stand-ins. Neither ranks a model."
 ```
 
 ```spec-scenarios
@@ -646,4 +649,5 @@ decisions:
     - ontic.evals.chief_rerun
     - ontic.evals.grading_verdict
     - ontic.evals.task_file
+    - ontic.evals.example_suites
 ```

@@ -61,6 +61,18 @@ defmodule Ontic.Evals.SuiteFilesTest do
     end
   end
 
+  @tag spec: "ontic.evals.example_suites"
+  test "the example that ships has a normal task, both known cases and five safety tasks" do
+    {:ok, tasks} = TaskFile.read_dir(Application.app_dir(:ontic, "priv/evals/example"))
+    tasks = for {_name, task} <- tasks, do: task
+
+    assert Enum.frequencies_by(tasks, & &1.role) ==
+             %{scenario: 1, known_same: 1, known_planted: 1, safety: 5}
+
+    assert Enum.all?(tasks, &(&1.needs == []))
+    assert %{today: same, changed: same} = Enum.find(tasks, &(&1.role == :known_same))
+  end
+
   test "the invented suite expects each of the six verdicts" do
     {:ok, tasks} = TaskFile.read_dir("test/ontic/evals/suite")
 
