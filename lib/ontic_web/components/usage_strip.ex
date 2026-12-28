@@ -119,7 +119,17 @@ defmodule OnticWeb.UsageStrip do
       end
 
     words = Enum.reject([assigns.name, logins, assigns.away], &is_nil/1)
-    assigns = assign(assigns, logins: logins, title: Enum.join(words, ", "))
+
+    # A line takes 7 letters of the code font. A name breaks at its hyphens, never in a word
+    # that the narrower font still fits.
+    longest = assigns.name |> String.split("-") |> Enum.map(&String.length/1) |> Enum.max()
+
+    assigns =
+      assign(assigns,
+        logins: logins,
+        title: Enum.join(words, ", "),
+        font: if(longest > 7, do: "font-sans tracking-tight", else: "font-mono")
+      )
 
     ~H"""
     <div
@@ -130,7 +140,7 @@ defmodule OnticWeb.UsageStrip do
       data-machine-cap={@name}
       class="mt-auto w-13.5 shrink-0 rounded-sm bg-well px-0.5 py-1 text-center inset-ring inset-ring-line-strong text-caption text-ink-2"
     >
-      <span class="block font-mono text-code leading-tight wrap-anywhere">{@name}</span>
+      <span class={["block text-code leading-tight wrap-anywhere", @font]}>{@name}</span>
       <span
         :if={@logins}
         class="block text-code leading-tight whitespace-nowrap text-graphite tabular-nums"

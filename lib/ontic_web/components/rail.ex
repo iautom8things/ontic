@@ -864,7 +864,7 @@ defmodule OnticWeb.Rail do
         local_build: local_build,
         peers: Enum.map(peers, &peer_state(&1, local_build)),
         peer_agents: put_started(Remote.agents(peers)),
-        peer_projects: Remote.projects(peers)
+        peer_projects: peer_projects(peers)
       )
     else
       assign(socket,
@@ -874,6 +874,13 @@ defmodule OnticWeb.Rail do
         peer_projects: []
       )
     end
+  end
+
+  # Each with `here?`: whether its page leads to the page of the same slug on this machine.
+  defp peer_projects(peers) do
+    projects = Remote.projects(peers)
+    here = projects |> Enum.map(&{&1.instance, &1.slug}) |> OnticWeb.ProjectLive.Linked.here()
+    for p <- projects, do: Map.put(p, :here?, here[{p.instance, p.slug}] == p.slug)
   end
 
   @doc """
@@ -1042,8 +1049,20 @@ defmodule OnticWeb.Rail do
         if place.key == :projects, do: Map.put(place, :peer_keys, peer_keys), else: place
       end)
 
+    # A project whose page leads to the one here has one row, while this machine lists it.
+    listed =
+      for %{key: :projects, children: children} <- places,
+          child <- children,
+          into: MapSet.new() do
+        {child[:domain], child.key}
+      end
+
+    {twins, peer_projects} =
+      Enum.split_with(peer_projects, &(&1.here? and {&1.domain, &1.slug} in listed))
+
     assigns =
       assign(assigns,
+        twins: Map.new(twins, &{{:projects, "peer:" <> &1.key}, {&1.domain, &1.slug}}),
         list: list,
         home: home_row(assigns.waiting),
         machines: machines,
@@ -1459,7 +1478,10 @@ defmodule OnticWeb.Rail do
             path={child.path}
             project={{child[:domain], child.key}}
             label={child.label}
-            current={@nav_active == {:projects, child.key}}
+            current={
+              @nav_active == {:projects, child.key} or
+                @twins[@nav_active] == {child[:domain], child.key}
+            }
             filter={@project}
             filterable={@filterable}
             target={@myself}
@@ -2871,7 +2893,7 @@ defmodule OnticWeb.Rail do
     %{
       key: key,
       pins: pins(pins, all, needs?, open, opts[:pins?] == true),
-      needs: needs_section(shown["needs-you"], Enum.filter(away, needs?), open),
+      needs: needs_section(shown["needs-you"], away, open),
       days: sorted_times(days),
       more: more,
       aside: aside,
@@ -3108,10 +3130,10 @@ defmodule OnticWeb.Rail do
       Enum.any?(row.branch.shown, &(not RailTree.mark?(&1)))
   end
 
-  # Under a picked machine a question on another one still counts.
+  # Under a picked machine what waits or is stuck on another one still counts, a reply does not.
   defp needs_section(entries, away, open) do
     elsewhere =
-      for(row <- away, row.slug != open, do: machine(row))
+      for(%{section: "needs-you"} = row <- away, row.slug != open, do: machine(row))
       |> Enum.frequencies()
       |> Enum.sort()
 

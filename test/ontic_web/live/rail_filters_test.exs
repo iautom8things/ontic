@@ -341,6 +341,37 @@ defmodule OnticWeb.RailFiltersTest do
       refute has_element?(view, "#rail-project-filter")
     end
 
+    @tag spec: ["ontic.web.shell.req.machine_tag", "ontic.web.shell.req.project_filter"]
+    test "a project on this machine and a linked one has one row, under its name here",
+         %{conn: conn, cedar: cedar} do
+      FleetStub.use_stub!()
+      both = %{"slug" => cedar.slug, "domain" => "work"}
+
+      snapshot = %{
+        "waiting" => [],
+        "workers" => [],
+        "agents" => [],
+        "projects" => [both, %{both | "slug" => "larch"}],
+        "leads" => [Map.put(both, "no_repo", true)]
+      }
+
+      FleetStub.online!("annex", snapshot)
+      here = "#nav-projects-" <> cedar.slug
+      view = page(conn, "/projects")
+      assert has_element?(view, here, cedar.project.name)
+      assert has_element?(view, "#peer-project-annex--larch")
+
+      refute has_element?(view, "#peer-project-annex--" <> cedar.slug)
+
+      # With another repository there it is another project, which has a page of its own.
+      other = Map.put(both, "repo", "acme/cedar")
+      there = %{status: :online, snapshot: %{snapshot | "leads" => [other]}}
+      FleetStub.peer!("depot", there)
+      view = page(conn, "/projects")
+      assert has_element?(view, "#peer-project-depot--" <> cedar.slug)
+      refute has_element?(view, "#peer-project-annex--" <> cedar.slug)
+    end
+
     @tag spec: ["ontic.web.shell.req.project_filter", "ontic.web.shell.req.linked_put_away"]
     test "what is put away names its project to a linked machine: a lead's chat, a thread and one of none",
          %{cedar: cedar} do
