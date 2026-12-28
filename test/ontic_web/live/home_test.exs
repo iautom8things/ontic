@@ -1705,6 +1705,7 @@ defmodule OnticWeb.HomeTest do
            )
 
     open_row(view, "quota-" <> ended.id)
+    assert has_element?(view, "#{object}-open[href='/chat/#{env.slug}']", "Open thread")
 
     offered =
       view

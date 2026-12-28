@@ -168,12 +168,13 @@ defmodule Ontic.Attention do
     names = Map.new(agents, &{&1.id, &1})
     projects_by_id = Map.new(projects, &{&1.id, &1})
 
-    {workers, handled} =
+    {workers, handled, threads} =
       Repo.read_many([
         fn ->
           worker_who(Enum.map(holds, & &1.session_id) ++ Enum.map(items, & &1.refs["session_id"]))
         end,
-        fn -> handled_turns(ended_sessions) end
+        fn -> handled_turns(ended_sessions) end,
+        fn -> threads_of(ended_sessions) end
       ])
 
     who = &(workers[&2] || who(&1, names, picks))
@@ -193,7 +194,7 @@ defmodule Ontic.Attention do
     paused_watches = paused_watch_rows(paused_watch_rows, names, picks)
     failed_routines = failed_routine_rows(failed_routine_pairs, names, picks)
     errored_pr_watches = errored_pr_watch_rows(errored_pr_rows, names, picks)
-    stuck_sessions = stuck_session_rows(stuck_chat_sessions, who, names, handled)
+    stuck_sessions = stuck_session_rows(stuck_chat_sessions, who, names, threads, handled)
 
     bw_projects = if projects == [], do: preloaded_projects, else: projects
     update = Ontic.Updates.Machine.status()
@@ -212,7 +213,7 @@ defmodule Ontic.Attention do
         card_rows(cards),
         bw_rows(sources.bw.items, acks, names, bw_projects),
         slack_rows(sources.slack.items, acks),
-        quota_rows(quota_sessions, who, names, handled),
+        quota_rows(quota_sessions, who, names, threads, handled),
         stuck_sessions,
         if(fleet?,
           do: fleet_rows(update, sources, acks),
@@ -1443,7 +1444,7 @@ defmodule Ontic.Attention do
       order_by: [asc_nulls_last: s.ended_at]
   end
 
-  defp quota_rows(sessions, who, names, handled) do
+  defp quota_rows(sessions, who, names, threads, handled) do
     for session <- sessions,
         not MapSet.member?(handled, QuotaAck.turn_key(session.id)),
         agent = names[session.agent_id] do
@@ -1452,12 +1453,31 @@ defmodule Ontic.Attention do
         group: :retry,
         kind: :quota,
         source: :sessions,
-        title: quota_title(agent, session),
+        title: ended_title(session, agent, threads) || quota_title(agent, session),
         action: :retry,
         at: session.ended_at,
         who: who.(agent.id, nil),
-        data: %{session: session, agent: agent}
+        data: %{session: session, agent: agent, path: session_path(session, agent)}
       }
+    end
+  end
+
+  # An agent can have many threads, so a turn that ended early goes by its thread:
+  # "Late parcels: quota ran out". An agent's own chat, and a thread with no name
+  # yet, go by the agent.
+  defp ended_title(%Session{thread_id: id, end_reason: reason}, agent, threads) do
+    with %Threads.Thread{} = thread <- threads[id],
+         name when name != agent.name <- Threads.label(thread, agent.name) do
+      "#{name}: #{Presence.why(reason) || "stopped unexpectedly"}"
+    else
+      _no_name -> nil
+    end
+  end
+
+  defp threads_of(sessions) do
+    case for %Session{thread_id: id} when is_binary(id) <- sessions, uniq: true, do: id do
+      [] -> %{}
+      ids -> Map.new(Repo.all(from t in Threads.Thread, where: t.id in ^ids), &{&1.id, &1})
     end
   end
 
@@ -1573,7 +1593,7 @@ defmodule Ontic.Attention do
     _error in query_error() -> []
   end
 
-  defp stuck_session_rows(sessions, who, names, handled) do
+  defp stuck_session_rows(sessions, who, names, threads, handled) do
     for session <- sessions,
         not MapSet.member?(handled, QuotaAck.turn_key(session.id)),
         agent = names[session.agent_id] do
@@ -1585,7 +1605,7 @@ defmodule Ontic.Attention do
         group: :retry,
         kind: :stuck_session,
         source: :sessions,
-        title: "#{agent.name} #{why}",
+        title: ended_title(session, agent, threads) || "#{agent.name} #{why}",
         action: :retry,
         at: session.ended_at || session.updated_at,
         who: who.(agent.id, nil),
