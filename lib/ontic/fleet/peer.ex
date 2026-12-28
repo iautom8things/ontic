@@ -118,6 +118,13 @@ defmodule Ontic.Fleet.Peer do
     end
   end
 
+  @doc "Asks the peer `name` in a minute again for what it holds for this machine."
+  @spec ask_again(String.t()) :: :ok
+  def ask_again(name) do
+    if pid = whereis(name), do: GenServer.cast(pid, :pull_again)
+    :ok
+  end
+
   @doc """
   The Req request a short call to the peer `name` goes out on: its open
   channel, its key and this machine's name, with `retry: false`. Answers
@@ -217,6 +224,8 @@ defmodule Ontic.Fleet.Peer do
   def handle_call({:request, kind}, _from, state), do: {:reply, request(state, kind), state}
 
   @impl GenServer
+  def handle_cast(:pull_again, state), do: {:noreply, pull_again(state)}
+
   def handle_cast(:retry, state) do
     state = state |> cancel(:timer) |> cancel(:grace)
     connect(%{state | attempt: 0})

@@ -4,7 +4,7 @@ defmodule OnticWeb.Peer.AgentMay do
   write to agents, ask, and start, each by its own answer in that machine's entry
   (`Ontic.Instances`). It stands behind `OnticWeb.Peer.PeerAuth` on every
   `/peer/v1/agent` route, so a route that is added later is held too: a GET asks, the
-  two routes that carry a message write, and any other call starts.
+  routes that carry a message or its files write, and any other call starts.
 
   A machine may always look after a worker it started itself: ask what became of it,
   read it and stop it. Else work would run on that nobody there can end.
@@ -44,7 +44,7 @@ defmodule OnticWeb.Peer.AgentMay do
 
   defp act("GET", _path), do: :ask
   defp act(_post, ["workers", "message"]), do: :write
-  defp act(_post, ["messages", "deliver"]), do: :write
+  defp act(_post, ["messages", act]) when act in ~w(deliver file), do: :write
   defp act(_post, ["workers", "stop"]), do: :stop
   defp act(_post, _path), do: :start
 

@@ -49,7 +49,7 @@ defmodule Ontic.Messages do
   alias Ontic.Domains.{Crossing, ProfileDomain}
   alias Ontic.Fleet.Outbox
   alias Ontic.Holds.Hold
-  alias Ontic.Messages.Relay
+  alias Ontic.Messages.{Files, Relay}
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
@@ -59,10 +59,19 @@ defmodule Ontic.Messages do
 
   @personal_project "a personal project"
   @loop_threshold 25
+  @no_personal_files "A file from a personal chat does not go to an agent that works in work. Send text only."
   @ended_error {:error, "That session has ended and cannot take messages."}
 
-  @doc "Resolves a recipient and delivers one peer message."
-  def send(caller, to, text, via), do: route(caller, to, text, via, true)
+  @doc """
+  Resolves a recipient and delivers one peer message, with a copy of each file that
+  `paths` names (ontic.tools.message_files).
+  """
+  def send(caller, to, text, via, paths \\ []) do
+    with {:ok, files} <- Files.keep(caller, paths),
+         {:ok, answer} <- route(caller, to, text, via, true, files) do
+      {:ok, if(note = Files.note(files), do: Map.put(answer, :files, note), else: answer)}
+    end
+  end
 
   @doc """
   Delivers the message a `:cross_domain` hold kept, once the owner allowed it:
@@ -93,7 +102,7 @@ defmodule Ontic.Messages do
         approved_remote(caller, instance, ref, payload)
 
       _here ->
-        route(caller, payload["to"], payload["text"], payload["via"], payload)
+        route(caller, payload["to"], payload["text"], payload["via"], payload, [])
     end
   end
 
@@ -142,18 +151,18 @@ defmodule Ontic.Messages do
         {:ok, %{message_id: row.message_id, delivery: "queued"}}
 
       nil ->
-        send_remote(caller, instance, ref, payload["text"], payload["via"], domain)
+        send_remote(caller, instance, ref, payload["text"], payload["via"], [], domain)
     end
   end
 
-  defp route(caller, to, text, via, notice?) do
+  defp route(caller, to, text, via, notice?, files) do
     case address(to) do
-      {:remote, instance, ref} -> send_remote(caller, instance, ref, text, via)
-      {:here, to} -> route_here(caller, to, text, via, notice?)
+      {:remote, instance, ref} -> send_remote(caller, instance, ref, text, via, files)
+      {:here, to} -> route_here(caller, to, text, via, notice?, files)
     end
   end
 
-  defp route_here(caller, to, text, via, notice?) do
+  defp route_here(caller, to, text, via, notice?, files) do
     if is_binary(text) and String.trim(text) != "" do
       sender = caller.session.id
 
@@ -166,12 +175,14 @@ defmodule Ontic.Messages do
               from = %{session_id: sender, via: via}
 
               authorize = fn target ->
-                notice?(notice?, caller.session, target, via)
+                with :ok <- notice?(notice?, caller.session, target, via),
+                     do: files_may_go(files, caller.session, target)
               end
 
+              text = Files.with_paths(text, files)
               deliver(from, requested, text, new_message_id(), titles(caller), caller, authorize)
             else
-              {:gone, machine, id} -> {:passed_on, go_on(caller, machine, id, text, via)}
+              {:gone, machine, id} -> {:passed_on, go_on(caller, machine, id, text, via, files)}
               {:moving, machine} -> {:error, moving(machine)}
               {:error, _why} = error -> error
             end
@@ -211,9 +222,9 @@ defmodule Ontic.Messages do
 
   defp moving(machine), do: "That thread is moving to #{machine}. Send it again in a few minutes."
 
-  defp go_on(caller, machine, id, text, via) do
+  defp go_on(caller, machine, id, text, via, files) do
     if machine?(machine),
-      do: send_remote(caller, machine, id, text, via),
+      do: send_remote(caller, machine, id, text, via, files),
       else: {:error, "That thread moved to #{machine}, and this machine has no link to it."}
   end
 
@@ -251,6 +262,25 @@ defmodule Ontic.Messages do
   end
 
   defp notice?(true, _sender, _target, _via), do: :ok
+
+  # Text may cross into work, a file of a personal chat never does.
+  defp files_may_go([], _sender, _target), do: :ok
+
+  defp files_may_go(_files, sender, target) do
+    if personal?(sender) and not personal?(target),
+      do: {:error, @no_personal_files},
+      else: :ok
+  end
+
+  defp personal?(%Session{} = session),
+    do:
+      session_domain(session) == :personal or personal_project(session) != nil or
+        personal_worker?(session)
+
+  defp personal?(target),
+    do:
+      target_domain(target) == :personal or personal_project(target) != nil or
+        personal_worker?(target)
 
   # The owner's own agents reach each other in either domain at once. A message
   # that crosses leaves one line in the ledger.
@@ -490,9 +520,12 @@ defmodule Ontic.Messages do
     peer? or File.exists?(Ontic.Fleet.Peer.key_path(name))
   end
 
-  defp send_remote(caller, instance, ref, text, via, domain \\ nil) do
+  defp send_remote(caller, instance, ref, text, via, files \\ [], domain \\ nil) do
     session = caller.session
-    domain = domain || target_domain(session)
+    # Under a work key a personal file could reach a work agent there.
+    domain =
+      domain ||
+        if(files != [] and personal?(session), do: :personal, else: target_domain(session))
 
     if is_binary(text) and String.trim(text) != "" do
       message_id = new_message_id()
@@ -507,7 +540,8 @@ defmodule Ontic.Messages do
         target_instance: instance,
         target_ref: ref,
         via: via,
-        body: text
+        body: text,
+        files: if(files != [], do: files)
       }
 
       with {:ok, _row} <- enqueue_remote(attrs) do
@@ -532,6 +566,9 @@ defmodule Ontic.Messages do
 
       {:disabled, []} ->
         {:error, closed(attrs.target_instance)}
+
+      {_mode, [:work]} when attrs.sender_domain == :personal and is_list(attrs.files) ->
+        {:error, @no_personal_files}
 
       {mode, [domain]}
       when mode in [:configured, :operator_only] and domain != attrs.sender_domain and
@@ -616,8 +653,16 @@ defmodule Ontic.Messages do
         fn ->
           case received(instance, sid, message_id, domain) do
             nil ->
-              Relay.pass_on(sender, domain, to, text, message_id) ||
-                receive_new(from, domain, to, text, message_id)
+              land = fn ->
+                Files.land(instance, message_id, message[:files], {domain, sid})
+              end
+
+              answer =
+                Relay.pass_on(sender, domain, to, text, message_id, land) ||
+                  receive_new(from, domain, to, text, message_id, land)
+
+              if match?({:ok, _taken}, answer), do: Files.landed(instance, message_id)
+              answer
 
             answer ->
               {:ok, answer}
@@ -631,7 +676,7 @@ defmodule Ontic.Messages do
 
   defp text_or_nil(text), do: if(is_binary(text) and text != "", do: text)
 
-  defp receive_new(from, domain, to, text, message_id) do
+  defp receive_new(from, domain, to, text, message_id, land) do
     actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
     caller = %{actor: actor, scope: Bw.scope(actor), to: to}
 
@@ -640,7 +685,9 @@ defmodule Ontic.Messages do
     with {:ok, requested} <- resolve(to) do
       case moved(requested, to) do
         nil ->
-          with {:ok, answer} <-
+          with {:ok, files} <- land.(),
+               text = Files.with_paths(text, files),
+               {:ok, answer} <-
                  deliver(from, requested, text, message_id, domain, caller, may_reach) do
             check_remote_loop(answer.to, from)
 
@@ -907,6 +954,10 @@ defmodule Ontic.Messages do
           "This machine shares nothing of that swarm with #{row.target_instance}."
         )
 
+        :failed
+
+      row.files != nil and domain == :work ->
+        Outbox.failed!(row, @no_personal_files, notify: true)
         :failed
 
       domain not in allowed ->

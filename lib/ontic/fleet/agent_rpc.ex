@@ -169,6 +169,45 @@ defmodule Ontic.Fleet.AgentRpc do
     end
   end
 
+  @doc """
+  Hands `peer` the `piece` of `file` at `offset`, for the message in `row`
+  (ontic.tools.message_files): `POST /peer/v1/agent/messages/file` with the agent key of
+  the row's domain. Answers how many bytes of the file it has now, `{:refused, why}` when it
+  will never take it, or why it could not be asked.
+  """
+  @spec send_file_piece(map(), Ontic.Fleet.Outbox.t(), map(), non_neg_integer(), binary()) ::
+          {:ok, non_neg_integer()} | {:error, String.t() | {:refused, String.t()}}
+  def send_file_piece(peer, row, file, offset, piece) do
+    params =
+      Map.merge(file, %{
+        "message_id" => row.message_id,
+        "offset" => offset,
+        "data" => Base.encode64(piece)
+      })
+
+    from = %{agent: "agent", session_id: row.sender_session_id}
+
+    with {:ok, response} <- call(peer, row.sender_domain, :post, "/messages/file", params, from) do
+      case response do
+        {:ok, %Req.Response{status: 200, body: %{"have" => have}}} when is_integer(have) ->
+          {:ok, have}
+
+        {:ok, %Req.Response{status: 404}} ->
+          {:error,
+           {:refused, "#{peer.name} runs an Ontic that takes no files yet. Update it there."}}
+
+        {:ok, %Req.Response{status: 422, body: %{"error" => why}}} when is_binary(why) ->
+          {:error, {:refused, why}}
+
+        other ->
+          with {:ok, _unread} <- answer(other, peer.name, row.sender_domain),
+               do: {:error, "#{peer.name} gave no answer that Ontic could read."}
+      end
+    else
+      {_error_or_unsure, why} -> {:error, why}
+    end
+  end
+
   defp call(peer, domain, method, path, params, from) do
     with {:closed, why} <- over_open(peer, domain, method, path, params, from, receive_ms()) do
       if Ontic.Instances.connects?(peer),

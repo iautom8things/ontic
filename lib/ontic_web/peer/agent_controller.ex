@@ -40,6 +40,9 @@ defmodule OnticWeb.Peer.AgentController do
       sender's machine and domain come from the key. It answers the
       session it reached and its name there; a recipient in the other
       domain answers 409 with that domain, and anything refused 422.
+    * `POST /peer/v1/agent/messages/file` - a piece of a file that goes with such a message
+      and comes before it (ontic.tools.message_files): `message_id`, `sha256`, `bytes`,
+      `offset` and `data` in base64. It answers `have`, the bytes of it that are here.
     * `POST /peer/v1/agent/threads` - a project thread here, opened for
       the calling agent (ontic.tools.thread_open) by
       `Ontic.ThreadGroups.Open`: `title`, `brief`, `project`, and
@@ -228,7 +231,8 @@ defmodule OnticWeb.Peer.AgentController do
       sender_session_id: params["sender_session_id"],
       sender_name: params["sender_name"],
       personal_sender_name: params["personal_sender_name"],
-      sender_ref: params["sender_ref"]
+      sender_ref: params["sender_ref"],
+      files: params["files"]
     }
 
     refusal = if message.domain == :personal, do: Outbox.refuses_personal(message.instance)
@@ -252,6 +256,21 @@ defmodule OnticWeb.Peer.AgentController do
 
       {:error, message} ->
         reply(conn, {:error, message})
+    end
+  end
+
+  def file(conn, params) do
+    peer = conn.assigns.peer_name
+    refusal = if domain(conn) == :personal, do: Outbox.refuses_personal(peer)
+
+    with nil <- refusal,
+         {:ok, piece} <- Base.decode64(text(params["data"]) || ""),
+         {:ok, have} <- Ontic.Messages.Files.take(peer, params, params["offset"], piece) do
+      json(conn, %{have: have})
+    else
+      :error -> reply(conn, {:error, "That piece of a file is not in base64."})
+      {:error, why} -> reply(conn, {:error, why})
+      refusal -> reply(conn, {:error, refusal})
     end
   end
 
