@@ -203,6 +203,7 @@ defmodule Ontic.Attention do
         failed_routines,
         errored_pr_watches,
         Commands.rows(commands, names),
+        sweep_rows(names, picks),
         card_rows(cards),
         bw_rows(sources.bw.items, acks, names, bw_projects),
         slack_rows(sources.slack.items, acks),
@@ -1685,6 +1686,23 @@ defmodule Ontic.Attention do
         at: run.finished_at || run.started_at,
         who: watch_who(schedule.agent_id, names, picks),
         data: %{schedule: schedule, run: run, error: run.error, path: "/schedules"}
+      }
+    end
+  end
+
+  defp sweep_rows(names, picks) do
+    for %{change: change} = waiting <- Ontic.Evals.Sweeps.waiting(),
+        agent = names[change.agent_id] do
+      %Row{
+        id: Row.dom_id(["sweep", change.id]),
+        group: :decide,
+        kind: :eval_change,
+        source: :ontic,
+        title: "Take a part out of the text of #{agent.name}?",
+        action: nil,
+        at: change.updated_at,
+        who: watch_who(agent.id, names, picks),
+        data: %{waiting: waiting, path: "/agents/#{agent.slug}"}
       }
     end
   end

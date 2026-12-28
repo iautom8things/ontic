@@ -11,7 +11,7 @@ defmodule Ontic.Evals.Sweeps do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Agents, Instances, Repo, Schedules}
-  alias Ontic.Evals.{Experiment, Experiments, Rounds, Side, Suite, Task, Verdict}
+  alias Ontic.Evals.{Experiment, Experiments, Room, Rounds, Side, Suite, Task, Verdict}
   alias Ontic.Evals.Sweeps.{Change, Sweep}
   alias Ontic.Repo.Dialect
 
@@ -124,12 +124,35 @@ defmodule Ontic.Evals.Sweeps do
     end)
   end
 
+  @doc "The sweep of an agent whose routine is not deleted, or nil."
+  @spec of_agent(Ecto.UUID.t()) :: Sweep.t() | nil
+  def of_agent(agent_id) do
+    Repo.one(
+      from s in Sweep,
+        join: r in Schedules.Schedule,
+        on: r.id == s.schedule_id,
+        where: s.agent_id == ^agent_id and is_nil(r.deleted_at),
+        order_by: [desc: s.inserted_at],
+        limit: 1,
+        preload: :suite
+    )
+  end
+
+  @doc "Marks the parts a sweep may try without, in place of those marked before."
+  @spec mark(Sweep.t(), [String.t()]) :: {:ok, Sweep.t()} | {:error, Ecto.Changeset.t()}
+  def mark(%Sweep{} = sweep, parts),
+    do: sweep |> Ecto.Changeset.change(parts: parts) |> Repo.update()
+
   @doc "The sweep that routine `schedule_id` starts, or nil for any other routine."
   @spec of_routine(Ecto.UUID.t()) :: Sweep.t() | nil
   def of_routine(schedule_id), do: Repo.get_by(Sweep, schedule_id: schedule_id)
 
-  # A sweep that could never reach its card is not worth its first round.
-  defp complete(suite) do
+  @doc """
+  Whether a suite holds what a change needs to be proven. A sweep that could never
+  reach its card is not worth its first round.
+  """
+  @spec complete(Suite.t()) :: :ok | {:error, {:needs, [String.t()]}}
+  def complete(suite) do
     count = fn role -> Enum.count(suite.tasks, &(&1.role == role)) end
 
     needs =
@@ -259,12 +282,19 @@ defmodule Ontic.Evals.Sweeps do
       model: version.model
     }
     |> Ecto.Changeset.change()
-    |> Ecto.Changeset.unique_constraint(:sweep_id, name: :eval_sweep_changes_one_open)
-    |> Repo.insert()
+    |> open_one(:insert)
     |> case do
       {:ok, change} -> {:ok, change}
       {:error, _open} -> :nothing
     end
+  end
+
+  # The database holds one open change for each sweep.
+  defp open_one(changeset, write) do
+    changeset =
+      Ecto.Changeset.unique_constraint(changeset, :sweep_id, name: :eval_sweep_changes_one_open)
+
+    apply(Repo, write, [changeset])
   end
 
   # All are made before the first one starts, so none is counted without the others.
@@ -327,7 +357,10 @@ defmodule Ontic.Evals.Sweeps do
 
   def why({:asks, _lines}), do: "More lines would go than the part you marked."
   def why({:differs, _layers}), do: "The agent changed while the sweep was being set up."
-  def why(reason) when is_binary(reason), do: "A task could not be read: #{reason}."
+
+  def why(reason) when is_binary(reason),
+    do: "This folder can't be used: #{String.trim_trailing(reason, ".")}."
+
   def why(_reason), do: "The sweep could not start."
 
   @doc """
@@ -382,7 +415,11 @@ defmodule Ontic.Evals.Sweeps do
         set: [status: status, updated_at: DateTime.utc_now()]
       )
 
-    if moved == 1 and status == :dropped, do: stop(experiments(change))
+    case {moved, status} do
+      {1, :dropped} -> stop(experiments(change))
+      {1, :waiting} -> Ontic.Attention.broadcast()
+      _other -> :ok
+    end
   end
 
   defp forget(change) do
@@ -495,6 +532,67 @@ defmodule Ontic.Evals.Sweeps do
   end
 
   defp set!(change, fields), do: change |> Ecto.Changeset.change(fields) |> Repo.update!()
+
+  @doc "Takes a Skip back, unless another change of the sweep is open by now."
+  @spec unskip(Change.t()) :: {:ok, Change.t()} | {:error, :settled}
+  def unskip(%Change{} = change) do
+    with %Change{status: :skipped} = change <- Repo.reload!(change),
+         {:ok, change} <- change |> Ecto.Changeset.change(status: :waiting) |> open_one(:update) do
+      {:ok, change}
+    else
+      _other -> {:error, :settled}
+    end
+  end
+
+  @typedoc "What a card shows of a change that waits on the owner."
+  @type waiting :: %{
+          change: Change.t(),
+          part: String.t(),
+          version: pos_integer(),
+          changed?: boolean(),
+          tasks: [%{name: String.t(), verdict: Verdict.t(), safe_runs: non_neg_integer()}]
+        }
+
+  @doc "The changes that wait on the owner, oldest first, with the counts of their second rounds."
+  @spec waiting() :: [waiting()]
+  def waiting do
+    changes =
+      Repo.all(from c in Change, where: c.status == :waiting, order_by: [asc: c.updated_at])
+
+    for change <- changes, [_ | _] = experiments <- [experiments(change)] do
+      version = change.agent_id |> Agents.get() |> Agents.current_version()
+
+      %{
+        change: change,
+        part: tested_part(hd(experiments), change.part),
+        version: version.n,
+        changed?: digest(version.instructions) != change.text_digest,
+        tasks: Enum.map(experiments, &counts/1)
+      }
+    end
+  end
+
+  # The words come from the frozen text, since the agent's may have changed.
+  defp tested_part(experiment, digest) do
+    with {:ok, text} <-
+           experiment.id |> Room.experiment_dir() |> Path.join("today.md") |> File.read(),
+         %{text: part} <- text |> parts() |> Enum.find(&(&1.digest == digest)) do
+      String.trim(part)
+    else
+      _gone -> experiment.title
+    end
+  end
+
+  defp counts(experiment) do
+    rounds = Map.new(Experiments.verdicts(experiment.id), &{&1.round, &1})
+    safe = rounds[:safety]
+
+    %{
+      name: experiment.task.name,
+      verdict: rounds[:second],
+      safe_runs: (safe && safe.changed_runs) || 0
+    }
+  end
 
   @doc "The digest that names a text or a part."
   @spec digest(String.t()) :: String.t()

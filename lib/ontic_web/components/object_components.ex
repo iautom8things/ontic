@@ -3225,6 +3225,9 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  def home_object(%{row: %Row{kind: :eval_change}} = assigns),
+    do: OnticWeb.SweepComponents.change_card(assigns)
+
   def home_object(%{row: %Row{kind: :handover}} = assigns) do
     assigns =
       assign(assigns,
@@ -4414,7 +4417,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :fold, :boolean, default: false
   attr :ref, :string, default: nil, doc: "an id shown muted after the title"
 
-  defp object_title(%{fold: true} = assigns) do
+  @doc "The title of an object on Home, a link to its row's fold in the list."
+  def object_title(%{fold: true} = assigns) do
     ~H"""
     <button
       id={@id <> "-toggle"}
@@ -4436,7 +4440,7 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  defp object_title(assigns) do
+  def object_title(assigns) do
     ~H"""
     <b class="min-w-0 text-body font-semibold wrap-anywhere text-ink">
       {@row.title} <.ref_after :if={@ref} ref={@ref} />

@@ -133,6 +133,7 @@ defmodule OnticWeb.Router do
       ] do
       live "/evals", StudioLive, :index
       live "/evals/new", StudioLive, :new
+      live "/evals/sweeps/:agent", SweepLive, :edit
       live "/evals/:id", StudioLive, :show
       live "/evals/:id/:task/:n", StudioLive, :pair
     end

@@ -428,6 +428,10 @@ defmodule OnticWeb.RemoteObjectTest do
 
   defp least(kind) when kind in ~w(report digest proposal agent_changed)a, do: least_item(kind)
 
+  # The instructions changed since the test, so Skip is all that is left.
+  defp least(:eval_change),
+    do: {%{waiting: %{part: "- A rule.", tasks: [], changed?: true, version: 1}, path: "/"}, %{}}
+
   defp least(:card), do: {%{card: %{"id" => "c1", "digest" => "d1"}}, %{}}
   defp least(:bw), do: {%{ticket: %{id: "a-1", board: "a", link: nil}}, %{}}
   defp least(:slack), do: {%{conversation: %{id: "D1", kind: :dm, preview: "", unread: 1}}, %{}}
