@@ -3078,7 +3078,9 @@ defmodule OnticWeb.ThreadLive.Home do
                 (this.el.contains(typing) && typing.matches("input, textarea")))
               if (!!on === !!this.held) return
               this.held = !!on
-              this.pushEvent("home_held", {on: this.held})
+              // LiveView locks the element that pushes until the reply, and a locked list that
+              // is drawn again meanwhile stands empty. So another element pushes.
+              this.js().push(document.getElementById("waiting-held"), "home_held", {value: {on: this.held}})
             },
             touched() {
               clearTimeout(this.lifted)
@@ -3124,6 +3126,7 @@ defmodule OnticWeb.ThreadLive.Home do
             }
           }
         </script>
+        <span id="waiting-held" hidden></span>
         <%!-- Waiting rows open their object cards in place; they carry no row context menu. --%>
         <ul
           :if={@waiting_stream}
