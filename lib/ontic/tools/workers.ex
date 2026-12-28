@@ -177,17 +177,18 @@ defmodule Ontic.Tools.Workers do
           choose(args, ctx)
 
         name ->
-          with {:next, _why} <- place(name, args, ctx), do: choose(args, ctx)
+          with {:next, why} <- place(name, args, ctx), do: choose(args, ctx, [{name, why}])
       end
     else
       _none -> start_here(args, ctx)
     end
   end
 
-  defp choose(args, ctx) do
+  # `refused` holds {machine, why} for each one that was asked and did not take it.
+  defp choose(args, ctx, refused \\ []) do
     case Machines.linked(domain(ctx), :agent, optional(args, "from")) do
       [] ->
-        start_here(args, ctx)
+        args |> start_here(ctx) |> refused_by(refused)
 
       linked ->
         id = Ecto.UUID.generate()
@@ -205,7 +206,7 @@ defmodule Ontic.Tools.Workers do
 
         # Its ticket and its repo are read only when it would leave.
         order = if leaves?(order, here) and work_stays?(args, ctx), do: [], else: order
-        ask(order, id, here.name, args, ctx)
+        ask(order, id, here.name, args, ctx, refused)
     end
   end
 
@@ -227,12 +228,12 @@ defmodule Ontic.Tools.Workers do
   end
 
   # Busy or not fit there: the next one. No answer there ends it, since it may run.
-  defp ask([{name, why} | rest], id, here, args, ctx) when name != here do
+  defp ask([{name, why} | rest], id, here, args, ctx, refused) when name != here do
     Picks.asks(id, name)
 
     case place(name, args, ctx) do
-      {:next, _why} ->
-        ask(rest, id, here, args, ctx)
+      {:next, no} ->
+        ask(rest, id, here, args, ctx, List.keystore(refused, name, 0, {name, no}))
 
       {:ok, body} ->
         Picks.placed(id)
@@ -243,12 +244,24 @@ defmodule Ontic.Tools.Workers do
     end
   end
 
-  defp ask(_here, id, here, args, ctx) do
+  defp ask(_here, id, here, args, ctx, refused) do
     Picks.asks(id, here)
     answer = start_here(args, ctx)
     if match?({:ok, _}, answer), do: Picks.placed(id), else: Picks.drop(id)
-    answer
+    refused_by(answer, refused)
   end
+
+  # Who starts it can then name a machine that takes no work by itself.
+  defp refused_by({:ok, %{} = answer}, [_ | _] = refused) do
+    said =
+      Enum.map_join(refused, " ", fn {name, why} ->
+        "#{name} was asked first and did not take it: #{why || "it gave no reason."}"
+      end)
+
+    {:ok, Map.update(answer, :message, said, &"#{&1} #{said}")}
+  end
+
+  defp refused_by(answer, _refused), do: answer
 
   defp said(body, why), do: Map.update(body, "message", why, &"#{why} #{&1}")
 

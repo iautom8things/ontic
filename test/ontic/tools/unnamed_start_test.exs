@@ -107,7 +107,13 @@ defmodule Ontic.Tools.UnnamedStartTest do
     Repo.delete_all(RemoteNotify)
     serve(%{"annex" => busy(), "barn" => %{busy() | "admission" => "ineligible"}})
     args = %{"ticket_ref" => "bw-9k1"}
-    assert {:ok, %{ticket: "bw-9k1", status: "queued"}} = Tool.call("workers.start", args, ctx)
+
+    assert {:ok, %{ticket: "bw-9k1", status: "queued"} = answer} =
+             Tool.call("workers.start", args, ctx)
+
+    assert answer.message =~ "All #{Workers.cap()} worker slots are busy"
+    assert answer.message =~ "annex was asked first and did not take it: It is full."
+    assert answer.message =~ "barn was asked first and did not take it: It is full."
     assert Repo.all(RemoteNotify) == []
   end
 
