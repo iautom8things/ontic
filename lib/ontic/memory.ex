@@ -104,7 +104,8 @@ defmodule Ontic.Memory do
   and what is kept everywhere, without one all the scope allows.
 
   `{:fits, lines}` when a sentence holds enough of the question, words that
-  nothing holds included, and an id in it is known. Else `{:near, lines}` with
+  nothing holds included, and an id in it is known. For a sentence
+  that shares no name with it, a word that nothing holds weighs as much as a name. Else `{:near, lines}` with
   the nearest #{@nearest} at most.
 
   A word counts by how rare it is, and a name more than any other: a project's
@@ -134,10 +135,10 @@ defmodule Ontic.Memory do
         {-points * worth(fact), -DateTime.to_unix(at(fact), :microsecond), fact.ref}
       end)
 
-    enough = @fits * Enum.sum_by(words, & &1.weight)
+    fits? = fits(words)
     known? = not Enum.any?(words, &(&1.id? and Enum.empty?(&1.said)))
 
-    if known? and Enum.any?(ranked, fn {points, _} -> points >= enough end),
+    if known? and Enum.any?(ranked, fits?),
       do: {:fits, ranked |> best(words, opts[:limit] || @recall_limit) |> lines(scope)},
       else:
         {:near,
@@ -145,6 +146,22 @@ defmodule Ontic.Memory do
          |> Enum.take(min(opts[:limit] || @recall_limit, @nearest))
          |> Enum.map(&elem(&1, 1))
          |> lines(scope)}
+  end
+
+  # A sentence with a name of the question needs @fits of it. One that shares only ordinary
+  # words needs more: there a word that no sentence holds counts as much as a name, or one
+  # common word would be enough for a short question.
+  defp fits(words) do
+    whole = Enum.sum_by(words, & &1.weight)
+
+    strict =
+      Enum.sum_by(words, &if(Enum.empty?(&1.said), do: max(&1.weight, @name), else: &1.weight))
+
+    named = for %{weight: @name, said: said} <- words, id <- said, into: MapSet.new(), do: id
+
+    fn {points, fact} ->
+      points >= @fits * if(fact.id in named, do: whole, else: strict)
+    end
   end
 
   # Each word is a search of its own, so a few run at a time. Inside a transaction
