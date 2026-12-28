@@ -57,6 +57,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Projects.{Lead, LeadPin, Project, Repository, Shared}
   alias Ontic.Search.Transcripts
   alias Ontic.Threads.{Thread, Tree}
+  alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
   alias OnticWeb.DomainFocus
   alias OnticWeb.Peer.{PutAway, Scope, ScribeNote}
@@ -153,7 +154,9 @@ defmodule OnticWeb.Peer.ReadController do
     # The projects of the other domain that the owner opened to it (ontic.access.req.shared_project).
     opened = Shared.with_link(if shared? and focus in [:all, other(one)], do: one)
 
-    workers = views |> workers_json(one) |> put_starters(views, key_focus)
+    # What waits here and is not listed there does not read Waiting on you there either.
+    unseen = if one, do: Scope.unseen(one), else: MapSet.new()
+    workers = views |> workers_json(one, unseen) |> put_starters(views, key_focus)
     by_ref = Map.new(workers, &{&1["ref"], &1["domain"]})
 
     keep = fn json ->
@@ -161,7 +164,9 @@ defmodule OnticWeb.Peer.ReadController do
       DomainFocus.matches?(domain, focus) and one in [nil, domain]
     end
 
-    rows = if one, do: Enum.filter(rows, &(Scope.row_domain(&1, lookup) == one)), else: rows
+    {rows, others} =
+      if one, do: Enum.split_with(rows, &(Scope.row_domain(&1, lookup) == one)), else: {rows, []}
+
     pr_filter = effective_domain_filter(focus, key_focus)
     pr_keep = fn json -> matches_domain_filter?(domain_atom(json["domain"]), pr_filter) end
     # No page may be open here, so the reading machine keeps the catalog, and
@@ -181,9 +186,10 @@ defmodule OnticWeb.Peer.ReadController do
          )}
       end)
 
-    shared = if one, do: agent_domains(attention.agents, lookup, by_ref)
-    theirs = opened_agents(opened, attention.agents, by_ref)
-    agents = agents_json(attention.agents, lookup, by_ref, key_focus, shared, theirs, now)
+    agents = calm(attention.agents, unseen)
+    shared = if one, do: agent_domains(agents, lookup, by_ref)
+    theirs = opened_agents(opened, agents, by_ref)
+    agents = agents_json(agents, lookup, by_ref, key_focus, shared, theirs, now)
 
     # A repository of one domain can stand under a project of the other.
     domains_of = if one, do: Map.new(Repo.all(from p in Project, select: {p.slug, p.domain}))
@@ -208,10 +214,11 @@ defmodule OnticWeb.Peer.ReadController do
       "host_load" => HostLoad.to_json(HostLoad.current()),
       "capacity" => Capacity.to_json(Capacity.current()),
       "waiting" =>
-        rows
-        |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
-        |> Enum.filter(keep)
-        |> Enum.map(&ScribeNote.withhold(&1, key_focus)),
+        (rows
+         |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
+         |> Enum.filter(keep)
+         |> Enum.map(&ScribeNote.withhold(&1, key_focus))) ++
+          for(row <- Scope.opened_rows(others, opened), do: opened_row(row, other(one))),
       "agents" => Enum.filter(agents, &(&1["shared"] == true or keep.(&1))),
       # A machine Ontic cannot place learns of none, whatever it asks for.
       "put_away" =>
@@ -308,6 +315,35 @@ defmodule OnticWeb.Peer.ReadController do
       }
     end
   end
+
+  # A helper's question stands in the thread that asked for the helper, whose own page stays here.
+  defp opened_row(row, domain) do
+    thread =
+      case row.data[:asked_in] do
+        %{path: "/chat/" <> slug} -> slug
+        _none -> row_thread(row)
+      end
+
+    row |> row_json(domain) |> Map.merge(%{"shared" => true, "thread" => thread})
+  end
+
+  # The agents as they stand without what waits for the owner here, for those in `unseen`.
+  defp calm(agents, unseen) do
+    ids = for %{key: key, session_id: "" <> _ = id} <- agents, key in unseen, do: id
+    sessions = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
+
+    for agent <- agents do
+      if agent.key in unseen and agent.presence == :waiting do
+        presence = sessions[agent.session_id] |> unasked() |> Presence.of()
+        %{agent | presence: presence} |> Map.put(:own_presence, presence)
+      else
+        agent
+      end
+    end
+  end
+
+  defp unasked(%Session{status: :waiting} = session), do: %{session | status: :running}
+  defp unasked(session), do: session
 
   # A worker with what a row shows and no button: not what it does now, nor why it stopped.
   defp opened_workers(opened, workers) do
@@ -681,7 +717,16 @@ defmodule OnticWeb.Peer.ReadController do
   defp pick_json(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
   defp pick_json(_tile), do: nil
 
-  defp workers_json(views, one) do
+  defp workers_json(views, one, unseen \\ nil) do
+    unseen = unseen || if(one, do: Scope.unseen(one), else: MapSet.new())
+
+    views =
+      for view <- views do
+        if view.state == :waiting and {:worker, view.id} in unseen,
+          do: %{view | state: unasked(view.session).status},
+          else: view
+      end
+
     ids = for %{worker: %{ticket_key_id: id}} <- views, not is_nil(id), do: id
     keys = Ontic.Bw.TicketKey.peer_keys(ids)
     ended = for %{session: %{id: id}, state: s} <- views, to_string(s) in @finished, do: id

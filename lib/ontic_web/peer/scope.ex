@@ -26,7 +26,10 @@ defmodule OnticWeb.Peer.Scope do
   import Plug.Conn
 
   alias Ontic.{Agents, Attachments, Attention, Domains, Holds, Pending, Repo, Threads, Workers}
+  alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
+  alias Ontic.Holds.Hold
+  alias Ontic.Ontology.Fact
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.PrWatcher.Watch
   alias Ontic.Sessions.Session
@@ -194,8 +197,14 @@ defmodule OnticWeb.Peer.Scope do
   defp check(:file, %{"id" => id}, domain, _conn), do: id |> file_domain() |> only(domain)
 
   # What another machine reads as decided elsewhere, so its card goes.
-  defp check(:approval, %{"id" => id}, domain, _conn),
-    do: if(row_domain(id) == domain, do: :ok, else: {410, "gone"})
+  defp check(:approval, %{"id" => id}, domain, _conn) do
+    row = Attention.row(Attention.state(fleet: false), id) || decided(id)
+
+    if row != nil and
+         (row_domain(row) == domain or opened_rows([row], Shared.with_link(domain)) != []),
+       do: :ok,
+       else: {410, "gone"}
+  end
 
   defp check(:watch, %{"target_kind" => kind, "target_ref" => ref}, domain, _conn),
     do: kind |> target_domain(ref) |> only(domain)
@@ -395,15 +404,77 @@ defmodule OnticWeb.Peer.Scope do
 
   ## What waits
 
-  defp row_domain(id) do
-    case Attention.row(Attention.state(fleet: false), id) || decided(id) do
-      %Row{} = row ->
-        lookup = DomainFocus.lookup(sessions: DomainFocus.row_sessions([row]), boards: true)
-        row_domain(row, lookup)
+  defp row_domain(row) do
+    lookup = DomainFocus.lookup(sessions: DomainFocus.row_sessions([row]), boards: true)
+    row_domain(row, lookup)
+  end
 
-      nil ->
-        nil
-    end
+  @doc """
+  Those of `rows` that ask the owner something in a project they opened to a link with one
+  domain (ontic.access.req.shared_project): the questions, holds and drafts of its threads. The
+  snapshot lists these, an answer is taken for these, and `unseen/1` counts by them.
+
+  One that names a closed project as well stays here: a decision or a routine for it, a draft
+  that cites a fact of it or of none, and a message that waits between two agents.
+  """
+  @spec opened_rows([Row.t()], Shared.t()) :: [Row.t()]
+  def opened_rows(_rows, %Shared{projects: none}) when none == %{}, do: []
+
+  def opened_rows(rows, shared) do
+    rows =
+      for %Row{data: %{hold: %Hold{kind: kind}}} = row <- rows, kind != :cross_domain, do: row
+
+    holds = Enum.map(rows, & &1.data.hold)
+    sessions = Shared.open(shared, :session, for(%{session_id: "" <> _ = id} <- holds, do: id))
+
+    agents =
+      Shared.open(shared, :agent, for("" <> _ = id <- Enum.map(holds, &listener/1), do: id))
+
+    cites = for %{cites: [_ | _] = ids} <- holds, id <- ids, do: id
+
+    closed =
+      if cites == [],
+        do: [],
+        else:
+          Repo.all(
+            from f in Fact,
+              where: f.id in ^cites,
+              where: is_nil(f.project_id) or f.project_id in ^shared.closed,
+              select: f.id
+          )
+
+    for %{data: %{hold: hold}} = row <- rows,
+        hold.session_id in sessions,
+        hold.project_id not in shared.closed,
+        listener(hold) in [nil, hold.agent_id] or listener(hold) in agents,
+        not Enum.any?(hold.cites || [], &(&1 in closed)),
+        do: row
+  end
+
+  # The agent that a proposed routine would run.
+  defp listener(%Hold{kind: :routine_proposal, payload: %{"agent_id" => id}}), do: id
+  defp listener(_hold), do: nil
+
+  @doc """
+  The threads, by their `Ontic.Agents.Presence.key/1`, that wait for the owner here with
+  nothing that a link for `only` lists, so they do not read Waiting on you there.
+  """
+  @spec unseen(domain()) :: MapSet.t(Presence.key())
+  def unseen(only) do
+    rows =
+      for {key, hold} <- Presence.pending_holds(:all),
+          do: {key, decided_row(hold.ref, %{hold: hold})}
+
+    all = Enum.map(rows, &elem(&1, 1))
+    lookup = DomainFocus.lookup(sessions: DomainFocus.row_sessions(all), boards: false)
+    opened = all |> opened_rows(Shared.with_link(only)) |> MapSet.new(& &1.id)
+
+    rows
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.reject(fn {_key, rows} ->
+      Enum.any?(rows, &(&1.id in opened or row_domain(&1, lookup) == only))
+    end)
+    |> MapSet.new(&elem(&1, 0))
   end
 
   @doc """

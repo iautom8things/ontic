@@ -17,6 +17,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     FakeHarness,
     FleetStreamAdapter,
     FleetStub,
+    Holds,
     Projects,
     Repo,
     Runtime,
@@ -539,6 +540,163 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert call(:get, thread_path(thread.id)).status == 200
       assert call(:get, thread_path(other.id)).status == 403
       refute call(:get, thread_path(plain.slug)).resp_body =~ "uillfeather"
+    end
+
+    defp waiting!(agent, thread, project) do
+      session =
+        session!(agent, %{
+          thread_id: thread && thread.id,
+          project_id: project.id,
+          status: :waiting
+        })
+
+      %{agent_id: agent.id, session_id: session.id, project_id: project.id, turn: 1}
+    end
+
+    defp decision!(row, attrs \\ %{}) do
+      {:ok, hold} =
+        Holds.open_decision_ask(
+          row,
+          Map.merge(
+            %{
+              topic: "The hedge",
+              question: "Trim it?",
+              options: [%{"label" => "Yes"}, %{"label" => "No"}]
+            },
+            attrs
+          )
+        )
+
+      hold
+    end
+
+    defp tool!(row) do
+      call = %Runtime.Gate.Call{tool: "Bash", command: "git push --force", cwd: "/srv/larkspur"}
+      {:ok, hold} = Holds.open_tool(row, call, :remote_delete, Ecto.UUID.generate())
+      hold
+    end
+
+    defp draft!(row, cites) do
+      {:ok, {_change, hold}} =
+        Ontic.Ledger.transact({:system, :test}, "A fixture", fn _change ->
+          {:ok,
+           Repo.insert!(%Holds.Hold{
+             n: 900,
+             ref: "h-900",
+             kind: :draft,
+             agent_id: row.agent_id,
+             session_id: row.session_id,
+             project_id: row.project_id,
+             target: "Sam",
+             tool: "slack_post",
+             payload: %{"kind" => "message", "text" => "The hedge is trimmed."},
+             cites: cites
+           })}
+        end)
+
+      hold
+    end
+
+    defp fact!(project) do
+      {:ok, node} =
+        Ontic.Ontology.create_node(:owner, %{
+          kind: :decision,
+          name: "The hedge",
+          project_id: project.id
+        })
+
+      {:ok, %{fact: fact}} =
+        Ontic.Ontology.assert(:owner, %{
+          subject_id: node.id,
+          predicate: "status",
+          value: "trimmed",
+          project_id: project.id
+        })
+
+      fact.id
+    end
+
+    defp answer(id, kind, decision, more \\ %{}) do
+      item = Enum.find(shared(snapshot(), "waiting"), %{}, &(&1["id"] == id))
+      body = Map.merge(%{"decision" => decision, "digest" => item["digest"]}, more)
+      call(:post, "/peer/v1/operator/approvals/#{kind}/#{id}", body)
+    end
+
+    # The seeds leave a step of their own waiting.
+    defp asks(params \\ %{"shared" => "1"}),
+      do: Enum.reject(snapshot(params)["waiting"], &(&1["kind"] == "handover"))
+
+    defp presence(slug),
+      do: Enum.find_value(snapshot()["agents"], &(&1["slug"] == slug && &1["presence"]))
+
+    @tag spec: "ontic.attention.remote_approvals"
+    test "lists what its threads ask, and takes the owner's answer", c do
+      thread = thread!(c.opened, c.pm, "A plan")
+      row = waiting!(c.pm, thread, c.opened)
+      helper = %{kind: :helper, parent_session_id: row.session_id, project_id: c.opened.id}
+      helper = session!(c.pm, helper)
+      decision = "decision-" <> decision!(row).ref
+      tool = "hold-" <> tool!(%{row | session_id: helper.id}).ref
+      draft = "hold-" <> draft!(row, []).ref
+
+      listed = shared(snapshot(), "waiting")
+      assert Enum.sort(for w <- listed, do: w["id"]) == Enum.sort([decision, tool, draft])
+      assert Enum.all?(listed, &(&1["domain"] == "personal" and &1["thread"] == thread.id))
+      assert presence(thread.id) == "waiting"
+      # A reader that does not know shared projects hears nothing of it.
+      assert asks(%{}) == []
+
+      assert json_response(answer(decision, "decision_ask", "decide", %{"choice" => "Yes"}), 200)
+      assert json_response(answer(tool, "tool_hold", "deny", %{"note" => "Not today"}), 200)
+      assert %{status: :approved} = Holds.get(String.replace(decision, "decision-", ""))
+      "hold-" <> ref = tool
+      assert %{status: :denied} = Holds.get(ref)
+
+      assert Repo.exists?(
+               from ch in Ontic.Ledger.Change,
+                 where: ch.actor_kind == :owner and ch.actor_id == "peer:annex"
+             )
+
+      # A second tap still hears that it was decided.
+      assert %{"outcome" => "already"} =
+               json_response(answer(tool, "tool_hold", "approve"), 200)
+    end
+
+    test "a closed project's question is not listed or counted, and takes no answer", c do
+      thread = thread!(c.closed, c.clerk, "Another plan")
+      hold = tool!(waiting!(c.clerk, thread, c.closed))
+      id = "hold-" <> hold.ref
+
+      for shared <- [true, false] do
+        {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => shared})
+        assert asks() == []
+        refute Enum.any?(snapshot()["agents"], &(&1["presence"] == "waiting"))
+
+        for kind <- ["tool_hold", "ask"],
+            do: assert(json_response(answer(id, kind, "approve"), 410)["error"] == "gone")
+      end
+
+      assert Holds.get(hold.ref).status == :pending
+    end
+
+    test "a thread does not read Waiting on you for what the other machine may not see", c do
+      thread = thread!(c.opened, c.pm, "A plan")
+      row = waiting!(c.pm, thread, c.opened)
+      hidden = "decision-" <> decision!(row, %{project: c.closed}).ref
+      cited = "hold-" <> draft!(row, [fact!(c.closed)]).ref
+
+      assert asks() == []
+      assert presence(thread.id) == "working"
+
+      for {id, kind} <- [{hidden, "decision_ask"}, {cited, "draft"}],
+          do: assert(json_response(answer(id, kind, "deny"), 410)["error"] == "gone")
+
+      seen = "decision-" <> decision!(row).ref
+      assert [%{"id" => ^seen}] = asks()
+      assert presence(thread.id) == "waiting"
+
+      {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
+      assert json_response(answer(seen, "decision_ask", "dismiss"), 410)["error"] == "gone"
     end
 
     test "a settled lead is still named, though it has no row", c do
