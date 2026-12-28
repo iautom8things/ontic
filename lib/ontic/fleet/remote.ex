@@ -318,6 +318,18 @@ defmodule Ontic.Fleet.Remote do
   defp row_acts?(%{snapshot: %{"capabilities" => %{"row_acts" => true}}}), do: true
   defp row_acts?(_peer), do: false
 
+  # Whether its machine takes a pin for this row. An older Ontic pins no worker.
+  defp pins?(_peer, %{"shared" => true}), do: false
+
+  defp pins?(%{snapshot: snapshot} = peer, agent) do
+    if worker?(agent),
+      do: get_in(snapshot, ["capabilities", "worker_pins"]) == true,
+      else: row_acts?(peer)
+  end
+
+  # The key tells also when a full snapshot left out the worker itself.
+  defp worker?(agent), do: match?("worker:" <> _, agent["key"])
+
   @doc """
   Where the owner does the handover `step` of the project `slug` on `instance` from here
   (ontic.web.project.req.linked_handover), or nil while that machine is out of reach or runs
@@ -675,10 +687,11 @@ defmodule Ontic.Fleet.Remote do
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
   presence, why, dismiss?, own_presence, harness, mark, session_id, last_active_at, created_at, waiting,
-  down, open, pinned, acts?, shared?, project, project_slug, of_project, repo_key, no_repo?, lead?, domain,
+  down, open, pinned, pinned_at, pins?, acts?, shared?, project, project_slug, of_project, repo_key, no_repo?, lead?, domain,
   started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
   finished_at, active_descendants, completed_24h, completed_7d}`, where `acts?` says that its
-  machine takes the sidebar's actions (`row_act/4`), `shared?` that its project is of a domain
+  machine takes the sidebar's actions (`row_act/4`), `pins?` that it takes a pin for this row
+  (`pinned_at` is nil from an older Ontic, also on a pinned one), `shared?` that its project is of a domain
   the link does not serve and the owner opened it to this machine
   (ontic.access.req.shared_project), `of_project` is its project's domain and slug
   (`Ontic.Agents.Presence.project/0`), a worker's too, `peer_key` is
@@ -717,10 +730,14 @@ defmodule Ontic.Fleet.Remote do
         slug: slug,
         name: name,
         label: (worker && worker["title"]) || name,
-        ref: worker && slug,
+        ref: if(worker || (worker?(agent) and agent["pinned"] == true), do: slug),
         presence: presence,
         why: if(presence == :stuck, do: stuck_why(worker, failure, agent)),
-        dismiss?: worker == nil or worker["state"] != "failed" or failure.dismiss?,
+        dismiss?:
+          if(worker,
+            do: worker["state"] != "failed" or failure.dismiss?,
+            else: not worker?(agent)
+          ),
         own_presence: own_presence(presence, agent["own_presence"]),
         harness: atom(agent["harness"], @harnesses),
         mark: mark(agent["mark"]) || harness_mark(agent),
@@ -729,6 +746,8 @@ defmodule Ontic.Fleet.Remote do
         created_at: time(agent["created_at"]),
         open: open?(agent, slug, presence, worker),
         pinned: agent["pinned"] == true,
+        pinned_at: if(agent["pinned"] == true, do: time(agent["pinned_at"])),
+        pins?: pins?(peer, agent),
         acts?: row_acts?(peer),
         shared?: agent["shared"] == true,
         project: present(agent["project_name"]),
@@ -922,6 +941,7 @@ defmodule Ontic.Fleet.Remote do
   defp open?(_agent, _slug, presence, _worker) when presence in [:working, :waiting, :stuck],
     do: true
 
+  defp open?(%{"pinned" => true, "open" => true}, _slug, :off, _pinned), do: true
   defp open?(_agent, _slug, :off, %{} = _ended_worker), do: false
   defp open?(%{"open" => open}, _slug, _presence, _worker), do: open == true
   defp open?(_older, _slug, presence, _worker), do: presence != :off

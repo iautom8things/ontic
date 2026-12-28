@@ -77,6 +77,7 @@ defmodule OnticWeb.Peer.PutAway do
       "mark" => with(%{shape: shape, hue: hue} <- row.mark, do: %{shape: shape, hue: hue}),
       "open" => false,
       "pinned" => row.pinned?,
+      "pinned_at" => row.pinned_at,
       "created_at" => row.created_at,
       "last_active_at" => row.last_active_at,
       "settled_at" => row.settled_at,

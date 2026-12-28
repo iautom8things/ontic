@@ -23,10 +23,11 @@ defmodule Ontic.Threads.Tree do
   import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
   import Ontic.Repo.Dialect, only: [json_text: 2]
 
-  alias Ontic.Agents.Presence
+  alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Projects.Project
   alias Ontic.Repo
+  alias Ontic.Runtime.Inbox
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
@@ -40,7 +41,8 @@ defmodule Ontic.Threads.Tree do
 
   @typedoc """
   One row: the key of its parent, that one's domain, the lead of its project, what its thread
-  keeps of who started it (on an agent's own chat only when the owner last wrote) and the
+  keeps of who started it (on an agent's own chat only when the owner last wrote, on a worker
+  the `starter_name` and `starter`, the key of the conversation that started it) and the
   counts below it by domain. `moved` is where a conversation between it and its parent went on,
   as `moved_to/1` names it.
   """
@@ -75,12 +77,13 @@ defmodule Ontic.Threads.Tree do
     week = DateTime.add(now, -7 * 24, :hour)
 
     chats = for %{key: {:chat, id}} <- rows, do: id
+    shown = for %{key: {:worker, ref}} <- rows, do: ref
 
     {threads, helpers, workers, wrote} =
       Repo.read_many([
         &threads/0,
         fn -> helpers(day, week) end,
-        fn -> workers(week) end,
+        fn -> workers(week, shown) end,
         fn -> wrote(chats) end
       ])
 
@@ -320,7 +323,13 @@ defmodule Ontic.Threads.Tree do
 
   defp thread_of({:thread, id}, tree), do: tree.threads[id] || @unstarted
   defp thread_of({:chat, id}, tree), do: %{@unstarted | owner_last_wrote_at: tree.wrote[id]}
-  defp thread_of(_worker, _tree), do: @unstarted
+
+  defp thread_of({:worker, ref}, tree) do
+    case tree.workers[ref] do
+      nil -> @unstarted
+      worker -> Map.merge(@unstarted, Map.take(worker, [:starter, :starter_name]))
+    end
+  end
 
   ## Reads
 
@@ -392,11 +401,11 @@ defmodule Ontic.Threads.Tree do
     |> Enum.map(fn {starter, domain, day, week} -> {Presence.key(starter), domain, day, week} end)
   end
 
-  # The workers that run or wait to, and those done in the last week.
-  defp workers(week) do
+  # The workers that have a row, run or wait to, and those done in the last week.
+  defp workers(week, shown) do
     from([w, own] in workers_query(),
       where:
-        w.status in [:queued, :starting] or w.merged_at >= ^week or
+        w.ticket_ref in ^shown or w.status in [:queued, :starting] or w.merged_at >= ^week or
           (is_nil(w.stopped_at) and own.status != :ended) or own.ended_at >= ^week
     )
     |> read_workers()
@@ -428,6 +437,14 @@ defmodule Ontic.Threads.Tree do
       on: s.id == w.started_by_session_id,
       left_join: r in Session,
       on: r.id == coalesce(s.root_session_id, s.parent_session_id) and s.kind == :helper,
+      left_join: by in Session,
+      on: by.id == coalesce(r.id, s.id),
+      left_join: t in Thread,
+      on: t.id == by.thread_id,
+      left_join: a in Agent,
+      on: a.id == by.agent_id,
+      left_join: bw in Worker,
+      on: by.kind == :worker and bw.ticket_ref == by.ticket_ref,
       select:
         {w.ticket_ref,
          %{
@@ -437,24 +454,37 @@ defmodule Ontic.Threads.Tree do
            live: own.status != :ended,
            end_reason: own.end_reason,
            ended_at: own.ended_at,
-           starter: map(s, [:id, :kind, :agent_id, :ticket_ref, :thread_id]),
-           root: map(r, [:id, :kind, :agent_id, :ticket_ref, :thread_id])
+           starter: map(by, [:id, :kind, :agent_id, :ticket_ref, :thread_id]),
+           title: coalesce(bw.title, t.title),
+           agent_name: a.name,
+           away: w.started_by_remote
          }}
   end
 
   defp read_workers(query) do
     for {ref, w} <- Repo.all(query), into: %{} do
-      starter = Enum.find([w.root, w.starter], &(&1 && &1.id))
+      starter = if w.starter && w.starter.id, do: w.starter
 
       {ref,
        %{
          status: w.status,
          domain: domain_atom(w.domain),
          starter: starter && Presence.key(starter),
+         starter_name: starter_name(starter, w),
          done_at: unless(w.live, do: w.merged_at || if(w.end_reason in @finished, do: w.ended_at))
        }}
     end
   end
+
+  # What the conversation that started a worker is called now, or the agent on another machine
+  # as its start named it. Nil for one the owner started.
+  defp starter_name(nil, %{away: %{"agent" => name}}), do: Inbox.shown_name(name)
+  defp starter_name(nil, _worker), do: nil
+
+  defp starter_name(%{kind: :worker, ticket_ref: ref}, w),
+    do: Inbox.chat_name(w.title || ref, w.agent_name)
+
+  defp starter_name(_chat, w), do: Inbox.chat_name(w.title, w.agent_name)
 
   defp domain_atom(domain) when is_atom(domain), do: domain
   defp domain_atom(domain) when domain in ~w(work personal), do: String.to_existing_atom(domain)

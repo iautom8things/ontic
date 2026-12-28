@@ -320,4 +320,85 @@ defmodule Ontic.Workers.DismissTest do
   end
 
   defp crash!(id), do: Repo.get!(Session, id) |> ended!(:crashed)
+
+  describe "a pinned worker (ontic.web.shell.req.thread_pins)" do
+    @describetag spec: "ontic.web.shell.req.thread_pins"
+
+    test "keeps its row after it finished, until it is dismissed, and has it again with its next session",
+         %{seeded: s} do
+      {ref, session} = live!(s)
+      assert %{pinned?: false, pinned_at: nil} = rail(ref)
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
+      assert {:ok, %{pinned_at: %DateTime{} = at}} = Workers.pin(ref)
+      assert_received {:thread_changed, {:worker, ^ref}}
+      # A second pin keeps the first time.
+      assert {:ok, %{pinned_at: ^at}} = Workers.pin(ref)
+      assert %{pinned?: true, pinned_at: ^at, presence: :working} = rail(ref)
+
+      session = ended!(session, :finished)
+      assert %{pinned?: true, presence: :off} = rail(ref)
+      # Home's Your agents lists who is there, not what is over.
+      rows = Presence.threads(Agents.list())
+      refute Enum.any?(Ontic.Attention.presence_rows(rows), &(&1.slug == ref))
+      row = Enum.find(Ontic.Attention.presence_rows(rows, open_threads: true), &(&1.slug == ref))
+      assert %{open?: true, pinned?: true, pinned_at: ^at} = row
+
+      ended!(session, :crashed)
+      assert rail(ref).presence == :stuck
+      assert {:ok, %{status: "dismissed"}} = Workers.dismiss(Workers.owner(), ref)
+      assert rail(ref) == nil
+
+      again = worker_session!(ref, %{project_id: s.triage.id})
+      Workers.resumed(again)
+      assert %{pinned?: true, pinned_at: ^at} = rail(ref)
+      ended!(again, :finished)
+      assert rail(ref).presence == :off
+      assert {:ok, %{pinned_at: nil}} = Workers.unpin(ref)
+      assert rail(ref) == nil
+    end
+
+    test "an Undo of an unpin brings the old time back, and an unknown worker is refused", %{
+      seeded: s
+    } do
+      {ref, _session} = live!(s)
+      {:ok, %{pinned_at: at}} = Workers.pin(ref)
+      {:ok, _} = Workers.unpin(ref)
+      changes = Repo.aggregate(Change, :count)
+      assert {:ok, %{pinned_at: nil}} = Workers.unpin(ref)
+      assert Repo.aggregate(Change, :count) == changes
+      assert {:ok, %{pinned_at: ^at}} = Workers.pin(ref, at)
+      assert {:error, "No worker is called bw-none here."} = Workers.pin("bw-none")
+    end
+
+    test "says who started it, and nobody when the owner did", %{seeded: s} do
+      pm = ToolsHelpers.session!(s.pm)
+      {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Juniper"}, by: :owner)
+      in_thread = ToolsHelpers.session!(s.pm, %{thread_id: thread.id})
+      {boss, boss_session} = live!(s)
+
+      for {session, name} <- [
+            {pm, "Triage PM"},
+            {in_thread, "Juniper"},
+            {boss_session, "Finished work"},
+            {nil, nil}
+          ] do
+        {ref, _} = live!(s)
+        if session, do: change!(ref, %{started_by_session_id: session.id})
+        assert {ref, shell_row(ref)[:starter_name]} == {ref, name}
+      end
+
+      {far, _} = live!(s)
+      by = %{"peer" => "annex", "agent" => "Mira", "session_id" => pm.id, "domain" => "work"}
+      change!(far, %{started_by_remote: by})
+      assert shell_row(far).starter_name == "Mira"
+      assert boss != far
+    end
+
+    defp shell_row(ref),
+      do:
+        OnticWeb.Live.Shell.threads()
+        |> Map.values()
+        |> List.flatten()
+        |> Enum.find(&(&1.slug == ref))
+  end
 end

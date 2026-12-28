@@ -132,6 +132,38 @@ defmodule OnticWeb.LinkedRowsTest do
     assert_receive {:asked, ^undone, _}
   end
 
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.thread_pins"]
+  test "a worker there is pinned from here, and an Undo keeps its place" do
+    worker = %{"key" => "worker:bw-far", "slug" => "bw-far", "name" => "Nightly import"}
+    row = fn -> Enum.find(Remote.agents(), &(&1.slug == "bw-far")) end
+    pin = "/peer/v1/operator/rows/bw-far/pin"
+
+    annex!(@done, agent: worker)
+    assert %{pinned: false, pins?: false} = row.()
+    assert OnticWeb.LinkedRows.run("annex", "bw-far", "pin") == []
+    assert_received {:asked, ^pin, _}
+    assert %{ref: "bw-far", pinned: true, pinned_at: %DateTime{}} = row.()
+
+    at = ago(90)
+    body = %{"at" => at}
+    assert OnticWeb.LinkedRows.run("annex", "bw-far", "unpin") == []
+    assert %{pinned: false, pinned_at: nil} = row.()
+    assert OnticWeb.LinkedRows.run("annex", "bw-far", "pin", body) == []
+    assert_received {:asked, ^pin, sent}
+    assert Jason.decode!(sent) == body
+    assert DateTime.to_iso8601(row.().pinned_at) == at
+  end
+
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.thread_pins"]
+  test "a pin that a machine refuses is taken back" do
+    worker = %{"key" => "worker:bw-far", "slug" => "bw-far", "name" => "Nightly import"}
+    refusal = "Ontic could not save that. Try again."
+    annex!({409, %{"error" => refusal}}, agent: worker)
+    assert {:error, ^refusal} = OnticWeb.LinkedRows.run("annex", "bw-far", "pin")
+    row = Enum.find(Remote.agents(), &(&1.slug == "bw-far"))
+    assert %{pinned: false, pinned_at: nil} = row
+  end
+
   describe "stuck chats there" do
     @describetag spec: ["ontic.web.shell.req.row_triage", "ontic.web.shell.req.attention_flow"]
 
