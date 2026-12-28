@@ -41,7 +41,12 @@ defmodule Ontic.Compat.HostDefaults do
 
   def owner, do: value(:owner, "Owner")
   def label, do: value(:label, "needs-owner")
-  def profile, do: value(:profile, "work")
+
+  @doc "The login work runs on by name: `default` on a host without profiles, whatever its file says."
+  def profile do
+    if Ontic.Runtime.Profiles.profileless?(), do: "default", else: value(:profile, "work")
+  end
+
   def mcp_profile, do: value(:mcp_profile, "ontic-work")
   def project, do: value(:project, "my-app")
   def remote, do: value(:remote, "the other computer")

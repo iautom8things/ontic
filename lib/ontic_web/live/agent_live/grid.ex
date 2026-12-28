@@ -198,10 +198,17 @@ defmodule OnticWeb.AgentLive.Grid do
   defp build_rows(snapshot, in_use, host, shown) do
     here = for {harness, names} <- host.profiles, name <- names, do: {harness, name}
     known = in_use ++ Map.keys(snapshot.profiles) ++ here
+    # A host without profiles has no other login than those it finds. Its agents move to them
+    # (`Ontic.Agents.ProfileMoves`), and an old name stays only as a mark for old sessions.
+    found_only? = host[:profileless?] == true
 
     for harness <- @harnesses, harness.key in shown do
       profiles =
-        for name <- shown_names(harness.key, host.profiles[harness.key], known),
+        for name <-
+              if(found_only?,
+                do: host.profiles[harness.key] || [],
+                else: shown_names(harness.key, host.profiles[harness.key], known)
+              ),
             not Domains.disabled?(snapshot, {harness.key, name}),
             do: row(snapshot, host, {harness.key, name})
 
@@ -212,7 +219,7 @@ defmodule OnticWeb.AgentLive.Grid do
         found?: false,
         profiles: profiles,
         allowed?: Enum.any?(profiles, & &1.allowed?),
-        installed?: profiles == [] or Enum.any?(profiles, & &1.installed?)
+        installed?: (profiles == [] and not found_only?) or Enum.any?(profiles, & &1.installed?)
       })
     end
   end

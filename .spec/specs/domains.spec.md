@@ -165,6 +165,9 @@ decisions:
 - id: ontic.domains.req.starter_no_private_profiles
   priority: must
   statement: "On a starter host (`Ontic.Instances.starter?/0`), `Ontic.Domains.ProfileDomain.table/0` and `Ontic.Domains.table/0` return `[]` so `Ontic.Domains.seed!/1` inserts no private profile mappings and UI pickers never list private profiles. `Ontic.Runtime.Profiles.list(:antigravity)` returns `[\"default\"]` only for enabled Antigravity after native verification or successful registry discovery. Registry discovery checks the configured pin first. Without a pin it checks the configured `agy` shim. With neither configured it searches the service path for an executable `agy` outside checkouts. Otherwise the list is `[]` and never exposes `\"personal\"`. `Ontic.Domains.default_runtime/1` never falls back to hardcoded private profiles (`work`, `personal`), selecting only from explicit `:defaults` config or the enabled, installed and signed-in profiles of this machine, marked or not (ordered by `Ontic.Instances.enabled_harnesses/0` preference), returning `{:error, {:no_allowed_profile, domain}}` when none matches. Home and Work-only hosts keep the owner's table including `{:codex, \"team\", :personal}`."
+- id: ontic.domains.without_profiles
+  priority: must
+  statement: "A Home or Work-only host where the CLIs run without profiles (`Ontic.Runtime.Profiles.profileless?/0`) has no named login of Claude or Codex. `Ontic.Domains.table/0` lists there only the logins of the host's file that `Ontic.Runtime.Profiles.list/1` finds, and gives `default` of Claude and Codex the host's own domain: Work where it serves work only, Personal where it serves personal only. With both domains `default` stays unmarked and Settings asks. A mark the file or the owner gave `default` wins. Rows of named logins that are stored stay stored, since old sessions and the domain rules read them, and Settings and the Runs on grid leave them out. `HostDefaults.profile/0` is `default` there, so no text or seeded agent names a login the host does not have. Reading Jira follows the mark as before: `default` could read it there while it had no mark, and nothing gains a write."
 - id: ontic.domains.req.archived_excluded_from_active_lists
   priority: must
   statement: "`Ontic.Projects.list/1` and `Ontic.Agents.list/1` omit rows with `archived_at` set by default while preserving domain read scoping (`as:`); passing `include_archived: true` returns archived rows under the same domain read scope. Archiving or unarchiving an agent via `Ontic.Agents.archive/2` or `Ontic.Agents.unarchive/2` broadcasts `{:thread_changed, {:chat, slug}}` on `Ontic.Agents.Presence.topic()` so active thread and rail lists update immediately."
@@ -401,6 +404,7 @@ decisions:
     - ontic.domains.req.remote_operator_launch
     - ontic.domains.req.spaces
     - ontic.domains.req.starter_no_private_profiles
+    - ontic.domains.without_profiles
     - ontic.domains.req.autonomy_grants
     - ontic.domains.req.grant_parity
     - ontic.domains.req.archived_excluded_from_active_lists

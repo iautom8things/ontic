@@ -464,7 +464,7 @@ defmodule Ontic.Backfill.Work do
   def reason_text(:host_restarted), do: "Ontic restarted during the extractor's turn."
 
   def reason_text(:login_expired) do
-    if Ontic.Instances.starter?() do
+    if Ontic.Instances.starter?() or Ontic.Runtime.Profiles.profileless?() do
       "The Claude login for this backfill expired. Sign in again, then retry."
     else
       "The Claude login on the #{Ontic.Compat.HostDefaults.profile()} profile expired. Sign in again, then retry."

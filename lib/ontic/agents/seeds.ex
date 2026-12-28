@@ -1237,5 +1237,5 @@ defmodule Ontic.Agents.Seeds do
   end
 
   defp work_profile,
-    do: if(Profiles.profileless?(), do: "default", else: Ontic.Compat.HostDefaults.profile())
+    do: Ontic.Compat.HostDefaults.profile()
 end
