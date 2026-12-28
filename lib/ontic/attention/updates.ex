@@ -11,11 +11,15 @@ defmodule Ontic.Attention.Updates do
   alias Ontic.Instances
   alias Ontic.Updates.Updater
 
-  @typedoc "A machine on an approval's row. `peer` is nil for this one."
+  @typedoc """
+  A machine on an approval's row. `peer` is nil for this one, and `here?` says whether
+  it takes its approval from this machine.
+  """
   @type machine :: %{
           name: String.t(),
           peer: String.t() | nil,
           down: boolean(),
+          here?: boolean(),
           status: Updater.status()
         }
 
@@ -27,11 +31,19 @@ defmodule Ontic.Attention.Updates do
   @doc "Home's rows, with the linked machines `peers` in the approvals."
   @spec rows(Updater.status() | nil, [map()]) :: [Row.t()]
   def rows(status, peers) do
-    here = if status, do: [%{name: Instances.name(), peer: nil, down: false, status: status}]
+    here =
+      if status,
+        do: [%{name: Instances.name(), peer: nil, down: false, here?: true, status: status}]
 
     there =
       for peer <- Enum.sort_by(peers, & &1.name), status = Remote.updates(peer) do
-        %{name: peer.name, peer: peer.name, down: Remote.down?(peer), status: status}
+        %{
+          name: peer.name,
+          peer: peer.name,
+          down: Remote.down?(peer),
+          here?: Remote.updates_from_here?(peer),
+          status: status
+        }
       end
 
     approvals =
@@ -46,6 +58,10 @@ defmodule Ontic.Attention.Updates do
   @doc "Whether the machine waits for the owner's approval."
   @spec asks?(machine()) :: boolean()
   def asks?(%{status: status}), do: Updater.stage(status) == :ask
+
+  @doc "Whether a tap on this machine can approve it, once it is in reach."
+  @spec approvable?(machine()) :: boolean()
+  def approvable?(machine), do: machine.here? and asks?(machine)
 
   # The newest build leads. A machine joins it when it waits for the same build or
   # names the same files. Its own updater compares what is in them, so a machine

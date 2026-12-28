@@ -2136,7 +2136,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   # The build the card showed goes with the tap, to every machine that asks.
   defp act("att_approve", %Row{kind: :update_approval, data: data} = row, params, socket) do
-    asking = Enum.filter(data.machines, &(Updates.asks?(&1) and not &1.down))
+    asking = Enum.filter(data.machines, &(Updates.approvable?(&1) and not &1.down))
 
     case Updater.action(%{"ask" => "approve", "commit" => params["commit"] || data.commit}) do
       nil -> socket
@@ -2146,7 +2146,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp act("att_update", %Row{kind: :update_approval, data: data} = row, params, socket) do
     with action when action in [:restart, :now] <- Updater.action(params),
-         %{} = machine <- Enum.find(data.machines, &(&1.name == params["machine"])) do
+         %{} = machine <- Enum.find(data.machines, &(&1.here? and &1.name == params["machine"])) do
       ask_updaters(socket, row, action, [machine])
     else
       _none -> socket

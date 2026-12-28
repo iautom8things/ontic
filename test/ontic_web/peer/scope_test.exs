@@ -23,7 +23,7 @@ defmodule OnticWeb.Peer.ScopeTest do
   alias OnticWeb.Peer.ScopeTest.LaterRouter
   alias OnticWeb.ThreadLive.Remote
 
-  @looked_up [:thread, :worker, :session, :file, :approval, :start, :watch, :repository, :never]
+  @looked_up [:thread, :worker, :session, :file, :approval, :start, :watch, :repository, :update]
 
   setup do
     FleetStub.use_stub!()
@@ -161,7 +161,7 @@ defmodule OnticWeb.Peer.ScopeTest do
        %{"target_kind" => "thread", "target_ref" => w.thread.id, "repo" => "a/b", "number" => 1}}
 
   defp named(:repository, w), do: {%{}, %{"repo_key" => w.project.repo_key, "domain" => "work"}}
-  defp named(:never, _w), do: {%{}, %{"ask" => "check"}}
+  defp named(:update, _w), do: {%{}, %{"ask" => "check"}}
 
   defp fill(path, parts), do: Regex.replace(~r/:(\w+)/, path, fn _all, part -> parts[part] end)
 
@@ -224,9 +224,9 @@ defmodule OnticWeb.Peer.ScopeTest do
         rule = Scope.rule(plug, action),
         rule in (@looked_up -- [:start]) do
       for {world, domains, passes?} <- [
-            {c.work, [:work], rule != :never},
+            {c.work, [:work], rule != :update},
             {c.work, [:personal], false},
-            {c.personal, [:personal], rule != :never},
+            {c.personal, [:personal], rule != :update},
             {c.personal, [:work, :personal], true}
           ] do
         {parts, params} = named(rule, world)
@@ -234,6 +234,70 @@ defmodule OnticWeb.Peer.ScopeTest do
         assert passes?(domains, verb, fill(path, parts), params) == passes?,
                "#{verb} #{path} for #{inspect(domains)}"
       end
+    end
+  end
+
+  describe "updates" do
+    # A machine for work alone, with no board and no login on disk. The seeds hold only work.
+    defp work_machine! do
+      put_env(Ontic.Instances.Config, domains: [:work], enabled_harnesses: [:claude])
+      put_env(Ontic.Bw, Keyword.put(Ontic.Env.get(Ontic.Bw, []), :boards, []))
+      root = Ontic.TestTmp.dir!("profiles")
+      put_env(Ontic.Runtime.Profiles, root: root, check_installed: true)
+    end
+
+    # A word the updater does not know. The controller answers it 422 once the link let it through.
+    defp update! do
+      answer = call(:post, "/peer/v1/operator/updates", %{"ask" => "nothing"})
+      snapshot = call(:get, "/peer/v1/snapshot") |> json_response(200)
+
+      {answer.status, Jason.decode!(answer.resp_body)["error"],
+       snapshot["capabilities"]["updates"]}
+    end
+
+    test "a link for the one domain a machine serves may run them", c do
+      work_machine!()
+      change!(c.personal.project, domain: :work)
+      allow!(["work"])
+      assert {422, _, true} = update!()
+      allow!(["personal"])
+      assert {403, _, false} = update!()
+    end
+
+    test "a machine with both domains takes them from a link with both alone" do
+      words = "Approve updates on #{Ontic.Instances.name()}."
+
+      for domain <- ["work", "personal"] do
+        allow!([domain])
+        assert update!() == {403, words, false}
+      end
+
+      allow!(["work", "personal"])
+      assert {422, _, true} = update!()
+    end
+
+    test "a machine that names one domain and holds a thing of the other refuses", c do
+      work_machine!()
+      allow!(["work"])
+      assert {403, _, false} = update!()
+      change!(c.personal.project, domain: :work)
+      assert {422, _, true} = update!()
+
+      worker = change!(c.personal.worker, project_id: nil, domain: :personal)
+      assert {403, _, false} = update!()
+      change!(worker, domain: :work)
+
+      board = Path.join(Ontic.TestTmp.dir!("boards"), "quillfeather")
+      Ontic.TestTmp.board!(board)
+      boards = Ontic.Env.get(Ontic.Bw, [])
+      put_env(Ontic.Bw, Keyword.put(boards, :boards, [{board, :personal}]))
+      assert {403, _, false} = update!()
+      put_env(Ontic.Bw, boards)
+      assert {422, _, true} = update!()
+
+      # A login marked personal is installed.
+      put_env(Ontic.Runtime.Profiles, check_installed: false)
+      assert {403, _, false} = update!()
     end
   end
 

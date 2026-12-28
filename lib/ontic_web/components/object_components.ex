@@ -4141,7 +4141,7 @@ defmodule OnticWeb.ObjectComponents do
 
   def home_object(%{row: %Row{kind: :update_approval, data: data}} = assigns) do
     %{machines: machines, commit: commit} = data
-    asking = Enum.filter(machines, &Updates.asks?/1)
+    approvable = Enum.filter(machines, &Updates.approvable?/1)
     sending? = assigns.decision == :sending
     problems = if is_map(assigns.decision), do: assigns.decision, else: %{}
     alone? = match?([%{peer: nil, status: %{asked: nil}}], machines)
@@ -4149,14 +4149,15 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         id: "object-" <> assigns.row.id,
-        asking?: asking != [],
+        asking?: Enum.any?(machines, &Updates.asks?/1),
+        approvable?: approvable != [],
         commit: commit,
         machines: machines,
         # This machine alone needs no name before the tap.
         steps?: not alone? or problems != %{},
         problems: problems,
         sending?: sending?,
-        off?: sending? or Enum.all?(asking, & &1.down)
+        off?: sending? or Enum.all?(approvable, & &1.down)
       )
 
     ~H"""
@@ -4182,7 +4183,7 @@ defmodule OnticWeb.ObjectComponents do
         />
       </:body>
       <:actions
-        :if={@asking?}
+        :if={@approvable?}
         id={@id <> "-approve"}
         type="button"
         intent={:primary}
@@ -4194,7 +4195,11 @@ defmodule OnticWeb.ObjectComponents do
       >
         {if @sending?, do: "Approving", else: "Approve"}
       </:actions>
-      <:actions id={@id <> "-machines"} intent={:tertiary} navigate="/instances">
+      <:actions
+        id={@id <> "-machines"}
+        intent={if(@asking? and not @approvable?, do: :secondary, else: :tertiary)}
+        navigate="/instances"
+      >
         Open machines
       </:actions>
     </.object_card>

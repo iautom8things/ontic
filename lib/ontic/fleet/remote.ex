@@ -2043,6 +2043,14 @@ defmodule Ontic.Fleet.Remote do
 
   def updates(_peer), do: nil
 
+  @doc """
+  Whether the peer lets this machine update it. An older Ontic does not say, so it counts as
+  yes until it refuses.
+  """
+  @spec updates_from_here?(map()) :: boolean()
+  def updates_from_here?(peer),
+    do: get_in(peer, [:snapshot, "capabilities", "updates"]) != false
+
   # A machine on an older Ontic does not keep the approval, so the one that sent it
   # does. Its updater begins within seconds of the tap.
   defp approved_there(nil, _status), do: nil

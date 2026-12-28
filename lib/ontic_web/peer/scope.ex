@@ -15,7 +15,8 @@ defmodule OnticWeb.Peer.Scope do
       `:repository` name a thing, which this module looks up.
     * `:narrowed` answers by `peer_domains` in its own controller, as a list does.
     * `:open` carries nothing of a domain, or only what is meant for that machine.
-    * `:never` is for a machine with both domains.
+    * `:update` restarts the whole machine, so it is for a link that serves all this one holds
+      (`updates?/1`).
 
   A refusal reads the same for a thing of the other domain and for one that is not here, and
   names nothing.
@@ -25,7 +26,8 @@ defmodule OnticWeb.Peer.Scope do
   import Ecto.Query, only: [dynamic: 2, from: 2]
   import Plug.Conn
 
-  alias Ontic.{Agents, Attachments, Attention, Domains, Holds, Pending, Repo, Threads, Workers}
+  alias Ontic.{Agents, Attachments, Attention, Bw, Domains, Holds, Instances, Pending, Repo}
+  alias Ontic.{Threads, Workers}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
   alias Ontic.Holds.Hold
@@ -33,6 +35,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.PrWatcher.Watch
   alias Ontic.Runtime.Inbox
+  alias Ontic.Runtime.Profiles
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Tickets, Worker}
   alias OnticWeb.DomainFocus
@@ -65,7 +68,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :project_offer} => :narrowed,
     {OperatorController, :project_set_up} => :narrowed,
     {OperatorController, :project_lead} => :narrowed,
-    {OperatorController, :update} => :never,
+    {OperatorController, :update} => :update,
     {OperatorController, :thread_choices} => :narrowed,
     {OperatorController, :thread_create} => :narrowed,
     {OperatorController, :thread} => :thread,
@@ -148,6 +151,34 @@ defmodule OnticWeb.Peer.Scope do
   @spec shared?(Plug.Conn.t(), domain() | nil) :: boolean()
   def shared?(conn, domain), do: one(conn) != nil or domain in conn.assigns.peer_domains
 
+  @doc """
+  Whether a link for `only` may update this machine: it serves that domain alone, by its own
+  settings, and holds nothing of the other one. A link with both domains has no `only` and may.
+  A login that nobody marked is no sign of the other domain here.
+  """
+  @spec updates?(domain() | nil) :: boolean()
+  def updates?(nil), do: true
+
+  def updates?(only) do
+    other = if only == :work, do: :personal, else: :work
+    Instances.local_domains() == [only] and not holds?(other)
+  end
+
+  defp holds?(domain) do
+    Repo.exists?(from p in Project, where: p.domain == ^domain) or
+      Repo.exists?(from w in Worker, where: is_nil(w.project_id) and w.domain == ^domain) or
+      Bw.boards({:domain, domain}) != [] or login?(domain)
+  end
+
+  defp login?(domain) do
+    marks = Domains.snapshot(nil)
+
+    Enum.any?(marks.profiles, fn {{harness, name} = login, its} ->
+      its == domain and Instances.harness_enabled?(harness) and
+        not Domains.disabled?(marks, login) and Profiles.installed?(harness, name)
+    end)
+  end
+
   @impl Plug
   def init(opts), do: opts
 
@@ -191,7 +222,7 @@ defmodule OnticWeb.Peer.Scope do
       thread_domain(thread) == domain -> :ok
       not opened?(thread, domain) -> false
       opens?(conn, params) -> :opened
-      true -> {403, "Do that on #{Ontic.Instances.name()}."}
+      true -> {403, "Do that on #{Instances.name()}."}
     end
   end
 
@@ -259,7 +290,10 @@ defmodule OnticWeb.Peer.Scope do
     end
   end
 
-  # No rule, `:never`, or a request that names nothing.
+  defp check(:update, _params, domain, _conn),
+    do: if(updates?(domain), do: :ok, else: {403, "Approve updates on #{Instances.name()}."})
+
+  # No rule, or a request that names nothing.
   defp check(_rule, _params, _domain, _conn), do: false
 
   defp opens?(conn, params) do
