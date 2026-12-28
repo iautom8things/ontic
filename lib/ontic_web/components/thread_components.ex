@@ -10582,7 +10582,7 @@ defmodule OnticWeb.ThreadComponents do
   under it, since they act on it. It renders no rows: the `.ThreadRail` hook (`thread_rail/1`) fills
   `#turn-index-rows` from `#turn-index-proto` each time it opens, one row
   per prompt, switch divider and pending ask or hold in `#entries`, with
-  "Earlier messages" first while `#show-earlier` shows. The row for the
+  "My last message" first once they sent one and "Earlier messages" next while `#show-earlier` shows. The row for the
   turn in view carries aria-current and the 2 px ink bar, and takes focus.
   A pick closes the sheet and reveals that entry (`#rail-reveal`).
   """
@@ -10789,7 +10789,9 @@ defmodule OnticWeb.ThreadComponents do
           const pick = e => { const row = e.target.closest?.("[data-i]"); if (row) this.jump(+row.dataset.i) }
           const choose = e => {
             const row = e.target.closest?.("[data-i]")
-            if (row) row.dataset.i === "earlier" ? this.earlier() : this.jump(+row.dataset.i)
+            if (!row) return
+            const i = row.dataset.i
+            i === "earlier" ? this.earlier() : i === "last" ? this.lastSent() : this.jump(+i)
           }
           this.listeners = [
             [this.main, "scroll", this.queue], [this.track, "pointermove", over],
@@ -10982,6 +10984,13 @@ defmodule OnticWeb.ThreadComponents do
         fill() {
           if (!this.rows) return
           const rows = []
+          const mine = this.marks.filter(m => m.kind === "you" && !m.el.querySelector("[data-from]")).pop()
+          if (mine && !document.getElementById("show-newer")) {
+            // It stays in view while the list scrolls to the turn they read.
+            const li = this.row({kind: "you", at: mine.at}, "last", "My last message")
+            li.classList.add("sticky", "top-0", "layer-sticky", "bg-raised")
+            rows.push(li)
+          }
           if (document.getElementById("show-earlier")) rows.push(this.row({kind: "earlier", at: ""}, "earlier", "Earlier messages"))
           this.marks.forEach((m, i) => {
             const text = m.author ? [m.author, m.text].filter(Boolean).join(" · ") : m.text
@@ -11018,6 +11027,11 @@ defmodule OnticWeb.ThreadComponents do
           this.unpeek()
           window.dispatchEvent(new CustomEvent("ontic:reveal"))
           window.dispatchEvent(new CustomEvent("phx:rail:reveal", {detail: {id: m.el.id}}))
+        },
+        // .ThreadScroll finds it, as its own button does.
+        lastSent() {
+          this.close()
+          window.dispatchEvent(new CustomEvent("ontic:last-sent"))
         },
         earlier() {
           this.close()

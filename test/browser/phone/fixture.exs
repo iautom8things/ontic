@@ -336,6 +336,7 @@ defmodule Ontic.PhoneProbes do
     seed_wave11(context)
     seed_wave14(context)
     seed_wave15()
+    seed_wave16()
 
     fn -> Ontic.Bw.Store.put_for_test(board, [ticket, last]) end
   end
@@ -567,6 +568,65 @@ defmodule Ontic.PhoneProbes do
       })
   end
 
+  # A busy chat for each width: their last message is old, deliveries and replies came
+  # after it, and they last looked after the 22nd.
+  defp seed_wave16 do
+    for width <- [1440, 390] do
+      {:ok, %{agent: agent}} =
+        Agents.create(:owner, %{
+          slug: "import-log-#{width}",
+          name: "Import log",
+          kind: :chat,
+          harness: :claude,
+          model: "opus",
+          profile: "personal",
+          permission: :ask
+        })
+
+      at = &DateTime.add(~U[2026-12-09 07:00:00.000000Z], &1, :minute)
+
+      words =
+        &if(&1 <= 4,
+          do: "Check the dates in batch #{&1}.",
+          else: "[Ontic: deploy]\n\nBatch #{&1} finished."
+        )
+
+      records =
+        for n <- 1..40 do
+          stamp = DateTime.to_iso8601(at.(n))
+          note = String.duplicate("Batch #{n} matches the schedule. ", 12)
+          [prompt(words.(n), stamp), said("log-#{width}-#{n}", note, stamp)]
+        end
+
+      {id, pointer} = write!(List.flatten(records))
+
+      ToolsHelpers.session!(agent, %{
+        harness: :claude,
+        profile: "personal",
+        domain: :personal,
+        status: :ended,
+        end_reason: :idle,
+        harness_session_id: id,
+        pointer: pointer,
+        started_at: at.(0),
+        ended_at: at.(41),
+        last_visit_at: DateTime.add(at.(22), 30)
+      })
+    end
+  end
+
+  # A linked thread that gains 30 messages each time it opens, 50 to a page.
+  defp linked_log(first, last) do
+    for n <- max(first, 1)..last//1 do
+      at = DateTime.add(~U[2026-12-09 07:00:00Z], n, :minute) |> DateTime.to_iso8601()
+      note = String.duplicate("Row #{n} matches the schedule. ", 8)
+
+      if n == 5,
+        do: %{"id" => "you-5", "type" => "you", "at" => at, "text" => "Check the dates."},
+        else: %{"id" => "msg-#{n}", "type" => "agent", "at" => at, "text" => note, "done" => true}
+    end
+  end
+
   defp waiting_item!(seeds, summary, refs, at) do
     {:ok, _} =
       Ontic.Ledger.transact({:system, :test}, "Add a waiting item", fn _ ->
@@ -598,7 +658,37 @@ defmodule Ontic.PhoneProbes do
     card = %{card | "detail" => detail, "digest" => Ontic.Fleet.Remote.digest(detail)}
     hold = Enum.find(snapshot["waiting"], &(&1["id"] == "hold-h-8"))
 
+    opens = %{"1440" => :counters.new(1, []), "390" => :counters.new(1, [])}
+
     FleetStub.online!("sparebox", %{snapshot | "waiting" => [card, hold]}, fn
+      %{path_info: ~w(peer v1 operator threads) ++ ["import-log-" <> width, "stream"]} = conn ->
+        {owner, ref} = conn.private.req_private.ontic_thread
+        :counters.add(opens[width], 1, 1)
+        last = 30 + 30 * :counters.get(opens[width], 1)
+
+        page = %{
+          "status" => "idle",
+          "entries" => linked_log(last - 49, last),
+          "cursor" => if(last > 50, do: to_string(last - 50))
+        }
+
+        send(
+          owner,
+          {:remote_thread, ref, {:data, "event: page\ndata: #{Jason.encode!(page)}\n\n"}}
+        )
+
+        monitor = Process.monitor(owner)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^owner, _} -> Plug.Conn.send_resp(conn, 200, "")
+        end
+
+      %{path_info: ~w(peer v1 operator threads) ++ ["import-log-" <> _width]} = conn ->
+        %{"before" => before} = Plug.Conn.fetch_query_params(conn).query_params
+        last = String.to_integer(before)
+        cursor = if(last > 50, do: to_string(last - 50))
+        Req.Test.json(conn, %{"entries" => linked_log(last - 49, last), "cursor" => cursor})
+
       %{request_path: "/peer/v1/operator/threads/triage-pm/stream"} = conn ->
         {owner, ref} = conn.private.req_private.ontic_thread
         page = %{"status" => "waiting", "session_id" => hold["session_id"], "entries" => []}

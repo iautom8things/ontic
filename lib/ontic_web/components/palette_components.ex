@@ -1617,11 +1617,19 @@ defmodule OnticWeb.PaletteComponents do
         icon: "hero-document-magnifying-glass-mini",
         action: "find"
       },
-      %{label: "Jump to a message", icon: "hero-queue-list-mini", action: "jump"}
+      %{label: "Jump to a message", icon: "hero-queue-list-mini", action: "jump"},
+      last_sent()
     ]
   end
 
+  defp thread("/instances/" <> rest) do
+    if rest =~ ~r{^[^/]+/chat/[^/]+$}, do: [last_sent()], else: []
+  end
+
   defp thread(_path), do: []
+
+  defp last_sent,
+    do: %{label: "Jump to my last message", icon: "hero-arrow-up-mini", action: "last_sent"}
 
   defp new_here(path) do
     if path =~ ~r{^/(chat|projects)/(?!new$)[^/]+$},
@@ -1822,6 +1830,9 @@ defmodule OnticWeb.PaletteComponents do
 
       "jump" ->
         close_sheet("palette") |> open_sheet("turn-index")
+
+      "last_sent" ->
+        close_sheet("palette") |> JS.dispatch("ontic:last-sent", to: "body")
 
       "machine" ->
         close_sheet("palette")
