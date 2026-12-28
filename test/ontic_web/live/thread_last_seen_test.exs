@@ -69,11 +69,14 @@ defmodule OnticWeb.ThreadLastSeenTest do
          "ontic.web.threads.req.last_seen_spot",
          "ontic.web.threads.req.last_sent_jump"
        ]
-  test "both floating buttons wait hidden, and the hook says why a jump landed nowhere", ctx do
+  test "both buttons wait hidden, and the hook says why a jump landed nowhere", ctx do
     view = open(ctx.conn, ~p"/chat/triage-pm")
     assert has_element?(view, "#thread-return[inert] #return-live [data-words]")
-    assert has_element?(view, "#last-sent[inert] #jump-last-sent", "You")
-    assert has_element?(view, "#jump-last-sent[aria-label='Jump to my last message']")
+    # Last turn stands in the composer's own row, never over the thread.
+    last =
+      "#composer-dock > #dock-band > #last-sent[inert] > #jump-last-sent[aria-label='Last turn']"
+
+    assert has_element?(view, last, "Last turn")
 
     for {why, words} <- [
           {"none", "You have not sent a message in this thread."},
@@ -95,7 +98,7 @@ defmodule OnticWeb.ThreadLastSeenTest do
     for {path, offered?} <- [{~p"/chat/triage-pm", true}, {~p"/projects", false}] do
       {:ok, view, _html} = live(ctx.conn, path)
       assert has_element?(view, "#palette-here button", "Annotate page")
-      assert has_element?(view, "#palette-here button", "Jump to my last message") == offered?
+      assert has_element?(view, "#palette-here button", "Last turn") == offered?
     end
   end
 end

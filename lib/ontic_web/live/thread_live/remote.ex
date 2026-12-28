@@ -3336,6 +3336,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               quote_mark={@remote.thread.mark}
               quota={@remote.quota && @remote.quota.warning}
               slash={!@remote.thread[:shared?]}
+              keep_row={!@remote.thread[:new]}
             >
               <:question>
                 <QuickAct.question_line

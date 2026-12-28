@@ -1629,7 +1629,7 @@ defmodule OnticWeb.PaletteComponents do
   defp thread(_path), do: []
 
   defp last_sent,
-    do: %{label: "Jump to my last message", icon: "hero-arrow-up-mini", action: "last_sent"}
+    do: %{label: "Last turn", icon: "hero-arrow-up-mini", action: "last_sent"}
 
   defp new_here(path) do
     if path =~ ~r{^/(chat|projects)/(?!new$)[^/]+$},

@@ -10915,7 +10915,7 @@ defmodule OnticWeb.ThreadLive do
 
   defp inspecting?(tab, info_open, run), do: !!(tab || info_open || run)
 
-  @doc "Why Jump to my last message landed nowhere, in words."
+  @doc "Why Last turn landed nowhere, in words."
   @spec last_sent_missing(String.t()) :: String.t()
   def last_sent_missing("far"),
     do: "Your last message is further up than this loaded. Show earlier goes on from here."
@@ -10926,35 +10926,15 @@ defmodule OnticWeb.ThreadLive do
   def last_sent_missing(_none), do: "You have not sent a message in this thread."
 
   @doc """
-  The two buttons that float over the thread's end. `#thread-return` goes to the
-  newest message and counts the ones that came below what they have seen.
-  `#last-sent` goes to their own last message while it is above the page. The
-  `.ThreadScroll` hook shows, counts and places both.
+  The button that floats over the thread's end. It goes to the newest message and counts the
+  ones that came below what they have seen. The `.ThreadScroll` hook shows, counts and places
+  it, and shows Last turn in the composer's band (`#last-sent`).
   """
   attr :running, :boolean, required: true
 
   def return_live(assigns) do
     ~H"""
     <div class="sticky bottom-(--o-dock-h) layer-sticky mx-auto h-0 w-full max-w-(--o-layout-column)">
-      <div
-        id="last-sent"
-        phx-update="ignore"
-        inert
-        class="absolute right-3 bottom-2 grid rounded-full bg-raised shadow-raise transition-opacity duration-(--o-dur-quick) inert:pointer-events-none inert:opacity-0 motion-reduce:transition-none desk:right-6"
-      >
-        <.icon_button
-          id="jump-last-sent"
-          icon="hero-arrow-up"
-          label="Jump to my last message"
-          title="Jump to my last message"
-          tone={:secondary}
-          class="flex h-(--o-hit)! w-auto! items-center gap-1 rounded-full! pr-3 pl-4 transition-none! aria-busy:opacity-50"
-        >
-          <:badge>
-            <span aria-hidden="true" class="order-first text-meta font-semibold text-ink">You</span>
-          </:badge>
-        </.icon_button>
-      </div>
       <div
         id="thread-return"
         phx-update="ignore"
@@ -11637,6 +11617,7 @@ defmodule OnticWeb.ThreadLive do
               failure={@composer_failure}
               refusal={@composer_refusal}
               hint={MapSet.size(@seen) == 0}
+              keep_row={MapSet.size(@seen) > 0}
               new={just_opened?(@thread)}
               quota={@quota && @quota.warning}
               session={@session}
@@ -11883,7 +11864,7 @@ defmodule OnticWeb.ThreadLive do
         const MESSAGE = "[data-entry=you], [data-entry=sent], [data-entry=agent], [data-entry=system][data-helper]"
         // A helper's brief is drawn as a prompt too, with who sent it.
         const SENT = "[data-entry=you]:not(:has([data-from]))"
-        // How many older pages Jump to my last message may load.
+        // How many older pages Last turn may load.
         const HUNT_PAGES = 12
         const HUNT_MS = 20000
         // How many it may load to find the row they read, and for how long.
@@ -11944,9 +11925,6 @@ defmodule OnticWeb.ThreadLive do
             this.pill = document.getElementById("thread-return")
             this.pill.onpointerdown = e => e.preventDefault()
             this.pill.onclick = () => this.onSend(true)
-            this.sentPill = document.getElementById("last-sent")
-            this.sentPill.onpointerdown = e => e.preventDefault()
-            this.sentPill.onclick = () => this.jumpSent()
             this.sends = new Set()
             this.mo = new MutationObserver(records => {
               const ids = []
@@ -12740,10 +12718,10 @@ defmodule OnticWeb.ThreadLive do
             return this.viewingHome() ||
               (!this.unread && this.gap() <= this.scroller.clientHeight + (pill.inert ? 12 : -12))
           },
-          positionPill(pill, under = Infinity) {
+          positionPill(pill) {
             const box = pill.getBoundingClientRect()
             const bottom = (this.dock || pill.parentElement).getBoundingClientRect().top + pill.offsetTop + box.height
-            let edge = Math.min(bottom, under)
+            let edge = bottom
             const actions = document.querySelectorAll(
               ":is(#pending-approvals, #pinned-item, [data-waiting-actions], [data-status=pending]) :is(button, a, input, textarea, select, [role=button])"
             )
@@ -12771,13 +12749,23 @@ defmodule OnticWeb.ThreadLive do
             return this.sent
           },
           drawSent() {
-            const pill = this.sentPill, row = this.sentRow()
+            const pill = this.sentButton()
+            if (!pill) return
+            const row = this.sentRow()
             const above = row
               ? row.getBoundingClientRect().bottom <= this.edge()
               : !!document.getElementById("show-earlier") && !!this.el.querySelector("#entries")?.lastElementChild
             const hidden = !above || this.viewingHome() || this.el.dataset.loading === "true" || !!this.seeking || this.older()
             if (pill.inert !== hidden) pill.inert = hidden
-            if (!hidden) this.positionPill(pill, this.pill.inert ? Infinity : this.pill.getBoundingClientRect().top - 8)
+          },
+          // It stands in the composer, which can come after the rows.
+          sentButton() {
+            const pill = document.getElementById("last-sent")
+            if (pill && pill !== this.sentPill) {
+              pill.onpointerdown = e => e.preventDefault()
+              pill.onclick = () => this.jumpSent()
+            }
+            return this.sentPill = pill
           },
           // A message above the loaded page comes with the pages between, one at a time, so
           // this never lands on another one.
@@ -12788,7 +12776,7 @@ defmodule OnticWeb.ThreadLive do
             if (row) return this.toSent(row)
             this.release()
             this.hunt = {left: HUNT_PAGES, from: null, timer: setTimeout(() => this.stopHunt(), HUNT_MS)}
-            this.sentPill.querySelector("button").setAttribute("aria-busy", "true")
+            this.sentPill?.querySelector("button").setAttribute("aria-busy", "true")
             this.hunting()
           },
           hunting() {
@@ -12851,7 +12839,6 @@ defmodule OnticWeb.ThreadLive do
                 if (!this.gone && this.pill && !this.pillHidden(this.pill)) {
                   this.pill.inert = false
                   this.positionPill(this.pill)
-                  this.drawSent()
                 }
               }, PILL_SHOW_DELAY_MS)
             }
