@@ -77,18 +77,18 @@ defmodule Ontic.Threads.Tree do
     week = DateTime.add(now, -7 * 24, :hour)
 
     chats = for %{key: {:chat, id}} <- rows, do: id
+    shown = for %{key: {:worker, ref}} <- rows, do: ref
 
     {threads, helpers, workers, wrote} =
       Repo.read_many([
         &threads/0,
         fn -> helpers(day, week) end,
-        fn -> workers(week) end,
+        fn -> workers(week, shown) end,
         fn -> wrote(chats) end
       ])
 
     refs =
-      for(%{key: {:worker, ref}} <- rows, do: ref) ++
-        for({{:worker, ref}, _domain, _day, _week} <- helpers, do: ref) ++
+      for({{:worker, ref}, _domain, _day, _week} <- helpers, do: ref) ++
         for {_id, %{opener: "worker:" <> ref}} <- threads, do: ref
 
     workers = with_starters(workers, refs)
@@ -401,11 +401,11 @@ defmodule Ontic.Threads.Tree do
     |> Enum.map(fn {starter, domain, day, week} -> {Presence.key(starter), domain, day, week} end)
   end
 
-  # The workers that run or wait to, and those done in the last week.
-  defp workers(week) do
+  # The workers that have a row, run or wait to, and those done in the last week.
+  defp workers(week, shown) do
     from([w, own] in workers_query(),
       where:
-        w.status in [:queued, :starting] or w.merged_at >= ^week or
+        w.ticket_ref in ^shown or w.status in [:queued, :starting] or w.merged_at >= ^week or
           (is_nil(w.stopped_at) and own.status != :ended) or own.ended_at >= ^week
     )
     |> read_workers()
