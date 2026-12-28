@@ -1764,6 +1764,7 @@ defmodule OnticWeb.SessionLive do
               placeholder={ask(@session, @agent)}
               error={@composer_error}
               failure={@composer_failure}
+              no_files="This page takes no files."
             />
             <.way_on :if={!@way_on.send && @way_on.line} line={@way_on.line} go={@way_on.go} />
           </section>

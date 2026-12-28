@@ -379,6 +379,7 @@ defmodule OnticWeb.SessionLiveTest do
     # Claude can resume it, so the page ends with the composer; opening
     # the page starts nothing.
     assert has_element?(view, "#composer-input[placeholder='Ask Triage PM']")
+    assert has_element?(view, "#composer[data-no-files='This page takes no files.']")
     refute has_element?(view, "#reader-note")
     assert snapshot() == before
     assert FakeHarness.starts(log) == []

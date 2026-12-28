@@ -8503,6 +8503,10 @@ defmodule OnticWeb.ThreadComponents do
     default: nil,
     doc: "the other files' upload, beside the images', once the page allowed it"
 
+  attr :no_files, :string,
+    default: "This thread takes no files.",
+    doc: "what a dropped or pasted file is told where there is no `image_upload`"
+
   attr :harness, :atom, default: nil, doc: "the thread's harness, for the PDF chip's note"
   attr :quote_author, :string, default: nil, doc: "the agent's name a quote of its reply carries"
   attr :quote_mark, :any, default: nil, doc: "the agent's mark a quote of its reply wears"
@@ -8841,6 +8845,7 @@ defmodule OnticWeb.ThreadComponents do
         data-image-budget={@image_upload && Ontic.Attachments.max_bytes()}
         data-chips={@chips && "true"}
         data-files={@chips && @image_upload && "true"}
+        data-no-files={!@image_upload && @no_files}
         data-new={@new && "true"}
         class="mx-auto grid max-w-(--o-layout-column) grid-cols-1 gap-1.5"
       >
@@ -8851,6 +8856,14 @@ defmodule OnticWeb.ThreadComponents do
         >
           <.icon name={if @chips, do: "hero-paper-clip", else: "hero-photo"} class="size-5" />
           {if @chips, do: "Drop images or files to attach", else: "Drop images to attach"}
+        </div>
+        <%!-- Why a file did not attach, which the browser alone knows. Not on the shelf: it
+             scrolls sideways, and its end is out of view. --%>
+        <div id="composer-refused" phx-update="ignore" hidden>
+          <p class="flex w-fit max-w-full items-center gap-1 rounded-lg border border-edge bg-raised px-2 text-caption text-stuck-ink">
+            <span role="alert"></span>
+            <.icon_button icon="hero-x-mark" label="Dismiss" size="sm" />
+          </p>
         </div>
         <div
           id="composer-shelf"
@@ -9182,6 +9195,11 @@ defmodule OnticWeb.ThreadComponents do
         // How long after typing on Home New still takes the text along.
         const LEND = 300000
         const FOLD_BYTES = 32768
+        // The page's uploads take this many each (ThreadLive's max_entries).
+        const AT_ONCE = 20
+        const CUT = "The connection dropped before the file was attached. Add it again once Ontic is back."
+        const LOST = "The connection dropped, and the attached pictures are gone. Add them again once Ontic is back."
+        const GONE = "Ontic could not take the file. Reload the page and add it again."
         const touch = () => matchMedia("(hover: none) and (pointer: coarse)").matches
         const phoneKeys = () => document.documentElement.hasAttribute("data-phone-keys")
         const newId = () => (crypto.randomUUID ? crypto.randomUUID() : "m-" + Date.now() + "-" + Math.random().toString(16).slice(2))
@@ -9277,7 +9295,9 @@ defmodule OnticWeb.ThreadComponents do
               }
             })
             this.load()
-            if (this.el.querySelector("#composer-image-picker")) this.bindImages(dock)
+            this.refused = this.el.querySelector("#composer-refused")
+            this.refused.querySelector("button").addEventListener("click", () => this.refuse(null))
+            this.bindImages(dock)
             // Snap and draw's annotated image and comment (Surfaces'
             // .Annotator) come in through the same path as a pasted image,
             // and Annotate page's (OnticWeb.PageSnap) with the chip that
@@ -9286,7 +9306,7 @@ defmodule OnticWeb.ThreadComponents do
               const {thread, files, text, chip} = e.detail || {}
               if (thread !== this.thread) return
               if (chip) this.pushEvent("chip-add", chip)
-              if (files?.length && this.el.querySelector("#composer-image-picker")) this.addImages(files)
+              if (files?.length) this.addImages(files)
               if (text) this.prefill(text, false)
             }
             window.addEventListener("ontic:attach", this.onAttach)
@@ -9414,6 +9434,11 @@ defmodule OnticWeb.ThreadComponents do
           disconnected() {
             this.offline = true
             for (const [id, {keeps}] of [...this.pending]) keeps ? this.hold(id) : this.finish(id, true)
+            // The page that comes back knows nothing of a file that was on its way, or of a picture.
+            if (this.el.querySelector("[data-draft-image]")) this.refuse(LOST)
+            const slots = this.el.querySelectorAll("#composer-preparing li:has(progress)")
+            if (slots.length || this.el.querySelector("[data-uploading-image], [data-uploading-file]")) this.refuse(CUT)
+            slots.forEach(slot => slot.remove())
           },
           reconnected() {
             this.offline = false
@@ -9437,8 +9462,16 @@ defmodule OnticWeb.ThreadComponents do
             }
             this.flush()
           },
+          // Whether the thread takes files, asked when one comes: the page can learn it later.
+          takesFiles() { return !!this.el.querySelector("#composer-image-picker") },
+          refuse(why) {
+            this.refused.hidden = !why
+            this.refused.querySelector("[role=alert]").textContent = why || ""
+            if (why) this.reopenDock()
+          },
           bindImages(dock) {
-            const area = this.el.closest("#thread")
+            // A session's page has the field without a thread around it.
+            const area = this.el.closest("#thread") || this.main
             // Live patches keep the hook when moving to a different thread.
             this.imageListeners = new AbortController()
             const options = {signal: this.imageListeners.signal}
@@ -9453,20 +9486,25 @@ defmodule OnticWeb.ThreadComponents do
               const text = e.clipboardData?.getData("text/plain") || ""
               // 32 KiB or more of pasted text rides as pasted.txt, never in
               // the field (ontic.web.threads.req.paste_fold).
-              if (this.el.dataset.files === "true" && !files.length && new TextEncoder().encode(text).length >= FOLD_BYTES) {
+              // With no connection it stays text, which is kept.
+              if (this.el.dataset.files === "true" && !this.offline && !files.length && new TextEncoder().encode(text).length >= FOLD_BYTES) {
                 e.preventDefault()
-                this.uploadFiles([new File([text], "pasted.txt", {type: "text/plain"})])
+                this.addImages([new File([text], "pasted.txt", {type: "text/plain"})])
                 return
               }
-              if (!files.length) return
+              // What a table copies is its text, with a picture of it beside.
+              if (!files.length || (text && !this.takesFiles())) return
               if (!text) e.preventDefault()
               this.addImages(files)
             }, options)
             area.addEventListener("dragover", e => {
               if (!e.dataTransfer.types.includes("Files")) return
               e.preventDefault()
-              e.dataTransfer.dropEffect = "copy"
-              dock.dataset.dropActive = "true"
+              // With no effect the browser sends no drop, and nobody could say why. "move"
+              // draws no plus.
+              const takes = this.takesFiles()
+              e.dataTransfer.dropEffect = takes ? "copy" : "move"
+              dock.dataset.dropActive = String(takes)
             }, options)
             area.addEventListener("dragleave", e => {
               if (!area.contains(e.relatedTarget)) dock.dataset.dropActive = "false"
@@ -9502,6 +9540,13 @@ defmodule OnticWeb.ThreadComponents do
           // A picture goes as image input, prepared here. Any other file, and
           // a picture that cannot be prepared, attaches as it is.
           async addImages(files) {
+            if (!this.takesFiles()) return this.refuse(this.el.dataset.noFiles || GONE)
+            if (this.offline) return this.refuse(CUT)
+            // One more than the page takes at a time would wait for good, with Send off.
+            const busy = this.el.querySelectorAll("#composer-preparing progress, [data-uploading-image], [data-uploading-file]").length
+            const rest = files.slice(Math.max(0, AT_ONCE - busy)).length
+            files = files.slice(0, files.length - rest)
+            this.refuse(rest ? AT_ONCE + " files attach at a time. " + rest + " did not. Add " + (rest === 1 ? "it" : "them") + " again." : null)
             const isImage = f => f.type.startsWith("image/") || /\.(heic|heif|svg)$/i.test(f.name)
             const documents = files.filter(f => !isImage(f))
             if (documents.length) this.uploadFiles(documents)
@@ -9534,7 +9579,11 @@ defmodule OnticWeb.ThreadComponents do
             const slots = [...pending.keys()].filter(slot => slot.isConnected)
             if (!slots.length) return
             const input = document.querySelector('#composer-image-upload input[name="' + name + '"]')
-            if (!input) return
+            if (!input) {
+              slots.forEach(slot => slot.remove())
+              this.syncButtons()
+              return this.refuse(this.el.dataset.noFiles || GONE)
+            }
             const ready = this.prepareUpload()
             const cancel = name === "images" ? "cancel_image" : "cancel_file"
             const cancelled = new Set()
@@ -9940,6 +9989,7 @@ defmodule OnticWeb.ThreadComponents do
             this.dropRecoveries(item => this.delivered(item.id))
           },
           leave() {
+            this.refuse(null)
             for (const [id, {item}] of [...this.pending]) {
               if (this.offline && item.held) continue
               delete item.held
@@ -9977,6 +10027,7 @@ defmodule OnticWeb.ThreadComponents do
             const command = /^\/(btw|decide|remember)(?:\s|$)/.test(this.input.value.trim())
             if (this.sendButton.disabled || !sendable) return
             if (this.offline && (attached || command || !slot)) return
+            this.refuse(null)
             this.save(true)
             const {text, id: message_id} = this.draft
             const trimmed = text.trim()

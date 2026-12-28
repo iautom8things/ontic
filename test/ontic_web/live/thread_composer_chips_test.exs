@@ -214,7 +214,7 @@ defmodule OnticWeb.ThreadComposerChipsTest do
 
     composer = HookSource.read!("lib/ontic_web/components/thread_components.ex", ".Composer")
     assert composer =~ "const FOLD_BYTES = 32768"
-    assert composer =~ ~s|this.uploadFiles([new File([text], "pasted.txt"|
+    assert composer =~ ~s|this.addImages([new File([text], "pasted.txt"|
 
     quote = HookSource.read!("lib/ontic_web/components/thread_components.ex", ".SelectionQuote")
     assert quote =~ ~s|window.addEventListener("ontic:quote"|
