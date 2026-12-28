@@ -224,7 +224,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
           </:lamp>
           <:receipt :if={@saved_at}>Hidden from agents until the acceptance run.</:receipt>
           <p :if={!@saved_at} class="mb-3 text-body-sm text-graphite">
-            Write the questions the project's lead must answer from the ontology at acceptance.
+            Write the questions the project's PM must answer from the ontology at acceptance.
             Agents never see them before the acceptance run, and the backfill never reads them.
           </p>
           <.form
@@ -314,8 +314,8 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
           <.source_lines :if={@list} sources={@list["sources"]} />
           <p :if={!@list} id="sources-waiting" class="text-body-sm text-graphite">
             {if(@archive,
-              do: "The archive is in. Ask the project's lead to search it and propose sources.",
-              else: "The project's lead proposes sources once you import the archive."
+              do: "The archive is in. Ask the project's PM to search it and propose sources.",
+              else: "The project's PM proposes sources once you import the archive."
             )}
           </p>
           <:foot :if={@list && !@approved_at}>

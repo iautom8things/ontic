@@ -345,7 +345,7 @@ defmodule Ontic.Agents.Seeds do
       },
       %{
         slug: Lead.template_slug(),
-        name: "Project manager",
+        name: "PM",
         kind: :worker_template,
         project_id: nil,
         instructions: Lead.default_charter(),
@@ -638,7 +638,7 @@ defmodule Ontic.Agents.Seeds do
       },
       %{
         slug: Lead.template_slug(),
-        name: "Project manager",
+        name: "PM",
         kind: :worker_template,
         project_id: nil,
         instructions: Lead.default_charter(),
@@ -1125,7 +1125,7 @@ defmodule Ontic.Agents.Seeds do
   defp charter_project_managers! do
     with %Agent{kind: :worker_template, project_id: nil} = template <-
            Agents.get(Lead.template_slug()),
-         do: recharter!(template, &Lead.earlier_charter?/1, Lead.default_charter())
+         do: template |> rename!() |> recharter!(&Lead.earlier_charter?/1, Lead.default_charter())
 
     leads =
       Repo.all(
@@ -1144,6 +1144,14 @@ defmodule Ontic.Agents.Seeds do
 
     :ok
   end
+
+  # Its name until a project's lead agent and its manager became one word, PM.
+  defp rename!(%Agent{name: "Project manager"} = template) do
+    {:ok, %{agent: agent}} = Agents.update(@actor, template, %{name: "PM"}, template.version)
+    agent
+  end
+
+  defp rename!(template), do: template
 
   # A helper template still on an earlier text takes today's once, by the same rule.
   defp charter_helper! do

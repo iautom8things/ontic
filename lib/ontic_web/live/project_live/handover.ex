@@ -771,7 +771,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   # session: the live one takes it at its next turn boundary; with none
   # live, a chat session starts through the one launch path and takes it.
   # If that fails, nothing is queued and the owner reads why.
-  defp tell_pm(%{lead_agent_id: nil}, _text), do: {:error, "this project has no lead agent."}
+  defp tell_pm(%{lead_agent_id: nil}, _text), do: {:error, "this project has no PM."}
 
   defp tell_pm(project, text) do
     with :here <- LeadPin.elsewhere(project) || :here,
@@ -780,8 +780,8 @@ defmodule OnticWeb.ProjectLive.Handover do
          :ok <- Runtime.send_system(id, text, "handover") do
       :ok
     else
-      %{machine: machine} -> {:error, "#{machine} leads this project."}
-      nil -> {:error, "no thread leads this project yet."}
+      %{machine: machine} -> {:error, "its PM runs on #{machine}."}
+      nil -> {:error, "this project has no PM yet."}
       {:error, {:refused, why}} when is_binary(why) -> {:error, why}
       {:error, _reason} -> {:error, "its chat session did not start. Try again."}
     end
@@ -789,11 +789,11 @@ defmodule OnticWeb.ProjectLive.Handover do
 
   # The lead agent by name, as a flash names who took the task.
   defp lead_name(%{assigns: %{lead: %{name: name}}}), do: name
-  defp lead_name(_socket), do: "The lead agent"
+  defp lead_name(_socket), do: "The PM"
 
   # Why the missed question reached no agent, naming the lead when there is one.
   defp not_told(nil, _reason),
-    do: "Added, but this project has no lead agent to look for the answer."
+    do: "Added, but this project has no PM to look for the answer."
 
   defp not_told(lead, reason), do: "Added, but #{lead.name} did not get it: #{reason}"
 
@@ -1278,7 +1278,7 @@ defmodule OnticWeb.ProjectLive.Handover do
           >
             <.icon name="hero-chat-bubble-left-ellipsis-mini" class="size-4 shrink-0" />
             <span class="whitespace-normal">
-              Ask {(@lead && @lead.name) || "the lead agent"} to propose sources
+              Ask {(@lead && @lead.name) || "the PM"} to propose sources
             </span>
           </.button>
         <% end %>

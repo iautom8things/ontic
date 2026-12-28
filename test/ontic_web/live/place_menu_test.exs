@@ -188,7 +188,7 @@ defmodule OnticWeb.PlaceMenuTest do
     assert has_element?(
              view,
              "#place-confirm",
-             "This thread leads From here. After the move it leads Payroll."
+             "This thread is the PM of From here. After the move it is the PM of Payroll."
            )
 
     refute has_element?(view, "#place-confirm", "this login")

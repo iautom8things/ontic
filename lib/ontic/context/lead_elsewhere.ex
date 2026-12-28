@@ -28,7 +28,7 @@ defmodule Ontic.Context.LeadElsewhere do
          :prompt <- Ontic.Commands.route(prompt.text, session.harness, skills) do
       %{
         prompt
-        | context: Context.add(prompt.context, ["## Who leads now" | lines])
+        | context: Context.add(prompt.context, ["## Who is the PM (lead) now" | lines])
       }
     else
       _none_or_command -> prompt
@@ -43,7 +43,7 @@ defmodule Ontic.Context.LeadElsewhere do
     do: with(%{} = there <- LeadPin.elsewhere(project), do: sentence(project, there))
 
   defp sentence(project, there),
-    do: "#{project.name} is led on #{there.machine}. #{conversation(there)}"
+    do: "The PM (lead) of #{project.name} runs on #{there.machine}. #{conversation(there)}"
 
   defp conversation(%{to: nil}), do: "Its conversation is not known here yet."
 

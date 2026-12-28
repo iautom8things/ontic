@@ -2505,7 +2505,7 @@ defmodule OnticWeb.ThreadLive.Home do
   def message(:stale_evidence), do: "The source changed or is unavailable. Nothing was added."
   def message(:already_recorded), do: "This note already exists. You can skip this proposal."
   def message(:nothing_to_undo), do: "Nothing to undo."
-  def message(:no_pm), do: "There is no project manager to hand it to."
+  def message(:no_pm), do: "There is no PM to hand it to."
 
   def message({:no_allowed_profile, _domain}),
     do: "No profile on this machine can run this project's manager, so nothing was handed off."

@@ -89,7 +89,7 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.threads",
-        "Search the threads in #{Ontic.Identity.display_name()}'s sidebar: canonical agent chats, project and standalone threads, and workers that run, are stuck or wait on them. Each row has its title, its description when it has one, its handle (to, which messages.send takes), its agent, project, presence and last activity, and lead true when it leads its project. Waiting, working and stuck threads come first, then the most recently active. A work session sees only work threads. Name instance to list the threads on another of #{Ontic.Identity.display_name()}'s machines.",
+        "Search the threads in #{Ontic.Identity.display_name()}'s sidebar: canonical agent chats, project and standalone threads, and workers that run, are stuck or wait on them. Each row has its title, its description when it has one, its handle (to, which messages.send takes), its agent, project, presence and last activity, and lead true when it is the PM of its project. Waiting, working and stuck threads come first, then the most recently active. A work session sees only work threads. Name instance to list the threads on another of #{Ontic.Identity.display_name()}'s machines.",
         %{
           "q" =>
             str(
@@ -113,7 +113,7 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.project",
-        "One project at a glance: its domain, lead, lead agent, agents, open items, standing facts, live sessions and last change. lead is the conversation that leads it, as messages.send takes it, or null when it has none. It can be another one than its lead agent's own chat. With linked machines, linked names those that have the project and told this one so: machine, project (its slug there), and the name and to of its lead there, or null when it has none. led_by is there only while another machine leads the project: that machine, and the name and to of the conversation that leads it, null while not known here. Then lead only led it before.",
+        "One project at a glance: its domain, lead, lead agent, agents, open items, standing facts, live sessions and last change. lead is the conversation that is its PM, as messages.send takes it, or null when it has none. It can be another one than its lead agent's own chat. With linked machines, linked names those that have the project and told this one so: machine, project (its slug there), and the name and to of its PM there, or null when it has none. led_by is there only while the PM runs on another machine: that machine, and the name and to of the PM, null while not known here. Then lead was only the PM before.",
         %{"project" => str("The project's slug or id.")},
         ["project"]
       ),

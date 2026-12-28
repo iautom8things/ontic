@@ -350,7 +350,7 @@ defmodule Ontic.Tools.Ontology do
     else
       _ ->
         {:error,
-         "Use a new topic in your project. Only its lead or worker may record a delegated choice with a reason. The owner changes decisions in Decisions."}
+         "Use a new topic in your project. Only its PM (lead) or worker may record a delegated choice with a reason. The owner changes decisions in Decisions."}
     end
   end
 

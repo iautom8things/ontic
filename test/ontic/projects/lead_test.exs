@@ -306,7 +306,7 @@ defmodule Ontic.Projects.LeadTest do
 
     assert :ok = Lead.lead_with(thread)
     assert [%{text: text}] = Inbox.waiting(session.id)
-    assert text =~ ~s(is led in the thread "Planning" from now on)
+    assert text =~ ~s(is the thread "Planning" from now on)
 
     rows = Agents.Presence.threads([lead])
     assert [%{thread_id: id}] = Enum.filter(rows, & &1[:lead?])

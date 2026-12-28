@@ -433,6 +433,7 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
     Ontology.Seeds.run!()
 
     assert instructions(template.id) == Lead.default_charter()
+    assert %{name: "PM", version: version} = Agents.get(template.id)
     assert instructions(plain.id) == named.(Lead.default_charter(), "Ontic")
     assert instructions(old.id) == named.(Lead.default_charter(), "Sam's shop")
     assert Agents.current_version(Agents.get(old.id)).model == "sonnet"
@@ -447,7 +448,10 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
 
     # An edited template keeps its text as well.
     Ontic.TestEnv.put(Ontic.Identity, display_name: "Rae")
-    {:ok, _} = Agents.update(:owner, "project-manager", %{instructions: earlier <> "Mine.\n"}, 2)
+
+    {:ok, _} =
+      Agents.update(:owner, "project-manager", %{instructions: earlier <> "Mine.\n"}, version)
+
     Ontology.Seeds.run!()
     assert instructions(template.id) == earlier <> "Mine.\n"
   end

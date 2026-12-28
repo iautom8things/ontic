@@ -47,7 +47,7 @@ defmodule OnticWeb.Peer.AgentMay do
 
     case Instances.may_write_here?(peer) && Messages.leads_for(peer, domain) do
       [_ | _] = leads ->
-        " You can write to these leads there: " <>
+        " You can write to these PMs (leads) there: " <>
           Enum.map_join(leads, "; ", &"#{Instances.name()}/#{&1.to} (#{&1.name}, #{&1.project})") <>
           "."
 

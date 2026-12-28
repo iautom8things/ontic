@@ -464,7 +464,7 @@ defmodule Ontic.Runtime.Inbox do
     do: {id, "[Ontic: PM handoff]\n\n" <> body}
 
   defp stamp(:peer, id, body, %{via: "lead.move"}, _sender),
-    do: {id, "[Ontic: Which machine leads this project]\n\n" <> body}
+    do: {id, "[Ontic: Who is the PM of this project]\n\n" <> body}
 
   # A post names its author itself. It has no sender to reply to, since the answer
   # goes on the board (ontic.swarms.wake_job).

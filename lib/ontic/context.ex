@@ -258,7 +258,7 @@ defmodule Ontic.Context do
 
     [
       "# #{project.name}",
-      "Kind: #{project.kind}. Domain: #{project.domain}. Lead: #{(lead && lead.name) || "none"}.",
+      "Kind: #{project.kind}. Domain: #{project.domain}. PM: #{(lead && lead.name) || "none"}.",
       "Shared folder: #{Paths.shared_dir(Ontic.Projects.Project.folder(project))}. Documents for this project's other agents go there."
     ] ++ List.wrap(LeadElsewhere.sentence(project)) ++ repo_lines(project, domain, worktree)
   end

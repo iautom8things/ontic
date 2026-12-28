@@ -360,7 +360,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   end
 
   def handle_event("bf-ask-pm", _params, %{assigns: %{project: project}} = socket) do
-    name = (socket.assigns[:lead] && socket.assigns.lead.name) || "The lead agent"
+    name = (socket.assigns[:lead] && socket.assigns.lead.name) || "The PM"
 
     case tell_lead(project, propose_task(project)) do
       :ok ->
@@ -659,7 +659,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
     """
   end
 
-  defp tell_lead(%{lead_agent_id: nil}, _text), do: {:error, "this project has no lead agent."}
+  defp tell_lead(%{lead_agent_id: nil}, _text), do: {:error, "this project has no PM."}
 
   defp tell_lead(project, text) do
     result =
@@ -670,8 +670,8 @@ defmodule OnticWeb.ProjectLive.Backfill do
 
     case result do
       :ok -> :ok
-      %{machine: machine} -> {:error, "#{machine} leads this project."}
-      nil -> {:error, "no thread leads this project yet."}
+      %{machine: machine} -> {:error, "its PM runs on #{machine}."}
+      nil -> {:error, "this project has no PM yet."}
       {:error, {:refused, why}} when is_binary(why) -> {:error, why}
       {:error, _reason} -> {:error, "its chat session did not start. Try again."}
     end

@@ -731,7 +731,7 @@ defmodule OnticWeb.FleetViewsTest do
     {:ok, view, _html} = live(conn, "/instances/annex/projects/harbour")
     html = render_async(view)
     refute html =~ "Read only"
-    assert has_element?(view, "#remote-project", "Work unit, led by Harbour PM.")
+    assert has_element?(view, "#remote-project", "Work unit. PM: Harbour PM.")
 
     assert has_element?(
              view,

@@ -650,7 +650,7 @@ defmodule OnticWeb.ThreadComponents do
           class="w-full justify-start! gap-2"
           phx-click={close_sheet("thread-more") |> JS.push("thread_lead")}
         >
-          <.icon name="hero-flag-mini" class="size-4" /> Make this the project's lead
+          <.icon name="hero-flag-mini" class="size-4" /> Make this thread the PM
         </.button>
         <.button
           :if={@thread && (@thread.version || @linked)}

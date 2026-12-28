@@ -407,7 +407,7 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     lead!(work, c.clerk, "Bed plan")
     thread!(work, pm, "Bed plan")
     several = deliver("Bed plan")
-    assert json_response(several, 422)["error"] =~ "(leads bramble); "
+    assert json_response(several, 422)["error"] =~ "(PM of bramble); "
     assert several.resp_body =~ "(in bramble)"
     says.(several)
 

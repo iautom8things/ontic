@@ -1265,7 +1265,7 @@ defmodule OnticWeb.AgentLive do
          {:ok, lead?} <- make_lead(project, agent, draft) do
       receipt =
         if lead?,
-          do: "Created #{project.name} with #{agent.name} as its lead.",
+          do: "Created #{project.name} with #{agent.name} as its PM.",
           else: "Created #{project.name} and #{agent.name}."
 
       socket |> put_flash(:info, receipt) |> push_navigate(to: ~p"/agents/#{agent.slug}")
@@ -1285,7 +1285,7 @@ defmodule OnticWeb.AgentLive do
         late(
           socket,
           project,
-          "Created #{project.name} and #{agent.name}, but #{agent.name} is not its lead yet. " <>
+          "Created #{project.name} and #{agent.name}, but #{agent.name} is not its PM yet. " <>
             "Pick it with Edit project."
         )
     end
@@ -2499,7 +2499,7 @@ defmodule OnticWeb.AgentLive do
         type="checkbox"
         id="agent-new-project-lead"
         name="agent[make_lead]"
-        label="Make this agent the project's lead"
+        label="Make this agent the project's PM"
         checked={@draft.make_lead?}
       />
     </fieldset>

@@ -139,7 +139,7 @@ defmodule Ontic.ContextTest do
     assert String.ends_with?(block, "</ontic-context>")
 
     assert block =~
-             "Lead: Triage PM.\nShared folder: #{Ontic.Paths.shared_dir(s.triage.slug)}. Documents for this project's other agents go there."
+             "PM: Triage PM.\nShared folder: #{Ontic.Paths.shared_dir(s.triage.slug)}. Documents for this project's other agents go there."
 
     refute Context.block(s.chief, nil, now) =~ "Shared folder:"
 

@@ -4499,13 +4499,13 @@ defmodule OnticWeb.ThreadLive do
   def handle_async({:thread_lead, slug}, {:ok, :ok}, %{assigns: %{slug: slug}} = socket) do
     socket = reload_thread(socket)
     name = socket.assigns.thread.project.name
-    {:noreply, put_flash(socket, :info, "This thread leads #{name} now.")}
+    {:noreply, put_flash(socket, :info, "This thread is the PM of #{name} now.")}
   end
 
   def handle_async({:thread_lead, _slug}, {:ok, :ok}, socket), do: {:noreply, socket}
 
   def handle_async({:thread_lead, _slug}, _result, socket),
-    do: {:noreply, put_flash(socket, :error, "The lead did not change. Try again.")}
+    do: {:noreply, put_flash(socket, :error, "The PM did not change. Try again.")}
 
   def handle_async({:part_snap, id}, {:ok, {:ok, png}}, socket),
     do: {:noreply, push_event(socket, "part:snapped", %{part: id, png: Base.encode64(png)})}

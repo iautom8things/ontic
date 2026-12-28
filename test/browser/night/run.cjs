@@ -726,11 +726,11 @@ const checks = [
       await page.screenshot({path: path.join(proof, "lead-make-" + width + ".png")})
     }
     await page.locator("#thread-lead").click()
-    await page.getByText("This thread leads Garden on buildbox now.").waitFor()
+    await page.getByText("This thread is the PM of Garden on buildbox now.").waitFor()
     await page.locator("#thread-lead").waitFor({state: "detached"})
 
     await go("/projects/garden")
-    await page.locator("#lead-place", {hasText: "buildbox has a lead for this project too."}).waitFor()
+    await page.locator("#lead-place", {hasText: "buildbox has a PM for this project too."}).waitFor()
     for (const width of [390, 760, 1440]) {
       await page.setViewportSize({width, height: 900})
       await wait(400)

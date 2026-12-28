@@ -61,12 +61,12 @@ defmodule OnticWeb.ProjectLiveTest do
     Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot})
     send(view.pid, :fleet_refreshed)
 
-    assert has_element?(view, "#lead-place", "cedar has a lead for this project too.")
+    assert has_element?(view, "#lead-place", "cedar has a PM for this project too.")
     assert has_element?(view, "#lead-place a[href='/instances/cedar/chat/tree-pm']", "cedar")
     assert has_element?(view, "#lead-row-cedar--tree-pm", "Tree PM")
     assert has_element?(view, "#lead-row-cedar--tree-pm", "Idle")
     # The phone's one line, which opens the rest.
-    assert has_element?(view, "#lead-more[aria-expanded=false]", "cedar has a lead too")
+    assert has_element?(view, "#lead-more[aria-expanded=false]", "cedar has a PM too")
     assert has_element?(view, "#lead-more-chat[href='/instances/cedar/chat/tree-pm']")
     # It does not say what the project is called there, so no thread starts there from here.
     refute has_element?(view, "#lead-new-thread-cedar--tree-pm")
@@ -89,7 +89,7 @@ defmodule OnticWeb.ProjectLiveTest do
     {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
     render_async(view)
     refute has_element?(view, "#chat-lead")
-    assert has_element?(view, "#lead-pick", "Make this the project's lead")
+    assert has_element?(view, "#lead-pick", "Make this thread the PM")
     assert has_element?(view, "#project-thread-#{thread.id}")
 
     {:ok, chat, _} = live(conn, ~p"/chat/#{thread.id}")
@@ -105,17 +105,17 @@ defmodule OnticWeb.ProjectLiveTest do
   end
 
   @tag spec: "ontic.web.project.req.lead_pick"
-  test "one click makes a linked machine the lead, and Take lead here brings it back",
+  test "one click makes a linked machine the lead, and Run the PM here brings it back",
        %{conn: conn} do
     project = place_project!()
     linked!("cedar", leading(project, %{"lead_pin" => nil}))
     Ontic.FleetStub.write_key!("cedar", "a-key-for-tests")
     {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
-    assert has_element?(view, "#lead-place", "cedar has a lead for this project too.")
-    assert has_element?(view, "#lead-pin", "Each machine keeps its own lead until you pick one.")
-    assert has_element?(view, "#take-lead:not([disabled])", "Take lead here")
+    assert has_element?(view, "#lead-place", "cedar has a PM for this project too.")
+    assert has_element?(view, "#lead-pin", "Each machine keeps its own PM until you pick one.")
+    assert has_element?(view, "#take-lead:not([disabled])", "Run the PM here")
 
-    view |> element("#make-lead-cedar--tree-pm", "Make cedar the lead") |> render_click()
+    view |> element("#make-lead-cedar--tree-pm", "Run the PM on cedar") |> render_click()
     assert_receive {:asked, peer, "POST", %{"take" => true, "slug" => slug}}
     assert slug == project.slug
     assert has_element?(view, "#make-lead-cedar--tree-pm[disabled]")
@@ -131,13 +131,13 @@ defmodule OnticWeb.ProjectLiveTest do
     assert_receive {:asked, peer, "POST", %{"take" => true}}
     send(peer, {:answer, %{pin: pin(1, "cedar")}})
     render_async(view)
-    assert has_element?(view, "#lead-pin", "cedar has led this project since")
-    assert has_element?(view, "#project-about", "led on cedar.")
+    assert has_element?(view, "#lead-pin", "cedar has run the PM since")
+    assert has_element?(view, "#project-about", "PM on cedar.")
     refute has_element?(view, "#make-lead-cedar--tree-pm")
 
     # Its number goes over the one of cedar, and cedar hears of it at once.
     view |> element("#take-lead") |> render_click()
-    assert has_element?(view, "#lead-pin", "This machine has led this project since")
+    assert has_element?(view, "#lead-pin", "This machine has run the PM since")
     refute has_element?(view, "#take-lead")
     assert has_element?(view, "#chat-lead")
     assert_receive {:asked, peer, "POST", %{"pin" => %{"number" => 2, "machine" => here}} = told}
@@ -165,12 +165,12 @@ defmodule OnticWeb.ProjectLiveTest do
     Ontic.FleetStub.peer!("cedar", %{status: :offline, last_seen_at: ~U[2025-02-03 10:00:00Z]})
     {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
     render_async(view)
-    assert has_element?(view, "#project-about", "led on cedar.")
-    assert has_element?(view, "#lead-pin", "cedar has led this project since")
+    assert has_element?(view, "#project-about", "PM on cedar.")
+    assert has_element?(view, "#lead-pin", "cedar has run the PM since")
     refute has_element?(view, "#lead-pin", "out of reach")
     refute has_element?(view, "#start-pm-form")
     refute has_element?(view, "#chat-lead-there")
-    assert render_click(view, "start-pm", %{}) =~ "cedar leads this project."
+    assert render_click(view, "start-pm", %{}) =~ "runs on cedar."
     assert Projects.get(project.id, as: :owner).lead_agent_id == nil
 
     :ok = Ontic.Fleet.Line.close("cedar")
@@ -228,14 +228,14 @@ defmodule OnticWeb.ProjectLiveTest do
     assert_redirect(view, there)
 
     {:ok, index, _} = live(conn, ~p"/projects")
-    assert has_element?(index, "#project-row-#{project.slug}", "led on cedar.")
+    assert has_element?(index, "#project-row-#{project.slug}", "PM on cedar.")
     render_click(index, "chat-repo", %{"key" => project.repo_key})
     assert_redirect(index, there)
 
     {:ok, view, _} = live(conn, page <> "?tab=backfill")
     render_async(view)
     refute has_element?(view, "#bf-ask-pm")
-    assert render_click(view, "bf-ask-pm", %{}) =~ "cedar leads this project."
+    assert render_click(view, "bf-ask-pm", %{}) =~ "runs on cedar."
 
     # Out of reach there is no main button, and the row still opens what cedar last said.
     Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: snapshot})
@@ -271,14 +271,20 @@ defmodule OnticWeb.ProjectLiveTest do
     {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
     assert has_element?(view, "#lead-pin", "It has been out of reach since Feb 3 2025")
     assert has_element?(view, "#take-lead:not([disabled])")
-    assert has_element?(view, "#project-about", "led on cedar.")
+    assert has_element?(view, "#project-about", "PM on cedar.")
 
     # Both were made the lead while apart.
     {:ok, project} = Projects.LeadPin.take(project)
     {:ok, project} = Projects.LeadPin.learn(project, pin(4, "cedar"), "cedar")
     {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
-    assert has_element?(view, "#lead-pin", "This machine and cedar were both made the lead")
-    refute has_element?(view, "#project-about", "led on cedar.")
+
+    assert has_element?(
+             view,
+             "#lead-pin",
+             "This machine and cedar were both picked to run the PM"
+           )
+
+    refute has_element?(view, "#project-about", "PM on cedar.")
     assert has_element?(view, "#take-lead:not([disabled])")
     assert has_element?(view, "#lead-chat-cedar--tree-pm")
     refute has_element?(view, "#lead-new-thread-cedar--tree-pm")
@@ -328,7 +334,7 @@ defmodule OnticWeb.ProjectLiveTest do
     send(peer, {:answer, %{project: there, note: "Its repository has no ticket board on cedar."}})
     render_async(view)
 
-    assert has_element?(view, "#lead-place", "cedar has a lead for this project too.")
+    assert has_element?(view, "#lead-place", "cedar has a PM for this project too.")
     assert has_element?(view, "#lead-place a[href='/instances/cedar/chat/cedar-pm']")
     assert has_element?(view, "#project-place-cedar", "no ticket board on cedar.")
     refute has_element?(view, "#set-up-cedar")
@@ -354,7 +360,7 @@ defmodule OnticWeb.ProjectLiveTest do
     assert_receive {:asked, peer, "GET", _}
     send(peer, {:answer, %{state: :there, project: there}})
     render_async(view)
-    assert has_element?(view, "#project-place-cedar", "cedar has this project without a lead.")
+    assert has_element?(view, "#project-place-cedar", "cedar has this project without a PM.")
 
     view |> element("#set-up-cedar") |> render_click()
     assert_receive {:asked, peer, "POST", _}
@@ -769,10 +775,10 @@ defmodule OnticWeb.ProjectLiveTest do
       assert has_element?(
                view,
                "#project-row-triage[href='/projects/triage']",
-               "led by Triage PM."
+               "PM: Triage PM."
              )
 
-      assert has_element?(view, "#project-row-vendor-audit", "no lead agent yet.")
+      assert has_element?(view, "#project-row-vendor-audit", "no PM yet.")
       assert has_element?(view, "#new-project[href='/projects/new']")
     end
   end
@@ -844,7 +850,7 @@ defmodule OnticWeb.ProjectLiveTest do
 
       {:ok, view, _} = live(conn, ~p"/projects")
       assert has_element?(view, "#projects #project-row-triage")
-      assert has_element?(view, "#repos #repo-row-#{dom}", "Personal repo, no lead agent yet.")
+      assert has_element?(view, "#repos #repo-row-#{dom}", "Personal repo, no PM yet.")
       assert has_element?(view, "#repo-chat-#{dom}", "Chat")
       refute has_element?(view, "#repo-sheet")
 
@@ -930,7 +936,7 @@ defmodule OnticWeb.ProjectLiveTest do
 
       {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
       render_async(view)
-      assert has_element?(view, "#project-about", "no lead agent yet.")
+      assert has_element?(view, "#project-about", "no PM yet.")
 
       assert has_element?(
                view,
@@ -955,7 +961,7 @@ defmodule OnticWeb.ProjectLiveTest do
       {:ok, view, _} = live(conn, ~p"/projects/#{plain.slug}")
       render_async(view)
       refute has_element?(view, "#chat-lead")
-      assert has_element?(view, "#project-about", "with no lead agent.")
+      assert has_element?(view, "#project-about", "no PM yet.")
       refute has_element?(view, "#project-about", "Edit")
       assert has_element?(view, "#overview-empty", "Upload a transcript to add some.")
     end
@@ -1122,7 +1128,7 @@ defmodule OnticWeb.ProjectLiveTest do
     end
 
     @tag spec: "ontic.web.project.req.inline_pm"
-    test "Create a new project manager makes the project's PM in its domain, on create only", %{
+    test "Make a new PM makes the project's PM in its domain, on create only", %{
       conn: conn,
       triage: triage
     } do
@@ -1133,7 +1139,7 @@ defmodule OnticWeb.ProjectLiveTest do
         assert has_element?(
                  view,
                  "#project-lead-menu [data-value=__new_pm__]",
-                 "Create a new project manager"
+                 "Make a new PM"
                )
 
         view
@@ -1160,7 +1166,7 @@ defmodule OnticWeb.ProjectLiveTest do
         assert %{name: ^name <> " PM", kind: :chat} = pm
         assert pm.project_id == project.id
         assert Domains.domain_of(runs_on(pm)) == project.domain
-        assert has_element?(page, "#toast-info", "Created #{name} with #{name} PM as its lead.")
+        assert has_element?(page, "#toast-info", "Created #{name} with #{name} PM as its PM.")
       end
 
       # Edit has its own way to start a PM: no option, and a forged pick

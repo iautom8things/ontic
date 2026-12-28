@@ -301,7 +301,7 @@ defmodule Ontic.MessagesTest do
     for {to, text, reason} <- [
           {"worker", "a", "Worker is a template. Name the worker's ticket."},
           {"helper", "b", "Helper runs only inside a task. Name its session id."},
-          {"project-manager", "a", "Project manager is a template. Name a project's PM instead."},
+          {"project-manager", "a", "PM is a template. Name a project's PM instead."},
           {"TRIAGE PM", "c",
            "Several agents go by TRIAGE PM: triage-pm, diagnose. Name one by its slug."},
           {"Other PM", "d",

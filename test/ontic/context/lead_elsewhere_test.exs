@@ -13,7 +13,7 @@ defmodule Ontic.Context.LeadElsewhereTest do
   alias Ontic.Runtime.{Inbox, Records}
   alias Ontic.Sessions.{Session, Turn}
 
-  @heading "## Who leads now"
+  @heading "## Who is the PM (lead) now"
 
   setup %{seeded: s} do
     FleetStub.use_stub!()
@@ -58,8 +58,10 @@ defmodule Ontic.Context.LeadElsewhereTest do
     ended!(id, 2)
     assert [first, told] = said(c.log, id)
     refute first =~ @heading
-    assert told =~ "Fir is led on annex from now on, not in this conversation."
-    assert told =~ ~s(- Fir is led on annex. Write to annex/fir-pm ("Fir PM"\). Start nothing)
+    assert told =~ "The PM (lead) of Fir runs on annex from now on, not in this conversation."
+
+    assert told =~
+             ~s|- The PM (lead) of Fir runs on annex. Write to annex/fir-pm ("Fir PM"). Start nothing|
 
     # annex renews its conversation. Nobody is told, and the next prompt has it.
     project =
@@ -190,7 +192,9 @@ defmodule Ontic.Context.LeadElsewhereTest do
     assert LeadElsewhere.add(prompt, session, 1).context =~
              "Its conversation is not known here yet."
 
-    assert brief.(there) == "Fir is led on annex. Its conversation is not known here yet."
+    assert brief.(there) ==
+             "The PM (lead) of Fir runs on annex. Its conversation is not known here yet."
+
     # A command goes out alone.
     command = %{prompt | text: "/compact"}
     assert LeadElsewhere.add(command, session, 1) == command
@@ -247,7 +251,7 @@ defmodule Ontic.Context.LeadElsewhereTest do
 
     refute Map.has_key?(status.(), :led_by)
     before = brief.(c.project)
-    line = ~s(Fir is led on annex. Write to annex/fir-pm ("Fir PM"\).\n)
+    line = ~s|The PM (lead) of Fir runs on annex. Write to annex/fir-pm ("Fir PM").\n|
     after_it = c.project |> annex_leads() |> brief.()
     assert after_it =~ line
     assert String.replace(after_it, line, "") == before

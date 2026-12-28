@@ -2929,7 +2929,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_async({:remote, :lead, _}, {:ok, {:ok, _answer}}, socket) do
     remote = socket.assigns.remote
-    text = "This thread leads #{remote.thread.project.name} on #{remote.instance} now."
+    text = "This thread is the PM of #{remote.thread.project.name} on #{remote.instance} now."
 
     {:noreply,
      socket
@@ -3866,7 +3866,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           disabled={@remote.offline}
           phx-click="thread_lead"
         >
-          Make this the project's lead
+          Make this thread the PM
         </.button>
       </div>
       <div

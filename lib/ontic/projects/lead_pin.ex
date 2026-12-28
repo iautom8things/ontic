@@ -125,25 +125,30 @@ defmodule Ontic.Projects.LeadPin do
   defp take_over(project, actor, asked) do
     known = Enum.reject([asked | heard(project)], &is_nil/1)
 
-    change(project, actor, "Made #{Instances.name()} the lead of #{project.name}", fn own ->
-      top = [own | known] |> Enum.map(&number/1) |> Enum.max()
+    change(
+      project,
+      actor,
+      "Made #{Instances.name()} the machine of #{project.name}'s PM",
+      fn own ->
+        top = [own | known] |> Enum.map(&number/1) |> Enum.max()
 
-      if own && own.here? && own.tied == nil && own.number == top &&
-           not Enum.any?(known, &(&1.number == top and not &1.here?)),
-         do: :same,
-         else: %{
-           "number" => top + 1,
-           "machine" => Instances.name(),
-           "at" => DateTime.to_iso8601(DateTime.utc_now()),
-           "back_from" => if(own && not own.here?, do: own.machine)
-         }
-    end)
+        if own && own.here? && own.tied == nil && own.number == top &&
+             not Enum.any?(known, &(&1.number == top and not &1.here?)),
+           do: :same,
+           else: %{
+             "number" => top + 1,
+             "machine" => Instances.name(),
+             "at" => DateTime.to_iso8601(DateTime.utc_now()),
+             "back_from" => if(own && not own.here?, do: own.machine)
+           }
+      end
+    )
   end
 
   @doc "What the conversation that leads here again reads, once."
   @spec again(Project.t()) :: String.t()
   def again(project) do
-    "This conversation leads #{project.name} again. The earlier limit is over: you may start " <>
+    "This conversation is the PM (lead) of #{project.name} again. The earlier limit is over: you may start " <>
       "work for it on your own."
   end
 
@@ -160,11 +165,11 @@ defmodule Ontic.Projects.LeadPin do
 
       match?({:error, {:no_allowed_profile, _domain}}, result) ->
         {:error,
-         "#{Instances.name()} has no login for #{project.domain} projects, so it cannot lead #{project.name}."}
+         "#{Instances.name()} has no login for #{project.domain} projects, so it cannot run the PM of #{project.name}."}
 
       true ->
         {:error,
-         "#{project.name} has no conversation that leads it on #{Instances.name()}. Make a thread its lead there first."}
+         "#{project.name} has no PM on #{Instances.name()} yet. Make a thread its PM there first."}
     end
   end
 
@@ -199,7 +204,7 @@ defmodule Ontic.Projects.LeadPin do
           change(
             project,
             actor,
-            "Learned from #{from} who leads #{project.name}",
+            "Learned from #{from} where the PM of #{project.name} runs",
             &news(&1, pin, from)
           )
 
@@ -217,7 +222,7 @@ defmodule Ontic.Projects.LeadPin do
          %{} = there <- elsewhere(project) do
       tell_live(
         project,
-        "#{project.name} is led on #{there.machine} from now on, not in this conversation. " <>
+        "The PM (lead) of #{project.name} runs on #{there.machine} from now on, not in this conversation. " <>
           "Start nothing for it on your own, and let what runs finish. Your watches and " <>
           "routines stay as they are."
       )

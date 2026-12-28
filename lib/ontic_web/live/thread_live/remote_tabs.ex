@@ -356,7 +356,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
 
   # Only the thread of the project's lead takes instructions for its tickets.
   defp led(%{project: %{lead_agent_id: lead} = project, agent: %{id: lead}}), do: {:ok, project}
-  defp led(_thread), do: {:error, "Only the project's lead takes that."}
+  defp led(_thread), do: {:error, "Only the project's PM takes that."}
 
   ## The machine the owner looks from
 
