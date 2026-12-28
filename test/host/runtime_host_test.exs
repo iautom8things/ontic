@@ -140,7 +140,7 @@ defmodule Ontic.Host.RuntimeHostTest do
     on_exit(fn ->
       System.cmd(
         "kill",
-        ["-9", to_string(other), to_string(sheltered), to_string(unmanaged_orphan)],
+        ["-9" | Enum.map([sip_orphan, other, sheltered, unmanaged_orphan], &to_string/1)],
         stderr_to_stdout: true
       )
 
@@ -156,11 +156,18 @@ defmodule Ontic.Host.RuntimeHostTest do
     assert os_alive?(tagged)
     refute captured =~ "reaped pid"
 
-    found = Reaper.reap(id, cwd) |> Enum.map(& &1.pid) |> Enum.sort()
+    # While another session works in the folder, nobody can tell whose the orphan is.
+    {found, captured} = with_log(fn -> Reaper.reap(id, cwd) end)
+    assert Enum.map(found, & &1.pid) == [tagged]
+    assert captured =~ "Ontic left pid #{sip_orphan} (sleep) running"
+    assert eventually(fn -> not os_alive?(tagged) end)
+    assert Enum.all?([sip_orphan, other, sheltered], &os_alive?/1)
 
-    assert found == Enum.sort([tagged, sip_orphan])
-    assert eventually(fn -> not os_alive?(tagged) and not os_alive?(sip_orphan) end)
-    assert os_alive?(other)
+    System.cmd("kill", ["-9", to_string(other)])
+    assert eventually(fn -> not os_alive?(other) end)
+
+    assert Enum.map(Reaper.reap(id, cwd), & &1.pid) == [sip_orphan]
+    assert eventually(fn -> not os_alive?(sip_orphan) end)
     assert os_alive?(sheltered)
 
     # Unmanaged user repo cwd never lsof-reaps unrelated ppid==1 orphans on macOS or Linux.

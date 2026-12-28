@@ -6,31 +6,57 @@ defmodule Ontic.Runtime.Reaper.Proc do
   def snapshot(root, include_cwds?) do
     with {:ok, %{uid: uid}} <- File.stat(Path.join(root, "self")),
          {:ok, names} <- File.ls(root) do
-      Enum.reduce(names, {%{}, %{}, []}, fn name, {procs, envs, dirs} = acc ->
-        dir = Path.join(root, name)
-
-        with {pid, ""} when pid > 1 <- Integer.parse(name),
-             {:ok, %{uid: ^uid, type: :directory}} <- File.lstat(dir),
-             {:ok, proc} <- stat(dir, name) do
-          proc = Map.put(proc, :uid, uid)
-          session = session(dir)
-          envs = if session, do: Map.put(envs, pid, session), else: envs
-
-          dirs =
-            with true <- include_cwds? and proc.ppid == 1 and proc.tty == 0 and session == nil,
-                 {:ok, cwd} <- File.read_link(Path.join(dir, "cwd")) do
-              [{pid, cwd} | dirs]
-            else
-              _ -> dirs
-            end
-
-          {Map.put(procs, pid, proc), envs, dirs}
-        else
-          _ -> acc
-        end
-      end)
+      {procs, envs} = processes(root, names, uid)
+      {procs, envs, if(include_cwds?, do: cwds(root, procs, envs), else: [])}
     else
       _ -> {%{}, %{}, []}
+    end
+  end
+
+  defp processes(root, names, uid) do
+    Enum.reduce(names, {%{}, %{}}, fn name, {procs, envs} = acc ->
+      dir = Path.join(root, name)
+
+      with {pid, ""} when pid > 1 <- Integer.parse(name),
+           {:ok, %{uid: ^uid, type: :directory}} <- File.lstat(dir),
+           {:ok, proc} <- stat(dir, name) do
+        proc = Map.put(proc, :uid, uid)
+        session = session(dir)
+        envs = if session, do: Map.put(envs, pid, session), else: envs
+        {Map.put(procs, pid, proc), envs}
+      else
+        _ -> acc
+      end
+    end)
+  end
+
+  # Where each process that names a session works, and each orphan that names none.
+  defp cwds(root, procs, envs) do
+    own = cgroup(root, "self")
+
+    for {pid, proc} <- procs,
+        is_binary(envs[pid]) or
+          (envs[pid] == nil and proc.tty == 0 and orphan?(root, pid, proc, procs, own)),
+        {:ok, cwd} <- [File.read_link(Path.join([root, to_string(pid), "cwd"]))],
+        do: {pid, cwd}
+  end
+
+  # What a session starts stays in Ontic's cgroup. A program from a login of the
+  # owner is in another one.
+  defp orphan?(root, pid, %{ppid: 1}, _procs, own),
+    do: own == nil or cgroup(root, pid) == own
+
+  # The user's own systemd takes over the orphans of its services. It is also the
+  # living parent of each service, and those are in cgroups of their own.
+  defp orphan?(root, pid, %{ppid: parent}, procs, own) do
+    match?(%{ppid: 1, command: "systemd"}, procs[parent]) and own != nil and
+      cgroup(root, pid) == own
+  end
+
+  defp cgroup(root, pid) do
+    case File.read(Path.join([root, to_string(pid), "cgroup"])) do
+      {:ok, text} when text != "" -> text
+      _ -> nil
     end
   end
 
@@ -125,10 +151,14 @@ defmodule Ontic.Runtime.Reaper.Proc do
     end
   end
 
+  # A process of a routine's command (Ontic.CommandRoutines.Environment) names no
+  # session, but it is known to be nobody's leftover.
   defp session(dir) do
     with {:ok, bytes} <- File.read(Path.join(dir, "environ")) do
-      case for("ONTIC_SESSION=" <> id <- :binary.split(bytes, <<0>>, [:global]), do: id) do
-        [] -> nil
+      lines = :binary.split(bytes, <<0>>, [:global])
+
+      case for("ONTIC_SESSION=" <> id <- lines, do: id) do
+        [] -> if Enum.any?(lines, &String.starts_with?(&1, "ONTIC_RUN_ID=")), do: :unknown
         [id] when id != "" -> id
         _ -> :unknown
       end
