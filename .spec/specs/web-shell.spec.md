@@ -59,6 +59,7 @@ surface:
   - "lib/ontic/look/day.ex"
   - "lib/ontic_web/live/hooks/shell.ex"
   - "lib/ontic_web/components/rail.ex"
+  - "lib/ontic_web/components/rail_menu.ex"
   - "lib/ontic_web/components/rail_days.ex"
   - "lib/ontic_web/components/rail_tree.ex"
   - "lib/ontic/fleet/starters.ex"
