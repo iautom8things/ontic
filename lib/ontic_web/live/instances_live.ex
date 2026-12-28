@@ -202,6 +202,7 @@ defmodule OnticWeb.InstancesLive do
       pins: agent_pins,
       house: house,
       image_gen: image_gen,
+      peers: peers(),
       host: HostCatalog.snapshot()
     }
   end
@@ -952,6 +953,7 @@ defmodule OnticWeb.InstancesLive do
           harnesses={Instances.enabled_harnesses()}
           limits={@limits}
           profile_pins={@pins.profiles}
+          peers={@peers}
           work_only={Instances.work_default?()}
           adding={@adding}
           add_harnesses={add_harnesses(@instance)}

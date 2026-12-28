@@ -181,6 +181,46 @@ defmodule OnticWeb.InstancesProfilesTest do
   end
 
   @tag spec: "ontic.web.shell.req.instances_profiles"
+  test "a login with no mark is named, with its mark offered, only while a link serves one domain",
+       %{conn: conn, fresh: fresh} do
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.peer!("annex", %{allowed_domains: [:work, :personal]})
+    catalog!(["work", fresh])
+    {:ok, view, _html} = live(conn, ~p"/instances?tab=profiles")
+    render_async(view)
+    refute has_element?(view, "#unmarked-logins")
+
+    link = fn fields ->
+      Ontic.FleetStub.peer!("annex", fields)
+
+      Phoenix.PubSub.broadcast(
+        Ontic.PubSub,
+        Ontic.Fleet.Peer.topic(),
+        {:fleet_changed, "annex", :status}
+      )
+    end
+
+    link.(%{allowed_domains: [:work], enabled: false})
+    refute has_element?(view, "#unmarked-logins")
+    link.(%{allowed_domains: [:work], may_call_here: false})
+    refute has_element?(view, "#unmarked-logins")
+    link.(%{allowed_domains: [:personal]})
+    assert has_element?(view, "#unmarked-logins-why", "annex gets personal only")
+    link.(%{allowed_domains: [:work]})
+    assert has_element?(view, "#unmarked-logins-title", "1 login has no mark")
+    assert has_element?(view, "#unmarked-logins-why", "annex gets work only")
+
+    login = "#unmarked-claude-" <> Base.encode16(fresh, case: :lower)
+    assert has_element?(view, login, fresh)
+    refute has_element?(view, login <> " [aria-checked=true]")
+
+    # Work is a mark too: the login is asked for once, whichever it is.
+    view |> element(login <> "-domain-work") |> render_click()
+    assert Domains.mapped?({:claude, fresh})
+    refute has_element?(view, "#unmarked-logins")
+  end
+
+  @tag spec: "ontic.web.shell.req.instances_profiles"
   test "a work-only host marks a profile personal too, and Add a profile generates sanitized harness commands",
        %{conn: conn, fresh: fresh} do
     Ontic.TestEnv.put(Instances.Config,
