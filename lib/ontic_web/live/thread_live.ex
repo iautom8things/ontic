@@ -2514,8 +2514,10 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  defp turn_start([%{at: at} | _]), do: at
-  defp turn_start(_ring), do: DateTime.utc_now()
+  @doc "Since when the turn with this ring runs. One with no event yet begins now."
+  @spec turn_start([map()]) :: DateTime.t()
+  def turn_start([%{at: at} | _]), do: at
+  def turn_start(_ring), do: DateTime.utc_now()
 
   # The running turn's place among the prompts the harness session stores,
   # where reattach cuts storage when the ring carries no message id; nil
