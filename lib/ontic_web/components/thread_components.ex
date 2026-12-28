@@ -270,7 +270,7 @@ defmodule OnticWeb.ThreadComponents do
           >
             <.icon name="hero-clock-micro" class="size-3.5 shrink-0 text-icon" />
             <span class="truncate">
-              Guarded · {@guard_words}<span :if={@guard.next_run_at}> · next {Stamp.at(@guard.next_run_at)} (<.clock
+              Guarded · {@guard_words}<span :if={@guard.next_run_at}> · next {Stamp.stamp(@guard.next_run_at)} (<.clock
                   id="thread-guard-countdown"
                   until={@guard.next_run_at}
                 />)</span>

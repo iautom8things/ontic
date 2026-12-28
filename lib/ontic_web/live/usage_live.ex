@@ -766,7 +766,7 @@ defmodule OnticWeb.UsageLive do
   end
 
   # Under a window's meter: how much of it has gone and when it resets,
-  # "21% of the week gone · resets on Thu at 09:00". The percent used
+  # "21% of the week gone · resets Thu 9:00 AM". The percent used
   # sits once, above the meter.
   defp window_line(%{state: :inactive}), do: "Starts with the next turn"
 
@@ -782,7 +782,7 @@ defmodule OnticWeb.UsageLive do
       if is_number(window.elapsed),
         do: "#{round(window.elapsed)}% of #{span_name(window.window)} gone"
 
-    reset = with %DateTime{} = at <- window.ends_at, do: "resets " <> Stamp.at(at)
+    reset = with %DateTime{} = at <- window.ends_at, do: "resets " <> Stamp.stamp(at)
     Enum.reject([gone, reset], &is_nil/1)
   end
 

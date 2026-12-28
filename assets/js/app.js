@@ -557,7 +557,7 @@ const Reconnect = {
     this.offline(false)
     if (!lost) return
     const now = new Date()
-    const twelve = localStorage.getItem("ontic-clock") === "12"
+    const twelve = localStorage.getItem("ontic-clock") !== "24"
     const options = {hour: twelve ? "numeric" : "2-digit", minute: "2-digit", hourCycle: twelve ? "h12" : "h23"}
     let time
     try {

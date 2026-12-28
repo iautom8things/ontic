@@ -1469,7 +1469,7 @@ defmodule OnticWeb.ThreadLiveTest do
     assert brief.what == "Triage PM's session that stopped on its own"
 
     assert brief.error =~
-             ~r/^The session stopped at \d\d:\d\d\. Your next message starts a new one\.$/
+             ~r/^The session stopped at \d+:\d\d\x{A0}[AP]M\. Your next message starts a new one\.$/u
 
     refute brief.error =~ "killed"
     assert log =~ "session #{id} stopped with no end recorded: :killed"

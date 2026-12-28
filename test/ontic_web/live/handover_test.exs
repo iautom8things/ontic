@@ -357,7 +357,7 @@ defmodule OnticWeb.HandoverTest do
       assert has_element?(
                view,
                "#failed-#{failed.id}",
-               "Failed at 09:44: this board is not on the board list."
+               "Failed at 9:44\u00A0AM: this board is not on the board list."
              )
 
       assert has_element?(view, "#add-board-#{failed.id}", "Add board and retry")

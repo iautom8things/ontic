@@ -359,7 +359,7 @@ defmodule OnticWeb.ThreadContinuityTest do
     assert has_element?(view, "#thread-inspector #inspector-context")
     refute has_element?(view, "#session-info")
 
-    # Verify thread_components tuck_menu uses 24-hour Stamp (no 9 AM).
+    # Verify thread_components tuck_menu says its times through Stamp.
     refute render(view) =~ "Tomorrow at 9 AM"
     refute render(view) =~ "Next Monday at 9 AM"
   end
@@ -455,19 +455,21 @@ defmodule OnticWeb.ThreadContinuityTest do
     assert ctx_html =~ ~s(id="context-rotate-session")
   end
 
-  test "Rail context menu renders 24-hour clock (09:00) instead of 9 AM", %{conn: conn} do
+  test "Rail context menu reads on the clock they picked", %{conn: conn} do
     %{project: project} = fresh_project_and_pm!()
     {:ok, thread} = Threads.create(project, %{title: "Snooze 24h check"}, by: :owner)
 
-    {:ok, view, _html} = live(conn, ~p"/projects")
+    for {clock, nine} <- [{nil, "9:00\u00A0AM"}, {"24", "09:00"}] do
+      conn = put_connect_params(conn, %{"clock" => clock})
+      {:ok, view, _html} = live(conn, ~p"/projects")
 
-    view
-    |> with_target("#rail")
-    |> render_hook("ctx_open", %{"row" => "thread-row-" <> thread.id, "x" => 100, "y" => 100})
+      view
+      |> with_target("#rail")
+      |> render_hook("ctx_open", %{"row" => "thread-row-" <> thread.id, "x" => 100, "y" => 100})
 
-    assert has_element?(view, "#rail-ctx-tomorrow", "Tomorrow at 09:00")
-    assert has_element?(view, "#rail-ctx-monday", "Next Monday at 09:00")
-    refute render(view) =~ "9 AM"
+      assert has_element?(view, "#rail-ctx-tomorrow", "Tomorrow at #{nine}")
+      assert has_element?(view, "#rail-ctx-monday", "Next Monday at #{nine}")
+    end
   end
 
   test "Inspector Ledger keeps Watch PR trigger when commitments exist with 0 PR watches, headroom sheet anchors cleanly, and continuity divider places at the handoff seam",

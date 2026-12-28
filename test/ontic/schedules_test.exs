@@ -313,9 +313,9 @@ defmodule Ontic.SchedulesTest do
       )
 
     assert [backup, protocol, refresh] = Schedules.maintenance(plugins: plugins, backups_dir: dir)
-    assert %{name: "Nightly backup", cadence: "Daily at 03:30", status: :done} = backup
+    assert %{name: "Nightly backup", cadence: "Daily at 3:30\u00A0AM", status: :done} = backup
     assert %DateTime{} = backup.at
-    assert %{name: "Claude protocol check", cadence: "Daily at 03:50"} = protocol
+    assert %{name: "Claude protocol check", cadence: "Daily at 3:50\u00A0AM"} = protocol
     assert %{name: "Home refresh", cadence: "Every 5 minutes", status: nil} = refresh
   end
 end

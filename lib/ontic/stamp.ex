@@ -1,26 +1,29 @@
 defmodule Ontic.Stamp do
   @moduledoc """
   The one way a time reads in Ontic (docs/design/STYLE.md, Copy;
-  ontic.web.shell.req.stamps): the clock alone for a time on the day it is
+  ontic.web.shell.req.stamps), on 12 hours with AM and PM unless they picked 24: the clock alone for a time on the day it is
   read against, which is today unless the caller names a day its page
   already shows, the weekday within six days either side, then the date.
   Every time a page, a toast or an item's words show goes through
   `stamp/2`, `at/2` or `range/3` on the display clock
-  (the host clock outside connected views), so nothing days old reads as a bare "09:13".
+  (the host clock outside connected views), so nothing days old reads as a bare "9:13 AM".
   The controls lint's clock_only rule refuses a clock-only strftime
   anywhere in lib/ontic_web.
   """
 
   alias Ontic.Ops.LocalZone
 
+  # No line breaks between the time and its AM or PM.
+  @twelve "%-I:%M\u00A0%p"
+
   # Each LiveView owns its display clock. Jobs keep the host clock.
   def configure(params) do
     choice = zone(params["zone"])
     current = choice || zone(params["browser_zone"])
-    Process.put(__MODULE__, %{choice: choice, zone: current, twelve?: params["clock"] == "12"})
+    Process.put(__MODULE__, %{choice: choice, zone: current, twelve?: params["clock"] != "24"})
   end
 
-  def preferences, do: Process.get(__MODULE__, %{choice: nil, zone: nil, twelve?: false})
+  def preferences, do: Process.get(__MODULE__, %{choice: nil, zone: nil, twelve?: true})
 
   def zone(name) when is_binary(name) and byte_size(name) in 1..100 do
     if match?({:ok, _}, DateTime.shift_zone(DateTime.utc_now(), name, Tz.TimeZoneDatabase)),
@@ -32,7 +35,7 @@ defmodule Ontic.Stamp do
   def wall(<<hour::binary-size(2), ":", minute::binary-size(2)>> = value) do
     with true <- preferences().twelve?,
          {:ok, time} <- Time.from_iso8601(hour <> ":" <> minute <> ":00") do
-      Calendar.strftime(time, "%-I:%M %p")
+      Calendar.strftime(time, @twelve)
     else
       _ -> value
     end
@@ -41,7 +44,7 @@ defmodule Ontic.Stamp do
   def wall(value), do: value
 
   defp format(pattern) do
-    if preferences().twelve?, do: String.replace(pattern, "%H:%M", "%-I:%M %p"), else: pattern
+    if preferences().twelve?, do: String.replace(pattern, "%H:%M", @twelve), else: pattern
   end
 
   @type time :: DateTime.t() | NaiveDateTime.t() | nil
@@ -89,9 +92,9 @@ defmodule Ontic.Stamp do
   defp remainder_unit(n, unit), do: " #{n}#{unit}"
 
   @doc ~S"""
-  A time as a label: "06:41" on `ref`'s day (today by default), "Thu 06:41"
-  within six days either side, "Nov 28, 06:41" in the same year, else
-  "Nov 28 2025, 06:41". `ref` may be a day the page already shows, such
+  A time as a label: "6:41 AM" on `ref`'s day (today by default), "Thu 6:41 AM"
+  within six days either side, "Nov 28, 6:41 AM" in the same year, else
+  "Nov 28 2025, 6:41 AM". `ref` may be a day the page already shows, such
   as the start of the session whose turns these are. Nil reads "".
   """
   @spec stamp(time(), DateTime.t()) :: String.t()
@@ -112,10 +115,10 @@ defmodule Ontic.Stamp do
   end
 
   @doc ~S"""
-  A time inside a sentence, after a verb: "at 06:41" today, "yesterday at
-  06:41", "tomorrow at 04:00", "on Thu at 06:41" within six days either
-  side, "on Nov 28 at 06:41" in the same year, else "on Nov 28 2025 at
-  06:41". "Asked #{Stamp.at(hold.inserted_at)}." Nil reads "".
+  A time inside a sentence, after a verb: "at 6:41 AM" today, "yesterday at
+  6:41 AM", "tomorrow at 4:00 AM", "on Thu at 6:41 AM" within six days either
+  side, "on Nov 28 at 6:41 AM" in the same year, else "on Nov 28 2025 at
+  6:41 AM". "Asked #{Stamp.at(hold.inserted_at)}." Nil reads "".
   """
   @spec at(time(), DateTime.t()) :: String.t()
   def at(at, now \\ DateTime.utc_now())
@@ -135,17 +138,30 @@ defmodule Ontic.Stamp do
   end
 
   @doc ~S"""
-  A span: "Thu 06:41 to 07:58" when it ends on the day it started, else
-  "Thu 23:10 to Fri 01:05". The start reads against `now`, the end
+  A span: "Thu 6:41 to 7:58 AM" when it ends on the day it started, both
+  in the morning or both after noon, "Thu 6:41 AM to 1:05 PM" when not, else
+  "Thu 11:10 PM to Fri 1:05 AM". The start reads against `now`, the end
   against the start.
   """
   @spec range(time(), time(), DateTime.t()) :: String.t()
   def range(from, to, now \\ DateTime.utc_now())
   def range(from, nil, now), do: stamp(from, now)
-  def range(from, to, now), do: stamp(from, now) <> " to " <> stamp(to, utc(from))
+
+  def range(from, to, now) do
+    start = stamp(from, now)
+
+    start =
+      if same_day?(from, to) and half(from) == half(to),
+        do: String.replace(start, ~r/\x{A0}[AP]M$/u, ""),
+        else: start
+
+    start <> " to " <> stamp(to, utc(from))
+  end
+
+  defp half(at), do: div(local(at).hour, 12)
 
   @doc ~S"""
-  The clock alone, "06:41", for a time beside one that already names its day,
+  The clock alone, "6:41 AM", for a time beside one that already names its day,
   such as when a message was read. Anything else reads `stamp/2`.
   """
   @spec clock(time()) :: String.t()
@@ -187,7 +203,10 @@ defmodule Ontic.Stamp do
   defp half_hour(local) do
     half = min(round((local.hour * 60 + local.minute) / 30), 47)
     time = Time.new!(div(half, 2), rem(half, 2) * 30, 0)
-    pattern = if preferences().twelve? and time.minute == 0, do: "%-I %p", else: format("%H:%M")
+
+    pattern =
+      if preferences().twelve? and time.minute == 0, do: "%-I\u00A0%p", else: format("%H:%M")
+
     Calendar.strftime(time, pattern)
   end
 

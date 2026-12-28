@@ -54,7 +54,7 @@ defmodule OnticWeb.SchedulesLiveTest do
 
     empty = open(conn)
     assert has_element?(empty, "#routines-empty", "No routines yet. Start from one of these")
-    assert has_element?(empty, "#starter-morning", "Weekdays at 08:30")
+    assert has_element?(empty, "#starter-morning", "Weekdays at 8:30\u00A0AM")
     assert has_element?(empty, "#agent-watches-empty", "No agent is watching anything.")
 
     schedule = routine!(pm)
@@ -108,7 +108,7 @@ defmodule OnticWeb.SchedulesLiveTest do
     view = open(conn)
     view |> element("#starter-setup-morning") |> render_click()
     assert has_element?(view, "#schedule-sheet #schedule_name[value='Weekday morning brief']")
-    assert has_element?(view, "#schedule-preview", "Weekdays at 08:30")
+    assert has_element?(view, "#schedule-preview", "Weekdays at 8:30\u00A0AM")
 
     view |> element("#schedule-agent-#{lead.slug}") |> render_click()
     refute has_element?(view, "#schedule-refusal")
@@ -127,8 +127,9 @@ defmodule OnticWeb.SchedulesLiveTest do
 
     view |> element("#schedule-cadence-daily") |> render_click()
     refute has_element?(view, "#schedule-cost")
-    view |> form("#schedule-form", schedule: %{time: "09:15"}) |> render_change()
-    assert has_element?(view, "#schedule-preview", "Daily at 09:15")
+    # The field's own script writes the hidden time.
+    view |> element("#schedule-form") |> render_change(%{schedule: %{time: "09:15"}})
+    assert has_element?(view, "#schedule-preview", "Daily at 9:15\u00A0AM")
 
     view |> form("#schedule-form") |> render_submit()
     render_async(view)
@@ -138,7 +139,7 @@ defmodule OnticWeb.SchedulesLiveTest do
              Schedules.list()
 
     assert agent_id == pm.id
-    assert has_element?(view, "#routine-#{id}", "Daily at 09:15")
+    assert has_element?(view, "#routine-#{id}", "Daily at 9:15\u00A0AM")
     assert has_element?(view, "#routine-#{id}", "Triage PM, in its own thread")
   end
 
