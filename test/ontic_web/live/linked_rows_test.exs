@@ -387,6 +387,25 @@ defmodule OnticWeb.LinkedRowsTest do
   end
 
   @tag spec: "ontic.web.shell.req.linked_put_away"
+  test "a refused Bring back puts its own row back in its place, and no other" do
+    rows = for slug <- ~w(one two three four), do: away(slug, slug, "settled")
+    away!(rows, %{"settled" => 4, "snoozed" => 0})
+    Remote.ask_put_away("annex")
+
+    was = Remote.move_put_away("annex", "three", nil)
+    Remote.move_put_away("annex", "one", nil)
+    Remote.put_away_again("annex", "three", was)
+    assert [%{rows: rows}] = Remote.put_away()
+    assert Enum.map(rows, & &1.slug) == ~w(two three four)
+
+    # A new name that was refused leaves too.
+    was = Remote.move_put_away("annex", "two", %{"name" => "2"})
+    Remote.put_away_again("annex", "two", was)
+    assert [%{rows: rows}] = Remote.put_away()
+    assert Enum.map(rows, & &1.label) == ~w(two three four)
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_put_away"
   test "Bring back takes the row out of the fold before that machine answered" do
     rows = [away(@id, "Fix the tunnel", "settled")]
     away!(rows, %{"settled" => 1, "snoozed" => 0})
@@ -395,7 +414,7 @@ defmodule OnticWeb.LinkedRowsTest do
 
     was = Remote.move_put_away("annex", @id, nil)
     assert [%{rows: []}] = Remote.put_away()
-    Remote.keep_put_away("annex", was)
+    Remote.put_away_again("annex", @id, was)
     assert [%{rows: [_back]}] = Remote.put_away()
 
     # Once it is back, the snapshot lists it and the fold does not.

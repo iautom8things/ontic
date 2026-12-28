@@ -2485,7 +2485,7 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   Changes the kept put away row `slug` of the peer, or takes it out with nil, before that
-  machine answered. Answers what was kept, for `keep_put_away/2` after a refusal.
+  machine answered. Answers what was kept, for `put_away_again/3` after a refusal.
   """
   @spec move_put_away(String.t(), String.t(), map() | nil) :: kept_away()
   def move_put_away(instance, slug, change) do
@@ -2508,10 +2508,23 @@ defmodule Ontic.Fleet.Remote do
     was
   end
 
-  @doc "Keeps `away` as the peer's put away rows and tells every page."
-  @spec keep_put_away(String.t(), kept_away()) :: :ok
-  def keep_put_away(instance, away) do
-    Store.update(instance, &Map.put(&1, :put_away, away))
+  @doc """
+  Puts the row `slug` back as it stood in `was`, in its place, and tells every page. What
+  happened to the other rows since stays.
+  """
+  @spec put_away_again(String.t(), String.t(), kept_away()) :: :ok
+  def put_away_again(instance, slug, was) do
+    {before, back} = Enum.split_while(was.rows, &(&1["slug"] != slug))
+    above = MapSet.new(before, & &1["slug"])
+
+    Store.update(instance, fn peer ->
+      kept = kept_away(peer)
+      others = Enum.reject(kept.rows, &(&1["slug"] == slug))
+      at = Enum.count(others, &(&1["slug"] in above))
+      {first, rest} = Enum.split(others, at)
+      Map.put(peer, :put_away, %{kept | rows: first ++ Enum.take(back, 1) ++ rest})
+    end)
+
     tell_moved(instance)
   end
 

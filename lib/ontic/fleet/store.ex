@@ -95,16 +95,16 @@ defmodule Ontic.Fleet.Store do
   def update(name, fun) do
     case get(name) do
       nil -> :ok
-      peer -> if swap(name, peer, fun.(peer)), do: :ok, else: update(name, fun)
+      peer -> if swap(@fleet, name, peer, fun.(peer)), do: :ok, else: update(name, fun)
     end
   end
 
-  # Writes `new` only where `old` still stands. A peer holds what another machine sent, so it is
-  # compared as a constant: in the pattern itself an atom of it could match anything.
-  defp swap(name, old, new) do
+  # Writes `new` only where `old` still stands. Both hold what another machine sent, so they are
+  # compared as constants: in the pattern itself an atom of them could match anything.
+  defp swap(table, key, old, new) do
     same = {:"=:=", :"$1", {:const, old}}
     row = {{{:element, 1, :"$_"}, {:const, new}}}
-    :ets.select_replace(@fleet, [{{{scope(), name}, :"$1"}, [same], [row]}]) == 1
+    :ets.select_replace(table, [{{{scope(), key}, :"$1"}, [same], [row]}]) == 1
   end
 
   @doc """
@@ -153,10 +153,23 @@ defmodule Ontic.Fleet.Store do
   meet and hold at most 200 entries.
   """
   @spec put_page(String.t(), String.t(), map()) :: map()
-  def put_page(name, slug, page) do
-    page = join(page(name, slug), page)
-    insert_page(name, slug, page)
-    page
+  def put_page(name, slug, page), do: update_page(name, slug, &join(&1, page))
+
+  # Works out what to keep of a thread from what is kept, nil for nothing. Two windows on one
+  # thread write it at once, so when another process wrote meanwhile, it is worked out again.
+  defp update_page(name, slug, fun) do
+    key = {name, slug}
+    old = page(name, slug)
+    new = fun.(old)
+
+    written? =
+      cond do
+        new == old -> true
+        old == nil -> :ets.insert_new(@pages, {{scope(), key}, new})
+        true -> swap(@pages, key, old, new)
+      end
+
+    if written?, do: new, else: update_page(name, slug, fun)
   end
 
   defp join(
@@ -177,14 +190,14 @@ defmodule Ontic.Fleet.Store do
   @doc "Puts the older `page` read before `cursor` above the kept one, up to 200 entries."
   @spec put_earlier(String.t(), String.t(), String.t(), map()) :: :ok
   def put_earlier(name, slug, cursor, %{"entries" => older} = page) do
-    with %{"entries" => entries, "cursor" => ^cursor} = kept <- page(name, slug),
-         true <- length(older) + length(entries) <= @page_most do
-      insert_page(
-        name,
-        slug,
+    update_page(name, slug, fn kept ->
+      with %{"entries" => entries, "cursor" => ^cursor} <- kept,
+           true <- length(older) + length(entries) <= @page_most do
         Map.merge(kept, %{"entries" => older ++ entries, "cursor" => page["cursor"]})
-      )
-    end
+      else
+        _apart -> kept
+      end
+    end)
 
     :ok
   end
@@ -194,27 +207,23 @@ defmodule Ontic.Fleet.Store do
   @doc "Writes new and changed `entries` into the page kept for a thread, if there is one."
   @spec add_entries(String.t(), String.t(), [map()]) :: :ok
   def add_entries(name, slug, entries) do
-    with %{"entries" => old} = page <- page(name, slug) do
-      changed = Map.new(entries, &{&1["id"], &1})
-      known = MapSet.new(old, & &1["id"])
-      old = Enum.map(old, &Map.get(changed, &1["id"], &1))
-      all = old ++ Enum.reject(entries, &(&1["id"] in known))
-
-      # Cut at the top, it no longer meets its cursor, so no page joins it.
-      if length(all) > @page_most,
-        do:
-          insert_page(
-            name,
-            slug,
-            page |> Map.delete("cursor") |> Map.put("entries", Enum.take(all, -50))
-          ),
-        else: insert_page(name, slug, %{page | "entries" => all})
-    end
-
+    update_page(name, slug, &with_entries(&1, entries))
     :ok
   end
 
-  defp insert_page(name, slug, page), do: :ets.insert(@pages, {{scope(), {name, slug}}, page})
+  defp with_entries(%{"entries" => old} = page, entries) do
+    changed = Map.new(entries, &{&1["id"], &1})
+    known = MapSet.new(old, & &1["id"])
+    old = Enum.map(old, &Map.get(changed, &1["id"], &1))
+    all = old ++ Enum.reject(entries, &(&1["id"] in known))
+
+    # Cut at the top, it no longer meets its cursor, so no page joins it.
+    if length(all) > @page_most,
+      do: page |> Map.delete("cursor") |> Map.put("entries", Enum.take(all, -50)),
+      else: %{page | "entries" => all}
+  end
+
+  defp with_entries(none, _entries), do: none
 
   @doc "Drops the kept page of every thread not in `threads`, `{name, slug}` each."
   @spec keep_pages(MapSet.t({String.t(), String.t()})) :: :ok

@@ -113,7 +113,7 @@ defmodule OnticWeb.LinkedRows do
         said(act, agent, body)
 
       {:error, reason} ->
-        Remote.keep_put_away(instance, was)
+        Remote.put_away_again(instance, agent.slug, was)
         {:error, refusal(reason, instance)}
     end
   end
