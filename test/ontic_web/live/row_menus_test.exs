@@ -144,7 +144,7 @@ defmodule OnticWeb.RowMenusTest do
 
       assert has_element?(
                view,
-               "#workers-menus[phx-hook$=RowMenu][data-rows='#workers > [id^=worker-]']"
+               "#workers-menus[phx-hook$=RowMenu][data-rows='#workers > [id^=worker-], #workers-stuck > [id^=worker-]']"
              )
 
       refute has_element?(view, "#workers-ctx-menu")

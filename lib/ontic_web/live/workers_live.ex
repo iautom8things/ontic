@@ -107,6 +107,8 @@ defmodule OnticWeb.WorkersLive do
        cap: Workers.cap(),
        cards: %{},
        early: [],
+       stuck: [],
+       stuck_all?: false,
        local_flows: [],
        remote_flows: [],
        shown_flows: [],
@@ -298,7 +300,13 @@ defmodule OnticWeb.WorkersLive do
   defp apply_loaded(socket, views, raw_counts, local_flows, cursor, domain, status) do
     finished = views |> Enum.filter(&finished?/1) |> Enum.sort_by(&order/1)
     {early, cards} = Enum.split_with(views, &(&1.state == :ended_early))
-    cards = cards |> prepare_cards(socket.assigns.domain_focus) |> Enum.sort_by(&order/1)
+
+    {stuck, cards} =
+      cards
+      |> prepare_cards(socket.assigns.domain_focus)
+      |> Enum.sort_by(&order/1)
+      |> Enum.split_with(&dismissable?/1)
+
     {stats, hidden} = counts(raw_counts, domain, status)
 
     socket =
@@ -315,6 +323,7 @@ defmodule OnticWeb.WorkersLive do
       hidden: hidden,
       clock_targets: Enum.flat_map(cards, &clock_targets/1),
       early: early,
+      stuck: stuck,
       finished_cursor: cursor || finished_cursor(List.last(finished)),
       finished_count: length(finished),
       more_finished: stats.finished - length(finished),
@@ -513,7 +522,9 @@ defmodule OnticWeb.WorkersLive do
     """
   end
 
-  defp finished?(view), do: view.state in @finished_states and not view.report?
+  # A worker that broke is over too, but it stays with the stuck ones until it is dismissed.
+  defp finished?(view),
+    do: view.state in @finished_states and not view.report? and not dismissable?(view)
 
   defp finished_cursor(nil), do: nil
 
@@ -602,7 +613,7 @@ defmodule OnticWeb.WorkersLive do
         counts = if displayed, do: Map.update!(counts, displayed, &(&1 + n)), else: counts
 
         counts =
-          if state in ~w(merged stopped ended crashed) and not report? and
+          if state in ~w(merged stopped ended) and not report? and
                status in [nil, displayed],
              do: Map.update!(counts, :finished, &(&1 + n)),
              else: counts
@@ -622,28 +633,26 @@ defmodule OnticWeb.WorkersLive do
     |> start_async({:retry, view.id}, fn -> Thread.retry(thread, session) end)
   end
 
-  # Need first: a hold or an unanswered report, then running and starting,
-  # then idle, then queued in line, then the ones that could not start, then merged,
-  # stopped and ended.
   @doc """
-  The sort key of a worker's view: a worker waiting on the owner (an open hold
-  or an unanswered report) first, then running and starting, then idle, then
-  queued ones in line, then failed ones, then merged, stopped and ended ones.
-  Finished workers go newest first. Other groups go oldest first.
+  The sort key of a worker's view: a stuck one first (it did not start, or its
+  turn ended early), then one waiting on the owner (an open hold or an unanswered
+  report), then running and starting, then idle, then queued ones in line, then
+  merged, stopped and ended ones. Stuck and finished workers go newest first.
+  Other groups go oldest first.
   """
   @spec need(map()) :: {non_neg_integer(), non_neg_integer(), integer()}
   def need(view) do
     rank =
       cond do
-        view.state == :waiting or view.report? -> 0
-        view.state in [:running, :starting] -> 1
-        view.state == :idle -> 2
-        view.state == :queued -> 3
-        view.state == :failed -> 4
+        dismissable?(view) -> 0
+        view.state == :waiting or view.report? -> 1
+        view.state in [:running, :starting] -> 2
+        view.state == :idle -> 3
+        view.state == :queued -> 4
         true -> 5
       end
 
-    if view.state in @finished_states and not view.report? do
+    if rank in [0, 5] do
       {rank, 0, -finished_at(view)}
     else
       at = view.worker.started_at || view.worker.queued_at || view.worker.inserted_at
@@ -948,6 +957,9 @@ defmodule OnticWeb.WorkersLive do
 
   def handle_event("close_setup", _params, socket),
     do: {:noreply, dismiss_setup(socket)}
+
+  def handle_event("show_stuck", _params, socket),
+    do: {:noreply, assign(socket, :stuck_all?, true)}
 
   def handle_event("show_workers", _params, %{assigns: %{more_finished: count}} = socket)
       when count <= 0,
@@ -1431,7 +1443,9 @@ defmodule OnticWeb.WorkersLive do
   end
 
   def handle_info({:pr_watch, {:worker, ref}}, socket) do
-    {:noreply, if(Map.has_key?(socket.assigns.cards, ref), do: reload_soon(socket), else: socket)}
+    %{cards: cards, stuck: stuck} = socket.assigns
+    here? = Map.has_key?(cards, ref) or Enum.any?(stuck, &(&1.id == ref))
+    {:noreply, if(here?, do: reload_soon(socket), else: socket)}
   end
 
   def handle_info({:bw_tickets_changed, path, ids, _sha}, socket) do
@@ -1439,7 +1453,10 @@ defmodule OnticWeb.WorkersLive do
       Enum.any?(socket.assigns.cards, fn
         {_, {_, _, {^path, id}}} -> id in ids
         _ -> false
-      end)
+      end) or
+        Enum.any?(socket.assigns.stuck, fn %{id: ref, worker: worker} ->
+          worker.board == path and (worker.ticket_id || ref) in ids
+        end)
 
     {:noreply, if(changed?, do: reload_soon(socket), else: socket)}
   end
@@ -1926,8 +1943,39 @@ defmodule OnticWeb.WorkersLive do
     |> scope_flows()
   end
 
+  @stuck_limit 3
+
+  # The stuck workers on the page: the newest three of all machines, so old ones never
+  # push the others off the first screen, and all of them behind Show more or the Stuck
+  # button.
+  defp newest_stuck(assigns) do
+    here =
+      if local?(assigns.instance, assigns.local), do: assigns.early ++ assigns.stuck, else: []
+
+    there = Enum.filter(assigns.filtered_remote, &stuck?/1)
+
+    keys =
+      (Enum.map(here, &{finished_at(&1), {:here, &1.id}}) ++
+         Enum.map(there, &{if(&1.at, do: DateTime.to_unix(&1.at, :microsecond), else: 0), &1.key}))
+      |> Enum.sort(:desc)
+      |> Enum.map(&elem(&1, 1))
+
+    all? = assigns.stuck_all? or assigns.status == :broken
+    shown = keys |> Enum.take(if(all?, do: length(keys), else: @stuck_limit)) |> MapSet.new()
+    here? = &(MapSet.member?(shown, {:here, &1.id}) and &1 in here)
+
+    assign(assigns,
+      shown_early: Enum.filter(assigns.early, here?),
+      shown_stuck: Enum.filter(assigns.stuck, here?),
+      remote_stuck: Enum.filter(there, &MapSet.member?(shown, &1.key)),
+      more_stuck: length(keys) - MapSet.size(shown)
+    )
+  end
+
   @impl Phoenix.LiveView
   def render(assigns) do
+    assigns = newest_stuck(assigns)
+
     ~H"""
     <Layouts.app
       chords={@chords}
@@ -2057,7 +2105,7 @@ defmodule OnticWeb.WorkersLive do
         <.empty_state
           :if={
             @status && @stats && @filtered_remote == [] &&
-              (!local?(@instance, @local) || (@cards == %{} && @early == []))
+              (!local?(@instance, @local) || (@cards == %{} && @early == [] && @stuck == []))
           }
           id="workers-no-match"
           icon="hero-wrench"
@@ -2065,9 +2113,62 @@ defmodule OnticWeb.WorkersLive do
           No matching workers here. Tap the selected status to clear it.
         </.empty_state>
 
+        <%!-- Stuck workers stand first, whatever machine they are on: the turns that
+             ended early, the other machines', then this machine's. --%>
+        <section
+          :if={@shown_early != []}
+          id="workers-early"
+          class="mb-6 max-desk:mb-3"
+          aria-labelledby="workers-early-title"
+        >
+          <h2 id="workers-early-title" class="mb-3 text-title font-bold tracking-tight">
+            Turns that ended early
+          </h2>
+          <div class="grid gap-3.5">
+            <.quota_object
+              :for={view <- @shown_early}
+              view={view}
+              retry={@retries[view.id]}
+              pick={@picks[view.id]}
+            />
+          </div>
+        </section>
+
+        <.remote_workers
+          id="workers-remote-stuck"
+          label="Stuck workers on other machines"
+          workers={@remote_stuck}
+          class="mb-3.5 max-desk:mb-0"
+        />
+
         <ThreadComponents.clock id="workers-clocks" targets={@clock_targets} />
 
-        <.row_menus id="workers-menus" rows="#workers > [id^=worker-]">
+        <.row_menus
+          id="workers-menus"
+          rows="#workers > [id^=worker-], #workers-stuck > [id^=worker-]"
+        >
+          <div
+            :if={@shown_stuck != []}
+            id="workers-stuck"
+            data-rows
+            class="mb-3.5 grid gap-3.5 max-desk:mb-0 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline"
+          >
+            <.worker_object
+              :for={view <- @shown_stuck}
+              view={view}
+              cap={@cap}
+              machine={if(@peers != [], do: @local)}
+            />
+          </div>
+          <.button
+            :if={@more_stuck > 0}
+            id="workers-more-stuck"
+            intent={:secondary}
+            phx-click="show_stuck"
+            class="mb-3.5 w-full max-desk:my-3 desk:w-auto"
+          >
+            Show {@more_stuck} more stuck
+          </.button>
           <div
             id="workers"
             phx-update="stream"
@@ -2088,13 +2189,16 @@ defmodule OnticWeb.WorkersLive do
         <.worker_menu :if={@ctx} ctx={@ctx} />
 
         <.remote_workers
-          workers={@filtered_remote}
+          id="workers-remote"
+          label="Workers on other machines"
+          workers={Enum.reject(@filtered_remote, &stuck?/1)}
           truncated={@truncated}
           instance={@instance}
+          class="mt-3.5 max-desk:mt-0"
         />
 
         <.button
-          :if={@status in [nil, :broken, :over] && @more_finished > 0 && local?(@instance, @local)}
+          :if={@status in [nil, :over] && @more_finished > 0 && local?(@instance, @local)}
           id="workers-more-finished"
           intent={:secondary}
           phx-click="show_workers"
@@ -2102,25 +2206,6 @@ defmodule OnticWeb.WorkersLive do
         >
           Show 20 more
         </.button>
-
-        <section
-          :if={@early != [] && local?(@instance, @local)}
-          id="workers-early"
-          class="mt-9"
-          aria-labelledby="workers-early-title"
-        >
-          <h2 id="workers-early-title" class="mb-3 text-title font-bold tracking-tight">
-            Turns that ended early
-          </h2>
-          <div class="grid gap-3.5">
-            <.quota_object
-              :for={view <- @early}
-              view={view}
-              retry={@retries[view.id]}
-              pick={@picks[view.id]}
-            />
-          </div>
-        </section>
       </.page>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WorkerDraft">
         export default {
@@ -2204,9 +2289,14 @@ defmodule OnticWeb.WorkersLive do
 
   defp refresh_pr_detail(socket), do: socket
 
+  defp stuck?(worker), do: Workers.index_status(worker.state) == :broken
+
+  attr :id, :string, required: true
+  attr :label, :string, required: true
   attr :workers, :list, required: true
-  attr :truncated, :map, required: true
+  attr :truncated, :map, default: %{}
   attr :instance, :string, default: nil
+  attr :class, :string, default: nil
 
   defp remote_workers(assigns) do
     assigns =
@@ -2222,9 +2312,9 @@ defmodule OnticWeb.WorkersLive do
     ~H"""
     <section
       :if={@workers != [] or @more != []}
-      id="workers-remote"
-      class="mt-3.5 grid gap-3.5 max-desk:mt-0 max-desk:gap-0"
-      aria-label="Workers on other machines"
+      id={@id}
+      class={["grid gap-3.5 max-desk:gap-0", @class]}
+      aria-label={@label}
     >
       <.remote_worker_object :for={worker <- @workers} worker={worker} />
       <p
