@@ -30,6 +30,9 @@ decisions:
 - id: ontic.studio.folders
   priority: must
   statement: "The owner adds a folder of tasks by its whole path on /evals/new. It belongs to the domain of the agent on that page and is offered to that domain's agents alone, and a plan with a task from any other folder is refused. Ontic keeps the path and the domain and changes no file in it. A folder with a file that cannot be read, or with no task, is refused with the file and the line where there is one, and saves nothing. The folder is read again each time the page opens, and one that no longer reads says why in the list. Taking a folder off the list deletes no file and no experiment."
+- id: ontic.studio.judges
+  priority: must
+  statement: "A pair of a round shows each judge that Ontic can run without tools apart from the others, with its last opinion on these two runs or why it has none. No opinion is added up, and none stands near a count or a verdict. A judge that has not passed its test offers the test with its 40 runs and is not asked. The others are asked by the owner's tap alone, with the number of runs on the button. The page goes on while a judge reads, and a judge that cannot answer says why."
 ```
 
 ```spec-verification
@@ -39,4 +42,5 @@ decisions:
     - ontic.studio.start
     - ontic.studio.asks
     - ontic.studio.folders
+    - ontic.studio.judges
 ```
