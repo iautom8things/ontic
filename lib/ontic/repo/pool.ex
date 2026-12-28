@@ -56,9 +56,13 @@ defmodule Ontic.Repo.Pool do
   Counts what SQLite plans its queries by, for each table that has no count or has
   grown or shrunk tenfold since its last one. A large file without the counts can
   take minutes for a query that takes milliseconds with them.
+
+  It holds the writer while it counts. So a running Ontic keeps the usual limit, and
+  an update or an import, which nothing waits for, gives `timeout: :infinity`.
   """
-  @spec count_for_planner(Ecto.Repo.t()) :: {:ok, term()} | {:error, Exception.t()}
-  def count_for_planner(repo), do: repo.query("PRAGMA optimize = 0x10002", [], write: true)
+  @spec count_for_planner(Ecto.Repo.t(), keyword()) :: {:ok, term()} | {:error, Exception.t()}
+  def count_for_planner(repo, opts \\ []),
+    do: repo.query("PRAGMA optimize = 0x10002", [], [write: true] ++ opts)
 
   def start_link({module, %SensitiveData{data: opts}}),
     do: Supervisor.start_link(__MODULE__, {module, opts}, Keyword.take(opts, [:name]))

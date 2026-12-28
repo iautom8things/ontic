@@ -200,7 +200,7 @@ defmodule Ontic.Repo.ImportPostgres do
 
     # The triggers name tables a later migration may add. Then the migrate makes them.
     if version == :newest, do: Triggers.refresh!(repo)
-    {:ok, _} = Pool.count_for_planner(repo)
+    {:ok, _} = Pool.count_for_planner(repo, timeout: :infinity)
 
     # A row SQLite did not take has nothing to compare with.
     counts = if broken == [], do: Map.new(tables, &{elem(&1, 0), compare!(postgres, repo, &1)})

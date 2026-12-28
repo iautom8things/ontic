@@ -96,7 +96,11 @@ defmodule Ontic.Release do
     {paths, opts} = Keyword.pop_lazy(opts, :paths, fn -> Ecto.Migrator.migrations_path(repo) end)
     Ecto.Migrator.run(repo, paths, :up, [all: true] ++ opts)
 
-    case repo.query!("SELECT DISTINCT \"table\", parent FROM pragma_foreign_key_check").rows do
+    # Both read the whole file, which takes longer than a query's 15 seconds on a large one.
+    unlimited = [timeout: :infinity]
+    check = "SELECT DISTINCT \"table\", parent FROM pragma_foreign_key_check"
+
+    case repo.query!(check, [], unlimited).rows do
       [] ->
         :ok
 
@@ -105,7 +109,7 @@ defmodule Ontic.Release do
     end
 
     Triggers.refresh!(repo)
-    {:ok, _} = Ontic.Repo.Pool.count_for_planner(repo)
+    {:ok, _} = Ontic.Repo.Pool.count_for_planner(repo, unlimited)
     :ok
   end
 
