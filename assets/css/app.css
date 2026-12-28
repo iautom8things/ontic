@@ -3068,6 +3068,61 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   .o-triage-row:has(> .o-row-actions) > a { padding-inline-end: var(--row-end); }
 }
 
+/* A stuck row keeps its name, its machine's and its state whole before its
+   buttons. Their room (ShellComponents.act_room/1) floats after the name: at the
+   end of its line where both fit, else at the end of the state's line, which
+   gives way. The buttons and the green count stand beside the link and are
+   anchored to that room, so the row has one layout and never moves. A browser
+   that cannot anchor keeps the buttons in the middle of the row. */
+.o-row-room { display: none; }
+
+@supports (anchor-scope: --row-room) {
+  .o-triage-row:has(> .o-row-actions[data-stuck]) {
+    --row-end: var(--o-sp-2_5);
+    --row-acts: 0px;
+    --row-act: calc(var(--o-sp-6) + var(--o-sp-1));
+    --row-count: 0px;
+    anchor-scope: --row-room;
+
+    &:has(> .o-row-active) { --row-count: calc(var(--o-sp-9) + var(--o-sp-1)); }
+    & > a > [data-delegated] { display: none; }
+    & > .o-row-count { inset-inline-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-3)); }
+
+    & [data-row-main] { display: block; line-height: var(--o-lh-meta); }
+    & [data-name] { display: inline-flex; max-width: 100%; margin-block-end: var(--o-sp-0_5); vertical-align: top; }
+
+    /* A state that does not fit beside the machine's name and the buttons has the next line whole. */
+    & [data-row-main] > :has(> [data-instance]) {
+      display: block;
+      overflow: visible;
+
+      & > * { display: inline-flex; max-width: 100%; vertical-align: top; }
+    }
+
+    & .o-row-room {
+      display: block;
+      float: inline-end;
+      width: calc(var(--row-act) * var(--row-acts-n, 2) + var(--row-count) - var(--o-sp-1_5));
+      height: 1lh;
+      anchor-name: --row-room;
+    }
+
+    & > .o-row-actions, & > .o-row-active {
+      position-anchor: --row-room;
+      inset-block: anchor(start) anchor(end);
+      inset-inline-end: calc(anchor(end) - var(--o-sp-1_5));
+    }
+
+    & > .o-row-actions { margin-inline-end: var(--row-count); }
+  }
+
+  .o-triage-row:has(> .o-row-actions[data-stuck][data-count="1"]) { --row-acts-n: 1; }
+
+  @media (width < 47.5625rem) {
+    .o-triage-row:has(> .o-row-actions[data-stuck]) { --row-act: var(--o-hit); }
+  }
+}
+
 /* A thread group's rows (OnticWeb.Rail.group_tree/1) hang off one curved
    line on the line token that runs down from under the heading's fold
    control, with an elbow toward the middle of each thread row. The elbow

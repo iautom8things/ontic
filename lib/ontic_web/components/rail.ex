@@ -3642,7 +3642,10 @@ defmodule OnticWeb.Rail do
       >
         <.agent_mark mark={@row.mark} size={24} presence={ring(@row)} />
         <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
-          <span class="line-clamp-2" data-name>{ShellComponents.row_name(@row)}</span>
+          <span class="flex min-w-0" data-name>
+            <span class="min-w-0 line-clamp-2">{ShellComponents.row_name(@row)}</span>
+          </span>
+          <ShellComponents.act_room row={@row} />
           <ShellComponents.machine_line :if={@row[:instance]} row={@row} instance={@row.instance} />
           <ShellComponents.row_meta
             :if={!@row[:instance]}

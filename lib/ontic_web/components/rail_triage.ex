@@ -54,7 +54,12 @@ defmodule OnticWeb.RailTriage do
     assigns = assign(assigns, actions: for_row(assigns.row))
 
     ~H"""
-    <div :if={@actions != []} class="o-row-actions" data-count={length(@actions)}>
+    <div
+      :if={@actions != []}
+      class="o-row-actions"
+      data-count={length(@actions)}
+      data-stuck={@row[:presence] == :stuck and is_nil(@row[:tuck])}
+    >
       <.icon_button
         :for={action <- @actions}
         id={"#{@dom}-#{action}"}
