@@ -6,7 +6,7 @@ defmodule Ontic.Evals.Sides do
 
   alias Ontic.{Agents, Context, Domains, Repo}
   alias Ontic.Agents.Agent
-  alias Ontic.Evals.{Experiment, Layers, Room}
+  alias Ontic.Evals.{Experiment, Layers, Room, StandIns}
   alias Ontic.Projects.Project
 
   @doc "The layers a trial of `experiment` sends with `text` as the agent's own text."
@@ -23,7 +23,8 @@ defmodule Ontic.Evals.Sides do
         builtin_tools: false
     }
 
-    Layers.side(version, kind: :eval, project: project(agent), context: context)
+    # A trial plays the chat it stands for, with stand-ins behind Ontic's tools.
+    Layers.side(StandIns.narrow(version), kind: :chat, project: project(agent), context: context)
   end
 
   @doc "The digest of all that a side sends."
@@ -43,7 +44,7 @@ defmodule Ontic.Evals.Sides do
   def context(agent, harness, profile) do
     Context.block(agent, project(agent), DateTime.utc_now(),
       domain: Domains.domain_of({harness, profile}),
-      tools: Ontic.Evals.ToolSet.narrow(Agents.current_version(agent)).tools
+      tools: Agents.current_version(agent).tools
     )
   end
 

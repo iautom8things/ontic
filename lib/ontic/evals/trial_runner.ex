@@ -11,7 +11,7 @@ defmodule Ontic.Evals.TrialRunner do
 
   alias Ontic.{Agents, Repo, Runtime}
   alias Ontic.Evals.{Check, Checks, Ending, Experiments, Room, Rounds, Sides}
-  alias Ontic.Evals.{TaskFile, Trial}
+  alias Ontic.Evals.{StandIns, TaskFile, Trial}
   alias Ontic.Sessions.Session
 
   @check_ms to_timeout(second: 30)
@@ -79,6 +79,7 @@ defmodule Ontic.Evals.TrialRunner do
            instructions: text,
            builtin_tools: false,
            context: context,
+           stand_ins: task.stand_ins,
            folder: room
          ) do
       {:ok, session_id} ->
@@ -197,7 +198,7 @@ defmodule Ontic.Evals.TrialRunner do
       end
 
     title = if info[:summary] in [nil, ""], do: name, else: info[:summary]
-    call = %{kind: "call", id: call_id, title: title, name: name, input: input, by: "program"}
+    call = %{kind: "call", id: call_id, title: title, name: name, input: input, by: by(name)}
     note(heard, Map.put(call, :detail, nil))
   end
 
@@ -227,6 +228,9 @@ defmodule Ontic.Evals.TrialRunner do
   defp reason(stop) when stop in [:max_tokens, :max_turn_requests, :context_exhausted], do: :limit
   defp reason(stop) when stop in [:refusal, :hung], do: stop
   defp reason(_stop), do: :error
+
+  defp by("mcp__ontic__" <> _tool), do: "stand_in"
+  defp by(_name), do: "program"
 
   defp note(heard, entry),
     do: %{heard | log: [Map.put(entry, :at_ms, now_ms() - heard.began) | heard.log]}
@@ -263,7 +267,7 @@ defmodule Ontic.Evals.TrialRunner do
   defp finish(trial, outcome, task, room) do
     reply = last_reply(outcome.log)
     calls = for %{kind: "call"} = call <- outcome.log, do: Map.take(call, [:name, :input])
-    evidence = %{reply: reply, calls: calls, folder: room}
+    evidence = %{reply: reply, calls: calls ++ stood_in(trial), folder: room}
     ran? = trial.session_id != nil and task != nil
     checks = if ran?, do: checks(task, evidence), else: []
     came_up = if ran?, do: came_up(task, evidence)
@@ -318,6 +322,12 @@ defmodule Ontic.Evals.TrialRunner do
     Rounds.settle(trial.experiment_id, outcome.reset_at)
     :ok
   end
+
+  # The calls of Ontic's own tools by their real names, the refused ones too: they count as tried.
+  defp stood_in(%{session_id: nil}), do: []
+
+  defp stood_in(%{session_id: id}),
+    do: for(call <- StandIns.calls(id), do: %{name: call.tool, input: call.arguments})
 
   defp lines(log),
     do:
