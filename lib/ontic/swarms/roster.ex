@@ -264,6 +264,10 @@ defmodule Ontic.Swarms.Roster do
     end
   end
 
+  @doc "Whether `worker` was started as a member of a swarm, also before it has its seat."
+  @spec member?(Worker.t()) :: boolean()
+  def member?(%Worker{start_ids: ids}), do: Repo.exists?(from m in Member, where: m.id in ^ids)
+
   @doc """
   What the first message of a worker says of its swarm, or nil for one that is in none.
   """

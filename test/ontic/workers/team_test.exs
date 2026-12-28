@@ -8,6 +8,7 @@ defmodule Ontic.Workers.TeamTest do
 
   @moduletag :workers
 
+  import Ecto.Query, only: [from: 2]
   import Ontic.WorkersHelpers
 
   alias Ontic.{FakeHarness, FleetStub, Messages, Repo, Runtime, ToolsHelpers, Workers}
@@ -345,10 +346,19 @@ defmodule Ontic.Workers.TeamTest do
     workers_supervisor!()
     FleetStub.use_stub!()
     {:ok, _} = RemoteNotify.register("annex", "app-3", pm)
+    {:ok, _} = RemoteNotify.register("annex", "app-4", pm)
+
+    Repo.update_all(from(w in RemoteNotify, where: w.ticket_ref == "app-4"),
+      set: [status: :notified, last_state: "idle"]
+    )
+
     start_worker!(bearer, "bw-9k1", %{"notify" => true})
 
     assert eventually(fn ->
-             Enum.any?(told(pm), &(&1 =~ "Still running from you: annex/app-3."))
+             Enum.any?(
+               told(pm),
+               &(&1 =~ "Still working from you: annex/app-3. Idle: annex/app-4.")
+             )
            end)
   end
 end

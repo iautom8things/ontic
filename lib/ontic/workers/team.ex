@@ -19,7 +19,12 @@ defmodule Ontic.Workers.Team do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
 
-  @type mate :: %{name: String.t(), queued?: boolean(), domain: :work | :personal | nil}
+  @type mate :: %{
+          name: String.t(),
+          queued?: boolean(),
+          idle?: boolean(),
+          domain: :work | :personal | nil
+        }
 
   @most 20
   @ref ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/
@@ -28,15 +33,16 @@ defmodule Ontic.Workers.Team do
 
   @doc """
   The workers that the sessions `ids` started and that still wait or run, here and
-  on linked machines, without the one on `except`.
+  on linked machines, without the one on `except`. `states` are those of a linked
+  worker whose round is over and that still counts, such as `"idle"`.
   """
-  @spec of([String.t()], String.t() | nil) :: [mate()]
-  def of(ids, except \\ nil) do
+  @spec of([String.t()], String.t() | nil, [String.t()]) :: [mate()]
+  def of(ids, except \\ nil, states \\ []) do
     here =
       from w in Worker,
         where: w.started_by_session_id in ^ids and w.status in [:queued, :starting, :started]
 
-    going(here, except) ++ linked(ids)
+    going(here, except) ++ linked(ids, states)
   end
 
   defp going(query, except) do
@@ -44,14 +50,21 @@ defmodule Ontic.Workers.Team do
       from w in query,
         left_join: p in Project,
         on: p.id == w.project_id,
+        left_join: s in Session,
+        on: s.id == w.session_id,
         order_by: [asc: w.inserted_at],
-        select: {w.ticket_ref, w.status, p.domain, w.domain}
+        select: {w.ticket_ref, w.status, s.status, p.domain, w.domain}
     )
-    |> Enum.filter(fn {ref, status, _project, _own} ->
+    |> Enum.filter(fn {ref, status, _session, _project, _own} ->
       ref != except and (status in @waiting or Runtime.live?({:worker, ref}))
     end)
-    |> Enum.map(fn {ref, status, project, own} ->
-      %{name: ref, queued?: status == :queued, domain: project || own}
+    |> Enum.map(fn {ref, status, session, project, own} ->
+      %{
+        name: ref,
+        queued?: status == :queued,
+        idle?: status == :started and session == :idle,
+        domain: project || own
+      }
     end)
   end
 
@@ -59,7 +72,7 @@ defmodule Ontic.Workers.Team do
   # The key of a work start reaches only work. `states` are those of a round that is over
   # in which one still counts. A start with no answer yet has no sure name, and it can be the
   # one that asks.
-  defp linked(ids, states \\ []) do
+  defp linked(ids, states) do
     rows =
       Repo.all(
         from w in RemoteNotify,
@@ -67,12 +80,18 @@ defmodule Ontic.Workers.Team do
           where: is_nil(w.start_id) or not is_nil(w.answered_at),
           where: w.status == :active or (w.status == :notified and w.last_state in ^states),
           order_by: [asc: w.inserted_at],
-          select: {w.peer, w.ticket_ref, w.domain}
+          select: {w.peer, w.ticket_ref, w.domain, w.status}
       )
 
-    for {peer, ref, key} <- Enum.uniq(rows) do
+    # A worker started twice has two rows, and one that still runs comes first.
+    rows =
+      rows
+      |> Enum.sort_by(&(elem(&1, 3) == :notified))
+      |> Enum.uniq_by(&Tuple.delete_at(&1, 3))
+
+    for {peer, ref, key, status} <- rows do
       domain = there(peer, ref) || if(key == :work, do: :work)
-      %{name: "#{peer}/#{ref}", queued?: false, domain: domain}
+      %{name: "#{peer}/#{ref}", queued?: false, idle?: status == :notified, domain: domain}
     end
   end
 

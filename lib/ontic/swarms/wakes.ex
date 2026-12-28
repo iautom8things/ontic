@@ -183,16 +183,24 @@ defmodule Ontic.Swarms.Wakes do
     end
   end
 
+  # A post that woke the member came to it with its whole text.
   defp unread(post, member) do
+    came = from t in Mention, where: t.member_id == ^member.id and t.state == :woken
+
     count =
       Repo.one(
         from p in Post,
           where: p.swarm_id == ^post.swarm_id and p.n > ^member.read_to and p.id != ^post.id,
           where: is_nil(p.member_id) or p.member_id != ^member.id,
+          where: p.id not in subquery(from t in came, select: t.post_id),
           select: count(p.id)
       )
 
-    if count > 0, do: "You have not read #{count} other posts: swarm_read shows them. ", else: ""
+    case count do
+      0 -> ""
+      1 -> "You have not read 1 other post: swarm_read shows it. "
+      n -> "You have not read #{n} other posts: swarm_read shows them. "
+    end
   end
 
   defp how(%Member{role: :coordinator}),

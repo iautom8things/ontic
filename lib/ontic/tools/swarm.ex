@@ -76,7 +76,7 @@ defmodule Ontic.Tools.Swarm do
       ),
       tool(
         "swarm.finish",
-        "End the swarm you started, with a summary. Members end their turn. Worktrees and branches stay. The answer names work that is still open.",
+        "End the swarm you started, with a summary. Members stay idle until swarm.stop. Worktrees and branches stay. The answer names open work.",
         %{"summary" => str("What came out of it."), "swarm" => swarm()},
         ["summary"]
       ),

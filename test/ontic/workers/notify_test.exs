@@ -95,6 +95,9 @@ defmodule Ontic.Workers.NotifyTest do
        %{bearer: bearer, pm: pm} do
     told = launched!(bearer, "bw-9k1")
     quiet = launched!(bearer, "bw-7q2", %{"notify" => false})
+    busy = launched!(bearer, "bw-3m8", %{"notify" => false})
+    :ok = Runtime.send_message(busy, "m-busy", "!hang")
+    await_status(busy, :running)
     assert worker!("bw-9k1").notify_starter and not worker!("bw-7q2").notify_starter
 
     assert eventually(fn -> length(notices(pm)) == 1 end)
@@ -104,7 +107,7 @@ defmodule Ontic.Workers.NotifyTest do
     assert {sender, via} == {told, "workers.notify"}
 
     assert text =~
-             "Worker notice: The bw-9k1 worker ended, its work finished. Still running from you: bw-7q2."
+             "Worker notice: The bw-9k1 worker ended, its work finished. Still working from you: bw-3m8. Idle: bw-7q2."
 
     assert Workers.notify_starter("bw-9k1", {:ended, told, :finished}) == :ok
     assert length(notices(pm)) == 2
