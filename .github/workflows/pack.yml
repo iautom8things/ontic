@@ -22,8 +22,6 @@ on:
 jobs:
   pack:
     permissions: {}
-    # A build that fails must not turn the tests red.
-    continue-on-error: true
     # The Intel runner needs most of an hour when the cached dependencies are gone.
     timeout-minutes: ${{ inputs.target == 'darwin-x86_64' && 90 || 25 }}
     runs-on: ${{ inputs.runner }}
