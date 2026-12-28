@@ -18,7 +18,7 @@ defmodule Ontic.Repo.Migrations.IndexArtifactsByPublishTime do
 
     create index(
              :nodes,
-             ["(coalesce(props->>'last_published_at', '')) DESC", "id DESC"],
+             ["(coalesce(props->>'last_published_at', '')) DESC", "name_key", "domain"],
              name: :nodes_active_artifacts_published_idx,
              where: "kind_key = 'artifact' AND retired_at IS NULL"
            )

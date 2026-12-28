@@ -5,7 +5,8 @@ defmodule Ontic.Artifacts.LibraryTest do
 
   @moduletag :context
 
-  alias Ontic.{Agents, Artifacts, Ledger, Ontology, Projects, Repo, Spaces, Threads, Turns}
+  alias Ontic.{Agents, Artifacts, Ledger, Ontology, Projects, Repo, Spaces, Threads}
+  alias Ontic.{ToolsHelpers, Turns}
   alias Ontic.Ontology.Node
   alias Ontic.Sessions.Session
 
@@ -76,6 +77,15 @@ defmodule Ontic.Artifacts.LibraryTest do
       assert List.last(read) == "a"
       assert Enum.sort(read) == ~w(a b c d e)
       assert {first.total, second.total, last.next_cursor} == {5, nil, nil}
+
+      # One name in both domains, at one time.
+      at = %{"last_published_at" => "2026-12-09T10:00:00.000000Z"}
+      for domain <- [:work, :personal], do: node!("twin", at, %{domain: domain})
+      one = Artifacts.library(limit: 1)
+      two = Artifacts.library(limit: 1, cursor: one.next_cursor)
+
+      assert Enum.sort(for page <- [one, two], row <- page.rows, do: {row.name, row.domain}) ==
+               [{"twin", :personal}, {"twin", :work}]
     end
 
     @tag spec: "ontic.artifacts.library"
@@ -217,6 +227,103 @@ defmodule Ontic.Artifacts.LibraryTest do
 
       assert found(focus: {:space, space.id}) == ["In", "Loose"]
       assert [%{name: "Invoices"}] = Artifacts.library_makers({:space, space.id}).projects
+    end
+  end
+
+  describe "the names of another domain" do
+    # A work project whose lead made a report and was then moved to a personal one.
+    setup do
+      ToolsHelpers.clean_secrets(%{})
+      [work, home] = for d <- [:work, :personal], do: project!("#{d} desk", d)
+      agent = Projects.Lead.lead(work)
+      {:ok, thread} = Threads.create(work, %{title: "Quiet merger"}, by: :owner)
+      node = published!(session!(agent, %{thread_id: thread.id}), 1, "Report")
+      %{home: home, agent: agent, thread: thread, node: node}
+    end
+
+    defp project!(name, domain) do
+      {:ok, project} = Projects.create(:owner, %{name: name, domain: domain})
+      {:ok, _} = Projects.Lead.ensure(:owner, project)
+      Projects.get(project.id, as: :owner)
+    end
+
+    defp move!(row, changes) do
+      {:ok, _} =
+        Ledger.transact({:system, :test}, "Moved", fn _change ->
+          row |> Ecto.Changeset.change(changes) |> Repo.update()
+        end)
+    end
+
+    defp named(c, focus) do
+      %{rows: [row]} = Artifacts.library(focus: focus)
+      agents = Artifacts.library_makers(focus).agents
+
+      %{
+        thread: row.thread && row.thread.name,
+        open: Artifacts.get("n-" <> c.node.id, focus).thread != nil,
+        agent: c.agent.slug in Enum.map(agents, & &1.slug),
+        found: found(focus: focus, q: "merger")
+      }
+    end
+
+    @tag spec: "ontic.artifacts.library"
+    test "an agent moved to the other domain is no option, and its thread has no name", c do
+      work = {:domain, :work}
+      shown = %{thread: "Quiet merger", open: true, agent: true, found: ["Report"]}
+      hidden = %{thread: nil, open: false, agent: false, found: []}
+      assert named(c, work) == shown
+
+      move!(c.agent, project_id: c.home.id)
+      assert named(c, work) == hidden
+      assert named(c, :all) == shown
+    end
+
+    @tag spec: "ontic.artifacts.library"
+    test "a thread moved to the other domain has no name, and its agent still shows", c do
+      move!(c.thread, project_id: c.home.id)
+
+      assert named(c, {:domain, :work}) == %{thread: nil, open: false, agent: true, found: []}
+    end
+
+    @tag spec: "ontic.artifacts.library"
+    test "a credit names no agent of the other domain or of another space", c do
+      node = node!("Credited", %{})
+      personal = Projects.Lead.lead(c.home)
+
+      for agent <- [personal, c.agent],
+          do: Repo.insert!(%Artifacts.Membership{artifact_id: node.id, agent_id: agent.id})
+
+      slugs = fn focus -> Enum.map(Artifacts.library_makers(focus).agents, & &1.slug) end
+      assert slugs.({:domain, :work}) == [c.agent.slug]
+      assert Enum.sort(slugs.(:all)) == Enum.sort([c.agent.slug, personal.slug])
+
+      {:ok, space} = Spaces.create(:work, "Elsewhere")
+      assert slugs.({:space, space.id}) == []
+    end
+  end
+
+  describe "a name that is a link" do
+    @tag spec: "ontic.artifacts.library"
+    test "loses its query and fragment, stored before or now, and opens whole", %{seeded: s} do
+      url = "https://claude.ai/artifact/plan?token=secret"
+      call = "c-1"
+
+      events = [
+        {:tool_started, %{call_id: call, name: "Artifact", kind: :tool}},
+        {:tool_updated, %{call_id: call, status: :completed, summary: ""}}
+      ]
+
+      Turns.check(session!(s.pm), 1, events, %{call => %{input: %{}, output: url}})
+      assert [%{name: "https://claude.ai/artifact/plan", url: ^url}] = Artifacts.library().rows
+      assert Repo.get_by!(Node, name: "https://claude.ai/artifact/plan").props["url"] == url
+
+      old =
+        node!("https://example.org/old#key=secret", %{
+          "url" => "https://example.org/old#key=secret"
+        })
+
+      assert Artifacts.get("n-" <> old.id).name == "https://example.org/old"
+      assert Artifacts.bare("httpd? A guide") == "httpd? A guide"
     end
   end
 

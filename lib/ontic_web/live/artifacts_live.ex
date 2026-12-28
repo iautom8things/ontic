@@ -21,7 +21,7 @@ defmodule OnticWeb.ArtifactsLive do
 
   alias Ontic.{Artifacts, Spaces, Stamp}
   alias Ontic.Fleet.Store
-  alias OnticWeb.{ArtifactComponents, DomainFocus, WidgetController}
+  alias OnticWeb.{ArtifactComponents, WidgetController}
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
 
@@ -132,6 +132,7 @@ defmodule OnticWeb.ArtifactsLive do
   defp open(%{assigns: %{item: key}} = socket, key), do: socket
 
   defp open(socket, key) do
+    focus = focus(socket.assigns.domain_focus)
     WidgetController.prune(:artifact_preview)
     socket = assign(socket, item: key, row: nil, preview: nil)
 
@@ -145,7 +146,7 @@ defmodule OnticWeb.ArtifactsLive do
       true ->
         socket
         |> assign(preview: AsyncResult.loading())
-        |> start_async(:item, fn -> {key, Artifacts.get(key)} end)
+        |> start_async(:item, fn -> {key, Artifacts.get(key, focus)} end)
     end
   end
 
@@ -165,7 +166,7 @@ defmodule OnticWeb.ArtifactsLive do
   def handle_async(:page, {:exit, reason}, socket),
     do: {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
 
-  def handle_async(:more, {:ok, next}, socket) do
+  def handle_async(:more, {:ok, next}, %{assigns: %{more?: true}} = socket) do
     page = socket.assigns.page.result
     page = %{page | rows: page.rows ++ next.rows, next_cursor: next.next_cursor}
     {:noreply, assign(socket, page: AsyncResult.ok(page), more?: false)}
@@ -214,18 +215,17 @@ defmodule OnticWeb.ArtifactsLive do
     {:noreply, socket |> put_private(:refreshing?, false) |> load(max(asked, @page_rows))}
   end
 
-  def handle_info({:domain_focus_changed, focus}, socket) do
-    socket = load(socket, @page_rows)
+  # What the other domain made leaves at once, not when the new rows come: a read that
+  # fails would keep it on the page.
+  def handle_info({:domain_focus_changed, _focus}, socket) do
+    open? = socket.assigns.item != nil
 
-    case socket.assigns.row do
-      %{domain: domain} ->
-        if DomainFocus.matches?(domain, focus),
-          do: {:noreply, socket},
-          else: {:noreply, push_patch(socket, to: address(socket.assigns, %{"item" => nil}))}
+    socket =
+      socket |> assign(page: AsyncResult.loading(), ctx: nil) |> open(nil) |> load(@page_rows)
 
-      nil ->
-        {:noreply, socket}
-    end
+    if open?,
+      do: {:noreply, push_patch(socket, to: address(socket.assigns, %{}))},
+      else: {:noreply, socket}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -258,7 +258,7 @@ defmodule OnticWeb.ArtifactsLive do
 
   def handle_event("more", _params, socket) do
     case socket.assigns do
-      %{more?: false, page: %{result: %{next_cursor: {_, _} = cursor}}} ->
+      %{more?: false, page: %{result: %{next_cursor: cursor}}} when cursor != nil ->
         opts = [limit: @page_rows, cursor: cursor] ++ query(socket)
 
         {:noreply,

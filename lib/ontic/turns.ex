@@ -260,6 +260,9 @@ defmodule Ontic.Turns do
             if(artifact[:path], do: Path.basename(artifact.path), else: artifact[:url]) ||
             artifact[:external_id] || artifact[:part_ref]
 
+        # A name shows everywhere, and a link's query may hold a share token.
+        name = Artifacts.bare(name)
+
         # The turn that first made it, which no later turn moves.
         made =
           Map.merge(artifact, %{
@@ -288,7 +291,7 @@ defmodule Ontic.Turns do
   # path names only the file itself.
   defp own_name(%{part_ref: ref}, name), do: "#{name} (#{ref})"
   defp own_name(%{external_id: id}, name), do: "#{name} (#{id})"
-  defp own_name(%{url: url}, _name), do: url
+  defp own_name(%{url: url}, _name), do: Artifacts.bare(url)
   defp own_name(%{path: path}, _name), do: path
 
   # The node of the artifact this call made again: the oldest that is the

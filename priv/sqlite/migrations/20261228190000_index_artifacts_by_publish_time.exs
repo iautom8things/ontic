@@ -15,7 +15,7 @@ defmodule Ontic.Repo.Sqlite.Migrations.IndexArtifactsByPublishTime do
 
     execute("""
     CREATE INDEX nodes_active_artifacts_published_idx
-    ON nodes (COALESCE((props ->> 'last_published_at'), '') DESC, id DESC)
+    ON nodes (COALESCE((props ->> 'last_published_at'), '') DESC, name_key, domain)
     WHERE ((kind_key = 'artifact') AND (retired_at IS NULL))
     """)
   end

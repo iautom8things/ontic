@@ -9,7 +9,7 @@ defmodule OnticWeb.ArtifactsLiveTest do
 
   alias Ontic.{Agents, Ontology, Projects, Repo, Threads, Turns}
   alias Ontic.Sessions.Session
-  alias OnticWeb.{DomainFocus, PageBudget}
+  alias OnticWeb.{ArtifactsLive, DomainFocus, PageBudget}
 
   @publish "mcp__exoterm-artifacts__artifact_publish"
   # A whole PNG of one pixel.
@@ -270,6 +270,52 @@ defmodule OnticWeb.ArtifactsLiveTest do
       render_async(view)
       assert has_element?(view, "#artifact-name", "Private page")
       refute row?(view, private)
+    end
+  end
+
+  describe "what the page keeps to itself" do
+    @tag spec: "ontic.artifacts.library_page"
+    test "a change of focus drops the rows, the menu and the preview, also when the read fails",
+         ctx do
+      key = node!("Private page", %{}, %{domain: :personal})
+      view = open!(ctx.conn, "/artifacts?item=#{key}")
+      render_async(view)
+      render_hook(view, "ctx_open", %{"row" => "library-row-#{key}", "x" => 1, "y" => 1})
+      assert has_element?(view, "#artifacts-ctx-menu")
+      assert has_element?(view, "#library-sheet")
+
+      # The page's own state, moved by hand so that its read can be made to fail.
+      socket = :sys.get_state(view.pid).socket
+      socket = Phoenix.Component.assign(socket, domain_focus: :work)
+      {:noreply, moved} = ArtifactsLive.handle_info({:domain_focus_changed, :work}, socket)
+
+      assert %{ctx: nil, item: nil, row: nil, preview: nil, page: %{ok?: false, result: nil}} =
+               moved.assigns
+
+      {:noreply, failed} = ArtifactsLive.handle_async(:page, {:exit, :boom}, moved)
+      # Every row, count and filter on the page is drawn from this result.
+      assert %{ok?: false, failed: :boom, result: nil} = failed.assigns.page
+
+      # A page of the old focus that lands late joins nothing.
+      late = %{rows: [%{name: "Private page"}], next_cursor: nil}
+      assert {:noreply, ^failed} = ArtifactsLive.handle_async(:more, {:ok, late}, failed)
+    end
+
+    @tag spec: "ontic.artifacts.library_page"
+    test "an untitled link shows no share token in its tile, its preview or its title", ctx do
+      url = "https://claude.ai/artifact/plan?token=secret"
+      key = node!(url, %{"url" => url})
+      view = open!(ctx.conn)
+      assert has_element?(view, "#library-open-#{key}", "https://claude.ai/artifact/plan")
+      refute render(view) =~ "secret"
+
+      view |> element("#library-open-#{key}") |> render_click()
+      render_async(view)
+      assert view |> element("#artifact-name") |> render() =~ "artifact/plan"
+      text = view |> element("#library-sheet") |> render() |> LazyHTML.from_fragment()
+      refute LazyHTML.text(text) =~ "secret"
+      # The link itself opens whole.
+      assert has_element?(view, "#artifact-open[href='#{url}']")
     end
   end
 
