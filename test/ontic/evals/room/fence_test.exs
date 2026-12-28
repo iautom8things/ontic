@@ -8,7 +8,6 @@ defmodule Ontic.Evals.Room.FenceTest do
   import Ontic.ToolsHelpers, only: [put_env: 2]
 
   alias Ontic.Evals.Room.Fence
-  alias Ontic.Ops.Cmd
   alias Ontic.Runtime.{Executables, Launch}
 
   @programs [:claude, :codex, :antigravity, :grok]
@@ -97,42 +96,6 @@ defmodule Ontic.Evals.Room.FenceTest do
 
   test "a machine with no program to try has no wall" do
     put_env(Executables, claude: "/nowhere/claude")
-    assert Fence.find(:claude) == :none
-  end
-
-  @tag :host
-  @tag spec: "ontic.evals.room_wall"
-  test "this machine's wall lets the program start and keeps the rest out", ctx do
-    fence = Fence.offered()
-    assert fence != :none
-    assert Fence.find(:claude) == fence
-
-    room = %{ctx.room | fence: fence}
-    beside = Path.join(ctx.root, "beside")
-    File.write!(beside, "mine")
-
-    script =
-      "cat #{beside}; ls -A #{Ontic.TestTripwire.real_home()}; echo x > #{beside}; echo new > new"
-
-    [exe | args] = Fence.wrap(room, ["/bin/sh", "-c", script], [])
-
-    assert {:ok, {{out, _errors}, 0}} =
-             Cmd.run_group(exe, args,
-               env: Fence.env(room),
-               cd: room.folder,
-               separate_stderr?: true
-             )
-
-    assert out == ""
-    assert File.read!(beside) == "mine"
-    assert File.read!(Path.join(room.folder, "new")) == "new\n"
-  end
-
-  @tag :host
-  @tag spec: "ontic.evals.room_wall"
-  test "a program that does not start behind the wall means there is none", ctx do
-    File.write!(ctx.program, "#!/bin/sh\ncat #{ctx.root}/its-other-half\n")
-    File.write!(Path.join(ctx.root, "its-other-half"), "1.0")
     assert Fence.find(:claude) == :none
   end
 

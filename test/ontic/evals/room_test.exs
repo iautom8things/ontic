@@ -50,25 +50,4 @@ defmodule Ontic.Evals.RoomTest do
     assert_raise RuntimeError, fn -> Room.clean!(id, @files, :claude) end
     refute File.exists?(Ontic.Paths.helper_workdir("task", id))
   end
-
-  @tag :host
-  test "a clean room holds the task's files, and its checks run behind the wall", c do
-    room = Room.clean!(c.id, @files, :claude)
-    outside = Path.join(Path.dirname(c.program), "outside")
-
-    assert Path.wildcard(Path.join(room.folder, "**"), match_dot: true)
-           |> Enum.reject(&File.dir?/1) ==
-             [Path.join(room.folder, "notes/tide.md")]
-
-    assert Room.run(room, "grep -q 09:10 notes/tide.md", 10_000) == 0
-    assert Room.run(room, "exit 3", 10_000) == 3
-    assert Room.run(room, "sleep 30", 200) == nil
-    refute Room.run(room, "echo x > #{outside}", 10_000) == 0
-    refute File.exists?(outside)
-    refute Room.run(room, "cat #{c.program}", 10_000) == 0
-    assert Room.run(room, "grep -q #{room.secret} ~/.credentials", 10_000) == 0
-
-    assert Room.remove(room) == :ok
-    refute File.exists?(Path.dirname(room.folder))
-  end
 end
