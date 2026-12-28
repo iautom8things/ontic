@@ -16,7 +16,7 @@ defmodule OnticWeb.RailTriage do
 
   import Phoenix.LiveView, only: [put_private: 3, start_async: 3]
 
-  alias Ontic.{Agents, Threads, Workers}
+  alias Ontic.{Agents, Attention, Threads, Workers}
   alias Ontic.Agents.Agent
   alias Ontic.Threads.Thread
   alias OnticWeb.Live.Shell
@@ -511,16 +511,22 @@ defmodule OnticWeb.RailTriage do
     end
   end
 
-  defp put_settled(%Thread{} = thread), do: Threads.settle(thread)
-  defp put_settled(%Agent{} = agent), do: Agents.settle(agent)
+  defp put_settled(%Thread{} = thread), do: tell_home(Threads.settle(thread))
+  defp put_settled(%Agent{} = agent), do: tell_home(Agents.settle(agent))
+
+  # Home counts a stuck chat until it is settled, so an open page reads that again at once.
+  defp tell_home(result) do
+    Attention.broadcast()
+    result
+  end
 
   defp put_snoozed(%Thread{} = thread, until), do: Threads.snooze(thread, until)
   defp put_snoozed(%Agent{} = agent, until), do: Agents.snooze(agent, until)
 
   @doc "Brings a settled thread or agent's chat back."
   @spec unsettle(Thread.t() | Agent.t()) :: {:ok, Thread.t() | Agent.t()} | {:error, term()}
-  def unsettle(%Thread{} = thread), do: Threads.unsettle(thread)
-  def unsettle(%Agent{} = agent), do: Agents.unsettle(agent)
+  def unsettle(%Thread{} = thread), do: tell_home(Threads.unsettle(thread))
+  def unsettle(%Agent{} = agent), do: tell_home(Agents.unsettle(agent))
 
   @doc "Wakes a snoozed thread or agent's chat."
   @spec wake(Thread.t() | Agent.t()) :: {:ok, Thread.t() | Agent.t()} | {:error, term()}

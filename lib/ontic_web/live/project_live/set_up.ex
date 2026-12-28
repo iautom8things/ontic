@@ -10,7 +10,7 @@ defmodule OnticWeb.ProjectLive.SetUp do
   import Phoenix.LiveView, only: [connected?: 1, start_async: 3]
 
   alias Ontic.Fleet.{Reach, Remote}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{LeadPin, Project}
   alias OnticWeb.ProjectLive.Form
 
   # The owner still types: a machine hears of the new project after a rest.
@@ -64,8 +64,16 @@ defmodule OnticWeb.ProjectLive.SetUp do
   end
 
   @doc "Keeps the answer of one machine."
-  def answered(socket, {kind, instance}, {:ok, answer}),
-    do: put(socket, instance, place(kind, answer, instance))
+  def answered(socket, {kind, instance}, {:ok, answer}) do
+    place =
+      case {answer, LeadPin.read(socket.assigns.project)} do
+        # This machine leads it, so that one needs no lead and nothing is left to set up.
+        {{:ok, {:there, %{lead: nil}}}, %{here?: true}} -> @quiet
+        _to_say -> place(kind, answer, instance)
+      end
+
+    put(socket, instance, place)
+  end
 
   def answered(socket, {kind, instance}, {:exit, _reason}),
     do: put(socket, instance, place(kind, {:error, :offline}, instance))
@@ -143,8 +151,12 @@ defmodule OnticWeb.ProjectLive.SetUp do
   def new_answered(socket, instance, result) do
     answer = with {:exit, _reason} <- result, do: {:ok, {:error, :offline}}
     {:ok, answer} = answer
-    place = place(:set_up_project, answer, instance)
-    {update(socket, :set_up_waits, &List.delete(&1, instance)), place.say}
+    # With no lead there and no note it all worked, since the new project is led from here.
+    say =
+      if not match?({:ok, %{lead: nil}, nil}, answer),
+        do: place(:set_up_project, answer, instance).say
+
+    {update(socket, :set_up_waits, &List.delete(&1, instance)), say}
   end
 
   defp put(socket, instance, place),
@@ -164,6 +176,9 @@ defmodule OnticWeb.ProjectLive.SetUp do
 
   defp place(:set_up_project, answer, name) do
     case answer do
+      {:ok, %{lead: nil}, note} ->
+        %{@quiet | say: note || "#{name} has this project now."}
+
       {:ok, there, nil} ->
         there(there, name)
 
