@@ -606,6 +606,27 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert found?.("#edge[aria-label='Resize the sidebar'][phx-hook]")
   end
 
+  @tag spec: "ontic.web.shell.req.rail_split"
+  test "a handle on the y axis is a horizontal separator that leaves the bounds to CSS" do
+    doc =
+      render_component(&Surfaces.resize_handle/1,
+        id: "edge",
+        target: "pane",
+        axis: :y,
+        var: "--o-test-share",
+        key: "ontic:test-share",
+        label: "Resize the pane"
+      )
+      |> LazyHTML.from_fragment()
+
+    assert doc
+           |> LazyHTML.query(
+             "#edge[role=separator][aria-orientation=horizontal][tabindex='0'][aria-controls=pane]" <>
+               "[data-var='--o-test-share']:not([data-min]):not([data-max])"
+           )
+           |> Enum.count() == 1
+  end
+
   @tag spec: ["ontic.web.shell.req.sheets_and_menus", "ontic.web.shell.req.placement"]
   test "anchored follow popovers avoid desk:right-6 collisions, drawers/dialogs sync motion, and sticky inline panels never yank scroll" do
     assigns = %{}

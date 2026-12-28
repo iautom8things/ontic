@@ -2321,6 +2321,21 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   border-radius: var(--o-radius-full);
 }
 
+/* Projects takes its share of the rail's whole height (ontic.web.shell.req.rail_split). It
+   never gets under its head and two rows, nor so tall that the threads' head has no room.
+   A short window gives way on both. boot.js and the split handle set the share. */
+#rail-projects {
+  height: clamp(min(7rem, 30%), var(--o-rail-projects, 20%), min(65%, 100% - 20rem));
+}
+
+:root[data-rail-projects="folded"] #rail-projects {
+  height: auto;
+}
+
+@media (pointer: coarse) and (height < 500px) {
+  #rail-projects { height: auto; }
+}
+
 /* On its side a phone shows the toolbar alone, whose #rail-open brings the
    threads back beside the page (ontic.web.shell.req.phone_side). */
 @media (pointer: coarse) and (height < 500px) {
@@ -3058,7 +3073,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 }
 
 /* A remembered fold still shows, folded, what is current in it: the open
-   thread's row (Rail.fold_section/1), as a folded thread group does, and the
+   thread's row, as a folded thread group does, and the
    machine that filters the list (MachineStrip.folded/1). */
 .o-fold-current:not([open]) {
   &::details-content { content-visibility: visible; }

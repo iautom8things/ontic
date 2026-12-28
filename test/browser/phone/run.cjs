@@ -36,6 +36,7 @@ async function run(browser) {
           process.stdin.unref?.()
           resolve()
         })
+        process.stdin.resume() // a probe before this one paused it
         console.log("delete-dependency")
       }))
       if (name === "wave18_item_link.js") await new Promise(resolve => {
@@ -44,6 +45,14 @@ async function run(browser) {
           resolve()
         })
         console.log("seed-item-links")
+      })
+      if (name === "wave19_rail_split.js") await new Promise(resolve => {
+        process.stdin.once("data", () => {
+          process.stdin.pause()
+          resolve()
+        })
+        process.stdin.resume()
+        console.log("seed-projects")
       })
       if (name === "wave6_lists_drafts.js") {
         await page.goto(base + "/workers?instance=" + encodeURIComponent(instance))

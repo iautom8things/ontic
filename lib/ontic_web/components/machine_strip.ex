@@ -225,7 +225,7 @@ defmodule OnticWeb.MachineStrip do
     <details
       id={@id <> "-fold"}
       phx-mounted={JS.ignore_attributes(["open"])}
-      phx-hook="OnticWeb.Rail.Fold"
+      phx-hook=".Fold"
       data-remember="ontic:machines"
       data-starts="folded"
       class="group/machines o-fold-current min-w-0"
@@ -252,6 +252,21 @@ defmodule OnticWeb.MachineStrip do
       </summary>
       <.strip id={@id} machines={@machines} picked={@picked} />
     </details>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Fold">
+      export default {
+        mounted() {
+          const {remember: key, starts = "open"} = this.el.dataset
+          try { this.el.open = (localStorage.getItem(key) || starts) !== "folded" } catch (_) {}
+          this.el.addEventListener("toggle", () => {
+            const now = this.el.open ? "open" : "folded"
+            try {
+              if (now === starts) localStorage.removeItem(key)
+              else localStorage.setItem(key, now)
+            } catch (_) {}
+          })
+        },
+      }
+    </script>
     """
   end
 

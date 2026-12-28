@@ -1211,145 +1211,145 @@ defmodule OnticWeb.Rail do
           />
         </div>
       </div>
-      <div id="rail-head" class="border-b border-line px-2.5 pt-3 pb-3">
-        <div class="flex items-center gap-0.5">
-          <h2 class="sr-only">Threads</h2>
-          <.segmented
-            id="rail-filter"
-            label="Threads to show"
-            value={@view}
-            name="view"
-            on_pick="set_view"
-            phx-target={@myself}
-            size="sm"
-            options={[%{value: :inbox, label: "Inbox"}, %{value: :all, label: "All"}]}
-            class="mr-auto"
-          />
-          <ShellComponents.history_buttons id="rail-history" class="shrink-0" />
-          <.button
-            id="rail-new-thread"
-            aria-label="New thread"
-            type="button"
-            size="sm"
-            phx-click={Shell.new_thread_event()}
-            aria-current={@blank? && "page"}
-            data-state={if(@blank?, do: "current", else: "rest")}
-            class={["ml-0.5 shrink-0 gap-1 px-2", current_bar(:nav)]}
-          >
-            <.icon name="hero-plus-mini" class="size-4 text-icon" /> New
-          </.button>
-          <.icon_button
-            id="rail-import-cli"
-            icon="hero-inbox-arrow-down-mini"
-            label="Import CLI session"
-            title="Import CLI session"
-            size="sm"
-            phx-click={JS.dispatch("ontic:open-import-cli")}
-            class="shrink-0"
-          />
-        </div>
-        <div class="mt-2 flex items-start gap-1">
-          <.live_component
-            module={DomainFocus}
-            id="domain-switch"
-            focus={@focus}
-            waiting={@waiting_by}
-            spaces_at={@spaces_at}
-            class="min-w-0 flex-1 px-0.5 [&:has(#domain-switch_button:nth-child(6))_#domain-switch-caption]:basis-full"
-          />
-          <RailSelect.toggle
-            id="rail-select"
-            selecting={@selecting}
-            target={@myself}
-            class="shrink-0"
-          />
-        </div>
-        <MachineStrip.strip
-          id="rail-machines"
-          machines={@machines}
-          picked={@picked}
-          target={@myself}
-          class="mt-2"
-        />
-        <%!-- Projects can be folded or far below, so the way out stands here too. --%>
-        <.button
-          :if={@project}
-          id="rail-project-filter"
-          type="button"
-          intent={:tertiary}
-          size="xs"
-          pressed
-          title="Show all threads"
-          phx-click="filter_project"
-          phx-target={@myself}
-          class="mt-1 h-7 w-full min-w-0 justify-start gap-2 px-2! font-regular!"
-        >
-          <.icon name="hero-x-mark-micro" class="size-3.5 shrink-0" />
-          <span class="min-w-0 truncate">Only {@filterable[@project]}</span>
-        </.button>
-      </div>
-
-      <%!-- The masks fade the last 24 px at the bottom and the first
-           8 px under the head's hairline, so a row scrolling past either
-           edge fades out instead of being cut mid-glyph. Each gradient runs
-           from its edge: clear there, opaque past the fade. The paddings
-           match them, so rows at rest sit clear of both fades. --%>
       <.tree_folds id="rail-trees" unfolded={@unfolded} epoch={@tree_epoch} target={@myself} />
-      <.row_menus id="rail-menus" rows={RailMenu.rows()}>
-        <nav
-          id="rail-scroll"
-          phx-hook=".Drafts"
-          data-selecting={@selecting && "true"}
-          class="min-h-0 flex-1 overflow-auto px-2.5 pt-2 pb-6 data-selecting:pb-28 mask-t-from-transparent mask-t-to-6 mask-t-to-shelf mask-b-from-transparent mask-b-to-2 mask-b-to-shelf"
-          aria-label="Threads and places"
+      <%!-- Two panes that scroll apart (ontic.web.shell.req.rail_split). Projects stands at the
+           rail's foot at a share of its whole height, so nothing in the threads' pane, its head
+           included, moves it. A phone on its side has no room for two, so there both scroll as one. --%>
+      <.row_menus
+        id="rail-menus"
+        rows={RailMenu.rows()}
+        class="contents phone-side:block phone-side:min-h-0 phone-side:flex-1 phone-side:overflow-y-auto"
+      >
+        <div
+          id="rail-sessions"
+          phx-hook=".KeepScroll"
+          data-box="rail-scroll"
+          data-scope={@project && project_value(@project)}
+          class="relative flex min-h-0 flex-1 flex-col phone-side:static phone-side:block"
         >
-          <div class="o-triage-row">
-            <.thread_row
-              id="nav-home"
-              pinned
-              row={@home}
-              link={thread_row_link(@nav_active, Nav.place(:home).path)}
-              active={@nav_active == :home}
-              size={32}
+          <div id="rail-head" class="shrink-0 border-b border-line px-2.5 pt-3 pb-3">
+            <div class="flex items-center gap-0.5">
+              <h2 class="sr-only">Threads</h2>
+              <.segmented
+                id="rail-filter"
+                label="Threads to show"
+                value={@view}
+                name="view"
+                on_pick="set_view"
+                phx-target={@myself}
+                size="sm"
+                options={[%{value: :inbox, label: "Inbox"}, %{value: :all, label: "All"}]}
+                class="mr-auto"
+              />
+              <ShellComponents.history_buttons id="rail-history" class="shrink-0" />
+              <.button
+                id="rail-new-thread"
+                aria-label="New thread"
+                type="button"
+                size="sm"
+                phx-click={Shell.new_thread_event()}
+                aria-current={@blank? && "page"}
+                data-state={if(@blank?, do: "current", else: "rest")}
+                class={["ml-0.5 shrink-0 gap-1 px-2", current_bar(:nav)]}
+              >
+                <.icon name="hero-plus-mini" class="size-4 text-icon" /> New
+              </.button>
+              <.icon_button
+                id="rail-import-cli"
+                icon="hero-inbox-arrow-down-mini"
+                label="Import CLI session"
+                title="Import CLI session"
+                size="sm"
+                phx-click={JS.dispatch("ontic:open-import-cli")}
+                class="shrink-0"
+              />
+            </div>
+            <div class="mt-2 flex items-start gap-1">
+              <.live_component
+                module={DomainFocus}
+                id="domain-switch"
+                focus={@focus}
+                waiting={@waiting_by}
+                spaces_at={@spaces_at}
+                class="min-w-0 flex-1 px-0.5 [&:has(#domain-switch_button:nth-child(6))_#domain-switch-caption]:basis-full"
+              />
+              <RailSelect.toggle
+                id="rail-select"
+                selecting={@selecting}
+                target={@myself}
+                class="shrink-0"
+              />
+            </div>
+            <MachineStrip.strip
+              id="rail-machines"
+              machines={@machines}
+              picked={@picked}
+              target={@myself}
+              class="mt-2"
             />
-            <QuickAct.row_count row={@home} dom="nav-home" />
+            <%!-- Projects can be folded, so the way out stands here too. --%>
+            <.button
+              :if={@project}
+              id="rail-project-filter"
+              type="button"
+              intent={:tertiary}
+              size="xs"
+              pressed
+              title="Show all threads"
+              phx-click="filter_project"
+              phx-target={@myself}
+              class="mt-1 h-7 w-full min-w-0 justify-start gap-2 px-2! font-regular!"
+            >
+              <.icon name="hero-x-mark-micro" class="size-3.5 shrink-0" />
+              <span class="min-w-0 truncate">Only {@filterable[@project]}</span>
+            </.button>
           </div>
 
-          <.pins
-            prefix="rail"
-            pins={@list.pins}
-            all?={"pins" in @folds}
-            link={&thread_row_link(@nav_active, &1)}
-            open={@open}
-            target={@myself}
-            here={@here}
-            size={32}
-            unfolded={@unfolded}
-            selecting={@selecting}
-          />
-
-          <section :if={@list.needs} id="rail-needs-you" aria-label={@list.needs.label}>
-            <div class="-mb-1 flex items-baseline">
-              <h2 class={group_heading_class()}>{@list.needs.label}</h2>
-              <.mark_replies prefix="rail" replies={@list.needs.replies} target={@myself} />
+          <%!-- The masks fade the last 24 px at the bottom and the first
+               8 px under the head's hairline, so a row scrolling past either
+               edge fades out instead of being cut mid-glyph. Each gradient runs
+               from its edge: clear there, opaque past the fade. The paddings
+               match them, so rows at rest sit clear of both fades. --%>
+          <nav
+            id="rail-scroll"
+            phx-hook=".Drafts"
+            data-selecting={@selecting && "true"}
+            class="min-h-0 flex-1 overflow-auto overscroll-contain phone-side:overflow-visible phone-side:mask-none px-2.5 pt-2 pb-6 data-selecting:pb-28 mask-t-from-transparent mask-t-to-6 mask-t-to-shelf mask-b-from-transparent mask-b-to-2 mask-b-to-shelf"
+            aria-label="Threads"
+          >
+            <div class="o-triage-row">
+              <.thread_row
+                id="nav-home"
+                pinned
+                row={@home}
+                link={thread_row_link(@nav_active, Nav.place(:home).path)}
+                active={@nav_active == :home}
+                size={32}
+              />
+              <QuickAct.row_count row={@home} dom="nav-home" />
             </div>
-            <.needs_elsewhere machines={@list.needs.elsewhere} prefix="rail" target={@myself} />
-            <.section_rows
-              entries={@list.needs.entries}
-              nav_active={@nav_active}
+
+            <.pins
+              prefix="rail"
+              pins={@list.pins}
+              all?={"pins" in @folds}
+              link={&thread_row_link(@nav_active, &1)}
+              open={@open}
               target={@myself}
-              rename={@rename}
               here={@here}
+              size={32}
               unfolded={@unfolded}
               selecting={@selecting}
             />
-          </section>
 
-          <div :if={@list.days != [] or @list.more > 0} id={"rail-" <> @list.key}>
-            <section :for={day <- @list.days} id={"rail-" <> day.key} aria-label={day.label}>
-              <h2 class={group_heading_class()}>{day.label}</h2>
+            <section :if={@list.needs} id="rail-needs-you" aria-label={@list.needs.label}>
+              <div class="-mb-1 flex items-baseline">
+                <h2 class={group_heading_class()}>{@list.needs.label}</h2>
+                <.mark_replies prefix="rail" replies={@list.needs.replies} target={@myself} />
+              </div>
+              <.needs_elsewhere machines={@list.needs.elsewhere} prefix="rail" target={@myself} />
               <.section_rows
-                entries={day.entries}
+                entries={@list.needs.entries}
                 nav_active={@nav_active}
                 target={@myself}
                 rename={@rename}
@@ -1358,131 +1358,181 @@ defmodule OnticWeb.Rail do
                 selecting={@selecting}
               />
             </section>
-            <.show_more id="rail-more" more={@list.more} all?={@more?} target={@myself} />
-          </div>
 
-          <.machine_empty
-            :if={@picked && @project == nil && list_empty?(@list)}
-            id="rail-machine-empty"
-            machine={@picked}
-            target={@myself}
-          />
-          <.empty_state
-            :if={@project && list_empty?(@list)}
-            id="rail-project-empty"
-            icon="hero-funnel"
-          >
-            Nothing recent in {@filterable[@project]}{@picked && " on #{@picked}"}.
-            <:action>
-              <.button
-                type="button"
-                id="rail-project-empty-all"
-                size="sm"
-                phx-click="filter_project"
-                phx-target={@myself}
-              >
-                Show all threads
-              </.button>
-            </:action>
-          </.empty_state>
+            <div :if={@list.days != [] or @list.more > 0} id={"rail-" <> @list.key}>
+              <section :for={day <- @list.days} id={"rail-" <> day.key} aria-label={day.label}>
+                <h2 class={group_heading_class()}>{day.label}</h2>
+                <.section_rows
+                  entries={day.entries}
+                  nav_active={@nav_active}
+                  target={@myself}
+                  rename={@rename}
+                  here={@here}
+                  unfolded={@unfolded}
+                  selecting={@selecting}
+                />
+              </section>
+              <.show_more id="rail-more" more={@list.more} all?={@more?} target={@myself} />
+            </div>
 
-          <.put_away
-            prefix="rail"
-            aside={@list.aside}
-            settled={settled_rows(@settled, @threads, @project)}
-            counts={if(@picked in [nil, instance_name()], do: @tuck_counts)}
-            linked={shown_away(@linked_away, @picked)}
-            folds={@folds}
-            view={@view}
-            link={&thread_row_link(@nav_active, &1)}
-            open={open_thread(@nav_active)}
-            target={@myself}
-            rename={@rename}
-            size={32}
-            unfolded={@unfolded}
-            selecting={@selecting}
-          />
+            <.machine_empty
+              :if={@picked && @project == nil && list_empty?(@list)}
+              id="rail-machine-empty"
+              machine={@picked}
+              target={@myself}
+            />
+            <.empty_state
+              :if={@project && list_empty?(@list)}
+              id="rail-project-empty"
+              icon="hero-funnel"
+            >
+              Nothing recent in {@filterable[@project]}{@picked && " on #{@picked}"}.
+              <:action>
+                <.button
+                  type="button"
+                  id="rail-project-empty-all"
+                  size="sm"
+                  phx-click="filter_project"
+                  phx-target={@myself}
+                >
+                  Show all threads
+                </.button>
+              </:action>
+            </.empty_state>
 
-          <section
-            :if={@list.elsewhere != []}
-            id="rail-elsewhere"
-            aria-label={elsewhere_label(@list.elsewhere, @picked, @filterable[@project])}
-            class="mt-3.5 border-t border-line"
-          >
-            <h2 class={group_heading_class()}>
-              {elsewhere_label(@list.elsewhere, @picked, @filterable[@project])}
-            </h2>
-            <.section_rows
-              entries={@list.elsewhere}
-              nav_active={@nav_active}
+            <.put_away
+              prefix="rail"
+              aside={@list.aside}
+              settled={settled_rows(@settled, @threads, @project)}
+              counts={if(@picked in [nil, instance_name()], do: @tuck_counts)}
+              linked={shown_away(@linked_away, @picked)}
+              folds={@folds}
+              view={@view}
+              link={&thread_row_link(@nav_active, &1)}
+              open={open_thread(@nav_active)}
               target={@myself}
               rename={@rename}
-              here={@here}
+              size={32}
               unfolded={@unfolded}
               selecting={@selecting}
             />
-          </section>
 
-          <section id="rail-projects" aria-label={@projects.label}>
-            <.fold_section id="rail-projects" label={@projects.label}>
-              <.project_row
-                :for={child <- @projects.children}
-                id={"nav-projects-" <> child.key}
-                path={child.path}
-                project={{child[:domain], child.key}}
-                label={child.label}
-                current={@nav_active == {:projects, child.key}}
-                filter={@project}
-                filterable={@filterable}
+            <section
+              :if={@list.elsewhere != []}
+              id="rail-elsewhere"
+              aria-label={elsewhere_label(@list.elsewhere, @picked, @filterable[@project])}
+              class="mt-3.5 border-t border-line"
+            >
+              <h2 class={group_heading_class()}>
+                {elsewhere_label(@list.elsewhere, @picked, @filterable[@project])}
+              </h2>
+              <.section_rows
+                entries={@list.elsewhere}
+                nav_active={@nav_active}
                 target={@myself}
-              >
-                <%!-- Under a focus the chip says what the strip already says,
+                rename={@rename}
+                here={@here}
+                unfolded={@unfolded}
+                selecting={@selecting}
+              />
+            </section>
+          </nav>
+
+          <RailSelect.bar
+            :if={@selecting}
+            id="rail-select-bar"
+            rows={RailSelect.chosen(@list, @selecting)}
+            note={@selecting.note}
+            target={@myself}
+            class="absolute inset-x-0 bottom-0"
+          />
+        </div>
+
+        <.projects_pane
+          projects={@projects}
+          empty?={@projects.children == [] and @shown_peer_projects == [] and connected?(@socket)}
+        >
+          <.project_row
+            :for={child <- @projects.children}
+            id={"nav-projects-" <> child.key}
+            path={child.path}
+            project={{child[:domain], child.key}}
+            label={child.label}
+            current={@nav_active == {:projects, child.key}}
+            filter={@project}
+            filterable={@filterable}
+            target={@myself}
+          >
+            <%!-- Under a focus the chip says what the strip already says,
                    so only an open project from across the wall keeps it. --%>
-                <.domain_tag
-                  :if={child[:domain] && child.domain != @wall}
-                  domain={child.domain}
-                  class={rail_tag()}
-                />
-              </.project_row>
-              <.project_row
-                :for={project <- @shown_peer_projects}
-                id={"peer-project-" <> project.key}
-                path={project.path}
-                project={{project.domain, project.slug}}
-                label={project.slug}
-                current={@nav_active == {:projects, "peer:" <> project.key}}
-                filter={@project}
-                filterable={@filterable}
-                target={@myself}
-              >
-                <.instance_tag name={project.instance} variant={:pill} />
-              </.project_row>
-              <.nav_row
-                navigate={@projects.add.path}
-                id={@projects.add.via}
-                class="gap-3 text-graphite!"
-              >
-                <span class="grid w-(--o-av-32) shrink-0 place-items-center" aria-hidden="true">
-                  <.icon name="hero-plus-mini" class="size-4 text-icon" />
-                </span>
-                <span class="min-w-0 flex-1 truncate">{@projects.add.label}</span>
-              </.nav_row>
-            </.fold_section>
-          </section>
-        </nav>
+            <.domain_tag
+              :if={child[:domain] && child.domain != @wall}
+              domain={child.domain}
+              class={rail_tag()}
+            />
+          </.project_row>
+          <.project_row
+            :for={project <- @shown_peer_projects}
+            id={"peer-project-" <> project.key}
+            path={project.path}
+            project={{project.domain, project.slug}}
+            label={project.slug}
+            current={@nav_active == {:projects, "peer:" <> project.key}}
+            filter={@project}
+            filterable={@filterable}
+            target={@myself}
+          >
+            <.instance_tag name={project.instance} variant={:pill} />
+          </.project_row>
+        </.projects_pane>
       </.row_menus>
 
-      <RailSelect.bar
-        :if={@selecting}
-        id="rail-select-bar"
-        rows={RailSelect.chosen(@list, @selecting)}
-        note={@selecting.note}
-        target={@myself}
-        class="absolute inset-x-0 bottom-0"
-      />
       <RailMenu.menu ctx={@ctx_menu} sheet={@ctx_sheet} target={@myself} />
       <MachineStrip.sheets id="rail-machines" machines={@machines} />
       <.width_handle />
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".KeepScroll">
+        // Each page draws a rail of its own. A pane that scrolls takes the place it had on the
+        // page before, one place for each scope (the project the threads are filtered to).
+        const places = {}
+        const PATIENCE = 2000
+        export default {
+          mounted() {
+            const {box} = this.el.dataset
+            this.box = box ? this.el.querySelector("#" + box) : this.el
+            this.want(places[this.place()])
+            this.box.addEventListener("scroll", () => {
+              if (this.top === null) places[this.place()] = this.box.scrollTop
+            }, {passive: true})
+            for (const type of ["wheel", "pointerdown", "touchstart", "keydown"]) {
+              this.box.addEventListener(type, () => { this.top = null }, {passive: true})
+            }
+            // It fires before the first paint in which the pane has a height.
+            this.sight = new ResizeObserver(() => this.put())
+            this.sight.observe(this.box)
+          },
+          beforeUpdate() { this.was = {place: this.place(), top: this.box.scrollTop} },
+          updated() {
+            const {place, top} = this.was
+            if (place !== this.place()) {
+              places[place] = top
+              this.want(places[this.place()] || 0)
+            }
+            this.put()
+          },
+          destroyed() { this.sight.disconnect() },
+          place() { return this.box.id + ":" + (this.el.dataset.scope || "") },
+          // Rows that land later can make the list long enough. Any input ends the wait.
+          want(top) {
+            this.top = top ?? null
+            this.until = performance.now() + PATIENCE
+          },
+          put() {
+            if (this.top === null || !this.box.clientHeight) return
+            this.box.scrollTop = this.top
+            if (Math.abs(this.box.scrollTop - this.top) < 2 || performance.now() > this.until) this.top = null
+          },
+        }
+      </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Drafts">
         export default {
           mounted() {
@@ -1629,50 +1679,199 @@ defmodule OnticWeb.Rail do
     """
   end
 
-  attr :id, :string, required: true
-  attr :label, :string, required: true
-  attr :count, :integer, default: nil
-
+  attr :projects, :map, required: true, doc: "the dock's Projects place"
+  attr :empty?, :boolean, required: true
   slot :inner_block, required: true
 
-  @doc """
-  A section whose heading folds it: its name keeps every heading's left edge,
-  and the count stays in sight while it is folded. The browser keeps the fold:
-  LiveView leaves its open attribute alone. `MachineStrip.folded/1` keeps its own with the
-  hook here.
-  """
-  def fold_section(assigns) do
+  # The rail's lower pane: a head that never moves, with the fold, the search and New project,
+  # over a list that scrolls by itself. The browser owns the split, the fold and the search
+  # (ontic.web.shell.req.rail_split, ontic.web.shell.req.rail_project_search). app.css sizes it.
+  defp projects_pane(assigns) do
     ~H"""
-    <details
-      id={@id <> "-fold"}
-      open
-      phx-mounted={JS.ignore_attributes(["open"])}
-      class="group/section"
+    <section
+      id="rail-projects"
+      aria-label={@projects.label}
+      phx-hook=".Projects"
+      phx-mounted={JS.ignore_attributes(["data-finding"])}
+      phx-window-keydown={JS.dispatch("ontic:projects-escape", to: "#rail-projects")}
+      phx-key="Escape"
+      class="group/projects relative flex min-h-0 shrink-0 flex-col border-t border-line bg-shelf"
     >
-      <summary class="mt-3.5 mb-1 flex min-h-6 max-desk:min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 rounded-md pr-1 pl-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
-        <span class="min-w-0 truncate text-meta leading-meta font-semibold text-graphite">
-          {@label}
+      <.resize_handle
+        id="rail-split-handle"
+        target="rail-projects"
+        axis={:y}
+        var="--o-rail-projects"
+        key="ontic:rail-projects"
+        label="Resize Projects. Arrow keys move it, Enter resets it."
+        class="group/split absolute -top-1 right-1.5 left-0 grid h-2 place-items-center in-data-[rail-projects=folded]:hidden phone-side:hidden"
+      >
+        <span class="h-0.75 w-9 rounded-full bg-edge group-hover/split:bg-ink group-focus-visible/split:bg-ink">
         </span>
-        <.badge :if={@count} tone={:quiet} id={@id <> "-count"}>{@count}</.badge>
-        <.icon
-          name="hero-chevron-down-mini"
-          class="ml-auto size-4 -rotate-90 text-icon transition-transform duration-(--o-dur-quick) group-open/section:rotate-0"
+      </.resize_handle>
+      <div id="rail-projects-head" class="flex h-9 shrink-0 items-center gap-0.5 px-2.5">
+        <h2 class="min-w-0 flex-1 group-data-finding/projects:hidden">
+          <.button
+            id="rail-projects-toggle"
+            type="button"
+            intent={:tertiary}
+            size="xs"
+            aria-expanded="true"
+            aria-controls="rail-projects-list"
+            phx-mounted={JS.ignore_attributes(["aria-expanded"])}
+            class="group/fold w-full justify-start gap-1 px-2.5!"
+          >
+            <span class="min-w-0 truncate font-semibold text-graphite">{@projects.label}</span>
+            <.icon
+              name="hero-chevron-down-mini"
+              class="size-4 -rotate-90 text-icon transition-transform duration-(--o-dur-quick) group-aria-expanded/fold:rotate-0"
+            />
+          </.button>
+        </h2>
+        <.icon_button
+          id="rail-projects-search"
+          icon="hero-magnifying-glass-mini"
+          label="Find a project"
+          title="Find a project"
+          size="sm"
+          class="shrink-0 group-data-finding/projects:hidden in-data-[rail-projects=folded]:hidden"
         />
-      </summary>
-      {render_slot(@inner_block)}
-    </details>
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".Fold">
+        <div
+          id="rail-projects-find"
+          phx-update="ignore"
+          class="hidden min-w-0 flex-1 items-center gap-0.5 group-data-finding/projects:flex"
+        >
+          <.input
+            bare
+            id="rail-projects-q"
+            type="search"
+            name="q"
+            value=""
+            size="sm"
+            aria-label="Find a project"
+            aria-controls="rail-projects-list"
+            placeholder="Find a project"
+            autocomplete="off"
+            spellcheck="false"
+            class="min-w-0 flex-1 [&::-webkit-search-cancel-button]:hidden"
+          />
+          <.icon_button
+            id="rail-projects-close"
+            icon="hero-x-mark-mini"
+            label="Close search"
+            title="Close search"
+            size="sm"
+            class="shrink-0"
+          />
+        </div>
+        <.icon_button
+          id={@projects.add.via}
+          navigate={@projects.add.path}
+          icon="hero-plus-mini"
+          label={@projects.add.label}
+          title={@projects.add.label}
+          size="sm"
+          class="shrink-0 in-data-[rail-projects=folded]:hidden"
+        />
+      </div>
+      <div
+        id="rail-projects-list"
+        phx-hook=".KeepScroll"
+        class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pb-2 in-data-[rail-projects=folded]:hidden phone-side:overflow-visible"
+      >
+        {render_slot(@inner_block)}
+        <p :if={@empty?} class="px-2.5 py-1 text-meta text-graphite">Pinned projects show here.</p>
+        <div
+          id="rail-projects-none"
+          phx-update="ignore"
+          role="status"
+          hidden
+          class="flex items-center gap-2 px-2.5 py-1 text-meta text-graphite"
+        >
+          <p class="min-w-0 flex-1 truncate">No project matches “<span></span>”.</p>
+          <.button id="rail-projects-clear" type="button" size="xs" class="shrink-0">Clear</.button>
+        </div>
+      </div>
+    </section>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Projects">
+      import {holder} from "@/js/search_words.js"
+      // boot.js puts the kept fold on the root before the first paint.
+      const FOLD = "ontic:rail-projects-fold"
+      const root = document.documentElement
+      const folded = () => root.dataset.railProjects === "folded"
+      // What this tab looks for, null while the search is closed, and where the whole list
+      // stood. Every page draws a rail of its own, so both live here.
+      let query = null
+      let stood = 0
       export default {
         mounted() {
-          const {remember: key, starts = "open"} = this.el.dataset
-          try { this.el.open = (localStorage.getItem(key) || starts) !== "folded" } catch (_) {}
-          this.el.addEventListener("toggle", () => {
-            const now = this.el.open ? "open" : "folded"
-            try {
-              if (now === starts) localStorage.removeItem(key)
-              else localStorage.setItem(key, now)
-            } catch (_) {}
+          this.field = this.part("q")
+          this.field.value = query || ""
+          this.show()
+          const taps = {
+            toggle: () => this.fold(!folded()),
+            search: () => { this.find(""); this.field.focus() },
+            close: () => this.close(),
+            clear: () => this.clear(),
+          }
+          this.el.addEventListener("click", e =>
+            taps[e.target.closest?.("button")?.id.replace("rail-projects-", "")]?.())
+          this.field.addEventListener("input", () => this.find(this.field.value))
+          this.el.addEventListener("keydown", e => this.key(e))
+          // Escape is the search's while it is open and holds focus (ShellComponents' .Keys leaves
+          // it alone then), so it never stops the agent on the page.
+          this.el.addEventListener("ontic:projects-escape", () => {
+            if (query === null || !this.el.contains(document.activeElement)) return
+            query ? this.clear() : this.close()
           })
+        },
+        updated() { this.show() },
+        part(name) { return this.el.querySelector("#rail-projects-" + name) },
+        rows() { return [...this.el.querySelectorAll("[data-project]")] },
+        fold(on) {
+          if (on) {
+            root.dataset.railProjects = "folded"
+            this.find(null)
+          } else delete root.dataset.railProjects
+          try { on ? localStorage.setItem(FOLD, "folded") : localStorage.removeItem(FOLD) } catch (_) {}
+          this.show()
+        },
+        find(next) {
+          const list = this.part("list"), was = query
+          if (next && !was) stood = list.scrollTop
+          query = next
+          if (!next) this.field.value = ""
+          this.show()
+          if (next && next !== was) list.scrollTop = 0
+          else if (was && !next) list.scrollTop = stood
+        },
+        clear() { this.find(""); this.field.focus() },
+        close() { this.find(null); this.part("search").focus() },
+        key(e) {
+          if (query === null || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return
+          const links = this.rows().filter(row => !row.hidden).map(row => row.querySelector("a"))
+          const at = links.indexOf(e.target), typing = e.target === this.field
+          if (e.key === "Enter" && typing) links[0]?.click()
+          else if (e.key === "ArrowDown" && (typing || at >= 0)) links[at + 1]?.focus()
+          else if (e.key === "ArrowUp" && at >= 0) (links[at - 1] || this.field).focus()
+          else return
+          e.preventDefault()
+        },
+        // A patch brings every row back, so this runs again after each one.
+        show() {
+          this.part("toggle").setAttribute("aria-expanded", String(!folded()))
+          this.el.toggleAttribute("data-finding", query !== null)
+          const holds = query?.trim() && holder(query)
+          let left = 0
+          for (const row of this.rows()) {
+            // The id carries the slug, and the machine of a linked project.
+            const id = row.querySelector("a").id.replace(/^(nav-projects|peer-project)-/, "")
+            row.hidden = !!holds && !holds(row.querySelector("[data-name]").textContent + " " + id)
+            if (!row.hidden) left++
+          }
+          const none = this.part("none")
+          none.hidden = !holds || left > 0
+          none.querySelector("span").textContent = query?.trim() || ""
         },
       }
     </script>
@@ -2444,10 +2643,10 @@ defmodule OnticWeb.Rail do
     assigns = assign(assigns, on?: on?, filter?: filter?)
 
     ~H"""
-    <div class="relative">
+    <div class="relative" data-project>
       <.nav_row navigate={@path} id={@id} current={@current} class="gap-3">
         <.project_slot />
-        <span class="min-w-0 flex-1 truncate">{@label}</span>
+        <span class="min-w-0 flex-1 truncate" data-name>{@label}</span>
         <span :if={@filter?} class="size-6 shrink-0" aria-hidden="true"></span>
         {render_slot(@inner_block)}
       </.nav_row>
