@@ -361,7 +361,7 @@ defmodule Ontic.Search.SearchTest do
     assert for(%{thread: thread} <- found, do: thread.id) == newest
   end
 
-  @tag spec: "ontic.ontology.req.agent_domain_scope"
+  @tag spec: "ontic.ontology.req.work_sessions_never_read_personal"
   test "Personal rows never reach a work session, nor take a work row's place", %{
     work: work,
     personal: personal
