@@ -11,12 +11,13 @@ defmodule OnticWeb.Peer.RowController do
 
   alias Ontic.{Agents, Sessions, Threads}
   alias Ontic.Agents.Presence
+  alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.Thread
 
   def act(conn, %{"slug" => slug, "act" => act}) do
     case Thread.load(slug) do
       %Thread{kind: :chat} = thread ->
-        if Thread.domain(thread) in conn.assigns.peer_domains,
+        if Scope.shared?(conn, Thread.domain(thread)),
           do: answer(conn, run(act, thread)),
           else: refuse(conn, 403, "This thread is outside the allowed domains.")
 

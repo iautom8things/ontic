@@ -29,6 +29,7 @@ defmodule Ontic.Search.Transcripts do
 
   alias Ontic.Agents.Agent
   alias Ontic.Harness.History.Search
+  alias Ontic.Projects.Project
   alias Ontic.Repo
   alias Ontic.Search.Words
   alias Ontic.Sessions.Session
@@ -70,6 +71,8 @@ defmodule Ontic.Search.Transcripts do
     * `:from`, how many of the newest conversations to pass over
     * `:reader`, who reads: a new search of the same reader ends the one before,
       which then answers that it read nothing
+    * `:shared`, true to go by a session's project before its login, and to leave out Ontic's
+      own agents, as a link with one domain does (`OnticWeb.Peer.Scope`)
     * `:window`, a function of a session and a cursor that returns that session's
       page, instead of the transcript on disk
   """
@@ -116,7 +119,10 @@ defmodule Ontic.Search.Transcripts do
       from = Keyword.get(opts, :from, 0)
       wait = Keyword.get(opts, :deadline_ms, :infinity)
       deadline = if wait == :infinity, do: :infinity, else: now() + wait
-      rows = domain |> candidates() |> Enum.drop(from) |> Enum.with_index(from)
+
+      rows =
+        domain |> candidates(opts[:shared] == true) |> Enum.drop(from) |> Enum.with_index(from)
+
       progress = Keyword.get(opts, :progress, fn _found -> :ok end)
 
       # Unordered, so a long conversation holds back no hit of a short one.
@@ -170,7 +176,7 @@ defmodule Ontic.Search.Transcripts do
     %{hits: hits, left: length(left), failed: failed, next: next}
   end
 
-  defp candidates(domain) do
+  defp candidates(domain, shared?) do
     since = DateTime.add(DateTime.utc_now(), -@days, :day)
 
     query =
@@ -186,8 +192,27 @@ defmodule Ontic.Search.Transcripts do
         order_by: [desc_nulls_last: s.started_at, desc: s.inserted_at, asc: s.harness_session_id],
         select: %{session: s, agent: a, worker: w, thread: t}
 
-    query = if domain, do: where(query, [s], s.domain == ^domain), else: query
+    query =
+      cond do
+        domain == nil -> query
+        shared? -> shared(query, domain)
+        true -> where(query, [s], s.domain == ^domain)
+      end
+
     Repo.all(query)
+  end
+
+  # A worker and a thread say where they are now. Their session says where it began.
+  defp shared(query, domain) do
+    own = OnticWeb.DomainFocus.own_agents()
+
+    from [s, a, w, t] in query,
+      left_join: p in Project,
+      on:
+        p.id == w.project_id or (is_nil(w.id) and p.id == t.project_id) or
+          (is_nil(w.id) and is_nil(t.id) and p.id == s.project_id),
+      where: p.domain == ^domain or (is_nil(p.id) and s.domain == ^domain),
+      where: not is_nil(p.id) or is_nil(a.slug) or a.slug not in ^own
   end
 
   # The task is linked to the page that searches, so raising here would take the

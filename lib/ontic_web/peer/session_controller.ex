@@ -14,7 +14,7 @@ defmodule OnticWeb.Peer.SessionController do
 
   alias Ontic.Repo
   alias Ontic.Sessions.{Session, Turn}
-  alias OnticWeb.Peer.ReadController
+  alias OnticWeb.Peer.{ReadController, Scope}
   alias OnticWeb.SessionLive
   alias OnticWeb.SessionLive.Linked
 
@@ -23,7 +23,7 @@ defmodule OnticWeb.Peer.SessionController do
   def show(conn, %{"id" => id} = params) do
     with {:ok, uuid} <- Ecto.UUID.cast(id),
          %Session{} = session <- Repo.get(Session, uuid),
-         true <- session.domain in conn.assigns.peer_domains do
+         true <- Scope.shared?(conn, session.domain) do
       focus = ReadController.key_focus(conn.assigns.peer_domains)
       json(conn, session |> record() |> Map.merge(page(session, after_seq(params), focus)))
     else

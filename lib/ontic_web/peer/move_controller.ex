@@ -16,13 +16,14 @@ defmodule OnticWeb.Peer.MoveController do
   alias Ontic.{Projects, Threads}
   alias Ontic.Threads.{Away, Place}
   alias OnticWeb.Live.Shell
+  alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.Thread
 
   @outside "This thread is outside the domains this machine shares with yours."
 
   def conversation(conn, %{"slug" => slug}) do
     with %Thread{record: %Threads.Thread{} = record} = thread <- Thread.load(slug),
-         {:domain, true} <- {:domain, Thread.domain(thread) in conn.assigns.peer_domains},
+         {:domain, true} <- {:domain, Scope.shared?(conn, Thread.domain(thread))},
          {:ok, path} <- Away.conversation(Place.last(record)) do
       size = File.stat!(path).size
 

@@ -55,7 +55,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Workers.Worker
   alias OnticWeb.DomainFocus
-  alias OnticWeb.Peer.ScribeNote
+  alias OnticWeb.Peer.{Scope, ScribeNote}
 
   @coalesce_ms 200
   @heartbeat_ms to_timeout(second: 15)
@@ -139,7 +139,15 @@ defmodule OnticWeb.Peer.ReadController do
     workers = workers_json(views)
     by_ref = Map.new(workers, &{&1["ref"], &1["domain"]})
 
-    keep = fn json -> DomainFocus.matches?(domain_atom(json["domain"]), focus) end
+    # A link with one domain gets nothing that has none (`OnticWeb.Peer.Scope`).
+    one = if key_focus in [:work, :personal], do: key_focus
+
+    keep = fn json ->
+      domain = domain_atom(json["domain"])
+      DomainFocus.matches?(domain, focus) and one in [nil, domain]
+    end
+
+    rows = if one, do: Enum.filter(rows, &(Scope.row_domain(&1, lookup) == one)), else: rows
     pr_filter = effective_domain_filter(focus, key_focus)
     pr_keep = fn json -> matches_domain_filter?(domain_atom(json["domain"]), pr_filter) end
     # No page may be open here, so the reading machine keeps the catalog, and
@@ -150,11 +158,24 @@ defmodule OnticWeb.Peer.ReadController do
 
     profiles =
       Map.new(host.profiles, fn {harness, names} ->
-        {harness, Enum.reject(names, &Ontic.Domains.disabled?(domains, {harness, &1}))}
+        {harness,
+         for(
+           name <- names,
+           not Ontic.Domains.disabled?(domains, {harness, name}),
+           one in [nil, Ontic.Domains.mapped_domain(domains, {harness, name}) || :work],
+           do: name
+         )}
       end)
 
-    agents = agents_json(attention.agents, lookup, by_ref, key_focus, now)
-    pr_watches = pr_watches_json(now) |> Enum.filter(pr_keep)
+    shared = if one, do: agent_domains(attention.agents, lookup, by_ref)
+    agents = agents_json(attention.agents, lookup, by_ref, key_focus, shared, now)
+
+    pr_watches =
+      for watch <- pr_watches_json(now),
+          pr_keep.(watch),
+          one in [nil, one && Scope.target_domain(watch["target_kind"], watch["target_ref"])],
+          do: watch
+
     flows = flows_json() |> Enum.filter(pr_keep)
     outbox_summary = outbox_summary_json(pr_filter)
 
@@ -166,7 +187,7 @@ defmodule OnticWeb.Peer.ReadController do
       "capacity" => Capacity.to_json(Capacity.current()),
       "waiting" =>
         rows
-        |> Enum.map(&row_json(&1, DomainFocus.domain_of(&1, lookup)))
+        |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
         |> Enum.filter(keep)
         |> Enum.map(&ScribeNote.withhold(&1, key_focus)),
       "agents" => Enum.filter(agents, keep),
@@ -184,7 +205,7 @@ defmodule OnticWeb.Peer.ReadController do
         "profiles" => profiles,
         "skills" => if(scanned?(host, :skills_error), do: Enum.map(host.skills, & &1.name)),
         "mounts" => if(scanned?(host, :mounts_error), do: mount_names(host.mounts, key_focus)),
-        "boards" => Ontic.Bw.boards(),
+        "boards" => if(one, do: Ontic.Bw.boards({:domain, one}), else: Ontic.Bw.boards()),
         "mcpd_cards" => match?(:ok, Poller.status()),
         "worker_cap" => Workers.cap(),
         "backfill_sessions" => true,
@@ -362,17 +383,47 @@ defmodule OnticWeb.Peer.ReadController do
 
   # Each row with what `Ontic.Threads.Tree` says of it. The counts come from every row
   # and every archived child, so they hold when the list is cut.
-  defp agents_json(agents, lookup, by_ref, key_focus, now) do
+  defp agents_json(agents, lookup, by_ref, key_focus, shared, now) do
     tree = Tree.read(agents, now)
 
     listed =
       for agent <- agents |> parents_first(tree) |> off_last(),
-          do: {agent, agent_json(agent, lookup, by_ref, key_focus)}
+          do: {agent, agent_json(agent, lookup, by_ref, key_focus, shared)}
 
     seen = Map.new(listed, fn {agent, json} -> {agent.key, {json["slug"], json["domain"]}} end)
 
     for {agent, json} <- listed,
         do: Map.merge(json, tree_json(agent, tree[agent.key], seen, key_focus))
+  end
+
+  # Where each agent row belongs for a link with one domain: by the thread's own project, the
+  # agent's, and only without one by the login, which `lookup` leaves open for an agent on work.
+  defp agent_domains(agents, lookup, by_ref) do
+    thread_ids = for %{thread_id: id} when id != nil <- agents, do: id
+
+    threads =
+      Repo.all(
+        from t in Thread,
+          left_join: p in Project,
+          on: p.id == t.project_id,
+          where: t.id in ^thread_ids,
+          select: {t.id, p.domain, t.harness, t.profile}
+      )
+      |> Map.new(fn {id, domain, harness, profile} ->
+        {id, domain || Map.get(lookup.profiles, {harness, profile}, :work)}
+      end)
+
+    Map.new(agents, fn agent ->
+      domain =
+        cond do
+          agent.thread_id != nil -> threads[agent.thread_id]
+          Map.has_key?(by_ref, agent.slug) -> domain_atom(by_ref[agent.slug])
+          domain = DomainFocus.domain_of(agent, lookup) -> domain
+          true -> agent.agent_id |> Ontic.Agents.get() |> Scope.agent_domain()
+        end
+
+      {agent.key, domain}
+    end)
   end
 
   # An off row that something live stands under is cut no sooner than the live rows.
@@ -440,7 +491,7 @@ defmodule OnticWeb.Peer.ReadController do
   # `repo` is the repository of its project, by which the other machine finds the
   # same project, and `no_repo` says that it has none, so its slug may match. Both go only to
   # a key that serves the row's domain.
-  defp agent_json(agent, lookup, workers, key_focus) do
+  defp agent_json(agent, lookup, workers, key_focus, shared) do
     {key, domain} =
       cond do
         agent.thread_id != nil ->
@@ -453,6 +504,7 @@ defmodule OnticWeb.Peer.ReadController do
           {"chat:" <> (agent.agent_id || agent.slug), DomainFocus.domain_of(agent, lookup)}
       end
 
+    domain = if shared, do: shared[agent.key], else: domain
     served? = login_visible?(domain, key_focus)
 
     %{
@@ -791,7 +843,7 @@ defmodule OnticWeb.Peer.ReadController do
       Enum.map(runs, fn run ->
         steps = Map.get(steps_by_run, run.id, [])
         proj = run.project_id && projects[run.project_id]
-        domain = run.domain || (proj && proj.domain)
+        domain = (proj && proj.domain) || run.domain
 
         stages_total =
           case steps do
@@ -1111,11 +1163,11 @@ defmodule OnticWeb.Peer.ReadController do
         {:none, _} -> @nothing_said
         {_, :none} -> @nothing_said
         {_, :all} -> Transcripts.scan(query, nil, opts)
-        {_, domain} -> Transcripts.scan(query, domain, opts)
+        {_, domain} -> Transcripts.scan(query, domain, [shared: Scope.one(conn) != nil] ++ opts)
       end
 
     json(conn, %{
-      "hits" => Enum.map(found.hits, &hit_json/1),
+      "hits" => Enum.map(found.hits, &hit_json(&1, Scope.one(conn))),
       "left" => found.left,
       "failed" => found.failed,
       "next" => found.next
@@ -1138,7 +1190,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp passed_over(_params), do: 0
 
-  defp hit_json(hit) do
+  defp hit_json(hit, one) do
     {name, agent} = Transcripts.names(hit)
     {place, id} = hit.place
 
@@ -1147,7 +1199,7 @@ defmodule OnticWeb.Peer.ReadController do
       "id" => id,
       "name" => name,
       "agent" => agent,
-      "domain" => hit.session.domain,
+      "domain" => one || hit.session.domain,
       "mark" => pick_json((hit.worker || hit.agent) && Icon.mark_for(hit.worker || hit.agent)),
       "snippet" => hit.snippet,
       "whole" => hit.whole,

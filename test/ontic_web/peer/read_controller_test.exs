@@ -1009,9 +1009,8 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       {%Session{id: id}, _path} = said_session!(s, 2, conversation())
       allow!(["personal"])
 
-      assert read("/peer/v1/sessions/#{id}") |> json_response(404) == %{
-               "error" => "no session #{id}"
-             }
+      assert %{"error" => why} = read("/peer/v1/sessions/#{id}") |> json_response(404)
+      refute why =~ id
     end
   end
 end
