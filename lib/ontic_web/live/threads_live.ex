@@ -334,7 +334,7 @@ defmodule OnticWeb.ThreadsLive do
     states = Enum.map(peers, &Rail.peer_state/1)
 
     socket
-    |> assign(peer_agents: Remote.agents(peers), peers: states)
+    |> assign(peer_agents: Rail.put_started(Remote.agents(peers)), peers: states)
     |> Rail.ask_away()
     |> update(:machine, &MachineStrip.keep(&1, states))
   end

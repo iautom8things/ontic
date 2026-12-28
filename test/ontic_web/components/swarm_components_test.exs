@@ -13,13 +13,21 @@ defmodule OnticWeb.SwarmComponentsTest do
       title: "Work of " <> handle,
       path: "/chat/" <> handle,
       harness: :claude,
+      machine: nil,
       presence: presence
     }
   end
 
   defp swarm(members, fields \\ %{}) do
     Map.merge(
-      %{id: "s1", goal: "prices in francs", status: :running, members: members, newest: nil},
+      %{
+        id: "s1",
+        goal: "prices in francs",
+        status: :running,
+        members: members,
+        newest: nil,
+        home: nil
+      },
       fields
     )
   end
