@@ -76,6 +76,7 @@ defmodule Ontic.Harness.Antigravity do
   alias Ontic.Harness.ACP
   alias Ontic.Harness.ACP.{AgyStore, Canary}
   alias Ontic.Harness.Subagent
+  alias Ontic.Ops.Disk
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Runtime.Launch
   alias Ontic.Schedules.Cadence
@@ -86,6 +87,13 @@ defmodule Ontic.Harness.Antigravity do
 
   @unnamed "an unnamed MCP server"
   @quota ~r/quota|rate.?limit|RESOURCE_EXHAUSTED|\b429\b|usage limit|limit (?:reached|exceeded)/i
+  # An error in the log always carries the code of a limit, so there only the
+  # words of one count.
+  @limit ~r/\b(?:usage|rate|spending) limit\b|quota (?:reached|exceeded|exhausted|will reset)|(?:reached|exceeded|exhausted) your[^.]* quota/i
+  @log_prompt "ACP Request received: session/prompt"
+  @log_error ~r/\] agent executor error: (?:generating and executing: )?(?:transport error \([^)]*\): )?(.*)\z/
+  @log_tail 262_144
+  @log_wait 1_000
   @timestamp ~r/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/
 
   @doc "The initialize reply S0a recorded on agy 1.5.24."
@@ -520,6 +528,62 @@ defmodule Ontic.Harness.Antigravity do
 
     if Regex.match?(@quota, said) do
       {:quota, reset_at(said), "Antigravity's quota ran out: " <> String.trim(said)}
+    end
+  end
+
+  @doc """
+  The error `agy acp` wrote to its own log in the turn that just ended, when
+  it answered `end_turn` with nothing. Only the log of the process that took
+  this prompt counts, and in it only the lines after the prompt. An error that
+  names a usage limit or a quota is one, and any other is told as it is.
+  """
+  @impl Ontic.Harness.ACP
+  def silence(%{acp_id: id, prompted_at: since}) when is_binary(id) and is_integer(since) do
+    with {:ok, files} <- Disk.files(Path.join(home(), "antigravity-cli/log"), timeout: @log_wait),
+         said when is_binary(said) <- Enum.find_value(logs(files, since), &turn_error(&1, id)) do
+      if Regex.match?(@limit, said),
+        do: {:quota, reset_at(said), "Antigravity's quota ran out: " <> said},
+        else: {:error, said}
+    else
+      _not_known -> nil
+    end
+  end
+
+  def silence(_state), do: nil
+
+  # The logs of the servers that wrote since the prompt, the newest first.
+  defp logs(files, since) do
+    for({path, %{mtime: at}} <- files, at >= since, server_log?(path), do: {at, path})
+    |> Enum.sort(:desc)
+    |> Enum.take(20)
+    |> Enum.map(&elem(&1, 1))
+  end
+
+  defp server_log?(path), do: String.starts_with?(Path.basename(path), "acp-server-")
+
+  defp turn_error(path, id) do
+    with {:ok, text} <- Disk.tail(path, @log_tail, timeout: @log_wait),
+         [_before, _prompt | _] = parts <- String.split(text, @log_prompt),
+         turn = List.last(parts),
+         true <- String.contains?(turn, "Sending user message to conversation #{id} ") do
+      turn
+      |> String.split("\n")
+      |> Enum.reverse()
+      |> Enum.find_value(&error_words/1)
+    else
+      _another_turn -> nil
+    end
+  end
+
+  # The program's words, without its own code names and details after them.
+  # Its call for a title fails with the same words and is not the turn.
+  defp error_words(line) do
+    with [_, words] <- Regex.run(@log_error, line),
+         words = words |> String.replace(~r/:\s*[A-Z_]+ \(code \d+\).*\z/, "") |> String.trim(),
+         true <- String.valid?(words) and words != "" do
+      String.slice(words, 0, 300)
+    else
+      _other_line -> nil
     end
   end
 

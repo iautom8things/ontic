@@ -1986,6 +1986,27 @@ defmodule OnticWeb.ThreadLiveTest do
     assert List.last(starts(log))["resume"] == session.harness_session_id
   end
 
+  @tag spec: "ontic.web.threads.req.turn_end_lines"
+  @tag spec: "ontic.runtime.session.req.silent_turn"
+  test "a turn that ends without an answer says so, also after a reload", %{conn: conn, s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    view = page(conn, ~p"/chat/triage-pm")
+
+    say(view, "Triage the queue\n!usage 1 0", "m-2")
+    line = "#entry-sys-silent-1"
+    wait_for(view, line, "Claude ended the turn without an answer")
+    assert has_element?(view, line, "Ontic does not know why. Send a message to continue.")
+
+    again = page(conn, ~p"/chat/triage-pm")
+    wait_for(again, line, "Claude ended the turn without an answer")
+
+    say(again, "Again\n!reply Two wait.", "m-3")
+    wait_for(again, "#entries", "Two wait.")
+    await_status(id, :idle)
+    refute has_element?(again, "#entry-sys-silent-2")
+  end
+
   @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
   @tag spec: "ontic.runtime.session.req.recovery_report"
   test "an agent a restart stopped says why, and one tap starts it again on its login", %{
@@ -2069,6 +2090,18 @@ defmodule OnticWeb.ThreadLiveTest do
              )
 
     assert has_element?(view, "#{object}-retry-claude\\:personal", "90% left")
+  end
+
+  @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
+  test "Antigravity's one login comes last after its quota ran out, whatever the project called it" do
+    usage!([{"claude", "personal", 60}, {"codex", "team", 80}, {"antigravity", "default", 5}])
+
+    for profile <- ["default", "personal", "work"] do
+      ended = %Session{harness: :antigravity, profile: profile, end_reason: :quota}
+      offered = Thread.retry(Thread.load("triage-pm"), ended).allowed
+      assert List.last(offered).harness == :antigravity
+      assert length(offered) > 1
+    end
   end
 
   @tag spec: "ontic.web.threads.req.turn_end_lines"

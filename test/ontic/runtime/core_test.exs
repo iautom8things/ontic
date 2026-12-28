@@ -1055,7 +1055,10 @@ defmodule Ontic.Runtime.Session.CoreTest do
 
   @tag spec: "ontic.runtime.session.req.restart"
   test "restart waits for turn_done and records the real stop before ending" do
-    {s, []} = Core.handle(running(), {:command, :restart, at(1)})
+    {s, _} =
+      Core.handle(running(), {:event, {:text_delta, %{message_id: "a", text: "Done."}}, @t0})
+
+    {s, []} = Core.handle(s, {:command, :restart, at(1)})
     assert s.status == :running
     {s, effects} = Core.handle(s, {:event, {:turn_done, %{stop: :end_turn}}, at(2)})
     assert {s.status, s.end_reason} == {:ended, :restarted}
@@ -1065,7 +1068,10 @@ defmodule Ontic.Runtime.Session.CoreTest do
 
   @tag spec: "ontic.web.threads.req.harness_select"
   test "a switch waits for the turn and keeps the messages behind it, unless it is taken back" do
-    {s, _} = Core.handle(running(), {:message, msg("m-next"), at(1)})
+    {s, _} =
+      Core.handle(running(), {:event, {:text_delta, %{message_id: "a", text: "Done."}}, @t0})
+
+    {s, _} = Core.handle(s, {:message, msg("m-next"), at(1)})
     {s, []} = Core.handle(s, {:command, :switch_after_turn, at(2)})
     done = {:event, {:turn_done, %{stop: :end_turn}}, at(3)}
 
@@ -1178,6 +1184,45 @@ defmodule Ontic.Runtime.Session.CoreTest do
 
     {_s, effects} = Core.handle(s, {:event, {:turn_done, %{stop: :end_turn}}, at(3)})
     assert for({:record, {:turn_ended, t}} <- effects, do: t.stop_reason) == ["turn_error"]
+  end
+
+  describe "a turn that ends without an answer" do
+    defp stop_of(message, events, stop \\ :end_turn) do
+      {s, _} = run(started(), [{:message, message, at(0)} | events])
+      {_s, effects} = Core.handle(s, {:event, {:turn_done, %{stop: stop}}, at(5)})
+      assert [%{stop_reason: reason}] = for({:record, {:turn_ended, t}} <- effects, do: t)
+      reason
+    end
+
+    @tag spec: "ontic.runtime.session.req.silent_turn"
+    test "with no text and no call it is recorded as that, whatever the harness said" do
+      for stop <- [:end_turn, :max_tokens, :refusal] do
+        assert stop_of(msg("m-1"), [], stop) == "no_text"
+      end
+
+      blank = {:event, {:text_delta, %{message_id: "a", text: " \n"}}, at(1)}
+      thought = {:event, {:thinking_delta, %{message_id: "a", text: "Hm."}}, at(1)}
+      assert stop_of(msg("m-1"), [blank, thought]) == "no_text"
+
+      for via <- ["kickoff", "recovery"] do
+        assert stop_of(Map.merge(msg("m-1"), %{by: :system, via: via}), []) == "no_text"
+      end
+    end
+
+    @tag spec: "ontic.runtime.session.req.silent_turn"
+    test "one with text or a call is done, and so is one that may be silent" do
+      said = {:event, {:text_delta, %{message_id: "a", text: "Done."}}, at(1)}
+
+      called =
+        {:event, {:tool_started, %{call_id: "c", name: "Read", kind: :read, summary: ""}}, at(1)}
+
+      assert stop_of(msg("m-1"), [said]) == "end_turn"
+      assert stop_of(msg("m-1"), [called]) == "end_turn"
+      assert stop_of(%{msg("m-1") | text: "/compact"}, []) == "end_turn"
+      assert stop_of(Map.merge(msg("m-1"), %{by: :peer, via: "workers.notify"}), []) == "end_turn"
+      assert stop_of(Map.merge(msg("m-1"), %{by: :system, via: "deploy"}), []) == "end_turn"
+      assert stop_of(msg("m-1"), [{:command, :stop, at(1)}], :cancelled) == "cancelled"
+    end
   end
 
   describe "reliability state machine fixes (#7.6, #7.7, #7.8, #7.9, #7.19, #7.20)" do

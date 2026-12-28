@@ -20,6 +20,9 @@ the turn replies "ok" and ends:
   !ran CMD              a run_command tool call that completes with no request
   !usage IN OUT         a usage_update carrying token counts
   !error CODE MESSAGE   answers the prompt with that JSON-RPC error
+  !silent               ends the turn with nothing more
+  !logged TEXT          one error line in the server's log, as agy writes a failed turn
+  !titled TEXT          one error line of the call that names the conversation
   !hang                 the prompt stays open until session/cancel
   !exit N               exits with status N at once
 
@@ -30,6 +33,7 @@ Environment:
   FAKE_AGY_INIT         a JSON file holding the initialize result to answer
   FAKE_AGY_NEW_ERROR    answer session/new, load and resume with -32000
   FAKE_AGY_SESSION      the session id session/new answers
+  FAKE_AGY_HOME         the agy home whose log folder gets the server's log
   FAKE_AGY_CANARY       a file holding a string; the start entry lists the env
                         names and argv words that contain it
 """
@@ -52,6 +56,17 @@ def log(entry):
 def out(msg):
     sys.stdout.write(json.dumps(msg) + "\n")
     sys.stdout.flush()
+
+
+def server_log(line, level="I"):
+    home = os.environ.get("FAKE_AGY_HOME")
+    if not home:
+        return
+    folder = os.path.join(home, "antigravity-cli", "log")
+    os.makedirs(folder, exist_ok=True)
+    name = "acp-server-20261228_192255-%d.log" % os.getpid()
+    with open(os.path.join(folder, name), "a") as f:
+        f.write("%s1228 19:23:01.335855 410 server.go:271] %s\n" % (level, line))
 
 
 def records(name):
@@ -130,6 +145,8 @@ class Agy:
             out({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": []}})
         elif method == "session/prompt":
             self.prompt = rid
+            server_log("ACP Request received: session/prompt")
+            server_log("Sending user message to conversation %s (1 parts)" % self.session)
             text = "".join(b.get("text", "") for b in params.get("prompt") or [])
             self.pending = [l.strip() for l in text.splitlines() if l.strip().startswith("!")]
             if not self.pending:
@@ -241,6 +258,15 @@ class Agy:
         out({"jsonrpc": "2.0", "id": self.prompt, "error": {"code": int(code), "message": message}})
         self.prompt = None
         self.pending = []
+
+    def d_silent(self, arg):
+        pass
+
+    def d_logged(self, arg):
+        server_log("agent executor error: generating and executing: " + arg, "E")
+
+    def d_titled(self, arg):
+        server_log("conversation title generation failed: generating and executing: " + arg, "E")
 
     def d_hang(self, arg):
         self.pending = []

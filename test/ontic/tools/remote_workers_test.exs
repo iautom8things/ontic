@@ -306,6 +306,27 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     refute List.last(said.()) =~ "mix test"
   end
 
+  @tag spec: "ontic.workers.no_answer"
+  test "a worker there whose turn ended without an answer is told so once", %{seeded: s, log: log} do
+    peers!(["work"])
+    {ctx, said} = starter!(s, log)
+
+    worker = %{
+      "ref" => "work-9",
+      "session_id" => Ecto.UUID.generate(),
+      "turn" => 1,
+      "state" => "idle",
+      "no_answer" => true
+    }
+
+    {:ok, _watch} = RemoteNotify.register("annex", "work-9", ctx.session, "running")
+    for _twice <- 1..2, do: RemoteNotify.on_snapshot("annex", %{"workers" => [worker]})
+    assert eventually(fn -> length(said.()) == 1 end)
+    assert [text] = said.()
+    assert text =~ "work-9 on annex ended its turn without an answer"
+    assert text =~ "It is idle now."
+  end
+
   # annex on this release, with the workers its snapshot lists.
   defp annex!(workers \\ []) do
     peers!(["work", "personal"])

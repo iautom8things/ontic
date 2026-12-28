@@ -1628,7 +1628,7 @@ defmodule Ontic.Runtime.Session do
   end
 
   defp effect({:record, {:turn_ended, %{stop_reason: stop} = turn} = record}, s)
-       when stop in ["turn_error", "context_exhausted", "hung", "max_turn_requests"] do
+       when stop in ["turn_error", "context_exhausted", "hung", "max_turn_requests", "no_text"] do
     Logger.warning(
       "Session #{s.session.id} (#{s.session.kind}) turn #{turn.seq} ended with stop_reason=#{stop}"
     )

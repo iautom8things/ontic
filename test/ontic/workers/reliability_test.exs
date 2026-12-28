@@ -260,6 +260,16 @@ defmodule Ontic.Workers.ReliabilityTest do
 
     assert %{"state" => "idle", "stopped_answering" => true, "last_action" => "running mix test"} =
              Enum.find(workers, &(&1["ref"] == "bw-r1"))
+
+    turn.(4, "no_text")
+    assert [%{state: "idle", no_answer: true} = silent] = Workers.status("bw-r1")
+    refute Map.has_key?(silent, :stopped_answering)
+
+    snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, :all)
+    workers = snapshot |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("workers")
+
+    assert %{"state" => "idle", "no_answer" => true} =
+             Enum.find(workers, &(&1["ref"] == "bw-r1"))
   end
 
   @tag spec: "ontic.workers.federated_list"
