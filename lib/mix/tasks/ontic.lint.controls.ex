@@ -76,14 +76,14 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       bad: ~s|<.input type="select" field={@form[:harness]} />|,
       good: ~s|<.picker field={@form[:harness]} label="Harness" options={@harnesses} />|
     },
-    # The browser's own time field reads on its locale's 12-hour clock, and
-    # every time Ontic shows reads on the 24-hour one.
+    # The browser's own time field reads on its locale's clock, and every time
+    # Ontic shows reads on the one they picked.
     %{
       id: :native_time,
       on: true,
       pattern: ~r/type="time"/,
       allowed: [],
-      use: "<.time_field>, which reads HH:MM on the 24-hour clock",
+      use: "<.time_field>, which reads on the clock they picked",
       bad: ~s|<.input id="alerts-from" type="time" name="from" label="From" />|,
       good: ~s|<.time_field id="alerts-from" name="from" label="From" value={@from} />|
     },

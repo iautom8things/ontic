@@ -1335,7 +1335,7 @@ defmodule OnticWeb.Components.Controls do
       if twelve?,
         do:
           Enum.map(@slots, fn slot ->
-            text = Ontic.Stamp.wall(slot.value)
+            text = field_time(slot.value)
             %{slot | label: text, value: text}
           end),
         else: @slots
@@ -1356,7 +1356,7 @@ defmodule OnticWeb.Components.Controls do
           bare
           id={@id}
           name={if @twelve?, do: @id <> "-display", else: @name}
-          value={Ontic.Stamp.wall(@value)}
+          value={field_time(@value)}
           maxlength={if @twelve?, do: "8", else: "5"}
           pattern={
             if @twelve?, do: "(1[0-2]|[1-9]):[0-5][0-9] [AP]M", else: "([01][0-9]|2[0-3]):[0-5][0-9]"
@@ -1447,6 +1447,10 @@ defmodule OnticWeb.Components.Controls do
     </div>
     """
   end
+
+  # A field takes a plain space before AM and PM, as they type it.
+  defp field_time(value),
+    do: value && value |> Ontic.Stamp.wall() |> String.replace("\u00A0", " ")
 
   # current_bar(:row)'s 2 px ink bar, lit by the card's own checked input.
   defp checked_bar,

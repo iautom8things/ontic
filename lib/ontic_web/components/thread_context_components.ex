@@ -116,7 +116,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
         >
           <.icon name="hero-clock-mini" class="size-4 shrink-0 text-icon" />
           <span class="min-w-0 flex-1 truncate">
-            Guarded · {@guard_words}<span :if={@guard.next_run_at}> · next {Stamp.at(@guard.next_run_at)}</span>
+            Guarded · {@guard_words}<span :if={@guard.next_run_at}> · next {Stamp.stamp(@guard.next_run_at)}</span>
           </span>
           <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
         </button>

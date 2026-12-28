@@ -101,7 +101,7 @@ defmodule Ontic.Tools.CommandRoutineToolsTest do
                  "reason" => "Red nights go unseen."
                })
 
-      assert %{status: "pending", cadence: "Daily at 04:47", tell: tell} = answer
+      assert %{status: "pending", cadence: "Daily at 4:47\u00A0AM", tell: tell} = answer
       assert tell == pm.slug
       assert answer.message =~ "launchd job or a crontab line"
 
@@ -118,7 +118,7 @@ defmodule Ontic.Tools.CommandRoutineToolsTest do
                "folder" => "~/dev/app",
                "environment" => "CI=1\nPATH=$HOME/bin:$PATH",
                "cron" => "47 4 * * *",
-               "cadence" => "Daily at 04:47",
+               "cadence" => "Daily at 4:47\u00A0AM",
                "time_limit_minutes" => 30,
                "retries" => 1,
                "retry_minutes" => 5,
@@ -255,7 +255,7 @@ defmodule Ontic.Tools.CommandRoutineToolsTest do
 
       assert %{
                kind: "command",
-               cadence: "Daily at 04:47",
+               cadence: "Daily at 4:47\u00A0AM",
                tells: ^tells,
                last: %{state: :failed, output: "3 suites failed"} = last
              } = rows[nightly.id]

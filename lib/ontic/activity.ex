@@ -1392,7 +1392,7 @@ defmodule Ontic.Activity do
 
   defp hhmm(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
-      {:ok, at, _} -> Calendar.strftime(at, "%H:%M")
+      {:ok, at, _} -> Ontic.Stamp.clock(at)
       _ -> value
     end
   end
@@ -2122,7 +2122,7 @@ defmodule Ontic.Activity do
 
   defp clock_of(value) do
     case DateTime.from_iso8601(value) do
-      {:ok, at, _} -> Calendar.strftime(at, "%H:%M:%S")
+      {:ok, at, _} -> Ontic.Stamp.clock(at)
       _ -> nil
     end
   end

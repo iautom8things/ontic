@@ -737,18 +737,7 @@ defmodule Ontic.Holds.Draft do
   defp where(:slack), do: " in the Slack DM"
   defp where(_via), do: ""
 
-  # HH:MM on the host's clock where the release knows its zone, else UTC.
-  defp clock(nil), do: clock(DateTime.utc_now())
-
-  defp clock(%DateTime{} = at) do
-    local =
-      case DateTime.shift_zone(at, Ontic.Ops.LocalZone.name()) do
-        {:ok, local} -> local
-        {:error, _} -> at
-      end
-
-    Calendar.strftime(local, "%H:%M")
-  end
+  defp clock(at), do: Ontic.Stamp.clock(at || DateTime.utc_now())
 
   ## Card state
 

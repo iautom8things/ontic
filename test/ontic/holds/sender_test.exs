@@ -342,7 +342,7 @@ defmodule Ontic.Holds.SenderTest do
       assert [%{status: :settled, receipt: receipt} = item] = items(hold)
 
       assert receipt ==
-               "Sent at 09:13 to the #support-triage thread. 2 cited facts now confirmed."
+               "Sent at 9:13\u00A0AM to the #support-triage thread. 2 cited facts now confirmed."
 
       change = change_of("holds", hold.id)
       assert change_of("pending_items", item.id) == change

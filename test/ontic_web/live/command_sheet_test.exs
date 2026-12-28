@@ -113,12 +113,13 @@ defmodule OnticWeb.CommandSheetTest do
     view = open(conn)
     click(view, "#schedule-new")
     assert has_element?(view, "#schedule-kind-prompt[aria-checked=true]")
-    view |> form("#schedule-form", schedule: %{time: "04:47"}) |> render_change()
+    # The field's own script writes the hidden time.
+    view |> element("#schedule-form") |> render_change(%{schedule: %{time: "04:47"}})
 
     click(view, "#schedule-kind-command")
     refute has_element?(view, "#schedule-sheet")
     assert has_element?(view, "#command-form-sheet[data-stand-in=schedule-sheet]")
-    assert has_element?(view, "#command-preview", "Weekdays at 04:47")
+    assert has_element?(view, "#command-preview", "Weekdays at 4:47\u00A0AM")
     assert has_element?(view, "#command-test-run[disabled]")
 
     type(view, %{script: "cd ~/app && mix test --stale"})

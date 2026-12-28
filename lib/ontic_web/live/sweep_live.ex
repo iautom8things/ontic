@@ -13,10 +13,7 @@ defmodule OnticWeb.SweepLive do
   alias Ontic.Evals.{Experiments, Suite, Sweeps}
   alias OnticWeb.SessionComponents
 
-  @times [
-    {"0 3 * * 1", "Every Monday at 03:00"},
-    {"0 3 * * *", "Every day at 03:00"}
-  ]
+  @times [{"0 3 * * 1", "Every Monday at "}, {"0 3 * * *", "Every day at "}]
 
   @impl Phoenix.LiveView
   def mount(%{"agent" => slug}, _session, socket) do
@@ -49,7 +46,11 @@ defmodule OnticWeb.SweepLive do
       marked: MapSet.intersection(MapSet.new((sweep && sweep.parts) || []), there),
       sure?: false,
       cron: "0 3 * * 1",
-      times: for({value, label} <- @times, do: %{value: value, label: label}),
+      times:
+        for(
+          {value, label} <- @times,
+          do: %{value: value, label: label <> Ontic.Stamp.wall("03:00")}
+        ),
       refusal: nil
     )
     |> read(folder)

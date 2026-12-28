@@ -4087,7 +4087,7 @@ defmodule OnticWeb.ThreadLive.Home do
         {@pr_label}
       </.link>
       <span :if={@guard.next_run_at}>
-        · next {Stamp.at(@guard.next_run_at, @now)} (<ThreadComponents.clock
+        · <span class="max-desk:hidden">next </span>{Stamp.stamp(@guard.next_run_at, @now)} (<ThreadComponents.clock
           id="home-guard-countdown"
           until={@guard.next_run_at}
         />)

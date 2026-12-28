@@ -137,7 +137,7 @@ defmodule OnticWeb.SchedulesCommandsTest do
 
     row = "#command-#{failing.id}"
     assert has_element?(view, "#{row} a[href='/schedules/commands/#{failing.id}']", failing.name)
-    assert has_element?(view, row, "Daily at 04:47")
+    assert has_element?(view, row, "Daily at 4:47\u00A0AM")
     assert has_element?(view, row, "Tells Triage PM")
     assert has_element?(view, "#command-state-#{failing.id} [data-lamp=stuck]", "Failed")
     assert has_element?(view, "#command-state-#{failing.id}", "3 suites failed")

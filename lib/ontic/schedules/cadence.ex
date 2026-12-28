@@ -193,19 +193,21 @@ defmodule Ontic.Schedules.Cadence do
   end
 
   @doc """
-  The cadence in words: "Daily at 09:00", "Weekdays at 08:30", "Fridays
-  at 16:00", "Every hour at :15", else "Custom schedule".
+  The cadence in words on the reader's clock: "Daily at 9:00 AM", "Weekdays at 8:30 AM",
+  "Fridays at 4:00 PM", "Every hour at :15", else "Custom schedule".
   """
   @spec phrase(String.t()) :: String.t()
   def phrase(cron) when is_binary(cron) do
     case preset(cron) do
-      {:daily, h, m} -> "Daily at " <> clock(h, m)
-      {:weekdays, h, m} -> "Weekdays at " <> clock(h, m)
-      {:weekly, day, h, m} -> Enum.at(@days, day) <> " at " <> clock(h, m)
+      {:daily, h, m} -> "Daily at " <> wall(h, m)
+      {:weekdays, h, m} -> "Weekdays at " <> wall(h, m)
+      {:weekly, day, h, m} -> Enum.at(@days, day) <> " at " <> wall(h, m)
       {:hourly, m} -> "Every hour at :" <> pad(m)
       :custom -> "Custom schedule"
     end
   end
+
+  defp wall(h, m), do: h |> clock(m) |> Ontic.Stamp.wall()
 
   @doc "The plural weekday names, Sunday first, as the weekly pick lists them."
   @spec days() :: [String.t()]

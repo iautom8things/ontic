@@ -18,19 +18,19 @@ defmodule Ontic.StampTest do
   defp now, do: local(~D[2026-12-07], ~T[12:00:00])
 
   @tag spec: "ontic.web.shell.req.stamps"
-  test "deadlines, labels, sentence phrases and spans format consistently on the 24-hour clock" do
-    Stamp.configure(%{"zone" => "America/New_York", "clock" => "12"})
+  test "deadlines, labels, sentence phrases and spans format consistently, on 12 hours unless they picked 24" do
+    Stamp.configure(%{"zone" => "America/New_York", "clock" => nil})
     t = ~U[2026-12-07 22:59:59Z]
     reset = ~U[2026-12-09 01:59:59Z]
     assert Stamp.deadline(reset, t) == "1d 3h (Tu 9PM)"
     assert Stamp.deadline(t, t) == "now"
     assert Stamp.deadline(~U[2026-03-08 07:00:00Z], ~U[2026-03-08 06:00:00Z]) == "1h (3AM)"
 
-    Stamp.configure(%{"zone" => "America/New_York"})
+    Stamp.configure(%{"zone" => "America/New_York", "clock" => "24"})
     assert Stamp.deadline(reset, t) == "1d 3h (Tu 21:00)"
 
     # The rest reads the host's own zone, whatever it is.
-    Stamp.configure(%{})
+    Stamp.configure(%{"clock" => "24"})
     assert Stamp.stamp(local(~D[2026-12-07], ~T[06:41:00]), now()) == "06:41"
     assert Stamp.stamp(local(~D[2026-12-06], ~T[06:41:00]), now()) == "Sun 06:41"
     assert Stamp.stamp(local(~D[2026-11-28], ~T[06:41:00]), now()) == "Nov 28, 06:41"
@@ -49,6 +49,22 @@ defmodule Ontic.StampTest do
              now()
            ) ==
              "Thu 23:10 to Fri 01:05"
+
+    # Before a browser said anything, as in a job, and for who never picked.
+    for sent <- [nil, %{}, %{"clock" => "12"}] do
+      if sent, do: Stamp.configure(sent), else: Process.delete(Stamp)
+      assert Stamp.stamp(local(~D[2026-12-07], ~T[18:41:00]), now()) == "6:41\u00A0PM"
+      assert Stamp.stamp(local(~D[2026-11-28], ~T[06:41:00]), now()) == "Nov 28, 6:41\u00A0AM"
+      assert Stamp.at(local(~D[2026-12-06], ~T[00:05:00]), now()) == "yesterday at 12:05\u00A0AM"
+      assert Stamp.wall("09:00") == "9:00\u00A0AM"
+
+      # A span says AM or PM once when both ends share it.
+      assert Stamp.range(from, local(~D[2026-12-03], ~T[07:58:00]), now()) ==
+               "Thu 6:41 to 7:58\u00A0AM"
+
+      assert Stamp.range(from, local(~D[2026-12-03], ~T[13:05:00]), now()) ==
+               "Thu 6:41\u00A0AM to 1:05\u00A0PM"
+    end
   end
 
   @tag spec: "ontic.web.shell.req.stamps"
@@ -56,7 +72,7 @@ defmodule Ontic.StampTest do
     ago = fn date, time -> date |> local(time) |> Stamp.ago(now()) end
 
     for {clock, four, half, late, exact} <- [
-          {"12", "4 PM", "8:30 AM", "11:30 PM", "Mon, Dec 7 2026, 8:10 AM"},
+          {"12", "4\u00A0PM", "8:30\u00A0AM", "11:30\u00A0PM", "Mon, Dec 7 2026, 8:10\u00A0AM"},
           {"24", "16:00", "08:30", "23:30", "Mon, Dec 7 2026, 08:10"}
         ] do
       Stamp.configure(%{"clock" => clock})
@@ -92,7 +108,7 @@ defmodule Ontic.StampTest do
     assert time == ~U[2026-12-08 14:55:00Z]
 
     {_, local_clock} = :calendar.universal_time_to_local_time({{2026, 12, 8}, {14, 55, 0}})
-    assert Stamp.clock(time) == Calendar.strftime(Time.from_erl!(local_clock), "%H:%M")
+    assert Stamp.clock(time) == Calendar.strftime(Time.from_erl!(local_clock), "%-I:%M\u00A0%p")
     assert Stamp.parse_local("2026-03-08 02:30") == {:ok, ~U[2026-03-08 02:30:00Z]}
   end
 end
