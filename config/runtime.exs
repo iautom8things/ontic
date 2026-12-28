@@ -479,6 +479,9 @@ if config_env() == :prod do
   if starter? do
     config :ontic, Ontic.Jobs.Backup,
       host: System.get_env("PGHOST", "localhost"),
+      port: String.to_integer(System.get_env("PGPORT", "#{instance.pg_port}")),
+      require_peer: System.get_env("PGREQUIREPEER"),
+      connect_timeout: System.get_env("PGCONNECT_TIMEOUT"),
       database: database
   end
 
@@ -557,4 +560,10 @@ end
 if quiet? do
   config :ontic, Ontic.Ops.Health, shims: []
   config :req, :default_options, adapter: Ontic.Ops.NoRequests
+end
+
+# The last thing here, since everything above reads these. A command of bin/ontic, such
+# as its eval, needs them for as long as it runs and serves no pages.
+if config_env() == :prod and System.get_env("PHX_SERVER") do
+  config :ontic, :own_folders, Ontic.Runtime.ChildEnv.forget_own_places()
 end

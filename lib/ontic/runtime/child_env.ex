@@ -90,6 +90,56 @@ defmodule Ontic.Runtime.ChildEnv do
     [:clear | entries ++ inherited]
   end
 
+  # What bin/ontic sets for the Ontic it starts, with the default of each folder.
+  @own_folders %{
+    "XDG_CONFIG_HOME" => ".config",
+    "XDG_STATE_HOME" => ".local/state",
+    "XDG_DATA_HOME" => ".local/share"
+  }
+
+  @doc """
+  The variables in `os_env` that say where Ontic's own database and folders are
+  (ontic.runtime.session.req.own_places). A program that reads them, such as psql or
+  another Ontic, would work on the real ones.
+
+  Only bin/ontic sets `ONTIC_LOCAL_DATABASE`. It takes every `PG*` out before it sets
+  its own, so all of them are Ontic's. On Linux it also sets the folders: to the owner's
+  own value, which stays, or to the default, which means the same as none.
+  """
+  @spec own_places(%{optional(String.t()) => String.t()}, boolean()) ::
+          %{optional(String.t()) => String.t()}
+  def own_places(os_env, linux? \\ :os.type() == {:unix, :linux})
+
+  def own_places(%{"ONTIC_LOCAL_DATABASE" => database, "HOME" => home} = os_env, linux?)
+      when database != "" do
+    Map.filter(os_env, fn
+      {"ONTIC_LOCAL_DATABASE", _} -> true
+      {"PG" <> _, _} -> true
+      {name, value} -> linux? and own_folder?(name, value, home)
+    end)
+  end
+
+  def own_places(_os_env, _linux?), do: %{}
+
+  defp own_folder?(name, value, home) do
+    case @own_folders do
+      %{^name => default} -> Path.expand(value) == Path.expand(default, home)
+      _ -> false
+    end
+  end
+
+  @doc """
+  Takes `own_places/2` out of this process's environment and returns the folders, which a
+  profile may name. config/runtime.exs calls it last: erlexec's helper starts after that,
+  and every command gets its environment from there or from this process.
+  """
+  @spec forget_own_places() :: %{optional(String.t()) => String.t()}
+  def forget_own_places do
+    own = own_places(System.get_env())
+    Enum.each(own, fn {name, _value} -> System.delete_env(name) end)
+    Map.take(own, Map.keys(@own_folders))
+  end
+
   @doc "Whether `key` is an OTP release, Erlang, Mix, Elixir, or Heart env var."
   @spec release_env_var?(term()) :: boolean()
   def release_env_var?(key) when is_binary(key) do

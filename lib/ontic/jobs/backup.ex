@@ -103,10 +103,20 @@ defmodule Ontic.Jobs.Backup do
     script =
       ~S(unset PGPASSWORD; if [ -n "$1" ]; then export PGPASSFILE="$1"; fi; shift; exec "$@")
 
-    Cmd.run_leaf("/bin/sh", ["-c", script, "pg_dump", pgpass, pg_dump | args],
+    command = ["env" | connection_env(opts)] ++ [pg_dump | args]
+
+    Cmd.run_leaf("/bin/sh", ["-c", script, "pg_dump", pgpass | command],
       timeout: timeout,
       stderr_to_stdout: true
     )
+  end
+
+  # The OS user the server must run as, or pg_dump gives it no password, and how many
+  # seconds a connection may take. pg_dump has no option for either.
+  defp connection_env(opts) do
+    for {name, key} <- [{"PGREQUIREPEER", :require_peer}, {"PGCONNECT_TIMEOUT", :connect_timeout}],
+        value = opts[key],
+        do: "#{name}=#{value}"
   end
 
   defp connection_args(opts) do
