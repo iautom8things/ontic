@@ -41,6 +41,7 @@ surface:
   - "lib/ontic_web/live/project_live/set_up.ex"
   - "lib/ontic_web/live/project_live/linked.ex"
   - "lib/ontic_web/live/project_live/tabs.ex"
+  - "lib/ontic_web/live/project_live/linked_board.ex"
   - "lib/ontic_web/live/project_live/truth.ex"
   - "lib/ontic_web/components/project_components.ex"
   - "lib/ontic_web/components/fact_components.ex"
@@ -175,6 +176,9 @@ decisions:
 - id: ontic.web.project.req.linked_page
   priority: must
   statement: "A project on a linked machine stands at /instances/:instance/projects/:slug (`OnticWeb.ProjectLive.Linked`), drawn by the parts a project here has. When this machine has the project too, by the same rule as Remote.of_project/2 (its repository, or the slug and the domain when neither side has one), every link there opens its own page /projects/:slug instead, which shows the leads and threads of every machine. Otherwise the head names the machine, the kind and the domain, with Chat with the lead (#remote-open-lead, also for a lead whose thread is settled) and New thread (#remote-new-thread, one thread for one click, only while the machine is online and shares the domain). Overview lists its open threads but the lead's as #project-threads does here, and Work its workers as cards of /workers, with Stop, Start now anyway, Try again and Retry sent to that machine: first those that have not ended, then the five newest that ended, and Show N more. Lead, threads and workers come from what the machine last sent, which wins over the one read of the project (GET /peer/v1/projects/:slug) that adds the older workers. The read runs again when the machine sends something new, at most once in three seconds. A machine out of reach keeps what is known, off, and with nothing known the page shows the calm offline state with Retry. A project the machine does not have, or that the link does not serve, says so. What cannot be done from here is not drawn."
+- id: ontic.web.project.req.linked_board
+  priority: must
+  statement: "The Board tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedBoard`) lists the open tickets of the boards that machine has for the project, 50 at a time with Show more, each board with how many are open and closed. GET /peer/v1/projects/:slug names those boards, only the ones of domains the key serves, and `Ontic.Fleet.Tickets` reads their tickets (ontic.web.shell.req.linked_tickets) when the tab opens and again when the machine sends something new. A ticket opens its page here at /tickets/<machine>--<board>/<id>, and Search and filter opens the board on /tickets. A machine that does not answer keeps the tickets as they last were, with one sentence that says why. A project with no board there says so, and a machine that does not name the boards has no such tab."
 - id: ontic.web.project.req.nav
   priority: must
   statement: "OnticWeb.Nav declares /projects/:slug under Projects via #project-row-<slug>, /projects/new via #new-project, /projects/:slug/edit via #edit-project and /files/:source_id via the source's Open link, and each parent page renders that element. On every ProjectLive action the Projects place and the project are lit, and the crumbs read 'Projects / <name>', 'Projects / <name> / Edit' and 'Projects / New project'."
@@ -200,6 +204,7 @@ decisions:
   covers:
     - ontic.web.project.req.threads
     - ontic.web.project.req.linked_page
+    - ontic.web.project.req.linked_board
   given:
     - "Support triage with its PM and no project thread"
   when:
