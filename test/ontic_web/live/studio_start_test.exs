@@ -118,6 +118,28 @@ defmodule OnticWeb.StudioStartTest do
     assert has_element?(view, "#studio-standing", "No run has started")
   end
 
+  @tag spec: "ontic.studio.results"
+  test "the open list shows an experiment that starts and moves with its runs", c do
+    {:ok, view, _html} = live(c.conn, "/evals")
+    [%{id: task_id} | _] = Source.start_from(c.agent.slug).tasks
+
+    {:ok, experiment} =
+      Experiments.create(%{
+        task_id: task_id,
+        agent_id: c.agent.id,
+        changed: "End with quillfeather."
+      })
+
+    row = "#experiment-#{experiment.id}"
+    refute has_element?(view, row)
+    {:ok, _} = Experiments.start(experiment, "owner", protected?: false)
+    assert eventually(fn -> has_element?(view, row) end)
+    refute has_element?(view, row, "Helps")
+
+    drain()
+    assert eventually(fn -> has_element?(view, row, "Helps") end)
+  end
+
   @tag spec: "ontic.studio.start"
   test "an agent's page leads here, but not over an unsaved edit", c do
     {:ok, view, _html} = live(c.conn, "/agents/#{c.agent.slug}")

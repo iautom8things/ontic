@@ -58,6 +58,7 @@ defmodule OnticWeb.SweepLiveTest do
     |> render_change(%{"folder" => c.folder, "cron" => "0 3 * * *"})
 
     assert has_element?(view, "#sweep-takes", "Up to 260")
+    assert has_element?(view, "#sweep-when", "80 of these runs are for two known cases")
     assert has_element?(view, "#sweep-takes", "Known after the first runs")
 
     view |> element("#sweep-part-1") |> render_click()

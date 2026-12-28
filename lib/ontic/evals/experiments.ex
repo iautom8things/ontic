@@ -636,10 +636,12 @@ defmodule Ontic.Evals.Experiments do
     end)
   end
 
-  @doc "Tells everyone who subscribed to an experiment."
+  @doc "Tells everyone who subscribed to an experiment, or to all of them."
   @spec tell(Ecto.UUID.t(), {:trial, Ecto.UUID.t()} | {:status, atom()}) :: :ok
   def tell(id, what) do
-    _ = Phoenix.PubSub.broadcast(Ontic.PubSub, topic(id), {:experiment, id, what})
+    for to <- [id, :all],
+        do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(to), {:experiment, id, what})
+
     :ok
   end
 
@@ -688,10 +690,10 @@ defmodule Ontic.Evals.Experiments do
   trial changed and `{:experiment, id, {:status, status}}` when the experiment did. The status
   `:done` comes after its last verdict is written.
   """
-  @spec subscribe(Ecto.UUID.t()) :: :ok | {:error, term()}
+  @spec subscribe(Ecto.UUID.t() | :all) :: :ok | {:error, term()}
   def subscribe(id), do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic(id))
 
-  @doc "The topic of an experiment."
-  @spec topic(Ecto.UUID.t()) :: String.t()
-  def topic(id), do: "eval_experiment:" <> id
+  @doc "The topic of an experiment, or of all of them."
+  @spec topic(Ecto.UUID.t() | :all) :: String.t()
+  def topic(id), do: "eval_experiment:#{id}"
 end

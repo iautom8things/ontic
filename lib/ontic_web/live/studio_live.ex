@@ -33,9 +33,12 @@ defmodule OnticWeb.StudioLive do
     %{value: "judges", label: "Judges"}
   ]
 
+  # Runs end several times a second, and the list reads every experiment again.
+  @list_ms 500
+
   @impl Phoenix.LiveView
   def mount(_params, _session, socket),
-    do: {:ok, assign(socket, by: :score, open: MapSet.new(), asking: nil)}
+    do: {:ok, assign(socket, by: :score, open: MapSet.new(), asking: nil, list_due?: false)}
 
   @impl Phoenix.LiveView
   def handle_params(params, _uri, socket),
@@ -49,7 +52,9 @@ defmodule OnticWeb.StudioLive do
     questions = Enum.filter(@questions, &(&1.value == "setup" or &1.value in found))
     question = pick(questions, params["of"])
 
-    assign(socket,
+    socket
+    |> follow(:all)
+    |> assign(
       page_title: "Evals",
       questions: questions,
       question: question,
@@ -291,6 +296,19 @@ defmodule OnticWeb.StudioLive do
         %{assigns: %{live_action: :show, following: id}} = socket
       ),
       do: {:noreply, load(socket, :show, %{"id" => id})}
+
+  def handle_info(
+        {:experiment, _id, _what},
+        %{assigns: %{live_action: :index, list_due?: false}} = socket
+      ) do
+    Process.send_after(self(), :list, @list_ms)
+    {:noreply, assign(socket, :list_due?, true)}
+  end
+
+  def handle_info(:list, %{assigns: %{live_action: :index}} = socket) do
+    socket = assign(socket, :list_due?, false)
+    {:noreply, load(socket, :index, %{"of" => socket.assigns.question})}
+  end
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
