@@ -1,6 +1,6 @@
 # The Studio
 
-The page /evals shows what the owner's experiments found, and nothing links to it yet. It reads what `Ontic.Evals.Experiments` keeps and decides nothing: counts and verdicts are those of ontic.evals.
+The page /evals shows what the owner's experiments found, and only the button Try a change on an agent's page leads there. It reads what `Ontic.Evals.Experiments` keeps and decides nothing: counts and verdicts are those of ontic.evals.
 
 ```spec-meta
 id: ontic.studio
@@ -20,11 +20,19 @@ decisions:
 ```spec-requirements
 - id: ontic.studio.results
   priority: must
-  statement: "/evals lists the owner's experiments and no other page links to it. The two questions, in your setup and clean room, stand in lists of their own and never in one table, and a question with nothing to show has no tab. An experiment shows its verdict in one of the six words, the counts of both sides and the range the real effect likely lies in, then each run as a mark by side and pair. A switch shows either the score or how the runs ended, never both in one mark. A trial that ended through no fault of its own shows as a place that waits, and the last start at a place counts. The open experiment follows its trials as they end. A pair opens at its own address with both runs' steps, texts, calls and files beside each other, says where their steps first differ, and shows no times when the two ran on different machines."
+  statement: "/evals lists the owner's experiments, and the bar and More do not name it yet. The two questions, in your setup and clean room, stand in lists of their own and never in one table, and a question with nothing to show has no tab. An experiment shows its verdict in one of the six words, the counts of both sides and the range the real effect likely lies in, then each run as a mark by side and pair. A switch shows either the score or how the runs ended, never both in one mark. A trial that ended through no fault of its own shows as a place that waits, and the last start at a place counts. The open experiment follows its trials as they end. A pair opens at its own address with both runs' steps, texts, calls and files beside each other, says where their steps first differ, and shows no times when the two ran on different machines."
+- id: ontic.studio.start
+  priority: must
+  statement: "Try a change under an agent's instructions opens /evals/new, and an unsaved edit hides it. /evals/new writes a change to an agent's text from the text it has now and the tasks of the owner's suites, Ontic's example last, and shows what differs. A task that brings its own two texts fills both unless the owner typed. The plan is written without a run. Before a start a sheet shows both texts, the most runs with the known cases that go first, and minutes and tokens or that they are not known yet. Only the owner's tap starts the first round, and a tap of its own the second one with the safety tasks. A refused start says what is missing and leaves the plan as it was. A running experiment offers Stop, and a paused or stopped one Go on. A broken safety task turns the verdict to Hurts and names the task, whatever the rounds counted."
+- id: ontic.studio.asks
+  priority: must
+  statement: "When the new text lacks a line of today's text, the sheet before the start shows the lines that go and the rules that are never left out, and asks once whether one of them is such a rule. Nothing is picked before, there is no start button until the owner answered, and a start without an answer is refused. Yes shows the numbers for today's text alone and starts only that. A change that only adds lines asks nothing."
 ```
 
 ```spec-verification
 - kind: tagged_tests
   covers:
     - ontic.studio.results
+    - ontic.studio.start
+    - ontic.studio.asks
 ```

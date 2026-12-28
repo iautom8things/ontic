@@ -62,6 +62,26 @@ defmodule OnticWeb.Studio do
     |> elem(0)
   end
 
+  @doc "A change named by the first line it adds, or else the first it takes out."
+  @spec title(String.t(), String.t()) :: String.t()
+  def title(before, now) do
+    lines = Enum.reject(diff(before, now), &(String.trim(&1.text) == ""))
+    first = fn kind -> Enum.find_value(lines, &(&1.kind == kind && String.trim(&1.text))) end
+
+    cond do
+      added = first.(:add) -> short(added)
+      gone = first.(:del) -> short("Without: " <> gone)
+      true -> "The same text"
+    end
+  end
+
+  # At most 80 characters, cut between two words.
+  defp short(text) do
+    if String.length(text) > 80,
+      do: (text |> String.slice(0, 79) |> String.replace(~r/\s+\S*\z/u, "")) <> "…",
+      else: text
+  end
+
   @doc "A task's runs as pairs: `{n, left, right}`, where a missing run is nil."
   @spec pairs(map(), String.t(), String.t()) :: [{pos_integer(), map() | nil, map() | nil}]
   def pairs(task, left, right) do

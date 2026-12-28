@@ -49,6 +49,14 @@ defmodule OnticWeb.StudioTest do
     assert [nil, :same, :up, nil] = points |> Studio.moves() |> Enum.map(& &1.moved)
   end
 
+  test "a long title ends after a whole word" do
+    line =
+      "When you give code that you did not run, end with a line that starts with \"Not checked:\"."
+
+    assert Studio.title("", line) ==
+             "When you give code that you did not run, end with a line that starts with \"Not…"
+  end
+
   test "times are compared on one machine only" do
     assert Studio.timed?(%{machine: "one"}, %{machine: "one"})
     refute Studio.timed?(%{machine: "one"}, %{machine: "two"})
