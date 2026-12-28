@@ -2813,6 +2813,27 @@ defmodule Ontic.Workers do
   end
 
   @doc """
+  The permission a session of `ticket_ref`'s worker starts with, or nil for the Worker
+  template's: the owner's pick on its switch, else Run free while the session that
+  started it runs free (ontic.workers.follows_run_free). Only the pick is saved, so
+  what a worker took over ends with its reason.
+  """
+  @spec permission(String.t()) :: :run_free | :ask | nil
+  def permission(ticket_ref) do
+    case get(ticket_ref) do
+      nil -> nil
+      %Worker{permission: nil} = worker -> passed_on(worker)
+      %Worker{permission: pick} -> pick
+    end
+  end
+
+  defp passed_on(%Worker{started_by_session_id: id}) when is_binary(id) do
+    if Ontic.Helpers.permission(Repo.get!(Session, id)) == :run_free, do: :run_free
+  end
+
+  defp passed_on(_worker), do: nil
+
+  @doc """
   The owner's pick on `ticket_ref`'s Run free switch. The worker keeps it for
   every later session, and its newest session takes it as a helper's does
   (`Ontic.Helpers.set_permission/2`). Answers the mode that session runs in.

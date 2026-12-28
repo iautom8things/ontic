@@ -1511,10 +1511,7 @@ defmodule Ontic.Runtime do
 
   defp diagnose_permission(_agent, _kind), do: nil
 
-  # The owner's pick on the worker's Run free switch, or nil.
-  defp worker_permission(:worker, ref) when is_binary(ref) do
-    Repo.one(from w in Ontic.Workers.Worker, where: w.ticket_ref == ^ref, select: w.permission)
-  end
+  defp worker_permission(:worker, ref) when is_binary(ref), do: Ontic.Workers.permission(ref)
 
   defp worker_permission(_kind, _ref), do: nil
 

@@ -27,6 +27,52 @@ defmodule Ontic.Workers.StartTest do
   defp worker_session(ref),
     do: Repo.one!(from x in Session, where: x.kind == :worker and x.ticket_ref == ^ref)
 
+  @tag spec: "ontic.workers.follows_run_free"
+  test "a worker runs free while the session that started it does, and the owner's pick wins", %{
+    seeded: s
+  } do
+    refs = ~w(bw-rf1 bw-rf2 bw-rf3 bw-rf4)
+    t = boards!(%{"triage" => [project: "triage", tickets: refs]})
+    template!(%{permission: :ask})
+
+    session = &Ontic.ToolsHelpers.session!(s.pm, %{mode: &1})
+    start = &start_worker!(Ontic.ToolsHelpers.bearer!(&1), &2)
+    mode = &Ontic.Helpers.permission(Repo.get!(Session, worker!(&1).session_id))
+
+    old = %{
+      board: t.boards["triage"],
+      repo: t.boards["triage"],
+      project_id: s.triage.id,
+      status: :dequeued
+    }
+
+    # The owner picked before, on one Ask me and on the other Run free.
+    insert_worker!(Map.merge(old, %{ticket_ref: "bw-rf2", permission: :ask}))
+    insert_worker!(Map.merge(old, %{ticket_ref: "bw-rf3", permission: :run_free}))
+
+    free = session.(:run_free)
+    start.(free, "bw-rf1")
+    start.(free, "bw-rf2")
+    start.(session.(:ask), "bw-rf3")
+    assert {:ok, _} = Workers.start(Workers.owner(), "bw-rf4")
+
+    assert Enum.map(refs, mode) == [:run_free, :ask, :run_free, :ask]
+    # What a worker took over never reads as a pick of the owner.
+    assert Enum.map(refs, &worker!(&1).permission) == [nil, :ask, :run_free, nil]
+
+    # The starter goes to Ask me, and so does the worker's next session.
+    turn = &(free |> Repo.reload!() |> Ecto.Changeset.change(mode: &1) |> Repo.update!())
+    turn.(:ask)
+    assert Workers.permission("bw-rf1") == nil
+    turn.(:run_free)
+    assert Workers.permission("bw-rf1") == :run_free
+
+    # A later start of the same ticket by a session in Ask me begins without it.
+    assert {:ok, _} = Workers.stop(Workers.owner(), "bw-rf1")
+    start.(session.(:ask), "bw-rf1")
+    assert mode.("bw-rf1") == :ask
+  end
+
   @tag spec: "ontic.workers.remote_operator"
   test "a remote worker cannot start or leave the queue with unverified peer policy", %{seeded: s} do
     Ontic.FleetStub.use_stub!()
