@@ -5,16 +5,55 @@ defmodule OnticWeb.ErrorHTML do
   stand alone, with no look or database behind them, so the browser's own
   light and dark styles draw them.
 
+  A page asked for while Ontic stops, or while its database does not answer, waits: it
+  asks `/up` (`OnticWeb.Restarting`) and loads itself again once that says yes. When the
+  database was the cause and the page breaks again within a minute, it is the page after
+  all. Then it stands still and says what a broken page says.
+
   See config/config.exs.
   """
   use OnticWeb, :html
+
+  alias OnticWeb.Restarting
+
+  @broken "Something broke on this page."
+  @reload "Reload it, or go back."
+
+  # Every 2 seconds, and after a minute every 10. A form is not sent a second time.
+  @wait """
+  (() => {
+    const page = document.getElementById("error-page")
+    const key = "ontic-loaded-again"
+    const again = Date.now() - Number(sessionStorage.getItem(key)) < 60000
+    if (page.dataset.cause === "database" && again) {
+      document.getElementById("error-waiting").hidden = true
+      document.getElementById("error-broken").hidden = false
+      return
+    }
+    let asked = 0
+    const ask = async () => {
+      const up = await fetch("/up", {cache: "no-store", signal: AbortSignal.timeout(5000)})
+        .then(answer => answer.status === 204, () => false)
+      if (!up) return setTimeout(ask, ++asked < 30 ? 2000 : 10000)
+      sessionStorage.setItem(key, Date.now())
+      if (page.dataset.method === "GET") location.reload()
+      else location.replace("/")
+    }
+    setTimeout(ask, 1000)
+  })()
+  """
 
   def render("404.html", assigns) do
     page(assigns, "Nothing is at this address.", "Check the address, or go back.")
   end
 
+  def render("503.html", assigns), do: waiting(assigns, :stopping)
+
   def render("500.html", assigns) do
-    page(assigns, "Something broke on this page.", "Reload it, or go back.")
+    case Restarting.cause(assigns[:reason]) do
+      :page -> page(assigns, @broken, @reload)
+      cause -> waiting(assigns, cause)
+    end
   end
 
   # Any other status reads its name in sentence case.
@@ -24,8 +63,70 @@ defmodule OnticWeb.ErrorHTML do
   end
 
   defp page(assigns, title, next) do
-    assigns = Map.merge(assigns, %{title: title, next: next})
+    assigns = assigns |> Map.merge(%{title: title, next: next}) |> Map.put_new(:__changed__, nil)
 
+    ~H"""
+    <.document>
+      <main id="error-page">
+        <.words title={@title} next={@next} />
+      </main>
+    </.document>
+    """
+  end
+
+  defp waiting(assigns, cause) do
+    {title, next} =
+      case cause do
+        :stopping -> {"Ontic is restarting.", "This page opens by itself in a moment."}
+        :database -> {"Ontic can't reach its database.", "This page opens by itself once it can."}
+      end
+
+    assigns = %{
+      __changed__: nil,
+      title: title,
+      next: next,
+      cause: cause,
+      method: assigns.conn.method,
+      broken: @broken,
+      reload: @reload,
+      wait: @wait
+    }
+
+    ~H"""
+    <.document>
+      <main id="error-page" data-cause={@cause} data-method={@method}>
+        <div id="error-waiting" role="status">
+          <h1>{@title}</h1>
+          <p>{@next}</p>
+          <noscript>
+            <p>Reload it in a moment.</p>
+          </noscript>
+        </div>
+        <div id="error-broken" hidden>
+          <.words title={@broken} next={@reload} />
+        </div>
+      </main>
+      <script>
+        <%= raw(@wait) %>
+      </script>
+    </.document>
+    """
+  end
+
+  attr :title, :string, required: true
+  attr :next, :string, required: true
+
+  defp words(assigns) do
+    ~H"""
+    <h1>{@title}</h1>
+    <p>{@next}</p>
+    <p><a id="error-back" href="/">Back to Home</a></p>
+    """
+  end
+
+  slot :inner_block, required: true
+
+  defp document(assigns) do
     ~H"""
     <!DOCTYPE html>
     <html lang="en">
@@ -41,11 +142,7 @@ defmodule OnticWeb.ErrorHTML do
         </style>
       </head>
       <body>
-        <main id="error-page">
-          <h1>{@title}</h1>
-          <p>{@next}</p>
-          <p><a id="error-back" href="/">Back to Home</a></p>
-        </main>
+        {render_slot(@inner_block)}
       </body>
     </html>
     """

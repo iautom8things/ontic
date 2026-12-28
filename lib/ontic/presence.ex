@@ -33,6 +33,18 @@ defmodule Ontic.Presence do
   @spec connected?() :: boolean()
   def connected?, do: Registry.count(@registry) > 0
 
+  @doc """
+  Closes the connection of each signed-in page as a restart does, so the page keeps what
+  is typed in it and connects again by itself.
+  """
+  @spec drain() :: :ok
+  def drain do
+    for {page, _} <- Registry.lookup(@registry, :page),
+        do: send(page, %Phoenix.Socket.Broadcast{event: "phx_drain"})
+
+    :ok
+  end
+
   @doc false
   def handle_event(_event, _measurements, %{socket: socket}, _config) do
     if Phoenix.LiveView.connected?(socket) and signed_in?(socket.assigns[:current_scope]) do
