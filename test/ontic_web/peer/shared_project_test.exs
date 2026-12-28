@@ -273,6 +273,58 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     Task.shutdown(stream, :brutal_kill)
   end
 
+  @tag leak: 20
+  test "a message that waited under a closed project is not shown or sent after the way back",
+       c do
+    thread = thread!(c.opened, c.pm, "A plan")
+    session = session!(c.pm, %{thread_id: thread.id, project_id: c.opened.id})
+    assert call(:get, thread_path(thread.id)).status == 200
+    {:ok, there} = Threads.attach_project(thread, c.closed)
+
+    Repo.insert!(%Ontic.Runtime.Inbox.Row{
+      session_id: session.id,
+      message_id: "m-1",
+      by: :owner,
+      text: "Quillfeather is sold"
+    })
+
+    {:ok, _back} = Threads.attach_project(there, c.opened)
+
+    for {method, rest} <- [get: "", get: "/stream", post: "/send", post: "/stop"] do
+      answer =
+        call(method, thread_path(thread.id, rest), %{"text" => "Hi", "message_id" => "m-2"})
+
+      assert answer.status == 403, rest
+      refute answer.resp_body =~ "uillfeather"
+    end
+
+    refute thread.id in Enum.map(shared(snapshot(), "agents"), & &1["slug"])
+  end
+
+  test "an event or a field that nobody listed stays here" do
+    alias OnticWeb.ThreadLive.Remote, as: Page
+    entry = %{"id" => "you-1", "type" => "you", "text" => "Hi", "secret" => 1}
+
+    page = %{
+      "thread" => %{"slug" => "a", "cwd" => "/tmp", "secret" => 1, "record" => nil},
+      "entries" => [entry, %{"id" => "x", "type" => "secret"}],
+      "live" => %{"text" => "Reading", "waiting" => false, "works" => true, "secret" => 1},
+      "ended" => nil,
+      "side" => %{"secret" => 1},
+      "mode" => "run_free",
+      "status" => "idle",
+      "secret" => 1
+    }
+
+    told = Page.opened_json("page", page)
+    assert [%{"text" => "Hi"}] = told["entries"]
+    refute inspect(told) =~ "secret"
+    refute inspect(told) =~ "run_free"
+    refute Page.opened_json("status", page) |> inspect() =~ ~r/secret|run_free/
+    assert Page.opened_json("usage", %{"profile" => "work"}) == nil
+    assert Page.opened_json("later", %{}) == nil
+  end
+
   @tag leak: 2
   test "a side question asked here goes to no linked machine", c do
     id = start!(c.pm)
@@ -460,6 +512,29 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       thread = thread!(c.opened, c.pm, nil)
       {:ok, _} = Projects.update(:owner, project, %{lead_thread_id: thread.id})
       assert [%{"lead" => nil}] = shared(snapshot(), "leads")
+    end
+
+    test "the general agent can lead a closed project too, which then goes unnamed", c do
+      plain = Agents.get(Threads.plain_slug())
+      other = thread!(c.closed, plain, "Quillfeather lead")
+      thread = thread!(c.opened, plain, "Larkspur lead")
+
+      for {thread, project} <- [{other, c.closed}, {thread, c.opened}] do
+        lead = %{lead_agent_id: plain.id, lead_thread_id: thread.id}
+        {:ok, _} = Projects.update(:owner, project, lead)
+        session!(plain, %{thread_id: thread.id, project_id: project.id, status: :idle})
+      end
+
+      # Its own chat is of no project, though it leads two.
+      session!(plain, %{status: :idle})
+      snapshot = snapshot()
+      assert thread.id in Enum.map(shared(snapshot, "agents"), & &1["slug"])
+      refute plain.slug in Enum.map(shared(snapshot, "agents"), & &1["slug"])
+      assert [%{"lead" => %{"slug" => slug}}] = shared(snapshot, "leads")
+      assert slug == thread.id
+      assert call(:get, thread_path(thread.id)).status == 200
+      assert call(:get, thread_path(other.id)).status == 403
+      refute call(:get, thread_path(plain.slug)).resp_body =~ "uillfeather"
     end
 
     test "a settled lead is still named, though it has no row", c do

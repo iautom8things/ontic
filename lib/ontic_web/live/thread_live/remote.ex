@@ -381,35 +381,59 @@ defmodule OnticWeb.ThreadLive.Remote do
     "chat" => nil
   }
 
+  # What goes over by name. A field or an event that is added later stays here until it is listed.
+  @opened_page ~w(cursor session_id status)
+  @opened_thread ~w(slug kind name helper_label ref mark harness model profile domain next_step
+                    new project)
+  @opened_ended ~w(id at session_id reason title detail next)
+  @opened_entry %{
+    "you" => ~w(id type at text queued read_at kept message_id attachments),
+    "agent" => ~w(id type at text head done reply facts),
+    "sent" => ~w(id type at text sender),
+    "system" => ~w(id type at text),
+    "run" => ~w(id type at head label)
+  }
+
   @doc """
   What event `name` of a thread's stream says to a link with one domain that the owner opened
   the thread's project to (ontic.access.req.shared_project): what people and agents wrote, and
   whether a turn runs. The calls, the work of subagents, the side chat, the files and the login
-  stay on this machine.
+  stay on this machine, and so does an event that is not named here (nil).
   """
-  @spec opened_json(String.t(), map()) :: map()
+  @spec opened_json(String.t(), map() | nil) :: map() | nil
   def opened_json("page", page) do
     page
-    |> Map.merge(%{"side" => nil, "ended" => opened_json("ended", page["ended"])})
-    |> Map.update!("thread", &opened_json("thread", &1))
-    |> opened_entries()
+    |> Map.take(@opened_page)
+    |> Map.merge(opened_entries(page))
+    |> Map.merge(%{
+      "thread" => opened_json("thread", page["thread"]),
+      "ended" => opened_json("ended", page["ended"])
+    })
   end
 
   def opened_json("entries", data), do: opened_entries(data)
-  def opened_json("status", data), do: %{data | "live" => opened_live(data["live"])}
+
+  def opened_json("status", data),
+    do: data |> Map.take(~w(status session_id)) |> Map.put("live", opened_live(data["live"]))
 
   def opened_json("thread", json) do
     record = json["record"] && Map.take(json["record"], ~w(id title settled_at archived_at))
-    json |> Map.merge(@shut) |> Map.put("record", record)
+    json |> Map.take(@opened_thread) |> Map.merge(@shut) |> Map.put("record", record)
   end
 
-  def opened_json("ended", %{} = ended), do: %{ended | "retryable" => false}
-  def opened_json(_unsaid_or_none, data), do: data
+  def opened_json("ended", %{} = ended),
+    do: ended |> Map.take(@opened_ended) |> Map.put("retryable", false)
+
+  def opened_json("unsaid", data), do: Map.take(data, ["message_id"])
+  def opened_json(_other, _data), do: nil
 
   defp opened_entries(data) do
-    data
-    |> Map.update!("entries", &Enum.map(&1, fn entry -> opened_entry(entry) end))
-    |> Map.update!("live", &opened_live/1)
+    entries =
+      for %{"type" => type} = entry <- data["entries"], fields = @opened_entry[type] do
+        entry |> Map.take(fields) |> opened_entry()
+      end
+
+    %{"entries" => entries, "live" => opened_live(data["live"])}
   end
 
   # A file of the message is named, since nothing there can open it.
@@ -426,9 +450,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp opened_live(live),
     do: %{
-      live
-      | "work" => [],
-        "text" => if(live["waiting"], do: live["text"], else: Presence.word(:working))
+      "work" => [],
+      "works" => live["works"],
+      "waiting" => live["waiting"],
+      "text" => if(live["waiting"], do: live["text"], else: Presence.word(:working))
     }
 
   @doc "Whether a link that serves `only` one domain may hear which login `thread` runs on."
@@ -1103,7 +1128,9 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put(ref: nil, pid: nil, closed: true, loaded: true, cursor: nil, search: nil, side: nil)
      |> put(status: nil, presence: :off, live: nil, work: [], ended: nil, info: false)
      |> assign(msg_ctx: nil, forward_msg: nil)
-     |> stream(:entries, [], reset: true)}
+     |> stream(:entries, [], reset: true)
+     # What the owner wrote here and that machine did not take is still theirs.
+     |> put_kept()}
   end
 
   # The stream ended: back on a fresh page after the backoff.

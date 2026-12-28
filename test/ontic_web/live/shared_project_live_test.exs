@@ -249,7 +249,8 @@ defmodule OnticWeb.SharedProjectLiveTest do
     assert has_element?(view, "#composer")
   end
 
-  test "a message kept for a thread that annex closed is not tried for ever" do
+  test "a message kept for a thread that annex closed is not tried for ever, and keeps its text",
+       %{conn: conn} do
     share = annex!()
     share.(false)
     place = {"annex", "larkspur-lead"}
@@ -258,6 +259,25 @@ defmodule OnticWeb.SharedProjectLiveTest do
     assert_received {:kept, ^place, {:said, _entry}}
     [job] = all_enqueued(worker: Kept)
     assert {:cancel, "This link is for work only."} = Kept.perform(job)
-    assert_received {:kept, ^place, {:said, %{kept: "Not sent yet. This link is for work only."}}}
+    assert_received {:kept, ^place, {:said, %{kept: "Not sent. This link is for work only."}}}
+
+    # Oban writes the state that perform/1 asks for.
+    :ok = Oban.cancel_job(Ontic.Repo.get!(Oban.Job, job.id))
+    refute Kept.waiting?(place)
+    assert [%{text: "Trim it again"}] = Kept.entries(place)
+
+    {:ok, view, _html} = live(conn, @path)
+
+    assert eventually(
+             fn ->
+               has_element?(view, "#remote-closed") and
+                 has_element?(view, "#entries", "Trim it again")
+             end,
+             2_000
+           )
+
+    assert {:ok, "Trim it again"} = Kept.cancel("m-9")
+    assert Kept.entries(place) == []
+    assert Kept.cancel("m-9") == :gone
   end
 end

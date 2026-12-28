@@ -6,10 +6,12 @@ defmodule Ontic.Projects.SharedTest do
   @moduletag :projects
   @moduletag spec: "ontic.access.req.shared_project"
 
+  import Ecto.Query, only: [from: 2]
   import Ontic.ToolsHelpers, only: [session!: 2]
 
   alias Ontic.{Agents, Ledger, Projects, Repo, Threads}
   alias Ontic.Projects.Shared
+  alias Ontic.Repo.Dialect
   alias Ontic.Workers.Worker
 
   setup do
@@ -70,6 +72,14 @@ defmodule Ontic.Projects.SharedTest do
       Ledger.transact({:system, :test}, "A fixture", fn _change -> {:ok, run.()} end)
 
     row
+  end
+
+  defp former(id) do
+    Repo.all(
+      from f in "former_projects",
+        where: f.thing_id == type(^id, Ecto.UUID),
+        select: type(f.project_id, Ecto.UUID)
+    )
   end
 
   defp open?(kind, id, only \\ :work), do: only |> Shared.with_link() |> Shared.open?(kind, id)
@@ -166,5 +176,112 @@ defmodule Ontic.Projects.SharedTest do
     template = Agents.get("worker")
     session!(template, %{kind: :worker, ticket_ref: "larkspur-7", project_id: c.closed.id})
     refute open?(:worker, "larkspur-7")
+  end
+
+  # The database keeps the list in the statement that changes the project, so this holds for
+  # every writer: filing, the move menu, an accepted proposal, a tool, a start of a worker again.
+  @tag leak: 20
+  test "whatever writes the project of a thing leaves the one before in the list", c do
+    thread = thread!(c.closed, c.pm)
+    worker = worker!("larkspur-7", c.closed)
+    agent = agent!("mover", c.closed)
+
+    for {schema, row, kind, key} <- [
+          {Threads.Thread, thread, :thread, thread.id},
+          {Worker, worker, :worker, "larkspur-7"},
+          {Agents.Agent, agent, :agent, agent.id}
+        ] do
+      row = from r in schema, where: r.id == ^row.id
+      write!(fn -> Repo.update_all(row, set: [project_id: nil]) end)
+      write!(fn -> Repo.update_all(row, set: [project_id: c.opened.id]) end)
+      refute open?(kind, key), "#{kind}"
+      assert former(Repo.one(row).id) == [c.closed.id]
+      # Written again without a change, it leaves nothing.
+      write!(fn -> Repo.update_all(row, set: [project_id: c.opened.id]) end)
+      assert former(Repo.one(row).id) == [c.closed.id]
+    end
+
+    refute open?(:thread, thread!(c.opened, agent).id)
+  end
+
+  @tag leak: 20
+  test "a thread filed away and back, and an agent, stay closed for good", c do
+    session = &session!(c.pm, %{thread_id: &1.id, project_id: c.opened.id})
+    {:ok, loose} = Threads.create_standalone(%{title: "A plan"}, by: :owner)
+
+    for thread <- [loose, thread!(c.opened, c.pm)] do
+      session = session.(thread)
+      {:ok, there} = Threads.attach_project(thread, c.closed)
+      refute open?(:thread, thread.id)
+      {:ok, back} = Threads.attach_project(there, c.opened)
+      assert back.project_id == c.opened.id
+      refute open?(:thread, thread.id)
+      refute open?(:session, session.id)
+    end
+
+    assert open?(:agent, c.pm.id)
+    {:ok, _} = Agents.update(:owner, c.pm, %{project_id: c.closed.id}, 1)
+    {:ok, _} = Agents.update(:owner, Agents.get(c.pm.slug), %{project_id: c.opened.id}, 2)
+    refute open?(:agent, c.pm.id)
+  end
+
+  @tag leak: 21
+  test "a conversation that came from another machine or from the disk closes its thread", c do
+    for {was, open?} <- [
+          {%{pointer: %{"harness" => "claude", "id" => "a", "from" => "annex"}}, false},
+          {%{source: "external", pointer: %{"harness" => "claude", "id" => "b"}}, false},
+          {%{pointer: %{"harness" => "claude", "id" => "c"}}, true}
+        ] do
+      thread = thread!(c.opened, c.pm)
+      now = session!(c.pm, %{thread_id: thread.id, project_id: c.opened.id, status: :ended})
+      session!(c.pm, Map.merge(was, %{thread_id: thread.id, project_id: nil, status: :ended}))
+      assert open?(:thread, thread.id) == open?
+      assert open?(:session, now.id) == open?
+    end
+  end
+
+  test "a former project of the link's own domain closes nothing, one that is gone does", c do
+    thread = thread!(project!("Bramble", :work), c.pm)
+    {:ok, thread} = Threads.attach_project(thread, c.opened)
+
+    thread =
+      write!(fn -> thread |> Ecto.Changeset.change(agent_id: c.pm.id) |> Repo.update!() end)
+
+    assert open?(:thread, thread.id)
+
+    gone = %{
+      thing_id: Dialect.stored_id(thread.id),
+      project_id: Dialect.stored_id(Ecto.UUID.generate())
+    }
+
+    Repo.insert_all("former_projects", [gone])
+    refute open?(:thread, thread.id)
+  end
+
+  test "the general agent leads both, and each of its threads is judged by itself", c do
+    plain = Agents.get(Threads.plain_slug())
+    assert plain.project_id == nil
+    lead = thread!(c.opened, plain)
+    other = thread!(c.closed, plain)
+    moved = thread!(c.opened, plain)
+    session!(plain, %{thread_id: moved.id, project_id: c.closed.id, status: :ended})
+
+    lead_by =
+      &elem(Projects.update(:owner, &1, %{lead_agent_id: plain.id, lead_thread_id: &2.id}), 1)
+
+    opened = lead_by.(c.opened, lead)
+    lead_by.(c.closed, other)
+
+    assert open?(:thread, lead.id)
+    refute open?(:thread, other.id)
+    refute open?(:thread, moved.id)
+    refute open?(:agent, plain.id)
+    refute open?(:project, c.closed.id)
+    assert %{target: {:thread, id}} = :work |> Shared.with_link() |> Shared.lead(opened)
+    assert id == lead.id
+
+    # With a project of its own it is an agent as every other one.
+    write!(fn -> plain |> Ecto.Changeset.change(project_id: c.closed.id) |> Repo.update!() end)
+    refute open?(:thread, lead.id)
   end
 end

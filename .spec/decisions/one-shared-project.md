@@ -24,16 +24,26 @@ But one personal project can be about work on both machines. Its lead is on one 
 - **Nothing is relabelled.** The project stays personal and the link stays for work only. The rows carry their own domain and a mark that says they are shared.
 - **One function decides.** The snapshot, the routes, the streams, the lists and the messages ask the same question, and the answer is no unless the owner opened the project.
 - **A thing of two projects takes the stricter one.** A thread that came from a closed project, or whose agent leads one, stays closed.
+- **The database remembers the way.** In the statement that changes the project of a thread, an agent or a worker, a trigger writes the one it leaves to `former_projects`. So no writer can forget it, and the list only grows.
+- **What came from elsewhere stays closed.** Of a conversation from another machine or from the disk nothing here tells which project it was in.
+- **Ontic's general agent is of no project.** Any project can be led by a thread of it, so leading a closed one closes nothing else. Each of its threads is judged by its own projects, and its own chat stays closed.
+- **The page goes over by name.** The fields and events of an opened thread stand in a list. What somebody adds later stays on its machine until it is listed.
 - **What was not asked for stays closed.** Starting and stopping, approvals, tickets, memory, files and settings do not open, and the other machine draws no button for them.
 
 ## Decided against
 
 - **Allowing personal on the link.** It would open every personal project at once.
 - **Marking the project as work.** Its repository, logins and memory would change sides with it.
+- **The project on each turn.** A message can wait with no turn, and run as one of the next project.
+- **A new session for each move.** It would change what everybody sees, and a waiting message would still go along.
 - **Hiding on the reading machine.** What reaches a machine can be read there, so the sending machine leaves it out.
 
 ## Consequences
 
 The words in the project's threads can be read on the work machine, also where they speak of another project. No code can tell. The switch says so.
+
+A thread that was filed under a closed project by mistake stays closed on such a link, also when nothing was said there. A new thread in the opened project is the way out.
+
+Moves from before this decision left no trace of their own. Only a session that ran in the closed project tells of one. The owner looks at the threads of a project once before turning the switch on.
 
 Every new route, act or list for a linked machine is closed for such a project until somebody opens it by name.

@@ -260,7 +260,8 @@ defmodule Ontic.Projects do
             other -> other
           end
 
-        if told? and match?({:ok, %Project{}}, result),
+        # A migration seeds projects before the app runs, and then nobody listens.
+        if told? and match?({:ok, %Project{}}, result) and Process.whereis(Ontic.PubSub) != nil,
           do: Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, :lead})
 
         case result do

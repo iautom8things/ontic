@@ -9,35 +9,43 @@ defmodule Ontic.Projects.Shared do
 
   A thing belongs to more than one project when it moved, or when its agent has another project or
   leads one. Then every one of them outside the link's domain has to be opened, so a thread that
-  came from a closed project stays closed, with its title and all it says.
+  came from a closed project stays closed, with its title and all it says. The database keeps
+  each project that a thread, an agent or a worker leaves (`former_projects`), and one that is
+  gone counts as closed. A thread that holds a conversation from another machine or from the disk
+  is closed too, since nothing here tells which project that was in.
+
+  Ontic's general agent (`Ontic.Threads.plain_slug/0`) is of no project, and any project can be
+  led by a thread of it. So its threads are judged by themselves, and its own chat stays closed.
   """
   import Ecto.Query, only: [dynamic: 2, from: 2]
 
   alias Ontic.Agents.Agent
-  alias Ontic.{Autonomy, Repo}
+  alias Ontic.{Autonomy, Repo, Threads}
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
-  @enforce_keys [:projects, :closed, :strange]
+  @enforce_keys [:projects, :closed, :strange, :left]
   defstruct @enforce_keys
 
   @typedoc """
   What one link may see of the other domain: the opened projects by id, the ids of the closed
-  ones, and those of the agents that belong to a closed one or lead it.
+  ones, those of the agents that belong to a closed one, did so once or lead it, and those of
+  everything that was in a closed one before.
   """
   @type t :: %__MODULE__{
           projects: %{String.t() => Project.t()},
           closed: [String.t()],
-          strange: [String.t()]
+          strange: [String.t()],
+          left: [String.t()]
         }
 
   @type kind :: :project | :agent | :thread | :worker | :session
 
   @doc "What a link for `only` may see of the other domain. A link with both, nil, needs none of it."
   @spec with_link(:work | :personal | nil) :: t()
-  def with_link(nil), do: %__MODULE__{projects: %{}, closed: [], strange: []}
+  def with_link(nil), do: %__MODULE__{projects: %{}, closed: [], strange: [], left: []}
 
   def with_link(only) do
     {opened, closed} =
@@ -51,13 +59,35 @@ defmodule Ontic.Projects.Shared do
       ids = Enum.map(closed, & &1.id)
       leads = for %{lead_agent_id: "" <> _ = id} <- closed, do: id
       theirs = Repo.all(from a in Agent, where: a.project_id in ^ids, select: a.id)
+      left = left(only, Enum.map(opened, & &1.id))
 
       %__MODULE__{
         projects: Map.new(opened, &{&1.id, &1}),
         closed: ids,
-        strange: Enum.uniq(leads ++ theirs)
+        strange: Enum.uniq((leads ++ left) -- general()) ++ theirs,
+        left: left
       }
     end
+  end
+
+  # What was in a project that is neither of the link's domain nor opened.
+  defp left(only, opened) do
+    Repo.all(
+      from f in "former_projects",
+        left_join: p in Project,
+        on: p.id == f.project_id,
+        where: is_nil(p.id) or (p.domain != ^only and p.id not in ^opened),
+        distinct: true,
+        select: type(f.thing_id, Ecto.UUID)
+    )
+  end
+
+  defp general do
+    Repo.all(
+      from a in Agent,
+        where: a.slug == ^Threads.plain_slug() and is_nil(a.project_id),
+        select: a.id
+    )
   end
 
   @doc "Whether `shared` holds the thing `id`: a worker goes by its ticket, the others by their id."
@@ -105,7 +135,8 @@ defmodule Ontic.Projects.Shared do
 
     Repo.all(
       from t in Thread,
-        where: t.id in ^ids and t.project_id in ^Map.keys(shared.projects),
+        where: t.id in ^ids and t.id not in ^shared.left,
+        where: t.project_id in ^Map.keys(shared.projects),
         where: is_nil(t.agent_id) or t.agent_id not in ^shared.strange,
         select: t.id
     ) -- Enum.uniq(Repo.all(past))
@@ -120,7 +151,8 @@ defmodule Ontic.Projects.Shared do
 
     Repo.all(
       from w in Worker,
-        where: w.ticket_ref in ^refs and w.project_id in ^Map.keys(shared.projects),
+        where: w.ticket_ref in ^refs and w.id not in ^shared.left,
+        where: w.project_id in ^Map.keys(shared.projects),
         select: w.ticket_ref
     ) -- Enum.uniq(Repo.all(past))
   end
@@ -148,6 +180,12 @@ defmodule Ontic.Projects.Shared do
 
   defp of(_shared, _session), do: false
 
-  defp closed(shared),
-    do: dynamic([s], s.project_id in ^shared.closed or s.agent_id in ^shared.strange)
+  # Where a conversation from another machine or from the disk was before, nothing here tells.
+  defp closed(shared) do
+    dynamic(
+      [s],
+      s.project_id in ^shared.closed or s.agent_id in ^shared.strange or
+        s.source == "external" or not is_nil(json_extract_path(s.pointer, ["from"]))
+    )
+  end
 end

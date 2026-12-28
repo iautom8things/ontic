@@ -11,7 +11,8 @@ defmodule OnticWeb.ThreadLive.Kept do
   can be cancelled, which returns the text.
 
   A message the thread refuses stays kept with the reason on its bubble, and
-  is tried again, unless its machine closed the thread to this one.
+  is tried again. When its machine closed the thread to this one it is never sent, and the
+  bubble stays with its text until they take it back.
   """
   use Oban.Worker,
     queue: :delivery,
@@ -31,6 +32,9 @@ defmodule OnticWeb.ThreadLive.Kept do
   @soon 1
   @offline 5
   @refused 30
+
+  @waiting ~w(available scheduled executing retryable)
+  @kept ["cancelled" | @waiting]
 
   @typedoc "A thread here by its slug, or one on another machine."
   @type place :: String.t() | {instance :: String.t(), slug :: String.t()}
@@ -70,7 +74,7 @@ defmodule OnticWeb.ThreadLive.Kept do
   @spec entries(place()) :: [map()]
   def entries(place) do
     # One its session has already shows in the thread from there.
-    for job <- jobs(place), not taken?(job.args["message_id"]), do: entry(job)
+    for job <- jobs(place, @kept), not taken?(job.args["message_id"]), do: entry(job)
   end
 
   @doc "Takes the message back: its text, or `:gone` once it was sent."
@@ -204,7 +208,7 @@ defmodule OnticWeb.ThreadLive.Kept do
 
   # That machine does not let this one write there, so no later try is taken either.
   defp closed(place, job, words) do
-    note(place, job, "refused", words)
+    note(place, job, "closed", words)
     {:cancel, words}
   end
 
@@ -221,19 +225,17 @@ defmodule OnticWeb.ThreadLive.Kept do
 
   # Few messages wait at a time, so the args are compared here and not in SQL,
   # which would need its own JSON operators for each database.
-  defp jobs(place) do
+  defp jobs(place, states \\ @waiting) do
     worker = inspect(__MODULE__)
 
-    from(j in Oban.Job,
-      where: j.worker == ^worker,
-      where: j.state in ["available", "scheduled", "executing", "retryable"]
-    )
+    from(j in Oban.Job, where: j.worker == ^worker and j.state in ^states)
     |> Repo.all()
+    |> Enum.filter(&(&1.state != "cancelled" or is_map_key(&1.args, "closed")))
     |> Enum.sort_by(& &1.id)
     |> Enum.filter(&(place == :any or place(&1.args) == place))
   end
 
-  defp job(message_id), do: Enum.find(jobs(:any), &(&1.args["message_id"] == message_id))
+  defp job(message_id), do: Enum.find(jobs(:any, @kept), &(&1.args["message_id"] == message_id))
 
   defp entry(%Oban.Job{args: args, inserted_at: at}), do: entry(args, at || DateTime.utc_now())
 
@@ -250,6 +252,7 @@ defmodule OnticWeb.ThreadLive.Kept do
     }
   end
 
+  defp note(%{"closed" => words}), do: "Not sent. " <> words
   defp note(%{"refused" => words}), do: "Not sent yet. " <> words
 
   defp note(%{"instance" => name} = args) when is_binary(name) do

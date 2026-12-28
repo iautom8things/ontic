@@ -989,7 +989,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # Every event of a thread's stream goes out here.
   defp event(conn, event, data) do
-    chunk(conn, "event: #{event}\ndata: #{Jason.encode!(told(conn, event, data))}\n\n")
+    case told(conn, event, data) do
+      # An opened thread leaves this one out.
+      nil -> {:ok, conn}
+      told -> chunk(conn, "event: #{event}\ndata: #{Jason.encode!(told)}\n\n")
+    end
   end
 
   # A thread of a project the owner opened to a link with one domain (ontic.access.req.shared_project).
