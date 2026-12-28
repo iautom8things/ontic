@@ -145,6 +145,8 @@ defmodule OnticWeb.QuickActTest do
     end
 
     assert has_element?(view, "label[for=shell-quick-act-note]", "Add a note")
+    # A long note shows all of its words before the tap that sends it.
+    assert has_element?(view, "textarea#shell-quick-act-note.autosize")
     assert has_element?(view, "##{id}-impact-more[aria-expanded=false]", "More")
 
     # The thread draws the same decision whole, with its choices in the card.
