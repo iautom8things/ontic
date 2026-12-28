@@ -125,6 +125,18 @@ defmodule OnticWeb.ThreadTuckAwayTest do
   @tag spec: "ontic.web.threads.req.thread_section"
   test "an agent's own chat settles and snoozes from inside as on the left rail, with no Archive",
        %{conn: conn, pm: pm} do
+    # First the chief of staff's chat, as every test that changes both: an agent stays locked
+    # until its test ends. It goes to Home like the others, and Home still links to it.
+    chief = page(conn, "/chat/chief-of-staff")
+    right_click(chief)
+    chief |> element("#page-ctx-settle") |> render_click()
+    assert_patch(chief, "/")
+    assert Agents.get("chief-of-staff").settled_at
+    assert has_element?(chief, "#toast-info-undo")
+    assert eventually(fn -> not has_element?(chief, "#thread-row-chief-of-staff") end, 2_000)
+    assert has_element?(chief, "#nav-home", "Home")
+    assert has_element?(chief, "#home-ask-chief[href='/chat/chief-of-staff']")
+
     view = page(conn, "/chat/" <> pm.slug)
     other_tab = page(conn, "/chat/" <> pm.slug)
     right_click(view)
@@ -150,17 +162,6 @@ defmodule OnticWeb.ThreadTuckAwayTest do
     assert_patch(other_tab, "/")
     assert Agents.get(pm.slug).snoozed_until
     assert has_element?(other_tab, "#toast-info", "Snoozed “#{pm.name}” until")
-
-    # The chief of staff's chat goes to Home like the others, and Home still links to it.
-    chief = page(conn, "/chat/chief-of-staff")
-    right_click(chief)
-    chief |> element("#page-ctx-settle") |> render_click()
-    assert_patch(chief, "/")
-    assert Agents.get("chief-of-staff").settled_at
-    assert has_element?(chief, "#toast-info-undo")
-    assert eventually(fn -> not has_element?(chief, "#thread-row-chief-of-staff") end, 2_000)
-    assert has_element?(chief, "#nav-home", "Home")
-    assert has_element?(chief, "#home-ask-chief[href='/chat/chief-of-staff']")
   end
 
   @tag spec: "ontic.web.threads.req.thread_section"
