@@ -750,7 +750,7 @@ defmodule OnticWeb.PrsLiveTest do
     assert has_element?(
              view,
              "#edit-wake-on-terminal-copy",
-             "Ontic will keep checking without waking this worker."
+             "Only a merge or close will wake this worker, and not of its own PR."
            )
 
     # Restore defaults restores all 4 defaults!
