@@ -80,4 +80,20 @@ defmodule OnticWeb.UpdatesLiveTest do
     assert has_element?(fresh, "#update-failure-message", "restored")
     assert has_element?(fresh, "#update-failure-diagnose")
   end
+
+  test "the last thing the page shows before Ontic stops for an update is the restart", %{
+    conn: conn
+  } do
+    {:ok, view, _} = live(conn, ~p"/updates")
+    building = %{Updates.snapshot() | phase: :building, target: check(nil)}
+    send(view.pid, {:updates, building})
+    assert has_element?(view, "#update-progress [aria-current=step]", "Run checks and build")
+
+    # A stop without an update is no step of it.
+    send(view.pid, {:restarting, false})
+    assert has_element?(view, "#update-progress [aria-current=step]", "Run checks and build")
+    send(view.pid, {:restarting, true})
+    assert has_element?(view, "#update-progress [aria-current=step]", "Restart")
+    assert has_element?(view, "#update-status[data-phase=restarting]", "Restarting")
+  end
 end

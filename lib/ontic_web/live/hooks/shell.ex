@@ -182,6 +182,7 @@ defmodule OnticWeb.Live.Shell do
         Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, HostLoad.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Repo.Watch.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, OnticWeb.Restarting.topic())
 
         socket =
           if static_changed?(socket), do: push_event(socket, "static:changed", %{}), else: socket
@@ -520,6 +521,12 @@ defmodule OnticWeb.Live.Shell do
          gone: change == :gone,
          hand: Ontic.Repo.Watch.needs_hand?()
        })}
+
+  # The connection closes right after it. The Updates page also moves its step.
+  defp handle_info({:restarting, update?}, socket) do
+    socket = push_event(socket, "restarting", %{update: update?})
+    {if(socket.view == OnticWeb.UpdatesLive, do: :cont, else: :halt), socket}
+  end
 
   defp handle_info({:attention, :changed}, socket) do
     case coalesce_attention(socket) do

@@ -51,6 +51,10 @@ defmodule OnticWeb.UpdatesLive do
       {:noreply,
        socket |> assign(:machine_update, status) |> put_builds(Nightlies.known()) |> read_builds()}
 
+  # The page hears nothing more until Ontic is back, so it shows the step that comes now.
+  def handle_info({:restarting, true}, %{assigns: %{update: %{phase: :building}}} = socket),
+    do: {:noreply, put_snapshot(socket, %{socket.assigns.update | phase: :restarting})}
+
   # Home's list changed, which the shell has drawn already.
   def handle_info(_message, socket), do: {:noreply, socket}
 

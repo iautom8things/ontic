@@ -31,7 +31,7 @@ defmodule OnticWeb.RestartingTest do
   test "/up answers with no sign-in, and says no while Ontic stops" do
     assert %{status: 204, resp_body: ""} = ask("/up", "*/*")
     stopping!()
-    assert %{status: 503, resp_body: ""} = ask("/up", "*/*")
+    assert %{status: 503, resp_body: "restarting"} = ask("/up", "*/*")
   end
 
   @tag spec: "ontic.platform.database_gone"

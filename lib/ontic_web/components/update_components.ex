@@ -270,7 +270,7 @@ defmodule OnticWeb.UpdateComponents do
       {:ask, false} -> if status.asked, do: "The files changed again since you approved."
       {:approved, false} -> "It gets the build now."
       {:quiet, true} -> "It restarts for the update, or it is offline."
-      {:installing, _} -> "Ontic restarts. This takes a minute or two."
+      {:installing, _} -> "Ontic restarts. A large database takes longer."
       {:stopped, _} -> status.waiting.text
       _nothing -> nil
     end
