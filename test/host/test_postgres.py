@@ -165,6 +165,11 @@ class StarterPackaging(unittest.TestCase):
             with self.assertRaisesRegex(Error, "belong to other folders"):
                 open_database(self.other, settings)
         open_database(self.other, settings)
+        # The same folders written another way: through a link and with a slash at the end.
+        link = self.root / "link"
+        link.symlink_to(self.other)
+        with patch.dict(os.environ, XDG_STATE_HOME=f"{link}/.local/state/"):
+            open_database(link, settings)
         open_database(self.login, settings, isolated=True)
 
     def test_stop_leaves_the_server_of_another_installation(self):
