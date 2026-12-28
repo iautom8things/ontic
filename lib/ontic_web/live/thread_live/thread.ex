@@ -52,7 +52,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   alias OnticWeb.Components.Marks
   alias OnticWeb.ShellCache
   alias OnticWeb.ThreadComponents
-  alias OnticWeb.ThreadLive.Kept
+  alias OnticWeb.ThreadLive.{Entries, Kept}
 
   # mark: what Ontic.Agents.Icon.mark_for/1 draws for it. ref: a worker's
   # ticket ref, which reads muted after its title. runs: the facts
@@ -968,6 +968,25 @@ defmodule OnticWeb.ThreadLive.Thread do
       :history ->
         Search.centered_window(&window(session, &1, nil), target, opts)
     end
+  end
+
+  @doc """
+  The window around `target` as `centered_window/3` reads it, ten turns to each side, or as
+  many fewer as it takes to draw at most `most` entries. The target's own turn always comes
+  whole.
+  """
+  @spec window_around(Session.t() | nil, term(), pos_integer()) :: map()
+  def window_around(session, target, most) do
+    Enum.reduce_while([10, 5, 2, 1, 0], nil, fn radius, last ->
+      page = centered_window(session, target, radius: radius)
+      # A store that cannot read around a turn answers the same page again.
+      if page == last or drawn(page) <= most, do: {:halt, page}, else: {:cont, page}
+    end)
+  end
+
+  defp drawn(page) do
+    {entries, _state} = Entries.reattach(page.messages, [], nil)
+    length(entries)
   end
 
   @doc """
