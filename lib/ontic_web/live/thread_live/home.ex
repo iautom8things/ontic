@@ -67,6 +67,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Agents.Presence
   alias Ontic.Attention.{Row, Shared, Updates}
   alias Ontic.CommandRoutines.Routine
+  alias Ontic.Evals.Sweeps
   alias Ontic.Mcpd.Poller
   alias Ontic.Ontology.{Conflict, Kind, LinkKind}
   alias Ontic.Projects.Project
@@ -1726,6 +1727,15 @@ defmodule OnticWeb.ThreadLive.Home do
 
   # No ledger change records a commitment, so its toast names the commitment.
   defp undo("commitment:" <> id), do: Commitment.undo_dismiss(id)
+
+  defp undo("sweep-" <> how) do
+    [how, id] = String.split(how, ":", parts: 2)
+    change = Repo.get!(Sweeps.Change, id)
+
+    with {:ok, _} <- if(how == "saved", do: Sweeps.undo(change), else: Sweeps.unskip(change)),
+         do: :ok
+  end
+
   defp undo(change_id), do: Attention.undo(change_id)
 
   defp visible_batch_candidates(socket) do
@@ -1909,6 +1919,25 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp act("att_change", %Row{data: %{item: _}} = row, %{"do" => what}, socket)
        when what in ~w(restore confirm override), do: change(socket, row, what)
+
+  defp act("att_settle", %Row{kind: :eval_change, data: %{waiting: %{change: change}}}, _, socket) do
+    case Sweeps.save(change) do
+      {:ok, saved} ->
+        socket
+        |> settled()
+        |> toast("Saved as v#{saved.saved_version}.", "sweep-saved:" <> saved.id)
+
+      {:error, reason} ->
+        socket |> settled() |> put_flash(:error, message(reason))
+    end
+  end
+
+  defp act("att_deny", %Row{kind: :eval_change, data: %{waiting: %{change: change}}}, _, socket) do
+    case Sweeps.skip(change) do
+      {:ok, _} -> socket |> settled() |> toast("Skipped.", "sweep-skipped:" <> change.id)
+      {:error, reason} -> socket |> settled() |> put_flash(:error, message(reason))
+    end
+  end
 
   defp act("att_settle", %Row{kind: :agent_changed, data: %{item: item}}, _params, socket) do
     case Attention.settle(item.id) do
@@ -2458,6 +2487,10 @@ defmodule OnticWeb.ThreadLive.Home do
   def message({:decided, status}), do: "Already #{status}. Nothing changed."
   def message(:decided), do: "Already decided elsewhere. Nothing changed."
   def message(:settled), do: "Already settled. Nothing changed."
+
+  def message(:text_changed),
+    do: "The instructions changed in the meantime, so nothing was saved or restored."
+
   def message(:changed_since), do: "It changed after you acted, so Undo did nothing."
   def message(:replaced), do: "It changed since you saw it. Approve the newer list instead."
   def message(:stale_evidence), do: "The source changed or is unavailable. Nothing was added."

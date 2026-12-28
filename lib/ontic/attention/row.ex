@@ -15,7 +15,7 @@ defmodule Ontic.Attention.Row do
       `:paused_watch`, `:failed_routine`, `:failed_command`,
       `:command_result`, `:errored_pr_watch`,
       `:stuck_session`, `:card`, `:report`, `:digest`, `:conflict`,
-      `:proposal`, `:agent_changed`, `:note`, `:handover`, `:bw`,
+      `:proposal`, `:agent_changed`, `:eval_change`, `:note`, `:handover`, `:bw`,
       `:slack`, `:quota`, `:update_approval` or `:update_failed`.
     * `source` - where it comes from: `:ontic` (pending items and holds),
       `:mcpd`, `:bw`, `:slack` or `:sessions`. A failing source disables
