@@ -496,28 +496,33 @@ defmodule OnticWeb.StudioComponents do
 
   @doc """
   What each judge said, one beside the other. No sum and no winner: a judge explains a
-  result and never decides it.
+  result and never decides it. One that did not take its test yet, or failed it, is not asked.
   """
   attr :id, :string, required: true
   attr :judges, :list, required: true
   attr :sides, :list, required: true
+  attr :asking, :any, default: nil, doc: "nil, :all or the key of the judge that takes its test"
+  attr :refusal, :string, default: nil
 
   def judges(assigns) do
+    leans = for %{lean: lean} when lean != nil <- assigns.judges, uniq: true, do: lean
+
     assigns =
       assign(assigns,
-        split: assigns.judges |> Enum.map(& &1.lean) |> Enum.uniq() |> length() > 1,
+        split: length(leans) > 1,
+        ready: Enum.count(assigns.judges, & &1.passed),
+        said: Enum.any?(assigns.judges, &(&1.lean || &1.silent)),
         names: Map.new(Enum.zip([:a, :b], Enum.map(assigns.sides, & &1.label)))
       )
 
     ~H"""
-    <div id={@id} class="grid gap-3">
+    <div id={@id} class="grid grid-cols-1 gap-3">
       <p class="max-w-(--o-measure) text-body-sm text-ink-2">
-        <b class="font-semibold text-ink">
-          {if @split, do: "The judges do not agree.", else: "The judges agree."}
-        </b>
-        They explain a result and never count in it. None of them knew which text a run had.
+        <b :if={@split} class="font-semibold text-ink">The judges do not agree.</b>
+        Judges explain a result and never count in it. None of them learns which text a run had.
       </p>
-      <div class="grid gap-3 desk:grid-cols-3">
+      <.refusal :if={@refusal} id={"#{@id}-refusal"}>{@refusal}</.refusal>
+      <div class="grid gap-3 desk:grid-cols-2">
         <section
           :for={judge <- @judges}
           id={"#{@id}-#{judge.key}"}
@@ -527,19 +532,54 @@ defmodule OnticWeb.StudioComponents do
             <.side_name side={judge} />
             <b class="font-semibold text-ink">{lean(judge, @names)}</b>
           </div>
-          <p :if={judge.why} class="text-body-sm text-ink-2">{judge.why}</p>
-          <p class="text-meta text-graphite">{judge.known} of 20 known pairs right</p>
+          <p :if={judge.why} class="text-body-sm wrap-anywhere text-ink-2">{judge.why}</p>
+          <p :if={judge.why && judge.lean} class="text-meta text-graphite">
+            First is {@names[:a]}, second is {@names[:b]}.
+          </p>
+          <p :if={judge.known} class="text-meta text-graphite">
+            {judge.known} of 20 known pairs right{if !judge.passed,
+              do: ", and it takes 18 to be asked"}
+          </p>
+          <.button
+            :if={!judge.passed and @asking == nil}
+            id={"#{@id}-#{judge.key}-test"}
+            intent={:secondary}
+            size="sm"
+            phx-click="examine"
+            phx-value-judge={judge.key}
+            class="justify-self-start"
+          >
+            {if judge.known, do: "Test again, 40 short runs", else: "Test it, 40 short runs"}
+          </.button>
+          <p :if={@asking == judge.key} class="flex items-center gap-2 text-meta text-ink-2">
+            <.spinner size="sm" /> Reads the known pairs
+          </p>
         </section>
       </div>
+      <.button
+        :if={@ready > 0 and @asking == nil}
+        id={"#{@id}-ask"}
+        intent={:secondary}
+        phx-click="ask"
+        class="justify-self-start"
+      >
+        {if @said, do: "Ask again", else: "Ask"}, {2 * @ready} short runs
+      </.button>
+      <p :if={@asking == :all} class="flex items-center gap-2 text-body-sm text-ink-2">
+        <.spinner size="sm" /> The judges read both runs
+      </p>
     </div>
     """
   end
 
-  defp lean(%{silent: :not_passed}, _names), do: "Did not pass its own test"
   defp lean(%{silent: :order}, _names), do: "Changed its mind with the order"
-  defp lean(%{silent: silent}, _names) when silent != nil, do: "No answer"
+  defp lean(%{silent: :unreadable}, _names), do: "Gave no clear answer"
+  defp lean(%{silent: :failed}, _names), do: "Gave no answer"
   defp lean(%{lean: :same}, _names), do: "Sees no difference"
-  defp lean(%{lean: lean}, names), do: "Prefers #{names[lean]}"
+  defp lean(%{lean: lean}, names) when lean != nil, do: "Prefers #{names[lean]}"
+  defp lean(%{passed: false, known: nil}, _names), do: "Not tested yet"
+  defp lean(%{passed: false}, _names), do: "Did not pass its test"
+  defp lean(_judge, _names), do: "Not asked yet"
 
   @doc """
   A pass rate over model releases or versions of a text, always the same tasks, with

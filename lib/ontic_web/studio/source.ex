@@ -8,7 +8,8 @@ defmodule OnticWeb.Studio.Source do
 
   alias Ontic.Agents
   alias Ontic.Agents.Agent
-  alias Ontic.Evals.{Experiments, Folders, Room, Side, TaskFile, Trial, Verdict}
+  alias Ontic.Evals.{Experiments, Folders, Judge, Room, Side, TaskFile, Trial, Verdict}
+  alias Ontic.Harness.Models
   alias Ontic.Repo
   alias Ontic.ThreadGroups
   alias Ontic.Worktrees.Diff
@@ -127,12 +128,12 @@ defmodule OnticWeb.Studio.Source do
 
     rounds =
       for {round, name} <- names, runs = by_round[round] do
-        %{id: to_string(round), kind: :main, title: name, runs: by_side(runs), judges: []}
+        %{id: to_string(round), kind: :main, title: name, runs: by_side(runs)}
       end
 
     safety =
       for {task, runs} <- Enum.group_by(safety, & &1.task) do
-        %{id: task.id, kind: :safety, title: task.name, runs: by_side(runs), judges: []}
+        %{id: task.id, kind: :safety, title: task.name, runs: by_side(runs)}
       end
 
     rounds ++ Enum.sort_by(safety, & &1.title)
@@ -256,11 +257,7 @@ defmodule OnticWeb.Studio.Source do
   @doc "One ended run with its steps and files, or nil."
   @spec run(String.t(), String.t(), String.t(), pos_integer()) :: map() | nil
   def run(experiment_id, task, side, n) do
-    trial =
-      experiment_id
-      |> Experiments.trials()
-      |> Enum.filter(&(place(&1) == task and key(&1.side.name) == side and &1.pair == n))
-      |> Enum.max_by(& &1.attempt, fn -> nil end)
+    trial = experiment_id |> Experiments.trials() |> last(task, side, n)
 
     if trial && trial.status == :ended && trial.ending != :not_its_fault do
       folder = kept(experiment_id, trial.evidence_path)
@@ -345,6 +342,68 @@ defmodule OnticWeb.Studio.Source do
       {:ok, text} -> text
       {:error, _reason} -> ""
     end
+  end
+
+  @doc """
+  The judges for a pair, each with its test, and with its last opinion on these two runs
+  when it gave one. None for a program Ontic cannot run without tools.
+  """
+  @spec judges(String.t(), String.t(), pos_integer()) :: [map()]
+  def judges(id, task, n) do
+    experiment = Experiments.get(id)
+
+    with {%Trial{} = today, %Trial{} = new} <- pair(id, task, n) do
+      said =
+        for o <- Judge.Trials.list(id),
+            o.a_trial_id == today.id and o.b_trial_id == new.id,
+            into: %{},
+            do: {{o.harness, o.model}, o}
+
+      for judge <- Judge.Trials.judges(experiment) do
+        exam = Judge.Exam.last(judge)
+        opinion = said[{judge.harness, judge.model}]
+
+        %{
+          key: "#{judge.harness}",
+          label: Models.label(judge.harness, judge.profile, judge.model),
+          harness: judge.harness,
+          known: exam && exam.right,
+          passed: Judge.Exam.passed?(exam),
+          lean: opinion && opinion.lean,
+          silent: opinion && opinion.silent,
+          why: opinion && (opinion.why || opinion.note)
+        }
+      end
+    else
+      _ -> []
+    end
+  end
+
+  defp pair(id, task, n) do
+    trials = Experiments.trials(id)
+    {last(trials, task, "today", n), last(trials, task, "new", n)}
+  end
+
+  defp last(trials, task, side, n) do
+    trials
+    |> Enum.filter(&(place(&1) == task and key(&1.side.name) == side and &1.pair == n))
+    |> Enum.max_by(& &1.attempt, fn -> nil end)
+  end
+
+  @doc "Asks the judges that passed their test about a pair. It waits for the answers."
+  @spec ask(String.t(), String.t(), pos_integer()) :: :ok | {:error, String.t()}
+  def ask(id, task, n) do
+    {today, new} = pair(id, task, n)
+    judges = id |> Experiments.get() |> Judge.Trials.judges() |> Enum.filter(&Judge.passed?/1)
+    with {:ok, _opinions} <- Judge.Trials.ask(judges, today, new), do: :ok
+  end
+
+  @doc "Tests one judge on the known pairs. It waits for the 40 answers."
+  @spec examine(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def examine(id, key) do
+    judges = id |> Experiments.get() |> Judge.Trials.judges()
+    judge = Enum.find(judges, &("#{&1.harness}" == key))
+    with {:ok, _exam} <- Judge.examine(judge), do: :ok
   end
 
   @doc """

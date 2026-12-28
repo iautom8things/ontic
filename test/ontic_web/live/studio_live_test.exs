@@ -90,4 +90,20 @@ defmodule OnticWeb.StudioLiveTest do
     view |> element("#studio-start-go") |> render_click()
     refute has_element?(view, "#studio-start")
   end
+
+  @tag spec: "ontic.studio.judges"
+  test "each judge stands apart, and one without a passed test is not asked", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/evals/asks-first/first/2?view=judges")
+    assert has_element?(view, "#pair-judges", "The judges do not agree")
+    assert has_element?(view, "#pair-judges-a", "Prefers New text")
+    assert has_element?(view, "#pair-judges-ask", "4 short runs")
+
+    {:ok, view, _html} = live(conn, ~p"/evals/shorter/first/1?view=judges")
+    refute has_element?(view, "#pair-judges-ask")
+    assert has_element?(view, "#pair-judges-codex", "Did not pass its test")
+
+    view |> element("#pair-judges-claude-test", "40 short runs") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#pair-judges-refusal", "This is an example.")
+  end
 end

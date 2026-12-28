@@ -35,7 +35,7 @@ defmodule OnticWeb.StudioLive do
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket),
-    do: {:ok, assign(socket, by: :score, open: MapSet.new())}
+    do: {:ok, assign(socket, by: :score, open: MapSet.new(), asking: nil)}
 
   @impl Phoenix.LiveView
   def handle_params(params, _uri, socket),
@@ -95,6 +95,11 @@ defmodule OnticWeb.StudioLive do
          [_, _] = sides <- sides(experiment.sides, params),
          [%{steps: _}, %{steps: _}] = runs <-
            Enum.map(sides, &source().run(id, task_id, &1.key, n)) do
+      judges =
+        if experiment.question == "setup" and task.kind == :main,
+          do: source().judges(id, task_id, n),
+          else: []
+
       assign(socket,
         page_title: task.title,
         experiment: experiment,
@@ -102,8 +107,10 @@ defmodule OnticWeb.StudioLive do
         n: n,
         sides: sides,
         runs: runs,
-        views: views(experiment, task),
-        view: pick(views(experiment, task), params["view"]),
+        judges: judges,
+        refusal: nil,
+        views: views(experiment, judges),
+        view: pick(views(experiment, judges), params["view"]),
         params: Map.take(params, ~w(left right view))
       )
     else
@@ -151,9 +158,9 @@ defmodule OnticWeb.StudioLive do
     do: if(Enum.any?(options, &(&1.value == value)), do: value, else: hd(options).value)
 
   # Code can decide alone, and programs in a clean room all get the same text.
-  defp views(experiment, task) do
+  defp views(experiment, judges) do
     Enum.reject(@views, fn view ->
-      (view.value == "judges" and task.judges in [nil, []]) or
+      (view.value == "judges" and judges == []) or
         (view.value == "text" and experiment.question == "clean")
     end)
   end
@@ -224,6 +231,20 @@ defmodule OnticWeb.StudioLive do
   def handle_event("close_start", _params, socket),
     do: {:noreply, push_patch(socket, to: ~p"/evals/#{socket.assigns.experiment.id}")}
 
+  def handle_event("ask", _params, %{assigns: %{asking: nil}} = socket) do
+    %{experiment: %{id: id}, task: task, n: n} = socket.assigns
+    source = source()
+    {:noreply, judge(socket, :all, fn -> source.ask(id, task.id, n) end)}
+  end
+
+  def handle_event("examine", %{"judge" => key}, %{assigns: %{asking: nil}} = socket) do
+    %{experiment: %{id: id}} = socket.assigns
+    source = source()
+    {:noreply, judge(socket, key, fn -> source.examine(id, key) end)}
+  end
+
+  def handle_event(event, _params, socket) when event in ~w(ask examine), do: {:noreply, socket}
+
   def handle_event("by", %{"by" => by}, socket),
     do: {:noreply, assign(socket, :by, if(by == "ending", do: :ending, else: :score))}
 
@@ -238,6 +259,30 @@ defmodule OnticWeb.StudioLive do
     open = socket.assigns.open
     toggled = if path in open, do: MapSet.delete(open, path), else: MapSet.put(open, path)
     {:noreply, assign(socket, :open, toggled)}
+  end
+
+  # Judges are models and take their time, so the page goes on meanwhile.
+  defp judge(socket, who, fun),
+    do: socket |> assign(asking: who, refusal: nil) |> start_async(:judges, fun)
+
+  @impl Phoenix.LiveView
+  def handle_async(:judges, result, socket) do
+    refusal =
+      case result do
+        {:ok, :ok} -> nil
+        {:ok, {:error, words}} -> words
+        {:exit, _reason} -> "The judges gave no answer. Ask again."
+      end
+
+    socket = assign(socket, :asking, nil)
+
+    case socket.assigns do
+      %{live_action: :pair, experiment: %{id: id}, task: task, n: n} ->
+        {:noreply, assign(socket, judges: source().judges(id, task.id, n), refusal: refusal)}
+
+      _elsewhere ->
+        {:noreply, socket}
+    end
   end
 
   @impl Phoenix.LiveView
@@ -1020,7 +1065,9 @@ defmodule OnticWeb.StudioLive do
       <.judges
         :if={@view == "judges"}
         id="pair-judges"
-        judges={@task.judges}
+        judges={@judges}
+        asking={@asking}
+        refusal={@refusal}
         sides={@sides}
       />
     </.page>

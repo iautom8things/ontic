@@ -3,7 +3,7 @@ defmodule OnticWeb.Studio.SourceTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.Evals.{Check, Experiment, Experiments, Side, Suite, Task, Trial, Verdict}
+  alias Ontic.Evals.{Check, Experiment, Experiments, Judge, Side, Suite, Task, Trial, Verdict}
   alias Ontic.Repo
   alias OnticWeb.Studio.Source
 
@@ -198,6 +198,46 @@ defmodule OnticWeb.Studio.SourceTest do
     assert has_element?(view, "#studio-note", reason)
     assert has_element?(view, "#matrix", "Today's text only")
     refute has_element?(view, "#studio-standing")
+  end
+
+  @tag spec: "ontic.studio.judges"
+  test "judges are asked about the last runs of a pair, and only after their test", ctx do
+    root = Ontic.TestTmp.dir!("studio-logins")
+
+    for harness <- ~w(claude codex) do
+      File.mkdir_p!(Path.join(root, "#{harness}-profiles"))
+      logins = %{"profiles" => Map.new(~w(personal work), &{&1, %{"config_dir" => root}})}
+      File.write!(Path.join([root, "#{harness}-profiles", "config.json"]), Jason.encode!(logins))
+    end
+
+    Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: false)
+    trial!(ctx, :today, ending: :not_its_fault)
+    today = trial!(ctx, :today, [attempt: 2], false)
+    new = trial!(ctx, :changed, [], true)
+    id = ctx.experiment.id
+
+    assert [%{passed: false, known: nil, lean: nil} | _] = judges = Source.judges(id, "first", 1)
+    [judge | _] = Judge.Trials.judges(ctx.experiment)
+    assert hd(judges).label == Ontic.Harness.Models.label(:claude, judge.profile, judge.model)
+    refute hd(judges).label == judge.model
+    Judge.Exam.keep(judge, "v1", 19, [])
+
+    Repo.insert!(%Judge.Opinion{
+      harness: judge.harness,
+      model: judge.model,
+      version: "v1",
+      prompt: Judge.Prompt.id(),
+      lean: :b,
+      why: "Plain.",
+      a_trial_id: today.id,
+      b_trial_id: new.id
+    })
+
+    assert [%{passed: true, known: 19, lean: :b, why: "Plain."} | rest] =
+             Source.judges(id, "first", 1)
+
+    assert length(rest) == length(judges) - 1
+    assert Source.judges(id, "first", 2) == []
   end
 
   @tag spec: "ontic.studio.results"
