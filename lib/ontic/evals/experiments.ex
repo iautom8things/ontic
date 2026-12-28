@@ -58,6 +58,7 @@ defmodule Ontic.Evals.Experiments do
           runs: non_neg_integer(),
           known_cases: non_neg_integer(),
           later: non_neg_integer(),
+          no_second: boolean(),
           minutes: non_neg_integer() | nil,
           tokens: non_neg_integer() | nil,
           rough: boolean()
@@ -257,13 +258,16 @@ defmodule Ontic.Evals.Experiments do
     runs = if round, do: Rounds.most(experiment, round), else: 0
     known = if round == :second, do: 0, else: length(missing_known(experiment)) * most_first()
     later? = round == :first and experiment.kind == :change
+    safe? = length(Rounds.safety(experiment)) >= Rounds.safety_tasks()
 
     {ms, tokens, rough?} = usual(experiment)
 
     %{
       runs: runs,
       known_cases: known,
-      later: if(later?, do: Rounds.most(experiment, :second), else: 0),
+      later: if(later? and safe?, do: Rounds.most(experiment, :second), else: 0),
+      # `confirm/2` will refuse, so a page says it before the first round is spent.
+      no_second: later? and not safe?,
       minutes: ms && ceil(number(ms) * (runs + known) / at_once() / 60_000),
       tokens: tokens && round(number(tokens) * (runs + known)),
       rough: rough?

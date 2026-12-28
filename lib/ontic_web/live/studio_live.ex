@@ -717,7 +717,7 @@ defmodule OnticWeb.StudioLive do
               up to {@start.runs} runs
             </.takes>
             <.takes label="Time">
-              {if @start.minutes, do: "about #{@start.minutes} minutes", else: "Not known yet"}
+              {if @start.minutes, do: "about #{@start.minutes} min", else: "Not known yet"}
             </.takes>
             <.takes label="Tokens">
               {if @start.tokens, do: "about #{thousands(@start.tokens)}", else: "Not known yet"}
@@ -734,6 +734,9 @@ defmodule OnticWeb.StudioLive do
           </p>
           <p :if={@start.later > 0} class="text-meta text-graphite">
             If the first round looks good, a second fresh round and 5 safety tasks follow, up to {@start.later} runs. They wait for your own tap.
+          </p>
+          <p :if={@start[:no_second]} id="studio-no-second" class="text-meta text-graphite">
+            This task's folder has fewer than 5 safety tasks, so a second round cannot confirm the result.
           </p>
         </section>
       </div>
