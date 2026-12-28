@@ -153,7 +153,8 @@ async page => {
       window.picks = 0
       document.querySelector("#palette-options").addEventListener("click", () => window.picks++, true)
       // Before the server answers, an edit may select only a local hit for the new words
-      // (a place, an action or a rail thread such as bw-1a1), never a row of the last query.
+      // (a request that waits, a place, an action or a rail thread such as bw-1a1), never a
+      // row of the last query.
       const fresh = text => {
         el.value = text
         el.dispatchEvent(new Event("input", {bubbles: true}))
@@ -161,8 +162,8 @@ async page => {
         const id = el.getAttribute("aria-activedescendant")
         if (!id) return !picked.length
         return picked.length === 1 && picked[0].id === id &&
-          !!picked[0].closest("#palette-here, #palette-places, #palette-local-threads, #palette-actions") &&
-          picked[0].dataset.label.toLowerCase().includes(text)
+          !!picked[0].closest("#palette-waiting, #palette-here, #palette-places, #palette-local-threads, #palette-actions") &&
+          (picked[0].dataset.request || picked[0].dataset.label).toLowerCase().includes(text)
       }
       if (!fresh("b")) throw Error("Stale selection")
       // Nothing local holds zq, so the last query's rows on screen must stay out of reach.

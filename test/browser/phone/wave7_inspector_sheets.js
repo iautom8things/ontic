@@ -10,6 +10,15 @@ async page => {
   const off = selector => el(selector).waitFor({state: "hidden"})
   const click = selector => el(selector).click()
   const thread = page.url()
+  // A thread opens at the place they read. Scrolled down to its end, it follows.
+  const toEnd = async () => {
+    await page.mouse.move(page.viewportSize().width / 2, 400)
+    await page.mouse.wheel(0, 9000)
+    await page.waitForFunction(() => {
+      const s = document.querySelector("#main")
+      return s.scrollHeight - s.scrollTop - s.clientHeight <= 1
+    })
+  }
   const results = []
   for (const width of [390, 1440]) {
     const phone = width === 390
@@ -23,13 +32,9 @@ async page => {
         await page.screenshot({path: "wave7-" + name + "-" + width + "-" + colorScheme + ".png"})
       }
     }
-    // The thread keeps a reader's place for the session (sessionStorage), so
-    // each width starts from a fresh visit that lands at the end and follows.
-    await page.evaluate(() => {
-      for (const key of Object.keys(sessionStorage)) if (key.startsWith("ontic:scroll:")) sessionStorage.removeItem(key)
-    })
     await page.goto(thread)
     await el(".phx-connected #entries [data-ticket]").last().waitFor()
+    await toEnd()
     // The phone's ring is thread More's Usage row.
     if (phone) {
       await click("#thread-more-toggle")
@@ -291,6 +296,7 @@ async page => {
     await page.goto(thread)
     await turns.last().waitFor()
     await frame()
+    await toEnd()
     await page.evaluate(() => {
       const main = document.querySelector("#main")
       for (const [event, y] of [["touchstart", 100], ["touchmove", 165]]) {
@@ -352,8 +358,8 @@ async page => {
         link.click()
       })
       await el("#thread[data-instance=wave7-peer]").waitFor()
-      await el("#toolbar-rings button").first().waitFor()
-      check(await el("#toolbar-rings [aria-current=true]").count() === 0, "Local profile still active on peer")
+      // Its strip shows that machine's logins, and this one has none to show.
+      await el("#toolbar-rings button").first().waitFor({state: "detached"})
     }
     await page.goto(new URL(phone ? "/threads" : "/projects", thread).href)
     if (phone) {

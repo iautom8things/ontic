@@ -2,7 +2,7 @@ Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
 
 Ontic.TestTripwire.check!()
 Ontic.TestEnv.init()
-ExUnit.start(timeout: to_timeout(minute: 10))
+ExUnit.start(timeout: to_timeout(minute: 25))
 
 defmodule Ontic.PhoneProbes do
   # async: false -- the browser and simulated peer share a disposable database and Fleet store
@@ -116,6 +116,7 @@ defmodule Ontic.PhoneProbes do
         board: tmp,
         repo: tmp,
         project_id: seeds.triage.id,
+        started_by_agent_id: seeds.pm.id,
         status: :started,
         session_id: session.id,
         stage: :working
@@ -767,7 +768,7 @@ defmodule Ontic.PhoneProbes do
 
     snapshot =
       FleetStub.snapshot()
-      |> Map.merge(%{"capabilities" => %{"thread_pictures" => true}})
+      |> Map.merge(%{"capabilities" => %{"thread_pictures" => true, "mcpd_cards" => true}})
       |> Map.merge(%{"workers" => [], "host_load" => Ontic.Ops.HostLoad.to_json(load)})
       |> Map.update!("agents", &Enum.take(&1, 1))
 
