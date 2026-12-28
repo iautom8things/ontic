@@ -534,6 +534,111 @@ defmodule Ontic.Agents.PresenceTest do
       assert %{presence: :stuck, unread?: false} = row!(c.pm.slug)
     end
 
+    # The sidebar asks this on every page, so a chat nobody opened may not cost more with
+    # every turn it gets.
+    @tag spec: "ontic.web.shell.req.unread_dot"
+    test "a chat with many turns shows a new reply, and looks back over its newest 500 alone",
+         c do
+      many!(c, c.session, 1..700)
+      assert %{unread?: false, last_active_at: at, finished_at: at} = row!(c.pm.slug)
+      assert DateTime.compare(at, c.now) == :lt
+
+      {:ok, row} =
+        Ontic.Runtime.Inbox.put(c.session.id, %{
+          message_id: Ecto.UUID.generate(),
+          text: "Hello",
+          by: :owner
+        })
+
+      asked = fn seq ->
+        turn = Repo.get_by!(Ontic.Sessions.Turn, session_id: c.session.id, seq: seq)
+
+        row
+        |> Ecto.Changeset.change(inserted_at: turn.started_at, delivered_at: turn.started_at)
+        |> Repo.update!()
+
+        row!(c.pm.slug).unread?
+      end
+
+      assert asked.(690)
+      assert asked.(205)
+      refute asked.(150)
+
+      # An older session counts while the newest ones leave turns to look at.
+      few = ToolsHelpers.session!(c.pm, %{status: :idle, turn: 0})
+      many!(c, few, 1..100)
+      assert asked.(690)
+      refute asked.(290)
+    end
+
+    if Application.compile_env(:ontic, :db, :postgres) == :sqlite do
+      @tag spec: "ontic.web.shell.req.unread_dot"
+      test "every read of turns starts from a session, and a long one's from a turn of it", c do
+        many!(c, c.session, 1..700)
+        test = self()
+        id = {__MODULE__, make_ref()}
+
+        :telemetry.attach(
+          id,
+          [:ontic, :repo, :query],
+          fn _, _, meta, _ ->
+            if test in [self() | Process.get(:"$callers", [])],
+              do: send(test, {id, meta.query, meta.params})
+          end,
+          nil
+        )
+
+        row!(c.pm.slug)
+        :telemetry.detach(id)
+
+        reads =
+          for {sql, params} <- queries(id),
+              sql =~ ~r/FROM "turns"|JOIN "turns"/,
+              names = Regex.scan(~r/"turns" AS (\w+)/, sql, capture: :all_but_first),
+              %{rows: rows} = Repo.query!("EXPLAIN QUERY PLAN " <> sql, params),
+              row <- rows,
+              step = List.last(row),
+              Enum.any?(names, fn [name] -> step =~ ~r/^(SEARCH|SCAN) #{name}\b/ end),
+              do: step
+
+        assert length(reads) > 5
+        for read <- reads, do: assert(read =~ ~r/^SEARCH .*\(session_id=\?/, inspect(reads))
+        assert Enum.count(reads, &(&1 =~ ~r/session_id=\? AND seq>\?/)) >= 4, inspect(reads)
+      end
+
+      defp queries(id) do
+        receive do
+          {^id, sql, params} -> [{sql, params} | queries(id)]
+        after
+          0 -> []
+        end
+      end
+    end
+
+    # One turn a minute that an agent asked for, up to now.
+    defp many!(c, session, seqs) do
+      last = Enum.max(seqs)
+
+      rows =
+        for seq <- seqs do
+          started = DateTime.add(c.now, seq - last - 2, :minute)
+
+          %{
+            id: Ecto.UUID.generate(),
+            session_id: session.id,
+            seq: seq,
+            by: :agent,
+            via: "thread.send",
+            started_at: started,
+            ended_at: DateTime.add(started, 30),
+            inserted_at: started,
+            updated_at: started
+          }
+        end
+
+      for chunk <- Enum.chunk_every(rows, 200), do: Repo.insert_all(Ontic.Sessions.Turn, chunk)
+    end
+
     defp routine, do: %{via: "schedules", name: "Morning", trigger: :schedule}
     defp agent, do: %{by: :peer, from: %{via: "thread.send", session_id: Ecto.UUID.generate()}}
 
