@@ -9,7 +9,7 @@ defmodule OnticWeb.AgentLiveTest do
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, Domains, Ontology, Projects, Repo}
+  alias Ontic.{Agents, Domains, Ontology, Projects, Repo, Threads}
   alias Ontic.Agents.Version
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Evals.Layers
@@ -1191,6 +1191,49 @@ defmodule OnticWeb.AgentLiveTest do
       index |> element("#agent-restore-#{agent.slug}") |> render_click()
       assert is_nil(Repo.reload!(agent).archived_at)
       assert has_element?(index, "#agents-chat #agent-row-#{agent.slug}")
+    end
+
+    @tag spec: "ontic.agents.archive_lifecycle"
+    test "the line after an archive says how many threads left the sidebar with it", %{conn: conn} do
+      u = System.unique_integer([:positive])
+      agent = create!("arch-count-#{u}", %{name: "Arch count #{u}"})
+      {:ok, project} = Projects.create(:owner, %{name: "Arch count #{u}", domain: :work})
+      {:ok, project} = Projects.update(:owner, project, %{lead_agent_id: agent.id})
+
+      thread! = fn attrs ->
+        {:ok, thread} = Threads.create(project, attrs, by: :owner)
+        thread
+      end
+
+      [_shown, settled, snoozed, archived] = for n <- 1..4, do: thread!.(%{title: "Thread #{n}"})
+      _not_written_yet = thread!.(%{})
+      {:ok, _settled} = Threads.settle(settled)
+      {:ok, _snoozed} = Threads.snooze(snoozed, DateTime.add(DateTime.utc_now(), 1, :hour))
+      {:ok, _archived} = Threads.archive(archived)
+
+      {:ok, show, _html} = live(conn, ~p"/agents/#{agent.slug}")
+      render_async(show)
+      show |> element("#archive-agent") |> render_click()
+      toast = "Archived Arch count #{u}. "
+
+      assert has_element?(
+               show,
+               "#archive-agent-toast",
+               toast <> "1 thread left the sidebar with it."
+             )
+
+      show |> element("#archive-agent-toast-undo") |> render_click()
+
+      thread!.(%{title: "Thread 5"})
+      {:ok, index, _html} = live(conn, ~p"/agents")
+      render_hook(index, "ctx_open", %{"row" => "agent-row-#{agent.slug}", "x" => 1, "y" => 1})
+      index |> element("#agents-ctx-archive") |> render_click()
+
+      assert has_element?(
+               index,
+               "#archive-agent-toast",
+               toast <> "2 threads left the sidebar with it."
+             )
     end
 
     test "reserves blueprint clear slot height, keeps instructions height predictable, and paginates version history by 10",

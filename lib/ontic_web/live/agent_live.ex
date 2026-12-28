@@ -41,7 +41,9 @@ defmodule OnticWeb.AgentLive do
 
   import Ecto.Query, only: [from: 2]
   import OnticWeb.AgentComponents, except: [agent_row: 1]
-  import OnticWeb.ShellComponents, only: [badge: 1, focus_note: 1, lamp: 1, page: 1, page_head: 1]
+
+  import OnticWeb.ShellComponents,
+    only: [archived_agent: 2, badge: 1, focus_note: 1, lamp: 1, page: 1, page_head: 1]
 
   alias Ontic.{
     Agents,
@@ -58,7 +60,7 @@ defmodule OnticWeb.AgentLive do
   }
 
   require Logger
-  alias Ontic.Agents.{Agent, Blueprints, Version}
+  alias Ontic.Agents.{Agent, Blueprints, Presence, Version}
   alias Ontic.Evals.Sweeps
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Harness.Models
@@ -310,6 +312,8 @@ defmodule OnticWeb.AgentLive do
   defp load(socket, agent) do
     assign(socket, fetch_agent_detail(agent, socket.assigns.host))
   end
+
+  defp archived_words(agent), do: archived_agent(agent.name, Presence.thread_count(agent))
 
   defp agent_routines(agent) do
     Repo.all(
@@ -1017,7 +1021,7 @@ defmodule OnticWeb.AgentLive do
         {:noreply,
          assign(socket,
            agent: archived,
-           archive_toast: %{id: toast_id, agent_id: archived.id, name: archived.name}
+           archive_toast: %{id: toast_id, agent_id: archived.id, text: archived_words(archived)}
          )}
 
       {:error, :protected} ->
@@ -1059,7 +1063,7 @@ defmodule OnticWeb.AgentLive do
          socket
          |> assign(
            ctx: nil,
-           archive_toast: %{id: toast_id, agent_id: archived.id, name: archived.name}
+           archive_toast: %{id: toast_id, agent_id: archived.id, text: archived_words(archived)}
          )
          |> apply_action(:index, %{})}
 
@@ -1666,7 +1670,7 @@ defmodule OnticWeb.AgentLive do
           undo_value={%{id: @archive_toast.agent_id}}
           dismiss="dismiss_archive_toast"
         >
-          Archived {@archive_toast.name}.
+          {@archive_toast.text}
         </.toast>
       </:toast>
     </Layouts.app>
@@ -2210,7 +2214,7 @@ defmodule OnticWeb.AgentLive do
           undo_value={%{id: @archive_toast.agent_id}}
           dismiss="dismiss_archive_toast"
         >
-          Archived {@archive_toast.name}.
+          {@archive_toast.text}
         </.toast>
       </:toast>
     </Layouts.app>

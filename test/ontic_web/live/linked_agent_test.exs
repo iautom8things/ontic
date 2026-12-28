@@ -191,6 +191,20 @@ defmodule OnticWeb.LinkedAgentTest do
     assert Agents.get(c.agent.slug).version == c.agent.version
   end
 
+  test "after an archive that machine says how many threads left the sidebar with it", c do
+    thread!(c)
+    {:ok, _settled} = c |> thread!() |> Threads.settle()
+    annex!(c.agent.slug)
+    view = sheet!(c.conn, c.agent.slug)
+
+    click!(view, "edit-agent-archive")
+    left = "Archived #{c.agent.name}. 1 thread left the sidebar with it."
+    assert has_element?(view, "#edit-agent-saved", left)
+
+    click!(view, "edit-agent-undo")
+    refute has_element?(view, "#edit-agent-saved", "left the sidebar")
+  end
+
   test "a core agent and one of an Ontic that cannot do it have no Archive", c do
     refused = RemoteAgent.save_json(Agents.get("worker"), %{"archive" => true}, nil, :owner)
     assert refused == {:error, "Core system agents cannot be archived."}
@@ -204,7 +218,7 @@ defmodule OnticWeb.LinkedAgentTest do
       |> Plug.Conn.send_resp(200, older)
     end)
 
-    assert {:ok, %{archived?: nil}} = RemoteAgent.load("annex", c.agent.slug)
+    assert {:ok, %{archived?: nil, threads_left: 0}} = RemoteAgent.load("annex", c.agent.slug)
   end
 
   test "a project's thread names its agent and keeps its own login", c do

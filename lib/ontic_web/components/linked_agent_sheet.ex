@@ -11,7 +11,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   use OnticWeb, :live_component
 
   import OnticWeb.Components.Marks, only: [instance_tag: 1]
-  import OnticWeb.ShellComponents, only: [lamp: 1]
+  import OnticWeb.ShellComponents, only: [archived_agent: 2, lamp: 1]
 
   alias Ontic.Harness.Models
   alias OnticWeb.ThreadLive.RemoteAgent
@@ -169,7 +169,9 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   defp show(socket, agent),
     do: assign(socket, agent: agent, form: saved(agent), dirty?: false, busy: nil, stale: nil)
 
-  defp receipt(%{archived?: true}, agent), do: "Archived #{agent.name}."
+  defp receipt(%{archived?: true}, agent),
+    do: archived_agent(agent.name, agent.threads_left)
+
   defp receipt(%{archived?: _back}, agent), do: "Restored #{agent.name}."
   defp receipt(%{undo?: true, n: n}, _agent), do: "Saved as v#{n}."
   defp receipt(%{n: n, was: was}, _agent), do: "Undone. v#{n} is v#{was - 1} again."

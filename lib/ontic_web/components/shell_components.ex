@@ -17,6 +17,12 @@ defmodule OnticWeb.ShellComponents do
   alias Ontic.Agents.Presence
   alias OnticWeb.{Nav, PaletteComponents, Preferences}
 
+  @doc "What the owner reads after they archived the agent `name` and `threads` left the sidebar with it."
+  @spec archived_agent(String.t(), non_neg_integer()) :: String.t()
+  def archived_agent(name, 0), do: "Archived #{name}."
+  def archived_agent(name, 1), do: "Archived #{name}. 1 thread left the sidebar with it."
+  def archived_agent(name, n), do: "Archived #{name}. #{n} threads left the sidebar with it."
+
   attr :id, :string, required: true
   attr :class, :string, required: true
 
