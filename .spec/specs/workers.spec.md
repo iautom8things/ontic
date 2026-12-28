@@ -109,6 +109,9 @@ decisions:
 - id: ontic.workers.crash_words
   priority: must
   statement: "When the program of a worker ends by itself or answers no more, its starter reads that the worker crashed and the last line it wrote to stderr, cut to 200 characters, when there is one (`Ontic.Workers.last_error/1`). For a worker on a linked machine the snapshot carries `crashed` and `last_error` beside the state `ended`, and the line is left out when that machine may not write here."
+- id: ontic.workers.stopped_answering
+  priority: must
+  statement: "When Ontic stopped a worker's last turn as hung and its session goes on, the idle notice says that the worker stopped answering and that Ontic stopped its turn, with its last action, cut to 200 characters, when there is one. It takes the place of the notice that the turn finished, so a turn still gets one. `workers.status` and the snapshot carry `stopped_answering` beside the state `idle` until a later turn. A starter on a linked machine reads the same, without the action when that machine may not write here, and an older release there reads as idle."
 - id: ontic.workers.remote_callers
   priority: must
   statement: "A personal worker refuses remote messages without a personal key and a message approval ID. The peer and approval ID identify one inbox message even if the request arrives twice. An agent on a personal project waits for the owner before sending text to a remote worker, including when its own work profile matches the remote key. An agent on another of the owner's machines starts, reads, stops and messages this machine's workers through `/peer/v1/agent/workers/start`, `/status`, `/read`, `/stop` and `/message` on the agent endpoint, behind `OnticWeb.Peer.PeerAuth` with only the agent_work and agent_personal keys, so the operator key gets 403. Its domain is the key's class, never a field of the request. Each write runs through `Ontic.Workers` as a `:remote_agent` actor (ontic.ledger.remote_agent_actor): the row keeps peer, agent, session id and domain in `started_by_remote` or `stopped_by_remote`, while `started_by_agent_id`, `started_by_session_id`, `stopped_by_agent_id` and the worker session's `parent_session_id` stay nil. Start takes a ticket_ref or a brief (`mode` prompt with prompt, repo, project, title and name) as `workers.start` does, and a work key reads no personal board or repo. An idle worker that still waits for something it started (ontic.helpers.final_answer) reads as running in this status and in the snapshot, since the caller takes idle as its end. A work key's status lists work workers only, and its read, stop or message to a worker outside that list answers \"<ref> has no worker.\" A message whose worker is in the other domain than the key's answers 409 with that domain and delivers nothing. A delivered message reaches the worker as a message from that agent, under the header \"[Ontic: <agent> on <peer>, session <peer>/<session id>, sent this with workers.message. Not from the owner.]\", so the worker can answer it, and the worker's session keeps running."
@@ -731,6 +734,7 @@ decisions:
     - ontic.workers.project_boards_display
     - ontic.workers.group_inherit
     - ontic.workers.notify_starter
+    - ontic.workers.stopped_answering
     - ontic.workers.start_runs_worker
     - ontic.workers.remote_callers
     - ontic.workers.admission

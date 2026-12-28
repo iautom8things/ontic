@@ -581,6 +581,7 @@ defmodule OnticWeb.Peer.ReadController do
       "at" => worker.stopped_at || worker.merged_at || worker.started_at || worker.inserted_at
     }
     |> then(&if(worker.start_ids == [], do: &1, else: Map.put(&1, "start_ids", worker.start_ids)))
+    |> then(&if(view.stopped_answering?, do: Map.put(&1, "stopped_answering", true), else: &1))
     |> then(
       &if(is_map_key(crashes, session_id),
         do: Map.merge(&1, %{"crashed" => true, "last_error" => crashes[session_id]}),
@@ -604,7 +605,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp worker_state(view), do: to_string(view.state)
 
-  defp last_action({verb, object, _at}), do: String.trim("#{verb} #{object}")
+  defp last_action({verb, object}), do: String.trim("#{verb} #{object}")
   defp last_action(_none), do: nil
 
   defp newest_first(workers), do: Enum.sort_by(workers, & &1["at"], {:desc, DateTime})

@@ -69,6 +69,27 @@ defmodule Ontic.Workers.NotifyTest do
     assert length(notices(pm)) == 2
   end
 
+  @tag spec: "ontic.workers.stopped_answering"
+  test "a turn that Ontic stops as hung sends its one notice as that", %{bearer: bearer, pm: pm} do
+    id = launched!(bearer, "bw-9k1", %{"notify" => true})
+    assert eventually(fn -> length(notices(pm)) == 1 end)
+
+    :ok = Runtime.send_message(id, "m-2", "!hang")
+    await_status(id, :running)
+    pid = Runtime.whereis(id)
+    assert eventually(fn -> is_map_key(:sys.get_state(pid).core.timers, :hang) end)
+    # The timer rings now, not in 20 minutes.
+    send(pid, {:timer, :hang, :sys.get_state(pid).core.timers.hang})
+    await_status(id, :idle)
+
+    assert eventually(fn -> length(notices(pm)) == 2 end)
+    text = List.last(notices(pm)).text
+    assert text =~ "The bw-9k1 worker stopped answering, so Ontic stopped its turn."
+    refute text =~ "finished its turn"
+    drain_notices()
+    assert length(notices(pm)) == 2
+  end
+
   @tag spec: "ontic.workers.notify_starter"
   test "workers.start defaults notify to true and tells its starter once when it ends; notify false says nothing",
        %{bearer: bearer, pm: pm} do

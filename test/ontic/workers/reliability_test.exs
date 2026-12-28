@@ -201,6 +201,67 @@ defmodule Ontic.Workers.ReliabilityTest do
     assert text =~ "The bw-r1 worker crashed. Its last error: out of memory"
   end
 
+  @tag spec: "ontic.workers.stopped_answering"
+  test "the starter of a worker that Ontic stopped as hung does not read that it finished", %{
+    seeded: s
+  } do
+    pm = ToolsHelpers.session!(s.pm, status: :running)
+    session = worker_session!("bw-r1", %{status: :idle})
+
+    insert_worker!(%{
+      ticket_ref: "bw-r1",
+      repo: "/tmp/x",
+      status: :started,
+      session_id: session.id,
+      session_ids: [session.id],
+      notify_starter: true,
+      started_by_session_id: pm.id
+    })
+
+    turn = fn seq, stop ->
+      now = DateTime.utc_now()
+
+      Repo.insert!(%Ontic.Sessions.Turn{
+        session_id: session.id,
+        seq: seq,
+        by: :agent,
+        started_at: now,
+        ended_at: now,
+        stop_reason: stop
+      })
+    end
+
+    turn.(1, "hung")
+    assert [%{state: "idle", stopped_answering: true}] = Workers.status("bw-r1")
+
+    # A second look at the same turn adds nothing.
+    for _twice <- 1..2, do: Workers.notify_starter("bw-r1", {:idle, session.id, 1})
+    assert [%{text: text}] = notices(pm.id)
+    assert text =~ "The bw-r1 worker stopped answering, so Ontic stopped its turn. It is idle."
+    refute text =~ "Last action"
+    refute text =~ "finished"
+
+    turn.(2, "end_turn")
+    :ok = Workers.notify_starter("bw-r1", {:idle, session.id, 2})
+    assert List.last(notices(pm.id)).text =~ "finished its turn and is idle."
+    refute Map.has_key?(hd(Workers.status("bw-r1")), :stopped_answering)
+
+    turn.(3, "hung")
+    action = {"running", "mix test", DateTime.utc_now()}
+    :sys.replace_state(Server, &put_in(&1.last["bw-r1"], action))
+    :ok = Workers.notify_starter("bw-r1", {:idle, session.id, 3})
+
+    assert List.last(notices(pm.id)).text =~
+             "stopped its turn. Last action: running mix test. It is idle."
+
+    # What a linked machine reads.
+    snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, :all)
+    workers = snapshot |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("workers")
+
+    assert %{"state" => "idle", "stopped_answering" => true, "last_action" => "running mix test"} =
+             Enum.find(workers, &(&1["ref"] == "bw-r1"))
+  end
+
   @tag spec: "ontic.worktrees.put_away"
   test "F2: Workers.message wakes a Recovery-idle worker, and its worktree comes back first", %{
     t: t,

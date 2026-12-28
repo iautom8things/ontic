@@ -624,7 +624,7 @@ defmodule Ontic.Fleet.RemoteNotify do
             {:cont, :ok}
 
           {:ok, %{"workers" => [%{"state" => state} = worker | _]}} ->
-            answered(watch, state, Map.take(worker, ["session_id", "turn"]))
+            answered(watch, state, run(worker))
             {:cont, :ok}
 
           {:ok, %{"workers" => []}} ->
@@ -656,6 +656,12 @@ defmodule Ontic.Fleet.RemoteNotify do
     end
   end
 
+  # What a notice needs of the worker that machine answered with.
+  defp run(%{"stopped_answering" => true} = worker),
+    do: Map.take(worker, ["session_id", "turn", "stopped_answering", "last_action"])
+
+  defp run(worker), do: Map.take(worker, ["session_id", "turn"])
+
   defp start_answered(watch, %{"start_id" => id}) when id != watch.start_id, do: :ok
 
   defp start_answered(
@@ -667,7 +673,7 @@ defmodule Ontic.Fleet.RemoteNotify do
          |> found(w["ticket"])
          |> answered(
            state,
-           w |> Map.take(["session_id", "turn"]) |> Map.put("start_ids", body["start_ids"])
+           w |> run() |> Map.put("start_ids", body["start_ids"])
          )
 
   defp start_answered(watch, %{"start" => "replaced", "workers" => [worker | _]}),
@@ -1192,6 +1198,20 @@ defmodule Ontic.Fleet.RemoteNotify do
       end
 
     notice_text(watch, "crashed", nil) <> error
+  end
+
+  # Its last turn is over because Ontic there stopped it.
+  defp notice_text(watch, "idle", %{"stopped_answering" => true} = worker) do
+    action =
+      with "" <> action when action != "" <- worker["last_action"],
+           true <- Ontic.Instances.may_write_here?(watch.peer) do
+        " Last action: #{String.slice(action, 0, 200)}."
+      else
+        _ -> ""
+      end
+
+    "Remote worker #{watch.ticket_ref} on #{watch.peer} stopped answering, so Ontic there stopped its turn.#{action} It is idle now. " <>
+      check(watch) <> " It names its branch and commit, and whether they are pushed."
   end
 
   defp notice_text(watch, state, worker) do

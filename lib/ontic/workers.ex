@@ -72,7 +72,7 @@ defmodule Ontic.Workers do
   alias Ontic.Projects.Project
   alias Ontic.Repos.Catalog
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Tools.{Render, Tokens}
   alias Ontic.Workers.{Admission, Commitment, Mail, Server, Team, Tickets, Worker}
@@ -2313,7 +2313,7 @@ defmodule Ontic.Workers do
       from w in Worker,
         join: s in Session,
         on: s.id == w.session_id,
-        join: t in Ontic.Sessions.Turn,
+        join: t in Turn,
         on: t.session_id == s.id and t.ended_at > ^since,
         where: w.notify_starter and s.status == :idle and is_nil(w.stopped_at),
         group_by: [w.ticket_ref, s.id],
@@ -2531,7 +2531,7 @@ defmodule Ontic.Workers do
 
   # copy: agent
   defp notice(worker, {:idle, id, seq}, target) do
-    {"Worker notice: #{subject(worker.ticket_ref)} finished its turn and is idle. " <>
+    {"Worker notice: #{subject(worker.ticket_ref)} #{turn_over(worker, id, "is idle")}. " <>
        work_words(worker) <> others(worker, target), idle_id(id, seq), id}
   end
 
@@ -2539,13 +2539,18 @@ defmodule Ontic.Workers do
   defp notice(worker, {:idle_held, id, seq, refs}, target) do
     label = if length(refs) == 1, do: "pending hold", else: "pending holds"
 
-    {"Worker notice: #{subject(worker.ticket_ref)} finished its turn and is idle, with #{length(refs)} #{label} (#{Enum.join(refs, ", ")}) waiting on #{Ontic.Identity.display_name()}. " <>
+    now =
+      "is idle, with #{length(refs)} #{label} (#{Enum.join(refs, ", ")}) waiting on #{Ontic.Identity.display_name()}"
+
+    {"Worker notice: #{subject(worker.ticket_ref)} #{turn_over(worker, id, now)}. " <>
        work_words(worker) <> others(worker, target), idle_id(id, seq), id}
   end
 
   # copy: agent
   defp notice(worker, {:idle_open, id, seq, open}, target) do
-    {"Worker notice: #{subject(worker.ticket_ref)} finished its turn and waits. Still open: #{Enum.join(open, ", ")}. " <>
+    now = "waits. Still open: #{Enum.join(open, ", ")}"
+
+    {"Worker notice: #{subject(worker.ticket_ref)} #{turn_over(worker, id, now)}. " <>
        work_words(worker) <> others(worker, target), idle_id(id, seq), id}
   end
 
@@ -2580,6 +2585,42 @@ defmodule Ontic.Workers do
   defp failed_stamp(_worker), do: Integer.to_string(System.os_time(:microsecond))
 
   defp idle_id(id, seq), do: "worker-#{id}-idle-#{seq}"
+
+  # copy: agent
+  defp turn_over(worker, id, now) do
+    if stopped_answering?(id) do
+      action =
+        case Server.last_actions([worker.ticket_ref])[worker.ticket_ref] do
+          nil -> ""
+          {verb, object} -> " Last action: #{String.slice("#{verb} #{object}", 0, 200)}."
+        end
+
+      "stopped answering, so Ontic stopped its turn.#{action} It #{now}"
+    else
+      "finished its turn and #{now}"
+    end
+  end
+
+  defp stopped_answering?(id), do: MapSet.member?(stopped_answering([id]), id)
+
+  # The sessions whose last turn Ontic stopped because the program sent nothing for too long.
+  defp stopped_answering([]), do: MapSet.new()
+
+  defp stopped_answering(ids) do
+    Repo.all(
+      from t in Turn,
+        as: :turn,
+        where: t.session_id in ^ids and t.stop_reason == "hung",
+        where:
+          not exists(
+            from later in Turn,
+              where: later.session_id == parent_as(:turn).session_id,
+              where: later.seq > parent_as(:turn).seq
+          ),
+        select: t.session_id
+    )
+    |> MapSet.new()
+  end
 
   # Share the last turn's delivery key even if the timeout races the notice.
   defp end_id(worker, id, reason) do
@@ -2757,8 +2798,8 @@ defmodule Ontic.Workers do
         {:failed, _message} -> {"did not start", nil}
         {:failed, _message, _stamp} -> {"did not start", nil}
         {:ended, id, _reason} -> {"ended", id}
-        {:idle, id} -> {"finished its turn", id}
-        {:idle, id, _seq} -> {"finished its turn", id}
+        {:idle, id} -> {idle_words(id), id}
+        {:idle, id, _seq} -> {idle_words(id), id}
       end
 
     Pending.undelivered(
@@ -2767,6 +2808,9 @@ defmodule Ontic.Workers do
       session_id
     )
   end
+
+  defp idle_words(id),
+    do: if(stopped_answering?(id), do: "stopped answering", else: "finished its turn")
 
   ## Stop and message
 
@@ -3930,6 +3974,7 @@ defmodule Ontic.Workers do
     session_ids = for {_w, s, _report?} <- entries, s, do: s.id
     live_session_ids = for {_w, s, _report?} <- entries, s && s.status != :ended, do: s.id
     running_ids = for {_w, s, _report?} <- entries, s && s.status == :running, do: s.id
+    idle_ids = for {_w, s, _report?} <- entries, s && s.status == :idle, do: s.id
 
     # Only a linked machine that started the worker asks for its last turn.
     linked_ids =
@@ -3940,7 +3985,7 @@ defmodule Ontic.Workers do
     project_ids = for w <- workers, w.project_id, uniq: true, do: w.project_id
     any_queued? = Enum.any?(workers, &(&1.status == :queued))
 
-    {holds, reports, agents, projects, queue, turns, last_turns} =
+    {holds, reports, agents, projects, queue, turns, last_turns, silent} =
       Repo.read_many([
         fn -> open_holds(live_session_ids) end,
         fn -> if mode == :all, do: open_reports(session_ids), else: MapSet.new() end,
@@ -3953,7 +3998,8 @@ defmodule Ontic.Workers do
         end,
         fn -> if any_queued?, do: queue_positions(), else: %{} end,
         fn -> turn_starts(running_ids) end,
-        fn -> last_turns(linked_ids) end
+        fn -> last_turns(linked_ids) end,
+        fn -> stopped_answering(idle_ids) end
       ])
 
     last = Server.last_actions(Enum.map(workers, & &1.ticket_ref))
@@ -3980,6 +4026,7 @@ defmodule Ontic.Workers do
         last: live_last(last[worker.ticket_ref], session),
         turn_start: session && turns[session.id],
         last_turn: session && last_turns[session.id],
+        stopped_answering?: session != nil and MapSet.member?(silent, session.id),
         now: now
       }
     end
@@ -3995,7 +4042,7 @@ defmodule Ontic.Workers do
 
   def turn_starts(session_ids) do
     Repo.all(
-      from t in Ontic.Sessions.Turn,
+      from t in Turn,
         where: t.session_id in ^session_ids and is_nil(t.ended_at),
         group_by: t.session_id,
         select: {t.session_id, max(t.started_at)}
@@ -4008,7 +4055,7 @@ defmodule Ontic.Workers do
 
   defp last_turns(session_ids) do
     Repo.all(
-      from t in Ontic.Sessions.Turn,
+      from t in Turn,
         where: t.session_id in ^session_ids and not is_nil(t.ended_at),
         group_by: t.session_id,
         select: {t.session_id, max(t.seq)}
@@ -4107,6 +4154,7 @@ defmodule Ontic.Workers do
       session_id: (s && s.id) || w.session_id,
       state: answer_state(view.state, s),
       turn: view.last_turn,
+      stopped_answering: view.stopped_answering?,
       end_reason: s && s.status == :ended && s.end_reason,
       harness: Harness.label((s && s.harness) || w.harness || version.harness),
       model: (s && s.model) || w.model || (version && version.model),
