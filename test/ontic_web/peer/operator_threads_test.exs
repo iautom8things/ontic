@@ -365,8 +365,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert read.(:personal) == %{refs.personal => "Garden plan: Daily"}
     assert map_size(read.(:all)) == 2
     assert read.(:none) == %{}
-    # Last, since a read it is in the middle of would take the test's connection along.
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   @tag spec: "ontic.web.shell.req.annotation_send"
@@ -602,7 +601,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
              422
 
     assert call("work-key", :post, url <> "/act/settle").status == 403
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   @tag spec: "ontic.web.threads.req.thread_section"
@@ -637,7 +636,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
              404
            ]
 
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   @tag spec: "ontic.web.threads.req.thread_acts"
@@ -744,7 +743,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     assert call("operator-key", :post, url <> "/act/side_close").status == 200
     assert %{"turns" => []} = await_sse("side", "closed")
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   @tag spec: "ontic.web.threads.req.linked_info"
@@ -827,7 +826,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     assert %{"project" => %{"name" => "Green"}} = await_sse("thread", "Green")
     assert Repo.reload!(thread).project_id == green.id
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   @tag spec: "ontic.web.threads.req.thread_acts"
@@ -872,7 +871,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert %{"retryable" => false, "next" => "Started again on" <> _} =
              await_sse("ended", "Started again")
 
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"
@@ -901,7 +900,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert await_sse("entries", "msg-")
     assert Runtime.lookup({:chat, agent.id}) != id
 
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   defp grant!(domains) do
@@ -928,7 +927,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     stream = open_stream("triage-pm")
     json = await_sse("usage", profile)
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
 
     runs = %{harness: harness, profile: profile}
 
@@ -1134,7 +1133,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
       assert say.("two", %{}).status == 200
       await_sse("status", "idle")
       assert eventually(fn -> visit.() != opened end)
-      Task.shutdown(stream, :brutal_kill)
+      FleetStreamAdapter.stop(stream)
       assert c.lead
     end
   end
