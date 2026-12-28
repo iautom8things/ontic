@@ -11,7 +11,7 @@ the rest by age and turns mcpd's refusals into states instead of failures.
 `Ontic.Mcpd.Poller` reads `GET /ontic/cards` every 5 seconds while mcpd answers, and each poll
 replaces what Ontic knew. The owner decides in Ontic, in mcpd's inbox or in the
 Slack DM. Ontic decides by hold ref with the digest of mcpd's own rendering,
-and a high-risk card also takes the typed short name. mcpd runs and audits
+and a production command also takes the typed short name. mcpd runs and audits
 legacy writes. Local mounts use durable delivery intents. Ask and tool holds that wait 2 minutes, or that start
 while no page is connected, get a `relay.ask` card, so mcpd and the Slack DM
 can answer them too.
@@ -28,8 +28,8 @@ Approve, so their Slack DM never repeats. Reading 2 decides which approvals
 confirm cited facts: Ontic's sign-off, or mcpd's inbox with the draft
 unchanged. A Slack DM approval, which never shows the facts, or an approval of
 edited text sends the message and leaves the facts unreviewed, and the receipt
-says so. Q2, answered yes in 07, keeps mcpd's typed short name on high-risk
-cards.
+says so. Q2, answered yes in 07, keeps mcpd's typed short name. Since
+2026-12-28 the owner types it only for a command on production.
 
 Stage M changes mcpd (~/dev/home/mcpd, its own epic, shipped with mcpd-ship).
 mcpd verifies Ontic's BEAM credential on MCP requests and shows `_meta.ontic` through the display-only `context` field,
@@ -50,7 +50,7 @@ sign-off objects on home and in threads belong to D2.
 id: ontic.outbox
 kind: integration
 status: draft
-summary: "outbox.draft screens the text and shows a finding or a failed screen on the sign-off object instead of refusing, writes a draft hold and a Sign-off pending item, and answers the agent at once without blocking the turn. Holds.Sender submits each legacy draft to mcpd as client ontic with _meta.ontic, keeps at most 4 live cards, queues the rest by age and maps mcpd refusals to states. The poller reads GET /ontic/cards every 5 seconds while mcpd answers, backs off when it cannot reach mcpd, and reconciles signed session launches when needed. Ontic decides by hold key with the digest of mcpd's own rendering, and a high-risk card takes the typed short name. At boot Ontic reconciles every live card with mcpd's outcome before anything else; it never resubmits on its own, only when they tap Approve on an expired or withdrawn card. An ask or tool hold unanswered for 2 minutes, or raised with no page connected, gets a relay.ask card. Approving in Ontic or in mcpd's inbox with the draft unchanged confirms the cited facts; a Slack DM approval or an edited draft sends and leaves them unreviewed, and the receipt says so. Local writes require a durable intent and a receipt."
+summary: "outbox.draft screens the text and shows a finding or a failed screen on the sign-off object instead of refusing, writes a draft hold and a Sign-off pending item, and answers the agent at once without blocking the turn. Holds.Sender submits each legacy draft to mcpd as client ontic with _meta.ontic, keeps at most 4 live cards, queues the rest by age and maps mcpd refusals to states. The poller reads GET /ontic/cards every 5 seconds while mcpd answers, backs off when it cannot reach mcpd, and reconciles signed session launches when needed. Ontic decides by hold key with the digest of mcpd's own rendering, and a production command takes the typed short name. At boot Ontic reconciles every live card with mcpd's outcome before anything else; it never resubmits on its own, only when they tap Approve on an expired or withdrawn card. An ask or tool hold unanswered for 2 minutes, or raised with no page connected, gets a relay.ask card. Approving in Ontic or in mcpd's inbox with the draft unchanged confirms the cited facts; a Slack DM approval or an edited draft sends and leaves them unreviewed, and the receipt says so. Local writes require a durable intent and a receipt."
 surface:
   - lib/ontic/mcpd/sync.ex
   - lib/ontic/mcpd/poller.ex
@@ -132,7 +132,7 @@ decisions:
   statement: "Deciding from Ontic sends `POST /ontic/cards/decide` with the hold ref for a card Ontic raised, or the card id for a card another client raised, plus the decision, their user session as actor, and the digest that came with the mcpd rendering (target, body, editor values) that the sign-off showed them. Ontic never computes a digest from its own payload. When mcpd refuses the digest, nothing is sent, the hold stays pending, and the next poll's rendering replaces the old one for a fresh tap."
 - id: ontic.outbox.high_risk_short_name
   priority: must
-  statement: "For a card mcpd marks high risk, Ontic sends no approve until they have typed the target's short name, and it passes the name to mcpd exactly as typed. When mcpd refuses the name, the card stays pending and Ontic reports the refusal. A normal-risk card approves with one decide request and no name."
+  statement: "mcpd wants the target's short name with every approve of a card it marks high risk. For a command on a production machine or database (`Ontic.Mcpd.Cards.typed_name/1`), Ontic sends no approve until they have typed it, and passes it to mcpd exactly as typed. For a draft, another client's card whose tool sends a message, reply, comment or mail, and a name nobody can type, one tap is enough: Ontic sends the short name of the rendering they saw, beside its digest. A merge, a deletion or a tool whose name does not tell is no message. The poller keeps that name on a draft's hold, so an expired draft takes one tap too. When mcpd refuses the name, the card stays pending and Ontic reports the refusal. A normal-risk card approves with one decide request and no name."
 - id: ontic.outbox.boot_reconcile_first
   priority: must
   statement: "At boot, before the Sender submits any card, before any decide request and before the poller's first broadcast, Ontic asks mcpd for the recorded outcome of every hold whose card_state is live and settles each one: a write mcpd ran makes the hold sent, with the final text and fact confirmation an approved result would give; a denial makes it denied; a card mcpd withdrew when Ontic's call ended leaves the hold pending with card_state withdrawn. While mcpd cannot answer, Ontic submits and decides no mcpd cards."

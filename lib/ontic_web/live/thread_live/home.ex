@@ -1594,15 +1594,14 @@ defmodule OnticWeb.ThreadLive.Home do
   defp tap("att_signoff", %{"hold" => ref} = params, socket) do
     row = Attention.row(socket.assigns.attention, params["row"] || "")
     card = (row && row.data[:card]) || Poller.card_for(ref)
-    name = socket.assigns.home_names[params["row"]]
 
-    case Attention.approve_draft(ref, actor(socket), card, name) do
-      {:ok, _decided} ->
+    case Attention.approve_draft(ref, actor(socket), card) do
+      {:ok, decided} ->
         socket
         |> poll()
         |> settled()
         |> redraw(ref)
-        |> put_flash(:info, "Approved.")
+        |> put_flash(:info, approved(decided))
 
       {:error, reason} ->
         socket |> redraw(ref) |> put_flash(:error, message(reason))
@@ -2244,7 +2243,7 @@ defmodule OnticWeb.ThreadLive.Home do
       true ->
         opts = [
           decision: decision,
-          confirm: socket.assigns.home_names[row.id],
+          confirm: Remote.confirm(row, socket.assigns.home_names[row.id]),
           digest: data.digest
         ]
 
@@ -2288,11 +2287,6 @@ defmodule OnticWeb.ThreadLive.Home do
         |> label(id, remote_text(decision, instance))
         |> put_flash(:info, remote_text(decision, instance))
 
-      {:error, :short_name} ->
-        socket
-        |> update(:home_names, &Map.put_new(&1, id, ""))
-        |> decision_state(id, "Type the target's short name first.")
-
       {:error, :offline} ->
         socket
         |> mark_down(instance)
@@ -2324,8 +2318,9 @@ defmodule OnticWeb.ThreadLive.Home do
       :no_mcpd ->
         "mcpd on #{instance} is not connected. This waits until it is back."
 
+      # Only an older Ontic asks where this page draws no field for it.
       :short_name ->
-        "Type the target's short name first."
+        "#{instance} wants the target's short name typed. Update Ontic there."
 
       # A machine on an older Ontic refuses a decision it does not know.
       {:refused, @older_refusal} ->
@@ -2481,6 +2476,11 @@ defmodule OnticWeb.ThreadLive.Home do
   defp change_text("confirm"), do: "Confirmed."
   defp change_text("override"), do: "Overridden. Your value is current again."
 
+  @doc "What Approve on a draft did: its card is decided, or mcpd has only just got it."
+  @spec approved(:decided | :submitted | Hold.t()) :: String.t()
+  def approved(:submitted), do: "mcpd has the draft now. Approve its card here."
+  def approved(_decided), do: "Approved."
+
   @doc "Why a tap on something that waits changed nothing, in words."
   @spec message(term()) :: String.t()
   def message({:refused, text}) when is_binary(text), do: text
@@ -2488,6 +2488,10 @@ defmodule OnticWeb.ThreadLive.Home do
   def message({:failing, text}), do: "mcpd did not answer: #{text}"
   def message(:unavailable), do: "The original delivery server is unavailable."
   def message(:short_name), do: "Type the target's short name first."
+
+  def message(:no_rendering),
+    do: "mcpd has not shown this draft yet. Try again in a moment."
+
   def message(:not_ready), do: "mcpd is not ready yet. Try again in a moment."
   def message({:decided, status}), do: "Already #{status}. Nothing changed."
   def message(:decided), do: "Already decided elsewhere. Nothing changed."

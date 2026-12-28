@@ -535,7 +535,7 @@ defmodule Ontic.Holds.SenderTest do
   @tag spec: "ontic.outbox.high_risk_short_name"
   @tag spec: "ontic.outbox.withdraw_ends_draft"
   @tag spec: "ontic.outbox.resubmit_only_on_tap"
-  test "expired high-risk cards require short name, concurrent taps submit once, and withdraw blocks approve",
+  test "an expired high-risk draft sends its name with one tap, concurrent taps submit once, and withdraw blocks approve",
        %{session: session} do
     digest = "sha256:" <> String.duplicate("cc33", 16)
 
@@ -545,32 +545,24 @@ defmodule Ontic.Holds.SenderTest do
       set!(high_risk,
         card_state: :expired,
         digest: digest,
-        payload: Map.put(high_risk.payload, "card_risk", "high")
+        payload:
+          Map.merge(high_risk.payload, %{
+            "card_risk" => "high",
+            "card_short_name" => "1764838800.000100)"
+          })
       )
 
     client = ScratchMcpd.stub!()
 
+    # One an older Ontic kept without its name has nothing to decide with yet.
+    assert Sender.rendering(%{high_risk | payload: %{"card_risk" => "high"}}) == nil
+
     assert Sender.approve(high_risk.ref, "ontic-session-1", client: client, ready?: true) ==
-             {:error, :short_name}
-
-    assert Sender.approve(high_risk.ref, "ontic-session-1",
-             client: client,
-             ready?: true,
-             confirm: " "
-           ) == {:error, :short_name}
-
-    assert flush() == []
-    assert Repo.get!(Hold, high_risk.id).card_state == :expired
-
-    assert Sender.approve(high_risk.ref, "ontic-session-1",
-             client: client,
-             ready?: true,
-             confirm: "annex-prod"
-           ) == {:ok, :decided}
+             {:ok, :decided}
 
     waiting(high_risk.ref)
     assert_received {:mcpd, :ontic, %{path: "/ontic/cards/decide", body: body}}
-    assert body["confirm"] == "annex-prod"
+    assert {body["digest"], body["confirm"]} == {digest, "1764838800.000100)"}
     flush()
 
     raced = session |> draft!("Concurrent.") |> set!(card_state: :expired, digest: digest)

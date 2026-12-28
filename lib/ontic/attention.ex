@@ -2773,8 +2773,8 @@ defmodule Ontic.Attention do
 
   @doc """
   Approve on an mcpd card no Ontic hold owns, as `actor` (their user
-  session). A high-risk card needs `confirm`, the short name they typed,
-  which goes to mcpd exactly as typed (ontic.attention.prod_card_short_name).
+  session). A production command needs `confirm`, the short name they typed
+  (ontic.attention.prod_card_short_name).
   """
   @spec approve_card(map(), String.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
   def approve_card(card, actor, confirm \\ nil),
@@ -2786,17 +2786,14 @@ defmodule Ontic.Attention do
 
   @doc """
   Approve on a draft's sign-off object: D1's decide by hold key, with the
-  rendering they saw and the short name they typed for a high-risk card.
-  Sending it confirms the cited facts that were unreviewed
+  rendering they saw. It takes one tap, whatever its risk. Sending it
+  confirms the cited facts that were unreviewed
   (ontic.attention.signoff_lists_facts).
   """
-  @spec approve_draft(String.t(), String.t(), map() | nil, String.t() | nil) ::
+  @spec approve_draft(String.t(), String.t(), map() | nil) ::
           {:ok, :decided | :submitted} | {:error, term()}
-  def approve_draft(ref, actor, card \\ nil, confirm \\ nil) do
-    opts = confirm_opt(confirm)
-    opts = if card, do: Keyword.put(opts, :card, card), else: opts
-    Sender.approve(ref, actor, opts)
-  end
+  def approve_draft(ref, actor, card \\ nil),
+    do: Sender.approve(ref, actor, if(card, do: [card: card], else: []))
 
   @doc "Deny on a draft's sign-off object."
   @spec deny_draft(String.t(), String.t()) :: {:ok, Hold.t()} | {:error, term()}
@@ -3122,16 +3119,14 @@ defmodule Ontic.Attention do
   ontic.attention.hold_state_lines): the cited facts with their review
   states, how many are unreviewed, the Approve label, the If you approve and
   If you deny lines, D1's notices (a possible secret, an unscreened draft),
-  whether the card is high risk and its short name, and the line on where
-  the hold stands. `card` is mcpd's rendering from the poll, if listed.
-  `agent` names the drafting agent.
+  and the line on where the hold stands. `card` is mcpd's rendering from the
+  poll, if listed. `agent` names the drafting agent.
   """
   @spec signoff(Hold.t(), map() | nil, String.t() | nil) :: map()
   def signoff(%Hold{kind: :draft} = hold, card \\ nil, agent \\ nil) do
     hold = Hold.current(hold)
     facts = facts(hold.cites)
     n = Enum.count(facts, &unreviewed?/1)
-    risk = (card && card["risk"]) || hold.payload["card_risk"]
     agent = agent || Draft.agent_name(hold)
     label = Map.get(@draft_labels, hold.payload["kind"], "message")
 
@@ -3141,8 +3136,6 @@ defmodule Ontic.Attention do
       facts: facts,
       unreviewed: n,
       pending?: hold.status == :pending,
-      high?: risk == "high",
-      short_name: card && card["short_name"],
       notices: Draft.notices(hold),
       approve: approve_label(n),
       if_approve: if_approve(label, hold.target, n),

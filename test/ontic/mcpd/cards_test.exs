@@ -1,7 +1,7 @@
 defmodule Ontic.Mcpd.CardsTest do
   # Deciding mcpd cards from Ontic against the decide goldens: by hold ref
   # for Ontic's cards, by card id for another client's, always with the
-  # digest of mcpd's rendering, and a high-risk approve only with the
+  # digest of mcpd's rendering, and a production command only with the
   # short name they typed.
   use ExUnit.Case, async: true
 
@@ -103,6 +103,48 @@ defmodule Ontic.Mcpd.CardsTest do
              )
 
     assert [%{"confirm" => "annex-prod", "card" => "ap_cccccccccccccccccccccccccc"}] = decides()
+  end
+
+  @tag spec: "ontic.outbox.high_risk_short_name"
+  test "a message and a name nobody can type take no typing, and mcpd gets the card's own name" do
+    opts = ScratchMcpd.stub!()
+
+    for change <- [
+          %{"client" => "ontic", "hold" => "h-1", "mount" => "sql-mcp"},
+          %{"mount" => "slack", "tool" => "slack_post_message", "short_name" => "case-triage"},
+          %{"mount" => "github", "tool" => "add_issue_comment"},
+          %{"short_name" => "1764838800.000100)"},
+          %{"short_name" => String.duplicate("a", 31)}
+        ] do
+      card = Map.merge(@prod, change)
+      name = card["short_name"]
+
+      assert Cards.typed_name(card) == nil
+      Cards.decide(card, :approve, "ontic-session-1", client: opts, ready?: true)
+      assert [%{"decision" => "approve", "confirm" => ^name}] = decides()
+    end
+
+    assert Cards.typed_name(Map.put(@prod, "short_name", "db-1.annex")) == "db-1.annex"
+  end
+
+  @tag spec: "ontic.outbox.high_risk_short_name"
+  test "a GitHub merge, a deletion or an unknown tool of a message mount still takes the typed name" do
+    opts = ScratchMcpd.stub!()
+
+    for {mount, tool} <- [
+          {"github", "merge_pull_request"},
+          {"jira", "jira_delete_comment"},
+          {"slack", "slack_run"},
+          {"slack", nil}
+        ] do
+      card = Map.merge(@prod, %{"mount" => mount, "tool" => tool})
+      assert Cards.typed_name(card) == "annex-prod"
+
+      assert Cards.decide(card, :approve, "ontic-session-1", client: opts, ready?: true) ==
+               {:error, :short_name}
+    end
+
+    assert decides() == []
   end
 
   @tag spec: "ontic.outbox.bearer_never_printed"

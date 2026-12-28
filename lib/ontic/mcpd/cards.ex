@@ -12,11 +12,50 @@ defmodule Ontic.Mcpd.Cards do
   computes a digest. When mcpd refuses it, nothing was decided; the next
   poll's rendering replaces the old one for a fresh tap.
 
-  A card mcpd marks high risk sends no approve until they have typed the
-  target's short name, and the name goes to mcpd exactly as typed. Before
-  boot reconcile has run, nothing is decided.
+  mcpd wants the target's short name with every approve of a card it marks high
+  risk. The owner types it for a command on a production machine or database, and
+  it goes to mcpd exactly as typed. Ontic sends the card's own name for a message
+  and for a name nobody can type, so those take one tap. Before boot reconcile
+  has run, nothing is decided.
   """
   alias Ontic.Mcpd.{Client, Poller}
+
+  # Where people read what is sent, and the tools there that send it: "slack_post_message",
+  # "jira_add_comment". A merge, a deletion or a setting is none of them.
+  @mounts ~w(slack jira github gmail mail)
+  @sends ~r/(\A|_)((add|create|post|send|write)_([a-z]+_)*(message|reply|comment|mail|email)|reply)\z/
+
+  @doc "Whether a card writes to production: mcpd marks it high risk, and it is no message."
+  @spec production?(map()) :: boolean()
+  def production?(%{"risk" => "high"} = card), do: not message?(card)
+  def production?(_card), do: false
+
+  @doc """
+  The short name the owner types before Approve, or nil when one tap is enough:
+  no command on production, or a name nobody can type.
+  """
+  @spec typed_name(map()) :: String.t() | nil
+  def typed_name(card) do
+    name = card["short_name"]
+
+    if production?(card) and is_binary(name) and name =~ ~r/\A[a-zA-Z0-9.-]{1,30}\z/,
+      do: name
+  end
+
+  @doc "The name an approve of `card` carries: the `typed` one where the owner types it, else the card's own."
+  @spec confirm(map(), String.t() | nil) :: String.t() | nil
+  def confirm(%{"risk" => "high"} = card, typed),
+    do: if(typed_name(card), do: typed, else: card["short_name"])
+
+  def confirm(_card, _typed), do: nil
+
+  # A draft's card carries its hold. Any other card is a message only when its tool says so.
+  defp message?(%{"client" => "ontic", "hold" => ref}) when is_binary(ref), do: true
+
+  defp message?(%{"mount" => mount, "tool" => tool}) when mount in @mounts and is_binary(tool),
+    do: tool =~ @sends
+
+  defp message?(_card), do: false
 
   @doc """
   Decides `card`, a rendering from `Ontic.Mcpd.Poller.cards/0`, as `actor`
@@ -37,7 +76,7 @@ defmodule Ontic.Mcpd.Cards do
       not is_binary(card["digest"]) ->
         {:error, :no_rendering}
 
-      decision == :approve and card["risk"] == "high" and blank?(opts[:confirm]) ->
+      decision == :approve and typed_name(card) != nil and blank?(opts[:confirm]) ->
         {:error, :short_name}
 
       not Keyword.get_lazy(opts, :ready?, &Poller.ready?/0) ->
@@ -58,15 +97,15 @@ defmodule Ontic.Mcpd.Cards do
         {nil, card} -> %{"card" => card["id"]}
       end
 
+    name = if decision == :approve, do: confirm(card, opts[:confirm])
+
     ref
     |> Map.merge(%{
       "decision" => if(decision == :approve, do: "approve", else: "reject"),
       "digest" => card["digest"],
       "actor" => actor
     })
-    |> then(fn body ->
-      if is_binary(opts[:confirm]), do: Map.put(body, "confirm", opts[:confirm]), else: body
-    end)
+    |> then(fn body -> if name, do: Map.put(body, "confirm", name), else: body end)
   end
 
   defp blank?(name), do: not is_binary(name) or String.trim(name) == ""

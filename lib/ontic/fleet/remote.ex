@@ -36,6 +36,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Answer, Peer, Starters, Store}
   alias Ontic.Holds.Hold
+  alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{LeadPin, Project, Repository}
   alias Ontic.Runtime.Gate.Normalize
@@ -638,7 +639,7 @@ defmodule Ontic.Fleet.Remote do
       facts: facts,
       unreviewed: Enum.count(facts, & &1.unreviewed?),
       pending?: true,
-      high?: view["high"] == true,
+      # Only a machine on an older release sends one and wants it back.
       short_name: string(view["short_name"]),
       notices: Enum.filter(List.wrap(view["notices"]), &is_binary/1),
       approve: string(view["approve"]) || "Approve",
@@ -1945,10 +1946,19 @@ defmodule Ontic.Fleet.Remote do
   end
 
   @doc """
+  The short name an approve of a peer's `row` carries: the `typed` one for a
+  production command, else the one the row came with, or nil for none.
+  """
+  @spec confirm(Row.t(), String.t() | nil) :: String.t() | nil
+  def confirm(%Row{kind: :draft, data: %{signoff: %{short_name: name}}}, _typed), do: name
+  def confirm(%Row{kind: :card, data: %{card: card}}, typed), do: Cards.confirm(card, typed)
+  def confirm(_row, _typed), do: nil
+
+  @doc """
   Sends the owner's `decision` on the row `remote_id` of `kind` to the peer
   `instance`: `POST /peer/v1/operator/approvals/:kind/:id` with a fresh
   idempotency key, within 5 seconds and never retried. `opts`: `:scope`,
-  `:note`, `:confirm` (the short name a high-risk card asks for),
+  `:note`, `:confirm` (`confirm/2`'s short name),
   `:digest` (of the detail the owner saw, which the peer checks),
   `:domain` (a board proposal's), `:answers` (a question's), `:choice` (a
   decision ask's), `:run_now` (a proposed command's) and `:until` (a snooze's).

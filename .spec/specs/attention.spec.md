@@ -178,7 +178,7 @@ decisions:
   statement: "A draft hold whose mcpd card expired reads \"The mcpd card expired. Approve here sends it.\" and keeps Approve enabled. A hold decided in Slack reads \"Decided in Slack at HH:MM\" with the decision's local time through Ontic.Stamp.at/2 (\"on Thu at 09:13\" for another day), shows no Approve or Deny button, and leaves the Waiting on you index."
 - id: ontic.attention.prod_card_short_name
   priority: must
-  statement: "A high-risk mcpd card (a prod target) has no action on its index row. Its object shows a short-name field and keeps Approve disabled until the typed text equals the card's target short name exactly, and the decide request carries the typed name. Deny on that card stays one tap."
+  statement: "A high-risk mcpd card has no action on its index row. The object of a command on a production machine or database shows a short-name field and keeps Approve disabled until the typed text equals the card's short name exactly, and the decide request carries the typed name. Everything else takes one tap: a draft an agent wrote, another client's card whose tool sends a message, reply, comment or mail through Slack, Jira, GitHub or mail, and a command whose short name is not 1 to 30 letters, digits, dashes and dots, whose object says that it writes to a production target. Home, the thread, the act dialog, a phone and a linked machine follow the same rule, and Deny is always one tap."
 - id: ontic.attention.thumbs_up_scope
   priority: must
   statement: "Thumbs up on an agent's report settles the report and confirms every unreviewed fact the report lists. Thumbs up on the backfill digest settles the digest and changes the review state of none of its facts."
@@ -646,6 +646,16 @@ decisions:
     - "the index row showed no action button"
     - "Approve stayed disabled while the field held 'cedar-pro'"
     - "the decide request carries 'cedar-prod'"
+- id: ontic.attention.scn.draft_one_tap
+  covers:
+    - ontic.attention.prod_card_short_name
+  given:
+    - "a draft Slack reply whose card mcpd marks high risk, with the short name '1764838800.000100)'"
+  when:
+    - "the owner taps Approve on it, while its card is live and again on one whose card expired"
+  then:
+    - "the object shows no short-name field"
+    - "each tap sends one decide request with the card's digest and that short name"
 - id: ontic.attention.scn.prod_card_deny
   covers:
     - ontic.attention.prod_card_short_name

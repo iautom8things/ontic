@@ -11,7 +11,7 @@ defmodule OnticWeb.Peer.OperatorController do
   body carries `idempotency_key`, `decision`, and as the decision needs
   them `answers` (a question's), `choice` (one of a decision ask's options),
   `run_now` (a proposed command's), `scope` (`once` or `session`), `note`, `confirm` (the short name a
-  high-risk mcpd card asks for), `digest`, `card` and `domain` (a board
+  production command asks for), `digest`, `card` and `domain` (a board
   proposal's).
 
   Every decision but Deny carries the `digest` of the detail the owner saw
@@ -99,7 +99,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.Hold
-  alias Ontic.Mcpd.Poller
+  alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
   alias Ontic.PrWatcher
   alias Ontic.PrWatcher.Watch, as: PrWatch
@@ -1529,9 +1529,11 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  # A high-risk card takes the short name before anything goes to mcpd.
-  defp named(%Row{kind: :card, data: %{card: %{"risk" => "high"}}}, "approve", params) do
-    if is_binary(params["confirm"]) and String.trim(params["confirm"]) != "",
+  # A production command takes the short name before anything goes to mcpd.
+  defp named(%Row{kind: :card, data: %{card: card}}, "approve", params) do
+    name = params["confirm"]
+
+    if Cards.typed_name(card) == nil or (is_binary(name) and String.trim(name) != ""),
       do: :ok,
       else: {:error, :short_name}
   end
@@ -1575,9 +1577,7 @@ defmodule OnticWeb.Peer.OperatorController do
         "if_approve" => view.if_approve,
         "if_deny" => view.if_deny,
         "notices" => view.notices,
-        "line" => view.line,
-        "high" => view.high?,
-        "short_name" => view.short_name
+        "line" => view.line
       }
     }
   end
@@ -1790,10 +1790,10 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  defp run(%Row{kind: :draft, data: %{hold: hold, card: card}}, decision, _actor, peer, params) do
+  defp run(%Row{kind: :draft, data: %{hold: hold, card: card}}, decision, _actor, peer, _params) do
     case decision do
       "deny" -> Attention.deny_draft(hold.ref, mcpd_actor(peer))
-      "approve" -> Attention.approve_draft(hold.ref, mcpd_actor(peer), card, params["confirm"])
+      "approve" -> Attention.approve_draft(hold.ref, mcpd_actor(peer), card)
     end
   end
 

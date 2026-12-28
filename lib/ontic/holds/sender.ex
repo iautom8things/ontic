@@ -37,8 +37,8 @@ defmodule Ontic.Holds.Sender do
     * `approve/3` and `deny/4` are the owner's taps on a draft's sign-off object
       (D2): a live card is decided by hold ref with the digest of the
       rendering they saw; an expired, withdrawn or queued draft gets one fresh
-      card, decided at once. A high-risk rendering sends nothing, not even
-      the fresh card, until they have typed the short name.
+      card, decided at once. The short name of a high-risk rendering goes
+      along by itself, so a draft takes one tap.
 
   The profile `ontic-work` rides only on holds of work-domain projects.
   """
@@ -561,12 +561,10 @@ defmodule Ontic.Holds.Sender do
   @doc """
   The owner's Approve on a draft's sign-off object. `actor` is their user
   session as mcpd records it. Options: `:card`, the rendering they saw (the
-  poll's, or for an expired card the digest and risk kept on the hold), and
-  `:confirm`, the short name they typed for a high-risk card.
+  poll's, or for an expired card what `rendering/1` kept).
 
-  A high-risk rendering with no name answers `{:error, :short_name}` and
-  sends nothing. A live card is decided by hold ref with the rendering's
-  digest; the hold reads sent only when mcpd's result says the write ran.
+  A high-risk rendering's short name goes to mcpd with the tap. A live card
+  is decided by hold ref with the rendering's digest; the hold reads sent only when mcpd's result says the write ran.
   A draft whose card expired, was withdrawn or never went out gets one
   fresh card, decided at once with that digest; with no digest to send,
   the card goes out and waits for their tap on it. The fresh card is claimed
@@ -579,18 +577,11 @@ defmodule Ontic.Holds.Sender do
   def approve(ref, actor, opts \\ []) do
     with {:ok, %{backend: "mcpd"} = hold} <- pending_draft(ref),
          true <- ready?(opts) || {:error, :not_ready} do
-      card = Keyword.get_lazy(opts, :card, fn -> Poller.card_for(ref) || stored(hold) end)
+      card = Keyword.get_lazy(opts, :card, fn -> Poller.card_for(ref) || rendering(hold) end)
 
-      cond do
-        unnamed?(card, opts[:confirm]) ->
-          {:error, :short_name}
-
-        hold.card_state == :live ->
-          decided(Cards.decide(card || %{}, :approve, actor, Keyword.put(opts, :hold, ref)))
-
-        true ->
-          resubmit(hold, card, actor, opts)
-      end
+      if hold.card_state == :live,
+        do: decided(Cards.decide(card || %{}, :approve, actor, Keyword.put(opts, :hold, ref))),
+        else: resubmit(hold, card, actor, opts)
     else
       {:ok, hold} -> Ontic.Holds.Delivery.approve(hold, ledger_actor(actor))
       error -> error
@@ -600,19 +591,27 @@ defmodule Ontic.Holds.Sender do
   defp ledger_actor("ontic-peer-" <> peer), do: {:owner, "peer:" <> peer}
   defp ledger_actor(_session), do: :owner
 
-  defp stored(%Hold{digest: nil}), do: nil
+  @doc """
+  mcpd's last rendering of a draft's card, as the poller kept it on the hold, or
+  nil when there is none to decide with. An older Ontic kept no short name, and
+  mcpd refuses a high-risk approve without one.
+  """
+  @spec rendering(Hold.t()) :: map() | nil
+  def rendering(%Hold{digest: nil}), do: nil
 
-  defp stored(hold) do
+  def rendering(%Hold{payload: %{"card_risk" => "high"} = payload})
+      when not is_map_key(payload, "card_short_name"),
+      do: nil
+
+  def rendering(hold) do
     %{
       "hold" => hold.ref,
       "client" => "ontic",
       "digest" => hold.digest,
-      "risk" => hold.payload["card_risk"]
+      "risk" => hold.payload["card_risk"],
+      "short_name" => hold.payload["card_short_name"]
     }
   end
-
-  defp unnamed?(%{"risk" => "high"}, name), do: not is_binary(name) or String.trim(name) == ""
-  defp unnamed?(_card, _name), do: false
 
   defp resubmit(hold, card, actor, opts) do
     with {:ok, hold} <- take_for_tap(hold) do
