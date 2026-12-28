@@ -157,6 +157,7 @@ defmodule Ontic.Evals.Rounds do
       end_running(id)
       Experiments.tell(id, {:status, told})
       Experiments.known_over(id)
+      Ontic.Evals.Sweeps.settle(id)
     end
 
     :ok

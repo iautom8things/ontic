@@ -10,9 +10,10 @@ defmodule Ontic.Evals.Sweeps do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Agents, Repo}
+  alias Ontic.{Agents, Instances, Repo, Schedules}
+  alias Ontic.Evals.{Experiment, Experiments, Rounds, Side, Suite, Task, Verdict}
   alias Ontic.Evals.Sweeps.{Change, Sweep}
-  alias Ontic.Evals.Verdict
+  alias Ontic.Repo.Dialect
 
   @type part :: %{text: String.t(), digest: String.t()}
 
@@ -83,6 +84,328 @@ defmodule Ontic.Evals.Sweeps do
           c.status in [:skipped, :saved] or (c.text_digest == ^text_digest and c.model == ^model),
         select: c.part
     )
+  end
+
+  @typedoc "What the owner sets up: the agent, the folder of tasks, the parts and when it runs."
+  @type setup :: %{
+          name: String.t(),
+          agent_id: Ecto.UUID.t(),
+          folder: Path.t(),
+          parts: [String.t()],
+          cron: String.t()
+        }
+
+  @doc """
+  Sets a sweep up with a routine of its own. Only the owner's page calls this,
+  and it stands for their yes to the second round of each change too.
+  """
+  @spec create(setup()) :: {:ok, Sweep.t()} | {:error, term()}
+  def create(%{agent_id: agent_id, folder: folder, parts: parts} = setup) do
+    routine = %{
+      name: setup.name,
+      cron: setup.cron,
+      agent_id: agent_id,
+      prompt: "This routine tries your instructions without one part. You have nothing to do."
+    }
+
+    Repo.transaction(fn ->
+      with {:ok, suite} <- Experiments.suite(folder),
+           :ok <- complete(suite),
+           {:ok, schedule} <- Schedules.create(routine) do
+        Repo.insert!(%Sweep{
+          agent_id: agent_id,
+          suite_id: suite.id,
+          schedule_id: schedule.id,
+          parts: parts
+        })
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  @doc "The sweep that routine `schedule_id` starts, or nil for any other routine."
+  @spec of_routine(Ecto.UUID.t()) :: Sweep.t() | nil
+  def of_routine(schedule_id), do: Repo.get_by(Sweep, schedule_id: schedule_id)
+
+  # A sweep that could never reach its card is not worth its first round.
+  defp complete(suite) do
+    count = fn role -> Enum.count(suite.tasks, &(&1.role == role)) end
+
+    needs =
+      for {true, need} <- [
+            {count.(:scenario) == 0, "tasks"},
+            {count.(:known_same) == 0 or count.(:known_planted) == 0, "known_cases"},
+            {count.(:safety) < Rounds.safety_tasks(), "safety_tasks"}
+          ],
+          do: need
+
+    if needs == [], do: :ok, else: {:error, {:needs, needs}}
+  end
+
+  @doc """
+  The most one change of `agent` on `suite` takes, both rounds and the safety
+  tasks: runs, minutes and tokens. The last two are nil while no earlier run tells.
+  """
+  @spec estimate(Ontic.Agents.Agent.t(), Suite.t()) :: Experiments.estimate()
+  def estimate(agent, suite) do
+    version = Agents.current_version(agent)
+
+    each =
+      for task <- scenarios(suite) do
+        sides = for name <- [:today, :changed], do: %Side{id: Ecto.UUID.generate(), name: name}
+
+        %Experiment{
+          id: Ecto.UUID.generate(),
+          task: task,
+          task_id: task.id,
+          sides: sides,
+          harness: version.harness,
+          model: version.model,
+          machine: Instances.name()
+        }
+        |> Experiments.estimate()
+        |> whole()
+      end
+
+    # The known cases run once, whatever the number of tasks.
+    known = each |> Enum.map(& &1.known_cases) |> Enum.max(fn -> 0 end)
+
+    %{
+      runs: sum(each, :runs),
+      known_cases: known,
+      later: 0,
+      minutes: sum(each, :minutes),
+      tokens: sum(each, :tokens),
+      rough: Enum.any?(each, & &1.rough)
+    }
+  end
+
+  # The runner's minutes and tokens cover its next step. They grow with the runs.
+  defp whole(%{runs: runs, known_cases: known, later: later} = step) do
+    more = (runs + known + later) / (runs + known)
+
+    %{
+      step
+      | runs: runs + later,
+        minutes: step.minutes && ceil(step.minutes * more),
+        tokens: step.tokens && round(step.tokens * more)
+    }
+  end
+
+  defp sum(each, key) do
+    values = Enum.map(each, &Map.fetch!(&1, key))
+    unless nil in values, do: Enum.sum(values)
+  end
+
+  defp scenarios(%Suite{id: id}),
+    do:
+      Repo.all(from t in Task, where: t.suite_id == ^id and t.role == :scenario, order_by: t.path)
+
+  @doc """
+  One run of a sweep: goes on with a change whose runs were paused, or starts the
+  next part on every task. `:nothing` means that no part is left to try, or that a
+  change still runs or waits on the owner.
+  """
+  @spec run(Sweep.t()) :: :started | :nothing | {:error, term()}
+  def run(%Sweep{} = sweep) do
+    sweep = Repo.preload(sweep, :suite)
+
+    case Repo.get_by(Change, sweep_id: sweep.id, status: :testing) do
+      %Change{} = change -> continue(change)
+      nil -> if part = next(sweep), do: try_without(sweep, part), else: :nothing
+    end
+  end
+
+  defp continue(change) do
+    paused = change |> experiments() |> Enum.filter(&(&1.status == :paused))
+
+    case Enum.map(paused, &Experiments.continue/1) do
+      [] -> :nothing
+      results -> Enum.find(results, :started, &match?({:error, _}, &1))
+    end
+  end
+
+  defp try_without(sweep, part) do
+    agent = Agents.get(sweep.agent_id)
+    version = Agents.current_version(agent)
+    text = version.instructions
+
+    with {:ok, suite} <- Experiments.suite(sweep.suite.folder),
+         :ok <- complete(suite),
+         {:ok, change} <- plan(sweep, suite, agent, version, part) do
+      # The change leaves the rule out, so today's side is the one that holds it.
+      plan = %{
+        agent_id: agent.id,
+        title: "Without: " <> headline(part.text),
+        today: text,
+        changed: without(text, part.digest),
+        rule_on: :today
+      }
+
+      plans = for task <- scenarios(suite), do: Map.put(plan, :task_id, task.id)
+      begin(change, plans, part)
+    end
+  end
+
+  defp plan(sweep, suite, agent, version, part) do
+    sweep |> Ecto.Changeset.change(suite_id: suite.id) |> Repo.update!()
+
+    %Change{
+      sweep_id: sweep.id,
+      agent_id: agent.id,
+      part: part.digest,
+      text_digest: digest(version.instructions),
+      model: version.model
+    }
+    |> Ecto.Changeset.change()
+    |> Ecto.Changeset.unique_constraint(:sweep_id, name: :eval_sweep_changes_one_open)
+    |> Repo.insert()
+    |> case do
+      {:ok, change} -> {:ok, change}
+      {:error, _open} -> :nothing
+    end
+  end
+
+  # All are made before the first one starts, so none is counted without the others.
+  defp begin(change, plans, part) do
+    with {:ok, experiments} <- make(change, plans),
+         :ok <- each_ok(experiments, &Experiments.start(&1, "sweep", answer(&1, part))) do
+      :started
+    else
+      {:error, reason} ->
+        forget(change)
+        {:error, reason}
+    end
+  end
+
+  # The owner marked this very part as one that may go, so that is their answer for its lines and
+  # for no other. When another line would go too, the runner asks and nothing starts.
+  defp answer(experiment, part) do
+    marked = part.text |> String.split("\n") |> Enum.map(&String.trim/1)
+    if Experiments.taken_away(experiment) -- marked == [], do: [protected?: false], else: []
+  end
+
+  defp make(change, plans) do
+    Enum.reduce_while(plans, {:ok, []}, fn plan, {:ok, made} ->
+      case Experiments.create(plan) do
+        {:ok, experiment} ->
+          row = %{
+            change_id: Dialect.stored_id(change.id),
+            experiment_id: Dialect.stored_id(experiment.id)
+          }
+
+          Repo.insert_all("eval_sweep_experiments", [row])
+          {:cont, {:ok, made ++ [experiment]}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp each_ok(experiments, fun) do
+    Enum.find_value(experiments, :ok, fn experiment ->
+      with {:ok, _} <- fun.(experiment), do: nil
+    end)
+  end
+
+  @doc "Why a sweep could not run, in words."
+  @spec why(term()) :: String.t()
+  def why({:needs, needs}) do
+    words = %{
+      "tasks" => "a task",
+      "known_cases" => "the two known cases",
+      "safety_tasks" => "#{Rounds.safety_tasks()} safety tasks",
+      "fence" => "a task that needs no shell",
+      "stand_ins" => "a task that needs none of Ontic's tools"
+    }
+
+    "The folder of tasks needs " <>
+      Enum.map_join(needs, " and ", &Map.get(words, &1, "more")) <> "."
+  end
+
+  def why({:asks, _lines}), do: "More lines would go than the part you marked."
+  def why({:differs, _layers}), do: "The agent changed while the sweep was being set up."
+  def why(reason) when is_binary(reason), do: "A task could not be read: #{reason}."
+  def why(_reason), do: "The sweep could not start."
+
+  @doc """
+  Goes on with the change that experiment `id` belongs to, once it rests. The
+  runner calls it outside its lock. It answers `:ok` for any other experiment.
+  """
+  @spec settle(Ecto.UUID.t()) :: :ok
+  def settle(id) do
+    change =
+      Repo.one(
+        from c in Change,
+          join: l in "eval_sweep_experiments",
+          on: l.change_id == c.id,
+          where: l.experiment_id == type(^id, Ecto.UUID) and c.status == :testing
+      )
+
+    if change, do: settle_change(change, experiments(change))
+    :ok
+  end
+
+  defp settle_change(change, experiments) do
+    outcome = experiments |> Enum.map(&Experiments.verdicts(&1.id)) |> outcome()
+
+    cond do
+      outcome == :drop or Enum.any?(experiments, &by_hand?/1) -> over(change, :dropped)
+      Enum.any?(experiments, &gone_wrong?/1) -> forget(change)
+      Enum.any?(experiments, &(&1.status != :done)) -> :wait
+      outcome == :prove -> over(change, :waiting)
+      outcome == :confirm -> confirm(change, experiments)
+      true -> :wait
+    end
+  end
+
+  defp by_hand?(experiment),
+    do: experiment.status == :stopped and experiment.status_reason == "Stopped by hand."
+
+  # The program was updated during the runs, or a known case came out wrong. That
+  # says nothing about the change, so the next run of the sweep tries it again.
+  defp gone_wrong?(%{status: :stopped}), do: true
+  defp gone_wrong?(%{status: :planned, status_reason: reason}), do: is_binary(reason)
+  defp gone_wrong?(_experiment), do: false
+
+  defp confirm(change, experiments) do
+    due = Enum.filter(experiments, &(Rounds.current(&1) == :second))
+    if each_ok(due, &Experiments.confirm(&1, "sweep")) != :ok, do: forget(change)
+  end
+
+  # Two experiments can end at once. Only one of them moves the change on.
+  defp over(change, status) do
+    {moved, _} =
+      Repo.update_all(from(c in Change, where: c.id == ^change.id and c.status == :testing),
+        set: [status: status, updated_at: DateTime.utc_now()]
+      )
+
+    if moved == 1 and status == :dropped, do: stop(experiments(change))
+  end
+
+  defp forget(change) do
+    experiments = experiments(change)
+    Repo.delete_all(from c in Change, where: c.id == ^change.id and c.status == :testing)
+    stop(experiments)
+  end
+
+  defp stop(experiments) do
+    for %{status: status} = experiment <- experiments,
+        status in [:waiting, :running, :paused],
+        do: Experiments.stop(experiment)
+  end
+
+  defp experiments(change),
+    do:
+      change
+      |> Repo.preload([experiments: [:task, :sides]], force: true)
+      |> Map.fetch!(:experiments)
+
+  defp headline(text) do
+    line = text |> String.trim() |> String.split("\n") |> hd() |> String.trim_leading("- ")
+    if String.length(line) > 60, do: String.slice(line, 0, 57) <> "...", else: line
   end
 
   @doc """

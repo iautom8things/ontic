@@ -39,6 +39,7 @@ defmodule Ontic.Jobs.ScheduleTick do
   require Logger
 
   alias Ontic.{Repo, Schedules, Watches}
+  alias Ontic.Evals.Sweeps
   alias Ontic.Ops.Quiet
   alias Ontic.Schedules.{Reconcile, Run, Schedule, Target}
   alias Ontic.Watches.Deliver
@@ -252,7 +253,27 @@ defmodule Ontic.Jobs.ScheduleTick do
     end
   end
 
+  # A sweep's routine starts its next change and wakes no agent.
   defp deliver(%Schedule{} = schedule, %Run{} = run, now, final?) do
+    case Sweeps.of_routine(schedule.id) do
+      nil -> prompt(schedule, run, now, final?)
+      sweep -> sweep(sweep, run, now)
+    end
+  end
+
+  defp sweep(sweep, run, now) do
+    {status, error} =
+      case Sweeps.run(sweep) do
+        :started -> {:sent, nil}
+        :nothing -> {:skipped, "Nothing new to try."}
+        {:error, reason} -> {:failed, Sweeps.why(reason)}
+      end
+
+    update_run(run, status: status, error: error, finished_at: now)
+    status
+  end
+
+  defp prompt(schedule, run, now, final?) do
     from = %{via: "schedules", name: schedule.name, trigger: run.trigger}
 
     result =
