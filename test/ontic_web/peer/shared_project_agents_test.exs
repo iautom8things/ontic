@@ -199,6 +199,22 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     assert {rows[plan.id], rows[worker.ticket_ref]} == {"waiting", "waiting"}
   end
 
+  test "workers.status says waiting only for a question that this link may see", c do
+    worker = worker!(c.opened, "Trim the hedge", :waiting)
+
+    state = fn ->
+      answer = call(:get, "/workers/status", %{"ticket_ref" => worker.ticket_ref})
+      [%{"state" => state}] = json_response(answer, 200)["workers"]
+      state
+    end
+
+    ask!(c.pm.id, worker.session_id, c.closed)
+    assert state.() == "running"
+
+    ask!(c.pm.id, worker.session_id, c.opened)
+    assert state.() == "waiting on you"
+  end
+
   @tag leak: 17
   test "workers.status says of an opened worker what it does and how it stands", c do
     ref = worker!(c.opened, "Trim the hedge", :running).ticket_ref

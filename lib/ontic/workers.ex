@@ -3347,7 +3347,8 @@ defmodule Ontic.Workers do
   @doc """
   The workers that a machine whose link serves `only` sees of the other domain, since the
   owner opened their projects to it: newest first, or `ticket_ref`'s alone. Each says what it
-  works on and its state, and nothing of how it runs.
+  works on and its state, and nothing of how it runs. One that waits only for what that link may
+  not see does not read as waiting (`OnticWeb.Peer.Scope.unseen/1`).
   """
   @spec opened(String.t() | nil, :work | :personal | nil, DateTime.t()) :: [map()]
   def opened(ticket_ref, only, now) do
@@ -3365,12 +3366,20 @@ defmodule Ontic.Workers do
       )
 
     open = Shared.open(shared, :worker, Enum.map(workers, & &1.ticket_ref))
+    unseen = if Enum.empty?(open), do: open, else: OnticWeb.Peer.Scope.unseen(only)
 
     workers
     |> Enum.filter(&(&1.ticket_ref in open))
     |> views(now)
+    |> Enum.map(&if({:worker, &1.id} in unseen, do: unasked(&1), else: &1))
     |> Enum.map(&(&1 |> answer() |> Map.take([:ticket, :title, :project, :state])))
   end
+
+  # A worker as it stands without what waits for the owner.
+  defp unasked(%{session: %Session{status: :waiting} = session} = view),
+    do: unasked(%{view | session: %{session | status: :running}})
+
+  defp unasked(view), do: %{view | state: state(view.worker, view.session, [])}
 
   # One worker's answer says what of it another machine can get (ontic.workers.pushed_work).
   defp with_work([%{worktree: path} = answer], ref) when is_binary(ref) do
