@@ -51,6 +51,7 @@ defmodule Ontic.Ops.Cmd do
   Run a command without input under an absolute monotonic millisecond deadline.
   A late erlexec reply can only start a waiting shell. It needs a signal from
   the live owner before it can exec the command, and dies with that owner.
+  Tests put another program in the place of that shell with :shell.
   """
   def run_guarded(executable, args, deadline, opts) do
     # Reserve part of the absolute budget to reap descendants after exit.
@@ -59,7 +60,8 @@ defmodule Ontic.Ops.Cmd do
     isolated(executable, fn caller ->
       Process.flag(:trap_exit, true)
       gate = ~S(printf . && IFS= read -r line && [ "$line" = start ] && exec "$@" </dev/null)
-      command = ["/bin/sh", "-c", gate, "guard", executable | args]
+      shell = Keyword.get(opts, :shell, "/bin/sh")
+      command = [shell, "-c", gate, "guard", executable | args]
 
       options =
         [{:group, 0}, :kill_group, {:kill_timeout, 1}, :stdin, :stdout, :stderr] ++
@@ -84,7 +86,9 @@ defmodule Ontic.Ops.Cmd do
             reply
 
           {:ok, {@setpgid_eperm <> "\n", 1}} when retry? ->
-            guarded(command, options, caller, run_until, deadline, false)
+            if caller_down?(caller),
+              do: {:error, :caller_down},
+              else: guarded(command, options, caller, run_until, deadline, false)
 
           other ->
             other
@@ -97,16 +101,23 @@ defmodule Ontic.Ops.Cmd do
   end
 
   defp start_guarded(pid, os_pid, caller, deadline) do
-    receive do
-      {:DOWN, ^caller, :process, _, _} -> {:error, :caller_down}
-    after
-      0 ->
-        # Keep the deadline active even if the erlexec server stops responding.
-        spawn(fn ->
-          if remaining(deadline) > 0, do: safely(fn -> :exec.send(pid, "start\n") end)
-        end)
+    if caller_down?(caller) do
+      {:error, :caller_down}
+    else
+      # Keep the deadline active even if the erlexec server stops responding.
+      spawn(fn ->
+        if remaining(deadline) > 0, do: safely(fn -> :exec.send(pid, "start\n") end)
+      end)
 
-        {:started, group_output(pid, os_pid, caller, deadline, false, {[], []})}
+      {:started, group_output(pid, os_pid, caller, deadline, false, {[], []})}
+    end
+  end
+
+  defp caller_down?(caller) do
+    receive do
+      {:DOWN, ^caller, :process, _, _} -> true
+    after
+      0 -> false
     end
   end
 
