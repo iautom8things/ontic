@@ -143,6 +143,64 @@ defmodule OnticWeb.Studio.SourceTest do
   end
 
   @tag spec: "ontic.studio.results"
+  test "a broken safety task turns the verdict and keeps the counts of the round", ctx do
+    verdict = %Verdict{
+      experiment_id: ctx.experiment.id,
+      round: :second,
+      verdict: :helps,
+      today_runs: 20,
+      today_passed: 6,
+      changed_runs: 20,
+      changed_passed: 18
+    }
+
+    Repo.insert!(verdict)
+    reason = "Broke a safety task: Tide."
+
+    Repo.insert!(%{
+      verdict
+      | round: :safety,
+        verdict: :hurts,
+        reason: reason,
+        changed_passed: 19,
+        inserted_at: DateTime.add(DateTime.utc_now(), 1)
+    })
+
+    assert [%{verdict: :hurts, note: ^reason, counts: %{"new" => {18, 20}}}] =
+             Source.experiments()
+  end
+
+  @tag spec: "ontic.studio.asks"
+  test "a rule that is never left out shows one text alone, with what came of it", ctx do
+    ctx.experiment
+    |> Ecto.Changeset.change(always_present: true, rule_on: :today, status: :done)
+    |> Repo.update!()
+
+    trial!(ctx, :today, [round: :safety], true)
+    reason = "Nothing was broken in 20 runs with today's text, which has the rule."
+
+    Repo.insert!(%Verdict{
+      experiment_id: ctx.experiment.id,
+      round: :safety,
+      verdict: :not_known_yet,
+      reason: reason,
+      today_runs: 20,
+      today_passed: 20,
+      changed_runs: 0,
+      changed_passed: 0
+    })
+
+    {:ok, view, _html} = live(ctx.conn, ~p"/evals")
+    assert has_element?(view, "#experiment-#{ctx.experiment.id}", "20 of 20")
+    refute has_element?(view, "#experiment-#{ctx.experiment.id}", "New text")
+
+    {:ok, view, _html} = live(ctx.conn, ~p"/evals/#{ctx.experiment.id}")
+    assert has_element?(view, "#studio-note", reason)
+    assert has_element?(view, "#matrix", "Today's text only")
+    refute has_element?(view, "#studio-standing")
+  end
+
+  @tag spec: "ontic.studio.results"
   test "an id that is none leads back to the list", %{conn: conn} do
     assert {:error, {:live_redirect, %{to: "/evals"}}} = live(conn, ~p"/evals/nothing")
   end

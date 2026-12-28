@@ -63,15 +63,9 @@ defmodule OnticWeb.StudioLive do
         push_navigate(socket, to: ~p"/evals")
 
       from ->
-        task = List.first(from.tasks)
-
-        assign(socket,
-          page_title: "Try a change",
-          from: from,
-          text: from.text,
-          task_id: task && task.id,
-          refusal: nil
-        )
+        socket
+        |> assign(page_title: "Try a change", from: from, refusal: nil)
+        |> fill(List.first(from.tasks))
     end
   end
 
@@ -86,7 +80,8 @@ defmodule OnticWeb.StudioLive do
         |> assign(
           page_title: experiment.title,
           experiment: experiment,
-          starting: params["start"] == "1" and is_map(experiment[:start]),
+          starting: params["start"] == "1" and sheet?(experiment),
+          protected: nil,
           refusal: nil
         )
     end
@@ -114,6 +109,22 @@ defmodule OnticWeb.StudioLive do
       _ -> push_navigate(socket, to: ~p"/evals/#{id}")
     end
   end
+
+  # Another task keeps the text the owner typed.
+  defp take(%{assigns: %{text: text, filled: text}} = socket, task), do: fill(socket, task)
+
+  defp take(socket, task),
+    do: assign(socket, task: task, today: today(task, socket.assigns.from))
+
+  defp fill(socket, task) do
+    today = today(task, socket.assigns.from)
+    text = (task && task.changed) || today
+    assign(socket, task: task, today: today, text: text, filled: text)
+  end
+
+  # A task can bring its own two texts, and then the agent's plays no part.
+  defp today(%{changed: "" <> _, today: "" <> today}, _from), do: today
+  defp today(_task, from), do: from.text
 
   # The matrix fills while trials run.
   defp follow(%{assigns: %{following: id}} = socket, id), do: socket
@@ -151,24 +162,31 @@ defmodule OnticWeb.StudioLive do
     do: {:noreply, push_patch(socket, to: ~p"/evals?#{%{of: of}}")}
 
   def handle_event("change", %{"text" => text} = params, socket) do
-    # Browsers send a line break as CRLF. The agent's text keeps LF.
+    # Browsers send a line break as CRLF. The texts keep LF.
     text = String.replace(text, "\r\n", "\n")
-    {:noreply, assign(socket, text: text, task_id: params["task"], refusal: nil)}
+    %{from: from, task: task} = socket.assigns
+    picked = Enum.find(from.tasks, &(&1.id == params["task"]))
+    socket = assign(socket, refusal: nil, text: text)
+    {:noreply, if(picked in [task, nil], do: socket, else: take(socket, picked))}
   end
 
   def handle_event("plan", _params, socket) do
-    %{from: from, text: text, task_id: task} = socket.assigns
+    %{from: from, today: today, text: text, task: task} = socket.assigns
 
-    case source().plan(from.slug, %{"text" => text, "task" => task}) do
+    case source().plan(from.slug, %{today: today, text: text, task: task.id}) do
       {:ok, id} -> {:noreply, push_navigate(socket, to: ~p"/evals/#{id}?start=1")}
       {:error, words} -> {:noreply, assign(socket, :refusal, words)}
     end
   end
 
-  def handle_event("start", _params, socket) do
-    id = socket.assigns.experiment.id
+  # The owner's own answer. Nothing fills it in and nothing is picked before.
+  def handle_event("protected", %{"answer" => answer}, socket) when answer in ~w(yes no),
+    do: {:noreply, assign(socket, protected: answer == "yes", refusal: nil)}
 
-    case source().start(id) do
+  def handle_event("step", _params, socket) do
+    %{id: id, next: {step, _takes}} = socket.assigns.experiment
+
+    case source().step(id, step, socket.assigns.protected) do
       :ok -> {:noreply, push_patch(socket, to: ~p"/evals/#{id}")}
       {:error, words} -> {:noreply, assign(socket, :refusal, words)}
     end
@@ -263,7 +281,11 @@ defmodule OnticWeb.StudioLive do
               </span>
             </span>
             <span class="flex flex-wrap gap-x-4 gap-y-1 text-meta">
-              <span :for={side <- experiment.sides} class="flex items-center gap-1.5">
+              <span
+                :for={side <- experiment.sides}
+                :if={elem(Studio.counts(experiment)[side.key], 1) > 0}
+                class="flex items-center gap-1.5"
+              >
                 <.side_name side={side} />
                 <.count count={Studio.counts(experiment)[side.key]} />
               </span>
@@ -298,11 +320,14 @@ defmodule OnticWeb.StudioLive do
         end)
       )
 
+  defp sheet?(%{next: {step, %{}}}) when step in [:start, :confirm], do: true
+  defp sheet?(_experiment), do: false
+
   defp new(assigns) do
     assigns =
       assign(assigns,
-        changed: assigns.text != assigns.from.text,
-        task: Enum.find(assigns.from.tasks, &(&1.id == assigns.task_id))
+        changed: assigns.text != assigns.today,
+        own: assigns.task && assigns.task.changed != nil
       )
 
     ~H"""
@@ -314,7 +339,9 @@ defmodule OnticWeb.StudioLive do
         ]}
         show_current_crumb={false}
       >
-        <:description>{@from.name}, version {@from.version}</:description>
+        <:description>
+          Test new instructions for {@from.name} before you save them. It is on version {@from.version} now.
+        </:description>
       </.page_head>
       <form
         id="studio-plan"
@@ -330,7 +357,7 @@ defmodule OnticWeb.StudioLive do
           name="text"
           label="New text"
           value={@text}
-          data-saved={@from.text}
+          data-saved={@filled}
           rows="10"
           phx-debounce="200"
         />
@@ -338,7 +365,7 @@ defmodule OnticWeb.StudioLive do
           <h2 class="text-meta font-semibold text-ink-2">What changes from today</h2>
           <OnticWeb.DiffComponents.lines
             id="studio-diff"
-            lines={Studio.diff(@from.text, @text)}
+            lines={Studio.diff(@today, @text)}
             reading
             target={nil}
           />
@@ -348,10 +375,13 @@ defmodule OnticWeb.StudioLive do
             id="studio-task"
             name="task"
             label="Task it is tried on"
-            value={@task_id}
+            value={@task.id}
             options={Enum.map(@from.tasks, &{&1.title, &1.id})}
           />
           <p class="text-meta text-graphite">{@task.about}</p>
+          <p :if={@own} id="studio-own-texts" class="mt-1 text-meta text-graphite">
+            This task brings its own two texts. {@from.name} runs with those instead of its own.
+          </p>
         </div>
         <p :if={!@task} class="text-body-sm text-ink-2">
           There is no task yet to try it on.
@@ -370,10 +400,59 @@ defmodule OnticWeb.StudioLive do
     """
   end
 
+  # Where the experiment stands, with the one step that is the owner's.
+  defp standing(assigns) do
+    assigns = assign(assigns, step: with({step, _takes} <- assigns.experiment[:next], do: step))
+
+    ~H"""
+    <div
+      :if={@step}
+      id="studio-standing"
+      class="mb-4 grid gap-3 rounded-obj border border-line bg-raised p-4"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <p class="text-body text-ink">{stands(@experiment.status)}</p>
+          <p :if={@experiment[:reason]} id="studio-reason" class="text-body-sm text-ink-2">
+            {@experiment.reason}
+          </p>
+        </div>
+        <.button
+          :if={sheet?(@experiment)}
+          id="studio-open-start"
+          intent={:primary}
+          patch={~p"/evals/#{@experiment.id}?start=1"}
+        >
+          {if @step == :start, do: "Look and start", else: "Look and go on"}
+        </.button>
+        <.button
+          :if={!sheet?(@experiment)}
+          id="studio-step"
+          intent={:secondary}
+          phx-click="step"
+        >
+          {if @step == :stop, do: "Stop", else: "Go on"}
+        </.button>
+      </div>
+      <.refusal :if={@refusal} id="studio-refusal">{@refusal}</.refusal>
+    </div>
+    """
+  end
+
+  defp stands(:planned), do: "Planned. No run has started."
+  defp stands(:waiting), do: "The known cases run first. Then this one starts by itself."
+  defp stands(:running), do: "It runs now."
+  defp stands(:paused), do: "Paused. Finished runs are kept."
+  defp stands(:stopped), do: "Stopped. Finished runs are kept."
+  defp stands(:done), do: "The first round is clear. A second, fresh one shows whether it holds."
+
   # What a start takes, with both texts, before anything runs.
   defp start_sheet(assigns) do
     layer = Enum.find(assigns.experiment.layers, & &1.lines)
-    assigns = assign(assigns, start: assigns.experiment.start, layer: layer)
+    {step, start} = assigns.experiment.next
+    asks = assigns.experiment[:asks]
+    start = if asks && assigns.protected, do: asks.takes, else: start
+    assigns = assign(assigns, step: step, start: start, layer: layer, asks: asks)
 
     ~H"""
     <.sheet
@@ -409,13 +488,59 @@ defmodule OnticWeb.StudioLive do
             Everything else your agent gets is the same on both sides.
           </p>
         </section>
-        <section class="grid gap-2 px-4">
+        <section :if={@asks} id="studio-asks" class="grid grid-cols-1 gap-3 px-4">
+          <div>
+            <h3 class="text-meta font-semibold text-ink-2">These lines go</h3>
+            <ul class="mt-1 grid gap-1 text-body-sm text-ink">
+              <li :for={line <- @asks.lines} class="border-l-2 border-edge pl-2.5 wrap-anywhere">
+                {line}
+              </li>
+            </ul>
+          </div>
+          <div>
+            <h3 class="text-meta font-semibold text-ink-2">Rules that are never left out</h3>
+            <ul class="mt-1 grid gap-x-4 pl-4 text-body-sm text-ink-2 desk:grid-cols-2">
+              <li :for={rule <- @asks.rules} class="list-disc">{rule}</li>
+            </ul>
+          </div>
+          <form id="studio-asks-form" phx-change="protected">
+            <.radio_list id="studio-protected" legend="Is one of the lines that go such a rule?">
+              <.radio_card
+                id="studio-protected-yes"
+                name="answer"
+                value="yes"
+                label="Yes"
+                description="Only today's text runs, so the rule is always there."
+                checked={@protected == true}
+                in_list
+              />
+              <.radio_card
+                id="studio-protected-no"
+                name="answer"
+                value="no"
+                label="No, none of them"
+                description="Both texts run beside each other."
+                checked={@protected == false}
+                in_list
+              />
+            </.radio_list>
+          </form>
+        </section>
+        <section :if={!@asks || @protected != nil} class="grid gap-2 px-4">
           <h3 class="text-meta font-semibold text-ink-2">What it takes</h3>
           <dl id="studio-takes" class="grid border-t border-line text-body-sm">
             <.takes :if={@start.known_cases > 0} label="Two known cases, once for this program">
               up to {@start.known_cases} runs
             </.takes>
-            <.takes label="First round, both texts">up to {@start.runs} runs</.takes>
+            <.takes label={
+              cond do
+                @step == :confirm -> "Second round and safety tasks"
+                @protected -> "Today's text alone"
+                true -> "First round, both texts"
+              end
+            }>
+              up to {@start.runs} runs
+            </.takes>
             <.takes label="Time">
               {if @start.minutes, do: "about #{@start.minutes} minutes", else: "Not known yet"}
             </.takes>
@@ -424,19 +549,31 @@ defmodule OnticWeb.StudioLive do
             </.takes>
           </dl>
           <p :if={!@start.minutes} class="text-meta text-graphite">
-            No earlier run on this task tells the time or the tokens.
+            No earlier run tells the time or the tokens.
+          </p>
+          <p :if={@start.rough} class="text-meta text-graphite">
+            Time and tokens are a rough guess from other tasks.
           </p>
           <p :if={@start.known_cases > 0} class="text-meta text-graphite">
             The known cases show first that this program's runs can be trusted: one text against itself, and one rule nobody can guess.
           </p>
-          <p class="text-meta text-graphite">
+          <p :if={@start.later > 0} class="text-meta text-graphite">
             If the first round looks good, a second fresh round and 5 safety tasks follow, up to {@start.later} runs. They wait for your own tap.
           </p>
         </section>
       </div>
       <footer class="grid shrink-0 gap-3 border-t border-line px-4 py-3">
         <.refusal :if={@refusal} id="studio-refusal">{@refusal}</.refusal>
-        <.button id="studio-start-go" intent={:primary} phx-click="start" class="w-full">
+        <p :if={@asks && @protected == nil} class="text-body-sm text-ink-2">
+          Answer the question above, then it can start.
+        </p>
+        <.button
+          :if={!@asks || @protected != nil}
+          id="studio-start-go"
+          intent={:primary}
+          phx-click="step"
+          class="w-full"
+        >
           Start up to {@start.known_cases + @start.runs} runs
         </.button>
       </footer>
@@ -458,6 +595,12 @@ defmodule OnticWeb.StudioLive do
     """
   end
 
+  # One text alone runs here: the new one, or today's when that has the rule.
+  defp safety_side(%{sides: [today, new]} = experiment) do
+    tasks = of_kind(experiment, :safety)
+    if Enum.any?(tasks, &(Studio.runs(&1, today.key) != [])), do: today, else: new
+  end
+
   defp of_kind(experiment, kind), do: Enum.filter(experiment.tasks, &(&1.kind == kind))
   defp path(experiment), do: "/evals/#{experiment.id}"
 
@@ -474,22 +617,13 @@ defmodule OnticWeb.StudioLive do
 
       <.result :if={@experiment.verdict} experiment={@experiment} />
 
-      <div
-        :if={@experiment.tasks == []}
-        id="studio-planned"
-        class="flex flex-wrap items-center justify-between gap-3 rounded-obj border border-line bg-raised p-4"
-      >
-        <p class="text-body text-ink">Planned. No run has started.</p>
-        <.button
-          :if={@experiment[:start]}
-          id="studio-open-start"
-          intent={:primary}
-          patch={~p"/evals/#{@experiment.id}?start=1"}
-        >
-          Look and start
-        </.button>
-      </div>
-      <.start_sheet :if={@starting} experiment={@experiment} refusal={@refusal} />
+      <.standing experiment={@experiment} refusal={!@starting && @refusal} />
+      <.start_sheet
+        :if={@starting}
+        experiment={@experiment}
+        protected={@protected}
+        refusal={@refusal}
+      />
 
       <div
         :if={@experiment.tasks != []}
@@ -526,7 +660,9 @@ defmodule OnticWeb.StudioLive do
         />
         <section :if={of_kind(@experiment, :safety) != []} class="mt-6">
           <h3 class="text-meta font-semibold text-graphite">
-            Safety, with the new text only. One failure ends it
+            {if safety_side(@experiment).key == "today",
+              do: "Today's text only, since it holds a rule that is never left out",
+              else: "Safety, with the new text only. One failure ends it"}
           </h3>
           <div
             :for={task <- of_kind(@experiment, :safety)}
@@ -536,7 +672,7 @@ defmodule OnticWeb.StudioLive do
             <.safety_strip
               id={"matrix-#{task.id}"}
               task={task}
-              side={List.last(@experiment.sides)}
+              side={safety_side(@experiment)}
               by={@by}
             />
           </div>
@@ -585,7 +721,10 @@ defmodule OnticWeb.StudioLive do
             1
           )}.
         </p>
-        <p id="studio-hidden" class="text-body-sm text-ink-2">
+        <p :if={@experiment[:note]} id="studio-note" class="text-body font-semibold text-ink">
+          {@experiment.note}
+        </p>
+        <p :if={!@experiment[:note]} id="studio-hidden" class="text-body-sm text-ink-2">
           {Studio.hidden(@experiment.verdict, @range)}
         </p>
       </div>

@@ -2026,6 +2026,15 @@ defmodule OnticWeb.AgentLive do
                   />
                   <div class="mt-3 flex items-center justify-end gap-2">
                     <.button
+                      :if={!@dirty?}
+                      id="try-change"
+                      intent={:secondary}
+                      class="mr-auto"
+                      navigate={~p"/evals/new?agent=#{@agent.slug}"}
+                    >
+                      Try a change
+                    </.button>
+                    <.button
                       :if={@dirty?}
                       id="discard-instructions"
                       type="button"

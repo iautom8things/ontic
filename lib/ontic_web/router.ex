@@ -121,8 +121,8 @@ defmodule OnticWeb.Router do
       live "/tickets/:board/:id", TicketsLive, :show
     end
 
-    # The Studio. No page links to it yet, so it stands beside the places of
-    # OnticWeb.Nav, with the same shell.
+    # The Studio. An agent's page leads to it, the bar and More do not yet, so it
+    # stands beside the places of OnticWeb.Nav, with the same shell.
     live_session :studio,
       on_mount: [
         {OnticWeb.UserAuth, :require_authenticated},

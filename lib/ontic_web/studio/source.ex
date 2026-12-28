@@ -6,8 +6,9 @@ defmodule OnticWeb.Studio.Source do
   """
   import Ecto.Query, only: [from: 2]
 
+  alias Ontic.Agents
   alias Ontic.Agents.Agent
-  alias Ontic.Evals.{Experiments, Side, Trial, Verdict}
+  alias Ontic.Evals.{Experiments, Room, Side, Suite, TaskFile, Trial, Verdict}
   alias Ontic.Repo
   alias Ontic.Worktrees.Diff
 
@@ -30,19 +31,22 @@ defmodule OnticWeb.Studio.Source do
     verdicts =
       Repo.all(
         from v in Verdict,
-          where: v.experiment_id in ^ids and v.round != :safety,
-          order_by: [asc: v.inserted_at]
+          where: v.experiment_id in ^ids,
+          order_by: [desc: v.inserted_at]
       )
-      |> Map.new(&{&1.experiment_id, &1})
+      |> Enum.group_by(& &1.experiment_id)
 
     agents = agents(listed)
 
     for experiment <- listed do
-      verdict = verdicts[experiment.id]
+      found = verdicts[experiment.id] || []
 
       experiment
-      |> head(verdict, agents)
-      |> Map.put(:counts, counts(experiment, verdict))
+      |> head(List.first(found), agents)
+      |> Map.put(
+        :counts,
+        counts(experiment, Enum.find(found, List.first(found), &(&1.round != :safety)))
+      )
     end
   end
 
@@ -50,7 +54,8 @@ defmodule OnticWeb.Studio.Source do
   defp counts(_experiment, %Verdict{} = v),
     do: %{"today" => {v.today_passed, v.today_runs}, "new" => {v.changed_passed, v.changed_runs}}
 
-  defp counts(%{status: :planned}, nil), do: %{"today" => {0, 0}, "new" => {0, 0}}
+  defp counts(%{status: status}, nil) when status in [:planned, :waiting],
+    do: %{"today" => {0, 0}, "new" => {0, 0}}
 
   defp counts(experiment, nil) do
     runs =
@@ -64,14 +69,16 @@ defmodule OnticWeb.Studio.Source do
   def experiment(id) do
     with {:ok, id} <- Ecto.UUID.cast(id), %{} = experiment <- Experiments.get(id) do
       trials = id |> Experiments.trials() |> Repo.preload(:task)
-      verdict = id |> Experiments.verdicts() |> Enum.find(&(&1.round != :safety))
+      verdict = id |> Experiments.verdicts() |> List.first()
 
       experiment
       |> head(verdict, agents([experiment]))
       |> Map.merge(%{
         tasks: tasks(trials),
         facts: facts(experiment, trials),
-        layers: layers(experiment)
+        layers: layers(experiment),
+        next: next(experiment, verdict),
+        asks: asks(experiment)
       })
     else
       _ -> nil
@@ -89,13 +96,22 @@ defmodule OnticWeb.Studio.Source do
       subject: if(agent, do: "#{agent}, #{layer}", else: String.capitalize(layer)),
       sides: [%{key: "today", label: "Today"}, %{key: "new", label: "New text"}],
       verdict: verdict(experiment, verdict),
-      at: experiment.started_at || experiment.inserted_at
+      at: experiment.started_at || experiment.inserted_at,
+      status: experiment.status,
+      reason: experiment.status_reason,
+      note: note(experiment, verdict)
     }
   end
 
   defp verdict(_experiment, %Verdict{verdict: verdict}), do: verdict
-  defp verdict(%{status: :planned}, nil), do: nil
+  defp verdict(%{status: status}, nil) when status in [:planned, :waiting], do: nil
   defp verdict(_experiment, nil), do: :not_known_yet
+
+  # The safety round keeps the verdict of the rounds before it, unless a task broke. A rule
+  # that is never left out has that round alone, so its reason is all there is to say.
+  defp note(%{always_present: true}, %Verdict{reason: reason}), do: reason
+  defp note(_experiment, %Verdict{round: :safety, verdict: :hurts, reason: reason}), do: reason
+  defp note(_experiment, _verdict), do: nil
 
   defp agents(experiments) do
     ids = for %{agent_id: id} when id != nil <- experiments, do: id
@@ -175,15 +191,10 @@ defmodule OnticWeb.Studio.Source do
       {"The case came up", came_up(ended)},
       {"Used",
        ended != [] &&
-         "#{length(ended)} runs, #{OnticWeb.StudioComponents.thousands(tokens)} tokens"},
-      {stopped(experiment.status), experiment.status_reason}
+         "#{length(ended)} runs, #{OnticWeb.StudioComponents.thousands(tokens)} tokens"}
     ]
-    |> Enum.filter(fn {label, value} -> label && value not in [nil, "", false] end)
+    |> Enum.filter(fn {_label, value} -> value not in [nil, "", false] end)
   end
-
-  defp stopped(:paused), do: "Paused"
-  defp stopped(:stopped), do: "Stopped"
-  defp stopped(_status), do: nil
 
   defp came_up(trials) do
     known = Enum.reject(trials, &is_nil(&1.came_up))
@@ -239,7 +250,7 @@ defmodule OnticWeb.Studio.Source do
 
   # Paths are kept relative to the experiment's folder.
   defp kept(_id, nil), do: nil
-  defp kept(id, path), do: Path.expand(path, Path.join([Ontic.Paths.state_dir(), "evals", id]))
+  defp kept(id, path), do: Path.expand(path, Room.experiment_dir(id))
 
   @doc "One ended run with its steps and files, or nil."
   @spec run(String.t(), String.t(), String.t(), pos_integer()) :: map() | nil
@@ -335,17 +346,152 @@ defmodule OnticWeb.Studio.Source do
     end
   end
 
-  @doc "What a change to an agent's text starts from, or nil. Nothing starts here yet."
+  @doc """
+  What a change to an agent's text starts from: its text now and the tasks to try one on,
+  or nil without such an agent.
+  """
   @spec start_from(String.t()) :: map() | nil
-  def start_from(_agent), do: nil
+  def start_from(slug) do
+    with %Agent{} = agent <- Agents.get(slug) do
+      %{
+        slug: agent.slug,
+        name: agent.name,
+        version: agent.version,
+        text: Agents.current_version(agent).instructions || "",
+        tasks: suites() |> Enum.flat_map(&scenarios/1) |> Enum.sort_by(&(&1.changed != nil))
+      }
+    end
+  end
 
-  @doc "Writes the plan and answers its id."
-  @spec plan(String.t(), map()) :: {:ok, String.t()} | {:error, String.t()}
-  def plan(_agent, _change), do: {:error, "Nothing can start yet."}
+  # The newest state of each suite, Ontic's example last. The example is read every
+  # time, since an update moves its folder.
+  defp suites do
+    example = :ontic |> Application.app_dir("priv/evals/example") |> Experiments.suite()
+    newest = from s in Suite, order_by: [desc: s.inserted_at], preload: :tasks
+    all = newest |> Repo.all() |> Enum.uniq_by(& &1.name)
 
-  @doc "Starts a planned experiment."
-  @spec start(String.t()) :: :ok | {:error, String.t()}
-  def start(_id), do: {:error, "Nothing can start yet."}
+    case example do
+      {:ok, %{id: id} = suite} ->
+        Enum.reject(all, &(&1.name == suite.name or &1.id == id)) ++ [suite]
+
+      {:error, _words} ->
+        all
+    end
+  end
+
+  defp scenarios(suite) do
+    for %{role: :scenario} = task <- suite.tasks,
+        {:ok, file} <- [TaskFile.read(Path.join(suite.folder, task.path))] do
+      %{
+        id: task.id,
+        title: task.name,
+        about: file.about,
+        today: file.today,
+        changed: file.changed
+      }
+    end
+  end
+
+  @doc "Writes the plan of a change and answers its id."
+  @spec plan(String.t(), %{today: String.t(), text: String.t(), task: String.t()}) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def plan(slug, %{today: today, text: text, task: task}) do
+    plan = %{
+      agent_id: Agents.get(slug).id,
+      task_id: task,
+      title: OnticWeb.Studio.title(today, text),
+      today: today,
+      changed: text
+    }
+
+    case Experiments.create(plan) do
+      {:ok, experiment} -> {:ok, experiment.id}
+      {:error, :same_text} -> {:error, "Both texts are the same."}
+      {:error, :task_changed} -> {:error, "The task's file changed. Open this page again."}
+      {:error, words} when is_binary(words) -> {:error, words}
+      {:error, _reason} -> {:error, "This change could not be planned."}
+    end
+  end
+
+  @doc """
+  Takes the owner's step: :start, :confirm, :continue or :stop. `protected` is the owner's
+  own answer to the question of a start that takes a line away, and nil without one.
+  """
+  @spec step(String.t(), atom(), boolean() | nil) :: :ok | {:error, String.t()}
+  def step(id, step, protected \\ nil) do
+    experiment = Experiments.get(id)
+
+    done =
+      case step do
+        :start -> Experiments.start(experiment, "owner", protected?: protected)
+        :confirm -> Experiments.confirm(experiment, "owner")
+        :continue -> Experiments.continue(experiment)
+        :stop -> Experiments.stop(experiment)
+      end
+
+    case done do
+      {:ok, _experiment} -> :ok
+      {:error, why} -> {:error, refused(why)}
+    end
+  end
+
+  defp refused({:differs, layers}) do
+    names = Enum.map_join(layers, ", ", &Map.get(@layers, to_string(&1), to_string(&1)))
+    "Nothing started. More than the tested text differs now: #{names}. Plan the change again."
+  end
+
+  defp refused({:needs, needs}),
+    do: "Nothing started. #{Enum.map_join(needs, " ", &need/1)}"
+
+  defp refused({:asks, _lines}),
+    do: "Nothing started. The new text takes a line away, so answer the question first."
+
+  defp refused({:status, status}), do: "It is #{status} already."
+
+  defp need("fence"),
+    do:
+      "Runs have no safe room for a shell yet. This task needs one, or this agent's program always has one. Only Claude can run without."
+
+  defp need("stand_ins"),
+    do: "This task needs stand-ins for Ontic's tools, which do not exist yet."
+
+  defp need("known_cases"), do: "The suite has no known cases to test the runs with first."
+  defp need("safety_tasks"), do: "The suite needs 5 safety tasks for the second round."
+  defp need("clear_first_round"), do: "The second round needs a clear first one."
+  defp need(other), do: "It needs #{other}."
+
+  # What to ask before a start that takes a line away, with what it takes after a yes.
+  defp asks(%{status: :planned} = experiment) do
+    case Experiments.taken_away(experiment) do
+      [] ->
+        nil
+
+      lines ->
+        protected = %{experiment | always_present: true, rule_on: :today}
+
+        %{
+          lines: lines,
+          rules: Experiments.never_left_out(),
+          takes: Experiments.estimate(protected)
+        }
+    end
+  end
+
+  defp asks(_experiment), do: nil
+
+  # The step that is the owner's, with what it takes.
+  defp next(%{status: :planned} = experiment, _verdict),
+    do: {:start, Experiments.estimate(experiment)}
+
+  defp next(%{status: status} = experiment, _verdict) when status in [:paused, :stopped],
+    do: {:continue, Experiments.estimate(experiment)}
+
+  defp next(%{status: :done, kind: :change} = experiment, %{round: :first, verdict: verdict})
+       when verdict in [:helps, :no_difference_seen],
+       do: {:confirm, Experiments.estimate(experiment)}
+
+  defp next(%{status: status}, _verdict) when status in [:waiting, :running], do: {:stop, nil}
+  defp next(_experiment, _verdict), do: nil
 
   @doc "The same tasks over releases or versions. None until a set of tasks runs again after a release."
   @spec trends() :: [map()]
