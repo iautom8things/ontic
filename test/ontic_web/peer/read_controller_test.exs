@@ -530,7 +530,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     send(pid, {:database, :gone})
 
     assert_receive {:fleet_stream, 1,
-                    "event: database\ndata: {\"gone_since\":\"2026-03-01T15:53:02Z\"}\n\n"}
+                    "event: database\ndata: {\"gone_since\":\"2026-03-01T15:53:02Z\",\"needs_hand\":false}\n\n"}
 
     Ontic.TestEnv.put(:database_gone, nil)
     send(pid, {:database, :back})

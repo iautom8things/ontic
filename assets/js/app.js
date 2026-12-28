@@ -477,7 +477,7 @@ const Reconnect = {
       if (hiddenAt !== null && Date.now() - hiddenAt >= 5000) this.probe()
     }
     document.addEventListener("visibilitychange", this.onVisibility)
-    this.handleEvent("database", ({gone}) => gone ? this.databaseGone() : this.returned())
+    this.handleEvent("database", ({gone, hand}) => gone ? this.databaseGone(hand) : this.returned())
     this.el.addEventListener("click", event => {
       const action = event.target.closest("[data-reconnect]")?.dataset.reconnect
       if (action === "try") this.retry()
@@ -504,7 +504,7 @@ const Reconnect = {
       const why = await fetch("/up", {cache: "no-store", signal: AbortSignal.timeout(5000)})
         .then(answer => answer.text(), () => "")
       if (!this.down) return
-      if (why === "database") this.databaseGone()
+      if (why.startsWith("database")) this.databaseGone(why.endsWith("hand"))
       else this.show("still")
     }, 5000))
   },
@@ -512,7 +512,8 @@ const Reconnect = {
     this.down = false
     this.returned()
   },
-  databaseGone() {
+  databaseGone(hand) {
+    this.banner.querySelector("[data-hand]").hidden = !hand
     this.clear()
     this.lost = true
     this.show("database")

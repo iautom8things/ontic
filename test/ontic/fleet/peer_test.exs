@@ -148,6 +148,14 @@ defmodule Ontic.Fleet.PeerTest do
     assert Reach.away(name) == Reach.why(peer)
     assert OnticWeb.InstancesComponents.status_word(peer) == "Database down"
 
+    refute Reach.why(peer) =~ "needs a hand"
+    hand = ~s(event: database\ndata: {"gone_since":"2026-03-01T15:53:02Z","needs_hand":true}\n\n)
+    send(pid, {:fleet_stream, gen, hand})
+    assert_receive {:fleet_changed, ^name, :status}
+
+    assert Reach.why(Store.get(name)) =~
+             "Ontic could not bring it back, so it needs a hand there."
+
     # A read that fails meanwhile keeps the reason.
     FleetStub.serve(&Plug.Conn.send_resp(&1, 503, ""))
     send(pid, {:fleet_stream, gen, "event: invalidate\ndata: {}\n\n"})

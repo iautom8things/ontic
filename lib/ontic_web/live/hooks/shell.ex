@@ -510,7 +510,12 @@ defmodule OnticWeb.Live.Shell do
 
   # The banner says it, and reads nothing.
   defp handle_info({:database, change}, socket),
-    do: {:halt, push_event(socket, "database", %{gone: change == :gone})}
+    do:
+      {:halt,
+       push_event(socket, "database", %{
+         gone: change == :gone,
+         hand: Ontic.Repo.Watch.needs_hand?()
+       })}
 
   defp handle_info({:attention, :changed}, socket) do
     case coalesce_attention(socket) do

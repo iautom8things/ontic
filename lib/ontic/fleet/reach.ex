@@ -13,8 +13,12 @@ defmodule Ontic.Fleet.Reach do
   @spec why(map() | nil) :: String.t() | nil
   def why(%{enabled: false}), do: nil
 
-  def why(%{database_gone: %DateTime{} = since, name: name}),
-    do: "#{name}'s database has not answered since #{Ontic.Stamp.stamp(since)}."
+  def why(%{database_gone: %DateTime{} = since, name: name} = peer) do
+    hand =
+      if peer[:database_hand], do: " Ontic could not bring it back, so it needs a hand there."
+
+    "#{name}'s database has not answered since #{Ontic.Stamp.stamp(since)}.#{hand}"
+  end
 
   def why(%{status: :offline, error: line, name: name}) when is_binary(line),
     do: SshWords.words(line, name)
