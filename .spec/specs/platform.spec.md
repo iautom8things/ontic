@@ -107,6 +107,7 @@ surface:
   - lib/ontic/ops/cmd.ex
   - lib/ontic/ops/no_requests.ex
   - lib/ontic/ops/disk.ex
+  - lib/ontic/ops/disk_watch.ex
   - lib/ontic/ops/file_server_watch.ex
   - lib/ontic/ops/host_load.ex
   - lib/ontic/ops/capacity.ex
@@ -979,6 +980,19 @@ decisions:
     notice says how often Ontic restarted in the last hour, updates included.
   priority: must
   stability: evolving
+- id: ontic.platform.low_disk
+  statement: >-
+    Ontic.Ops.DiskWatch shall read once a minute the disks that hold Ontic's
+    state folder, its database when that runs on this machine, and its
+    worktrees. When one has less than a tenth of its size free, and less than
+    5 GB, the owner gets one report that names where the disk is mounted, the
+    free space and the size. It stays one report, also across a restart, until
+    the disk has one and a half times that limit free again. Then a new fall
+    raises a new one. Volumes of one macOS container are one disk. A reading
+    that fails or gives no answer in 5 seconds says nothing, stops nothing and
+    is tried again a minute later.
+  priority: must
+  stability: evolving
 - id: ontic.platform.fleet_reason
   statement: >-
     The store shall keep the last line ssh gave when a peer's tunnel fails, and
@@ -1848,6 +1862,7 @@ decisions:
     - ontic.platform.fleet_transport
     - ontic.platform.fleet_peer
     - ontic.platform.restart_storm
+    - ontic.platform.low_disk
     - ontic.platform.fleet_reason
     - ontic.platform.open_line
     - ontic.platform.seed_sets
