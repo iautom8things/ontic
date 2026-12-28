@@ -160,8 +160,8 @@ defmodule Ontic.Runtime.HookPlan do
   """
   # Codex merges an empty mcp_servers table into the user's settings.
   # Ask the CLI to resolve the effective config without starting any server.
-  def isolate(exe, env, cwd, mounts \\ []) do
-    with {:ok, entries} <- servers(exe, env, cwd),
+  def isolate(exe, env, cwd, mounts \\ [], flags \\ []) do
+    with {:ok, entries} <- servers(exe, env, cwd, flags),
          true <- Enum.all?(entries, &safe_name?/1) do
       {:ok,
        Enum.flat_map(entries, fn %{"name" => name} ->

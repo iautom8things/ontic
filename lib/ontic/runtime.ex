@@ -2445,20 +2445,37 @@ defmodule Ontic.Runtime do
     env = Ontic.Runtime.ChildEnv.native(launch.profile_home)
 
     mounts = launch.mcpd_mounts
+    {guard, notice} = codex_project(launch)
 
     with {:ok, flags} <-
-           Ontic.Runtime.HookPlan.isolate(launch.executable, env, launch.cwd, mounts) do
+           Ontic.Runtime.HookPlan.isolate(launch.executable, env, launch.cwd, mounts, guard) do
       # The flags switch off every server the agent does not mount.
-      plan = if mounts != [], do: %{Codex.mcp_plan(launch.profile_home, mounts) | disabled: []}
-      {:ok, %{launch | argv: launch.argv ++ flags, codex_mcp_plan: plan}}
+      plan =
+        if mounts != [] or notice,
+          do: %{Codex.mcp_plan(launch.profile_home, mounts) | disabled: []}
+
+      {:ok,
+       noticed(%{launch | argv: launch.argv ++ guard ++ flags, codex_mcp_plan: plan}, notice)}
     end
   end
 
   defp prepare_launch(%Launch{harness: :codex} = launch) do
-    {:ok, %{launch | codex_mcp_plan: Codex.mcp_plan(launch.profile_home, launch.mcpd_mounts)}}
+    {guard, notice} = codex_project(launch)
+    plan = Codex.mcp_plan(launch.profile_home, launch.mcpd_mounts)
+    {:ok, noticed(%{launch | argv: launch.argv ++ guard, codex_mcp_plan: plan}, notice)}
   end
 
   defp prepare_launch(launch), do: {:ok, launch}
+
+  defp codex_project(launch) do
+    names = ["ontic" | launch.mcpd_mounts]
+    Ontic.Runtime.CodexProject.guard(launch.cwd, launch.profile_home, names)
+  end
+
+  defp noticed(launch, nil), do: launch
+
+  defp noticed(launch, notice),
+    do: update_in(launch.codex_mcp_plan.notices, &(&1 ++ [notice]))
 
   # Worker repositories and links out of Ontic's state directory belong to
   # their owners. Only Ontic's own workdirs get the global exclusions.
