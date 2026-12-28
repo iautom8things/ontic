@@ -63,7 +63,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   alias Ontic.Ontology.{Fact, MergeRejection, Node}
   alias Ontic.Evals.Question
   alias Ontic.Pending.Item
-  alias Ontic.Projects.Lead
+  alias Ontic.Projects.{Lead, LeadPin}
   alias OnticWeb.ProjectLive.Facts
 
   @toast_ms 30_000
@@ -774,11 +774,13 @@ defmodule OnticWeb.ProjectLive.Handover do
   defp tell_pm(%{lead_agent_id: nil}, _text), do: {:error, "this project has no lead agent."}
 
   defp tell_pm(project, text) do
-    with %{} = chat <- Lead.chat(project),
+    with :here <- LeadPin.elsewhere(project) || :here,
+         %{} = chat <- Lead.chat(project),
          {:ok, id} <- Lead.session(chat),
          :ok <- Runtime.send_system(id, text, "handover") do
       :ok
     else
+      %{machine: machine} -> {:error, "#{machine} leads this project."}
       nil -> {:error, "no thread leads this project yet."}
       {:error, {:refused, why}} when is_binary(why) -> {:error, why}
       {:error, _reason} -> {:error, "its chat session did not start. Try again."}
@@ -804,6 +806,11 @@ defmodule OnticWeb.ProjectLive.Handover do
 
   attr :project, :map, required: true
   attr :lead, :map, default: nil
+
+  attr :elsewhere?, :boolean,
+    default: false,
+    doc: "whether another machine leads the project, so nothing here asks the lead"
+
   attr :stats, :map, required: true
   attr :questions, :map, required: true, doc: "saved questions by number"
   attr :drafts, :map, default: %{}, doc: "typed, unsaved question texts by number"
@@ -1077,7 +1084,8 @@ defmodule OnticWeb.ProjectLive.Handover do
           approved?={@approved?}
           archive={@archive}
           saved_at={@saved_at}
-          lead={@lead}
+          lead={if(!@elsewhere?, do: @lead)}
+          elsewhere?={@elsewhere?}
           unlisted={@unlisted}
           no_board={@no_board}
           target={@target == "hs-sources"}
@@ -1099,7 +1107,7 @@ defmodule OnticWeb.ProjectLive.Handover do
           digest={@digest}
           stats={@stats}
           base={@base}
-          lead={@lead}
+          lead={if(!@elsewhere?, do: @lead)}
           target={@target == "hs-digest"}
         />
 
@@ -1179,6 +1187,7 @@ defmodule OnticWeb.ProjectLive.Handover do
   attr :archive, :any, required: true
   attr :saved_at, :any, required: true
   attr :lead, :any, required: true
+  attr :elsewhere?, :boolean, required: true
   attr :unlisted, :map, required: true
   attr :no_board, :any, required: true
   attr :target, :boolean, required: true
@@ -1243,7 +1252,7 @@ defmodule OnticWeb.ProjectLive.Handover do
             )}
           </p>
       <% end %>
-      <:foot :if={not @approved? and (@list != nil or @archive != nil)}>
+      <:foot :if={not @approved? and (@list != nil or (@archive != nil and not @elsewhere?))}>
         <%= if @list do %>
           <.button
             :if={@lead}

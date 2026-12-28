@@ -52,12 +52,13 @@ defmodule OnticWeb.ProjectComponents do
 
   @doc """
   One row on /projects: the project's name, its domain and kind, and its
-  lead. With `chat`, a repo project's row also offers Chat on the desktop,
+  lead, or the machine that leads it. With `chat`, a repo project's row also offers Chat on the desktop,
   beside the link; on the phone the row stays one tap target, flat on the
   canvas over a hairline (docs/design/STYLE.md, Phone rows).
   """
   attr :project, :map, required: true
   attr :lead, :map, default: nil
+  attr :there, :map, default: nil, doc: "as in `project_head/1`"
   attr :chat, :boolean, default: false
   attr :archived, :boolean, default: false
 
@@ -86,7 +87,11 @@ defmodule OnticWeb.ProjectComponents do
             {@project.description}
           </span>
           <span class="truncate text-meta text-graphite">
-            {about(@project)}{if(@lead, do: ", led by #{@lead.name}.", else: ", no lead agent yet.")}
+            {about(@project)}{cond do
+              @there -> ", led on #{@there.machine}."
+              @lead -> ", led by #{@lead.name}."
+              true -> ", no lead agent yet."
+            end}
           </span>
         </span>
         <span
@@ -113,7 +118,16 @@ defmodule OnticWeb.ProjectComponents do
         Restore
       </.button>
       <.button
-        :if={@chat and not @archived}
+        :if={@chat && !@archived && @there && @there.path}
+        id={"project-chat-there-" <> @project.slug}
+        size="sm"
+        navigate={@there.path}
+        class="mr-3 max-desk:hidden"
+      >
+        <.icon name="hero-chat-bubble-left-right-mini" class="size-4" /> Chat on {@there.machine}
+      </.button>
+      <.button
+        :if={@chat and not @archived and !@there}
         id={"project-chat-" <> @project.slug}
         size="sm"
         phx-click="chat-repo"
@@ -397,9 +411,8 @@ defmodule OnticWeb.ProjectComponents do
 
   attr :there, :map,
     default: nil,
-    doc: "the machine that leads when none leads here, `OnticWeb.ProjectLive.Leading.there/2`"
+    doc: "the machine that leads instead of this one, `OnticWeb.ProjectLive.Leading.there/2`"
 
-  attr :led_on, :string, default: nil, doc: "the machine that leads when it is not this one"
   attr :new_thread, :map, default: nil, doc: "the open New thread popover's pairs, or nil"
   attr :crumbs, :list, required: true
   attr :upload_ref, :string, required: true
@@ -552,8 +565,8 @@ defmodule OnticWeb.ProjectComponents do
             class="mt-1.5 max-w-(--o-measure) wrap-anywhere text-body-sm text-graphite"
           >
             {about(@project)}{cond do
-              @led_on ->
-                ", led on #{@led_on}."
+              @there ->
+                ", led on #{@there.machine}."
 
               @chat ->
                 ", led by #{@chat.name}."

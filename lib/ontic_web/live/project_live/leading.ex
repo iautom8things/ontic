@@ -41,28 +41,27 @@ defmodule OnticWeb.ProjectLive.Leading do
   end
 
   @doc """
-  The machine that leads when nothing leads here (`LeadPin.elsewhere/1`), with the chat of its
-  lead when this machine can open it now.
+  The machine that leads `project` instead of this one (`LeadPin.elsewhere/1`), or nil. While two
+  were made the lead apart, a lead `agent` here stays the one to open until the owner picks.
   """
-  @spec there(map() | nil, [map()]) ::
-          %{machine: String.t(), name: String.t() | nil, path: String.t() | nil} | nil
-  def there(nil, _others), do: nil
-
-  def there(%{machine: machine}, others) do
-    lead = Enum.find(others, &(&1.instance == machine and not &1.down))
-    %{machine: machine, name: lead && lead.name, path: lead && lead.path}
+  @spec elsewhere(map(), map() | nil) :: map() | nil
+  def elsewhere(project, agent) do
+    there = LeadPin.elsewhere(project)
+    if agent && there && LeadPin.parse(project.lead_pin).tied, do: nil, else: there
   end
 
   @doc """
-  The machine that the header names as the one that leads, or nil while this one does. While two
-  were made the lead apart, a lead agent here keeps its name in the header until one is picked.
+  What `elsewhere/2` found, with the chat of the lead there when this machine can open it now.
+  `leads` are the ones linked machines have for the project.
   """
-  @spec led_on(map(), map() | nil, map() | nil) :: String.t() | nil
-  def led_on(_project, nil, _agent), do: nil
-  def led_on(_project, there, nil), do: there.machine
+  @spec there(map() | nil, [map()]) ::
+          %{machine: String.t(), name: String.t() | nil, path: String.t() | nil} | nil
+  def there(nil, _leads), do: nil
 
-  def led_on(project, there, _agent),
-    do: if(LeadPin.parse(project.lead_pin).tied == nil, do: there.machine)
+  def there(%{machine: machine}, leads) do
+    lead = Enum.find(leads, &(&1.instance == machine and not &1.down))
+    %{machine: machine, name: lead && lead.name, path: lead && lead.path}
+  end
 
   @doc "What to draw, or nil when no other machine has a lead for the project or a part in its pin."
   @spec read(map(), [map()]) :: t() | nil

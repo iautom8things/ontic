@@ -66,7 +66,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   alias Ontic.Backfill.{Chunker, Reader, SessionDiscovery}
   alias Ontic.Bw.Boards
   alias Ontic.ExternalSessions.Attach
-  alias Ontic.Projects.Lead
+  alias Ontic.Projects.{Lead, LeadPin}
   alias Ontic.Repos.{Catalog, Domain}
   alias Ontic.Fleet.SessionPull
   alias Ontic.Sources.Fetch
@@ -663,12 +663,14 @@ defmodule OnticWeb.ProjectLive.Backfill do
 
   defp tell_lead(project, text) do
     result =
-      with %{} = chat <- Lead.chat(project),
+      with :here <- LeadPin.elsewhere(project) || :here,
+           %{} = chat <- Lead.chat(project),
            {:ok, id} <- Lead.session(chat),
            do: Runtime.send_system(id, text, "backfill")
 
     case result do
       :ok -> :ok
+      %{machine: machine} -> {:error, "#{machine} leads this project."}
       nil -> {:error, "no thread leads this project yet."}
       {:error, {:refused, why}} when is_binary(why) -> {:error, why}
       {:error, _reason} -> {:error, "its chat session did not start. Try again."}

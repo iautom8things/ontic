@@ -189,6 +189,69 @@ defmodule OnticWeb.ProjectLiveTest do
   end
 
   @tag spec: "ontic.web.project.req.lead_pick"
+  test "while another machine leads, nothing opens or asks the lead that stands down here",
+       %{conn: conn} do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Old #{u}", domain: :work, repo_key: "owner/old-#{u}"})
+
+    {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+    project = Projects.get(project.id, as: :owner)
+    {:ok, old} = Ontic.Threads.create(project, %{title: "Old lead"})
+    :ok = Projects.Lead.lead_with(old)
+    project = Projects.get(project.id, as: :owner)
+    page = ~p"/projects/#{project.slug}"
+    {:ok, view, _} = live(conn, page)
+    render_async(view)
+    assert has_element?(view, "#chat-lead[href='/chat/#{old.id}']", "Chat with Old lead")
+    refute has_element?(view, "#project-thread-#{old.id}")
+
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.write_key!("cedar", "a-key-for-tests")
+    fields = %{"lead_pin" => pin(1, "cedar"), "no_repo" => false, "repo" => project.repo_key}
+    snapshot = leading(project, fields)
+    Ontic.FleetStub.peer!("cedar", %{status: :online, snapshot: snapshot})
+    {:ok, project} = Projects.LeadPin.learn(project, pin(1, "cedar"), "cedar")
+    there = "/instances/cedar/chat/tree-pm"
+
+    {:ok, view, _} = live(conn, page)
+    render_async(view)
+    assert has_element?(view, "#chat-lead-there[href='#{there}']", "Chat with Tree PM on cedar")
+    refute has_element?(view, "#chat-lead")
+    refute has_element?(view, "#lead-pick")
+    assert has_element?(view, "#project-thread-#{old.id}", "Old lead")
+    render_click(view, "start-pm", %{})
+    assert_redirect(view, there)
+
+    {:ok, index, _} = live(conn, ~p"/projects")
+    assert has_element?(index, "#project-row-#{project.slug}", "led on cedar.")
+    render_click(index, "chat-repo", %{"key" => project.repo_key})
+    assert_redirect(index, there)
+
+    {:ok, view, _} = live(conn, page <> "?tab=backfill")
+    render_async(view)
+    refute has_element?(view, "#bf-ask-pm")
+    assert render_click(view, "bf-ask-pm", %{}) =~ "cedar leads this project."
+
+    # Out of reach there is no main button, and the row still opens what cedar last said.
+    Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: snapshot})
+    {:ok, view, _} = live(conn, page)
+    render_async(view)
+    refute has_element?(view, "#chat-lead")
+    refute has_element?(view, "#chat-lead-there")
+    assert has_element?(view, "#lead-chat-cedar--tree-pm[href='#{there}']")
+
+    # Both were made the lead while apart: the lead here stays the one to open.
+    {:ok, project} = Projects.LeadPin.take(project)
+    {:ok, _project} = Projects.LeadPin.learn(project, pin(2, "cedar"), "cedar")
+    {:ok, view, _} = live(conn, page)
+    render_async(view)
+    assert has_element?(view, "#chat-lead[href='/chat/#{old.id}']")
+    refute has_element?(view, "#chat-lead-there")
+  end
+
+  @tag spec: "ontic.web.project.req.lead_pick"
   test "the lead out of reach, a tie and an older Ontic each say so", %{conn: conn} do
     project = place_project!()
     Ontic.FleetStub.use_stub!()
