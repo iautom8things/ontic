@@ -1,0 +1,132 @@
+defmodule OnticWeb.LinkedRows do
+  @moduledoc """
+  The sidebar's actions on another machine's thread (ontic.web.shell.req.linked_rows): Settle,
+  Snooze, Archive, Rename, Pin, Mark read and Mark unread, as a thread here has them.
+
+  `run/4` moves the row at once, asks its machine and puts the row back with the reason when
+  that machine refuses or does not answer. A worker's row keeps its own actions
+  (`OnticWeb.RailTriage`).
+  """
+  alias Ontic.Fleet.Remote
+  alias Ontic.Threads
+  alias OnticWeb.Live.Shell
+  alias OnticWeb.RailTriage
+
+  # What `OnticWeb.Peer.RowController` takes. The rest are acts of `OnticWeb.ThreadLive.Act`.
+  @row_acts ~w(pin unpin unread)
+  @acts @row_acts ++ ~w(rename settle snooze archive read)
+
+  @doc "The menu's facts of a linked row: what it offers, or `why` it offers nothing."
+  @spec menu(Remote.item(), boolean()) :: map()
+  def menu(%{ref: ref}, _open?) when is_binary(ref), do: %{}
+
+  def menu(%{down: true, instance: instance}, _open?),
+    do: %{why: "#{instance} is out of reach. You can change this thread once it is back."}
+
+  # Plain has no chat of its own to put away, only threads.
+  def menu(%{peer_key: "chat:" <> _, slug: "plain"}, _open?), do: %{}
+
+  def menu(%{acts?: true} = agent, open?) do
+    %{
+      tuck: %{
+        settled_at: nil,
+        snoozed_until: nil,
+        pinned_at: if(agent.pinned, do: DateTime.utc_now())
+      },
+      record: if(thread?(agent), do: %{title: agent.name}),
+      open?: open?,
+      unread?: agent.unread_reply? == true and not open?,
+      finished_at: agent.finished_at,
+      live: nil
+    }
+  end
+
+  def menu(%{instance: instance}, _open?),
+    do: %{why: "#{instance} runs an older Ontic. Update it to change this thread from here."}
+
+  @doc "What goes along with an act from the menu, or why it cannot be sent."
+  @spec body(String.t(), map(), map()) :: {:ok, map()} | {:error, String.t()}
+  def body("snooze", %{"pick" => pick}, _ctx) do
+    case Threads.snooze_until(pick) do
+      {:ok, until} -> {:ok, %{"at" => DateTime.to_iso8601(until)}}
+      _past_or_bad -> {:error, "Pick a time still ahead to snooze this thread."}
+    end
+  end
+
+  def body("read", _params, %{finished_at: %DateTime{} = at}),
+    do: {:ok, %{"at" => DateTime.to_iso8601(at)}}
+
+  def body(_act, _params, _ctx), do: {:ok, %{}}
+
+  @doc "Runs `act` on the thread `slug` of `instance`. Answers the toast to put up, or [] for none."
+  @spec run(String.t(), String.t(), String.t(), map()) :: RailTriage.toast() | []
+  def run(instance, slug, act, body \\ %{}) when act in @acts do
+    case Enum.find(Remote.agents(), &(&1.instance == instance and &1.slug == slug)) do
+      nil ->
+        {:error, "That thread is gone from #{instance}."}
+
+      agent ->
+        was = Remote.move_row(instance, slug, change(act, body))
+
+        case send_act(agent, act, body) do
+          {:ok, _done} ->
+            said(act, agent, body)
+
+          {:error, reason} ->
+            Remote.move_row(instance, slug, was)
+            {:error, refusal(reason, instance)}
+        end
+    end
+  end
+
+  @doc "Reads the reply of a linked thread that opened here."
+  @spec opened(Remote.item() | nil) :: :ok
+  def opened(%{unread_reply?: true, acts?: true, down: false, finished_at: %DateTime{}} = agent) do
+    {:ok, body} = body("read", %{}, agent)
+    {:ok, _task} = Task.start(fn -> run(agent.instance, agent.slug, "read", body) end)
+    :ok
+  end
+
+  def opened(_agent), do: :ok
+
+  defp thread?(agent), do: match?("thread:" <> _, agent.peer_key)
+
+  defp send_act(agent, act, body) when act in @row_acts,
+    do: Remote.row_act(agent.instance, agent.slug, act, body)
+
+  defp send_act(agent, act, body),
+    do: Remote.thread_act(agent.instance, agent.slug, there(agent, act), body)
+
+  # An agent's own chat takes its settle and snooze under names of their own.
+  defp there(agent, act) when act in ~w(settle unsettle snooze wake),
+    do: if(thread?(agent), do: act, else: "chat_" <> act)
+
+  defp there(_agent, act), do: act
+
+  defp change("rename", %{"title" => title}), do: %{"name" => title}
+  defp change("pin", _body), do: %{"pinned" => true}
+  defp change("unpin", _body), do: %{"pinned" => false}
+  defp change("read", _body), do: %{"unread_reply" => false}
+  defp change("unread", _body), do: %{"unread_reply" => true}
+  defp change(_put_away, _body), do: %{"open" => false}
+
+  defp said("settle", agent, _body), do: undo("Settled “#{agent.label}”.", "unsettle", agent)
+  defp said("archive", agent, _body), do: undo("Archived this thread.", "unarchive", agent)
+
+  defp said("snooze", agent, %{"at" => at}) do
+    {:ok, until, _offset} = DateTime.from_iso8601(at)
+    undo("Snoozed until #{Ontic.Stamp.stamp(until)}.", "wake", agent)
+  end
+
+  defp said(_act, _agent, _body), do: []
+
+  defp undo(text, act, agent),
+    do: {:info, Shell.linked_undo_flash(text, there(agent, act), {agent.instance, agent.slug})}
+
+  defp refusal({:refused, words}, _instance), do: words
+
+  defp refusal(:updating, instance),
+    do: "#{instance} runs an older Ontic that cannot do this from here yet. Update it first."
+
+  defp refusal(_reason, instance), do: "#{instance} did not answer. Nothing changed."
+end

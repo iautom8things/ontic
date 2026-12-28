@@ -93,6 +93,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.{
     DomainFocus,
     FactComponents,
+    LinkedRows,
     Nav,
     PlaceMenu,
     QuickAct,
@@ -623,6 +624,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     # The first paint draws no messages: the page would jump to their end.
     if connected?(socket) do
+      LinkedRows.opened(agent)
       Kept.subscribe({instance, slug})
       socket |> draw_kept(Store.page(instance, slug)) |> connect() |> put_kept()
     else

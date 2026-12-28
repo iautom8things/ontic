@@ -92,7 +92,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
           {:post, "/peer/v1/operator/threads/triage-pm/stop"},
           {:post, "/peer/v1/operator/threads/triage-pm/permission"},
           {:post, "/peer/v1/operator/threads/triage-pm/switch"},
-          {:post, "/peer/v1/operator/threads/triage-pm/end"}
+          {:post, "/peer/v1/operator/threads/triage-pm/end"},
+          {:post, "/peer/v1/operator/rows/triage-pm/pin"}
         ] do
       assert call(key, method, path, %{"text" => "hi", "message_id" => "m-1"}).status == 403
     end
@@ -1090,5 +1091,49 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
       Task.shutdown(stream, :brutal_kill)
       assert c.lead
     end
+  end
+
+  # Pin, unpin and Mark unread from another machine's sidebar.
+  defp row_act(slug, act),
+    do: call("operator-key", :post, "/peer/v1/operator/rows/#{slug}/#{act}")
+
+  @tag spec: "ontic.web.shell.req.linked_rows"
+  test "a pin and an unread mark from another machine stand here and in the snapshot" do
+    {:ok, thread} = Ontic.Threads.create_standalone(%{title: "Fix the tunnel"})
+    session = %{thread_id: thread.id, kind: :chat}
+    Ontic.ToolsHelpers.session!(Agents.get(thread.agent_id), session)
+    grant!([:personal, :work])
+
+    row = fn ->
+      snapshot = OnticWeb.Peer.ReadController.build_snapshot()
+      assert snapshot["capabilities"]["row_acts"]
+      Enum.find(snapshot["agents"], &(&1["slug"] == thread.id))
+    end
+
+    assert json_response(row_act(thread.id, "pin"), 200)
+    assert %{"pinned" => true} = pinned = row.()
+    refute pinned["unread_reply"]
+    assert json_response(row_act(thread.id, "unpin"), 200)
+    assert %{"pinned" => false} = row.()
+    assert json_response(row_act(thread.id, "unread"), 200)
+    assert %{"unread_reply" => true} = row.()
+
+    # An agent's own chat takes them too.
+    assert json_response(row_act("triage-pm", "pin"), 200)
+    assert Agents.get("triage-pm").pinned_at
+    assert json_response(row_act("triage-pm", "unpin"), 200)
+    refute Agents.get("triage-pm").pinned_at
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_rows"
+  test "a row act on another domain's thread, an unknown one or a missing one is refused" do
+    {:ok, thread} = Ontic.Threads.create_standalone(%{title: "Fix the tunnel"})
+    grant!([:personal, :work])
+    assert %{"error" => _} = json_response(row_act("nobody", "pin"), 404)
+    assert json_response(row_act(thread.id, "fly"), 404) == %{}
+
+    grant!([:work])
+    assert row_act(thread.id, "pin").status == 403
+    refute Repo.reload!(thread).pinned_at
   end
 end

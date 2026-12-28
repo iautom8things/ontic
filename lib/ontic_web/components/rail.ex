@@ -118,6 +118,7 @@ defmodule OnticWeb.Rail do
     DomainFocus,
     Glyphs,
     InstancesComponents,
+    LinkedRows,
     Nav,
     Preferences,
     RailDays,
@@ -3085,6 +3086,7 @@ defmodule OnticWeb.Rail do
       project: if(agent[:project] != label, do: agent[:project]),
       project_slug: agent[:project_slug],
       pinned?: agent[:pinned] == true,
+      acts?: LinkedRows.menu(agent, false)[:tuck] != nil,
       last_active_at: agent[:last_active_at],
       created_at: agent[:created_at],
       heard_at: agent[:heard_at],
@@ -3697,8 +3699,15 @@ defmodule OnticWeb.Rail do
         nil
 
       peer ->
-        path = Remote.thread_path(peer.instance, peer.slug)
-        %{kind: :peer, handle: peer.instance <> "/" <> peer.slug, link: path}
+        open? = open_thread(assigns.nav_active) == "peer:" <> key
+
+        Map.merge(LinkedRows.menu(peer, open?), %{
+          kind: :peer,
+          instance: peer.instance,
+          slug: peer.slug,
+          handle: peer.instance <> "/" <> peer.slug,
+          link: Remote.thread_path(peer.instance, peer.slug)
+        })
     end
   end
 
@@ -3800,6 +3809,15 @@ defmodule OnticWeb.Rail do
     case Ontic.Projects.update(:owner, project, %{rail_pinned: false}) do
       {:ok, project} -> flash(socket, :info, "Unpinned #{project.name} from the sidebar.")
       _refused -> flash(socket, :error, "Ontic could not unpin #{project.name}. Try again.")
+    end
+  end
+
+  # A linked row's acts go to its machine. Rename and Pick a time open the sheet below.
+  defp ctx_pick(act, params, %{kind: :peer, tuck: %{}} = ctx, socket)
+       when act not in ~w(rename snooze_at) do
+    case LinkedRows.body(act, params, ctx) do
+      {:ok, body} -> RailTriage.linked({ctx.instance, ctx.slug}, act, body, socket)
+      {:error, words} -> flash(socket, :error, words)
     end
   end
 
@@ -3942,6 +3960,11 @@ defmodule OnticWeb.Rail do
 
   defp with_page(ctx, :main), do: ctx
 
+  defp ctx_rename(title, %{kind: :peer} = ctx, socket) do
+    row = {ctx.instance, ctx.slug}
+    RailTriage.linked(row, "rename", %{"title" => title}, assign(socket, :ctx_sheet, nil))
+  end
+
   defp ctx_rename(title, %{record: record}, socket) do
     case Ontic.Threads.update(record, %{title: title}, by: :owner) do
       {:ok, record} ->
@@ -3956,6 +3979,9 @@ defmodule OnticWeb.Rail do
         )
     end
   end
+
+  defp ctx_snooze(pick, %{kind: :peer} = ctx, socket),
+    do: ctx_pick("snooze", %{"pick" => pick}, ctx, assign(socket, :ctx_sheet, nil))
 
   defp ctx_snooze(pick, %{tuck: tuck}, socket),
     do: socket |> assign(:ctx_sheet, nil) |> say(RailTriage.snooze(tuck, pick))
@@ -4053,7 +4079,7 @@ defmodule OnticWeb.Rail do
           tuck != nil and tuck.snoozed_until != nil and
             DateTime.compare(tuck.snoozed_until, DateTime.utc_now()) == :gt,
         groupable?: local? and ctx[:target] != nil,
-        chat?: ctx.kind in [:thread, :chat]
+        chat?: ctx.kind in [:thread, :chat] or (ctx.kind == :peer and tuck != nil)
       )
 
     ~H"""
@@ -4093,7 +4119,7 @@ defmodule OnticWeb.Rail do
         Rename
       </:item>
       <:item
-        :if={@record}
+        :if={@ctx.kind == :thread}
         id="rail-ctx-suggest-name"
         icon="hero-light-bulb-mini"
         on_pick={JS.push("shell_suggest_name", value: %{id: @record.id})}
@@ -4101,7 +4127,7 @@ defmodule OnticWeb.Rail do
         Suggest a name
       </:item>
       <:item
-        :if={@record}
+        :if={@ctx.kind == :thread}
         id="rail-ctx-move"
         stay
         icon="hero-folder-mini"
@@ -4248,6 +4274,9 @@ defmodule OnticWeb.Rail do
       >
         Dismiss
       </:item>
+      <:note :if={@ctx[:why]}>
+        <p id="rail-ctx-why" class="max-w-56 px-1.5 text-meta text-graphite">{@ctx.why}</p>
+      </:note>
     </.context_menu>
     """
   end

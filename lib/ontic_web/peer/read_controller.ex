@@ -191,6 +191,7 @@ defmodule OnticWeb.Peer.ReadController do
         "backfill_harnesses" => Enum.map(Ontic.Archive.harnesses(), &Atom.to_string/1),
         "backfill_tail" => true,
         "home_actions" => true,
+        "row_acts" => true,
         "thread_pictures" => true,
         "thread_tree" => true,
         "start_ids" => true,
@@ -405,6 +406,8 @@ defmodule OnticWeb.Peer.ReadController do
       "moved_to" => Tree.moved_to(thread.away),
       "owner_last_wrote_at" => thread.owner_last_wrote_at,
       "unread_reply" => agent.unread? and Tree.theirs?(info),
+      # When its last turn ended, only where Mark unread there would show.
+      "finished_at" => if(Tree.theirs?(info), do: agent[:finished_at]),
       "active_descendants" => counts.active,
       "completed_24h" => counts.day,
       "completed_7d" => counts.week

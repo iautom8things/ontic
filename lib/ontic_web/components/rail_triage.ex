@@ -23,7 +23,7 @@ defmodule OnticWeb.RailTriage do
   alias OnticWeb.Live.Shell
   alias OnticWeb.RailTree
   alias OnticWeb.ThreadLive.Act
-  alias OnticWeb.WorkerCards
+  alias OnticWeb.{LinkedRows, WorkerCards}
 
   @type action :: :settle | :snooze | :dismiss | :retry | :stop | :unsettle | :wake
   @typedoc "The action, the row's slug, its machine when not this one, and the session a Retry was drawn for."
@@ -46,15 +46,18 @@ defmodule OnticWeb.RailTriage do
     end
   end
 
-  # Another machine's chats are settled there.
-  def for_row(%{instance: name}) when is_binary(name), do: []
+  # Another machine's chat, where that machine takes it from here.
+  def for_row(%{instance: name} = row) when is_binary(name),
+    do: if(row[:acts?] == true, do: at_rest(row), else: [])
+
   def for_row(%{presence: :stuck}), do: [:dismiss, :retry]
+  def for_row(row), do: at_rest(row)
 
   # It does nothing itself, but what it started still works.
-  def for_row(%{presence: presence} = row) when presence in [:idle, :off],
+  defp at_rest(%{presence: presence} = row) when presence in [:idle, :off],
     do: if(RailTree.active_count(row) == 0, do: [:settle, :snooze], else: [])
 
-  def for_row(_row), do: []
+  defp at_rest(_row), do: []
 
   attr :row, :map, required: true
   attr :dom, :string, required: true, doc: "the id of the row's link"
@@ -101,7 +104,7 @@ defmodule OnticWeb.RailTriage do
   defp wire(action, row, _dom, target) do
     value = %{
       do: action,
-      slug: if(row[:instance], do: row.ref, else: row.slug),
+      slug: if(row[:instance], do: row[:there] || row.ref, else: row.slug),
       instance: row[:instance]
     }
 
@@ -161,15 +164,28 @@ defmodule OnticWeb.RailTriage do
             socket
 
           slow?(asked) ->
-            socket
-            |> put_private(:triage, MapSet.put(pending(socket), row))
-            |> start_async({:triage, row}, fn -> run(action, slug, instance, session) end)
+            slow(socket, row, fn -> run(action, slug, instance, session) end)
 
           true ->
             say(run(action, slug, instance, session))
             socket
         end
     end
+  end
+
+  @doc "Runs `act` of a linked row's menu off the page's process, as `handle/2` does a slow action."
+  @spec linked({String.t(), String.t()}, String.t(), map(), Phoenix.LiveView.Socket.t()) ::
+          Phoenix.LiveView.Socket.t()
+  def linked({instance, slug} = row, act, body, socket) do
+    if row in pending(socket),
+      do: socket,
+      else: slow(socket, row, fn -> LinkedRows.run(instance, slug, act, body) end)
+  end
+
+  defp slow(socket, row, fun) do
+    socket
+    |> put_private(:triage, MapSet.put(pending(socket), row))
+    |> start_async({:triage, row}, fun)
   end
 
   @doc "What `dismiss_all` sends of a stuck row."
@@ -348,7 +364,7 @@ defmodule OnticWeb.RailTriage do
   another machine. A Retry runs only while the row is still stuck, on `session`
   when the row named it.
   """
-  @spec run(action(), String.t(), String.t() | nil, String.t() | nil) :: toast()
+  @spec run(action(), String.t(), String.t() | nil, String.t() | nil) :: toast() | []
   def run(action, slug, instance \\ nil, session \\ nil)
 
   def run(action, ref, instance, session)
@@ -362,6 +378,9 @@ defmodule OnticWeb.RailTriage do
        })}
     )
   end
+
+  def run(:settle, slug, instance, _session) when is_binary(instance),
+    do: LinkedRows.run(instance, slug, "settle")
 
   def run(_action, _slug, instance, _session) when is_binary(instance),
     do: {:error, "Open #{instance} to change this thread."}
