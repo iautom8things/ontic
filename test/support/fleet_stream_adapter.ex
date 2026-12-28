@@ -12,6 +12,16 @@ defmodule Ontic.FleetStreamAdapter do
   def wrap(%Plug.Conn{adapter: {mod, state}} = conn, owner, gen),
     do: %{conn | adapter: {__MODULE__, %{mod: mod, state: state, owner: owner, gen: gen}}}
 
+  @doc """
+  Ends the stream that `task` reads, as a stopping web server does. A kill can
+  meet it in the middle of a query. On Postgres the sandbox then ends for the
+  whole test, also for the sessions it runs, and logs that only as info.
+  """
+  def stop(%Task{pid: pid} = task) do
+    send(pid, {:EXIT, self(), :shutdown})
+    Task.await(task)
+  end
+
   @impl Plug.Conn.Adapter
   def chunk(%{owner: owner, gen: gen} = s, chunk) do
     send(owner, {:fleet_stream, gen, IO.iodata_to_binary(chunk)})

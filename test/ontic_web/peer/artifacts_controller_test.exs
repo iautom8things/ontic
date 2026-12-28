@@ -234,7 +234,7 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     assert {answer.status, answer.resp_body} == {200, @png}
     assert call("/n-#{note.id}/thumb").status == 404
     pictured = for row <- list()["rows"], into: %{}, do: {row["name"], row["pictured"]}
-    assert pictured == %{"Dot" => true, "Plan" => false}
+    assert pictured == %{"Dot" => true, "Plan" => true}
   end
 
   test "a drawn picture goes to a link that sees its artifact, and to no other", c do

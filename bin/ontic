@@ -30,7 +30,10 @@ if CLI.is_symlink():
     CLI = CLI.resolve()
 DEFAULT_RELEASE = Path(os.getenv("ONTIC_RELEASE", CLI.parent.parent / "release")).absolute()
 HOME = Path.home().resolve()
-CONFIG, STATE, DATA = roots(HOME)
+try:
+    CONFIG, STATE, DATA = roots(HOME)
+except Error as exc:
+    sys.exit(f"ontic: {exc}")
 ROOT = STATE / "local"
 RELEASES = (DATA / "local" if sys.platform == "linux" else ROOT) / "releases"
 INSTALL = ROOT / "install.json"
@@ -217,11 +220,14 @@ def unit(settings):
 
     variables = "\n".join("Environment=" + quote(k + "=" + v) for k, v in env.items())
     start = " ".join(map(quote, command))
+    # mixed sends a stop to this launcher alone, which ends Ontic first and its Postgres after
+    # that. The default sends it to every process at once, so Ontic's last writes find no database.
     return f"""[Unit]
 Description=Ontic local server
 [Service]
 {variables}
 ExecStart=:{start}
+KillMode=mixed
 Restart=on-failure
 RestartSec=5
 [Install]

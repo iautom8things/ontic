@@ -65,7 +65,7 @@ defmodule Ontic.CommandRoutines.RunTest do
     assert Routine.path(%Routine{id: "r"}) == "/schedules/commands/r"
     assert Run.path(%Run{id: "x", routine_id: "r"}) == "/schedules/commands/r?run=x"
     assert Run.path(%Run{id: "x"}) == "/schedules"
-    assert Routine.cadence(%Routine{cron: "47 4 * * *"}) == "Daily at 04:47"
+    assert Routine.cadence(%Routine{cron: "47 4 * * *"}) == "Daily at 4:47\u00A0AM"
     assert Routine.cadence(%Routine{}) == "Only when started"
   end
 

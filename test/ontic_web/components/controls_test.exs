@@ -275,6 +275,12 @@ defmodule OnticWeb.Components.ControlsTest do
   @tag spec: "ontic.web.shell.req.time_field"
   test "a time field holds HH:MM in a text field over a list of half hours, with no native time input" do
     assigns = %{}
+    # On 12 hours what shows has no name, and the form sends the hidden one.
+    twelve = doc(~H|<Controls.time_field id="from" name="from" label="From" value="22:00" />|)
+    assert has?(twelve, "input#from[name=from-display][value='10:00 PM']")
+    assert has?(twelve, "input[type=hidden][name=from][value='22:00']")
+
+    Ontic.Stamp.configure(%{"clock" => "24"})
 
     html =
       doc(~H"""

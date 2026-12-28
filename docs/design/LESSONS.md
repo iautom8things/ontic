@@ -264,7 +264,7 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 ### 2026-12-11. One view, two clocks
 
 - What went wrong: Alerts read "No alerts from 22:00 to 07:00" above fields reading "10:00 PM" and "07:00 AM", and the schedule sheet's time read "08:30 AM", in an app that shows every other time on the 24-hour clock.
-- Rule: every time reads on the 24-hour clock, in copy and in fields (Copy).
+- Rule: every time reads on the one clock they picked, in copy and in fields (Copy). The default is 12 hours with AM and PM since 2026-12-28.
 - Component: `Ontic.Stamp` for every time in copy; the fields keep the browser's clock until FORMS1 lands `<.time_field>`.
 - Check: the am_pm rule of the copy lint (test/lint/copy_lint_test.exs) refuses a 12-hour time in copy.
 
@@ -357,7 +357,7 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 ### 2026-12-11. The browser's own controls, one field on a 12-hour clock
 
 - What went wrong: Alerts read "No alerts from 22:00 to 07:00" over fields reading "10:00 PM" and "07:00 AM", a schedule's time read "08:30 AM", five native selects stood over /tickets before any ticket, a project's Board tab drew three rows of filters over "No boards here yet", and a question's options were a stack of separate boxes with a shorter field under them.
-- Rule: a time reads on the 24-hour clock in a field as in a sentence; a list's filters are one row of chips, and none over a list with no source; options that answer one question share one box (State, Copy).
+- Rule: a time reads on the picked clock in a field as in a sentence; a list's filters are one row of chips, and none over a list with no source; options that answer one question share one box (State, Copy).
 - Component: `<.time_field>`, `<.filter_bar>`, `<.picker>` and `<.choice_list>` in Controls.
 - Check: the native_time and native_select rules of the controls lint (test/lint/controls_lint_test.exs); test/ontic_web/components/controls_test.exs renders each one in its states.
 

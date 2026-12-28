@@ -202,7 +202,7 @@ defmodule Ontic.CommandRoutines.TellTest do
       {run, routine} = decide(routine, run(@red ++ [result: "3 suites failed: a, b, c"]), @start)
 
       assert Tell.text(routine, run, now: @start, tail: "** (exit 1)\n") == """
-             "Nightly tests" failed at 05:20 after 33 min. Exit code 1. It last worked on Tue 22 Dec at 04:47.
+             "Nightly tests" failed at 5:20\u00A0AM after 33 min. Exit code 1. It last worked on Tue 22 Dec at 4:47\u00A0AM.
 
              Owner asked you to: Fix it if it is ours, else tell me in three lines.
 
@@ -230,28 +230,28 @@ defmodule Ontic.CommandRoutines.TellTest do
       failing = [failure_told_at: @start, failing_since: @start]
 
       for {fields, before, line} <- [
-            {[result: "Done"], [], ~s("Nightly tests" finished at 05:20 after 33 min.)},
+            {[result: "Done"], [], ~s("Nightly tests" finished at 5:20\u00A0AM after 33 min.)},
             {[], [failed_runs: 3] ++ failing,
-             ~s("Nightly tests" finished at 05:20 after 33 min. It works again. It failed 3 times since Wed 23 Dec.)},
+             ~s("Nightly tests" finished at 5:20\u00A0AM after 33 min. It works again. It failed 3 times since Wed 23 Dec.)},
             {[], [failed_runs: 1] ++ failing,
-             ~s("Nightly tests" finished at 05:20 after 33 min. It works again. It failed once since Wed 23 Dec.)},
+             ~s("Nightly tests" finished at 5:20\u00A0AM after 33 min. It works again. It failed once since Wed 23 Dec.)},
             {[], [failed_runs: 2, missed_runs: 4] ++ failing,
-             ~s("Nightly tests" finished at 05:20 after 33 min. It works again. It had not run for its last 4 slots.)},
+             ~s("Nightly tests" finished at 5:20\u00A0AM after 33 min. It works again. It had not run for its last 4 slots.)},
             {[outcome: "failed", started_at: nil, reason: "It did not start."], [],
-             ~s("Nightly tests" failed at 05:20. It did not start. It has not worked yet.)},
+             ~s("Nightly tests" failed at 5:20\u00A0AM. It did not start. It has not worked yet.)},
             {[outcome: "timed_out", reason: "Stopped at its limit of 33 min."], [],
-             ~s("Nightly tests" ran out of time at 05:20 after 33 min. Stopped at its limit of 33 min. It has not worked yet.)},
+             ~s("Nightly tests" ran out of time at 5:20\u00A0AM after 33 min. Stopped at its limit of 33 min. It has not worked yet.)},
             {@missed, [missed_runs: 2, last_success_at: ~U[2026-11-02 04:47:00Z]],
-             ~s("Nightly tests" has not run for its last 3 slots. It last worked on Mon 2 Nov at 04:47.)},
+             ~s("Nightly tests" has not run for its last 3 slots. It last worked on Mon 2 Nov at 4:47\u00A0AM.)},
             {[outcome: "interrupted", reason: "This Mac restarted while it ran."],
              [missed_runs: 2],
              ~s("Nightly tests" has not finished for its last 3 slots. This Mac restarted while it ran. It has not worked yet.)},
             {asked ++ [exit_code: 0], [],
-             ~s(The run of "Nightly tests" you started ended at 05:20 after 33 min. Exit code 0.)},
+             ~s(The run of "Nightly tests" you started ended at 5:20\u00A0AM after 33 min. Exit code 0.)},
             {asked ++ @red, [],
-             ~s(The run of "Nightly tests" you started failed at 05:20 after 33 min. Exit code 1. It has not worked yet.)},
+             ~s(The run of "Nightly tests" you started failed at 5:20\u00A0AM after 33 min. Exit code 1. It has not worked yet.)},
             {asked ++ [outcome: "stopped", reason: "Stopped by Owner."], [],
-             ~s(The run of "Nightly tests" you started was stopped at 05:20 after 33 min. Stopped by Owner.)},
+             ~s(The run of "Nightly tests" you started was stopped at 5:20\u00A0AM after 33 min. Stopped by Owner.)},
             {asked ++
                [
                  outcome: "missed",

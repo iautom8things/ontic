@@ -876,7 +876,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     send(pid, :peer_flush)
     assert_receive {:fleet_stream, 2, "event: invalidate\ndata: {}\n\n"}
 
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   defp said_session!(s, turns, lines) do

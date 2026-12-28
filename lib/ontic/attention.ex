@@ -183,7 +183,7 @@ defmodule Ontic.Attention do
       Map.merge(failed, %{mcpd: mcpd_source(), bw: Store.get(:bw), slack: Store.get(:slack)})
 
     {away, asking} =
-      holds |> hold_rows(cards, who) |> Enum.split_with(&Hold.snoozed?(&1.data.hold, now))
+      holds |> hold_rows(cards, who, now) |> Enum.split_with(&Hold.snoozed?(&1.data.hold, now))
 
     fleet? = Keyword.get(opts, :fleet, true)
     hold_built = asking
@@ -653,7 +653,7 @@ defmodule Ontic.Attention do
 
   defp sort(rows) do
     order = Row.groups() |> Enum.with_index() |> Map.new(fn {{g, _}, i} -> {g, i} end)
-    Enum.sort_by(rows, &{order[&1.group], unix(&1.at)})
+    Enum.sort_by(rows, &{if(&1.shelf == :agents, do: -1, else: order[&1.group]), unix(&1.at)})
   end
 
   defp unix(nil), do: 0
@@ -759,13 +759,20 @@ defmodule Ontic.Attention do
 
   ## Holds and items
 
-  defp hold_rows(holds, cards, who) do
+  defp hold_rows(holds, cards, who, now) do
     by_ref = for %{"client" => "ontic", "hold" => ref} = card <- cards, into: %{}, do: {ref, card}
     asked = asked_in(holds)
+    held_up = held_up(holds, now)
 
     for hold <- holds do
       card = by_ref[hold.ref]
-      base = %{source: :ontic, at: hold.inserted_at, who: who.(hold.agent_id, hold.session_id)}
+
+      base = %{
+        source: :ontic,
+        at: hold.inserted_at,
+        who: who.(hold.agent_id, hold.session_id),
+        shelf: if(hold.id in held_up, do: :agents)
+      }
 
       fields =
         case hold.kind do
@@ -848,6 +855,88 @@ defmodule Ontic.Attention do
       struct!(Row, Map.merge(base, Map.put(fields, :data, data)))
     end
   end
+
+  # An ask and a question stop their agent in the middle of its turn.
+  @stops_turn [:ask, :question]
+  # After these an agent can go on, so they hold it up only once it stopped.
+  # An agent that stopped longer ago than this is no working agent, and what it asked for
+  # goes back to its group.
+  @may_go_on [:decision_ask, :tool, :cross_domain, :field_change]
+  @stopped_days 3
+  @broke [:quota, :login_expired, :crashed, :hung, :host_restarted, :error]
+
+  # The ids of the holds an agent waits for now (ontic.attention.held_up_first).
+  defp held_up(holds, now) do
+    since = DateTime.add(now, -@stopped_days, :day)
+    stopped = for %Hold{kind: kind, id: id} <- holds, kind in @stops_turn, do: id
+
+    recent =
+      for hold <- holds,
+          hold.kind in @may_go_on,
+          DateTime.after?(hold.inserted_at, since),
+          do: hold
+
+    MapSet.new(stopped ++ stopped_for(recent))
+  end
+
+  # The holds whose agent has done nothing since: no turn of its conversation began
+  # after the hold, and none runs.
+  defp stopped_for(holds) do
+    case for %Hold{session_id: id} when is_binary(id) <- holds, uniq: true, do: id do
+      [] ->
+        []
+
+      ids ->
+        since = holds |> Enum.map(& &1.inserted_at) |> Enum.min(DateTime)
+        asking = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
+        sessions = conversations(Map.values(asking), since)
+
+        for hold <- holds,
+            session = asking[hold.session_id],
+            session.end_reason not in @broke,
+            not Enum.any?(sessions, &(same_talk?(&1, session) and goes_on?(&1, hold))),
+            do: hold.id
+    end
+  end
+
+  defp conversations(asking, since) do
+    ids = Enum.map(asking, & &1.id)
+    threads = for %{thread_id: id} when is_binary(id) <- asking, do: id
+    refs = for %{ticket_ref: ref} when is_binary(ref) <- asking, do: ref
+    chats = for %{kind: :chat, thread_id: nil, agent_id: id} <- asking, do: id
+
+    Repo.all(
+      from s in Session,
+        join: t in Turn,
+        on: t.session_id == s.id and (t.started_at > ^since or is_nil(t.ended_at)),
+        where:
+          s.id in ^ids or s.thread_id in ^threads or s.ticket_ref in ^refs or
+            (s.kind == :chat and is_nil(s.thread_id) and s.agent_id in ^chats),
+        group_by: s.id,
+        select: %{
+          id: s.id,
+          kind: s.kind,
+          status: s.status,
+          agent_id: s.agent_id,
+          thread_id: s.thread_id,
+          ticket_ref: s.ticket_ref,
+          last: max(t.started_at),
+          open: count(t.id) - count(t.ended_at)
+        }
+    )
+  end
+
+  defp same_talk?(%{id: id}, %{id: id}), do: true
+  defp same_talk?(%{thread_id: id}, %{thread_id: id}) when is_binary(id), do: true
+  defp same_talk?(%{ticket_ref: ref}, %{ticket_ref: ref}) when is_binary(ref), do: true
+
+  defp same_talk?(%{kind: :chat, thread_id: nil} = a, %{kind: :chat, thread_id: nil} = b),
+    do: a.agent_id == b.agent_id
+
+  defp same_talk?(_a, _b), do: false
+
+  defp goes_on?(%{status: status, open: open, last: last}, hold),
+    do: (open > 0 and status != :ended) or DateTime.after?(last, hold.inserted_at)
 
   # A command is approved on its card, which shows all of its script, so its row has
   # no one-tap Approve (ontic.command_routines.req.approval).

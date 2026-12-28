@@ -142,7 +142,9 @@ defmodule OnticWeb.ThreadLive.Home do
       home_coalesce_dirty: nil,
       home_answered: %{},
       home_answered_until: nil,
-      home_order: []
+      home_order: [],
+      home_shelves: %{},
+      home_held: false
     )
   end
 
@@ -179,7 +181,7 @@ defmodule OnticWeb.ThreadLive.Home do
       ) do
     drawn =
       visible_rows(
-        rows,
+        in_place(rows, socket),
         socket.assigns.home_waiting_limit,
         lead[:group_by] || :action,
         lead[:row_projects] || %{}
@@ -618,6 +620,7 @@ defmodule OnticWeb.ThreadLive.Home do
       combine = socket.assigns.home_combine
       limit = socket.assigns.home_waiting_limit
       group_by = socket.assigns.home_group_by
+      drawn = in_place(state.rows, socket)
 
       base_lead =
         %{
@@ -657,7 +660,7 @@ defmodule OnticWeb.ThreadLive.Home do
           ])
 
         rows =
-          state.rows
+          drawn
           |> visible_rows(limit, group_by, projects_map)
           |> Enum.reject(&(&1.source == :peer))
 
@@ -953,6 +956,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
     rows =
       state.rows
+      |> in_place(socket)
       |> visible_rows(socket.assigns.home_waiting_limit, group_by, row_projects)
       |> Enum.reject(&(&1.source == :peer))
 
@@ -995,7 +999,7 @@ defmodule OnticWeb.ThreadLive.Home do
           into: %{},
           do: spoken(entry, socket)
 
-    rows = with_kept(rows, kept, socket.assigns.home_order)
+    rows = rows |> with_kept(kept, socket.assigns.home_order) |> in_place(socket)
 
     group_by = lead[:group_by] || :action
 
@@ -1026,12 +1030,51 @@ defmodule OnticWeb.ThreadLive.Home do
     socket
     |> assign(
       home_order: Enum.map(rows, & &1.id),
+      home_shelves: Map.new(rows, &{&1.id, &1.shelf}),
+      # An empty list has no pointer on it, and cannot say when one leaves.
+      home_held: socket.assigns.home_held and rows != [],
       home_lead: Map.merge(lead, %{kept?: kept != %{}, row_projects: row_projects})
     )
     |> stream(:home_waiting, items, reset: true)
   end
 
   defp sync_waiting_stream(socket), do: socket
+
+  # While the owner uses the list, every row keeps the place it was drawn in, and one that
+  # is new waits at the end (ontic.attention.held_up_first).
+  defp in_place(rows, socket) do
+    %{home_shelves: shelves, home_order: order} = socket.assigns
+
+    if in_use?(rows, socket) do
+      at = order |> Enum.with_index() |> Map.new()
+
+      rows
+      |> Enum.map(&%{&1 | shelf: Map.get(shelves, &1.id, :new)})
+      |> Enum.sort_by(&Map.get(at, &1.id, map_size(at)))
+    else
+      rows
+    end
+  end
+
+  # What waited for a quiet moment takes its place.
+  defp settle_order(
+         %{assigns: %{attention: %Attention{rows: rows}, home_shelves: drawn}} = socket
+       ) do
+    if Enum.any?(rows, &(Map.get(drawn, &1.id, :new) != &1.shelf)),
+      do: socket |> load_details() |> sync_waiting_stream(),
+      else: socket
+  end
+
+  defp settle_order(socket), do: socket
+
+  # The pointer is on the list, an answered card still stands, or the owner opened a card.
+  defp in_use?(_rows, %{assigns: %{home_order: []}}), do: false
+  defp in_use?(_rows, %{assigns: %{home_held: true}}), do: true
+
+  defp in_use?(rows, %{assigns: %{home_answered: answered, home_open: open}}) do
+    Enum.any?(answered, fn {_id, kept} -> kept.gone? end) or
+      Enum.any?(rows, &(&1.id in open and open?(&1, open)))
+  end
 
   # An answered card stays where it was until two seconds after the last
   # answer, so no other card's buttons move under the owner's thumb while they
@@ -1422,6 +1465,12 @@ defmodule OnticWeb.ThreadLive.Home do
        |> update(:home_waiting_limit, &(&1 + @page_size))
        |> load_details()
        |> sync_waiting_stream()}
+
+  # The list says when the owner begins to use it and when they are done.
+  defp handle_event("home_held", %{"on" => on?}, socket) when is_boolean(on?) do
+    socket = assign(socket, home_held: on?)
+    {:halt, if(on?, do: socket, else: settle_order(socket))}
+  end
 
   defp handle_event("home_more", %{"list" => "agents"}, socket),
     do: {:halt, update(socket, :home_agents_limit, &(&1 + @page_size))}
@@ -2981,7 +3030,47 @@ defmodule OnticWeb.ThreadLive.Home do
               this.js().setAttribute(this.el, "inert", "")
               this.still = setTimeout(() => this.js().removeAttribute(this.el, "inert"), 400)
             },
+            // While the owner uses the list its rows keep their places: the mouse is on it, a
+            // field in it has the caret, or a finger touched it in the last 30 seconds.
+            hold() {
+              const typing = document.activeElement
+              const on = !document.hidden && (this.mouse || this.finger ||
+                (this.el.contains(typing) && typing.matches("input, textarea")))
+              if (!!on === !!this.held) return
+              this.held = !!on
+              this.pushEvent("home_held", {on: this.held})
+            },
+            touched() {
+              clearTimeout(this.lifted)
+              this.finger = true
+              this.lifted = setTimeout(() => { this.finger = false; this.hold() }, 30000)
+              this.hold()
+            },
+            // The server forgot it with the connection.
+            reconnected() {
+              this.held = false
+              this.hold()
+            },
+            destroyed() {
+              clearTimeout(this.lifted)
+              document.removeEventListener("visibilitychange", this.seen)
+              document.removeEventListener("scroll", this.scrolled, true)
+            },
             mounted() {
+              // A finger enters where it lands and leaves as it lifts, so only a mouse stays.
+              this.el.addEventListener("pointerenter", ({pointerType}) => {
+                if (pointerType !== "mouse") return this.touched()
+                this.mouse = true
+                this.hold()
+              })
+              this.el.addEventListener("pointerleave", () => { this.mouse = false; this.hold() })
+              this.el.addEventListener("focusin", () => this.hold())
+              this.el.addEventListener("focusout", () => setTimeout(() => this.hold()))
+              // They read on while they scroll, wherever the finger is.
+              this.scrolled = () => { if (this.finger) this.touched() }
+              document.addEventListener("scroll", this.scrolled, {capture: true, passive: true})
+              this.seen = () => this.hold()
+              document.addEventListener("visibilitychange", this.seen)
               this.el.addEventListener("phx:push", ({target, detail}) => {
                 if (!["att_remote", "att_approve", "att_deny", "att_thumbs"].includes(detail.event)) return
                 const row = target.closest("[data-peer-row]")
@@ -3998,7 +4087,7 @@ defmodule OnticWeb.ThreadLive.Home do
         {@pr_label}
       </.link>
       <span :if={@guard.next_run_at}>
-        · next {Stamp.at(@guard.next_run_at, @now)} (<ThreadComponents.clock
+        · <span class="max-desk:hidden">next </span>{Stamp.stamp(@guard.next_run_at, @now)} (<ThreadComponents.clock
           id="home-guard-countdown"
           until={@guard.next_run_at}
         />)
@@ -4007,7 +4096,21 @@ defmodule OnticWeb.ThreadLive.Home do
     """
   end
 
-  defp grouped_rows(rows, :project, row_projects) do
+  # What holds up an agent stands before every group, and in By project first in its own.
+  # What is new while the list is in use stands after them.
+  defp grouped_rows(rows, group_by, row_projects) do
+    {new, rows} = Enum.split_with(rows, &(&1.shelf == :new))
+
+    {first, rows} =
+      if group_by == :project, do: {[], rows}, else: Enum.split_with(rows, &(&1.shelf == :agents))
+
+    for {_key, _label, [_ | _]} = group <-
+          [{:agents, "Agent waits", first}] ++
+            by_group(rows, group_by, row_projects) ++ [{:new, "New", new}],
+        do: group
+  end
+
+  defp by_group(rows, :project, row_projects) do
     rows
     |> Enum.group_by(fn row ->
       case Map.get(row_projects, row.id) do
@@ -4021,7 +4124,7 @@ defmodule OnticWeb.ThreadLive.Home do
     |> Enum.map(fn {{key, name}, matched} -> {key, name, matched} end)
   end
 
-  defp grouped_rows(rows, _action, _row_projects) do
+  defp by_group(rows, _action, _row_projects) do
     for {group, matched} <- grouped(rows), do: {group, verb(group), matched}
   end
 

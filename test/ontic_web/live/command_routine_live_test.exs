@@ -148,7 +148,7 @@ defmodule OnticWeb.CommandRoutineLiveTest do
 
     view = open(conn, Routine.path(routine))
 
-    assert words(view, "#command-facts") =~ "Daily at 04:47 · next on "
+    assert words(view, "#command-facts") =~ "Daily at 4:47\u00A0AM · next on "
     assert words(view, "#command-facts") =~ "tells Triage PM"
     assert words(view, "#command-author") =~ "Written by Triage PM, approved "
 

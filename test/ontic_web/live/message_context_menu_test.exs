@@ -145,7 +145,13 @@ defmodule OnticWeb.MessageContextMenuTest do
     # The field stays theirs: the reference rides on the quote chip, which
     # wears Triage PM's mark, not Diagnose's.
     refute_push_event(view, "composer:prefill", %{thread: "diagnose"})
-    assert has_element?(view, "#composer-chips [data-chip=quote]", ~r/Triage PM at \d\d:\d\d/)
+
+    assert has_element?(
+             view,
+             "#composer-chips [data-chip=quote]",
+             ~r/Triage PM at \d{1,2}:\d\d\x{A0}[AP]M/u
+           )
+
     refute has_element?(view, "#composer-chips", "/chat/")
     refute has_element?(view, "#msg-ctx-menu")
 
@@ -156,7 +162,7 @@ defmodule OnticWeb.MessageContextMenuTest do
     refute chip.meta.mark == Ontic.Agents.Icon.mark_for(diagnose)
 
     assert Ontic.Composer.compose([chip], "Why so slow?") =~
-             ~r/\A\[Triage PM at \d\d:\d\d\]\(#{Regex.escape(reference)}\)\n> Ship the poller fix today\.\n\nWhy so slow\?\z/
+             ~r/\A\[Triage PM at \d{1,2}:\d\d\x{A0}[AP]M\]\(#{Regex.escape(reference)}\)\n> Ship the poller fix today\.\n\nWhy so slow\?\z/u
 
     # Nothing went to Diagnose: no session, no brief, no ledger dump.
     assert Ontic.Runtime.lookup({:chat, diagnose.id}) == nil

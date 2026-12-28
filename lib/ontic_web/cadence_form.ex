@@ -80,10 +80,9 @@ defmodule OnticWeb.CadenceForm do
     end
   end
 
-  @doc "A cadence in words on the reader's clock, such as \"Daily at 04:47\"."
+  @doc "A cadence in words on the reader's clock, such as \"Daily at 4:47 AM\"."
   @spec phrase(String.t() | nil) :: String.t()
   def phrase(nil), do: "Only when started"
 
-  def phrase(cron),
-    do: Regex.replace(~r/\b\d{2}:\d{2}\b/, Cadence.phrase(cron), &Stamp.wall/1)
+  def phrase(cron), do: Cadence.phrase(cron)
 end

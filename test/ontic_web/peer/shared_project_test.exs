@@ -121,7 +121,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     end
   end
 
-  defp ends?(stream), do: Task.yield(stream, 3_000) || Task.shutdown(stream, :brutal_kill)
+  defp ends?(stream), do: Task.yield(stream, 3_000) || (FleetStreamAdapter.stop(stream) && nil)
 
   test "a page of many messages asks about each agent that wrote them once", c do
     opened = session!(c.pm, %{thread_id: thread!(c.opened, c.pm, "A plan").id})
@@ -315,7 +315,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     assert sent =~ ~s("text":"Working")
     refute sent =~ "Quillfeather"
     refute sent =~ "It says so"
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   @tag leak: 20
@@ -404,7 +404,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     send(stream.pid, {:side_chat, "s-1", %{}})
     :ok = Runtime.send_message(id, "m-1", "Hello", [])
     refute sent_until(~s("status":"idle")) =~ "event: side"
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   @tag leak: 6
@@ -446,7 +446,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     OnticWeb.Live.Shell.moved(Threads.get(thread.id))
     assert Task.yield(stream, 200) == nil
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
   end
 
   test "the owner writes to it, and an agent there sends it no file", c do
@@ -499,7 +499,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     [data | _older] =
       Regex.scan(~r/data: (.*)\n/, said, capture: :all_but_first) |> Enum.reverse()
 
-    Task.shutdown(stream, :brutal_kill)
+    FleetStreamAdapter.stop(stream)
     await_status(id, :idle)
 
     refs =

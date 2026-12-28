@@ -68,13 +68,13 @@ defmodule OnticWeb.SessionComponents do
 
   @doc """
   The reader's title and crumb, its harness and start through
-  `Ontic.Stamp`: "Claude, 06:41" today, "Claude, Thu 06:41" this week.
+  `Ontic.Stamp`: "Claude, 6:41 AM" today, "Claude, Thu 6:41 AM" this week.
   """
   @spec title(Session.t(), DateTime.t()) :: String.t()
   def title(%Session{} = s, now \\ DateTime.utc_now()),
     do: "#{harness_text(s.harness)}, #{Stamp.stamp(started(s), now)}"
 
-  @doc ~s(When a session ran: "Thu 06:41 to 07:58", or "Since Thu 09:00" while it runs.)
+  @doc ~s(When a session ran: "Thu 6:41 to 7:58 AM", or "Since Thu 9:00 AM" while it runs.)
   @spec ran(Session.t(), DateTime.t()) :: String.t()
   def ran(%Session{status: status} = s, now) when status != :ended,
     do: "Since " <> Stamp.stamp(started(s), now)
@@ -239,7 +239,9 @@ defmodule OnticWeb.SessionComponents do
           <.profile_tag :if={@s.profile} profile={@s.profile} domain={@s.domain} />
         </span>
       </span>
-      <span class="hidden text-body-sm tabular-nums desk:col-span-2 desk:block">{@ran}</span>
+      <span class="hidden text-body-sm tabular-nums desk:col-span-2 desk:block">
+        {String.replace_prefix(@ran, "Since ", "")}
+      </span>
       <span class="hidden min-w-0 flex-col items-start gap-1 desk:col-span-2 desk:flex">
         <.lamp kind={@lamp_kind}>{@lamp_label}</.lamp>
         <.follow :if={@follow} text={@follow} />
@@ -261,7 +263,13 @@ defmodule OnticWeb.SessionComponents do
               <b class="min-w-0 truncate text-body font-semibold">{@who}</b>
               <.session_ref :if={@ref} ref={@ref} />
             </span>
-            <span class="shrink-0 text-meta text-graphite tabular-nums">{@ran}</span>
+            <%!-- A span on 12 hours is wide, so it is set small and the name keeps its letters. --%>
+            <span class={[
+              "shrink-0 text-graphite tabular-nums",
+              if(@s.status == :ended, do: "text-caption", else: "text-meta")
+            ]}>
+              {@ran}
+            </span>
           </span>
           <span :if={@row[:parent]} class="truncate text-meta text-graphite">{@definition}</span>
           <.runs_on {runs(@s)} class="truncate text-meta text-ink-2" />

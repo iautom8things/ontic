@@ -162,10 +162,10 @@ defmodule Ontic.Application do
         Ontic.Snaps,
         # Widget and page captures in headless Chromium, two at a time (Ontic.Parts.Snap).
         {Task.Supervisor, name: Ontic.Parts.Snaps, max_children: 2},
-        # The /artifacts page's pictures, drawn one at a time apart from those two
-        # and only while the machine is calm (Ontic.Artifacts.Thumbs).
+        # The /artifacts page's pictures, drawn one at a time apart from those two,
+        # before anybody looks where background work runs (Ontic.Artifacts.Thumbs).
         {Task.Supervisor, name: Ontic.Artifacts.ThumbTasks, max_children: 1},
-        Ontic.Artifacts.Thumbs,
+        {Ontic.Artifacts.Thumbs, round: background?},
         # The models each harness profile offers, filled by sessions and, where
         # background work runs, by a model-free probe at boot, every 24 hours
         # and when Ontic.Canary finds a harness's executable replaced.

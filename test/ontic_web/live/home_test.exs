@@ -1368,6 +1368,45 @@ defmodule OnticWeb.HomeTest do
     assert [^first, ^third] = waiting_items(view)
   end
 
+  @tag spec: "ontic.attention.held_up_first"
+  test "what holds up an agent stands first, and nothing moves while the list is in use", %{
+    conn: conn,
+    s: s
+  } do
+    mcpd!(fn -> [] end)
+    [first, second] = for n <- 1..2, do: item!(:report, "Report #{n}", %{}).id
+    view = home(conn)
+    held = &render_hook(element(view, "#waiting-index"), "home_held", %{"on" => &1})
+    held.(true)
+
+    {:ok, pm} = Runtime.start_session(s.pm, kind: :chat)
+    limit = %{"setting" => "helper_cap", "label" => "helpers", "running" => 0}
+    limit = Map.merge(limit, %{"needed" => 2, "limit" => 1})
+    session = Repo.get!(Session, pm)
+    {:ok, %{hold: ref}} = Ontic.Holds.open_limit(session, "helpers.council", limit, "digest")
+    :ok = Attention.broadcast()
+
+    # It waits at the end, in sight, until the owner is done with the list.
+    last = "#waiting-row-ask-#{ref}[data-group=new]"
+    assert eventually(fn -> has_element?(view, last) end, 5000)
+    assert ["item-" <> ^first, "item-" <> ^second, "ask-" <> ^ref] = waiting_rows(view)
+    assert has_element?(view, "#home-count", "3")
+
+    held.(false)
+    assert ["ask-" <> ^ref, "item-" <> ^first, "item-" <> ^second] = waiting_rows(view)
+    assert has_element?(view, "#waiting-row-ask-#{ref}[data-group=agents]", "Agent waits")
+  end
+
+  defp waiting_rows(view) do
+    for "waiting-row-" <> id <-
+          view
+          |> render()
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query("#waiting-index > li")
+          |> LazyHTML.attribute("id"),
+        do: id
+  end
+
   defp waiting_items(view) do
     for "waiting-row-item-" <> id <-
           view

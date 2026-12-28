@@ -286,6 +286,10 @@ decisions:
   statement: >-
     Linux resolves releases, state, config and cache under ontic in their
     respective XDG homes with standard defaults and logs under state.
+    A launcher whose HOME is not the login home refuses an XDG home inside
+    the login home and names the variable to unset. Its settings open only
+    the folders they were saved for, and stop leaves a managed cluster whose
+    folder holds the settings of another installation.
     Journal mode writes plain stdout. Service PATH accepts absolute tool
     directories without touching dotfiles. On macOS, Ontic.Paths shall resolve releases and the
     current link under ~/.local/lib/ontic, the archive, uploads, project
@@ -1042,7 +1046,10 @@ decisions:
     otherwise holds the stop up for ten. The wait is over as soon as the last
     one is gone. Each web server first takes no new connection, then ends its
     streams to linked machines in full, which read that as a restart, and
-    closes what is still open after 2 seconds.
+    closes what is still open after 2 seconds. The systemd unit bin/ontic writes
+    has KillMode=mixed, so a stop reaches the launcher alone, which ends Ontic
+    first and its Postgres after that. ontic start writes the unit, and an
+    update does not.
   priority: must
   stability: evolving
 - id: ontic.platform.low_disk

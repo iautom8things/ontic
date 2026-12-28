@@ -336,7 +336,7 @@ defmodule OnticWeb.LookLive do
         <div class="min-w-0 flex-1">
           <p class="flex items-baseline gap-2">
             <b class="text-body-sm font-semibold">Chief of staff</b>
-            <time class="text-caption text-graphite tabular-nums">09:12</time>
+            <time class="text-caption text-graphite tabular-nums">{Ontic.Stamp.wall("09:12")}</time>
           </p>
           <p class="mt-1 text-body text-ink">
             Here’s how this look reads in a thread.

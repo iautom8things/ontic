@@ -107,10 +107,10 @@ defmodule Ontic.Schedules.CadenceTest do
 
   @tag spec: "ontic.schedules.req.wall_clock"
   test "presets read back from the expression and say themselves in words" do
-    assert Cadence.phrase("30 8 * * *") == "Daily at 08:30"
-    assert Cadence.phrase("30  8 * * 1-5") == "Weekdays at 08:30"
-    assert Cadence.phrase("0 16 * * 5") == "Fridays at 16:00"
-    assert Cadence.phrase("0 16 * * 7") == "Sundays at 16:00"
+    assert Cadence.phrase("30 8 * * *") == "Daily at 8:30\u00A0AM"
+    assert Cadence.phrase("30  8 * * 1-5") == "Weekdays at 8:30\u00A0AM"
+    assert Cadence.phrase("0 16 * * 5") == "Fridays at 4:00\u00A0PM"
+    assert Cadence.phrase("0 16 * * 7") == "Sundays at 4:00\u00A0PM"
     assert Cadence.phrase("15 * * * *") == "Every hour at :15"
     assert Cadence.phrase("0 9 1 * *") == "Custom schedule"
 

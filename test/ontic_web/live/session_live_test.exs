@@ -136,7 +136,7 @@ defmodule OnticWeb.SessionLiveTest do
   defp local_clock(at) do
     at
     |> DateTime.shift_zone!(Ontic.Ops.LocalZone.name(), Ontic.Ops.LocalZone)
-    |> Calendar.strftime("%H:%M")
+    |> Calendar.strftime("%-I:%M\u00A0%p")
   end
 
   defp text_of(view, selector) do
@@ -965,7 +965,7 @@ defmodule OnticWeb.SessionLiveTest do
     # Its start reads through the one stamp helper: the clock alone today,
     # the day before then.
     title = "Claude, #{Ontic.Stamp.stamp(started)}"
-    assert title =~ "06:41"
+    assert title =~ "6:41\u00A0AM"
     assert has_element?(view, "#crumbs [aria-current=page]", title)
     assert page_title(view) =~ title
 

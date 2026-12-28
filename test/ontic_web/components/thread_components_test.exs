@@ -237,7 +237,7 @@ defmodule OnticWeb.ThreadComponentsTest do
 
     you = doc(%{id: "you-1", type: :you, text: "Why did it fail?", queued: false, at: @at})
     [bubble, time] = you |> LazyHTML.query("[data-entry=you] > p") |> Enum.to_list()
-    assert LazyHTML.text(time) =~ ~r/\d\d:\d\d/
+    assert LazyHTML.text(time) =~ ~r/\d:\d\d\x{A0}[AP]M/u
     assert bubble |> LazyHTML.attribute("class") |> hd() =~ "text-prose"
 
     streaming =

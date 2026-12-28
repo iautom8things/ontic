@@ -234,7 +234,7 @@ defmodule Ontic.Release do
 
     case Ontic.Accounts.issue_setup_claim(opts) do
       {:ok, %{code: code, expires_at: expires_at}} ->
-        stamp = Calendar.strftime(expires_at, "%H:%M UTC")
+        stamp = Calendar.strftime(expires_at, "%-I:%M %p UTC")
 
         io.(
           """

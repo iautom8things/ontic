@@ -559,6 +559,9 @@ defmodule OnticWeb.ShellComponents do
         ask: ask,
         checks: row[:checks],
         hidden?: quiet? or ask != nil,
+        # On a phone a time on 12 hours fits beside a machine's name without the word. The dot
+        # on the row says that a reply is there.
+        said?: replied? and assigns.beside == :wrap and Ontic.Stamp.preferences().twelve?,
         # Beside a machine's name what works now needs no time.
         at:
           if(
@@ -576,19 +579,24 @@ defmodule OnticWeb.ShellComponents do
         tight: if(assigns.brief || row[:why], do: "@max-sm:hidden max-desk:hidden")
       )
 
+    # A project with no room for a few letters wraps out of sight whole.
+    whole? = assigns.beside == nil and not assigns.brief and !!assigns.project and !assigns.pr
+    assigns = assign(assigns, whole?: whole?)
+
     # Beside a pill that wraps, a time that does not fit wraps out of sight whole.
     ~H"""
     <span
       class={[
         "flex items-baseline overflow-hidden text-graphite",
         if(@beside == :shrink, do: "min-w-min", else: "min-w-0"),
+        @whole? && "max-h-lh flex-wrap",
         @beside in [:shrink, :wrap] && "grow",
         @beside in [:wrap, :alone] && is_nil(@why) && "max-h-lh flex-wrap",
         @class
       ]}
       data-meta
       phx-no-format
-    ><span class={if(@hidden?, do: "sr-only", else: "shrink-0")} data-word>{@word}</span><span
+    ><span class={if(@hidden?, do: "sr-only", else: ["shrink-0", @said? && "max-desk:sr-only"])} data-word>{@word}</span><span
         :if={@why}
         class={if(@hidden?, do: "sr-only", else: [@beside == :shrink && "w-0 grow", "min-w-0 truncate"])}
         data-why
@@ -600,13 +608,19 @@ defmodule OnticWeb.ShellComponents do
       ><span aria-hidden="true">{ask_word(@ask.kind)}</span><span class="sr-only">{@ask.kind} {@ask.text}</span></span><span
         :if={@at}
         class={["shrink-0 whitespace-pre tabular-nums", @why && "@max-sm:hidden max-desk:hidden"]}
-      ><span :if={!@hidden?} aria-hidden="true">{" · "}</span><span data-stamp>{Ontic.Stamp.stamp(@at)}</span></span><span
+      ><span :if={!@hidden?} class={@said? && "max-desk:hidden"} aria-hidden="true">{" · "}</span><span data-stamp>{Ontic.Stamp.stamp(@at)}</span></span><span
         :if={@done}
         class="min-w-0 truncate whitespace-pre tabular-nums"
         data-done
       ><span :if={@at || !@hidden?} aria-hidden="true">{" · "}</span>{@done}</span><span
         :if={@project}
-        class={[@beside in [:shrink, :wrap] && "w-0 grow", "min-w-0 truncate whitespace-pre", @tight]}
+        class={[
+          @beside in [:shrink, :wrap] && "w-0 grow",
+          @beside == :wrap && "desk:w-12",
+          @whole? && "w-12 grow",
+          "min-w-0 truncate whitespace-pre",
+          @tight
+        ]}
       ><span :if={@at || @done || !@hidden?} aria-hidden="true">{" · "}</span><span data-project>{@project}</span></span><span
         :if={@pr}
         class={["shrink-0 whitespace-pre tabular-nums", @tight]}
