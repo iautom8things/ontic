@@ -21,9 +21,11 @@ defmodule Ontic.Tools.Workers do
   alias Ontic.{Repo, Workers}
   alias Ontic.Context.LinkedBrief
   alias Ontic.Domains.Crossing
-  alias Ontic.Fleet.{AgentRpc, RemoteNotify}
+  alias Ontic.Fleet.{AgentRpc, RemoteNotify, Scheduler}
+  alias Ontic.Fleet.Scheduler.Picks
   alias Ontic.Projects.Project
   alias Ontic.Tools.Context
+  alias Ontic.Workers.Machines
 
   @impl Ontic.Tools
   def tools do
@@ -138,12 +140,13 @@ defmodule Ontic.Tools.Workers do
   end
 
   defp route("workers.start", args, ctx) do
-    instance = optional(args, "instance")
     here = Ontic.Instances.name()
 
-    if instance in [nil, here],
-      do: "workers.start" |> local(args, ctx) |> also_on(args, nil, ctx),
-      else: "workers.start" |> remote(args, ctx, instance) |> also_on(args, instance, ctx)
+    case optional(args, "instance") do
+      nil -> unnamed(args, ctx)
+      ^here -> start_here(args, ctx)
+      instance -> "workers.start" |> remote(args, ctx, instance) |> also_on(args, instance, ctx)
+    end
   end
 
   defp route(tool, args, ctx) do
@@ -157,6 +160,126 @@ defmodule Ontic.Tools.Workers do
         if instance == Ontic.Instances.name(),
           do: local(tool, args, ctx),
           else: remote(tool, args, ctx, instance)
+    end
+  end
+
+  defp start_here(args, ctx),
+    do: "workers.start" |> local(args, ctx) |> also_on(args, nil, ctx)
+
+  ## A start that names no machine (ontic.workers.scheduler)
+
+  # One that a linked machine never answered goes to that one again and nowhere else.
+  defp unnamed(args, ctx) do
+    with [_ | _] = names <- Machines.names(),
+         {:ok, _post, _path, _params, _carried} <- remote_request("workers.start", args) do
+      case Enum.find(names, &sent?(&1, args, ctx)) do
+        nil ->
+          choose(args, ctx)
+
+        name ->
+          with {:next, _why} <- place(name, args, ctx), do: choose(args, ctx)
+      end
+    else
+      _none -> start_here(args, ctx)
+    end
+  end
+
+  defp choose(args, ctx) do
+    case Machines.linked(domain(ctx), :agent, optional(args, "from")) do
+      [] ->
+        start_here(args, ctx)
+
+      linked ->
+        id = Ecto.UUID.generate()
+        here = Machines.here()
+
+        stays =
+          Scheduler.stays(%{
+            sent_here?: Machines.sent_here?(ctx.session),
+            approved?: optional(args, "pm_revision") != nil,
+            crosses?: args["owner_agreed"] in [true, "true"]
+          })
+
+        start = %{work: :heavy, how: :auto, stays: stays}
+        order = Picks.choose(id, here, linked, start)
+
+        # Its ticket and its repo are read only when it would leave.
+        order = if leaves?(order, here) and work_stays?(args, ctx), do: [], else: order
+        ask(order, id, here.name, args, ctx)
+    end
+  end
+
+  defp leaves?([{first, _why} | _], here), do: first != here.name
+
+  defp work_stays?(args, ctx) do
+    begins = optional(args, "from")
+
+    facts =
+      if ref = optional(args, "ticket_ref") do
+        facts = ctx |> caller() |> Machines.ticket(ref, optional(args, "board"), begins)
+        Map.put(facts, :crosses?, facts[:domain] != domain(ctx))
+      else
+        target = [repo: optional(args, "repo"), project: optional(args, "project")]
+        ctx |> caller() |> Machines.brief(target, begins)
+      end
+
+    Scheduler.stays(facts) != nil
+  end
+
+  # Busy or not fit there: the next one. No answer there ends it, since it may run.
+  defp ask([{name, why} | rest], id, here, args, ctx) when name != here do
+    Picks.asks(id, name)
+
+    case place(name, args, ctx) do
+      {:next, _why} ->
+        ask(rest, id, here, args, ctx)
+
+      {:ok, body} ->
+        Picks.placed(id)
+        {:ok, if(body["admission"] == "accepted", do: said(body, why), else: body)}
+
+      {:error, _why} = unanswered ->
+        unanswered
+    end
+  end
+
+  defp ask(_here, id, here, args, ctx) do
+    Picks.asks(id, here)
+    answer = start_here(args, ctx)
+    if match?({:ok, _}, answer), do: Picks.placed(id), else: Picks.drop(id)
+    answer
+  end
+
+  defp said(body, why), do: Map.update(body, "message", why, &"#{why} #{&1}")
+
+  # It goes with the caller's own key and never again under the other domain's.
+  # {:next, why} says that nothing runs there for this start.
+  defp place(name, args, ctx) do
+    with {:ok, params, peer} <- placed_params(name, args, ctx) do
+      request = {:post, "/workers/start", params, nil}
+
+      with {:ok, _body} = answer <-
+             remote_start(ctx, peer, domain(ctx), request, notify(args["notify"]), "auto"),
+           do: also_on(answer, args, name, ctx)
+    else
+      {:error, why} -> {:next, why}
+    end
+  end
+
+  defp sent?(name, args, ctx) do
+    case placed_params(name, args, ctx) do
+      {:ok, params, _peer} -> RemoteNotify.sent?(name, params, ctx.session)
+      {:error, _why} -> false
+    end
+  end
+
+  # The other machine does not know the project of the calling session.
+  defp placed_params(name, args, ctx) do
+    with {:ok, _post, _path, params, _carried} <- remote_request("workers.start", args),
+         {:ok, peer} <- AgentRpc.peer(name) do
+      project = params["prompt"] && !params["repo"] && caller(ctx).project
+      params = if project, do: Map.put_new(params, "project", project.slug), else: params
+      {:ok, Context.with_account(params, ctx, peer), peer}
     end
   end
 
@@ -374,7 +497,11 @@ defmodule Ontic.Tools.Workers do
   # A start gets an id before it leaves, so the machine that gets it twice runs it
   # once and can say later what became of it (ontic.workers.start_once). An older
   # machine is sent none. One not heard from yet gets it and is promised nothing.
-  defp remote_start(ctx, peer, from, {method, path, params, carried}, notify?) do
+  # With a `place` nobody named the machine (ontic.workers.admission), and {:next, why}
+  # says that it did not take the work, so the next one may be asked.
+  defp remote_start(ctx, peer, from, request, notify?, place \\ nil)
+
+  defp remote_start(ctx, peer, from, {method, path, params, carried}, notify?, place) do
     once? = Workers.starts_once?(peer.name)
 
     opened =
@@ -386,7 +513,15 @@ defmodule Ontic.Tools.Workers do
         nil -> params
       end
 
+    # The row keeps no place, so a repeat finds it however it is sent.
+    params = if place, do: Map.put(params, "place", place), else: params
+
     case {remote_send(ctx, peer, from, {method, path, params, carried}, "workers.start"), opened} do
+      # It looked for the start's id before it said no, so nothing runs for this row.
+      {{:ok, %{"admission" => no} = body}, opened} when no in ["busy", "ineligible"] ->
+        with {_, watch} <- opened, do: RemoteNotify.refused(watch)
+        {:next, body["message"]}
+
       {{:ok, %{} = body}, {_, watch}} ->
         watched? = RemoteNotify.started(watch, body)
         body = body |> replaced(peer) |> full_name(peer) |> Map.drop(["start_id", "start"])
@@ -419,9 +554,9 @@ defmodule Ontic.Tools.Workers do
          "#{String.trim_trailing(why, ".")}. The work may have started there, and an older Ontic there cannot say. Look with workers_status(instance: \"#{peer.name}\") before you start it again."}
 
       # The first try of a start may still have arrived, so its row stays.
-      {{:error, _why} = refused, {:new, watch}} ->
+      {{:error, why} = refused, {:new, watch}} ->
         RemoteNotify.refused(watch)
-        refused
+        if place, do: {:next, why}, else: refused
 
       {{:error, _why} = refused, {:again, watch}} ->
         RemoteNotify.unanswered(watch)

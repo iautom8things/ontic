@@ -724,8 +724,12 @@ defmodule Ontic.Worktrees do
          do: {:ok, path, %{}}
   end
 
-  # Git makes a local branch that tracks this one.
-  defp remote_branch?(repo, branch) do
+  @doc """
+  Whether origin had a branch named `branch` at the last fetch, read from git's refs on
+  disk, so no command runs. One that was pushed elsewhere since then reads as not there.
+  """
+  @spec remote_branch?(Path.t(), String.t()) :: boolean()
+  def remote_branch?(repo, branch) do
     case common_dir(repo) do
       {:ok, common} -> ref?(common, "refs/remotes/origin/" <> branch)
       :error -> false

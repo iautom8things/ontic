@@ -94,6 +94,7 @@ defmodule Ontic.Fleet.Scheduler do
     * `:approved?` - it carries the number of an approval given here
     * `:branch_here?` - its branch is in this machine's checkout. It may hold
       commits that were never pushed, so a pushed one stays too.
+    * `:base_unknown?` - it begins at a branch that is not known to be on origin
     * `:crosses?` - it crosses from one domain to the other
   """
   @spec stays(%{optional(atom()) => boolean()}) :: String.t() | nil
@@ -103,6 +104,7 @@ defmodule Ontic.Fleet.Scheduler do
       start[:sent_here?] -> "It came from another machine."
       start[:approved?] -> "It was approved on this machine."
       start[:branch_here?] -> "Its branch is on this machine."
+      start[:base_unknown?] -> "Its base branch is not known to be on origin."
       start[:crosses?] -> "It crosses between work and personal."
       true -> nil
     end

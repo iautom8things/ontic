@@ -845,6 +845,7 @@ defmodule OnticWeb.WorkerComponents do
   attr :repos, :list, default: [], doc: "{name, repo_key} for each listed repo"
   attr :machine, :string, default: nil
   attr :machines, :list, default: [], doc: "%{value, label, disabled, reason} per machine"
+  attr :auto, :boolean, default: false, doc: "no machine is named, so Ontic picks one"
   attr :suggest, :string, default: nil, doc: "another machine whose boards hold the ticket"
   attr :duplicate, :map, default: nil, doc: "%{instance} that already runs a worker on it"
   attr :ticket_ref, :string, default: ""
@@ -889,12 +890,18 @@ defmodule OnticWeb.WorkerComponents do
           <.segmented
             id="worker-setup-machine"
             label="Machine"
-            value={@machine}
+            value={if @auto, do: OnticWeb.MachineLoad.auto(), else: @machine}
             name="machine"
             on_pick="setup_machine"
             wrap
             options={@machines}
           />
+          <p id="worker-setup-machine-note" class="mt-1.5 text-meta text-pretty text-graphite">
+            {if @auto,
+              do:
+                "Ontic starts it on the least busy machine that takes work by itself, and here when none does.",
+              else: "The figure is a machine's load against its cores."}
+          </p>
         </div>
 
         <div :if={@mode == :prompt} id="worker-setup-brief-fields" class="grid gap-3">

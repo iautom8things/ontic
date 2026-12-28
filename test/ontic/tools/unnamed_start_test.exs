@@ -1,0 +1,179 @@
+Code.require_file("../workers/helpers.exs", __DIR__)
+
+defmodule Ontic.Tools.UnnamedStartTest do
+  # workers.start with no machine named, while a linked one could take the work.
+  # The linked machines answer through Req.Test.
+  use Ontic.RuntimeCase, async: true
+
+  import Ontic.WorkersHelpers
+
+  @moduletag :tools
+  @moduletag spec: "ontic.workers.scheduler"
+
+  alias Ontic.{FleetStub, Instances, Repo, ToolsHelpers, Workers}
+  alias Ontic.Fleet.RemoteNotify
+  alias Ontic.Ops.Capacity.Speed
+  alias Ontic.Tools.Workers, as: Tool
+
+  @brief %{"prompt" => "Fix the upload.", "repo" => "octocat/api"}
+
+  setup %{seeded: s} do
+    FleetStub.use_stub!()
+    put_env(Ontic.Instances.Config, name: "homebox")
+    t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-9k1 bw-7q2 bw-5t1)]})
+    {:ok, board: t.boards["triage"], ctx: s.pm |> ToolsHelpers.session!() |> ToolsHelpers.ctx()}
+  end
+
+  # `machines` are {name, free cores}, each online and able to answer a place.
+  defp link!(machines, capabilities \\ %{}) do
+    machines = for {name, free} <- machines, do: {Atom.to_string(name), free}
+
+    entries =
+      for {name, _free} <- machines,
+          do: %{"name" => name, "ssh_target" => "me@" <> name, "allowed_domains" => ["work"]}
+
+    File.mkdir_p!(Path.dirname(Instances.peers_path()))
+    File.write!(Instances.peers_path(), Jason.encode!(entries))
+    File.chmod!(Instances.peers_path(), 0o600)
+
+    for {name, free} <- machines do
+      FleetStub.write_key!(name, "key-" <> name, :agent_work)
+      known = %{"start_ids" => true, "start_places" => true, "worker_cap" => 50}
+
+      capacity = %{
+        "cores" => 512,
+        "cpu_free" => free / 512,
+        "free_cores" => free,
+        "speed" => 100.0,
+        "speed_test" => Speed.version()
+      }
+
+      FleetStub.peer!(name, %{
+        status: :online,
+        snapshot: %{"capabilities" => Map.merge(known, capabilities), "capacity" => capacity}
+      })
+    end
+  end
+
+  defp full!, do: for(n <- 1..Workers.cap(), do: starting!("adhoc-here-#{n}"))
+
+  defp starting!(ref),
+    do: insert_worker!(%{ticket_ref: ref, mode: :prompt, repo: "/tmp/x", status: :starting})
+
+  # `answers` gives each machine's key its answer, a body or :none.
+  defp serve(answers) do
+    test = self()
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      ["Bearer key-" <> name] = Plug.Conn.get_req_header(conn, "authorization")
+      body = Jason.decode!(body)
+      send(test, {:asked, name, body})
+
+      case answers[name] do
+        :none -> Req.Test.transport_error(conn, :timeout)
+        answer -> Req.Test.json(conn, Map.put(answer, "start_id", body["start_id"]))
+      end
+    end)
+  end
+
+  defp accepted, do: %{"admission" => "accepted", "ticket" => "work-7", "status" => "starting"}
+  defp busy, do: %{"admission" => "busy", "message" => "It is full."}
+
+  test "a start leaves only while this machine is full, and says where and why", %{ctx: ctx} do
+    link!(annex: 400)
+    serve(%{"annex" => accepted()})
+    args = %{"ticket_ref" => "bw-9k1"}
+
+    assert {:ok, %{ticket: "bw-9k1", status: status}} = Tool.call("workers.start", args, ctx)
+    assert status in ["starting", "running"]
+    refute_received {:asked, _name, _body}
+
+    full!()
+    assert {:ok, answer} = Tool.call("workers.start", @brief, ctx)
+    assert answer["message"] == "Started on annex, homebox has no free place."
+    assert answer["handle"] == "annex/work-7"
+    assert_received {:asked, "annex", %{"place" => "auto", "start_id" => _id}}
+  end
+
+  test "a busy machine leaves no row and the next one is asked, and at last this one", %{ctx: ctx} do
+    link!(annex: 400, barn: 300)
+    full!()
+
+    serve(%{"annex" => busy(), "barn" => accepted()})
+    assert {:ok, %{"handle" => "barn/work-7"}} = Tool.call("workers.start", @brief, ctx)
+    assert %{peer: "barn"} = Repo.one!(RemoteNotify)
+
+    Repo.delete_all(RemoteNotify)
+    serve(%{"annex" => busy(), "barn" => %{busy() | "admission" => "ineligible"}})
+    args = %{"ticket_ref" => "bw-9k1"}
+    assert {:ok, %{ticket: "bw-9k1", status: "queued"}} = Tool.call("workers.start", args, ctx)
+    assert Repo.all(RemoteNotify) == []
+  end
+
+  test "after a lost answer the repeat goes to that machine under the same id", %{ctx: ctx} do
+    link!(annex: 400, barn: 100)
+    full!()
+    serve(%{"annex" => :none, "barn" => accepted()})
+
+    assert {:error, why} = Tool.call("workers.start", @brief, ctx)
+    assert why =~ "annex did not answer, so the work may have started there."
+    assert_received {:asked, "annex", %{"start_id" => id}}
+    refute_received {:asked, "barn", _body}
+
+    # The choice would fall on barn now, and then on this machine.
+    link!(annex: 100, barn: 400)
+    assert {:error, _} = Tool.call("workers.start", @brief, ctx)
+    assert_received {:asked, "annex", %{"start_id" => ^id}}
+
+    cap!(Workers.cap() + 5)
+    serve(%{"annex" => %{accepted() | "admission" => "existing"}, "barn" => accepted()})
+    assert {:ok, %{"handle" => "annex/work-7"}} = Tool.call("workers.start", @brief, ctx)
+    assert_received {:asked, "annex", %{"start_id" => ^id}}
+    refute_received {:asked, "barn", _body}
+  end
+
+  test "a start at a named branch goes only where that branch can be had", %{
+    ctx: ctx,
+    board: board
+  } do
+    full!()
+    serve(%{"annex" => accepted()})
+    start = &Tool.call("workers.start", %{"ticket_ref" => &1, "from" => "feat/base"}, ctx)
+
+    # annex would drop the name.
+    link!(annex: 400)
+    assert {:ok, %{status: "queued"}} = start.("bw-9k1")
+
+    # Nobody else can have a branch that was not pushed.
+    link!([annex: 400], %{"start_branch" => true})
+    assert {:ok, %{status: "queued"}} = start.("bw-7q2")
+    refute_received {:asked, _name, _body}
+
+    refs = Path.join(board, ".git/refs/remotes/origin/feat")
+    File.mkdir_p!(refs)
+    File.write!(Path.join(refs, "base"), String.duplicate("a", 40))
+    assert {:ok, %{"handle" => "annex/work-7"}} = start.("bw-5t1")
+    assert_received {:asked, "annex", %{"from" => "feat/base", "place" => "auto"}}
+  end
+
+  test "what may not leave, and a machine that cannot answer a place, ask nobody", %{ctx: ctx} do
+    link!(annex: 400)
+    full!()
+    serve(%{"annex" => accepted()})
+
+    # Its worker ran here, so its branch is here.
+    insert_worker!(%{ticket_ref: "bw-9k1", repo: "/tmp/x", status: :failed})
+    args = %{"ticket_ref" => "bw-9k1"}
+    assert {:ok, %{status: "queued"}} = Tool.call("workers.start", args, ctx)
+
+    # Named, this machine is meant.
+    assert {:ok, %{status: "queued"}} =
+             Tool.call("workers.start", %{"ticket_ref" => "bw-7q2", "instance" => "homebox"}, ctx)
+
+    link!([annex: 400], %{"start_places" => false})
+    args = %{"ticket_ref" => "bw-5t1"}
+    assert {:ok, %{status: "queued"}} = Tool.call("workers.start", args, ctx)
+    refute_received {:asked, _name, _body}
+  end
+end

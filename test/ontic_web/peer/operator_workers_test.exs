@@ -58,6 +58,42 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
     refute Workers.get("bw-5t1")
   end
 
+  @tag spec: ["ontic.workers.remote_operator", "ontic.workers.admission"]
+  test "a start that names no machine needs the switch here and never queues" do
+    link = fn fields ->
+      entry = %{"name" => "homebox", "ssh_target" => "me@homebox", "allowed_domains" => ["work"]}
+      File.write!(Instances.peers_path(), Jason.encode!([Map.merge(entry, fields)]))
+      File.chmod!(Instances.peers_path(), 0o600)
+    end
+
+    params = %{"ticket_ref" => "bw-5t1", "profile" => "work", "place" => "spread"}
+    start = fn params -> post("operator-key", "start", params) end
+
+    for fields <- [%{}, %{"spillover_here" => true, "may_start_here" => false}] do
+      link.(fields)
+      assert %{"admission" => "ineligible"} = start.(params) |> json_response(200)
+    end
+
+    link.(%{"spillover_here" => true})
+    cap!(0)
+    assert %{"admission" => "busy", "message" => _why} = start.(params) |> json_response(200)
+    assert Workers.get("bw-5t1") == nil
+    assert %{"error" => _why} = start.(%{params | "place" => "moon"}) |> json_response(422)
+
+    cap!(4)
+    params = Map.put(params, "start_id", Ecto.UUID.generate())
+    assert %{"admission" => "accepted"} = start.(params) |> json_response(200)
+    assert eventually(fn -> worker!("bw-5t1").status == :started end)
+    assert %{"admission" => "existing"} = start.(params) |> json_response(200)
+
+    # By name it needs no switch, and queues.
+    link.(%{})
+    cap!(0)
+
+    assert %{"status" => "queued"} =
+             start.(%{"ticket_ref" => "bw-ev4", "profile" => "work"}) |> json_response(200)
+  end
+
   @tag spec: ["ontic.workers.remote_operator", "ontic.workers.start_runs_worker"]
   test "the operator key starts a ticket's worker through start_session/2 as the owner on that machine, and stops it",
        %{log: log} do

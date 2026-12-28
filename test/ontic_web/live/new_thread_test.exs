@@ -54,6 +54,18 @@ defmodule OnticWeb.NewThreadTest do
     assert has_element?(view, "#new-where-machine-button", Ontic.Instances.name())
     refute has_element?(view, "#new-where-warning")
 
+    # It says how busy a machine is that says so, and picks none by itself.
+    Ontic.Fleet.Store.update("office", fn peer ->
+      load = %{"load1" => 8.0, "cores" => 16}
+      %{peer | snapshot: Map.put(peer[:snapshot] || %{}, "host_load", load)}
+    end)
+
+    {:ok, busy, _} = live(conn, ~p"/chat/#{thread.id}")
+    render_async(busy)
+    assert has_element?(busy, "#new-where-machine-office", "0.50×")
+    refute has_element?(busy, "#new-where-machine-here [data-load]")
+    refute has_element?(busy, "#new-where-machine-auto")
+
     view |> element("#new-where-project-#{work.id}") |> render_click()
     "/chat/" <> in_project = assert_patch(view)
     assert %{project_id: project_id} = record = Ontic.Threads.get(in_project)

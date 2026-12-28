@@ -202,6 +202,16 @@ defmodule OnticWeb.InstancesLinkTest do
 
     assert view |> element("#peer-sheet-agents p") |> render() =~
              "They may write to agents and read threads and memory. They may not start work."
+
+    # Work comes by itself only from a machine that may start some, and by its own tick.
+    view |> element("#peer-instance-#{name}") |> render_click()
+    view |> element("#peer-sheet-link") |> render_click()
+    refute has_element?(view, "#link-spillover-here")
+    view |> form("#link-form", link: %{agents: ["start"]}) |> render_change()
+    assert has_element?(view, "#link-spillover-here[checked]")
+    view |> form("#link-form", link: %{spillover_here: "false"}) |> render_change()
+    view |> form("#link-form") |> render_submit()
+    assert [%{"may_start_here" => true, "spillover_here" => false}] = entries()
   end
 
   @tag spec: "ontic.platform.host_files"

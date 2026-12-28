@@ -832,7 +832,9 @@ decisions:
     workers and threads, each picked by itself, and all three turned with
     whether it may connect, so nothing stays allowed unseen), whether this
     machine connects to it, its SSH address,
-    key file and port, and what it may see. Ontic.Fleet.Links writes
+    key file and port, and what it may see. While its agents may start workers
+    here, one more box, off by default, lets its work come here by itself
+    (spillover_here, ontic.workers.admission). Ontic.Fleet.Links writes
     peers.json and the operator key, derives the two agent keys from the
     shared key so one key typed on both machines makes all three match, makes
     the link's own SSH key when its file is missing, and reconnects at once.
@@ -1133,8 +1135,8 @@ decisions:
     A snapshot carries the known values under capacity.
     Ontic.Fleet.Remote.capacity/1 checks each one; an older peer reads as
     unknown, and so does a value that makes no sense or a speed from another
-    version of the test. Nothing chooses a machine by these values yet, and
-    ontic.platform.host_load stays as it is.
+    version of the test. Ontic.Fleet.Scheduler ranks machines by these values
+    (ontic.workers.scheduler), and ontic.platform.host_load stays as it is.
 - id: ontic.platform.machine_weight
   priority: must
   stability: evolving
