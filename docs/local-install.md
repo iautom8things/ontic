@@ -20,6 +20,9 @@ code. Open the browser URL it prints. Both endpoints bind to loopback.
 Omit --foreground to install io.ontic.server on macOS or ontic.service under
 systemd --user. Without a user manager the launcher stays in the foreground.
 Run ontic stop before changing ports. Start reuses the saved ports and mode.
+Only ontic start writes the service file. An update keeps the one you have, so run
+ontic stop and then ontic start once to get a newer one. On Linux one from before
+KillMode=mixed stops the database together with Ontic, which then takes 30 seconds to end.
 If a first migration fails, correct the release or database permissions and
 run ontic start again. The launcher keeps the pending database and reuses
 the bootstrap UUID. It records the installation after the migration and

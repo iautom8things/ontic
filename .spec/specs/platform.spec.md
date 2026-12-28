@@ -1046,7 +1046,10 @@ decisions:
     otherwise holds the stop up for ten. The wait is over as soon as the last
     one is gone. Each web server first takes no new connection, then ends its
     streams to linked machines in full, which read that as a restart, and
-    closes what is still open after 2 seconds.
+    closes what is still open after 2 seconds. The systemd unit bin/ontic writes
+    has KillMode=mixed, so a stop reaches the launcher alone, which ends Ontic
+    first and its Postgres after that. ontic start writes the unit, and an
+    update does not.
   priority: must
   stability: evolving
 - id: ontic.platform.low_disk

@@ -63,6 +63,22 @@ class StarterPackaging(unittest.TestCase):
             self.assertEqual(cli["read"](cli["ROOT"] / "update-result"), dict(self.receipt, status="refused"))
         self.assertFalse(self.drain.exists())
 
+    def test_a_stop_reaches_the_launcher_alone_and_start_renews_an_older_unit(self):
+        with patch.dict(os.environ, dict(HOME=str(self.root)), clear=True):
+            cli = runpy.run_path(str(TREE / "bin/ontic"))
+        settings, service = dict(browser=5621, agent=5622), self.root / "ontic.service"
+        manager = Mock(return_value="")
+        with patch.dict(cli["unit"].__globals__, MAC=False, UNIT=service, run=manager):
+            unit = cli["unit"](settings)
+            self.assertEqual(unit.split(b"[Service]")[1].split(b"[Install]")[0].count(b"\nKillMode=mixed\n"), 1)
+            # What an install from before has. An update leaves it, and the next ontic start does not.
+            older = unit.replace(b"KillMode=mixed\n", b"")
+            for file in (service, cli["ROOT"] / "unit"):
+                cli["write"](file, older)
+            cli["enable"](settings)
+            self.assertEqual(service.read_bytes(), unit)
+            self.assertEqual([call.args[2] for call in manager.call_args_list], ["disable", "daemon-reload", "enable"])
+
     def test_fresh_supervisor_interrupts_unfinished_switch(self):
         cli = self.update_fixture()
         cli["result"]("restarting", self.receipt)
