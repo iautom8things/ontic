@@ -86,6 +86,60 @@ defmodule OnticWeb.RailContextMenuTest do
     refute has_element?(view, "#rail-ctx-menu")
   end
 
+  @tag spec: "ontic.web.threads.req.row_dots"
+  test "on /threads the dots open the same menu, with Undo and no Stop", %{
+    conn: conn,
+    s: s,
+    thread: thread
+  } do
+    ToolsHelpers.session!(s.pm, %{
+      status: :ended,
+      end_reason: :crashed,
+      ended_at: DateTime.utc_now()
+    })
+
+    view = page(conn, "/threads")
+    render_async(view)
+    row = "thread-row-" <> thread.id
+
+    assert has_element?(view, "#threads-menus[phx-hook$=RowMenu][data-tap-only] ##{row}")
+    assert has_element?(view, "##{row}-menu[data-row-menu='#{row}'][aria-haspopup=menu]")
+
+    # A row with its own buttons has no room for the dots, and the sidebar has none.
+    assert has_element?(view, "#thread-row-#{s.pm.slug}-dismiss")
+    refute has_element?(view, "#thread-row-#{s.pm.slug}-menu")
+    refute conn |> page("/projects") |> has_element?("##{row}-menu")
+
+    # A checkbox stands on the rows in Select mode, so the dots go until it ends.
+    view |> element("#threads-select") |> render_click()
+    refute has_element?(view, "##{row}-menu")
+    view |> element("#threads-select") |> render_click()
+    assert has_element?(view, "##{row}-menu")
+
+    open = fn ->
+      view |> with_target("#threads-menus") |> render_hook("ctx_open", %{"row" => row})
+    end
+
+    open.()
+
+    for id <- ~w(rename pin settle hour tomorrow monday snooze-at archive move group new),
+        do: assert(has_element?(view, "#rail-ctx-#{id}"), id)
+
+    refute has_element?(view, "#rail-ctx-menu", "Stop")
+
+    view |> element("#rail-ctx-settle") |> render_click()
+    assert Repo.reload!(thread).settled_at
+    refute has_element?(view, "#rail-ctx-menu")
+    view |> element("#toast-info-undo") |> render_click()
+    refute Repo.reload!(thread).settled_at
+
+    open.()
+    view |> element("#rail-ctx-rename") |> render_click()
+    view |> form("#rail-ctx-rename-form", %{"title" => "Fix the login page"}) |> render_submit()
+    refute has_element?(view, "#rail-ctx-rename-form")
+    assert eventually(fn -> has_element?(view, "##{row}", "Fix the login page") end, 2_000)
+  end
+
   @tag spec: "ontic.web.shell.req.rail_menu"
   test "Add to group files threads and Move to project files standalone threads", %{
     conn: conn,
