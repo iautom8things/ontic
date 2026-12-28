@@ -263,9 +263,9 @@ decisions:
 - id: ontic.web.shell.req.instances_drift
   priority: must
   statement: "The Skills and MCP tabs of /instances compare this machine's skills and mounts with what each peer's snapshot reports (Ontic.Fleet.Remote.catalog/2 and missing/4). A row whose item an online peer that reports the list lacks reads Missing on and that peer's <.instance_tag>; every other row keeps its look. A mount counts only for a peer that serves a domain the mount serves (Ontic.Fleet.Remote.serves?/3), so a work-only peer never makes a personal mount read missing. Once a peer reports, the tab head carries a small <.segmented> All or Drift choice with a quiet badge counting the drifted items, and Drift shows only those, or a line saying the other machines have every one. A peer that is online but reports no list, as an older release, adds one head line, '<peer> does not report skills yet' (or 'its mounts' on MCP), and an offline peer one line, '<peer> last reported' with Ontic.Stamp.at/2, or 'has not reported yet'; neither marks any row missing. A switched-off peer adds nothing."
-- id: ontic.web.shell.req.row_slide
+- id: ontic.web.shell.req.rows_at_once
   priority: must
-  statement: "When the rail's thread rows change order, as when a thread moves into Needs you, the .Reorder hook slides each moved row from its old position to its new one. Under prefers-reduced-motion: reduce the rows take their new order with no transform, transition or animation. The final row order is the same either way."
+  statement: "When the rail's thread rows change order, as when a thread moves into Needs you, or a row is added or a branch unfolds, every row takes its new place at once, with no transform, transition or animation, and so do the arrow, count and buttons beside it. No two rows overlap in any frame."
 - id: ontic.web.shell.req.switch_states
   priority: must
   statement: "OnticWeb.Components.Controls.switch/1, imported for every LiveView and component through OnticWeb's html_helpers, is the one switch in lib/ontic_web. It renders a button with role switch, aria-checked and aria-label, and takes id, on, label, disabled and global attributes such as phx-click. On is a filled switch-on track with the knob at the right carrying a check; off is a switch-edge outline with a smaller switch-edge knob at the left; disabled draws either state at half strength with a lock on the knob and sets the button's disabled attribute, so it takes no click and is announced as unavailable. The button is --o-hit tall, and keyboard focus rings the track in the focus color. On an agent page each tool switch sends toggle_tool with its grant and the built-in switch sends toggle_builtin. Only Claude runs with its own tools off, so on any other harness the built-in switch is on and disabled, with a line naming the harness that cannot switch them off."
@@ -970,15 +970,15 @@ decisions:
     - "/instances renders at 1440 x 900, the rail's instance button opens its menu, and the More sheet opens at 390 x 844"
   then:
     - "/instances opens on the Machines tab with one card for homebox, 'This machine' and the Work and Personal domain tags and no line under the title, with the Instances place lit; the menu's note reads This machine with the Work and Personal domain tags and #instance-menu-instances links to /instances; the sheet holds #more-instances"
-- id: ontic.web.shell.scn.rows_slide
+- id: ontic.web.shell.scn.rows_at_once
   covers:
-    - ontic.web.shell.req.row_slide
+    - ontic.web.shell.req.rows_at_once
   given:
-    - "the rail with the Triage PM under Recent, once with motion allowed and once with prefers-reduced-motion: reduce"
+    - "the rail with the Triage PM under Recent"
   when:
     - "an item waiting on the owner arrives for the Triage PM and its row moves into Needs you"
   then:
-    - "with motion allowed the row animates a transform from its old position to its new one; under reduced motion it moves with no transform, transition or animation; both end with the Triage PM under Needs you"
+    - "the row stands under Needs you at once, and at no frame does it lie over another row"
 - id: ontic.web.shell.scn.switch_states_on_agent_page
   covers:
     - ontic.web.shell.req.switch_states
@@ -1169,7 +1169,7 @@ decisions:
     - ontic.web.shell.req.instances_page
     - ontic.web.shell.req.instances_profiles
     - ontic.web.shell.req.instances_drift
-    - ontic.web.shell.req.row_slide
+    - ontic.web.shell.req.rows_at_once
     - ontic.web.shell.req.switch_states
     - ontic.web.shell.req.switch_contrast
     - ontic.web.shell.req.failure_states

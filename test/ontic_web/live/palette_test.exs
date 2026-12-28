@@ -200,7 +200,7 @@ defmodule OnticWeb.PaletteTest do
   @tag spec: [
          "ontic.web.shell.req.chords_and_shortcuts",
          "ontic.web.shell.req.keyboard_actions",
-         "ontic.web.shell.req.row_slide"
+         "ontic.web.shell.req.rows_at_once"
        ]
   test "the shell mounts the keyboard and motion hooks and draws shortcuts from Nav", %{
     conn: conn
@@ -217,7 +217,8 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#shortcuts section h3", "Focus")
 
     assert has_element?(view, "#shell-keys[phx-hook$='.Keys']")
-    assert has_element?(view, "#rail-frame[phx-hook$='.Reorder']")
+    # Its rows change place at once, so nothing slides them.
+    assert has_element?(view, "#rail-frame:not([phx-hook])")
     assert has_element?(view, "#shortcuts section h3", "Go to")
     assert has_element?(view, "#shortcuts section h3", "Here")
     assert has_element?(view, "#shortcuts dt", "Jump to the message field, or search")

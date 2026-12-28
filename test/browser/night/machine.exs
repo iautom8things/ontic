@@ -355,6 +355,14 @@ defmodule Ontic.Night.Seed do
     answer
   end
 
+  # One more thread of the project, at once, with its agent there.
+  def run(%{"start" => title}) do
+    project = Projects.get_by_slug("payments-api", as: :owner)
+    {:ok, thread} = Threads.create(project, %{title: title, harness: "codex"}, by: :owner)
+    {:ok, _} = Runtime.start_session(Agents.get(thread.agent_id), thread_id: thread.id)
+    %{}
+  end
+
   def run(%{"holds" => true}),
     do: %{holds: Map.new(Repo.all(from h in Holds.Hold, select: {h.ref, h.status}))}
 
