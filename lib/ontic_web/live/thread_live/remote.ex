@@ -711,9 +711,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp sender_domain(_unknown), do: nil
 
-  defp fact_json(nil), do: nil
+  @doc "A loaded fact as the chip on a linked machine reads it. `cited_facts/1` reads it there."
+  @spec fact_json(map() | nil) :: map() | nil
+  def fact_json(nil), do: nil
 
-  defp fact_json(%{fact: fact} = loaded) do
+  def fact_json(%{fact: fact} = loaded) do
     %{
       "text" => ThreadComponents.fact_label(loaded),
       "now" => loaded.replacement,
@@ -1666,10 +1668,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     for %{"id" => id, "type" => type} = json <- entries,
         is_binary(id),
         entry = decode(type, json, instance),
-        do: Map.put(entry, :facts, facts(json["facts"]))
+        do: Map.put(entry, :facts, cited_facts(json["facts"]))
   end
 
-  defp facts(%{} = facts) do
+  @doc "The facts another machine sent by ref (`fact_json/1`), for the chips here."
+  @spec cited_facts(term()) :: %{String.t() => map()}
+  def cited_facts(%{} = facts) do
     for {ref, %{"text" => text, "state" => state} = fact} <- facts, into: %{} do
       marks = for m <- fact["marks"] || [], mark = atom(m, @fact_marks), do: mark
 
@@ -1678,7 +1682,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  defp facts(_none), do: %{}
+  def cited_facts(_none), do: %{}
 
   defp decode("you", json, instance),
     do: %{

@@ -1,13 +1,15 @@
 defmodule OnticWeb.Peer.HandoverController do
   @moduledoc """
-  The first steps of a project's Handover tab for the owner on a linked machine
+  The owner's steps of a project's Handover tab for the owner on a linked machine
   (ontic.web.project.req.linked_handover):
 
     * `GET /peer/v1/operator/projects/:slug/handover` - the owner's questions, the archive,
-      the files in Downloads here and the list of sources.
+      the files in Downloads here, the list of sources and the acceptance runs with their
+      answers (`OnticWeb.ProjectLive.Acceptance.report/1`).
     * `POST` to the same address - one `step`: `questions` with `texts` by number, `archive`
-      with the names of `files` in Downloads, or `sources` with the id of the `list` to
-      approve. It answers what the `GET` does.
+      with the names of `files` in Downloads, `sources` with the id of the `list` to
+      approve, `run` with the `harness` that answers the questions, or `mark` with the id of an
+      `answer` and `right` or `wrong`. It answers what the `GET` does.
 
   Each step does what the tab here does and starts the backfill once nothing is missing. The
   link must serve the project's domain. The questions stay out of the request log, as they
@@ -17,7 +19,8 @@ defmodule OnticWeb.Peer.HandoverController do
 
   require Logger
 
-  alias Ontic.{Archive, Attention, Backfill, Handover, Instances, Projects, Sources}
+  alias Ontic.{Archive, Attention, Backfill, Evals, Handover, Instances, Projects, Repo, Sources}
+  alias OnticWeb.ProjectLive.Acceptance
 
   def show(conn, %{"slug" => slug}), do: answer(conn, slug, fn _project -> :ok end)
 
@@ -76,6 +79,36 @@ defmodule OnticWeb.Peer.HandoverController do
     end
   end
 
+  defp step(project, %{"step" => "run", "harness" => name}) do
+    with harness when harness != nil <-
+           Enum.find(Evals.Run.harnesses(), &(Atom.to_string(&1) == name)),
+         {:ok, _run} <- Evals.run(project, harness) do
+      :ok
+    else
+      nil ->
+        unreadable()
+
+      {:error, {:refused, why}} ->
+        {:error, String.trim_trailing(why, ".") <> "."}
+
+      {:error, reason} ->
+        Logger.warning("acceptance: the #{name} run did not start: #{inspect(reason)}")
+        {:error, "The run did not start. Try again."}
+    end
+  end
+
+  # Only an answer of this project, since the link was checked for its domain alone.
+  defp step(%{id: project_id}, %{"step" => "mark", "answer" => id, "mark" => mark})
+       when mark in ["right", "wrong"] do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %{} <- Repo.get_by(Evals.Answer, id: id, project_id: project_id),
+         {:ok, _answer} <- Evals.mark(:owner, id, String.to_existing_atom(mark)) do
+      :ok
+    else
+      _error -> {:error, "Your Right or Wrong mark did not save. Try again."}
+    end
+  end
+
   defp step(_project, _params), do: unreadable()
 
   defp unreadable, do: {:error, "#{Instances.name()} could not read that step."}
@@ -100,7 +133,8 @@ defmodule OnticWeb.Peer.HandoverController do
       "saved_at" => Handover.saved_at(questions),
       "archive" => archive(Archive.for_project(project)),
       "downloads" => downloads(),
-      "list" => list(Sources.proposed_list(project) || Sources.approved_list(project))
+      "list" => list(Sources.proposed_list(project) || Sources.approved_list(project)),
+      "acceptance" => Acceptance.report(project)
     }
   end
 

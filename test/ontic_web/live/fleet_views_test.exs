@@ -220,7 +220,7 @@ defmodule OnticWeb.FleetViewsTest do
   end
 
   @tag spec: "ontic.attention.remote_home_actions"
-  test "a peer's questions and archive open its Handover tab here, when it takes them",
+  test "a peer's handover steps open its Handover tab here, when it takes them",
        %{conn: conn} do
     detail = %{"project_slug" => "harbour", "skip" => true}
 
@@ -263,6 +263,13 @@ defmodule OnticWeb.FleetViewsTest do
     unless has_element?(view, "#object-peer-annex--item-g"), do: open_row(view, "g")
     refute has_element?(view, "#object-peer-annex--item-g-open")
     assert has_element?(view, "#object-peer-annex--item-g-where", "Grade it on this project's")
+
+    snapshot = put_in(snapshot, ["capabilities", "handover_grade"], true)
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    {:ok, view, _html} = live(conn, "/")
+    unless has_element?(view, "#object-peer-annex--item-g"), do: open_row(view, "g")
+    href = "/instances/annex/projects/harbour?tab=handover&step=acceptance"
+    assert has_element?(view, "#object-peer-annex--item-g-open[href='#{href}']", "Grade it")
   end
 
   defp open_row(view, id),
