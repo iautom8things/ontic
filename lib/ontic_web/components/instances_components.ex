@@ -721,7 +721,8 @@ defmodule OnticWeb.InstancesComponents do
   attr :local_build, :map, default: nil
   attr :id, :string, required: true
 
-  # Build parity against this machine: Up to date (live-ink) or Behind (<sha>) (turn-ink, never red).
+  # Build parity against this machine: Up to date (live-ink), Behind (<sha>) (turn-ink, never red)
+  # or, when this machine is the one that is behind, Newer (<sha>).
   defp peer_parity_lamp(assigns) do
     parity = Remote.parity(assigns.peer, assigns.local_build)
     peer_build = Remote.peer_build(assigns.peer)
@@ -739,6 +740,9 @@ defmodule OnticWeb.InstancesComponents do
     <.lamp :if={@parity == :behind} kind="turn" variant={:text} id={@id} class="shrink-0">
       Behind (<span class="font-mono">{@peer_sha}</span>)
     </.lamp>
+    <span :if={@parity == :newer} id={@id} class="shrink-0 text-caption text-graphite">
+      Newer (<span class="font-mono">{@peer_sha}</span>)
+    </span>
     <span
       :if={@parity == :unknown and @peer[:status] == :online}
       id={@id}

@@ -1014,6 +1014,13 @@ defmodule OnticWeb.Rail do
                   Behind (<span class="font-mono">{peer[:build_sha]}</span>)
                 </span>
                 <span
+                  :if={peer[:parity] == :newer}
+                  id={"instance-menu-peer-" <> peer.name <> "-parity"}
+                  class="text-caption text-graphite"
+                >
+                  Newer (<span class="font-mono">{peer[:build_sha]}</span>)
+                </span>
+                <span
                   :if={peer[:parity] == :unknown and peer[:status] == :online}
                   id={"instance-menu-peer-" <> peer.name <> "-parity"}
                   data-parity="unknown"

@@ -62,6 +62,7 @@ defmodule OnticWeb.InstancesParityTest do
 
     current_peer = "annex-#{u}"
     behind_peer = "sparebox-#{u}"
+    newer_peer = "newbox-#{u}"
     older_peer = "oldbox-#{u}"
     degraded_peer = "minibox-#{u}"
 
@@ -95,6 +96,9 @@ defmodule OnticWeb.InstancesParityTest do
           "workers" => [%{"state" => "running"}],
           "flows" => []
         }
+      }),
+      peer(newer_peer, %{
+        snapshot: %{"build" => %{"sha" => "5e6f7a8b", "version" => "9.0.0"}, "waiting" => []}
       }),
       peer(older_peer, %{
         snapshot: %{
@@ -148,6 +152,14 @@ defmodule OnticWeb.InstancesParityTest do
     refute has_element?(view, "#peer-instance-#{behind_peer}-parity[data-lamp=stuck]")
     assert has_element?(view, "#peer-instance-#{behind_peer}-counts", "1 worker · 0 flows")
     refute has_element?(view, "#peer-instance-#{behind_peer}", "1 worker running")
+
+    # A peer that runs a higher version is not behind. This machine is.
+    for id <- [
+          "#peer-instance-#{newer_peer}-parity",
+          "#rail #instance-menu-peer-#{newer_peer}-parity"
+        ] do
+      assert has_element?(view, id, "Newer (5e6f7a8b)")
+    end
 
     # Online peer with unknown/missing build shows muted Build unknown cue; degraded/offline peer shows none.
     assert has_element?(

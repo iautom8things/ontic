@@ -1384,20 +1384,36 @@ defmodule Ontic.Fleet.Remote do
   Build parity between a peer (or build SHA/map) and the local build (or SHA/map):
 
     * `:current` — both report valid SHAs that match (exact or prefix of >= 7 chars);
-    * `:behind` — both report valid SHAs that differ;
+    * `:newer` — the SHAs differ and `left` reports the higher version;
+    * `:behind` — the SHAs differ otherwise;
     * `:unknown` — either build is missing, `"dev"`, `"unknown"`, or the peer is
       disabled or not online.
   """
   @spec parity(map() | String.t() | nil, map() | String.t() | nil) ::
-          :current | :behind | :unknown
+          :current | :newer | :behind | :unknown
   def parity(left, right) do
     with {:ok, a} <- parity_sha(left),
          {:ok, b} <- parity_sha(right) do
-      if shas_match?(a, b), do: :current, else: :behind
+      cond do
+        shas_match?(a, b) -> :current
+        newer?(left, right) -> :newer
+        true -> :behind
+      end
     else
       :unknown -> :unknown
     end
   end
+
+  defp newer?(left, right) do
+    with {:ok, a} <- version(left),
+         {:ok, b} <- version(right),
+         do: Version.compare(a, b) == :gt,
+         else: (_unknown -> false)
+  end
+
+  defp version(%{snapshot: _} = peer), do: peer |> peer_build() |> version()
+  defp version(%{version: version}) when is_binary(version), do: Version.parse(version)
+  defp version(_none), do: :error
 
   defp parity_sha(%{enabled: false}), do: :unknown
   defp parity_sha(%{status: status}) when status != :online, do: :unknown
