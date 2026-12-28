@@ -38,6 +38,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     only: [
       connected?: 1,
       push_event: 3,
+      push_navigate: 2,
       push_patch: 2,
       put_flash: 3,
       send_update: 2,
@@ -2423,6 +2424,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("find", _params, socket), do: {:noreply, socket}
+
+  # The sheet that imports a CLI session belongs to this machine's threads. Sessions has it too.
+  def handle_event("open_import_cli", _params, socket),
+    do: {:noreply, push_navigate(socket, to: "/sessions?import=1")}
+
+  # The browser sends these with no tap, some for the thread of this machine that the page
+  # showed before: its pull request cards that left, and whether the window is in sight.
+  def handle_event(event, _params, socket) when event in ~w(pr_entries_removed visibility),
+    do: {:noreply, socket}
 
   # A tap this page has no answer for says so (ontic.web.threads.req.thread_acts).
   def handle_event(event, _params, socket) do

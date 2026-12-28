@@ -117,6 +117,7 @@ defmodule OnticWeb.LinkedTabsTest do
             conn,
             cond do
               path =~ "/pr_watches/watch" -> %{"repo_slug" => "org/tunnel", "pr_number" => 14}
+              path =~ "/act/take_back" -> %{"message_id" => "m-hook", "text" => "Dig on"}
               path =~ "/act/chat_" -> %{"chat" => %{"settled_at" => DateTime.utc_now()}}
               true -> %{"said" => "Done there."}
             end
@@ -282,5 +283,56 @@ defmodule OnticWeb.LinkedTabsTest do
 
     # The log is everybody's, so this looks for the buttons of this page.
     for name <- names, do: refute(log =~ "has no answer for " <> name)
+  end
+
+  # What an event of a hook needs to reach its own clause.
+  @sent %{
+    "send" => %{"text" => "Dig on", "message_id" => "m-hook"},
+    "copy_reply" => %{"id" => "run-a-0"},
+    "msg_ctx_open" => %{"kind" => "you", "id" => "m-hook"}
+  }
+
+  @tag spec: "ontic.web.threads.req.thread_acts"
+  test "every event the browser sends from a linked thread has an answer", c do
+    annex!()
+    {:ok, view, _html} = live(c.conn, @path)
+    # The rail's folds go to the rail itself.
+    assert has_element?(view, "#rail [data-trees-target]:not([data-trees-target=''])")
+    sent = (view |> render() |> pushes()) -- ["open_trees"]
+
+    # A hook that is no longer read here would pass in silence.
+    for event <- ~w(pr_entries_removed open_import_cli toggle_diff send msg_ctx_open),
+        do: assert(event in sent)
+
+    # The page of this machine's thread reports it once more as the linked one takes over.
+    for event <- ["visibility" | sent] do
+      {:ok, view, _html} = live(c.conn, @path)
+
+      case render_hook(view, event, Map.get(@sent, event, %{})) do
+        {:error, {:live_redirect, %{to: to}}} ->
+          assert {event, to} == {"open_import_cli", "/sessions?import=1"}
+
+        _html ->
+          refute has_element?(view, "#toast-error", "does not work on a thread"),
+                 "no answer for #{event}"
+      end
+    end
+  end
+
+  # What the hooks in `html` send to the page itself. A hook's name holds its module.
+  defp pushes(html) do
+    for hook <-
+          html
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query("[phx-hook]")
+          |> LazyHTML.attribute("phx-hook"),
+        [module, name] <- [Regex.run(~r/^(OnticWeb\..+)(\.\w+)$/, hook, capture: :all_but_first)],
+        source = Module.concat([module]).module_info(:compile)[:source],
+        [event] <-
+          Regex.scan(~r/pushEvent\("([^"]+)"/, OnticWeb.HookSource.read!(source, name),
+            capture: :all_but_first
+          ),
+        uniq: true,
+        do: event
   end
 end
