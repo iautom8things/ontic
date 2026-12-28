@@ -1171,7 +1171,8 @@ defmodule OnticWeb.WorkerComponents do
   ticket's title with the ref muted after and the machine's
   `<.instance_tag>`, its state in words (`remote_state_text/3`, with that
   machine's slot count on a queued worker), its live
-  Last action, and Open session when the snapshot names its session. A
+  Last action, and Open thread, where its title leads too, as on this
+  machine's cards. Open session stays beside it when the snapshot names one. A
   machine out of reach dims the card and says so.
 
   Its actions go to that machine (ontic.workers.remote_operator): Stop on
@@ -1201,15 +1202,13 @@ defmodule OnticWeb.WorkerComponents do
         row?: not assigns.in_thread,
         # The owner shows this machine what such a worker does, and no more.
         acts?: w[:shared?] != true,
-        session_path:
-          w.session_id && !assigns.in_thread &&
-            Ontic.Fleet.Remote.session_path(w.instance, w.session_id)
+        thread_path: if(!assigns.in_thread, do: Ontic.Fleet.Remote.thread_path(w.instance, w.ref))
       )
 
     ~H"""
     <%!-- On the phone /workers draws a peer's worker as a flat row too: the
          mark, the title, then the machine, the harness and the state on one
-         line. The row opens its session; what they can do to it sits under it
+         line. The row opens its thread; what they can do to it sits under it
          (docs/design/STYLE.md, Phone rows). --%>
     <section
       id={@id}
@@ -1243,9 +1242,9 @@ defmodule OnticWeb.WorkerComponents do
           <div class="min-w-0 flex-1">
             <p class="flex max-w-full flex-wrap items-end gap-x-1.5 gap-y-1 text-body font-semibold text-ink">
               <.link
-                :if={@session_path}
+                :if={@thread_path}
                 id={@id <> "-title"}
-                navigate={@session_path}
+                navigate={@thread_path}
                 data-row-link
                 class={[
                   "line-clamp-2 min-w-0 max-desk:after:absolute max-desk:after:inset-0 max-desk:active:after:bg-hover",
@@ -1255,7 +1254,7 @@ defmodule OnticWeb.WorkerComponents do
                 {@worker.title}
               </.link>
               <span
-                :if={!@session_path}
+                :if={!@thread_path}
                 class={[
                   "line-clamp-2 min-w-0",
                   @row? && @state != :waiting && "max-desk:line-clamp-1"
@@ -1338,6 +1337,15 @@ defmodule OnticWeb.WorkerComponents do
             @row? && !(@state in @remote_actionable) && "max-desk:hidden"
           ]}
         >
+          <.button
+            :if={@worker.session_id && !@in_thread}
+            id={@id <> "-open"}
+            navigate={@thread_path}
+            size="sm"
+            class="max-desk:hidden"
+          >
+            Open thread
+          </.button>
           <.button
             :if={@worker.session_id && !@in_thread}
             id={"peer-session-row-" <> Ontic.Fleet.Remote.key(@worker.instance, @worker.session_id)}

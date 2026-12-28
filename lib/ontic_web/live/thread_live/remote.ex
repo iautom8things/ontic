@@ -1166,6 +1166,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     put(socket, retry: timer, attempt: remote.attempt + 1)
   end
 
+  # A finished worker is no longer among the agents its machine sends, so its card's mark
+  # stands in.
+  defp header_mark(%{thread: %{mark: :unknown}, worker: %{mark: mark}}), do: mark
+  defp header_mark(%{thread: %{mark: mark}}), do: mark
+
   defp refresh_worker(%{assigns: %{remote: remote}} = socket) do
     worker =
       with %{kind: :worker, ref: ref} when is_binary(ref) <- remote.thread,
@@ -3518,7 +3523,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       </.link>
       <.agent_mark
         id="thread-mark"
-        mark={@remote.thread.mark}
+        mark={header_mark(@remote)}
         size={32}
         presence={@presence}
         label={@remote.thread.name}
