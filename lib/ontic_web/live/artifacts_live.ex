@@ -82,7 +82,8 @@ defmodule OnticWeb.ArtifactsLive do
        preview: nil,
        ctx: nil,
        now: DateTime.utc_now(),
-       theme: "light",
+       # Not `theme`: the root layout reads that name for the whole page.
+       thumb_theme: "light",
        thumbs: %{}
      )
      |> put_private(:refreshing?, false)}
@@ -454,7 +455,7 @@ defmodule OnticWeb.ArtifactsLive do
   # The tiles on screen, in the theme the page wears.
   def handle_event("thumbs", %{"theme" => theme, "keys" => keys}, socket)
       when theme in ["light", "dark"] and is_list(keys) do
-    socket = assign(socket, theme: theme)
+    socket = assign(socket, thumb_theme: theme)
 
     case Enum.filter(rows(socket), &(&1.key in keys)) do
       [] ->
@@ -612,7 +613,7 @@ defmodule OnticWeb.ArtifactsLive do
                     row={row}
                     grid?={@view == "grid"}
                     open?={@item == row.key}
-                    src={src(row, @thumbs[{Thumbs.stamp(row), @theme}], @theme)}
+                    src={src(row, @thumbs[{Thumbs.stamp(row), @thumb_theme}], @thumb_theme)}
                     path={address(assigns, %{"item" => row.key})}
                     now={@now}
                   />
