@@ -129,9 +129,11 @@ defmodule Ontic.Context.SiblingThreads do
     "the agent #{quoted(name) || "of another thread"}#{on}"
   end
 
-  defp quoted(nil), do: nil
+  @doc "A name or title that others wrote, short and in quotes, or nil."
+  @spec quoted(String.t() | nil) :: String.t() | nil
+  def quoted(nil), do: nil
 
-  defp quoted(text) do
+  def quoted(text) do
     case text |> String.replace(~r/[\s"<>\x60]+/u, " ") |> String.trim() do
       "" -> nil
       text -> ~s("#{cut(text)}")

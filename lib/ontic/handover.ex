@@ -19,11 +19,12 @@ defmodule Ontic.Handover do
   alias Ontic.{Archive, Ledger, Pending, Repo}
   alias Ontic.Evals.Question
   alias Ontic.Pending.Item
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{LeadPin, Project}
 
   @count 10
   @steps [:questions, :archive]
   @skipped "Skipped."
+  @asks [:handover_step, :grade_run]
 
   @doc "How many questions make the set: #{@count}."
   @spec count() :: pos_integer()
@@ -138,6 +139,21 @@ defmodule Ontic.Handover do
       |> unwrap()
     else
       {:ok, []}
+    end
+  end
+
+  @doc """
+  `items` without the handover steps and runs to grade of a project that another machine leads:
+  that machine asks for them (ontic.agents.lead_stands_down). They stay open, so they are asked
+  here again once this machine leads.
+  """
+  @spec asked_here([Item.t()]) :: [Item.t()]
+  def asked_here(items) do
+    if Enum.any?(items, &(&1.kind in @asks)) do
+      elsewhere = LeadPin.led_elsewhere()
+      Enum.reject(items, &(&1.kind in @asks and &1.project_id in elsewhere))
+    else
+      items
     end
   end
 

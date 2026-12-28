@@ -16,19 +16,24 @@ defmodule Ontic.Projects.LeadPin do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Instances, Ledger, Projects, Repo}
+  require Logger
+
+  alias Ontic.{Instances, Ledger, Messages, Projects, Repo}
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote
   alias Ontic.Projects.{Lead, Project}
+  alias Ontic.Watches.Deliver
 
   @machine ~r/\A[a-z0-9][a-z0-9-]*\z/
+  @handle ~r/\A[a-z0-9][a-z0-9-]*\z/
   @max_number 1_000_000_000
   @max_text 200
   @again_ms to_timeout(minute: 10)
 
   @typedoc """
   `lead` is the conversation's handle on `machine` and `name` what it is called there, both nil
-  when not known. `tied` names another machine that holds the same number.
+  when not known. `tied` names another machine that holds the same number. `back_from` is the
+  machine that led before this one took the lead back. It stays here and is never sent.
   """
   @type t :: %{
           number: pos_integer(),
@@ -37,7 +42,8 @@ defmodule Ontic.Projects.LeadPin do
           lead: String.t() | nil,
           name: String.t() | nil,
           at: DateTime.t() | nil,
-          tied: String.t() | nil
+          tied: String.t() | nil,
+          back_from: String.t() | nil
         }
 
   @doc "The project's pin, or nil when no machine was made its lead."
@@ -51,6 +57,32 @@ defmodule Ontic.Projects.LeadPin do
       pin_or_none ->
         pin_or_none
     end
+  end
+
+  @doc """
+  The machine that leads `project` instead of this one, or nil. `to` is its conversation as
+  `messages.send` takes it, nil while it is not known here. It comes from the pin alone, so a
+  machine that is off or never sent anything still counts, as long as messages can go there.
+  """
+  @spec elsewhere(Project.t()) ::
+          %{machine: String.t(), to: String.t() | nil, name: String.t() | nil} | nil
+  def elsewhere(%Project{lead_pin: nil}), do: nil
+
+  def elsewhere(%Project{} = project) do
+    with %{here?: false, machine: machine} = pin <- parse(project.lead_pin),
+         true <- Messages.linked?(machine) do
+      %{machine: machine, to: pin.lead && "#{machine}/#{pin.lead}", name: pin.name}
+    else
+      _here_none_or_not_linked -> nil
+    end
+  end
+
+  @doc "The ids of the projects that another machine leads (`elsewhere/1`)."
+  @spec led_elsewhere() :: [String.t()]
+  def led_elsewhere do
+    for project <- Repo.all(from p in Project, where: not is_nil(p.lead_pin)),
+        elsewhere(project),
+        do: project.id
   end
 
   @doc """
@@ -81,29 +113,45 @@ defmodule Ontic.Projects.LeadPin do
   @spec take(Project.t(), Ledger.actor(), map() | nil) ::
           {:ok, Project.t()} | {:error, String.t()}
   def take(%Project{} = project, actor \\ :owner, heard \\ nil) do
-    with {:ok, project} <- with_lead(project, actor) do
-      known = Enum.reject([parse(heard) | heard(project)], &is_nil/1)
+    with {:ok, before} <- with_lead(project, actor),
+         {:ok, project} <- take_over(before, actor, parse(heard)) do
+      if before.lead_pin != project.lead_pin and parse(project.lead_pin).back_from,
+        do: tell_live(project, again(project))
 
-      change(project, actor, "Made #{Instances.name()} the lead of #{project.name}", fn own ->
-        top = [own | known] |> Enum.map(&number/1) |> Enum.max()
-
-        if own && own.here? && own.tied == nil && own.number == top &&
-             not Enum.any?(known, &(&1.number == top and not &1.here?)),
-           do: :same,
-           else: %{
-             "number" => top + 1,
-             "machine" => Instances.name(),
-             "at" => DateTime.to_iso8601(DateTime.utc_now())
-           }
-      end)
+      {:ok, project}
     end
+  end
+
+  defp take_over(project, actor, asked) do
+    known = Enum.reject([asked | heard(project)], &is_nil/1)
+
+    change(project, actor, "Made #{Instances.name()} the lead of #{project.name}", fn own ->
+      top = [own | known] |> Enum.map(&number/1) |> Enum.max()
+
+      if own && own.here? && own.tied == nil && own.number == top &&
+           not Enum.any?(known, &(&1.number == top and not &1.here?)),
+         do: :same,
+         else: %{
+           "number" => top + 1,
+           "machine" => Instances.name(),
+           "at" => DateTime.to_iso8601(DateTime.utc_now()),
+           "back_from" => if(own && not own.here?, do: own.machine)
+         }
+    end)
+  end
+
+  @doc "What the conversation that leads here again reads, once."
+  @spec again(Project.t()) :: String.t()
+  def again(project) do
+    "This conversation leads #{project.name} again. The earlier limit is over: you may start " <>
+      "work for it on your own."
   end
 
   defp number(nil), do: 0
   defp number(pin), do: pin.number
 
   defp with_lead(project, actor) do
-    result = if Lead.chat(project) == nil, do: Lead.ensure(actor, project)
+    result = if Lead.chat(project) == nil, do: Lead.ensure(actor, project, take: true)
     project = Repo.get!(Project, project.id)
 
     cond do
@@ -147,14 +195,46 @@ defmodule Ontic.Projects.LeadPin do
         {:ok, project}
 
       pin ->
-        {:ok, _project} =
+        {:ok, learned} =
           change(
             project,
             actor,
             "Learned from #{from} who leads #{project.name}",
             &news(&1, pin, from)
           )
+
+        stand_down(project, learned)
+        {:ok, learned}
     end
+  end
+
+  # The conversation that led here hears it once, while it has a live session. Nothing starts
+  # one, and every later prompt says it too (`Ontic.Context.LeadElsewhere`).
+  defp stand_down(before, project) do
+    was = parse(before.lead_pin)
+
+    with true <- was == nil or was.here?,
+         %{} = there <- elsewhere(project) do
+      tell_live(
+        project,
+        "#{project.name} is led on #{there.machine} from now on, not in this conversation. " <>
+          "Start nothing for it on your own, and let what runs finish. Your watches and " <>
+          "routines stay as they are."
+      )
+    end
+
+    :ok
+  end
+
+  # One message for each number, only to a session that lives.
+  defp tell_live(project, text) do
+    id = "lead-pin-#{project.id}-#{project.lead_pin["number"]}"
+
+    with %{} = chat <- Lead.chat(project),
+         {:error, reason} <- Deliver.if_live(chat.target, text, %{via: "lead.move"}, id),
+         do: Logger.warning("#{chat.slug} was not told who leads: #{inspect(reason)}")
+
+    :ok
   end
 
   defp news(own, pin, from) do
@@ -163,7 +243,7 @@ defmodule Ontic.Projects.LeadPin do
 
     cond do
       own == nil or pin.number > own.number ->
-        stored(%{pin | tied: nil})
+        stored(%{pin | tied: nil, back_from: nil})
 
       pin.number < own.number ->
         :same
@@ -186,7 +266,8 @@ defmodule Ontic.Projects.LeadPin do
       "lead" => if(not pin.here?, do: pin.lead),
       "name" => if(not pin.here?, do: pin.name),
       "at" => pin.at && DateTime.to_iso8601(pin.at),
-      "tied" => pin.tied
+      "tied" => pin.tied,
+      "back_from" => pin.back_from
     }
   end
 
@@ -210,6 +291,8 @@ defmodule Ontic.Projects.LeadPin do
       {:ok, {_change, project}} ->
         # Linked machines and the pages here read it again.
         Phoenix.PubSub.broadcast(Ontic.PubSub, Presence.topic(), {:thread_changed, :lead})
+        # Home asks for the handover steps only where the lead is.
+        Ontic.Attention.broadcast()
         {:ok, project}
 
       {:error, {:same, project}} ->
@@ -283,15 +366,21 @@ defmodule Ontic.Projects.LeadPin do
         number: number,
         machine: machine,
         here?: machine == Instances.name(),
-        lead: text(pin["lead"]),
+        lead: handle(pin["lead"]),
         name: text(pin["name"]),
         at: time(pin["at"]),
-        tied: text(pin["tied"])
+        tied: text(pin["tied"]),
+        back_from: text(pin["back_from"])
       }
     end
   end
 
   def parse(_none_or_broken), do: nil
+
+  defp handle(value) when is_binary(value) and byte_size(value) <= @max_text,
+    do: if(value =~ @handle, do: value)
+
+  defp handle(_none), do: nil
 
   defp text(value) when is_binary(value) and value != "", do: String.slice(value, 0, @max_text)
   defp text(_none), do: nil

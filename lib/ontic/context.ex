@@ -24,7 +24,7 @@ defmodule Ontic.Context do
 
   alias Ontic.{Agents, Harness, Paths}
   alias Ontic.Agents.Agent
-  alias Ontic.Context.{Checkpoint, Handoff, Since, Snapshot}
+  alias Ontic.Context.{Checkpoint, Handoff, LeadElsewhere, Since, Snapshot}
   alias Ontic.Ontology.Node
   alias Ontic.Projects.{Lead, Project}
   alias Ontic.Runtime.Records
@@ -260,7 +260,7 @@ defmodule Ontic.Context do
       "# #{project.name}",
       "Kind: #{project.kind}. Domain: #{project.domain}. Lead: #{(lead && lead.name) || "none"}.",
       "Shared folder: #{Paths.shared_dir(Ontic.Projects.Project.folder(project))}. Documents for this project's other agents go there."
-    ] ++ repo_lines(project, domain, worktree)
+    ] ++ List.wrap(LeadElsewhere.sentence(project)) ++ repo_lines(project, domain, worktree)
   end
 
   @doc false

@@ -948,6 +948,8 @@ defmodule Ontic.Attention do
   end
 
   defp item_rows(items, who) do
+    items = Ontic.Handover.asked_here(items)
+
     titles = %{
       conflicts: conflict_titles(items),
       kinds: proposal_labels(items, "kind_key", Kind),
