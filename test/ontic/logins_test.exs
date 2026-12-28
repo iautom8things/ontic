@@ -114,6 +114,49 @@ defmodule Ontic.LoginsTest do
     refute shown["quiet"]
   end
 
+  @tag spec: "ontic.web.shell.req.ring_machine"
+  test "an account under two profiles is one reading, and an unknown account is never matched" do
+    reading = &%{harness: &1, profile: &2, key: &3}
+
+    readings = [
+      reading.(:claude, "default", "a"),
+      reading.(:claude, "named", "a"),
+      reading.(:claude, "second", "b"),
+      reading.(:claude, "odd", nil),
+      reading.(:claude, "strange", nil),
+      reading.(:codex, "default", "a")
+    ]
+
+    names = &Enum.map(Logins.one_reading_each(readings, &1), fn r -> {r.harness, r.profile} end)
+    rest = [claude: "second", claude: "odd", claude: "strange", codex: "default"]
+    assert names.(nil) == [{:claude, "named"} | rest]
+    assert names.({:claude, "default"}) == [{:claude, "default"} | rest]
+    assert names.({:claude, "second"}) == [{:claude, "named"} | rest]
+  end
+
+  @tag spec: "ontic.web.shell.req.ring_machine"
+  test "a linked machine's account under two profiles is one login under every focus" do
+    alias OnticWeb.ThreadLive.RemoteUsage
+    at = "2026-12-26T10:00:00Z"
+
+    annex!([
+      "default" |> login("a", 10, at) |> Map.put("domain", "work"),
+      "named" |> login("a", 10, at) |> Map.put("domain", "personal"),
+      "second" |> login("b", 20, at) |> Map.put("domain", "work")
+    ])
+
+    names = &Enum.map(RemoteUsage.profiles(nil, &1, "annex", &2), fn p -> p.profile end)
+    assert names.(nil, :all) == ~w(named second)
+    assert names.(nil, :work) == ~w(default second)
+    assert names.(nil, :personal) == ~w(named)
+
+    runs = %{harness: :claude, profile: "default"}
+    assert names.(runs, :all) == ~w(default second)
+
+    assert %{signed_in: [%{profile: "default"}, %{profile: "named"}]} =
+             nil |> RemoteUsage.profiles(runs, "annex", :all) |> hd()
+  end
+
   @tag spec: @spec_id
   test "numbers read before the profile changed its account are not the new account's" do
     measured!([row("mine", 91, "2026-12-26T10:00:00Z")])

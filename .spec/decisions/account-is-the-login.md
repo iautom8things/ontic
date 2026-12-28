@@ -20,6 +20,7 @@ A profile's name only says where an account is signed in on one machine. "defaul
 - An account is the harness, the email and the organization, as the harness itself reports them. One email can sit in two organizations, so the email alone is not enough.
 - Machines compare a digest of the three. A login that does not report all of them matches nothing. Ontic never guesses from a profile's name or folder.
 - Usage belongs to the account. Every login of it shows the newest reading any linked machine has.
+- An account signed in under several profiles of one machine is one ring and one entry in the thread's Usage panel. The pickers' rule holds: the open thread's login, else a named profile before default. Every profile stays pickable and stays on /usage.
 - The Work or Personal mark belongs to the account. The owner marks it once and it counts on every linked machine where the account is signed in. When two machines disagree, the owner's newest choice wins. A mark the system set never beats one the owner set.
 - Something that starts on another machine takes the login of the same account there. When there is none, or its mark is the other domain's, it takes the default of that machine. The answer says which.
 - A mark is still only a default and refuses nothing.
