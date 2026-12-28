@@ -3320,7 +3320,8 @@ defmodule Ontic.Workers do
   answers, and it starts, runs and writes nothing. With `work_only: true`,
   a work session's call, it leaves out every worker outside a work project
   (ontic.domains.req.scoped_reads); a worker with no project counts by its
-  board's or repo's domain, which its row keeps.
+  board's or repo's domain, which its row keeps. `personal_only: true`, for a
+  link that serves personal alone, leaves out all but the personal ones.
   """
   @spec status(String.t() | nil, DateTime.t(), keyword()) :: [map()]
   def status(ticket_ref \\ nil, now \\ DateTime.utc_now(), opts \\ []) do
@@ -3338,6 +3339,7 @@ defmodule Ontic.Workers do
 
     query
     |> work_only(opts[:work_only], List.wrap(opts[:shared_project_id]))
+    |> personal_only(opts[:personal_only])
     |> Repo.all()
     |> views(now)
     |> Enum.map(&answer/1)
@@ -3412,6 +3414,16 @@ defmodule Ontic.Workers do
       )
 
   defp work_only(query, _all, _), do: query
+
+  defp personal_only(query, true),
+    do:
+      from(w in query,
+        left_join: p in Project,
+        on: p.id == w.project_id,
+        where: p.domain == :personal or (is_nil(w.project_id) and w.domain == :personal)
+      )
+
+  defp personal_only(query, _all), do: query
 
   @doc """
   The workers /workers shows, with `project_id` (or all), each as a view:
