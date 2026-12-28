@@ -1468,14 +1468,14 @@ defmodule OnticWeb.ThreadLive.Thread do
     )
   end
 
-  @doc "The turns of a session that Recovery resumed by id after a restart."
-  @spec restarts(String.t()) :: [map()]
-  def restarts(session_id) do
+  @doc "The turns of a session that Recovery resumed by id after a restart, and those that ended with no answer."
+  @spec marked_turns(String.t()) :: [map()]
+  def marked_turns(session_id) do
     Repo.all(
       from t in Turn,
-        where: t.session_id == ^session_id and t.stop_reason == "host_restarted",
+        where: t.session_id == ^session_id and t.stop_reason in ["host_restarted", "no_text"],
         order_by: [asc: t.seq],
-        select: %{seq: t.seq, ended_at: t.ended_at}
+        select: map(t, [:seq, :ended_at, :stop_reason])
     )
   end
 

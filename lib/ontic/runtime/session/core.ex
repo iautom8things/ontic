@@ -145,6 +145,9 @@ defmodule Ontic.Runtime.Session.Core do
   alias Ontic.Harness.{Event, Workflow}
   alias Ontic.Runtime.Session.{Pace, Schedule}
 
+  # Wakes an agent may read and leave without a word.
+  @silent_wakes ["watches", "pr.watch", "command.routine", "workers.notify", "swarm"]
+
   @defaults %{
     idle_ms: 60 * 60_000,
     idle_recheck_ms: 5 * 60_000,
@@ -1211,6 +1214,7 @@ defmodule Ontic.Runtime.Session.Core do
         message_id: msg && msg.message_id,
         # In memory only: a page opened before the harness has a store draws it from here.
         said: if(by == :owner, do: msg),
+        answer?: owes_answer?(msg),
         senders: sender(msg)
       })
 
@@ -1221,6 +1225,20 @@ defmodule Ontic.Runtime.Session.Core do
     |> record({:turn_started, attribution})
     |> command_sent(seq, command_name)
     |> rearm_hang()
+  end
+
+  # A prompt asks for an answer. A turn the agent began itself, a command of
+  # its program and a wake that may find nothing to do can end in silence.
+  defp owes_answer?(nil), do: false
+  defp owes_answer?(%{by: :system} = msg), do: msg[:via] in ["kickoff", "recovery"]
+
+  defp owes_answer?(%{text: text} = msg) do
+    msg[:via] not in @silent_wakes and
+      case Ontic.Commands.route(text, nil) do
+        :prompt -> true
+        {:ontic_expand, _text} -> true
+        _command -> false
+      end
   end
 
   # The agents whose messages this turn read, so a reply finds the one that asked.
@@ -1307,11 +1325,13 @@ defmodule Ontic.Runtime.Session.Core do
     end
   end
 
-  defp recorded_stop(%{ring: ring}, %{stop: stop})
+  defp recorded_stop(%{ring: ring, turn: turn}, %{stop: stop})
        when stop in [:end_turn, :max_tokens, :refusal] do
-    if Enum.find_value(ring, &helper_signal(&1.event)) == :notice,
-      do: :turn_error,
-      else: stop
+    cond do
+      Enum.find_value(ring, &helper_signal(&1.event)) == :notice -> :turn_error
+      turn.answer? and not Enum.any?(ring, &(helper_text?(&1) or acted?(&1))) -> :no_text
+      true -> stop
+    end
   end
 
   defp recorded_stop(_s, %{stop: stop}), do: stop
@@ -1320,6 +1340,9 @@ defmodule Ontic.Runtime.Session.Core do
     do: String.trim(text) != ""
 
   defp helper_text?(_event), do: false
+
+  defp acted?(%{event: {kind, _info}}),
+    do: kind in [:tool_started, :approval_requested, :work_started, :job_started, :compacted]
 
   defp end_turn({s, _} = acc, info, now) do
     turn = s.turn

@@ -22,6 +22,10 @@ defmodule Ontic.Harness.AntigravityTest do
 
   @endpoint OnticWeb.Endpoint
 
+  defmodule NoUsage do
+    def reset_at(_harness, _profile, _opts), do: {:error, :unknown}
+  end
+
   @fixtures Path.expand("../../fixtures/acp", __DIR__)
   @fake Path.join(@fixtures, "bin/agy")
   @rm "rm -rf /Users/example/Documents/old-exports"
@@ -537,6 +541,102 @@ defmodule Ontic.Harness.AntigravityTest do
   ## Failures
 
   @tag spec: "ontic.harness.acp.req.failures_and_usage"
+  @limit_line "transport error (ResourceExhausted, HTTP 429): Your usage limit has been reached. Contact your administrator to enable overages.: RESOURCE_EXHAUSTED (code 429): Your usage limit has been reached."
+
+  defp stop_reason(id, seq), do: Repo.get_by!(Turn, session_id: id, seq: seq).stop_reason
+
+  @tag spec: "ontic.harness.acp.req.silent_turn"
+  test "a turn that ends well with nothing takes a usage limit from the server's own log", ctx do
+    put_env(Antigravity, home: ctx.agy_home, usage: __MODULE__.NoUsage)
+    fake_agy!(ctx, [{"FAKE_AGY_HOME", ctx.agy_home}])
+    id = start!(agent!(ctx, []))
+
+    events = turn!(id, "m-1", "!logged #{@limit_line}\n!silent")
+
+    assert {:turn_failed, %{reason: :quota, reset_at: nil, detail: detail}} = List.last(events)
+
+    assert detail ==
+             "Antigravity's quota ran out: Your usage limit has been reached. Contact your administrator to enable overages."
+
+    await_status(id, :ended)
+    assert %Session{end_reason: :quota} = Repo.get!(Session, id)
+  end
+
+  @tag spec: "ontic.harness.acp.req.silent_turn"
+  test "with no error of that turn in the log it ended without an answer, and no limit is guessed",
+       ctx do
+    fake_agy!(ctx, [{"FAKE_AGY_HOME", ctx.agy_home}])
+    id = start!(agent!(ctx, []))
+
+    turns = [
+      {"!logged #{@limit_line}\n!reply Done.", "end_turn"},
+      {"!silent", "no_text"},
+      {"!titled #{@limit_line}\n!silent", "no_text"},
+      {"!thought\n!silent", "no_text"}
+    ]
+
+    for {{text, stop}, seq} <- Enum.with_index(turns, 1) do
+      events = turn!(id, "m-#{seq}", text)
+      assert {:turn_done, %{stop: :end_turn}} = List.last(events)
+      assert notices(events) == []
+      await_status(id, :idle)
+      assert stop_reason(id, seq) == stop
+    end
+  end
+
+  @tag spec: "ontic.harness.acp.req.silent_turn"
+  test "another error in the log is told in its own words, and a bare 429 is no limit", ctx do
+    fake_agy!(ctx, [{"FAKE_AGY_HOME", ctx.agy_home}])
+    id = start!(agent!(ctx, []))
+
+    for {{logged, said}, seq} <-
+          Enum.with_index(
+            [
+              {"transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.",
+               "Requested entity was not found."},
+              {"transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted.",
+               "Resource has been exhausted (e.g. check quota)."}
+            ],
+            1
+          ) do
+      events = turn!(id, "m-#{seq}", "!logged #{logged}\n!silent")
+      assert notices(events) == ["Antigravity ended the turn with an error: #{said}"]
+      assert {:turn_done, %{stop: :turn_error}} = List.last(events)
+      await_status(id, :idle)
+      assert stop_reason(id, seq) == "turn_error"
+    end
+  end
+
+  @tag spec: "ontic.harness.acp.req.silent_turn"
+  test "a log this process did not write in this turn gives no reason", ctx do
+    folder = Path.join(ctx.agy_home, "antigravity-cli/log")
+    File.mkdir_p!(folder)
+    now = System.os_time(:second)
+
+    write = fn name, conversation, at ->
+      path = Path.join(folder, name)
+
+      File.write!(path, """
+      I1228 19:23:01.335855 410 server.go:1] ACP Request received: session/prompt
+      I1228 19:23:01.335855 410 server.go:2] Sending user message to conversation #{conversation} (items=1)
+      E1228 19:23:01.335855 410 errorreport.go:271] agent executor error: generating and executing: #{@limit_line}
+      """)
+
+      File.touch!(path, at)
+    end
+
+    state = agy_turn(prompted_at: now)
+    assert Antigravity.silence(state) == nil
+    write.("acp-server-20261228_100000-1.log", "s-2", now)
+    write.("acp-server-20261228_100000-2.log", "s-1", now - 60)
+    write.("cli-20261228_100000.log", "s-1", now)
+    assert Antigravity.silence(state) == nil
+
+    write.("acp-server-20261228_100000-3.log", "s-1", now)
+    put_env(Antigravity, home: ctx.agy_home, usage: __MODULE__.NoUsage)
+    assert {:quota, nil, _detail} = Antigravity.silence(state)
+  end
+
   @tag spec: "ontic.harness.acp.scn.quota_with_reset"
   test "a quota error with no reset in its text ends as quota with the reset agent-usage reports, after one usage event",
        ctx do

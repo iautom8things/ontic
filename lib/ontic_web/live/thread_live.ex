@@ -238,6 +238,7 @@ defmodule OnticWeb.ThreadLive do
   @max_private_cache 24
   # Ontic.Usage answers from a failed read for a minute.
   @quota_again_ms to_timeout(second: 65)
+  @silent_icon "hero-chat-bubble-oval-left-ellipsis-micro"
 
   # What a page holds about one thread's live session.
   defp reset(socket) do
@@ -2027,7 +2028,7 @@ defmodule OnticWeb.ThreadLive do
           if session, do: Thread.holds(chain, page.messages, ring, thread: thread), else: []
         end,
         fn -> Thread.ship_receipts(chain_ids) end,
-        fn -> if live?, do: Thread.restarts(id), else: [] end,
+        fn -> if live?, do: Thread.marked_turns(id), else: [] end,
         fn ->
           waiting =
             if live? and not has_newer? do
@@ -2108,7 +2109,7 @@ defmodule OnticWeb.ThreadLive do
     restarts =
       raw_restarts
       |> Enum.reject(&MapSet.member?(receipt_turns, &1.seq))
-      |> Enum.map(&restart_line/1)
+      |> Enum.map(&marked_line(&1, Thread.harness(thread)))
       |> Kernel.++(ship_receipts)
 
     since =
@@ -2669,7 +2670,17 @@ defmodule OnticWeb.ThreadLive do
 
   defp marked(entries, _thread, _from, _cursor), do: entries
 
-  defp restart_line(%{seq: seq, ended_at: at}) do
+  defp marked_line(%{stop_reason: "no_text", seq: seq, ended_at: at}, harness) do
+    %{
+      id: "sys-silent-#{seq}",
+      type: :system,
+      icon: @silent_icon,
+      text: silent_text(harness, at),
+      at: at
+    }
+  end
+
+  defp marked_line(%{seq: seq, ended_at: at}, _harness) do
     %{
       id: "sys-restart-#{seq}",
       type: :system,
@@ -9325,12 +9336,24 @@ defmodule OnticWeb.ThreadLive do
           "hero-pause-circle-micro"
         )
 
+      %{stop_reason: "no_text", seq: seq, ended_at: at} ->
+        line(
+          socket,
+          "silent-#{seq}",
+          silent_text(Thread.harness(socket.assigns.thread), at),
+          @silent_icon
+        )
+
       _ ->
         socket
     end
   end
 
   defp turn_line(socket, _prev), do: socket
+
+  defp silent_text(harness, at) do
+    "#{named_harness(harness)} ended the turn without an answer #{Stamp.at(at)}. Ontic does not know why. Send a message to continue."
+  end
 
   defp hang_minutes do
     ms =
@@ -9566,12 +9589,10 @@ defmodule OnticWeb.ThreadLive do
   defp fresh_usage(socket), do: socket
 
   # Who went quiet when the hang timer stopped a turn: the thread's harness.
-  defp hang_harness(socket) do
-    case Thread.harness(socket.assigns.thread) do
-      "its harness" -> "The harness"
-      harness -> harness
-    end
-  end
+  defp hang_harness(socket), do: named_harness(Thread.harness(socket.assigns.thread))
+
+  defp named_harness("its harness"), do: "The harness"
+  defp named_harness(harness), do: harness
 
   # The turn-end object (ontic.web.threads.req.turn_end_lines,
   # req.retry_allowed_profiles); the Retry list loads off the page's process.

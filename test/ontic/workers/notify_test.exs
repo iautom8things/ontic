@@ -90,6 +90,26 @@ defmodule Ontic.Workers.NotifyTest do
     assert length(notices(pm)) == 2
   end
 
+  @tag spec: "ontic.workers.no_answer"
+  test "a turn that ends with no text and no call sends its one notice as that", %{
+    bearer: bearer,
+    pm: pm
+  } do
+    id = launched!(bearer, "bw-9k1", %{"notify" => true})
+    assert eventually(fn -> length(notices(pm)) == 1 end)
+
+    :ok = Runtime.send_message(id, "m-2", "!usage 1 0")
+    assert eventually(fn -> length(notices(pm)) == 2 end)
+    text = List.last(notices(pm)).text
+
+    assert text =~
+             "The bw-9k1 worker ended its turn without an answer, and Ontic does not know why."
+
+    refute text =~ "finished its turn"
+    drain_notices()
+    assert length(notices(pm)) == 2
+  end
+
   @tag spec: "ontic.workers.notify_starter"
   test "workers.start defaults notify to true and tells its starter once when it ends; notify false says nothing",
        %{bearer: bearer, pm: pm} do

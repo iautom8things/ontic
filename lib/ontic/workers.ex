@@ -2649,38 +2649,43 @@ defmodule Ontic.Workers do
 
   # copy: agent
   defp turn_over(worker, id, now) do
-    if stopped_answering?(id) do
-      action =
-        case Server.last_actions([worker.ticket_ref])[worker.ticket_ref] do
-          nil -> ""
-          {verb, object} -> " Last action: #{String.slice("#{verb} #{object}", 0, 200)}."
-        end
+    case unanswered([id])[id] do
+      "hung" ->
+        action =
+          case Server.last_actions([worker.ticket_ref])[worker.ticket_ref] do
+            nil -> ""
+            {verb, object} -> " Last action: #{String.slice("#{verb} #{object}", 0, 200)}."
+          end
 
-      "stopped answering, so Ontic stopped its turn.#{action} It #{now}"
-    else
-      "finished its turn and #{now}"
+        "stopped answering, so Ontic stopped its turn.#{action} It #{now}"
+
+      "no_text" ->
+        "ended its turn without an answer, and Ontic does not know why. It #{now}"
+
+      nil ->
+        "finished its turn and #{now}"
     end
   end
 
-  defp stopped_answering?(id), do: MapSet.member?(stopped_answering([id]), id)
+  # The sessions whose last turn gave no answer, each with its stop reason:
+  # "hung" when Ontic stopped it because the program sent nothing for too
+  # long, "no_text" when the program ended it with no text and no call.
+  defp unanswered([]), do: %{}
 
-  # The sessions whose last turn Ontic stopped because the program sent nothing for too long.
-  defp stopped_answering([]), do: MapSet.new()
-
-  defp stopped_answering(ids) do
+  defp unanswered(ids) do
     Repo.all(
       from t in Turn,
         as: :turn,
-        where: t.session_id in ^ids and t.stop_reason == "hung",
+        where: t.session_id in ^ids and t.stop_reason in ["hung", "no_text"],
         where:
           not exists(
             from later in Turn,
               where: later.session_id == parent_as(:turn).session_id,
               where: later.seq > parent_as(:turn).seq
           ),
-        select: t.session_id
+        select: {t.session_id, t.stop_reason}
     )
-    |> MapSet.new()
+    |> Map.new()
   end
 
   # Share the last turn's delivery key even if the timeout races the notice.
@@ -2880,8 +2885,13 @@ defmodule Ontic.Workers do
     )
   end
 
-  defp idle_words(id),
-    do: if(stopped_answering?(id), do: "stopped answering", else: "finished its turn")
+  defp idle_words(id) do
+    case unanswered([id])[id] do
+      "hung" -> "stopped answering"
+      "no_text" -> "ended its turn without an answer"
+      nil -> "finished its turn"
+    end
+  end
 
   ## Stop and message
 
@@ -4221,7 +4231,7 @@ defmodule Ontic.Workers do
         fn -> if any_queued?, do: queue_positions(), else: %{} end,
         fn -> turn_starts(running_ids) end,
         fn -> last_turns(linked_ids) end,
-        fn -> stopped_answering(idle_ids) end
+        fn -> unanswered(idle_ids) end
       ])
 
     last = Server.last_actions(Enum.map(workers, & &1.ticket_ref))
@@ -4248,7 +4258,8 @@ defmodule Ontic.Workers do
         last: live_last(last[worker.ticket_ref], session),
         turn_start: session && turns[session.id],
         last_turn: session && last_turns[session.id],
-        stopped_answering?: session != nil and MapSet.member?(silent, session.id),
+        stopped_answering?: session != nil and silent[session.id] == "hung",
+        no_answer?: session != nil and silent[session.id] == "no_text",
         now: now
       }
     end
@@ -4412,6 +4423,7 @@ defmodule Ontic.Workers do
       state: answer_state(view.state, s),
       turn: view.last_turn,
       stopped_answering: view.stopped_answering?,
+      no_answer: view.no_answer?,
       end_reason: s && s.status == :ended && s.end_reason,
       harness: Harness.label((s && s.harness) || w.harness || version.harness),
       model: (s && s.model) || w.model || (version && version.model),

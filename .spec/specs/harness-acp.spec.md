@@ -73,6 +73,9 @@ decisions:
 - id: ontic.harness.acp.req.failures_and_usage
   priority: must
   statement: "A JSON-RPC error with code -32000 in reply to `session/new`, `session/load`, `session/resume` or `session/prompt` ends the turn as `turn_failed` with reason :login_expired. S0a saw no quota error from agy or Grok, so on each a prompt error whose text names a quota, a rate limit or spent credits ends the turn as `turn_failed` with reason :quota, and the reset_at comes from an RFC 3339 time in its text or, failing that, from a fresh `Ontic.Usage` measurement. Antigravity reads `agy usage --json` for the unnamed profile and falls back to `agent-usage --tool antigravity --json` if the live read fails. Ontic ranks default windows by blocked state and then usage before checking their reset times. If the leading window lacks a valid reset, the reset stays unknown. Grok uses `agent-usage --tool grok` (`grok usage` reports one session's tokens, not the account's quota). Each `usage_update` becomes one `usage` event carrying the token counts it holds; the `session/prompt` result's usage becomes the turn's one usage event when no update carried tokens, so no turn counts its tokens twice. Grok puts that usage in the result's `_meta.usage`, which `Ontic.Harness.Grok` reads."
+- id: ontic.harness.acp.req.silent_turn
+  priority: must
+  statement: "When a harness answers `session/prompt` with end_turn after a turn with no text and no tool call, the client asks the harness's module for the reason (`silence/1`). `agy acp` answers so when the model's server refused the request, and writes the error only to its own log, one file per process under `antigravity-cli/log` in its home. `Ontic.Harness.Antigravity` reads the end of the logs written since the prompt, and counts only an `agent executor error` line after the last prompt of a log that names this conversation, so no error of another process, an earlier turn or the call for a title. An error whose words name a usage limit or a quota that ran out ends the turn as `turn_failed` with reason :quota, as in ontic.harness.acp.req.failures_and_usage. The code 429 alone is no limit. Any other error is told in a notice in its own words and the turn ends as turn_error. With no such line, or a log Ontic cannot read, the turn ends with no reason named (ontic.runtime.session.req.silent_turn)."
 - id: ontic.harness.acp.req.agy_unmodified
   priority: must
   statement: "`Launch.build` for Antigravity runs the agy agent shim by its absolute path with `acp` as the first argument, then `--add-dir` with the folder of Ontic's hook (ontic.harness.acp.req.agy_mcp_asks), and its argv never contains `--override_user_agent_name` or `--cloud_code_endpoint` for any definition, profile or permission. Every Antigravity session uses the one account: the launch env sets no HOME and no profile home, so agy runs on its one home, `~/.gemini` under Ontic's HOME (`Ontic.Harness.Antigravity.home/0` for the store), and the agy shim sets `AGENT_REALM_PROFILE=antigravity-default`. Ontic knows no second Antigravity profile and never rotates accounts."
@@ -497,6 +500,7 @@ decisions:
     - ontic.harness.acp.req.ask_him_pending
     - ontic.harness.acp.req.cancel_and_close
     - ontic.harness.acp.req.failures_and_usage
+    - ontic.harness.acp.req.silent_turn
     - ontic.harness.acp.req.agy_unmodified
     - ontic.harness.acp.req.agy_no_tokens
     - ontic.harness.acp.req.same_agent_any_harness

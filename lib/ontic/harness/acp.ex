@@ -122,6 +122,13 @@ defmodule Ontic.Harness.ACP do
   @doc "A harness error this client does not know: `{:quota, reset_at, detail}` or nil."
   @callback failure(error :: map(), t()) :: {:quota, DateTime.t() | nil, String.t()} | nil
   @doc """
+  Why the turn that just ended well said nothing and called nothing, when the
+  harness left the reason somewhere else: `{:quota, reset_at, detail}`,
+  `{:error, text}`, or nil when it is not known.
+  """
+  @callback silence(t()) ::
+              {:quota, DateTime.t() | nil, String.t()} | {:error, String.t()} | nil
+  @doc """
   The subagent a `tool_call` update starts, as `work_started` names it, or
   nil for a call that starts none. Without it, `subagent/2` decides.
   """
@@ -146,6 +153,7 @@ defmodule Ontic.Harness.ACP do
   @optional_callbacks configure: 2,
                       opened: 1,
                       failure: 2,
+                      silence: 1,
                       subagent_call: 2,
                       subagent_update: 3,
                       subagent_child: 1,
@@ -184,6 +192,8 @@ defmodule Ontic.Harness.ACP do
     answered: MapSet.new(),
     turn: 0,
     count: 0,
+    said?: false,
+    prompted_at: nil,
     tools: %{},
     finished: MapSet.new(),
     work: %{},
@@ -508,10 +518,10 @@ defmodule Ontic.Harness.ACP do
     counted = if state.tokens?, do: %{}, else: tokens(result["usage"])
     usage = [usage(counted, result["usage"]["modelUsage"], state)]
     stop = if state.cancelling, do: :cancelled, else: stop(result["stopReason"])
+    ending = turn_ending(stop, state)
     {jobs, state} = end_jobs(state, stop)
 
-    {closing ++ usage ++ stop_work(state, stop) ++ jobs ++ [{:turn_done, %{stop: stop}}], [],
-     end_turn(state)}
+    {closing ++ usage ++ stop_work(state, stop) ++ jobs ++ ending, [], end_turn(state)}
   end
 
   defp on_response("session/prompt", _info, %{"error" => error}, state) do
@@ -523,6 +533,26 @@ defmodule Ontic.Harness.ACP do
   end
 
   defp on_response(_method, _info, _msg, state), do: {[], [], state}
+
+  # A harness can answer end_turn to a turn that failed and keep the error to
+  # itself, so a turn with no text and no call asks its module for the reason.
+  defp turn_ending(:end_turn, %{said?: false, tools: tools} = state) when tools == %{} do
+    case function_exported?(state.agent, :silence, 1) && state.agent.silence(state) do
+      {:quota, reset_at, detail} ->
+        [{:turn_failed, %{reason: :quota, reset_at: reset_at, detail: detail}}]
+
+      {:error, text} ->
+        [
+          {:notice, %{text: "#{label(state)} ended the turn with an error: #{text}"}},
+          {:turn_done, %{stop: :turn_error}}
+        ]
+
+      _not_known ->
+        [{:turn_done, %{stop: :end_turn}}]
+    end
+  end
+
+  defp turn_ending(stop, _state), do: [{:turn_done, %{stop: stop}}]
 
   defp maybe_ready(%{phase: :configuring, configuring: 0} = state) do
     state = %{state | phase: :ready}
@@ -823,7 +853,10 @@ defmodule Ontic.Harness.ACP do
     {thinking, state} = thinking_off(state)
     {left, state} = left_running(state, fn _job -> true end)
     {id, state} = message_id(state)
-    {thinking ++ left ++ [{:text_delta, %{message_id: id, text: text}}], [], state}
+    said? = state.said? or String.trim(text) != ""
+
+    {thinking ++ left ++ [{:text_delta, %{message_id: id, text: text}}], [],
+     %{state | said?: said?}}
   end
 
   defp update("agent_thought_chunk", update, state) do
@@ -1562,7 +1595,16 @@ defmodule Ontic.Harness.ACP do
     }
 
     {line, state} = request(state, "session/prompt", params, nil)
-    {line, %{state | prompt: state.next - 1, turn: state.turn + 1, count: 0}}
+
+    {line,
+     %{
+       state
+       | prompt: state.next - 1,
+         turn: state.turn + 1,
+         count: 0,
+         said?: false,
+         prompted_at: System.os_time(:second)
+     }}
   end
 
   defp prompt_images(prompt) do

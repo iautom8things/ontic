@@ -74,6 +74,28 @@ defmodule Ontic.Ops.Disk do
     run(path, {:entry, Path.dirname(path)}, fn -> raw_head(path, length) end, opts)
   end
 
+  @doc "The last `length` bytes of the file at `path`, or all of a shorter one."
+  @spec tail(Path.t(), pos_integer(), keyword()) :: {:ok, binary()} | {:error, error()}
+  def tail(path, length, opts \\ []) when is_integer(length) and length > 0 do
+    run(path, {:entry, Path.dirname(path)}, fn -> raw_tail(path, length) end, opts)
+  end
+
+  defp raw_tail(path, length) do
+    with {:ok, file} <- :prim_file.open(path, [:read, :raw, :binary]) do
+      try do
+        with {:ok, size} <- :prim_file.position(file, :eof),
+             {:ok, _start} <- :prim_file.position(file, max(size - length, 0)) do
+          case :prim_file.read(file, length) do
+            :eof -> {:ok, <<>>}
+            result -> result
+          end
+        end
+      after
+        :prim_file.close(file)
+      end
+    end
+  end
+
   defp raw_head(path, length) do
     with {:ok, file} <- :prim_file.open(path, [:read, :raw, :binary]) do
       try do

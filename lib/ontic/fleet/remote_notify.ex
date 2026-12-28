@@ -660,7 +660,7 @@ defmodule Ontic.Fleet.RemoteNotify do
   defp run(%{"stopped_answering" => true} = worker),
     do: Map.take(worker, ["session_id", "turn", "stopped_answering", "last_action"])
 
-  defp run(worker), do: Map.take(worker, ["session_id", "turn"])
+  defp run(worker), do: Map.take(worker, ["session_id", "turn", "no_answer"])
 
   defp start_answered(watch, %{"start_id" => id}) when id != watch.start_id, do: :ok
 
@@ -1209,6 +1209,11 @@ defmodule Ontic.Fleet.RemoteNotify do
       end
 
     "Remote worker #{watch.ticket_ref} on #{watch.peer} stopped answering, so Ontic there stopped its turn.#{action} It is idle now. " <>
+      check(watch) <> " It names its branch and commit, and whether they are pushed."
+  end
+
+  defp notice_text(watch, "idle", %{"no_answer" => true}) do
+    "Remote worker #{watch.ticket_ref} on #{watch.peer} ended its turn without an answer, and Ontic there does not know why. It is idle now. " <>
       check(watch) <> " It names its branch and commit, and whether they are pushed."
   end
 
