@@ -150,6 +150,14 @@ defmodule OnticWeb.ThreadSwarmTest do
     render_async(view, 5_000)
     assert has_element?(view, "#insp-swarm-" <> swarm.id, "Prices in francs")
 
+    # The board fills the page, and Inspector would lie over its close button.
+    view |> element("#insp-swarm-#{swarm.id} a", "Open board") |> render_click()
+    assert has_element?(view, "#swarm-close")
+    refute has_element?(view, "#thread-inspector")
+    render_patch(view, ~p"/chat/triage-pm")
+    refute has_element?(view, "#swarm-room")
+    assert has_element?(view, "#thread-inspector #insp-swarm-" <> swarm.id)
+
     {:ok, view, _html} = live(conn, ~p"/chat/chief-of-staff")
     render_async(view, 5_000)
     render_click(view, "inspect_tab", %{"tab" => "work"})

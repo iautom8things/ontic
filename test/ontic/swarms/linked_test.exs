@@ -218,6 +218,24 @@ defmodule Ontic.Swarms.LinkedTest do
   end
 
   @tag spec: "ontic.swarms.linked"
+  test "a brief for a linked machine names the swarm's project, unless it names a place", %{
+    pm: pm
+  } do
+    places = [%{}, %{repo: "acme/shop"}, %{project: "shop"}]
+
+    members =
+      for {place, n} <- Enum.with_index(places),
+          do: Map.merge(%{handle: "m#{n}", task: "Look", machine: "annex"}, place)
+
+    {:ok, _} = Swarms.start(pm, %{goal: "Ship", members: members})
+    work!()
+    work = for row <- sent("start"), do: Jason.decode!(row.body)["work"]
+
+    assert Enum.sort_by(work, & &1["project"]) |> Enum.map(&Map.take(&1, ["project", "repo"])) ==
+             [%{"repo" => "acme/shop"}, %{"project" => "shop"}, %{"project" => pm.project.slug}]
+  end
+
+  @tag spec: "ontic.swarms.linked"
   test "a worker that cannot start gives its name back, and the coordinator reads why", %{pm: pm} do
     id = asked!(pm)
     [start] = sent("start")

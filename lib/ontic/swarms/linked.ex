@@ -24,7 +24,7 @@ defmodule Ontic.Swarms.Linked do
   """
   import Ecto.Query
 
-  alias Ontic.{Instances, Messages, Repo, Swarms, Threads, Workers}
+  alias Ontic.{Instances, Messages, Projects, Repo, Swarms, Threads, Workers}
   alias Ontic.Fleet.{AgentRpc, Line, Outbox, Remote, Starters, Store}
   alias Ontic.Jobs.SwarmLinked
   alias Ontic.Swarms.{Board, Member, Mention, Post, Roster, Shows, Swarm, Wakes}
@@ -142,6 +142,7 @@ defmodule Ontic.Swarms.Linked do
 
     for {row, member} <- members do
       work = for key <- @work, value = member[key], into: %{}, do: {to_string(key), value}
+      work = in_project(work, swarm)
 
       tell!(row.peer, swarm, start_id(row), %{
         "do" => "start",
@@ -156,6 +157,13 @@ defmodule Ontic.Swarms.Linked do
 
     :ok
   end
+
+  # A brief that names no place runs in the swarm's project, as it does for a member here.
+  defp in_project(%{"task" => _} = work, %{project_id: id})
+       when is_binary(id) and not is_map_key(work, "repo"),
+       do: Map.put_new(work, "project", Repo.get!(Projects.Project, id).slug)
+
+  defp in_project(work, _swarm), do: work
 
   defp roster(swarm_id) do
     Repo.all(

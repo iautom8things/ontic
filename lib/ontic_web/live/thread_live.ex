@@ -10901,6 +10901,15 @@ defmodule OnticWeb.ThreadLive do
     """
   end
 
+  # A swarm's board or a council's room fills the page. Inspector would lie over it, so it
+  # waits and is there again when the room closes.
+  defp room?(%{swarm_board: %{id: id}, swarms: swarms}) when is_map_key(swarms, id), do: true
+
+  defp room?(%{council: %{room?: true}} = a),
+    do: !a[:detail] and !evidence_run(a[:evidence], a[:runs] || %{}, a.progress)
+
+  defp room?(_assigns), do: false
+
   @impl Phoenix.LiveView
   def render(%{remote: %{}} = assigns), do: Remote.render(assigns)
 
@@ -10933,6 +10942,7 @@ defmodule OnticWeb.ThreadLive do
       |> assign_new(:council, fn -> nil end)
       |> assign_new(:decision_receipt, fn -> nil end)
       |> assign_new(:memory_receipt, fn -> nil end)
+      |> then(&assign(&1, :room?, room?(&1)))
 
     ~H"""
     <Layouts.app
@@ -10994,7 +11004,7 @@ defmodule OnticWeb.ThreadLive do
           :if={@thread && @thread.agent}
           module={OnticWeb.ArtifactsDrawer}
           id="artifacts-drawer"
-          active={@inspector == "artifacts"}
+          active={@inspector == "artifacts" and not @room?}
           of={{:thread, @thread}}
         />
 
@@ -11016,7 +11026,7 @@ defmodule OnticWeb.ThreadLive do
           <OnticWeb.Inspector.opening />
         </.sheet>
         <.sheet
-          :if={@inspector in ["usage", "evidence", "work", "ledger", "context"]}
+          :if={@inspector in ["usage", "evidence", "work", "ledger", "context"] and not @room?}
           id="thread-inspector"
           class="o-inspector"
           keep="#worker-peek-drawer, #inspector-toggle, #ledger-attention, #usage-rings, #toolbar-rings, #thread-guard, #thread-autonomy-pill, #delegations-bar-toggle, #continuity-view-memory"
