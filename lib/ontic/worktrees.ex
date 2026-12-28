@@ -939,7 +939,7 @@ defmodule Ontic.Worktrees do
         stop_os_group(exec_pid, os_pid)
 
       {:stop_exec, ^ref} ->
-        _ = safe_exec_stop(os_pid)
+        Ontic.Ops.Cmd.stop(os_pid)
         relay_exec(caller, caller_mon, ref, exec_pid, os_pid)
     end
   end
@@ -955,7 +955,7 @@ defmodule Ontic.Worktrees do
   end
 
   defp stop_os_group(exec_pid, os_pid) do
-    _ = safe_exec_stop(os_pid)
+    Ontic.Ops.Cmd.stop(os_pid)
 
     receive do
       {:EXIT, ^exec_pid, _reason} -> :ok
@@ -967,12 +967,6 @@ defmodule Ontic.Worktrees do
 
         :ok
     end
-  end
-
-  defp safe_exec_stop(os_pid) do
-    :exec.stop(os_pid)
-  catch
-    _kind, _reason -> :ok
   end
 
   defp setpgid_eperm?({{:exit_status, status}, %{stdout: "", lines: lines, partial: partial}}) do

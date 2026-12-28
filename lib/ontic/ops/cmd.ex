@@ -9,8 +9,12 @@ defmodule Ontic.Ops.Cmd do
   `{:error, :quiet}`, since it could reach an outside service.
   """
 
+  require Logger
+
   @timeout to_timeout(second: 30)
   @cleanup_ms 500
+  @stop_every_ms 1_000
+  @stop_rounds 30
   @leaf_max_bytes 16 * 1024 * 1024
   @input_chunk 64_000
   @quiet ~w(sqlite3 secret-scan)
@@ -159,6 +163,40 @@ defmodule Ontic.Ops.Cmd do
   """
   def kill_group(os_pid) when is_integer(os_pid) and os_pid > 1,
     do: System.cmd("/bin/kill", ["-KILL", "--", "-#{os_pid}"], stderr_to_stdout: true)
+
+  @doc """
+  Stops a command that `:exec.run/2` started, and returns at once. erlexec asks it to end
+  and kills it after its `:kill_timeout`.
+
+  A process of its own then asks again every second until the command is gone
+  (ontic.platform.stopped_commands_end). erlexec's helper forgets the kill when it wakes in
+  the very microsecond of the deadline, up to version 2.7.0. That is rare, but the command
+  then lives for good. A stop after the deadline kills, and one before it changes nothing.
+  """
+  @spec stop(pos_integer()) :: :ok
+  def stop(os_pid) when is_integer(os_pid) do
+    exec_pid = :exec.pid(os_pid)
+    _ = :exec.stop(os_pid)
+    spawn(fn -> safely(fn -> stop_again(os_pid, exec_pid, @stop_rounds) end) end)
+    :ok
+  catch
+    # Without erlexec none of its commands is left.
+    :exit, _reason -> :ok
+  end
+
+  defp stop_again(os_pid, _exec_pid, 0),
+    do: Logger.warning("The command with process id #{os_pid} did not end when it was stopped.")
+
+  defp stop_again(os_pid, exec_pid, rounds) do
+    Process.sleep(@stop_every_ms)
+
+    if os_pid in :exec.which_children() and :exec.pid(os_pid) in [exec_pid, :undefined] do
+      _ = :exec.stop(os_pid)
+      stop_again(os_pid, exec_pid, rounds - 1)
+    else
+      :ok
+    end
+  end
 
   defp group_signal(pid, signal) do
     case System.cmd("/bin/kill", [signal, "--", "-#{pid}"],

@@ -55,7 +55,7 @@ defmodule Ontic.Fleet.Transport.SshTunnel do
 
   @impl Transport
   def close(%{os_pid: os_pid, socket: socket}) do
-    _ = :exec.stop(os_pid)
+    Ontic.Ops.Cmd.stop(os_pid)
     _ = File.rm(socket)
     :ok
   end

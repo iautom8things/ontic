@@ -177,7 +177,7 @@ defmodule Ontic.House.Runner do
         {:error, "it stopped with #{exit_words(reason)}#{tail(err <> said(out))}"}
     after
       left ->
-        _ = :exec.stop(os_pid)
+        Ontic.Ops.Cmd.stop(os_pid)
         drain(pid, os_pid, System.monotonic_time(:millisecond) + 500)
         {:error, "it gave no answer within #{div(timeout, 1000)} seconds"}
     end

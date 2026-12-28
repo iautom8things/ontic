@@ -331,7 +331,7 @@ defmodule Ontic.Canary do
       {:DOWN, ^os_pid, :process, ^pid, _reason} -> :ok
     after
       2_000 ->
-        _ = :exec.stop(os_pid)
+        Ontic.Ops.Cmd.stop(os_pid)
 
         receive do
           {:DOWN, ^os_pid, :process, ^pid, _reason} -> :ok

@@ -1864,15 +1864,13 @@ defmodule Ontic.Runtime.Session do
   defp stop_process(%{exited?: true}), do: :ok
 
   defp stop_process(%{os_pid: os_pid, exec_pid: exec_pid}) do
-    :exec.stop(os_pid)
+    Ontic.Ops.Cmd.stop(os_pid)
 
     receive do
       {:EXIT, ^exec_pid, _reason} -> :ok
     after
       4_000 -> :ok
     end
-  catch
-    _kind, _reason -> :ok
   end
 
   defp shut(s) do
@@ -1884,12 +1882,7 @@ defmodule Ontic.Runtime.Session do
 
   defp stop_group(%{exited?: true}), do: :ok
 
-  defp stop_group(%{os_pid: os_pid}) do
-    :exec.stop(os_pid)
-    :ok
-  catch
-    _kind, _reason -> :ok
-  end
+  defp stop_group(%{os_pid: os_pid}), do: Ontic.Ops.Cmd.stop(os_pid)
 
   # SIGKILL to whatever is left in the harness's process group.
   defp kill_group(%{os_pid: os_pid}) when is_integer(os_pid) do

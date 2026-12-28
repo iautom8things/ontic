@@ -152,6 +152,53 @@ defmodule Ontic.Ops.CmdTest do
     assert run.("9") == {{:ok, {message, 1}}, "xx"}
   end
 
+  # Traced, since erlexec forgets a kill too seldom to wait for it.
+  @tag spec: "ontic.platform.stopped_commands_end"
+  test "a stop returns at once and is asked again until the command is gone" do
+    {:ok, pid, os_pid} =
+      :exec.run(~c"trap '' TERM; echo ready; while :; do sleep 0.1; done", [
+        {:group, 0},
+        :kill_group,
+        {:kill_timeout, 2},
+        :monitor,
+        :stdout
+      ])
+
+    on_exit(fn -> Cmd.kill_group(os_pid) end)
+    assert_receive {:stdout, ^os_pid, "ready\n"}, 5_000
+
+    stopper =
+      Task.async(fn ->
+        receive do: (:go -> Cmd.stop(os_pid))
+        System.monotonic_time(:millisecond)
+      end)
+
+    :erlang.trace_pattern({:exec, :stop, 1}, true, [])
+    on_exit(fn -> :erlang.trace_pattern({:exec, :stop, 1}, false, []) end)
+    :erlang.trace(stopper.pid, true, [:call, :set_on_spawn, {:tracer, self()}])
+
+    asked = System.monotonic_time(:millisecond)
+    send(stopper.pid, :go)
+    assert Task.await(stopper) - asked < 1_000
+
+    assert_receive {:trace, _pid, :call, {:exec, :stop, [^os_pid]}}, 1_000
+    assert_receive {:trace, _pid, :call, {:exec, :stop, [^os_pid]}}, 3_000
+    assert_receive {:DOWN, ^os_pid, :process, ^pid, _reason}, 5_000
+  end
+
+  @tag spec: "ontic.platform.stopped_commands_end"
+  test "a command that is already gone can be stopped" do
+    {:ok, pid, os_pid} = :exec.run(~c"exit 0", [:monitor])
+    assert_receive {:DOWN, ^os_pid, :process, ^pid, _reason}, 5_000
+    assert Cmd.stop(os_pid) == :ok
+  end
+
+  @tag spec: "ontic.platform.stopped_commands_end"
+  test "only Cmd and LastChildren ask erlexec for a stop" do
+    asking = for file <- Path.wildcard("lib/**/*.ex"), File.read!(file) =~ ":exec.stop", do: file
+    assert Enum.sort(asking) == ["lib/ontic/ops/cmd.ex", "lib/ontic/ops/last_children.ex"]
+  end
+
   test "a process group is only ever killed through kill_group, which Linux's kill reads right" do
     direct =
       for file <- Path.wildcard("lib/**/*.ex"),
