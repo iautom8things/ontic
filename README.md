@@ -8,16 +8,17 @@ decision in another session. Each project gets a local Beadwork board.
 
 ## Quick start
 
-Use a published build for your platform. On macOS with the tap available, run
+On macOS or x86_64 Linux, with Python 3.12 or newer, Git, OpenSSL, curl, jq and
+the [GitHub CLI](https://cli.github.com), run
 
 ```sh
-brew install iautom8things/tap/ontic && ontic start
+git clone https://github.com/iautom8things/ontic
+build=$(ontic/bin/ontic-fetch --database sqlite) && "$build/bin/ontic" start
 ```
 
-On glibc Linux, choose the signed x86_64 or arm64 tarball. On either system,
-you can download the versioned installer. Verify the script and obtain the
-release key independently before use. Follow the [install guide](docs/install.md)
-for checksums, the first owner login and your first project.
+`ontic-fetch` downloads the newest build and checks GitHub's proof of where it
+was built. It needs no GitHub login. The [install guide](docs/install.md) covers
+arm64 Linux, the first owner login and your first project.
 
 Ontic keeps its data in one SQLite file and needs no database server. An older
 install on Postgres can [move to SQLite](docs/updates-rollback.md#move-from-postgres-to-sqlite).

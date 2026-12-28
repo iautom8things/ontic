@@ -15,7 +15,10 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
   markup. `:with` must match that scope
   and `:unless` must not. An `:across` pattern runs over the whole file
   with every `<` and `>` inside an expression or a string masked, so
-  `[^>]*` crosses `{@count > 0}` and line breaks alike.
+  `[^>]*` crosses `{@count > 0}` and line breaks alike. An `:on_error` rule
+  reads the code instead of its text: it names functions that a branch or a
+  clause matching `{:error, _}` may not call with `:info`. A branch inside
+  that one answers for itself.
 
       mix ontic.lint.controls [--root DIR] [--only RULE]... [--all]
 
@@ -464,6 +467,17 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       use: ~s|sandbox="allow-scripts" alone: a widget never shares Ontic's origin|,
       bad: ~s|<iframe sandbox="allow-scripts allow-same-origin" srcdoc={@doc}>|,
       good: ~s|<iframe sandbox="allow-scripts" srcdoc={@doc}>|
+    },
+    # An :info toast draws a checkmark, which says that something happened.
+    %{
+      id: :refusal_as_info,
+      on: true,
+      on_error: ~w(put_flash flash said)a,
+      allowed: [],
+      use:
+        "put_flash(socket, :error, why): a refusal, or a tap that changed nothing, is no success",
+      bad: ~s|def shown(socket, {:error, why}), do: put_flash(socket, :info, why)|,
+      good: ~s|def shown(socket, {:error, why}), do: put_flash(socket, :error, why)|
     }
   ]
 
@@ -537,6 +551,20 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
     end
   end
 
+  defp hits(%{on_error: names}, text, _masked, _tags) do
+    case Code.string_to_quoted(text) do
+      {:ok, ast} ->
+        ast
+        |> error_branches()
+        |> Enum.flat_map(&info_calls(&1, names))
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      {:error, _heex} ->
+        []
+    end
+  end
+
   defp hits(%{across: pattern}, _text, masked, _tags) do
     for [{start, _length} | _] <- Regex.scan(pattern, masked, return: :index),
         uniq: true,
@@ -551,6 +579,55 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
         uniq: true,
         do: line_at(text, start)
   end
+
+  # The bodies of the branches and clauses whose pattern holds {:error, _}.
+  defp error_branches(ast) do
+    {_ast, bodies} =
+      Macro.prewalk(ast, [], fn
+        {:->, _, [pattern, body]} = node, acc ->
+          {node, if(error?(pattern), do: [body | acc], else: acc)}
+
+        {def, _, [head, [{:do, body} | _]]} = node, acc when def in [:def, :defp] ->
+          {node, if(error?(head), do: [body | acc], else: acc)}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    bodies
+  end
+
+  defp error?(pattern) do
+    {_pattern, found?} =
+      Macro.prewalk(pattern, false, fn
+        {:error, _why} = node, _found? -> {node, true}
+        {:{}, _, [:error | _]} = node, _found? -> {node, true}
+        node, found? -> {node, found?}
+      end)
+
+    found?
+  end
+
+  # The lines where `body` calls one of `names` with :info, outside its own branches.
+  defp info_calls(body, names) do
+    {_body, lines} =
+      Macro.prewalk(body, [], fn
+        {:->, _, _}, lines ->
+          {nil, lines}
+
+        {name, meta, args} = node, lines when is_list(args) ->
+          {node,
+           if(called(name) in names and :info in args, do: [meta[:line] | lines], else: lines)}
+
+        node, lines ->
+          {node, lines}
+      end)
+
+    Enum.reverse(lines)
+  end
+
+  defp called({:., _, [_module, name]}), do: name
+  defp called(name), do: name
 
   defp line_at(text, offset) do
     text |> binary_part(0, offset) |> :binary.matches("\n") |> length() |> Kernel.+(1)

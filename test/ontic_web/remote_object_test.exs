@@ -9,9 +9,20 @@ defmodule OnticWeb.RemoteObjectTest do
 
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
+  alias Ontic.Attention.Row
+  alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.Remote
+  alias Ontic.Holds.Hold
+  alias Ontic.Pending.Item
+  alias Ontic.Ontology.Fact
+  alias Ontic.PrWatcher.Watch
+  alias Ontic.Sessions.Session
   alias Ontic.UpdaterStub
+  alias Ontic.Updates.Updater
   alias OnticWeb.ObjectComponents
+
+  @id "0b0e7a52-3c1f-4d8e-9a55-2f1f5f0c7d11"
+  @at ~U[2026-12-11 09:00:00Z]
 
   @groups %{
     ask: "allow",
@@ -170,9 +181,13 @@ defmodule OnticWeb.RemoteObjectTest do
     row
   end
 
-  defp render(row),
+  defp render(row, detail \\ %{}),
     do:
-      render_component(&ObjectComponents.home_object/1, row: row, now: DateTime.utc_now())
+      render_component(&ObjectComponents.home_object/1,
+        row: row,
+        detail: detail,
+        now: DateTime.utc_now()
+      )
       |> LazyHTML.from_fragment()
 
   defp says_where?(html), do: LazyHTML.text(html) =~ ~r/ on annex(\.| is not connected)/
@@ -291,5 +306,181 @@ defmodule OnticWeb.RemoteObjectTest do
            ) == [["settle"]]
 
     assert LazyHTML.text(LazyHTML.query(note, "#object-peer-annex--x-note-settle")) =~ "Got it"
+  end
+
+  # What takes a card off Home: an answer, or putting it away.
+  @clears ~w(deny dismiss_question att_ack att_approve att_decide att_deny att_keep att_settle
+             att_stop_pr_watch att_stop_watch att_thumbs)
+  @clears_there ~w(approve deny dismiss mark_handled settle thumbs_up)
+
+  @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.every_card_clears"]
+  test "every kind of card has a control that clears it, from this machine and from a linked one" do
+    kinds = drawn_kinds()
+    assert Remote.kinds() -- kinds == []
+
+    for kind <- kinds do
+      {data, detail} = least(kind)
+
+      row = %Row{
+        id: "x",
+        kind: kind,
+        group: :decide,
+        source: :ontic,
+        title: "A #{kind}",
+        at: @at,
+        who: %{name: "PM"},
+        data: data
+      }
+
+      assert clears(render(row, detail)) != [], "#{kind} from this machine cannot be cleared"
+    end
+
+    for kind <- Remote.kinds() do
+      assert kind |> row(sent(kind)) |> render() |> clears() != [],
+             "#{kind} from a linked machine cannot be cleared"
+    end
+  end
+
+  defp clears(html) do
+    for button <- LazyHTML.query(html, "button[phx-click]:not([disabled])"),
+        [click] = LazyHTML.attribute(button, "phx-click"),
+        there = LazyHTML.attribute(button, "phx-value-decision"),
+        click in @clears or (click == "att_remote" and hd(there) in @clears_there),
+        do: click
+  end
+
+  # The kinds in the heads of home_object/1, so a new one cannot miss this test.
+  defp drawn_kinds do
+    ast =
+      "lib/ontic_web/components/object_components.ex" |> File.read!() |> Code.string_to_quoted!()
+
+    {_ast, kinds} =
+      Macro.prewalk(ast, [], fn
+        {:def, _, [{:when, _, [{:home_object, _, _} = head, guard]}, _]} = node, kinds ->
+          {node, named(guard) ++ named(head) ++ kinds}
+
+        {:def, _, [{:home_object, _, _} = head, _]} = node, kinds ->
+          {node, named(head) ++ kinds}
+
+        node, kinds ->
+          {node, kinds}
+      end)
+
+    Enum.uniq(kinds)
+  end
+
+  defp named({:in, _, [{:kind, _, _}, kinds]}), do: kinds
+
+  defp named(pattern) do
+    {_pattern, kinds} =
+      Macro.prewalk(pattern, [], fn
+        {:kind, kind} = node, kinds when is_atom(kind) -> {node, [kind | kinds]}
+        node, kinds -> {node, kinds}
+      end)
+
+    kinds
+  end
+
+  # What a linked machine sends of a hold its owner answers.
+  defp sent(:question),
+    do: hold("question", %{"questions" => [%{"id" => "q", "question" => "Which?"}]})
+
+  defp sent(:decision_ask),
+    do: hold("decision_ask", %{"question" => "Which?", "options" => [%{"label" => "This"}]})
+
+  defp sent(:routine_proposal), do: hold("routine_proposal", %{"name" => "Nightly"})
+  defp sent(kind), do: detail(kind) || %{}
+
+  # The least a row of this machine holds, as {data, detail}. A new kind needs its line here.
+  defp least(:draft) do
+    {%{hold: hold}, _} = least_hold(:draft)
+
+    {%{hold: hold},
+     Map.take(ObjectComponents.pending_signoff(%{hold: hold, who: "PM"}, nil), [:signoff])}
+  end
+
+  defp least(:tool_hold), do: least_hold(:tool)
+
+  defp least(kind)
+       when kind in ~w(field_change cross_domain ask question routine_proposal)a,
+       do: least_hold(kind)
+
+  defp least(:decision_ask) do
+    {data, detail} = least_hold(:decision_ask)
+    {Map.put(data, :options, [%{"label" => "This"}]), detail}
+  end
+
+  defp least(:conflict) do
+    side =
+      &%{
+        key: &1,
+        source: "Slack",
+        at: @at,
+        fact: %Fact{id: &1, value_text: &1, review: :unreviewed, inserted_at: @at}
+      }
+
+    {data, _} = least_item(:conflict)
+    {data, %{conflict: %{label: "status", draft: nil, sides: [side.("a"), side.("b")]}}}
+  end
+
+  defp least(:handover), do: least_item(:handover_step)
+  defp least(:note), do: least_item(:unguarded_session)
+
+  defp least(kind) when kind in ~w(report digest proposal agent_changed)a, do: least_item(kind)
+
+  defp least(:card), do: {%{card: %{"id" => "c1", "digest" => "d1"}}, %{}}
+  defp least(:bw), do: {%{ticket: %{id: "a-1", board: "a", link: nil}}, %{}}
+  defp least(:slack), do: {%{conversation: %{id: "D1", kind: :dm, preview: "", unread: 1}}, %{}}
+
+  defp least(:quota) do
+    session = %Session{
+      id: @id,
+      end_reason: :quota,
+      ended_at: @at,
+      harness: :claude,
+      profile: "work"
+    }
+
+    {%{session: session, agent: %{slug: "pm", name: "PM"}}, %{}}
+  end
+
+  defp least(:failed_command),
+    do: {%{routine: routine(), run: nil, said: nil, agent: nil, reader: nil}, %{}}
+
+  defp least(:command_result),
+    do: {%{routine: routine(), run: %Run{id: @id, finished_at: @at}, reader: nil}, %{}}
+
+  defp least(:errored_pr_watch),
+    do: {%{pr_watch: %Watch{id: @id, repo_slug: "o/a", pr_number: 1, status: :errored}}, %{}}
+
+  defp least(:update_approval) do
+    here = %{name: "here", peer: nil, down: false, status: update(UpdaterStub.approval())}
+
+    {%{
+       machines: [here],
+       commit: here.status.waiting.commit,
+       files: [],
+       compare: [],
+       waits?: true
+     }, %{}}
+  end
+
+  defp least(:update_failed), do: {%{update: update(UpdaterStub.failure())}, %{}}
+
+  defp least(kind)
+       when kind in ~w(pm_proposal failed_commitment failed_routine paused_watch stuck_session)a,
+       do: {%{}, %{}}
+
+  defp least_hold(kind),
+    do: {%{hold: %Hold{id: @id, ref: "h-1", kind: kind, payload: %{}, inserted_at: @at}}, %{}}
+
+  defp least_item(kind),
+    do: {%{item: %Item{id: @id, kind: kind, summary: "Look", refs: %{}}}, %{}}
+
+  defp routine, do: %Routine{id: @id, name: "Nightly", failed_runs: 1, failing_since: @at}
+
+  defp update(says) do
+    {:ok, status} = says |> updater() |> Updater.parse()
+    status
   end
 end

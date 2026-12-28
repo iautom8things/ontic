@@ -25,7 +25,8 @@ defmodule Ontic.Lint.ControlsLintTest do
          hover_without_enabled safe_button z_index sheet_by_hand js_duration outside_closer
          spinner_by_hand uppercase turn_as_text alpha_fill_floating toast_undo_copy
          current_by_hand toasts_fixed_bottom clock_only waiting_as_stuck popover_width
-         failure_by_hand empty_by_hand page_frame stream_rows_without_menu iframe same_origin_frame)a
+         failure_by_hand empty_by_hand page_frame stream_rows_without_menu iframe same_origin_frame
+         refusal_as_info)a
 
   defp tree(files) do
     root = Ontic.TestTmp.dir!("controls")
@@ -163,6 +164,41 @@ defmodule Ontic.Lint.ControlsLintTest do
 
     assert Mix.Tasks.Ontic.Lint.Controls.mask(~S|<a x={@n > 1} y="a<b">|) ==
              ~S|<a x={@n _ 1} y="a_b">|
+  end
+
+  @tag spec: "ontic.look.req.lint_controls"
+  test "a refusal that flashes as a success fails in a case, a with and a pipe, not in a branch of its own" do
+    body = ~S"""
+    defmodule Probe do
+      def save(socket, id) do
+        case Store.save(id) do
+          {:ok, _} -> put_flash(socket, :info, "Saved.")
+          {:error, :gone} -> socket |> load() |> put_flash(:info, "Gone.")
+          {:error, _} -> put_flash(socket, :error, "Not saved.")
+        end
+      end
+
+      def send(socket, id) do
+        with {:ok, _} <- Store.send(id) do
+          Shell.flash(:info, "Sent.")
+        else
+          {:error, {:running, _}} ->
+            Shell.flash(:info, "It runs.")
+
+          {:error, _} ->
+            case Store.retry(id) do
+              :ok -> put_flash(socket, :info, "Sent again.")
+              {:error, why} -> put_flash(socket, :error, why)
+            end
+        end
+      end
+    end
+    """
+
+    message = assert_raise(Mix.Error, fn -> lint(tree(%{@probe => body})) end).message
+
+    assert Regex.scan(~r/probe_live\.ex:(\d+): (\w+)/, message, capture: :all_but_first) ==
+             [["5", "refusal_as_info"], ["15", "refusal_as_info"]]
   end
 
   @tag spec: "ontic.look.req.lint_controls"
