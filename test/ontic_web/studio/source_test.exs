@@ -143,6 +143,21 @@ defmodule OnticWeb.Studio.SourceTest do
   end
 
   @tag spec: "ontic.studio.results"
+  test "a run whose files could not be compared says so and names no file", ctx do
+    File.rm!(Path.join(ctx.folder, "changes.diff"))
+    File.write!(Path.join(ctx.folder, "changes.missing"), "Git was not found.")
+    for side <- [:today, :changed], do: trial!(ctx, side, [], true)
+
+    {:ok, view, _html} = live(ctx.conn, ~p"/evals/#{ctx.experiment.id}")
+    view |> element("#matrix-first-1") |> render_click()
+    view |> element("#pair-view-files") |> render_click()
+
+    assert has_element?(view, "#files-new", "Git was not found.")
+    refute has_element?(view, "#files-new", "No file changed")
+    refute has_element?(view, "#files-new [data-status]")
+  end
+
+  @tag spec: "ontic.studio.results"
   test "a broken safety task turns the verdict and keeps the counts of the round", ctx do
     verdict = %Verdict{
       experiment_id: ctx.experiment.id,

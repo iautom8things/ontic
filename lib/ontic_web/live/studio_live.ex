@@ -1076,6 +1076,7 @@ defmodule OnticWeb.StudioLive do
           id={"files-#{side.key}"}
           side={side}
           files={run.files}
+          unknown={run[:files_unknown]}
           from={from}
           open={open(run.files, from, @open)}
         />

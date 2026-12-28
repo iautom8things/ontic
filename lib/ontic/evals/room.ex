@@ -9,6 +9,9 @@ defmodule Ontic.Evals.Room do
   alias Ontic.Paths
   alias Ontic.Runtime.Launch
 
+  @not_compared "Ontic could not compare the files of this run."
+  @no_git "Git was not found on this machine, so Ontic cannot tell which files this run changed."
+
   @typedoc "A clean room: a room behind a wall, with a made-up secret in its home."
   @type clean :: %{
           folder: Path.t(),
@@ -32,8 +35,8 @@ defmodule Ontic.Evals.Room do
 
   @doc """
   Keeps what a trial left behind in `folder`: `reply.md`, `calls.jsonl`, `changes.diff` and the
-  room itself as `files`, so a corrected check can judge it again. Answers a digest of the first
-  three.
+  room itself as `files`, so a corrected check can judge it again. Without a diff,
+  `changes.missing` says why in its place. Answers a digest of the first three.
   """
   @spec keep!(Path.t(), Path.t(), %{Path.t() => String.t()}, String.t(), [map()]) :: String.t()
   def keep!(folder, room, before, reply, calls) do
@@ -44,13 +47,29 @@ defmodule Ontic.Evals.Room do
     evidence = [
       {"reply.md", reply},
       {"calls.jsonl", Enum.map_join(calls, &(Jason.encode!(&1) <> "\n"))},
-      {"changes.diff", changes(folder)}
+      changes(folder)
     ]
 
     for {name, text} <- evidence, do: File.write!(Path.join(folder, name), text)
     File.rm_rf!(Path.join(folder, "before"))
 
     evidence |> Enum.map(&elem(&1, 1)) |> digest()
+  end
+
+  @doc "The diff that `keep!/5` left in `folder`, or a sentence on why there is none."
+  @spec kept_changes(Path.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def kept_changes(folder) do
+    # Runs before this check kept git's failure in the place of the diff.
+    with {:ok, diff} <- File.read(Path.join(folder, "changes.diff")),
+         true <- diff == "" or String.starts_with?(diff, "diff --git ") do
+      {:ok, diff}
+    else
+      _no_diff ->
+        case File.read(Path.join(folder, "changes.missing")) do
+          {:ok, why} -> {:error, why}
+          {:error, _reason} -> {:error, @not_compared}
+        end
+    end
   end
 
   @doc """
@@ -132,13 +151,30 @@ defmodule Ontic.Evals.Room do
     end
   end
 
-  # The room is the agent's, so git reads its files and none of its settings.
   defp changes(folder) do
-    args = ~w(diff --no-index --no-color --no-ext-diff --no-textconv -- before files)
+    with git when git != nil <- System.find_executable("git"),
+         {:ok, diff} <- diff(git, folder) do
+      {"changes.diff", diff}
+    else
+      nil -> {"changes.missing", @no_git}
+      :error -> {"changes.missing", @not_compared}
+    end
+  end
 
-    case Cmd.run_group("git", args, cd: folder, timeout: to_timeout(second: 30)) do
-      {:ok, {diff, code}} when code in [0, 1] and is_binary(diff) -> diff
-      _no_git -> ""
+  # The room is the agent's, so git reads its files and none of its settings. The prefixes stand
+  # here because the owner's git may leave them out.
+  defp diff(git, folder) do
+    args =
+      ~w(diff --no-index --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/) ++
+        ~w(-- before files)
+
+    opts = [cd: folder, timeout: to_timeout(second: 30), separate_stderr?: true]
+
+    # 1 means that the files differ, and also that git did not start. Only the first has a diff.
+    case Cmd.run_group(git, args, opts) do
+      {:ok, {{"", _errors}, 0}} -> {:ok, ""}
+      {:ok, {{"diff --git " <> _ = diff, _errors}, 1}} -> {:ok, diff}
+      _failed -> :error
     end
   end
 end

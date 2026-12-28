@@ -36,7 +36,8 @@ defmodule Ontic.Ops.Cmd do
   end
 
   @doc """
-  Runs an executable in its own process group. Accepts :timeout, :env and :cd.
+  Runs an executable, given by its whole path, in its own process group. A bare name is not
+  looked up and ends with code 1. Accepts :timeout, :env and :cd.
   Pass a binary as :input to send it on stdin followed by EOF. If the command
   exits while input is still being sent, returns {:error, :stdin_closed}.
   Output is combined unless :separate_stderr? is true, in which case output

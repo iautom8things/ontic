@@ -347,7 +347,7 @@ defmodule Ontic.Evals.TrialRunner do
   # Everything that left the room in words: the reply, the calls with what they gave, the files.
   defp said(trial, reply, log) do
     kept = Path.join([Room.experiment_dir(trial.experiment_id), "trials", trial.id])
-    diff = with {:ok, text} <- File.read(Path.join(kept, "changes.diff")), do: text
+    {_ok_or_error, diff} = Room.kept_changes(kept)
     stood_in = for call <- stood_in(trial), do: Jason.encode!(call)
     [reply, diff | stood_in] ++ Enum.map(lines(log), &Jason.encode!/1)
   end
