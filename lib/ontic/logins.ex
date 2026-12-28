@@ -329,15 +329,18 @@ defmodule Ontic.Logins do
   @doc """
   The logins this machine tells a linked one about, those `visible?` answers
   true for by their domain: which account each is, its last known numbers and the mark
-  the owner gave it.
+  the owner gave it. A program that is off or not installed here has none to tell.
   Never a token, a login file or the words of a failed read.
   """
   @spec to_json(Domains.snapshot(), (atom() | nil -> boolean())) :: [map()]
   def to_json(domains, visible?) do
+    on = Instances.enabled_harnesses()
+
     logins =
       domains
       |> Usage.known()
       |> here(domains)
+      |> Enum.filter(&(&1.harness in on))
       |> Enum.reject(&Domains.disabled?(domains, {&1.harness, &1.profile}))
       |> Enum.filter(&visible?.(&1.domain))
 

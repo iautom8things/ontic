@@ -187,6 +187,18 @@ defmodule OnticWeb.UsageLiveTest do
     assert has_element?(view, "#usage-by-profile-claude-work-work")
   end
 
+  @tag spec: ["ontic.web.shell.req.usage_page", "ontic.platform.enabled_harnesses"]
+  test "a program that is off has no limits, and its past activity stays", %{conn: conn, pm: pm} do
+    turn!(session!(pm, :claude, "work", :work), 2, %{"input" => 1_200, "output" => 300})
+    :ok = Ontic.Instances.Harnesses.set(:owner, :claude, false)
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+    render_async(view)
+    assert has_element?(view, "#usage-by-profile-claude-work-work")
+    refute has_element?(view, "#usage-claude-776f726b")
+    refute has_element?(view, "#usage-claude-failed")
+  end
+
   @tag spec: "ontic.web.shell.req.usage_page"
   test "near-limit strip, pauses, disabling a profile, and Refresh fallbacks keep observed turns",
        %{conn: conn, pm: pm, triage: triage} do
