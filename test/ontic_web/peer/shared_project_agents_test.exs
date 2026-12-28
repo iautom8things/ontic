@@ -172,6 +172,29 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     refute Enum.any?(threads(), &(&1["project"] == "larkspur"))
   end
 
+  @tag spec: "ontic.access.req.one_domain_link"
+  test "status.threads names a group only when all in it is of the link's domain", c do
+    {:ok, work} = Projects.create(:owner, %{name: "Oakfield", slug: "oakfield", domain: :work})
+    pm = agent!("oakfield-pm", work)
+
+    [plan, past] =
+      for title <- ["A plan", "A past"] do
+        work
+        |> thread!(pm, title)
+        |> Ecto.Changeset.change(worktree_branch: nil)
+        |> Repo.update!()
+      end
+
+    hidden = thread!(c.closed, c.clerk, "Quillfeather plan")
+    {:ok, _} = Ontic.ThreadGroups.create("Harvest", [{:thread, plan.id}])
+    both = [{:thread, past.id}, {:thread, hidden.id}]
+    {:ok, _} = Ontic.ThreadGroups.create("Quillfeather move", both)
+
+    rows = Map.new(threads(%{"project" => "oakfield"}), &{&1["to"], &1["group"]})
+    assert {rows[plan.id], rows[past.id]} == {"Harvest", nil}
+    assert is_map_key(rows, past.id)
+  end
+
   test "a thread waits in status.threads only for a question that this link may see", c do
     plan = thread!(c.opened, c.pm, "A plan")
     asks = %{thread_id: plan.id, project_id: c.opened.id, status: :waiting}

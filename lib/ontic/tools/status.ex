@@ -507,7 +507,7 @@ defmodule Ontic.Tools.Status do
     unseen = if link, do: OnticWeb.Peer.Scope.unseen(link, Hold.waiting()), else: MapSet.new()
 
     with {:ok, filter} <- filter(args, ctx, @thread_statuses, @threads_default, shared) do
-      {hidden, seen} = ctx |> thread_rows(unseen) |> Enum.split_with(&hidden?(&1, ctx))
+      {hidden, seen} = ctx |> thread_rows(unseen, link) |> Enum.split_with(&hidden?(&1, ctx))
 
       rows =
         (unnamed(seen, link) ++ opened(hidden, shared))
@@ -574,7 +574,7 @@ defmodule Ontic.Tools.Status do
   # thread, and each worker whose newest session runs, is stuck or has a
   # pending hold. Each row carries its domain for the rule. What waits in a thread of `unseen`
   # stays untold, so such a thread reads as its turn alone does.
-  defp thread_rows(ctx, unseen) do
+  defp thread_rows(ctx, unseen, link) do
     now = ctx.now
     held = now |> held() |> Map.drop(MapSet.to_list(unseen))
     newest = now |> newest_chats() |> Map.new(fn {key, s} -> {key, unasked(s, unseen)} end)
@@ -584,7 +584,7 @@ defmodule Ontic.Tools.Status do
       activity(Enum.map(Map.values(newest) ++ Enum.map(workers, &elem(&1, 0)), & &1.id), now)
 
     groups =
-      for group <- ThreadGroups.list(work: Context.work?(ctx)),
+      for group <- groups(ctx, link),
           member <- group.members,
           into: %{},
           do: {member.key, group.name}
@@ -601,6 +601,13 @@ defmodule Ontic.Tools.Status do
       Enum.map(open_threads(now), &thread_row(&1, newest, base)) ++
       Enum.map(workers, &worker_row(&1, base))
   end
+
+  # A group's name speaks for all its threads, so a link that serves one domain gets only the
+  # names of groups with nothing else in them.
+  defp groups(ctx, nil), do: ThreadGroups.list(work: Context.work?(ctx))
+
+  defp groups(_ctx, link),
+    do: Enum.filter(ThreadGroups.list(), fn g -> Enum.all?(g.members, &(&1.domain == link)) end)
 
   defp unasked(%{status: :waiting} = session, unseen),
     do: if(Presence.key(session) in unseen, do: %{session | status: :running}, else: session)
