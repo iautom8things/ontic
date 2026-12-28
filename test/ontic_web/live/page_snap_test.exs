@@ -47,6 +47,19 @@ defmodule OnticWeb.PageSnapTest do
     |> List.first()
   end
 
+  # The row that wears the ink bar, which the search names too.
+  defp lit(view) do
+    [id] =
+      view
+      |> element("#annotator-targets [aria-selected=true]")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.attribute("id")
+
+    assert has_element?(view, "#annotator-find-q[aria-activedescendant='#{id}']")
+    id
+  end
+
   defp pick(view, to), do: view |> element("#annotator-to") |> render_change(%{"to" => to})
 
   defp decision!(agent) do
@@ -234,6 +247,75 @@ defmodule OnticWeb.PageSnapTest do
       hook(view, "open", @open)
       hook(view, "to", %{"to" => "other"})
       assert has_element?(view, "#annotator-target-machine-annex[disabled]", "Out of reach")
+    end
+
+    @tag spec: "ontic.web.shell.req.annotation_send"
+    test "the search lights the thread Enter picks, and the arrows pass one out of reach", %{
+      conn: conn
+    } do
+      agent = &%{"slug" => &1, "name" => &2, "key" => "chat:" <> &1, "open" => true}
+      FleetStub.use_stub!()
+
+      FleetStub.online!("annex", %{
+        "agents" => [agent.("beds", "Compost beds"), agent.("heap", "Compost heap")]
+      })
+
+      FleetStub.online!("barn", %{"agents" => [agent.("bins", "Compost bins")]})
+      Ontic.Fleet.Store.update("barn", &%{&1 | status: :offline})
+
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+      hook(view, "open", @open)
+      pick(view, "other")
+      assert lit(view) == "annotator-target-chief-of-staff"
+      assert goes_to(view) == nil
+
+      # The words can come with the key, before the filter does.
+      beds = "annotator-target-peer-annex--beds"
+      heap = "annotator-target-peer-annex--heap"
+      hook(view, "step", %{"q" => "compost", "by" => 1})
+      assert has_element?(view, "#annotator-target-machine-barn[disabled]")
+      assert lit(view) == heap
+      hook(view, "step", %{"q" => "compost", "by" => 1})
+      assert lit(view) == beds
+      hook(view, "step", %{"q" => "compost", "by" => -1})
+      assert lit(view) == heap
+      assert goes_to(view) == nil
+
+      # Its machine takes no pictures, so the browser leaves Send to them.
+      hook(view, "go", %{"q" => "compost"})
+      assert_reply(view, %{picked: true, words_only: true})
+      assert goes_to(view) == "peer:annex/heap"
+      assert has_element?(view, "#annotator-words-only", "annex gets your words, not the picture")
+
+      # The filter for the same words comes late and changes nothing.
+      view |> element("#annotator-find") |> render_change(%{"q" => "compost"})
+      assert goes_to(view) == "peer:annex/heap"
+
+      # Other words look for another one, so Send waits again.
+      view |> element("#annotator-find") |> render_change(%{"q" => "beds"})
+      assert lit(view) == beds
+      assert goes_to(view) == nil
+
+      # A click on a row the filter has taken away comes late and picks nothing.
+      hook(view, "pick", %{"slug" => "chief-of-staff"})
+      assert lit(view) == beds
+      assert goes_to(view) == nil
+      hook(view, "go", %{"q" => "beds"})
+      assert_reply(view, %{picked: true})
+      assert goes_to(view) == "peer:annex/beds"
+
+      view |> element("#annotator-find") |> render_change(%{"q" => "bins"})
+      hook(view, "pick", %{"slug" => "chief-of-staff"})
+      hook(view, "pick", %{"slug" => "machine:barn"})
+      hook(view, "go", %{"q" => "bins"})
+      assert_reply(view, %{picked: false})
+      assert has_element?(view, "#annotator-target-machine-barn[disabled]")
+      refute has_element?(view, "#annotator-find-q[aria-activedescendant]")
+      assert goes_to(view) == nil
+
+      hook(view, "go", %{"q" => "chief"})
+      assert_reply(view, %{picked: true, words_only: false})
+      assert goes_to(view) == "chief-of-staff"
     end
 
     @tag spec: "ontic.web.shell.req.annotation_send"
