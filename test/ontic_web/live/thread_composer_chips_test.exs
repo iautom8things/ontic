@@ -82,6 +82,24 @@ defmodule OnticWeb.ThreadComposerChipsTest do
     refute has_element?(reloaded, "#composer-chips", "theirs.txt")
   end
 
+  # An agent with no project reads both domains on a work login, so its session is not in the
+  # login's own.
+  @tag spec: ["ontic.web.threads.req.file_attachments"]
+  test "the first message to a sleeping chief of staff on a work login takes its file",
+       %{conn: conn, s: s} do
+    version = Ontic.Agents.current_version(s.chief)
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {version.harness, version.profile}, :work)
+    view = page(conn, ~p"/chat/chief-of-staff")
+    upload!(view, "app.log", "a log line\n")
+    say(view, "Read this.", "m-first-file")
+
+    assert eventually(fn -> Repo.get_by(Row, message_id: "m-first-file") end, 5_000)
+    refute has_element?(view, "#composer-image-error")
+
+    assert [%{name: "app.log"}] =
+             Row.images(Repo.get_by!(Row, message_id: "m-first-file").attachments)
+  end
+
   @tag spec: ["ontic.web.threads.req.file_attachments", "ontic.web.threads.req.paste_fold"]
   test "files of any type and size attach as chips and reach the harness as paths",
        %{conn: conn, s: s, log: log} do

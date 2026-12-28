@@ -334,13 +334,13 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   @doc """
   The `{domain, thread}` scope an attachment of this thread's composer is
-  stored in: its live session's, else the thread's own.
+  stored in: its live session's, else the one its next session gets.
   """
   @spec image_scope(t(), String.t() | nil) :: {atom() | String.t(), String.t()}
   def image_scope(%__MODULE__{kind: :chat, agent: agent} = thread, session_id) do
     case session(session_id) do
       %Session{} = session -> Ontic.Attachments.scope(session)
-      nil -> {domain(thread), thread_id(thread) || agent.id}
+      nil -> {next_domain(thread), thread_id(thread) || agent.id}
     end
   end
 
@@ -350,6 +350,17 @@ defmodule OnticWeb.ThreadLive.Thread do
   def image_scope(thread, session_id),
     do:
       Ontic.Attachments.scope(if(session_id, do: session(session_id), else: last_session(thread)))
+
+  # What its next session reads. An agent with no project reads both domains on a work login.
+  defp next_domain(%__MODULE__{agent: agent, version: version, project: project}) do
+    Domains.reads(%{
+      kind: :chat,
+      harness: version.harness,
+      profile: version.profile,
+      agent_id: agent.id,
+      project_id: project && project.id
+    })
+  end
 
   @doc """
   The since card's data: `Ontic.Context`'s since list at `now`, the

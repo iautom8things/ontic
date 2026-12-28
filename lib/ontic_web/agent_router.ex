@@ -27,6 +27,7 @@ defmodule OnticWeb.AgentRouter do
   # rule for.
   pipeline :peer_operator do
     plug :require_peer_operator
+    plug :hold_while_stopping
     plug OnticWeb.Peer.Scope
   end
 
@@ -262,4 +263,6 @@ defmodule OnticWeb.AgentRouter do
   @spec require_peer_operator(Plug.Conn.t(), term()) :: Plug.Conn.t()
   def require_peer_operator(conn, _opts),
     do: OnticWeb.Peer.PeerAuth.call(conn, OnticWeb.Peer.PeerAuth.init(allow: [:operator]))
+
+  defp hold_while_stopping(conn, _opts), do: OnticWeb.Restarting.hold(conn)
 end
