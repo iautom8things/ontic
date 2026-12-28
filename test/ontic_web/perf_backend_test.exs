@@ -52,7 +52,7 @@ defmodule OnticWeb.PerfBackendTest do
              do: "SELECT name FROM sqlite_schema WHERE type = 'index'",
              else: "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
 
-  test "all 20 additive performance indexes exist" do
+  test "all 20 performance indexes exist" do
     expected = ~w(
       schedules_active_thread_idx
       watches_live_target_idx
@@ -65,8 +65,8 @@ defmodule OnticWeb.PerfBackendTest do
       change_rows_project_table_at_idx
       change_rows_table_row_at_idx
       pending_items_open_kind_idx
-      workers_active_project_idx
-      workers_active_starter_idx
+      workers_unstopped_project_idx
+      workers_unstopped_starter_idx
       pr_watches_active_target_idx
       pr_watches_live_recent_idx
       pr_watches_errored_idx
