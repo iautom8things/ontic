@@ -369,7 +369,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   # What the page of an opened thread has no button for, so that no tap there is refused.
   @shut %{
     "shared" => true,
-    "takes" => [],
+    "takes" => ["files"],
     "switch" => nil,
     "switching" => nil,
     "permission" => nil,
@@ -391,64 +391,83 @@ defmodule OnticWeb.ThreadLive.Remote do
     "agent" => ~w(id type at text head done reply facts),
     "sent" => ~w(id type at text sender),
     "system" => ~w(id type at text),
-    "run" => ~w(id type at head label)
+    "run" => ~w(id type at head label),
+    "shown" => ~w(id type at what)
   }
 
   @doc """
   What event `name` of a thread's stream says to a link with one domain that the owner opened
   the thread's project to (ontic.access.req.shared_project): what people and agents wrote, and
-  whether a turn runs. The calls, the work of subagents, the side chat, the files and the login
-  stay on this machine, and so does an event that is not named here (nil).
+  whether a turn runs, with the owner's files, those `files` names. The calls, the work of
+  subagents, the side chat, other files and the login stay on this machine, and so does an
+  event that is not named here (nil).
   """
-  @spec opened_json(String.t(), map() | nil) :: map() | nil
-  def opened_json("page", page) do
+  @spec opened_json(String.t(), map() | nil, [String.t()]) :: map() | nil
+  def opened_json(event, data, files \\ [])
+
+  def opened_json("page", page, files) do
     page
     |> Map.take(@opened_page)
     |> opened_status()
-    |> Map.merge(opened_entries(page))
+    |> Map.merge(opened_entries(page, files))
     |> Map.merge(%{
       "thread" => opened_json("thread", page["thread"]),
       "ended" => opened_json("ended", page["ended"])
     })
   end
 
-  def opened_json("entries", data), do: opened_entries(data)
+  def opened_json("entries", data, files), do: opened_entries(data, files)
 
-  def opened_json("status", data),
+  def opened_json("status", data, _files),
     do:
       data
       |> Map.take(~w(status session_id))
       |> opened_status()
       |> Map.put("live", opened_live(data["live"]))
 
-  def opened_json("thread", json) do
+  def opened_json("thread", json, _files) do
     record = json["record"] && Map.take(json["record"], ~w(id title settled_at archived_at))
     json |> Map.take(@opened_thread) |> Map.merge(@shut) |> Map.put("record", record)
   end
 
-  def opened_json("ended", %{} = ended),
+  def opened_json("ended", %{} = ended, _files),
     do: ended |> Map.take(@opened_ended) |> Map.put("retryable", false)
 
-  def opened_json("unsaid", data), do: Map.take(data, ["message_id"])
-  def opened_json(_other, _data), do: nil
+  def opened_json("unsaid", data, _files), do: Map.take(data, ["message_id"])
+  def opened_json(_other, _data, _files), do: nil
 
-  defp opened_entries(data) do
+  defp opened_entries(data, files) do
     entries =
       for %{"type" => type} = entry <- data["entries"], fields = @opened_entry[type] do
-        entry |> Map.take(fields) |> opened_entry()
+        words = if entry["fresh"] || entry["kept"], do: "Attached", else: only_here()
+        entry |> Map.take(fields) |> opened_entry(files, words)
       end
 
     %{"entries" => entries, "live" => opened_live(data["live"])}
   end
 
-  # A file of the message is named, since nothing there can open it.
-  defp opened_entry(%{"attachments" => [_ | _] = files} = entry) do
-    names = Enum.map_join(files, ", ", & &1.name)
-    text = String.trim("#{entry["text"]}\n\nFiles on #{Ontic.Instances.name()}: #{names}")
-    %{entry | "attachments" => [], "text" => text}
+  # What does not open there says so, or is only named while its message is not stored yet.
+  defp opened_entry(%{"attachments" => [_ | _] = all} = entry, files, words) do
+    case Enum.split_with(all, &(&1.id in files)) do
+      {_all, []} ->
+        entry
+
+      {open, shut} ->
+        names = Enum.map_join(shut, ", ", & &1.name)
+        text = String.trim("#{entry["text"]}\n\n#{words}: #{names}")
+        %{entry | "attachments" => open, "text" => text}
+    end
   end
 
-  defp opened_entry(entry), do: entry
+  defp opened_entry(%{"type" => "shown", "what" => what} = entry, _files, words),
+    do:
+      entry
+      |> Map.delete("what")
+      |> Map.merge(%{"type" => "system", "text" => "#{words}: #{what}"})
+
+  defp opened_entry(entry, _files, _words), do: entry
+
+  defp only_here, do: "Opens on #{Ontic.Instances.name()} only"
 
   # What waits for the owner is in the snapshot, which leaves out what the link may not see. So
   # the stream says only that a turn runs, and the page takes the waiting from there.
@@ -583,7 +602,18 @@ defmodule OnticWeb.ThreadLive.Remote do
       else: []
   end
 
+  # A page that draws no such entry leaves it out, as every Ontic does with a type it does not
+  # know. An opened thread says where it opens (`opened_json/3`).
+  def entry_json(%{type: :images, images: images} = entry),
+    do: [Map.put(base(entry, "shown"), "what", many(images, "picture"))]
+
+  def entry_json(%{type: :files, files: [_ | _] = files} = entry),
+    do: [Map.put(base(entry, "shown"), "what", many(files, "file"))]
+
   def entry_json(_entry), do: []
+
+  defp many([_one], what), do: "a #{what}"
+  defp many(all, what), do: "#{length(all)} #{what}s"
 
   defp base(entry, type), do: %{"id" => entry.id, "type" => type, "at" => entry[:at]}
 
@@ -1738,10 +1768,19 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @doc "Where this machine keeps what is attached to a message for that thread until it is sent."
   @spec file_scope(map()) :: {atom(), String.t()}
-  def file_scope(remote) do
-    <<id::binary-size(16), _rest::binary>> = :crypto.hash(:sha256, "peer:" <> remote.key)
+  def file_scope(remote),
+    do:
+      file_scope(
+        remote.key,
+        remote.thread.runs[:domain] || remote.thread[:domain] || :personal
+      )
+
+  @doc "As `file_scope/1`, for a thread that is on no page yet."
+  @spec file_scope(String.t(), atom()) :: {atom(), String.t()}
+  def file_scope(key, domain) do
+    <<id::binary-size(16), _rest::binary>> = :crypto.hash(:sha256, "peer:" <> key)
     {:ok, id} = Ecto.UUID.cast(id)
-    {remote.thread.runs[:domain] || remote.thread[:domain] || :personal, id}
+    {domain, id}
   end
 
   @doc "Sends the owner's message with its files `refs`, or keeps it for a machine out of reach."

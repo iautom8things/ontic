@@ -32,6 +32,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.PrWatcher.Watch
+  alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Tickets, Worker}
   alias OnticWeb.DomainFocus
@@ -113,13 +114,17 @@ defmodule OnticWeb.Peer.Scope do
   }
 
   # What the owner does with a thread of a project they opened to such a link
-  # (ontic.access.req.shared_project): reads it, follows it, writes and takes it back. An act is
-  # named by itself, since one route carries them all.
-  @opened for action <- ~w(thread thread_stream thread_send thread_cancel thread_stop)a,
+  # (ontic.access.req.shared_project): reads it, follows it, writes, attaches files and takes it
+  # back. An act is named by itself, since one route carries them all.
+  @opened for action <-
+                ~w(thread thread_stream thread_send thread_file thread_cancel thread_stop)a,
               do: {OperatorController, action}
   @opened_acts ~w(read send_now take_back find)
   # The kinds of hold that go along with it (`opened_rows/2`).
   @asked ~w(ask tool question decision_ask routine_proposal draft)a
+
+  # A stored file's id: the domain of a login, then what the file is kept for.
+  @file_id ~r/\A(work|personal)-([0-9a-f-]{36})-/
 
   @type domain :: :work | :personal
 
@@ -196,7 +201,14 @@ defmodule OnticWeb.Peer.Scope do
   defp check(:session, %{"id" => id}, domain, _conn),
     do: if(id |> session() |> session_domain() == domain, do: :ok, else: {404, @outside})
 
-  defp check(:file, %{"id" => id}, domain, _conn), do: id |> file_domain() |> only(domain)
+  # In an opened thread that is what the owner attached to a message, and no other file.
+  defp check(:file, %{"id" => id}, domain, _conn) do
+    cond do
+      file_domain(id) == domain -> :ok
+      owners_files([id], domain) != [] -> :opened
+      true -> false
+    end
+  end
 
   # What another machine reads as decided elsewhere, so its card goes.
   defp check(:approval, %{"id" => id}, domain, _conn) do
@@ -383,10 +395,13 @@ defmodule OnticWeb.Peer.Scope do
 
   # A stored file is named by the domain of a login and by its thread. The thread decides.
   defp file_domain(id) do
-    with [_all, login, scope] <- Regex.run(~r/\A(work|personal)-([0-9a-f-]{36})-/, id) do
+    with [_all, login, scope] <- Regex.run(@file_id, id) do
       case Thread.load(scope) do
-        nil -> scope |> session() |> session_domain() || file_worker(login, scope)
-        thread -> thread_domain(thread)
+        nil ->
+          scope |> session() |> session_domain() || login |> file_worker(scope) |> worker_domain()
+
+        thread ->
+          thread_domain(thread)
       end
     end
   end
@@ -401,7 +416,72 @@ defmodule OnticWeb.Peer.Scope do
 
       id == scope
     end)
-    |> worker_domain()
+  end
+
+  @doc """
+  Those of the stored files `ids` that a link for `only` may read in threads of an opened
+  project: what the owner attached to a message there. What an agent sent, showed or made is on
+  no message of the owner's.
+  """
+  @spec owners_files([String.t()], domain()) :: [String.t()]
+  def owners_files([], _only), do: []
+
+  def owners_files(ids, only) do
+    shared = Shared.with_link(only)
+
+    for {{login, scope}, ids} <- Enum.group_by(ids, &file_scope/1),
+        scope != nil,
+        {session, held} <- login |> file_sessions(scope) |> owners_attachments(),
+        ids = Enum.filter(ids, &(&1 in held)),
+        ids != [],
+        Shared.open?(shared, :session, session),
+        id <- ids,
+        uniq: true,
+        do: id
+  end
+
+  defp file_scope(id) do
+    with [_all, login, scope] <- Regex.run(@file_id, id),
+         {:ok, scope} <- Ecto.UUID.cast(scope),
+         do: {login, scope},
+         else: (_no_file -> {nil, nil})
+  end
+
+  # The sessions whose files are kept under `scope`, as `Ontic.Attachments.scope/1` names it.
+  defp file_sessions(login, scope) do
+    chats =
+      from s in Session,
+        where:
+          s.thread_id == ^scope or
+            (s.kind == :chat and s.agent_id == ^scope and is_nil(s.thread_id)),
+        select: s.id
+
+    with [] <- Repo.all(chats),
+         %Worker{ticket_ref: ref} <- file_worker(login, scope) do
+      Repo.all(from s in Session, where: s.kind == :worker and s.ticket_ref == ^ref, select: s.id)
+    else
+      nil -> []
+      ids -> ids
+    end
+  end
+
+  # Each session with the files on the owner's messages in it. A program that writes with the
+  # owner's key names itself, so its files are an agent's.
+  defp owners_attachments(sessions) do
+    rows =
+      Repo.all(
+        from r in Inbox.Row,
+          where: r.session_id in ^sessions and r.by == :owner,
+          select: {r.session_id, r.attachments}
+      )
+
+    for {session, attachments} <- rows,
+        not is_map_key(attachments, "starter"),
+        reduce: %{} do
+      held ->
+        ids = for file <- Inbox.Row.images(attachments), do: file.id
+        Map.update(held, session, ids, &(ids ++ &1))
+    end
   end
 
   ## What waits

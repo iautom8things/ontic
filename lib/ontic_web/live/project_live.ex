@@ -4852,7 +4852,9 @@ defmodule OnticWeb.ProjectLive do
                 <span :if={key == "linked_messages"} class="block text-meta text-graphite">
                   A linked machine that is only for {@other} then shows this project, its lead, its threads and its workers.
                   People and agents there read these threads and write to them.
-                  Starting workers, approvals, tickets, memory and files stay closed.
+                  You can answer its questions and approvals there.
+                  Pictures and files you attach to a message can be opened on both machines.
+                  Starting workers, tickets, memory and all other files stay closed.
                   Everything written in these threads can be read there, also what it says about other projects.
                 </span>
               </span>

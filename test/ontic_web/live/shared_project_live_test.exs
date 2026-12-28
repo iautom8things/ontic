@@ -74,7 +74,7 @@ defmodule OnticWeb.SharedProjectLiveTest do
         "harness" => "claude",
         "domain" => "personal",
         "shared" => true,
-        "takes" => [],
+        "takes" => ["files"],
         "record" => %{"id" => "larkspur-lead", "title" => "Larkspur lead"},
         "project" => %{"name" => "Larkspur", "slug" => "larkspur", "domain" => "personal"}
       },
@@ -171,8 +171,54 @@ defmodule OnticWeb.SharedProjectLiveTest do
     targets = ContextMenu.linked_targets(nil, Store.list())
     assert Enum.map(targets, & &1.label) == ["A plan", "Larkspur lead"]
     assert ContextMenu.linked_targets(@path, Store.list()) |> Enum.map(& &1.label) == ["A plan"]
-    # A note with a picture of the page goes to no shared thread.
+    # A note with a picture of the page goes there too, unless its Ontic refuses the picture.
     assert ContextMenu.linked_targets(nil, Store.list(), false) == []
+    refute Remote.thread_takes_files?("annex", "plan")
+
+    Store.update("annex", &put_in(&1, [:snapshot, "capabilities", "shared_files"], true))
+    targets = ContextMenu.linked_targets(nil, Store.list(), false)
+    assert Enum.map(targets, & &1.label) == ["A plan", "Larkspur lead"]
+    assert Enum.all?(["plan", "larkspur-lead"], &Remote.thread_takes_files?("annex", &1))
+  end
+
+  @tag spec: "ontic.web.shell.req.page_snap_handoff"
+  test "Add to message puts the picture on the thread's field here, and it goes when they send",
+       %{conn: conn} do
+    annex!()
+    Store.update("annex", &put_in(&1, [:snapshot, "capabilities", "shared_files"], true))
+
+    chip = %{
+      "kind" => "page",
+      "label" => "Schedules",
+      "path" => "/schedules",
+      "viewport" => %{"w" => 1440, "h" => 900},
+      "theme" => "light"
+    }
+
+    path = Path.join(System.tmp_dir!(), "snap-#{System.unique_integer([:positive])}.png")
+    File.write!(path, Ontic.Parts.SnapStub.png())
+    on_exit(fn -> File.rm(path) end)
+
+    params = %{
+      "target" => "peer:annex/larkspur-lead",
+      "comment" => "Louder.",
+      "chip" => Jason.encode!(chip),
+      "png" => %Plug.Upload{path: path, filename: "Schedules.png", content_type: "image/png"}
+    }
+
+    assert %{"path" => @path <> "?snap=" <> _ = to} =
+             conn |> post("/snaps", params) |> json_response(200)
+
+    {:ok, view, _html} = live(conn, to)
+    assert_receive {:stream, _stream}
+    assert_push_event(view, "composer:prefill", %{text: "Louder.", thread: "peer:annex--" <> _})
+    assert_patch(view, @path)
+    assert has_element?(view, "#composer", "Schedules.png")
+
+    say(view, "Louder.", "m-9")
+    assert [%{args: args}] = all_enqueued(worker: Kept)
+    assert %{"message_id" => "m-9", "attachments" => %{"images" => [%{"name" => name}]}} = args
+    assert name == "Schedules.png"
   end
 
   test "the owner reads the lead's thread, quotes into it and sends", %{conn: conn} do
@@ -181,7 +227,7 @@ defmodule OnticWeb.SharedProjectLiveTest do
 
     for id <-
           ~w(thread-rename thread-rename-phone inspector-toggle header-diff-toggle
-                 permission-switch thread-watch-pr composer-add-image composer-place-button composer-slash) do
+                 permission-switch thread-watch-pr composer-place-button composer-slash) do
       refute has_element?(view, "#" <> id), id
     end
 

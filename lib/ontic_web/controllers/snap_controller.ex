@@ -22,6 +22,7 @@ defmodule OnticWeb.SnapController do
   alias OnticWeb.{PageSnap, UserAuth}
   alias OnticWeb.Plugs.{LoopbackOnly, ThemeCookie}
   alias OnticWeb.ThreadLive.{Delivery, Kept, Thread}
+  alias OnticWeb.ThreadLive.Remote, as: LinkedThread
 
   # A copy arrives gzipped and holds at most this much once open.
   @max_copy 64_000_000
@@ -89,19 +90,37 @@ defmodule OnticWeb.SnapController do
   end
 
   def create(conn, params) do
-    with %Thread{kind: :chat} = thread <- Thread.load(params["target"]),
+    with {:ok, slug, scope, path} <- composer(params["target"]),
          {:ok, chip} <- chip(params["chip"]),
-         {:ok, image} <- image(params, thread, chip) do
+         {:ok, image} <- image(params, scope, chip) do
       id =
         Snaps.put(
-          %{slug: thread.slug, image: image, chip: chip, comment: comment(params["comment"])},
+          %{slug: slug, image: image, chip: chip, comment: comment(params["comment"])},
           to_timeout(second: PageSnap.max_age())
         )
 
-      json(conn, %{path: thread_path(thread) <> "?" <> URI.encode_query(snap: PageSnap.sign(id))})
+      json(conn, %{path: path <> "?" <> URI.encode_query(snap: PageSnap.sign(id))})
     else
       _ -> conn |> put_status(422) |> json(%{error: :invalid})
     end
+  end
+
+  # The message field it goes to: the thread's name there, where its files are kept until they
+  # send, and its page. A linked machine's thread has its field here too.
+  defp composer("peer:" <> _ = target) do
+    with {:ok, {instance, slug}} <- place(target),
+         true <- Remote.thread_takes_files?(instance, slug) do
+      key = Remote.key(instance, slug)
+      scope = LinkedThread.file_scope(key, Remote.domain(Store.get(instance)) || :work)
+      {:ok, "peer:" <> key, scope, Remote.thread_path(instance, slug)}
+    end
+  end
+
+  defp composer(slug) do
+    with %Thread{kind: :chat} = thread <- Thread.load(slug),
+         do:
+           {:ok, thread.slug, Thread.image_scope(thread, Runtime.lookup(thread.key)),
+            thread_path(thread)}
   end
 
   # The drawing's own id, so a second try after a lost answer sends it once.
@@ -330,20 +349,19 @@ defmodule OnticWeb.SnapController do
 
   defp chip(_json), do: :error
 
-  defp image(%{"png" => %Plug.Upload{path: path, filename: name}} = params, thread, _chip) do
+  defp image(%{"png" => %Plug.Upload{path: path, filename: name}} = params, scope, _chip) do
     with {:ok, bytes} <- File.read(path),
          {:ok, "png", _width, _height} <- Attachments.inspect_image(bytes),
-         scope = Thread.image_scope(thread, Ontic.Runtime.lookup(thread.key)),
          {:ok, ref} <- Attachments.put(scope, bytes, name, thumb(params["thumb"])),
          do: {:ok, Map.put(ref, :bytes, byte_size(bytes))}
   end
 
   # Their words go without a picture when none could be taken.
-  defp image(%{"comment" => comment} = params, _thread, chip)
+  defp image(%{"comment" => comment} = params, _scope, chip)
        when not is_map_key(params, "png") and (comment != "" or chip.kind == :element),
        do: {:ok, nil}
 
-  defp image(_params, _thread, _chip), do: :error
+  defp image(_params, _scope, _chip), do: :error
 
   defp thumb(%Plug.Upload{path: path}), do: File.read!(path)
   defp thumb(_none), do: nil

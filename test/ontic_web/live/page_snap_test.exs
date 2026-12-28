@@ -224,6 +224,12 @@ defmodule OnticWeb.PageSnapTest do
       assert has_element?(view, "#annotator-words-only", "annex gets your words, not the picture")
       refute has_element?(view, "#annotator-attach")
 
+      # One that takes files into its field here has Add to message.
+      snapshot = %{"agents" => agents, "capabilities" => %{"thread_tree" => true}}
+      Ontic.Fleet.Store.update("annex", &%{&1 | snapshot: snapshot})
+      hook(view, "open", Map.put(@open, "thread", "peer:annex/shed-pm"))
+      assert has_element?(view, "#annotator-attach")
+
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
       hook(view, "open", @open)
       hook(view, "to", %{"to" => "other"})
