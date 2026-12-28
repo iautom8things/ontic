@@ -41,6 +41,10 @@ defmodule Ontic.Runtime.HookPlan do
       ~s(shell_environment_policy.inherit="all"),
       "-c",
       ~s(shell_environment_policy.exclude=#{Jason.encode!(@excluded_env)}),
+      # Codex trusts a new folder as its first thread starts there. The project's own
+      # settings load then, after hooks/list, and could turn every hook off.
+      "-c",
+      "features.hooks=true",
       "-c",
       "features.apps=false",
       "-c",
