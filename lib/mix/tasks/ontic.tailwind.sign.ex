@@ -9,8 +9,8 @@ defmodule Mix.Tasks.Ontic.Tailwind.Sign do
 
       mix ontic.tailwind.sign [PATH]
 
-  PATH defaults to the binary `mix tailwind.install` writes. `mix
-  assets.setup` runs this task after `tailwind.install`, and `mix
+  PATH defaults to the binary `mix ontic.tailwind.fetch` writes. `mix
+  assets.setup` runs this task after it, and `mix
   assets.build` and `mix assets.deploy` (bin/ontic-ship's build) start
   with `assets.setup`. The dev watcher runs `install_and_run/2`.
   """
@@ -26,7 +26,7 @@ defmodule Mix.Tasks.Ontic.Tailwind.Sign do
   """
   @spec install_and_run(atom(), [String.t()]) :: non_neg_integer()
   def install_and_run(profile, args) do
-    unless File.exists?(Tailwind.bin_path()), do: Tailwind.install()
+    Mix.Tasks.Ontic.Tailwind.Fetch.fetch(Tailwind.bin_path())
     sign(Tailwind.bin_path())
     Tailwind.run(profile, args)
   end
