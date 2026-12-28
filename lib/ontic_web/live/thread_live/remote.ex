@@ -3133,11 +3133,10 @@ defmodule OnticWeb.ThreadLive.Remote do
                 {if @remote.database_down?, do: "Database down", else: "Offline"}
               </.lamp>
               <p id="remote-offline-words" class="min-w-0 text-body-sm text-ink">
-                <%= if @remote.database_down? do %>
-                  {@remote.offline_why} What you send waits here until it is back.
-                <% else %>
-                  Can't reach {@remote.instance}. Running turns keep going there. {@remote.offline_why}
+                <%= unless @remote.database_down? do %>
+                  Can't reach {@remote.instance}.
                 <% end %>
+                {@remote.offline_why} What you send waits here until it is back.
               </p>
             </div>
             <.button

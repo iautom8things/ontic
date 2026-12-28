@@ -2529,10 +2529,10 @@ defmodule OnticWeb.ShellComponents do
             id="reconnect-lost"
             class="hidden py-1.5 group-data-[state=lost]:inline"
           >
-            Connection lost. Reconnecting. Running turns keep going on {@instance}.
+            Connection lost. Reconnecting to {@instance}.
           </span>
           <span id="reconnect-still" class="hidden py-1.5 group-data-[state=still]:inline">
-            Still reconnecting. Running turns keep going on {@instance}.
+            Still reconnecting to {@instance}.
           </span>
           <span id="reconnect-database" class="hidden py-1.5 group-data-[state=database]:inline">
             The database on {@instance} does not answer. Nothing can be saved until it is back.
