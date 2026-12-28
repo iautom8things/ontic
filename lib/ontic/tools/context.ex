@@ -93,6 +93,17 @@ defmodule Ontic.Tools.Context do
       else: %{narrowed | builtin_tools: true, permission: :ask}
   end
 
+  @doc "The calling session as `Ontic.Workers` takes who asks, with its project for a ticket whose board no project holds."
+  @spec caller(t()) :: Ontic.Workers.caller()
+  def caller(%__MODULE__{} = ctx) do
+    %{
+      actor: ctx.actor,
+      agent_id: ctx.agent.id,
+      session_id: ctx.session.id,
+      project: ctx.session.project_id && Repo.get(Ontic.Projects.Project, ctx.session.project_id)
+    }
+  end
+
   @doc "Project-aware reads only. Remote calls and unrelated tools keep the profile scope."
   def read_scope(%__MODULE__{scope: {:agent, :work}, shared_project_id: id}) when is_binary(id),
     do: {:agent, :work, id}
