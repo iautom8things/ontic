@@ -8,7 +8,7 @@ defmodule Ontic.Ontology.InvariantsTest do
   import Ontic.ToolsHelpers, only: [clean_secrets: 1, seed!: 0, session!: 2]
 
   alias Ontic.{Ledger, Ontology}
-  alias Ontic.Ontology.{Fact, FactSource, MergeRejection, Node}
+  alias Ontic.Ontology.{Conflict, Fact, FactSource, MergeRejection, Node}
 
   setup :clean_secrets
 
@@ -336,6 +336,79 @@ defmodule Ontic.Ontology.InvariantsTest do
       assert %Fact{retired_at: nil, end_reason: nil} = Repo.get!(Fact, wrong.id)
       assert %Fact{status: :replaced, replaced_by_id: by} = Repo.get!(Fact, active.id)
       assert by == wrong.id
+    end
+
+    # January's facts of one single-valued slot: the first stands from the 1st.
+    defp slot!(u, name) do
+      project = node!(:project, "#{name} #{u}")
+      %{subject_id: project.id, predicate: "status"}
+    end
+
+    defp on(day), do: DateTime.new!(Date.new!(2026, 1, day), ~T[00:00:00.000000])
+
+    defp replace!(old, value, day) do
+      {:ok, %{fact: fact}} =
+        Ontology.replace(:owner, old.id, %{value: value, valid_from: on(day)}, nil)
+
+      fact
+    end
+
+    # `value` from `day` against `fact`, which the owner resolves for `winner`.
+    defp conflict!(slot, fact, value, day, winner) do
+      {:ok, %{fact: other, conflict: conflict}} =
+        Ontology.assert(:owner, Map.merge(slot, %{value: value, valid_from: on(day)}))
+
+      kept = if winner == :old, do: fact.id, else: other.id
+      keep = if hd(Conflict.fact_ids(conflict)) == kept, do: :a, else: :b
+      {:ok, _} = Ontology.resolve_conflict(:owner, conflict.id, keep)
+      other
+    end
+
+    defp history(fact),
+      do: Fact |> Repo.get!(fact.id) |> Map.take([:valid_to, :end_reason, :replaced_by_id])
+
+    @tag spec: "ontic.ontology.req.retract"
+    test "in the history it leaves the end of what lost a conflict to it alone", %{u: u} do
+      slot = slot!(u, "Lost")
+      first = fact!(Map.merge(slot, %{value: "active", valid_from: on(1)}))
+      lost = conflict!(slot, first, "paused", 3, :old)
+      last = replace!(first, "done", 2)
+      before = history(lost)
+      assert %{valid_to: nil, end_reason: :conflict_lost} = before
+
+      {result, [change]} = Ledger.collect(fn -> Ontology.retract(:owner, first.id) end)
+      assert {:ok, %{restored: []}} = result
+      assert history(lost) == %{before | replaced_by_id: last.id}
+      assert %Fact{status: :current, valid_to: nil} = Repo.get!(Fact, last.id)
+
+      assert {:ok, _} = Ontology.undo(:owner, change.id)
+      assert history(lost) == before
+    end
+
+    @tag spec: "ontic.ontology.req.retract"
+    test "a fact that lost a conflict takes no end from what it replaced", %{u: u} do
+      slot = slot!(u, "Kept")
+      first = fact!(Map.merge(slot, %{value: "active", valid_from: on(1)}))
+      wrong = replace!(first, "paused", 3)
+      last = conflict!(slot, wrong, "done", 4, :new)
+      assert history(wrong).end_reason == :conflict_lost
+
+      assert {:ok, _} = Ontology.retract(:owner, wrong.id)
+
+      assert history(first) ==
+               %{valid_to: on(3), end_reason: :superseded, replaced_by_id: last.id}
+    end
+
+    @tag spec: "ontic.ontology.req.retract"
+    test "what a history fact replaced runs on to what replaced that", %{u: u} do
+      first = u |> slot!("Runs") |> Map.merge(%{value: "active", valid_from: on(1)}) |> fact!()
+      wrong = replace!(first, "paused", 3)
+      last = replace!(wrong, "done", 5)
+
+      assert {:ok, _} = Ontology.retract(:owner, wrong.id)
+
+      assert history(first) ==
+               %{valid_to: on(5), end_reason: :superseded, replaced_by_id: last.id}
     end
 
     @tag spec: "ontic.ontology.req.retraction_memory"
