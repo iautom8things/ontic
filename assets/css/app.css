@@ -2926,6 +2926,77 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   .o-triage-row > a > [data-delegated] { margin-inline-start: var(--row-acts); }
 }
 
+/* Select threads: the check in a square, like the boxes it brings. */
+.o-select-icon {
+  position: relative;
+
+  & > span { width: var(--o-sp-3); height: var(--o-sp-3); }
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: var(--o-sp-4);
+    height: var(--o-sp-4);
+    border: 1.5px solid currentColor;
+    border-radius: var(--o-radius-xs);
+  }
+}
+
+/* Select mode (OnticWeb.RailSelect.box/1): the whole row is the target, and its
+   checkbox stands where the mark is, in the mark's own box, so nothing moves.
+   A row that cannot be put away keeps its mark, and is faint. */
+.o-row-pick {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  appearance: none;
+  border-radius: var(--o-radius-lg);
+  background: none;
+  cursor: pointer;
+
+  &[aria-disabled="true"] { cursor: default; }
+}
+
+.o-triage-row:has(> .o-row-pick[aria-disabled="true"]) > a { opacity: 0.45; }
+.o-triage-row:has(> input.o-row-pick:hover) > a:not([aria-current="page"]) { background-color: var(--o-hover); }
+
+.o-triage-row:has(> input.o-row-pick) > a > :is([data-mark], [data-mark-slot]) {
+  position: relative;
+
+  & > * { visibility: hidden; }
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: var(--o-sp-5);
+    height: var(--o-sp-5);
+    border: 1.5px solid var(--o-edge);
+    border-radius: var(--o-radius-sm);
+    background: var(--o-raised);
+  }
+}
+
+.o-triage-row:has(> input.o-row-pick:checked) > a > :is([data-mark], [data-mark-slot]) {
+  &::before { border-color: var(--o-ink); background: var(--o-ink); }
+
+  /* The check: two sides of a small box, turned. */
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: var(--o-sp-1_5);
+    height: var(--o-sp-2_5);
+    border: solid var(--o-canvas);
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+}
+
 /* A remembered fold still shows, folded, what is current in it: the open
    thread's row (Rail.fold_section/1), as a folded thread group does, and the
    machine that filters the list (MachineStrip.folded/1). */

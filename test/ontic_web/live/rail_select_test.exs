@@ -1,0 +1,252 @@
+defmodule OnticWeb.RailSelectTest do
+  # Select mode: which rows take a checkbox, one batch over two machines with one Undo,
+  # and the same mode in the phone's list.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Ontic.RuntimeCase, only: [eventually: 2]
+  import Phoenix.LiveViewTest
+
+  alias Ontic.Fleet.Remote
+  alias Ontic.{Agents, FleetStub, Repo, Threads, ToolsHelpers}
+  alias OnticWeb.RailSelect
+
+  @far "0193a0a0-0000-7000-8000-00000000a001"
+
+  setup :register_and_log_in_owner
+
+  setup do
+    s = ToolsHelpers.seed!()
+    {:ok, login} = Threads.create(s.triage, %{title: "Fix login"}, by: :owner)
+    {:ok, export} = Threads.create(s.triage, %{title: "Billing export"}, by: :owner)
+    for thread <- [login, export], do: ToolsHelpers.session!(s.pm, ended(thread))
+    {:ok, s: s, login: login, export: export}
+  end
+
+  defp ended(thread) do
+    at = DateTime.add(DateTime.utc_now(), -60)
+    %{thread_id: thread.id, status: :ended, end_reason: :idle, turn: 1, ended_at: at}
+  end
+
+  defp annex!(status \\ 200) do
+    test = self()
+    at = DateTime.utc_now() |> DateTime.add(-3600) |> DateTime.to_iso8601()
+
+    agent = %{
+      "key" => "thread:" <> @far,
+      "slug" => @far,
+      "name" => "Fix the tunnel",
+      "presence" => "idle",
+      "harness" => "claude",
+      "open" => true,
+      "pinned" => false,
+      "unread_reply" => false,
+      "finished_at" => at,
+      "last_active_at" => at,
+      "domain" => "work"
+    }
+
+    snapshot = %{
+      "waiting" => [],
+      "workers" => [],
+      "projects" => [],
+      "agents" => [agent],
+      "capabilities" => %{"row_acts" => true, "thread_tree" => true}
+    }
+
+    FleetStub.use_stub!()
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      send(test, {:asked, Path.basename(conn.request_path), self()})
+
+      case status do
+        :hold ->
+          receive(do: (:go -> Req.Test.json(conn, %{"record" => %{}})))
+
+        :down ->
+          Req.Test.transport_error(conn, :timeout)
+
+        200 ->
+          Req.Test.json(conn, %{"record" => %{}})
+
+        422 ->
+          conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "This thread is gone."})
+      end
+    end)
+  end
+
+  defp open!(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+    render_async(view)
+    view
+  end
+
+  defp click(view, id), do: view |> element(id) |> render_click()
+  defp settled?(thread), do: Repo.reload!(thread).settled_at != nil
+
+  @tag spec: "ontic.web.shell.req.row_select"
+  test "one batch goes to both machines, and one Undo brings all of it back",
+       %{conn: conn, login: login, export: export} do
+    annex!()
+    view = open!(conn, "/projects")
+    refute has_element?(view, "#rail .o-row-pick")
+
+    click(view, "#rail-select")
+    assert has_element?(view, "#rail-select-bar-settle[disabled]")
+    click(view, "#thread-row-#{login.id}-pick")
+    click(view, "#thread-row-#{export.id}-pick")
+    click(view, "#thread-row-#{export.id}-pick")
+    click(view, "#peer-thread-annex--#{@far}-pick")
+    assert has_element?(view, "#rail-select-bar-count", "2 picked")
+
+    click(view, "#rail-select-bar-settle")
+    render_async(view)
+    assert_received {:asked, "settle", _there}
+    assert settled?(login)
+    refute settled?(export)
+    assert has_element?(view, "#toast-info", "Settled 2 threads.")
+    assert has_element?(view, "#rail-select-bar-count", "0 picked")
+
+    click(view, "#toast-info-undo")
+    refute settled?(login)
+    assert_receive {:asked, "unsettle", _there}
+
+    click(view, "#rail-select-bar-done")
+    refute has_element?(view, "#rail .o-row-pick")
+  end
+
+  @tag spec: "ontic.web.shell.req.row_select"
+  test "what a machine refuses stays in the list, by name and with the reason",
+       %{conn: conn, login: login} do
+    annex!(422)
+    view = open!(conn, "/projects")
+    click(view, "#rail-select")
+    click(view, "#thread-row-#{login.id}-pick")
+    click(view, "#peer-thread-annex--#{@far}-pick")
+    click(view, "#rail-select-bar-settle")
+    render_async(view)
+
+    assert settled?(login)
+    assert has_element?(view, "#toast-info", "Settled “Fix login”.")
+
+    assert has_element?(
+             view,
+             "#toast-error",
+             "Not settled: “Fix the tunnel”. This thread is gone."
+           )
+
+    assert Enum.find(Remote.agents(), &(&1.slug == @far)).open
+  end
+
+  @tag spec: "ontic.web.shell.req.row_select"
+  test "a machine that does not answer keeps its row, and the rest is settled",
+       %{conn: conn, login: login, export: export} do
+    annex!(:down)
+    view = open!(conn, "/projects")
+    click(view, "#rail-select")
+    click(view, "#thread-row-#{export.id}-pick")
+    click(view, "#thread-row-#{login.id}-pick")
+    click(view, "#peer-thread-annex--#{@far}-pick")
+    click(view, "#rail-select-bar-settle")
+    render_async(view)
+    assert has_element?(view, "#toast-info", "Settled 2 threads.")
+    assert has_element?(view, "#toast-error", "“Fix the tunnel”. annex did not answer.")
+    assert Enum.find(Remote.agents(), &(&1.slug == @far)).open
+  end
+
+  @tag spec: "ontic.web.shell.req.row_select"
+  test "a slow machine holds up neither the toast here nor the next picks",
+       %{conn: conn, login: login, export: export} do
+    annex!(:hold)
+    view = open!(conn, "/projects")
+    click(view, "#rail-select")
+    click(view, "#thread-row-#{login.id}-pick")
+    click(view, "#peer-thread-annex--#{@far}-pick")
+    click(view, "#rail-select-bar-settle")
+    assert_receive {:asked, "settle", there}
+    assert has_element?(view, "#toast-info", "Settled “Fix login”.")
+
+    click(view, "#thread-row-#{export.id}-pick")
+    click(view, "#rail-select-bar-settle")
+    assert has_element?(view, "#rail-select-bar-note", "The last batch is still running.")
+    assert has_element?(view, "#rail-select-bar-count", "1 picked")
+
+    send(there, :go)
+    render_async(view)
+    assert has_element?(view, "#toast-info", "Settled 2 threads.")
+  end
+
+  @tag spec: "ontic.web.shell.req.row_select"
+  test "the mode starts while one failure stopped three threads", %{conn: conn, s: s} do
+    for n <- 1..3 do
+      {:ok, thread} = Threads.create(s.triage, %{title: "Stuck #{n}"}, by: :owner)
+      ToolsHelpers.session!(s.pm, %{ended(thread) | end_reason: :crashed})
+    end
+
+    for {path, prefix} <- [{"/projects", "rail"}, {"/threads", "threads"}] do
+      view = open!(conn, path)
+      assert has_element?(view, "[data-failures='3']")
+      click(view, "##{prefix}-select")
+      assert has_element?(view, "##{prefix}-select-bar")
+    end
+  end
+
+  @tag spec: "ontic.web.shell.req.row_select"
+  test "a row that works says why it has no checkbox, and the open thread's page goes to Home",
+       %{conn: conn, s: s, login: login, export: export} do
+    ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-run"})
+    view = open!(conn, "/chat/" <> login.id)
+    click(view, "#rail-select")
+    refute has_element?(view, "#thread-row-bw-run-pick")
+    assert has_element?(view, "#thread-row-bw-run-why[aria-label^='Cannot select ']")
+    click(view, "#thread-row-bw-run-why[aria-disabled=true]")
+    assert has_element?(view, "#rail-select-bar-note", "A worker cannot be settled.")
+
+    for thread <- [login, export], do: click(view, "#thread-row-#{thread.id}-pick")
+    refute has_element?(view, "#rail-select-bar-note")
+    click(view, "#rail-select-bar-settle")
+    assert_patch(view, "/")
+    assert settled?(login) and settled?(export)
+    assert eventually(fn -> has_element?(view, "#toast-info", "Settled 2 threads.") end, 1_000)
+  end
+
+  @tag spec: ["ontic.web.shell.req.row_select", "ontic.web.threads.req.thread_lists"]
+  test "the phone's list has the mode too, and snoozes an agent's chat with a thread",
+       %{conn: conn, login: login} do
+    view = open!(conn, "/threads")
+    click(view, "#threads-select")
+    click(view, "#thread-row-#{login.id}-pick")
+    click(view, "#thread-row-triage-pm-pick")
+    assert has_element?(view, "#thread-row-triage-pm-pick[checked]")
+    click(view, "#threads-select-bar-tomorrow")
+
+    assert Repo.reload!(login).snoozed_until
+    assert Agents.get("triage-pm").snoozed_until
+    assert has_element?(view, "#toast-info", "Snoozed 2 threads.")
+    click(view, "#toast-info-undo")
+    refute Agents.get("triage-pm").snoozed_until
+  end
+
+  @tag spec: "ontic.web.shell.req.row_select"
+  test "each row that cannot be put away has a reason" do
+    row = &Map.merge(%{slug: "a", ref: nil, presence: :idle}, Map.new(&1))
+    busy = %{threads: 0, workers: 1, helpers: 0}
+
+    for {attrs, words} <- [
+          {[presence: :working], "still working"},
+          {[presence: :waiting], "waits for you"},
+          {[presence: :stuck], "Dismiss or retry"},
+          {[active: busy], "What it started"},
+          {[ref: "w", presence: :off], "worker"},
+          {[tuck: :settled], "settled already"},
+          {[tuck: :snoozed], "snoozed already"},
+          {[instance: "annex", acts?: false], "Open it on annex"},
+          {[instance: "annex", acts?: true, offline: true], "out of reach"}
+        ],
+        do: assert(RailSelect.why_not(row.(attrs)) =~ words)
+
+    for attrs <- [[], [presence: :off], [instance: "annex", acts?: true]],
+        do: assert(RailSelect.why_not(row.(attrs)) == nil)
+  end
+end

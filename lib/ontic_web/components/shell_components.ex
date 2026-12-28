@@ -1837,7 +1837,8 @@ defmodule OnticWeb.ShellComponents do
               if (event.repeat || target.closest?.('[phx-keydown][phx-key="Escape"]')) return
               const expanded = '#entries [data-entry="you"] button[id$="-context-toggle"][aria-expanded="true"]'
               const annotation = target.closest?.(expanded) || pick(document, expanded).at(-1)
-              if (this.click(annotation) || this.click(document.getElementById("composer-stop"))) event.preventDefault()
+              // Select mode ends before anything stops.
+              if (this.click(pick(document, "[data-select-done]")[0]) || this.click(annotation) || this.click(document.getElementById("composer-stop"))) event.preventDefault()
               return
             case "Tab":
               this.trap(event)
