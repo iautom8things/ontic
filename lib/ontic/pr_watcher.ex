@@ -1357,7 +1357,7 @@ defmodule Ontic.PrWatcher do
            Threads.get(id),
          true <- is_binary(slug) and slug in project_repo(thread.project_id),
          true <- thread_branch_matches?(thread.worktree_branch, head_ref),
-         0 <- Ontic.Agents.Presence.waiting({:thread, thread.id}) do
+         false <- Ontic.Agents.Presence.open?({:thread, thread.id}) do
       {:ok, _thread} = Threads.settle_quietly(thread)
     end
 

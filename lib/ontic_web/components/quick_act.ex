@@ -32,7 +32,7 @@ defmodule OnticWeb.QuickAct do
   alias Ontic.Fleet.Remote
   alias Ontic.Holds.Hold
   alias OnticWeb.Components.ThreadTrustComponents
-  alias OnticWeb.ObjectComponents
+  alias OnticWeb.{ObjectComponents, SnoozeMenu}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.{Home, Thread}
   alias OnticWeb.ThreadMove
@@ -62,6 +62,14 @@ defmodule OnticWeb.QuickAct do
   @doc "Reads what waits again, on a page whose dialog is open."
   @spec refresh() :: :ok
   def refresh, do: send_update(__MODULE__, id: @id, refresh: true)
+
+  @doc """
+  Takes the items that `OnticWeb.SnoozeMenu` snoozed, by their tokens, out of an open
+  dialog, or puts them back. The toast of the snooze says it, so the dialog says nothing.
+  """
+  @spec snoozed([String.t()], boolean()) :: :ok
+  def snoozed(tokens, away?),
+    do: send_update(__MODULE__, [{:id, @id}, {if(away?, do: :away, else: :back), tokens}])
 
   ## The count
 
@@ -233,6 +241,11 @@ defmodule OnticWeb.QuickAct do
     JS.push("open", target: "##{id()}", value: %{rows: [token(row)], from: "composer-input"})
   end
 
+  @doc "Opens the dialog on the snoozed row `id`, for the button with the DOM id `from`."
+  @spec open_snoozed(String.t(), String.t()) :: JS.t()
+  def open_snoozed(id, from),
+    do: JS.push("open", target: "##{id()}", value: %{rows: ["snoozed:" <> id], from: from})
+
   @doc "What names a row to the dialog, from the row the lists draw."
   @spec token(map()) :: String.t()
   def token(%{page: :home}), do: "home"
@@ -261,6 +274,15 @@ defmodule OnticWeb.QuickAct do
 
     {:ok, socket}
   end
+
+  def update(%{away: _tokens}, %{assigns: %{rows: nil}} = socket), do: {:ok, socket}
+  def update(%{back: _tokens}, %{assigns: %{rows: nil}} = socket), do: {:ok, socket}
+
+  def update(%{away: tokens}, socket),
+    do: {:ok, socket |> update(:done, &(tokens ++ &1)) |> reload()}
+
+  def update(%{back: tokens}, socket),
+    do: {:ok, socket |> update(:done, &(&1 -- tokens)) |> reload()}
 
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
 
@@ -378,7 +400,8 @@ defmodule OnticWeb.QuickAct do
   defp actions(:routine_proposal), do: ~w(approve_hold deny_hold)
   defp actions(:question), do: ~w(answer_question dismiss_question)
   defp actions(:ask), do: ~w(allow_once allow_session raise_limit deny)
-  defp actions(:tool), do: ~w(approve deny)
+  defp actions(:cross_domain), do: ~w(allow_once allow_session deny)
+  defp actions(kind) when kind in [:tool, :field_change], do: ~w(approve deny)
   defp actions(_kind), do: []
 
   # A Scribe proposal reads its source again first, so no approval holds the page.
@@ -641,7 +664,7 @@ defmodule OnticWeb.QuickAct do
 
   defp reload(%{assigns: %{rows: rows, items: had, at: at, done: done}} = socket) do
     {items, more} = load(rows)
-    items = Enum.reject(items, &(&1.id in done))
+    items = Enum.reject(items, &(&1.id in done or snooze_token(&1) in done))
     left = MapSet.new(items, & &1.id)
     {before, from} = Enum.split_while(had, &(&1.id != at))
     next = Enum.find(from ++ before, List.first(items), &(&1.id in left))
@@ -693,6 +716,28 @@ defmodule OnticWeb.QuickAct do
   defp load(["item:" <> id]) do
     {items, _more} = load(["home"])
     {Enum.filter(items, &(&1.id == id)), 0}
+  end
+
+  # One that is snoozed, from Home's list of them, to read it or to answer it early.
+  defp load(["snoozed:" <> id]) do
+    state = Attention.state()
+
+    items =
+      case Enum.find(state.snoozed ++ state.rows, &(&1.id == id)) do
+        %Row{source: :peer, data: data} = row ->
+          [peer_item(row, data.thread[:path] || Remote.thread_path(data.instance))]
+
+        %Row{data: %{hold: %Hold{ref: ref, kind: kind}}} ->
+          :all
+          |> Presence.pending_holds(Hold.waiting(), [kind])
+          |> Enum.filter(fn {_key, hold} -> hold.ref == ref end)
+          |> hold_items()
+
+        _gone ->
+          []
+      end
+
+    {items, 0}
   end
 
   defp load(tokens) do
@@ -839,7 +884,8 @@ defmodule OnticWeb.QuickAct do
         previous: place > 0 && Enum.at(items, place - 1).id,
         next: place + 1 < length(items) && Enum.at(items, place + 1).id,
         path: if(not here?(item, assigns.nav_active), do: item.path),
-        home?: rows == ["home"]
+        home?: rows == ["home"],
+        tokens: items |> Enum.map(&snooze_token/1) |> Enum.reject(&is_nil/1)
       )
 
     ~H"""
@@ -930,6 +976,14 @@ defmodule OnticWeb.QuickAct do
             events_to={@myself}
           />
           <.move_card :if={@item[:move]} entry={@item.move} events_to={@myself} />
+          <SnoozeMenu.snooze_button
+            :if={length(@tokens) > 1}
+            id={@id <> "-snooze-all"}
+            tokens={@tokens}
+            class="justify-self-end"
+          >
+            <.icon name="hero-bell-snooze-mini" class="size-4" /> Snooze all
+          </SnoozeMenu.snooze_button>
           <.more :if={@pinned?} id={@id} more={@more} />
         </div>
         <footer
@@ -1020,6 +1074,10 @@ defmodule OnticWeb.QuickAct do
     </.button>
     """
   end
+
+  defp snooze_token(%{entry: %{hold: hold}}), do: SnoozeMenu.token(hold)
+  defp snooze_token(%{row: row}), do: SnoozeMenu.token(row)
+  defp snooze_token(_none), do: nil
 
   defp decision?(%{entry: %{hold: %{kind: kind}}}), do: kind == :decision_ask
   defp decision?(%{home: _row}), do: false

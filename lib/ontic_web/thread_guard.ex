@@ -251,7 +251,7 @@ defmodule OnticWeb.ThreadGuard do
 
   defp own_holds(%{agent: agent_id, project: project_id}) do
     from h in Hold,
-      where: ^Hold.waiting(),
+      where: ^Hold.asking(),
       where: ^any_of([owned(:agent_id, agent_id), owned(:project_id, project_id)])
   end
 
@@ -1092,7 +1092,8 @@ defmodule OnticWeb.ThreadGuard do
   defp worker_open_holds(session_ids) do
     Repo.all(
       from h in Hold,
-        where: h.session_id in ^session_ids and h.status == :pending and h.kind in [:ask, :tool],
+        where: ^Hold.asking(),
+        where: h.session_id in ^session_ids and h.kind in [:ask, :tool],
         order_by: [asc: h.inserted_at]
     )
     |> Enum.group_by(& &1.session_id)
@@ -1198,7 +1199,7 @@ defmodule OnticWeb.ThreadGuard do
         ids ->
           Repo.all(
             from h in Hold,
-              where: ^Hold.waiting(),
+              where: ^Hold.asking(),
               where: h.session_id in ^ids,
               order_by: [asc: h.inserted_at]
           )
@@ -1580,32 +1581,32 @@ defmodule OnticWeb.ThreadGuard do
       cond do
         is_binary(agent_id) and is_binary(project_id) and sids != [] ->
           from h in Hold,
-            where: ^Hold.waiting(),
+            where: ^Hold.asking(),
             where:
               h.agent_id == ^agent_id or h.project_id == ^project_id or h.session_id in ^sids,
             order_by: [asc: h.inserted_at]
 
         is_binary(agent_id) and is_binary(project_id) ->
           from h in Hold,
-            where: ^Hold.waiting(),
+            where: ^Hold.asking(),
             where: h.agent_id == ^agent_id or h.project_id == ^project_id,
             order_by: [asc: h.inserted_at]
 
         is_binary(agent_id) and sids != [] ->
           from h in Hold,
-            where: ^Hold.waiting(),
+            where: ^Hold.asking(),
             where: h.agent_id == ^agent_id or h.session_id in ^sids,
             order_by: [asc: h.inserted_at]
 
         is_binary(agent_id) ->
           from h in Hold,
-            where: ^Hold.waiting(),
+            where: ^Hold.asking(),
             where: h.agent_id == ^agent_id,
             order_by: [asc: h.inserted_at]
 
         sids != [] ->
           from h in Hold,
-            where: ^Hold.waiting(),
+            where: ^Hold.asking(),
             where: h.session_id in ^sids,
             order_by: [asc: h.inserted_at]
 

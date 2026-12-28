@@ -1041,6 +1041,12 @@ defmodule OnticWeb.Live.Shell do
     {:halt, clear_flash(socket, :info)}
   end
 
+  # Undo of a snoozed question, or of Snooze all (ontic.web.shell.req.snooze_waiting).
+  defp handle_event("shell_unsnooze", %{"tokens" => tokens}, socket) when is_binary(tokens) do
+    OnticWeb.SnoozeMenu.undo(tokens)
+    {:halt, clear_flash(socket, :info)}
+  end
+
   # Undo of Mark replies read. What stands on another machine goes over the link.
   defp handle_event("shell_replies_unread", %{"rows" => rows}, socket) do
     page = self()
@@ -1202,6 +1208,11 @@ defmodule OnticWeb.Live.Shell do
   @spec replies_undo_flash(String.t(), [map()]) :: map()
   def replies_undo_flash(text, rows),
     do: %{text: text, undo: "shell_replies_unread", undo_value: %{rows: Jason.encode!(rows)}}
+
+  @doc "The toast of snoozed questions. `tokens` name them to `OnticWeb.SnoozeMenu`."
+  @spec unsnooze_flash(String.t(), String.t()) :: map()
+  def unsnooze_flash(text, tokens),
+    do: %{text: text, undo: "shell_unsnooze", undo_value: %{tokens: tokens}}
 
   defp undo_problem({:error, {:refused, words}}, _instance), do: words
 

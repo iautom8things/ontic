@@ -44,7 +44,7 @@ defmodule OnticWeb.ObjectComponents do
     TicketComponents
   }
 
-  alias OnticWeb.UpdateComponents
+  alias OnticWeb.{SnoozeMenu, UpdateComponents}
 
   # An impact longer than three lines on the phone folds where the choices are pinned.
   @impact_chars 180
@@ -249,6 +249,10 @@ defmodule OnticWeb.ObjectComponents do
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
 
+  attr :snooze, :any,
+    default: true,
+    doc: "what names a peer's hold to the snooze menu, nil for none"
+
   attr :prefix, :string,
     default: "",
     doc: "a prefix for its DOM ids, such as pinned- under the header"
@@ -275,6 +279,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         pending?: hold.status == :pending,
+        asks?: Hold.asking?(hold),
         session?: "allow_session" in offers,
         limit: limit,
         permanent?: "raise_limit" in offers,
@@ -290,20 +295,29 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <section
       id={@id}
-      data-status={@hold.status}
+      data-status={hold_status(@hold)}
+      data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Allow " <> @words}
       class={[
-        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
-        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised data-folded:*:border-b-0 data-folded:*:not-first:hidden",
+        if(@asks?, do: "border-line-strong shadow-raise", else: "border-line")
       ]}
     >
-      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+      <.tray
+        id={@id <> "-tray"}
+        pick={@pick}
+        fold={@fold}
+        toggle={@id <> "-toggle"}
+        card={@id}
+        hold={@hold}
+        snooze={@snooze}
+      >
         Allow {@words}
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
-          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
-          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+          <.lamp :if={@asks?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
+          <.lamp :if={!@asks?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
       <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
@@ -484,6 +498,11 @@ defmodule OnticWeb.ObjectComponents do
   attr :who, :string, required: true
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
+
+  attr :snooze, :any,
+    default: true,
+    doc: "what names a peer's hold to the snooze menu, nil for none"
+
   attr :prefix, :string, default: ""
   attr :link, :string, default: nil, doc: "where they answer it, for a card that only shows it"
   attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
@@ -503,6 +522,7 @@ defmodule OnticWeb.ObjectComponents do
       assign(assigns,
         id: id,
         pending?: hold.status == :pending,
+        asks?: Hold.asking?(hold),
         questions: Enum.with_index(questions),
         words: question_words(hold.status, questions),
         answers: hold.payload["answers"] || %{},
@@ -512,19 +532,28 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <section
       id={@id}
-      data-status={@hold.status}
+      data-status={hold_status(@hold)}
+      data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={if(!@link, do: @words)}
       class={[
-        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
-        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised data-folded:*:border-b-0 data-folded:*:not-first:hidden",
+        if(@asks?, do: "border-line-strong shadow-raise", else: "border-line")
       ]}
     >
-      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+      <.tray
+        id={@id <> "-tray"}
+        pick={@pick}
+        fold={@fold}
+        toggle={@id <> "-toggle"}
+        card={@id}
+        hold={@hold}
+        snooze={@snooze}
+      >
         {@words}
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
-          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
+          <.lamp :if={@asks?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
           <.lamp :if={!@pending?} kind={question_lamp(@hold)}>{question_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
@@ -885,26 +914,35 @@ defmodule OnticWeb.ObjectComponents do
   end
 
   # A check only for a call that went ahead.
+  # What a card says of its hold: the status, or that the owner put it away.
+  defp hold_status(hold), do: if(Hold.snoozed?(hold), do: "snoozed", else: hold.status)
+
   defp settled_lamp(%Hold{status: :approved}), do: "done"
   defp settled_lamp(_hold), do: "quiet"
 
-  defp settled_word(%Hold{kind: kind, status: :approved}) when kind in [:ask, :cross_domain],
+  defp settled_word(hold) do
+    if Hold.snoozed?(hold),
+      do: "Snoozed until " <> Stamp.stamp(hold.snoozed_until, DateTime.utc_now()),
+      else: decided_word(hold)
+  end
+
+  defp decided_word(%Hold{kind: kind, status: :approved}) when kind in [:ask, :cross_domain],
     do: "Allowed"
 
-  defp settled_word(%Hold{kind: :decision_ask, status: :approved}), do: "Decided"
+  defp decided_word(%Hold{kind: :decision_ask, status: :approved}), do: "Decided"
 
-  defp settled_word(%Hold{kind: kind, status: :denied})
+  defp decided_word(%Hold{kind: kind, status: :denied})
        when kind in [:decision_ask, :routine_proposal],
        do: "Dismissed"
 
-  defp settled_word(%Hold{kind: kind, status: :withdrawn})
+  defp decided_word(%Hold{kind: kind, status: :withdrawn})
        when kind in [:draft, :decision_ask, :routine_proposal],
        do: "Withdrawn"
 
-  defp settled_word(%Hold{status: :approved}), do: "Approved"
-  defp settled_word(%Hold{status: :denied}), do: "Denied"
-  defp settled_word(%Hold{status: :withdrawn}), do: "Turn ended"
-  defp settled_word(%Hold{status: status}), do: status |> to_string() |> String.capitalize()
+  defp decided_word(%Hold{status: :approved}), do: "Approved"
+  defp decided_word(%Hold{status: :denied}), do: "Denied"
+  defp decided_word(%Hold{status: :withdrawn}), do: "Turn ended"
+  defp decided_word(%Hold{status: status}), do: status |> to_string() |> String.capitalize()
 
   @doc "The receipt of a settled hold: what was decided and when, and nothing to press."
   attr :id, :string, required: true
@@ -1064,6 +1102,11 @@ defmodule OnticWeb.ObjectComponents do
   attr :hold, Hold, required: true
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
+
+  attr :snooze, :any,
+    default: true,
+    doc: "what names a peer's hold to the snooze menu, nil for none"
+
   attr :prefix, :string, default: ""
   attr :down, :boolean, default: false, doc: "its source is out of reach, so its buttons are off"
 
@@ -1085,6 +1128,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         pending?: hold.status == :pending,
+        asks?: Hold.asking?(hold),
         session?: assigns.session? && payload["crosses_project"] != true,
         id: assigns.prefix <> "cross-" <> hold.ref,
         sender: payload["sender"] || "An agent",
@@ -1097,21 +1141,30 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <section
       id={@id}
-      data-status={@hold.status}
+      data-status={hold_status(@hold)}
+      data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Allow message to " <> @target}
       class={[
-        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
-        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised data-folded:*:border-b-0 data-folded:*:not-first:hidden",
+        if(@asks?, do: "border-line-strong shadow-raise", else: "border-line")
       ]}
     >
-      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+      <.tray
+        id={@id <> "-tray"}
+        pick={@pick}
+        fold={@fold}
+        toggle={@id <> "-toggle"}
+        card={@id}
+        hold={@hold}
+        snooze={@snooze}
+      >
         <span class="wrap-anywhere">{Holds.cross_domain_question(@hold)}</span>
         <.ref_after ref={@hold.ref} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
-          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
-          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+          <.lamp :if={@asks?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
+          <.lamp :if={!@asks?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
       <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
@@ -1249,7 +1302,7 @@ defmodule OnticWeb.ObjectComponents do
       data-status={@entry.status}
       data-pill={@pending? && "Move this thread into " <> @name}
       class={[
-        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised data-folded:*:border-b-0 data-folded:*:not-first:hidden",
         if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
       ]}
     >
@@ -1410,6 +1463,11 @@ defmodule OnticWeb.ObjectComponents do
   attr :who, :string, required: true
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
+
+  attr :snooze, :any,
+    default: true,
+    doc: "what names a peer's hold to the snooze menu, nil for none"
+
   attr :prefix, :string, default: ""
   attr :down, :boolean, default: false, doc: "its source is out of reach, so its buttons are off"
 
@@ -1427,6 +1485,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         pending?: assigns.hold.status == :pending,
+        asks?: Hold.asking?(assigns.hold),
         id: assigns.prefix <> "hold-" <> assigns.hold.ref,
         change?: assigns.hold.kind == :field_change,
         what: held_what(assigns.hold)
@@ -1435,20 +1494,29 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <section
       id={@id}
-      data-status={@hold.status}
+      data-status={hold_status(@hold)}
+      data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={hold_pill(@hold, @what)}
       class={[
-        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
-        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised data-folded:*:border-b-0 data-folded:*:not-first:hidden",
+        if(@asks?, do: "border-line-strong shadow-raise", else: "border-line")
       ]}
     >
-      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+      <.tray
+        id={@id <> "-tray"}
+        pick={@pick}
+        fold={@fold}
+        toggle={@id <> "-toggle"}
+        card={@id}
+        hold={@hold}
+        snooze={@snooze}
+      >
         Hold: <span class="wrap-anywhere">{@what}</span> <.ref_after ref={@hold.ref} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
-          <.lamp :if={@pending?} kind="turn">Your call</.lamp>
-          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+          <.lamp :if={@asks?} kind="turn">Your call</.lamp>
+          <.lamp :if={!@asks?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
       <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
@@ -1534,6 +1602,10 @@ defmodule OnticWeb.ObjectComponents do
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
+  attr :snooze, :any,
+    default: true,
+    doc: "what names a peer's hold to the snooze menu, nil for none"
+
   def decision_ask_object(assigns) do
     %{hold: hold} = assigns
     payload = hold.payload || %{}
@@ -1549,6 +1621,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         pending?: hold.status == :pending,
+        asks?: Hold.asking?(hold),
         id: assigns.prefix <> "decision-ask-" <> hold.ref,
         topic: topic,
         question: non_empty_text(payload["question"] || payload[:question]),
@@ -1561,20 +1634,29 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <section
       id={@id}
-      data-status={@hold.status}
+      data-status={hold_status(@hold)}
+      data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Decide " <> @topic}
       class={[
-        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
-        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised data-folded:*:border-b-0 data-folded:*:not-first:hidden",
+        if(@asks?, do: "border-line-strong shadow-raise", else: "border-line")
       ]}
     >
-      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+      <.tray
+        id={@id <> "-tray"}
+        pick={@pick}
+        fold={@fold}
+        toggle={@id <> "-toggle"}
+        card={@id}
+        hold={@hold}
+        snooze={@snooze}
+      >
         <span class="wrap-anywhere">{@topic}</span> <.ref_after ref={@hold.ref} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
-          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Decision</.lamp>
-          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+          <.lamp :if={@asks?} kind="turn" id={@id <> "-lamp"}>Decision</.lamp>
+          <.lamp :if={!@asks?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
       <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
@@ -1787,6 +1869,10 @@ defmodule OnticWeb.ObjectComponents do
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
+  attr :snooze, :any,
+    default: true,
+    doc: "what names a peer's hold to the snooze menu, nil for none"
+
   def routine_proposal_object(assigns) do
     %{hold: hold} = assigns
     payload = hold.payload || %{}
@@ -1808,6 +1894,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         pending?: hold.status == :pending,
+        asks?: Hold.asking?(hold),
         command?: payload["runs"] == "command",
         id: assigns.prefix <> "routine-proposal-" <> hold.ref,
         name: name,
@@ -1820,20 +1907,29 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <section
       id={@id}
-      data-status={@hold.status}
+      data-status={hold_status(@hold)}
+      data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Approve " <> @name}
       class={[
-        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised",
-        if(@pending?, do: "border-line-strong shadow-raise", else: "border-line")
+        "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised data-folded:*:border-b-0 data-folded:*:not-first:hidden",
+        if(@asks?, do: "border-line-strong shadow-raise", else: "border-line")
       ]}
     >
-      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+      <.tray
+        id={@id <> "-tray"}
+        pick={@pick}
+        fold={@fold}
+        toggle={@id <> "-toggle"}
+        card={@id}
+        hold={@hold}
+        snooze={@snooze}
+      >
         <span class="wrap-anywhere">{@name}</span> <.ref_after ref={@hold.ref} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
-          <.lamp :if={@pending?} kind="turn" id={@id <> "-lamp"}>Routine</.lamp>
-          <.lamp :if={!@pending?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
+          <.lamp :if={@asks?} kind="turn" id={@id <> "-lamp"}>Routine</.lamp>
+          <.lamp :if={!@asks?} kind={settled_lamp(@hold)}>{settled_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
       <div :if={@pending? && @command?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
@@ -2231,6 +2327,11 @@ defmodule OnticWeb.ObjectComponents do
   attr :who, :string, required: true
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil, doc: "on Home, the index row its title folds it back into"
+
+  attr :snooze, :any,
+    default: true,
+    doc: "what names a peer's hold to the snooze menu, nil for none"
+
   attr :name, :string, default: nil, doc: "the short name typed so far"
   attr :disabled, :boolean, default: false
 
@@ -2264,20 +2365,29 @@ defmodule OnticWeb.ObjectComponents do
       tabindex="-1"
       data-kind="signoff"
       aria-busy={@preparing}
-      data-status={@hold.status}
+      data-status={hold_status(@hold)}
+      data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Review the " <> draft_pill(@hold, :lower)}
       class={[
         frame_class(),
-        if(@view.pending?, do: "border-line-strong shadow-raise", else: "border-line")
+        if(Hold.asking?(@hold), do: "border-line-strong shadow-raise", else: "border-line")
       ]}
     >
-      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold} toggle={@id <> "-toggle"}>
+      <.tray
+        id={@id <> "-tray"}
+        pick={@pick}
+        fold={@fold}
+        toggle={@id <> "-toggle"}
+        card={@id}
+        hold={@view.hold}
+        snooze={@snooze}
+      >
         Sign off: {draft_pill(@hold)} <.ref_after ref={@hold.ref} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
-          <.lamp :if={@view.pending?} kind="turn">Your call</.lamp>
-          <.lamp :if={!@view.pending?} kind={settled_lamp(@hold)}>{draft_word(@hold)}</.lamp>
+          <.lamp :if={Hold.asking?(@hold)} kind="turn">Your call</.lamp>
+          <.lamp :if={!Hold.asking?(@hold)} kind={settled_lamp(@hold)}>{draft_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
       <div class="grid grid-cols-1 gap-3 px-4 py-3.5">
@@ -2843,6 +2953,7 @@ defmodule OnticWeb.ObjectComponents do
       instance={here(@row.data.hold)}
       thread={@row.data[:asked_in]}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -2859,6 +2970,7 @@ defmodule OnticWeb.ObjectComponents do
       instance={here(@row.data.hold)}
       thread={@row.data[:asked_in]}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -2874,6 +2986,7 @@ defmodule OnticWeb.ObjectComponents do
       instance={here(@row.data.hold)}
       thread={@row.data[:asked_in]}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -2890,6 +3003,7 @@ defmodule OnticWeb.ObjectComponents do
       instance={here(@row.data.hold)}
       thread={@row.data[:asked_in]}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -2903,6 +3017,7 @@ defmodule OnticWeb.ObjectComponents do
       prefix="object-"
       link={question_link(@row)}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -3579,6 +3694,7 @@ defmodule OnticWeb.ObjectComponents do
       <:lamp>
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.lamp kind="turn">Decision</.lamp>
+        <.card_tools id={@id} hold={@data.hold} />
       </:lamp>
       <:body>
         <p :if={@data[:question]} class="text-body-sm text-ink wrap-anywhere">{@data.question}</p>
@@ -3625,6 +3741,7 @@ defmodule OnticWeb.ObjectComponents do
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.peer_place id={@id} instance={here(@data.hold)} thread={@data[:asked_in]} />
         <.lamp kind="turn">Routine</.lamp>
+        <.card_tools id={@id} hold={@data.hold} />
       </:lamp>
       <:body>
         <.command_approval
@@ -3661,6 +3778,7 @@ defmodule OnticWeb.ObjectComponents do
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.peer_place id={@id} instance={here(@data.hold)} thread={@data[:asked_in]} />
         <.lamp kind="turn">Routine</.lamp>
+        <.card_tools id={@id} hold={@data.hold} />
       </:lamp>
       <:body>
         <p class="text-meta text-ink-2">
@@ -4689,6 +4807,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -4710,6 +4829,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -4732,6 +4852,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -4753,6 +4874,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -4775,6 +4897,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -4796,6 +4919,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -4818,6 +4942,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
+      snooze={SnoozeMenu.token(@row)}
     />
     """
   end
@@ -5181,6 +5306,9 @@ defmodule OnticWeb.ObjectComponents do
   attr :pick, :map, default: nil
   attr :fold, :string, default: nil, doc: "the index row the title folds the object back into"
   attr :toggle, :string, default: nil, doc: "the fold toggle's id"
+  attr :card, :string, default: nil, doc: "the id of the card it heads"
+  attr :hold, Hold, default: nil
+  attr :snooze, :any, default: nil, doc: "true, or what names a peer's hold to the snooze menu"
   slot :inner_block, required: true
   slot :lamp
 
@@ -5210,7 +5338,8 @@ defmodule OnticWeb.ObjectComponents do
         <b
           :if={!@fold}
           id={@id}
-          class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold desk:grow desk:basis-60"
+          data-fold-title={@hold && folds?(@card)}
+          class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold data-fold-title:cursor-pointer desk:grow desk:basis-60"
         >
           {render_slot(@inner_block)}
         </b>
@@ -5218,9 +5347,118 @@ defmodule OnticWeb.ObjectComponents do
           {render_slot(@lamp)}
         </span>
       </div>
+      <.card_tools :if={@hold} id={@card} hold={@hold} snooze={@snooze} folds={!@fold} />
     </header>
     """
   end
+
+  # What ends a card's head: Snooze, and in a thread the chevron that folds the card
+  # to its head (ontic.web.shell.req.snooze_waiting). A folded card still waits.
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+  attr :snooze, :any, default: true
+  attr :folds, :boolean, default: false
+
+  defp card_tools(assigns) do
+    %{id: id, hold: hold, snooze: snooze} = assigns
+    token = if snooze == true, do: SnoozeMenu.token(hold), else: snooze
+
+    assigns =
+      assign(assigns,
+        snoozed?: Hold.snoozed?(hold),
+        token: token,
+        folds: assigns.folds and folds?(id)
+      )
+
+    ~H"""
+    <span
+      :if={Hold.current(@hold).status == :pending}
+      class="-my-1 -mr-2 flex shrink-0 items-center gap-1"
+    >
+      <SnoozeMenu.bring_back
+        :if={@snoozed? and @token != nil}
+        id={@id <> "-back"}
+        names={@token}
+        name={@hold.ref}
+        size="xs"
+      />
+      <SnoozeMenu.snooze_button
+        :if={!@snoozed? and @token != nil}
+        id={@id <> "-snooze"}
+        tokens={[@token]}
+      />
+      <.icon_button
+        :if={@folds}
+        id={@id <> "-fold"}
+        icon="hero-chevron-up-mini"
+        label="Fold"
+        size="sm"
+        phx-hook=".CardFold"
+        data-snoozed={@snoozed?}
+        aria-controls={@id}
+        class={["aria-[expanded=false]:rotate-180", @snoozed? && "max-desk:hidden"]}
+      />
+    </span>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".CardFold">
+      // The folded cards, by id, on this device. A snoozed card starts folded, and
+      // opening it to read it is not kept.
+      const KEY = "ontic:cards-folded"
+      const KEPT = 200
+      const read = () => {
+        try { return JSON.parse(localStorage.getItem(KEY)) || [] } catch (_e) { return [] }
+      }
+
+      export default {
+        mounted() {
+          this.tap = event => {
+            if (event.target.closest("button") !== this.el && !event.target.closest("[data-fold-title]")) return
+            const folded = !this.card.hasAttribute("data-folded")
+            if (!this.snoozed) {
+              const others = read().filter(id => id !== this.card.id)
+              const kept = folded ? [...others, this.card.id].slice(-KEPT) : others
+              try { localStorage.setItem(KEY, JSON.stringify(kept)) } catch (_e) {}
+            }
+            this.fold(folded)
+          }
+          this.bind()
+          this.start()
+        },
+        updated() {
+          this.bind()
+          if (this.snoozed !== this.el.hasAttribute("data-snoozed")) this.start()
+        },
+        // An answer takes the button away, and what was decided stays in sight.
+        destroyed() {
+          this.head.removeEventListener("click", this.tap)
+          if (this.card?.isConnected) this.js().removeAttribute(this.card, "data-folded")
+        },
+        // A patch can put the button into a new head.
+        bind() {
+          this.card = document.getElementById(this.el.getAttribute("aria-controls"))
+          const head = this.el.closest("header")
+          if (head === this.head) return
+          this.head?.removeEventListener("click", this.tap)
+          this.head = head
+          head.addEventListener("click", this.tap)
+        },
+        start() {
+          this.snoozed = this.el.hasAttribute("data-snoozed")
+          this.fold(this.snoozed || read().includes(this.card.id))
+        },
+        // Set through LiveView, so a patch of the card keeps it.
+        fold(folded) {
+          if (folded) this.js().setAttribute(this.card, "data-folded", "")
+          else this.js().removeAttribute(this.card, "data-folded")
+          this.js().setAttribute(this.el, "aria-expanded", String(!folded))
+          this.js().setAttribute(this.el, "aria-label", folded ? "Unfold" : "Fold")
+        },
+      }
+    </script>
+    """
+  end
+
+  # The dialog and the card a link points at stay open.
+  defp folds?(id), do: not String.starts_with?(id, ["act-", "pinned-"])
 
   defp tray_stack_class,
     do:

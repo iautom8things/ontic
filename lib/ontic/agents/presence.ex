@@ -172,10 +172,20 @@ defmodule Ontic.Agents.Presence do
 
   def of(session, _waiting) do
     case by_turn(session) do
+      :waiting -> if all_snoozed?(Map.get(session, :id)), do: :working, else: :waiting
       :idle -> if own_work?(Map.get(session, :id)), do: :working, else: :idle
       presence -> presence
     end
   end
+
+  @doc "Whether session `id` waits on nothing but what the owner snoozed, so it reads as at work."
+  @spec all_snoozed?(String.t() | nil) :: boolean()
+  def all_snoozed?(id) when is_binary(id) do
+    open = Repo.all(from h in Hold, where: h.session_id == ^id, where: ^Hold.waiting())
+    open != [] and Enum.all?(open, &Hold.snoozed?/1)
+  end
+
+  def all_snoozed?(_none), do: false
 
   @doc "A session's presence from its turns alone, without what its program runs by itself."
   @spec by_turn(map()) :: t()
@@ -1349,20 +1359,28 @@ defmodule Ontic.Agents.Presence do
   def waiting(key), do: Map.get(held(), key, 0)
 
   @doc """
+  Whether something of the thread `key` is still open, also what the owner snoozed: for
+  whatever ends or settles a thread, where `waiting/1` is what the owner sees.
+  """
+  @spec open?(key()) :: boolean()
+  def open?(key), do: waiting(key) > 0 or pending_holds([key], Hold.waiting()) != []
+
+  @doc """
   The pending holds the counts of `threads/1` are made of, each under its
   thread's key, oldest first: the ones of `keys`, or every thread's with
-  `:all`.
+  `:all`. With `Ontic.Holds.Hold.waiting/0` the snoozed ones too.
   """
-  @spec pending_holds([key()] | :all) :: [{key(), Hold.t()}]
-  def pending_holds(keys) do
+  @spec pending_holds([key()] | :all, Ecto.Query.dynamic_expr(), [atom()]) ::
+          [{key(), Hold.t()}]
+  def pending_holds(keys, which \\ Hold.asking(), kinds \\ @hold_kinds) do
     Repo.all(
       from h in Hold,
         left_join: s in Session,
         on: s.id == h.session_id,
         left_join: p in Session,
         on: p.id == coalesce(s.root_session_id, s.parent_session_id) and s.kind == :helper,
-        where: ^Hold.waiting(),
-        where: h.kind in ^@hold_kinds,
+        where: ^which,
+        where: h.kind in ^kinds,
         order_by: [asc: h.inserted_at],
         select:
           {h,
@@ -1486,7 +1504,7 @@ defmodule Ontic.Agents.Presence do
         on: s.id == h.session_id,
         left_join: p in Session,
         on: p.id == coalesce(s.root_session_id, s.parent_session_id) and s.kind == :helper,
-        where: ^Hold.waiting(),
+        where: ^Hold.asking(),
         where: h.kind in ^@hold_kinds,
         windows: [
           thread: [partition_by: ^thread],

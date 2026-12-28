@@ -4058,7 +4058,7 @@ defmodule OnticWeb.ThreadLive do
     Map.new(
       Repo.all(
         from h in Hold,
-          where: ^Hold.waiting(),
+          where: ^Hold.asking(),
           where:
             h.session_id in ^ids and
               h.kind in ^Presence.hold_kinds(),
@@ -10670,7 +10670,9 @@ defmodule OnticWeb.ThreadLive do
           %{status: :running}
 
         assigns.status not in [nil, :ended] ->
-          %{status: assigns.status, kind: assigns.thread.kind}
+          # Only a turn that waits reads its holds, to see whether they are snoozed.
+          id = if assigns.status == :waiting, do: assigns.session_id
+          %{id: id, status: assigns.status, kind: assigns.thread.kind}
 
         assigns.ended ->
           %{status: :ended, end_reason: assigns.ended.reason, ended_at: assigns.ended.at}
@@ -11387,7 +11389,7 @@ defmodule OnticWeb.ThreadLive do
                   }
                   reopen={expanded && evidence_path(@path, @call_query, @progress.run.id)}
                   expanded={expanded}
-                  waiting={@status == :waiting or live.waiting?}
+                  waiting={@presence == :waiting and (@status == :waiting or live.waiting?)}
                   since={@turn_at}
                 />
               <% end %>

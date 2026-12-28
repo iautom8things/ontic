@@ -26,7 +26,8 @@ defmodule Ontic.Holds.Hold do
       :decided_via,
       :result,
       :class,
-      :used_at
+      :used_at,
+      :snoozed_until
     ],
     topics: [:project, "attention"]
 
@@ -82,6 +83,7 @@ defmodule Ontic.Holds.Hold do
       ]
 
     field :used_at, :utc_datetime_usec
+    field :snoozed_until, :utc_datetime_usec
     timestamps()
   end
 
@@ -104,6 +106,31 @@ defmodule Ontic.Holds.Hold do
         (h.kind == :draft and h.backend != "mcpd" and h.status == :withdrawn and is_nil(h.result))
     )
   end
+
+  @doc """
+  Those of `waiting/0` that ask for the owner at `now`: the ones they did not
+  snooze, and the ones whose snooze is over. Every list and every count of what
+  waits on the owner reads this.
+  """
+  @spec asking(DateTime.t()) :: Ecto.Query.dynamic_expr()
+  def asking(now \\ DateTime.utc_now()) do
+    import Ecto.Query
+    dynamic([h], ^waiting() and (is_nil(h.snoozed_until) or h.snoozed_until <= ^now))
+  end
+
+  @doc "Whether the hold is open and the owner snoozed it past `now`."
+  @spec snoozed?(t(), DateTime.t()) :: boolean()
+  def snoozed?(hold, now \\ DateTime.utc_now())
+
+  def snoozed?(%__MODULE__{snoozed_until: %DateTime{} = until} = hold, now),
+    do: current(hold).status == :pending and DateTime.compare(until, now) == :gt
+
+  def snoozed?(%__MODULE__{}, _now), do: false
+
+  @doc "Whether the hold is open and asks for the owner at `now`."
+  @spec asking?(t(), DateTime.t()) :: boolean()
+  def asking?(%__MODULE__{} = hold, now \\ DateTime.utc_now()),
+    do: current(hold).status == :pending and not snoozed?(hold, now)
 
   @doc "The ref of hold number `n`, as the owner and agents read it: h-<n>."
   @spec ref(pos_integer()) :: String.t()

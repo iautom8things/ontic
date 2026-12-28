@@ -894,16 +894,17 @@ defmodule Ontic.Threads do
          (thread.snoozed_until != nil and DateTime.compare(thread.snoozed_until, now) == :gt))
   end
 
-  @snoozes ~w(hour tomorrow monday)
+  @snoozes ~w(half_hour hour tomorrow monday)
 
   @doc """
-  When a snooze pick ends, from `now`: "hour" one hour on, "tomorrow" 9 AM
+  When a snooze pick ends, from `now`: "half_hour" 30 minutes on, "hour" one hour on, "tomorrow" 9 AM
   tomorrow and "monday" 9 AM next Monday, both in this machine's zone
   (`Ontic.Ops.LocalZone`), or a custom local time as a datetime-local
   input sends it ("2026-12-11T14:30"). Anything else answers `:error`.
   """
   @spec snooze_until(String.t(), DateTime.t()) :: {:ok, DateTime.t()} | :error
   def snooze_until(pick, now \\ DateTime.utc_now())
+  def snooze_until("half_hour", now), do: {:ok, DateTime.add(now, 30, :minute)}
   def snooze_until("hour", now), do: {:ok, DateTime.add(now, 1, :hour)}
   def snooze_until("tomorrow", now), do: {:ok, at_nine(Date.add(local_date(now), 1))}
 

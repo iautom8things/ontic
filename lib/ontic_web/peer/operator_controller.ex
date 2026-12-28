@@ -1404,11 +1404,28 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  defp decide(peer, kind, id, %{"decision" => decision} = params)
+       when decision in ~w(snooze unsnooze) do
+    actor = {:owner, "peer:" <> peer}
+
+    with %Row{} = row <- open_row(id) || settled(id),
+         true <- to_string(row.kind) == kind || {:error, :wrong_kind},
+         %{hold: %Hold{ref: ref}} <- row.data do
+      if decision == "snooze",
+        do: actor |> Holds.snooze([ref], until(params["until"])) |> outcome(),
+        else: actor |> Holds.unsnooze([ref]) |> outcome()
+    else
+      {:already, _status} -> {200, %{outcome: "already"}}
+      %{} -> outcome({:error, :wrong_decision})
+      error -> outcome(error)
+    end
+  end
+
   defp decide(peer, kind, id, params) do
     actor = {:owner, "peer:" <> peer}
     decision = params["decision"]
 
-    with %Row{} = row <- Attention.row(Attention.state(fleet: false), id) || settled(id),
+    with %Row{} = row <- open_row(id) || settled(id),
          true <- to_string(row.kind) == kind || {:error, :wrong_kind},
          true <- decision in Remote.decisions(row.kind) || {:error, :wrong_decision},
          :ok <- named(row, decision, params),
@@ -1420,6 +1437,20 @@ defmodule OnticWeb.Peer.OperatorController do
     else
       {:already, _status} -> {200, %{outcome: "already"}}
       error -> outcome(error)
+    end
+  end
+
+  # A question that was snoozed after the other machine drew it still takes its answer.
+  defp open_row(id) do
+    state = Attention.state(fleet: false)
+    Attention.row(state, id) || Enum.find(state.snoozed, &(&1.id == id))
+  end
+
+  # A time it cannot read is one that is over.
+  defp until(text) do
+    case is_binary(text) && DateTime.from_iso8601(text) do
+      {:ok, until, _offset} -> until
+      _other -> ~U[1970-01-01 00:00:00Z]
     end
   end
 

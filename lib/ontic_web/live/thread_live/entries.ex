@@ -2220,7 +2220,7 @@ defmodule OnticWeb.ThreadLive.Entries do
     for(
       call <- run.calls,
       hold = holds[{:call, call.call_id}] || holds[{:ref, call[:asked_ref]}],
-      hold.status == :pending and hold.kind in [:question, :decision_ask],
+      Ontic.Holds.Hold.asking?(hold) and hold.kind in [:question, :decision_ask],
       uniq: true,
       do: hold.id
     )
