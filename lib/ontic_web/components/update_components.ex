@@ -32,6 +32,7 @@ defmodule OnticWeb.UpdateComponents do
   attr :status, :map, required: true, doc: "what `Ontic.Updates.Updater` says"
   attr :machine, :string, default: nil, doc: "a linked machine, nil for this one"
   attr :down, :boolean, default: false, doc: "it is out of reach, so its buttons are off"
+  attr :here, :boolean, default: true, doc: "it takes its updates from this machine"
   attr :check, :boolean, default: false, doc: "offers a look for a newer build"
 
   def update_row(assigns) do
@@ -69,13 +70,16 @@ defmodule OnticWeb.UpdateComponents do
         waiting={@status.waiting}
       />
       <p
-        :if={restart?(@status)}
+        :if={@here and restart?(@status)}
         id={@id <> "-restart-note"}
         class="text-meta text-pretty text-graphite"
       >
         A restart now stops the running turns. They go on once Ontic is back.
       </p>
-      <div class="flex flex-wrap items-center gap-2">
+      <p :if={!@here} id={@id <> "-elsewhere"} class="text-meta text-pretty text-graphite">
+        {elsewhere(@name)}
+      </p>
+      <div :if={@here} class="flex flex-wrap items-center gap-2">
         <.act
           :if={approval?(@status)}
           id={@id <> "-approve"}
@@ -259,8 +263,9 @@ defmodule OnticWeb.UpdateComponents do
     end
   end
 
-  defp step_note(%{status: status, down: down}) do
+  defp step_note(%{status: status, down: down} = machine) do
     case {Updater.stage(status), down} do
+      {:ask, _} when not machine.here? -> elsewhere(machine.name)
       {:ask, true} -> "Approve it once it is back."
       {:ask, false} -> if status.asked, do: "The files changed again since you approved."
       {:approved, false} -> "It gets the build now."
@@ -272,6 +277,7 @@ defmodule OnticWeb.UpdateComponents do
   end
 
   defp step_action(%{down: true}), do: nil
+  defp step_action(%{here?: false}), do: nil
 
   defp step_action(%{status: status}) do
     case Updater.stage(status) do
@@ -280,6 +286,9 @@ defmodule OnticWeb.UpdateComponents do
       _none -> nil
     end
   end
+
+  # As `OnticWeb.Peer.Scope` words its refusal.
+  defp elsewhere(name), do: "Approve updates on #{name}."
 
   defp quiet_line(%{agents: 1}), do: "Waiting for 1 agent to pause"
   defp quiet_line(%{agents: 0}), do: "Waiting for a background job"
@@ -455,6 +464,9 @@ defmodule OnticWeb.UpdateComponents do
       {:error, {:refused, @older_refusal}} = refused ->
         _ = Remote.operate_update(machine, :check)
         refused
+
+      {:error, :not_from_here} ->
+        {:error, {:refused, elsewhere(machine)}}
 
       answer ->
         answer

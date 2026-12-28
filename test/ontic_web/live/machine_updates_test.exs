@@ -6,6 +6,7 @@ defmodule OnticWeb.MachineUpdatesTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 1]
 
+  alias Ontic.Fleet.Remote
   alias Ontic.UpdaterStub
   alias Ontic.Updates.Machine
 
@@ -227,6 +228,121 @@ defmodule OnticWeb.MachineUpdatesTest do
     assert has_element?(view, "##{id}-steps-annex", "Waiting for its agents to pause")
     assert has_element?(view, "##{id}-steps-shed", "Offline, not approved")
     assert has_element?(view, "##{id}-approve[disabled]")
+  end
+
+  # A build waits on the linked machine, which lets this one update it or not.
+  defp waits_there(may?) do
+    runs = %{runs: %{version: "0.2.40", commit: "b"}, automatic: "on"}
+
+    %{
+      "updates" =>
+        UpdaterStub.approval() |> Map.merge(runs) |> Jason.encode!() |> Jason.decode!(),
+      "capabilities" => %{"updates" => may?}
+    }
+  end
+
+  @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
+  test "a machine that takes no update from here is left out of the tap", %{conn: conn} do
+    Ontic.FleetStub.use_stub!()
+    test = self()
+
+    Ontic.FleetStub.online!("annex", waits_there(true), fn conn ->
+      send(test, {:asked, conn.request_path})
+      Req.Test.json(conn, waits_there(true)["updates"])
+    end)
+
+    Ontic.FleetStub.peer!("shed", %{status: :online, snapshot: waits_there(false)})
+    {:ok, view, _html} = live(conn, ~p"/")
+    render_async(view)
+    id = "object-" <> Ontic.Attention.Row.dom_id(["update", "annex"])
+    assert has_element?(view, "##{id}-steps-shed", "Approve updates on shed.")
+    view |> element("##{id}-approve") |> render_click()
+    render_async(view)
+    assert_receive {:asked, "/peer/v1/operator/updates"}
+    refute_received {:asked, _}
+    refute has_element?(view, "##{id}-steps", "did not answer")
+  end
+
+  @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
+  test "no button approves what only the other machine can", %{conn: conn} do
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.peer!("shed", %{status: :online, snapshot: waits_there(false)})
+    {:ok, view, _html} = live(conn, ~p"/")
+    render_async(view)
+    id = "object-" <> Ontic.Attention.Row.dom_id(["update", "shed"])
+    assert has_element?(view, "##{id}-steps-shed", "Approve updates on shed.")
+    assert has_element?(view, "##{id}-machines")
+    refute has_element?(view, "##{id}-approve")
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    render_async(view)
+    assert has_element?(view, "#peer-update-shed-elsewhere", "Approve updates on shed.")
+    refute has_element?(view, "#peer-update-shed button")
+  end
+
+  @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
+  test "the refusal of an older Ontic says where to approve", %{conn: conn} do
+    Ontic.FleetStub.use_stub!()
+
+    Ontic.FleetStub.online!("annex", Map.delete(waits_there(nil), "capabilities"), fn conn ->
+      conn
+      |> Plug.Conn.put_status(403)
+      |> Req.Test.json(%{error: "Nothing by that name is shared with your machine."})
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    render_async(view)
+    id = "object-" <> Ontic.Attention.Row.dom_id(["update", "annex"])
+    view |> element("##{id}-approve") |> render_click()
+    render_async(view)
+    assert has_element?(view, "##{id}-steps-annex", "Approve updates on annex.")
+    refute has_element?(view, "##{id}-approve")
+
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    render_async(view)
+    assert has_element?(view, "#peer-update-annex-elsewhere", "Approve updates on annex.")
+    refute has_element?(view, "#peer-update-annex button")
+
+    # It holds through a new snapshot of that build and a reload of the links.
+    peer = Ontic.Fleet.Store.get("annex")
+    Ontic.Fleet.Store.replace([Map.delete(peer, :refused_update)])
+    peer = Ontic.Fleet.Store.get("annex")
+    refute Remote.updates_from_here?(put_in(peer, [:snapshot, "at"], "later"))
+    # A new build is asked again, and one that says so is believed.
+    assert Remote.updates_from_here?(put_in(peer, [:snapshot, "build"], %{"sha" => "new"}))
+
+    assert Remote.updates_from_here?(
+             put_in(peer, [:snapshot, "capabilities"], %{"updates" => true})
+           )
+  end
+
+  @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
+  test "a machine that refused is not asked again with the others", %{conn: conn} do
+    Ontic.FleetStub.use_stub!()
+    dir = UpdaterStub.install!(UpdaterStub.approval())
+    assert eventually(fn -> Machine.status() != nil end)
+    UpdaterStub.refuses!(dir, "Not now.")
+    test = self()
+
+    Ontic.FleetStub.online!("annex", Map.delete(waits_there(nil), "capabilities"), fn conn ->
+      send(test, :asked)
+
+      conn
+      |> Plug.Conn.put_status(403)
+      |> Req.Test.json(%{error: "Nothing by that name is shared with your machine."})
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    render_async(view)
+    id = "object-" <> Ontic.Attention.Row.dom_id(["update", Ontic.Instances.name()])
+    view |> element("##{id}-approve") |> render_click()
+    render_async(view)
+    assert_receive :asked
+    view |> element("##{id}-approve") |> render_click()
+    render_async(view)
+    refute_received :asked
+    assert length(UpdaterStub.asked(dir)) == 2
+    assert has_element?(view, "##{id}-steps-annex", "Approve updates on annex.")
   end
 
   @tag spec: "ontic.web.shell.req.linked_updates"

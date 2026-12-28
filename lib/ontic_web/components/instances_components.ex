@@ -234,6 +234,7 @@ defmodule OnticWeb.InstancesComponents do
           name={peer.name}
           machine={peer.name}
           down={Remote.down?(peer)}
+          here={Remote.updates_from_here?(peer)}
           status={status}
         />
       </div>

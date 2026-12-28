@@ -1,0 +1,106 @@
+defmodule OnticWeb.Peer.ScopeUpdatesTest do
+  # Which threads and sessions keep a link for one domain from updating this machine.
+  # async: false -- it clears the committed seeds, whose work project no personal machine holds.
+  use Ontic.DataCase, async: false
+
+  @moduletag :web_platform
+  @moduletag spec: "ontic.access.req.one_domain_link"
+
+  import Ontic.ToolsHelpers, only: [put_env: 2]
+
+  alias Ontic.{Agents, Domains, Ledger, Repo}
+  alias Ontic.Sessions.Session
+  alias Ontic.Threads.Thread
+  alias OnticWeb.Peer.Scope
+
+  setup do
+    Ontic.DataCase.truncate_seeds!()
+    put_env(Ontic.Bw, Keyword.put(Ontic.Env.get(Ontic.Bw, []), :boards, []))
+    put_env(Ontic.Runtime.Profiles, root: Ontic.TestTmp.dir!("profiles"), check_installed: true)
+    {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "home"}, :personal)
+    :ok
+  end
+
+  defp serves!(domain),
+    do: put_env(Ontic.Instances.Config, domains: [domain], enabled_harnesses: [:claude])
+
+  defp agent!(slug) do
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: slug,
+        name: slug,
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "home",
+        permission: :ask
+      })
+
+    agent
+  end
+
+  defp insert!(row) do
+    {:ok, {_change, row}} =
+      Ledger.transact({:system, :test}, "A fixture", fn _change -> {:ok, Repo.insert!(row)} end)
+
+    row
+  end
+
+  defp thread!(agent, profile),
+    do: insert!(%Thread{agent_id: agent.id, harness: :claude, profile: profile, permission: :ask})
+
+  defp session!(agent, domain, fields \\ %{}) do
+    version = Agents.current_version(agent)
+
+    insert!(
+      struct!(
+        %Session{
+          agent_id: agent.id,
+          agent_version_id: version.id,
+          kind: :chat,
+          harness: :claude,
+          model: "opus",
+          profile: "home",
+          domain: domain,
+          status: :ended,
+          started_at: DateTime.utc_now()
+        },
+        fields
+      )
+    )
+  end
+
+  test "a thread on an unmarked login is work" do
+    serves!(:personal)
+    agent = agent!("gardener")
+    assert Scope.updates?(:personal)
+    # Its session was stored under the login it had, and the thread decides.
+    session!(agent, :work, %{thread_id: thread!(agent, "home").id})
+    assert Scope.updates?(:personal)
+    thread!(agent, "unmarked")
+    refute Scope.updates?(:personal)
+  end
+
+  test "a thread on a personal login is personal" do
+    serves!(:work)
+    agent = agent!("gardener")
+    thread!(agent, "unmarked")
+    assert Scope.updates?(:work)
+    thread!(agent, "home")
+    refute Scope.updates?(:work)
+  end
+
+  for {only, other} <- [personal: :work, work: :personal] do
+    test "a #{other} session without a thread refuses a link for #{only}, but not Ontic's own" do
+      serves!(unquote(only))
+      own = agent!("diagnose")
+      chat = session!(own, unquote(other))
+      session!(own, unquote(other), %{kind: :helper, parent_session_id: chat.id})
+      agent = agent!("gardener")
+      session!(agent, unquote(only))
+      assert Scope.updates?(unquote(only))
+      session!(agent, unquote(other))
+      refute Scope.updates?(unquote(only))
+    end
+  end
+end

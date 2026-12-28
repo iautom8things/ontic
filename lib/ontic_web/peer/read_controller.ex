@@ -16,7 +16,8 @@ defmodule OnticWeb.Peer.ReadController do
       domain's rows, so a machine under that focus holds none of them
       (ontic.domains.req.peer_domains). Its capabilities name the shared
       skills and the mcpd mounts, leaving out the mounts that serve only
-      the other domain when the reading machine's key serves one, and
+      the other domain when the reading machine's key serves one. `updates` says
+      whether the reading machine may update this one, and
       `home_actions` says it takes Mark handled, Settle and Restore on
       the rows Home settles (ontic.attention.remote_home_actions).
       `leads` lists the open projects of the domains the key serves, each
@@ -263,7 +264,9 @@ defmodule OnticWeb.Peer.ReadController do
         "flows" => true,
         "owner_edits" => true,
         # A shared project's threads take the owner's files (ontic.access.req.shared_project).
-        "shared_files" => true
+        "shared_files" => true,
+        # Whether the reading machine may approve and run them.
+        "updates" => Scope.updates?(one)
       }
     }
   end

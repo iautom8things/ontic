@@ -458,7 +458,13 @@ defmodule OnticWeb.RemoteObjectTest do
     do: {%{pr_watch: %Watch{id: @id, repo_slug: "o/a", pr_number: 1, status: :errored}}, %{}}
 
   defp least(:update_approval) do
-    here = %{name: "here", peer: nil, down: false, status: update(UpdaterStub.approval())}
+    here = %{
+      name: "here",
+      peer: nil,
+      down: false,
+      here?: true,
+      status: update(UpdaterStub.approval())
+    }
 
     {%{
        machines: [here],

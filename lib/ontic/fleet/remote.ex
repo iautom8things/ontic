@@ -2043,6 +2043,20 @@ defmodule Ontic.Fleet.Remote do
 
   def updates(_peer), do: nil
 
+  @doc """
+  Whether the peer lets this machine update it. An older Ontic does not say, so it counts as
+  yes until it refuses, and then as no while it runs that build.
+  """
+  @spec updates_from_here?(map()) :: boolean()
+  def updates_from_here?(peer) do
+    case get_in(peer, [:snapshot, "capabilities", "updates"]) do
+      says when is_boolean(says) -> says
+      _older -> peer[:refused_update] != build_of(peer)
+    end
+  end
+
+  defp build_of(peer), do: {:build, get_in(peer, [:snapshot, "build", "sha"])}
+
   # A machine on an older Ontic does not keep the approval, so the one that sent it
   # does. Its updater begins within seconds of the tap.
   defp approved_there(nil, _status), do: nil
@@ -2053,11 +2067,14 @@ defmodule Ontic.Fleet.Remote do
   end
 
   @update_ms to_timeout(second: 15)
+  # What an older Ontic answers a link with one domain, whatever it holds.
+  @not_from_here "Nothing by that name is shared with your machine."
 
   @doc """
   Asks the updater of the peer `instance` for one of the owner's actions, as
   `POST /peer/v1/operator/updates`, never retried. Its answer takes the place of
-  what its last snapshot said, so a page shows at once what a tap did.
+  what its last snapshot said, so a page shows at once what a tap did. `:not_from_here` is
+  an older Ontic that takes none from this machine, kept for `updates_from_here?/1`.
   """
   @spec operate_update(String.t(), Updater.action()) ::
           {:ok, Updater.status()} | {:error, term()}
@@ -2084,8 +2101,22 @@ defmodule Ontic.Fleet.Remote do
       Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, instance, :snapshot})
       {:ok, status}
     else
-      {:error, :unreadable} -> {:error, {:refused, "It answered in a way Ontic could not read."}}
-      error -> error
+      {:error, :unreadable} ->
+        {:error, {:refused, "It answered in a way Ontic could not read."}}
+
+      {:error, {:refused, @not_from_here}} ->
+        Store.update(instance, &Map.put(&1, :refused_update, build_of(&1)))
+
+        Phoenix.PubSub.broadcast(
+          Ontic.PubSub,
+          Peer.topic(),
+          {:fleet_changed, instance, :snapshot}
+        )
+
+        {:error, :not_from_here}
+
+      error ->
+        error
     end
   end
 
