@@ -98,7 +98,7 @@ defmodule OnticWeb.Components.FactAuthorSheet do
       if kind_changed? or project_changed? do
         Map.put(merged, "subject_id", "")
       else
-        merged
+        keep_subject(merged, socket.assigns)
       end
 
     merged =
@@ -137,6 +137,18 @@ defmodule OnticWeb.Components.FactAuthorSheet do
         {:noreply, assign(socket, error: message)}
     end
   end
+
+  # The other domain does not list the subject they picked. Its name stays, so the fact
+  # keeps who it is about.
+  defp keep_subject(%{"domain" => domain} = merged, %{params: %{"domain" => was}} = assigns)
+       when domain != was do
+    case Enum.find(assigns.nodes, &(&1.id == merged["subject_id"])) do
+      nil -> merged
+      node -> Map.merge(merged, %{"subject_id" => "", "subject_name" => node.name})
+    end
+  end
+
+  defp keep_subject(merged, _assigns), do: merged
 
   defp assign_form_state(socket) do
     %{params: params, projects: projects, kinds: kinds, link_kinds: link_kinds} = socket.assigns

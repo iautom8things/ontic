@@ -328,6 +328,29 @@ defmodule OnticWeb.MemoryLiveTest do
     assert %{name: ^name, domain: :personal} = fact.subject
   end
 
+  @tag spec: "ontic.web.project.req.fact_authoring_and_autonomy"
+  test "a new domain keeps the name of the subject they picked", %{conn: conn} do
+    name = unique("Mira")
+    {:ok, mira} = Ontology.create_node(:owner, %{kind: "person", name: name, domain: :work})
+    {:ok, view, _html} = live(conn, ~p"/memory")
+    render_async(view)
+    view |> element("#memory-add-fact") |> render_click()
+    change = &(view |> element("#fact-author-form") |> render_change(%{"author" => &1}))
+
+    change.(%{"subject_kind" => "person"})
+    change.(%{"subject_id" => mira.id})
+    refute has_element?(view, "#fact-author-subject-name")
+    change.(%{"subject_id" => mira.id, "domain" => "personal"})
+    assert has_element?(view, "#fact-author-subject-name[value='#{name}']")
+
+    view
+    |> form("#fact-author-form", %{"author" => %{"value" => "Sings with #{name}."}})
+    |> render_submit()
+
+    fact = Fact |> Repo.get_by!(value: "Sings with #{name}.") |> Repo.preload(:subject)
+    assert %{name: ^name, domain: :personal} = fact.subject
+  end
+
   @tag spec: [
          "ontic.web.shell.req.memory_place",
          "ontic.web.project.req.fact_authoring_and_autonomy"
