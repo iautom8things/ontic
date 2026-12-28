@@ -73,6 +73,33 @@ defmodule Ontic.Workers.StartTest do
     assert mode.("bw-rf1") == :ask
   end
 
+  @tag spec: "ontic.workers.follows_run_free"
+  test "Ask me on a worker holds after Retry and a resume, though its starter and template run free",
+       %{seeded: s} do
+    boards!(%{"triage" => [project: "triage", tickets: ["bw-am1"]]})
+    assert Agents.current_version(Agents.get("worker")).permission == :run_free
+    free = Ontic.ToolsHelpers.session!(s.pm, %{mode: :run_free})
+    first = start_worker!(Ontic.ToolsHelpers.bearer!(free), "bw-am1")["session_id"]
+    follow_idle!(first)
+    assert {:ok, :ask} = Workers.set_permission(:owner, "bw-am1", :ask)
+
+    mode = &Repo.get!(Session, &1).mode
+    launched = &:sys.get_state(Ontic.Runtime.whereis(&1)).launch.permission
+    finish = &(:ok = Ontic.Runtime.end_session(&1))
+
+    finish.(first)
+    assert eventually(fn -> Ontic.Runtime.whereis(first) == nil end)
+    assert {:ok, resumed} = Ontic.Runtime.resume_for_message(Repo.get!(Session, first))
+    assert {mode.(resumed), launched.(resumed)} == {:ask, :ask}
+
+    finish.(resumed)
+    assert eventually(fn -> Ontic.Runtime.whereis(resumed) == nil end)
+    assert {:ok, _} = Workers.retry(Workers.owner(), "bw-am1")
+    again = worker!("bw-am1").session_id
+    assert again not in [first, resumed]
+    assert {mode.(again), launched.(again)} == {:ask, :ask}
+  end
+
   @tag spec: "ontic.workers.remote_operator"
   test "a remote worker cannot start or leave the queue with unverified peer policy", %{seeded: s} do
     Ontic.FleetStub.use_stub!()

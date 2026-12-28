@@ -1,5 +1,6 @@
 {
   "default_seed_set": "home",
+  "starter_run_free": ["worker", "helper", "project-manager"],
   "profiles": [
     {
       "harness": "claude",

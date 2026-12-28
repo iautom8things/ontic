@@ -18,8 +18,9 @@ older clients. A picker reads the last scan. It never contacts the provider.
 
 Every harness takes both modes. No CLI version turns a harness off, and an update of
 a CLI changes nothing. In Run free the agent can use the shell and files outside its
-work folder. A new Codex agent or thread starts in Ask me until you pick Run free. A
-switch to another harness keeps the permission.
+work folder. A new Codex agent, or a thread with no
+project, starts in Ask me until you pick Run free. A project's thread takes the
+permission of its project manager. A switch to another harness keeps the permission.
 
 To use a CLI outside the service path, name its absolute path.
 

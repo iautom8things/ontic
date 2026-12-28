@@ -513,7 +513,8 @@ defmodule Ontic.Agents.Seeds do
 
   @doc """
   Starter agent definitions built for a chosen harness and profile. Defaults to
-  `:ask` permission and empty external mounts. Includes `backfill-extractor`
+  `:ask` permission and empty external mounts. A template that the host names in
+  `HostDefaults.starter_run_free/0` runs free. Includes `backfill-extractor`
   only when `extractor_capable?: true` and `extractor_supported?(harness)` hold.
   """
   @spec starter_definitions(keyword()) :: [map()]
@@ -672,6 +673,15 @@ defmodule Ontic.Agents.Seeds do
         permission: permission
       }
     ]
+
+    free = Ontic.Compat.HostDefaults.starter_run_free()
+
+    base =
+      for attrs <- base do
+        if attrs.kind == :worker_template and attrs.slug in free,
+          do: %{attrs | permission: :run_free},
+          else: attrs
+      end
 
     if extractor? do
       base ++

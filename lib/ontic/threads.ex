@@ -86,7 +86,7 @@ defmodule Ontic.Threads do
       profile: version.profile,
       model: version.model,
       effort: version.effort,
-      permission: default_permission(harness, version.permission)
+      permission: version.permission
     }
 
     base = born(%Thread{project_id: project.id, agent_id: agent.id}, opts[:bind])
@@ -1240,7 +1240,7 @@ defmodule Ontic.Threads do
   defp keeps_domain?(nil, login), do: Domains.domain_of(login) == standalone_domain()
   defp keeps_domain?(project, login), do: Domains.fits?(project, login)
 
-  # Without a pick, a new thread on starter Codex starts in Ask.
+  # Without a pick, a new standalone thread on starter Codex starts in Ask.
   defp default_permission(harness, saved) do
     if harness == :codex and Runtime.Profiles.native_policy?(:codex), do: :ask, else: saved
   end
