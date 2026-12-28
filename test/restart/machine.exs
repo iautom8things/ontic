@@ -8,13 +8,15 @@
 # "STATUS {...}" once every agent goes on or stopped. "work" uses nothing newer than what it
 # tests, so it also runs from the checkout of an older build.
 #
-# The stages "orders" and "collect" are in orders.exs beside this file.
+# The stages "orders" and "collect" are in orders.exs beside this file, "swarm" and
+# "swarm_again" in swarm.exs.
 import Ecto.Query
 
 Code.require_file("orders.exs", __DIR__)
-alias Ontic.RestartOrders
+Code.require_file("swarm.exs", __DIR__)
 
 [dir, stage] = System.argv()
+stages = Enum.find([Ontic.RestartOrders, Ontic.RestartSwarm], & &1.stage?(stage))
 login = {:claude, "personal"}
 
 dirs =
@@ -73,10 +75,10 @@ put.(Oban,
   prefix: false,
   repo: Ontic.Repo,
   plugins: [],
-  queues: if(RestartOrders.stage?(stage), do: RestartOrders.queues(), else: [default: 5])
+  queues: if(stages, do: stages.queues(), else: [default: 5])
 )
 
-if RestartOrders.stage?(stage), do: RestartOrders.config(dir)
+if stages, do: stages.config(dir)
 
 # Port 0: the system gives each a free one as it opens it.
 for endpoint <- [OnticWeb.Endpoint, OnticWeb.AgentEndpoint],
@@ -104,7 +106,7 @@ fn ->
 
   Ontic.Repo.put_dynamic_repo(repo)
   Ontic.Release.upgrade_sqlite(Ontic.Repo, log: false)
-  RestartOrders.pass_time(stage)
+  if stages, do: stages.pass_time(stage)
   Supervisor.stop(repo)
 end
 |> Task.async()
@@ -123,7 +125,7 @@ until = fn until, fun, n ->
   end
 end
 
-if RestartOrders.stage?(stage), do: RestartOrders.run(stage, dir)
+if stages, do: stages.run(stage, dir)
 
 if stage == "work" do
   Ontic.ToolsHelpers.seed!()

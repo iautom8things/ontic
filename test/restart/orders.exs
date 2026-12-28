@@ -54,40 +54,7 @@ defmodule Ontic.RestartOrders do
   def pass_time(_stage), do: :ok
 
   def run("orders", dir) do
-    Ontic.ToolsHelpers.seed!()
-    repo = Path.join(dir, "garden")
-    File.mkdir_p!(Path.join(repo, ".git"))
-
-    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "personal"}, :personal)
-
-    {:ok, project} =
-      Projects.create(:owner, %{
-        name: "Garden",
-        slug: "garden",
-        domain: :personal,
-        workdir: repo
-      })
-
-    {:ok, _} = Projects.Lead.ensure(:owner, project)
-    project = Projects.get_by_slug("garden", as: :owner)
-
-    :ok =
-      Ontic.Repos.Catalog.put_for_test(%{
-        repo_key: "octocat/garden",
-        remote_owner: "octocat",
-        basename: "garden",
-        display_name: "garden",
-        path: repo,
-        alternate_paths: [],
-        domain: :personal,
-        domain_source: :domain_rule,
-        bw_listed?: false,
-        last_activity_at: DateTime.utc_now()
-      })
-
-    {:ok, thread} =
-      Threads.create(project, %{title: "Garden", harness: :claude, profile: "personal"})
-
+    thread = garden!(dir)
     {:ok, id} = Runtime.start_session(thread.agent_id, thread_id: thread.id)
     :ok = Runtime.send_message(id, Ecto.UUID.generate(), "Plan the garden.")
 
@@ -112,7 +79,7 @@ defmodule Ontic.RestartOrders do
       Flows.start_run(%{
         title: "Seeds",
         mode: :sequential,
-        project_id: project.id,
+        project_id: thread.project_id,
         parent_thread_id: thread.id,
         parent_session_id: id,
         domain: :personal,
@@ -171,6 +138,45 @@ defmodule Ontic.RestartOrders do
 
     IO.puts("STATUS " <> Jason.encode!(status))
     System.halt(0)
+  end
+
+  # A thread that may start workers in the repo of the project Garden.
+  def garden!(dir) do
+    Ontic.ToolsHelpers.seed!()
+    repo = Path.join(dir, "garden")
+    File.mkdir_p!(Path.join(repo, ".git"))
+
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "personal"}, :personal)
+
+    {:ok, project} =
+      Projects.create(:owner, %{
+        name: "Garden",
+        slug: "garden",
+        domain: :personal,
+        workdir: repo
+      })
+
+    {:ok, _} = Projects.Lead.ensure(:owner, project)
+    project = Projects.get_by_slug("garden", as: :owner)
+
+    :ok =
+      Ontic.Repos.Catalog.put_for_test(%{
+        repo_key: "octocat/garden",
+        remote_owner: "octocat",
+        basename: "garden",
+        display_name: "garden",
+        path: repo,
+        alternate_paths: [],
+        domain: :personal,
+        domain_source: :domain_rule,
+        bw_listed?: false,
+        last_activity_at: DateTime.utc_now()
+      })
+
+    {:ok, thread} =
+      Threads.create(project, %{title: "Garden", harness: :claude, profile: "personal"})
+
+    thread
   end
 
   # What reached the thread that gave the orders, except the owner's own message.

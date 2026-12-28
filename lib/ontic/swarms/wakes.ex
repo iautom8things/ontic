@@ -103,7 +103,13 @@ defmodule Ontic.Swarms.Wakes do
 
   defp to_member(member, text, message_id, owner?, again) do
     target = {member.target_type, member.target_id}
-    result = Deliver.to_target(target, text, %{via: "swarm", owner?: owner?}, message_id, again)
+
+    # Its session may be another one than the message went to before a restart.
+    result =
+      if Deliver.read?(target, message_id),
+        do: :ok,
+        else: Deliver.to_target(target, text, %{via: "swarm", owner?: owner?}, message_id, again)
+
     stop_again(member)
     result
   end
