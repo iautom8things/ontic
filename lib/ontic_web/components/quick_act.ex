@@ -1005,8 +1005,12 @@ defmodule OnticWeb.QuickAct do
             phx-target={@myself}
             class="not-focus-within:not-has-[:not(:placeholder-shown)]:sr-only"
           >
+            <%!-- It grows with the note, so they read all of it before the tap that sends it. --%>
             <.input
               bare
+              type="textarea"
+              rows="1"
+              class="max-h-32"
               id={@id <> "-note"}
               name="note"
               value={@note}
