@@ -10,7 +10,9 @@ defmodule Ontic.Runtime.Gate do
 
     * Starting an agent outside Ontic (`:outside_agent`, e.g. `claude -p`,
       `codex exec`, `agents spawn`, `agx`, or configured terminal runners): hold.
-    * A tool of an MCP server the definition does not mount: deny.
+    * A tool of an MCP server the definition does not mount: deny. When the
+      owner switched on the program's own servers (`Ontic.OwnServers`), one of
+      theirs runs if it only reads and is held otherwise, with no class.
     * Slack, Jira and mcpd-questions writes: deny toward the outbox.
     * A rival call from a work session: deny (the domain wall).
 
@@ -106,7 +108,7 @@ defmodule Ontic.Runtime.Gate do
           | :spending
           | :unreadable
           | :outside_agent
-  @type verdict :: :allow | {:deny, String.t()} | {:hold, class()}
+  @type verdict :: :allow | {:deny, String.t()} | {:hold, class() | nil}
 
   @doc "The deny text for an mcpd outbound write."
   @spec outbox_text() :: String.t()
@@ -148,6 +150,8 @@ defmodule Ontic.Runtime.Gate do
       domain: opts[:domain],
       mcpd_tools: Keyword.get(opts, :mcpd_tools, %{}),
       autonomy: Autonomy.effective(opts[:autonomy], nil),
+      own_servers?: opts[:own_servers?] == true,
+      own_reads: %{},
       mode: opts[:mode],
       env: env
     }
@@ -164,6 +168,9 @@ defmodule Ontic.Runtime.Gate do
   @spec classify(Call.t(), map()) :: verdict()
   def classify(%Call{} = call, context) do
     cond do
+      call.own? ->
+        own(call, context)
+
       call.server == "ontic" ->
         :allow
 
@@ -218,6 +225,14 @@ defmodule Ontic.Runtime.Gate do
   def run_free?(context), do: context[:mode] in [:run_free, :gate_answered]
 
   ## MCP tools
+
+  # A server the program has set up itself, in every permission mode. A tool that
+  # its server marks as reading runs. Any other asks the owner, and so does one
+  # nobody described (ontic.runtime.own_servers.asks).
+  defp own(call, context) do
+    reads = context |> Map.get(:own_reads, %{}) |> Map.get(call.server, [])
+    if call.mcp_tool in reads, do: :allow, else: {:hold, nil}
+  end
 
   # Run free keeps the mount boundary, the outbox and the domain wall, and
   # lets every other mounted tool run.
@@ -1238,6 +1253,11 @@ defmodule Ontic.Runtime.Gate do
   # answer stands for the second.
   defp hold_once(%{harness: :claude, session_id: session} = row, %{tool_use_id: id} = call, class)
        when is_binary(id) do
+    # An agent can post to `/gate` too, any tool under any id. So for a server the
+    # program has set up itself, an answer stands only for the very same call
+    # (ontic.runtime.own_servers.same_call).
+    id = if call.own?, do: {id, Call.digest(call)}, else: id
+
     :global.trans(
       {{__MODULE__, session, id}, self()},
       fn ->
@@ -1415,6 +1435,7 @@ defmodule Ontic.Runtime.Gate do
       tool: call[:tool],
       input: call[:input] || %{},
       tool_use_id: call[:tool_use_id],
+      mcp_server: call[:mcp_server],
       cwd: context[:cwd]
     }
   end
@@ -1426,7 +1447,9 @@ defmodule Ontic.Runtime.Gate do
   shell, patch, write, edit and read tools do not.
   """
   @spec gated?(String.t()) :: boolean()
-  def gated?("mcp__ontic__" <> _), do: false
+  # No tool of Ontic's has two underscores in its name, so one that does belongs to a
+  # server called "ontic__...".
+  def gated?("mcp__ontic__" <> tool), do: String.contains?(tool, "__")
   def gated?("mcp__" <> _), do: true
   def gated?(_tool), do: false
 end

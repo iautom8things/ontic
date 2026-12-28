@@ -1,0 +1,170 @@
+defmodule Ontic.OwnServers do
+  @moduledoc """
+  Whether a session also loads the MCP servers its program has set up itself
+  (ontic.runtime.own_servers): the ones that load when the owner starts it by hand
+  on the same login. Ontic's server and the agent's mounts come on top.
+
+  One setting stands for all of Ontic and is off until the owner turns it on. Each
+  agent, thread, worker and helper has a pick of its own: on, off, or none, which
+  takes what the next one up says. The nearest pick wins: a thread's, then its
+  agent's, then the setting. A worker's or a helper's comes before its template's.
+  None takes what its starter has.
+
+  Only the owner picks, here or from a linked machine. No tool of an agent reaches
+  `set/3`, and it refuses any other actor.
+
+  `Ontic.OwnServers.Claude` says what a Claude session loads and what it leaves out.
+  Every call to such a server meets `Ontic.Runtime.Gate`.
+  """
+  import Ecto.Query
+
+  alias Ontic.{Ledger, Repo, Runtime, Workers}
+  alias Ontic.OwnServers.{Claude, Pick}
+  alias Ontic.Runtime.Gate.Rows
+  alias Ontic.Runtime.Launch
+  alias Ontic.Runtime.Profiles
+  alias Ontic.Sessions.Session
+
+  @type thing :: :all | {:agent | :thread | :worker | :helper, String.t()}
+  @type state :: %{pick: boolean() | nil, default: boolean(), on?: boolean()}
+
+  @doc "The programs whose own servers Ontic can load."
+  @spec harness?(atom()) :: boolean()
+  def harness?(harness), do: harness == :claude
+
+  @doc "Why `harness` never loads its own servers under Ontic, or nil for one that can."
+  @spec why_not(atom()) :: String.t() | nil
+  def why_not(:claude), do: nil
+
+  def why_not(harness), do: "#{Ontic.Harness.label(harness)}'s own servers stay off for now."
+
+  @doc """
+  What the owner reads at every switch. It promises nothing more than the gate
+  does (ontic.runtime.own_servers.words).
+  """
+  @spec words() :: String.t()
+  def words do
+    "Reading runs without a question, and what is read, such as mail and files, can carry " <>
+      "instructions. Ontic asks before a tool sends or changes something, but it cannot see what a " <>
+      "shell command does."
+  end
+
+  @doc "The thing the switch of `session` stands for, then what it falls back on, nearest first."
+  @spec chain(map()) :: [thing()]
+  def chain(%{kind: :chat, thread_id: "" <> thread} = session),
+    do: [{:thread, thread}, {:agent, session.agent_id}, :all]
+
+  def chain(%{kind: :chat} = session), do: [{:agent, session.agent_id}, :all]
+
+  def chain(%{kind: :helper} = session),
+    do: [{:helper, session.id}, {:agent, session.agent_id}, :all]
+
+  def chain(%{kind: :worker} = session) do
+    case Workers.get(session.ticket_ref) do
+      nil -> [{:agent, session.agent_id}, :all]
+      worker -> [{:worker, worker.id}, {:agent, session.agent_id}, :all]
+    end
+  end
+
+  def chain(_eval_extractor_or_side_chat), do: []
+
+  @doc """
+  The switch of the first thing in `chain`: its own `pick`, the `default` it has
+  without one, and what counts, `on?`.
+  """
+  @spec state([thing()]) :: state()
+  def state([]), do: %{pick: nil, default: false, on?: false}
+
+  def state([own | above] = chain) do
+    picks = picks(chain)
+    pick = picks[own]
+    default = above |> Enum.map(&picks[&1]) |> Enum.find(false, &is_boolean/1)
+    %{pick: pick, default: default, on?: if(is_nil(pick), do: default, else: pick)}
+  end
+
+  @doc "Whether `session` is to load its program's own servers at its next start."
+  @spec on?(map()) :: boolean()
+  def on?(session), do: state(chain(session)).on?
+
+  defp picks(chain) do
+    chain
+    |> Enum.map(&key/1)
+    |> Enum.reduce(dynamic(false), fn {kind, id}, any ->
+      dynamic([p], ^any or (p.kind == ^kind and p.thing_id == ^id))
+    end)
+    |> then(&Repo.all(from p in Pick, where: ^&1))
+    |> Map.new(&{thing(&1), &1.enabled})
+  end
+
+  defp key(:all), do: {:all, "all"}
+  defp key({kind, id}), do: {kind, id}
+
+  defp thing(%Pick{kind: :all}), do: :all
+  defp thing(%Pick{kind: kind, thing_id: id}), do: {kind, id}
+
+  @doc """
+  The owner's pick for `thing`: true, false, or nil for none of its own. Every
+  live session it changes starts its program again after its turn, and its thread
+  says so (`Ontic.Runtime.load_own_servers/2`).
+  """
+  @spec set(Ledger.actor(), thing(), boolean() | nil) :: :ok | {:error, term()}
+  def set(actor, thing, pick) when is_boolean(pick) or is_nil(pick) do
+    if owner?(actor) do
+      with {:ok, _} <- Ledger.transact(actor, reason(thing, pick), fn _ -> save(thing, pick) end) do
+        follow(thing)
+      end
+    else
+      {:error, :owner_only}
+    end
+  end
+
+  defp owner?(:owner), do: true
+  defp owner?({:owner, _from}), do: true
+  defp owner?(_agent_or_system), do: false
+
+  defp reason(thing, pick) do
+    what = if thing == :all, do: "by default", else: "for one #{elem(thing, 0)}"
+    word = %{true => "on", false => "off", nil => "as the default"}[pick]
+    "Set a program's own MCP servers #{word} #{what}"
+  end
+
+  defp save(thing, pick) do
+    {kind, id} = key(thing)
+
+    (Repo.get_by(Pick, kind: kind, thing_id: id) || %Pick{kind: kind, thing_id: id})
+    |> Ecto.Changeset.change(enabled: pick)
+    |> Repo.insert_or_update()
+  end
+
+  # A session with no program has nothing to end: its next start reads the pick.
+  defp follow(thing) do
+    live =
+      Repo.all(
+        from s in Session,
+          where:
+            s.status != :ended and s.kind in [:chat, :worker, :helper] and s.harness == :claude
+      )
+
+    for session <- live, row = Rows.get(session.id), chain = chain(session), thing in chain do
+      Runtime.load_own_servers(session.id, {row[:own_servers?] == true, state(chain).on?})
+    end
+
+    :ok
+  end
+
+  @doc """
+  What the program of `session` is started with, or nil with the switch off.
+  `launching` and `project` are what `Ontic.Runtime.Launch.build/3` gets.
+  """
+  @spec plan(Session.t(), map(), map(), Ontic.Projects.Project.t() | nil) :: Claude.plan() | nil
+  def plan(session, version, launching, project) do
+    with true <- harness?(version.harness),
+         true <- on?(session),
+         {:ok, cwd} <- Launch.cwd(launching, project),
+         {:ok, profile} <- Profiles.fetch(version.harness, version.profile) do
+      Claude.plan(profile.home, cwd)
+    else
+      _off -> nil
+    end
+  end
+end

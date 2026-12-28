@@ -43,7 +43,9 @@ defmodule Ontic.Runtime.Launch do
       credentials through the environment (S0b). With
       `claude_mcp_env_expansion: false` it holds the values, says so in
       `holds_token?` and is deleted at session end. Its servers are exactly
-      `ontic` and the definition's mcpd mounts.
+      `ontic` and the definition's mcpd mounts. `--strict-mcp-config` keeps
+      every other server out, unless the owner switched on the program's own
+      (`:own_servers`, `Ontic.OwnServers`).
     * A definition with `builtin_tools` false gets no harness tool of its
       own, only its MCP servers (ontic.runtime.session.req.launch_builtin_tools_off).
       Claude takes `--tools ""`, so it offers no Bash, Read, Write or any
@@ -129,6 +131,7 @@ defmodule Ontic.Runtime.Launch do
     :codex_mcp_plan,
     :permission,
     :room,
+    :own_servers,
     layers: [],
     native?: false,
     mcpd_mounts: [],
@@ -160,6 +163,7 @@ defmodule Ontic.Runtime.Launch do
           codex_mcp_plan: Ontic.Harness.Codex.mcp_plan() | nil,
           permission: :run_free | :ask | :gate_answered | nil,
           room: Fence.room() | nil,
+          own_servers: Ontic.OwnServers.Claude.plan() | nil,
           mcpd_mounts: [String.t()],
           skills: [String.t()],
           autonomy: map()
@@ -239,6 +243,7 @@ defmodule Ontic.Runtime.Launch do
          mcp_config: mcp_config,
          hook: hook,
          mcpd: mcpd(session),
+         own_servers: session[:own_servers],
          permission: permission,
          mcpd_mounts: mounts,
          skills: Enum.uniq(Map.get(version, :skills) || []),
@@ -445,8 +450,12 @@ defmodule Ontic.Runtime.Launch do
   defp argv(:claude, version, session, mcp_config) do
     tools = if builtin_tools?(version), do: [], else: ["--tools", ""]
 
-    ["--model", version.model, "--mcp-config", mcp_config.path, "--strict-mcp-config"] ++
-      tools ++ claude_settings(builtin_tools?(version), session[:service_tier] == "fast")
+    own = session[:own_servers]
+    strict = if match?(%{on?: true}, own), do: [], else: ["--strict-mcp-config"]
+
+    ["--model", version.model, "--mcp-config", mcp_config.path] ++
+      strict ++
+      tools ++ claude_settings(builtin_tools?(version), session[:service_tier] == "fast", own)
   end
 
   defp argv(:codex, version, _session, _mcp_config) do
@@ -495,9 +504,10 @@ defmodule Ontic.Runtime.Launch do
   # Code Mode needs its env entry here, not in the process env (probe
   # test/fixtures/claude/probe_cm_activation.jsonl), and runs scripts over
   # Claude's own tools, so a launch with them off goes without it.
-  defp claude_settings(builtin_tools?, fast?) do
+  defp claude_settings(builtin_tools?, fast?, own) do
     settings =
       if(fast?, do: %{"fastMode" => true}, else: %{})
+      |> Map.merge(own_settings(own))
       |> put_unless_empty(
         "env",
         if(builtin_tools? and code_mode?(),
@@ -508,6 +518,14 @@ defmodule Ontic.Runtime.Launch do
 
     if settings == %{}, do: [], else: ["--settings", Jason.encode!(settings)]
   end
+
+  # What a session with its program's own servers leaves out (Ontic.OwnServers.Claude).
+  defp own_settings(%{on?: true, skip: skip, hooks_off?: hooks_off?}) do
+    hooks = if hooks_off?, do: %{"disableAllHooks" => true}, else: %{}
+    if skip == [], do: hooks, else: Map.put(hooks, "disabledMcpjsonServers", skip)
+  end
+
+  defp own_settings(_off), do: %{}
 
   defp put_unless_empty(map, _key, value) when value == %{}, do: map
   defp put_unless_empty(map, key, value), do: Map.put(map, key, value)

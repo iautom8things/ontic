@@ -340,6 +340,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
         ["files", "activity", "work", "place" | RemoteTabs.names()] ++ files(thread, session),
+      "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
       "watch" => watch_json(ThreadGuard.watch_target(thread)),
       "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
@@ -1572,6 +1573,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         domain: atom(json["domain"], [:work, :personal])
       },
       permission: atom(json["permission"], [:ask, :run_free]),
+      own_servers: json["own_servers"],
       cwd: cwd(json["cwd"]),
       next_step: json["next_step"] == true,
       switch: choices(json["switch"]),
@@ -3629,6 +3631,23 @@ defmodule OnticWeb.ThreadLive.Remote do
               do: "Its usage, MCP servers and skills",
               else: "Its usage, MCP servers, skills and active watches"} show on {@remote.instance}.
           </p>
+        </dd>
+        <dt :if={is_map(@remote.thread[:own_servers])} class="col-span-full mt-1 text-graphite">
+          Your MCP servers
+        </dt>
+        <dd :if={is_map(@remote.thread[:own_servers])} class="col-span-full min-w-0">
+          <.live_component
+            module={OnticWeb.OwnServersSwitch}
+            id="session-info-own-servers"
+            harness={@remote.thread.runs[:harness]}
+            remote={
+              %{
+                instance: @remote.instance,
+                slug: @remote.slug,
+                state: @remote.thread.own_servers
+              }
+            }
+          />
         </dd>
         <dt :if={@remote.projects} class="text-graphite">Project</dt>
         <dd :if={@remote.projects} class="min-w-0">

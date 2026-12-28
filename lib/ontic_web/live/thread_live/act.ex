@@ -212,6 +212,14 @@ defmodule OnticWeb.ThreadLive.Act do
     {:ok, %{"on" => on}}
   end
 
+  # The switch for the program's own MCP servers (ontic.runtime.own_servers.linked).
+  def run(thread, "own_servers", params, _domains) do
+    with {:ok, _state} = saved <- OnticWeb.OwnServersSwitch.act(thread, params["pick"]) do
+      broadcast(thread, :switched)
+      saved
+    end
+  end
+
   # The place menu (ontic.web.threads.req.place_button).
   def run(%Thread{record: %Record{} = record} = thread, "place" <> _ = name, params, domains) do
     # A page that is open there draws the new place at once.

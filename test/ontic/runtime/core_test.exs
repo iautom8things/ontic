@@ -1079,6 +1079,39 @@ defmodule Ontic.Runtime.Session.CoreTest do
     assert {kept.status, kept.queue} == {:running, []}
   end
 
+  @tag spec: "ontic.runtime.own_servers.switch_live"
+  test "own MCP servers switched in a running turn: the turn ends, then a chat starts again" do
+    {s, _} = Core.handle(running(), {:message, msg("m-next"), at(1)})
+    {s, effects} = Core.handle(s, {:command, {:own_servers, {false, true}}, at(2)})
+    assert s.status == :running
+    assert inspect(effects) =~ "on from the next turn"
+    assert {^s, []} = Core.handle(s, {:command, {:own_servers, {false, true}}, at(2)})
+    done = {:event, {:turn_done, %{stop: :end_turn}}, at(3)}
+
+    {switched, _} = Core.handle(s, done)
+    assert {switched.status, switched.end_reason} == {:ended, :harness_switched}
+    assert switched.end_after_turn == :harness_switched
+    assert [%{message_id: "m-next"}] = switched.queue
+
+    {s, effects} = Core.handle(s, {:command, {:own_servers, {false, false}}, at(3)})
+    assert inspect(effects) =~ "stay off"
+    {kept, _} = Core.handle(s, done)
+    assert {kept.status, kept.queue} == {:running, []}
+  end
+
+  @tag spec: "ontic.runtime.own_servers.switch_live"
+  test "own MCP servers switched on a worker: it reads what waits, then ends as an idle one" do
+    s = %{running() | kind: :worker}
+    {s, _} = Core.handle(s, {:message, msg("m-next"), at(1)})
+    {s, _} = Core.handle(s, {:command, {:own_servers, {false, true}}, at(2)})
+    done = {:event, {:turn_done, %{stop: :end_turn}}, at(3)}
+
+    {s, _} = Core.handle(s, done)
+    assert {s.status, s.queue} == {:running, []}
+    {s, _} = Core.handle(s, done)
+    assert {s.status, s.end_reason} == {:ended, :idle}
+  end
+
   @tag spec: "ontic.runtime.session.req.paced_text"
   test "the running ring bounds thought previews with truncation marker and keeps them out of turn checks" do
     input = fn text -> {:event, {:thinking_delta, %{message_id: "a", text: text}}, @t0} end

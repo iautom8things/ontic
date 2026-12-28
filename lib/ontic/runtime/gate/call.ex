@@ -9,7 +9,8 @@ defmodule Ontic.Runtime.Gate.Call do
     * `tool`, `input` and `tool_use_id` as the harness gave them;
     * `server` and `mcp_tool` for an MCP tool: the server's name as the
       session knows it (a mount, a foreign server's display name, else the
-      name in the tool) and the tool's own name;
+      name in the tool) and the tool's own name. `own?` marks a server the
+      program has set up itself (`Ontic.OwnServers`);
     * `command`, the exact shell command or patch;
     * `cwd`, resolved;
     * `cmds`, each simple command a shell call runs: `argv` (words with
@@ -42,6 +43,7 @@ defmodule Ontic.Runtime.Gate.Call do
           tool_use_id: String.t() | nil,
           server: String.t() | nil,
           mcp_tool: String.t() | nil,
+          own?: boolean(),
           command: String.t() | nil,
           cwd: String.t() | nil,
           cmds: [cmd()],
@@ -56,6 +58,7 @@ defmodule Ontic.Runtime.Gate.Call do
             tool_use_id: nil,
             server: nil,
             mcp_tool: nil,
+            own?: false,
             command: nil,
             cwd: nil,
             cmds: [],

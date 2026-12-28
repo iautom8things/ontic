@@ -2078,6 +2078,15 @@ defmodule OnticWeb.AgentLive do
                 </:note>
               </.card>
 
+              <.card id="own-servers-card" title="Your MCP servers">
+                <.live_component
+                  module={OnticWeb.OwnServersSwitch}
+                  id="own-servers"
+                  chain={[{:agent, @agent.id}, :all]}
+                  harness={@version.harness}
+                />
+              </.card>
+
               <.card id="skills-mounts" title="Skills and MCP servers">
                 <.card_refusal refusal={@refusal} card="skills-mounts" />
                 <.local_mounts

@@ -525,6 +525,7 @@ defmodule OnticWeb.SessionComponents do
             <span class="min-w-0 font-mono text-ink wrap-anywhere">{server.name}</span>
             <.lamp kind={mcp_kind(server)} variant={:text}>{mcp_word(server)}</.lamp>
             <span :if={mcp_tools(server)} class="text-graphite">{mcp_tools(server)}</span>
+            <span :if={server[:own?]} class="text-graphite">yours</span>
           </span>
           <span
             :if={mcp_kind(server) == "stuck"}

@@ -90,8 +90,9 @@ defmodule Ontic.Holds do
     do:
       "Held for #{Ontic.Identity.display_name()} as hold #{ref}. You will get their answer as a message. Do not retry before then."
 
-  @doc "How a hold's class reads: \"a remote delete\"."
+  @doc "How a hold's class reads: \"a remote delete\". None is a call to one of the program's own servers."
   @spec class_label(atom()) :: String.t()
+  def class_label(nil), do: "a call to one of your MCP servers"
   def class_label(class), do: Map.fetch!(@classes, class)
 
   @doc "Whether the gate read the call as a delete, so its card leads with Deny."
@@ -135,7 +136,7 @@ defmodule Ontic.Holds do
   session's agent, which screens the command. A screen cut short twice
   opens nothing and answers `{:error, {:screen_unfinished, fields, why}}`.
   """
-  @spec open_tool(map(), Ontic.Runtime.Gate.Call.t(), atom(), String.t()) ::
+  @spec open_tool(map(), Ontic.Runtime.Gate.Call.t(), atom() | nil, String.t()) ::
           {:ok, Hold.t()} | {:error, {:screen_unfinished, [String.t()], String.t()}}
   def open_tool(row, call, class, digest) do
     actor = actor(row)
@@ -548,6 +549,22 @@ defmodule Ontic.Holds do
   # An MCP call has no command, so its tool and canonical input stand in:
   # the card, the relay and the approval message then name what it acts on,
   # such as the artifact an exoterm-artifacts delete removes.
+  # What a call to one of the program's own servers would send: the tool, then a
+  # line for each argument: whom it goes to, the subject, the text, then every other.
+  @first ~w(to cc bcc recipient recipients channel channel_id chat_id user attendees
+            subject title body text message content)
+  defp command(%{own?: true, server: server, mcp_tool: tool, input: input}) do
+    lines =
+      input
+      |> Enum.sort_by(fn {name, _} -> {Enum.find_index(@first, &(&1 == name)) || 99, name} end)
+      |> Enum.map(fn
+        {name, "" <> text} -> "#{name}: #{text}"
+        {name, value} -> "#{name}: #{Normalize.canonical(value)}"
+      end)
+
+    Enum.join(["#{tool} on #{server}" | lines], "\n")
+  end
+
   defp command(%{command: nil, tool: tool, input: input}) when map_size(input) == 0, do: tool
 
   defp command(%{command: nil, tool: tool, input: input}),
