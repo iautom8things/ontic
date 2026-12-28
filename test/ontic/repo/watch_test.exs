@@ -57,6 +57,30 @@ defmodule Ontic.Repo.WatchTest do
   end
 
   @tag spec: "ontic.platform.database_gone"
+  test "a stop, a restart and an update of Ontic say nothing, although the database goes first",
+       %{watch: watch, connection: connection} do
+    send(watch, {:connected, connection})
+    # What each of them does first (Ontic.Application.prep_stop/1).
+    on_exit(fn -> :persistent_term.erase(OnticWeb.Restarting) end)
+    :persistent_term.put(OnticWeb.Restarting, true)
+    send(watch, {:disconnected, connection})
+
+    assert_receive {:asked, ^watch}
+    send(watch, {:answers, false})
+    refute_receive {:database, _}, 100
+    assert Watch.gone_since() == nil
+  end
+
+  @tag spec: "ontic.platform.database_gone"
+  test "a start says nothing once the database answers", %{watch: watch} do
+    # No connection told it anything yet.
+    assert_receive {:asked, ^watch}
+    send(watch, {:answers, true})
+    refute_receive {:database, _}, 100
+    assert Watch.gone_since() == nil
+  end
+
+  @tag spec: "ontic.platform.database_gone"
   test "a short pause, a connection that is still open and a database that answers say nothing",
        %{watch: watch, connection: connection} do
     send(watch, {:connected, connection})
