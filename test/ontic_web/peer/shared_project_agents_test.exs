@@ -229,6 +229,95 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     assert [%Row{sender_instance: "annex"}] = Repo.all(from r in Row, where: r.session_id == ^id)
   end
 
+  defp lead!(project, agent, title) do
+    thread = thread!(project, agent, title)
+
+    {:ok, _} =
+      Projects.update(:owner, project, %{lead_agent_id: agent.id, lead_thread_id: thread.id})
+
+    thread
+  end
+
+  defp reached(to),
+    do: Repo.get!(Ontic.Sessions.Session, json_response(deliver(to), 200)["session_id"]).thread_id
+
+  test "a lead is reached by its project and by its name, a closed one sounds like nobody", c do
+    plain = Agents.get(Threads.plain_slug())
+    lead = lead!(c.opened, plain, "Larkspur lead")
+    lead!(c.closed, plain, "Quillfeather lead")
+
+    for to <- ["larkspur", "LARKSPUR", "Larkspur lead", " larkspur LEAD"],
+        do: assert(reached(to) == lead.id, to)
+
+    for to <- ["quillfeather", "Quillfeather lead", "Quillfeather", "Quillfeather notes"],
+        do:
+          assert(json_response(deliver(to), 422)["error"] == "No agent or session goes by #{to}.")
+
+    # Any other thread goes by its id alone.
+    thread!(c.opened, c.pm, "A plan")
+    assert json_response(deliver("A plan"), 422)["error"] == "No agent or session goes by A plan."
+
+    {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
+
+    for to <- ["larkspur", "Larkspur lead"],
+        do:
+          assert(json_response(deliver(to), 422)["error"] == "No agent or session goes by #{to}.")
+  end
+
+  test "a closed project is not named by the agent of the link's own domain that leads it", c do
+    {:ok, work} =
+      Projects.create(:owner, %{name: "Bramble", slug: "bramble", domain: :work})
+
+    agent = agent!("bramble-pm", work)
+    {:ok, _} = Projects.update(:owner, c.closed, %{lead_agent_id: agent.id})
+    {:ok, _} = Projects.update(:owner, work, %{lead_agent_id: agent.id})
+
+    assert json_response(deliver("quillfeather"), 422)["error"] ==
+             "No agent or session goes by quillfeather."
+
+    assert %{"session_id" => id} = json_response(deliver("bramble"), 200)
+    assert Repo.get!(Ontic.Sessions.Session, id).agent_id == agent.id
+  end
+
+  test "a name that finds two is refused with the ids it may see, and no word of a closed one",
+       c do
+    lead = lead!(c.opened, c.pm, "The plan")
+    lead!(c.closed, c.clerk, "The plan")
+    assert reached("The plan") == lead.id
+
+    twin = thread!(c.opened, c.pm, "the plan")
+    error = json_response(deliver("The plan"), 422)["error"]
+    assert error =~ "Several go by The plan: "
+    assert error =~ lead.id and error =~ twin.id
+    refute error =~ ~r/quillfeather/i
+
+    agent!("larkspur-two", c.opened, "The plan")
+    assert json_response(deliver("The plan"), 422)["error"] =~ "larkspur-two"
+    assert reached("larkspur") == lead.id
+  end
+
+  test "a machine that may not read the threads hears which leads it may write to", c do
+    path = Ontic.Instances.peers_path()
+
+    peer = fn more ->
+      entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: ["work"]}
+      File.write!(path, Jason.encode!([Map.merge(entry, more)]))
+      File.chmod!(path, 0o600)
+    end
+
+    lead = lead!(c.opened, c.pm, "Larkspur lead")
+    lead!(c.closed, c.clerk, "Quillfeather lead")
+    peer.(%{may_ask_here: false})
+    error = refusal(:get, "/threads", %{})
+    assert error =~ "does not let annex read threads and memory there."
+    assert error =~ "/#{lead.id} (Larkspur lead, larkspur)"
+    refute error =~ ~r/quillfeather/i
+    refute refusal(:get, "/sessions/#{Ecto.UUID.generate()}", %{}) =~ "leads"
+
+    peer.(%{may_ask_here: false, may_write_here: false})
+    refute refusal(:get, "/threads", %{}) =~ "leads"
+  end
+
   test "a file for a personal project is refused, and nothing of it stays on disk", c do
     bytes = "a line of a log"
     sha256 = :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)

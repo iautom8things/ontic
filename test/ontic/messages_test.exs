@@ -314,6 +314,38 @@ defmodule Ontic.MessagesTest do
   end
 
   @tag spec: "ontic.tools.agent_messages"
+  test "a project's lead goes by the project and by its title, and never by a guess",
+       %{seeded: s} do
+    plain = Agents.get(Threads.plain_slug())
+    {:ok, lead} = Threads.create(s.triage, %{title: "Triage lead"}, by: :owner)
+    lead = lead |> Ecto.Changeset.change(agent_id: plain.id) |> Repo.update!()
+
+    {:ok, triage} =
+      Ontic.Projects.update(:owner, s.triage, %{
+        lead_agent_id: plain.id,
+        lead_thread_id: lead.id
+      })
+
+    {:ok, home} =
+      Ontic.Projects.create(:owner, %{name: "Garden", slug: "garden", domain: :personal})
+
+    {:ok, _} = Ontic.Projects.update(:owner, home, %{lead_agent_id: s.pm.id})
+    work = s.pm |> ToolsHelpers.session!() |> Context.for_session()
+
+    for to <- [triage.slug, "triage LEAD"] do
+      assert {:ok, %{to: %{session: id}}} = send_to(work, to, "!reply ok")
+      assert Repo.get!(Session, id).thread_id == lead.id
+    end
+
+    # Work hears nothing of a personal project, whoever leads it.
+    assert send_to(work, "garden", "Hello") == {:error, no_one("garden")}
+
+    {:ok, twin} = Threads.create(s.triage, %{title: "Triage lead"}, by: :owner)
+    assert {:error, "Several go by Triage lead: " <> ids} = send_to(work, "Triage lead", "Hello")
+    assert ids =~ lead.id and ids =~ twin.id
+  end
+
+  @tag spec: "ontic.tools.agent_messages"
   test "an open thread's title resolves among the threads the sender's domain sees",
        %{seeded: s} do
     {:ok, fix} = Threads.create(s.triage, %{title: "Fix login"}, by: :owner)

@@ -12,13 +12,15 @@ defmodule OnticWeb.Peer.AgentMay do
   While Recovery works at a boot only a question is answered, the rest gets 503 and the
   other machine tries again (`Ontic.Runtime.Recovery.running?/0`).
 
-  A refusal answers 422 with the sentence `Ontic.Instances.refusal/2` gives.
+  A refusal answers 422 with the sentence `Ontic.Instances.refusal/2` gives. One for the list
+  of threads also names the project leads that machine may write to, so an agent there still
+  finds whom to ask.
   """
   @behaviour Plug
 
   import Plug.Conn
 
-  alias Ontic.{Instances, Workers}
+  alias Ontic.{Instances, Messages, Workers}
 
   @impl Plug
   def init(opts), do: opts
@@ -29,7 +31,7 @@ defmodule OnticWeb.Peer.AgentMay do
 
     cond do
       not (may?(peer, act) or own?(conn, peer)) ->
-        refuse(conn, :unprocessable_entity, Instances.refusal(peer, act))
+        refuse(conn, :unprocessable_entity, Instances.refusal(peer, act) <> leads(conn, peer))
 
       act != :ask and Ontic.Runtime.Recovery.running?() ->
         refuse(conn, :service_unavailable, "#{Instances.name()} is still starting.")
@@ -38,6 +40,23 @@ defmodule OnticWeb.Peer.AgentMay do
         conn
     end
   end
+
+  # copy: agent
+  defp leads(%{method: "GET", path_info: ["peer", "v1", "agent", "threads"]} = conn, peer) do
+    domain = if conn.assigns.peer_scope == :agent_personal, do: :personal, else: :work
+
+    case Instances.may_write_here?(peer) && Messages.leads_for(peer, domain) do
+      [_ | _] = leads ->
+        " You can write to these leads there: " <>
+          Enum.map_join(leads, "; ", &"#{Instances.name()}/#{&1.to} (#{&1.name}, #{&1.project})") <>
+          "."
+
+      _none ->
+        ""
+    end
+  end
+
+  defp leads(_conn, _peer), do: ""
 
   defp refuse(conn, status, why),
     do: conn |> put_status(status) |> Phoenix.Controller.json(%{error: why}) |> halt()
