@@ -1905,7 +1905,7 @@ defmodule OnticWeb.InstancesComponents do
 
   @doc """
   A harness's card: the profiles the host has, then the ones only the
-  domain table maps, each with its mapped domain and whether it is here. Profiles
+  domain table maps, which a host without profiles leaves out, each with its mapped domain and whether it is here. Profiles
   signed in to the same account make one row, with their `names`.
   """
   @spec profile_card(atom(), map(), Domains.snapshot()) :: %{harness: atom(), rows: [map()]}
@@ -1914,6 +1914,7 @@ defmodule OnticWeb.InstancesComponents do
 
     mapped =
       for {{^harness, name}, _domain} <- domains.profiles,
+          host[:profileless?] != true,
           not Enum.any?(installed, &Ontic.Runtime.Profiles.same_login?(harness, &1, name)),
           do: name
 

@@ -163,7 +163,7 @@ defmodule OnticWeb.AgentPickersTest do
   end
 
   @tag spec: "ontic.domains.req.runs_on_grid"
-  test "the grid handles async catalog updates and profileless machines with absent profiles disabled",
+  test "the grid handles async catalog updates and a machine without profiles shows only its own logins",
        %{conn: conn} do
     {:ok, waiting, _html} = live(conn, ~p"/agents/new")
     assert list_options(waiting, "skills") == nil
@@ -181,9 +181,10 @@ defmodule OnticWeb.AgentPickersTest do
 
     {:ok, view, _html} = live(conn, ~p"/agents/new")
     assert has_element?(view, "#pick-claude-default")
-    assert has_element?(view, "#pick-claude-work[disabled]")
-    assert has_element?(view, "#profile-claude-work", "Not installed on this machine")
-    refute has_element?(view, "#reason-claude-work")
+    # Also not one that an agent was on.
+    for gone <- ~w(work k3 personal),
+        do: refute(has_element?(view, "#profile-claude-#{gone}"))
+
     assert has_element?(view, "#harness-grok[disabled]", "Not installed on this machine")
     refute has_element?(view, "#harness-antigravity[disabled]")
   end

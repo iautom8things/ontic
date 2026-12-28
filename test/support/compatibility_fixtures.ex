@@ -374,16 +374,24 @@ defmodule Ontic.CompatibilityFixtures do
         default_domain_focus: :work
       },
       domains: %{
-        table: [
-          {:antigravity, "default", :work},
-          {:claude, "k3", :work},
-          {:claude, "personal", :personal},
-          {:claude, "work", :work},
-          {:codex, "personal", :personal},
-          {:codex, "team", :personal},
-          {:codex, "work", :work},
-          {:grok, "personal", :personal}
-        ],
+        table:
+          if(profileless?,
+            do: [
+              {:antigravity, "default", :work},
+              {:claude, "default", :work},
+              {:codex, "default", :work}
+            ],
+            else: [
+              {:antigravity, "default", :work},
+              {:claude, "k3", :work},
+              {:claude, "personal", :personal},
+              {:claude, "work", :work},
+              {:codex, "personal", :personal},
+              {:codex, "team", :personal},
+              {:codex, "work", :work},
+              {:grok, "personal", :personal}
+            ]
+          ),
         codex_team_domain: :personal,
         unmapped_profile_domain: :work,
         matrix: %{

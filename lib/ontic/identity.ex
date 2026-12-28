@@ -59,12 +59,13 @@ defmodule Ontic.Identity do
   def work_profile_example,
     do: if(starter?(), do: "work", else: Ontic.Compat.HostDefaults.profile())
 
-  def jira_profile,
-    do:
-      if(starter?(),
-        do: "an authorized work profile",
-        else: "a #{Ontic.Compat.HostDefaults.profile()} profile"
-      )
+  def jira_profile do
+    cond do
+      starter?() -> "an authorized work profile"
+      profileless?() -> "a login marked Work"
+      true -> "a #{Ontic.Compat.HostDefaults.profile()} profile"
+    end
+  end
 
   def archive_source,
     do:
@@ -74,7 +75,11 @@ defmodule Ontic.Identity do
       )
 
   def backfill_profile,
-    do: if(starter?(), do: "Claude", else: "Claude #{Ontic.Compat.HostDefaults.profile()}")
+    do:
+      if(starter?() or profileless?(),
+        do: "Claude",
+        else: "Claude #{Ontic.Compat.HostDefaults.profile()}"
+      )
 
   def archive_guidance(from) do
     if starter?() do
@@ -85,10 +90,15 @@ defmodule Ontic.Identity do
   end
 
   def jira_refusal do
-    if starter?() do
-      "Use an authorized work profile to access Jira."
-    else
-      "Use a #{Ontic.Compat.HostDefaults.profile()} profile or the default work profile on a host without named profiles to access Jira."
+    cond do
+      starter?() ->
+        "Use an authorized work profile to access Jira."
+
+      profileless?() ->
+        "Use a login marked Work to access Jira."
+
+      true ->
+        "Use a #{Ontic.Compat.HostDefaults.profile()} profile to access Jira."
     end
   end
 
@@ -122,6 +132,7 @@ defmodule Ontic.Identity do
   def owner_name?(_), do: false
 
   defp starter?, do: Ontic.Instances.starter?()
+  defp profileless?, do: Ontic.Runtime.Profiles.profileless?()
   defp settings, do: Ontic.Env.get(__MODULE__, [])
   defp get(key, default), do: Keyword.get(settings(), key, default)
 end
