@@ -128,6 +128,10 @@ defmodule OnticWeb.WorkersLivePrTest do
     worker!("bw-5e5", %{stage: :merged, merged_at: DateTime.utc_now()})
     watch!("bw-5e5", %{status: :merged, checks_state: :success})
 
+    # Its own PR merged, and it watches another one.
+    worker!("bw-6f6", %{stage: :merged, merged_at: DateTime.utc_now()})
+    watch!("bw-6f6", %{pr_number: 2142, checks_state: :failure})
+
     {:ok, view, _html} = live(conn, "/workers")
     render_async(view)
 
@@ -141,6 +145,8 @@ defmodule OnticWeb.WorkersLivePrTest do
       assert has_element?(view, ~s(#worker-#{ref}-pr[data-pr="2141"]))
     end
 
+    assert has_element?(view, "#worker-bw-6f6-pr-lamp[data-lamp=stuck]", "Checks failing")
+    refute has_element?(view, "#worker-bw-6f6-pr-watch")
     refute has_element?(view, "#worker-bw-5e5-pr")
     refute has_element?(view, "#worker-bw-5e5-pr-watch")
     assert has_element?(view, "#worker-bw-5e5-details", "Ended when the PR merged.")

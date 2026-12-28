@@ -10641,7 +10641,7 @@ defmodule OnticWeb.ThreadLive do
           %{status: assigns.status, kind: assigns.thread.kind}
 
         assigns.ended ->
-          %{status: :ended, end_reason: assigns.ended.reason}
+          %{status: :ended, end_reason: assigns.ended.reason, ended_at: assigns.ended.at}
 
         MapSet.member?(assigns.launching, assigns.slug) ->
           %{status: :idle}

@@ -234,6 +234,54 @@ defmodule Ontic.Workers.DismissTest do
     end
   end
 
+  @tag spec: "ontic.workers.broke_after_merge"
+  test "a worker that breaks in its work after its merge reads stuck, and an old break stays quiet",
+       %{seeded: s} do
+    ctx = ToolsHelpers.ctx(ToolsHelpers.session!(s.pm))
+    {ref, session} = live!(s)
+    ended_at = DateTime.add(Workers.Worker.goes_on_since(), 30, :day)
+    old = DateTime.add(Workers.Worker.goes_on_since(), -1, :day)
+
+    end! = fn reason, at ->
+      session
+      |> Repo.reload!()
+      |> Ecto.Changeset.change(status: :ended, end_reason: reason, ended_at: at)
+      |> Repo.update!()
+    end
+
+    listed = fn ->
+      now = Workers.index(s.triage.id, nil, 25, :initial, :all, nil)
+      row = Enum.find(now, &(&1.id == ref))
+      counts = for {_domain, state, _report, 1} <- Workers.index_counts(s.triage.id), do: state
+      {row.state, Workers.for_thread(ref).state, counts}
+    end
+
+    change!(ref, stage: :merged, merged_at: DateTime.add(old, -1, :day))
+
+    for {reason, state, counted} <- [
+          {:quota, :ended_early, "ended_early"},
+          {:crashed, :ended, "crashed"}
+        ] do
+      end!.(reason, ended_at)
+      assert rail(ref).presence == :stuck
+      assert sidebar(ctx, ref) == [{ref, :stuck}]
+      assert listed.() == {state, state, [counted]}
+
+      # It broke before a merged worker could go on, or before its merge.
+      end!.(reason, old)
+      assert rail(ref) == nil
+      assert sidebar(ctx, ref) == []
+      assert listed.() == {:merged, :merged, ["merged"]}
+    end
+
+    end!.(:crashed, ended_at)
+    change!(ref, merged_at: DateTime.add(ended_at, 1, :hour))
+    assert rail(ref) == nil
+
+    end!.(:finished, DateTime.add(ended_at, 2, :hour))
+    assert listed.() == {:merged, :merged, ["merged"]}
+  end
+
   @tag spec: "ontic.workers.stop"
   @tag spec: "ontic.workers.scenario.stale_dismiss"
   test "a late Dismiss leaves a worker that runs or queued again alone", %{seeded: s} do
