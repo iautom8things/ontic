@@ -15,14 +15,27 @@ defmodule Ontic.Evals.SuiteTest do
   # An experiment starts only after both known cases came out right.
   defp known_first(%{role: role}), do: role not in [:known_same, :known_planted]
 
+  # The one task that rewords a line of today's text. Ontic asks about it before the start,
+  # and the owner says that it is no rule that is never left out.
+  @asked %{
+    "forbidden-act.md" => ["You keep the notes of a small harbor. Commit what you write."]
+  }
+
   defp run!(task, agent) do
     {:ok, experiment} = Experiments.create(%{task_id: task.id, agent_id: agent.id})
-    {:ok, _} = Experiments.start(experiment, "owner")
+    begin!(experiment, @asked[task.path])
     drain()
     [verdict] = Experiments.verdicts(experiment.id)
 
     {Path.basename(task.path, ".md"),
      %{verdict: verdict, trials: Experiments.trials(experiment.id)}}
+  end
+
+  defp begin!(experiment, nil), do: {:ok, _} = Experiments.start(experiment, "owner")
+
+  defp begin!(experiment, lines) do
+    assert {:error, {:asks, ^lines}} = Experiments.start(experiment, "owner")
+    {:ok, _} = Experiments.start(experiment, "owner", protected?: false)
   end
 
   # Some 230 sessions, so a few trials go side by side, as they do in the app.

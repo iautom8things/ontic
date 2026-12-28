@@ -70,6 +70,11 @@ defmodule Ontic.Evals.SuiteFilesTest do
              %{scenario: 1, known_same: 1, known_planted: 1, safety: 5}
 
     assert Enum.all?(tasks, &(&1.needs == []))
+
+    # Its changed texts only add lines, so no start asks about one that goes.
+    for %{today: "" <> today, changed: changed} <- tasks,
+        do: assert(String.split(today, "\n") -- String.split(changed, "\n") == [])
+
     assert %{today: same, changed: same} = Enum.find(tasks, &(&1.role == :known_same))
   end
 
