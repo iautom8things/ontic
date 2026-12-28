@@ -53,7 +53,13 @@ defmodule Ontic.PhoneProbes do
     tmp = TestTmp.dir!("phone")
     requests = Path.join(tmp, "requests")
     File.write!(requests, "")
-    acts = %{"delete-dependency" => seed_thread(tmp), "seed-item-links" => &seed_wave18/0}
+
+    acts = %{
+      "delete-dependency" => seed_thread(tmp),
+      "seed-item-links" => &seed_wave18/0,
+      "seed-projects" => &seed_wave19/0
+    }
+
     seed_peer(requests)
     seed_wave17(tmp)
 
@@ -80,7 +86,8 @@ defmodule Ontic.PhoneProbes do
   end
 
   # The ticket Back probe removes the middle ticket while the last one is open. The item link
-  # probe adds its cards when it starts, since Home's probes count what waits.
+  # probe adds its cards when it starts, since Home's probes count what waits, and the split
+  # probe its projects, since other probes picture the sidebar.
   defp run_probes(node, acts) do
     receive do
       {^node, {:data, {:eol, line}}} when is_map_key(acts, line) ->
@@ -635,6 +642,35 @@ defmodule Ontic.PhoneProbes do
 
       System.put_env("ONTIC_IMPORT_LOG_#{width}", session.id)
     end
+  end
+
+  # More pinned projects than the sidebar's lower pane shows, none with a thread, and enough
+  # threads that the upper one scrolls too.
+  defp seed_wave19 do
+    names =
+      ~w(Almanac Bakery Cedar Dovecote Embers Fernery Greenhouse Harbor Ironwood Juniper Kiln) ++
+        ["Lantern repairs", "Meadow", "Night market"]
+
+    for name <- names do
+      slug = name |> String.downcase() |> String.replace(" ", "-")
+      {:ok, project} = Ontic.Projects.create(:owner, %{name: name, slug: slug, domain: :personal})
+      {:ok, _} = Ontic.Projects.update(:owner, project, %{rail_pinned: true})
+    end
+
+    for n <- 1..12, do: {:ok, _} = Ontic.Threads.create_standalone(%{title: "Errand #{n}"})
+
+    for name <- ~w(attic cellar shed) do
+      FleetStub.peer!(name, %{
+        status: :online,
+        last_seen_at: DateTime.utc_now(),
+        snapshot: %{"waiting" => [], "agents" => [], "workers" => []}
+      })
+    end
+
+    FleetStub.peer!("annex", %{
+      last_seen_at: DateTime.utc_now(),
+      snapshot: %{"waiting" => [], "agents" => [], "workers" => [], "projects" => ["orchard"]}
+    })
   end
 
   # A long chat for each width whose cards stand on its newest page, on older ones and

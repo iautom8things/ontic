@@ -575,3 +575,10 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 - Rule: the rail opens on an inbox: what needs the owner, what runs, what is recent, then counts for the rest. Every row that can be cleared clears in one click from the row. The machines show their load above the list and filter it (Identity marks).
 - Component: `OnticWeb.Rail.list/2` with `view` and `machine`, `put_away/1`, `OnticWeb.RailTriage`, `OnticWeb.MachineStrip` and app.css's `.o-triage-row`.
 - Check: test/ontic_web/live/rail_inbox_test.exs (the inbox and All, the put-away lines, the strip and its filter, each row action), test/ontic_web/components/rail_groups_test.exs (a lone group draws as its row) and test/ontic_web/live/threads_live_test.exs (the same on the phone).
+
+### 2026-12-28. Projects jumped up the sidebar from under the pointer
+
+- What went wrong: Projects was the last section of the one list. A tap on a project's funnel left the list above it with one row or none, so the row they had just tapped shot up the sidebar.
+- Rule: what they tap to filter a list never stands below that list in the same scroll. Give it a pane whose height comes from the whole rail (Placement).
+- Component: `Rail`'s `projects_pane/1`, `<.resize_handle axis={:y}>` in Surfaces, the `.KeepScroll` hook, assets/js/boot.js and app.css's `#rail-projects`.
+- Check: test/browser/phone/wave19_rail_split.js reads the top of Projects in every frame through the filter, a page change and a reload.

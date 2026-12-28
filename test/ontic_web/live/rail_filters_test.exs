@@ -87,6 +87,48 @@ defmodule OnticWeb.RailFiltersTest do
     render(view)
   end
 
+  describe "the two panes" do
+    @tag spec: ["ontic.web.shell.req.rail_split", "ontic.web.shell.req.rail_project_search"]
+    test "Projects stands outside the threads' scroll, with its search and New project in its head",
+         %{conn: conn} do
+      s = ToolsHelpers.seed!()
+      cedar = project!("cedar", :work, s)
+      view = page(conn, "/projects/" <> cedar.slug)
+
+      refute has_element?(view, "#rail-scroll #rail-projects")
+      refute has_element?(view, "#rail-sessions #rail-projects")
+      assert has_element?(view, "#rail-sessions > #rail-head")
+      assert has_element?(view, "#rail-projects-list #nav-projects-" <> cedar.slug)
+      # The box that opens a row's menu holds both panes.
+      assert has_element?(view, "#rail-menus > #rail-sessions + #rail-projects")
+
+      assert has_element?(
+               view,
+               "#rail-split-handle[aria-orientation=horizontal][aria-controls=rail-projects]"
+             )
+
+      head = "#rail-projects-head "
+      assert has_element?(view, head <> "#rail-projects-toggle[aria-expanded=true]", "Projects")
+      assert has_element?(view, head <> "#rail-projects-search[aria-label='Find a project']")
+
+      assert has_element?(
+               view,
+               head <> "#nav-new-project[href='/projects/new'][aria-label='New project']"
+             )
+
+      view |> element("#rail-select") |> render_click()
+      assert has_element?(view, "#rail-sessions > #rail-select-bar")
+    end
+
+    @tag spec: "ontic.web.shell.req.rail_split"
+    test "the split's script comes from a file, before the first paint", %{conn: conn} do
+      scripts = conn |> get("/projects") |> html_response(200) |> LazyHTML.from_document()
+      assert [boot] = scripts |> LazyHTML.query("head script:not([defer])") |> Enum.to_list()
+      assert [src] = LazyHTML.attribute(boot, "src")
+      assert src =~ "/assets/js/boot.js"
+    end
+  end
+
   describe "the project filter" do
     setup do
       s = ToolsHelpers.seed!()

@@ -1767,8 +1767,9 @@ defmodule OnticWeb.ShellComponents do
             case "Escape":
               this.chord = false
               this.bracketChord = false
-              // Overlay has first refusal. Find also owns Escape in its field.
-              if (event.repeat || target.closest?.('[phx-keydown][phx-key="Escape"]')) return
+              // Overlay has first refusal. Find also owns Escape in its field, and so does the
+              // rail's project search while it is open.
+              if (event.repeat || target.closest?.('[phx-keydown][phx-key="Escape"], [data-finding]')) return
               const expanded = '#entries [data-entry="you"] button[id$="-context-toggle"][aria-expanded="true"]'
               const annotation = target.closest?.(expanded) || pick(document, expanded).at(-1)
               // Select mode ends before anything stops.

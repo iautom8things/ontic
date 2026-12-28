@@ -561,8 +561,9 @@ defmodule OnticWeb.Nav do
   def children(%{children: fun}) when is_function(fun, 0), do: fun.()
   def children(%{children: children}), do: children
 
-  # The most projects the rail pins under Projects.
-  @pinned_projects 12
+  # The most projects the rail pins under Projects. They scroll in a pane of their own, so
+  # this only bounds the page.
+  @pinned_projects 100
 
   @doc """
   The Projects place's children: the projects pinned to the rail, at most

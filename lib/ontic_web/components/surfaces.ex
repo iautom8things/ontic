@@ -2221,22 +2221,29 @@ defmodule OnticWeb.Components.Surfaces do
 
   @doc """
   A handle they drag to size what sits beside it
-  (ontic.web.shell.req.rail_width): a separator that takes focus. A drag, or
-  Arrow Left and Arrow Right, sets the width of `target`, the DOM id of the
-  box it sizes, between `min` and `max` px; a double click or Enter gives
-  the box back its own size. The .Resize hook keeps the size in localStorage
-  under `key` and applies it when the handle mounts.
+  (ontic.web.shell.req.rail_width, ontic.web.shell.req.rail_split): a
+  separator that takes focus. A drag or the arrow keys size `target`, the DOM id
+  of the box, and a double click or Enter gives the box back its own size. The
+  .Resize hook keeps the size in localStorage under `key` and applies it when
+  the handle mounts.
 
-  The box grows as the handle moves right, and its right edge never passes
-  45 percent of the window, so what stands beside it keeps the larger part. With `var` the
-  size goes to that custom property on the document root instead of the
-  box's own style, so everything that reads the token follows it.
+  With `axis={:x}` it sizes a width in px between `min` and `max`. The box grows as
+  the handle moves right, and its right edge never passes 45 percent of the
+  window, so what stands beside it keeps the larger part. With `var` the size
+  goes to that custom property on the document root instead of the box's own
+  style, so everything that reads the token follows it.
+
+  With `axis={:y}` the handle stands on the box's top edge, and the box grows as it
+  moves up. The size is a share of the positioned box around it, in percent, so
+  it holds in a window of any height. It goes to `var`, and the box's own CSS
+  sets its bounds. Home and End go to them.
   """
   attr :id, :string, required: true
   attr :target, :string, required: true, doc: "the DOM id of the box it sizes"
   attr :key, :string, required: true, doc: "the localStorage key that keeps the size"
   attr :label, :string, required: true
-  attr :min, :integer, required: true
+  attr :axis, :atom, default: :x, values: [:x, :y]
+  attr :min, :integer, default: nil
   attr :max, :integer, default: nil
   attr :var, :string, default: nil, doc: "a root custom property that takes the size"
   attr :class, :any, default: nil
@@ -2247,9 +2254,11 @@ defmodule OnticWeb.Components.Surfaces do
     <div
       id={@id}
       phx-hook=".Resize"
-      phx-mounted={JS.ignore_attributes(["aria-valuenow", "aria-valuemin", "aria-valuemax"])}
+      phx-mounted={
+        JS.ignore_attributes(["aria-valuenow", "aria-valuemin", "aria-valuemax", "aria-valuetext"])
+      }
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={if(@axis == :y, do: "horizontal", else: "vertical")}
       aria-controls={@target}
       aria-label={@label}
       tabindex="0"
@@ -2258,7 +2267,11 @@ defmodule OnticWeb.Components.Surfaces do
       data-min={@min}
       data-max={@max}
       data-var={@var}
-      class={["touch-none select-none cursor-col-resize", @class]}
+      class={[
+        "touch-none select-none",
+        if(@axis == :y, do: "cursor-row-resize", else: "cursor-col-resize"),
+        @class
+      ]}
     >
       {render_slot(@inner_block)}
     </div>
@@ -2267,34 +2280,53 @@ defmodule OnticWeb.Components.Surfaces do
       export default {
         mounted() {
           const el = this.el
+          // A height is kept as a share of the box around it, a width in px.
+          this.tall = el.getAttribute("aria-orientation") === "horizontal"
           this.apply(this.saved())
+          const at = e => this.tall ? -e.clientY : e.clientX
           el.addEventListener("pointerdown", e => {
             if (e.button !== 0 || !e.isPrimary || !this.box()) return
             try { el.setPointerCapture(e.pointerId) } catch (_) { return }
             e.preventDefault()
-            this.drag = {id: e.pointerId, at: e.clientX, size: this.size()}
+            this.drag = {id: e.pointerId, at: at(e), size: this.size(), kept: this.kept}
           })
           el.addEventListener("pointermove", e => {
-            if (this.drag?.id === e.pointerId) this.apply(this.drag.size + e.clientX - this.drag.at)
+            if (this.drag?.id === e.pointerId) this.apply(this.value(this.drag.size + at(e) - this.drag.at))
           })
           const end = e => {
             if (this.drag?.id !== e.pointerId) return
-            const moved = this.drag.at !== e.clientX
+            const moved = this.drag.at !== at(e)
             this.drag = null
-            if (moved) this.save(this.size())
+            if (moved) this.save(this.value(this.size()))
+          }
+          const drop = e => {
+            if (!this.tall) return end(e)
+            if (this.drag?.id !== e.pointerId) return
+            this.apply(this.drag.kept)
+            this.drag = null
           }
           el.addEventListener("pointerup", end)
-          el.addEventListener("pointercancel", end)
+          el.addEventListener("pointercancel", drop)
+          if (this.tall) el.addEventListener("lostpointercapture", drop)
           el.addEventListener("dblclick", () => this.save(null))
           el.addEventListener("keydown", e => {
             if (e.metaKey || e.ctrlKey || e.altKey || !this.box()) return
             const size = this.size()
-            const to = {ArrowLeft: size - STEP, ArrowRight: size + STEP}[e.key]
+            const to = this.tall
+              ? {ArrowUp: size + STEP, ArrowDown: size - STEP, Home: 0, End: this.frame()}[e.key]
+              : {ArrowLeft: size - STEP, ArrowRight: size + STEP}[e.key]
             if (e.key !== "Enter" && to === undefined) return
             e.preventDefault()
+            if (e.key === "Enter") return this.save(null)
             // A size of nothing would read as a reset, so the least is 1.
-            this.save(e.key === "Enter" ? null : Math.max(to, 1))
+            const next = this.value(Math.max(to, 1))
+            if (!this.tall) return this.save(next)
+            // CSS bounds a height, so what is kept is what it came to.
+            this.apply(next)
+            this.save(this.value(this.size()))
           })
+          // A fold leaves the last reading behind.
+          if (this.tall) el.addEventListener("focus", () => this.apply(this.kept))
           // From the saved size, so a window that was narrow for a while gives it back.
           this.resized = () => this.apply(this.saved() ?? this.kept)
           window.addEventListener("resize", this.resized)
@@ -2302,7 +2334,12 @@ defmodule OnticWeb.Components.Surfaces do
         updated() { this.apply(this.kept) },
         destroyed() { window.removeEventListener("resize", this.resized) },
         box() { return document.getElementById(this.el.dataset.resizeTarget) },
-        size() { return this.box().offsetWidth },
+        frame() { return this.box().offsetParent?.clientHeight || 0 },
+        size() { return this.tall ? this.box().getBoundingClientRect().height : this.box().offsetWidth },
+        value(px) {
+          if (!this.tall) return px
+          return this.frame() ? Math.round(Math.max(px, 1) / this.frame() * 10000) / 100 : this.kept
+        },
         most() {
           const {min, max} = this.el.dataset
           const start = this.box().getBoundingClientRect().left
@@ -2324,6 +2361,7 @@ defmodule OnticWeb.Components.Surfaces do
         apply(size) {
           const box = this.box(), {min} = this.el.dataset, root = document.documentElement
           if (!box) return
+          if (this.tall) return this.share(size)
           const most = this.most()
           this.kept = size ? Math.round(Math.max(Number(min), Math.min(size, most))) : null
           if (this.el.dataset.var) {
@@ -2339,6 +2377,17 @@ defmodule OnticWeb.Components.Surfaces do
           this.el.setAttribute("aria-valuemin", min)
           this.el.setAttribute("aria-valuemax", Math.round(most))
           this.el.setAttribute("aria-valuenow", this.size())
+        },
+        share(size) {
+          const {style} = document.documentElement, name = this.el.dataset.var
+          this.kept = size || null
+          const css = this.kept ? this.kept + "%" : ""
+          if (style.getPropertyValue(name) !== css) style.setProperty(name, css)
+          // The phone hides the box, which then has no size to read.
+          if (!this.frame()) return
+          const now = Math.round(this.size() / this.frame() * 100)
+          this.el.setAttribute("aria-valuenow", now)
+          this.el.setAttribute("aria-valuetext", now + "%")
         },
       }
     </script>
