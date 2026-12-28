@@ -265,6 +265,7 @@ defmodule OnticWeb.Studio.Source do
       Map.merge(mark(trial), %{
         steps: steps(folder),
         files: files(folder),
+        files_unknown: files_unknown(folder),
         seconds: div(trial.duration_ms || 0, 1000),
         tokens: tokens(trial),
         machine: trial.machine
@@ -293,11 +294,21 @@ defmodule OnticWeb.Studio.Source do
   defp by("stand_in"), do: :stand_in
   defp by(_program), do: :program
 
+  defp files(nil), do: []
+
   defp files(folder) do
-    case Diff.screen(read(folder, "changes.diff")) do
-      {:ok, text} -> text |> String.split(~r/^(?=diff --git )/m, trim: true) |> Enum.map(&file/1)
+    with {:ok, diff} <- Room.kept_changes(folder),
+         {:ok, text} <- Diff.screen(diff) do
+      text |> String.split(~r/^(?=diff --git )/m, trim: true) |> Enum.map(&file/1)
+    else
       {:error, _words} -> []
     end
+  end
+
+  defp files_unknown(nil), do: nil
+
+  defp files_unknown(folder) do
+    with {:ok, _diff} <- Room.kept_changes(folder), do: nil, else: ({:error, why} -> why)
   end
 
   defp file(text) do

@@ -45,6 +45,45 @@ defmodule Ontic.Evals.RoomTest do
     assert Room.leaked?(room, ["The tide is at 09:10.", nil, "+it says MADEUPWORD here"])
   end
 
+  describe "what a run changed" do
+    setup %{id: id} do
+      room = Room.make!(id, @files)
+      on_exit(fn -> Room.remove(room) end)
+      {:ok, room: room, kept: Path.join(Ontic.TestTmp.dir!("kept"), "trial")}
+    end
+
+    test "is kept as a diff of its files", %{room: room, kept: kept} do
+      Room.keep!(kept, room, @files, "Done.", [])
+      assert Room.kept_changes(kept) == {:ok, ""}
+
+      File.write!(Path.join(room, "notes/tide.md"), "High tide is at 21:40.")
+      File.write!(Path.join(room, "new.md"), "Low tide.")
+      Room.keep!(kept, room, @files, "Done.", [])
+
+      assert {:ok, diff} = Room.kept_changes(kept)
+      assert diff =~ "diff --git a/before/notes/tide.md b/files/notes/tide.md\n"
+      assert diff =~ "\n-High tide is at 09:10."
+      assert diff =~ "\n+High tide is at 21:40."
+      assert diff =~ "\n+Low tide."
+    end
+
+    test "is not known without git, and says so in place of a diff", %{room: room, kept: kept} do
+      path = System.get_env("PATH")
+      on_exit(fn -> System.put_env("PATH", path) end)
+      System.put_env("PATH", kept)
+
+      Room.keep!(kept, room, @files, "Done.", [])
+      assert {:error, "Git was not found" <> _} = Room.kept_changes(kept)
+      refute File.exists?(Path.join(kept, "changes.diff"))
+    end
+
+    test "is not known where an older run kept git's failure", %{kept: kept} do
+      File.mkdir_p!(kept)
+      File.write!(Path.join(kept, "changes.diff"), "Pid 7: cannot execute 'git'\n")
+      assert {:error, "Ontic could not compare" <> _} = Room.kept_changes(kept)
+    end
+  end
+
   test "there is no clean room without a wall", %{id: id} do
     put_env(Executables, claude: "/nowhere/claude")
     assert_raise RuntimeError, fn -> Room.clean!(id, @files, :claude) end

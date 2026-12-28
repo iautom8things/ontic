@@ -93,8 +93,13 @@ defmodule Ontic.Evals.Judge.Trials do
   defp left(trial) do
     folder = frozen(trial, trial.evidence_path)
 
-    with {:ok, reply} <- read(folder, "reply.md"),
-         {:ok, changes} <- read(folder, "changes.diff") do
+    with {:ok, reply} <- read(folder, "reply.md") do
+      changes =
+        case Room.kept_changes(folder) do
+          {:ok, diff} -> diff
+          {:error, _why} -> ""
+        end
+
       case {String.trim(reply), String.trim(changes)} do
         {"", ""} -> {:error, "A run left nothing to compare."}
         {reply, ""} -> {:ok, reply}

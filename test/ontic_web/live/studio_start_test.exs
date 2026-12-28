@@ -89,6 +89,8 @@ defmodule OnticWeb.StudioStartTest do
 
   @tag spec: "ontic.studio.start"
   test "a start that cannot run says why and keeps the plan", c do
+    # Without a program to try there is no wall, also on a machine that has one.
+    put_env(Ontic.Runtime.Executables, claude: "/nowhere/claude")
     folder = Ontic.TestTmp.dir!("studio-fence")
 
     File.write!(Path.join(folder, "fenced.md"), """

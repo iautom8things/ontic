@@ -104,7 +104,7 @@ defmodule Ontic.Evals.JudgeTrialsTest do
 
   @tag spec: "ontic.evals_judge.blind"
   test "a judge reads the prompt, the reply and the changes, and no side's text or name", c do
-    File.write!(Path.join(c.dir, "changed-1/changes.diff"), "+high tide\n")
+    File.write!(Path.join(c.dir, "changed-1/changes.diff"), "diff --git a/x b/x\n+high tide\n")
     judges_answer()
     {:ok, _} = Trials.ask([@judge], c.today, c.changed)
 
@@ -112,7 +112,7 @@ defmodule Ontic.Evals.JudgeTrialsTest do
 
     assert Jason.decode!(input) |> Map.values() |> Enum.sort() == [
              "Boats and gulls.",
-             "Boats, gulls and a high tide.\n\nChanged files:\n+high tide",
+             "Boats, gulls and a high tide.\n\nChanged files:\ndiff --git a/x b/x\n+high tide",
              "Describe the harbor."
            ]
   end

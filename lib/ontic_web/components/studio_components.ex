@@ -459,6 +459,7 @@ defmodule OnticWeb.StudioComponents do
   attr :id, :string, required: true
   attr :side, :map, required: true
   attr :files, :list, required: true
+  attr :unknown, :string, default: nil, doc: "why nobody knows which files changed"
   attr :from, :integer, required: true, doc: "the index of its first file on the page"
   attr :open, :any, required: true, doc: "the open files' indexes"
 
@@ -470,8 +471,11 @@ defmodule OnticWeb.StudioComponents do
     >
       <h3 class="flex items-center justify-between gap-2 border-b border-line px-4 py-2.5 text-body-sm">
         <.side_name side={@side} />
-        <span class="text-meta text-graphite">{files_words(@files)}</span>
+        <span class="text-meta text-graphite">
+          {if @unknown, do: "Not known", else: files_words(@files)}
+        </span>
       </h3>
+      <p :if={@unknown} class="px-4 py-2.5 text-body-sm text-ink-2">{@unknown}</p>
       <div
         :for={{file, i} <- Enum.with_index(@files, @from)}
         class="border-b border-line last:border-0"
