@@ -238,25 +238,49 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
 
   @doc """
   Send to another agent's state: the message, the threads it can go to,
-  the filter, the picked target and the note. Of this machine's threads
-  (`targets/1`) and the linked machines' (`linked_targets/2`) the leads
-  come first, then the others, then the machines it cannot go to. A message of
-  a linked thread carries that thread's address, which leaves it out.
+  the filter, the picked target and the note. A message of a linked thread
+  carries that thread's address, which leaves it out.
   """
   @spec forward(map(), map()) :: map()
   def forward(ctx, assigns) do
-    {off, linked} = Enum.split_with(linked_targets(ctx[:reference]), & &1[:off])
-    {leads, others} = Enum.split_with(targets(assigns.slug) ++ linked, & &1[:lead?])
-    {chief, others} = Enum.split_with(others, &(&1.slug == "chief-of-staff"))
-
     %{
       message: ctx,
       from: domain_of_thread(assigns.thread),
-      targets: chief ++ leads ++ others ++ off,
+      targets: in_order(targets(assigns.slug) ++ linked_targets(ctx[:reference])),
       q: "",
       picked: nil,
       note: ""
     }
+  end
+
+  @doc """
+  The threads something can be sent to at once from beside the thread `open`, a
+  slug here or `peer:<machine>/<slug>`: `targets/1`, then `linked_targets/3`
+  with each machine in reach, since nothing waits on a composer.
+  """
+  @spec send_targets(String.t() | nil) :: [map()]
+  def send_targets(open) do
+    reference =
+      with "peer:" <> address <- open,
+           [instance, slug] <- String.split(address, "/", parts: 2) do
+        Remote.thread_path(instance, slug)
+      else
+        _here -> nil
+      end
+
+    in_order(targets(open) ++ linked_targets(reference, Store.list(), false))
+  end
+
+  # The chief of staff, the leads, the others, then the machines it cannot go to.
+  defp in_order(targets) do
+    Enum.sort_by(targets, fn target ->
+      cond do
+        target[:off] -> 3
+        target.slug == "chief-of-staff" -> 0
+        target[:lead?] -> 1
+        true -> 2
+      end
+    end)
   end
 
   @doc """
@@ -315,16 +339,17 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   here (`peer:<key>`). A machine out of reach is one row that cannot be
   picked, `off` with why, and its threads' names as `words`, so a search for
   one of them says why it is not there. So is one on an Ontic too old to show
-  a quote on its composer here.
+  a quote on its composer here, unless `composer?` says that none is needed.
+  `address` is how POST /snaps names the thread.
   """
-  @spec linked_targets(String.t() | nil, [map()]) :: [map()]
-  def linked_targets(reference, peers \\ Store.list()) do
+  @spec linked_targets(String.t() | nil, [map()], boolean()) :: [map()]
+  def linked_targets(reference, peers \\ Store.list(), composer? \\ true) do
     peers
     |> Enum.filter(& &1.enabled)
     |> Enum.flat_map(fn peer ->
       threads = linked(peer)
 
-      case off(peer) do
+      case off(peer, composer?) do
         nil ->
           Enum.reject(threads, &opens?(reference, &1.path))
 
@@ -336,10 +361,10 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
     end)
   end
 
-  defp off(peer) do
+  defp off(peer, composer?) do
     cond do
       Remote.down?(peer) -> "Out of reach"
-      quotes?(peer) -> nil
+      not composer? or quotes?(peer) -> nil
       true -> "Runs an older Ontic"
     end
   end
@@ -356,8 +381,10 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         agent.domain == nil or agent.domain in peer.allowed_domains do
       %{
         slug: "peer:" <> agent.key,
+        address: "peer:#{peer.name}/#{agent.slug}",
         label: agent.label,
-        mark: agent.mark,
+        # A machine sends none for an agent without a pick.
+        mark: agent.mark || :unknown,
         path: agent.path,
         domain: agent.domain,
         lead?: agent.lead?,

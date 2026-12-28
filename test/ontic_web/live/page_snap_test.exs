@@ -208,6 +208,29 @@ defmodule OnticWeb.PageSnapTest do
     end
 
     @tag spec: "ontic.web.shell.req.annotation_send"
+    test "Another thread takes one on a linked machine", %{conn: conn} do
+      agent = &%{"slug" => &1, "name" => &2, "key" => "chat:" <> &1, "open" => true}
+      FleetStub.use_stub!()
+      agents = [agent.("garden-pm", "Garden PM"), agent.("shed-pm", "Shed PM")]
+      FleetStub.online!("annex", %{"agents" => agents})
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+      hook(view, "open", Map.put(@open, "thread", "peer:annex/shed-pm"))
+      hook(view, "to", %{"to" => "other"})
+
+      # An older Ontic still gets the words. The open thread is not another one.
+      refute has_element?(view, "#annotator-target-peer-annex--shed-pm")
+      view |> element("#annotator-target-peer-annex--garden-pm", "Garden PM") |> render_click()
+      assert goes_to(view) == "peer:annex/garden-pm"
+      assert has_element?(view, "#annotator-words-only", "annex gets your words, not the picture")
+      refute has_element?(view, "#annotator-attach")
+
+      Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
+      hook(view, "open", @open)
+      hook(view, "to", %{"to" => "other"})
+      assert has_element?(view, "#annotator-target-machine-annex[disabled]", "Out of reach")
+    end
+
+    @tag spec: "ontic.web.shell.req.annotation_send"
     test "over a decision's dialog the answer leads, with the decision's own options", %{
       conn: conn,
       s: s
