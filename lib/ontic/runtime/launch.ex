@@ -214,7 +214,7 @@ defmodule Ontic.Runtime.Launch do
          harness: harness,
          kind: kind,
          executable: executable,
-         argv: argv(harness, version, mcp_config) ++ effort_argv(harness, effort),
+         argv: argv(harness, version, session, mcp_config) ++ effort_argv(harness, effort),
          env: harness |> env(version, session, profile) |> room_env(room, harness),
          cwd: cwd,
          model: model(harness, version.model, effort),
@@ -430,14 +430,14 @@ defmodule Ontic.Runtime.Launch do
   defp folder(nil), do: "chief"
   defp folder(project), do: Ontic.Projects.Project.folder(project)
 
-  defp argv(:claude, version, mcp_config) do
+  defp argv(:claude, version, session, mcp_config) do
     tools = if builtin_tools?(version), do: [], else: ["--tools", ""]
 
     ["--model", version.model, "--mcp-config", mcp_config.path, "--strict-mcp-config"] ++
-      tools ++ claude_settings(builtin_tools?(version))
+      tools ++ claude_settings(builtin_tools?(version), session[:service_tier] == "fast")
   end
 
-  defp argv(:codex, version, _mcp_config) do
+  defp argv(:codex, version, _session, _mcp_config) do
     url = agent_url() <> "/mcp"
 
     [
@@ -457,11 +457,11 @@ defmodule Ontic.Runtime.Launch do
       ]
   end
 
-  defp argv(:antigravity, _version, _mcp_config) do
+  defp argv(:antigravity, _version, _session, _mcp_config) do
     if Profiles.native?(), do: ["acp", "--include-default-customizations=false"], else: ["acp"]
   end
 
-  defp argv(:grok, _version, _mcp_config), do: ["agent", "stdio"]
+  defp argv(:grok, _version, _session, _mcp_config), do: ["agent", "stdio"]
 
   defp effort_argv(_harness, nil), do: []
   defp effort_argv(:claude, effort), do: ["--effort", effort]
@@ -480,9 +480,9 @@ defmodule Ontic.Runtime.Launch do
   # Code Mode needs its env entry here, not in the process env (probe
   # test/fixtures/claude/probe_cm_activation.jsonl), and runs scripts over
   # Claude's own tools, so a launch with them off goes without it.
-  defp claude_settings(builtin_tools?) do
+  defp claude_settings(builtin_tools?, fast?) do
     settings =
-      %{}
+      if(fast?, do: %{"fastMode" => true}, else: %{})
       |> put_unless_empty(
         "env",
         if(builtin_tools? and code_mode?(),

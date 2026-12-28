@@ -1718,18 +1718,31 @@ defmodule OnticWeb.ThreadComponents do
     runs = current_runs(assigns.thread)
 
     assigns =
-      assign(assigns, tier: runs.service_tier, tiers: thread_tiers(assigns.thread, runs))
+      assign(assigns,
+        harness: runs.harness,
+        tier: runs.service_tier,
+        tiers: thread_tiers(assigns.thread, runs)
+      )
 
     ~H"""
-    <.tier_switch id={@id} tiers={@tiers} tier={@tier} />
+    <.tier_switch id={@id} harness={@harness} tiers={@tiers} tier={@tier} />
     """
   end
 
+  # A subscription pays for Claude's fast mode on top of the plan.
+  @fast_cost "Claude bills Fast as extra usage, not from your plan"
+
   attr :id, :string, required: true
+  attr :harness, :atom, required: true
   attr :tiers, :list, required: true
   attr :tier, :string, default: nil
 
+  # On Claude the hint of the button says what Fast costs while it is off. The
+  # phone has no hint, so turning it on shows the same line under the composer
+  # until it is off again or the next message goes out.
   defp tier_switch(assigns) do
+    assigns = assign(assigns, cost: if(assigns.harness == :claude, do: @fast_cost))
+
     ~H"""
     <%= case @tiers do %>
       <% [] -> %>
@@ -1743,8 +1756,13 @@ defmodule OnticWeb.ThreadComponents do
           intent={:secondary}
           size="xs"
           pressed={@tier == tier.id}
+          title={if @tier != tier.id, do: @cost}
           phx-click={
-            JS.push("pick_tier",
+            if(@tier == tier.id,
+              do: JS.hide(to: "#composer-fast-cost"),
+              else: JS.show(to: "#composer-fast-cost")
+            )
+            |> JS.push("pick_tier",
               value: %{tier: if(@tier == tier.id, do: "", else: tier.id)}
             )
           }
@@ -1775,6 +1793,8 @@ defmodule OnticWeb.ThreadComponents do
     <% end %>
     """
   end
+
+  defp fast_cost, do: @fast_cost
 
   # Only a thread picks a tier; a chat agent's own chat runs at the default.
   defp thread_tiers(%Thread{record: %{}}, runs),
@@ -1986,7 +2006,12 @@ defmodule OnticWeb.ThreadComponents do
         {Models.effort_label(level, @switch.default_effort)}
       </:item>
     </.menu>
-    <.tier_switch id="composer-fast" tiers={@switch.tiers} tier={@switch.tier} />
+    <.tier_switch
+      id="composer-fast"
+      harness={@harness}
+      tiers={@switch.tiers}
+      tier={@switch.tier}
+    />
     """
   end
 
@@ -9026,6 +9051,11 @@ defmodule OnticWeb.ThreadComponents do
             />
           </.composer_card>
         </div>
+        <div :if={@harness == :claude} class="desk:hidden">
+          <p id="composer-fast-cost" role="status" class="hidden px-1 text-meta text-ink-2">
+            {fast_cost()}.
+          </p>
+        </div>
         <p
           id="composer-offline"
           role="status"
@@ -9972,6 +10002,8 @@ defmodule OnticWeb.ThreadComponents do
               this.inFlight = {id: message_id, text, payload}
             }
             this.main.dispatchEvent(new CustomEvent("thread:send", {detail: {message_id}}))
+            const cost = this.el.querySelector("#composer-fast-cost")
+            if (cost) this.js().hide(cost)
             if (this.offline) this.hold(message_id)
             else this.push(message_id, payload)
           },

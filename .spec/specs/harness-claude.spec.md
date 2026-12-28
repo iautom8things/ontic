@@ -43,7 +43,10 @@ decisions:
 ```spec-requirements
 - id: ontic.harness.claude.req.models_catalog
   priority: must
-  statement: "Claude's `initialize` reply's models become a `{:models, %{entries: [...]}}` event beside its commands (`Claude.model_entries/1`): the default alias dropped, each model's value as its id, displayName as its label, its supportedEffortLevels (none for a model that takes no level, such as Haiku 4.5), supportsFastMode as fast?, and overflow as an older version. The reply names no default effort, so the catalog takes the profile's `effortLevel` from its home's settings.json as each model's default (`Claude.profile_effort/1`, `Claude.settings_effort/1`), nil when the file or key is missing. On the work profile the reply lists Mythos 5.2 and 5.1 as older versions (test/fixtures/claude/probe_models_work.jsonl). Claude's fast mode reads off with sdk_opt_in_required until a session runs with the `fastMode` settings key, which turns it on (probe_fast_optin.jsonl); the --settings builder belongs to Code Mode's stage, so no Claude model offers a tier yet and the composer shows no Fast control on Claude."
+  statement: "Claude's `initialize` reply's models become a `{:models, %{entries: [...]}}` event beside its commands (`Claude.model_entries/1`): the default alias dropped, each model's value as its id, displayName as its label, its supportedEffortLevels (none for a model that takes no level, such as Haiku 4.5), supportsFastMode as fast? and as the one tier Fast, and overflow as an older version. The reply names no default effort, so the catalog takes the profile's `effortLevel` from its home's settings.json as each model's default (`Claude.profile_effort/1`, `Claude.settings_effort/1`), nil when the file or key is missing. On the work profile the reply lists Mythos 5.2 and 5.1 as older versions (test/fixtures/claude/probe_models_work.jsonl)."
+- id: ontic.harness.claude.req.fast_mode
+  priority: must
+  statement: "Claude's fast mode reads off with sdk_opt_in_required until a session runs with the `fastMode` settings key, which turns it on (probe_fast_optin.jsonl). `Launch.build/3` puts it in the one `--settings` value only when the session's service tier is `fast`, which only a thread's own pick on Claude gives. No thread starts with it, and a helper, a worker or a side chat never takes it from the thread it came from. After a change of the tier the next session resumes the conversation, since each launch names the tier."
 - id: ontic.harness.claude.req.image_content
   priority: must
   statement: "A prompt with images writes stream-json text and base64 image blocks. History counts a user record with image blocks as a prompt even when the text is empty and restores attached images in that turn. Image blocks in tool results are available to the thread."
@@ -566,6 +569,7 @@ decisions:
     - ontic.harness.claude.req.code_mode_inner_calls
     - ontic.harness.claude.req.code_mode_floor
     - ontic.harness.claude.req.models_catalog
+    - ontic.harness.claude.req.fast_mode
     - ontic.harness.claude.req.wake_quiet
     - ontic.harness.claude.req.compaction
     - ontic.harness.claude.req.subagent_model
