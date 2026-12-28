@@ -654,6 +654,23 @@ const checks = [
       must(await row.locator("[data-name]").first().isVisible(), "Row " + i + " lost its name")
     }
   }},
+  {name: "a low window keeps every icon of the bar in reach", async run({page, go}) {
+    await go("/")
+    await page.locator("#toolbar-usage, #toolbar-rings button, #toolbar-rings a").first().waitFor()
+    for (const height of [900, 460, 340]) {
+      await page.setViewportSize({width: 1440, height})
+      await wait(200)
+      const lost = await page.locator("#rail-toolbar :is(a, button):visible").evaluateAll(icons => icons.filter(icon => {
+        // Only the places and the rings may scroll, never the page.
+        const box = icon.closest("#rail-places, #toolbar-rings")
+        if (box) box.scrollTop = icon.offsetTop - box.offsetTop
+        const {left, top, width, height} = icon.getBoundingClientRect()
+        const at = document.elementFromPoint(left + width / 2, top + height / 2)
+        return top + height > innerHeight || !icon.contains(at)
+      }).map(icon => icon.id))
+      must(!lost.length, "Out of reach at " + height + " px: " + lost.join(", "))
+    }
+  }},
   {name: "half a screen keeps the thread wide and its header flat", async run({page, open, go}) {
     await go("/")
     await page.evaluate(() => localStorage.setItem("ontic:rail-width", "480"))

@@ -2162,7 +2162,7 @@ defmodule OnticWeb.Rail do
       <nav
         id="rail-places"
         aria-label="Places"
-        class="flex flex-col items-center gap-1"
+        class="-my-1 flex min-h-11 w-full flex-col items-center gap-1 overflow-y-auto overscroll-contain py-1 scrollbar-hidden *:shrink-0"
       >
         <.tab_item
           :for={place <- @places}

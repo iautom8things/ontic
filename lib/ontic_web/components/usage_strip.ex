@@ -50,7 +50,9 @@ defmodule OnticWeb.UsageStrip do
     assigns = assign(assigns, rings: rings, opens: opens, lit: active)
 
     ~H"""
-    <div class="mt-auto flex min-h-0 w-full flex-col items-center gap-1">
+    <%!-- The box draws nothing, so the bar itself shares out a low window: the
+         rings give way first, down to one, and then the places. --%>
+    <div class="contents">
       <.cap
         :if={@cap?}
         name={@machine || Ontic.Instances.name()}
@@ -60,9 +62,13 @@ defmodule OnticWeb.UsageStrip do
       <div
         id={@id}
         class={[
-          "flex min-h-0 w-full flex-col items-center",
-          @rings != [] &&
-            "max-h-84 gap-1 overflow-y-auto overscroll-contain border-y border-line py-1.5 scrollbar-hidden"
+          "flex w-full flex-col items-center",
+          !@cap? && "mt-auto",
+          if(@rings == [],
+            do: "shrink-0",
+            else:
+              "max-h-84 min-h-14 shrink-9999 gap-1 overflow-y-auto overscroll-contain border-y border-line py-1.5 scrollbar-hidden *:shrink-0"
+          )
         ]}
       >
         <.icon_button
@@ -118,7 +124,7 @@ defmodule OnticWeb.UsageStrip do
       title={@title}
       aria-label={@title}
       data-machine-cap={@name}
-      class="w-13.5 shrink-0 rounded-sm bg-well px-0.5 py-1 text-center inset-ring inset-ring-line-strong text-caption text-ink-2"
+      class="mt-auto w-13.5 shrink-0 rounded-sm bg-well px-0.5 py-1 text-center inset-ring inset-ring-line-strong text-caption text-ink-2"
     >
       <span class="block font-mono text-code leading-tight wrap-anywhere">{@name}</span>
       <span
