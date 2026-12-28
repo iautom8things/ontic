@@ -78,11 +78,7 @@ defmodule OnticWeb.ShellComponents do
 
   def rail(assigns) do
     ~H"""
-    <div
-      id="rail-frame"
-      phx-hook=".Reorder"
-      class="relative hidden min-h-0 shrink-0 desk:flex"
-    >
+    <div id="rail-frame" class="relative hidden min-h-0 shrink-0 desk:flex">
       <.live_component
         module={OnticWeb.Rail}
         id="rail"
@@ -92,119 +88,6 @@ defmodule OnticWeb.ShellComponents do
         threads={@threads}
       />
     </div>
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".Reorder">
-      const MAX_FLIP_ROWS = 30
-      const ROW_SELECTOR = "[data-thread-row], #rail [id^='thread-row-']"
-
-      export default {
-        mounted() {
-          this.motion = matchMedia("(prefers-reduced-motion: reduce)")
-          this.moving = new Map()
-          this.positions = new Map()
-          this.raf = null
-          this.initRaf = requestAnimationFrame(() => {
-            this.initRaf = null
-            if (!this.motion.matches) this.positions = this.rows()
-          })
-          this.observe = new MutationObserver(() => {
-            if (this.raf) return
-            this.raf = requestAnimationFrame(() => {
-              this.raf = null
-              this.slide()
-            })
-          })
-          this.observe.observe(this.el, {childList: true, subtree: true})
-          this.motionChanged = () => this.reset()
-          this.motion.addEventListener("change", this.motionChanged)
-        },
-        rows() {
-          if (this.el.offsetParent === null) return new Map()
-          const nav = this.el.querySelector("#rail-scroll")
-          if (!nav) return new Map()
-          const rows = nav.querySelectorAll(ROW_SELECTOR)
-          if (rows.length === 0 || rows.length > MAX_FLIP_ROWS) return new Map()
-          const navRect = nav.getBoundingClientRect()
-          const scrollTop = nav.scrollTop || 0
-          const measured = new Map()
-          // Batch all layout reads in one pass and keep only viewport-visible rows.
-          for (const row of rows) {
-            if (!row.id) continue
-            const rect = row.getBoundingClientRect()
-            if (rect.height <= 0 || rect.bottom <= navRect.top || rect.top >= navRect.bottom) continue
-            measured.set(row.id, {row, top: rect.top + scrollTop})
-          }
-          return measured
-        },
-        slide() {
-          if (this.motion.matches || this.el.offsetParent === null) {
-            this.reset()
-            this.positions.clear()
-            return
-          }
-          const nav = this.el.querySelector("#rail-scroll")
-          const count = nav ? nav.querySelectorAll(ROW_SELECTOR).length : 0
-          if (count === 0 || count > MAX_FLIP_ROWS) {
-            this.reset()
-            this.positions.clear()
-            return
-          }
-          // Read phase 1: sample active animation offsets before cancelling.
-          const running = new Map([...this.moving].map(([id, move]) => [id, move.offset]))
-          this.reset()
-          // Read phase 2: batch all geometry + motion token reads before any writes.
-          const next = this.rows()
-          if (this.positions.size === 0 || next.size === 0) {
-            this.positions = next
-            return
-          }
-          const moves = []
-          for (const [id, {row, top}] of next) {
-            const old = this.positions.get(id)
-            const delta = old && old.top !== top
-              ? old.top - top + (running.get(id) || 0)
-              : (running.has(id) && old?.row === row ? running.get(id) : 0)
-            if (delta) moves.push({row, delta})
-          }
-          this.positions = next
-          if (moves.length === 0) return
-          const style = getComputedStyle(document.documentElement)
-          const duration = style.getPropertyValue("--o-dur-quick").trim()
-          const ms = parseFloat(duration) * (duration.endsWith("ms") ? 1 : 1000)
-          if (!(ms > 0)) return
-          const easing = style.getPropertyValue("--o-ease-out").trim() || "ease-out"
-          // Write phase: kick off compositor-only transforms with zero interleaved reads.
-          for (const {row, delta} of moves) this.play(row, delta, ms, easing)
-        },
-        play(row, offset, duration, easing) {
-          const animation = row.animate(
-            [{transform: `translateY(${offset}px)`}, {transform: "none"}],
-            {duration, easing}
-          )
-          const active = {
-            animation,
-            get offset() {
-              const transform = getComputedStyle(row).transform
-              return transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m42
-            }
-          }
-          this.moving.set(row.id, active)
-          animation.onfinish = () => {
-            if (this.moving.get(row.id) === active) this.moving.delete(row.id)
-          }
-        },
-        reset() {
-          for (const move of this.moving.values()) move.animation.cancel()
-          this.moving.clear()
-        },
-        destroyed() {
-          if (this.initRaf) cancelAnimationFrame(this.initRaf)
-          if (this.raf) cancelAnimationFrame(this.raf)
-          this.observe.disconnect()
-          this.motion.removeEventListener("change", this.motionChanged)
-          this.reset()
-        }
-      }
-    </script>
     """
   end
 

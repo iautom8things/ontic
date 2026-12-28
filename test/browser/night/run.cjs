@@ -1222,6 +1222,59 @@ const checks = [
     await wait(4000)
     must((await ask({holds: true})).holds[hold] === "pending", "The tap went through later, unseen")
   }},
+  {name: "no two rows of the sidebar overlap while they change", async run({page, ask, go, threads}) {
+    await go("/")
+    const top = threads.filter({hasText: "Load test"})
+    await top.waitFor()
+    // Read, the many replies leave a list that fits the window, as most sidebars do.
+    const replies = page.locator("#rail-mark-replies")
+    if (await replies.count()) await replies.click()
+    await until(async () => await threads.count() < 25, "The replies stay", 5000)
+    const fold = "#tree-fold-" + await top.getAttribute("id")
+    // Every frame: each row's link, and the arrow, count and buttons beside it, against every other row.
+    await page.evaluate(() => {
+      const list = document.querySelector("#rail-scroll")
+      const seen = window.rowFrames = {frames: 0, orders: new Set(), most: 0, overlaps: []}
+      const look = () => {
+        const links = [...list.querySelectorAll("a[data-thread-row]")].filter(row => row.getClientRects().length)
+        const parts = links.flatMap(row => [row, ...["tree-fold-" + row.id, "tree-count-" + row.id, row.id + "-dismiss", row.id + "-retry"]
+          .map(id => document.getElementById(id)).filter(part => part && !row.contains(part) && part.getClientRects().length)]
+          .map(part => ({row: row.id, part: part.id, box: part.getBoundingClientRect()})))
+        for (const a of parts) for (const b of parts) {
+          if (a.row >= b.row) continue
+          const high = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top)
+          const wide = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left)
+          if (high > 1 && wide > 1) seen.overlaps.push(seen.frames + ": " + a.part + " and " + b.part + " by " + Math.round(high) + " px")
+        }
+        seen.frames++
+        seen.most = Math.max(seen.most, links.length)
+        seen.orders.add(links.map(row => row.id).join())
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    const flip = () => page.evaluate(fold => document.querySelector(fold)?.click(), fold)
+    for (const round of [1, 2, 3]) {
+      const started = ask({start: "Late order " + round})
+      await flip()
+      await wait(60)
+      const asked = ["Checkout on narrow screens", "Load test for the sale"].map(async title =>
+        [title, (await ask({ask: title, question: "Ship round " + round + "?"})).hold])
+      await flip()
+      await started
+      const holds = await Promise.all(asked)
+      await flip()
+      await wait(90)
+      for (const [title, hold] of holds) await ask({withdraw: title, hold})
+      await wait(120)
+    }
+    await threads.filter({hasText: "Late order 3"}).waitFor()
+    await wait(500)
+    const {frames, orders, most, overlaps} = await page.evaluate(() => ({...window.rowFrames, orders: window.rowFrames.orders.size}))
+    must(orders > 6, "The rows changed only " + orders + " times")
+    must(overlaps.length === 0, overlaps.length + " overlaps in " + frames + " frames, first in frame " + overlaps[0])
+    return frames + " frames, " + orders + " orders, up to " + most + " rows"
+  }},
   // Last, because the conversations it starts there join every sidebar.
   {name: "messages reach every kind of lead on a linked machine and come back", async run({page, ask, other, open}) {
     const title = "Checkout on narrow screens"

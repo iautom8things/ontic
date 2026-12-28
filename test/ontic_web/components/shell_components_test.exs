@@ -439,8 +439,8 @@ defmodule OnticWeb.ShellComponentsTest do
     assert "max-desk:text-title" in classes(html, "#no-bar #page-head h1")
   end
 
-  @tag spec: ["ontic.web.shell.req.chords_and_shortcuts", "ontic.web.shell.req.row_slide"]
-  test "thread rows carry shift-guard/jump hooks and shell scripts enforce guarded FLIP and power shortcuts" do
+  @tag spec: ["ontic.web.shell.req.chords_and_shortcuts"]
+  test "thread rows carry the jump slot and the shell's keys send the power shortcuts" do
     assigns = %{
       quiet: live_row(:idle, project: "Garden"),
       active: live_row(:working, project: "Garden")
@@ -454,13 +454,6 @@ defmodule OnticWeb.ShellComponentsTest do
 
     assert has?(html, "a#q[data-thread-row][data-compact] .o-jump-slot[data-harness-slot]")
     assert has?(html, "a#a[data-thread-row] .o-jump-slot[data-harness-slot]")
-
-    reorder =
-      OnticWeb.HookSource.read!("lib/ontic_web/components/shell_components.ex", ".Reorder")
-
-    assert reorder =~ "const MAX_FLIP_ROWS = 30"
-    assert reorder =~ "rows.length > MAX_FLIP_ROWS"
-    assert reorder =~ "rect.bottom <= navRect.top || rect.top >= navRect.bottom"
 
     keys = OnticWeb.HookSource.read!("lib/ontic_web/components/shell_components.ex", ".Keys")
     assert keys =~ ~s|document.documentElement.dataset.cmdHeld = "true"|
