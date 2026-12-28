@@ -9,7 +9,7 @@ defmodule OnticWeb.ProjectLive.SetUp do
   import Phoenix.Component, only: [assign: 2, update: 3]
   import Phoenix.LiveView, only: [connected?: 1, start_async: 3]
 
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Reach, Remote}
   alias Ontic.Projects.Project
   alias OnticWeb.ProjectLive.Form
 
@@ -180,7 +180,7 @@ defmodule OnticWeb.ProjectLive.SetUp do
         offer("#{name} did not answer in time. It may have worked. A second click is safe.")
 
       {:error, _offline} ->
-        offer("#{name} is offline. Check its connection.")
+        offer(Reach.why(name, "#{name} is offline. Check its connection."))
     end
   end
 

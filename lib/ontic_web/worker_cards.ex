@@ -3,6 +3,7 @@ defmodule OnticWeb.WorkerCards do
   import Phoenix.LiveView, only: [put_flash: 3, start_async: 3]
   alias Ontic.Workers
   alias Ontic.Bw.{Store, TicketKey}
+  alias Ontic.Fleet.Reach
 
   # A worker's domain for the focus: its project's, else the one its
   # session or its brief stored.
@@ -187,7 +188,8 @@ defmodule OnticWeb.WorkerCards do
 
   @doc "What a failed call to the peer `name` reads, in words."
   @spec peer_error(term(), String.t()) :: String.t()
-  def peer_error(:offline, name), do: "#{name} is out of reach. Try again when it is back."
+  def peer_error(:offline, name),
+    do: Reach.why(name, "#{name} is out of reach.") <> " Try again when it is back."
 
   def peer_error(:timeout, name),
     do:

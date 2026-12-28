@@ -1351,6 +1351,11 @@ defmodule OnticWeb.RemoteThreadLiveTest do
              "Can't reach annex. Running turns keep going there."
            )
 
+    # A reason that comes later shows too.
+    Store.update("annex", &Map.put(&1, :error, "annex stopped answering."))
+    send(view.pid, :fleet_refreshed)
+    assert has_element?(view, "#remote-offline-words", "annex stopped answering.")
+
     refute has_element?(view, "#thread-info[disabled]")
     assert has_element?(view, "#remote-offline #remote-retry", "Retry annex")
     refute has_element?(view, "#remote-offline[data-tone=stuck]")

@@ -21,7 +21,7 @@ defmodule Ontic.Fleet.AgentRpc do
   the key alone.
   """
 
-  alias Ontic.Fleet.Line
+  alias Ontic.Fleet.{Line, SshWords}
 
   @scopes %{work: :agent_work, personal: :agent_personal}
   @receive_ms to_timeout(minute: 2)
@@ -400,8 +400,11 @@ defmodule Ontic.Fleet.AgentRpc do
 
   defp open(transport, peer) do
     case transport.open(peer, System.unique_integer([:positive])) do
-      {:ok, handle} -> {:ok, handle}
-      {:error, _kind, why} -> {:error, "Ontic could not reach #{peer.name}: #{why}"}
+      {:ok, handle} ->
+        {:ok, handle}
+
+      {:error, _kind, why} ->
+        {:error, "Ontic could not reach #{peer.name}: #{SshWords.words(why, peer.name)}"}
     end
   end
 

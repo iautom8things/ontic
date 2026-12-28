@@ -97,6 +97,8 @@ surface:
   - lib/ontic/instances.ex
   - lib/ontic/fleet/store.ex
   - lib/ontic/fleet/transport.ex
+  - lib/ontic/fleet/reach.ex
+  - lib/ontic/fleet/ssh_words.ex
   - lib/ontic/fleet/transport/ssh_tunnel.ex
   - lib/ontic/fleet/peer.ex
   - lib/ontic/fleet/manager.ex
@@ -940,6 +942,17 @@ decisions:
     a two-domain peer's personal rows out of memory until the owner switches
     (ontic.domains.req.peer_domains). Ontic.Fleet.Peer.stream/1 gives
     the request a live thread's stream goes out on, the stream channel.
+  priority: must
+  stability: evolving
+- id: ontic.platform.fleet_reason
+  statement: >-
+    The store shall keep the last line ssh gave when a peer's tunnel fails, and
+    Ontic.Fleet.SshWords shall say it in plain words on the Machines page, in the
+    linked thread's Offline strip and where a start or a message to that machine
+    fails. On a Mac, "No route to host" and an unknown name that ends in .local
+    read the same whether the machine is off or macOS keeps Ontic off the local
+    network, so the words name both and say where to allow it: System Settings,
+    Privacy & Security, Local Network. Diagnose gets the line as ssh wrote it.
   priority: must
   stability: evolving
 - id: ontic.platform.open_line
@@ -1798,6 +1811,7 @@ decisions:
     - ontic.platform.fleet_store
     - ontic.platform.fleet_transport
     - ontic.platform.fleet_peer
+    - ontic.platform.fleet_reason
     - ontic.platform.open_line
     - ontic.platform.seed_sets
     - ontic.platform.enabled_harnesses

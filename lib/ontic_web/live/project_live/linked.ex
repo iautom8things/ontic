@@ -24,7 +24,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   import Phoenix.LiveView,
     only: [connected?: 1, push_navigate: 2, put_flash: 3, start_async: 3]
 
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.Projects
   alias Ontic.Projects.Repository
   alias OnticWeb.ProjectLive.{LinkedBoard, Tabs}
@@ -240,7 +240,9 @@ defmodule OnticWeb.ProjectLive.Linked do
     do: "Update Ontic on #{instance} to start threads there."
 
   def not_started(:timeout, instance), do: "#{instance} did not answer in time."
-  def not_started(_reason, instance), do: "#{instance} is offline. Check its connection."
+
+  def not_started(_reason, instance),
+    do: Reach.why(instance, "#{instance} is offline. Check its connection.")
 
   ## The page
 

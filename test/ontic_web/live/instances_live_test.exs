@@ -326,6 +326,21 @@ defmodule OnticWeb.InstancesLiveTest do
       assert Process.alive?(stream)
     end
 
+    @tag spec: ["ontic.web.shell.req.instances_page", "ontic.platform.fleet_reason"]
+    test "an offline peer says why on its row, in its drawer and in its popover", %{
+      conn: conn,
+      name: name
+    } do
+      live_peer!(name, %{error: "ssh: connect to host #{name} port 22: Operation timed out"})
+      {:ok, view, _html} = live(conn, ~p"/instances?item=#{name}")
+      render_async(view)
+      said = "#{name} did not answer in time."
+      assert has_element?(view, "#peer-instance-#{name}-why", said)
+      assert has_element?(view, "#peer-sheet-state", "Not reached yet. #{said}")
+      view |> element("#peer-instance-#{name}-problem") |> render_click()
+      assert has_element?(view, "#peer-problem-message", "#{said} Ontic keeps trying on its own.")
+    end
+
     @tag spec: "ontic.web.shell.req.instances_page"
     test "an online peer shows what it is doing and follows the fleet topic", %{
       conn: conn,

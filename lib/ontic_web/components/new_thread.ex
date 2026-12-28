@@ -6,7 +6,7 @@ defmodule OnticWeb.NewThread do
   import OnticWeb.MachineLoad, only: [machine_load: 1]
 
   alias Ontic.{Domains, Projects}
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Reach, Remote}
   alias OnticWeb.Glyphs
   alias OnticWeb.DomainFocus
   alias OnticWeb.ThreadLive.Thread
@@ -98,7 +98,7 @@ defmodule OnticWeb.NewThread do
     text =
       if reason == :timeout,
         do: "#{name} did not answer in time.",
-        else: "#{name} is offline. Check its connection."
+        else: Reach.why(name, "#{name} is offline. Check its connection.")
 
     {:noreply, assign(socket, error: {:failed, text})}
   end

@@ -12,7 +12,7 @@ defmodule OnticWeb.InstancesComponents do
 
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.{Diagnose, Domains, Stamp}
-  alias Ontic.Fleet.{Line, Remote}
+  alias Ontic.Fleet.{Line, Reach, Remote}
   alias Ontic.Ops.Capacity.Weight
   alias Phoenix.LiveView.AsyncResult
   alias OnticWeb.AgentLive.Grid
@@ -258,7 +258,7 @@ defmodule OnticWeb.InstancesComponents do
         :if={@peers != []}
         class="divide-y divide-line rounded-xl border border-line bg-raised"
       >
-        <li :for={peer <- @peers} class="flex min-w-0 items-center">
+        <li :for={peer <- @peers} class="flex min-w-0 flex-wrap items-center">
           <.link
             patch={tab_path("machines", peer.name)}
             id={"peer-instance-" <> peer.name}
@@ -335,6 +335,13 @@ defmodule OnticWeb.InstancesComponents do
             aria-controls="peer-problem-sheet"
             class="mr-3"
           />
+          <p
+            :if={why = Reach.why(peer)}
+            id={"peer-instance-" <> peer.name <> "-why"}
+            class="basis-full px-4 pb-3 text-meta text-ink-2 wrap-anywhere desk:pl-12"
+          >
+            {why}
+          </p>
         </li>
       </ul>
     </section>
@@ -847,7 +854,8 @@ defmodule OnticWeb.InstancesComponents do
   def problem_line(%{status: :degraded} = peer),
     do: "#{peer[:error]} Ontic reads it again on the next change."
 
-  def problem_line(peer), do: "#{peer[:error]} Ontic keeps trying on its own."
+  def problem_line(peer),
+    do: "#{Reach.why(peer) || peer[:error]} Ontic keeps trying on its own."
 
   attr :peer, :map, required: true
   attr :local_build, :map, default: nil
@@ -1053,7 +1061,9 @@ defmodule OnticWeb.InstancesComponents do
   defp state_line(%{status: status} = peer) when status in [:auth_error, :degraded],
     do: problem_line(peer)
 
-  defp state_line(peer), do: seen_line(peer)
+  defp state_line(peer) do
+    if why = Reach.why(peer), do: "#{seen_line(peer)}. #{why}", else: seen_line(peer)
+  end
 
   defp outbox_summary_line(%{} = summary) do
     parts =
