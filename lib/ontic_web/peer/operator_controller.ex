@@ -104,7 +104,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.PrWatcher
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Sessions.Session
-  alias Ontic.Workers.{Admission, Tickets, Worker}
+  alias Ontic.Workers.{Admission, Tickets}
   alias Ontic.Agents
   alias Ontic.Agents.Presence
   alias Ontic.Runtime
@@ -119,7 +119,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
-  alias OnticWeb.UpdateComponents
+  alias OnticWeb.{UpdateComponents, WorkerCards}
 
   # agent-usage keeps its own answer for 15 minutes.
   @usage_ms to_timeout(minute: 5)
@@ -231,7 +231,10 @@ defmodule OnticWeb.Peer.OperatorController do
 
       case {text(params["harness"]), text(params["profile"])} do
         {nil, nil} ->
-          worker_reply(conn, retry_elsewhere(operator(conn), ref, stuck, Scope.one(conn)))
+          worker_reply(
+            conn,
+            WorkerCards.retry_elsewhere(operator(conn), ref, stuck, Scope.one(conn))
+          )
 
         {harness, profile} ->
           worker_reply(
@@ -240,45 +243,6 @@ defmodule OnticWeb.Peer.OperatorController do
           )
       end
     end
-  end
-
-  # A Retry that names no pair runs on the pair this machine's own Retry
-  # offers first for the worker's last session (`Thread.retry/2`): the
-  # project's defaults, then most headroom, the pair that ended last. The
-  # answer names it as `pair`. A link that serves `only` one domain gets a login of that one.
-  defp retry_elsewhere(caller, ref, stuck, only) do
-    with %Worker{} = worker <- Workers.get(ref),
-         %Session{} = ended <- last_session(ref) do
-      project = worker.project_id && Repo.get(Project, worker.project_id)
-
-      %{allowed: pairs} =
-        Thread.retry(%Thread{project: project, kind: :worker, slug: ref}, ended)
-
-      case Enum.filter(pairs, &Ontic.Domains.shown?(only, {&1.harness, &1.profile})) do
-        [pair | _] ->
-          with {:ok, answer} <-
-                 Workers.retry(caller, ref,
-                   harness: pair.harness,
-                   profile: pair.profile,
-                   stuck: stuck
-                 ),
-               do: {:ok, Map.put(answer, :pair, pair.label)}
-
-        [] ->
-          {:error, "No profile is signed in here for #{ref}."}
-      end
-    else
-      _none -> Workers.retry(caller, ref, stuck: stuck)
-    end
-  end
-
-  defp last_session(ref) do
-    Repo.one(
-      from s in Session,
-        where: s.kind == :worker and s.ticket_ref == ^ref and s.status == :ended,
-        order_by: [desc: s.inserted_at],
-        limit: 1
-    )
   end
 
   # The owner on the machine that sent the request, with no local session.

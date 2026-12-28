@@ -544,6 +544,41 @@ defmodule OnticWeb.WorkersLiveTest do
     )
   end
 
+  @tag spec: ["ontic.workers.worker_object", "ontic.web.threads.req.turn_end_lines"]
+  test "a crashed worker offers Retry and one Diagnose, and Retry in its thread runs it where it ran",
+       %{conn: conn, bearer: bearer} do
+    id = started!(bearer, "bw-2x8", %{"harness" => "grok", "profile" => "personal"})
+    :ok = Runtime.send_system(id, "!quota 2026-12-08T09:00:00Z", "test")
+    await_status(id, :ended)
+
+    Session
+    |> Repo.get!(id)
+    |> Ecto.Changeset.change(end_reason: :crashed)
+    |> Repo.update!()
+
+    {:ok, view, _html} = live(conn, ~p"/workers")
+    render_async(view, 5_000)
+    assert has_element?(view, "#worker-bw-2x8-retry[phx-click=ctx_retry]", "Retry")
+    assert has_element?(view, "#worker-bw-2x8-error-diagnose")
+
+    {:ok, thread, _html} = live(conn, ~p"/chat/bw-2x8")
+    render_async(thread, 5_000)
+    assert has_element?(thread, "#ended-#{id}", "Turn ended")
+    assert ids(thread, "main [phx-click=diagnose]") == ["worker-bw-2x8-error-diagnose"]
+
+    thread |> element("#worker-bw-2x8-retry", "Retry") |> render_click()
+    render_async(thread, 5_000)
+    assert has_element?(thread, "#toast-info", "Running bw-2x8 again")
+
+    again = Repo.one!(from x in Session, where: x.ticket_ref == "bw-2x8" and x.id != ^id)
+    assert {again.harness, again.profile} == {:grok, "personal"}
+
+    # On the same login it goes on with its own conversation, so it needs no handoff.
+    ran = Repo.get!(Session, id).harness_session_id
+    assert eventually(fn -> Repo.reload!(again).harness_session_id == ran end)
+    refute has_element?(thread, "#worker-bw-2x8-retry")
+  end
+
   @tag spec: "ontic.workers.stop"
   test "Dismiss in a worker's own thread turns its open header off", %{conn: conn, s: s} do
     ended_worker!(s, :crashed)

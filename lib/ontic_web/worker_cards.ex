@@ -1,9 +1,14 @@
 defmodule OnticWeb.WorkerCards do
   @moduledoc "Card data, clocks and actions shared by the fleet and worker threads."
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveView, only: [put_flash: 3, start_async: 3]
-  alias Ontic.Workers
+  alias Ontic.{Repo, Workers}
   alias Ontic.Bw.{Store, TicketKey}
   alias Ontic.Fleet.Reach
+  alias Ontic.Projects.Project
+  alias Ontic.Sessions.Session
+  alias Ontic.Workers.Worker
+  alias OnticWeb.ThreadLive.Thread
 
   # A worker's domain for the focus: its project's, else the one its
   # session or its brief stored.
@@ -100,6 +105,11 @@ defmodule OnticWeb.WorkerCards do
     end
   end
 
+  # The page takes the answer to `{:worker_retry, ref}` with `retried/3`.
+  def act(socket, "retry", ref, project, _watch_id) do
+    start_async(socket, {:worker_retry, ref}, fn -> retry(Workers.owner(project), ref) end)
+  end
+
   def act(socket, "watch_pr", ref, _project, _watch_id) do
     case Ontic.PrWatcher.watch_worker(ref) do
       {:ok, watch} ->
@@ -133,6 +143,81 @@ defmodule OnticWeb.WorkerCards do
 
     put_flash(socket, :info, "Ontic stopped watching #{ref}'s PR.")
   end
+
+  # A worker runs again where it ran, but never on the login that has no quota or no
+  # sign-in left.
+  defp retry(caller, ref) do
+    case {Workers.get(ref), last_session(ref)} do
+      {%Worker{}, %Session{end_reason: reason}} when reason in [:quota, :login_expired] ->
+        retry_elsewhere(caller, ref, true)
+
+      {%Worker{harness: harness, profile: profile}, _session} ->
+        Workers.retry(caller, ref, harness: harness, profile: profile, stuck: true)
+
+      {nil, _session} ->
+        {:error, "#{ref} has no worker any more."}
+    end
+  end
+
+  @doc """
+  A Retry that names no pair: it runs on the pair this machine's own Retry
+  offers first for the worker's last session (`Thread.retry/2`), which is the
+  project's defaults, then most headroom, the pair that ended last. The
+  answer names it as `pair`. A link that serves `only` one domain gets a login of that one.
+  """
+  @spec retry_elsewhere(map(), String.t(), String.t() | true, atom()) ::
+          {:ok, map()} | {:error, String.t()}
+  def retry_elsewhere(caller, ref, stuck, only \\ nil) do
+    with %Worker{} = worker <- Workers.get(ref),
+         %Session{} = ended <- last_session(ref) do
+      project = worker.project_id && Repo.get(Project, worker.project_id)
+
+      %{allowed: pairs} =
+        Thread.retry(%Thread{project: project, kind: :worker, slug: ref}, ended)
+
+      case Enum.filter(pairs, &Ontic.Domains.shown?(only, {&1.harness, &1.profile})) do
+        [pair | _] ->
+          with {:ok, answer} <-
+                 Workers.retry(caller, ref,
+                   harness: pair.harness,
+                   profile: pair.profile,
+                   stuck: stuck
+                 ),
+               do: {:ok, Map.put(answer, :pair, pair.label)}
+
+        [] ->
+          {:error, "No profile is signed in here for #{ref}."}
+      end
+    else
+      _none -> Workers.retry(caller, ref, stuck: stuck)
+    end
+  end
+
+  defp last_session(ref) do
+    Repo.one(
+      from s in Session,
+        where: s.kind == :worker and s.ticket_ref == ^ref and s.status == :ended,
+        order_by: [desc: s.inserted_at],
+        limit: 1
+    )
+  end
+
+  @doc "What a Retry on this machine came to, as the page's flash."
+  @spec retried(Phoenix.LiveView.Socket.t(), String.t(), {:ok, term()} | {:exit, term()}) ::
+          Phoenix.LiveView.Socket.t()
+  def retried(socket, ref, {:ok, {:ok, %{status: "queued", position: n} = answer}}),
+    do: put_flash(socket, :info, "Queued #{ref}, #{ordinal(n)} in line. #{answer.message}")
+
+  def retried(socket, ref, {:ok, {:ok, %{pair: pair}}}),
+    do: put_flash(socket, :info, "Running #{ref} again on #{pair}.")
+
+  def retried(socket, ref, {:ok, {:ok, _answer}}),
+    do: put_flash(socket, :info, "Running #{ref} again.")
+
+  def retried(socket, _ref, {:ok, {:error, message}}), do: put_flash(socket, :error, message)
+
+  def retried(socket, ref, {:exit, _reason}),
+    do: put_flash(socket, :error, "#{ref} did not start.")
 
   def operate(socket, name, action, ref) when action in ~w(stop retry start_now dismiss) do
     action = String.to_existing_atom(action)

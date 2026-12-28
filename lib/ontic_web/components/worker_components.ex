@@ -420,6 +420,16 @@ defmodule OnticWeb.WorkerComponents do
         <div :if={@state == :ended_early} class="relative">
           <.failure id={@id <> "-error"} failure={ended_failure(@view, harness_text(@harness))}>
             {ended_line(@view)}
+            <:retry>
+              <.button
+                id={@id <> "-retry"}
+                size="sm"
+                phx-click={if @in_thread, do: "worker_retry", else: "ctx_retry"}
+                phx-value-ticket={@ref}
+              >
+                <.icon name="hero-arrow-path-mini" class="size-4" /> Retry
+              </.button>
+            </:retry>
           </.failure>
         </div>
 
