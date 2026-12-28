@@ -430,6 +430,38 @@ defmodule OnticWeb.Peer.ScopeTest do
     end
   end
 
+  @tag spec: "ontic.web.threads.req.linked_agent"
+  test "an agent is changed from there only while nothing of the other domain runs on it", c do
+    path = "/peer/v1/operator/threads/#{c.work.agent.slug}/agent"
+    save = &call(:post, path, Map.merge(%{"version" => 1}, &1))
+    allow!(["work"])
+
+    json = json_response(call(:get, path), 200)
+    assert json["login"] == "claude:work"
+    refute Enum.any?(json["logins"], &(&1["value"] =~ "personal"))
+
+    edit = Map.take(json, ~w(instructions login model effort permission))
+    elsewhere = %{edit | "login" => "claude:personal"}
+    assert %{"error" => "That login" <> _} = elsewhere |> save.() |> json_response(422)
+    assert %{"saved" => 2} = %{edit | "instructions" => "Oak"} |> save.() |> json_response(200)
+    assert %{"stale" => 2} = %{edit | "instructions" => "Elm"} |> save.() |> json_response(200)
+
+    allow!(["personal"])
+    assert call(:get, path).status == 403
+
+    # A thread of the other domain on the same agent makes it one for both.
+    allow!(["work"])
+    change!(c.personal.thread, %{agent_id: c.work.agent.id})
+    assert call(:get, path).status == 404
+    assert save.(%{edit | "instructions" => "Ash"}).status == 404
+    page = json_response(call(:get, "/peer/v1/operator/threads/#{c.work.agent.slug}"), 200)
+    assert page["thread"]["agent"] == nil
+
+    allow!(["work", "personal"])
+    assert %{"version" => 2, "instructions" => "Oak"} = json_response(call(:get, path), 200)
+    assert Agents.current_version(Agents.get(c.work.agent.slug)).n == 2
+  end
+
   test "who leads a project of the other domain stays as it is", c do
     allow!(["work"])
     project = c.personal.project

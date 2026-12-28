@@ -573,6 +573,16 @@ defmodule OnticWeb.ThreadComponents do
           <.icon name="hero-code-bracket-square-mini" class="size-4" /> Watch PR
         </.button>
         <.button
+          :if={@linked && @thread[:agent_name]}
+          id="thread-definition-phone"
+          intent={:tertiary}
+          class="w-full justify-start! gap-2 desk:hidden"
+          aria-haspopup="dialog"
+          phx-click={close_sheet("thread-more") |> JS.push("edit_agent")}
+        >
+          <.icon name="hero-adjustments-horizontal-mini" class="size-4" /> Edit agent
+        </.button>
+        <.button
           :if={
             !@linked &&
               if(@thread.record, do: @thread.agent.slug != "plain", else: @thread.kind == :chat)
@@ -1063,10 +1073,27 @@ defmodule OnticWeb.ThreadComponents do
   # Edit agent beside the name it edits (ontic.web.threads.req.edit_agent_inline):
   # a pencil on an agent's own chat, where nothing else edits, and the
   # adjustments icon beside a project or standalone thread's Rename pencil.
-  attr :thread, :map, required: true
+  # On a linked machine's thread it opens the sheet of req.linked_agent.
+  attr :thread, :map, default: nil
+  attr :linked, :boolean, default: false
   attr :icon, :string, default: "hero-adjustments-horizontal-mini"
 
-  defp edit_agent(assigns) do
+  @doc false
+  def edit_agent(%{linked: true} = assigns) do
+    ~H"""
+    <.icon_button
+      id="thread-definition"
+      phx-click="edit_agent"
+      aria-haspopup="dialog"
+      icon={@icon}
+      label="Edit agent"
+      size="xs"
+      class="shrink-0 max-desk:hidden"
+    />
+    """
+  end
+
+  def edit_agent(assigns) do
     ~H"""
     <.icon_button
       id="thread-definition"

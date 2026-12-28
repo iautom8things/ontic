@@ -2,10 +2,11 @@ defmodule OnticWeb.Peer.EditController do
   @moduledoc """
   What the owner changes here from another of their machines, beside the
   decisions and starts of `OnticWeb.Peer.OperatorController`: the wake triggers
-  of a pull request watch, and the end of a flow. Both take the operator key
-  only and touch only a domain that key serves: anything else reads as one that
-  is not here. The snapshot's capability
-  `owner_edits` says that this machine knows them.
+  of a pull request watch, the end of a flow, and a thread's agent
+  (ontic.web.threads.req.linked_agent). All take the operator key only and touch
+  only a domain that key serves: anything else reads as one that is not here. The
+  snapshot's capability `owner_edits` says that this machine knows the first two,
+  and a thread's `agent` that it has the last.
   """
   use OnticWeb, :controller
 
@@ -14,6 +15,7 @@ defmodule OnticWeb.Peer.EditController do
   alias Ontic.PrWatcher.Watch
   alias OnticWeb.Peer.Scope
   alias Ontic.Projects.Project
+  alias OnticWeb.ThreadLive.{RemoteAgent, Thread}
 
   @gone "That pull request watch is no longer active."
 
@@ -46,6 +48,42 @@ defmodule OnticWeb.Peer.EditController do
   end
 
   def cancel_flow(conn, _params), do: refuse(conn, 422, "Name the flow to cancel.")
+
+  @doc "The agent of the thread `slug`, with what may be changed of it from there."
+  def agent(conn, params) do
+    with_agent(conn, params, fn _thread, agent ->
+      {:ok, RemoteAgent.read_json(agent, Scope.one(conn))}
+    end)
+  end
+
+  @doc "Saves the agent of the thread `slug` as its next version, or takes the last one back."
+  def save_agent(conn, params) do
+    with_agent(conn, params, fn thread, agent ->
+      actor = {:owner, "peer:" <> conn.assigns.peer_name}
+      saved = RemoteAgent.save_json(agent, params, Scope.one(conn), actor)
+
+      with {:ok, %{"saved" => _n}} <- saved do
+        topic = Thread.topic(thread)
+        Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, :switched})
+      end
+
+      saved
+    end)
+  end
+
+  defp with_agent(conn, %{"slug" => slug}, run) do
+    with %Thread{} = thread <- Thread.load(slug),
+         true <- Scope.shared?(conn, Thread.domain(thread)),
+         %{} = agent <- RemoteAgent.agent(thread, Scope.one(conn)) do
+      case run.(thread, agent) do
+        {:ok, json} -> json(conn, json)
+        {:error, words} -> refuse(conn, 422, words)
+      end
+    else
+      nil -> refuse(conn, 404, "This thread has no agent to edit from there.")
+      false -> refuse(conn, 403, "This thread is outside the allowed domains.")
+    end
+  end
 
   defp fetch(schema, id) do
     with {:ok, uuid} <- Ecto.UUID.cast(id), do: Repo.get(schema, uuid)

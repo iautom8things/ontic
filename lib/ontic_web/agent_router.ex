@@ -146,6 +146,8 @@ defmodule OnticWeb.AgentRouter do
     post "/operator/threads/:slug/permission", OperatorController, :thread_permission
     post "/operator/threads/:slug/switch", OperatorController, :thread_switch
     post "/operator/threads/:slug/lead", OperatorController, :thread_lead
+    get "/operator/threads/:slug/agent", EditController, :agent, log: false
+    post "/operator/threads/:slug/agent", EditController, :save_agent, log: false
     post "/operator/threads/:slug/end", OperatorController, :thread_end
     post "/operator/threads/:slug/act/:act", OperatorController, :thread_act, log: false
     get "/operator/rows", RowController, :index, log: false

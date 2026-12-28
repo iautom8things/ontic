@@ -1134,8 +1134,10 @@ defmodule OnticWeb.Components.Surfaces do
         keydown(e) {
           if (e.isComposing || e.defaultPrevented) return
           // A menu, or a sheet's list of choices (a picker's), moves on the
-          // arrows, Home and End.
-          const choices = !this.menu() && this.el.querySelector("[data-choices]")
+          // arrows, Home and End. The list of a picker inside this sheet is
+          // that picker's sheet's, so a text field here keeps these keys.
+          const list = !this.menu() && this.el.querySelector("[data-choices]")
+          const choices = list && list.closest(".o-sheet") === this.el && list
           if (open[open.length - 1] !== this || !(this.menu() || choices)) return
           const items = choices ? [...choices.querySelectorAll("button")].filter(b => shown(b) && !b.disabled) : this.items()
           const at = items.indexOf(document.activeElement)

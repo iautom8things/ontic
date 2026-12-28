@@ -101,6 +101,8 @@ defmodule OnticWeb.Peer.Scope do
     {MoveController, :arrive} => :narrowed,
     {EditController, :wake_on} => :narrowed,
     {EditController, :cancel_flow} => :narrowed,
+    {EditController, :agent} => :thread,
+    {EditController, :save_agent} => :thread,
     {OutboxController, :pending} => :open,
     {OutboxController, :file} => :open,
     {OutboxController, :ack} => :open,
@@ -431,6 +433,26 @@ defmodule OnticWeb.Peer.Scope do
       true ->
         nil
     end
+  end
+
+  @doc """
+  Whether a link that serves `only` one domain may change `agent`: one of that domain which
+  nothing of the other one runs on. The plain agent and the templates are for both.
+  """
+  @spec edits?(domain() | nil, Agents.Agent.t()) :: boolean()
+  def edits?(nil, _agent), do: true
+
+  def edits?(only, agent) do
+    other = if only == :work, do: :personal, else: :work
+
+    agent.slug != "plain" and not Agents.protected?(agent) and agent_domain(agent) == only and
+      not Repo.exists?(from t in threads(other), where: t.agent_id == ^agent.id) and
+      not Repo.exists?(
+        from t in Threads.Thread,
+          join: p in Project,
+          on: p.id == t.project_id,
+          where: t.agent_id == ^agent.id and p.domain == ^other
+      )
   end
 
   defp worker_domain(nil), do: nil
