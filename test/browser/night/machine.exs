@@ -129,19 +129,6 @@ for scope <- ["", ".agent_work", ".agent_personal"] do
   File.write!(path, "night-check-pair" <> scope)
 end
 
-File.write!(
-  Path.join(dirs.config, "peers.json"),
-  Jason.encode!([
-    %{
-      name: other,
-      ssh_target: "me@" <> other,
-      remote_port: other_port,
-      ssh_key_path: "/dev/null",
-      allowed_domains: ["work", "personal"]
-    }
-  ])
-)
-
 db =
   Ontic.Repo.config()
   |> Keyword.merge(database: Path.join(root, "ontic.db"), pool: Ontic.Repo.Pool, pool_size: 5)
@@ -558,6 +545,22 @@ else
   Seed.live!(payments, "Restore test of the backup", "Restore the backup and compare the rows.")
 end
 
+# Linked only now: a machine makes no PM for a project once it knows the other one's, and here
+# each has its own.
+File.write!(
+  Path.join(dirs.config, "peers.json"),
+  Jason.encode!([
+    %{
+      name: other,
+      ssh_target: "me@" <> other,
+      remote_port: other_port,
+      ssh_key_path: "/dev/null",
+      allowed_domains: ["work", "personal"]
+    }
+  ])
+)
+
+Ontic.Fleet.Manager.check_now()
 IO.puts("READY")
 
 for line <- IO.stream(:stdio, :line),
