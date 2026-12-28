@@ -214,6 +214,21 @@ defmodule OnticWeb.RemoteObjectTest do
     end
   end
 
+  @tag spec: "ontic.attention.remote_approvals"
+  test "a draft takes No while its machine's mcpd is off, a card does not" do
+    for {kind, no} <- [
+          draft: "button[id$=-deny]:not([disabled])",
+          card: "button[id$=-deny][disabled]"
+        ] do
+      row = row(kind, true)
+      html = render(%{row | data: %{row.data | mcpd?: false}})
+
+      assert Enum.any?(LazyHTML.query(html, no)), "Deny on a #{kind}"
+      assert Enum.any?(LazyHTML.query(html, "button[id$=-approve][disabled]"))
+      assert LazyHTML.text(html) =~ "mcpd on annex is not connected."
+    end
+  end
+
   @tag spec: "ontic.attention.remote_home_actions"
   test "no row opens a page that does not show it, with or without a thread, a link or a project" do
     thread = %{slug: "triage-pm", name: "Triage PM", path: "/instances/annex/chat/triage-pm"}

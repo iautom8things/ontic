@@ -11,6 +11,7 @@ defmodule OnticWeb.ArtifactsLiveTest do
   alias Ontic.Artifacts.Thumbs
   alias Ontic.Sessions.Session
   alias OnticWeb.{ArtifactsLive, DomainFocus, PageBudget}
+  alias OnticWeb.Plugs.ThemeCookie
 
   @publish "mcp__exoterm-artifacts__artifact_publish"
   # A whole PNG of one pixel.
@@ -471,6 +472,20 @@ defmodule OnticWeb.ArtifactsLiveTest do
     end
 
     defp src(html), do: ~r/src="([^"]+)"/ |> Regex.run(html) |> List.last()
+  end
+
+  @tag spec: ["ontic.artifacts.library_page", "ontic.web.shell.req.theme_cookie"]
+  test "the page opens in the theme the owner chose", %{conn: conn} do
+    for {cookie, theme} <- [{"dark", ["dark"]}, {"light", ["light"]}, {"system", []}] do
+      html =
+        conn
+        |> put_req_cookie(ThemeCookie.cookie(), cookie)
+        |> get("/artifacts")
+        |> html_response(200)
+        |> LazyHTML.from_document()
+
+      assert html |> LazyHTML.query("html") |> LazyHTML.attribute("data-theme") == theme
+    end
   end
 
   @tag spec: ["ontic.artifacts.library_page", "ontic.web.shell.req.places_dock"]

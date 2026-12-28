@@ -203,6 +203,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "session_id" => id || (read.session && read.session.id),
       "status" => read.status && to_string(read.status),
       "mode" => read.mode && to_string(read.mode),
+      "turn_at" => if(window == nil, do: read.turn_at),
       "live" => if(window == nil and id != nil, do: live(read.state)),
       "ended" => if(window == nil and id == nil, do: ended_json(thread, only))
     }
@@ -298,6 +299,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       cursor: page.cursor,
       state: if(live?, do: %{state | seq: max(state.seq, info.seq)}, else: state),
       status: if(live?, do: info.status, else: session && session.status == :ended && :ended),
+      turn_at: if(working, do: ThreadLive.turn_start(ring)),
       mode: live? && Map.get(info, :mode)
     }
   end
@@ -400,7 +402,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   }
 
   # What goes over by name. A field or an event that is added later stays here until it is listed.
-  @opened_page ~w(cursor session_id status)
+  @opened_page ~w(cursor session_id status turn_at)
   @opened_thread ~w(slug kind name helper_label ref mark harness model profile domain next_step
                     new project)
   @opened_ended ~w(id at session_id reason title detail next)
@@ -1383,7 +1385,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_title()
     |> put_limits()
     |> refresh_worker()
-    |> status(page)
+    |> status(page, time(page["turn_at"]))
     |> put(said: %{})
     |> drew(entries)
     |> stream(:entries, lined, reset: true)
@@ -1406,7 +1408,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp on_event({"status", data}, socket),
-    do: socket |> status(data) |> follow_turn() |> read_tab_later() |> count_made(socket)
+    do:
+      socket
+      |> status(data, begun(socket))
+      |> follow_turn()
+      |> read_tab_later()
+      |> count_made(socket)
 
   defp on_event({"unsaid", %{"message_id" => mid}}, socket), do: unsay(socket, mid)
 
@@ -1563,7 +1570,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp unsay(socket, mid),
     do: Phoenix.LiveView.stream_delete_by_dom_id(socket, :entries, "entry-you-" <> mid)
 
-  defp status(socket, data) do
+  # Since when a turn runs that a status names: the one this page follows, or one that
+  # begins now. Only the page says when a turn began that ran before it was opened, and an
+  # older release does not say it, so its clock stays away.
+  defp begun(%{assigns: %{remote: %{status: status, turn_at: at}}})
+       when status in [:running, :waiting],
+       do: at
+
+  defp begun(_socket), do: DateTime.utc_now()
+
+  defp status(socket, data, turn_at) do
     remote = socket.assigns.remote
     status = atom(data["status"], [:starting, :idle, :running, :waiting, :ended])
     mode = atom(data["mode"], [:ask, :run_free, :gate_answered]) || remote.mode
@@ -1574,7 +1590,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       session_id: data["session_id"] || remote.session_id,
       mode: mode,
       live: if(running?, do: data["live"] || remote.live),
-      turn_at: if(running?, do: remote.turn_at || DateTime.utc_now()),
+      turn_at: if(running?, do: turn_at),
       presence: presence(status, remote.presence)
     )
     |> beside(data)

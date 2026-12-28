@@ -133,6 +133,41 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
              1
   end
 
+  # No poller runs here, so this machine's mcpd answers nothing.
+  @tag spec: ["ontic.attention.remote_approvals", "ontic.outbox.deny_reaches_agent"]
+  test "a No to a draft needs no mcpd, an Approve does", %{hold: hold} do
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "A live draft", fn _change ->
+        fields = [
+          kind: :draft,
+          backend: "mcpd",
+          card_state: :live,
+          tool: "slack_post_message",
+          payload: %{"kind" => "slack_reply", "body" => "It ships tonight."}
+        ]
+
+        {:ok, Repo.update_all(from(h in Hold, where: h.id == ^hold.id), set: fields)}
+      end)
+
+    path = "/peer/v1/operator/approvals/draft/hold-#{hold.ref}"
+
+    decide = fn decision ->
+      body = %{
+        "idempotency_key" => Ecto.UUID.generate(),
+        "decision" => decision,
+        "digest" => digest(hold)
+      }
+
+      send_decision("operator-key", path, body)
+    end
+
+    assert json_response(decide.("approve"), 409) == %{"error" => "no_mcpd"}
+    assert Holds.get(hold.ref).status == :pending
+
+    assert json_response(decide.("deny"), 200) == %{"outcome" => "decided"}
+    assert %Hold{status: :denied, card_state: :live} = Holds.get(hold.ref)
+  end
+
   @tag spec: "ontic.attention.remote_approvals"
   test "the snapshot carries a hold's detail and digest, and an approval on another rendering runs nothing",
        %{hold: hold} do

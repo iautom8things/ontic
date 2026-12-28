@@ -326,10 +326,17 @@ defmodule Ontic.Holds.Sender do
   defp settle(hold, answer, opts) do
     hold = Repo.get!(Hold, hold.id)
 
-    if hold.status == :pending,
-      do: settle_pending(hold, answer, opts),
-      else: Draft.card_state!(hold, :gone)
+    cond do
+      hold.status == :pending -> settle_pending(hold, answer, opts)
+      denied_draft?(hold) and match?({:approved, _}, answer) -> settle_pending(hold, answer, opts)
+      denied_draft?(hold) and answer == :dropped -> :ok
+      true -> Draft.card_state!(hold, :gone)
+    end
   end
+
+  # Their No without mcpd can come after an approve that Ontic had not heard of.
+  defp denied_draft?(hold),
+    do: hold.kind == :draft and hold.status == :denied and hold.card_state == :live
 
   defp settle_pending(hold, {:approved, text}, opts) do
     outcome = lookup(hold, opts)
@@ -473,6 +480,19 @@ defmodule Ontic.Holds.Sender do
   end
 
   defp in_flight?(hold), do: Registry.lookup(@calls, hold.id) != []
+
+  # Denied while mcpd did not answer: a write that ran before is told, and a card that
+  # still waits or runs is asked about again.
+  defp settle_outcome(
+         %Hold{kind: :draft, status: :denied} = hold,
+         %{"state" => "closed", "decision" => decision, "outcome" => "ok"} = outcome
+       )
+       when decision in ["approved", "auto_approved"],
+       do: Draft.sent!(hold, outcome |> outcome() |> Map.put(:final, nil))
+
+  defp settle_outcome(%Hold{kind: :draft, status: :denied}, %{"state" => state})
+       when state in ["pending", "approved"],
+       do: :ok
 
   defp settle_outcome(%Hold{status: status} = hold, _outcome) when status != :pending,
     do: Draft.card_state!(hold, :gone)
@@ -681,6 +701,11 @@ defmodule Ontic.Holds.Sender do
   draft (`{:error, {:decided, :sent}}`), a write still running answers
   mcpd's refusal and denies nothing, and a card that expired, was
   withdrawn or never existed ran nothing, so the hold reads denied.
+
+  When mcpd does not answer, the hold reads denied at once and its card
+  stays `live`: the first poll that reaches mcpd again rejects the card
+  (`end_cards/2`). Should mcpd say then that the write ran before their
+  No, the draft reads sent and the agent is told.
   """
   @spec deny(String.t(), String.t(), String.t() | nil, keyword()) ::
           {:ok, Hold.t()} | {:error, term()}
@@ -691,7 +716,16 @@ defmodule Ontic.Holds.Sender do
           denied(hold, note, ledger_actor(actor))
 
         card = Keyword.get_lazy(opts, :card, fn -> Poller.card_for(ref) end) ->
-          reject(hold, card, actor, note, opts)
+          case reject(hold, card, actor, note, opts) do
+            {:error, reason} when reason == :not_ready or elem(reason, 0) == :failing ->
+              denied(hold, note, ledger_actor(actor), card: :live)
+
+            answer ->
+              answer
+          end
+
+        Poller.status() != :ok ->
+          denied(hold, note, ledger_actor(actor), card: :live)
 
         true ->
           {:error, :not_listed}
@@ -749,8 +783,8 @@ defmodule Ontic.Holds.Sender do
     end
   end
 
-  defp denied(hold, note, actor \\ :owner) do
-    with :decided <- Draft.denied!(hold, :ontic, note, actor) do
+  defp denied(hold, note, actor \\ :owner, opts \\ []) do
+    with :decided <- Draft.denied!(hold, :ontic, note, actor, opts) do
       case Repo.get!(Hold, hold.id) do
         %Hold{status: :denied} = hold -> {:ok, hold}
         %Hold{status: status} -> {:error, {:decided, status}}

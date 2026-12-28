@@ -1337,6 +1337,36 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute render(view) =~ "Running mix test"
   end
 
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "a turn's clock counts from when it began on annex, not from when the page opened", %{
+    conn: conn
+  } do
+    began = "2026-12-01T10:00:00.000000Z"
+    running = %{"status" => "running", "live" => %{"text" => "Reading the plan"}}
+    annex!(page(Map.put(running, "turn_at", began)))
+    {view, stream} = open!(conn)
+
+    assert has_element?(view, "#work-row-clock[data-since='#{began}']")
+    # Another word of the same turn leaves its clock alone.
+    emit(stream, "status", running)
+    assert has_element?(view, "#work-row-clock[data-since='#{began}']")
+
+    # The next turn begins while the page is open.
+    emit(stream, "status", %{"status" => "idle"})
+    emit(stream, "status", running)
+    assert has_element?(view, "#work-row-clock[data-since]")
+    refute has_element?(view, "#work-row-clock[data-since='#{began}']")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "a machine whose release does not say when the turn began shows no clock", %{conn: conn} do
+    annex!(page(%{"status" => "running", "live" => %{"text" => "Reading the plan"}}))
+    {view, _stream} = open!(conn)
+
+    assert render(view) =~ "Reading the plan"
+    refute has_element?(view, "#work-row-clock[data-since]")
+  end
+
   @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.attention.remote_approvals"]
   test "the Triage PM's ask on annex stands in its thread, and Allow once goes to annex", %{
     conn: conn

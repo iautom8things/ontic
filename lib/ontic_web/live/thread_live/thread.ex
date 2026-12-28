@@ -957,8 +957,25 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   def last_visit(_thread), do: nil
 
+  # The session whose store holds the conversation. A session that goes on with
+  # an ended one has no store until its harness answers, so until then the one
+  # before it tells the history.
+  defp told_by(%Session{pointer: nil, harness_session_id: nil, parent_session_id: id} = session)
+       when is_binary(id) do
+    with %Session{} = previous <- Repo.get(Session, id),
+         true <- Session.resumed?(previous, session) do
+      told_by(previous)
+    else
+      _ -> session
+    end
+  end
+
+  defp told_by(session), do: session
+
   @doc "One complete page of stored turns and the cursor for the previous page."
   def window(session, cursor, from) do
+    session = told_by(session)
+
     case history_reader(session) do
       :history ->
         message_window(session, cursor, from)
@@ -979,6 +996,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   def centered_window(nil, _target, _opts), do: empty_centered_window()
 
   def centered_window(%Session{} = session, target, opts) do
+    session = told_by(session)
+
     case history_reader(session) do
       {:ok, _reader} ->
         Search.centered_window(session, target, opts)
@@ -1016,6 +1035,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   def window_after(_session, nil, _opts), do: empty_centered_window()
 
   def window_after(%Session{} = session, newer_cursor, opts) do
+    session = told_by(session)
+
     case history_reader(session) do
       {:ok, _reader} ->
         Search.window_after(session, newer_cursor, opts)
@@ -1229,6 +1250,8 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   @doc "Find a call without building the rest of the conversation."
   def stored_call(session, id) do
+    session = told_by(session)
+
     case history_reader(session) do
       :history ->
         Enum.find_value(history(session), fn message ->
@@ -1273,6 +1296,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   """
   @spec compaction(Session.t() | nil, String.t()) :: {:ok, map()} | {:error, term()}
   def compaction(session, id) do
+    session = told_by(session)
+
     case history_reader(session) do
       {:ok, ClaudeHistory} -> ClaudeHistory.compaction(session.pointer, id)
       _other -> {:error, :gone}
