@@ -12,6 +12,19 @@ const probes = [
   ...legacy.map(name => path.join(__dirname, "..", name + ".js")),
   ...fs.readdirSync(__dirname).filter(name => name.endsWith(".js")).sort().map(name => path.join(__dirname, name))
 ].filter(file => !only.length || only.some(prefix => path.basename(file).startsWith(prefix)))
+// It fills the lists that other probes read.
+const last = "wave19_rail_split.js"
+probes.sort((a, b) => a.endsWith(last) - b.endsWith(last))
+
+// Asks the fixture to change its data, and waits until it has.
+const act = name => new Promise(resolve => {
+  process.stdin.once("data", () => {
+    process.stdin.pause()
+    resolve()
+  })
+  process.stdin.resume()
+  console.log(name)
+})
 
 async function run(browser) {
   const login = await browser.newPage()
@@ -30,30 +43,9 @@ async function run(browser) {
     const page = await browser.newPage(sheets ? {storageState, hasTouch: true, reducedMotion: "reduce"} : {storageState})
     try {
       await page.addInitScript(dir => { window.__onticProofDir = window.composerProof = dir }, proof)
-      if (sheets) await page.exposeFunction("deleteWave7Dependency", () => new Promise(resolve => {
-        process.stdin.once("data", () => {
-          process.stdin.destroy()
-          process.stdin.unref?.()
-          resolve()
-        })
-        process.stdin.resume() // a probe before this one paused it
-        console.log("delete-dependency")
-      }))
-      if (name === "wave18_item_link.js") await new Promise(resolve => {
-        process.stdin.once("data", () => {
-          process.stdin.pause()
-          resolve()
-        })
-        console.log("seed-item-links")
-      })
-      if (name === "wave19_rail_split.js") await new Promise(resolve => {
-        process.stdin.once("data", () => {
-          process.stdin.pause()
-          resolve()
-        })
-        process.stdin.resume()
-        console.log("seed-projects")
-      })
+      if (sheets) await page.exposeFunction("deleteWave7Dependency", () => act("delete-dependency"))
+      if (name === "wave18_item_link.js") await act("seed-item-links")
+      if (name === last) await act("seed-projects")
       if (name === "wave6_lists_drafts.js") {
         await page.goto(base + "/workers?instance=" + encodeURIComponent(instance))
       } else {

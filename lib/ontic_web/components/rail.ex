@@ -1227,8 +1227,9 @@ defmodule OnticWeb.Rail do
           data-scope={@project && project_value(@project)}
           class="relative flex min-h-0 flex-1 flex-col phone-side:static phone-side:block"
         >
-          <div id="rail-head" class="shrink-0 border-b border-line px-2.5 pt-3 pb-3">
-            <div class="flex items-center gap-0.5">
+          <%!-- When the threads' pane runs short, only the machines give way and scroll. --%>
+          <div id="rail-head" class="flex min-h-0 flex-col border-b border-line px-2.5 pt-3 pb-3">
+            <div class="flex shrink-0 items-center gap-0.5">
               <h2 class="sr-only">Threads</h2>
               <.segmented
                 id="rail-filter"
@@ -1264,7 +1265,7 @@ defmodule OnticWeb.Rail do
                 class="shrink-0"
               />
             </div>
-            <div class="mt-2 flex items-start gap-1">
+            <div class="mt-2 flex shrink-0 items-start gap-1">
               <.live_component
                 module={DomainFocus}
                 id="domain-switch"
@@ -1285,7 +1286,7 @@ defmodule OnticWeb.Rail do
               machines={@machines}
               picked={@picked}
               target={@myself}
-              class="mt-2"
+              class="-mx-1 mt-1 -mb-1 min-h-9 overflow-y-auto overscroll-contain p-1"
             />
             <%!-- Projects can be folded, so the way out stands here too. --%>
             <.button
@@ -1298,7 +1299,7 @@ defmodule OnticWeb.Rail do
               title="Show all threads"
               phx-click="filter_project"
               phx-target={@myself}
-              class="mt-1 h-7 w-full min-w-0 justify-start gap-2 px-2! font-regular!"
+              class="mt-1 h-7 w-full min-w-0 shrink-0 justify-start gap-2 px-2! font-regular!"
             >
               <.icon name="hero-x-mark-micro" class="size-3.5 shrink-0" />
               <span class="min-w-0 truncate">Only {@filterable[@project]}</span>
@@ -1314,7 +1315,7 @@ defmodule OnticWeb.Rail do
             id="rail-scroll"
             phx-hook=".Drafts"
             data-selecting={@selecting && "true"}
-            class="min-h-0 flex-1 overflow-auto overscroll-contain phone-side:overflow-visible phone-side:mask-none px-2.5 pt-2 pb-6 data-selecting:pb-28 mask-t-from-transparent mask-t-to-6 mask-t-to-shelf mask-b-from-transparent mask-b-to-2 mask-b-to-shelf"
+            class="min-h-32 flex-1 overflow-auto overscroll-contain phone-side:overflow-visible phone-side:mask-none px-2.5 pt-2 pb-6 data-selecting:pb-28 mask-t-from-transparent mask-t-to-6 mask-t-to-shelf mask-b-from-transparent mask-b-to-2 mask-b-to-shelf"
             aria-label="Threads"
           >
             <div class="o-triage-row">

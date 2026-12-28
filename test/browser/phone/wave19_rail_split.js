@@ -262,6 +262,50 @@ async page => {
       await tab.locator("#rail-select").click()
     })
 
+    // Five machines online and one away, the tallest Projects, the filter's line and the Select
+    // bar at once: the machines give way, and the threads keep room for a row.
+    await step("crowded", async () => {
+      await open("/projects/cedar")
+      await tab.locator("#rail-split-handle").focus()
+      await tab.keyboard.press("End")
+      const top = (await look()).top
+      const crowd = () => tab.evaluate(() => {
+        const box = selector => { const r = document.querySelector(selector)?.getBoundingClientRect(); return r && {top: r.top, bottom: r.bottom} }
+        const head = box("#rail-head"), bar = box("#rail-select-bar"), only = box("#rail-project-filter")
+        // What a tap in the middle of an element lands on.
+        const hit = el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) }
+        const rows = [...document.querySelectorAll("#rail-scroll .o-triage-row")].filter(row => row.offsetParent)
+        const free = row => { const r = row.getBoundingClientRect(); return r.top >= head.bottom && r.bottom <= bar.top && hit(row) }
+        const list = document.getElementById("rail-scroll")
+        list.scrollTop = 0
+        const first = rows.some(free)
+        list.scrollTop += rows.at(-1).getBoundingClientRect().top - head.bottom - 8
+        const last = free(rows.at(-1))
+        list.scrollTop = 0
+        const strip = document.getElementById("rail-machines")
+        return {
+          machines: strip.querySelectorAll("[data-machine]").length,
+          machine: strip.clientHeight >= 28,
+          apart: head.bottom <= bar.top, first, last,
+          only: only ? only.bottom <= head.bottom && hit(document.getElementById("rail-project-filter")) : null
+        }
+      })
+      await tab.locator("#rail-select").click()
+      await tab.locator("#rail-select-bar").waitFor()
+      await settle()
+      const clear = {machines: 5, machine: true, apart: true, first: true, last: true}
+      same(await crowd(), {...clear, only: null}, "Select over the tallest Projects")
+      await tab.locator("#filter-nav-projects-cedar").evaluate(button => button.click())
+      await tab.locator("#rail-project-filter").waitFor()
+      await settle()
+      same(await crowd(), {...clear, only: true}, "Select and the filter over the tallest Projects")
+      near((await look()).top, top, "Projects while the rest crowds", 0)
+      await shot("crowded")
+      await tab.locator("#rail-project-filter").click()
+      await tab.locator("#rail-select").click()
+      await tab.locator("#rail-split-handle").dblclick()
+    })
+
     await step("menu", async () => {
       await tab.locator("#nav-projects-harbor").click({button: "right"})
       await tab.locator("#rail-ctx-menu").getByText("Unpin from sidebar").waitFor()

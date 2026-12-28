@@ -659,6 +659,14 @@ defmodule Ontic.PhoneProbes do
 
     for n <- 1..12, do: {:ok, _} = Ontic.Threads.create_standalone(%{title: "Errand #{n}"})
 
+    for name <- ~w(attic cellar shed) do
+      FleetStub.peer!(name, %{
+        status: :online,
+        last_seen_at: DateTime.utc_now(),
+        snapshot: %{"waiting" => [], "agents" => [], "workers" => []}
+      })
+    end
+
     FleetStub.peer!("annex", %{
       last_seen_at: DateTime.utc_now(),
       snapshot: %{"waiting" => [], "agents" => [], "workers" => [], "projects" => ["orchard"]}
