@@ -1182,6 +1182,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :workers, :list, default: []
   attr :helpers, :list, default: []
   attr :councils, :list, default: []
+  attr :swarms, :list, default: [], doc: "from `OnticWeb.ThreadLive.Swarm.view/1`"
   attr :plan, :list, default: []
   attr :latest_evidence_path, :string, default: nil
   attr :has_artifacts, :boolean, default: false
@@ -1198,7 +1199,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
     empty? =
       flow_views == [] and assigns.workers == [] and assigns.helpers == [] and
-        assigns.councils == [] and assigns.plan == [] and assigns.own_work == [] and
+        assigns.councils == [] and assigns.swarms == [] and assigns.plan == [] and
+        assigns.own_work == [] and
         is_nil(assigns.latest_evidence_path)
 
     assigns =
@@ -1237,6 +1239,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           }
         />
       <% else %>
+        <OnticWeb.SwarmComponents.activity :if={@swarms != []} swarms={@swarms} />
         <section
           :if={@active_workers != []}
           id="inspector-workers"

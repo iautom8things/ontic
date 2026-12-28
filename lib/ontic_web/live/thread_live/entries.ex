@@ -35,6 +35,9 @@ defmodule OnticWeb.ThreadLive.Entries do
       `council-<council id>`, right where the call ran, live and from
       storage (`reattach/4` only): `council_id` and `call_id`. The page
       adds its members as it draws it.
+    * `:swarm` - the swarm a completed `swarm.start` call began,
+      `swarm-<swarm id>`, right where the call ran, live and from
+      storage (`reattach/4` only): `swarm_id` and `call_id`
     * `:proposal` - the Move into project card of a completed
       `thread.propose_project` call, `proposal-<item id>`, right where the
       call ran, live and from storage (`reattach/4` only): `proposal_id`
@@ -1234,6 +1237,12 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   defp stored_worker_start(acc, _call, _at), do: acc
 
+  # A stored swarm.start call's card stands right after it, in the thread only.
+  defp stored_swarm(acc, %{status: :completed, swarm_id: id, call_id: call_id}, at),
+    do: [swarm(call_id, id, at) | acc]
+
+  defp stored_swarm(acc, _call, _at), do: acc
+
   defp stored_message(m, acc, st, ring_calls, holds, objects?) do
     st = Map.merge(st, Map.take(m, [:session_id, :turn_seq]))
 
@@ -1272,6 +1281,7 @@ defmodule OnticWeb.ThreadLive.Entries do
       acc = if objects?, do: stored_council(acc, call, call.ended_at || at(m)), else: acc
       acc = if objects?, do: stored_proposal(acc, call, call.ended_at || at(m)), else: acc
       acc = if objects?, do: stored_worker_start(acc, call, call.ended_at || at(m)), else: acc
+      acc = if objects?, do: stored_swarm(acc, call, call.ended_at || at(m)), else: acc
       st = add_stored_work(st, stored_work(tool, call))
       {acc, %{st | run: run, last: {:call, call.call_id}}}
     end)
@@ -1342,6 +1352,7 @@ defmodule OnticWeb.ThreadLive.Entries do
       |> council_id(output)
       |> proposal_id(output)
       |> worker_ref(output)
+      |> swarm_id(output)
       |> pr_watch_id(output)
       |> written()
 
@@ -2081,6 +2092,33 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   defp proposal(call_id, id, at),
     do: %{id: "proposal-" <> id, type: :proposal, proposal_id: id, call_id: call_id, at: at}
+
+  @swarm_id ~r/"swarm"\s*:\s*"([0-9a-f]{8}-[0-9a-f-]{27})"/
+
+  # A swarm.start call's result names its swarm.
+  defp swarm_id(%{tool: "swarm.start"} = call, output) when is_binary(output) do
+    case Regex.run(@swarm_id, output, capture: :all_but_first) do
+      [id] -> Map.put(call, :swarm_id, id)
+      nil -> call
+    end
+  end
+
+  defp swarm_id(call, _output), do: call
+
+  @doc """
+  The `:swarm` entry of swarm.start call `call_id`, from its raw output, or nil when the
+  output names no swarm: its card, `swarm-<swarm id>`, with `swarm_id` and `call_id`.
+  """
+  @spec swarm_entry(String.t(), String.t() | nil, DateTime.t() | nil) :: entry() | nil
+  def swarm_entry(call_id, output, at) do
+    case swarm_id(%{tool: "swarm.start"}, output) do
+      %{swarm_id: id} -> swarm(call_id, id, at)
+      _none -> nil
+    end
+  end
+
+  defp swarm(call_id, id, at),
+    do: %{id: "swarm-" <> id, type: :swarm, swarm_id: id, call_id: call_id, at: at}
 
   @worker_ref ~r/"(?:ticket_ref|ticket)"\s*:\s*"([^"]+)"/
 

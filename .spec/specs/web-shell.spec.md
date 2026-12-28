@@ -435,6 +435,9 @@ decisions:
 - id: ontic.web.shell.req.rail_trees
   priority: must
   statement: "The rail and /threads draw each tree of ontic.web.shell.req.rail_tree folded, as its top row with a chevron before its mark when it has rows under it and its green count (ontic.web.shell.req.worker_count) beside it. The chevron and the count unfold it (`OnticWeb.Rail.tree_event/3`, aria-expanded, aria-controls) and a tap on the row opens the thread. The browser keeps which trees are unfolded (localStorage `ontic:tree:KEY`, `OnticWeb.Rail.tree_folds/1`) and sends them when the page connects, so nothing of a folded tree is in the page. A folded tree still draws the open thread's row, and its top row shows Draft while a row out of sight below it holds one; unfolded, only the row with the draft shows it. Rows are indented at most two levels, deeper ones at the second (`OnticWeb.Rail.branch/1`). Under a row stand first what works, waits or is open, then up to five idle ones and a fold that counts the rest, and one more fold that counts the finished ones. Threads an agent started in a project whose lead has no row stand under one row for the project, which opens the project. Project rows stand last in Recent, by name, so nothing an agent does moves one. It goes as soon as the lead has a row again. Under a finger the chevron, the count and the row are each 44 px tall."
+- id: ontic.web.shell.req.swarm_rows
+  priority: must
+  statement: "A worker that is a member of a swarm (ontic.decision.swarm) stands in the rail and on /threads where every worker stands, under the thread that started it (ontic.web.shell.req.rail_tree), with its @handle before its name (`OnticWeb.ShellComponents.row_name/1`). The handles come from `Ontic.Swarms.handles/1`, one query for all worker rows and none without a worker. The swarm itself has no row. A post on its board never puts a row in Needs you and gives no unread dot and no count."
 - id: ontic.web.shell.req.rail_tree
   priority: must
   statement: "`OnticWeb.RailTree.build/2` turns the rows of one view, those of every machine after the domain focus and the machine filter, into a tree in which each row stands exactly once. A row stands under the nearest row above it that the view has, through settled, snoozed, archived and filtered ones and to the other machine when one moved there, else, when an agent started it, under its project's lead, else under one row for that project, else on its own. A lead is always on top. Rows of two domains never nest. Rows in a ring open at the oldest. A row the caller lifts, since it needs the owner or is pinned, stands on top with what is under it and names the row above it. Each row counts the threads, workers and helpers that work or wait at any depth below it, a lifted one too. A row that says nothing of where it stands, as from an older Ontic, stands on its own."
@@ -1168,6 +1171,7 @@ decisions:
     - ontic.web.shell.req.ring_machine
     - ontic.web.shell.req.machine_tag
     - ontic.web.shell.req.rail_tree
+    - ontic.web.shell.req.swarm_rows
     - ontic.web.shell.req.rail_trees
     - ontic.web.shell.req.row_triage
     - ontic.web.shell.req.quick_act
