@@ -118,6 +118,40 @@ defmodule Ontic.Ops.CmdTest do
              {:ok, {{"payload", ""}, 0}}
   end
 
+  @tag spec: "ontic.platform.bounded_commands"
+  @tag :tmp_dir
+  test "a guarded shell that fails before it is ready is tried once more, and only once", %{
+    tmp_dir: dir
+  } do
+    shell = Path.join(dir, "shell")
+    tries = Path.join(dir, "tries")
+
+    # Fails as erlexec does while `failing` says so, else it is the real shell.
+    File.write!(shell, """
+    #!/bin/sh
+    printf x >>"#{tries}"
+    if [ "$(wc -c <"#{tries}")" -le "$FAILING" ]; then
+      printf 'Cannot set effective group to 0: Operation not permitted\\n' >&2
+      exit 1
+    fi
+    exec /bin/sh "$@"
+    """)
+
+    File.chmod!(shell, 0o755)
+
+    run = fn failing ->
+      File.rm(tries)
+      deadline = System.monotonic_time(:millisecond) + to_timeout(second: 10)
+      opts = [shell: shell, env: [{"FAILING", failing}]]
+      {Cmd.run_guarded("/bin/echo", ["ran"], deadline, opts), File.read!(tries)}
+    end
+
+    assert run.("1") == {{:ok, {"ran\n", 0}}, "xx"}
+
+    message = "Cannot set effective group to 0: Operation not permitted\n"
+    assert run.("9") == {{:ok, {message, 1}}, "xx"}
+  end
+
   test "a process group is only ever killed through kill_group, which Linux's kill reads right" do
     direct =
       for file <- Path.wildcard("lib/**/*.ex"),
