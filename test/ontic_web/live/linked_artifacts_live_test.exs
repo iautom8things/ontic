@@ -175,6 +175,20 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
     assert has_element?(view, "#library-linked-annex", "annex did not answer in time")
   end
 
+  test "a tile's later tries go to the machine as the first one does", %{conn: conn} do
+    test = self()
+
+    FleetStub.online!("annex", %{"capabilities" => %{"artifacts" => true}}, fn conn ->
+      send(test, {:thumb, conn.request_path, conn.query_string})
+      Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    path = "/instances/annex/files/artifacts/n-#{@id}/thumb?theme=dark&v=1&r=2"
+    assert conn |> get(path) |> response(404)
+    asked = "/peer/v1/artifacts/n-#{@id}/thumb"
+    assert_received {:thumb, ^asked, "theme=dark"}
+  end
+
   test "an older Ontic is not asked", %{conn: conn} do
     own = own!("Newest", 1)
     annex!(fn nil -> %{rows: [], next: nil} end, %{})

@@ -1003,21 +1003,65 @@ defmodule OnticWeb.ArtifactsLive do
         ]}
       />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".ArtifactThumb">
+        // A linked machine draws a picture once it is asked for it, and cannot say when it is
+        // done. So its tile asks again after these seconds, while it is on screen, and then
+        // stays in words. WebKit gives back the failure it has for an address, so each try has
+        // an address of its own (&r=1 to 4). data-src keeps the one the server gave.
+        const waits = [5, 15, 45, 120]
         export default {
           mounted() {
+            this.tries = 0
+            this.src = this.given()
             this.failed = () => {
-              this.failedSrc = this.el.getAttribute("src")
+              this.failedSrc = this.src
               this.el.hidden = true
+              this.again()
+            }
+            this.loaded = () => {
+              this.failedSrc = null
+              this.el.hidden = false
             }
             this.el.addEventListener("error", this.failed)
+            this.el.addEventListener("load", this.loaded)
             // It may have failed before this hook was here to hear it.
             if (this.el.currentSrc && this.el.complete && this.el.naturalWidth === 0) this.failed()
           },
           updated() {
-            this.el.hidden = this.failedSrc === this.el.getAttribute("src")
+            const src = this.given()
+            if (src !== this.src) {
+              this.stop()
+              this.src = src
+              this.tries = 0
+            }
+            this.el.hidden = this.failedSrc === src
           },
           destroyed() {
+            this.stop()
             this.el.removeEventListener("error", this.failed)
+            this.el.removeEventListener("load", this.loaded)
+          },
+          given() {
+            return this.el.dataset.src || this.el.getAttribute("src")
+          },
+          again() {
+            this.stop()
+            if (!this.src.startsWith("/instances/") || this.tries === waits.length) return
+            this.timer = setTimeout(() => {
+              // It says at once whether the tile is on screen, and later when it comes back.
+              this.observer = new IntersectionObserver(entries => {
+                if (!entries.at(-1).isIntersecting) return
+                this.stop()
+                // A hidden image that is lazy never loads.
+                this.el.loading = "eager"
+                this.el.dataset.src = this.src
+                this.el.src = this.src + "&r=" + this.tries
+              })
+              this.observer.observe(this.el.parentElement)
+            }, waits[this.tries++] * 1000)
+          },
+          stop() {
+            clearTimeout(this.timer)
+            this.observer?.disconnect()
           }
         }
       </script>

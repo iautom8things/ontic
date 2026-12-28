@@ -859,6 +859,22 @@ defmodule Ontic.PhoneProbes do
       end)
   end
 
+  # Artifacts of the linked machine, more than a screen of them, the first with a picture.
+  defp harbor(width) do
+    for n <- 1..30 do
+      %{
+        "key" => if(n == 1, do: "n-harbor-#{width}", else: "n-harbor-#{width}-#{n}"),
+        "name" => "Harbor log #{n}",
+        "at" => ~U[2026-12-09 07:00:00Z] |> DateTime.add(-n, :minute) |> DateTime.to_iso8601(),
+        "provider" => "field_note",
+        "content_type" => "html",
+        "summary" => "Boats in and out.",
+        "domain" => "work",
+        "pictured" => n == 1
+      }
+    end
+  end
+
   defp seed_peer(requests) do
     TestEnv.put(Ontic.Fleet, transport: FleetStub)
     Req.Test.set_req_test_to_shared()
@@ -867,7 +883,9 @@ defmodule Ontic.PhoneProbes do
 
     snapshot =
       FleetStub.snapshot()
-      |> Map.merge(%{"capabilities" => %{"thread_pictures" => true, "mcpd_cards" => true}})
+      |> Map.merge(%{
+        "capabilities" => %{"thread_pictures" => true, "mcpd_cards" => true, "artifacts" => true}
+      })
       |> Map.merge(%{"workers" => [], "host_load" => Ontic.Ops.HostLoad.to_json(load)})
       |> Map.update!("agents", &Enum.take(&1, 1))
 
@@ -875,6 +893,9 @@ defmodule Ontic.PhoneProbes do
     detail = put_in(card["detail"], ["card", "risk"], "low")
     card = %{card | "detail" => detail, "digest" => Ontic.Fleet.Remote.digest(detail)}
     hold = Enum.find(snapshot["waiting"], &(&1["id"] == "hold-h-8"))
+
+    thumbs = :counters.new(1, [])
+    picture = IO.iodata_to_binary(photo(960, 600))
 
     # How many messages each linked thread gains between two opens.
     gains = %{"log" => 30, "leap" => 120, "flood" => 400}
@@ -937,6 +958,29 @@ defmodule Ontic.PhoneProbes do
 
       %{request_path: "/peer/v1/messages"} = conn ->
         Req.Test.json(conn, %{"hits" => [], "left" => 0})
+
+      %{request_path: "/peer/v1/artifacts"} = conn ->
+        # Only the probe that searches for them sees them.
+        rows =
+          case Plug.Conn.fetch_query_params(conn).query_params["q"] do
+            "harbor " <> width -> harbor(width)
+            _other -> []
+          end
+
+        Req.Test.json(conn, %{"rows" => rows, "next" => nil})
+
+      # Drawn by the third time it is asked for.
+      %{path_info: ["peer", "v1", "artifacts", "n-harbor-" <> width, "thumb"]} = conn ->
+        File.write!(requests, "thumb #{width} #{conn.query_string}\n", [:append])
+        :counters.add(thumbs, 1, 1)
+
+        if rem(:counters.get(thumbs, 1), 3) == 0 do
+          conn
+          |> Plug.Conn.put_resp_header("content-type", "image/png")
+          |> Plug.Conn.send_resp(200, picture)
+        else
+          Plug.Conn.send_resp(conn, 404, "")
+        end
 
       %{request_path: "/peer/v1/operator/threads/triage-pm/send"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
