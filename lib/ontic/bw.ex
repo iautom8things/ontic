@@ -761,9 +761,10 @@ defmodule Ontic.Bw do
     end
   end
 
-  # A screen cut short twice opens no item and answers its error.
+  # A screen cut short twice opens no item and answers its error. An agent
+  # whose request the owner skipped does not ask for that board again.
   defp ask_to_add(actor, board, scope) do
-    if open_item(board) do
+    if open_item(board) || skipped?(actor, board) do
       :ok
     else
       requested_domain =
@@ -809,6 +810,19 @@ defmodule Ontic.Bw do
           i.kind == :proposal and i.status == :open and
             fragment("?->>'board' = ?", i.refs, ^board),
         limit: 1
+    )
+  end
+
+  defp skipped?(actor, board) do
+    agent_id = Pending.agent_id(actor)
+    skipped = Ontic.Handover.skipped()
+
+    Repo.exists?(
+      from i in Item,
+        where:
+          i.kind == :proposal and i.status == :settled and i.receipt == ^skipped and
+            fragment("?->>'board' = ?", i.refs, ^board) and
+            fragment("? IS NOT DISTINCT FROM ?", i.agent_id, type(^agent_id, Ecto.UUID))
     )
   end
 

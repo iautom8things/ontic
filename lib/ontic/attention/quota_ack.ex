@@ -49,6 +49,13 @@ defmodule Ontic.Attention.QuotaAck do
   @spec turn_key(String.t()) :: String.t()
   def turn_key(session_id), do: "turn/" <> session_id
 
+  @doc """
+  The key of a failed run of a routine the owner dismissed on Home:
+  "routine/<run id>". It names the run, so the routine's next failure shows.
+  """
+  @spec routine_key(String.t()) :: String.t()
+  def routine_key(run_id), do: "routine/" <> run_id
+
   @doc "Whether they hid the quota line of `key` at `marker`."
   @spec hidden?(String.t(), String.t()) :: boolean()
   def hidden?(key, marker),

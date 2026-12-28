@@ -284,8 +284,15 @@ defmodule Ontic.Tools.Bw do
   defp answer({:ok, result}, _ctx, fun), do: {:ok, fun.(result)}
 
   defp answer({:error, {:unlisted_board, board}}, ctx, _fun) do
+    name = Ontic.Identity.display_name()
+
+    next =
+      if Bw.add_board_item(board),
+        do: "Ask #{name} to add it, then try again.",
+        else: "#{name} skipped adding it."
+
     {:error,
-     "#{board} is not on Ontic's board list. Ask #{Ontic.Identity.display_name()} to add it, then try again. #{Bw.configured(Context.read_scope(ctx))}"}
+     "#{board} is not on Ontic's board list. #{next} #{Bw.configured(Context.read_scope(ctx))}"}
   end
 
   defp answer({:error, {:partial_create, ticket, why}}, _ctx, _fun),
