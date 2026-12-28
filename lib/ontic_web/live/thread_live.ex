@@ -114,6 +114,7 @@ defmodule OnticWeb.ThreadLive do
     Entries,
     Home,
     Kept,
+    LinkedWorkers,
     Quota,
     Remote,
     Thread
@@ -765,6 +766,7 @@ defmodule OnticWeb.ThreadLive do
       |> forget(
         guard: nil,
         delegated_workers: [],
+        linked_workers: [],
         delegations_collapsed: true,
         selected_worker: nil,
         thread_ledger: nil,
@@ -1359,6 +1361,7 @@ defmodule OnticWeb.ThreadLive do
         trust_token: nil
       )
       |> refresh_worker_peek()
+      |> put_linked_workers()
 
     if connected?(socket) and (has_prs? or has_workers? or has_flows?) do
       token = make_ref()
@@ -1380,6 +1383,12 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp load_thread_trust_light(socket), do: socket
+
+  # Read at once with the header, so its number and the list never differ.
+  defp put_linked_workers(socket) do
+    workers = if connected?(socket), do: LinkedWorkers.of_thread(socket.assigns.thread), else: []
+    assign(socket, linked_workers: workers)
+  end
 
   defp light_thread_ledger(%{has_ledger?: false}), do: nil
 
@@ -5752,7 +5761,8 @@ defmodule OnticWeb.ThreadLive do
 
     has_work? =
       (a[:active_flows] || []) != [] or (a[:thread_flows] || []) != [] or
-        (a[:delegated_workers] || []) != [] or a.helpers != []
+        (a[:delegated_workers] || []) != [] or (a[:linked_workers] || []) != [] or
+        a.helpers != []
 
     # Work shows the work list or a turn's evidence. Work on one switches to
     # the other, and from another tab it returns to the one the owner left.
@@ -8195,12 +8205,9 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:thread_moved, _id}, socket),
     do: {:noreply, coalesce_thread_info(socket, :ledger, MapSet.new(["threads"]))}
 
-  # What a member on a linked machine does comes with that machine's list.
-  def handle_info(:fleet_refreshed, %{assigns: %{swarms: swarms}} = socket)
-      when map_size(swarms) > 0 do
-    linked? = Enum.any?(swarms, fn {_id, swarm} -> Enum.any?(swarm.members, & &1.machine) end)
-    {:noreply, if(linked?, do: coalesce_thread_info(socket, :swarm, true), else: socket)}
-  end
+  # What a worker on a linked machine does comes with that machine's list.
+  def handle_info(:fleet_refreshed, %{assigns: %{thread: %Thread{}}} = socket),
+    do: {:noreply, coalesce_thread_info(socket, :fleet, true)}
 
   def handle_info({:swarm_changed, id}, socket) do
     if is_map_key(ThreadSwarm.known(socket), id),
@@ -8442,6 +8449,12 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  defp linked_swarm?(socket) do
+    Enum.any?(ThreadSwarm.known(socket), fn {_id, swarm} ->
+      Enum.any?(swarm.members, & &1.machine)
+    end)
+  end
+
   defp flush_thread_dirty(socket, dirty) when map_size(dirty) == 0, do: socket
 
   defp flush_thread_dirty(socket, dirty) do
@@ -8459,7 +8472,13 @@ defmodule OnticWeb.ThreadLive do
         socket
       end
 
-    socket = if dirty[:swarm], do: refresh_swarms(socket), else: socket
+    swarm? = dirty[:swarm] || (dirty[:fleet] && linked_swarm?(socket))
+    socket = if swarm?, do: refresh_swarms(socket), else: socket
+
+    socket =
+      if dirty[:fleet] || dirty[:swarm] || dirty[:workers_chat],
+        do: put_linked_workers(socket),
+        else: socket
 
     socket =
       case {dirty[:workers_chat], socket.assigns[:thread]} do
@@ -10701,6 +10720,7 @@ defmodule OnticWeb.ThreadLive do
       |> assign_new(:watches, fn -> [] end)
       |> assign_new(:guard, fn -> nil end)
       |> assign_new(:delegated_workers, fn -> [] end)
+      |> assign_new(:linked_workers, fn -> [] end)
       |> assign_new(:delegations_collapsed, fn -> true end)
       |> assign_new(:selected_worker, fn -> nil end)
       |> assign_new(:thread_flows, fn -> [] end)
@@ -10858,6 +10878,7 @@ defmodule OnticWeb.ThreadLive do
             flows={@thread_flows}
             selected_worker={@selected_worker}
             workers={@delegated_workers}
+            linked_workers={@linked_workers}
             helpers={@helpers}
             swarms={
               for {id, swarm} <- @swarms,
@@ -10979,6 +11000,7 @@ defmodule OnticWeb.ThreadLive do
           <.thread_header
             activity_count={
               Enum.count(@delegated_workers, &ThreadGuard.active_worker?/1) +
+                Enum.count(@linked_workers, &(&1.group == :active)) +
                 length(@active_flows) + length(@helpers) +
                 Enum.count(@councils, &running_council?/1) + @own_work_count
             }
