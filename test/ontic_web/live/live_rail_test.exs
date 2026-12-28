@@ -380,7 +380,7 @@ defmodule OnticWeb.LiveRailTest do
         |> LazyHTML.query("nav#rail-places > a")
 
       assert LazyHTML.attribute(tiles, "href") ==
-               ~w(/projects /workers /prs /schedules /tickets /agents /memory)
+               ~w(/projects /workers /prs /schedules /tickets /agents /evals /memory)
 
       for label <- [
             "Projects",

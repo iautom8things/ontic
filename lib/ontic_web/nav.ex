@@ -32,7 +32,7 @@ defmodule OnticWeb.Nav do
       hidden: /settings links to each
     * `chord` - the key after `g` that stage P's chords bind
     * `via` - the DOM id of the place's rail link, or nil for a phone-only
-      place, which the rail skips. The dock holds seven places (`dock/0`).
+      place, which the rail skips. The dock holds eight places (`dock/0`).
       Sessions, Instances, Usage, Look and Domains link from /settings
       (#settings-nav-<key>), which the rail's Settings popover opens
     * `remember` (optional) - a path prefix: the phone tab links to the last
@@ -70,7 +70,7 @@ defmodule OnticWeb.Nav do
     UsageLive
   }
 
-  alias OnticWeb.{PrsLive, SchedulesLive, SessionsLive}
+  alias OnticWeb.{PrsLive, SchedulesLive, SessionsLive, StudioLive, SweepLive}
   alias OnticWeb.{ThreadLive, ThreadsLive, TicketsLive, WorkersLive}
   alias OnticWeb.Live.Shell
 
@@ -169,6 +169,17 @@ defmodule OnticWeb.Nav do
       via: "nav-agents"
     },
     %{
+      key: :evals,
+      label: "Evals",
+      icon: "hero-beaker",
+      path: "/evals",
+      count: nil,
+      children: [],
+      phone: :more,
+      chord: nil,
+      via: "nav-evals"
+    },
+    %{
       key: :memory,
       label: "Memory",
       icon: "hero-book-open",
@@ -259,7 +270,7 @@ defmodule OnticWeb.Nav do
   ]
 
   # The dock's places, in the tab bar's order, then the More sheet's.
-  @dock [:projects, :workers, :prs, :schedules, :tickets, :agents, :memory]
+  @dock [:projects, :workers, :prs, :schedules, :tickets, :agents, :evals, :memory]
 
   # The pages /settings gathers, in its side nav's order. `place` is the
   # place that lights while the page is open; `tab` is an /instances tab.
@@ -357,6 +368,11 @@ defmodule OnticWeb.Nav do
   @parents %{
     "/agents/new" => %{place: :agents, via: "new-agent"},
     "/agents/:slug" => %{place: :agents, via: "agent-row-triage-pm"},
+    # Trying an agent's text starts on the agent's page.
+    "/evals/new" => %{place: :evals, from: "/agents/triage-pm", via: "try-change"},
+    "/evals/sweeps/:agent" => %{place: :evals, from: "/agents/triage-pm", via: "sweep-link"},
+    "/evals/:id" => %{place: :evals, via: "experiment-:id"},
+    "/evals/:id/:task/:n" => %{place: :evals, from: "/evals/:id", via: "matrix-first-:n"},
     "/chat/:slug" => %{place: :home, via: "thread-row-triage-pm"},
     "/projects/new" => %{place: :projects, via: "new-project"},
     "/projects/:slug" => %{place: :projects, via: "project-row-triage"},
@@ -423,7 +439,7 @@ defmodule OnticWeb.Nav do
   def places, do: @places
 
   @doc """
-  The five places the rail docks above Settings
+  The places the rail docks above Settings
   (ontic.web.shell.req.places_dock): the tab bar's Projects and Workers,
   then the More sheet's, in the order the phone shows them.
   """
@@ -689,6 +705,8 @@ defmodule OnticWeb.Nav do
   def active(SettingsLive, _action, _params), do: :settings
   def active(DomainsLive, _action, _params), do: :domains
   def active(AgentLive, _action, _params), do: :agents
+  def active(StudioLive, _action, _params), do: :evals
+  def active(SweepLive, _action, _params), do: :evals
   def active(MemoryLive, _action, _params), do: :memory
   def active(SessionsLive, _action, _params), do: :sessions
   def active(SessionLive, _action, _params), do: :sessions
