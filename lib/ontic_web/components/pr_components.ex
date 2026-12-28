@@ -2031,6 +2031,7 @@ defmodule OnticWeb.Components.PrComponents do
             </p>
           <% else %>
             <.segmented
+              :if={!@sheet[:linked?]}
               id="watch-pr-mode"
               label="Pull request input"
               value={@mode}

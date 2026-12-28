@@ -1543,7 +1543,9 @@ defmodule OnticWeb.ThreadLive do
     assign(socket, context_snapshot: snapshot, context_autonomy: autonomy)
   end
 
-  defp load_context_snapshot_data(thread, session) do
+  @doc "What the Context tab shows of `thread` and its `session`: what carries over, and its grants."
+  @spec load_context_snapshot_data(Thread.t() | nil, Session.t() | nil) :: {map() | nil, map()}
+  def load_context_snapshot_data(thread, session) do
     project =
       case thread && thread.project do
         %{id: pid} -> Repo.get(Ontic.Projects.Project, pid) || thread.project

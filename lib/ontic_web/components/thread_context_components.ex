@@ -18,6 +18,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
 
   alias Ontic.{Autonomy, Paths, Stamp}
   alias Ontic.Agents.Presence
+  alias Ontic.Fleet.Remote
   alias OnticWeb.SessionComponents
 
   @initial_fact_limit 10
@@ -31,6 +32,11 @@ defmodule OnticWeb.Components.ThreadContextComponents do
   attr :live, :boolean, default: false
   attr :mcp, :map, default: nil
   attr :refreshing, :boolean, default: false
+
+  attr :linked, :string,
+    default: nil,
+    doc: "the machine that runs the thread, when not this one: links go there"
+
   attr :now, :any, required: true
 
   def inspector_context(assigns) do
@@ -55,8 +61,8 @@ defmodule OnticWeb.Components.ThreadContextComponents do
     can_rotate? =
       assigns.live or (assigns.session != nil and assigns.session.status != :ended)
 
-    settings_link = autonomy_settings_link(assigns.thread)
-    truth_href = project_truth_href(assigns.thread)
+    settings_link = !assigns.linked && autonomy_settings_link(assigns.thread)
+    truth_href = !assigns.linked && project_truth_href(assigns.thread)
 
     assigns =
       assign(assigns,
@@ -417,7 +423,12 @@ defmodule OnticWeb.Components.ThreadContextComponents do
               <div class="flex min-w-0 items-start justify-between gap-2">
                 <.link
                   :if={w.ticket_ref}
-                  navigate={"/chat/" <> w.ticket_ref}
+                  navigate={
+                    if(@linked,
+                      do: Remote.thread_path(@linked, w.ticket_ref),
+                      else: "/chat/" <> w.ticket_ref
+                    )
+                  }
                   class="line-clamp-2 min-w-0 flex-1 text-body-sm font-medium text-ink wrap-anywhere hover:underline"
                 >
                   {w.title || w.ticket_ref}

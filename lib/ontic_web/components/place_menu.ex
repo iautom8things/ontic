@@ -76,7 +76,7 @@ defmodule OnticWeb.PlaceMenu do
         navigate={@link}
         class="font-semibold text-ink underline-offset-4 hover:underline max-desk:min-h-(--o-hit)"
       >
-        Open it there
+        Open thread
       </.link>
       <span :if={elem(@line, 0) in [:after_turn, :leaves, :stuck, :failed_away]} class="flex gap-2">
         <.button

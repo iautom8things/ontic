@@ -18,6 +18,10 @@ defmodule OnticWeb.Inspector do
     doc:
       "a detail pushed inside the sheet, %{label, event}: on the phone its Back takes the tabs' place"
 
+  attr :only, :list,
+    default: nil,
+    doc: "the values of the tabs to draw, for a linked machine that answers only some"
+
   def tabs(assigns) do
     # Four tabs (Activity | Ledger | Context | Usage) staying within STYLE.md's
     # 2-5 segmented cap. Activity uses value "evidence" so existing evidence
@@ -68,7 +72,7 @@ defmodule OnticWeb.Inspector do
         value={@selected}
         name="tab"
         on_pick="inspect_tab"
-        options={tab_options()}
+        options={for o <- tab_options(), @only == nil or o.value in @only, do: o}
       />
     </div>
     """

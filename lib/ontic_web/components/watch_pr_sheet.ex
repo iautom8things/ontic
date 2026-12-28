@@ -12,8 +12,76 @@ defmodule OnticWeb.Components.WatchPrSheet do
 
   import OnticWeb.Components.PrComponents, only: [watch_pr_sheet: 1]
 
+  alias Ontic.Fleet.Remote
   alias Ontic.PrWatcher
   alias OnticWeb.{DomainFocus, PrWatchView}
+
+  ## A thread of a linked machine
+
+  # Its machine watches the pull request, so the thread alone can wake, and this
+  # machine's repositories have no say in it.
+  defp linked_sheet(linked) do
+    %{
+      mode: "link",
+      locked_pr?: false,
+      linked?: true,
+      renew?: false,
+      resolved_ref: nil,
+      initial_repo: "",
+      initial_target: linked.target,
+      params: %{"pr_url" => "", "repo" => "", "number" => "", "target" => linked.target},
+      wake_on: PrWatchView.default_wake_on(),
+      repos: [],
+      targets: [
+        %{
+          value: linked.target,
+          label: linked.name,
+          mark: linked.mark,
+          kind_label: linked.instance,
+          target_kind: linked.kind
+        }
+      ],
+      target_cleared_reason: nil,
+      error: nil
+    }
+  end
+
+  defp typed(sheet, incoming) do
+    url = String.trim(incoming["pr_url"] || "")
+    {_repo, _number, ref} = resolve_pr_input("link", false, url, "", "")
+    wake_on = List.wrap(incoming["wake_on"])
+
+    %{
+      sheet
+      | params: %{sheet.params | "pr_url" => url},
+        resolved_ref: ref,
+        wake_on: wake_on,
+        error: nil
+    }
+  end
+
+  defp watch_there(socket, sheet) do
+    %{instance: instance, target: target} = socket.assigns.linked
+    [kind, ref] = String.split(target, ":", parts: 2)
+    url = sheet.params["pr_url"]
+
+    case validate_watch_input("link", false, url, "", nil) do
+      :ok ->
+        body = %{
+          "target_kind" => kind,
+          "target_ref" => ref,
+          "repo" => url,
+          "wake_on" => sheet.wake_on
+        }
+
+        socket
+        |> assign(sheet: sheet)
+        |> start_async(:watch_there, fn -> Remote.operate_pr_watch(instance, :watch, body) end)
+
+      {:error, words} ->
+        assign(socket, sheet: %{sheet | error: words})
+    end
+  end
 
   ## Pure state machine (shared with PrsLive)
 
@@ -252,8 +320,15 @@ defmodule OnticWeb.Components.WatchPrSheet do
         show_trigger: Map.get(assigns, :show_trigger, true),
         anchor: Map.get(assigns, :anchor, nil),
         desk: Map.get(assigns, :desk, :popover),
-        notify_parent: Map.get(assigns, :notify_parent, true)
+        notify_parent: Map.get(assigns, :notify_parent, true),
+        linked: Map.get(assigns, :linked)
       )
+
+    # The page draws the one of a linked thread only while it is open.
+    socket =
+      if socket.assigns.linked && socket.assigns.sheet == nil,
+        do: assign(socket, sheet: linked_sheet(socket.assigns.linked)),
+        else: socket
 
     socket =
       case Map.get(assigns, :open_command) do
@@ -276,6 +351,11 @@ defmodule OnticWeb.Components.WatchPrSheet do
     {:noreply, assign(socket, sheet: sheet)}
   end
 
+  def handle_event("close_watch_sheet", _params, %{assigns: %{linked: %{}}} = socket) do
+    send(self(), :watch_pr_closed)
+    {:noreply, socket}
+  end
+
   def handle_event("close_watch_sheet", _params, socket) do
     {:noreply, assign(socket, sheet: nil)}
   end
@@ -286,6 +366,12 @@ defmodule OnticWeb.Components.WatchPrSheet do
       nil -> {:noreply, socket}
     end
   end
+
+  def handle_event("validate_watch", %{"watch" => incoming}, %{assigns: %{linked: %{}}} = socket),
+    do: {:noreply, assign(socket, sheet: typed(socket.assigns.sheet, incoming))}
+
+  def handle_event("save_watch", %{"watch" => incoming}, %{assigns: %{linked: %{}}} = socket),
+    do: {:noreply, watch_there(socket, typed(socket.assigns.sheet, incoming))}
 
   def handle_event("validate_watch", %{"watch" => incoming}, socket) do
     case socket.assigns.sheet do
@@ -316,6 +402,28 @@ defmodule OnticWeb.Components.WatchPrSheet do
       nil ->
         {:noreply, socket}
     end
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_async(
+        :watch_there,
+        {:ok, {:ok, %{"repo_slug" => repo, "pr_number" => number}}},
+        socket
+      ) do
+    send(self(), {:watch_pr_started, %{repo_slug: repo, pr_number: number}, false})
+    {:noreply, socket}
+  end
+
+  def handle_async(:watch_there, result, socket) do
+    instance = socket.assigns.linked.instance
+
+    words =
+      case result do
+        {:ok, {:error, {:refused, words}}} when is_binary(words) -> words
+        _no_answer -> "#{instance} did not answer. Try again once it is back."
+      end
+
+    {:noreply, assign(socket, sheet: %{socket.assigns.sheet | error: words})}
   end
 
   @impl Phoenix.LiveComponent
