@@ -1923,20 +1923,22 @@ defmodule OnticWeb.HomeTest do
            )
 
     {:ok, chat, _html} = live(conn, ~p"/chat/bw-ev4?item=#{ask.ref}")
+    render_async(chat)
+    refute has_element?(chat, "#pinned-item")
     assert has_element?(chat, "#thread-mark[data-mark=pick] svg[data-shape=#{shape}]")
-    assert has_element?(chat, "#pinned-item [data-mark=pick] svg[data-shape=#{shape}]")
-    refute has_element?(chat, "#pinned-item [data-mark=template]")
-    refute has_element?(chat, "#pinned-item", title)
+    assert has_element?(chat, "#entry-ask-#{ask.ref} [data-mark=pick] svg[data-shape=#{shape}]")
+    refute has_element?(chat, "#entry-ask-#{ask.ref} [data-mark=template]")
+    refute has_element?(chat, "#entry-ask-#{ask.ref}", title)
 
     assert has_element?(
              chat,
-             "#pinned-ask-#{ask.ref}-asked",
+             "#ask-#{ask.ref}-asked",
              ~r/^\s*The bw-ev4 worker asked/
            )
 
     assert has_element?(
              chat,
-             "#pinned-item",
+             "#entry-ask-#{ask.ref}",
              "Nothing runs. The bw-ev4 worker reads that you said no."
            )
 

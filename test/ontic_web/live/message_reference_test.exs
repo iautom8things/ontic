@@ -12,6 +12,7 @@ defmodule OnticWeb.MessageReferenceTest do
   import Ontic.RuntimeCase, only: [env_pm!: 0, env_slug: 0, eventually: 2]
 
   alias Ontic.{Agents, FakeHarness, Repo, ToolsHelpers}
+  alias Ontic.Holds.Hold
   alias Ontic.Sessions.{Session, Turn}
   alias OnticWeb.ThreadLive.ContextMenu
 
@@ -89,6 +90,55 @@ defmodule OnticWeb.MessageReferenceTest do
       assert has_element?(view, "#entry-msg-m-#{turn}")
       assert has_element?(view, "#show-earlier")
       assert has_element?(view, "#show-newer")
+    end
+  end
+
+  describe "?item=" do
+    @describetag spec: "ontic.web.threads.req.deep_links"
+
+    test "lands on a card at its own place, also when that is on an older page",
+         %{conn: conn, agent: agent} do
+      session = stored!(agent, 30, fn _turn -> 1 end, [4, 6, 28])
+
+      for {turn, status} <- [{28, :pending}, {4, :pending}, {6, :approved}] do
+        hold = hold!(session, turn, %{n: turn, status: status, tool_use_id: "call-#{turn}"})
+        view = opened!(conn, "/chat/#{env_slug()}?item=#{hold.ref}")
+        id = "entry-ask-" <> hold.ref
+
+        assert_push_event(view, "thread-item:reveal", %{id: ^id})
+        refute has_element?(view, "#pinned-item")
+        assert has_element?(view, "#thread-body[data-centered=true]:not([data-top])")
+
+        ids = rows(view)
+        at = Enum.find_index(ids, &(&1 == id))
+        assert at > Enum.find_index(ids, &(&1 == "entry-you-s-u-#{turn}"))
+        assert at < Enum.find_index(ids, &(&1 == "entry-you-s-u-#{turn + 1}"))
+      end
+    end
+
+    test "puts a card with no place after the newest message", %{conn: conn, agent: agent} do
+      session = stored!(agent, 30)
+
+      settled = hold!(session, 4, %{status: :approved})
+      view = opened!(conn, "/chat/#{env_slug()}?item=#{settled.ref}")
+      assert has_element?(view, "#entries ~ div > #pinned-item #pinned-reveal")
+      assert has_element?(view, "#entry-you-s-u-30")
+      refute has_element?(view, "#show-newer")
+      refute has_element?(view, "#pinned-item button")
+
+      waiting = hold!(session, 4, %{n: 43, status: :pending})
+      view = opened!(conn, "/chat/#{env_slug()}?item=#{waiting.ref}")
+      id = "entry-ask-" <> waiting.ref
+      assert_push_event(view, "thread-item:reveal", %{id: ^id})
+      assert List.last(rows(view)) == id
+      assert has_element?(view, "#entry-you-s-u-30")
+    end
+
+    test "says at the end of the thread that nothing matches", %{conn: conn, agent: agent} do
+      stored!(agent, 30)
+      view = opened!(conn, "/chat/#{env_slug()}?item=h-999")
+      assert has_element?(view, "#entries ~ div > #pinned-item #item-missing")
+      assert has_element?(view, "#entry-you-s-u-30")
     end
   end
 
@@ -210,12 +260,82 @@ defmodule OnticWeb.MessageReferenceTest do
 
   # The Env PM's ended Claude session holding `n` stored turns, one a minute
   # from 07:01, each with its turn record and `replies` messages.
-  defp stored!(agent, n, replies \\ fn _turn -> 1 end) do
+  defp opened!(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+
+    assert eventually(
+             fn ->
+               a = assigns(view)
+               a.item_target == nil and a.loading_history == nil and a.history_page != nil
+             end,
+             5_000
+           )
+
+    render_async(view)
+    view
+  end
+
+  defp rows(view) do
+    view
+    |> render()
+    |> LazyHTML.from_document()
+    |> LazyHTML.query("#entries > div")
+    |> LazyHTML.attribute("id")
+  end
+
+  defp hold!(session, turn, attrs) do
+    {:ok, at, 0} = DateTime.from_iso8601("2026-12-09T07:#{pad(turn)}:30.000000Z")
+    {call, attrs} = Map.pop(attrs, :tool_use_id)
+    n = attrs[:n] || 42
+
+    {:ok, {_change, hold}} =
+      Ontic.Ledger.transact({:system, :test}, "Asked", fn _change ->
+        {:ok,
+         Repo.insert!(
+           struct!(
+             Hold,
+             Map.merge(
+               %{
+                 n: n,
+                 ref: Hold.ref(n),
+                 kind: :ask,
+                 agent_id: session.agent_id,
+                 session_id: session.id,
+                 project_id: session.project_id,
+                 tool: "Bash",
+                 target: "Bash",
+                 payload: if(call, do: %{"tool_use_id" => call}, else: %{}),
+                 inserted_at: at
+               },
+               attrs
+             )
+           )
+         )}
+      end)
+
+    hold
+  end
+
+  # In the turns `calling` the agent also calls a tool, `call-<turn>`.
+  defp stored!(agent, n, replies \\ fn _turn -> 1 end, calling \\ []) do
     {hsid, pointer} =
       for i <- 1..n do
         at = "2026-12-09T07:#{pad(i)}:00Z"
         more = for k <- 2..replies.(i)//1, do: said("m-#{i}-#{k}", "Step #{k}.", at)
-        [prompt("Turn #{i} asks", at, "u-#{i}"), said("m-#{i}", "Turn #{i} answers.", at) | more]
+
+        calls =
+          if i in calling,
+            do: [
+              thinks_and_calls("c-#{i}", "Try it", "call-#{i}", "Bash", %{"command" => "ls"}, at),
+              result("call-#{i}", "ok", at)
+            ],
+            else: []
+
+        [
+          prompt("Turn #{i} asks", at, "u-#{i}"),
+          said("m-#{i}", "Turn #{i} answers.", at),
+          calls | more
+        ]
       end
       |> List.flatten()
       |> write!("msg-reference")

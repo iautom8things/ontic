@@ -37,6 +37,13 @@ async function run(browser) {
         })
         console.log("delete-dependency")
       }))
+      if (name === "wave18_item_link.js") await new Promise(resolve => {
+        process.stdin.once("data", () => {
+          process.stdin.pause()
+          resolve()
+        })
+        console.log("seed-item-links")
+      })
       if (name === "wave6_lists_drafts.js") {
         await page.goto(base + "/workers?instance=" + encodeURIComponent(instance))
       } else {
@@ -64,5 +71,8 @@ async function run(browser) {
 
 process.chdir(proof) // reading_flow.js uses relative screenshot paths
 chromium.launch().then(async browser => {
-  try { await run(browser) } finally { await browser.close() }
+  try { await run(browser) } finally {
+    await browser.close()
+    process.stdin.destroy() // or a probe that read from the fixture keeps node alive
+  }
 }).catch(error => { console.error(error); process.exitCode = 1 })

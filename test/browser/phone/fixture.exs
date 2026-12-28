@@ -41,6 +41,9 @@ defmodule Ontic.PhoneProbes do
 
     # This app commits for real, so its pages get change notices as in production.
     TestEnv.put(:change_listener, Ontic.Ledger.Listener)
+    # The pictures name no real machine.
+    host = Application.get_env(:ontic, Ontic.Instances.Config) || []
+    TestEnv.put(Ontic.Instances.Config, Keyword.merge(host, name: "homebox"))
     {:ok, _} = Application.ensure_all_started(:ontic)
     Ontic.AccountsFixtures.seed_owner!()
     :ok
@@ -50,7 +53,7 @@ defmodule Ontic.PhoneProbes do
     tmp = TestTmp.dir!("phone")
     requests = Path.join(tmp, "requests")
     File.write!(requests, "")
-    delete_dependency = seed_thread(tmp)
+    acts = %{"delete-dependency" => seed_thread(tmp), "seed-item-links" => &seed_wave18/0}
     seed_peer(requests)
     seed_wave17(tmp)
 
@@ -73,20 +76,21 @@ defmodule Ontic.PhoneProbes do
         args: args
       ])
 
-    assert run_probes(node, delete_dependency) == 0
+    assert run_probes(node, acts) == 0
   end
 
-  # The ticket Back probe removes the middle ticket while the last one is open.
-  defp run_probes(node, delete_dependency) do
+  # The ticket Back probe removes the middle ticket while the last one is open. The item link
+  # probe adds its cards when it starts, since Home's probes count what waits.
+  defp run_probes(node, acts) do
     receive do
-      {^node, {:data, {:eol, "delete-dependency"}}} ->
-        delete_dependency.()
-        Port.command(node, "deleted\n")
-        run_probes(node, delete_dependency)
+      {^node, {:data, {:eol, line}}} when is_map_key(acts, line) ->
+        acts[line].()
+        Port.command(node, "done\n")
+        run_probes(node, acts)
 
       {^node, {:data, {_, line}}} ->
         IO.puts(line)
-        run_probes(node, delete_dependency)
+        run_probes(node, acts)
 
       {^node, {:exit_status, code}} ->
         code
@@ -633,6 +637,101 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
+  # A long chat for each width whose cards stand on its newest page, on older ones and
+  # nowhere: turn 36 and 12 wait, 20 is settled, and two were raised by no call it shows.
+  defp seed_wave18 do
+    for {width, first} <- [{1440, 1810}, {390, 1820}] do
+      {:ok, %{agent: agent}} =
+        Agents.create(:owner, %{
+          slug: "release-notes-#{width}",
+          name: "Release notes",
+          kind: :chat,
+          harness: :claude,
+          model: "opus",
+          profile: "personal",
+          permission: :ask
+        })
+
+      at = &DateTime.add(~U[2026-12-09 07:00:00.000000Z], &1, :minute)
+      command = &"git push origin release-#{&1}"
+
+      records =
+        for n <- 1..40 do
+          stamp = DateTime.to_iso8601(at.(n))
+          note = String.duplicate("Release #{n} matches its notes. ", 12)
+          id = "release-#{width}-#{n}"
+
+          call =
+            if n in [12, 20, 36],
+              do: [
+                thinks_and_calls(id, "Push it", id, "Bash", %{"command" => command.(n)}, stamp)
+              ],
+              else: []
+
+          [prompt("Check release #{n}.", stamp), call, said("note-" <> id, note, stamp)]
+        end
+
+      {id, pointer} = write!(List.flatten(records))
+
+      session =
+        ToolsHelpers.session!(agent, %{
+          turn: 0,
+          harness: :claude,
+          profile: "personal",
+          domain: :personal,
+          status: :ended,
+          end_reason: :idle,
+          harness_session_id: id,
+          pointer: pointer,
+          started_at: at.(0),
+          ended_at: at.(41),
+          last_visit_at: DateTime.add(at.(33), 30)
+        })
+
+      for n <- 1..40 do
+        Ontic.Repo.insert!(%Ontic.Sessions.Turn{
+          session_id: session.id,
+          seq: n,
+          by: :owner,
+          started_at: at.(n),
+          ended_at: at.(n)
+        })
+      end
+
+      cards = [
+        {1, 36, :pending, true},
+        {2, 12, :pending, true},
+        {3, 20, :approved, true},
+        {4, 8, :pending, false},
+        {5, 9, :approved, false}
+      ]
+
+      {:ok, _} =
+        Ontic.Ledger.transact({:system, :test}, "Asked", fn _ ->
+          {:ok,
+           for {k, turn, status, call?} <- cards do
+             call =
+               if call?, do: %{"tool_use_id" => "release-#{width}-#{turn}"}, else: %{}
+
+             Ontic.Repo.insert!(%Ontic.Holds.Hold{
+               n: first + k,
+               ref: Ontic.Holds.Hold.ref(first + k),
+               kind: :tool,
+               class: :remote_delete,
+               agent_id: agent.id,
+               session_id: session.id,
+               tool: "Bash",
+               target: command.(turn),
+               payload: Map.merge(%{"command" => command.(turn), "cwd" => "/srv/release"}, call),
+               status: status,
+               result: if(status == :approved, do: "Approved. The allowance runs once."),
+               inserted_at: DateTime.add(at.(turn), 5)
+             })
+           end}
+        end)
+    end
+  end
+
   defmodule Pages do
     @moduledoc false
     @behaviour Ontic.Artifacts.Exoterm
@@ -818,7 +917,12 @@ defmodule Ontic.PhoneProbes do
 
       %{request_path: "/peer/v1/operator/threads/triage-pm/stream"} = conn ->
         {owner, ref} = conn.private.req_private.ontic_thread
-        page = %{"status" => "waiting", "session_id" => hold["session_id"], "entries" => []}
+
+        page = %{
+          "status" => "waiting",
+          "session_id" => hold["session_id"],
+          "entries" => linked_log(1, 20)
+        }
 
         send(
           owner,

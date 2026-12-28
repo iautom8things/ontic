@@ -80,7 +80,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       remote_harness_picker: 1
     ]
 
-  import OnticWeb.ObjectComponents, only: [home_object: 1]
+  import OnticWeb.ObjectComponents, only: [home_object: 1, missing_item: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
   import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
   import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1]
@@ -815,6 +815,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       landed: false,
       earlier: false,
       find: nil,
+      # The item `?item=` names, and whether it was looked for: on its way, landed or missing.
+      item: nil,
+      landing: nil,
       # Find in this thread while it is open, and what each entry this page drew says.
       search: nil,
       said: %{},
@@ -908,6 +911,36 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def find_message(socket, _none), do: socket
+
+  @doc """
+  Lands on the waiting item `id` (h-42), which stands after the newest message here, as
+  `?item=` does on a thread of this machine (ontic.web.threads.req.deep_links).
+  """
+  @spec find_item(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
+  def find_item(%{assigns: %{remote: %{item: id}}} = socket, id), do: socket
+
+  def find_item(socket, "" <> _ = id),
+    do: socket |> put(item: id, landing: :on_its_way) |> land_item()
+
+  def find_item(socket, _none), do: put(socket, item: nil, landing: nil)
+
+  # Its thread's first page comes first, or the messages would push the item away.
+  defp land_item(%{assigns: %{remote: %{landing: :on_its_way, fresh: true} = remote}} = socket) do
+    case Enum.find(
+           holds(socket.assigns[:attention], remote),
+           &String.ends_with?(&1.id, "-" <> remote.item)
+         ) do
+      nil ->
+        socket |> put(landing: :missing) |> push_event("thread-item:reveal", %{id: "remote-item"})
+
+      row ->
+        socket
+        |> put(landing: :landed)
+        |> push_event("thread-item:reveal", %{id: "object-" <> row.id})
+    end
+  end
+
+  defp land_item(socket), do: socket
 
   defp reveal(socket, id, query),
     do: push_event(socket, "thread-find:reveal", %{id: id, query: query})
@@ -1357,6 +1390,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_ended(ended)
     |> put_kept()
     |> look(entries)
+    |> land_item()
     |> read_tab()
   end
 
@@ -3204,7 +3238,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 end
               }
               data-loading={to_string(!@remote.loaded && !@remote.offline)}
-              data-centered="false"
+              data-centered={to_string(@remote.landing != nil)}
               data-rejoining="false"
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"
             >
@@ -3297,6 +3331,10 @@ defmodule OnticWeb.ThreadLive.Remote do
                   now={nil}
                 />
               </div>
+              <div :if={@remote.landing == :missing} id="remote-item" class="pt-(--o-gap-block)">
+                <%!-- That machine sends no settled items, so this page cannot tell which it is. --%>
+                <.missing_item text="This was answered already, or it is gone." />
+              </div>
               <.archived_line
                 :if={@remote.thread.record && @remote.thread.record.archived_at}
                 record={@remote.thread.record}
@@ -3388,6 +3426,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       </div>
       <.find_keys open={@remote.search != nil} />
       <.reveal id="thread-find-reveal" on="thread-find:reveal" />
+      <.reveal id="thread-item-reveal" on="thread-item:reveal" />
     </Layouts.app>
     """
   end
