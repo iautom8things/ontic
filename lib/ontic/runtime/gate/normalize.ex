@@ -42,7 +42,7 @@ defmodule Ontic.Runtime.Gate.Normalize do
     input = if is_map(raw["input"]), do: raw["input"], else: %{}
     env = Map.get(context, :env, %{})
     cwd = resolve(present(raw["cwd"]) || Map.get(context, :cwd), "/", env)
-    {server, mcp_tool} = server(tool, context)
+    {server, mcp_tool, own?} = whose(tool, raw["mcp_server"], context)
 
     call = %Call{
       tool: tool,
@@ -50,12 +50,16 @@ defmodule Ontic.Runtime.Gate.Normalize do
       tool_use_id: present(raw["tool_use_id"]),
       server: server,
       mcp_tool: mcp_tool,
+      own?: own?,
       cwd: cwd
     }
 
     command = present(raw["command"]) || present(input["command"]) || present(input["patch"])
 
     cond do
+      # The yes to such a call holds for this server, tool and input, wherever the
+      # shell stands. Two servers can share a prefix, so the exact name counts.
+      own? -> %{call | cwd: nil, words: [server, tool, canonical(input)]}
       server != nil -> %{call | words: [tool, canonical(input)]}
       tool in ["Bash", "Monitor"] and is_binary(command) -> shell(call, command, env)
       tool == "apply_patch" and is_binary(command) -> patch(call, command, env)
@@ -64,6 +68,32 @@ defmodule Ontic.Runtime.Gate.Normalize do
   end
 
   ## MCP
+
+  # With the program's own servers on, a server is Ontic's or a mount only when
+  # Claude says so by its exact name and as one of the config Ontic gave it
+  # ("dynamic"). A tool's prefix proves nothing: a server the owner calls
+  # "ontic__x" has Ontic's prefix too (ontic.runtime.own_servers.exact_name).
+  defp whose("mcp__" <> rest = tool, given, %{own_servers?: true} = context) do
+    ours = ["ontic" | Map.get(context, :mounts, [])]
+
+    case given do
+      %{"name" => "" <> name} ->
+        prefix = mcp_name(name) <> "__"
+        known? = String.starts_with?(rest, prefix)
+        tool = if known?, do: String.replace_prefix(rest, prefix, ""), else: rest
+        {name, tool, not (known? and name in ours and given["source"] in [nil, "dynamic"])}
+
+      _unsaid ->
+        own = context |> Map.get(:own_reads, %{}) |> Map.keys()
+        {name, tool} = server(tool, Map.put(context, :foreign, own))
+        {name, tool, name not in ours or String.contains?(tool, "__")}
+    end
+  end
+
+  defp whose(tool, _given, context) do
+    {server, mcp_tool} = server(tool, context)
+    {server, mcp_tool, false}
+  end
 
   # Claude names a server's tools mcp__<name>__<tool>, each character of the
   # name outside [A-Za-z0-9_-] made an underscore, so the session's mounts

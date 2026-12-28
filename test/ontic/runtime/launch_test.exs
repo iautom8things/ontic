@@ -309,6 +309,37 @@ defmodule Ontic.Runtime.LaunchTest do
     refute Enum.any?(claude.env, fn {name, _} -> name in ~w(OPENAI_API_KEY SLACK_BOT_TOKEN) end)
   end
 
+  @tag spec: "ontic.runtime.own_servers.off_is_today"
+  @tag spec: "ontic.runtime.own_servers.claude_start"
+  test "Claude's start command is the same with its own servers off, and lets them in when they are on" do
+    build = fn own ->
+      {:ok, launch} =
+        Launch.build(version(:claude), session(:chat, %{own_servers: own}), project())
+
+      launch
+    end
+
+    {:ok, before} = Launch.build(version(:claude), session(), project())
+    config = before.mcp_config.path
+    code_mode = ["--settings", ~s({"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}})]
+    head = ["--model", "m-1", "--mcp-config", config]
+    assert before.argv == head ++ ["--strict-mcp-config"] ++ code_mode
+    assert build.(nil) == before
+
+    kept_out = %{on?: false, skip: [], hooks_off?: false, note: "Off."}
+    assert build.(kept_out).argv == before.argv
+
+    on = %{on?: true, skip: [], hooks_off?: false, note: nil}
+    assert build.(on).argv == head ++ code_mode
+    assert build.(on).mcp_config == before.mcp_config
+
+    argv = build.(%{on | skip: ["notes"], hooks_off?: true}).argv
+    assert ["--settings", settings] = Enum.take(argv, -2)
+
+    assert %{"disableAllHooks" => true, "disabledMcpjsonServers" => ["notes"]} =
+             Jason.decode!(settings)
+  end
+
   @tag spec: "ontic.runtime.session.req.launch_cwd_and_fences"
   @tag spec: "ontic.runtime.session.scenario.cwd_without_fence"
   test "the cwd comes from the session, and no harness runs inside a write fence" do

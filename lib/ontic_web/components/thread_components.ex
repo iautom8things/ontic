@@ -2577,6 +2577,16 @@ defmodule OnticWeb.ThreadComponents do
               Whole thread, {sessions_words(@whole_usage.sessions)}: {usage_line(@whole_usage.usage)}
             </span>
           </dd>
+          <dt class="col-span-full mt-1 text-graphite">Your MCP servers</dt>
+          <dd class="col-span-full min-w-0">
+            <.live_component
+              module={OnticWeb.OwnServersSwitch}
+              id="session-info-own-servers"
+              chain={OnticWeb.OwnServersSwitch.chain(@thread)}
+              harness={@runs[:harness]}
+              servers={if @live, do: @mcp}
+            />
+          </dd>
           <dt :if={@session && @live} class="text-graphite">MCP servers</dt>
           <dd :if={@session && @live} class="min-w-0 text-ink">
             <SessionComponents.mcp_servers

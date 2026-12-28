@@ -1526,9 +1526,26 @@ defmodule OnticWeb.ObjectComponents do
         </p>
         <code
           :if={!@change?}
-          class="rounded-md bg-well px-3 py-2.5 font-mono text-code break-all whitespace-pre-wrap text-ink"
+          id={@id <> "-command"}
+          class={[
+            "rounded-md bg-well px-3 py-2.5 font-mono text-code whitespace-pre-wrap text-ink",
+            if(own_call?(@hold), do: "wrap-anywhere", else: "break-all"),
+            long?(@hold) && "max-h-48 overflow-hidden"
+          ]}
           phx-no-format
         >{@hold.payload["command"] || @hold.target}</code>
+        <.button
+          :if={!@change? and long?(@hold)}
+          id={@id <> "-whole"}
+          type="button"
+          intent={:tertiary}
+          size="sm"
+          safe
+          phx-click={JS.remove_class("max-h-48 overflow-hidden", to: "##{@id}-command") |> JS.hide()}
+          class="-mt-1 justify-self-start"
+        >
+          Show all of it
+        </.button>
         <p :if={@hold.payload["cwd"]} class="text-meta text-graphite wrap-anywhere">
           In {@hold.payload["cwd"]}.
         </p>
@@ -1565,10 +1582,22 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  # What a call to one of the program's own servers would send can be a whole letter.
+  # The card cuts it, and one tap shows the rest (ontic.runtime.own_servers.asks).
+  defp long?(%Hold{payload: %{"command" => "" <> text}} = hold),
+    do: own_call?(hold) and (String.length(text) > 500 or length(String.split(text, "\n")) > 8)
+
+  defp long?(_hold), do: false
+
+  defp own_call?(hold), do: match?(%Hold{class: nil, tool: "mcp__" <> _}, hold)
+
   # What a hold holds, in words: the change a field change makes, its
   # class, else the command or target it would run, as its Waiting on you
   # row names it.
   defp held_what(%Hold{kind: :field_change} = hold), do: Holds.change_words(hold)
+
+  defp held_what(%Hold{class: nil, tool: "mcp__" <> _, payload: %{"command" => call}}),
+    do: call |> String.split("\n", parts: 2) |> hd()
 
   defp held_what(%Hold{class: nil} = hold),
     do: hold.target || hold.payload["command"] || "a held call"

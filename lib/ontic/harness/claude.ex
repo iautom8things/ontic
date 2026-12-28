@@ -69,7 +69,9 @@ defmodule Ontic.Harness.Claude do
       answered at once from the gate's `answer/2`: `{}` when the call may
       go on to Claude's own permission flow, or a deny with the gate's
       reason. A gate that fails answers `{}` in Run free and denies in ask
-      mode, so no call waits on it;
+      mode, so no call waits on it. With the program's own MCP servers on
+      (`Ontic.OwnServers`), the callback comes for every MCP call and a failed
+      gate denies one in Run free too;
     * `can_use_tool` for one of Ontic's own tools (`mcp__ontic__*`) is
       allowed at once. For the tool of any server outside the mounts, in
       gate-answered mode and in run free, it is answered at once from the
@@ -151,6 +153,16 @@ defmodule Ontic.Harness.Claude do
     "PreToolUse" => [
       %{
         "matcher" => "Bash|Monitor|CronCreate|ScheduleWakeup|mcp__(?!ontic__).*",
+        "hookCallbackIds" => [@gate_hook]
+      }
+    ]
+  }
+  # With the program's own servers on, every MCP call meets the gate, Ontic's too:
+  # a server the owner calls "ontic__x" shares the prefix of Ontic's tools.
+  @own_hooks %{
+    "PreToolUse" => [
+      %{
+        "matcher" => "Bash|Monitor|CronCreate|ScheduleWakeup|ReadMcpResourceTool|mcp__.*",
         "hookCallbackIds" => [@gate_hook]
       }
     ]
@@ -250,6 +262,8 @@ defmodule Ontic.Harness.Claude do
       mode: mode(launch.permission),
       mounts: Enum.uniq(["ontic" | launch.mcpd_mounts || []]),
       foreign: [],
+      own?: match?(%{on?: true}, launch.own_servers),
+      note: launch.own_servers && launch.own_servers.note,
       gate: gate(),
       claude_id: nil,
       pending: %{},
@@ -283,7 +297,11 @@ defmodule Ontic.Harness.Claude do
     }
 
     {line, state} =
-      request(%{"subtype" => "initialize", "hooks" => @hooks}, :initialize, state)
+      request(
+        %{"subtype" => "initialize", "hooks" => if(state.own?, do: @own_hooks, else: @hooks)},
+        :initialize,
+        state
+      )
 
     {[line], state}
   end
@@ -433,9 +451,15 @@ defmodule Ontic.Harness.Claude do
       for %{"name" => name} = server <- msg["mcp_servers"] || [], is_binary(name), do: server
 
     servers = Enum.map(listed, & &1["name"])
-    new_foreign = Enum.reject(servers, &(&1 in state.mounts or &1 in state.foreign))
+
+    # A server the program has set up itself is no stranger with the switch on.
+    new_foreign =
+      if state.own?,
+        do: [],
+        else: Enum.reject(servers, &(&1 in state.mounts or &1 in state.foreign))
 
     {status, state} = reconcile(listed, state)
+    {ask, state} = ask_own_tools(state)
 
     notices =
       for server <- new_foreign do
@@ -464,7 +488,7 @@ defmodule Ontic.Harness.Claude do
     if id == state.claude_id do
       wake = if state.prompted > 0, do: [], else: [{:turn_started, %{by: :agent}}]
       later = if new_foreign == [], do: [], else: [{:foreign_servers, %{servers: state.foreign}}]
-      {wake ++ later ++ notices ++ status, [], state}
+      {wake ++ later ++ notices ++ status, ask, state}
     else
       started =
         {:session_started,
@@ -476,9 +500,19 @@ defmodule Ontic.Harness.Claude do
            mcp: %{servers: servers, foreign: state.foreign}
          }}
 
-      {[started | notices] ++ status, [], %{state | claude_id: id}}
+      note = if state.note, do: [{:notice, %{text: state.note, severity: :info}}], else: []
+      {[started | note ++ notices] ++ status, ask, %{state | claude_id: id, note: nil}}
     end
   end
+
+  # Only mcp_status says which tools read, and a server can change them while it
+  # runs. So every turn asks again. Until a server reported, each of its calls asks.
+  defp ask_own_tools(%{own?: true, initialized?: true} = state) do
+    {line, state} = request(%{"subtype" => "mcp_status"}, :mcp_refresh, state)
+    {[line], state}
+  end
+
+  defp ask_own_tools(state), do: {[], state}
 
   @doc """
   The catalog entries of the models an `initialize` reply lists
@@ -626,9 +660,36 @@ defmodule Ontic.Harness.Claude do
       status: server_status(server["status"]),
       tools: if(is_list(tools), do: length(tools)),
       error: server["error"],
-      foreign?: server["name"] not in state.mounts
+      foreign?: not state.own? and server["name"] not in state.mounts
     }
+    |> Map.merge(own_server(server, state))
   end
+
+  defp own_server(server, %{own?: true} = state) do
+    if ours?(server, state),
+      do: %{},
+      else: %{own?: true, reads: reads(server["tools"])}
+  end
+
+  defp own_server(_server, _state), do: %{}
+
+  # Ontic gave Claude this server in its own config, which Claude calls "dynamic".
+  defp ours?(server, state),
+    do: server["name"] in state.mounts and server["source"] in [nil, "dynamic"]
+
+  # The tools their server marks as reading and not as destructive, by the name a
+  # call has. Two tools can share one, and then both must read.
+  defp reads(tools) when is_list(tools) do
+    tools
+    |> Enum.group_by(&normalize(to_string(&1["name"])), & &1["annotations"])
+    |> Enum.filter(fn {_name, all} -> Enum.all?(all, &reads?/1) end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp reads(_none), do: []
+
+  defp reads?(%{"readOnly" => true} = hint), do: Map.get(hint, "destructive", false) == false
+  defp reads?(_unmarked), do: false
 
   defp server_status("connected"), do: :connected
   defp server_status("failed"), do: :failed
@@ -656,6 +717,7 @@ defmodule Ontic.Harness.Claude do
 
           %{^name => known} ->
             error = if status == :connected, do: nil, else: known.error
+            known = if known[:own?], do: %{known | reads: [], tools: nil}, else: known
             Map.put(acc, name, %{known | status: status, error: error})
 
           _ ->
@@ -1152,23 +1214,26 @@ defmodule Ontic.Harness.Claude do
     tool = request["tool_name"] || ""
     input = request["input"] || %{}
 
-    call = %{
-      request_id: id,
-      tool: tool,
-      input: input,
-      tool_use_id: request["tool_use_id"],
-      server: server_of(request, tool, state),
-      work_id: request["agent_id"]
-    }
+    call =
+      %{
+        request_id: id,
+        tool: tool,
+        input: input,
+        tool_use_id: request["tool_use_id"],
+        server: server_of(request, tool, state),
+        work_id: request["agent_id"]
+      }
+      |> name_server(request, state)
 
     cond do
       tool == "AskUserQuestion" ->
         question(call, state)
 
-      call.server == "ontic" ->
+      call.server == "ontic" and not own_call?(call, state) ->
         {[], [response(call, :allow)], state}
 
-      foreign?(call.server, state) or state.mode in [:gate_answered, :run_free] ->
+      own_call?(call, state) or foreign?(call.server, state) or
+          state.mode in [:gate_answered, :run_free] ->
         {[], [response(call, ask_gate(call, state))], state}
 
       true ->
@@ -1322,31 +1387,53 @@ defmodule Ontic.Harness.Claude do
   # the name outside [A-Za-z0-9_-] made an underscore.
   defp normalize(name), do: String.replace(name, ~r/[^A-Za-z0-9_-]/, "_")
 
-  defp ask_gate(call, state),
-    do: hooked(call, state) || state.gate.answer(call, gate_context(state))
+  # What the callback recorded stands for the id alone. A call to one of the program's
+  # own servers goes back to the gate, which knows it by its server, tool and input.
+  defp ask_gate(call, state) do
+    recorded = if own_call?(call, state), do: nil, else: hooked(call, state)
+    recorded || state.gate.answer(call, gate_context(state))
+  end
 
   # The gate's answer to the PreToolUse callback, at the directory Claude's
   # shell stands in. A gate that fails never keeps a call waiting: Run free
   # goes on, and ask mode denies.
   defp hook_gate(input, state) do
-    call = %{
-      tool: input["tool_name"],
-      input: input["tool_input"],
-      tool_use_id: input["tool_use_id"],
-      server: server_of(input, input["tool_name"], state)
-    }
+    call =
+      %{
+        tool: input["tool_name"],
+        input: input["tool_input"],
+        tool_use_id: input["tool_use_id"],
+        server: server_of(input, input["tool_name"], state)
+      }
+      |> name_server(input, state)
 
     state.gate.answer(call, %{gate_context(state) | cwd: input["cwd"] || state.cwd})
   rescue
-    error -> gate_failed(error.__struct__, state)
+    error -> gate_failed(error.__struct__, input, state)
   catch
-    kind, _reason -> gate_failed(kind, state)
+    kind, _reason -> gate_failed(kind, input, state)
   end
 
-  defp gate_failed(why, state) do
+  # What Claude says about the call's server, for the gate, which goes by it alone.
+  defp name_server(call, request, %{own?: true}),
+    do: Map.put(call, :mcp_server, request["mcp_server"])
+
+  defp name_server(call, _request, _state), do: call
+
+  # Whether the call may go to a server the program has set up itself.
+  defp own_call?(%{tool: "mcp__" <> _ = tool, mcp_server: given} = call, state) do
+    case given do
+      %{"name" => "" <> _} -> not ours?(given, state)
+      _unsaid -> call.server not in state.mounts or tool =~ ~r/\Amcp__ontic__.*__/
+    end
+  end
+
+  defp own_call?(_call, _state), do: false
+
+  defp gate_failed(why, input, state) do
     Logger.error("Ontic's gate failed for Claude session #{state.session}: #{inspect(why)}")
 
-    if state.mode == :ask,
+    if state.mode == :ask or (state.own? and match?("mcp__" <> _, input["tool_name"])),
       do: {:deny, "Ontic's gate could not check this call, so it did not run."},
       else: :allow
   end

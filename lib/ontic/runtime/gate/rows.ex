@@ -334,7 +334,7 @@ defmodule Ontic.Runtime.Gate.Rows do
   end
 
   @doc "Records the gate's answer for a tool-use id."
-  @spec checked!(String.t(), String.t() | nil, atom()) :: :ok
+  @spec checked!(String.t(), String.t() | {String.t(), String.t()} | nil, atom()) :: :ok
   def checked!(_session_id, nil, _answer), do: :ok
 
   def checked!(session_id, tool_use_id, answer) do
@@ -342,8 +342,8 @@ defmodule Ontic.Runtime.Gate.Rows do
     :ok
   end
 
-  @doc "The gate's recorded answer for a tool-use id, or nil."
-  @spec verdict(String.t(), String.t()) :: atom()
+  @doc "The gate's recorded answer for a tool-use id, or for one with its call's digest, or nil."
+  @spec verdict(String.t(), String.t() | {String.t(), String.t()}) :: atom()
   def verdict(session_id, tool_use_id),
     do: :ets.lookup_element(@table, {:check, session_id, tool_use_id}, 2, nil)
 

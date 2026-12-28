@@ -985,7 +985,11 @@ defmodule OnticWeb.InstancesLive do
           peers={@peers}
           drift={@drift}
           servers={@servers}
-        />
+        >
+          <:own_servers>
+            <.live_component module={OnticWeb.OwnServersSwitch} id="own-servers" chain={[:all]} />
+          </:own_servers>
+        </.mounts>
         <.live_component
           :if={@server_sheet}
           module={OnticWeb.InstancesLive.McpServerSheet}

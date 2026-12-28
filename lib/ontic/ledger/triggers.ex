@@ -61,6 +61,7 @@ defmodule Ontic.Ledger.Triggers do
     "look_versions" => [refuse_updates: true],
     "node_merge_rejections" => [],
     "nodes" => [],
+    "own_server_picks" => [],
     "pending_items" => [],
     "profile_domains" => [],
     "profile_grants" => [],

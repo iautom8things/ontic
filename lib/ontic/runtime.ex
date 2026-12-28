@@ -1183,6 +1183,16 @@ defmodule Ontic.Runtime do
   @spec keep_harness(String.t()) :: :ok | {:error, :not_live}
   def keep_harness(session_id), do: call(session_id, {:command, :keep_harness})
 
+  @doc """
+  Tells the live session that the owner switched its program's own MCP servers:
+  whether it runs with them, and whether it is to. When the two differ its program
+  ends after the turn, and the next one starts with the conversation kept
+  (`Ontic.OwnServers.set/3`).
+  """
+  @spec load_own_servers(String.t(), {boolean(), boolean()}) :: :ok | {:error, :not_live}
+  def load_own_servers(session_id, {runs, wants}),
+    do: call(session_id, {:command, {:own_servers, {runs, wants}}})
+
   @doc "A live session's status, seq and ring, with the turn number in `:turn` and its details in `:current_turn`."
   @spec info(String.t()) :: map() | {:error, :not_live}
   def info(session_id), do: call(session_id, :info)
@@ -2331,6 +2341,13 @@ defmodule Ontic.Runtime do
         service_tier: session.service_tier,
         mcpd: mcpd_launch(version, session.id, cwd, project)
       }
+
+      launching =
+        Map.put(
+          launching,
+          :own_servers,
+          Ontic.OwnServers.plan(session, version, launching, project)
+        )
 
       with false <- in_line?,
            {:ok, launch} <- Launch.build(version, launching, project),

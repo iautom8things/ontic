@@ -1011,16 +1011,18 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     Enum.filter(servers, fn s ->
       status = s[:status] || s["status"]
 
-      status in [
-        :failed,
-        :error,
-        :needs_auth,
-        :disconnected,
-        "failed",
-        "error",
-        "needs_auth",
-        "disconnected"
-      ]
+      # The agent does not count on a server the program has set up itself.
+      s[:own?] != true and
+        status in [
+          :failed,
+          :error,
+          :needs_auth,
+          :disconnected,
+          "failed",
+          "error",
+          "needs_auth",
+          "disconnected"
+        ]
     end)
   end
 

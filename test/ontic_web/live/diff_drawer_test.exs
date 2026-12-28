@@ -218,6 +218,7 @@ defmodule OnticWeb.DiffDrawerTest do
       slug: "demo-thread",
       name: "Demo thread",
       record: %{
+        id: Ecto.UUID.generate(),
         worktree: "/tmp/wt-demo",
         worktree_branch: "feat/demo",
         effort: nil,
@@ -225,6 +226,7 @@ defmodule OnticWeb.DiffDrawerTest do
       },
       version: %{
         id: "v-1",
+        agent_id: Ecto.UUID.generate(),
         skills: [],
         harness: :claude,
         model: "claude-sonnet-4-6",

@@ -1711,6 +1711,7 @@ defmodule Ontic.Runtime.Session do
   defp publish_status(s, status) do
     status = if s.ontic_seen?, do: Map.update!(status, :servers, &ontic_connected/1), else: status
     Rows.put_mcp_status(s.session.id, status)
+    put_own_reads(s, status)
     broadcast(s, {:mcp_status, status})
     s
   end
@@ -1729,6 +1730,17 @@ defmodule Ontic.Runtime.Session do
         topic(s.session.id),
         {:session, s.session.id, payload}
       )
+
+  # Which tools of the program's own servers only read, for the gate
+  # (ontic.runtime.own_servers.asks).
+  defp put_own_reads(%{launch: %{own_servers: %{on?: true}}} = s, status) do
+    reads =
+      for %{own?: true, name: name, reads: reads} <- status.servers, into: %{}, do: {name, reads}
+
+    Rows.update(s.session.id, &Map.put(&1, :own_reads, reads))
+  end
+
+  defp put_own_reads(_s, _status), do: :ok
 
   defp put_foreign(s, foreign) do
     Rows.update(s.session.id, &Map.put(&1, :foreign, foreign))
@@ -1752,7 +1764,8 @@ defmodule Ontic.Runtime.Session do
       domain: session.domain,
       mcpd_tools: Policy.snapshot(),
       autonomy: Map.get(launch, :autonomy) || Ontic.Autonomy.defaults(),
-      mode: launch.permission
+      mode: launch.permission,
+      own_servers?: match?(%{on?: true}, launch.own_servers)
     ]
     |> then(fn opts ->
       project = side_project || gate_project(session.project_id)

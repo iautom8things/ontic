@@ -218,6 +218,7 @@ defmodule Ontic.Runtime.Session.Core do
             timers: %{},
             next_token: 0,
             end_after_turn: nil,
+            reload?: false,
             idle_rechecks: 0,
             pace: %Pace{},
             limits: @defaults
@@ -258,6 +259,7 @@ defmodule Ontic.Runtime.Session.Core do
           | :switch_harness
           | :switch_after_turn
           | :keep_harness
+          | {:own_servers, {boolean(), boolean()}}
           | :ensure_idle
           | {:end, atom()}
   @type input ::
@@ -1015,6 +1017,31 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp on_command(acc, :keep_harness, _now), do: acc
 
+  # The owner switched the program's own MCP servers. A program loads its servers
+  # as it starts, so this one ends once it has nothing left to do, and the next
+  # message goes to one that has them, with the conversation kept
+  # (ontic.runtime.own_servers.switch_live).
+  defp on_command({%{reload?: reload?} = s, effects} = acc, {:own_servers, {runs, wants}}, now) do
+    word = if wants, do: "on", else: "off"
+
+    cond do
+      reload? == (runs != wants) ->
+        acc
+
+      reload? ->
+        {%{s | reload?: false}, effects}
+        |> stamp({:notice, %{text: "Your MCP servers stay #{word}.", severity: :info}}, now)
+
+      true ->
+        text =
+          "Your MCP servers: #{word} from the next turn. The program starts again for it and the conversation goes on."
+
+        {%{s | reload?: true}, effects}
+        |> stamp({:notice, %{text: text, severity: :info}}, now)
+        |> next_turn(now)
+    end
+  end
+
   defp on_command(acc, :end, now), do: end_session(acc, :ended_by_owner, now)
   defp on_command(acc, :close, now), do: end_session(acc, :finished, now)
   defp on_command(acc, :switch_harness, now), do: end_session(acc, :harness_switched, now)
@@ -1088,6 +1115,17 @@ defmodule Ontic.Runtime.Session.Core do
       do: end_session(acc, :restarted, now),
       else: acc
   end
+
+  # A chat starts again at once for the messages that wait. A worker or a helper
+  # reads them first and ends as an idle one does, so its starter hears nothing new.
+  defp next_turn({%{reload?: true, turn: nil, kind: :chat} = s, effects}, now)
+       when s.approvals == %{} and s.work == %{} and s.jobs == %{},
+       do:
+         end_session({%{s | end_after_turn: :harness_switched}, effects}, :harness_switched, now)
+
+  defp next_turn({%{reload?: true, turn: nil, queue: []} = s, _} = acc, now)
+       when s.approvals == %{} and s.work == %{} and s.jobs == %{} and s.status == :idle,
+       do: end_session(acc, :idle, now)
 
   defp next_turn({%{paused?: true}, _} = acc, _now), do: acc
 
@@ -1654,9 +1692,11 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp idle_after_work({%{end_after_turn: :restarted}, _} = acc, now), do: next_turn(acc, now)
 
-  defp idle_after_work({%{turn: nil, work: work, jobs: jobs} = s, _} = acc, _now)
-       when work == %{} and jobs == %{},
-       do: arm(acc, :idle, s.limits.idle_ms)
+  defp idle_after_work({%{turn: nil, work: work, jobs: jobs} = s, _} = acc, now)
+       when work == %{} and jobs == %{} do
+    acc = arm(acc, :idle, s.limits.idle_ms)
+    if s.reload?, do: next_turn(acc, now), else: acc
+  end
 
   defp idle_after_work(acc, _now), do: acc
 

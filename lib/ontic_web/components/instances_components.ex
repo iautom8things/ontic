@@ -2622,6 +2622,8 @@ defmodule OnticWeb.InstancesComponents do
     default: {:ok, []},
     doc: "what Ontic.Mcp.Servers.list/0 answers"
 
+  slot :own_servers, doc: "the switch for the owner's own servers, which reads the database"
+
   def mounts(assigns) do
     mounts = assigns.host.mounts
     missing = Remote.missing(assigns.peers, :mounts, mounts, assigns.domains)
@@ -2658,6 +2660,18 @@ defmodule OnticWeb.InstancesComponents do
           </li>
         </ul>
       </section>
+      <section
+        :if={@own_servers != []}
+        id="your-mcp-servers"
+        class="grid gap-2 rounded-xl border border-line bg-raised p-4"
+      >
+        <h2 class="text-body font-semibold text-ink">Your MCP servers</h2>
+        {render_slot(@own_servers)}
+        <p class="text-meta text-graphite">
+          This is the default. Each agent, thread, worker and helper has a switch of its own.
+        </p>
+      </section>
+
       <div id="mcp-daemon" class="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
         <h2 class="text-meta font-semibold text-graphite">MCP servers</h2>
         <%!-- What went wrong, with Diagnose, shows once, on Instances. --%>

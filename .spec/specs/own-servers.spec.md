@@ -1,0 +1,80 @@
+# A program's own MCP servers
+
+The owner asked on 2026-12-28 for the MCP servers a program has set up itself, as a setting in Ontic that they can switch on any session, agent or worker. Until then Ontic kept every such server out.
+
+A program that starts its own servers can send mail or change records with the owner's logins. So the switch is off at first, and each call that does more than read asks the owner first.
+
+What it cannot do: an agent with a shell can use a login straight from the program's files, a server says itself which of its tools only read, and a hook that an agent writes while its session runs is not looked for.
+
+```spec-meta
+id: ontic.runtime.own_servers
+kind: module
+status: draft
+summary: "Ontic.OwnServers keeps the owner's picks in own_server_picks: the setting, and one for each agent, thread, worker or helper. Ontic.OwnServers.Claude says what a Claude session leaves out. The gate runs a tool its server marks as reading and holds every other call. OnticWeb.OwnServersSwitch is the switch."
+surface:
+  - lib/ontic/own_servers.ex
+  - lib/ontic/own_servers/pick.ex
+  - lib/ontic/own_servers/claude.ex
+  - lib/ontic/harness/claude.ex
+  - lib/ontic/runtime/gate.ex
+  - lib/ontic/runtime/gate/normalize.ex
+  - lib/ontic_web/components/own_servers_switch.ex
+decisions:
+  - ontic.decision.test_tiers
+```
+
+```spec-requirements
+- id: ontic.runtime.own_servers.nearest_wins
+  priority: must
+  statement: "A program's own servers are what loads when the owner starts it by hand on the same login. The setting is off until the owner turns it on. A thread, an agent, a worker and a helper each have a pick: on, off or none. The nearest pick wins: a thread's, then its agent's, then the setting. A worker's or a helper's comes before its template's. None takes what its starter has. An eval, an extractor and a side chat never load them."
+- id: ontic.runtime.own_servers.off_is_today
+  priority: must
+  statement: "With the switch off, Claude gets the same start command, the same hook and the same answers as before there was a switch. A server the agent does not mount is reported and its tools are denied."
+- id: ontic.runtime.own_servers.owner_only
+  priority: must
+  statement: "Only the owner picks, on this machine or a linked one. `Ontic.OwnServers.set/3` refuses every other actor, and no tool reaches it."
+- id: ontic.runtime.own_servers.switch_live
+  priority: must
+  statement: "A pick that changes a live session says so in its thread. The program ends after the running turn and its background work, and the next message starts it again with the conversation kept. A chat starts again at once for messages that wait. A worker or a helper reads them first and then ends as an idle one does. A pick taken back before that changes nothing."
+- id: ontic.runtime.own_servers.asks
+  priority: must
+  statement: "In every permission mode, a call to an own server runs only when that server marks the tool as reading and not as destructive. Every other call is refused at once and held for the owner, also one with no mark, with marks that contradict each other, or from a server that has not reported yet or lost its connection. Every turn asks for the marks again. A yes counts once, for the same server, tool and input. Nothing is kept as always allowed. The hold shows the tool, the server and each argument: whom it goes to, the subject, the text, then every other. A gate that fails denies the call."
+- id: ontic.runtime.own_servers.same_call
+  priority: must
+  statement: "An answer the gate recorded for a tool-use id stands only for the same server, tool and input. An agent can post to the gate itself, so an allow it got for another tool under that id lets nothing through."
+- id: ontic.runtime.own_servers.exact_name
+  priority: must
+  statement: "The gate goes by the exact server name and source Claude sends with a call. A server is Ontic's or a mount only when it came from the config Ontic gave Claude. So neither a server called `ontic__mail` nor one called `ontic` passes for Ontic's, and Ontic's own wins when both are there."
+- id: ontic.runtime.own_servers.claude_start
+  priority: must
+  statement: "With the switch on, Claude starts without `--strict-mcp-config`. What it must leave out goes into `--settings`. The first turn says in one line what was left out."
+- id: ontic.runtime.own_servers.project_servers
+  priority: must
+  statement: "A server of a project's .mcp.json loads only when the owner approved it in Claude. An approval in a file the repository brings does not count, nor one outside a git repository. The folder counts by where it lies, with links resolved. In a git worktree, the main checkout's approval counts for the same definition. A .mcp.json Ontic cannot read keeps all own servers off."
+- id: ontic.runtime.own_servers.claude_hooks
+  priority: must
+  statement: "A Claude hook of type mcp_tool calls a server without asking Ontic. When a settings file, a plugin, a skill or a subagent has one, or one of them cannot be read, or a project's hook before a tool could change an MCP call, the session starts with `disableAllHooks` and its thread says so. When the machine's managed settings have one, the own servers stay off. Otherwise the owner's hooks run as always."
+- id: ontic.runtime.own_servers.words
+  priority: must
+  statement: "Each switch says that reading runs without a question, that what is read can carry instructions, and that Ontic asks before a tool sends or changes something but cannot see what a shell command does. It names how many own servers a live session runs. For a program that cannot have them it gives the reason instead of a switch."
+- id: ontic.runtime.own_servers.linked
+  priority: must
+  statement: "A linked machine shows the switch of a thread, worker or helper there and saves the owner's pick through the thread's acts. A machine that sends no switch gets none drawn."
+```
+
+```spec-verification
+- kind: tagged_tests
+  covers:
+    - ontic.runtime.own_servers.nearest_wins
+    - ontic.runtime.own_servers.off_is_today
+    - ontic.runtime.own_servers.owner_only
+    - ontic.runtime.own_servers.switch_live
+    - ontic.runtime.own_servers.asks
+    - ontic.runtime.own_servers.same_call
+    - ontic.runtime.own_servers.exact_name
+    - ontic.runtime.own_servers.claude_start
+    - ontic.runtime.own_servers.project_servers
+    - ontic.runtime.own_servers.claude_hooks
+    - ontic.runtime.own_servers.words
+    - ontic.runtime.own_servers.linked
+```
