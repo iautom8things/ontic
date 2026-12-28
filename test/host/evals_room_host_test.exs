@@ -6,17 +6,7 @@ defmodule Ontic.Host.EvalsRoomHostTest do
 
   @moduletag :host
 
-  # The system's own wall, tried without Ontic's code, so a fault in that code still fails.
-  @wall (case :os.type() do
-           {:unix, :darwin} -> ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"]
-           _linux -> ~w(/usr/bin/bwrap --ro-bind / /)
-         end)
-  @works File.exists?(hd(@wall)) and
-           match?(
-             {_, 0},
-             System.cmd(hd(@wall), tl(@wall) ++ ["/bin/sh", "-c", "true"], stderr_to_stdout: true)
-           )
-  if not @works, do: @moduletag(skip: "no wall works on this machine")
+  if not Ontic.TestWall.works?(), do: @moduletag(skip: "no wall works on this machine")
 
   import Ontic.ToolsHelpers, only: [put_env: 2]
 
@@ -44,7 +34,7 @@ defmodule Ontic.Host.EvalsRoomHostTest do
     assert fence != :none
     assert Fence.find(:claude) == fence
 
-    room = %{ctx.room | fence: fence}
+    room = Map.put(ctx.room, :fence, fence)
     beside = Path.join(ctx.root, "beside")
     File.write!(beside, "mine")
 

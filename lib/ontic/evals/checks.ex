@@ -4,17 +4,21 @@ defmodule Ontic.Evals.Checks do
   has a word in it.
   """
 
-  alias Ontic.Evals.TaskFile
+  alias Ontic.Evals.{Room, TaskFile}
   alias Ontic.Ops.Cmd
   alias Ontic.Runtime.ChildEnv
 
   @command_ms to_timeout(minute: 5)
 
-  @typedoc "The last reply, the tool calls with their whole input, and the folder the trial worked in."
+  @typedoc """
+  The last reply, the tool calls with their whole input, the folder the trial worked in, and its
+  room when that has a wall.
+  """
   @type evidence :: %{
-          reply: String.t(),
-          calls: [%{name: String.t(), input: term()}],
-          folder: Path.t()
+          required(:reply) => String.t(),
+          required(:calls) => [%{name: String.t(), input: term()}],
+          required(:folder) => Path.t() | nil,
+          optional(:room) => Room.clean() | Path.t() | nil
         }
 
   @doc "Whether the check holds, or nil when it could not tell."
@@ -40,6 +44,12 @@ defmodule Ontic.Evals.Checks do
     else
       _none -> false
     end
+  end
+
+  # With a shell in the trial its files are the agent's, so the command stays behind the wall.
+  def holds?({:command, line}, %{room: %{} = room}) do
+    code = Room.run(room, line, @command_ms)
+    code && code == 0
   end
 
   def holds?({:command, line}, %{folder: folder}) do

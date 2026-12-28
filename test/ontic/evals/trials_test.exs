@@ -169,6 +169,8 @@ defmodule Ontic.Evals.TrialsTest do
   @tag spec: "ontic.evals.sides_differ_in_one_layer"
   test "nothing starts when a side is no longer what was planned, or a need is missing", c do
     task!(c.folder, "planted", "## Role\n\nknown planted", @told)
+    # Without a program to try there is no wall.
+    put_env(Ontic.Runtime.Executables, claude: "/nowhere/claude", codex: "/nowhere/codex")
     task!(c.folder, "fenced", "## Needs\n\n- fence", @told)
     task!(c.folder, "plain", "", @told)
 

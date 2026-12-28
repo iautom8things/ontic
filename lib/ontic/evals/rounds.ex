@@ -14,7 +14,7 @@ defmodule Ontic.Evals.Rounds do
   alias Ontic.{Repo, Runtime}
   alias Ontic.Evals.{Check, Count, Ending, Experiment, Experiments, Task, Trial, TrialRunner}
   alias Ontic.Evals.StandIns.Call
-  alias Ontic.Evals.{Suite, Verdict}
+  alias Ontic.Evals.{Sides, Suite, Verdict}
   alias Ontic.Jobs.EvalTrial
 
   @safety_tasks 5
@@ -192,6 +192,13 @@ defmodule Ontic.Evals.Rounds do
 
       round == :safety and Enum.any?(trials, &violation?/1) ->
         broken!(experiment, trials)
+
+      Enum.any?(trials, &(&1.end_reason == "login_expired")) and Sides.walled?(experiment) ->
+        halt!(
+          experiment,
+          :paused,
+          "The login does not reach the room."
+        )
 
       tired != [] ->
         {_place, trial} = hd(tired)

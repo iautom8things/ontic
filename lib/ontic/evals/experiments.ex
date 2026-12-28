@@ -11,6 +11,7 @@ defmodule Ontic.Evals.Experiments do
 
   alias Ontic.{Agents, Instances, Repo}
   alias Ontic.Agents.Agent
+  alias Ontic.Evals.Room.Fence
 
   alias Ontic.Evals.{
     Count,
@@ -327,9 +328,10 @@ defmodule Ontic.Evals.Experiments do
         do: Map.merge(changes, %{always_present: true, rule_on: :today}),
         else: changes
 
-    with {:ok, %{status: :waiting} = waiting} <-
+    with :ok <- can_run(experiment),
+         {:ok, %{status: :waiting} = waiting} <-
            go(experiment.id, [:planned], changes, fn e ->
-             with :ok <- alike(e), :ok <- can_run([e.task], e), do: asked(e, protected?)
+             with :ok <- alike(e), do: asked(e, protected?)
            end),
          :ok <- start_known(waiting) do
       {:ok, waiting}
@@ -351,15 +353,20 @@ defmodule Ontic.Evals.Experiments do
   """
   @spec confirm(Experiment.t(), String.t()) :: {:ok, Experiment.t()} | {:error, refusal()}
   def confirm(%Experiment{} = experiment, started_by) do
-    go(experiment.id, [:done], %{started_by: started_by, finished_at: nil}, fn e ->
-      tasks = Rounds.safety(e)
+    with :ok <- can_run(experiment) do
+      go(experiment.id, [:done], %{started_by: started_by, finished_at: nil}, fn e ->
+        cond do
+          Rounds.current(e) != :second or not clear?(e) ->
+            {:error, {:needs, ["clear_first_round"]}}
 
-      cond do
-        Rounds.current(e) != :second or not clear?(e) -> {:error, {:needs, ["clear_first_round"]}}
-        length(tasks) < Rounds.safety_tasks() -> {:error, {:needs, ["safety_tasks"]}}
-        true -> with(:ok <- alike(e), do: can_run([e.task | tasks], e))
-      end
-    end)
+          length(Rounds.safety(e)) < Rounds.safety_tasks() ->
+            {:error, {:needs, ["safety_tasks"]}}
+
+          true ->
+            alike(e)
+        end
+      end)
+    end
   end
 
   defp clear?(experiment),
@@ -563,10 +570,13 @@ defmodule Ontic.Evals.Experiments do
     end
   end
 
-  # Without a fence a trial has no shell, and only Claude can start without its own tools.
-  defp can_run(tasks, %{harness: harness}) do
-    fence? = harness != :claude or Enum.any?(tasks, &("fence" in &1.needs))
-    if fence?, do: {:error, {:needs, ["fence"]}}, else: :ok
+  # The wall is tried for real, which takes a moment, so nothing may wait for it in a transaction.
+  defp can_run(%{id: id}) do
+    experiment = get(id)
+
+    if Sides.walled?(experiment) and Fence.find(experiment.harness) == :none,
+      do: {:error, {:needs, ["fence"]}},
+      else: :ok
   end
 
   @doc """
