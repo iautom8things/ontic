@@ -561,6 +561,16 @@ defmodule OnticWeb.FleetViewsTest do
     assert_patch(view, "/instances/annex/projects/support-triage?tab=work")
     assert has_element?(view, "#remote-project-workers #worker-annex--bw-ev4", "Fix the tunnel")
 
+    # Its title and its button open its thread, as a worker of this machine does.
+    for link <- ~w(title open),
+        do:
+          assert(
+            has_element?(
+              view,
+              "#worker-annex--bw-ev4-#{link}[href='/instances/annex/chat/bw-ev4']"
+            )
+          )
+
     assert has_element?(
              view,
              "#peer-session-row-annex--0193a0a0-0000-7000-8000-000000000001[href='/instances/annex/sessions/0193a0a0-0000-7000-8000-000000000001']"
