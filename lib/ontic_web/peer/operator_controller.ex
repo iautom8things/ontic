@@ -57,6 +57,9 @@ defmodule OnticWeb.Peer.OperatorController do
   cannot, and `POST` sets it up with its lead and the board its repository has
   (`Ontic.Projects.Setup`, ontic.agents.project_setup). Both read and make only
   what sits in a domain the calling machine's key serves.
+  `POST /peer/v1/operator/projects/lead` names the project the same way. With `take`
+  true this machine becomes its lead, else it learns the `pin` that is sent
+  (`Ontic.Projects.LeadPin`, ontic.agents.lead_pin). It answers the pin it has then.
 
   GET /peer/v1/operator/threads lists the default chat and projects
   available to this peer. POST takes an optional project slug and returns
@@ -97,7 +100,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Mcpd.Poller
-  alias Ontic.Projects.{Lead, Project, Setup}
+  alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
   alias Ontic.PrWatcher
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Sessions.Session
@@ -429,11 +432,31 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   def project_set_up(conn, params) do
-    case Setup.run(params, conn.assigns.peer_domains, operator(conn).actor) do
+    %{peer_domains: domains, peer_name: from} = conn.assigns
+
+    case Setup.run(params, domains, operator(conn).actor, from) do
       {:ok, project, note} -> json(conn, %{project: project_json(conn, project), note: note})
       {:refused, why} -> reply(conn, 422, %{error: why})
     end
   end
+
+  def project_lead(conn, params) do
+    with {:ok, project} <- Setup.here(params, conn.assigns.peer_domains),
+         {:ok, project} <- lead_pinned(conn, project, params) do
+      json(conn, %{pin: LeadPin.wire(project, conn.assigns.peer_domains)})
+    else
+      {_cannot_or_error, why} -> reply(conn, 422, %{error: why})
+    end
+  end
+
+  defp lead_pinned(conn, project, %{"take" => true} = params),
+    do: LeadPin.take(project, operator(conn).actor, params["pin"])
+
+  defp lead_pinned(conn, project, %{"pin" => %{} = pin}),
+    do: LeadPin.learn(project, pin, conn.assigns.peer_name, operator(conn).actor)
+
+  defp lead_pinned(_conn, _project, _params),
+    do: {:error, "Send the pin, or ask to take the lead."}
 
   defp project_json(conn, project) do
     lead = Lead.chat_for(project, conn.assigns.peer_domains)

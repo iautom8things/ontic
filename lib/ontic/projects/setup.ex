@@ -11,7 +11,7 @@ defmodule Ontic.Projects.Setup do
   """
   alias Ontic.{Agents, Bw, Instances, Projects, Repo, Repos}
   alias Ontic.Bw.{Boards, Provision}
-  alias Ontic.Projects.{BoardLinks, Lead, Project, Repository}
+  alias Ontic.Projects.{BoardLinks, Lead, LeadPin, Project, Repository}
   alias Ontic.Repos.{Catalog, Domain, GitMeta}
 
   @typedoc "The project as the asking machine has it, as JSON gives it."
@@ -29,15 +29,29 @@ defmodule Ontic.Projects.Setup do
   @doc """
   Makes what is missing and answers the project, with a sentence when its lead or
   its board did not work. A second call finds the same project and the same lead.
+
+  With a `pin` from the machine `from` the project learns who leads it first. While another
+  machine leads it, no lead is made here (ontic.agents.lead_pin).
   """
-  @spec run(request(), [atom()], Ontic.Ledger.actor()) ::
+  @spec run(request(), [atom()], Ontic.Ledger.actor(), String.t()) ::
           {:ok, Project.t(), String.t() | nil} | {:refused, String.t()}
-  def run(request, domains, actor) do
+  def run(request, domains, actor, from) do
     with {:ok, wanted} <- read(request),
-         {:ok, project} <- found_or_made(wanted, domains, actor) do
+         {:ok, project} <- found_or_made(wanted, domains, actor),
+         {:ok, project} <- LeadPin.learn(project, request["pin"], from, actor) do
       finish(project, wanted, actor)
     else
       {:cannot, why} -> {:refused, why}
+    end
+  end
+
+  @doc "The project that `request` names, when it is here and in a domain of `domains`."
+  @spec here(request(), [atom()]) :: {:ok, Project.t()} | {:cannot, String.t()}
+  def here(request, domains) do
+    case offer(request, domains) do
+      {:there, project} -> {:ok, project}
+      :can -> {:cannot, "#{Instances.name()} does not have that project."}
+      {:cannot, _why} = cannot -> cannot
     end
   end
 
@@ -191,6 +205,12 @@ defmodule Ontic.Projects.Setup do
   end
 
   defp lead(project, wanted, actor) do
+    if match?(%{here?: false}, LeadPin.read(project)),
+      do: nil,
+      else: own_lead(project, wanted, actor)
+  end
+
+  defp own_lead(project, wanted, actor) do
     new? = Lead.lead(project) == nil
 
     case Lead.ensure(actor, project) do

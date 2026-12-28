@@ -9,7 +9,7 @@ defmodule OnticWeb.Peer.ProjectSetupTest do
 
   alias Ontic.{Agents, FleetStub, Projects, Repo}
   alias Ontic.Fleet.Remote
-  alias Ontic.Projects.{BoardLinks, Lead, Project}
+  alias Ontic.Projects.{BoardLinks, Lead, LeadPin, Project}
   alias Ontic.Repos.Catalog
 
   @path "/peer/v1/operator/projects"
@@ -282,6 +282,22 @@ defmodule OnticWeb.Peer.ProjectSetupTest do
     assert %{"state" => "there", "project" => %{"lead" => nil}} = offer(body)
   end
 
+  @tag spec: ["ontic.agents.project_setup", "ontic.agents.lead_pin"]
+  test "a project that another machine leads gets no lead of its own", %{u: u} do
+    pin = %{"number" => 1, "machine" => "homebox", "lead" => "yew-pm", "name" => "Yew PM"}
+    body = wanted(%{"slug" => "yew-#{u}", "name" => "Yew", "pin" => pin})
+    assert %{"project" => %{"slug" => slug, "lead" => nil}} = set_up(body)
+
+    project = Projects.get_by_slug(slug, as: :owner)
+    assert Lead.lead(project) == nil and Agents.of_project(project.id) == []
+    assert %{machine: "homebox", lead: "yew-pm"} = LeadPin.read(project)
+
+    # A second call changes nothing, and a worker's project needs no lead.
+    assert %{"project" => %{"lead" => nil}} = set_up(body)
+    assert Agents.of_project(project.id) == []
+    assert {:ok, _thread} = Ontic.Threads.create(project, %{title: "By hand"}, by: :owner)
+  end
+
   describe "the asking machine" do
     defp annex!(other, fields \\ %{}) do
       FleetStub.online!("annex", %{}, other)
@@ -315,7 +331,10 @@ defmodule OnticWeb.Peer.ProjectSetupTest do
 
       assert Remote.set_up_project("annex", project) == {:ok, %{shown | lead: nil}, "No login."}
       permission = to_string(Agents.current_version(Lead.lead(project)).permission)
-      assert_received {:sent, "POST", _, %{"slug" => "triage", "permission" => ^permission}}
+      assert_received {:sent, "POST", _, %{"permission" => ^permission, "pin" => pin} = sent}
+      assert sent["slug"] == "triage"
+      assert %{"number" => 1, "lead" => lead} = pin
+      assert lead == Lead.chat(project).slug
     end
 
     @tag spec: "ontic.agents.project_setup"

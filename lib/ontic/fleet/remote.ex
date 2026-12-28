@@ -37,7 +37,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Fleet.{Peer, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.Fact
-  alias Ontic.Projects.{Project, Repository}
+  alias Ontic.Projects.{LeadPin, Project, Repository}
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Search.Words
   alias Ontic.Updates.Updater
@@ -683,14 +683,8 @@ defmodule Ontic.Fleet.Remote do
   settled there. An Ontic without that list says it on the row of the agent only.
   """
   @spec of_project(Project.t(), [map()]) :: %{leads: [item()], threads: [item()]}
-  def of_project(%Project{slug: slug, domain: domain} = project, peers \\ Store.list()) do
-    same? =
-      case Repository.of(project) do
-        {:ok, key} -> &(&1.repo_key == key)
-        :none -> &(&1.no_repo? and &1.project_slug == slug and &1.domain == domain)
-        :unknown -> fn _agent -> false end
-      end
-
+  def of_project(%Project{} = project, peers \\ Store.list()) do
+    same? = same?(project)
     rows = agents(peers)
 
     %{
@@ -700,20 +694,68 @@ defmodule Ontic.Fleet.Remote do
     }
   end
 
+  # Whether a row of another machine is of `project`, by the fields `agents/1` gives it.
+  defp same?(%Project{slug: slug, domain: domain} = project) do
+    case Repository.of(project) do
+      {:ok, key} -> &(&1.repo_key == key)
+      :none -> &(&1.no_repo? and &1.project_slug == slug and &1.domain == domain)
+      :unknown -> fn _row -> false end
+    end
+  end
+
+  @doc """
+  What each linked machine that has `project`, in the same domain, last said of its pin
+  (`Ontic.Projects.LeadPin`): the pin as it came, nil when that machine has none, or `:older`
+  when its Ontic knows no pins. `project_slug` is the project's slug there, nil when unknown.
+  """
+  @spec lead_pins(Project.t(), [map()]) :: [
+          %{machine: String.t(), project_slug: String.t() | nil, pin: map() | nil | :older}
+        ]
+  def lead_pins(%Project{domain: domain} = project, peers \\ Store.list()) do
+    same? = same?(project)
+
+    told =
+      for {peer, %{"leads" => projects}} <- with_snapshot(peers),
+          is_list(projects),
+          %{} = entry <- projects,
+          row = project_fields(peer, entry),
+          row.domain == domain and same?.(row) do
+        %{
+          machine: peer.name,
+          project_slug: row.project_slug,
+          pin: Map.get(entry, "lead_pin", :older)
+        }
+      end
+
+    known = Enum.map(told, & &1.machine)
+    %{leads: leads, threads: threads} = of_project(project, peers)
+
+    older =
+      for row <- leads ++ threads, row.domain == domain, row.instance not in known do
+        %{machine: row.instance, project_slug: row.project_slug, pin: :older}
+      end
+
+    told ++ Enum.uniq_by(older, & &1.machine)
+  end
+
+  defp project_fields(peer, project) do
+    %{
+      domain: domain(peer, project),
+      project: present(project["name"]),
+      project_slug: present(project["slug"]),
+      repo_key: present(project["repo"]),
+      no_repo?: project["no_repo"] == true
+    }
+  end
+
   defp leads({peer, %{"leads" => projects}}, rows) when is_list(projects) do
     for %{"lead" => %{"slug" => slug, "name" => name}} = project <- projects,
         is_binary(slug) and is_binary(name) do
       row = Enum.find(rows, &(&1.instance == peer.name and &1.slug == slug))
 
-      Map.merge(row || settled(peer, slug, name), %{
-        name: name,
-        lead?: true,
-        domain: domain(peer, project),
-        project: present(project["name"]),
-        project_slug: present(project["slug"]),
-        repo_key: present(project["repo"]),
-        no_repo?: project["no_repo"] == true
-      })
+      (row || settled(peer, slug, name))
+      |> Map.merge(%{name: name, lead?: true})
+      |> Map.merge(project_fields(peer, project))
     end
   end
 
@@ -1534,8 +1576,9 @@ defmodule Ontic.Fleet.Remote do
   end
 
   @doc """
-  Sets `project` up on `instance` with a lead and the board its repository has,
-  and answers it with a sentence when the lead or the board did not work. It is
+  Sets `project` up on `instance` with the board its repository has, and answers it with a
+  sentence when something did not work. This machine leads it then, so that one makes no lead,
+  unless no conversation leads the project here or its Ontic knows no pins. It is
   sent once and never retried. After `:timeout` it may still have worked, so ask
   `project_offer/2`. The new lead gets the permission of the lead here.
   """
@@ -1545,17 +1588,62 @@ defmodule Ontic.Fleet.Remote do
   def set_up_project(instance, %Project{} = project) do
     with {:ok, wanted} <- wanted(instance, project),
          {:ok, req} <- Peer.rpc(instance),
+         # This machine leads it when none does yet, so the other one makes no second lead.
+         {:ok, project} <- LeadPin.first(project),
          {:ok, %{"project" => there} = body} <-
            answer(
              Req.post(req,
                url: @projects,
-               json: Map.put(wanted, :permission, lead_permission(project)),
+               json:
+                 Map.merge(wanted, %{
+                   permission: lead_permission(project),
+                   pin: LeadPin.wire(project, Store.get(instance).allowed_domains)
+                 }),
                redirect: false,
                receive_timeout: @set_up_ms
              )
            ),
          %{} = there <- there(instance, there) do
       {:ok, there, present(body["note"])}
+    else
+      {:cannot, why} -> {:error, {:refused, why}}
+      {:error, why} when is_binary(why) -> {:error, {:refused, why}}
+      {:error, _why} = error -> error
+      _unreadable -> invalid_thread_reply()
+    end
+  end
+
+  @doc """
+  Makes `instance` the lead of `project`, on the owner's word, and copies its answer here. A
+  lost answer heals: its pin comes with the next snapshot.
+  """
+  @spec take_lead(String.t(), Project.t()) ::
+          {:ok, Project.t()} | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
+  def take_lead(instance, %Project{} = project),
+    do: post_lead(instance, project, %{take: true}, @lead_ms)
+
+  @doc "Tells `instance` the pin that `project` has here, and learns the one it has after that."
+  @spec send_lead_pin(String.t(), Project.t()) ::
+          {:ok, Project.t()} | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
+  def send_lead_pin(instance, %Project{} = project),
+    do: post_lead(instance, project, %{}, @decide_ms)
+
+  defp post_lead(instance, project, ask, wait_ms) do
+    with {:ok, wanted} <- wanted(instance, project),
+         {:ok, req} <- Peer.rpc(instance),
+         {:ok, %{"pin" => pin}} <-
+           answer(
+             Req.post(req,
+               url: @projects <> "/lead",
+               json:
+                 wanted
+                 |> Map.merge(ask)
+                 |> Map.put(:pin, LeadPin.wire(project, Store.get(instance).allowed_domains)),
+               redirect: false,
+               receive_timeout: wait_ms
+             )
+           ) do
+      LeadPin.learn(project, pin, instance)
     else
       {:cannot, why} -> {:error, {:refused, why}}
       {:error, _why} = error -> error

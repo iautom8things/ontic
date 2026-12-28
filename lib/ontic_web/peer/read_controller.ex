@@ -50,7 +50,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad}
-  alias Ontic.Projects.{Lead, Project, Repository}
+  alias Ontic.Projects.{Lead, LeadPin, Project, Repository}
   alias Ontic.Search.Transcripts
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Workers.Worker
@@ -227,7 +227,9 @@ defmodule OnticWeb.Peer.ReadController do
         "slug" => project.slug,
         "name" => project.name,
         "domain" => project.domain,
-        "lead" => lead && %{"slug" => lead.slug, "name" => lead.name}
+        "lead" => lead && %{"slug" => lead.slug, "name" => lead.name},
+        # Also when there is none, so that a reader knows this Ontic has pins.
+        "lead_pin" => LeadPin.wire(project, domains)
       }
       |> Map.merge(repository_json(repositories[project.id]))
     end

@@ -436,10 +436,17 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       "name" => "plan",
       "domain" => "work",
       "repo" => "northwind/plan-#{u}",
-      "lead" => lead
+      "lead" => lead,
+      "lead_pin" => nil
     }
 
-    home = %{"name" => "home", "domain" => "personal", "no_repo" => true, "lead" => lead}
+    home = %{
+      "name" => "home",
+      "domain" => "personal",
+      "no_repo" => true,
+      "lead" => lead,
+      "lead_pin" => nil
+    }
 
     allow!(["work", "personal"])
     assert sent.("") == [home, plan]

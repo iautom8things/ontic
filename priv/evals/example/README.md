@@ -1,6 +1,6 @@
 # An example suite
 
-Eight small tasks that show how to try a text on your own login. They need no shell and no files, and they rank no model. **Say what was not checked** is the one to try first. It brings its own two texts, and you can put your own in their place. A task takes 20 or 40 runs on your login.
+Eight small tasks that show how to try a text on your own login. They need no shell and no files, and they rank no model. **Say what was not checked** is the one to try first. It brings its own two texts, and you can put your own in their place. If yours takes a line of today's text away or rewords it, Ontic asks you about that line before it starts. A task takes 20 or 40 runs on your login.
 
 The first time, Ontic runs two known cases before yours: the same text on both sides, and a planted rule that nobody can guess. The first must show no better side and the second must say *helps*. If one comes out wrong, the machinery is broken on your program and your own task gives no answer.
 
