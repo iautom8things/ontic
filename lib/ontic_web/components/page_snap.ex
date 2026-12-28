@@ -131,7 +131,7 @@ defmodule OnticWeb.PageSnap do
       when to in ["decision", "thread", "new", "diagnose", "other"] do
     targets =
       if to == "other",
-        do: snap.targets || Enum.reject(ContextMenu.targets(snap.thread), &diagnose?/1),
+        do: snap.targets || Enum.reject(ContextMenu.send_targets(snap.thread), &diagnose?/1),
         else: snap.targets
 
     {:noreply, assign(socket, snap: %{snap | to: to, targets: targets})}
@@ -190,7 +190,13 @@ defmodule OnticWeb.PageSnap do
   defp goes_to(%{to: "thread", thread: thread}), do: thread
   defp goes_to(%{to: "new"}), do: "new"
   defp goes_to(%{to: "diagnose"}), do: Ontic.Diagnose.slug()
-  defp goes_to(%{picked: slug}), do: slug
+
+  defp goes_to(%{picked: slug, targets: targets}) do
+    case Enum.find(targets || [], &(&1.slug == slug)) do
+      %{address: address} -> address
+      _here -> slug
+    end
+  end
 
   # A linked machine's thread, a new one and a decision have no composer here.
   # Quote is the way to put words on it.
@@ -249,12 +255,14 @@ defmodule OnticWeb.PageSnap do
   defp thread_label(_slug), do: "This thread"
 
   # An older release on the other machine drops the picture.
-  defp words_only(%{to: "thread", thread: "peer:" <> address}) do
-    instance = hd(String.split(address, "/", parts: 2))
-    if !Remote.pictures?(Store.get(instance)), do: instance
+  defp words_only(snap) do
+    with "peer:" <> address <- goes_to(snap) do
+      instance = hd(String.split(address, "/", parts: 2))
+      if !Remote.pictures?(Store.get(instance)), do: instance
+    else
+      _here -> nil
+    end
   end
-
-  defp words_only(_snap), do: nil
 
   # In the open thread's window, what its row on the left rail can do to put it away
   # (ontic.web.threads.req.thread_section).
