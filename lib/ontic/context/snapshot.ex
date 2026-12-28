@@ -934,7 +934,9 @@ defmodule Ontic.Context.Snapshot do
             (not is_nil(s.id) and s.status != :ended) or
             (w.status == :failed and w.updated_at >= ^recent_cutoff) or
             (not is_nil(s.id) and s.status == :ended and s.end_reason in ^@stuck_reasons and
-               s.ended_at >= ^recent_cutoff and (is_nil(w.stage) or w.stage != :merged)),
+               s.ended_at >= ^recent_cutoff and
+               (is_nil(w.stage) or w.stage != :merged or
+                  (s.ended_at > w.merged_at and s.ended_at > ^Worker.goes_on_since()))),
         order_by: [asc: w.inserted_at, asc: w.ticket_ref],
         limit: @list_limit,
         select: {w, s}

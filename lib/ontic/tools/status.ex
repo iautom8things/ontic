@@ -757,7 +757,7 @@ defmodule Ontic.Tools.Status do
           on: w.ticket_ref == s.ticket_ref,
           where: s.id in subquery(newest),
           order_by: s.ticket_ref,
-          select: {s, %{stopped_at: w.stopped_at, stage: w.stage}}
+          select: {s, %{stopped_at: w.stopped_at, stage: w.stage, merged_at: w.merged_at}}
       )
       |> Enum.filter(fn {s, worker} ->
         Presence.of_worker(s, worker, Map.get(held, {:worker, s.ticket_ref}, 0)) != :off

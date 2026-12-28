@@ -1758,8 +1758,7 @@ defmodule OnticWeb.WorkerComponents do
   # The PR line under the track: GitHub's most urgent state on the
   # watched PR, or nil when nothing is watched, the PR merged or the
   # watch stopped.
-  defp pr_chip(%{pr: %Ontic.PrWatcher.Watch{} = pr, worker: %{stage: stage}})
-       when stage != :merged do
+  defp pr_chip(%{pr: %Ontic.PrWatcher.Watch{} = pr}) do
     case pr do
       %{status: :closed} ->
         %{kind: "quiet", words: "PR closed"}
@@ -1795,11 +1794,10 @@ defmodule OnticWeb.WorkerComponents do
 
   defp pr_chip(_view), do: nil
 
-  defp pr_action(%{worker: %{pr_number: n, stage: stage}} = view)
-       when is_integer(n) and stage != :merged do
+  defp pr_action(%{worker: %{pr_number: n, stage: stage}} = view) when is_integer(n) do
     case Map.get(view, :pr) do
       %{status: :active, pr_number: ^n} -> :unwatch
-      _none -> :watch
+      _none -> if stage != :merged, do: :watch
     end
   end
 

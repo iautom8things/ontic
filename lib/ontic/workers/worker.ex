@@ -126,6 +126,24 @@ defmodule Ontic.Workers.Worker do
     timestamps()
   end
 
+  # Before this moment a merge ended a worker, so an older broken end is old news.
+  @goes_on_since ~U[2026-12-28 14:00:00.000000Z]
+
+  @doc "Since when a merged worker that breaks reads broken. The queries that ask the same take it."
+  @spec goes_on_since() :: DateTime.t()
+  def goes_on_since, do: @goes_on_since
+
+  @doc """
+  Whether `session` of a merged worker ended in the work it did after its merge. Its
+  broken end is then news to the owner, and one from before the merge is not
+  (ontic.workers.broke_after_merge).
+  """
+  @spec worked_on?(map(), map()) :: boolean()
+  def worked_on?(%{merged_at: %DateTime{} = merged_at}, %{ended_at: %DateTime{} = ended_at}),
+    do: DateTime.after?(ended_at, merged_at) and DateTime.after?(ended_at, @goes_on_since)
+
+  def worked_on?(_worker, _session), do: false
+
   @doc "The track's five stops, in order."
   @spec stages() :: [atom()]
   def stages, do: @stages

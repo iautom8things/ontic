@@ -208,21 +208,21 @@ defmodule Ontic.Agents.Presence do
 
   @doc """
   A worker's presence: `of/2`, but one whose session ended stuck reads Off
-  once its PR merged or it was stopped (`Ontic.Workers.stop/3`), since the
+  once its PR merged, unless it broke in its work after that, or it was stopped (`Ontic.Workers.stop/3`), since the
   owner is done with it. The rail, status.threads and the worker's own page
   all read this.
   """
   @spec of_worker(map() | nil, map() | nil, non_neg_integer()) :: t()
   def of_worker(session, worker, waiting \\ 0) do
     case of(session, waiting) do
-      :stuck -> if over?(worker), do: :off, else: :stuck
+      :stuck -> if over?(worker, session), do: :off, else: :stuck
       presence -> presence
     end
   end
 
-  defp over?(%{stopped_at: %DateTime{}}), do: true
-  defp over?(%{stage: :merged}), do: true
-  defp over?(_worker), do: false
+  defp over?(%{stopped_at: %DateTime{}}, _session), do: true
+  defp over?(%{stage: :merged} = worker, session), do: not Worker.worked_on?(worker, session)
+  defp over?(_worker, _session), do: false
 
   @doc """
   Every chat agent's thread among `agents`, each followed by the agent's
@@ -1081,8 +1081,8 @@ defmodule Ontic.Agents.Presence do
     end
   end
 
-  # Each worker's newest session, kept when it is live, stuck and neither
-  # merged nor stopped (`of_worker/3`), or its thread has a pending hold. Only
+  # Each worker's newest session, kept when it is live, stuck and not stopped
+  # nor over with its merge (`of_worker/3`), or its thread has a pending hold. Only
   # candidate refs with a live, stuck or held session enter the newest-row
   # pass so historical finished workers are never scanned or transferred.
   defp worker_sessions(held) do
@@ -1109,7 +1109,8 @@ defmodule Ontic.Agents.Presence do
         where:
           s.status != :ended or s.ticket_ref in ^held_refs or
             (s.end_reason in ^@stuck_ends and is_nil(w.stopped_at) and
-               (is_nil(w.stage) or w.stage != :merged)),
+               (is_nil(w.stage) or w.stage != :merged or
+                  (s.ended_at > w.merged_at and s.ended_at > ^Worker.goes_on_since()))),
         order_by: [asc: s.inserted_at]
     )
   end

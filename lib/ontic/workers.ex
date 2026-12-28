@@ -3603,7 +3603,7 @@ defmodule Ontic.Workers do
                     WHERE h.session_id = ? AND h.status = 'pending' AND h.kind IN ('ask', 'tool')
                   ) THEN 'waiting'
                   WHEN ? <> 'ended' THEN ?
-                  WHEN ? = 'merged' THEN 'merged'
+                  WHEN ? = 'merged' AND NOT COALESCE(?, FALSE) THEN 'merged'
                   WHEN ? IS NOT NULL THEN 'stopped'
                   WHEN ? IN ('quota', 'login_expired') THEN 'ended_early'
                   WHEN ? THEN 'crashed'
@@ -3621,6 +3621,9 @@ defmodule Ontic.Workers do
                 s.status,
                 s.status,
                 w.stage,
+                s.end_reason in ^Enum.map(Presence.stuck_ends(), &to_string/1) and
+                  s.ended_at > w.merged_at and
+                  s.ended_at > type(^Worker.goes_on_since(), :utc_datetime_usec),
                 w.stopped_at,
                 s.end_reason,
                 s.end_reason in ^Enum.map(Presence.stuck_ends(), &to_string/1)
@@ -4305,12 +4308,16 @@ defmodule Ontic.Workers do
       session.status == :starting -> :starting
       session.status == :running -> :running
       session.status == :idle -> :idle
-      worker.stage == :merged -> :merged
+      worker.stage == :merged and not broke_since?(worker, session) -> :merged
       worker.stopped_at != nil -> :stopped
       session.end_reason in [:quota, :login_expired] -> :ended_early
       true -> :ended
     end
   end
+
+  # The CASE in `index_rows/1` says the same.
+  defp broke_since?(worker, session),
+    do: session.end_reason in Presence.stuck_ends() and Worker.worked_on?(worker, session)
 
   defp state_word(%Session{status: :starting}), do: "starting"
   defp state_word(_session), do: "running"
