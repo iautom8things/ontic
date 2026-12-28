@@ -54,6 +54,18 @@ defmodule Ontic.Fleet.StoreTest do
     assert kept.() == {[290, 300], "c290"}
   end
 
+  @tag spec: "ontic.web.threads.req.remote_first_page"
+  test "windows that write to one kept page at once lose no entry" do
+    Store.put_page("annex", "pm", %{"entries" => [%{"id" => 0}], "cursor" => "c0"})
+
+    1..150
+    |> Enum.map(&Task.async(fn -> Store.add_entries("annex", "pm", [%{"id" => &1}]) end))
+    |> Task.await_many()
+
+    assert Enum.sort(for %{"id" => id} <- Store.page("annex", "pm")["entries"], do: id) ==
+             Enum.to_list(0..150)
+  end
+
   @tag spec: "ontic.platform.fleet_store"
   test "a change made while another is worked out is kept, and a peer that went stays gone" do
     :ok = Store.put(peer("annex"))

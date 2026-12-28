@@ -866,7 +866,7 @@ decisions:
     :ontic_fleet_pages, the newest page of a peer's thread
     (ontic.web.threads.req.remote_first_page). Any
     process reads and writes them without a call. Changes that several
-    processes make to one peer at once are all kept. In :test every entry
+    processes make to one peer, or to one kept page, at once are all kept. In :test every entry
     sits under the async test that wrote it (Ontic.Env.async_owner/0), so
     a process outside that test sees none of its peers or keys.
   priority: must
