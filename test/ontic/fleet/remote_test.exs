@@ -407,6 +407,9 @@ defmodule Ontic.Fleet.RemoteTest do
     assert Remote.parity(current_peer, local) == :current
     assert Remote.parity(local, current_peer) == :current
     assert Remote.parity(behind_peer, local) == :behind
+    assert Remote.parity(behind_peer, %{sha: "99283b6b", version: "0.0.9"}) == :newer
+    assert Remote.parity(behind_peer, %{sha: "99283b6b", version: "0.2.0"}) == :behind
+    assert Remote.parity(behind_peer, %{sha: "99283b6b", version: nil}) == :behind
     assert Remote.parity(older_peer, local) == :unknown
     assert Remote.parity(offline_peer, local) == :unknown
     assert Remote.parity(disabled_peer, local) == :unknown
