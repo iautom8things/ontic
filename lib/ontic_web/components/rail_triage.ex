@@ -1,15 +1,14 @@
 defmodule OnticWeb.RailTriage do
   @moduledoc """
   The one-click actions on a thread row (ontic.web.shell.req.row_triage),
-  which the rail and /threads share: Settle and Snooze on a chat at rest,
-  Dismiss and Retry on a stuck one, Stop on a running worker, and Bring back
-  or Wake on a row that was put away.
+  which the rail and /threads share: Dismiss and Retry on a stuck one, and
+  Bring back or Wake on a row that was put away. Any other row has none. Its
+  menu holds Settle and Snooze, and only an opened thread or worker stops.
 
-  `actions/1` draws the buttons beside a row's link. On the desk they show on
-  hover or keyboard focus, where the row's time and marks were (`.o-triage-row` in
-  app.css). The phone has no hover, so a row there shows its buttons only when
-  it is stuck or put away. Each sends `triage` with `do`, `slug` and, for a
-  row on another machine, `instance`. Snooze opens the row's menu instead.
+  `actions/1` draws the buttons beside a row's link, always, in room the link
+  keeps for them (`.o-triage-row` in app.css), so a row never moves under the
+  pointer. Each sends `triage` with `do`, `slug` and, for a row on another
+  machine, `instance`.
 
   `run/3` does the work and answers the toast to put up.
   """
@@ -21,16 +20,15 @@ defmodule OnticWeb.RailTriage do
   alias Ontic.Agents.Agent
   alias Ontic.Threads.Thread
   alias OnticWeb.Live.Shell
-  alias OnticWeb.RailTree
   alias OnticWeb.ThreadLive.Act
   alias OnticWeb.{LinkedRows, WorkerCards}
 
-  @type action :: :settle | :snooze | :dismiss | :retry | :stop | :unsettle | :wake
+  @type action :: :settle | :dismiss | :retry | :unsettle | :wake
   @typedoc "The action, the row's slug, its machine when not this one, and the session a Retry was drawn for."
   @type asked :: {action(), String.t(), String.t() | nil, String.t() | nil}
   @type toast :: {:info | :error, String.t() | map()}
 
-  @verbs ~w(settle dismiss retry stop unsettle wake)
+  @verbs ~w(settle dismiss retry unsettle wake)
 
   @doc "What a row offers, from its presence, its kind and where it runs."
   @spec for_row(map()) :: [action()]
@@ -38,70 +36,38 @@ defmodule OnticWeb.RailTriage do
   def for_row(%{tuck: :snoozed}), do: [:wake]
   def for_row(%{tuck: :settled}), do: [:unsettle]
 
-  def for_row(%{ref: ref, presence: presence} = row) when is_binary(ref) do
-    case presence do
-      :stuck -> if row[:dismiss?] == false, do: [:retry], else: [:dismiss, :retry]
-      :waiting -> []
-      _running_or_idle -> [:stop]
-    end
-  end
+  def for_row(%{ref: ref, presence: :stuck} = row) when is_binary(ref),
+    do: if(row[:dismiss?] == false, do: [:retry], else: [:dismiss, :retry])
 
-  # Another machine's chat, where that machine takes it from here.
-  def for_row(%{instance: name} = row) when is_binary(name),
-    do: if(row[:acts?] == true, do: at_rest(row), else: [])
-
+  # Another machine's chat takes neither from here.
+  def for_row(%{instance: name, ref: nil}) when is_binary(name), do: []
   def for_row(%{presence: :stuck}), do: [:dismiss, :retry]
-  def for_row(row), do: at_rest(row)
-
-  # It does nothing itself, but what it started still works.
-  defp at_rest(%{presence: presence} = row) when presence in [:idle, :off],
-    do: if(RailTree.active_count(row) == 0, do: [:settle, :snooze], else: [])
-
-  defp at_rest(_row), do: []
+  def for_row(_row), do: []
 
   attr :row, :map, required: true
   attr :dom, :string, required: true, doc: "the id of the row's link"
   attr :target, :any, default: nil
 
-  attr :menu, :boolean,
-    default: true,
-    doc: "whether a .RowMenu listener is around to open Snooze's menu"
-
   def actions(assigns) do
-    row = assigns.row
-    actions = for a <- for_row(row), a != :snooze or assigns.menu, do: a
-
-    assigns =
-      assign(assigns,
-        actions: actions,
-        touch?: row[:tuck] != nil or row[:presence] == :stuck
-      )
+    assigns = assign(assigns, actions: for_row(assigns.row))
 
     ~H"""
-    <div
-      :if={@actions != []}
-      class="o-row-actions"
-      data-touch={@touch?}
-      data-count={length(@actions)}
-    >
+    <div :if={@actions != []} class="o-row-actions" data-count={length(@actions)}>
       <.icon_button
         :for={action <- @actions}
         id={"#{@dom}-#{action}"}
         icon={icon_of(action)}
         label={label(action, @row)}
-        title={word(action, @row)}
+        title={word(action)}
         size="sm"
         class="desk:size-7 desk:rounded-sm"
-        {wire(action, @row, @dom, @target)}
+        phx-click={send_to(action, @row, @target)}
       />
     </div>
     """
   end
 
-  defp wire(:snooze, _row, dom, _target),
-    do: %{"data-row-menu" => dom, "data-menu-page" => "snooze", "aria-haspopup" => "menu"}
-
-  defp wire(action, row, _dom, target) do
+  defp send_to(action, row, target) do
     value = %{
       do: action,
       slug: if(row[:instance], do: row[:there] || row.ref, else: row.slug),
@@ -112,26 +78,20 @@ defmodule OnticWeb.RailTriage do
     value = if action == :retry, do: Map.put(value, :session, row[:stuck_session]), else: value
 
     push = if target, do: [value: value, target: target], else: [value: value]
-    %{"phx-click" => JS.push("triage", push)}
+    JS.push("triage", push)
   end
 
-  defp icon_of(:settle), do: "hero-check-mini"
-  defp icon_of(:snooze), do: "hero-clock-mini"
   defp icon_of(:dismiss), do: "hero-x-mark-mini"
   defp icon_of(:retry), do: "hero-arrow-path-mini"
-  defp icon_of(:stop), do: "hero-stop-mini"
   defp icon_of(:unsettle), do: "hero-arrow-uturn-left-mini"
   defp icon_of(:wake), do: "hero-bell-alert-mini"
 
-  defp word(:settle, _row), do: "Settle"
-  defp word(:snooze, _row), do: "Snooze"
-  defp word(:dismiss, _row), do: "Dismiss"
-  defp word(:retry, _row), do: "Retry"
-  defp word(:stop, _row), do: "Stop worker"
-  defp word(:unsettle, _row), do: "Bring back"
-  defp word(:wake, _row), do: "Wake now"
+  defp word(:dismiss), do: "Dismiss"
+  defp word(:retry), do: "Retry"
+  defp word(:unsettle), do: "Bring back"
+  defp word(:wake), do: "Wake now"
 
-  defp label(action, row), do: "#{word(action, row)}: #{row.label}"
+  defp label(action, row), do: "#{word(action)}: #{row.label}"
 
   @doc "The action a `triage` event names, or nil for one no button sends."
   @spec parse(map()) :: asked() | nil
@@ -368,7 +328,7 @@ defmodule OnticWeb.RailTriage do
   def run(action, slug, instance \\ nil, session \\ nil)
 
   def run(action, ref, instance, session)
-      when is_binary(instance) and action in [:stop, :dismiss, :retry] do
+      when is_binary(instance) and action in [:dismiss, :retry] do
     {:remote, action, instance, ref}
     |> WorkerCards.outcome(
       {:ok,
@@ -389,7 +349,6 @@ defmodule OnticWeb.RailTriage do
   def run(action, slug, nil, session) do
     case {action, record(slug)} do
       {:dismiss, nil} -> dismiss_worker(slug)
-      {:stop, nil} -> stop_worker(slug)
       {:retry, nil} -> retry_worker(slug, session || true)
       {_action, nil} -> {:error, "That thread is gone."}
       {:dismiss, record} -> dismiss_chat(record)
@@ -397,7 +356,6 @@ defmodule OnticWeb.RailTriage do
       {:settle, record} -> settle(record)
       {:unsettle, record} -> undone(unsettle(record))
       {:wake, record} -> undone(wake(record))
-      {:stop, _record} -> {:error, "Open the thread to stop its turn."}
     end
   end
 
@@ -479,14 +437,6 @@ defmodule OnticWeb.RailTriage do
   defp dismiss_worker(ref) do
     case Workers.dismiss(Workers.owner(), ref) do
       {:ok, answer} -> {:info, WorkerCards.dismissed(ref, answer[:never_started])}
-      {:error, message} -> {:error, message}
-    end
-  end
-
-  defp stop_worker(ref) do
-    case Workers.stop(Workers.owner(), ref) do
-      {:ok, %{status: "stopped"}} -> {:info, "#{ref} left the queue."}
-      {:ok, _answer} -> {:info, "Stopped #{ref}. Its worktree stays as it was."}
       {:error, message} -> {:error, message}
     end
   end

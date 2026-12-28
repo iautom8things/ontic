@@ -1268,7 +1268,6 @@ defmodule OnticWeb.Rail do
             target={@myself}
             rename={@rename}
             size={32}
-            menu
             unfolded={@unfolded}
           />
 
@@ -1539,7 +1538,6 @@ defmodule OnticWeb.Rail do
   attr :target, :any, default: nil
   attr :rename, :map, default: nil
   attr :size, :integer, default: 40
-  attr :menu, :boolean, default: false
   attr :unfolded, :any, default: nil
 
   @doc """
@@ -1590,7 +1588,6 @@ defmodule OnticWeb.Rail do
             open={@open}
             target={@target}
             size={@size}
-            menu={@menu}
           />
           <.linked_away
             :for={machine <- @linked}
@@ -1602,7 +1599,6 @@ defmodule OnticWeb.Rail do
             open={@open}
             target={@target}
             size={@size}
-            menu={@menu}
           />
         </div>
       </section>
@@ -1624,7 +1620,6 @@ defmodule OnticWeb.Rail do
               target={@target}
               rename={@rename}
               size={@size}
-              menu={@menu}
               unfolded={@unfolded}
             />
           <% end %>
@@ -1635,7 +1630,6 @@ defmodule OnticWeb.Rail do
             open={@open}
             target={@target}
             size={@size}
-            menu={@menu}
           />
           <.linked_away
             :for={machine <- @linked}
@@ -1647,7 +1641,6 @@ defmodule OnticWeb.Rail do
             open={@open}
             target={@target}
             size={@size}
-            menu={@menu}
           />
         </div>
       </section>
@@ -1662,7 +1655,6 @@ defmodule OnticWeb.Rail do
   attr :open, :string, default: nil
   attr :target, :any, default: nil
   attr :size, :integer, default: 40
-  attr :menu, :boolean, default: false
 
   # One linked machine's rows on a line, and a word when some are missing.
   defp linked_away(assigns) do
@@ -1704,7 +1696,6 @@ defmodule OnticWeb.Rail do
         open={@open}
         target={@target}
         size={@size}
-        menu={@menu}
       />
       <p :if={@words} id={@id <> "-words"} class="px-2.5 py-1.5 text-meta text-graphite">{@words}</p>
       <.button
@@ -2029,7 +2020,6 @@ defmodule OnticWeb.Rail do
         rename={@rename}
         here={@here}
         size={32}
-        menu
         unfolded={@unfolded}
       />
     <% end %>
@@ -2043,7 +2033,6 @@ defmodule OnticWeb.Rail do
   attr :rename, :map, default: nil
   attr :here, :string, default: nil
   attr :size, :integer, default: 40
-  attr :menu, :boolean, default: false
 
   attr :unfolded, :any, default: nil
 
@@ -2107,7 +2096,6 @@ defmodule OnticWeb.Rail do
           target={@target}
           here={@here}
           size={@size}
-          menu={@menu}
           unfolded={@unfolded}
         />
       </div>
@@ -2127,7 +2115,6 @@ defmodule OnticWeb.Rail do
       rename={@rename}
       here={@here}
       size={@size}
-      menu={@menu}
       unfolded={@unfolded}
     />
     """
@@ -2144,7 +2131,6 @@ defmodule OnticWeb.Rail do
       target={@target}
       here={@here}
       size={@size}
-      menu={@menu}
       unfolded={@unfolded}
     />
     """
@@ -2752,7 +2738,6 @@ defmodule OnticWeb.Rail do
   attr :open, :string, default: nil
   attr :target, :any, default: nil
   attr :here, :string, default: nil
-  attr :menu, :boolean, default: false, doc: "whether the list opens a row's menu"
   attr :size, :integer, default: 40, doc: "the row's mark size, 32 in the desk rail"
   attr :unfolded, :any, default: nil, doc: "the keys of the rows whose branch shows"
 
@@ -2783,7 +2768,6 @@ defmodule OnticWeb.Rail do
       link={@link}
       open={@open}
       target={@target}
-      menu={@menu}
       unfolded={@unfolded}
     />
     """
@@ -2812,7 +2796,7 @@ defmodule OnticWeb.Rail do
       />
       <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} />
       <QuickAct.row_count row={@row} dom={@dom} />
-      <RailTriage.actions row={@row} dom={@dom} target={@target} menu={@menu} />
+      <RailTriage.actions row={@row} dom={@dom} target={@target} />
     </div>
     <.branch
       row={@row}
@@ -2820,7 +2804,6 @@ defmodule OnticWeb.Rail do
       link={@link}
       open={@open}
       target={@target}
-      menu={@menu}
       unfolded={@unfolded}
     />
     """
@@ -2903,7 +2886,6 @@ defmodule OnticWeb.Rail do
   attr :target, :any, default: nil
   attr :rename, :map, default: nil
   attr :here, :string, default: nil
-  attr :menu, :boolean, default: false
   attr :size, :integer, default: 40, doc: "its rows' mark size, 32 in the desk rail"
   attr :unfolded, :any, default: nil
 
@@ -3038,7 +3020,6 @@ defmodule OnticWeb.Rail do
             target={@target}
             here={@here}
             size={@size}
-            menu={@menu}
             unfolded={@unfolded}
           />
         </div>
@@ -3057,7 +3038,6 @@ defmodule OnticWeb.Rail do
               target={@target}
               here={@here}
               size={@size}
-              menu={@menu}
               unfolded={@unfolded}
             />
           </.worker_fold>
@@ -3485,7 +3465,6 @@ defmodule OnticWeb.Rail do
   attr :link, :any, required: true
   attr :open, :string, default: nil
   attr :target, :any, default: nil
-  attr :menu, :boolean, default: false
   attr :unfolded, :any, default: nil
   attr :level, :integer, default: 1
 
@@ -3529,7 +3508,6 @@ defmodule OnticWeb.Rail do
         link={@link}
         open={@open}
         target={@target}
-        menu={@menu}
         unfolded={@unfolded}
         level={@level}
       />
@@ -3539,7 +3517,6 @@ defmodule OnticWeb.Rail do
           link={@link}
           open={@open}
           target={@target}
-          menu={@menu}
           unfolded={@unfolded}
           level={@level}
         />
@@ -3572,7 +3549,6 @@ defmodule OnticWeb.Rail do
               link={@link}
               open={@open}
               target={@target}
-              menu={@menu}
               unfolded={@unfolded}
               level={@level}
             />
@@ -3590,7 +3566,6 @@ defmodule OnticWeb.Rail do
   attr :link, :any, required: true
   attr :open, :string, default: nil
   attr :target, :any, default: nil
-  attr :menu, :boolean, default: false
   attr :unfolded, :any, default: nil
   attr :level, :integer, default: 1
 
@@ -3634,7 +3609,6 @@ defmodule OnticWeb.Rail do
         row={@row}
         dom={@dom}
         target={@target}
-        menu={@menu}
       />
     </div>
     <.branch
@@ -3643,7 +3617,6 @@ defmodule OnticWeb.Rail do
       link={@link}
       open={@open}
       target={@target}
-      menu={@menu}
       unfolded={@unfolded}
       level={@level + 1}
     />

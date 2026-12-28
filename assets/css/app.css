@@ -2838,12 +2838,12 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 .o-chart-table :is(th, td):last-child { text-align: end; }
 
 /* A thread row's one-click actions (OnticWeb.RailTriage.actions/1), beside its
-   link. On the desk they take the place of the row's quiet marks while the
-   pointer is on the row, the keyboard is in it or its Snooze menu is open. The
-   link makes room for them, so nothing floats over the name. Holding Cmd shows
-   the jump hints instead. */
-/* --row-end is the room its link keeps free at the end. */
-.o-triage-row { position: relative; --row-end: var(--o-sp-2_5); }
+   link. They always show, in room the link of such a row always keeps, so the
+   pointer and the keyboard change a row's color and never its size or text.
+   Holding Cmd shows the jump hints instead. */
+/* --row-end is the room its link keeps free at the end, and --row-acts what it
+   keeps for actions left of the harness column. */
+.o-triage-row { position: relative; --row-end: var(--o-sp-2_5); --row-acts: 0px; }
 
 /* A row's name takes at most two lines, its ref included. */
 .o-row-name { max-block-size: calc(var(--o-lh-meta) * 2); }
@@ -2854,7 +2854,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 .o-row-count {
   position: absolute;
   inset-block: 0;
-  inset-inline-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-3));
+  inset-inline-end: calc(var(--row-end) + var(--row-acts) + var(--o-sp-4) + var(--o-sp-3));
   display: flex;
   align-items: center;
   pointer-events: none;
@@ -2863,7 +2863,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 }
 
 .o-triage-row:has(> a > [data-delegated]) > .o-row-count {
-  inset-inline-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-3) + var(--o-sp-9) - var(--o-sp-1_5) + var(--o-sp-3));
+  inset-inline-end: calc(var(--row-end) + var(--row-acts) + var(--o-sp-4) + var(--o-sp-3) + var(--o-sp-9) - var(--o-sp-1_5) + var(--o-sp-3));
 }
 
 /* What unfolds a row's branch (Rail.tree_buttons/1): the chevron in the gutter
@@ -2908,36 +2908,22 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
   align-items: center;
 }
 
+html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
+
 @media (width >= 47.5625rem) {
+  .o-triage-row:has(> .o-row-actions) { --row-acts: var(--o-sp-6); }
+  .o-triage-row:has(> .o-row-actions[data-count="2"]) { --row-acts: calc(var(--o-sp-8) + var(--o-sp-5)); }
+  .o-triage-row:has(> .o-row-actions):hover > a:not([aria-current="page"]) { background-color: var(--o-hover); }
+
   /* Left of the harness column, and of the green count when a row has one. */
-  .o-row-actions {
-    inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1));
-    opacity: 0;
-    pointer-events: none;
-  }
+  .o-row-actions { inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1)); }
 
   .o-triage-row:has(> a > [data-delegated]) > .o-row-actions {
     inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1_5) + var(--o-sp-9) + var(--o-sp-1));
   }
 
-  html:not([data-cmd-held="true"]) .o-triage-row:is(:hover, :has(:focus-visible), :has(> .o-row-actions [aria-expanded="true"])) {
-    & > .o-row-actions {
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    &:has(> .o-row-actions) > a {
-      &:not([aria-current="page"]) { background-color: var(--o-hover); }
-      & > :not([data-mark], [data-mark-slot], [data-row-main], [data-name], [data-delegated], [data-harness-slot]) { display: none; }
-      &:not(:has(> [data-delegated])) > [data-harness-slot],
-      & > [data-delegated] { margin-inline-start: var(--o-sp-6); }
-    }
-
-    &:has(> .o-row-actions[data-count="2"]) > a {
-      &:not(:has(> [data-delegated])) > [data-harness-slot],
-      & > [data-delegated] { margin-inline-start: calc(var(--o-sp-8) + var(--o-sp-5)); }
-    }
-  }
+  .o-triage-row > a:not(:has(> [data-delegated])) > [data-harness-slot],
+  .o-triage-row > a > [data-delegated] { margin-inline-start: var(--row-acts); }
 }
 
 /* A remembered fold still shows, folded, what is current in it: the open
@@ -2952,8 +2938,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 }
 
 /* What an icon says on hover (data-tip), at its left so neither the list's edge
-   nor a neighboring row clips it. A mark with a tip sits still while its row's
-   actions show, so the pointer that came for the tip never lands on a button. */
+   nor a neighboring row clips it. */
 @media (hover: hover) {
   html:not([data-cmd-held="true"]) [data-tip]:hover::after {
     content: attr(data-tip);
@@ -2978,10 +2963,9 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 }
 
 @media (width < 47.5625rem) {
-  .o-row-actions:not([data-touch]) { display: none; }
-  .o-triage-row:has(> .o-row-actions[data-touch]) { --row-end: calc(var(--o-hit) + var(--o-sp-1)); }
-  .o-triage-row:has(> .o-row-actions[data-touch][data-count="2"]) { --row-end: calc(var(--o-hit) * 2 + var(--o-sp-1)); }
-  .o-triage-row:has(> .o-row-actions[data-touch]) > a { padding-inline-end: var(--row-end); }
+  .o-triage-row:has(> .o-row-actions) { --row-end: calc(var(--o-hit) + var(--o-sp-1)); }
+  .o-triage-row:has(> .o-row-actions[data-count="2"]) { --row-end: calc(var(--o-hit) * 2 + var(--o-sp-1)); }
+  .o-triage-row:has(> .o-row-actions) > a { padding-inline-end: var(--row-end); }
 }
 
 /* A thread group's rows (OnticWeb.Rail.group_tree/1) hang off one curved

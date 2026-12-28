@@ -745,7 +745,7 @@ defmodule OnticWeb.RailInboxTest do
   end
 
   @tag spec: ["ontic.web.shell.req.federated_views", "ontic.web.shell.req.row_triage"]
-  test "a machine out of reach keeps its rows with when it was last heard, no longer live and with no button",
+  test "a machine out of reach keeps its rows with when it was last heard, no longer live",
        %{
          conn: conn
        } do
@@ -757,7 +757,6 @@ defmodule OnticWeb.RailInboxTest do
     for {path, prefix} <- [{"/projects", "rail"}, {"/threads", "threads"}] do
       view = page(conn, path)
       assert has_element?(view, "##{prefix}-quiet #{row}")
-      assert has_element?(view, row <> "-stop")
 
       heard = ~U[2026-11-02 20:55:00Z]
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline, last_seen_at: heard})
@@ -768,7 +767,6 @@ defmodule OnticWeb.RailInboxTest do
       assert has_element?(view, "##{prefix}-quiet #{row} [data-instance=annex]")
       refute has_element?(view, "#{row} [data-offline]")
       refute has_element?(view, "[id^='peer-thread-annex--'][id$='-count']")
-      refute has_element?(view, row <> "-stop")
 
       Ontic.Fleet.Store.update("annex", &%{&1 | status: :online})
       fleet_read(view)
@@ -1101,18 +1099,16 @@ defmodule OnticWeb.RailInboxTest do
   describe "one-click actions" do
     @tag spec: "ontic.web.shell.req.row_triage"
     test "each row offers what it can do" do
-      assert RailTriage.for_row(row("a", :idle)) == [:settle, :snooze]
+      assert RailTriage.for_row(row("a", :idle)) == []
       assert RailTriage.for_row(row("a", :stuck)) == [:dismiss, :retry]
       assert RailTriage.for_row(row("a", :waiting)) == []
       assert RailTriage.for_row(row("a", :working)) == []
-      assert RailTriage.for_row(row("w", :working, ref: "w")) == [:stop]
+      assert RailTriage.for_row(row("w", :working, ref: "w")) == []
+      assert RailTriage.for_row(row("w", :idle, ref: "w")) == []
       assert RailTriage.for_row(row("w", :stuck, ref: "w")) == [:dismiss, :retry]
       assert RailTriage.for_row(row("a", :off, tuck: :settled)) == [:unsettle]
       assert RailTriage.for_row(row("a", :off, tuck: :snoozed)) == [:wake]
-      assert RailTriage.for_row(row("a", :idle, instance: "annex")) == []
-
-      assert RailTriage.for_row(row("a", :idle, instance: "annex", acts?: true)) ==
-               [:settle, :snooze]
+      assert RailTriage.for_row(row("a", :stuck, instance: "annex", acts?: true)) == []
 
       assert RailTriage.for_row(row("w", :stuck, ref: "w", instance: "annex")) == [
                :dismiss,
@@ -1121,18 +1117,23 @@ defmodule OnticWeb.RailInboxTest do
 
       assert RailTriage.for_row(row("w", :off, ref: "w", instance: "annex", offline: true)) == []
 
-      assert RailTriage.parse(%{"do" => "archive", "slug" => "a"}) == nil
+      for verb <- ~w(archive stop),
+          do: assert(RailTriage.parse(%{"do" => verb, "slug" => "a"}) == nil)
     end
 
     @tag spec: ["ontic.web.shell.req.row_triage", "ontic.web.shell.req.put_away"]
-    test "Settle on an agent's chat puts it away with Undo, and Snooze opens the times alone", %{
-      conn: conn
-    } do
+    test "a row's menu settles an agent's chat with Undo and snoozes it, and the row has neither",
+         %{
+           conn: conn
+         } do
       ToolsHelpers.seed!()
       pm = Agents.get("triage-pm")
       view = page(conn, "/projects")
 
-      view |> element("#thread-row-triage-pm-settle") |> render_click()
+      for act <- ~w(settle snooze),
+          do: refute(has_element?(view, "#thread-row-triage-pm-" <> act))
+
+      view |> row_menu("thread-row-triage-pm") |> element("#rail-ctx-settle") |> render_click()
       assert Repo.reload!(pm).settled_at
       assert has_element?(view, "#toast-info", "Settled “#{pm.name}”.")
       tick(view)
@@ -1145,25 +1146,7 @@ defmodule OnticWeb.RailInboxTest do
       assert has_element?(view, "#rail-quiet #thread-row-triage-pm")
       refute has_element?(view, "#rail-older")
 
-      assert has_element?(
-               view,
-               "#thread-row-triage-pm-snooze[data-row-menu='thread-row-triage-pm'][data-menu-page=snooze]"
-             )
-
-      view
-      |> with_target("#rail")
-      |> render_hook("ctx_open", %{
-        "row" => "thread-row-triage-pm",
-        "opener" => "thread-row-triage-pm-snooze",
-        "page" => "snooze",
-        "x" => 200,
-        "y" => 300,
-        "up" => 270
-      })
-
-      assert has_element?(view, "#rail-ctx-menu[data-opener='thread-row-triage-pm-snooze']")
-      refute has_element?(view, "#rail-ctx-settle")
-      view |> element("#rail-ctx-tomorrow") |> render_click()
+      view |> row_menu("thread-row-triage-pm") |> element("#rail-ctx-tomorrow") |> render_click()
       assert Repo.reload!(pm).snoozed_until
       tick(view)
       assert has_element?(view, "#rail-snoozed-count", "1")
@@ -1177,7 +1160,7 @@ defmodule OnticWeb.RailInboxTest do
     test "Settle on the open agent's chat lands on Home, and Undo goes back", %{conn: conn} do
       ToolsHelpers.seed!()
       view = page(conn, "/chat/triage-pm")
-      view |> element("#thread-row-triage-pm-settle") |> render_click()
+      view |> row_menu("thread-row-triage-pm") |> element("#rail-ctx-settle") |> render_click()
       assert_patch(view, "/")
       view |> element("#toast-info-undo[phx-value-to='/chat/triage-pm']") |> render_click()
       assert_redirect(view, "/chat/triage-pm")
@@ -1362,14 +1345,18 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: "ontic.web.shell.req.row_triage"
-    test "a running worker offers Stop, and a peer out of reach says so in words", %{conn: conn} do
+    test "a running worker's row and its menu have no Stop, and a peer out of reach says so in words",
+         %{conn: conn} do
       s = ToolsHelpers.seed!()
       ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-run"})
       view = page(conn, "/projects")
-      assert has_element?(view, "#rail-quiet #thread-row-bw-run-stop[phx-click*=triage]")
-      refute has_element?(view, "#thread-row-bw-run-dismiss")
+      assert has_element?(view, "#rail-quiet #thread-row-bw-run")
+      row_menu(view, "thread-row-bw-run")
+      assert has_element?(view, "#rail-ctx-menu")
+      refute has_element?(view, "#rail [id*=thread-row-bw-run-]", "Stop")
+      refute has_element?(view, "#rail-ctx-menu", "Stop")
 
-      assert {:error, text} = RailTriage.run(:stop, "bw-far", "nowhere")
+      assert {:error, text} = RailTriage.run(:dismiss, "bw-far", "nowhere")
       assert text =~ "nowhere"
     end
 
@@ -1466,6 +1453,14 @@ defmodule OnticWeb.RailInboxTest do
   end
 
   # What Mark replies read says of other machines' `rows`.
+  defp row_menu(view, row) do
+    view
+    |> with_target("#rail")
+    |> render_hook("ctx_open", %{"row" => row, "x" => 200, "y" => 300})
+
+    view
+  end
+
   defp replies(rows), do: RailTriage.read_replies([], for(row <- rows, do: {row, row["at"]}))
 
   # Plays the armed 200 ms read of the rows.

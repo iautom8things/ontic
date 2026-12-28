@@ -2150,23 +2150,29 @@ defmodule OnticWeb.Components.Surfaces do
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".RowMenu">
       // A row's context menu opens where the pointer is, or under the row
-      // from the keyboard (Shift+F10 and the Menu key send a contextmenu at
-      // 0, 0). Shift with a right click leaves the browser's own menu.
-      // The page reads what the row needs when it opens.
+      // from the keyboard. Shift with a right click leaves the browser's own
+      // menu. The page reads what the row needs when it opens.
       const picked = row => {
         const s = window.getSelection?.()
         return s && !s.isCollapsed && s.toString().trim() !== "" && row.contains(s.anchorNode)
       }
       export default {
         mounted() {
-          this.el.addEventListener("contextmenu", event => {
-            if (event.defaultPrevented || (event.shiftKey && event.button === 2)) return
+          const open = (event, x, y) => {
             const row = event.target.closest?.(this.el.dataset.rows)
             if (!row || !row.id || !this.el.contains(row) || picked(row)) return
             event.preventDefault()
-            let x = event.clientX, y = event.clientY
             if (!x && !y) { const r = row.getBoundingClientRect(); x = r.left + 16; y = r.bottom }
             this.pushEventTo(this.el, "ctx_open", {row: row.id, x: Math.round(x), y: Math.round(y)})
+          }
+          this.el.addEventListener("contextmenu", event => {
+            if (event.defaultPrevented || (event.shiftKey && event.button === 2)) return
+            open(event, event.clientX, event.clientY)
+          })
+          // Browsers on a Mac send no contextmenu for these keys.
+          this.el.addEventListener("keydown", event => {
+            if (event.defaultPrevented || event.repeat) return
+            if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) open(event)
           })
           this.el.addEventListener("click", event => {
             const more = event.target.closest?.("[data-row-menu]")

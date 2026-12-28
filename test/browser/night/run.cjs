@@ -644,14 +644,37 @@ const checks = [
     const there = await other({sessions: true})
     must(there.sessions === before.sessions, "Leading started " + (there.sessions - before.sessions) + " conversations")
   }},
-  {name: "a sidebar row keeps its name under the pointer", async run({page, go}) {
+  {name: "a sidebar row holds still under the pointer and the keyboard", async run({page, go}) {
     await go("/")
-    const names = page.locator("#rail .o-triage-row:visible")
-    for (let i = 0; i < Math.min(await names.count(), 30); i++) {
-      const row = names.nth(i)
+    const rows = page.locator("#rail .o-triage-row:visible")
+    const look = row => row.evaluate(el => {
+      const name = el.querySelector("[data-name]").getBoundingClientRect()
+      const boxes = [...el.querySelectorAll("a > *, .o-row-actions")].filter(e => e.getClientRects().length).length
+      return [el.offsetHeight, name.left - el.getBoundingClientRect().left, name.width, name.height, boxes].join(" ")
+    })
+    for (let i = 0; i < Math.min(await rows.count(), 30); i++) {
+      const row = rows.nth(i)
+      await page.mouse.move(700, 5)
       await row.scrollIntoViewIfNeeded()
+      const still = await look(row)
       await row.hover()
-      must(await row.locator("[data-name]").first().isVisible(), "Row " + i + " lost its name")
+      must(await look(row) === still, "Row " + i + " moved under the pointer: " + still + ", then " + await look(row))
+      await page.mouse.move(700, 5)
+      await row.locator("a").first().focus()
+      await page.keyboard.press("Shift")
+      must(await look(row) === still, "Row " + i + " moved under the keyboard: " + still + ", then " + await look(row))
+    }
+    must(await page.locator("#rail [id$='-stop']").count() === 0, "A row has Stop")
+  }},
+  {name: "a row's menu opens from the keyboard", async run({page, go}) {
+    await go("/")
+    const row = page.locator("#rail a[id^=thread-row-]:visible").first()
+    for (const keys of ["Shift+F10", "ContextMenu"]) {
+      await row.focus()
+      await page.keyboard.press(keys)
+      await page.locator("#rail-ctx-menu :focus").waitFor()
+      await page.keyboard.press("Escape")
+      await page.locator("#rail-ctx-menu").waitFor({state: "detached"})
     }
   }},
   {name: "a low window keeps every icon of the bar in reach", async run({page, go}) {
