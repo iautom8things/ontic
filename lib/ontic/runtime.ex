@@ -15,6 +15,7 @@ defmodule Ontic.Runtime do
 
   alias Ontic.{Agents, Context, Domains, Harness, Repo, Worktrees}
   alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Evals.StandIns
   alias Ontic.Harness.{Codex, Models}
   alias Ontic.Mcpd.Keys
   alias Ontic.Ontology.Impact
@@ -124,7 +125,9 @@ defmodule Ontic.Runtime do
   with outcome running, and `:in_line` for a helper that waits for a place
   (`Ontic.Runtime.Places`): its row is written and no program starts. An eval takes `:instructions`,
   `:builtin_tools`, `:context` and `:folder` in place of the version's, the block and its own
-  folder. An archived thread answers `{:error, :archived}`
+  folder, and `:stand_ins` for a trial of `Ontic.Evals`: a list of answers, empty for none.
+  Every call of one of Ontic's tools then goes to a stand-in (`Ontic.Evals.StandIns`), and the
+  session gets the lines and the tools of a chat. An archived thread answers `{:error, :archived}`
   and one that is not the agent's `{:error, :no_thread}`, having written
   nothing.
   """
@@ -1370,15 +1373,21 @@ defmodule Ontic.Runtime do
         opts =
           if thread || worker_pick, do: Keyword.put(opts, :permission, permission), else: opts
 
+        version = %{
+          version
+          | harness: harness,
+            profile: profile,
+            model: model,
+            permission: permission
+        }
+
+        stand_ins = StandIns.given(opts)
+        opts = Keyword.put(opts, :stand_ins, stand_ins)
+
         version =
-          narrow(kind, %{
-            version
-            | harness: harness,
-              profile: profile,
-              model: model,
-              permission: permission
-          })
-          |> inherit_helper_mounts(kind, opts)
+          if stand_ins,
+            do: StandIns.narrow(version),
+            else: kind |> narrow(version) |> inherit_helper_mounts(kind, opts)
 
         opts = opts |> Keyword.put(:effort, effort) |> Keyword.put(:service_tier, tier)
 
@@ -2229,6 +2238,7 @@ defmodule Ontic.Runtime do
                    agent_id: agent.id,
                    agent_version_id: version.id,
                    kind: kind,
+                   stand_ins: opts[:stand_ins],
                    harness: version.harness,
                    model: version.model,
                    effort: opts[:effort],
@@ -2291,6 +2301,7 @@ defmodule Ontic.Runtime do
       launching = %{
         id: session.id,
         kind: kind,
+        stand_ins: session.stand_ins,
         token: token,
         worktree: worktree,
         cwd: cwd,

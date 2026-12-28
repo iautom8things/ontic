@@ -54,6 +54,9 @@ defmodule Ontic.Sessions.Session do
 
     field :reset_at, :utc_datetime_usec
     field :usage, :map, default: %{}
+    # A trial's answers for Ontic's tools (`Ontic.Evals.StandIns`), written for the
+    # scenario. No real tool runs for a session that holds a map here.
+    field :stand_ins, :map
     field :parent_session_id, Ecto.UUID
     # The session at the top of a line of helpers, for a helper that a helper asked.
     field :root_session_id, Ecto.UUID

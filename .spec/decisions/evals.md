@@ -74,9 +74,10 @@ Ontic does not find such a rule in a text by itself, so it asks. When the new te
 - The layers that reached the model.
 - The judge.
 - The invented suite on the fake program.
+- The stand-ins for Ontic's own tools.
 - The Studio that shows both sides beside each other.
 
-These come later: stand-ins for Ontic's tools, the wall for rooms, timed sweeps and the card, trends, and more than one machine. A trial that needs one of them says so and gives no verdict.
+These come later: the wall for rooms, timed sweeps and the card, trends, and more than one machine. A trial that needs one of them says so and gives no verdict.
 
 ## Decided against
 
