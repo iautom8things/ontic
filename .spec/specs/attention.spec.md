@@ -191,6 +191,9 @@ decisions:
 - id: ontic.attention.answered_stays
   priority: must
   statement: "A card the owner answers on Home keeps its place, its height and its words until two seconds after their last answer, so no other card's buttons move under the thumb while they work down the list. In place of its buttons it says what became of it, in its own toast's words, with Undo only for what the server can reverse (undo_rule). An answer that cannot be taken back (a sign-off, a hold, an ask, a decision, anything on another machine) goes out at once and shows no Undo: holding it back would lose it when the phone locks. The card takes no tap but Undo, and the counts drop at once. When the kept cards leave, the list takes no tap for 0.4 seconds, so a tap meant for what stood there before does nothing."
+- id: ontic.attention.held_up_first
+  priority: must
+  statement: "What an agent waits for now stands first on Home, oldest first, under Agent waits, before every group (By project: first in its project). An ask and a question always do, since they stop a turn. A decision, a held call, a request from the other domain and a change of a setting do once their agent stopped for them: no turn of that conversation began after it, none runs, and its session did not break. One older than three days goes back to its group, so a forgotten one does not stand above everything. A draft never does. The counts and the sidebar do not change. A linked machine says it of each row in its snapshot (holds_up), and the row of an older release keeps its place. While the owner uses the list, no row changes its place and what is new waits at its end under New: while the mouse is on it, a field in it has the caret, a finger touched it in the last 30 seconds, an answered card still stands, or a card they opened is open. Then it takes its place."
 - id: ontic.attention.quota_retry
   priority: must
   statement: "The quota object for a turn that ended on a quota or an expired login states the reason, and the reset time for a quota, read from the blocked window's default-limit rows so an extra-credits row never stands in for it, and offers one \"Retry on <profile>\" button for each other profile that can run it, the project's defaults first and then most headroom, as `ontic.domains.req.retry_list` orders them. Concurrent Retry lists share one headroom measurement per harness. One tap starts a new session on that profile through `Runtime.start_session/2` whose first prompt carries the handoff of the ended turn, and settles the quota item. Mark handled stands beside the Retry buttons, and alone when no other profile can run the agent."
@@ -852,6 +855,7 @@ decisions:
     - ontic.attention.routine_confirm
     - ontic.attention.undo_rule
     - ontic.attention.answered_stays
+    - ontic.attention.held_up_first
     - ontic.attention.quota_retry
     - ontic.attention.title_count
     - ontic.attention.backlog_tripwire

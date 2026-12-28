@@ -592,6 +592,7 @@ defmodule OnticWeb.Peer.ReadController do
       "domain" => domain,
       "id" => row.id,
       "group" => row.group,
+      "holds_up" => row.shelf == :agents,
       "kind" => row.kind,
       "source" => row.source,
       "title" => row.title,

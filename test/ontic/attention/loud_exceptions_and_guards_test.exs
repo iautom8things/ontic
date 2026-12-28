@@ -57,6 +57,68 @@ defmodule Ontic.Attention.LoudExceptionsAndGuardsTest do
     assert row.(own).title == pm.name <> " crashed"
   end
 
+  @tag spec: "ontic.attention.held_up_first"
+  test "a decision comes first once its agent stopped for it, and not while the agent goes on" do
+    {project, pm} = fresh_pm!()
+    long_ago = DateTime.add(DateTime.utc_now(), -3600)
+
+    # Each asked in the first turn of a thread of its own.
+    ask = fn title, attrs, ended_at ->
+      {:ok, thread} = Ontic.Threads.create(project, %{title: title}, by: :owner)
+      session = ToolsHelpers.session!(pm, Map.merge(%{thread_id: thread.id, turn: 0}, attrs))
+      turn!(session, 1, long_ago, ended_at)
+
+      {:ok, hold} =
+        Ontic.Holds.open_decision_ask(
+          %{agent_id: pm.id, session_id: session.id, project_id: project.id, turn: 1},
+          %{topic: title, question: title <> "?", options: [%{"label" => "Yes"}]}
+        )
+
+      {session, hold.ref}
+    end
+
+    now = DateTime.utc_now()
+    {_, busy} = ask.("Still at work", %{status: :running}, nil)
+    {_, stopped} = ask.("Stopped for it", %{status: :ended, end_reason: :idle}, now)
+    {_, broken} = ask.("Broke off", %{status: :ended, end_reason: :crashed}, now)
+    {later, moved} = ask.("Went on", %{status: :idle}, now)
+    turn!(later, 2, DateTime.add(DateTime.utc_now(), 5), nil)
+
+    rows = Attention.state(cards: [], agents: false, fleet: false).rows
+    shelf = fn ref -> Enum.find(rows, &(&1.data[:hold] && &1.data.hold.ref == ref)).shelf end
+
+    assert shelf.(stopped) == :agents
+    assert Enum.map([busy, broken, moved], shelf) == [nil, nil, nil]
+    assert hd(rows).data.hold.ref == stopped
+
+    # Four days on it is a forgotten one, and an ask that holds a turn still stands first.
+    limit = %{"setting" => "helper_cap", "label" => "helpers", "running" => 0}
+    limit = Map.merge(limit, %{"needed" => 2, "limit" => 1})
+    {:ok, %{hold: held}} = Ontic.Holds.open_limit(later, "helpers.council", limit, "digest")
+
+    later_rows =
+      Attention.state(
+        cards: [],
+        agents: false,
+        fleet: false,
+        now: DateTime.add(DateTime.utc_now(), 4, :day)
+      ).rows
+
+    assert [%{shelf: :agents, data: %{hold: %{ref: ^held}}} | rest] = later_rows
+    assert Enum.all?(rest, &(&1.shelf == nil))
+  end
+
+  defp turn!(session, seq, started_at, ended_at) do
+    Repo.insert!(%Ontic.Sessions.Turn{
+      session_id: session.id,
+      seq: seq,
+      by: :owner,
+      project_id: session.project_id,
+      started_at: started_at,
+      ended_at: ended_at
+    })
+  end
+
   test "Attention.state/1 surfaces all loud exceptions and ack handles stuck_session" do
     {project, pm} = fresh_pm!()
     now = DateTime.utc_now()
