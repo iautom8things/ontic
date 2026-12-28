@@ -24,6 +24,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
      socket
      |> assign(assigns)
      |> assign_new(:form, fn -> Links.form(assigns.name) end)
+     |> then(&assign_new(&1, :had, fn -> if(assigns.name, do: &1.assigns.form["domains"]) end))
      |> assign_new(:errors, fn -> %{} end)
      |> assign(:command, assigns.name && allow_command(assigns.name))}
   end
@@ -111,6 +112,34 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     |> Map.merge(typed)
     |> Map.merge(%{"domains" => domains, "agents" => agents})
   end
+
+  # Which keys Save makes or takes away here, and what is left to do on the other machine.
+  # `had` is what the link had before, nil for a new one.
+  defp keys_line([only], nil, other, _local) do
+    "Save makes two keys here: the shared one, and one for agents in #{named([only])}. " <>
+      "Tick only #{named([only])} on #{other} too."
+  end
+
+  defp keys_line(_both, nil, _other, _local),
+    do:
+      "Save makes three keys here: the shared one, and one each for agents in Work and Personal."
+
+  defp keys_line(domains, had, other, local) do
+    there = &"#{&1} it in the Ontic on #{other} too, in its link to #{local}."
+    {gone, added} = {had -- domains, domains -- had}
+
+    [
+      gone != [] &&
+        "Save takes the agent key for #{named(gone)} away on this machine. #{there.("Untick")}",
+      added != [] && "Save makes an agent key for #{named(added)} here. #{there.("Tick")}",
+      gone == added &&
+        "A new shared key also makes a new agent key for #{named(domains)}, and for nothing else."
+    ]
+    |> Enum.filter(& &1)
+    |> Enum.join(" ")
+  end
+
+  defp named(domains), do: Enum.map_join(domains, " and ", &String.capitalize/1)
 
   defp field(:key), do: "key_token"
   defp field(field), do: Atom.to_string(field)
@@ -344,6 +373,13 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               />
             </.radio_list>
             <.field_error :if={@errors[:domains]}>{@errors[:domains]}</.field_error>
+            <p
+              :if={@form["domains"] != []}
+              id="link-keys"
+              class="mt-1.5 text-meta text-pretty text-graphite"
+            >
+              {keys_line(@form["domains"], @had, @other, @local_name)}
+            </p>
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-2">

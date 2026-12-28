@@ -837,13 +837,17 @@ decisions:
     key file and port, and what it may see. While its agents may start workers
     here, one more box, off by default, lets its work come here by itself
     (spillover_here, ontic.workers.admission). Ontic.Fleet.Links writes
-    peers.json and the operator key, derives the two agent keys from the
-    shared key so one key typed on both machines makes all three match, makes
+    peers.json and the operator key, derives an agent key from the shared key
+    for each domain that machine may see and for no other, so one key typed on
+    both machines makes them match, makes
     the link's own SSH key when its file is missing, and reconnects at once.
     A machine this one does not connect to needs no SSH address. Make a key
     makes one in the browser. A saved key never shows again. After a new link
     the sheet shows the one command that lets the SSH key open the peer's
-    agent port and nothing else. Unlink removes the entry and the three keys,
+    agent port and nothing else. A domain that is unticked loses its agent key
+    here for good, its kept copy too, and one that is ticked gets its key from
+    the shared one. The sheet says which keys the link has, and on a change
+    what to do on the other machine. Unlink removes the entry and its keys,
     so that machine can no longer call here, and offers Undo. No agent and no
     other machine can use the sheet.
   priority: must

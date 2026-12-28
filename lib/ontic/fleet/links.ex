@@ -6,9 +6,13 @@ defmodule Ontic.Fleet.Links do
   `OnticWeb.Peer.PeerAuth` the keys, each on every use, so a change needs no
   restart.
 
-  The owner types one shared key on both machines. It is the operator key, and the
-  two agent keys come from it, so the same key on both sides makes all three
+  The owner types one shared key on both machines. It is the operator key, and an
+  agent key for each domain comes from it, so the same key on both sides makes them
   match. An agent key can't be turned back into the shared one.
+
+  A link holds agent keys only for the domains the machine may see. The shared key can
+  make the other one on that machine, so what keeps it out here is that this machine
+  has no such file to compare with.
   """
 
   alias Ontic.Fleet.{Manager, Peer}
@@ -17,6 +21,7 @@ defmodule Ontic.Fleet.Links do
   @name ~r/\A[a-z0-9]+(-[a-z0-9]+)*\z/
   @target ~r/\A[A-Za-z0-9_\[][^\s'"`$\\;&|<>()]*\z/
   @scopes [:operator, :agent_work, :agent_personal]
+  @agent_scopes %{"work" => :agent_work, "personal" => :agent_personal}
   @port 4849
 
   @typedoc "What the page's form holds. `:key` is blank to keep the one there is."
@@ -45,10 +50,13 @@ defmodule Ontic.Fleet.Links do
     link = %{link | name: String.trim(link.name), ssh_target: String.trim(link.ssh_target)}
 
     with :ok <- check(old, link),
+         added = added(old, link),
          :ok <- make_ssh_key(link),
          :ok <- write_entry(old, link),
          :ok <- move_keys(old, link.name),
-         :ok <- write_keys(link.name, String.trim(link.key)) do
+         :ok <- drop_keys(old || link.name, @scopes -- scopes(link.domains)),
+         :ok <- drop_keys(link.name, @scopes -- scopes(link.domains)),
+         :ok <- write_keys(link, String.trim(link.key), added) do
       Manager.check_now(link.name)
     else
       {:error, text} when is_binary(text) -> {:error, %{base: text}}
@@ -59,7 +67,7 @@ defmodule Ontic.Fleet.Links do
   @doc "Unlinks a machine: its entry and its keys go, and it can no longer call here."
   @spec remove(String.t()) :: :ok | {:error, String.t()}
   def remove(name) do
-    with :ok <- each_key(name, &HostFiles.remove/1),
+    with :ok <- each_key(name, @scopes, &HostFiles.remove/1),
          :ok <-
            HostFiles.update_json(Instances.peers_path(), [], fn entries ->
              {:ok, Enum.reject(entries, &named?(&1, name))}
@@ -78,7 +86,7 @@ defmodule Ontic.Fleet.Links do
            HostFiles.update_json(path, [], fn entries ->
              {:ok, Enum.reject(entries, &named?(&1, name)) ++ [entry]}
            end),
-         :ok <- each_key(name, &HostFiles.restore/1) do
+         :ok <- each_key(name, scopes(entry["allowed_domains"]), &HostFiles.restore/1) do
       Manager.check_now(name)
     else
       [] -> {:error, "Ontic no longer has a copy of this link. Link the machine again."}
@@ -215,14 +223,47 @@ defmodule Ontic.Fleet.Links do
     Enum.each(@scopes, &File.rename(Peer.key_path(old, &1), Peer.key_path(name, &1)))
   end
 
-  defp write_keys(_name, ""), do: :ok
+  defp scopes(domains),
+    do: [:operator | for(d <- List.wrap(domains), scope = @agent_scopes[d], do: scope)]
 
-  defp write_keys(name, key) do
-    Enum.reduce_while(@scopes, :ok, fn scope, :ok ->
-      case HostFiles.write(Peer.key_path(name, scope), scoped(key, scope)) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
+  # The domains this change ticks on a link that is there already.
+  defp added(old, link) do
+    with {:ok, entries} <- HostFiles.read_json(Instances.peers_path(), []),
+         %{"allowed_domains" => before} when is_list(before) <-
+           Enum.find(entries, &named?(&1, old || link.name)) do
+      link.domains -- before
+    else
+      _new_or_unread -> []
+    end
+  end
+
+  # Without a new shared key only a domain that was just ticked gets its key, made from
+  # the shared one that is here. One that is missing for another reason stays missing.
+  defp write_keys(link, "", added) do
+    with [_ | _] <- added, {:ok, key} <- File.read(Peer.key_path(link.name)) do
+      write_scoped(link.name, String.trim(key), scopes(added) -- [:operator])
+    else
+      _nothing_to_make -> :ok
+    end
+  end
+
+  defp write_keys(link, key, _added), do: write_scoped(link.name, key, scopes(link.domains))
+
+  defp write_scoped(name, key, scopes),
+    do: each_key(name, scopes, &HostFiles.write(&1, scoped(key, &2)))
+
+  # For good, the copy of an earlier one too.
+  defp drop_keys(name, scopes) do
+    each_key(name, scopes, fn path ->
+      Enum.find_value([path, HostFiles.backup(path)], :ok, fn file ->
+        case File.rm(file) do
+          {:error, reason} when reason != :enoent ->
+            {:error, "#{file} could not be removed (#{:file.format_error(reason)})."}
+
+          _gone ->
+            nil
+        end
+      end)
     end)
   end
 
@@ -231,9 +272,11 @@ defmodule Ontic.Fleet.Links do
   defp scoped(key, scope),
     do: :crypto.mac(:hmac, :sha256, key, "ontic #{scope}") |> Base.url_encode64(padding: false)
 
-  defp each_key(name, action) do
-    Enum.reduce_while(@scopes, :ok, fn scope, :ok ->
-      case action.(Peer.key_path(name, scope)) do
+  defp each_key(name, scopes, action) do
+    Enum.reduce_while(scopes, :ok, fn scope, :ok ->
+      path = Peer.key_path(name, scope)
+
+      case if(is_function(action, 2), do: action.(path, scope), else: action.(path)) do
         :ok -> {:cont, :ok}
         error -> {:halt, error}
       end

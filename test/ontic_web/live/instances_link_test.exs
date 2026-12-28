@@ -11,6 +11,7 @@ defmodule OnticWeb.InstancesLinkTest do
 
   alias Ontic.Instances
   alias Ontic.Fleet.{Links, Peer}
+  alias OnticWeb.Peer.PeerAuth
 
   setup :register_and_log_in_owner
 
@@ -27,6 +28,17 @@ defmodule OnticWeb.InstancesLinkTest do
   end
 
   defp entries, do: Instances.peers_path() |> File.read!() |> Jason.decode!()
+  defp random_key, do: Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
+
+  defp change_link(view, name, link) do
+    view |> element("#peer-instance-#{name}") |> render_click()
+    view |> element("#peer-sheet-link") |> render_click()
+    view |> form("#link-form", link: link) |> render_change()
+    said = view |> element("#link-keys") |> render()
+    view |> form("#link-form") |> render_submit()
+    said
+  end
+
   defp mode(path), do: Bitwise.band(File.stat!(path).mode, 0o777)
 
   @tag spec: "ontic.platform.peer_links"
@@ -212,6 +224,140 @@ defmodule OnticWeb.InstancesLinkTest do
     view |> form("#link-form", link: %{spillover_here: "false"}) |> render_change()
     view |> form("#link-form") |> render_submit()
     assert [%{"may_start_here" => true, "spillover_here" => false}] = entries()
+  end
+
+  @tag spec: "ontic.platform.peer_links"
+  test "a link for one domain gets that domain's agent key only", %{conn: conn, name: name} do
+    scopes = [:operator, :agent_work, :agent_personal]
+    has = fn name -> for s <- scopes, File.exists?(Peer.key_path(name, s)), do: s end
+    copies = fn name -> for s <- scopes, File.exists?(Peer.key_path(name, s) <> ".bak"), do: s end
+    line = fn view -> view |> element("#link-keys") |> render() end
+
+    view = open(conn)
+    view |> element("#link-machine") |> render_click()
+    assert line.(view) =~ "Save makes three keys here"
+
+    link = %{name: name, enabled: "false", domains: ["work"]}
+    view |> form("#link-form", link: link) |> render_change()
+    assert line.(view) =~ "Save makes two keys here: the shared one, and one for agents in Work."
+    view |> form("#link-form", link: %{key_token: random_key()}) |> render_submit()
+    assert has.(name) == [:operator, :agent_work]
+    work = File.read!(Peer.key_path(name, :agent_work))
+    if has_element?(view, "#link-close"), do: view |> element("#link-close") |> render_click()
+
+    # A tick makes the key from the shared one that is here.
+    said = change_link(view, name, %{domains: ["work", "personal"]})
+
+    assert said =~
+             "Save makes an agent key for Personal here. Tick it in the Ontic on #{name} too"
+
+    assert has.(name) == scopes
+    personal = File.read!(Peer.key_path(name, :agent_personal))
+    assert File.read!(Peer.key_path(name, :agent_work)) == work
+
+    # A new shared key keeps copies of the old ones.
+    view |> element("#peer-instance-#{name}") |> render_click()
+    view |> element("#peer-sheet-link") |> render_click()
+    view |> form("#link-form", link: %{key_token: random_key()}) |> render_submit()
+    assert File.read!(Peer.key_path(name, :agent_personal)) != personal
+    assert :agent_personal in copies.(name)
+
+    # Unticked, it goes for good, also when the link gets another name at once.
+    renamed = name <> "-b"
+    said = change_link(view, name, %{name: renamed, domains: ["work"]})
+    assert said =~ "Save takes the agent key for Personal away on this machine. Untick it"
+    assert has.(renamed) == [:operator, :agent_work]
+    assert has.(name) == []
+    refute :agent_personal in copies.(name) or :agent_personal in copies.(renamed)
+    assert [%{"allowed_domains" => ["work"]}] = entries()
+
+    # Undo of an unlink brings back what the link had, and no more.
+    :ok = Links.remove(renamed)
+    File.write!(Peer.key_path(renamed, :agent_personal) <> ".bak", random_key())
+    :ok = Links.restore(renamed)
+    assert has.(renamed) == [:operator, :agent_work]
+  end
+
+  # Two links in one config folder stand for the two machines, each with the same shared key.
+  @tag spec: "ontic.platform.peer_links"
+  test "a link taken to work only and back works again on both sides with the same shared key",
+       %{conn: conn, name: name} do
+    {left, right} = {name <> "-left", name <> "-right"}
+    typed = random_key()
+    both = ["work", "personal"]
+
+    for side <- [left, right] do
+      view = open(conn)
+      view |> element("#link-machine") |> render_click()
+      link = %{name: side, enabled: "false", domains: both}
+      view |> form("#link-form", link: link) |> render_change()
+      view |> form("#link-form", link: %{key_token: typed}) |> render_submit()
+    end
+
+    # What a side that holds these keys gets from the other one.
+    keys = fn side -> Map.new([:agent_work, :agent_personal], &{&1, read_key(side, &1)}) end
+    before = keys.(left)
+    assert before == keys.(right)
+
+    answers = fn ->
+      for {from, to} <- [{left, right}, {right, left}], scope <- [:agent_work, :agent_personal] do
+        conn =
+          build_conn()
+          |> put_req_header("x-ontic-peer", to)
+          |> put_req_header("authorization", "Bearer #{read_key(from, scope) || before[scope]}")
+          |> PeerAuth.call([:agent_work, :agent_personal])
+
+        conn.assigns[:peer_scope] || conn.status
+      end
+    end
+
+    assert answers.() == [:agent_work, :agent_personal, :agent_work, :agent_personal]
+
+    view = open(conn)
+    for side <- [left, right], do: change_link(view, side, %{domains: ["work"]})
+    assert answers.() == [:agent_work, 401, :agent_work, 401]
+
+    # One side back is not enough, and the sheet says so.
+    assert change_link(view, left, %{domains: both}) =~ "Tick it in the Ontic on #{left} too"
+    assert answers.() == [:agent_work, 401, :agent_work, :agent_personal]
+
+    change_link(view, right, %{domains: both})
+    assert answers.() == [:agent_work, :agent_personal, :agent_work, :agent_personal]
+    assert keys.(left) == before and keys.(right) == before
+  end
+
+  defp read_key(name, scope) do
+    case File.read(Peer.key_path(name, scope)) do
+      {:ok, key} -> key
+      {:error, :enoent} -> nil
+    end
+  end
+
+  @tag spec: "ontic.platform.peer_links"
+  test "an agent key that is missing for another reason stays missing", %{name: name} do
+    File.mkdir_p!(Path.dirname(Peer.key_path(name)))
+    File.write!(Peer.key_path(name), random_key())
+    entry = %{name: name, enabled: false, allowed_domains: ["work", "personal"]}
+    File.write!(Instances.peers_path(), Jason.encode!([entry]))
+
+    link = %{
+      name: name,
+      enabled: false,
+      may_call_here: true,
+      may_write_here: true,
+      may_ask_here: true,
+      may_start_here: true,
+      spillover_here: false,
+      ssh_target: "",
+      remote_port: "4849",
+      ssh_key_path: "",
+      domains: ["work", "personal"],
+      key: ""
+    }
+
+    assert Links.save(name, link) == :ok
+    refute File.exists?(Peer.key_path(name, :agent_work))
+    refute File.exists?(Peer.key_path(name, :agent_personal))
   end
 
   @tag spec: "ontic.platform.host_files"
