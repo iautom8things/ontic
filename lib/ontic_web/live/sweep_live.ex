@@ -287,7 +287,9 @@ defmodule OnticWeb.SweepLive do
   defp tokens(n), do: "About #{SessionComponents.token_count(n)}"
 
   defp known(%{known_cases: 0}), do: ""
-  defp known(%{known_cases: n}), do: " The first time takes #{n} runs more, for two known cases."
+
+  defp known(%{known_cases: n}),
+    do: " #{n} of these runs are for two known cases, which run only the first time."
 
   defp rough(%{rough: true}), do: " Time and tokens come from other tasks."
   defp rough(_estimate), do: ""
