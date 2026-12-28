@@ -47,7 +47,8 @@ defmodule Ontic.Runtime.Profiles.Registry do
   # write it.
   defp expand(dir) do
     variables = ~r/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/
-    env = System.get_env()
+    # The folders Ontic keeps from its commands (ChildEnv.forget_own_places/0).
+    env = Map.merge(Ontic.Env.get(:own_folders, %{}), System.get_env())
 
     missing =
       Regex.scan(variables, dir)

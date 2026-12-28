@@ -40,6 +40,7 @@ defmodule Ontic.Ops.BackupJobTest do
     #!/bin/sh
     printf 'argv: %s\\n' "$*" >> #{log}
     [ -z "$PGPASSWORD" ] || echo "PGPASSWORD set" >> #{log}
+    echo "server user: $PGREQUIREPEER, wait: $PGCONNECT_TIMEOUT" >> #{log}
     if [ -n "$PGPASSFILE" ]; then
       echo "PGPASSFILE set" >> #{log}
       case "$PGPASSFILE" in
@@ -75,7 +76,10 @@ defmodule Ontic.Ops.BackupJobTest do
       pg_dump: pg_dump,
       dir: backups,
       runtime_dir: Path.join(dir, "runtime"),
-      password_file: password_file
+      password_file: password_file,
+      port: 6543,
+      require_peer: "robin",
+      connect_timeout: "5"
     )
 
     supervisor = start_supervised!(Task.Supervisor)
@@ -106,8 +110,9 @@ defmodule Ontic.Ops.BackupJobTest do
     calls = File.read!(log)
 
     assert calls =~
-             "argv: -Fc --no-password -f #{backups}/nightly-2026-12-15.dump.partial -U ontic_owner -h localhost -d ontic_prod"
+             "argv: -Fc --no-password -f #{backups}/nightly-2026-12-15.dump.partial -U ontic_owner -h localhost -p 6543 -d ontic_prod"
 
+    assert calls =~ "server user: robin, wait: 5"
     assert calls =~ "PGPASSFILE set"
     assert calls =~ "password escaped"
     refute calls =~ "PGPASSWORD set"

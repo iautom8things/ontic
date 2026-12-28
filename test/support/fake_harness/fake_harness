@@ -31,6 +31,7 @@ sets one, else replies "ok", and ends:
   !replay PATH       prints each line of a JSONL fixture; a {"sleep": MS} line
                      waits MS ms instead, so a fixture can stream at a pace
 
+  !command_env       runs a shell command and logs the names of its variables
   !write PATH TEXT   writes TEXT to a file in the working folder
   !told TEXT !DIRECTIVE     runs the directive when the instructions hold TEXT
   !untold TEXT !DIRECTIVE   runs it when they do not
@@ -97,7 +98,7 @@ class Fake:
         log({"start": {
             "argv": self.argv, "cwd": os.getcwd(), "pid": os.getpid(), "resume": resume,
             "env": {k: os.environ[k] for k in NAMES if k in os.environ}, "mcp_mode": mcp_mode,
-            "pgid": os.getpgid(0),
+            "pgid": os.getpgid(0), "names": sorted(os.environ),
         }})
         out({"event": "session_started", "harness_session_id": hsid, "model": "fake",
              "version": "fake-1.4.0"})
@@ -164,6 +165,10 @@ class Fake:
     def d_done(self, arg):
         if self.running:
             self.end("end_turn")
+
+    def d_command_env(self, arg):
+        lines = subprocess.run(["/bin/sh", "-c", "env"], capture_output=True, text=True).stdout
+        log({"command_env": {"names": sorted(l.partition("=")[0] for l in lines.splitlines())}})
 
     def d_write(self, arg):
         path, _, text = arg.partition(" ")
