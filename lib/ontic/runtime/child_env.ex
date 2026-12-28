@@ -90,7 +90,9 @@ defmodule Ontic.Runtime.ChildEnv do
     [:clear | entries ++ inherited]
   end
 
-  # What bin/ontic sets for the Ontic it starts, with the default of each folder.
+  # What bin/ontic sets for the Ontic it starts, whatever the owner had, and the folders
+  # with their defaults.
+  @own_names ~w(ONTIC_LOCAL_DATABASE ONTIC_STARTER_ROOT ONTIC_UPDATE_KEY BROWSER_PORT AGENT_PORT)
   @own_folders %{
     "XDG_CONFIG_HOME" => ".config",
     "XDG_STATE_HOME" => ".local/state",
@@ -98,7 +100,7 @@ defmodule Ontic.Runtime.ChildEnv do
   }
 
   @doc """
-  The variables in `os_env` that say where Ontic's own database and folders are
+  The variables in `os_env` that say where Ontic's own database, folders and ports are
   (ontic.runtime.session.req.own_places). A program that reads them, such as psql or
   another Ontic, would work on the real ones.
 
@@ -113,7 +115,7 @@ defmodule Ontic.Runtime.ChildEnv do
   def own_places(%{"ONTIC_LOCAL_DATABASE" => database, "HOME" => home} = os_env, linux?)
       when database != "" do
     Map.filter(os_env, fn
-      {"ONTIC_LOCAL_DATABASE", _} -> true
+      {name, _} when name in @own_names -> true
       {"PG" <> _, _} -> true
       {name, value} -> linux? and own_folder?(name, value, home)
     end)

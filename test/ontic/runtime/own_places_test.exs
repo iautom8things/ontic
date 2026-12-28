@@ -11,7 +11,8 @@ defmodule Ontic.Runtime.OwnPlacesTest do
   alias Ontic.Runtime.ChildEnv
 
   @folders ~w(XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME)
-  @database ~w(PGHOST PGPORT PGREQUIREPEER PGCONNECT_TIMEOUT ONTIC_LOCAL_DATABASE)
+  @database ~w(PGHOST PGPORT PGREQUIREPEER PGCONNECT_TIMEOUT ONTIC_LOCAL_DATABASE
+               ONTIC_STARTER_ROOT ONTIC_UPDATE_KEY BROWSER_PORT AGENT_PORT)
 
   setup do
     # The clean-up takes every PG*, also the ones this run connects with.
@@ -48,6 +49,10 @@ defmodule Ontic.Runtime.OwnPlacesTest do
       "HOME" => home,
       "PHX_SERVER" => "1",
       "ONTIC_LOCAL_DATABASE" => "ontic_local",
+      "ONTIC_STARTER_ROOT" => Path.join(home, ".local/state/ontic/local"),
+      "ONTIC_UPDATE_KEY" => "/opt/ontic/share/update.pem",
+      "BROWSER_PORT" => "5848",
+      "AGENT_PORT" => "5849",
       "XDG_CONFIG_HOME" => Path.join(home, ".config"),
       "XDG_STATE_HOME" => Path.join(home, ".local/state"),
       "XDG_DATA_HOME" => Path.join(home, ".local/share"),
@@ -92,6 +97,12 @@ defmodule Ontic.Runtime.OwnPlacesTest do
 
     config = boot(own_home)
     assert config[:own_folders]["XDG_CONFIG_HOME"] == Path.join(home, ".config")
+    # The server still knows its ports and where its updates come from.
+    assert config[OnticWeb.Endpoint][:http][:port] == 5848
+    assert config[OnticWeb.AgentEndpoint][:http][:port] == 5849
+    put_env(Ontic.Updates.Starter, config[Ontic.Updates.Starter])
+    assert Ontic.Updates.Starter.root() == Path.join(home, ".local/state/ontic/local")
+    assert config[Ontic.Updates.Starter][:key] == "/opt/ontic/share/update.pem"
     # The nightly backup reaches the database the server itself uses.
     backup = config[Ontic.Jobs.Backup]
 

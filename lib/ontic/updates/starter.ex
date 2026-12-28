@@ -2,9 +2,12 @@ defmodule Ontic.Updates.Starter do
   @moduledoc "Check the signed bundle and pass its digest to the running starter supervisor."
   alias Ontic.Ops.Cmd
 
-  def root, do: System.get_env("ONTIC_STARTER_ROOT")
+  @doc "The folder bin/ontic keeps this install in, or nil when it did not start this Ontic."
+  def root, do: config()[:root]
 
-  def check, do: check(root(), System.get_env("RELEASE_ROOT"), System.get_env("ONTIC_UPDATE_KEY"))
+  def check, do: check(root(), System.get_env("RELEASE_ROOT"), config()[:key])
+
+  defp config, do: Ontic.Env.get(__MODULE__, [])
 
   @doc false
   def check(root, release, key) do
