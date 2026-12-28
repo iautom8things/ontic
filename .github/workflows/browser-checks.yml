@@ -48,3 +48,49 @@ jobs:
           name: night
           path: ${{ runner.temp }}/night
           retention-days: 7
+
+  # Each page by itself, on the desk and the phone, with test data in Postgres.
+  pages:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@fc68ffb90438ef2936bbb3251622353b3dcb2f93 # v1.24.0
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+      - run: mix deps.get --check-locked
+      - name: Install Playwright and its Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/node" --no-save playwright@1.66.1
+          "$RUNNER_TEMP/node/node_modules/.bin/playwright" install --with-deps chromium
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the checks
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          ONTIC_LANE: pages
+          NODE_PATH: ${{ runner.temp }}/node/node_modules
+          ONTIC_PROOF_DIR: ${{ runner.temp }}/pages
+        run: scripts/phone_check.sh --probes
+      - name: Keep the pictures and logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pages
+          path: ${{ runner.temp }}/pages
+          retention-days: 7
