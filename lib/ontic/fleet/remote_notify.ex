@@ -46,6 +46,8 @@ defmodule Ontic.Fleet.RemoteNotify do
   # A worker in one of these can still get another round.
   @round_ends ~w(idle ended)
   @messaged "messaged"
+  # It has a question or a decision open on Home.
+  @asks "waiting"
   @unreachable "unreachable"
 
   @doc false
@@ -390,12 +392,15 @@ defmodule Ontic.Fleet.RemoteNotify do
     {stops, watches} = Enum.split_with(watches, & &1.stop_asked_at)
     send_stops(peer, stops)
 
+    asking =
+      for %{"session_id" => id} <- List.wrap(snapshot["waiting"]), id, into: MapSet.new(), do: id
+
     # The list can be filtered or shortened, so a missing worker proves nothing.
     # It does prove that the machine is back, so its next outage is told again.
     for watch <- watches, not in_flight?(watch) do
       case listed(watch, snapshot) do
         nil -> if watch.last_state == @unreachable, do: keep_state(watch, back_to(watch))
-        worker -> watch |> found(worker["ref"]) |> check_watch(worker)
+        worker -> watch |> found(worker["ref"]) |> check_watch(asks_now(worker, asking))
       end
     end
 
@@ -934,14 +939,35 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   ## One look at a worker
 
+  # A worker that ended its turn with a question open reads as running there.
+  defp asks_now(%{"state" => "running", "session_id" => id} = worker, asking),
+    do: if(id in asking, do: %{worker | "state" => @asks}, else: worker)
+
+  defp asks_now(worker, _asking), do: worker
+
   defp check_watch(%__MODULE__{} = watch, %{} = worker) do
     state = normalize_state(worker["state"], worker["stage"])
 
     cond do
-      state in @terminal_states -> over(watch, state, worker)
-      watch.status == :notified -> reopen(watch, state)
-      true -> keep_state(watch, state)
+      state in @terminal_states ->
+        over(watch, state, worker)
+
+      watch.status == :notified ->
+        if reopen(watch, state) == 1 and state == @asks, do: asks(watch, worker)
+
+      true ->
+        keep_state(watch, state)
+
+        if state == @asks and watch.last_state != @asks and watch.status == :active,
+          do: asks(watch, worker)
     end
+  end
+
+  # Only the owner can answer, and until then the round does not end. Once for each turn.
+  defp asks(watch, worker) do
+    id = message_id(watch) <> ":asks:" <> (mark(worker) || "")
+    text = notice_text(watch, @asks, worker)
+    Notify.deliver_or_enqueue(watch.starter_session_id, text, "workers.notify", id)
   end
 
   # The worker's round, or the worker itself, is over in `state`.
@@ -1147,6 +1173,13 @@ defmodule Ontic.Fleet.RemoteNotify do
   defp notice_text(watch, @unreachable, _worker),
     do:
       "#{watch.peer} has not answered for hours, so Ontic cannot see the remote worker #{watch.ticket_ref} there. You hear how it ends once #{watch.peer} is back."
+
+  defp notice_text(watch, @asks, _worker) do
+    owner = Ontic.Identity.display_name()
+
+    "Remote worker #{watch.ticket_ref} on #{watch.peer} waits for #{owner}: it asked something that only #{owner} can answer. " <>
+      "You hear how it ends. " <> check(watch)
+  end
 
   defp notice_text(watch, state, worker) do
     detail =

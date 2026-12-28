@@ -344,4 +344,22 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
     assert call(:post, "/peer/v1/outbox/ack", "work-key", %{"results" => []})
            |> json_response(403)
   end
+
+  @tag spec: "ontic.runtime.session.req.news_after_recovery"
+  test "a message that comes while Recovery works is asked for again", %{s: s} do
+    Ontic.TestEnv.put(Ontic.Runtime.Recovery, running: true)
+    message = message(%{})
+    answer = call(:post, "/peer/v1/agent/messages/deliver", "work-key", message)
+    assert %{"error" => _still_starting} = json_response(answer, 503)
+    assert call(:get, "/peer/v1/agent/workers/status", "work-key") |> json_response(200)
+
+    Ontic.TestEnv.put(Ontic.Runtime.Recovery, running: false)
+    pm = ToolsHelpers.session!(s.pm, status: :running)
+    message = %{message | "to" => pm.id}
+
+    assert call(:post, "/peer/v1/agent/messages/deliver", "work-key", message)
+           |> json_response(200)
+
+    assert [_row] = inbox(pm.id)
+  end
 end

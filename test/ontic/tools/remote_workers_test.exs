@@ -203,6 +203,35 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert text =~ "Remote worker work-9 on annex is now crashed."
   end
 
+  @tag spec: "ontic.workers.next_round"
+  test "a worker there that asks the owner something is told once for its turn", %{
+    seeded: s,
+    log: log
+  } do
+    {ctx, said} = starter!(s, log)
+    {:ok, watch} = RemoteNotify.register("annex", "work-9", ctx.session, "running")
+    worker = %{"ref" => "work-9", "session_id" => Ecto.UUID.generate(), "turn" => 1}
+
+    snapshot = fn state ->
+      worker = Map.put(worker, "state", state)
+      RemoteNotify.on_snapshot("annex", %{"workers" => [worker]})
+    end
+
+    # Its turn is over and the question is a card there.
+    card = %{"kind" => "decision_ask", "session_id" => worker["session_id"]}
+    open = %{"workers" => [Map.put(worker, "state", "running")], "waiting" => [card]}
+    RemoteNotify.on_snapshot("annex", open)
+    for state <- ~w(waiting running waiting), do: snapshot.(state)
+    assert eventually(fn -> length(said.()) == 1 end)
+    assert [text] = said.()
+    assert text =~ "Remote worker work-9 on annex waits for #{Ontic.Identity.display_name()}"
+    assert %{status: :active, last_state: "waiting"} = Repo.reload!(watch)
+
+    snapshot.("idle")
+    assert eventually(fn -> length(said.()) == 2 end)
+    assert List.last(said.()) =~ "work-9 on annex is now idle."
+  end
+
   # annex on this release, with the workers its snapshot lists.
   defp annex!(workers \\ []) do
     peers!(["work", "personal"])
