@@ -641,7 +641,7 @@ defmodule OnticWeb.ThreadComponents do
           id="artifacts-trigger"
           more={true}
           look={:button}
-          class="w-full justify-start"
+          class="w-full justify-start gap-2"
         />
         <.button
           :if={may_lead?(@thread)}
@@ -978,7 +978,7 @@ defmodule OnticWeb.ThreadComponents do
     <.menu id={@id} label="Snooze until">
       <:trigger
         label={if(@words, do: @words <> ". Snooze until another time", else: "Snooze until")}
-        class="flex min-h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md px-3.5 text-meta font-semibold text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-hover max-desk:min-h-(--o-hit)"
+        class="flex min-h-(--o-control) w-full min-w-0 items-center gap-2 rounded-md border border-transparent px-3.5 text-meta font-semibold text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink aria-expanded:bg-hover max-desk:min-h-(--o-hit)"
       >
         <.icon name="hero-bell-snooze-mini" class="size-4 shrink-0" />
         <span class="min-w-0 truncate">{@words || "Snooze until"}</span>
