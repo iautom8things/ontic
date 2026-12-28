@@ -46,7 +46,14 @@ defmodule Ontic.Harness.ModelsCatalogTest do
     # Haiku 4.5 takes no effort level; Opus 4.6 takes no xhigh.
     assert %{efforts: []} = Enum.find(entries, &(&1.id == "claude-haiku-4-5-20251001"))
     assert %{efforts: ~w(low medium high max)} = Enum.find(entries, &(&1.id == "claude-opus-4-6"))
-    assert Enum.all?(entries, &(&1.tiers == []))
+
+    # A model that can run fast offers the one tier, and it is no model's default.
+    for entry <- entries do
+      assert entry.tiers == if(entry.fast?, do: [%{id: "fast", name: "Fast"}], else: [])
+      assert entry.default_tier == nil
+    end
+
+    refute Enum.find(entries, &(&1.id == "claude-haiku-4-5-20251001")).fast?
   end
 
   @tag spec: "ontic.harness.codex.req.models_catalog"

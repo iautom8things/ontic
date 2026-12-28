@@ -7,13 +7,15 @@ defmodule OnticWeb.ModelsComposerTest do
 
   @moduletag :web_threads
 
+  import Ecto.Query, only: [from: 2, limit: 2]
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 2]
 
-  alias Ontic.{FakeHarness, HostCatalog, Projects, Threads}
+  alias Ontic.{FakeHarness, HostCatalog, Projects, Repo, Runtime, Threads}
   alias Ontic.Harness.{Claude, Codex}
   alias Ontic.Harness.Models.Catalog
   alias Ontic.HostCatalog.Accounts
+  alias Ontic.Sessions.Session
   alias Ontic.Threads.Move
   alias OnticWeb.ObjectComponents
 
@@ -23,9 +25,9 @@ defmodule OnticWeb.ModelsComposerTest do
     owner = self()
     Ontic.ToolsHelpers.clean_secrets(%{})
     Ontic.ToolsHelpers.seed!()
-    FakeHarness.setup()
+    fake = FakeHarness.setup()
     on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
-    :ok
+    %{log: fake.log}
   end
 
   defp page(conn, path) do
@@ -184,6 +186,7 @@ defmodule OnticWeb.ModelsComposerTest do
     assert has_element?(view, "#composer #composer-fast[type=button]")
     assert has_element?(view, "#composer-fast .hero-bolt-micro")
     refute has_element?(view, "#composer-effort-picker .hero-bolt-micro")
+    refute has_element?(view, "#composer-fast[title], #composer-fast-cost")
     assert has_element?(view, "#composer-effort-picker-button svg[data-effort-glyph]")
 
     view |> element("#composer-fast") |> render_click()
@@ -195,6 +198,88 @@ defmodule OnticWeb.ModelsComposerTest do
     assert %{profile: "personal", service_tier: nil} = Threads.get(thread.id)
     assert has_element?(view, "#composer[data-placeholder='Message Codex']")
     refute has_element?(view, "#composer-fast")
+  end
+
+  @tag spec: ["ontic.web.threads.req.fast_tier", "ontic.harness.claude.req.fast_mode"]
+  test "Fast on Claude is off until the owner turns it on, for that thread alone", %{
+    conn: conn,
+    log: log
+  } do
+    claude_catalog!()
+
+    {:ok, thread} =
+      Threads.create_standalone(%{harness: :claude, profile: "work", model: "opus"}, by: :owner)
+
+    view = page(conn, "/chat/" <> thread.id)
+    cost = "Claude bills Fast as extra usage, not from your plan"
+    assert has_element?(view, "#composer-fast[aria-pressed=false][title='#{cost}']", "Fast")
+    assert has_element?(view, "#composer-fast-cost.hidden", cost)
+    first = say!(view, thread, "One.")
+    assert %{service_tier: nil} = first
+    refute fast?(log)
+
+    view |> element("#composer-fast") |> render_click()
+    assert %{service_tier: "fast"} = Threads.get(thread.id)
+    assert has_element?(view, "#composer-fast[aria-pressed=true]:not([title])")
+    second = say!(view, thread, "Two.")
+    assert second.id != first.id
+    assert second.service_tier == "fast"
+    assert fast?(log)
+    # The conversation goes on.
+    assert List.last(FakeHarness.starts(log))["resume"] == first.harness_session_id
+
+    # What the fast thread starts runs at the default.
+    for {kind, more} <- [
+          helper: [],
+          worker: [ticket_ref: "fast-1", worktree: Ontic.TestTmp.dir!("fast")]
+        ] do
+      started = length(FakeHarness.starts(log))
+
+      {:ok, id} =
+        Runtime.start_session(thread.agent_id, [kind: kind, parent_session_id: second.id] ++ more)
+
+      assert %{service_tier: nil} = Repo.get!(Session, id)
+      assert eventually(fn -> length(FakeHarness.starts(log)) > started end, 5_000)
+      refute fast?(log)
+    end
+
+    {:ok, other} =
+      Threads.create_standalone(%{harness: :claude, profile: "work", model: "opus"}, by: :owner)
+
+    assert other.service_tier == nil
+
+    view |> element("#composer-fast") |> render_click()
+    assert %{service_tier: nil} = say!(view, thread, "Three.")
+    refute fast?(log)
+  end
+
+  # Sends `text`, waits for the answer, and returns the session that gave it.
+  defp say!(view, thread, text) do
+    view
+    |> element("#composer")
+    |> render_hook("send", %{"text" => text, "message_id" => Ecto.UUID.generate()})
+
+    newest = from s in Session, where: s.thread_id == ^thread.id, order_by: [desc: s.started_at]
+
+    assert eventually(
+             fn ->
+               match?(%{status: :idle, last_seq: n} when n > 0, Repo.one(limit(newest, 1))) and
+                 :sys.get_state(view.pid).socket.assigns.status not in [:running, :waiting]
+             end,
+             5_000
+           )
+
+    Repo.one!(limit(newest, 1))
+  end
+
+  # Whether the last session started with Claude's fast mode on.
+  defp fast?(log) do
+    argv = List.last(FakeHarness.starts(log))["argv"]
+
+    ["--settings", settings | _] =
+      Enum.drop_while(argv, &(&1 != "--settings")) ++ ["--settings", "{}"]
+
+    Jason.decode!(settings)["fastMode"] == true
   end
 
   @tag spec: "ontic.web.threads.req.move_card"

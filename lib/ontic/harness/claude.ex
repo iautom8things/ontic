@@ -485,20 +485,22 @@ defmodule Ontic.Harness.Claude do
   (ontic.harness.claude.req.models_catalog): the `default` alias dropped,
   each model's `value` as its id, `displayName` as its label, its
   `supportedEffortLevels` (none when it takes no effort), `supportsFastMode`
-  as `fast?`, and `overflow` as an older version. Claude's fast mode needs
-  the `fastMode` settings key (test/fixtures/claude/probe_fast_optin.jsonl),
-  which Ontic does not send yet, so no Claude model offers a tier.
+  as `fast?` and as the one tier "Fast", and `overflow` as an older version.
+  `Ontic.Runtime.Launch` turns the tier into the `fastMode` settings key
+  Claude's fast mode needs (test/fixtures/claude/probe_fast_optin.jsonl).
   """
   @spec model_entries(list() | nil) :: [Ontic.Harness.Models.entry()]
   def model_entries(models) when is_list(models) do
     for %{"value" => id} = model <- models,
         is_binary(id) and id != "default" do
+      fast? = model["supportsFastMode"] == true
+
       Ontic.Harness.Models.Catalog.entry(%{
         id: id,
         label: model["displayName"],
         efforts: List.wrap(model["supportedEffortLevels"]),
-        fast?: model["supportsFastMode"] == true,
-        tiers: [],
+        fast?: fast?,
+        tiers: if(fast?, do: [%{id: "fast", name: "Fast"}], else: []),
         older?: model["overflow"] == true
       })
     end

@@ -35,7 +35,8 @@ defmodule Ontic.Runtime do
   # the idle reap, the ends that leave a handoff, and a switch that kept the
   # harness and profile (a model or effort pick). After restarted, ended_by_owner,
   # finished or error the next session starts fresh; route/5 resumes after
-  # harness_switched only on the same harness, profile, agent and tier.
+  # harness_switched only on the same harness, profile and agent, and on Codex
+  # the same tier.
   @resume_after ~w(idle crashed hung host_restarted quota login_expired harness_switched)a
 
   @updating "Ontic is restarting for an update. Try again shortly."
@@ -1337,7 +1338,8 @@ defmodule Ontic.Runtime do
       |> Ontic.Helpers.effort()
       |> then(&Models.keep_effort(harness, &1))
 
-    # Only Codex takes a service tier, and only a thread picks one.
+    # Only Codex and Claude take a service tier, and only a thread picks one. A
+    # helper, a worker and a side chat get no thread here, so none inherits it.
     tier = launch_tier(harness, thread)
 
     project = Keyword.get_lazy(opts, :project, fn -> project(agent, kind, thread, opts) end)
@@ -1405,6 +1407,7 @@ defmodule Ontic.Runtime do
   end
 
   defp launch_tier(:codex, %Thread{service_tier: tier}), do: tier
+  defp launch_tier(:claude, %Thread{harness: :claude, service_tier: tier}), do: tier
   defp launch_tier(_harness, _thread), do: nil
 
   defp pick(nil, field, version), do: Map.fetch!(version, field)
@@ -1918,14 +1921,16 @@ defmodule Ontic.Runtime do
     # into a worktree starts fresh there, with the handoff. A thread handed
     # to another agent (a move into a project with a PM) starts fresh with
     # that agent's instructions, and a changed service tier starts fresh,
-    # since a resumed Codex thread keeps the tier it ran on.
+    # since a resumed Codex thread keeps the tier it ran on. Claude takes the
+    # tier with each launch, so an ended conversation goes on at the new one.
     same? =
       opts[:fresh] != true and same_scope? and previous != nil and
         previous.harness == version.harness and
         previous.profile == version.profile and
         (carried? or
            (same_cwd?(previous, thread) and same_speaker?(previous, agent, kind))) and
-        previous.service_tier == opts[:service_tier]
+        (previous.service_tier == opts[:service_tier] or
+           (version.harness == :claude and previous.status == :ended))
 
     cond do
       same? and opts[:require_same_row] == true and Ontic.Workers.Commitment.reserved?(previous) and
