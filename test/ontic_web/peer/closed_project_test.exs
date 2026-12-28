@@ -23,16 +23,9 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
   # They keep the connection open. What they send first is what the pages below answer.
   @streams ["/peer/v1/events", "/peer/v1/operator/threads/:slug/stream"]
 
-  # They tell a machine that names a project or a repository that the name is taken here, in
-  # words that say no more. One slug stands for one project, so a set-up cannot take it.
-  @confirm [
-    "/peer/v1/operator/projects",
-    "/peer/v1/operator/projects/lead",
-    "/peer/v1/operator/backfill/sessions",
-    "/peer/v1/operator/backfill/sessions/fetch",
-    # Its own ticket.
-    "/peer/v1/agent/threads"
-  ]
+  # It tells a machine that names a project that the name is taken here, in words that say no
+  # more. One slug stands for one project, so a set-up cannot take it.
+  @confirm ["/peer/v1/operator/projects"]
 
   # The state of the machine itself, which moves by the second.
   @moving ~w(at host_load capacity updates checked_at)

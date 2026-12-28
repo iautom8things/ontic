@@ -30,7 +30,8 @@ defmodule OnticWeb.Peer.BackfillController do
       The snapshot advertises this as `backfill_tail`.
 
   Both refuse with 403 a domain the calling machine's peers.json entry
-  does not allow (`peer_domains`).
+  does not allow (`peer_domains`). A machine with one domain hears of a
+  repository of the other one that it is not on this host.
   """
   use OnticWeb, :controller
 
@@ -44,16 +45,26 @@ defmodule OnticWeb.Peer.BackfillController do
   def sessions(conn, params) do
     with {:ok, domain} <- domain(conn, params),
          {:ok, harnesses} <- harnesses(conn, params) do
-      case SessionDiscovery.discover(
-             %{repo_key: params["repo_key"], workdir: nil, domain: domain},
-             harnesses: harnesses
-           ) do
+      case discover(conn, params["repo_key"], domain, harnesses) do
         {:ok, result} ->
           json(conn, result |> shown(Scope.one(conn)) |> SessionDiscovery.to_json())
 
         {:error, :busy} ->
           refuse(conn, 429, "Another scan is running on this machine. Try again in a moment.")
       end
+    end
+  end
+
+  # A link with one domain hears of a repository of the other one what it hears of none.
+  defp discover(conn, key, domain, harnesses) do
+    params = %{repo_key: key, workdir: nil, domain: domain}
+
+    if Scope.repository?(conn, key) do
+      with {:ok, %{status: :domain_mismatch}} = other <-
+             SessionDiscovery.discover(params, harnesses: harnesses),
+           do: if(Scope.one(conn), do: {:ok, SessionDiscovery.absent(key)}, else: other)
+    else
+      {:ok, SessionDiscovery.absent(key)}
     end
   end
 
@@ -186,7 +197,8 @@ defmodule OnticWeb.Peer.BackfillController do
   end
 
   defp locate(conn, params, domain, harness) do
-    with {:ok, found} <-
+    with true <- Scope.repository?(conn, params["repo_key"]),
+         {:ok, found} <-
            SessionDiscovery.locate(%{repo_key: params["repo_key"], domain: domain}, %{
              harness: harness,
              profile: params["profile"],

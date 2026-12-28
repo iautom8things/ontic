@@ -175,6 +175,7 @@ defmodule OnticWeb.Peer.ReadController do
       own =
         rows
         |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
+        |> unnamed_askers(rows, one)
         |> Enum.filter(keep)
         |> Enum.map(&ScribeNote.withhold(&1, key_focus))
 
@@ -188,6 +189,7 @@ defmodule OnticWeb.Peer.ReadController do
     HostCatalog.ensure_fresh()
     host = HostCatalog.snapshot()
     domains = Ontic.Domains.snapshot(nil)
+    may_update? = Scope.updates?(one)
 
     profiles =
       Map.new(host.profiles, fn {harness, names} ->
@@ -200,7 +202,7 @@ defmodule OnticWeb.Peer.ReadController do
          )}
       end)
 
-    agents = calm(attention.agents, unseen)
+    agents = attention.agents |> calm(unseen) |> unnamed(one)
     shared = if one, do: agent_domains(agents, lookup, by_ref)
     theirs = opened_agents(opened, agents, by_ref)
     agents = agents_json(agents, lookup, by_ref, key_focus, shared, theirs, now)
@@ -243,7 +245,7 @@ defmodule OnticWeb.Peer.ReadController do
       "logins" => Ontic.Logins.to_json(domains, &login_visible?(&1, key_focus)),
       "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
       "follower" => follower(),
-      "updates" => Ontic.Updates.Machine.status(),
+      "updates" => updates(one && not may_update?),
       "capabilities" => %{
         "schedules" => true,
         "harnesses" => Instances.enabled_harnesses(),
@@ -276,7 +278,7 @@ defmodule OnticWeb.Peer.ReadController do
         # A shared project's threads take the owner's files (ontic.access.req.shared_project).
         "shared_files" => true,
         # Whether the reading machine may approve and run them.
-        "updates" => Scope.updates?(one)
+        "updates" => may_update?
       }
     }
   end
@@ -309,6 +311,45 @@ defmodule OnticWeb.Peer.ReadController do
       |> Map.merge(repository_json(repositories[project.id]))
     end
   end
+
+  # An agent whose own project the link may not see can run a thread of one that it sees. With no
+  # title that thread goes by the agent's name, so there it goes by its project's.
+  defp unnamed(agents, one) do
+    closed = Shared.unnamed(one, for(%{agent_id: "" <> _ = id} <- agents, do: id))
+    ids = for %{thread_id: "" <> _ = id, agent_id: agent} <- agents, agent in closed, do: id
+    untitled = Repo.all(from t in Thread, where: t.id in ^ids and is_nil(t.title), select: t.id)
+
+    for agent <- agents,
+        do:
+          if(agent.thread_id in untitled,
+            do: %{agent | name: agent.project || agent.name},
+            else: agent
+          )
+  end
+
+  defp unnamed_askers(jsons, rows, one) do
+    asker = fn row -> row.data[:hold] && row.data.hold.agent_id end
+    closed = Shared.unnamed(one, for("" <> _ = id <- Enum.map(rows, asker), do: id))
+
+    for {json, row} <- Enum.zip(jsons, rows),
+        do: if(asker.(row) in closed, do: %{json | "who" => "Another agent"}, else: json)
+  end
+
+  # How many agents work here counts those of the other domain too, and so do the updater's
+  # own words while it waits for them. A link that may update has no other domain here.
+  defp updates(uncounted?) do
+    status = Ontic.Updates.Machine.status()
+
+    if uncounted? && status do
+      last = status.last && %{status.last | agents: nil}
+      %{status | agents: nil, last: last, waiting: uncounted(status.waiting)}
+    else
+      status
+    end
+  end
+
+  defp uncounted(%{why: :quiet} = waiting), do: %{waiting | text: nil}
+  defp uncounted(waiting), do: waiting
 
   defp other(:work), do: :personal
   defp other(:personal), do: :work

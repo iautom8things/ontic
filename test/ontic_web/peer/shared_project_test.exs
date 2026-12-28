@@ -492,6 +492,22 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     assert attach.(c.pm.slug, "x", "x.log").status == 403
   end
 
+  test "an agent's waiting message is not the owner's to take back or send now", c do
+    id = start!(c.pm)
+    :ok = Runtime.send_message(id, "m-1", "!hang", [])
+    await_status(id, :running)
+    from = %{session_id: Ecto.UUID.generate(), name: "Quillfeather PM", via: "messages.send"}
+    :ok = Runtime.send_peer(id, "From an agent", from, message_id: "m-2")
+    :ok = Runtime.send_message(id, "m-3", "From the owner", [])
+
+    cancel = &call(:post, thread_path(c.pm.slug, "/cancel"), %{"message_id" => &1})
+    assert json_response(cancel.("m-2"), 200) == %{"outcome" => "gone"}
+    now = call(:post, thread_path(c.pm.slug, "/act/send_now"), %{"message_id" => "m-2"})
+    assert json_response(now, 422)["error"] == "That message is no longer queued."
+    assert "m-2" in Enum.map(Runtime.Inbox.waiting(id), & &1.message_id)
+    assert %{"text" => "From the owner"} = json_response(cancel.("m-3"), 200)
+  end
+
   test "a message starts a lead with no session, and no worker that ended", c do
     message = %{"text" => "Ship it", "message_id" => "m-1"}
 
@@ -840,6 +856,44 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
       {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
       assert json_response(answer(seen, "decision_ask", "dismiss"), 410)["error"] == "gone"
+    end
+
+    @tag spec: "ontic.access.req.one_domain_link"
+    test "a work project's untitled lead thread does not name an agent of a closed one", c do
+      {:ok, work} = Projects.create(:owner, %{name: "Bramble", slug: "bramble", domain: :work})
+      thread = thread!(work, c.clerk, nil)
+      session!(c.clerk, %{thread_id: thread.id, project_id: work.id})
+      leads = %{lead_agent_id: c.clerk.id, lead_thread_id: thread.id}
+      {:ok, _} = Projects.update(:owner, work, leads)
+      hold = tool!(waiting!(c.clerk, thread, work))
+      # snapshot/0 refuses the agent's name anywhere in it.
+      snapshot = snapshot()
+      assert "Another agent" in Enum.map(snapshot["waiting"], & &1["who"])
+      lead = Enum.find(snapshot["leads"], &(&1["slug"] == "bramble"))["lead"]
+      assert %{"name" => "Bramble"} = lead
+      assert Enum.find(snapshot["agents"], &(&1["slug"] == thread.id))["name"] == "Bramble"
+      refute call(:get, thread_path(thread.id)).resp_body =~ "uillfeather"
+
+      {:ok, 1} = Holds.snooze(:owner, [hold.ref], DateTime.add(DateTime.utc_now(), 1800))
+      assert [%{"who" => "Another agent"}] = snapshot()["snoozed"]
+    end
+
+    @tag spec: "ontic.access.req.one_domain_link"
+    test "a waiting update does not say how many agents work here" do
+      last = %{ok: true, at: DateTime.utc_now(), text: nil, agents: %{worked: 3, going: 1}}
+      quiet = Map.merge(Ontic.UpdaterStub.quiet(), %{agents: 4, last: last})
+      Ontic.UpdaterStub.install!(quiet)
+      Ontic.Updates.Machine.watch()
+      Ontic.RuntimeCase.eventually(fn -> Ontic.Updates.Machine.status() != nil end)
+
+      updates = snapshot()["updates"]
+      assert %{"work" => "waiting", "agents" => nil, "last" => %{"agents" => nil}} = updates
+      assert %{"why" => "quiet", "text" => nil} = updates["waiting"]
+
+      allow!(["work", "personal"])
+      both = call(:get, "/peer/v1/snapshot") |> json_response(200)
+      assert %{"agents" => n, "last" => %{"agents" => %{"worked" => 3}}} = both["updates"]
+      assert is_integer(n)
     end
 
     test "a settled lead is still named, though it has no row", c do

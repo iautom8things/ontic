@@ -67,6 +67,7 @@ defmodule OnticWeb.Peer.AgentController do
   alias Ontic.{Domains, Harness}
   alias Ontic.Fleet.Outbox
   alias Ontic.Messages.OneDomain
+  alias Ontic.Projects.Shared
   alias Ontic.ThreadGroups.Open
   alias Ontic.Tools.Conversations
   alias Ontic.Workers
@@ -313,10 +314,12 @@ defmodule OnticWeb.Peer.AgentController do
         %{assigns: %{peer_scope: :agent_personal}} = conn,
         %{"domain_only" => true} = params
       ) do
-    case Open.project_domain(params["project"]) do
-      nil -> reply(conn, {:error, "No such project."})
-      domain -> opened(conn, nil, {:cross_domain, domain})
-    end
+    slug = params["project"]
+    domain = Open.project_domain(slug)
+
+    if domain == nil or closed?(conn, slug, domain),
+      do: reply(conn, {:error, "No such project."}),
+      else: opened(conn, nil, {:cross_domain, domain})
   end
 
   def open_thread(conn, params) do
@@ -335,9 +338,27 @@ defmodule OnticWeb.Peer.AgentController do
     key = idem && {:thread_open, conn.assigns.peer_name, idem}
 
     case key && Ontic.Fleet.Store.idem_get(key) do
-      nil -> opened(conn, key, Open.open(caller(conn, id, params), params))
-      answer -> json(conn, answer)
+      nil ->
+        opened(conn, key, conn |> caller(id, params) |> Open.open(params) |> known(conn, params))
+
+      answer ->
+        json(conn, answer)
     end
+  end
+
+  # A link with one domain hears of a project of the other one what it hears of none.
+  defp known({:cross_domain, domain} = other, conn, %{"project" => slug}),
+    do: if(closed?(conn, slug, domain), do: {:error, Open.unknown(slug)}, else: other)
+
+  defp known(answer, _conn, _params), do: answer
+
+  defp closed?(conn, slug, domain) do
+    only = Scope.one(conn)
+
+    only not in [nil, domain] and
+      not Enum.any?(Shared.with_link(only).projects, fn {_id, project} ->
+        project.slug == String.trim(slug)
+      end)
   end
 
   defp opened(conn, key, {:ok, answer}) do

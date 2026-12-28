@@ -127,6 +127,10 @@ defmodule Ontic.Backfill.SessionDiscovery do
     end
   end
 
+  @doc "What `discover/2` finds of a repository that is not on this host."
+  @spec absent(term()) :: map()
+  def absent(key), do: Map.put(empty(), :status, absent_status(key))
+
   @doc false
   # One scan per host; a test's scans share its own lock.
   def lock_resource, do: {__MODULE__, Ontic.Env.async_owner()}
@@ -135,13 +139,7 @@ defmodule Ontic.Backfill.SessionDiscovery do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     harnesses = Keyword.get(opts, :harnesses, Archive.harnesses())
 
-    base = %{
-      host: Instances.name(),
-      sessions: [],
-      skipped_ontic_sessions: 0,
-      truncated: false,
-      notes: []
-    }
+    base = empty()
 
     case scope(params, harnesses) do
       {:ok, scope} ->
@@ -181,6 +179,16 @@ defmodule Ontic.Backfill.SessionDiscovery do
       {:error, status} ->
         Map.put(base, :status, status)
     end
+  end
+
+  defp empty do
+    %{
+      host: Instances.name(),
+      sessions: [],
+      skipped_ontic_sessions: 0,
+      truncated: false,
+      notes: []
+    }
   end
 
   @doc """
@@ -234,8 +242,7 @@ defmodule Ontic.Backfill.SessionDiscovery do
   defp scope(%{repo_key: key, domain: domain} = params, harnesses) do
     case entry(key) do
       nil ->
-        {:error,
-         if(String.starts_with?(key, "local:"), do: :no_remote_key, else: :repo_not_on_host)}
+        {:error, absent_status(key)}
 
       %{domain: ^domain} = entry ->
         roots = roots(entry, params)
@@ -258,6 +265,10 @@ defmodule Ontic.Backfill.SessionDiscovery do
   end
 
   defp scope(_params, _harnesses), do: {:error, :no_remote_key}
+
+  defp absent_status("local:" <> _), do: :no_remote_key
+  defp absent_status(key) when key in [nil, ""], do: :no_remote_key
+  defp absent_status(_key), do: :repo_not_on_host
 
   # A cold catalog has not scanned yet, so a miss waits for its first scan
   # (catalog_wait_ms in this module's config, 5 seconds by default).

@@ -148,6 +148,11 @@ defmodule Ontic.ThreadGroups.Open do
     end
   end
 
+  @doc "What an agent hears that names a project nobody has here."
+  @spec unknown(String.t()) :: String.t()
+  # copy: agent
+  def unknown(slug), do: "No project here is named #{slug}. projects.list shows them."
+
   defp title(text) when is_binary(text) do
     case String.trim(text) do
       "" -> {:error, "title is required."}
@@ -169,7 +174,7 @@ defmodule Ontic.ThreadGroups.Open do
   defp project(slug) when is_binary(slug) and slug != "" do
     case Projects.get_by_slug(String.trim(slug), as: :owner) do
       %Project{} = project -> {:ok, project}
-      nil -> {:error, "No project here is named #{slug}. projects.list shows them."}
+      nil -> {:error, unknown(slug)}
     end
   end
 

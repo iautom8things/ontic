@@ -11,8 +11,8 @@ defmodule OnticWeb.Peer.Scope do
   `@rules` names what each route is about. A route without a rule is refused for such a machine,
   so a new one shares nothing until somebody wrote down what it shares:
 
-    * `:thread`, `:worker`, `:session`, `:file`, `:approval`, `:start`, `:watch` and
-      `:repository` name a thing, which this module looks up.
+    * `:thread`, `:worker`, `:session`, `:file`, `:approval`, `:start` and `:watch` name a
+      thing, which this module looks up.
     * `:narrowed` answers by `peer_domains` in its own controller, as a list does.
     * `:open` carries nothing of a domain, or only what is meant for that machine.
     * `:update` restarts the whole machine, so it is for a link that serves all this one holds
@@ -113,8 +113,8 @@ defmodule OnticWeb.Peer.Scope do
     {TicketsController, :change} => :narrowed,
     {HandoverController, :show} => :narrowed,
     {HandoverController, :create} => :narrowed,
-    {BackfillController, :sessions} => :repository,
-    {BackfillController, :fetch} => :repository
+    {BackfillController, :sessions} => :narrowed,
+    {BackfillController, :fetch} => :narrowed
   }
 
   # What the owner does with a thread of a project they opened to such a link
@@ -208,6 +208,15 @@ defmodule OnticWeb.Peer.Scope do
     end)
   end
 
+  @doc "Whether the link of `conn` may know of the repository `key`: no project of the other domain has it."
+  @spec repository?(Plug.Conn.t(), term()) :: boolean()
+  def repository?(conn, key) do
+    case (one(conn) != nil and is_binary(key)) && Repo.get_by(Project, repo_key: key) do
+      %Project{domain: domain} -> domain == one(conn)
+      _both_or_none -> true
+    end
+  end
+
   @impl Plug
   def init(opts), do: opts
 
@@ -282,13 +291,6 @@ defmodule OnticWeb.Peer.Scope do
 
   defp check(:watch, %{"target_kind" => kind, "target_ref" => ref}, domain, _conn),
     do: kind |> target_domain(ref) |> only(domain)
-
-  defp check(:repository, params, domain, _conn) do
-    case is_binary(params["repo_key"]) && Repo.get_by(Project, repo_key: params["repo_key"]) do
-      %Project{domain: other} when other != domain -> false
-      _mine_or_none -> :ok
-    end
-  end
 
   # The ticket is looked up on the boards of the domain alone, and the controller starts it from
   # the board it was found on, so it never asks another.
