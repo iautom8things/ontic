@@ -2334,7 +2334,7 @@ defmodule OnticWeb.ShellComponents do
       <p
         :if={@back == :root}
         aria-hidden="true"
-        class="min-w-0 flex-1 truncate pl-2 text-title font-bold tracking-tight"
+        class="min-w-0 flex-1 truncate pl-2 text-title font-bold tracking-tight narrow:text-lead"
       >
         {@title}
       </p>
@@ -2382,7 +2382,10 @@ defmodule OnticWeb.ShellComponents do
       phx-click={open_sheet("more-sheet") |> JS.push("show", target: "#more-preferences")}
       class={back_class()}
     >
-      <.icon name="hero-chevron-left" class="size-5 shrink-0" /><span class="truncate">More</span>
+      <.icon name="hero-chevron-left" class={back_icon()} />
+      <span class={back_word("More")}>
+        More
+      </span>
     </button>
     """
   end
@@ -2390,17 +2393,28 @@ defmodule OnticWeb.ShellComponents do
   defp back_link(assigns) do
     ~H"""
     <.link id="page-back" navigate={@back.path} class={back_class()}>
-      <.icon name="hero-chevron-left" class="size-5 shrink-0" />
-      <span class="truncate">
+      <.icon name="hero-chevron-left" class={back_icon()} />
+      <span class={back_word(@back.label)}>
         {@back.label}
       </span>
     </.link>
     """
   end
 
+  # On a narrow phone a word with no room for a few letters wraps below the one line that
+  # shows, so the chevron stands alone. A screen reader still says it.
   defp back_class,
     do:
-      "-ml-1 flex min-h-(--o-hit) max-w-full min-w-0 cursor-pointer items-center gap-0.5 rounded-md pr-1.5 text-body font-semibold text-ink"
+      "-ml-1 flex min-h-(--o-hit) max-w-full min-w-0 cursor-pointer items-center gap-0.5 rounded-md pr-1.5 text-body font-semibold text-ink narrow:h-(--o-hit) narrow:flex-wrap narrow:content-start narrow:overflow-hidden"
+
+  defp back_icon, do: "size-5 shrink-0 narrow:my-3"
+
+  # A short word shows whole or not at all, a long one from three or four letters on.
+  defp back_word(word),
+    do: [
+      "truncate",
+      if(String.length(word) > 6, do: "narrow:min-w-14 narrow:flex-1", else: "narrow:shrink-0")
+    ]
 
   @doc "The phone button that opens search in a page header."
   attr :id, :string, required: true

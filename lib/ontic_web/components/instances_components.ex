@@ -86,7 +86,7 @@ defmodule OnticWeb.InstancesComponents do
     <article id="local-instance" class="rounded-xl border border-line bg-raised">
       <header class="flex flex-wrap items-center gap-x-3 gap-y-2 p-4">
         <.icon name="hero-computer-desktop" class="size-6 shrink-0 text-icon" />
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 flex-1 narrow:max-w-full narrow:min-w-min">
           <h2 class="text-title font-semibold break-words text-ink">{@instance.name}</h2>
           <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <span :if={@instance.self} id="instance-local-label" class="text-meta text-graphite">
@@ -304,6 +304,7 @@ defmodule OnticWeb.InstancesComponents do
                 kind="turn"
                 variant={:text}
                 id={"peer-instance-" <> peer.name <> "-keyless"}
+                class="narrow:shrink narrow:whitespace-normal"
               >
                 {keyless_line(peer)}
               </.lamp>
