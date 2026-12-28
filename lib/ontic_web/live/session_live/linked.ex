@@ -1,0 +1,137 @@
+defmodule OnticWeb.SessionLive.Linked do
+  @moduledoc """
+  The turns of a session on another of the owner's machines
+  (ontic.web.shell.req.federated_views): `json/3` on the machine that holds
+  the session, `turns/2` on the one that shows it. Messages travel as a
+  linked thread's do (`OnticWeb.ThreadLive.Remote.entry_json/1`), so a run
+  of tool calls arrives as its label alone and cites carry their chips.
+  """
+  alias OnticWeb.ThreadLive.Remote, as: RemoteThread
+  alias OnticWeb.ThreadLive.Thread
+
+  @by %{"owner" => :owner, "agent" => :agent, "peer" => :peer, "system" => :system}
+
+  @doc """
+  A page of `OnticWeb.SessionLive.page/3` for the other machine: who replied, the
+  thread, the turns, and the turn to go on after. `rows` are the turns on record by
+  number; `focus` is what the asking key serves.
+  """
+  @spec json(map(), map(), atom()) :: map()
+  def json(page, rows, focus) do
+    page.who
+    |> who_json()
+    |> Map.merge(%{
+      "said" => "ok",
+      "turns" => Enum.map(page.turns, &turn_json(&1, rows[&1.seq], focus)),
+      "next" => if(page.last < page.source.last, do: page.last)
+    })
+  end
+
+  @doc "Who ran the session and the thread it belongs to."
+  @spec who_json(map()) :: map()
+  def who_json(%{name: name, mark: mark, path: path}),
+    do: %{"name" => name, "mark" => mark_json(mark), "thread" => slug(path)}
+
+  defp slug("/chat/" <> slug), do: if(Thread.load(slug), do: slug)
+  defp slug(_none), do: nil
+
+  defp turn_json(turn, row, focus) do
+    {entries, _known} =
+      turn.entries |> Enum.flat_map(&RemoteThread.entry_json/1) |> RemoteThread.with_facts(focus)
+
+    (row || %{"seq" => turn.seq, "started_at" => nil})
+    |> Map.merge(%{
+      "by" => turn.by,
+      "prompt" => prompt_json(turn),
+      "from" => from_json(turn.from),
+      "command" => turn.command?,
+      "replied" => turn.replied?,
+      "reply_at" => turn.reply_at,
+      "entries" => entries
+    })
+  end
+
+  defp prompt_json(%{prompt: nil}), do: nil
+
+  defp prompt_json(%{prompt: prompt, body: body, seq: seq}) do
+    [json] =
+      RemoteThread.entry_json(%{
+        id: "prompt-#{seq}",
+        type: :you,
+        text: body,
+        at: prompt[:at],
+        attachments: prompt[:attachments]
+      })
+
+    json
+  end
+
+  defp from_json(nil), do: nil
+
+  defp from_json(from) do
+    %{
+      "name" => from.name,
+      "mark" => mark_json(from.mark),
+      "instance" => from[:instance],
+      "helper" => slug(from[:helper_path])
+    }
+  end
+
+  defp mark_json(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
+  defp mark_json(mark) when mark in [:system, :remote], do: to_string(mark)
+  defp mark_json(_unknown), do: nil
+
+  @doc "The turns in a page `instance` sent, as `OnticWeb.SessionComponents.turn/1` draws them."
+  @spec turns(map(), String.t()) :: [map()]
+  def turns(page, instance),
+    do:
+      for(
+        %{"seq" => seq} = turn when is_integer(seq) <- List.wrap(page["turns"]),
+        do: turn(turn, instance)
+      )
+
+  defp turn(%{"entries" => entries} = json, instance) when is_list(entries) do
+    prompt = List.first(RemoteThread.decoded(List.wrap(json["prompt"]), instance))
+
+    %{
+      seq: json["seq"],
+      said?: true,
+      by: @by[json["by"]],
+      from: from(json["from"], instance),
+      prompt: prompt && %{at: json["prompt"]["at"], attachments: prompt.attachments},
+      body: (prompt && prompt.text) || "",
+      context: nil,
+      command?: json["command"] == true,
+      replied?: json["replied"] == true,
+      reply_at: json["reply_at"],
+      entries: RemoteThread.decoded(entries, instance)
+    }
+  end
+
+  defp turn(json, _instance),
+    do: %{seq: json["seq"], said?: false, by: json["by"], started_at: json["started_at"]}
+
+  defp from(%{"name" => name} = json, instance) when is_binary(name) do
+    %{
+      name: name,
+      mark: mark(json["mark"]),
+      instance: json["instance"],
+      helper_path: thread_path(instance, json["helper"])
+    }
+  end
+
+  defp from(_none, _instance), do: nil
+
+  @doc "The mark a machine sent, or the unknown tile."
+  @spec mark(term()) :: map() | atom()
+  def mark("system"), do: :system
+  def mark("remote"), do: :remote
+  def mark(mark), do: Ontic.Fleet.Remote.mark_of(mark) || :unknown
+
+  @doc "Where the thread `slug` on `instance` opens here, or nil."
+  @spec thread_path(String.t(), term()) :: String.t() | nil
+  def thread_path(instance, slug) when is_binary(slug) and slug != "",
+    do: Ontic.Fleet.Remote.thread_path(instance, slug)
+
+  def thread_path(_instance, _none), do: nil
+end
