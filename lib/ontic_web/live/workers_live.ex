@@ -858,7 +858,7 @@ defmodule OnticWeb.WorkersLive do
   end
 
   def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
-      when action in ~w(stop start_now retry) do
+      when action in ~w(stop start_now retry dismiss) do
     if name in socket.assigns.peers do
       {:noreply, WorkerCards.operate(socket, name, action, ref)}
     else

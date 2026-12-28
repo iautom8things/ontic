@@ -3249,6 +3249,8 @@ defmodule OnticWeb.Rail do
       path: Remote.thread_path(agent.instance, agent.slug),
       mark: agent.mark || :unknown,
       presence: presence,
+      why: agent[:why],
+      dismiss?: agent[:dismiss?] != false,
       harness: agent.harness,
       count: agent[:waiting] || 0,
       domain: agent.domain,
@@ -4030,8 +4032,8 @@ defmodule OnticWeb.Rail do
 
   defp ctx_pick("dismiss", _params, %{kind: :worker, slug: ref}, socket) do
     case Ontic.Workers.dismiss(Ontic.Workers.owner(), ref) do
-      {:ok, _answer} ->
-        flash(socket, :info, "Dismissed #{ref}. Its worktree stays as it was.")
+      {:ok, answer} ->
+        flash(socket, :info, OnticWeb.WorkerCards.dismissed(ref, answer[:never_started]))
 
       {:error, message} ->
         flash(socket, :error, message)

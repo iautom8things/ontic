@@ -92,8 +92,8 @@ defmodule OnticWeb.WorkerCards do
 
   def act(socket, "dismiss", ref, project, _watch_id) do
     case Workers.dismiss(Workers.owner(project), ref) do
-      {:ok, _answer} ->
-        put_flash(socket, :info, "Dismissed #{ref}. Its worktree stays as it was.")
+      {:ok, answer} ->
+        put_flash(socket, :info, dismissed(ref, answer[:never_started]))
 
       {:error, message} ->
         put_flash(socket, :error, message)
@@ -134,7 +134,7 @@ defmodule OnticWeb.WorkerCards do
     put_flash(socket, :info, "Ontic stopped watching #{ref}'s PR.")
   end
 
-  def operate(socket, name, action, ref) when action in ~w(stop retry start_now) do
+  def operate(socket, name, action, ref) when action in ~w(stop retry start_now dismiss) do
     action = String.to_existing_atom(action)
 
     start_async(socket, {:remote, action, name, ref}, fn ->
@@ -166,8 +166,8 @@ defmodule OnticWeb.WorkerCards do
   defp remote_done(:stop, name, ref, _answer),
     do: "Stopped #{ref} on #{name}. Its worktree stays as it was."
 
-  defp remote_done(:dismiss, name, ref, _answer),
-    do: "Dismissed #{ref} on #{name}. Its worktree stays as it was."
+  defp remote_done(:dismiss, name, ref, answer),
+    do: dismissed("#{ref} on #{name}", answer["never_started"])
 
   defp remote_done(_action, name, ref, %{"status" => "queued", "position" => n} = answer),
     do: "Queued #{ref} on #{name}, #{ordinal(n)} in line. #{answer["message"]}"
@@ -180,6 +180,11 @@ defmodule OnticWeb.WorkerCards do
 
   defp remote_done(:retry, name, ref, _answer), do: "Running #{ref} again on #{name}."
   defp remote_done(:start_now, name, ref, _answer), do: "Started #{ref} now on #{name}."
+
+  @doc "What a Dismiss of `who` came to. A worker that never started has nothing to keep."
+  @spec dismissed(String.t(), boolean() | nil) :: String.t()
+  def dismissed(who, true), do: "Dismissed #{who}."
+  def dismissed(who, _started), do: "Dismissed #{who}. Its worktree stays as it was."
 
   def ordinal(1), do: "first"
   def ordinal(2), do: "second"

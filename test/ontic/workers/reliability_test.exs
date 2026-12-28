@@ -262,6 +262,35 @@ defmodule Ontic.Workers.ReliabilityTest do
              Enum.find(workers, &(&1["ref"] == "bw-r1"))
   end
 
+  @tag spec: "ontic.workers.federated_list"
+  test "the list a linked machine reads says why a worker broke, until it is dismissed" do
+    ended = %{status: :ended, ended_at: DateTime.utc_now()}
+
+    for {ref, reason} <- [{"bw-r1", :quota}, {"bw-r2", :finished}] do
+      session = worker_session!(ref, Map.put(ended, :end_reason, reason))
+      ids = %{session_id: session.id, session_ids: [session.id]}
+      insert_worker!(Map.merge(ids, %{ticket_ref: ref, repo: "/tmp/x", status: :started}))
+    end
+
+    error = String.duplicate("No such branch. ", 40)
+    insert_worker!(%{ticket_ref: "bw-r3", repo: "/tmp/x", status: :failed, error: error})
+
+    sent = fn ref ->
+      snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, :all)
+      workers = snapshot |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("workers")
+      Enum.find(workers, &(&1["ref"] == ref))
+    end
+
+    assert %{"state" => "ended_early", "end_reason" => "quota"} = sent.("bw-r1")
+    refute is_map_key(sent.("bw-r2"), "end_reason")
+    assert %{"state" => "failed", "start_error" => short} = sent.("bw-r3")
+    assert String.length(short) == 200
+
+    assert {:ok, _answer} = Workers.dismiss(Workers.owner(), "bw-r1")
+    assert %{"state" => "stopped"} = dismissed = sent.("bw-r1")
+    refute is_map_key(dismissed, "end_reason")
+  end
+
   @tag spec: "ontic.access.req.one_domain_link"
   test "what a personal worker did last does not cross a link for work only" do
     for {ref, domain, object} <- [

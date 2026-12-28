@@ -1266,7 +1266,7 @@ defmodule Ontic.Workers do
     taken =
       locked(actor, "Started #{ticket_ref} now, above the cap", fn ->
         case get(ticket_ref) do
-          %Worker{status: status} = worker when status in [:queued, :failed] ->
+          %Worker{status: status, stopped_at: nil} = worker when status in [:queued, :failed] ->
             worker =
               set!(worker, %{
                 status: :starting,
@@ -2885,7 +2885,7 @@ defmodule Ontic.Workers do
 
   @doc """
   Marks `ticket_ref`'s worker stopped once its session ended, cleanly or
-  not, and ends its watches, so it leaves the rail and Activity while
+  not, or when it could not start, and ends its watches, so it leaves the rail and Activity while
   /workers keeps its row. Unlike `stop/3` it never ends a live session or
   takes a worker out of the queue: a Dismiss clicked on an old page, after a
   Retry or a message ran the worker again, answers an error and changes
@@ -2893,7 +2893,7 @@ defmodule Ontic.Workers do
   """
   @spec dismiss(caller(), String.t()) :: {:ok, map()} | {:error, String.t()}
   def dismiss(caller, ticket_ref) do
-    case stop_ended(caller, ticket_ref, []) do
+    case stop_ended(caller, ticket_ref, never_started: true) do
       {:error, :moved} ->
         {:error, "#{ticket_ref} is running or queued again, so nothing was dismissed."}
 
@@ -2987,10 +2987,20 @@ defmodule Ontic.Workers do
       locked(caller.actor, "Dismissed the worker on #{ref}", fn ->
         with {:ok, %Worker{status: status} = worker} <- reach(caller, ref, opts) do
           cond do
-            status in [:queued, :starting] or live_session(ref) != nil -> {:error, :moved}
-            worker.stopped_at != nil -> {:error, :stopped}
-            status != :started -> {:error, "#{ref} is not running."}
-            true -> set!(worker, stopped(caller, opts))
+            status in [:queued, :starting] or live_session(ref) != nil ->
+              {:error, :moved}
+
+            worker.stopped_at != nil ->
+              {:error, :stopped}
+
+            status == :failed and opts[:never_started] == true ->
+              set!(worker, stopped(caller, opts))
+
+            status != :started ->
+              {:error, "#{ref} is not running."}
+
+            true ->
+              set!(worker, stopped(caller, opts))
           end
         end
       end)
@@ -2999,7 +3009,13 @@ defmodule Ontic.Workers do
       %Worker{} = worker ->
         _ = Ontic.Watches.cancel_for_target({:worker, ref}, :worker_stopped, worker.stopped_at)
         Presence.announce(%{kind: :worker, ticket_ref: ref, parent_session_id: nil})
-        {:ok, dismissed(ref, "Its session had already ended. #{what_stays(worker)}")}
+
+        why =
+          if worker.status == :failed,
+            do: "It never started.",
+            else: "Its session had already ended. #{what_stays(worker)}"
+
+        {:ok, ref |> dismissed(why) |> Map.put(:never_started, worker.status == :failed)}
 
       {:error, :stopped} ->
         {:ok, dismissed(ref, "It was already stopped.")}
@@ -3453,6 +3469,7 @@ defmodule Ontic.Workers do
               fragment(
                 """
                 CASE
+                  WHEN ? = 'failed' AND ? IS NOT NULL THEN 'stopped'
                   WHEN ? IN ('queued', 'starting', 'failed') THEN ?
                   WHEN ? = 'dequeued' THEN 'stopped'
                   WHEN ? IS NULL THEN 'ended'
@@ -3468,6 +3485,8 @@ defmodule Ontic.Workers do
                   ELSE 'ended'
                 END
                 """,
+                w.status,
+                w.stopped_at,
                 w.status,
                 w.status,
                 w.status,
@@ -4121,7 +4140,8 @@ defmodule Ontic.Workers do
   @spec state(Worker.t(), Session.t() | nil, list()) :: atom()
   def state(%Worker{status: :queued}, _session, _holds), do: :queued
   def state(%Worker{status: :starting}, _session, _holds), do: :starting
-  def state(%Worker{status: :failed}, _session, _holds), do: :failed
+  def state(%Worker{status: :failed, stopped_at: nil}, _session, _holds), do: :failed
+  def state(%Worker{status: :failed}, _session, _holds), do: :stopped
   def state(%Worker{status: :dequeued}, _session, _holds), do: :stopped
 
   def state(worker, session, holds) do

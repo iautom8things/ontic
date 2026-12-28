@@ -556,7 +556,7 @@ defmodule OnticWeb.Peer.ReadController do
     keys = Ontic.Bw.TicketKey.peer_keys(ids)
     ended = for %{session: %{id: id}, state: s} <- views, to_string(s) in @finished, do: id
     crashes = Workers.crashes(ended)
-    Enum.map(views, &(&1 |> worker_json(keys, crashes) |> unnamed(&1.session, one)))
+    Enum.map(views, &(&1 |> worker_json(keys, crashes) |> unnamed(&1.session || &1.worker, one)))
   end
 
   defp worker_json(view, keys, crashes) do
@@ -588,16 +588,30 @@ defmodule OnticWeb.Peer.ReadController do
         else: &1
       )
     )
+    |> Map.merge(broke(view))
   end
 
-  # What a program wrote as it crashed can name its login.
-  defp unnamed(%{"last_error" => _line} = json, %{harness: harness, profile: profile}, one) do
+  # What a program wrote as it crashed can name its login, and so can a failed start.
+  defp unnamed(json, %{harness: harness, profile: profile}, one)
+       when is_map_key(json, "last_error") or is_map_key(json, "start_error") do
     if Ontic.Domains.shown?(one, {harness, profile}),
       do: json,
-      else: Map.delete(json, "last_error")
+      else:
+        json |> Map.delete("last_error") |> Map.replace("start_error", "It did not start there.")
   end
 
-  defp unnamed(json, _session, _one), do: json
+  defp unnamed(json, _login, _one), do: json
+
+  # Why it stopped, beside what `crashed` says. Older releases read past it.
+  # That `start_error` is there at all says that Dismiss works on a failed start.
+  defp broke(%{state: :failed, worker: %{error: error}}),
+    do: %{"start_error" => String.slice(error || "", 0, 200)}
+
+  defp broke(%{state: state, session: %{end_reason: reason}})
+       when state in [:ended, :ended_early],
+       do: if(reason in Presence.stuck_ends(), do: %{"end_reason" => reason}, else: %{})
+
+  defp broke(_view), do: %{}
 
   # The reader takes idle as the end, so a worker that waits for what it started runs.
   defp worker_state(%{state: :idle, worker: worker}),

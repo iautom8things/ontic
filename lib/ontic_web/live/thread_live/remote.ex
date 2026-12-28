@@ -2078,7 +2078,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("remote_" <> action, %{"instance" => name, "ticket" => ref}, socket)
-      when action in ~w(stop retry start_now) do
+      when action in ~w(stop retry start_now dismiss) do
     with %{instance: ^name, ref: ^ref, down: false} = worker <- socket.assigns.remote.worker,
          true <- Fleet.in_focus?(worker.domain, socket.assigns.domain_focus) do
       {:noreply, OnticWeb.WorkerCards.operate(socket, name, action, ref)}

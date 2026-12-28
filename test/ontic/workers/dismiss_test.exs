@@ -123,6 +123,42 @@ defmodule Ontic.Workers.DismissTest do
   end
 
   @tag spec: "ontic.workers.stop"
+  test "Dismiss clears a worker that never started, and an old page starts it no more", %{
+    seeded: s
+  } do
+    ref = ref()
+
+    insert_worker!(%{
+      ticket_ref: ref,
+      repo: "/tmp/triage",
+      domain: :work,
+      project_id: s.triage.id,
+      status: :failed,
+      error: "No such branch."
+    })
+
+    listed = fn ->
+      now = Workers.index(s.triage.id, nil, 25, :initial, :all, nil)
+      {Enum.find(now, &(&1.id == ref)).state, Workers.for_thread(ref).state}
+    end
+
+    assert listed.() == {:failed, :failed}
+    assert {:ok, %{status: "dismissed"} = answer} = Workers.dismiss(Workers.owner(), ref)
+    assert answer.message == "#{ref} is marked stopped. It never started."
+    assert listed.() == {:stopped, :stopped}
+
+    counts = Workers.index_counts(s.triage.id)
+    assert Enum.any?(counts, &match?({_, "stopped", false, 1}, &1))
+    refute Enum.any?(counts, &(elem(&1, 1) == "failed"))
+
+    assert {:ok, %{message: again}} = Workers.dismiss(Workers.owner(), ref)
+    assert again =~ "already stopped"
+    assert {:error, "#{ref} is not waiting to start."} == Workers.start_now(:owner, ref)
+    assert {:error, _why} = Workers.retry(Workers.owner(), ref, stuck: true)
+    assert worker!(ref).status == :failed
+  end
+
+  @tag spec: "ontic.workers.stop"
   @tag spec: "ontic.web.shell.req.presence_words"
   test "a hold still waiting on them keeps a stopped worker in the sidebar", %{seeded: s} do
     {ref, session} = live!(s)

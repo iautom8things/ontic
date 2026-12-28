@@ -162,7 +162,7 @@ defmodule OnticWeb.RowMenusTest do
       assert has_element?(view, "#workers-ctx-retry", "Try again")
       refute has_element?(view, "#workers-ctx-open")
       refute has_element?(view, "#workers-ctx-stop")
-      refute has_element?(view, "#workers-ctx-dismiss")
+      assert has_element?(view, "#workers-ctx-dismiss")
     end
 
     @tag spec: ["ontic.web.shell.req.row_menus", "ontic.workers.stop"]
