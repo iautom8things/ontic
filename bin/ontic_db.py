@@ -31,10 +31,24 @@ def require(condition, hint):
         raise Error(hint)
 
 
+def inherited(home, folder):
+    """Whether folder is in the login home while Ontic was called with a home elsewhere."""
+    try:
+        login = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    except KeyError:
+        return False
+    home, folder = Path(home).resolve(), folder.resolve()
+    # A container user can have / as its home, which holds every folder.
+    return (login != login.parent and home != login and folder.is_relative_to(login)
+            and not folder.is_relative_to(home))
+
+
 def roots(home, isolated=False):
     def base(name, default):
         value = Path(os.getenv(name, ""))
         if sys.platform == "linux" and not isolated and value.is_absolute():
+            require(not inherited(home, value),
+                    f"HOME is {home}, but {name} is {value} in your login home. Unset {name} or set HOME back")
             return value
         return home / default
 
@@ -134,7 +148,11 @@ def local_env(home, settings, config, state, data):
     return env
 
 
-def open_database(home, settings, **opts):
+def open_database(home, settings, *, isolated=False, **opts):
+    # The settings name the folders they were made for. Others belong to another installation.
+    require(isolated or settings.get("roots") in (None, installation_paths(home)),
+            "These settings belong to other folders. Restore the original home and XDG settings")
+    opts["isolated"] = isolated
     return (SQLite if settings["mode"] == "sqlite" else Database)(home, settings, **opts)
 
 
@@ -397,6 +415,9 @@ class Database:
         if self.mode == "compose" and (erase or self.admin.is_file()):
             self.compose(*(["down", "-v"] if erase else ["stop", "db"]))
         if self.mode == "managed":
+            install = self.root / "install.json"
+            require(not install.exists() or read(install)["project"] == self.project,
+                    f"The database in {self.data} belongs to another installation. It was not stopped")
             if self.running():
                 self.control("-m", "fast", "-w", "stop")
             try:

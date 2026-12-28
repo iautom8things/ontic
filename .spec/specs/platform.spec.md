@@ -286,6 +286,10 @@ decisions:
   statement: >-
     Linux resolves releases, state, config and cache under ontic in their
     respective XDG homes with standard defaults and logs under state.
+    A launcher whose HOME is not the login home refuses an XDG home inside
+    the login home and names the variable to unset. Its settings open only
+    the folders they were saved for, and stop leaves a managed cluster whose
+    folder holds the settings of another installation.
     Journal mode writes plain stdout. Service PATH accepts absolute tool
     directories without touching dotfiles. On macOS, Ontic.Paths shall resolve releases and the
     current link under ~/.local/lib/ontic, the archive, uploads, project

@@ -30,7 +30,10 @@ if CLI.is_symlink():
     CLI = CLI.resolve()
 DEFAULT_RELEASE = Path(os.getenv("ONTIC_RELEASE", CLI.parent.parent / "release")).absolute()
 HOME = Path.home().resolve()
-CONFIG, STATE, DATA = roots(HOME)
+try:
+    CONFIG, STATE, DATA = roots(HOME)
+except Error as exc:
+    sys.exit(f"ontic: {exc}")
 ROOT = STATE / "local"
 RELEASES = (DATA / "local" if sys.platform == "linux" else ROOT) / "releases"
 INSTALL = ROOT / "install.json"

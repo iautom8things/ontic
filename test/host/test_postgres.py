@@ -1,6 +1,7 @@
 """Starter packaging checks for ontic.deploy.req.local_install."""
 import os
 import plistlib
+import pwd
 import runpy
 import shutil
 import subprocess as sp
@@ -15,7 +16,7 @@ TREE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TREE / "packaging"))
 sys.path.insert(0, str(TREE / "bin"))
 import postgres
-from ontic_db import Database
+from ontic_db import Database, Error, installation_paths, open_database, roots, save
 
 INDEX = b"- all files in the `lib` directory use a BSD 2-Clause license\n"
 
@@ -110,6 +111,74 @@ class StarterPackaging(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], original)
         self.assertEqual(cli["read"](cli["INSTALL"]), original)
         self.assertEqual(cli["read"](cli["ROOT"] / "update-result"), dict(self.receipt, status="failed"))
+
+    def other_home(self, **env):
+        # The login home holds an installation, and Ontic is called with another home.
+        self.login, self.other = self.root / "login", self.root / "other"
+        for home in (self.login, self.other):
+            home.mkdir()
+        for patcher in (patch.object(sys, "platform", "linux"),
+                        patch("ontic_db.pwd.getpwuid", return_value=Mock(pw_dir=str(self.login), pw_name="me")),
+                        patch.dict(os.environ, env, clear=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def managed_settings(self, home):
+        return dict(mode="managed", database="ontic_local", port=5432, browser=4848, agent=4849, host="",
+                    project=os.urandom(12).hex(), roots=installation_paths(home))
+
+    def test_another_home_never_takes_the_folders_of_the_login_home(self):
+        self.other_home()
+        for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"):
+            with self.subTest(name), patch.dict(os.environ, {name: str(self.login / "custom")}):
+                with self.assertRaisesRegex(Error, f"Unset {name}"):
+                    roots(self.other)
+                roots(self.login)
+                roots(self.other, isolated=True)
+        # Folders the owner chose, outside the login home or inside the home in use, stay in use.
+        for folder in (self.root / "disk", self.other / "custom"):
+            with patch.dict(os.environ, XDG_STATE_HOME=str(folder)):
+                self.assertEqual(roots(self.other)[1], folder / "ontic")
+        inside = self.login / "restored"
+        with patch.dict(os.environ, XDG_STATE_HOME=str(inside / "state")):
+            self.assertEqual(roots(inside)[1], inside / "state/ontic")
+        # A container user whose home is / has every folder in it.
+        with patch("ontic_db.pwd.getpwuid", return_value=Mock(pw_dir="/")), patch.dict(
+                os.environ, XDG_STATE_HOME=str(self.root / "disk")):
+            roots(self.other)
+
+    def test_the_launcher_says_which_variable_to_unset(self):
+        # The real login home, which the launcher only reads the name of.
+        login = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        if sys.platform != "linux" or login == Path("/"):
+            self.skipTest("Linux only")
+        env = dict(PATH=os.environ["PATH"], HOME=str(self.root), XDG_STATE_HOME=str(login / "absent"))
+        result = sp.run([sys.executable, "-B", TREE / "bin/ontic", "stop"], env=env, text=True,
+                        stdout=sp.PIPE, stderr=sp.PIPE)
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stderr, "^ontic: HOME is .* Unset XDG_STATE_HOME or set HOME back\n$")
+
+    def test_settings_open_only_the_folders_they_were_made_for(self):
+        self.other_home()
+        settings = self.managed_settings(self.other)
+        with patch.dict(os.environ, XDG_STATE_HOME=str(self.root / "disk")):
+            with self.assertRaisesRegex(Error, "belong to other folders"):
+                open_database(self.other, settings)
+        open_database(self.other, settings)
+        open_database(self.login, settings, isolated=True)
+
+    def test_stop_leaves_the_server_of_another_installation(self):
+        self.other_home()
+        mine, theirs = self.managed_settings(self.other), self.managed_settings(self.other)
+        save(self.other / ".local/state/ontic/local/install.json", theirs)
+        mine, theirs = open_database(self.other, mine), open_database(self.other, theirs)
+        with patch.object(Database, "running", side_effect=[True, False]), patch.object(
+                Database, "control") as control, patch("ontic_db.owned"), patch("ontic_db.shutil.rmtree"):
+            with self.assertRaisesRegex(Error, "belongs to another installation"):
+                mine.stop()
+            control.assert_not_called()
+            theirs.stop()
+            control.assert_called_once_with("-m", "fast", "-w", "stop")
 
     def test_launcher_links_and_service_overrides(self):
         package = self.root / "package"
