@@ -423,6 +423,11 @@ const checks = [
     await page.waitForFunction(() => document.querySelector("#thread-find-count")?.textContent.trim() === "1 of 1")
     await key("Enter")
     await until(() => inView("attempt number"), "The message is not in view")
+    // The words are marked, so no ring goes around the message. It would start once the scroll ends.
+    for (let i = 0; i < 20; i++) {
+      must(await page.locator("#entries .o-reveal").count() === 0, "A ring lies around the found message")
+      await wait(50)
+    }
   }},
   {name: "back returns to the place, the caret and the focus", async run({page, open, composer, threads, fromEnd}) {
     await open("Fix duplicate invoice emails")

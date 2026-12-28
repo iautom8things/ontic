@@ -168,6 +168,27 @@ defmodule OnticWeb.ThreadComposerChipsTest do
     end
   end
 
+  @tag spec: ["ontic.web.threads.req.file_attachments"]
+  test "a file and a picture say how much of them is sent", %{conn: conn, s: s} do
+    start!(s.pm)
+    view = page(conn, ~p"/chat/triage-pm")
+    view |> element("#composer") |> render_hook("allow_files", %{})
+
+    for {kind, name, chip} <- [
+          {:files, "app.log", "[data-uploading-file]"},
+          {:images, "dot.png", "[data-uploading-image]"}
+        ] do
+      upload =
+        file_input(view, "#composer-image-upload", kind, [
+          %{name: name, content: String.duplicate("a", 100), type: "application/octet-stream"}
+        ])
+
+      render_upload(upload, name, 40)
+      assert has_element?(view, chip, name)
+      assert has_element?(view, chip, "40%")
+    end
+  end
+
   @tag spec: [
          "ontic.web.threads.req.file_attachments",
          "ontic.web.threads.req.paste_fold",

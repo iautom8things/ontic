@@ -3101,6 +3101,8 @@ defmodule OnticWeb.Components.Surfaces do
           scroller.scrollBy({top: delta, behavior: still ? "auto" : "smooth"})
         },
         flash(target) {
+          // Find marks the words themselves, so a ring around them says it twice.
+          if (this.el.id === "thread-find-reveal" && window.CSS?.highlights?.get("thread-find")?.size) return
           this.js().removeClass(target, "o-reveal")
           void target.offsetWidth
           this.js().addClass(target, "o-reveal")

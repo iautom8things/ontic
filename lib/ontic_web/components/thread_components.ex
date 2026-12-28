@@ -8845,8 +8845,9 @@ defmodule OnticWeb.ThreadComponents do
               data-uploading-image
               class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-edge bg-raised p-1.5"
             >
-              <div class="min-w-0 flex-1">
+              <div class="grid min-w-0 flex-1 gap-1">
                 <p class="truncate text-meta font-semibold text-ink">{entry.client_name}</p>
+                <.upload_percent :if={upload_errors(@image_upload, entry) == []} entry={entry} />
                 <p
                   :for={error <- upload_errors(@image_upload, entry)}
                   role="alert"
