@@ -197,6 +197,21 @@ defmodule Ontic.Workers.DismissTest do
     assert Workers.for_thread(ref).state == :ended
   end
 
+  @tag spec: "ontic.workers.over_by_owner"
+  test "an answer for a merged worker whose session ended resumes it", %{seeded: s} do
+    ref = ref()
+    boards!(%{"triage" => [project: "triage", tickets: [ref]]})
+    %{bearer: bearer} = caller!(s.pm)
+    first = follow_idle!(start_worker!(bearer, ref)["session_id"])
+    change!(ref, stage: :merged, merged_at: DateTime.utc_now())
+    :ok = Runtime.close(first)
+    await_status(first, :ended)
+
+    text = "Hold h-12 approved."
+    assert :ok = Ontic.Holds.Notify.attempt(first, text, "hold decision", "hold-decision:12")
+    assert %{parent_session_id: ^first} = Repo.get!(Session, Runtime.lookup({:worker, ref}))
+  end
+
   @tag spec: "ontic.workers.stop"
   @tag spec: "ontic.web.shell.req.presence_words"
   test "a merged worker whose session ended stuck leaves the sidebar on its own, unless a hold waits",

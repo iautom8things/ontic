@@ -434,6 +434,7 @@ defmodule Ontic.Threads.Tree do
            status: w.status,
            domain: coalesce(p.domain, w.domain),
            merged_at: w.merged_at,
+           live: own.status != :ended,
            end_reason: own.end_reason,
            ended_at: own.ended_at,
            starter: map(s, [:id, :kind, :agent_id, :ticket_ref, :thread_id]),
@@ -450,7 +451,7 @@ defmodule Ontic.Threads.Tree do
          status: w.status,
          domain: domain_atom(w.domain),
          starter: starter && Presence.key(starter),
-         done_at: w.merged_at || if(w.end_reason in @finished, do: w.ended_at)
+         done_at: unless(w.live, do: w.merged_at || if(w.end_reason in @finished, do: w.ended_at))
        }}
     end
   end

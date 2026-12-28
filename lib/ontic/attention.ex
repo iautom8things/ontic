@@ -316,7 +316,7 @@ defmodule Ontic.Attention do
             from w in Worker,
               as: :worker,
               where:
-                is_nil(w.stopped_at) and is_nil(w.merged_at) and
+                is_nil(w.stopped_at) and
                   (w.status in [:queued, :starting] or
                      (w.status == :started and exists(active))),
               select: w.domain

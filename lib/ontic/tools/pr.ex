@@ -20,7 +20,7 @@ defmodule Ontic.Tools.Pr do
     [
       tool(
         "pr.watch",
-        "Ask Ontic to watch a pull request on GitHub for you instead of polling it with gh in a loop or a watch. Ontic checks it every minute and wakes your chat, thread or worker on the transitions in wake_on (omitting wake_on uses checks_failed, checks_passed, changes_requested, merge_conflict; passing [] disables all five configurable transitions), including PR state, failing check names/GitHub run URLs, and reviewer logins. Threads and chat agents still receive a notification when the PR is merged or closed; workers never receive terminal wakes, and a merged PR moves a worker's track to Merged and ends the watch without waking it. A worker's gh pr create already starts one. You may watch your own repo or any repo in your domain. A watch ends after 30 days (or earlier on merge/close).",
+        "Ask Ontic to watch a pull request on GitHub for you instead of polling it with gh in a loop or a watch. Ontic checks it every minute and wakes your chat, thread or worker on the transitions in wake_on (omitting wake_on uses checks_failed, checks_passed, changes_requested, merge_conflict; passing [] disables all five configurable transitions), including PR state, failing check names/GitHub run URLs, and reviewer logins. Threads and chat agents still receive a notification when the PR is merged or closed; workers never receive terminal wakes, and a merged PR ends its watch without waking the worker. Your own merged PR moves your track to Merged and changes nothing else: you go on, with your timers and your watches on other PRs. A worker's gh pr create already starts one. You may watch your own repo or any repo in your domain. A watch ends after 30 days (or earlier on merge/close).",
         %{
           "number" => int("The PR number."),
           "repo" =>
@@ -126,7 +126,7 @@ defmodule Ontic.Tools.Pr do
   end
 
   defp watch_message(%Watch{wake_on: [], target_kind: :worker} = watch) do
-    "Ontic watches #{watch.repo_slug}##{watch.pr_number} without wake triggers and moves your track to Merged when it merges. Don't poll it."
+    "Ontic watches #{watch.repo_slug}##{watch.pr_number} without wake triggers, and the watch ends when it merges. Don't poll it."
   end
 
   defp watch_message(%Watch{wake_on: []} = watch) do

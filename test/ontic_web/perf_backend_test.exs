@@ -596,7 +596,9 @@ defmodule OnticWeb.PerfBackendTest do
           repo: "/tmp/b",
           project_id: project.id,
           status: :started,
-          stage: :working,
+          # Its own change merged, and it goes on (ontic.workers.over_by_owner).
+          stage: :merged,
+          merged_at: now,
           session_id: ws.id,
           started_by_agent_id: pm.id,
           started_by_session_id: pm_session.id,
@@ -665,6 +667,7 @@ defmodule OnticWeb.PerfBackendTest do
     assert hd(work.active_workers).worker.setup_log == nil
     assert length(work.recent_workers) == 2
     assert Enum.all?(work.recent_workers, &is_nil(&1.worker.setup_log))
+    refute Enum.any?(work.recent_workers, &(&1.worker.ticket_ref == ws.ticket_ref))
     assert Enum.all?(work.pr_groups, &(&1.details_loaded? == false))
   end
 

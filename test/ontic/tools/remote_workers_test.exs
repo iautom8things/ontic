@@ -826,6 +826,39 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert RemoteNotify.list_active() == []
   end
 
+  @tag spec: ["ontic.workers.next_round", "ontic.workers.over_by_owner"]
+  test "a worker on a linked machine whose change merged is told each round too", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, said} = starter!(s, log)
+    id = started!(ctx)
+    at = &%{"session_id" => &1, "turn" => &2, "stage" => "merged"}
+    session = Ecto.UUID.generate()
+
+    seen(row(id, "running", %{"stage" => "merged"}))
+    assert [%{last_state: "running"}] = RemoteNotify.list_active()
+
+    for turn <- 1..2 do
+      seen(row(id, "idle", at.(session, turn)))
+      assert eventually(fn -> length(said.()) == turn end)
+    end
+
+    seen(row(id, "ended", at.(session, 2)))
+    assert RemoteNotify.list_active() == []
+    assert length(said.()) == 2
+
+    # An earlier release stopped following it at its merge. That row tells nothing late,
+    # and its next round is told.
+    Repo.update_all(RemoteNotify, set: [last_state: "merged", told: "#{session}:1"])
+    seen(row(id, "ended", at.(session, 2)))
+    assert Repo.one!(RemoteNotify).last_state == "ended"
+    seen(row(id, "running", %{"stage" => "merged"}))
+    seen(row(id, "idle", at.(session, 3)))
+    assert eventually(fn -> length(said.()) == 3 end)
+  end
+
   @tag spec: "ontic.workers.next_round"
   test "a message opens the next round, also on a machine that names no turn", %{
     seeded: s,

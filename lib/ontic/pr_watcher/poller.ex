@@ -146,13 +146,11 @@ defmodule Ontic.PrWatcher.Poller do
 
                   {:ended, updated}
 
-                reason = target_gone(current) ->
-                  status = if reason == :worker_merged, do: :merged, else: :stopped
-
+                target_gone(current) != nil ->
                   updated =
                     current
                     |> Ecto.Changeset.change(
-                      status: status,
+                      status: :stopped,
                       next_check_at: nil,
                       pending_delivery: nil,
                       last_checked_at: now,
@@ -443,13 +441,11 @@ defmodule Ontic.PrWatcher.Poller do
 
             {:ended, updated}
 
-          reason = target_gone(current) ->
-            status = if reason == :worker_merged, do: :merged, else: :stopped
-
+          target_gone(current) != nil ->
             updated =
               current
               |> Ecto.Changeset.change(
-                status: status,
+                status: :stopped,
                 next_check_at: nil,
                 pending_delivery: nil,
                 last_checked_at: now,

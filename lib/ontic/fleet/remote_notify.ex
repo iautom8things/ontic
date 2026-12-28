@@ -41,7 +41,7 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   @hint_table :ontic_remote_notify_hint
   @ref ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/
-  @terminal_states ~w(idle failed ended_early ended merged stopped dequeued) ++
+  @terminal_states ~w(idle failed ended_early ended stopped dequeued) ++
                      ["crashed", "failed to start"]
   # A worker in one of these can still get another round.
   @round_ends ~w(idle ended)
@@ -128,7 +128,7 @@ defmodule Ontic.Fleet.RemoteNotify do
   @start_again ["lost", "cannot say", "unlinked", "no longer listed there"]
   @unanswered "unanswered"
   # After these nothing of the start's run is left to follow.
-  @over ~w(merged stopped dequeued replaced) ++ @start_again
+  @over ~w(stopped dequeued replaced) ++ @start_again
   # How long a worker whose round is over is still looked for in the snapshots.
   @follow_days 14
   # How long a message may take to start a turn there. An older machine names no
@@ -952,7 +952,8 @@ defmodule Ontic.Fleet.RemoteNotify do
   defp asks_now(worker, _asking), do: worker
 
   defp check_watch(%__MODULE__{} = watch, %{} = worker) do
-    state = normalize_state(worker["state"], worker["stage"])
+    # A merge is no end (ontic.workers.over_by_owner), so its stage says nothing here.
+    state = with state when not is_binary(state) <- worker["state"], do: "running"
 
     cond do
       state in @terminal_states ->
@@ -981,7 +982,8 @@ defmodule Ontic.Fleet.RemoteNotify do
     mark = mark(worker)
 
     cond do
-      state == "merged" -> settle(watch, state, mark)
+      # An earlier release followed it only up to its merge. What came since is no news.
+      watch.last_state == "merged" -> settle(watch, state, mark)
       mark != nil and watch.told == nil -> settle(watch, state, mark)
       mark != nil and mark != watch.told -> tell_again(watch, state, worker)
       state in @round_ends or state == watch.last_state -> :ok
@@ -1073,10 +1075,6 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   defp keep_state(%{last_state: state}, state), do: :ok
   defp keep_state(watch, state), do: update_open(watch, last_state: state)
-
-  defp normalize_state(_state, "merged"), do: "merged"
-  defp normalize_state(state, _stage) when is_binary(state), do: state
-  defp normalize_state(_, _), do: "running"
 
   defp notify_once(%__MODULE__{} = watch, state, worker) do
     now = DateTime.utc_now()

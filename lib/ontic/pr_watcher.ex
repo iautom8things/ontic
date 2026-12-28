@@ -888,7 +888,9 @@ defmodule Ontic.PrWatcher do
     end
   end
 
-  defp worker_own_repos(worker) do
+  @doc "The repos `worker` owns pull requests in: its project's and its checkout's."
+  @spec worker_own_repos(Worker.t()) :: [String.t()]
+  def worker_own_repos(worker) do
     Enum.uniq(project_repo(worker.project_id) ++ checkout_repo(worker.repo))
   end
 
@@ -1312,27 +1314,29 @@ defmodule Ontic.PrWatcher do
 
   @doc """
   Moves worker `ref`'s track to Merged when watch `watch`'s PR is the
-  worker's own PR (matching its repo, and its PR number or none yet). A
+  worker's own PR (its repo, and its PR number or its branch with none yet). The merge of any other PR it
+  watches says nothing about the worker. A
   thread bound to a worktree settles quietly when a watched PR in its
   project's repo merges and no hold waits on the owner there
   (`Ontic.Threads.settle_quietly/1`), which tells every rail. The merge's own wake
   reached the thread before this, so it stays settled.
   """
   @spec merged!(Watch.t(), DateTime.t()) :: :ok
-  def merged!(%Watch{target_kind: :worker, target_ref: ref, pr_number: n, repo_slug: slug}, now) do
+  def merged!(%Watch{target_kind: :worker, target_ref: ref, pr_number: n} = watch, now) do
+    slug = watch.repo_slug
+    head_ref = get_in(watch.details || %{}, ["head_ref"])
+
     {:ok, _} =
       Repo.transaction(fn ->
         case Repo.one(from w in Worker, where: w.ticket_ref == ^ref, lock: "FOR UPDATE") do
-          %Worker{pr_number: pr} = worker when pr in [nil, n] ->
-            own = worker_own_repos(worker)
+          %Worker{pr_number: own} = worker ->
+            # With none on record, the PR of the worker's own branch is its own.
+            own? = own == n or (own == nil and head_ref == ref)
 
-            if own != [] and is_binary(slug) and slug in own do
-              Workers.apply_moves(ref, [{:stage, :merged}, :merged, {:pr, n}], now)
-            else
-              :ok
-            end
+            if own? and slug in worker_own_repos(worker),
+              do: Workers.apply_moves(ref, [{:stage, :merged}, :merged, {:pr, n}], now)
 
-          _other ->
+          nil ->
             :ok
         end
       end)

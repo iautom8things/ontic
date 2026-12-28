@@ -845,7 +845,8 @@ defmodule OnticWeb.PrWatchView do
           recent =
             Repo.all(
               from w in Worker,
-                where: is_nil(w.stopped_at) and is_nil(w.merged_at),
+                where: is_nil(w.stopped_at),
+                where: is_nil(w.merged_at) or w.ticket_ref in subquery(live_workers()),
                 order_by: [desc: w.inserted_at],
                 limit: ^worker_fetch_limit,
                 select: %{
@@ -862,9 +863,7 @@ defmodule OnticWeb.PrWatchView do
                not Enum.any?(recent, &(&1.ticket_ref == selected_worker_ref)) do
             case Repo.one(
                    from w in Worker,
-                     where:
-                       w.ticket_ref == ^selected_worker_ref and is_nil(w.stopped_at) and
-                         is_nil(w.merged_at),
+                     where: w.ticket_ref == ^selected_worker_ref and is_nil(w.stopped_at),
                      select: %{
                        ticket_ref: w.ticket_ref,
                        title: w.title,
@@ -2728,7 +2727,7 @@ defmodule OnticWeb.PrWatchView do
     case ctx.workers_by_ref[ref] do
       %{} = worker ->
         proj = worker.project_id && ctx.projects_by_id[worker.project_id]
-        available? = is_nil(worker.stopped_at) and is_nil(worker.merged_at)
+        available? = is_nil(worker.stopped_at)
 
         %{
           name: worker.title || Workers.subject(ref),
@@ -2742,6 +2741,13 @@ defmodule OnticWeb.PrWatchView do
       nil ->
         %{name: Workers.subject(ref), ref: ref, mark: :template, path: nil, available?: false}
     end
+  end
+
+  # A worker whose change merged can still watch while its session is live.
+  defp live_workers do
+    from s in Ontic.Sessions.Session,
+      where: s.kind == :worker and s.status != :ended and not is_nil(s.ticket_ref),
+      select: s.ticket_ref
   end
 
   defp target_label_for_key("agent:" <> id, ctx), do: resolve_target({:agent, id}, ctx).name
