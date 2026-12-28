@@ -899,7 +899,8 @@ defmodule Ontic.Agents.Seeds do
   Diagnose whose definition asks takes Run free as a new version, so every
   Diagnose starts running free (ontic.web.shell.req.diagnose_run_free). A chief
   of staff whose every version still holds a seeded text takes today's charter
-  once (`Ontic.Agents.ChiefCharter`), on Home and on Starter.
+  once (`Ontic.Agents.ChiefCharter`), on Home and on Starter, and so do the Project
+  manager template and the project leads still on an earlier default charter.
 
   After Starter activation, boot adds only the missing Project manager
   template using the chief's runtime, and gives the plain agent `messages.*`
@@ -925,6 +926,7 @@ defmodule Ontic.Agents.Seeds do
     end
 
     add_later_grants!([{"plain", "messages.*"}])
+    charter_project_managers!()
     charter_chief!(:starter)
   end
 
@@ -938,6 +940,7 @@ defmodule Ontic.Agents.Seeds do
     upgrade_worker!()
     upgrade_plain!()
     upgrade_project_leads!()
+    charter_project_managers!()
     add_later_grants!()
     if seed_set == :home, do: charter_chief!(:home)
     add_project_lead_grants!()
@@ -1112,6 +1115,55 @@ defmodule Ontic.Agents.Seeds do
     :ok
   end
 
+  # The Project manager template and each lead that still hold an earlier default
+  # charter take today's once. As with the chief, the text of every version decides,
+  # so one that anyone changed or restored keeps its own.
+  defp charter_project_managers! do
+    with %Agent{kind: :worker_template, project_id: nil} = template <-
+           Agents.get(Lead.template_slug()),
+         do: recharter!(template, &Lead.earlier_charter?/1, Lead.default_charter())
+
+    leads =
+      Repo.all(
+        from p in Project,
+          join: a in Agent,
+          on: a.id == p.lead_agent_id and a.project_id == p.id,
+          where: a.kind == :chat,
+          select: {p, a}
+      )
+
+    for {project, agent} <- leads do
+      {:ok, charter} = Lead.render_charter(Lead.default_charter(), project)
+      seeded? = &(Lead.earlier_instructions?(&1) or Lead.unedited_v1?(&1, project.name))
+      recharter!(agent, seeded?, charter)
+    end
+
+    :ok
+  end
+
+  defp recharter!(agent, seeded?, charter) do
+    if seeded_texts?(agent, seeded?) do
+      {:ok, _} =
+        Repo.transaction(fn ->
+          # Read again under a lock, so no save comes in between.
+          agent = locked(agent.id)
+
+          if seeded_texts?(agent, seeded?),
+            do: {:ok, _} = Agents.update(@actor, agent, %{instructions: charter}, agent.version)
+        end)
+    end
+
+    :ok
+  end
+
+  defp locked(id), do: Repo.one!(from a in Agent, where: a.id == ^id, lock: "FOR NO KEY UPDATE")
+
+  # Every version holds a text some seed run wrote, and none came back after another.
+  defp seeded_texts?(agent, seeded?) do
+    texts = agent |> Agents.versions() |> Enum.map(& &1.instructions) |> Enum.dedup()
+    texts == Enum.uniq(texts) and Enum.all?(texts, seeded?)
+  end
+
   defp upgrade_chief!(project_id) do
     chief = Agents.get("chief-of-staff")
 
@@ -1163,13 +1215,11 @@ defmodule Ontic.Agents.Seeds do
   defp seeded_chief(opts) do
     chief =
       if id = opts[:lock],
-        do: Repo.one(from a in Agent, where: a.id == ^id, lock: "FOR NO KEY UPDATE"),
+        do: locked(id),
         else: Agents.get("chief-of-staff")
 
     with %Agent{kind: :chat, project_id: nil} <- chief,
-         texts = chief |> Agents.versions() |> Enum.map(& &1.instructions) |> Enum.dedup(),
-         true <- texts == Enum.uniq(texts),
-         true <- Enum.all?(texts, &ChiefCharter.seeded?/1),
+         true <- seeded_texts?(chief, &ChiefCharter.seeded?/1),
          do: chief,
          else: (_ -> nil)
   end

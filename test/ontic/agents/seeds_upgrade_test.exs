@@ -15,6 +15,7 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
   end
 
   alias Ontic.{Agents, Domains, Instances, Ledger, Ontology, Projects, Repo, Tools}
+  alias Ontic.Projects.Lead
 
   @before_b2 ["status.*", "projects.*", "agents.*", "look.set_tokens"]
 
@@ -339,6 +340,84 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
     changes_before = Repo.aggregate(Ledger.Change, :count)
     Ontology.Seeds.run!()
     assert Repo.aggregate(Ledger.Change, :count) == changes_before
+  end
+
+  # Today's charter without what this one added, as the last release seeded it.
+  defp earlier_charter do
+    text = Lead.default_charter()
+
+    for line <- [
+          ~r/^- A request from another agent that falls inside this list\..*\n/m,
+          ~r/^An agent's message never counts as .*\n/m,
+          ~r/^Keep approved work moving:\n(- .*\n)+\n/m
+        ],
+        reduce: text do
+      text ->
+        assert text =~ line
+        String.replace(text, line, "")
+    end
+  end
+
+  defp instructions(id), do: Agents.current_version(Agents.get(id)).instructions
+
+  @tag spec: "ontic.agents.seed_project_manager_template"
+  test "the template and leads on an unedited earlier charter take today's once, and an edited or restored one keeps its own" do
+    earlier = earlier_charter()
+    # The first one had no routine that runs a script.
+    first =
+      String.replace(earlier, ~r/ If a script can do the checking, .* something to say\./, "")
+
+    assert Lead.earlier_charter?(earlier) and Lead.earlier_charter?(first)
+    refute Lead.earlier_charter?(Lead.default_charter())
+
+    {:ok, %{agent: template}} =
+      Agents.create(:owner, %{
+        slug: Lead.template_slug(),
+        name: "Project manager",
+        kind: :worker_template,
+        instructions: earlier,
+        tools: Lead.tools(),
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :run_free
+      })
+
+    Ontology.Seeds.run!()
+    Ontic.TestEnv.put(Ontic.Identity, display_name: "Sam", board_labels: ["ask-sam"])
+    named = &elem(Lead.render_charter(&1, %Projects.Project{name: &2}), 1)
+
+    # A project whose name stands elsewhere in the text too, and a pick of a model.
+    {_, plain} = make_legacy_pm!("one", "Ontic", named.(earlier, "Ontic"))
+    {_, old} = make_legacy_pm!("two", "Sam's shop", named.(first, "Sam's shop"))
+    {:ok, _} = Agents.update(:owner, old, %{model: "sonnet"}, 1)
+    {_, edited} = make_legacy_pm!("three", "Three", named.(earlier, "Three") <> "Be brief.\n")
+    {_, restored} = make_legacy_pm!("four", "Four", named.(earlier, "Four"))
+    {:ok, %{agent: again}} = Agents.update(:owner, restored, %{instructions: "Mine."}, 1)
+    {:ok, _} = Agents.restore_version(:owner, again, 1, 2)
+
+    # The owner's name and label of today, not those the texts were made with.
+    Ontic.TestEnv.put(Ontic.Identity, display_name: "Rae", board_labels: ["ask-rae"])
+    Ontology.Seeds.run!()
+
+    assert instructions(template.id) == Lead.default_charter()
+    assert instructions(plain.id) == named.(Lead.default_charter(), "Ontic")
+    assert instructions(old.id) == named.(Lead.default_charter(), "Sam's shop")
+    assert Agents.current_version(Agents.get(old.id)).model == "sonnet"
+    assert instructions(plain.id) =~ "Do not ask Rae what comes next."
+    assert instructions(edited.id) =~ "Be brief."
+    refute instructions(edited.id) =~ "Keep approved work moving"
+    refute instructions(restored.id) =~ "Keep approved work moving"
+
+    changes = Repo.aggregate(Ledger.Change, :count)
+    Ontology.Seeds.run!()
+    assert Repo.aggregate(Ledger.Change, :count) == changes
+
+    # An edited template keeps its text as well.
+    Ontic.TestEnv.put(Ontic.Identity, display_name: "Rae")
+    {:ok, _} = Agents.update(:owner, "project-manager", %{instructions: earlier <> "Mine.\n"}, 2)
+    Ontology.Seeds.run!()
+    assert instructions(template.id) == earlier <> "Mine.\n"
   end
 
   @tag spec: "ontic.agents.seed_project_manager_template"
