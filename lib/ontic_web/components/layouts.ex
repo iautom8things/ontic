@@ -97,7 +97,7 @@ defmodule OnticWeb.Layouts do
       chords={@chords}
     />
     <.live_component module={OnticWeb.NewThread} id="shell-new-thread" />
-    <.live_component module={OnticWeb.QuickAct} id="shell-quick-act" />
+    <.live_component module={OnticWeb.QuickAct} id="shell-quick-act" nav_active={@nav_active} />
     <.live_component module={OnticWeb.PageSnap} id="page-snap-host" thread={@thread} />
     <.toasts flash={@flash} look_toast={@look.toast} dock={@dock}>
       {render_slot(@toast)}

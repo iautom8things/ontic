@@ -87,7 +87,16 @@ defmodule Ontic.Fleet.RemoteTest do
 
     put_snapshot!("annex", %{
       snapshot: %{
-        "waiting" => [%{"id" => "h1", "who" => "Chat", "session_id" => "s-a"}],
+        "waiting" => [
+          %{
+            "id" => "h1",
+            "group" => "decide",
+            "kind" => "ask",
+            "who" => "Chat",
+            "session_id" => "s-a",
+            "detail" => %{"hold" => %{"ref" => "h-1", "kind" => "ask", "payload" => %{}}}
+          }
+        ],
         "agents" => [
           agent.("a", %{"presence" => "idle"}),
           agent.("b", %{"presence" => "idle"}),

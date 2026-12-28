@@ -1220,6 +1220,7 @@ defmodule OnticWeb.ObjectComponents do
   else Stayed, Replaced by a newer ask, or Closed.
   """
   attr :entry, :map, required: true
+  attr :events_to, :any, default: nil, doc: "the component that takes its answers, else the page"
 
   def move_card(%{entry: %{status: :gone}} = assigns) do
     ~H"""
@@ -1302,6 +1303,7 @@ defmodule OnticWeb.ObjectComponents do
             type="button"
             intent={:tertiary}
             phx-click="decline_move"
+            phx-target={@events_to}
             phx-value-id={@entry.item_id}
             class="max-desk:w-full"
           >
@@ -1314,6 +1316,7 @@ defmodule OnticWeb.ObjectComponents do
               type="button"
               intent={:reversible}
               phx-click="accept_move"
+              phx-target={@events_to}
               phx-value-id={@entry.item_id}
               phx-value-pair={"#{choice.harness}:#{choice.profile}"}
               aria-label={"Move on #{harness_text(choice.harness)}, #{choice.profile}"}
@@ -1328,6 +1331,7 @@ defmodule OnticWeb.ObjectComponents do
               type="button"
               intent={:reversible}
               phx-click="accept_move"
+              phx-target={@events_to}
               phx-value-id={@entry.item_id}
               class="max-desk:w-full"
             >

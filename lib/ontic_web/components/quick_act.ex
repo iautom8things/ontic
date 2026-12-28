@@ -24,7 +24,7 @@ defmodule OnticWeb.QuickAct do
   use OnticWeb, :live_component
 
   import OnticWeb.ObjectComponents,
-    only: [home_object: 1, object: 1, pinned_choices: 1, remote_object: 1]
+    only: [home_object: 1, move_card: 1, object: 1, pinned_choices: 1, remote_object: 1]
 
   alias Ontic.{Agents, Attention, Holds, Schedules, Threads, Workers}
   alias Ontic.Agents.{Icon, Presence}
@@ -35,6 +35,7 @@ defmodule OnticWeb.QuickAct do
   alias OnticWeb.ObjectComponents
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.{Home, Thread}
+  alias OnticWeb.ThreadMove
 
   @id "shell-quick-act"
 
@@ -233,7 +234,8 @@ defmodule OnticWeb.QuickAct do
   ## The dialog
 
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, Map.put(@closed, :from, nil))}
+  def mount(socket),
+    do: {:ok, assign(socket, Map.merge(@closed, %{from: nil, nav_active: nil}))}
 
   @impl Phoenix.LiveComponent
   def update(%{refresh: true}, %{assigns: %{rows: nil}} = socket), do: {:ok, socket}
@@ -252,10 +254,20 @@ defmodule OnticWeb.QuickAct do
   @impl Phoenix.LiveComponent
   def handle_event("open", %{"rows" => rows, "from" => from} = params, socket)
       when is_list(rows) do
-    {items, more} = load(rows)
-    at = (Enum.find(items, &(&1.id == params["at"])) || List.first(items))[:id]
-    open = %{@closed | rows: rows, items: items, more: more, at: at}
-    {:noreply, socket |> assign(open) |> assign(:from, from) |> read_detail()}
+    case load(rows) do
+      {[], 0} ->
+        Shell.flash(:info, "Nothing waits there now.")
+        {:noreply, close(socket)}
+
+      # What waits on Home needs its page, so the count leads there.
+      {[], _more} ->
+        {:noreply, push_navigate(socket, to: "/")}
+
+      {items, more} ->
+        at = (Enum.find(items, &(&1.id == params["at"])) || hd(items)).id
+        open = %{@closed | rows: rows, items: items, more: more, at: at}
+        {:noreply, socket |> assign(open) |> assign(:from, from) |> read_detail()}
+    end
   end
 
   def handle_event("close", _params, socket), do: {:noreply, close(socket)}
@@ -287,6 +299,13 @@ defmodule OnticWeb.QuickAct do
 
   defp offered?(event, params, %{home: %Row{id: id, kind: kind}}),
     do: params["row"] == id and event in home_events(kind)
+
+  defp offered?("decline_move", params, %{move: move}), do: params["id"] == move.item_id
+
+  defp offered?("accept_move", params, %{move: move}) do
+    pairs = if move.refusal, do: Enum.map(move.choices, &pair/1), else: [nil]
+    params["id"] == move.item_id and params["pair"] in pairs
+  end
 
   defp offered?("note", _params, %{row: %Row{kind: kind}}), do: kind == :decision_ask
 
@@ -329,6 +348,10 @@ defmodule OnticWeb.QuickAct do
   defp offered?(event, params, %{entry: %{hold: %Hold{id: id, kind: kind}}}),
     do: (params["id"] || params["hold"]) == id and event in actions(kind)
 
+  defp offered?(_event, _params, _item), do: false
+
+  defp pair(%{harness: harness, profile: profile}), do: "#{harness}:#{profile}"
+
   defp option?(%Hold{payload: payload}, params) do
     options = ThreadTrustComponents.normalize_decision_options(payload["options"])
     Enum.any?(options, &(&1.label == params["choice"]))
@@ -358,6 +381,15 @@ defmodule OnticWeb.QuickAct do
       |> put_sent(id, :sending)
       |> start_async({:proposal, id, done}, fn -> Attention.approve_proposal(item.id, domain) end)
     end
+  end
+
+  defp act("decline_move", _params, %{move: %{item_id: id}} = item, socket),
+    do: moved(socket, item, Threads.Move.decline(id), "The thread stays where it is.")
+
+  defp act("accept_move", params, %{move: move} = item, socket) do
+    pick = Enum.find(move.choices, &(pair(&1) == params["pair"]))
+    result = Threads.Move.accept(move.item_id, pick && {pick.harness, pick.profile})
+    moved(socket, item, result, "Moved into #{move.project.name}.")
   end
 
   defp act("att_settle", _params, %{home: %Row{data: %{item: item}}}, socket),
@@ -529,6 +561,14 @@ defmodule OnticWeb.QuickAct do
     end
   end
 
+  # The thread's own page and every rail read it again.
+  defp moved(socket, %{key: {:thread, id}}, {:ok, _done}, words) do
+    Shell.moved(%{id: id})
+    said(socket, :info, words)
+  end
+
+  defp moved(socket, _item, {:error, text}, _words), do: said(socket, :error, text)
+
   defp signed_off(socket, {:ok, _hold}, done) do
     Attention.broadcast()
     said(socket, :info, done)
@@ -594,7 +634,7 @@ defmodule OnticWeb.QuickAct do
     next = Enum.find(from ++ before, List.first(items), &(&1.id in left))
 
     cond do
-      items == [] and had != [] -> close(socket)
+      items == [] -> close(socket)
       next[:id] == at -> assign(socket, items: items, more: more)
       true -> assign(socket, items: items, more: more, at: next.id, note: "")
     end
@@ -617,8 +657,8 @@ defmodule OnticWeb.QuickAct do
 
   ## What waits
 
-  # The rows' items, oldest first, and how many things they count that only
-  # their own page can settle.
+  # The rows' items, oldest first, and how many more Home counts that only its page can
+  # settle. A thread's row counts nothing that has no card here.
   defp load(["home"]) do
     state = Attention.state()
     {peer, local} = Enum.split_with(state.rows, &(&1.source == :peer))
@@ -645,10 +685,9 @@ defmodule OnticWeb.QuickAct do
   defp load(tokens) do
     {peer, local} = Enum.split_with(tokens, &String.starts_with?(&1, "peer:"))
     keys = local |> Enum.map(&key/1) |> Enum.reject(&is_nil/1)
-    moves = for {:thread, id} <- keys, do: length(Threads.Move.open(id))
+    moves = for {:thread, id} <- keys, item <- Threads.Move.open(id), do: move_item(id, item)
     holds = if keys == [], do: [], else: Presence.pending_holds(keys)
-    {items, more} = peer |> Enum.map(&peer_items/1) |> Enum.unzip()
-    {hold_items(holds) ++ Enum.concat(items), Enum.sum(moves) + Enum.sum(more)}
+    {hold_items(holds) ++ moves ++ Enum.flat_map(peer, &peer_items/1), 0}
   end
 
   defp key("worker:" <> ref), do: {:worker, ref}
@@ -676,6 +715,18 @@ defmodule OnticWeb.QuickAct do
         path: at_hold(thread, hold)
       })
     end
+  end
+
+  defp move_item(thread_id, item) do
+    key = {:thread, thread_id}
+    record = Threads.get(thread_id)
+    refused? = Ontic.Domains.refusal({record.harness, record.profile}) != nil
+
+    pairs =
+      if refused?, do: thread_id |> Thread.load() |> Thread.choices() |> elem(0), else: []
+
+    card = Map.put(ThreadMove.view(item.id, record, pairs), :id, "act-move-" <> item.id)
+    Map.merge(thread(key), %{id: item.id, key: key, move: card})
   end
 
   defp entry(hold, thread) do
@@ -723,33 +774,16 @@ defmodule OnticWeb.QuickAct do
     }
   end
 
-  # A peer's items stand in the thread whose session raised them. Its project
-  # threads share their PM's name, so a name never says whose an item is. One
-  # with the row's name that no listed thread's session raised is only counted.
+  # The items a peer's row counts (`waiting_ids`), so its count and its cards are one read.
   defp peer_items("peer:" <> key) do
-    agents = Remote.agents()
-
-    case Enum.find(agents, &(&1.key == key)) do
+    case Enum.find(Remote.agents(), &(&1.key == key)) do
       nil ->
-        {[], 0}
+        []
 
-      %{instance: instance, slug: slug, session_id: session, name: name, path: path} ->
-        rows = for %Row{data: %{instance: ^instance}} = row <- Remote.rows(), do: row
-        listed = for %{instance: ^instance, session_id: id} when is_binary(id) <- agents, do: id
-
-        items =
-          for %Row{data: data} = row <- rows,
-              data.thread[:slug] == slug or (is_binary(session) and data.session_id == session),
-              do: peer_item(row, path)
-
-        more =
-          Enum.count(
-            rows,
-            &(&1.who[:name] == name and &1.data.thread == nil and
-                &1.data.session_id not in listed)
-          )
-
-        {items, more}
+      %{instance: instance, waiting_ids: ids, path: path} ->
+        for %Row{data: %{instance: ^instance, remote_id: id}} = row <- Remote.rows(),
+            id in ids,
+            do: peer_item(row, path)
     end
   end
 
@@ -762,22 +796,14 @@ defmodule OnticWeb.QuickAct do
     %{id: row.id, row: row, name: name, mark: row.who[:pick], path: path}
   end
 
-  # Where Open thread goes with no item to show: the first row's own page.
-  defp jump(["home" | _]), do: "/"
+  # Whether the page under the dialog is the item's own thread, which needs no way there.
+  defp here?(%{path: path}, {:thread, "peer:" <> key}),
+    do: Enum.any?(Remote.agents(), &(&1.key == key and &1.path == path))
 
-  defp jump(["peer:" <> key | _]) do
-    case Enum.find(Remote.agents(), &(&1.key == key)) do
-      nil -> "/instances"
-      agent -> agent.path
-    end
-  end
+  defp here?(%{path: path}, {:thread, slug}),
+    do: path |> String.split("?") |> hd() == "/chat/" <> slug
 
-  defp jump([token | _]) do
-    case key(token) do
-      nil -> "/threads"
-      key -> thread(key).path
-    end
-  end
+  defp here?(_item, _active), do: false
 
   @impl Phoenix.LiveComponent
   def render(%{rows: nil} = assigns) do
@@ -789,7 +815,7 @@ defmodule OnticWeb.QuickAct do
   def render(assigns) do
     %{items: items, at: at, rows: rows} = assigns
     place = Enum.find_index(items, &(&1.id == at))
-    item = place && Enum.at(items, place)
+    item = Enum.at(items, place)
 
     assigns =
       assign(assigns,
@@ -797,9 +823,9 @@ defmodule OnticWeb.QuickAct do
         pinned?: decision?(item),
         place: place,
         total: length(items),
-        previous: place && place > 0 && Enum.at(items, place - 1).id,
-        next: place && place + 1 < length(items) && Enum.at(items, place + 1).id,
-        path: if(item, do: item.path, else: jump(rows)),
+        previous: place > 0 && Enum.at(items, place - 1).id,
+        next: place + 1 < length(items) && Enum.at(items, place + 1).id,
+        path: if(not here?(item, assigns.nav_active), do: item.path),
         home?: rows == ["home"]
       )
 
@@ -821,12 +847,12 @@ defmodule OnticWeb.QuickAct do
         class="max-desk:max-h-sheet desk:w-140!"
       >
         <header class="flex shrink-0 items-center gap-2 px-4 pb-3 desk:pt-3">
-          <.agent_mark :if={@item && @item.mark} mark={@item.mark} size={24} />
+          <.agent_mark :if={@item.mark} mark={@item.mark} size={24} />
           <h2
             id={@id <> "-title"}
             class="min-w-0 flex-1 truncate text-body leading-body-sm font-semibold text-ink"
           >
-            {if @item, do: @item.name, else: Presence.word(:waiting)}
+            {@item.name}
           </h2>
           <span :if={@total > 1} class="flex shrink-0 items-center">
             <.icon_button
@@ -890,10 +916,8 @@ defmodule OnticWeb.QuickAct do
             down={@item.row.data.down}
             events_to={@myself}
           />
-          <p :if={!@item} id={@id <> "-elsewhere"} class="text-body-sm text-ink-2">
-            {if @home?, do: "Home lists what waits.", else: "Its thread shows what waits."}
-          </p>
-          <.more :if={@pinned?} id={@id} item={@item} more={@more} home?={@home?} />
+          <.move_card :if={@item[:move]} entry={@item.move} events_to={@myself} />
+          <.more :if={@pinned?} id={@id} more={@more} />
         </div>
         <footer
           :if={@pinned?}
@@ -939,15 +963,20 @@ defmodule OnticWeb.QuickAct do
             >
               Add a note
             </.button>
-            <.open_link id={@id} path={@path} class="-mr-2" />
+            <.open_link :if={@path} id={@id} path={@path} class="-mr-2" />
           </.pinned_choices>
         </footer>
         <footer
           :if={!@pinned?}
           class="flex shrink-0 items-center justify-between gap-3 px-4 pt-3 pb-safe-sheet desk:pb-3"
         >
-          <.more id={@id} item={@item} more={@more} home?={@home?} />
-          <.open_link id={@id} path={@path} home?={@home? and (!@item or @item[:home] != nil)} />
+          <.more id={@id} more={@more} />
+          <.open_link
+            :if={@path}
+            id={@id}
+            path={@path}
+            home?={@home? and @item[:home] != nil}
+          />
         </footer>
       </.sheet>
     </div>
@@ -955,16 +984,12 @@ defmodule OnticWeb.QuickAct do
   end
 
   attr :id, :string, required: true
-  attr :item, :map, required: true
   attr :more, :integer, required: true
-  attr :home?, :boolean, required: true
 
   defp more(assigns) do
     ~H"""
     <p id={@id <> "-more"} class="min-w-0 text-meta text-graphite">
-      <span :if={@item && @more > 0}>
-        {@more} more {if @home?, do: "on Home", else: "in the thread"}
-      </span>
+      <span :if={@more > 0}>{@more} more on Home</span>
     </p>
     """
   end

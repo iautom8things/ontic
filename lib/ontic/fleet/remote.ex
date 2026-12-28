@@ -55,6 +55,9 @@ defmodule Ontic.Fleet.Remote do
             cross_domain card report digest
             conflict proposal agent_changed note handover bw slack quota
             update_approval update_failed)a
+  # What a thread itself waits on, the holds this machine's own rows count. The rest stands
+  # on Home alone.
+  @thread_kinds Enum.map(Presence.hold_kinds(), &if(&1 == :tool, do: :tool_hold, else: &1))
   @groups Keyword.keys(Row.groups())
   @presences Presence.values()
   @harnesses [:claude, :codex, :antigravity, :grok]
@@ -162,6 +165,10 @@ defmodule Ontic.Fleet.Remote do
   @doc "The kinds of waiting row a peer's snapshot may carry; any other is skipped."
   @spec kinds() :: [atom()]
   def kinds, do: @kinds
+
+  @doc "The kinds of waiting item a thread's own row counts, which `agents/1` lists as `waiting_ids`."
+  @spec thread_kinds() :: [atom()]
+  def thread_kinds, do: @thread_kinds
 
   @doc "The decisions the owner can send for a row of `kind`."
   @spec decisions(atom()) :: [String.t()]
@@ -593,23 +600,24 @@ defmodule Ontic.Fleet.Remote do
   Each reads the way that machine's own rail reads it, from the same
   snapshot: an agent that runs one of the snapshot's workers shows the
   ticket's title as its `label` with the ref after it, and every page
-  gives it one presence. An agent with items waiting on the owner waits
-  (`waiting` counts them, by the session each came from, else by the name when
-  one agent alone has it), since a pending hold wins over its session's
-  state; else a worker's agent takes its worker's state, so the rail and
+  gives it one presence. An agent whose thread waits on the owner waits, since a pending
+  hold wins over its session's state. `waiting_ids` are what can be answered from here: the
+  items of `thread_kinds/0` that its thread or its session raised, never one matched by a
+  name, and `waiting` counts them; else a worker's agent takes its worker's state, so the rail and
   /workers agree; else the presence the machine sent.
   """
   @spec agents([map()]) :: [item()]
   def agents(peers \\ Store.list()) do
     for {peer, snapshot} <- with_snapshot(peers),
-        waiting = waiting_by_agent(snapshot),
+        waiting = thread_items(snapshot),
         workers = workers_by_ref(snapshot),
         %{"slug" => slug} = agent <- List.wrap(snapshot["agents"]),
         is_binary(slug) do
       name = agent["name"] || slug
       worker = workers[slug]
-      n = Map.get(waiting, slug, 0)
-      presence = presence(n, worker, agent["presence"])
+      held = Map.get(waiting, slug, [])
+      waiting_ids = for {id, true} <- held, do: id
+      presence = presence(held, worker, agent["presence"])
 
       %{
         key: key(peer.name, slug),
@@ -634,7 +642,8 @@ defmodule Ontic.Fleet.Remote do
         repo_key: present(agent["repo"]),
         no_repo?: agent["no_repo"] == true,
         lead?: lead?(agent),
-        waiting: n,
+        waiting: length(waiting_ids),
+        waiting_ids: waiting_ids,
         down: down?(peer),
         heard_at: heard_at(peer),
         domain: domain(peer, agent),
@@ -780,36 +789,35 @@ defmodule Ontic.Fleet.Remote do
   defp open?(%{"open" => open}, _slug, _presence, _worker), do: open == true
   defp open?(_older, _slug, presence, _worker), do: presence != :off
 
-  # An item goes to the thread it names. One from an older release names none.
-  # Several threads can carry one name, so that goes to the agent whose
-  # session it came from, and by name only to an agent alone with that name.
-  defp waiting_by_agent(snapshot) do
+  # What each agent's thread waits on, by its slug, as {id, whether its card can be answered
+  # here}: the one read behind a row's count and the cards it opens. An item goes to the
+  # thread it names, and one from an older release to the agent whose session it came from.
+  # A hold that came without its detail, or of a kind this build does not know, makes the
+  # thread wait and is answered on its machine, so it is not counted.
+  defp thread_items(snapshot) do
     agents = for %{"slug" => slug} = a <- List.wrap(snapshot["agents"]), is_binary(slug), do: a
 
     by_session =
       for %{"session_id" => id} = a when is_binary(id) <- agents, into: %{}, do: {id, a["slug"]}
 
-    by_name =
-      for {name, [slug]} <- Enum.group_by(agents, &(&1["name"] || &1["slug"]), & &1["slug"]),
-          into: %{},
-          do: {name, slug}
-
     slugs = MapSet.new(agents, & &1["slug"])
 
-    for item <- List.wrap(snapshot["waiting"]),
+    for %{"id" => id, "kind" => _} = item when is_binary(id) <- List.wrap(snapshot["waiting"]),
+        kind = row_kind(item),
+        kind == :other or (kind in @thread_kinds and atom(item["group"], @groups) != nil),
         slug =
-          if(item["thread"] in slugs,
-            do: item["thread"],
-            else: by_session[item["session_id"]] || by_name[item["who"]]
-          ),
-        reduce: %{},
-        do: (acc -> Map.update(acc, slug, 1, &(&1 + 1)))
+          if(item["thread"] in slugs, do: item["thread"], else: by_session[item["session_id"]]),
+        reduce: %{} do
+      acc ->
+        answerable? = kind != :other and detail(kind, item["detail"]) != %{}
+        Map.update(acc, slug, [{id, answerable?}], &(&1 ++ [{id, answerable?}]))
+    end
   end
 
   defp workers_by_ref(snapshot),
     do: for(%{"ref" => ref} = w <- List.wrap(snapshot["workers"]), into: %{}, do: {ref, w})
 
-  defp presence(waiting, _worker, _sent) when waiting > 0, do: :waiting
+  defp presence([_ | _] = _held, _worker, _sent), do: :waiting
 
   defp presence(_waiting, %{"state" => state}, sent) do
     case state do
@@ -879,7 +887,7 @@ defmodule Ontic.Fleet.Remote do
 
   # The refs of the workers whose agent has items waiting on the owner.
   defp waiting_refs(snapshot) do
-    snapshot |> waiting_by_agent() |> Map.keys() |> MapSet.new()
+    snapshot |> thread_items() |> Map.keys() |> MapSet.new()
   end
 
   # A live worker whose agent waits on the owner reads waiting, as the rail

@@ -11,6 +11,7 @@ defmodule OnticWeb.QuickActTest do
   import Ontic.RuntimeCase, only: [eventually: 2]
 
   alias Ontic.{Agents, FleetStub, Holds, Ledger, Repo, ThreadGroups, ToolsHelpers}
+  alias Ontic.Fleet.Remote
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.Gate.Call
   alias OnticWeb.QuickAct
@@ -316,7 +317,8 @@ defmodule OnticWeb.QuickActTest do
     view |> element("#act-peer-thread-annex--#{thread["slug"]}") |> render_click()
     assert has_element?(view, "#{@dialog} #act-object-peer-annex--ask-h-7")
     refute has_element?(view, "#shell-quick-act-place")
-    assert has_element?(view, "#shell-quick-act-more", "1 more in the thread")
+    # The one that names no thread and no session is on Home alone, whoever it names.
+    refute has_element?(view, "#shell-quick-act-more", "more")
     assert has_element?(view, "#{@dialog} [phx-value-row='peer-annex--ask-h-20']")
     refute has_element?(view, "#{@dialog} [phx-value-row='peer-annex--ask-h-7']")
 
@@ -406,5 +408,271 @@ defmodule OnticWeb.QuickActTest do
     assert QuickAct.token(%{slug: "bw-1", ref: "bw-1"}) == "worker:bw-1"
     assert QuickAct.token(%{slug: "annex--pm", instance: "annex"}) == "peer:annex--pm"
     assert QuickAct.token(%{slug: "peer:annex--pm", instance: "annex"}) == "peer:annex--pm"
+  end
+
+  ## Every kind that waits (a count above 0 opens as many cards, each with its buttons)
+
+  # A kind that is new fails the two tests below until it stands in one of these lists: what a
+  # thread waits on itself, which its row counts, and what waits on Home alone.
+  @held ~w(ask tool question decision_ask draft routine_proposal)a
+  @home_holds ~w(cross_domain field_change)a
+  @home_items ~w(report conflict proposal digest hold quota_turn agent_changed handover_step
+                 grade_run unguarded_session protocol_drift message_loop)a
+  @home_linked ~w(field_change cross_domain card report digest conflict proposal agent_changed
+                  note handover bw slack quota update_approval update_failed)a
+
+  @payloads %{
+    ask: %{"command" => "git push", "cwd" => "/srv", "offers" => []},
+    tool: %{"command" => "rm -rf /srv/old", "cwd" => "/srv"},
+    question: %{
+      "questions" => [%{"id" => "q", "question" => "Which?", "options" => [], "other" => true}]
+    },
+    decision_ask: %{
+      "topic" => "Parser",
+      "question" => "Ship it?",
+      "options" => [%{"label" => "Yes"}, %{"label" => "No"}]
+    },
+    draft: %{"kind" => "slack_message", "body" => "Hi Zuri."},
+    routine_proposal: %{
+      "name" => "Tidy",
+      "prompt" => "Tidy the inbox.",
+      "schedule" => "0 9 * * *",
+      "timezone" => "Etc/UTC"
+    }
+  }
+
+  defp hold_all!(at, kinds) do
+    for kind <- kinds do
+      insert!(at, %{
+        kind: kind,
+        tool: "Bash",
+        target: "Zuri",
+        class: if(kind == :tool, do: :delete),
+        payload: @payloads[kind] || %{}
+      })
+    end
+  end
+
+  defp item!(kind, attrs) do
+    {:ok, {_change, item}} =
+      Ledger.transact({:system, :test}, "An item", fn _change ->
+        attrs = Map.merge(%{kind: kind, summary: "A #{kind}"}, attrs)
+        {:ok, Ontic.Pending.open!({:system, :test}, attrs)}
+      end)
+
+    item
+  end
+
+  # Steps through the open dialog and answers the ids of its cards. Each has a button.
+  defp cards(view, total) do
+    for place <- 1..total do
+      if total > 1,
+        do: assert(has_element?(view, "#shell-quick-act-place", "#{place} of #{total}"))
+
+      assert has_button?(view), "card #{place} of #{total} has no button"
+      if place < total, do: view |> element("#shell-quick-act-after") |> render_click()
+    end
+
+    refute has_element?(view, "#{@dialog} #shell-quick-act-after:not([disabled])")
+  end
+
+  defp has_button?(view) do
+    has_element?(view, "#{@dialog} button[id^='act-']:not([disabled])") or
+      has_element?(view, "#{@dialog} [id^='act-'] button:not([disabled])")
+  end
+
+  test "every kind here counts on its thread with a card, or on Home alone", %{conn: conn} do
+    assert Enum.sort(@held ++ @home_holds) == Enum.sort(Ecto.Enum.values(Hold, :kind))
+    assert Enum.sort(@home_items ++ [:thread_move]) == Enum.sort(Ontic.Pending.Item.kinds())
+    assert Enum.sort(@held) == Enum.sort(Ontic.Agents.Presence.hold_kinds())
+
+    [asks, quiet] = [agent!("Asks"), agent!("Quiet")]
+    hold_all!(asks, @held)
+    hold_all!(quiet, @home_holds)
+    refs = %{"session_id" => quiet.session.id}
+
+    for kind <- [:report, :digest, :agent_changed],
+        do: item!(kind, %{agent_id: quiet.agent.id, refs: refs})
+
+    view = open!(conn, asks)
+    assert has_element?(view, count(asks), "#{length(@held)}")
+    refute has_element?(view, count(quiet))
+    cards(view, length(@held))
+  end
+
+  test "an ask to move a thread into a project is answered from its count", %{conn: conn} do
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{name: "Harbor", slug: "harbor", domain: :personal})
+
+    {:ok, _lead} = Ontic.Projects.Lead.ensure(:owner, project)
+
+    [stays, goes] =
+      for title <- ["Stays", "Goes"] do
+        attrs = %{title: title, harness: "claude", profile: "personal"}
+        {:ok, thread} = Ontic.Threads.create_standalone(attrs, by: :owner)
+        {:ok, _item} = Ontic.Threads.Move.propose(:owner, thread, "harbor", "It is harbor work.")
+        thread
+      end
+
+    {:ok, view, _html} = live(conn, "/settings")
+
+    for {thread, button} <- [{stays, "stay"}, {goes, "accept"}] do
+      [item] = Ontic.Threads.Move.open(thread.id)
+      view |> element("#act-thread-row-" <> thread.id) |> render_click()
+      cards(view, 1)
+      view |> element("#act-move-#{item.id}-#{button}") |> render_click()
+      refute has_element?(view, @dialog)
+      assert Ontic.Threads.Move.open(thread.id) == []
+    end
+
+    assert Ontic.Threads.get(stays.id).project_id == nil
+    assert Ontic.Threads.get(goes.id).project_id == project.id
+  end
+
+  test "every kind of a linked machine counts on its thread with a card, or on Home alone", %{
+    conn: conn
+  } do
+    linked = Enum.map(@held, &if(&1 == :tool, do: :tool_hold, else: &1))
+    assert Enum.sort(linked ++ @home_linked) == Enum.sort(Remote.kinds())
+    assert Enum.sort(linked) == Enum.sort(Remote.thread_kinds())
+
+    [asks, quiet, chief] =
+      for slug <- ~w(asks quiet chief-of-staff),
+          do: %{
+            "slug" => slug,
+            "name" => slug,
+            "session_id" => "s-" <> slug,
+            "presence" => "idle"
+          }
+
+    held =
+      for kind <- @held do
+        type = if kind == :tool, do: "tool_hold", else: "#{kind}"
+        ref = "h-#{kind}"
+        hold = %{"ref" => ref, "kind" => "#{kind}", "tool" => "Bash", "target" => "Zuri"}
+
+        detail = %{
+          "hold" =>
+            Map.merge(hold, %{
+              "payload" => @payloads[kind],
+              "inserted_at" => "2026-12-09T09:00:00Z"
+            })
+        }
+
+        detail =
+          if kind == :draft,
+            do:
+              Map.put(detail, "signoff", %{"facts" => [], "approve" => "Approve", "notices" => []}),
+            else: detail
+
+        waiting(ref, type, "asks", detail)
+      end
+
+    # These name the quiet thread and its session, and the chief of staff alone.
+    home = for kind <- @home_linked, do: waiting("i-#{kind}", "#{kind}", "quiet", %{})
+
+    loose =
+      for kind <- @home_linked ++ linked do
+        "l-#{kind}"
+        |> waiting("#{kind}", nil, %{})
+        |> Map.merge(%{"who" => "chief-of-staff", "session_id" => nil})
+      end
+
+    FleetStub.use_stub!()
+
+    FleetStub.online!("annex", %{
+      FleetStub.snapshot()
+      | "agents" => [asks, quiet, chief],
+        "workers" => [],
+        "waiting" => held ++ home ++ loose
+    })
+
+    n = length(@held)
+
+    assert [{"asks", :waiting, ^n}, {"quiet", :idle, 0}, {"chief-of-staff", :idle, 0}] =
+             for(a <- Remote.agents(), do: {a.slug, a.presence, a.waiting})
+
+    {:ok, view, _html} = live(conn, "/settings")
+    refute has_element?(view, "#act-peer-thread-annex--quiet")
+    refute has_element?(view, "#act-peer-thread-annex--chief-of-staff")
+    view |> element("#act-peer-thread-annex--asks") |> render_click()
+    cards(view, n)
+  end
+
+  defp waiting(id, kind, slug, detail) do
+    %{
+      "id" => id,
+      "group" => "decide",
+      "kind" => kind,
+      "source" => "ontic",
+      "title" => "Something " <> id,
+      "who" => slug,
+      "thread" => slug,
+      "session_id" => slug && "s-" <> slug,
+      "at" => "2026-12-09T09:00:00Z",
+      "detail" => detail,
+      "digest" => Remote.digest(detail)
+    }
+  end
+
+  test "Home's count opens a card with buttons, or Home", %{conn: conn} do
+    quiet = agent!("Quiet")
+    for item <- Repo.all(Ontic.Pending.Item), do: Ontic.Pending.settle(:owner, item.id, "Done")
+
+    for kind <- @home_items ++ [:thread_move] do
+      item = item!(kind, %{agent_id: quiet.agent.id, refs: %{"session_id" => quiet.session.id}})
+      home_opens(conn, kind)
+      {:ok, _item} = Ontic.Pending.settle(:owner, item.id, "Done")
+    end
+
+    FleetStub.use_stub!()
+    items = for kind <- @home_linked, do: waiting("i-#{kind}", "#{kind}", nil, %{})
+    FleetStub.online!("annex", %{"waiting" => items, "agents" => [], "workers" => []})
+
+    for item <- items do
+      Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["waiting"], [item]))
+      home_opens(conn, item["kind"])
+    end
+  end
+
+  defp home_opens(conn, kind) do
+    {:ok, view, _html} = live(conn, "/settings")
+
+    if has_element?(view, "#act-nav-home") do
+      case view |> element("#act-nav-home") |> render_click() do
+        {:error, {:live_redirect, %{to: "/"}}} -> :ok
+        _html -> assert has_button?(view), "Home's count opened no button for #{kind}"
+      end
+    end
+  end
+
+  test "the dialog offers no way to the thread it lies over", %{conn: conn} do
+    at = agent!("Release desk")
+    tool!(at, "rm -rf /a")
+    view = open!(conn, at)
+    assert has_element?(view, "#shell-quick-act-open", "Open thread")
+    view = open!(conn, at, "/chat/" <> at.slug)
+    refute has_element?(view, "#shell-quick-act-open")
+
+    FleetStub.use_stub!()
+    FleetStub.online!("annex", FleetStub.snapshot())
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
+    view |> element("#act-peer-thread-annex--triage-pm") |> render_click()
+    assert has_element?(view, @dialog)
+    refute has_element?(view, "#shell-quick-act-open")
+  end
+
+  test "a count that is settled by the time of the tap opens nothing", %{conn: conn} do
+    at = agent!("Cleaner")
+    hold = tool!(at, "rm -rf /a")
+    {:ok, view, _html} = live(conn, "/settings")
+    {:ok, _hold} = Holds.deny(:owner, hold.id)
+
+    view
+    |> with_target("#shell-quick-act")
+    |> render_click("open", %{"rows" => ["chat:" <> at.slug], "from" => "x"})
+
+    refute has_element?(view, @dialog)
+    assert has_element?(view, "#toast-info-text", "Nothing waits there now.")
   end
 end

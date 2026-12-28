@@ -200,6 +200,8 @@ defmodule OnticWeb.LinkedQuestionsTest do
     {:ok, view, _html} = live(conn, @path)
     assert has_element?(view, "#object-peer-annex--decision-h-31-note", "Update Ontic there")
     assert has_element?(view, "#object-peer-annex--vote-h-40-note", "Decide this on annex.")
-    assert [%{waiting: 2}] = for(%{slug: @slug} = a <- Remote.agents(), do: a)
+
+    # Its thread waits, and with nothing to answer here its row has no count to tap.
+    assert [%{presence: :waiting, waiting: 0}] = for(%{slug: @slug} = a <- Remote.agents(), do: a)
   end
 end

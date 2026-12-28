@@ -3727,43 +3727,9 @@ defmodule OnticWeb.ThreadLive do
     end)
   end
 
-  # What the card shows: the ask while it is open, other profiles when the
-  # thread's own is off, then
-  # setting up, the setup's failure, or the receipt.
   defp proposal_view(socket, id) do
-    item = Ontic.Pending.get(id)
-    project = item && Ontic.Projects.get(item.refs["project_id"], as: :owner)
     record = socket.assigns.thread && socket.assigns.thread.record
-
-    if item && project && record do
-      pair = {record.harness, record.profile}
-      repo = Ontic.Worktrees.Inventory.repo(project)
-
-      %{
-        item_id: item.id,
-        project: project,
-        reason: item.refs["reason"],
-        repo: repo && Path.basename(repo),
-        branch: Ontic.Threads.Move.branch(record),
-        status: proposal_status(item, record),
-        settled_at: item.settled_at,
-        notice: nil,
-        error: record.worktree_error,
-        refusal: item.status == :open && Ontic.Domains.refusal(pair),
-        current: %{
-          harness: record.harness,
-          profile: record.profile,
-          domain: Ontic.Domains.domain_of(pair)
-        },
-        choices:
-          for(
-            %{harness: h, profile: p} <- Enum.take(socket.assigns.pairs, 3),
-            do: %{harness: h, profile: p, domain: Ontic.Domains.domain_of({h, p})}
-          )
-      }
-    else
-      %{status: :gone}
-    end
+    OnticWeb.ThreadMove.view(id, record, socket.assigns.pairs)
   end
 
   # A move the card could not make says why inside the card. Only a disabled
@@ -3776,15 +3742,6 @@ defmodule OnticWeb.ThreadLive do
 
       _none ->
         socket
-    end
-  end
-
-  defp proposal_status(item, record) do
-    case {Ontic.Threads.Move.outcome(item, record), record.worktree_state} do
-      {:open, _state} -> :pending
-      {:moved, :pending} -> :setting_up
-      {:moved, :failed} -> :failed
-      {outcome, _state} -> outcome
     end
   end
 
