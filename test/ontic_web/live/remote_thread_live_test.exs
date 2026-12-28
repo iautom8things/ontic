@@ -1267,6 +1267,23 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#thread-header [data-instance=annex]")
   end
 
+  @tag spec: "ontic.domains.req.one_domain_messages"
+  test "what the owner writes from a page goes over a link for one domain", %{conn: conn} do
+    annex!()
+    assert Store.get("annex").allowed_domains == [:work]
+    {view, _stream} = open!(conn)
+
+    view
+    |> element("#composer")
+    |> render_hook("send", %{"text" => "Dinner at eight", "message_id" => "m-own"})
+
+    assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/send",
+                    %{"text" => "Dinner at eight"}}
+
+    assert has_element?(view, "#entry-you-m-own", "Dinner at eight")
+    refute Ontic.Repo.exists?(Ontic.Fleet.Outbox)
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread"
   test "a send goes to annex with its message id, its reply streams in, and Stop stops the turn",
        %{conn: conn} do

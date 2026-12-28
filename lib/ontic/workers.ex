@@ -3242,6 +3242,9 @@ defmodule Ontic.Workers do
   defp deliver(caller, id, text),
     do: Runtime.send_peer(id, text, %{session_id: caller.session_id, via: @via})
 
+  # The owner opened the worker's project to the link (Ontic.Messages.OneDomain).
+  defp key_reaches(%{opened?: true}, _session, _ref), do: :ok
+
   # An agent on another machine reaches the workers of its peer key's domain
   # (OnticWeb.Peer.AgentController).
   defp key_reaches(%{actor: {:remote_agent, _, _, _, domain}}, session, ref) do

@@ -542,19 +542,6 @@ defmodule Ontic.Messages.RemoteMessagesTest do
     refute_received {:deliver, _}
   end
 
-  @tag spec: "ontic.domains.req.remote_message_notice"
-  test "a personal session's message to a work-only peer goes under the work key",
-       %{seeded: s} do
-    peers!(["work"])
-    sender = caller(s.chief)
-    serve(fn conn, _request -> Req.Test.json(conn, %{"session_id" => nil}) end)
-
-    {:ok, _} = Messages.send(sender, "annex/env-pm", "Dinner?", "messages.send")
-    Outbox.push("annex")
-    assert_received {:deliver, %{key: ["Bearer work-key"]}}
-    refute Repo.exists?(Hold)
-  end
-
   @tag spec: "ontic.tools.remote_messages"
   test "a message still queued after 24 hours expires, clears its body and wakes nobody", %{
     seeded: s

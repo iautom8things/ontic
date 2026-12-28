@@ -32,7 +32,7 @@ defmodule Ontic.Fleet.Outbox do
   alias Ontic.Fleet.AgentRpc
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.PeerOutboxDrain
-  alias Ontic.Messages.{Files, Relay}
+  alias Ontic.Messages.{Files, OneDomain, Relay}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
 
@@ -680,14 +680,30 @@ defmodule Ontic.Fleet.Outbox do
     end
   end
 
-  # A peer that serves only the other domain holds every recipient there,
-  # so the row passes the cross-domain notice before any request leaves.
-  defp push_one(peer, row, again? \\ true) do
-    if row.sender_domain in peer.allowed_domains do
-      deliver_one(peer, row, again?)
-    else
-      [domain | _] = peer.allowed_domains
-      cross_domain(peer, row, domain, nil, again?)
+  defp push_one(peer, row) do
+    if row = leaving(row, peer.allowed_domains), do: deliver_one(peer, row, true)
+  end
+
+  @doc """
+  The row as it may go over a link for `allowed` now, or nil when it fails. The owner can have
+  narrowed the link or closed the project to it since the row was written.
+  """
+  @spec leaving(t(), [atom()]) :: t() | nil
+  def leaving(row, allowed) do
+    case OneDomain.leave(row, allowed) do
+      {:ok, domain} when domain == row.sender_domain ->
+        row
+
+      {:ok, domain} ->
+        switch!(row, domain)
+
+        with %{status: :queued, next_attempt_at: %DateTime{}} = switched <- Repo.reload(row),
+             do: switched,
+             else: (_settled -> nil)
+
+      {:error, why} ->
+        failed!(row, why, notify: true)
+        nil
     end
   end
 
@@ -920,8 +936,8 @@ defmodule Ontic.Fleet.Outbox do
   @spec pending_for(String.t()) :: [map()]
   def pending_for(instance) do
     expire_and_notify!()
-    {mode, allowed} = pull_policy(instance)
-    if mode == :operator_only, do: hold_excluded(instance, allowed)
+    {_mode, allowed} = pull_policy(instance)
+    if match?([_only], allowed), do: check_leaving(instance, allowed)
 
     from(o in fetchable_query(instance, DateTime.utc_now()),
       where: o.sender_domain in ^allowed,
@@ -941,6 +957,7 @@ defmodule Ontic.Fleet.Outbox do
   @spec files_for(String.t()) :: [map()]
   def files_for(instance) do
     {_mode, allowed} = pull_policy(instance)
+    if match?([_only], allowed), do: check_leaving(instance, allowed)
 
     from(o in waiting_query(instance, DateTime.utc_now()),
       where: o.files_wait and o.sender_domain in ^allowed,
@@ -962,28 +979,26 @@ defmodule Ontic.Fleet.Outbox do
   def file_piece(instance, message_id, sha256, offset) do
     {_mode, allowed} = pull_policy(instance)
 
-    case get(instance, message_id) do
-      %__MODULE__{status: :queued, files_wait: true, sender_domain: domain} = row ->
-        if domain in allowed,
-          do: Files.piece(row, sha256, offset),
-          else: {:error, takes_none(instance, domain)}
-
+    with %__MODULE__{status: :queued, files_wait: true} = row <- get(instance, message_id),
+         %{sender_domain: domain} = row <- leaving(row, allowed) do
+      if domain in allowed,
+        do: Files.piece(row, sha256, offset),
+        else: {:error, takes_none(instance, domain)}
+    else
       _none ->
         {:error, "No message waits for that file."}
     end
   end
 
-  # No push process will request approval for these rows. Serialize pulls
-  # so a second request sees the parked row instead of opening another hold.
-  defp hold_excluded(instance, [domain] = allowed) do
+  # What waits for a machine with one domain is asked again, one pull at a time.
+  defp check_leaving(instance, allowed) do
     :global.trans(
       {{__MODULE__, instance}, self()},
       fn ->
-        from(o in fetchable_query(instance, DateTime.utc_now()),
-          where: o.sender_domain != ^domain
-        )
+        instance
+        |> waiting_query(DateTime.utc_now())
         |> Repo.all()
-        |> Enum.each(&Messages.remote_cross_domain(&1, domain, nil, allowed))
+        |> Enum.each(&leaving(&1, allowed))
       end,
       [node()]
     )

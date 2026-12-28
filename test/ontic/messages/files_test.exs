@@ -173,7 +173,7 @@ defmodule Ontic.Messages.FilesTest do
 
     link!(%{"annex" => ["work"]})
 
-    assert {:error, ^refused <> _} =
+    assert {:error, "The link to annex is for work only" <> _} =
              Messages.send(chief, "annex/env-pm", "Hi.", "messages.send", [log])
 
     # Nor does a work agent send the copy on, once it has read where it lies.
@@ -223,6 +223,58 @@ defmodule Ontic.Messages.FilesTest do
 
     {:ok, copy, _mime} = Attachments.locate(id, false)
     assert File.read!(copy) == bytes
+  end
+
+  @tag spec: ["ontic.tools.message_files", "ontic.domains.req.one_domain_messages"]
+  test "no file leaves when the owner narrows the link while its message waits", %{
+    seeded: s,
+    dir: dir
+  } do
+    log = file!(dir, "a.log", @log)
+    serve(fn conn, _body -> Req.Test.json(conn, %{"have" => byte_size(@log)}) end)
+
+    ways = [
+      fn _row -> Files.push(peer("annex")) end,
+      fn _row -> assert Outbox.files_for("annex") == [] end,
+      fn row ->
+        [%{"sha256" => sha256}] = Files.wire(row.files)
+
+        assert {:error, "No message waits for that file."} =
+                 Outbox.file_piece("annex", row.message_id, sha256, 0)
+      end
+    ]
+
+    for leave <- ways do
+      link!(%{"annex" => ["work", "personal"]})
+      chief = caller(s.chief)
+      send!(chief, "annex/env-pm", [log])
+      assert %{status: :queued, files_wait: true} = row = row(chief)
+      link!(%{"annex" => ["work"]})
+      leave.(row)
+
+      assert %{status: :failed, body: nil, last_error: "The link to annex is for work only" <> _} =
+               Repo.reload(row)
+    end
+
+    refute_received {:asked, _path, _body}
+  end
+
+  @tag spec: ["ontic.tools.message_files", "ontic.domains.req.one_domain_messages"]
+  test "a project the owner opened sends text over a link for work, and no file", %{dir: dir} do
+    link!(%{"annex" => ["work"]})
+    %{project: project, agent: agent} = env_pm!()
+    on = %{"linked_messages" => true}
+    {:ok, _} = Ontic.Projects.update_autonomy(:owner, project, on)
+    log = file!(dir, "a.log", @log)
+
+    for login <- [%{}, %{profile: "work", domain: :work}] do
+      sender = agent |> ToolsHelpers.session!(login) |> Context.for_session()
+
+      assert {:error, "The link to annex takes no files from here. Send text only."} =
+               Messages.send(sender, "annex/env-pm", "Hi.", "messages.send", [log])
+
+      assert {:ok, _} = Messages.send(sender, "annex/env-pm", "Hi.", "messages.send")
+    end
   end
 
   @tag spec: "ontic.tools.message_files"

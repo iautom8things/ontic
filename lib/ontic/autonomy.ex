@@ -31,6 +31,7 @@ defmodule Ontic.Autonomy do
     "jira_edit" => false,
     "jira_projects" => [],
     "cross_domain" => false,
+    "linked_messages" => false,
     "routines_auto" => false,
     "outside_agents" => false
   }
@@ -43,6 +44,7 @@ defmodule Ontic.Autonomy do
     jira_transition
     jira_edit
     cross_domain
+    linked_messages
     routines_auto
     outside_agents
   )
@@ -149,6 +151,19 @@ defmodule Ontic.Autonomy do
     |> Map.merge(project_map)
     |> Map.merge(agent_map)
   end
+
+  @doc """
+  Whether the owner lets the agents of `project` write over a link that serves the other
+  domain alone (`Ontic.Messages.OneDomain`). It is the project's alone: an agent's own
+  setting does not count.
+  """
+  @spec linked_messages?(Project.t()) :: boolean()
+  def linked_messages?(%Project{autonomy: autonomy}),
+    do: normalize(autonomy)["linked_messages"] == true
+
+  @doc "The name of that switch, for a project that a link for `only` keeps out."
+  @spec link_label(:work | :personal) :: String.t()
+  def link_label(only), do: "Write to agents on #{only}-only links"
 
   @doc """
   Resolves the effective autonomy for a live or persisted session struct (or

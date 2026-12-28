@@ -1220,16 +1220,6 @@ defmodule Ontic.Tools.RemoteWorkersTest do
   @tag spec: "ontic.tools.remote_workers"
   test "a message to a personal worker on a peer carries an id of its own",
        %{seeded: s} do
-    peers!(["work"])
-    serve(&ok/2)
-    %{project: project, agent: agent} = env_pm!()
-    sender = ToolsHelpers.session!(agent, profile: "work", domain: :work)
-    shared_caller = Ontic.Tools.Context.for_session(sender)
-    args = %{"instance" => "annex", "ticket_ref" => "work-1", "text" => "Project note"}
-
-    assert {:ok, %{"ticket" => "work-1"}} = Tool.call("workers.message", args, shared_caller)
-    assert_received {:peer_request, %{body: %{"text" => "Project note"}}}
-
     peers!(["personal"])
     caller = ctx(s.chief)
 
