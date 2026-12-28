@@ -37,7 +37,7 @@ decisions:
   statement: "Several judges are never added up. `explain/2` keeps every judge's own opinion in the order asked, the silent ones too, and `split?/1` says whether two of them differ."
 - id: ontic.evals_judge.trials
   priority: must
-  statement: "`Ontic.Evals.Judge.Trials.ask/3` compares two ended trials of one pair, one with each text. A judge reads the task's prompt and what each trial left: its reply and its changed files. Every opinion becomes one `eval_opinions` row that names both trials, with its reason screened for secrets, and `list/1` gives the last one of each judge on each pair. No check and no verdict comes from it. `judges/1` offers one login of each program that runs without tools and may read the text of the experiment's project. It refuses no other pick of the owner."
+  statement: "`Ontic.Evals.Judge.Trials.ask/3` compares two ended trials of one pair, one with each text. A judge reads the prompt in the experiment's own copy of the task, and what each trial left: its reply and its changed files. Every opinion becomes one `eval_opinions` row that names both trials, with its reason screened for secrets, and `list/1` gives the last one of each judge on each pair. No check and no verdict comes from it. `judges/1` offers one login of each program that runs without tools and may read the text of the experiment's project. It refuses no other pick of the owner."
 ```
 
 ```spec-verification
