@@ -4,6 +4,7 @@ defmodule Ontic.Evals.Judge.Opinion do
   the answer it finds better and why, or why it is silent. It names the
   model, version and prompt that judged.
 
+  `a_trial_id` and `b_trial_id` are set when the answers came from two trials.
   `why` is the reason the judge gave when `a` stood first, so its "first"
   is `a`. `silent` is one of:
 
@@ -12,23 +13,27 @@ defmodule Ontic.Evals.Judge.Opinion do
     * `:unreadable`: a reply was not in the form asked for
     * `:failed`: a run gave no answer, and `note` says why
   """
-  alias Ontic.Evals.Judge.{Exam, Prompt}
+  use Ontic, :schema
 
-  @enforce_keys [:harness, :model, :prompt]
-  defstruct [:harness, :model, :version, :prompt, :lean, :why, :silent, :note]
+  alias Ontic.Evals.Judge.{Exam, Prompt}
 
   @type lean :: :a | :b | :same
   @type silence :: :not_passed | :order | :unreadable | :failed
-  @type t :: %__MODULE__{
-          harness: atom(),
-          model: String.t(),
-          version: String.t() | nil,
-          prompt: String.t(),
-          lean: lean() | nil,
-          why: String.t() | nil,
-          silent: silence() | nil,
-          note: String.t() | nil
-        }
+  @type t :: %__MODULE__{}
+
+  schema "eval_opinions" do
+    field :harness, Ecto.Enum, values: [:claude, :codex]
+    field :model, :string
+    field :version, :string
+    field :prompt, :string
+    field :lean, Ecto.Enum, values: [:a, :b, :same]
+    field :why, :string
+    field :silent, Ecto.Enum, values: [:not_passed, :order, :unreadable, :failed]
+    field :note, :string
+    belongs_to :a_trial, Ontic.Evals.Trial
+    belongs_to :b_trial, Ontic.Evals.Trial
+    timestamps(updated_at: false)
+  end
 
   @doc "The opinion in the answers to both orders, `a` first and then `b` first."
   @spec new(Ontic.Evals.Judge.t(), Exam.t(), String.t(), [map()]) :: t()
