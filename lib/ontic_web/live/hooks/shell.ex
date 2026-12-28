@@ -1940,6 +1940,7 @@ defmodule OnticWeb.Live.Shell do
         lead?: info.lead == thread.key,
         by_agent?: agents?,
         opened_by: if(agents? or thread.ref, do: away(started.opener) || started[:source]),
+        started_there: started[:started_there],
         leads: List.wrap(Tree.key(info.lead)),
         home: if(agents?, do: project_row(thread[:project], thread[:project_slug]))
       },
