@@ -16,20 +16,30 @@ defmodule Ontic.Artifacts do
   (`{:chat, agent_id}`, `{:thread, id}`, `{:worker, ref}` or
   `{:session, id}`), `{:agent, agent}` for every session the agent ran, or
   `{:project, project}`.
+
+  `library/1` reads every session's artifacts a page at a time, for the
+  /artifacts page. Its filters and its order run in the database.
   """
 
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [json_text: 2, matches: 2]
 
-  alias Ontic.{Activity, Attachments, Harness, Repo}
-  alias Ontic.Agents.Agent
+  alias Ontic.{Activity, Attachments, Harness, Repo, Spaces}
+  alias Ontic.Agents
+  alias Ontic.Agents.{Agent, Version}
   alias Ontic.Artifacts.{Cache, Capture, Exoterm}
+  alias Ontic.Domains.ProfileDomain
   alias Ontic.Ontology.Node
   alias Ontic.Artifacts.Membership
+  alias Ontic.Projects
   alias Ontic.Projects.Project
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
 
   @limit 2_000
+  @library_page 48
+  # More words than this narrow a search no further.
+  @search_words 12
   @max_bytes 2 * 1024 * 1024
   @image_formats %{
     ".png" => "png",
@@ -51,7 +61,8 @@ defmodule Ontic.Artifacts do
   @past_timeout to_timeout(second: 4)
 
   @keys ~w(provider content_type path url external_id title version summary
-           thread_id session_id turn_seq call_id part_ref source last_published_at updated)a
+           thread_id session_id turn_seq call_id part_ref source last_published_at updated
+           created_session_id created_turn_seq)a
 
   @filters [
     {"all", "All", nil},
@@ -62,10 +73,33 @@ defmodule Ontic.Artifacts do
     {"files", "Files", ["file", "field_note"]}
   ]
 
+  # The library's kinds: the providers and the content types of each, nil for any.
+  @kinds [
+    {"page", "Pages", ~w(exoterm claude_artifact file), ~w(html markdown)},
+    {"widget", "Widgets", ["widget"], nil},
+    {"chart", "Charts", ["chart"], nil},
+    {"image", "Images", nil, ["image"]},
+    {"note", "Notes", ["field_note"], nil},
+    {"site", "Sites", ["codex_site"], nil}
+  ]
+
+  @sources [
+    {"exoterm", "Exoterm", ["exoterm"]},
+    {"claude", "Claude", ["claude_artifact"]},
+    {"codex", "Codex", ["codex_site"]},
+    {"widgets", "Widgets", ["widget", "chart"]},
+    {"disk", "On disk", ["file", "field_note"]}
+  ]
+
   @type scope ::
           {:thread, {:chat | :thread | :worker | :session, String.t()}}
           | {:agent, Agent.t()}
           | {:project, Project.t()}
+
+  @typedoc "The domains and spaces the library shows. A space also shows its domain's rows of no project."
+  @type focus :: :all | {:domain, :work | :personal} | {:space, String.t()}
+
+  @type cursor :: {String.t(), String.t(), :work | :personal}
 
   @type row :: %{
           required(:key) => String.t(),
@@ -83,6 +117,24 @@ defmodule Ontic.Artifacts do
   @doc "The provider filters: `{value, label}`, All first."
   @spec filters() :: [{String.t(), String.t()}]
   def filters, do: for({value, label, _providers} <- @filters, do: {value, label})
+
+  @doc "The library's kinds: `{value, label}`."
+  @spec kinds() :: [{String.t(), String.t()}]
+  def kinds, do: for({value, label, _providers, _types} <- @kinds, do: {value, label})
+
+  @doc "The library's sources: `{value, label}`."
+  @spec sources() :: [{String.t(), String.t()}]
+  def sources, do: for({value, label, _providers} <- @sources, do: {value, label})
+
+  @doc "A row's kind in the library, or \"file\" or \"link\" for one of none."
+  @spec kind(row()) :: String.t()
+  def kind(row) do
+    Enum.find_value(@kinds, if(row.provider == "link", do: "link", else: "file"), fn
+      {value, _label, providers, types} ->
+        (providers == nil or row.provider in providers) and
+          (types == nil or row.content_type in types) and value
+    end)
+  end
 
   @doc "How a provider reads on its row."
   @spec label(String.t()) :: String.t()
@@ -105,6 +157,27 @@ defmodule Ontic.Artifacts do
     |> Map.put_new(:provider, provider)
     |> Map.put_new(:content_type, content_type)
     |> with_id()
+  end
+
+  @doc """
+  The props a new artifact node is stored with: its provider, its content type
+  and when it was published, which the library filters and sorts by, are always
+  there. A held draft keeps its own.
+  """
+  @spec stored(map()) :: map()
+  def stored(%{"hold" => _} = props), do: props
+
+  def stored(props) do
+    facts = facts(props)
+
+    Map.merge(
+      %{
+        "provider" => facts.provider,
+        "content_type" => facts.content_type,
+        "last_published_at" => DateTime.to_iso8601(DateTime.utc_now())
+      },
+      props
+    )
   end
 
   defp told(%{url: url} = facts) when is_binary(url) do
@@ -159,6 +232,10 @@ defmodule Ontic.Artifacts do
           limit: @limit
       )
 
+    nodes |> rows(:all) |> newest()
+  end
+
+  defp rows(nodes, focus) do
     places = places(for n <- nodes, not is_map_key(n.props, "session_id"), do: n.id)
 
     nodes
@@ -168,13 +245,22 @@ defmodule Ontic.Artifacts do
       Map.merge(facts, %{
         key: "n-" <> node.id,
         domain: node.domain,
-        name: facts[:title] || node.name,
+        name: bare(facts[:title] || node.name),
         at: time(facts[:last_published_at]) || node.inserted_at
       })
     end)
-    |> with_threads()
-    |> newest()
+    |> with_threads(focus)
   end
+
+  @doc "A name as it shows. One that is a URL loses its query and fragment, which may hold a share token."
+  @spec bare(String.t()) :: String.t()
+  def bare("http" <> _ = name) do
+    if String.starts_with?(name, ["http://", "https://"]),
+      do: name |> String.split(["?", "#"], parts: 2) |> hd(),
+      else: name
+  end
+
+  def bare(name), do: name
 
   @doc "How many artifacts the scope's linked rows hold, in one query."
   @spec count(scope()) :: non_neg_integer()
@@ -182,12 +268,281 @@ defmodule Ontic.Artifacts do
 
   defp newest(rows), do: Enum.sort_by(rows, & &1.at, {:desc, DateTime})
 
-  defp scoped(scope) do
+  defp scoped(scope), do: where(active(), ^member(scope))
+
+  defp active do
     from n in Node,
+      as: :node,
       where: n.kind_key == "artifact" and is_nil(n.retired_at),
-      where: fragment("?->'hold' IS NULL", n.props),
-      where: ^member(scope)
+      where: fragment("?->'hold' IS NULL", n.props)
   end
+
+  ## The library
+
+  # nodes_active_artifacts_published_idx holds this same expression.
+  defmacrop published(props),
+    do: quote(do: fragment("coalesce(?->>'last_published_at', '')", unquote(props)))
+
+  @doc """
+  A page of every session's artifacts, the newest first, with `next_cursor` for the
+  page after it, or nil at the end. `total` counts what the filters keep. A page read
+  from a cursor leaves it nil.
+
+    * `:focus` - whose rows show (`t:focus/0`), all by default
+    * `:q` - every word is in the name, URL, path, summary, project, or in the
+      name of a thread that made it
+    * `:kind`, `:source` - a value of `kinds/0` or `sources/0`
+    * `:project`, `:agent` - a slug or id, as the `{:project, _}` and `{:agent, _}` scopes
+    * `:limit`, `:cursor`
+  """
+  @spec library(keyword()) :: %{
+          rows: [row()],
+          next_cursor: cursor() | nil,
+          total: non_neg_integer() | nil
+        }
+  def library(opts \\ []) do
+    limit = Keyword.get(opts, :limit, @library_page)
+    cursor = opts[:cursor]
+    focus = Keyword.get(opts, :focus, :all)
+
+    query =
+      focus
+      |> visible()
+      |> searched(opts[:q], focus)
+      |> of_kind(opts[:kind])
+      |> of_source(opts[:source])
+      |> of_project(opts[:project])
+      |> of_agent(opts[:agent])
+
+    found =
+      Repo.all(
+        from [node: n] in after_cursor(query, cursor),
+          order_by: [desc: published(n.props), asc: n.name_key, asc: n.domain],
+          limit: ^(limit + 1)
+      )
+
+    nodes = Enum.take(found, limit)
+
+    %{
+      rows: rows(nodes, focus),
+      next_cursor: if(length(found) > limit, do: cursor(List.last(nodes))),
+      total: if(cursor == nil, do: Repo.aggregate(query, :count))
+    }
+  end
+
+  # No two standing artifacts of a domain share a name_key (nodes_unscoped_name_key).
+  defp cursor(node), do: {node.props["last_published_at"] || "", node.name_key, node.domain}
+
+  defp after_cursor(query, nil), do: query
+
+  defp after_cursor(query, {at, name, domain}) do
+    from [node: n] in query,
+      where: published(n.props) <= ^at,
+      where:
+        published(n.props) < ^at or n.name_key > ^name or
+          (n.name_key == ^name and n.domain > ^domain)
+  end
+
+  @doc """
+  One artifact by its row's key, whatever the filters, or nil once it is gone. One
+  `focus` hides still reads, whole. One it shows names no thread `focus` hides.
+  """
+  @spec get(String.t(), focus()) :: row() | nil
+  def get(key, focus \\ :all)
+
+  def get("n-" <> id, focus) do
+    with {:ok, uuid} <- Ecto.UUID.cast(id),
+         %Node{} = node <- Repo.one(from n in active(), where: n.id == ^uuid) do
+      shown? = Repo.exists?(from [node: n] in visible(focus), where: n.id == ^uuid)
+      hd(rows([node], if(shown?, do: focus, else: :all)))
+    else
+      _none -> nil
+    end
+  end
+
+  def get(_key, _focus), do: nil
+
+  @doc "The projects and agents of `focus` with an artifact it shows, by name: `%{name: _, slug: _}`."
+  @spec library_makers(focus()) :: %{projects: [map()], agents: [map()]}
+  def library_makers(focus) do
+    shown = visible(focus)
+
+    made =
+      from [node: n] in shown,
+        join: m in Membership,
+        on: m.artifact_id == n.id,
+        left_join: s in Session,
+        on: s.id == m.session_id and s.domain == n.domain,
+        where: is_nil(m.session_id) or not is_nil(s.id)
+
+    credited = where(made, [..., m, _s], is_nil(m.session_id))
+
+    projects =
+      from p in in_focus(from(p in Project, as: :project), focus),
+        where:
+          p.id in subquery(select(shown, [node: n], n.project_id)) or
+            p.id in subquery(select(made, [..., s], s.project_id)) or
+            p.id in subquery(select(credited, [..., m, _s], m.project_id)),
+        order_by: p.name,
+        select: %{name: p.name, slug: p.slug}
+
+    agents =
+      from a in Agent,
+        where: a.id in subquery(agents_in(focus)),
+        where:
+          a.id in subquery(select(made, [..., s], s.agent_id)) or
+            a.id in subquery(select(credited, [..., m, _s], m.agent_id)),
+        order_by: a.name,
+        select: %{name: a.name, slug: a.slug}
+
+    %{projects: Repo.all(projects), agents: Repo.all(agents)}
+  end
+
+  # A node of one domain that names a project of the other shows under neither.
+  defp visible(focus) do
+    query = from n in active(), left_join: p in Project, as: :project, on: p.id == n.project_id
+
+    case domain(focus) do
+      nil -> query
+      domain -> query |> where([node: n], n.domain == ^domain) |> in_focus(focus)
+    end
+  end
+
+  defp in_focus(query, focus) do
+    query =
+      case domain(focus) do
+        nil -> query
+        domain -> where(query, [project: p], is_nil(p.id) or p.domain == ^domain)
+      end
+
+    case focus do
+      {:space, id} -> where(query, [project: p], is_nil(p.id) or p.space_id == ^id)
+      _domain -> query
+    end
+  end
+
+  # The agents a focus names: by the project they are in or lead now, else by their
+  # login, where one with no mark is work. Ontic's own show always. This is stricter than
+  # OnticWeb.DomainFocus, which shows an agent of a work login under every focus.
+  defp agents_in(:all), do: from(a in Agent, select: a.id)
+
+  defp agents_in(focus) do
+    query =
+      from a in Agent,
+        left_join: p in Project,
+        as: :project,
+        on: p.id == a.project_id or (is_nil(a.project_id) and p.lead_agent_id == a.id),
+        left_join: v in Version,
+        on: v.agent_id == a.id and v.n == a.version,
+        left_join: d in ProfileDomain,
+        on: d.harness == v.harness and d.profile == v.profile,
+        where:
+          not is_nil(p.id) or a.slug in ^OnticWeb.DomainFocus.own_agents() or
+            d.domain == ^domain(focus) or (is_nil(d.domain) and ^(domain(focus) == :work)),
+        select: a.id
+
+    in_focus(query, focus)
+  end
+
+  # The sessions whose thread a focus may name: the session, its project, its thread's
+  # project and its agent are all of it now, wherever they were when it ran.
+  defp sessions_in(:all), do: from(s in Session, select: s.id)
+
+  defp sessions_in(focus) do
+    threads =
+      in_focus(
+        from(t in Thread,
+          left_join: p in Project,
+          as: :project,
+          on: p.id == t.project_id,
+          select: t.id
+        ),
+        focus
+      )
+
+    query =
+      from s in Session,
+        left_join: p in Project,
+        as: :project,
+        on: p.id == s.project_id,
+        where: s.domain == ^domain(focus) and s.agent_id in subquery(agents_in(focus)),
+        where: is_nil(s.thread_id) or s.thread_id in subquery(threads),
+        select: s.id
+
+    in_focus(query, focus)
+  end
+
+  defp domain(:all), do: nil
+  defp domain({:domain, domain}), do: domain
+  defp domain({:space, id}), do: Spaces.get(id).domain
+
+  defp searched(query, q, focus) do
+    (q || "")
+    |> String.split()
+    |> Enum.uniq()
+    |> Enum.take(@search_words)
+    |> Enum.reduce(query, fn word, query ->
+      like = "%" <> String.replace(word, ["\\", "%", "_"], &("\\" <> &1)) <> "%"
+
+      threads =
+        from m in Membership,
+          join: n in Node,
+          on: n.id == m.artifact_id,
+          join: s in Session,
+          on: s.id == m.session_id and s.domain == n.domain,
+          join: a in Agent,
+          on: a.id == s.agent_id,
+          left_join: t in Thread,
+          on: t.id == s.thread_id,
+          where: s.id in subquery(sessions_in(focus)),
+          where:
+            matches(t.title, ^like) or matches(s.ticket_ref, ^like) or matches(a.name, ^like),
+          select: m.artifact_id
+
+      from [node: n, project: p] in query,
+        where:
+          matches(n.name, ^like) or matches(json_text(n.props, "title"), ^like) or
+            matches(json_text(n.props, "url"), ^like) or
+            matches(json_text(n.props, "path"), ^like) or
+            matches(json_text(n.props, "summary"), ^like) or matches(p.name, ^like) or
+            n.id in subquery(threads)
+    end)
+  end
+
+  defp of_kind(query, kind) do
+    case List.keyfind(@kinds, kind, 0) do
+      {_value, _label, providers, types} -> query |> of_providers(providers) |> of_types(types)
+      nil -> query
+    end
+  end
+
+  defp of_source(query, source) do
+    case List.keyfind(@sources, source, 0) do
+      {_value, _label, providers} -> of_providers(query, providers)
+      nil -> query
+    end
+  end
+
+  defp of_providers(query, nil), do: query
+
+  defp of_providers(query, providers),
+    do: where(query, [node: n], json_text(n.props, "provider") in ^providers)
+
+  defp of_types(query, nil), do: query
+
+  defp of_types(query, types),
+    do: where(query, [node: n], json_text(n.props, "content_type") in ^types)
+
+  defp of_project(query, none) when none in [nil, ""], do: query
+
+  defp of_project(query, ref),
+    do: made_by(query, :project, Projects.get_by_id_or_slug(ref, as: :owner))
+
+  defp of_agent(query, none) when none in [nil, ""], do: query
+  defp of_agent(query, ref), do: made_by(query, :agent, Agents.get(ref))
+
+  defp made_by(query, _kind, nil), do: where(query, false)
+  defp made_by(query, kind, maker), do: where(query, ^member({kind, maker}))
 
   defp member(scope) do
     recorded =
@@ -261,9 +616,14 @@ defmodule Ontic.Artifacts do
     |> Map.new()
   end
 
-  # Each row's thread: its page and the name the owner knows it by.
-  defp with_threads(rows) do
-    ids = rows |> Enum.map(& &1[:session_id]) |> Enum.filter(&is_binary/1) |> Enum.uniq()
+  # Each row's thread: its page and the name the owner knows it by. A thread the focus
+  # hides is left out, and its row stands without one.
+  defp with_threads(rows, focus \\ :all) do
+    ids =
+      rows
+      |> Enum.flat_map(&[&1[:session_id], &1[:created_session_id]])
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
 
     threads =
       Repo.all(
@@ -272,7 +632,7 @@ defmodule Ontic.Artifacts do
           on: a.id == s.agent_id,
           left_join: t in Thread,
           on: t.id == s.thread_id,
-          where: s.id in ^ids,
+          where: s.id in ^ids and s.id in subquery(sessions_in(focus)),
           select:
             {s.id,
              %{
@@ -295,8 +655,18 @@ defmodule Ontic.Artifacts do
          }}
       end)
 
-    Enum.map(rows, &Map.put(&1, :thread, threads[&1[:session_id]]))
+    Enum.map(rows, fn row ->
+      Map.merge(row, %{thread: threads[row[:session_id]], origin: origin(row, threads)})
+    end)
   end
+
+  # The turn that first made it, when that is known and a later one made it again.
+  defp origin(%{created_session_id: id, created_turn_seq: seq} = row, threads)
+       when {id, seq} != {row.session_id, row.turn_seq} do
+    if thread = threads[id], do: %{thread: thread, session_id: id, turn_seq: seq}
+  end
+
+  defp origin(_row, _threads), do: nil
 
   defp thread_path(id, %{kind: :helper}), do: "/chat/" <> id
   defp thread_path(_id, %{kind: :worker, ref: "" <> ref}), do: "/chat/" <> ref
@@ -309,7 +679,7 @@ defmodule Ontic.Artifacts do
   defp thread_name(%{agent: agent}), do: agent
 
   @doc "Where a row's turn opens in its thread, or nil when no thread made it."
-  @spec turn_path(row()) :: String.t() | nil
+  @spec turn_path(row() | map()) :: String.t() | nil
   def turn_path(%{thread: %{path: path}, session_id: id, turn_seq: seq}) when is_integer(seq) do
     if String.starts_with?(path, "/sessions/"),
       do: "#{path}#t-#{seq}",

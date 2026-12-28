@@ -426,7 +426,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
       assert has_element?(
                view,
-               "#artifact-image-#{png_key}[src='#{expected_src}'][decoding='async'][phx-hook='OnticWeb.ArtifactsDrawer.ArtifactImage'][alt='Poller chart']"
+               "#artifact-image-#{png_key}[src='#{expected_src}'][decoding='async'][phx-hook='OnticWeb.ArtifactComponents.ArtifactImage'][alt='Poller chart']"
              )
 
       assert has_element?(view, "#artifact-image-size-#{png_key}", "2 × 2 px")

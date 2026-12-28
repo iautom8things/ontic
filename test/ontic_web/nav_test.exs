@@ -25,6 +25,7 @@ defmodule OnticWeb.NavTest do
 
   alias OnticWeb.{
     AgentLive,
+    ArtifactsLive,
     CommandRoutineLive,
     LookLive,
     MemoryLive,
@@ -156,6 +157,7 @@ defmodule OnticWeb.NavTest do
                "/agents",
                "/agents/:slug",
                "/agents/new",
+               "/artifacts",
                "/chat/:slug",
                "/domains",
                "/evals",
@@ -228,6 +230,7 @@ defmodule OnticWeb.NavTest do
              :projects,
              :workers,
              :prs,
+             :artifacts,
              :schedules,
              :tickets,
              :agents,
@@ -244,7 +247,7 @@ defmodule OnticWeb.NavTest do
 
     # The rail's dock is the phone's places in the phone's order.
     assert Enum.map(Nav.dock(), & &1.key) ==
-             ~w(projects workers prs schedules tickets agents evals memory)a
+             ~w(projects workers prs artifacts schedules tickets agents evals memory)a
 
     assert Nav.dock() == Enum.filter(Nav.places(), &(&1 in Nav.dock()))
 
@@ -331,6 +334,18 @@ defmodule OnticWeb.NavTest do
     assert Nav.crumbs(PrsLive, :index, %{}) == [
              %{label: "Pull requests", path: "/prs"}
            ]
+
+    assert Nav.active(ArtifactsLive, :index, %{"item" => "n-1"}) == :artifacts
+    assert Nav.title(ArtifactsLive, :index, %{}) == "Artifacts"
+
+    assert Nav.crumbs(ArtifactsLive, :index, %{}) == [
+             %{label: "Artifacts", path: "/artifacts"}
+           ]
+
+    assert Nav.place(:artifacts).chord == "f"
+    assert Enum.at(Nav.dock(), 3).key == :artifacts
+    assert has_element?(view, "#rail-places #nav-artifacts[href='/artifacts']")
+    assert has_element?(view, "#more-sheet #more-prs + #more-artifacts[href='/artifacts']")
 
     assert Nav.place(:prs).chord == "r"
     assert has_element?(view, "#rail-places #nav-prs[href='/prs']")

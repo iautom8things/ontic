@@ -32,7 +32,7 @@ defmodule OnticWeb.Nav do
       hidden: /settings links to each
     * `chord` - the key after `g` that stage P's chords bind
     * `via` - the DOM id of the place's rail link, or nil for a phone-only
-      place, which the rail skips. The dock holds eight places (`dock/0`).
+      place, which the rail skips. The dock holds nine places (`dock/0`).
       Sessions, Instances, Usage, Look and Domains link from /settings
       (#settings-nav-<key>), which the rail's Settings popover opens
     * `remember` (optional) - a path prefix: the phone tab links to the last
@@ -57,6 +57,7 @@ defmodule OnticWeb.Nav do
   alias OnticWeb.{
     AgentLive,
     ArchiveLive,
+    ArtifactsLive,
     CommandRoutineLive,
     DomainsLive,
     InstancesLive,
@@ -134,6 +135,17 @@ defmodule OnticWeb.Nav do
       phone: :more,
       chord: "r",
       via: "nav-prs"
+    },
+    %{
+      key: :artifacts,
+      label: "Artifacts",
+      icon: "hero-window",
+      path: "/artifacts",
+      count: nil,
+      children: [],
+      phone: :more,
+      chord: "f",
+      via: "nav-artifacts"
     },
     %{
       key: :schedules,
@@ -270,7 +282,7 @@ defmodule OnticWeb.Nav do
   ]
 
   # The dock's places, in the tab bar's order, then the More sheet's.
-  @dock [:projects, :workers, :prs, :schedules, :tickets, :agents, :evals, :memory]
+  @dock [:projects, :workers, :prs, :artifacts, :schedules, :tickets, :agents, :evals, :memory]
 
   # The pages /settings gathers, in its side nav's order. `place` is the
   # place that lights while the page is open; `tab` is an /instances tab.
@@ -715,6 +727,7 @@ defmodule OnticWeb.Nav do
   def active(TicketsLive, _action, _params), do: :tickets
   def active(WorkersLive, _action, _params), do: :workers
   def active(PrsLive, _action, _params), do: :prs
+  def active(ArtifactsLive, _action, _params), do: :artifacts
   def active(SchedulesLive, _action, _params), do: :schedules
   def active(CommandRoutineLive, _action, _params), do: :schedules
 

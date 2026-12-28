@@ -275,7 +275,7 @@ defmodule Ontic.Ontology do
           texts = %{
             name: {Node, :name, name},
             aliases: {Node, :aliases, Map.get(attrs, :aliases, [])},
-            props: {Node, :props, Map.get(attrs, :props, %{})}
+            props: {Node, :props, own_props(kind, Map.get(attrs, :props, %{}))}
           }
 
           transact(
@@ -299,6 +299,9 @@ defmodule Ontic.Ontology do
       end
     end
   end
+
+  defp own_props("artifact", props), do: Ontic.Artifacts.stored(props)
+  defp own_props(_kind, props), do: props
 
   # Domain sync may have committed since the optimistic name lookup.
   defp creation_domain("decision", %{project_id: id} = attrs, _) when is_binary(id) do

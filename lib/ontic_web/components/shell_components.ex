@@ -2174,6 +2174,7 @@ defmodule OnticWeb.ShellComponents do
   attr :ref, :string, default: nil, doc: "an id after the title, such as a worker's ticket ref"
   attr :back, :map, default: nil, doc: "the phone bar's Back, when the crumbs don't name it"
   attr :object_title, :boolean, default: false, doc: "shows the full title on the phone too"
+  attr :desk_actions, :boolean, default: false, doc: "keeps the actions on the desk alone"
   slot :description
   slot :actions
   slot :bar, doc: "the page's one add action as an icon button in the phone's bar"
@@ -2182,7 +2183,7 @@ defmodule OnticWeb.ShellComponents do
     assigns =
       assign(assigns,
         title: assigns.title || title(assigns.crumbs),
-        phone_actions?: assigns.actions != [] and assigns.bar == []
+        phone_actions?: assigns.actions != [] and assigns.bar == [] and not assigns.desk_actions
       )
 
     ~H"""
