@@ -2,7 +2,10 @@ Code.require_file("../../ontic/evals/evals_helper.exs", __DIR__)
 
 defmodule OnticWeb.Peer.HandoverGradeTest do
   # The acceptance runs a linked machine reads and grades.
+  # async: false -- a run settles and opens attention items, which other tests list
   use OnticWeb.ConnCase, async: false
+
+  @moduletag :evals
 
   import Ontic.EvalsHelper
 
