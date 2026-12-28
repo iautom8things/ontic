@@ -1180,6 +1180,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   attr :flows, :list, default: []
   attr :workers, :list, default: []
+
+  attr :linked_workers, :list,
+    default: [],
+    doc: "from `OnticWeb.ThreadLive.LinkedWorkers.of_thread/1`"
+
   attr :helpers, :list, default: []
   attr :councils, :list, default: []
   attr :swarms, :list, default: [], doc: "from `OnticWeb.ThreadLive.Swarm.view/1`"
@@ -1197,8 +1202,10 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     {active_workers, idle_workers} =
       Enum.split_with(assigns.workers, &ThreadGuard.active_worker?/1)
 
+    linked = Enum.group_by(assigns.linked_workers, & &1.group)
+
     empty? =
-      flow_views == [] and assigns.workers == [] and assigns.helpers == [] and
+      flow_views == [] and assigns.workers == [] and linked == %{} and assigns.helpers == [] and
         assigns.councils == [] and assigns.swarms == [] and assigns.plan == [] and
         assigns.own_work == [] and
         is_nil(assigns.latest_evidence_path)
@@ -1209,7 +1216,10 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         flow_views: flow_views,
         empty?: empty?,
         active_workers: active_workers,
-        idle_workers: idle_workers
+        idle_workers: idle_workers,
+        linked_active: linked[:active] || [],
+        linked_idle: linked[:idle] || [],
+        linked_offline: linked[:offline] || []
       )
 
     ~H"""
@@ -1241,14 +1251,15 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <% else %>
         <OnticWeb.SwarmComponents.activity :if={@swarms != []} swarms={@swarms} />
         <section
-          :if={@active_workers != []}
+          :if={@active_workers != [] or @linked_active != []}
           id="inspector-workers"
           class="grid min-w-0 grid-cols-1 divide-y divide-line"
         >
           <.activity_worker_row :for={view <- @active_workers} view={view} />
+          <.linked_worker_row :for={worker <- @linked_active} worker={worker} />
         </section>
         <section
-          :if={@idle_workers != []}
+          :if={@idle_workers != [] or @linked_idle != []}
           id="inspector-idle-workers"
           aria-labelledby="inspector-idle-workers-title"
           class="grid min-w-0 grid-cols-1"
@@ -1258,10 +1269,28 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             class="flex items-center gap-2 px-1 pb-1 text-meta font-semibold text-graphite"
           >
             Idle
-            <.badge tone={:quiet}>{length(@idle_workers)}</.badge>
+            <.badge tone={:quiet}>{length(@idle_workers) + length(@linked_idle)}</.badge>
           </h3>
           <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
             <.activity_worker_row :for={view <- @idle_workers} view={view} />
+            <.linked_worker_row :for={worker <- @linked_idle} worker={worker} />
+          </div>
+        </section>
+        <section
+          :if={@linked_offline != []}
+          id="inspector-offline-workers"
+          aria-labelledby="inspector-offline-workers-title"
+          class="grid min-w-0 grid-cols-1"
+        >
+          <h3
+            id="inspector-offline-workers-title"
+            class="flex items-center gap-2 px-1 pb-1 text-meta font-semibold text-graphite"
+          >
+            Offline
+            <.badge tone={:quiet}>{length(@linked_offline)}</.badge>
+          </h3>
+          <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
+            <.linked_worker_row :for={worker <- @linked_offline} worker={worker} />
           </div>
         </section>
         <OnticWeb.OwnWorkComponents.section
@@ -1455,6 +1484,52 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     </div>
     """
   end
+
+  attr :worker, :map, required: true
+
+  # A worker on a linked machine: the row and Go open its thread there. Peek reads a session
+  # of this machine, so it has none.
+  defp linked_worker_row(assigns) do
+    ~H"""
+    <div id={"insp-worker-row-" <> @worker.key} class="flex min-w-0 items-center gap-1 max-desk:gap-2">
+      <.link
+        id={"insp-worker-" <> @worker.key}
+        navigate={@worker.path}
+        class="flex min-h-(--o-hit) min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-2 text-left text-meta hover:bg-hover"
+      >
+        <.agent_mark mark={@worker.mark} size={24} />
+        <span class="grid min-w-0 flex-1 grid-cols-1">
+          <span class="truncate font-medium text-ink">{@worker.title}</span>
+          <span class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-graphite">
+            <.instance_tag name={@worker.instance} variant={:pill} />
+            <span class={["truncate", linked_waits?(@worker) && "text-turn-ink"]}>
+              {linked_word(@worker)}
+            </span>
+          </span>
+        </span>
+        <.harness_slot harness={@worker.harness} />
+      </.link>
+      <%!-- The place of Peek, so the marks stay in one column. --%>
+      <span aria-hidden="true" class="size-(--o-control-sm) shrink-0 max-desk:size-(--o-hit)"></span>
+      <.icon_button
+        id={"insp-worker-" <> @worker.key <> "-go"}
+        icon="hero-arrow-right-micro"
+        label={"Open the thread of " <> @worker.title}
+        title="Open thread"
+        size="sm"
+        navigate={@worker.path}
+      />
+    </div>
+    """
+  end
+
+  defp linked_waits?(worker), do: worker.group == :active and worker.state == "waiting"
+
+  # Its machine stands beside the word, so no word names it again.
+  defp linked_word(%{group: :offline, heard_at: nil}), do: "Offline"
+  defp linked_word(%{group: :offline, heard_at: at}), do: "Last heard " <> Ontic.Stamp.stamp(at)
+  defp linked_word(%{state: "queued"}), do: "Queued"
+  defp linked_word(w), do: WorkerComponents.remote_state_text(w.state, w.cap, w.instance)
 
   ## 8. Inspector: Ledger Tab (Waiting on you, Commitments, Decisions, Guards)
 

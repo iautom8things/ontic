@@ -462,6 +462,63 @@ defmodule OnticWeb.ThreadSwarmTest do
     assert eventually(fn -> has_element?(view, member <> " a", "No state") end, 5_000)
   end
 
+  @tag spec: "ontic.web.threads.req.activity_linked_workers"
+  test "Activity lists the workers it started on a linked machine and counts those at work",
+       %{conn: conn, s: s} do
+    Ontic.FleetStub.use_stub!()
+    chat = ToolsHelpers.session!(s.pm, %{})
+
+    for ref <- ~w(runs asks rests over) do
+      Repo.insert!(%Ontic.Fleet.RemoteNotify{
+        peer: "cedar",
+        ticket_ref: ref,
+        starter_session_id: chat.id,
+        starter_agent_id: s.pm.id,
+        status: :notified
+      })
+    end
+
+    states = [runs: "running", asks: "waiting", rests: "idle", over: "merged", other: "running"]
+
+    list = fn status, states ->
+      workers = for {ref, state} <- states, do: %{"ref" => "#{ref}", "state" => state}
+      snapshot = Map.put(Ontic.FleetStub.snapshot(), "workers", workers)
+      Ontic.FleetStub.peer!("cedar", %{status: status, snapshot: snapshot})
+    end
+
+    list.(:online, states)
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+    render_async(view, 5_000)
+    active = &"#inspector-toggle[aria-label='Activity, #{&1} active']"
+    assert has_element?(view, active.(2))
+
+    render_click(view, "inspect_tab", %{"tab" => "work"})
+    render_async(view, 5_000)
+    row = &"#insp-worker-cedar--#{&1}"
+    there = "[href='/instances/cedar/chat/runs']"
+    assert has_element?(view, "#inspector-workers " <> row.("runs") <> there, "Working")
+    assert has_element?(view, row.("runs") <> " [data-instance=cedar]")
+    assert has_element?(view, "#inspector-workers " <> row.("asks"), "Waiting on you")
+    assert has_element?(view, "#inspector-idle-workers " <> row.("rests"), "Idle")
+    # One that is over, and one that somebody else started, have no row.
+    for ref <- ~w(over other), do: refute(has_element?(view, row.(ref)))
+
+    # The number follows the machine's next list, with the rows.
+    list.(:online, Keyword.put(states, :runs, "idle"))
+    send(view.pid, :fleet_refreshed)
+    assert eventually(fn -> has_element?(view, active.(1)) end, 5_000)
+    assert has_element?(view, "#inspector-idle-workers " <> row.("runs"))
+
+    # Out of reach nothing counts as at work, and every row stays.
+    list.(:offline, states)
+    send(view.pid, :fleet_refreshed)
+    assert eventually(fn -> has_element?(view, active.(0)) end, 5_000)
+    refute has_element?(view, "#inspector-workers")
+
+    for ref <- ~w(runs asks rests),
+        do: assert(has_element?(view, "#inspector-offline-workers " <> row.(ref)))
+  end
+
   @tag spec: "ontic.web.threads.req.swarm_board"
   test "a swarm whose board is on another machine says where, and shows no empty board",
        %{conn: conn, swarm: swarm} = context do
