@@ -98,6 +98,17 @@ defmodule OnticWeb.FleetViewsTest do
     assert has_element?(view, "#object-peer-annex--hold-h-8-note", "once annex answers")
 
     assert has_element?(view, "#lamp-peer-annex[aria-expanded=false]", "annex offline")
+
+    # The same machine, once it says that it runs without its database.
+    Ontic.Fleet.Store.update(
+      "annex",
+      &Map.merge(&1, %{status: :degraded, database_gone: DateTime.utc_now()})
+    )
+
+    {:ok, gone, _html} = live(conn, "/")
+    assert has_element?(gone, "#lamp-peer-annex", "annex database down")
+    assert has_element?(gone, "[data-host=annex]", "Database down")
+    Ontic.Fleet.Store.update("annex", &Map.merge(&1, %{status: :offline, database_gone: nil}))
     view |> element("#lamp-peer-annex") |> render_click()
     assert has_element?(view, "#peer-sheet[data-peer=annex] #peer-sheet-retry", "Retry annex")
     assert has_element?(view, "#peer-sheet #peer-sheet-diagnose")

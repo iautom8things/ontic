@@ -1328,7 +1328,7 @@ defmodule OnticWeb.WorkerComponents do
           <span class="text-graphite">Last error</span> {@error}
         </p>
         <p :if={@worker.down} id={@id <> "-down"} class="text-meta text-graphite">
-          {@worker.instance} is out of reach, so this is how it last looked.
+          {Ontic.Fleet.Reach.away(@worker.instance)} This is how it last looked.
         </p>
         <div
           :if={@worker.session_id || @state in @remote_actionable}

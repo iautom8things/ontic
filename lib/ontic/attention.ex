@@ -435,6 +435,7 @@ defmodule Ontic.Attention do
           local?: false,
           status: health,
           raw_status: raw_status,
+          database_down?: peer[:database_gone] != nil,
           workers:
             if(health == :online, do: Map.get(remote_workers_by_host, peer.name, 0), else: 0),
           flows: if(health == :online, do: Map.get(remote_flows_by_host, peer.name, 0), else: 0),

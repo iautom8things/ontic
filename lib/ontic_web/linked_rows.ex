@@ -7,7 +7,7 @@ defmodule OnticWeb.LinkedRows do
   that machine refuses or does not answer. A worker's row keeps its own actions
   (`OnticWeb.RailTriage`).
   """
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Reach, Remote}
   alias Ontic.Threads
   alias OnticWeb.Live.Shell
   alias OnticWeb.RailTriage
@@ -24,7 +24,7 @@ defmodule OnticWeb.LinkedRows do
   def menu(%{shared?: true}, _open?), do: %{}
 
   def menu(%{down: true, instance: instance}, _open?),
-    do: %{why: "#{instance} is out of reach. You can change this thread once it is back."}
+    do: %{why: "#{Reach.away(instance)} You can change this thread once it is back."}
 
   # Plain has no chat of its own to put away, only threads.
   def menu(%{peer_key: "chat:" <> _, slug: "plain"}, _open?), do: %{}

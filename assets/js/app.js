@@ -458,7 +458,9 @@ window.addEventListener("pageshow", event => {
 // reads lost, still reconnecting after 5 seconds with Try now, and back with
 // the time and Dismiss once the socket returns, gone after 12 seconds. "Back"
 // shows only after "lost" did. While lost, html carries data-offline, which
-// app.css's offline variant reads to stop what looks live.
+// app.css's offline variant reads to stop what looks live. While Ontic's database
+// does not answer it says that instead: the server tells an open page, and a page
+// that broke over it asks /up.
 const GRACE = 2000
 const Reconnect = {
   mounted() {
@@ -475,6 +477,7 @@ const Reconnect = {
       if (hiddenAt !== null && Date.now() - hiddenAt >= 5000) this.probe()
     }
     document.addEventListener("visibilitychange", this.onVisibility)
+    this.handleEvent("database", ({gone}) => gone ? this.databaseGone() : this.returned())
     this.el.addEventListener("click", event => {
       const action = event.target.closest("[data-reconnect]")?.dataset.reconnect
       if (action === "try") this.retry()
@@ -490,10 +493,32 @@ const Reconnect = {
     // A new drop makes an earlier "back" stale.
     if (this.banner.dataset.state === "back") this.hide()
     this.clear()
-    this.timers.push(setTimeout(() => { this.lost = true; this.show("lost"); this.offline(true) }, GRACE))
-    this.timers.push(setTimeout(() => this.show("still"), 5000))
+    this.down = true
+    this.timers.push(setTimeout(() => {
+      if (!this.lost) this.show("lost")
+      this.lost = true
+      this.offline(true)
+    }, GRACE))
+    this.timers.push(setTimeout(async () => {
+      if (this.banner.dataset.state !== "database") this.show("still")
+      const why = await fetch("/up", {cache: "no-store", signal: AbortSignal.timeout(5000)})
+        .then(answer => answer.text(), () => "")
+      if (!this.down) return
+      if (why === "database") this.databaseGone()
+      else this.show("still")
+    }, 5000))
   },
   reconnected() {
+    this.down = false
+    this.returned()
+  },
+  databaseGone() {
+    this.clear()
+    this.lost = true
+    this.show("database")
+    this.offline(true)
+  },
+  returned() {
     clearTimeout(this.probeTimer)
     const lost = this.lost
     this.lost = false
@@ -515,6 +540,7 @@ const Reconnect = {
   },
   destroyed() {
     document.removeEventListener("visibilitychange", this.onVisibility)
+    this.down = false
     clearTimeout(this.probeTimer)
     this.clear()
     this.offline(false)

@@ -6,9 +6,15 @@ defmodule Ontic.Fleet.Reach do
   """
   alias Ontic.Fleet.{SshWords, Store}
 
-  @doc "Why `peer` is offline, or nil while it is not or nothing failed yet."
+  @doc """
+  Why `peer` is offline, or nil while it is not or nothing failed yet. A machine that runs
+  without its database (`Ontic.Repo.Watch`) says so, and is not called offline.
+  """
   @spec why(map() | nil) :: String.t() | nil
   def why(%{enabled: false}), do: nil
+
+  def why(%{database_gone: %DateTime{} = since, name: name}),
+    do: "#{name}'s database has not answered since #{Ontic.Stamp.stamp(since)}."
 
   def why(%{status: :offline, error: line, name: name}) when is_binary(line),
     do: SshWords.words(line, name)
@@ -18,4 +24,13 @@ defmodule Ontic.Fleet.Reach do
   @doc "Why the machine called `name` is offline, or `otherwise` when nothing is known."
   @spec why(String.t(), String.t()) :: String.t()
   def why(name, otherwise), do: why(Store.get(name)) || otherwise
+
+  @doc "That `name` is out of reach, or that its database does not answer."
+  @spec away(String.t()) :: String.t()
+  def away(name) do
+    case Store.get(name) do
+      %{database_gone: %DateTime{}} = peer -> why(peer)
+      _away -> "#{name} is out of reach."
+    end
+  end
 end

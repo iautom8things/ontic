@@ -23,7 +23,9 @@ defmodule OnticWeb.Peer.PeerAuth do
   rotated key works at once.
 
   A quiet boot (`Ontic.Application.quiet?/0`) answers 503 to every request, so
-  the other machine keeps what it has to send and asks again later.
+  the other machine keeps what it has to send and asks again later. While this
+  machine's database is gone (`Ontic.Repo.Watch`) every request but the event
+  stream gets a 503 that says so.
   """
   @behaviour Plug
 
@@ -31,7 +33,7 @@ defmodule OnticWeb.Peer.PeerAuth do
 
   require Logger
 
-  alias Ontic.Fleet.Peer
+  alias Ontic.Fleet.{Answer, Peer}
 
   @scopes [:operator, :agent_work, :agent_personal]
   @peer_name ~r/\A[a-z0-9][a-z0-9-]*\z/
@@ -57,6 +59,12 @@ defmodule OnticWeb.Peer.PeerAuth do
 
         unticked?(scope, domains) ->
           refuse(conn, 422, unticked(name))
+
+        # The event stream needs no database, and says when it is back.
+        conn.path_info != ["peer", "v1", "events"] and Ontic.Repo.Watch.gone_since() != nil ->
+          conn
+          |> put_resp_header("x-ontic-database", "gone")
+          |> refuse(503, Answer.database(Ontic.Instances.name()))
 
         true ->
           conn

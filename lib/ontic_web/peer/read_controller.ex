@@ -33,7 +33,8 @@ defmodule OnticWeb.Peer.ReadController do
       `outbox` at once when an agent
       here queues a message for the reading machine
       (`Ontic.Fleet.Outbox`), `ask` with a question for the reading machine
-      when it named the kind in `?asks=` (`Ontic.Fleet.Line`), and a comment
+      when it named the kind in `?asks=` (`Ontic.Fleet.Line`), `database` when
+      this machine's database is gone or back (`Ontic.Repo.Watch`), and a comment
       heartbeat every 15 s. It
       never listens on `fleet`, so a peer's own updates never come back
       to it.
@@ -56,6 +57,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad}
   alias Ontic.Projects.{Lead, LeadPin, Project, Repository, Shared}
+  alias Ontic.Repo.Watch
   alias Ontic.Search.Transcripts
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Sessions.Session
@@ -1247,6 +1249,8 @@ defmodule OnticWeb.Peer.ReadController do
   def events(conn, params) do
     Enum.each(local_topics(), &Phoenix.PubSub.subscribe(Ontic.PubSub, &1))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Outbox.topic())
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Watch.topic())
+    gone = Watch.gone_since()
 
     conn =
       conn
@@ -1254,11 +1258,11 @@ defmodule OnticWeb.Peer.ReadController do
       |> put_resp_content_type("text/event-stream")
       |> send_chunked(200)
 
-    case chunk(conn, "event: ready\ndata: {}\n\n") do
+    case chunk(conn, if(gone, do: database(gone), else: "event: ready\ndata: {}\n\n")) do
       {:ok, conn} ->
         peer = conn.assigns.peer_name
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
-        retry = schedule_outbox_retry(nil, Ontic.Fleet.Outbox.next_retry_at(peer))
+        retry = unless gone, do: schedule_outbox_retry(nil, Outbox.next_retry_at(peer))
         :ok = Line.open(peer, asks(params["asks"]))
         stream_changed(peer)
 
@@ -1342,6 +1346,13 @@ defmodule OnticWeb.Peer.ReadController do
         cancel_outbox_retry(timers.outbox_retry)
         send_event(conn, "event: outbox\ndata: {}\n\n", %{timers | outbox_retry: nil})
 
+      # The reading machine says so on its pages. Back, it reads all there is again.
+      {:database, :gone} ->
+        send_event(conn, database(Watch.gone_since()), timers)
+
+      {:database, :back} ->
+        send_event(conn, database(nil) <> "event: ready\ndata: {}\n\n", timers)
+
       # A question of an agent here to the reading machine (`Ontic.Fleet.Line`).
       {:line_question, text} ->
         send_event(conn, "event: ask\ndata: #{text}\n\n", timers)
@@ -1368,6 +1379,11 @@ defmodule OnticWeb.Peer.ReadController do
           else: stream(conn, timers)
     end
   end
+
+  defp database(nil), do: "event: database\ndata: {}\n\n"
+
+  defp database(since),
+    do: "event: database\ndata: #{Jason.encode!(%{gone_since: since})}\n\n"
 
   defp queue_flush(%{flush: nil} = timers), do: %{timers | flush: schedule_flush()}
   defp queue_flush(timers), do: timers

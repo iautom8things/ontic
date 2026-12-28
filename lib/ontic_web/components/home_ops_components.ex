@@ -191,7 +191,9 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         >
           {host_activity(host)}
         </span>
-        <span :if={host.status == :degraded} class="font-medium text-turn-ink">Degraded</span>
+        <span :if={host.status == :degraded} class="font-medium text-turn-ink">
+          {if host[:database_down?], do: "Database down", else: "Degraded"}
+        </span>
         <span :if={host.status == :offline} class="text-graphite">Offline</span>
       </.link>
     </div>
@@ -288,9 +290,10 @@ defmodule OnticWeb.Components.HomeOpsComponents do
 
   defp host_aria_label(host) do
     status =
-      case host.status do
-        :online -> "online"
-        :degraded -> "degraded"
+      case host do
+        %{database_down?: true} -> "database down"
+        %{status: :online} -> "online"
+        %{status: :degraded} -> "degraded"
         _ -> "offline"
       end
 

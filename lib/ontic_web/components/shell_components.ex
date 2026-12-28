@@ -2494,9 +2494,10 @@ defmodule OnticWeb.ShellComponents do
   The reconnect banner in the shell's top stack, above main, on the safe
   tokens (ontic.web.shell.req.reconnect_banner): while it shows it pushes
   the page's sticky header down and never covers it. The Reconnect hook in
-  app.js moves it through three states: lost, still reconnecting after 5
+  app.js moves it through its states: lost, still reconnecting after 5
   seconds with Try now, and back with the time and Dismiss, gone after 12
-  seconds.
+  seconds. A fourth says that Ontic's database does not answer
+  (`Ontic.Repo.Watch`), which leaves the same way.
   """
   def reconnect_banner(assigns) do
     assigns = assign(assigns, :instance, instance_name())
@@ -2516,12 +2517,15 @@ defmodule OnticWeb.ShellComponents do
           <.icon name="hero-check-mini" class="hidden size-4 shrink-0 group-data-[state=back]:block" />
           <span
             id="reconnect-lost"
-            class="py-1.5 group-data-[state=back]:hidden group-data-[state=still]:hidden"
+            class="hidden py-1.5 group-data-[state=lost]:inline"
           >
             Connection lost. Reconnecting. Running turns keep going on {@instance}.
           </span>
           <span id="reconnect-still" class="hidden py-1.5 group-data-[state=still]:inline">
             Still reconnecting. Running turns keep going on {@instance}.
+          </span>
+          <span id="reconnect-database" class="hidden py-1.5 group-data-[state=database]:inline">
+            The database on {@instance} does not answer. Nothing can be saved until it is back.
           </span>
           <span id="reconnect-back" class="hidden py-1.5 group-data-[state=back]:inline">
             Reconnected at <span data-back-time></span>.

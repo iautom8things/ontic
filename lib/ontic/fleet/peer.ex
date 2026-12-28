@@ -202,6 +202,7 @@ defmodule Ontic.Fleet.Peer do
       timer: nil,
       stderr: "",
       failure: nil,
+      database_gone: nil,
       seen_at: nil,
       heard_at: nil,
       drain: nil,
@@ -260,6 +261,7 @@ defmodule Ontic.Fleet.Peer do
     events = Enum.map(read, &elem(&1, 0))
     state = %{state | buffer: rest, heard_at: DateTime.utc_now()}
     state = for {"ask", question} <- read, reduce: state, do: (state -> answer(state, question))
+    state = for {"database", data} <- read, reduce: state, do: (state -> database(state, data))
 
     state =
       if Enum.any?(events, &(&1 in ["ready", "outbox"])), do: drain(state, :pull), else: state
@@ -356,7 +358,7 @@ defmodule Ontic.Fleet.Peer do
     # Switched off while it was online: nobody else would say that it is not any more, and
     # the messages for a machine that fetches its own would stay hidden from it.
     with %{enabled: false} <- Store.get(state.name),
-         do: Store.update(state.name, &Map.put(&1, :status, :offline))
+         do: Store.update(state.name, &Map.merge(&1, %{status: :offline, database_gone: nil}))
   end
 
   ## Connecting
@@ -419,7 +421,7 @@ defmodule Ontic.Fleet.Peer do
   # A connect or read failed. Inside the grace window an offline failure
   # waits for the window to end; a refused key shows now.
   defp failed(state, kind, why) do
-    state = %{drop_channel(state) | online?: false, failure: {kind, why}}
+    state = %{drop_channel(state) | online?: false, failure: {kind, why}, database_gone: nil}
 
     state =
       if kind == :offline and state.grace != nil,
@@ -570,7 +572,7 @@ defmodule Ontic.Fleet.Peer do
     was_online? = state.online?
 
     state =
-      %{state | online?: true, attempt: 0, failure: nil}
+      %{state | online?: true, attempt: 0, failure: nil, database_gone: nil}
       |> cancel(:grace)
       |> cancel(:timer)
 
@@ -582,6 +584,7 @@ defmodule Ontic.Fleet.Peer do
         status: :online,
         snapshot: snapshot,
         error: nil,
+        database_gone: nil,
         failed_at: nil,
         last_seen_at: now
       })
@@ -595,6 +598,8 @@ defmodule Ontic.Fleet.Peer do
   end
 
   defp fetched(state, {:error, :degraded, why}) do
+    why = if state.database_gone, do: elem(state.failure, 1), else: why
+
     state =
       %{state | online?: false, failure: {:degraded, why}}
       |> publish(:degraded, why)
@@ -615,6 +620,22 @@ defmodule Ontic.Fleet.Peer do
     state = cancel(state, :timer)
     %{state | timer: Process.send_after(self(), :retry_fetch, delay), attempt: state.attempt + 1}
   end
+
+  # That machine runs and its database does not answer, or does again. What it has shown so
+  # far stays, and the read after this one says how it goes on.
+  defp database(state, %{"gone_since" => since}) when is_binary(since) do
+    case DateTime.from_iso8601(since) do
+      {:ok, since, _offset} ->
+        why = Answer.database(state.name)
+        state = %{state | online?: false, database_gone: since, failure: {:degraded, why}}
+        publish(state, :degraded, why)
+
+      _unreadable ->
+        state
+    end
+  end
+
+  defp database(state, _back), do: %{state | database_gone: nil, attempt: 0}
 
   # Which machine leads each project. It can call the other machine, which this process may
   # not do itself, and the next snapshot starts it again.
@@ -721,14 +742,17 @@ defmodule Ontic.Fleet.Peer do
       Map.merge(peer, %{
         status: status,
         error: why,
+        database_gone: state.database_gone,
         last_seen_at: state.heard_at || peer[:last_seen_at],
         failed_at: if(status == :online, do: nil, else: peer[:failed_at] || now)
       })
     end)
 
-    if before && {before[:status], before[:error]} != {status, why},
-      do: announce(state, :status),
-      else: state
+    if before &&
+         {before[:status], before[:error], before[:database_gone]} !=
+           {status, why, state.database_gone},
+       do: announce(state, :status),
+       else: state
   end
 
   defp announce(state, kind) do

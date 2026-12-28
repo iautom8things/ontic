@@ -45,7 +45,7 @@ defmodule OnticWeb.RailSelect do
 
   @doc "Why `row` cannot be put away now, or nil when it can."
   @spec why_not(map()) :: String.t() | nil
-  def why_not(%{offline: true, instance: name}), do: "#{name} is out of reach."
+  def why_not(%{offline: true, instance: name}), do: Ontic.Fleet.Reach.away(name)
   def why_not(%{tuck: :settled}), do: "It is settled already."
   def why_not(%{tuck: :snoozed}), do: "It is snoozed already."
   def why_not(%{ref: ref}) when is_binary(ref), do: "A worker cannot be settled."

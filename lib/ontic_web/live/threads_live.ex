@@ -71,7 +71,7 @@ defmodule OnticWeb.ThreadsLive do
         machine: nil,
         picked: nil,
         load: HostLoad.current(),
-        machines: %{online: [], offline: []},
+        machines: %{online: [], offline: [], database: []},
         tuck_counts: %{settled_count: 0, snoozed_count: 0},
         folds: MapSet.new(),
         settled: nil,

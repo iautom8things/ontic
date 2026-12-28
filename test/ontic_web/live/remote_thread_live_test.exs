@@ -1393,6 +1393,25 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_push_event(view, "composer:sent", %{message_id: "m-off"})
   end
 
+  @tag spec: "ontic.platform.database_gone"
+  test "an open thread says that the peer's database is down, and reads again once it is back",
+       %{conn: conn} do
+    annex!()
+    {view, _stream} = open!(conn)
+
+    # The thread's own stream reads no database there, so it stays open.
+    gone = %{status: :degraded, database_gone: DateTime.utc_now()}
+    Store.update("annex", &Map.merge(&1, gone))
+    send(view.pid, :fleet_refreshed)
+    assert has_element?(view, "#remote-offline-lamp", "Database down")
+    assert has_element?(view, "#remote-offline-words", "annex's database has not answered since")
+    refute has_element?(view, "#remote-offline-words", "Can't reach")
+
+    Store.update("annex", &Map.merge(&1, %{status: :online, database_gone: nil}))
+    send(view.pid, :fleet_refreshed)
+    assert Ontic.RuntimeCase.eventually(fn -> not has_element?(view, "#remote-offline") end)
+  end
+
   @tag spec: "ontic.web.threads.req.remote_first_page"
   test "a thread opens with the messages kept from the last read, until its machine answers",
        %{conn: conn} do

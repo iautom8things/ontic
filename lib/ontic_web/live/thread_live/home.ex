@@ -63,7 +63,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.{Agents, Attention, CommandRoutines, Holds, HostCatalog, Projects, PrWatcher}
   alias Ontic.Holds.Hold
   alias Ontic.{Runtime, Sources, Stamp, Watches}
-  alias Ontic.Fleet.{Peer, Remote, Store}
+  alias Ontic.Fleet.{Peer, Reach, Remote, Store}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.{Row, Shared, Updates}
   alias Ontic.CommandRoutines.Routine
@@ -78,6 +78,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Workers.Commitment
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.HomeOpsComponents
+  alias OnticWeb.InstancesComponents
   alias OnticWeb.{DomainFocus, ObjectComponents, SnoozeMenu, ThreadComponents, ThreadLive}
   alias OnticWeb.{QuickAct, UpdateComponents}
   alias OnticWeb.Live.Shell
@@ -839,7 +840,7 @@ defmodule OnticWeb.ThreadLive.Home do
     down =
       for peer <- Store.list(),
           peer.enabled and peer[:snapshot] != nil and Remote.down?(peer),
-          do: Map.take(peer, [:name, :status, :error, :last_seen_at])
+          do: Map.take(peer, [:name, :status, :error, :database_gone, :last_seen_at])
 
     open = previous && previous[:peer_sheet]
 
@@ -2238,7 +2239,7 @@ defmodule OnticWeb.ThreadLive.Home do
         socket
 
       Attention.down?(state, row) ->
-        put_flash(socket, :error, "#{instance} is out of reach. This waits until it is back.")
+        put_flash(socket, :error, "#{Reach.away(instance)} This waits until it is back.")
 
       true ->
         opts = [
@@ -2315,7 +2316,7 @@ defmodule OnticWeb.ThreadLive.Home do
         "#{instance} did not answer. Check the item and try again."
 
       :offline ->
-        "#{instance} is out of reach. Try again once it is back."
+        "#{Reach.away(instance)} Try again once it is back."
 
       :updating ->
         "#{instance} is updating to a newer release. Try again in a minute."
@@ -3394,7 +3395,7 @@ defmodule OnticWeb.ThreadLive.Home do
         class="size-1.75 shrink-0 rounded-round ring-1 ring-graphite ring-inset group-aria-expanded:ring-canvas"
       >
       </i>
-      {@peer.name} offline
+      {@peer.name} {String.downcase(InstancesComponents.status_word(@peer))}
       <.icon
         name="hero-chevron-down-micro"
         class={[
@@ -3420,11 +3421,11 @@ defmodule OnticWeb.ThreadLive.Home do
       pad={false}
       data-peer={@peer.name}
       role="dialog"
-      aria-label={@peer.name <> " is offline"}
+      aria-label={@peer.name <> ", " <> String.downcase(InstancesComponents.status_word(@peer))}
     >
       <header class="flex items-center gap-2 border-b border-line bg-tray py-1.5 pr-1.5 pl-4">
         <.instance_tag name={@peer.name} />
-        <b class="flex-1 text-meta font-semibold">Offline</b>
+        <b class="flex-1 text-meta font-semibold">{InstancesComponents.status_word(@peer)}</b>
         <.icon_button
           id="peer-sheet-close"
           icon="hero-x-mark-mini"
