@@ -124,6 +124,73 @@ defmodule Ontic.Runtime.ReaperTest do
            ]
   end
 
+  # A fake /proc of {pid, parent, group, cgroup, cwd, environment, name}, with
+  # Ontic itself in the cgroup /ontic.service.
+  defp proc!(processes) do
+    root = Ontic.TestTmp.dir!("proc")
+    File.mkdir!(Path.join(root, "self"))
+    File.write!(Path.join(root, "self/cgroup"), "0::/ontic.service\n")
+
+    for {pid, parent, group, cgroup, dir, env, name} <- processes do
+      base = Path.join(root, to_string(pid))
+      File.mkdir!(base)
+      zeros = String.duplicate("0 ", 14)
+      File.write!(Path.join(base, "stat"), "#{pid} (#{name}) S #{parent} #{group} 0 0 #{zeros}42")
+
+      File.write!(Path.join(base, "environ"), env)
+
+      File.write!(Path.join(base, "cgroup"), "0::#{cgroup}\n")
+      File.ln_s!(dir, Path.join(base, "cwd"))
+    end
+
+    root
+  end
+
+  defp pids(found), do: Enum.map(found, & &1.pid)
+
+  @tag spec: "ontic.runtime.session.req.end_cleanup"
+  test "an orphan the user's systemd took over matches by folder, and a service or a child does not" do
+    managed = Ontic.Paths.workdir("adopted")
+
+    root =
+      proc!([
+        {820_001, 1, 820_001, "/init.scope", "/", "", "systemd"},
+        {820_002, 820_001, 820_002, "/ontic.service", managed, "", "sleep"},
+        {820_003, 820_002, 820_002, "/ontic.service", "/", "", "sleep"},
+        # A service of its own in the same folder, and Ontic itself with a child there.
+        {820_004, 820_001, 820_004, "/other.service", managed, "", "sleep"},
+        {820_005, 820_001, 820_005, "/ontic.service", "/", "", "beam.smp"},
+        {820_006, 820_005, 820_006, "/ontic.service", managed, "", "sleep"},
+        {820_007, 820_001, 820_007, "/ontic.service", managed <> "-other", "", "sleep"},
+        # From a login of the owner, and from a routine's command.
+        {820_008, 1, 820_008, "/session-4.scope", managed, "", "sleep"},
+        {820_009, 820_001, 820_009, "/ontic.service", managed, "ONTIC_RUN_ID=r", "sleep"}
+      ])
+
+    assert pids(Reaper.linux_leftovers(root, "s", managed, nil)) == [820_002, 820_003]
+  end
+
+  @tag spec: "ontic.runtime.session.req.end_cleanup"
+  test "an orphan stays when another session works in the folder or its group holds a stranger" do
+    shared = Ontic.Paths.workdir("shared-folder")
+    mine = Ontic.Paths.workdir("own-folder")
+
+    root =
+      proc!([
+        {830_001, 1, 830_001, "/ontic.service", shared, "", "sleep"},
+        {830_002, 1, 830_002, "/ontic.service", Path.join(shared, "deep"), "ONTIC_SESSION=other",
+         "claude"},
+        {830_003, 1, 830_003, "/ontic.service", shared, "ONTIC_SESSION=s", "python3"},
+        # What a routine's command left in the background, beside its runner.
+        {830_004, 1, 830_005, "/ontic.service", mine, "", "sleep"},
+        {830_005, 1, 830_005, "/ontic.service", "/", "", "bash"},
+        {830_006, 1, 830_006, "/ontic.service", mine, "", "sleep"}
+      ])
+
+    assert pids(Reaper.linux_leftovers(root, "s", shared, nil)) == [830_003]
+    assert pids(Reaper.linux_leftovers(root, "s", mine, nil)) == [830_003, 830_006]
+  end
+
   test "F5 never selects macOS .app bundles or their descendants even with leaked ONTIC_SESSION" do
     procs = %{
       5 => %{
@@ -186,7 +253,7 @@ defmodule Ontic.Runtime.ReaperTest do
     snapshot = {procs, %{502 => "s"}, [{500, checkout}, {501, state}]}
 
     pids =
-      &Enum.map(Reaper.scan_snapshot(snapshot, "s", &1, nil, :claude, :darwin), fn p -> p.pid end)
+      &Enum.map(Reaper.scan_snapshot(snapshot, "s", &1, nil, :claude), fn p -> p.pid end)
 
     assert pids.(checkout) == [502]
     assert pids.(state) == [501, 502]

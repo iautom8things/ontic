@@ -13,14 +13,18 @@ defmodule Ontic.Runtime.Reaper do
       macOS hides the environment of SIP-protected binaries such as
       /bin/zsh, /bin/sh and /bin/sleep, even for the user's own processes
       (S0e), so this alone misses them.
-    * the cwd: an orphan (parent pid 1) of the same user whose cwd is in
-      Ontic's own state directory, from one `lsof -d cwd` call on macOS
-      (procfs on Linux). An orphan whose environment names another session is
-      left alone. A checkout is a folder the owner works in too, so there only
-      the environment counts, and a server they started in the same folder
-      keeps running. On macOS a leftover that hides its environment stays too.
+    * the cwd: an orphan of the same user whose cwd is in Ontic's own state
+      directory, from one `lsof -d cwd` call on macOS (procfs on Linux). An
+      orphan whose environment names another session is left alone. One that
+      names none stays too, with a line in the log, when nobody can tell whose
+      it is: another session works in the same folder, or a process that is not
+      the session's is in its process group. A checkout is a folder the owner
+      works in too, so there only the environment counts, and a server they
+      started in the same folder keeps running. On macOS a leftover that hides its environment stays too.
 
-  Linux limits cwd matches to orphans with no terminal.
+  Linux limits cwd matches to orphans with no terminal. An orphan's parent is
+  pid 1, or the user's own systemd when Ontic runs as its service, and it is in
+  Ontic's own cgroup. What a routine's command started never matches by cwd.
   It reads procfs directly and rechecks the start time before signaling.
 
   The idle check also matches descendants that left the harness group. It
@@ -52,12 +56,16 @@ defmodule Ontic.Runtime.Reaper do
     snapshot =
       snapshot(Enum.any?(sessions, &(usable_cwd?(&1.cwd) and managed_cwd(&1.cwd) != nil)))
 
+    # Sessions that end together are no strangers to each other.
+    ending = Enum.map(sessions, & &1.id)
+
     matches =
       for %{id: id, cwd: cwd} <- sessions,
-          proc <- scan(snapshot, id, cwd, nil, nil),
+          proc <- scan(snapshot, id, cwd, nil, nil, ending),
           do: {proc, id}
 
     {procs, _, _} = snapshot
+    log_unsure(snapshot, sessions, ending)
 
     matches = matches |> Enum.uniq_by(fn {proc, _} -> proc.pid end) |> signal(procs, :os.type())
 
@@ -66,6 +74,17 @@ defmodule Ontic.Runtime.Reaper do
     end
 
     Enum.map(matches, &elem(&1, 0))
+  end
+
+  defp log_unsure({procs, _, _} = snapshot, sessions, ending) do
+    for %{cwd: cwd} <- sessions,
+        {_sure, unsure} = orphans(snapshot, ending, cwd),
+        pid <- unsure,
+        uniq: true do
+      Logger.warning(
+        "Ontic left pid #{pid} (#{procs[pid].command}) running. It works in the folder of a session that ended, and may belong to somebody else."
+      )
+    end
   end
 
   defp signal([], _, _), do: []
@@ -92,7 +111,7 @@ defmodule Ontic.Runtime.Reaper do
         scan(snapshot(include_cwds?), session_id, cwd, os_pid, harness)
 
       root ->
-        scan(Proc.snapshot(root, include_cwds?), session_id, cwd, os_pid, harness, :linux)
+        scan(Proc.snapshot(root, include_cwds?), session_id, cwd, os_pid, harness)
     end
   end
 
@@ -110,7 +129,9 @@ defmodule Ontic.Runtime.Reaper do
       {:ok, envs} ->
         dirs =
           if include_cwds? do
-            for {pid, %{ppid: 1, uid: ^uid}} <- procs, not Map.has_key?(envs, pid), do: pid
+            for {pid, %{ppid: ppid, uid: ^uid}} <- procs,
+                ppid == 1 or Map.has_key?(envs, pid),
+                do: pid
           else
             []
           end
@@ -127,12 +148,12 @@ defmodule Ontic.Runtime.Reaper do
 
   @doc false
   def linux_leftovers(root, session_id, cwd, group) do
-    scan(Proc.snapshot(root, true), session_id, cwd, group, nil, :linux)
+    scan(Proc.snapshot(root, true), session_id, cwd, group, nil)
   end
 
   @doc false
-  def scan_snapshot(snapshot, session_id, cwd, group, harness \\ nil, os \\ elem(:os.type(), 1)) do
-    scan(snapshot, session_id, cwd, group, harness, os)
+  def scan_snapshot(snapshot, session_id, cwd, group, harness \\ nil) do
+    scan(snapshot, session_id, cwd, group, harness)
   end
 
   @doc false
@@ -159,9 +180,8 @@ defmodule Ontic.Runtime.Reaper do
 
   defp managed_cwd(_), do: nil
 
-  defp scan({procs, envs, dirs}, session_id, cwd, group, harness, _os \\ elem(:os.type(), 1)) do
-    cwd = managed_cwd(cwd)
-    by_cwd = orphans_in(cwd, dirs)
+  defp scan({procs, envs, _dirs} = snapshot, session_id, cwd, group, harness, ending \\ []) do
+    {by_cwd, _unsure} = orphans(snapshot, [session_id | ending], cwd)
 
     pids =
       select(procs, %{
@@ -310,7 +330,28 @@ defmodule Ontic.Runtime.Reaper do
 
   defp usable_cwd?(cwd), do: is_binary(cwd) and cwd != "/"
 
-  defp orphans_in(cwd, dirs) when is_binary(cwd) and cwd != "/" do
+  # The orphans in Ontic's own folder `cwd` that name no session: those that surely
+  # belong to one of the sessions `ids`, and those that may be somebody else's.
+  defp orphans({procs, envs, dirs}, ids, cwd) do
+    {named, orphans} =
+      cwd |> managed_cwd() |> in_folder(dirs) |> Enum.split_with(&Map.has_key?(envs, &1))
+
+    orphans = MapSet.new(orphans)
+
+    if Enum.all?(named, &(envs[&1] in ids)) do
+      own = for {pid, id} <- envs, id in ids, into: orphans, do: pid
+      own = descendants(own, procs)
+
+      strangers =
+        for {pid, %{pgid: group}} <- procs, pid not in own, into: MapSet.new(), do: group
+
+      MapSet.split_with(orphans, &(procs[&1].pgid not in strangers))
+    else
+      {MapSet.new(), orphans}
+    end
+  end
+
+  defp in_folder(cwd, dirs) when is_binary(cwd) and cwd != "/" do
     # The OS reports a cwd with its symlinks resolved (/var is /private/var
     # on macOS), so the session's cwd is compared resolved too.
     roots = Enum.uniq([cwd, realpath(cwd)])
@@ -319,10 +360,10 @@ defmodule Ontic.Runtime.Reaper do
     |> Enum.filter(fn {_pid, dir} ->
       Enum.any?(roots, &(dir == &1 or String.starts_with?(dir, &1 <> "/")))
     end)
-    |> MapSet.new(fn {pid, _dir} -> pid end)
+    |> Enum.map(fn {pid, _dir} -> pid end)
   end
 
-  defp orphans_in(_cwd, _dirs), do: MapSet.new()
+  defp in_folder(_cwd, _dirs), do: []
 
   defp cwds([]), do: []
 
