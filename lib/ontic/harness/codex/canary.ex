@@ -199,7 +199,7 @@ defmodule Ontic.Harness.Codex.Canary do
       {:DOWN, ^os_pid, :process, ^pid, _reason} -> :ok
     after
       2_000 ->
-        _ = :exec.stop(os_pid)
+        Ontic.Ops.Cmd.stop(os_pid)
 
         receive do
           {:DOWN, ^os_pid, :process, ^pid, _reason} -> :ok
@@ -230,22 +230,38 @@ defmodule Ontic.Harness.Codex.Canary do
     argv = [exe, "app-server", "generate-json-schema", "--out", out]
 
     options = [
-      :sync,
-      :stdout,
-      :stderr,
+      :monitor,
+      {:stdout, :null},
+      {:stderr, :null},
       {:cd, cwd},
       {:env, env},
-      {:timeout, timeout},
       {:kill_timeout, 1}
     ]
 
     try do
-      case :exec.run(argv, options) do
-        {:ok, _out} -> check_schema(out)
-        {:error, _out} -> ["generate-json-schema did not finish"]
+      with {:ok, pid, os_pid} <- :exec.run(argv, options),
+           :normal <- await_end(pid, os_pid, timeout) do
+        check_schema(out)
+      else
+        _unfinished -> ["generate-json-schema did not finish"]
       end
     after
       File.rm_rf(out)
+    end
+  end
+
+  defp await_end(pid, os_pid, timeout) do
+    receive do
+      {:DOWN, ^os_pid, :process, ^pid, reason} -> reason
+    after
+      timeout ->
+        Ontic.Ops.Cmd.stop(os_pid)
+
+        receive do
+          {:DOWN, ^os_pid, :process, ^pid, _reason} -> :timeout
+        after
+          5_000 -> :timeout
+        end
     end
   end
 

@@ -207,6 +207,18 @@ decisions:
 - id: ontic.platform.bounded_commands
   priority: must
   statement: "The command runners report a nonzero exit without crashing the caller. They stop a command on timeout or caller exit. The leaf runner also stops it at the output limit and leaves a completed process alone. A guarded command needs a start signal before execution. If process group setup fails with EPERM before the shell signals readiness, the guarded runner may retry once after cleanup within the same deadline. It never retries after sending the start signal, even if the command prints the same error. Its absolute deadline covers launch and execution, so resuming a stalled launcher after timeout cannot run the command. Before returning on leader exit or timeout, the guarded runner kills the process group and checks that it is gone. It reports an error if it cannot verify cleanup within the deadline. The group runner stops the entire process group and retries a SIGHUP only when the caller opts in."
+- id: ontic.platform.stopped_commands_end
+  statement: >-
+    `Ontic.Ops.Cmd.stop/1` shall be the one way to stop a command that erlexec
+    started, for a session's agent program, a worktree's setup, the checks of the
+    agent programs, the house's own model calls and the tunnel to a linked
+    machine. It returns at once. erlexec asks the command to end and kills it
+    after its kill timeout. A process of its own asks again every second, at most
+    30 times, until erlexec no longer lists the command, since erlexec can forget
+    the kill. One that is still there after that gets a line in the log with its
+    process id. The stop of Ontic itself goes through `Ontic.Ops.LastChildren`.
+  priority: must
+  stability: evolving
 - id: ontic.platform.paths_single_source
   statement: >-
     The owner can override the downloads and vault roots with absolute paths in identity.json. Ontic.Paths applies these overrides when reading the configured roots.
@@ -1878,6 +1890,7 @@ decisions:
     - ontic.platform.account_usage
     - ontic.platform.repo_board_project
     - ontic.platform.bounded_commands
+    - ontic.platform.stopped_commands_end
     - ontic.platform.paths_single_source
     - ontic.platform.worktree_databases
     - ontic.platform.slow_transactions

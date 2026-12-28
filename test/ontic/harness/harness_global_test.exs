@@ -584,6 +584,15 @@ defmodule Ontic.Harness.HarnessGlobalTest do
     stdin = for %{"stdin" => msg} <- claude_log(log), do: msg
     assert [%{"method" => "initialize"}] = stdin
 
+    # A schema that never comes ends with the time given.
+    slow = [{"FAKE_CODEX_SCHEMA_HANGS", "1"}]
+    opts = codex_canary_opts(fresh_schema!(& &1), log)
+
+    assert %{status: :drift, differences: differences} =
+             CodexCanary.run(Keyword.merge(opts, env: opts[:env] ++ slow, timeout: 1_500))
+
+    assert "generate-json-schema did not finish" in differences
+
     additive =
       fresh_schema!(fn bundle ->
         bundle
