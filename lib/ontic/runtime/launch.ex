@@ -352,8 +352,10 @@ defmodule Ontic.Runtime.Launch do
   defp room(%{kind: :eval, room: %{} = room}), do: room
   defp room(_session), do: nil
 
-  defp room_home(nil, _harness), do: nil
-  defp room_home(room, harness), do: Path.join(room.home, Map.fetch!(@room_homes, harness))
+  @doc "Where `harness` keeps its things in the home of `room`."
+  @spec room_home(Fence.room() | nil, Ontic.Harness.harness()) :: Path.t() | nil
+  def room_home(nil, _harness), do: nil
+  def room_home(room, harness), do: Path.join(room.home, Map.fetch!(@room_homes, harness))
 
   # In a room the program gets Ontic's own names, and the one login its profile holds as a
   # variable. The owner's login files stay outside.

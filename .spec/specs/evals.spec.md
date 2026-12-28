@@ -109,6 +109,9 @@ decisions:
 - id: ontic.evals.room_wall_only_for_trials
   priority: must
   statement: "Only a session of kind eval that was given a room runs behind a wall. A chat, a thread, a worker, a helper, a side chat and an extractor run their program as it is on all four harnesses, also when a room is passed (ontic.decision.friction_floor)."
+- id: ontic.evals.clean_room
+  priority: must
+  statement: "`Ontic.Evals.Room.clean!/3` gives a trial a fresh copy of the task's files and an empty home, and raises where no wall holds. Neither the task's checks nor any other file of the owner comes in. The home holds a made-up secret, new for each trial, and `leaked?/2` says whether it shows up in a text the trial left. `run/3` runs a check's command behind the same wall. A folder is removed only when its path is that of a room."
 - id: ontic.evals.citations_served_only
   priority: must
   statement: "The grader receives every marker before receipt filtering, including unknown and unserved refs. Each answer writes one `eval_answers` row with its run, question, eval session and turn, and sorts the refs its `[[f-...]]` markers name into three lists: cited refs (refs served to that session in that turn, with those facts' source ids), unserved refs (refs of existing facts not served to that session in that turn) and unknown refs (refs that match no fact). Only cited refs count as citations. The row holds no answer text; the page reads it from harness storage by session and turn."
@@ -652,6 +655,7 @@ decisions:
     - ontic.evals.layers_saved
     - ontic.evals.room_wall
     - ontic.evals.room_wall_only_for_trials
+    - ontic.evals.clean_room
     - ontic.evals.citations_served_only
     - ontic.evals.grader_rule
     - ontic.evals.claude_graded_by_owner
