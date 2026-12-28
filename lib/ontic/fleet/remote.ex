@@ -254,6 +254,9 @@ defmodule Ontic.Fleet.Remote do
   def start_branch?(%{snapshot: %{}}), do: false
   def start_branch?(_peer), do: nil
 
+  defp row_acts?(%{snapshot: %{"capabilities" => %{"row_acts" => true}}}), do: true
+  defp row_acts?(_peer), do: false
+
   defp home_actions?(%{snapshot: %{"capabilities" => %{"home_actions" => true}}}), do: true
   defp home_actions?(_peer), do: false
 
@@ -578,9 +581,10 @@ defmodule Ontic.Fleet.Remote do
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
   presence, own_presence, harness, mark, session_id, last_active_at, created_at, waiting,
-  down, open, pinned, project, project_slug, repo_key, no_repo?, lead?, domain,
+  down, open, pinned, acts?, project, project_slug, repo_key, no_repo?, lead?, domain,
   started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
-  active_descendants, completed_24h, completed_7d}`, where `peer_key` is
+  finished_at, active_descendants, completed_24h, completed_7d}`, where `acts?` says that its
+  machine takes the sidebar's actions (`row_act/4`), `peer_key` is
   the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
   or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
   too old to say so sends no off thread, so there an agent that is not off is
@@ -624,6 +628,7 @@ defmodule Ontic.Fleet.Remote do
         created_at: time(agent["created_at"]),
         open: open?(agent, slug, presence, worker),
         pinned: agent["pinned"] == true,
+        acts?: row_acts?(peer),
         project: present(agent["project_name"]),
         project_slug: present(agent["project_slug"]),
         repo_key: present(agent["repo"]),
@@ -661,6 +666,7 @@ defmodule Ontic.Fleet.Remote do
       moved_to: present(agent["moved_to"]),
       owner_last_wrote_at: time(agent["owner_last_wrote_at"]),
       unread_reply?: if(tree?, do: agent["unread_reply"] == true),
+      finished_at: time(agent["finished_at"]),
       active_descendants: count.("active_descendants"),
       completed_24h: count.("completed_24h"),
       completed_7d: count.("completed_7d")
@@ -2006,6 +2012,51 @@ defmodule Ontic.Fleet.Remote do
       |> Req.post(url: thread_url(slug) <> "/act/" <> name, json: body, receive_timeout: timeout)
       |> answer()
     end
+  end
+
+  @doc """
+  Runs act `name` of `OnticWeb.Peer.RowController` on the peer's thread: `pin`, `unpin` or
+  `unread`, which `thread_act/4` does not reach.
+  """
+  @spec row_act(String.t(), String.t(), String.t(), map()) :: {:ok, map()} | {:error, term()}
+  def row_act(instance, slug, name, body \\ %{}) do
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(
+        url: "/peer/v1/operator/rows/#{URI.encode(slug, &URI.char_unreserved?/1)}/#{name}",
+        json: body,
+        receive_timeout: @decide_ms
+      )
+      |> answer()
+    end
+  end
+
+  @doc """
+  Writes `change` into the agent `slug` of the peer's kept snapshot and tells every page, so
+  a row moves before its machine answered. Answers what stood there, which puts it back after
+  a refusal. The machine's next snapshot replaces all of it.
+  """
+  @spec move_row(String.t(), String.t(), map()) :: map()
+  def move_row(instance, slug, change) do
+    agent = kept_agent(instance, slug)
+
+    Store.update(instance, fn peer ->
+      update_in(
+        peer,
+        [:snapshot, "agents", Access.filter(&(&1["slug"] == slug))],
+        &Map.merge(&1, change)
+      )
+    end)
+
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, instance, :snapshot})
+    Map.new(change, fn {field, _new} -> {field, agent[field]} end)
+  end
+
+  defp kept_agent(instance, slug) do
+    with %{snapshot: %{"agents" => agents}} <- Store.get(instance),
+         %{} = agent <- Enum.find(agents, &(&1["slug"] == slug)),
+         do: agent,
+         else: (_none -> %{})
   end
 
   @file_ms to_timeout(second: 30)
