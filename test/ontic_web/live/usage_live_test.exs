@@ -82,6 +82,36 @@ defmodule OnticWeb.UsageLiveTest do
     assert has_element?(agy, "#usage-antigravity-706572736f6e616c-third-party-7d", "Used up")
   end
 
+  @tag spec: "ontic.web.shell.req.usage_pace"
+  test "a window with a sliver left reads 99% beside Near limit, never 100%", %{conn: conn} do
+    file = Path.join(Ontic.TestTmp.dir!("usage-live-sliver"), "agent_usage.json")
+
+    row = %{
+      "tool" => "claude",
+      "profile" => "personal",
+      "window" => "5h",
+      "limit" => "default",
+      "state" => "ok",
+      "used_percent" => 99.6,
+      "elapsed_percent" => 78.0,
+      "ends_at" => DateTime.utc_now() |> DateTime.add(3_600) |> DateTime.to_iso8601()
+    }
+
+    File.write!(file, Jason.encode!([row]))
+    bin = Path.expand("../../support/bin/agent-usage", __DIR__)
+    Ontic.TestEnv.put(Ontic.Usage, bin: bin, env: [{"FAKE_AGENT_USAGE_OUT", file}])
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+    render_async(view)
+
+    for id <- ["#usage-claude-706572736f6e616c-5h", "#usage-closest-claude-706572736f6e616c-5h"] do
+      assert has_element?(view, id, "99%")
+      assert has_element?(view, id, "Near limit")
+      refute has_element?(view, id, "100%")
+      assert has_element?(view, id <> "-meter[data-tone=ink][aria-valuenow='99']")
+    end
+  end
+
   @tag spec: "ontic.web.shell.req.usage_page"
   test "the first paint waits on nothing, then limits and activity load", %{conn: conn, pm: pm} do
     work = session!(pm, :claude, "work", :work)

@@ -2144,7 +2144,7 @@ defmodule OnticWeb.InstancesComponents do
   def week_left(%{windows: windows}) do
     case Enum.find(windows, &(&1.window == "7d" and is_number(&1.used))) do
       nil -> nil
-      %{used: used} -> max(100 - round(used), 0)
+      window -> max(100 - Ontic.Usage.Pace.percent(window), 0)
     end
   end
 

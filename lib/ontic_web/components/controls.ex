@@ -1598,7 +1598,7 @@ defmodule OnticWeb.Components.Controls do
     assigns =
       assign(assigns,
         tone: tone,
-        used: if(is_number(window[:used]), do: round(window.used), else: 100),
+        used: Ontic.Usage.Pace.percent(window) || 100,
         mark: window[:state] == :ok && is_number(window[:elapsed]) && window.elapsed,
         name: window.window,
         ends_at: assigns.reset && window[:ends_at]

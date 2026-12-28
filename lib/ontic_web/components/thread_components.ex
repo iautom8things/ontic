@@ -8369,7 +8369,7 @@ defmodule OnticWeb.ThreadComponents do
       aria-haspopup="dialog"
       aria-controls="composer-quota-sheet"
       aria-expanded="false"
-      aria-label={"#{@window.window} limit #{gauge_percent(@window)}% used. Show limits"}
+      aria-label={"#{@window.window} limit #{Ontic.Usage.Pace.percent(@window) || 100}% used. Show limits"}
       phx-click={open_sheet("composer-quota-sheet")}
       class={[String.replace(switch_trigger(), "w-full min-w-0", "w-auto"), "shrink-0"]}
     >
@@ -8390,9 +8390,6 @@ defmodule OnticWeb.ThreadComponents do
     </button>
     """
   end
-
-  defp gauge_percent(%{used: used}) when is_number(used), do: round(used)
-  defp gauge_percent(_window), do: 100
 
   @doc """
   What the quota gauge opens (ontic.web.threads.req.composer_quota),

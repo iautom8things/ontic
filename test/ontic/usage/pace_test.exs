@@ -40,6 +40,20 @@ defmodule Ontic.Usage.PaceTest do
   end
 
   @tag spec: "ontic.web.shell.req.usage_pace"
+  test "only a used up window reads 100 percent" do
+    for used <- [99.5, 99.6, 99.99] do
+      assert Pace.level(w("5h", used, 78)) == :near
+      assert Pace.percent(w("5h", used, 78)) == 99
+      assert Pace.percent(w("5h", used, 78, :blocked)) == 100
+    end
+
+    assert Pace.percent(w("5h", 100.0, 78)) == 100
+    assert Pace.percent(w("5h", 98.4, 78)) == 98
+    assert Pace.percent(w("5h", 0, nil, :inactive)) == 0
+    assert Pace.percent(w("5h", nil, nil, :blocked)) == nil
+  end
+
+  @tag spec: "ontic.web.shell.req.usage_pace"
   test "closest ranks urgent windows" do
     windows = [
       a = w("7d", 50, 10),
