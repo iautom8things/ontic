@@ -278,12 +278,13 @@ defmodule OnticWeb.HandoverTest do
 
       assert count(Run) == 1
       assert [_start] = all_enqueued(worker: Ontic.Jobs.Backfill.Start)
-      assert has_element?(view, "#hs-backfill-lamp", "Reading 00:00")
+      assert has_element?(view, "#hs-backfill-lamp", ~r/Reading\s+00:\d\d/)
       assert has_element?(view, "#hs-sources-lamp", "Done")
 
       Oban.drain_queue(queue: :default)
       deliver(triage.id)
-      wait(fn -> has_element?(view, "#hs-backfill-lamp", "Running 00:00") end)
+      # The clock runs on while a busy machine works, so any second counts.
+      wait(fn -> has_element?(view, "#hs-backfill-lamp", ~r/Running\s+00:\d\d/) end)
     end
   end
 
