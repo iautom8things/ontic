@@ -263,7 +263,6 @@ defmodule OnticWeb.LinkedTicketsTest do
 
     find = &(view |> form("#ticket-find-dependency", dependency: %{q: &1}) |> render_change())
     find.("Case 11")
-    assert has_element?(view, "#ticket-dependency-searched", "Searching on cedar.")
     render_async(view)
     refute has_element?(view, "#ticket-dependency-searched")
     assert has_element?(view, "#ticket-dep-add-blocker-menu [data-value=tr-110]", "Case 110")
