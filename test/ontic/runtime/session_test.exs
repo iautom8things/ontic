@@ -152,4 +152,29 @@ defmodule Ontic.Runtime.SessionTest do
     assert_receive {:thread_changed, {:chat, _agent}}, 5_000
     assert presence.() == :idle
   end
+
+  @tag spec: "ontic.deploy.req.ship_waits_for_quiet"
+  test "a restart waits for a subagent that outlives its turn, and not for a command", %{
+    seeded: s
+  } do
+    {:ok, id} = Runtime.start_session(s.pm)
+    :ok = Runtime.send_system(id, "!job_started j1 local_bash", "test")
+    assert eventually(fn -> match?(%{status: :idle, turn_seq: 1}, Runtime.info(id)) end)
+    assert Ontic.Ops.Quiet.report().quiet
+
+    tell = fn event ->
+      pid = Runtime.whereis(id)
+      send(pid, {:stdout, Runtime.info(id).os_pid, Jason.encode!(event) <> "\n"})
+      :sys.get_state(pid)
+    end
+
+    tell.(%{event: "work_started", work_id: "w1", name: "Check the tests", background: true})
+    assert %{status: :idle} = Runtime.info(id)
+    assert %{quiet: false, waiting_on: ["1 session still busy"]} = Ontic.Ops.Quiet.report()
+
+    # The command still runs.
+    tell.(%{event: "work_done", work_id: "w1", status: "completed"})
+    assert Presence.own_work?(id)
+    assert Ontic.Ops.Quiet.report().quiet
+  end
 end

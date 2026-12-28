@@ -190,6 +190,18 @@ defmodule Ontic.Agents.Presence do
   @spec own_work_key(String.t()) :: {:own_work, String.t()}
   def own_work_key(session_id), do: {:own_work, session_id}
 
+  @doc """
+  When the newest subagent or workflow of live session `id` started, or nil
+  when none runs. Its session registers it with `own_work_key/1`, so nobody asks the session.
+  """
+  @spec subagent_since(String.t()) :: DateTime.t() | nil
+  def subagent_since(id) do
+    case Registry.lookup(Ontic.Runtime.Registry, own_work_key(id)) do
+      [{_pid, %DateTime{} = started_at}] -> started_at
+      _none -> nil
+    end
+  end
+
   @doc "Whether the program of live session `id` works by itself."
   @spec own_work?(String.t() | nil) :: boolean()
   def own_work?(id), do: Registry.lookup(Ontic.Runtime.Registry, own_work_key(id)) != []

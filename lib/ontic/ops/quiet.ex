@@ -11,6 +11,11 @@ defmodule Ontic.Ops.Quiet do
       `:starting` (when not draining), or a live chat/worker with undelivered
       `session_inbox` rows queued for dispatch (when not draining). A session
       waiting on the owner does not count: its hold outlives the restart.
+    * an idle chat, worker or helper session whose program still runs a
+      subagent or a workflow, which a restart would kill. Its newest one
+      counts for 30 minutes from its start, so one that never reports its end
+      cannot hold an update back for good. A command, monitor, loop or
+      timer it left running does not count, since a server may run for days.
     * a worker record in `status: :starting` (actively provisioning its
       worktree or launching).
     * a helper that owes its answer or is working on a follow-up. A pending
@@ -40,6 +45,8 @@ defmodule Ontic.Ops.Quiet do
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
+
+  @subagent_minutes 30
 
   @critical_jobs [
     "Ontic.Jobs.WatchTick",
@@ -115,7 +122,7 @@ defmodule Ontic.Ops.Quiet do
     busy_session_rows =
       Enum.filter(live, fn s ->
         s.kind in [:chat, :worker] and
-          (Presence.by_turn(s) == :working or
+          (working?(s) or
              (not draining and s.kind == :chat and s.status == :starting) or
              MapSet.member?(waiting_inbox, s.id))
       end)
@@ -124,7 +131,7 @@ defmodule Ontic.Ops.Quiet do
 
     busy_helpers =
       Enum.count(live, fn s ->
-        s.kind == :helper and (Presence.by_turn(s) == :working or Helpers.owed?(s)) and
+        s.kind == :helper and (working?(s) or Helpers.owed?(s)) and
           not Helpers.only_waits?(s)
       end)
 
@@ -155,6 +162,20 @@ defmodule Ontic.Ops.Quiet do
       acceptance_running: acceptance
     }
   end
+
+  defp working?(session),
+    do: Presence.by_turn(session) == :working or subagent_runs?(session)
+
+  # Counted as its session, in the same words: the updaters stop waiting for
+  # sessions after a while, and for nothing else.
+  defp subagent_runs?(%Session{status: :idle, id: id}) do
+    case Presence.subagent_since(id) do
+      nil -> false
+      since -> DateTime.diff(DateTime.utc_now(), since, :minute) < @subagent_minutes
+    end
+  end
+
+  defp subagent_runs?(_session), do: false
 
   defp candidates(except) do
     Repo.all(

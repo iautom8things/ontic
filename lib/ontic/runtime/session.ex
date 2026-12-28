@@ -1162,7 +1162,7 @@ defmodule Ontic.Runtime.Session do
     seq = idle_worker_turn(next.core)
     if seq && seq != idle_worker_turn(s.core), do: broadcast(next, {:worker_idle, seq})
     keep_background(s, next)
-    show_own_work(next, Core.own_work?(s.core), Core.own_work?(next.core))
+    show_own_work(next, own_work(s.core), own_work(next.core))
 
     if next.core.status == :idle and s.core.status != :idle and
          s.session.kind in [:chat, :worker] and is_nil(s.session.thread_id) do
@@ -1186,15 +1186,23 @@ defmodule Ontic.Runtime.Session do
 
   defp keep_background(_old, _next), do: :ok
 
-  # What the program goes on with after its turn, for `Presence.of/2`. The
-  # entry leaves with this process.
+  defp own_work(core), do: {Core.own_work?(core), Core.subagent_since(core)}
+
+  # What the program goes on with after its turn, for `Presence.of/2`, with the
+  # start of its newest subagent for `Ontic.Ops.Quiet`. The entry leaves with
+  # this process.
   defp show_own_work(_s, same, same), do: :ok
 
-  defp show_own_work(s, _was, works?) do
+  defp show_own_work(s, {true, _was}, {true, since}) do
+    Registry.update_value(@registry, Presence.own_work_key(s.session.id), fn _was -> since end)
+    :ok
+  end
+
+  defp show_own_work(s, _was, {works?, since}) do
     key = Presence.own_work_key(s.session.id)
 
     if works?,
-      do: {:ok, _} = Registry.register(@registry, key, nil),
+      do: {:ok, _} = Registry.register(@registry, key, since),
       else: Registry.unregister(@registry, key)
 
     if s.core.status == :idle, do: Presence.announce(s.session)
