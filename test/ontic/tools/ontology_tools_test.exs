@@ -275,7 +275,7 @@ defmodule Ontic.Tools.OntologyToolsTest do
   @tag spec: "ontic.ontology.req.link_kinds_check_kinds"
   test "refusals for bad kinds, domains, link kinds, or confirmed facts leave no orphan node or change",
        ctx do
-    {:ok, _garage} =
+    {:ok, garage} =
       Ontology.create_node(:owner, %{kind: :repo, name: "Garage repo", domain: :personal})
 
     {:ok, case_poller} =
@@ -316,9 +316,8 @@ defmodule Ontic.Tools.OntologyToolsTest do
       {"ontology.assert",
        Map.merge(new_subject, %{
          "predicate" => "relates_to",
-         "object_kind" => "repo",
-         "object_name" => "Garage repo"
-       }), "Garage repo"},
+         "object_id" => garage.id
+       }), "no node this session can see"},
       {"ontology.assert", Map.merge(new_subject, %{"predicate" => "relates_to", "value" => "x"}),
        "relates_to links to a node"},
       {"ontology.assert",

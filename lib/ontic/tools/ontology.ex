@@ -431,6 +431,7 @@ defmodule Ontic.Tools.Ontology do
          {:ok, project_id} <- project_id(ctx, args),
          {:ok, _relates_to} <- approved_link_kind("relates_to"),
          {:ok, subject} <- plan_node(ctx, args, "subject", project_id),
+         subject = own_subject(ctx, subject, home(subject).project_id),
          {:ok, artifact} <-
            plan_artifact(
              ctx,
@@ -463,6 +464,7 @@ defmodule Ontic.Tools.Ontology do
          {:ok, sources} <- sources(args, ctx),
          {:ok, valid_from} <- time(args, "valid_from"),
          {:ok, subject} <- plan_node(ctx, args, "subject", project_id),
+         subject = own_subject(ctx, subject, project_id),
          {:ok, object} <- plan_object(ctx, args, project_id, link_kind),
          :ok <- Ontology.check_kinds(link_kind, planned_kind(subject), planned_kind(object)),
          {:ok, subject} <- write_node(ctx, subject),
@@ -743,7 +745,11 @@ defmodule Ontic.Tools.Ontology do
           {:error, _reason} -> if(Context.work?(ctx), do: :work)
         end
 
-      case Ontology.node_named(attrs.kind, attrs.name, domain: domain) do
+      # A name that only the personal domain has is no answer for a work session.
+      case Ontology.node_named(attrs.kind, attrs.name,
+             domain: domain,
+             domain_only: Context.work?(ctx)
+           ) do
         nil -> {:ok, {:new, attrs}}
         %Node{} = node -> visible_to(ctx, node, attrs)
       end
@@ -766,6 +772,13 @@ defmodule Ontic.Tools.Ontology do
   defp planned_kind(%Node{kind_key: kind}), do: kind
   defp planned_kind({:new, %{kind: kind}}), do: kind
   defp planned_kind({:value, _value}), do: nil
+
+  # What a personal session says without a project is personal, and a fact is read
+  # where its subject is. So about a work entry it goes on a personal one of that name.
+  defp own_subject(%{scope: {:agent, :personal}}, %Node{domain: :work} = node, nil),
+    do: {:new, %{kind: node.kind_key, name: node.name, project_id: nil, domain: :personal}}
+
+  defp own_subject(_ctx, subject, _project_id), do: subject
 
   # Where an artifact linked to this subject lives.
   defp home(%Node{} = node), do: %{project_id: node.project_id, domain: node.domain}

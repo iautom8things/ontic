@@ -412,10 +412,22 @@ decisions:
     own node, and the pair joins the near-match review list. Nothing merges
     nodes on similarity alone. The one-name-per-kind index of the release before
     ONT1 (nodes_kind_name_key) is dropped in ONT3, in a migration of its own
-    marked as a delayed drop. Creating a node still returns the other
-    domain's standing node of that exact name when its own domain has none,
-    under a transaction lock on kind and normalized name, so project and repo
-    node adoption across domains works as it did with the index.
+    marked as a delayed drop. Creating a node never returns the other domain's node: each domain has an
+    entry of its own. Only a new project and a tracked repository's node take
+    the other domain's standing node of that exact name when their own has
+    none, under a transaction lock on kind and normalized name, so their
+    adoption across domains works as it did with the index.
+- id: ontic.ontology.req.personal_fact_own_entry
+  priority: must
+  statement: >-
+    A fact a personal session asserts, or an artifact it links, without a project
+    about an entry of the work domain stands on a personal entry of the same kind
+    and name, created when there is none, whether the session gave a name or an id.
+    A fact the owner adds without a project stands on an entry of the domain they
+    chose. A work session that names somebody only the personal domain knows gets
+    a work entry, and no answer says that a personal one exists. A personal
+    session reads both entries. Facts that stood on a work entry before are not
+    moved, and replacing a fact keeps its entry.
 - id: ontic.ontology.req.undo_reverts_named_change
   priority: must
   statement: >-
@@ -1552,6 +1564,7 @@ decisions:
     - ontic.ontology.req.put_away_stays_away
     - ontic.ontology.req.end_reason_recorded
     - ontic.ontology.req.agent_reads_skip_retired
+    - ontic.ontology.req.personal_fact_own_entry
     - ontic.ontology.req.work_sessions_never_read_personal
     - ontic.ontology.req.changes_record_actor
     - ontic.ontology.req.artifacts_linked_at_turn_end
