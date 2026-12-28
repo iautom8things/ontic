@@ -522,7 +522,11 @@ defmodule Ontic.Holds.Draft do
     autonomy? = sent[:autonomy?] == true or hold.payload["auto_approved"] == true
     final = sent[:final] || if(modified?, do: nil, else: body)
     unchanged? = not modified? and final == body
-    confirm? = unchanged? and not autonomy? and sent[:via] in [:ontic, :mcpd_inbox]
+
+    confirm? =
+      unchanged? and not autonomy? and hold.status == :pending and
+        sent[:via] in [:ontic, :mcpd_inbox]
+
     result = final || "Sent with your edits from mcpd."
     actor = if autonomy?, do: {:system, :autonomy}, else: :owner
 
@@ -554,7 +558,8 @@ defmodule Ontic.Holds.Draft do
     end)
     |> tap(fn
       {:ok, sent_hold} ->
-        if Keyword.get(opts, :notify, true), do: notify_sent(sent_hold, sent)
+        if Keyword.get(opts, :notify, true),
+          do: notify_sent(sent_hold, Map.put(sent, :denied?, hold.status == :denied))
 
       :decided ->
         :ok
@@ -564,9 +569,11 @@ defmodule Ontic.Holds.Draft do
   @doc false
   def notify_sent(%Hold{kind: :draft} = hold, sent) do
     text =
-      if sent[:modified?] == true,
-        do: "#{hold.ref} sent with edits.",
-        else: "#{hold.ref} sent."
+      cond do
+        sent[:denied?] -> "#{hold.ref} was sent after all, approved in mcpd before the No."
+        sent[:modified?] == true -> "#{hold.ref} sent with edits."
+        true -> "#{hold.ref} sent."
+      end
 
     deliver(hold, text, "draft-sent:" <> hold.id)
   end
@@ -597,22 +604,25 @@ defmodule Ontic.Holds.Draft do
   Marks a pending draft denied, from Ontic (with their note) or from mcpd's
   inbox or the Slack DM, and tells the drafting session "h-<n> denied:
   <note>" at its next turn. Nothing is sent and no cited fact changes.
+  With `card: :live` mcpd has not been told, so its card stays live.
   """
-  @spec denied!(Hold.t(), atom() | nil, String.t() | nil, Ledger.actor()) ::
+  @spec denied!(Hold.t(), atom() | nil, String.t() | nil, Ledger.actor(), keyword()) ::
           {:ok, Hold.t()} | :decided
-  def denied!(%Hold{kind: :draft} = hold, via, note, actor \\ :owner) do
+  def denied!(%Hold{kind: :draft} = hold, via, note, actor \\ :owner, opts \\ []) do
+    told? = opts[:card] != :live
+    rest = if told?, do: "Nothing was sent.", else: "mcpd closes its card once it is back."
     text = message(hold, note)
 
     decide(actor, "Denied #{hold.ref}", fn change ->
       with {:ok, denied} <-
              update(hold,
                status: :denied,
-               card_state: ended(hold.card_state),
+               card_state: if(told?, do: ended(hold.card_state), else: :live),
                decided_via: via,
                result:
                  if(note, do: "Denied (#{String.trim_trailing(note, ".")}).", else: "Denied.")
              ) do
-        settle_items!(change, hold, "Denied#{where(via)}. Nothing was sent.")
+        settle_items!(change, hold, "Denied#{where(via)}. #{rest}")
         {:ok, denied}
       end
     end)
@@ -637,9 +647,12 @@ defmodule Ontic.Holds.Draft do
     set = Keyword.put(set, :updated_at, DateTime.utc_now())
 
     expected =
-      if set[:status] == :sent and hold.backend != "mcpd",
-        do: dynamic([h], h.status == :approved),
-        else: Hold.waiting()
+      cond do
+        set[:status] == :sent and hold.backend != "mcpd" -> dynamic([h], h.status == :approved)
+        # mcpd ran it before a No that Ontic could not pass on (Sender.deny/4).
+        set[:status] == :sent and hold.status == :denied -> dynamic([h], h.status == :denied)
+        true -> Hold.waiting()
+      end
 
     case Repo.update_all(
            from(h in Hold, where: h.id == ^hold.id, where: ^expected, select: h),

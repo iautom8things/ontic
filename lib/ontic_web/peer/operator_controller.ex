@@ -1451,7 +1451,7 @@ defmodule OnticWeb.Peer.OperatorController do
          true <- decision in Remote.decisions(row.kind) || {:error, :wrong_decision},
          :ok <- named(row, decision, params),
          :ok <- seen(row, decision, params),
-         :ok <- mcpd_ready(row) do
+         :ok <- mcpd_ready(row, decision) do
       row
       |> run(decision, actor, peer, params)
       |> outcome()
@@ -1735,11 +1735,14 @@ defmodule OnticWeb.Peer.OperatorController do
     }
   end
 
-  defp mcpd_ready(%Row{kind: kind}) when kind in [:card, :draft] do
+  # A No to a draft needs no mcpd: the hold is Ontic's own.
+  defp mcpd_ready(%Row{kind: :draft}, "deny"), do: :ok
+
+  defp mcpd_ready(%Row{kind: kind}, _decision) when kind in [:card, :draft] do
     if match?(:ok, Poller.status()), do: :ok, else: {:error, :no_mcpd}
   end
 
-  defp mcpd_ready(_row), do: :ok
+  defp mcpd_ready(_row, _decision), do: :ok
 
   # mcpd records who decided a card by name; the ledger records the actor.
   defp run(%Row{kind: kind, data: %{hold: hold}}, decision, actor, _peer, params)
