@@ -530,9 +530,11 @@ decisions:
     say what is one: a node goes by it, or most write it with a capital letter
     inside a line. The name of the project that is read counts for nothing. The
     first sentence for each rare word is always among those shown. The answer
-    fits when one sentence holds at least 0.4 of the question by weight, words
-    that nothing holds included and filler words left out, and each id in the
-    question is known. Else it says that nothing fits and gives the two nearest
+    fits when one sentence holds at least 0.4 of the question by weight, filler
+    words left out, and each id in the question is known. A word that no sentence
+    holds counts too, and for a sentence that shares no name with the question it
+    weighs as much as a name, so that one common word does not make a short
+    question fit. Else it says that nothing fits and gives the two nearest
     at most. Each line reads alone and names its kind, reason, author,
     day, origin and ref. An answer from a card kept before answers held their
     question is found by it and read with it. Facts that were put away, replaced or taken back

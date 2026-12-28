@@ -118,6 +118,16 @@ defmodule Ontic.Memory.RecallTest do
     assert Memory.note(answer) =~ "Nothing is remembered about that"
   end
 
+  test "one common word is no fit for a short question whose other word nothing holds", ctx do
+    for n <- 1..2, do: ctx.keep.("rule", "Berth #{n} opens after the release.")
+
+    assert {:near, lines} = answer = recall(ctx, "What is the deadline of the release?")
+    assert length(lines) == 2
+    assert Memory.note(answer) =~ "Nothing that is remembered fits"
+
+    assert {:fits, _} = recall(ctx, "What opens after the release?")
+  end
+
   test "a question that finds its fact by few of its words still gets it", ctx do
     backup = "The backup runs each night into the north bucket."
     ctx.keep.("rule", backup)
