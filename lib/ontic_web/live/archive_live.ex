@@ -390,7 +390,7 @@ defmodule OnticWeb.ArchiveLive do
 
   defp result_text(list) when is_list(list) do
     Enum.map_join(list, "\n", fn
-      %{"type" => "text", "text" => text} -> text
+      %{"type" => "text", "text" => text} when is_binary(text) -> text
       %{"type" => "image"} -> "[an image]"
       other -> Jason.encode!(other)
     end)

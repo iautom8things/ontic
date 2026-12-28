@@ -84,6 +84,32 @@ defmodule Ontic.Tools.LogsToolsTest do
     assert newest.text =~ "GET /projects/triage"
   end
 
+  @tag spec: "ontic.tools.logs_read_only"
+  test "logs.read counts a line with an impossible date as undated and still reads the others",
+       %{dir: dir} do
+    path = Path.join(dir, "ontic.log")
+    bad = "2026-02-30 09:15:00.000 [error] no such day\n    under it"
+
+    File.write!(path, """
+    23:50:00.000 [info] the day before
+    #{bad}
+    09:20:00.000 [info] the last line
+    """)
+
+    today = Date.utc_today()
+    File.touch!(path, today |> local(~T[09:30:00]) |> DateTime.to_unix())
+
+    assert {:ok, %{entries: [first, undated, last]}} = read(%{})
+    assert undated == %{at: nil, text: bad}
+    assert last.at == "#{today} 09:20:00.000"
+    assert first.at == "#{Date.add(today, -1)} 23:50:00.000"
+
+    assert {:ok, %{entries: [^last], message: message}} =
+             read(%{"since" => since(today, ~T[09:00:00])})
+
+    assert message =~ "1 lines carry no time"
+  end
+
   defp local(day, time) do
     {:ok, wall} = NaiveDateTime.new(day, time)
     DateTime.from_naive!(wall, Ontic.Ops.LocalZone.name(), Ontic.Ops.LocalZone)
