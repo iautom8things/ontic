@@ -236,8 +236,9 @@ defmodule Ontic.Ops.Capacity.Readings do
 
   ## The disk
 
-  # Where worktrees land: beside the newest worker's, and in the boards' roots.
-  defp disk do
+  @doc "Where worktrees land: beside the newest worker's, and in the boards' roots."
+  @spec roots() :: [Path.t()]
+  def roots do
     newest =
       Repo.one(
         from w in Worker,
@@ -249,7 +250,11 @@ defmodule Ontic.Ops.Capacity.Readings do
 
     roots = List.wrap(newest) ++ Enum.map(Bw.boards(), &Tickets.locate(&1).root)
 
-    case Enum.take(Enum.uniq(roots), @most_roots) do
+    Enum.take(Enum.uniq(roots), @most_roots)
+  end
+
+  defp disk do
+    case roots() do
       [] ->
         nil
 

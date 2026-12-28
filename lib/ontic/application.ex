@@ -204,6 +204,7 @@ defmodule Ontic.Application do
           Ontic.Runtime.Recovery,
           Ontic.Runtime.Recovery.Report,
           Ontic.Ops.FileServerWatch,
+          Ontic.Ops.DiskWatch,
           Ontic.Bw.Watcher,
           Ontic.Fleet.Manager,
           Ontic.Fleet.Pages,

@@ -77,7 +77,7 @@ defmodule Ontic.Attention do
   @refresh_registry Ontic.Runtime.Registry
   @no_answer "It did not answer within 45 seconds."
   @actor :owner
-  @notes ~w(quota undelivered swarm restart_storm)
+  @notes ~w(quota undelivered swarm restart_storm low_disk)
 
   defstruct rows: [], agents: [], sources: %{}, count: 0, at: nil
 
@@ -973,8 +973,8 @@ defmodule Ontic.Attention do
 
     fields =
       case kind do
-        # A quota notice, an undelivered answer or a restart storm has nothing to approve, so it
-        # reads as a note.
+        # A quota notice, an undelivered answer, a restart storm or a full disk has nothing to
+        # approve, so it reads as a note.
         :report when :erlang.map_get("about", item.refs) in @notes ->
           %{group: :decide, kind: :note}
 
