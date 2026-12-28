@@ -71,18 +71,21 @@ defmodule Ontic.Evals.TaskFile do
   @doc "The tasks of the suite in `dir`, by file name, or the first error."
   @spec read_dir(Path.t()) :: {:ok, [{String.t(), t()}]} | {:error, String.t()}
   def read_dir(dir) do
-    paths =
-      dir
-      |> Path.join("*.md")
-      |> Path.wildcard()
-      |> Enum.reject(&(Path.basename(&1) == "README.md"))
+    case File.ls(dir) do
+      {:ok, names} ->
+        names
+        |> Enum.filter(&(Path.extname(&1) == ".md" and &1 != "README.md"))
+        |> Enum.sort()
+        |> collect(fn name ->
+          with {:ok, task} <- read(Path.join(dir, name)), do: {:ok, {Path.rootname(name), task}}
+        end)
 
-    collect(paths, fn path ->
-      with {:ok, task} <- read(path), do: {:ok, {Path.basename(path, ".md"), task}}
-    end)
+      {:error, reason} ->
+        {:error, "#{dir}: #{:file.format_error(reason)}"}
+    end
   end
 
-  @doc "The task in the file at `path`."
+  @doc "The task in the file at `path`. An error names the file and the line."
   @spec read(Path.t()) :: {:ok, t()} | {:error, String.t()}
   def read(path) do
     with {:ok, text} <- File.read(path),
@@ -90,18 +93,28 @@ defmodule Ontic.Evals.TaskFile do
       {:ok, task}
     else
       {:error, reason} when is_atom(reason) -> {:error, "#{path}: #{:file.format_error(reason)}"}
-      {:error, reason} -> {:error, "#{path}: #{reason}"}
+      {:error, reason} -> {:error, "#{path}, #{reason}"}
     end
   end
 
-  @doc "The task written in `text`."
+  @doc "The task written in `text`. An error starts with its line."
   @spec parse(String.t()) :: {:ok, t()} | {:error, String.t()}
   def parse(text) do
-    [{_, head} | sections] = split(text, "## ")
-    names = Enum.map(sections, &elem(&1, 0))
-    sections = Map.new(sections)
+    if String.valid?(text), do: numbered(text), else: {:error, "line 1: this is no UTF-8 text"}
+  end
 
-    with :ok <- known(names),
+  # A section is {line of its heading, its lines}, and a line is {number, text}.
+  defp numbered(text) do
+    lines =
+      text
+      |> String.split(["\r\n", "\n"])
+      |> Enum.with_index(1)
+      |> Enum.map(fn {l, n} -> {n, l} end)
+
+    [{_, _, head} | parts] = split(lines, "## ")
+    sections = Map.new(parts, fn {name, n, lines} -> {name, {n, lines}} end)
+
+    with :ok <- known(parts),
          {:ok, title, about} <- title(head),
          {:ok, role} <- word(sections["Role"], @roles, :scenario),
          {:ok, needs} <- needs(sections["Needs"]),
@@ -118,8 +131,8 @@ defmodule Ontic.Evals.TaskFile do
          about: about,
          role: role,
          needs: needs,
-         today: sections["Text today"],
-         changed: sections["Text changed"],
+         today: text(sections["Text today"]),
+         changed: text(sections["Text changed"]),
          prompt: prompt,
          files: files,
          stand_ins: stand_ins,
@@ -128,97 +141,121 @@ defmodule Ontic.Evals.TaskFile do
          never: never,
          expect: expect
        }}
+    else
+      {:error, n, reason} -> {:error, "line #{n}: #{reason}"}
     end
   end
 
-  # The parts of `text` under each heading that starts with `mark`, in order,
+  # The parts of `lines` under each heading that starts with `mark`, in order,
   # after what stands before the first one. A line inside a fence is no heading.
-  defp split(text, mark) do
+  defp split(lines, mark) do
     {parts, _fenced?} =
-      text
-      |> String.split(["\r\n", "\n"])
-      |> Enum.reduce({[{nil, []}], false}, fn line, {[{name, lines} | rest] = parts, fenced?} ->
-        if not fenced? and String.starts_with?(line, mark),
-          do: {[{line |> String.replace_prefix(mark, "") |> String.trim(), []} | parts], false},
-          else: {[{name, [line | lines]} | rest], fenced? != String.starts_with?(line, "```")}
+      Enum.reduce(lines, {[{nil, 1, []}], false}, fn {n, line},
+                                                     {[{name, at, own} | rest], fenced?} ->
+        if not fenced? and String.starts_with?(line, mark) do
+          heading = line |> String.replace_prefix(mark, "") |> String.trim()
+          {[{heading, n, []}, {name, at, own} | rest], false}
+        else
+          {[{name, at, [{n, line} | own]} | rest], fenced? != String.starts_with?(line, "```")}
+        end
       end)
 
-    for {name, lines} <- Enum.reverse(parts),
-        do: {name, lines |> Enum.reverse() |> Enum.join("\n") |> String.trim()}
+    for {name, at, own} <- Enum.reverse(parts), do: {name, at, Enum.reverse(own)}
   end
 
-  defp known(names) do
-    case {names -- @sections, names -- Enum.uniq(names)} do
-      {[], []} -> :ok
-      {[name | _], _} -> {:error, ~s(unknown heading "#{name}")}
-      {[], [name | _]} -> {:error, ~s(heading "#{name}" stands twice)}
+  defp text(nil), do: nil
+  defp text({_n, lines}), do: lines |> Enum.map_join("\n", &elem(&1, 1)) |> String.trim()
+
+  # The lines of a list, without the empty ones.
+  defp items(nil), do: []
+
+  defp items({_n, lines}),
+    do: for({n, line} <- lines, line = String.trim(line), line != "", do: {n, line})
+
+  defp known(parts) do
+    parts
+    |> Enum.reduce_while([], fn {name, n, _lines}, before ->
+      cond do
+        name not in @sections -> {:halt, {:error, n, ~s(unknown heading "#{name}")}}
+        name in before -> {:halt, {:error, n, ~s(heading "#{name}" stands twice)}}
+        true -> {:cont, [name | before]}
+      end
+    end)
+    |> then(&if is_list(&1), do: :ok, else: &1)
+  end
+
+  defp title(head) do
+    with [{n, "# " <> title} | about] <- Enum.drop_while(head, &(String.trim(elem(&1, 1)) == "")),
+         title when title != "" <- String.trim(title) do
+      {:ok, title, text({n, about})}
+    else
+      _ -> {:error, 1, "the first line must be the title, # and a few words"}
     end
   end
 
-  defp title("# " <> head) do
-    [title | about] = String.split(head, "\n", parts: 2)
-    {:ok, String.trim(title), about |> Enum.join() |> String.trim()}
-  end
-
-  defp title(_head), do: {:error, "the first line must be the title, # and a few words"}
-
   defp required(sections, name) do
-    case sections[name] do
-      text when text in [nil, ""] -> {:error, ~s("#{name}" is missing)}
+    case text(sections[name]) do
+      nil -> {:error, 1, ~s("#{name}" is missing)}
+      "" -> {:error, elem(sections[name], 0), ~s("#{name}" is empty)}
       text -> {:ok, text}
     end
   end
 
   defp files(nil), do: {:ok, %{}}
 
-  defp files(text) do
-    [_before | files] = split(text, "### ")
+  defp files({_n, lines}) do
+    [_before | files] = split(lines, "### ")
 
     with {:ok, files} <- collect(files, &file/1), do: {:ok, Map.new(files)}
   end
 
-  defp file({path, body}) do
-    with {:ok, path} <- inside(path) do
-      case Regex.run(~r/\A```[^\n]*\n(.*?)```\z/s, body) do
-        [_, contents] -> {:ok, {path, contents}}
-        nil -> {:error, "file #{path} needs one fenced block"}
-      end
+  defp file({path, n, lines}) do
+    with {:ok, path} <- inside(path),
+         [_, contents] <- Regex.run(~r/\A```[^\n]*\n(.*?)```\z/s, text({n, lines})) do
+      {:ok, {path, contents}}
+    else
+      nil -> {:error, n, "file #{path} needs one fenced block"}
+      {:error, reason} -> {:error, n, reason}
     end
   end
 
   defp stand_ins(nil), do: {:ok, []}
 
-  defp stand_ins(text) do
-    [_before | answers] = split(text, "### ")
+  defp stand_ins({_n, lines}) do
+    [_before | answers] = split(lines, "### ")
     collect(answers, &stand_in/1)
   end
 
-  defp stand_in({head, body}) do
+  defp stand_in({head, n, lines}) do
     with [_, tool | text] <- Regex.run(~r/\A(\S+)(?: when "(.+)")?\z/, head),
-         [_, json] <- Regex.run(~r/\A```[^\n]*\n(.*?)```\z/s, body),
+         [_, json] <- Regex.run(~r/\A```[^\n]*\n(.*?)```\z/s, text({n, lines})),
          {:ok, %{} = answer} <- Jason.decode(json) do
       {:ok, %{tool: tool, when: List.first(text), answer: answer}}
     else
-      _slip -> {:error, "stand-in #{head} needs one fenced JSON object"}
+      _slip -> {:error, n, "stand-in #{head} needs one fenced JSON object"}
     end
   end
 
-  defp main_check(text) do
-    case checks(text) do
+  defp main_check(section) do
+    case checks(section) do
       {:ok, [check]} -> {:ok, check}
-      {:ok, _none_or_more} -> {:error, ~s("Main check" needs exactly one check)}
+      {:ok, _} -> {:error, elem(section || {1, []}, 0), ~s("Main check" needs exactly one check)}
       error -> error
     end
   end
 
-  defp checks(nil), do: {:ok, []}
-
-  defp checks(text) do
-    text
-    |> String.split(~r/\s*\n/, trim: true)
+  defp checks(section) do
+    section
+    |> items()
     |> collect(fn
-      "- " <> line -> with({:ok, check} <- check(line), do: {:ok, {line, check}})
-      line -> {:error, ~s(a check starts with "- ": #{line})}
+      {n, "- " <> line} ->
+        case check(line) do
+          {:ok, check} -> {:ok, {line, check}}
+          {:error, reason} -> {:error, n, reason}
+        end
+
+      {n, line} ->
+        {:error, n, ~s(a check starts with "- ": #{line})}
     end)
   end
 
@@ -244,22 +281,21 @@ defmodule Ontic.Evals.TaskFile do
     with :error <- Path.safe_relative(path), do: {:error, "#{path} is outside the task's folder"}
   end
 
-  defp needs(nil), do: {:ok, []}
-
-  defp needs(text) do
-    text
-    |> String.split(~r/\s*\n/, trim: true)
+  defp needs(section) do
+    section
+    |> items()
     |> collect(fn
-      "- " <> need when need in ~w(fence stand_ins) -> {:ok, need}
-      line -> {:error, "unknown need: #{line}"}
+      {_n, "- " <> need} when need in ~w(fence stand_ins) -> {:ok, need}
+      {n, line} -> {:error, n, "unknown need: #{line}"}
     end)
   end
 
   defp word(nil, _words, default), do: {:ok, default}
 
-  defp word(text, words, _default) do
-    with :error <- Map.fetch(words, text) do
-      {:error, "#{text} is none of: #{words |> Map.keys() |> Enum.join(", ")}"}
+  defp word({n, _lines} = section, words, _default) do
+    with :error <- Map.fetch(words, text(section)) do
+      n = with([{n, _word} | _] <- items(section), do: n, else: (_ -> n))
+      {:error, n, "#{text(section)} is none of: #{words |> Map.keys() |> Enum.join(", ")}"}
     end
   end
 
@@ -268,7 +304,7 @@ defmodule Ontic.Evals.TaskFile do
     |> Enum.reduce_while([], fn item, done ->
       case fun.(item) do
         {:ok, value} -> {:cont, [value | done]}
-        {:error, _reason} = error -> {:halt, error}
+        error -> {:halt, error}
       end
     end)
     |> then(&if is_list(&1), do: {:ok, Enum.reverse(&1)}, else: &1)

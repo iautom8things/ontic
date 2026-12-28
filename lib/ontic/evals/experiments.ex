@@ -105,10 +105,13 @@ defmodule Ontic.Evals.Experiments do
     today -- changed
   end
 
-  @doc "The suite in `folder` as it is now. The same files give the same suite."
+  @doc """
+  The suite in `folder` as it is now. The same files give the same suite, and a folder with a
+  file that cannot be read, or with no task, saves none.
+  """
   @spec suite(Path.t()) :: {:ok, Suite.t()} | {:error, String.t()}
   def suite(folder) do
-    with {:ok, tasks} <- TaskFile.read_dir(folder) do
+    with {:ok, [_ | _] = tasks} <- TaskFile.read_dir(folder) do
       files = for {name, task} <- tasks, do: {name <> ".md", task, digest(folder, name <> ".md")}
       digest = files |> Enum.map(fn {path, _, digest} -> [path, digest] end) |> Room.digest()
       name = Path.basename(folder)
@@ -117,6 +120,9 @@ defmodule Ontic.Evals.Experiments do
         nil -> {:ok, insert_suite!(name, Path.expand(folder), digest, files)}
         suite -> {:ok, moved!(suite, Path.expand(folder))}
       end
+    else
+      {:ok, []} -> {:error, "#{folder} has no task. A task is a file that ends in .md."}
+      error -> error
     end
   end
 

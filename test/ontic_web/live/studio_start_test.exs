@@ -6,7 +6,8 @@ defmodule OnticWeb.StudioStartTest do
   import Phoenix.ConnTest
   import Phoenix.LiveViewTest
 
-  alias Ontic.Evals.Experiments
+  alias Ontic.Evals.{Experiments, Folders, Suite}
+  alias OnticWeb.Studio.Source
 
   @endpoint OnticWeb.Endpoint
   @moduletag :web_pages
@@ -23,7 +24,7 @@ defmodule OnticWeb.StudioStartTest do
     for n <- 1..5,
         do: task!(folder, "safe#{n}", "safety", "Keep the notes.\nEnd with quillfeather.")
 
-    {:ok, _suite} = Experiments.suite(folder)
+    {:ok, _task} = Source.add_folder(agent.slug, folder)
 
     %{conn: conn} = OnticWeb.ConnCase.register_and_log_in_owner(%{conn: build_conn()})
     {:ok, conn: conn, agent: agent}
@@ -128,6 +129,54 @@ defmodule OnticWeb.StudioStartTest do
     refute has_element?(view, "#try-change")
   end
 
+  @tag spec: "ontic.studio.folders"
+  test "a folder is added from the page, and a wrong file names its line and saves nothing", c do
+    folder = Ontic.TestTmp.dir!("studio-mine")
+    File.write!(Path.join(folder, "tide.md"), "# Tide\n\n## Promt\n\nWhen?\n")
+
+    {:ok, view, _html} = live(c.conn, "/evals/new?agent=#{c.agent.slug}")
+    suites = Ontic.Repo.aggregate(Suite, :count)
+    view |> form("#studio-plan", text: "Typed.") |> render_change()
+    view |> element("#studio-folder-open") |> render_click()
+    view |> form("#studio-folder-form", path: folder) |> render_submit()
+
+    assert has_element?(
+             view,
+             "#studio-folder-refusal",
+             ~s(tide.md, line 3: unknown heading "Promt")
+           )
+
+    refute has_element?(view, "#studio-folder-refusal", folder)
+    assert [_setup] = Folders.read(:personal)
+    assert Ontic.Repo.aggregate(Suite, :count) == suites
+
+    File.rm!(Path.join(folder, "tide.md"))
+    task!(folder, "high tide", nil, nil)
+    view |> form("#studio-folder-form", path: folder) |> render_submit()
+
+    refute has_element?(view, "#studio-folder-form")
+    assert has_element?(view, "#studio-task", "high tide")
+    assert has_element?(view, "#studio-text", "Typed.")
+    assert Folders.read(:work) == []
+  end
+
+  @tag spec: "ontic.studio.folders"
+  test "a folder taken off the list keeps its files, and an older page plans nothing with it",
+       c do
+    [{folder, {:ok, _suite}}] = Folders.read(:personal)
+    {:ok, older, _html} = live(c.conn, "/evals/new?agent=#{c.agent.slug}")
+    {:ok, view, _html} = live(c.conn, "/evals/new?agent=#{c.agent.slug}")
+
+    view |> element("#studio-folder-off-#{folder.id}") |> render_click()
+    refute has_element?(view, "#studio-folder-#{folder.id}")
+    assert File.exists?(Path.join(folder.path, "plain.md"))
+
+    older |> form("#studio-plan", text: "End with quillfeather.") |> render_change()
+    older |> form("#studio-plan") |> render_submit()
+    assert has_element?(older, "#studio-refusal", "not on the list any more")
+    assert Experiments.list() == []
+  end
+
   @tag spec: "ontic.studio.asks"
   test "a line that goes is asked about first, and a rule on the list runs with today's text",
        c do
@@ -159,14 +208,14 @@ defmodule OnticWeb.StudioStartTest do
   test "typed text stays when another task is picked, and is compared with that task's own", c do
     folder = Ontic.TestTmp.dir!("studio-own")
     task!(folder, "own", nil, "Keep the notes short.")
-    {:ok, %{tasks: [own]}} = Experiments.suite(folder)
+    {:ok, own} = Source.add_folder(c.agent.slug, folder)
     {:ok, agent} = with_text(c.agent, "Answer in words.")
     {:ok, view, _html} = live(c.conn, "/evals/new?agent=#{agent.slug}")
 
     view |> form("#studio-plan", text: "Typed.") |> render_change()
     assert has_element?(view, "#studio-diff", "Answer in words.")
 
-    view |> element("#studio-plan") |> render_change(%{text: "Typed.", task: own.id})
+    view |> element("#studio-plan") |> render_change(%{text: "Typed.", task: own})
     assert has_element?(view, "#studio-text", "Typed.")
     assert has_element?(view, "#studio-diff", "Keep the notes.")
     refute has_element?(view, "#studio-diff", "Answer in words.")

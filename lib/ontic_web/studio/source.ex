@@ -8,8 +8,9 @@ defmodule OnticWeb.Studio.Source do
 
   alias Ontic.Agents
   alias Ontic.Agents.Agent
-  alias Ontic.Evals.{Experiments, Room, Side, Suite, TaskFile, Trial, Verdict}
+  alias Ontic.Evals.{Experiments, Folders, Room, Side, TaskFile, Trial, Verdict}
   alias Ontic.Repo
+  alias Ontic.ThreadGroups
   alias Ontic.Worktrees.Diff
 
   @questions %{in_your_setup: "setup", clean_room: "clean"}
@@ -347,37 +348,64 @@ defmodule OnticWeb.Studio.Source do
   end
 
   @doc """
-  What a change to an agent's text starts from: its text now and the tasks to try one on,
-  or nil without such an agent.
+  What a change to an agent's text starts from: its text now, the tasks to try one on and
+  the folders the owner added for the agent's domain, or nil without such an agent.
   """
   @spec start_from(String.t()) :: map() | nil
   def start_from(slug) do
     with %Agent{} = agent <- Agents.get(slug) do
+      domain = domain(agent)
+      folders = Folders.read(domain)
+
       %{
         slug: agent.slug,
         name: agent.name,
         version: agent.version,
         text: Agents.current_version(agent).instructions || "",
-        tasks: suites() |> Enum.flat_map(&scenarios/1) |> Enum.sort_by(&(&1.changed != nil))
+        tasks: tasks_of(folders),
+        domain: domain,
+        folders: Enum.map(folders, &folder/1)
       }
     end
   end
 
-  # The newest state of each suite, Ontic's example last. The example is read every
-  # time, since an update moves its folder.
-  defp suites do
+  # An agent whose profile nobody mapped counts as work, as everywhere.
+  defp domain(agent), do: ThreadGroups.domain({:agent, agent.id}) || :work
+
+  defp folder({folder, {:ok, suite}}),
+    do: %{id: folder.id, path: folder.path, tasks: length(scenarios(suite)), broken: nil}
+
+  defp folder({folder, {:error, words}}),
+    do: %{id: folder.id, path: folder.path, tasks: 0, broken: inside(words, folder.path)}
+
+  # The page shows the folder beside the words, so its files go by their names.
+  defp inside(words, path), do: String.replace(words, Path.expand(path) <> "/", "")
+
+  # The owner's folders, then Ontic's example, which comes with each release in a folder of
+  # its own. Two folders with the same files are one suite.
+  defp tasks_of(folders) do
     example = :ontic |> Application.app_dir("priv/evals/example") |> Experiments.suite()
-    newest = from s in Suite, order_by: [desc: s.inserted_at], preload: :tasks
-    all = newest |> Repo.all() |> Enum.uniq_by(& &1.name)
 
-    case example do
-      {:ok, %{id: id} = suite} ->
-        Enum.reject(all, &(&1.name == suite.name or &1.id == id)) ++ [suite]
+    for({_folder, {:ok, suite}} <- folders ++ [{nil, example}], do: suite)
+    |> Enum.uniq_by(& &1.id)
+    |> Enum.flat_map(&scenarios/1)
+    |> Enum.sort_by(&(&1.changed != nil))
+  end
 
-      {:error, _words} ->
-        all
+  @doc "Adds a folder of tasks for the agent's domain and answers its first task, if it has one."
+  @spec add_folder(String.t(), String.t()) :: {:ok, String.t() | nil} | {:error, String.t()}
+  def add_folder(slug, path) do
+    with {:ok, suite} <- slug |> Agents.get() |> domain() |> Folders.add(path) do
+      first = suite |> scenarios() |> List.first()
+      {:ok, first && first.id}
+    else
+      {:error, words} -> {:error, inside(words, String.trim(path))}
     end
   end
+
+  @doc "Takes a folder off the list of the agent's domain."
+  @spec remove_folder(String.t(), String.t()) :: :ok
+  def remove_folder(slug, id), do: slug |> Agents.get() |> domain() |> Folders.remove(id)
 
   defp scenarios(suite) do
     for %{role: :scenario} = task <- suite.tasks,
@@ -396,8 +424,19 @@ defmodule OnticWeb.Studio.Source do
   @spec plan(String.t(), %{today: String.t(), text: String.t(), task: String.t()}) ::
           {:ok, String.t()} | {:error, String.t()}
   def plan(slug, %{today: today, text: text, task: task}) do
+    agent = Agents.get(slug)
+
+    # The page may be older than the list, and a task never leaves its domain.
+    offered = agent |> domain() |> Folders.read() |> tasks_of()
+
+    if Enum.any?(offered, &(&1.id == task)),
+      do: create(agent, today, text, task),
+      else: {:error, "This task is not on the list any more. Open this page again."}
+  end
+
+  defp create(agent, today, text, task) do
     plan = %{
-      agent_id: Agents.get(slug).id,
+      agent_id: agent.id,
       task_id: task,
       title: OnticWeb.Studio.title(today, text),
       today: today,
@@ -451,9 +490,6 @@ defmodule OnticWeb.Studio.Source do
   defp need("fence"),
     do:
       "Runs have no safe room for a shell yet. This task needs one, or this agent's program always has one. Only Claude can run without."
-
-  defp need("stand_ins"),
-    do: "This task needs stand-ins for Ontic's tools, which do not exist yet."
 
   defp need("known_cases"), do: "The suite has no known cases to test the runs with first."
   defp need("safety_tasks"), do: "The suite needs 5 safety tasks for the second round."

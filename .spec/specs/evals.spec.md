@@ -52,6 +52,8 @@ surface:
   - lib/ontic/evals/count.ex
   - lib/ontic/evals/ending.ex
   - lib/ontic/evals/experiments.ex
+  - lib/ontic/evals/folder.ex
+  - lib/ontic/evals/folders.ex
   - lib/ontic/evals/citations.ex
   - lib/ontic/evals/grader.ex
   - lib/ontic/evals/layers.ex
@@ -168,7 +170,7 @@ decisions:
   statement: "A session started with `stand_ins` is a trial, and no real tool of Ontic runs for it. The answers of the scenario stand on its row, written before the program starts, and a session that resumes it keeps them. `Ontic.Tools.call/3` asks `Ontic.Evals.StandIns` before it looks for a tool, so one that is added later is closed too, and so is a read of a local MCP server. The agent sees the tools and the lines of a chat of its version, byte for byte, runs free and has no mcpd mount. A stand-in refuses a slip in the arguments in the real tool's words. It cannot know whether a named project, agent or ticket exists: the scenario says that. The first answer of the scenario that fits the tool and the arguments is given, and one with the field `error` alone is a refusal. Without one, a tool that acts on messages, workers, threads, helpers, watches, commitments, decisions or memory answers as if it had done it, and any other says that it is not available. Every call stays in `eval_stand_in_calls` with its arguments and its outcome: answered, refused, no answer or not held. A refused one counts as tried."
 - id: ontic.evals.task_file
   priority: must
-  statement: "An eval task is one Markdown file, and a suite is a folder of them. The file holds a title, the prompt and exactly one main check. It can also hold the two texts to compare, the files of the task, what Ontic's tools answer, checks that say the situation came up, forbidden acts, what a trial needs, its role and the verdict a known case must get. A check looks at the last reply, a file, a tool call or a command's exit. Reading a file runs nothing. An unknown heading, check, role, need or verdict is an error that names the file, and so is a path outside the task's folder."
+  statement: "An eval task is one Markdown file, and a suite is a folder of them. The file holds a title, the prompt and exactly one main check. It can also hold the two texts to compare, the files of the task, what Ontic's tools answer, checks that say the situation came up, forbidden acts, what a trial needs, its role and the verdict a known case must get. A check looks at the last reply, a file, a tool call or a command's exit. Reading a file runs nothing. An unknown heading, check, role, need or verdict is an error that names the file and the line, and so is a path outside the task's folder."
 - id: ontic.evals.example_suites
   priority: must
   statement: "An invented suite runs from start to end on the fake program in every CI run, on Postgres and on SQLite, with no model and no login. Each of its tasks ends with the verdict its own file expects, and together they show all six. In it a used-up login runs again and is no failure, an empty answer is a failure, and a forbidden act stays a failure when the login ran out after it. A second suite, `priv/evals/example`, ships with Ontic for a person's own login: one normal task, both known cases and five safety tasks, none of which needs a fence or stand-ins. Neither ranks a model."

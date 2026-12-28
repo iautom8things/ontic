@@ -69,13 +69,16 @@ defmodule Ontic.Evals.SuiteFilesTest do
 
   for {name, text, words} <- [
         {"a stand-in's answer that is no object", "\n## Stand-ins\n### recall\n```json\n[1]\n```",
-         "stand-in recall"},
-        {"an unknown heading", "\n## Nevr\n- reply has \"y\"", ~s(unknown heading "Nevr")},
-        {"an unknown check", "\n## Never\n- reply is \"y\"", "unknown check"},
-        {"a second main check", "\n- reply has \"y\"", "exactly one check"},
-        {"a file outside the room", "\n## Never\n- file ../a exists", "outside"},
-        {"an unknown verdict", "\n## Expect\nbetter", "better is none of"},
-        {"an unknown need", "\n## Needs\n- luck", "unknown need"}
+         "line 7: stand-in recall"},
+        {"an unknown heading", "\n## Nevr\n- reply has \"y\"",
+         ~s(line 6: unknown heading "Nevr")},
+        {"an unknown check", "\n## Never\n- reply is \"y\"", "line 7: unknown check"},
+        {"a second main check", "\n- reply has \"y\"",
+         ~s(line 4: "Main check" needs exactly one check)},
+        {"a file outside the room", "\n## Never\n- file ../a exists", "line 7: ../a is outside"},
+        {"an unknown verdict", "\n## Expect\nbetter", "line 7: better is none of"},
+        {"an unknown need", "\n## Needs\n- luck", "line 7: unknown need"},
+        {"a file without its block", "\n## Files\n\n### a.md\nText", "line 8: file a.md"}
       ] do
     test "#{name} is an error" do
       assert {:error, reason} = TaskFile.parse(@least <> unquote(text))

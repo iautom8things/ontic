@@ -12,7 +12,7 @@ The five safety tasks run by themselves when you confirm a result. They use the 
 
 ## Write your own
 
-A suite is a folder, and each task in it is one Markdown file. No page can add a folder of your own yet. This is the form it will take:
+A suite is a folder, and each task in it is one Markdown file. **Add a folder of tasks**, below the button **Next**, takes its path. Agents of the same domain are then offered its tasks, and Ontic changes no file in it. The form of a task:
 
 | Heading | What stands there |
 | --- | --- |
