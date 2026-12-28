@@ -40,4 +40,24 @@ defmodule Ontic.Threads.SaidTest do
              "This session is being continued from a previous conversation that ran out of context."
            ) == nil
   end
+
+  test "what nobody typed names who wrote it, and a brief for a worker is not Ontic's own" do
+    assert Said.read("[Ontic: recovery]\n\nOntic restarted.") == {:system, "Ontic restarted."}
+    assert Said.read("[Ontic: kickoff]\n\nBuild the pier.") == {:agent, "Build the pier."}
+    assert Said.by("[Ontic: kickoff]\n\nBuild the pier.") == {:agent, "Build the pier."}
+    assert Said.read("Move it") == {:person, "Move it"}
+  end
+
+  test "a prompt without a header is nobody's known words once others sent some without one" do
+    command = "<command-message>review</command-message>\n<command-name>/review</command-name>"
+
+    for text <- ["/review the pier", "$review", command] do
+      assert {:person, ^text} = Said.read(text)
+      assert {:unknown, ^text} = Said.read(text, :commands)
+    end
+
+    assert Said.read("Move it", :commands) == {:person, "Move it"}
+    assert Said.read("Move it", :all) == {:unknown, "Move it"}
+    assert {:system, _} = Said.read("[Ontic: recovery]\n\nOntic restarted.", :all)
+  end
 end

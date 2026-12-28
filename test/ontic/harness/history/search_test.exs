@@ -31,6 +31,28 @@ defmodule Ontic.Harness.History.SearchTest do
              Search.run(window, "Check", deliveries: deliveries).matches
   end
 
+  @tag spec: "ontic.web.threads.req.thread_find"
+  test "finds what a person or an agent wrote, and no text Ontic sent as a prompt" do
+    peer =
+      "[Ontic: Scout, session 01a2b6f2-929c-7ba3-a0e3-db0435268843, sent this with messages.send. Not from Owner.]"
+
+    watch = "[Ontic: Watch · Pier, sent on watch. Not from Owner.]"
+
+    prompts = [
+      %{role: :user, message_id: "owner", text: "Where is the needle?"},
+      %{role: :user, message_id: "agent", text: "#{peer}\n\nThe needle is here."},
+      %{role: :user, message_id: "watch", text: "#{watch}\n\nLook for the needle."},
+      %{role: :user, message_id: "note", text: "[Ontic: recovery]\n\nThe needle was in flight."}
+    ]
+
+    window = fn nil -> %{messages: prompts, cursor: nil} end
+    found = Search.run(window, "needle").matches
+
+    assert Enum.map(found, & &1.message.message_id) |> Enum.sort() == ["agent", "owner"]
+    assert Enum.any?(found, &(&1.snippet == "The needle is here."))
+    assert Search.run(window, "messages.send").matches == []
+  end
+
   # Thirty turns, so the reader's ten-prompt pages make three.
   defp transcript do
     turns =

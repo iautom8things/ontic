@@ -10,9 +10,9 @@ defmodule Ontic.Harness.History.Search do
   Find reuses that function to resolve the matched prompts' entry ids.
 
   `run/3` walks the transcript from the newest turn back, and matches only
-  what the thread shows as prose: prompts with their `<ontic-context>`
-  spans and folded screenshot details stripped and replies, never thinking or
-  a tool's input or output. When given a `%Session{}` (or `session:` option),
+  what a person or an agent wrote (`Ontic.Threads.Said`): prompts with their
+  `<ontic-context>` spans, header and folded screenshot details stripped and
+  replies, never thinking or a tool's input or output. When given a `%Session{}` (or `session:` option),
   it runs a raw-line byte prefilter before JSON decoding so 500-turn
   transcripts search in milliseconds. A path in a snippet that
   `Ontic.Tools.Thread.secret?/1` flags reads "[hidden]". It stops at `:max`
@@ -42,6 +42,7 @@ defmodule Ontic.Harness.History.Search do
   alias Ontic.Harness.History.{Claude, Codex, OffsetIndex}
   alias Ontic.Search.Words
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Said
 
   @max 200
   @budget_ms 1_500
@@ -1011,18 +1012,20 @@ defmodule Ontic.Harness.History.Search do
 
   defp match(%{role: role, text: text, message_id: id}, find, images)
        when role in [:user, :assistant] and is_binary(text) and is_binary(id) do
-    text =
-      if role == :user and not MapSet.member?(images, id),
-        do: String.replace(text, @context, ""),
-        else: shown(role, text)
-
-    case find.(text) do
-      {at, length} -> snippet(text, at, length)
-      nil -> nil
-    end
+    with text when is_binary(text) <- prose(role, text, MapSet.member?(images, id)),
+         {at, length} <- find.(text),
+         do: snippet(text, at, length)
   end
 
   defp match(_message, _find, _images), do: nil
+
+  # What Ontic or the harness wrote as the user is no prompt.
+  defp prose(:assistant, text, _image?), do: text
+
+  defp prose(:user, text, image?) do
+    with {_writer, words} <- Said.by(text),
+         do: if(image?, do: shown(:user, words), else: String.replace(words, @context, ""))
+  end
 
   @doc "Visible prose for a prompt with screenshot details or an assistant reply."
   @spec shown(:user | :assistant, String.t()) :: String.t()

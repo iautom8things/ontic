@@ -66,6 +66,52 @@ defmodule Ontic.Tools.ConversationsTest do
     refute Jason.encode!(result) =~ "OTHER-SESSION"
   end
 
+  @tag spec: ["ontic.tools.conversations_read", "ontic.house.req.only_typed_words"]
+  test "a user message names its writer when the owner did not type it, and loaded skills stay out",
+       %{seeded: s} do
+    import Ontic.ClaudeTranscript
+
+    at = "2026-12-09T06:41:00Z"
+
+    peer =
+      "[Ontic: Scout, session 01a2b6f2-929c-7ba3-a0e3-db0435268843, sent this with messages.send. Not from Owner.]"
+
+    skill = Map.put(prompt("Base directory for this skill: /skills/review", at), "isMeta", true)
+    summary = Map.put(prompt("This session is being continued", at), "isCompactSummary", true)
+
+    records = [
+      prompt("[Ontic: recovery]\n\nOntic restarted.", at),
+      prompt("Paint the pier", at),
+      skill,
+      summary,
+      prompt("#{peer}\n\nUse blue", at),
+      prompt("/review the pier", at),
+      result("t-1", "blue", at)
+    ]
+
+    {id, pointer} = write!(records, "conversations-who")
+    attrs = %{status: :ended, harness_session_id: id, pointer: pointer}
+    past = session!(s.pm, attrs)
+    who = fn -> read(session!(s.pm), past) |> elem(1) |> Map.fetch!(:messages) end
+
+    assert ["system", nil, "agent", nil, "tool"] = Enum.map(who.(), & &1[:from])
+    refute inspect(who.()) =~ "skills/review"
+
+    # A command goes out without a header, so once an agent sent one, nobody knows whose this is.
+    command = %{session_id: past.id, by: :peer, message_id: "command-peer:#{past.id}:m-1"}
+    Repo.insert!(struct!(Ontic.Runtime.Inbox.Row, command))
+    assert ["system", nil, "agent", "unknown", "tool"] = Enum.map(who.(), & &1[:from])
+
+    # A program that writes in the owner's place leaves every such text in doubt.
+    program = %{session_id: past.id, by: :owner, message_id: "m-2"}
+
+    Repo.insert!(
+      struct!(Ontic.Runtime.Inbox.Row, Map.put(program, :attachments, %{"starter" => "x"}))
+    )
+
+    assert ["system", "unknown", "agent", "unknown", "tool"] = Enum.map(who.(), & &1[:from])
+  end
+
   @tag spec: "ontic.tools.conversations_read"
   @tag spec: "ontic.tools.scn.other_session_file_refused"
   @tag spec: "ontic.visibility.scn.reads_stay_in_scope"

@@ -20,6 +20,11 @@ defmodule Ontic.Tools.Conversations do
   early. Antigravity and Grok read by turn and mark when earlier pages remain.
   A newest message longer than the budget keeps its start, cut to fit, and
   carries `cut: true`.
+
+  A harness stores all it is sent as the user's. So a user message that the owner did
+  not type says who wrote it in `from`: `agent`, `system` (Ontic or the harness),
+  `tool` for a tool's result, or `unknown` (`Ontic.Threads.Said`). A skill Claude
+  loaded and a summary it wrote for itself are left out.
   """
   @behaviour Ontic.Tools
 
@@ -33,6 +38,7 @@ defmodule Ontic.Tools.Conversations do
   alias Ontic.Harness.History.Codex, as: CodexHistory
   alias Ontic.Repo
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Said
   alias Ontic.Tools.Context
 
   @budget 40_000
@@ -48,7 +54,7 @@ defmodule Ontic.Tools.Conversations do
     [
       tool(
         "conversations.read",
-        "Read a past session's conversation by its session id. A work session reads work sessions, and on this machine every session of its own project. Name instance to read a session on another of #{Ontic.Identity.display_name()}'s machines, such as a thread you opened there with thread.open.",
+        "Read a past session's conversation by its session id. A work session reads work sessions, and on this machine every session of its own project. Name instance to read a session on another of #{Ontic.Identity.display_name()}'s machines, such as a thread you opened there with thread.open. A user message with from was not typed by #{Ontic.Identity.display_name()}: from says agent, system (Ontic or the harness), tool or unknown.",
         %{
           "session" => str("The past session's id."),
           "instance" =>
@@ -194,29 +200,33 @@ defmodule Ontic.Tools.Conversations do
   defp whole({:ok, %{earlier_left_out: 0, messages: messages}}), do: messages
   defp whole(_partial), do: []
 
-  defp read(%Session{pointer: %{"harness" => "claude"} = pointer}) do
+  defp read(%Session{pointer: %{"harness" => "claude"} = pointer} = session) do
     result =
       with {:ok, path} <- ClaudeHistory.locate(pointer) do
-        read_tail(path, &Backward.fold/4, &claude_message/1)
+        read_tail(path, &Backward.fold/4, named(session, &claude_message/1))
       end
 
     format_result(result, "Claude", "transcript")
   end
 
-  defp read(%Session{pointer: %{"harness" => "codex"} = pointer}) do
+  defp read(%Session{pointer: %{"harness" => "codex"} = pointer} = session) do
     result =
       with {:ok, path} <- CodexHistory.locate(pointer) do
-        read_tail(path, &CodexHistory.backward/4, &CodexHistory.conversation_line/1)
+        read_tail(
+          path,
+          &CodexHistory.backward/4,
+          named(session, &CodexHistory.conversation_line/1)
+        )
       end
 
     format_result(result, "Codex", "rollout file")
   end
 
-  defp read(%Session{pointer: %{"harness" => "antigravity"} = pointer}),
-    do: format_result(read_pages(pointer, &AgyStore.window/3), "Antigravity", "transcript")
+  defp read(%Session{pointer: %{"harness" => "antigravity"}} = session),
+    do: format_result(read_pages(session, &AgyStore.window/3), "Antigravity", "transcript")
 
-  defp read(%Session{pointer: %{"harness" => "grok"} = pointer}),
-    do: format_result(read_pages(pointer, &GrokStore.window/3), "Grok", "transcript")
+  defp read(%Session{pointer: %{"harness" => "grok"}} = session),
+    do: format_result(read_pages(session, &GrokStore.window/3), "Grok", "transcript")
 
   defp read(%Session{pointer: %{"harness" => harness}}),
     do: {:error, "conversations.read has no reader for #{harness} sessions yet."}
@@ -239,25 +249,47 @@ defmodule Ontic.Tools.Conversations do
 
   defp format_result({:ok, result}, _harness, _file), do: {:ok, result}
 
-  defp read_pages(pointer, window, before \\ nil, acc \\ @empty) do
+  # `decode`'s messages, each with who wrote it.
+  defp named(session, decode) do
+    doubt = Said.doubt(session)
+    fn line -> Enum.map(decode.(line), &from(&1, doubt)) end
+  end
+
+  defp from(%{role: "user", text: "[tool result]" <> _} = message, _doubt),
+    do: Map.put(message, :from, "tool")
+
+  defp from(%{role: "user", text: text} = message, doubt) do
+    case Said.read(text, doubt) do
+      {:person, _words} -> message
+      {writer, _words} -> Map.put(message, :from, Atom.to_string(writer))
+    end
+  end
+
+  defp from(message, _doubt), do: message
+
+  defp read_pages(session, window),
+    do: read_pages(session.pointer, window, Said.doubt(session), nil, @empty)
+
+  defp read_pages(pointer, window, doubt, before, acc) do
     with {:ok, %{messages: messages, cursor: cursor}} <- window.(pointer, before, nil) do
-      {kept, used, omitted} = next = Enum.reduce(Enum.reverse(messages), acc, &keep_normalized/2)
+      {kept, used, omitted} =
+        next = Enum.reduce(Enum.reverse(messages), acc, &keep_normalized(&1, &2, doubt))
 
       cond do
         cursor == nil -> {:ok, %{messages: kept, earlier_left_out: omitted}}
         omitted > 0 or used == @budget -> {:ok, %{messages: kept, truncated: true}}
-        true -> read_pages(pointer, window, cursor, next)
+        true -> read_pages(pointer, window, doubt, cursor, next)
       end
     end
   end
 
-  defp keep_normalized(_message, {kept, used, omitted}) when omitted > 0,
+  defp keep_normalized(_message, {kept, used, omitted}, _doubt) when omitted > 0,
     do: {kept, used, omitted + 1}
 
-  defp keep_normalized(%{role: role, text: text, tools: tools}, acc) do
+  defp keep_normalized(%{role: role, text: text, tools: tools}, acc, doubt) do
     lines = if text == "", do: [], else: [text]
     text = Enum.join(lines ++ Enum.map(tools, &"[called #{&1.name}]"), "\n")
-    keep(%{role: Atom.to_string(role), text: text}, acc)
+    keep(from(%{role: Atom.to_string(role), text: text}, doubt), acc)
   end
 
   defp read_tail(path, backward, decode) do
@@ -288,6 +320,8 @@ defmodule Ontic.Tools.Conversations do
   defp claude_message(line) do
     case ClaudeHistory.decode(line) do
       %{"isSidechain" => true} -> []
+      %{"isMeta" => true} -> []
+      %{"isCompactSummary" => true} -> []
       %{"type" => role, "message" => body} -> message(role, body)
       _record -> []
     end
