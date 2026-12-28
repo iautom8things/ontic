@@ -253,6 +253,24 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "the page of a running turn says when it began, and of an idle one says nothing", %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    path = "/peer/v1/operator/threads/triage-pm"
+    page = fn -> call("operator-key", :get, path) |> json_response(200) end
+    assert page.()["turn_at"] == nil
+
+    call("operator-key", :post, path <> "/send", %{
+      "text" => "!reply Still at it\n!hang",
+      "message_id" => "m-long"
+    })
+
+    await_event(id, {:message_done, _})
+    assert "" <> _ = began = page.()["turn_at"]
+    assert page.()["turn_at"] == began
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
   test "the stream sends the newest page, then a send's reply as it streams", %{s: s, log: log} do
     id = start!(s.pm)
     await_event(id, {:session_started, _})
