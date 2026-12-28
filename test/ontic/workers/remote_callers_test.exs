@@ -657,6 +657,20 @@ defmodule Ontic.Workers.RemoteCallersTest do
     assert call("wrong-key", :get, "/peer/v1/agent/workers/status").status == 401
   end
 
+  @tag spec: ["ontic.workers.effort", "ontic.workers.remote_callers"]
+  test "a linked start takes an effort, checked against the worker's model here", %{t: t} do
+    repo!(t, "api", :work)
+    brief = %{"prompt" => "Review it.", "repo" => "octocat/api", "harness" => "claude"}
+    start = &call("work-key", :post, "/peer/v1/agent/workers/start", Map.put(brief, "effort", &1))
+
+    assert %{"error" => why} = start.("ultra") |> json_response(422)
+    assert why =~ "has no effort level ultra. It takes low, "
+    assert Repo.aggregate(Ontic.Workers.Worker, :count) == 0
+
+    assert %{"ticket" => ref, "effort" => "high"} = start.("high") |> json_response(200)
+    assert Repo.get!(Session, worker!(ref).session_id).effort == :high
+  end
+
   @only_work "This link is for Work only. Name a work login, or none."
 
   @tag spec: "ontic.domains.req.link_logins"

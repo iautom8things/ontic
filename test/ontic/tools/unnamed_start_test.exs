@@ -163,6 +163,22 @@ defmodule Ontic.Tools.UnnamedStartTest do
     assert_received {:asked, "annex", %{"from" => "feat/base", "place" => "auto"}}
   end
 
+  @tag spec: "ontic.workers.effort"
+  test "a start with an effort goes only to a machine that takes one", %{ctx: ctx} do
+    full!()
+    serve(%{"annex" => accepted(), "barn" => accepted()})
+    start = &Tool.call("workers.start", %{"ticket_ref" => &1, "effort" => "high"}, ctx)
+
+    link!(annex: 400)
+    assert {:ok, %{status: "queued"}} = start.("bw-9k1")
+    refute_received {:asked, _name, _body}
+    assert worker!("bw-9k1").effort == "high"
+
+    link!([annex: 400], %{"start_effort" => true})
+    assert {:ok, %{"handle" => "annex/work-7"}} = start.("bw-7q2")
+    assert_received {:asked, "annex", %{"effort" => "high", "place" => "auto"}}
+  end
+
   test "what may not leave, and a machine that cannot answer a place, ask nobody", %{ctx: ctx} do
     link!(annex: 400)
     full!()

@@ -267,6 +267,32 @@ defmodule Ontic.Fleet.Remote do
   def start_branch?(%{snapshot: %{}}), do: false
   def start_branch?(_peer), do: nil
 
+  @doc """
+  Whether the peer starts a worker at a named effort (ontic.workers.effort). An older release
+  drops it and says nothing. Nil while this machine has not heard from it.
+  """
+  @spec start_effort?(map() | nil) :: boolean() | nil
+  def start_effort?(%{snapshot: %{"capabilities" => %{"start_effort" => true}}}), do: true
+  def start_effort?(%{snapshot: %{}}), do: false
+  def start_effort?(_peer), do: nil
+
+  @doc "Why a start with the effort `effort` does not go to the machine `name`, or nil."
+  @spec effort_refusal(String.t(), String.t() | nil) :: String.t() | nil
+  def effort_refusal(_name, nil), do: nil
+
+  def effort_refusal(name, _effort) do
+    case name |> Store.get() |> start_effort?() do
+      true ->
+        nil
+
+      false ->
+        "#{name} runs an older Ontic that takes no effort for a worker, so nothing started. Update it there, or start the worker without one."
+
+      nil ->
+        "This machine has not heard from #{name} yet, so it cannot tell whether #{name} takes an effort for a worker. Nothing started. Try again once it is online."
+    end
+  end
+
   defp row_acts?(%{snapshot: %{"capabilities" => %{"row_acts" => true}}}), do: true
   defp row_acts?(_peer), do: false
 
@@ -1891,8 +1917,9 @@ defmodule Ontic.Fleet.Remote do
   `:stop`, `:dismiss`, `:start_now` or `:retry`, as `POST
   /peer/v1/operator/workers/<action>` with `body` (`ticket_ref`, or a
   brief's `mode`, `prompt`, `repo`, `project`, `title` and `name`, and
-  `harness`, `model`, `profile`, `target` and `anyway`), within 5
-  seconds and never retried. Nil values stay out of the body. A peer whose
+  `harness`, `model`, `profile`, `effort`, `target` and `anyway`), within 5
+  seconds and never retried. Nil values stay out of the body. An `effort` goes only to a
+  peer that takes one (`effort_refusal/2`). A peer whose
   release has no `/dismiss` answers `:updating` and changes nothing.
 
   Answers `{:ok, answer}`, the peer's `Ontic.Workers` answer with string
@@ -1906,10 +1933,14 @@ defmodule Ontic.Fleet.Remote do
     body = Map.reject(body, fn {_key, value} -> is_nil(value) end)
     timeout = if action in [:stop, :dismiss], do: @decide_ms, else: worker_operate_timeout()
 
-    with {:ok, req} <- Peer.rpc(instance) do
+    with nil <- effort_refusal(instance, body["effort"]),
+         {:ok, req} <- Peer.rpc(instance) do
       req
       |> Req.post(url: path, json: body, receive_timeout: timeout)
       |> answer()
+    else
+      "" <> why -> {:error, {:refused, why}}
+      error -> error
     end
   end
 

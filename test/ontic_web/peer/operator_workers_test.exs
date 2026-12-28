@@ -94,6 +94,18 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
              start.(%{"ticket_ref" => "bw-ev4", "profile" => "work"}) |> json_response(200)
   end
 
+  @tag spec: ["ontic.workers.remote_operator", "ontic.workers.effort"]
+  test "a start of the owner on another machine takes an effort, checked here" do
+    params = %{"ticket_ref" => "bw-5t1", "harness" => "claude", "profile" => "work"}
+    start = &post("operator-key", "start", Map.put(params, "effort", &1))
+    assert %{"error" => why} = start.("ultra") |> json_response(422)
+    assert why =~ "has no effort level ultra. It takes low, "
+    assert Workers.get("bw-5t1") == nil
+
+    assert %{"session_id" => id, "effort" => "high"} = start.("high") |> json_response(200)
+    assert Repo.get!(Session, id).effort == :high
+  end
+
   @tag spec: ["ontic.workers.remote_operator", "ontic.access.req.one_domain_link"]
   test "a link with one domain starts only a ticket of that domain's boards" do
     boards!(%{

@@ -7,7 +7,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
   @moduletag :tools
 
   alias Ontic.{FakeHarness, FleetStub, Instances, Repo, ToolsHelpers}
-  alias Ontic.Fleet.RemoteNotify
+  alias Ontic.Fleet.{Remote, RemoteNotify}
   alias Ontic.Holds.Hold
   alias Ontic.Tools.Workers, as: Tool
 
@@ -349,6 +349,42 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert {:ok, %{"handle" => "annex/adhoc-x-1"}} = start.("feat/y")
     assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start", body: body}}
     assert body["from"] == "feat/y"
+  end
+
+  @tag spec: ["ontic.workers.effort", "ontic.tools.remote_workers"]
+  test "an effort goes to a machine that takes one, and an older one is named", %{
+    seeded: s,
+    log: log
+  } do
+    annex!()
+    {ctx, _said} = starter!(s, log)
+
+    serve(fn conn, _ ->
+      Req.Test.json(conn, %{"ticket" => "adhoc-x-1", "status" => "starting"})
+    end)
+
+    start = fn -> Tool.call("workers.start", Map.put(@brief_in, "effort", "high"), ctx) end
+    older = "annex runs an older Ontic that takes no effort for a worker, so nothing started."
+    assert {:error, ^older <> _} = start.()
+    body = %{"ticket_ref" => "work-1", "effort" => "high"}
+    assert {:error, {:refused, ^older <> _}} = Remote.operate_worker("annex", :start, body)
+    refute_received {:peer_request, _}
+    assert RemoteNotify.list_active() == []
+
+    knows = %{"capabilities" => %{"start_ids" => true, "start_effort" => true}, "workers" => []}
+    FleetStub.peer!("annex", %{status: :online, snapshot: knows})
+    assert {:ok, %{"handle" => "annex/adhoc-x-1"}} = start.()
+    assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start", body: body}}
+    assert body["effort"] == "high"
+
+    # The machine that starts the worker checks it, and its words come back.
+    serve(fn conn, _ ->
+      conn
+      |> Plug.Conn.put_status(422)
+      |> Req.Test.json(%{"error" => "Opus has no effort level high. It takes low."})
+    end)
+
+    assert {:error, "Opus has no effort level high. It takes low."} = start.()
   end
 
   @brief %{"instance" => "annex", "prompt" => "Fix the upload.", "repo" => "octocat/api"}
