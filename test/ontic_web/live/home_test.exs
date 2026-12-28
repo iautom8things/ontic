@@ -638,6 +638,36 @@ defmodule OnticWeb.HomeTest do
   @tag spec: "ontic.attention.scn.bw_collapsed"
   @tag spec: "ontic.attention.scn.mark_handled_bw"
   @tag spec: "ontic.attention.slack_never_replies"
+  @tag spec: "ontic.attention.bw_collapsed_actions"
+  test "a ticket of a project that another machine leads has no Hand to PM", %{conn: conn} do
+    config = Ontic.TestTmp.dir!("fleet-config")
+    put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :config, config))
+    Ontic.FleetStub.write_key!("cedar", "a-key-for-tests")
+    triage = board()
+
+    fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]},
+      listed: [{triage, :work}]
+    )
+
+    mcpd!(fn -> [] end)
+    project = Ontic.Projects.get_by_slug("triage", as: :owner)
+    assert project.lead_agent_id
+    {:ok, _} = Ontic.Projects.update(:owner, project, %{workdir: triage})
+    project = Ontic.Projects.get_by_slug("triage", as: :owner)
+    Attention.refresh()
+    assert row(:bw).data.hand_to_pm?
+    pin = %{"number" => 1, "machine" => "cedar", "at" => "2026-12-20T10:00:00Z"}
+    {:ok, _project} = Ontic.Projects.LeadPin.learn(project, pin, "cedar")
+
+    Attention.refresh()
+    view = home(conn)
+    bw = "#object-" <> row(:bw).id
+    open_row(view, row(:bw).id)
+    assert has_element?(view, bw <> "-mark", "Mark handled")
+    refute has_element?(view, bw <> "-hand")
+    assert {:error, :no_pm} = Attention.hand_to_pm(row(:bw))
+  end
+
   @tag spec: "ontic.attention.scn.hand_to_pm_slack"
   @tag spec: "ontic.attention.scn.no_gated_write"
   @tag spec: "ontic.attention.acks_through_ledger"

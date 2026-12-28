@@ -1218,7 +1218,8 @@ defmodule Ontic.Attention do
   #     true`) reads that one checkout from disk and passes it as `:entry`;
   #   * {:triage, agent}: anything else on a work board goes to the Triage PM.
   #
-  # A board with none of these has no entry. Projects, leads and their
+  # A board with none of these has no entry, nor has one whose project another machine leads,
+  # since the lead here starts nothing (ontic.agents.lead_stands_down). Projects, leads and their
   # versions are read once for all boards.
   defp handoff_targets([], _agents, _opts), do: %{}
 
@@ -1270,10 +1271,16 @@ defmodule Ontic.Attention do
     }
 
     for board <- boards,
+        not led_elsewhere?(found[board]),
         target = handoff_target(board, found[board], look),
         into: %{},
         do: {board, target}
   end
+
+  defp led_elsewhere?(%Projects.Project{} = project),
+    do: Projects.LeadPin.elsewhere(project) != nil
+
+  defp led_elsewhere?(_none), do: false
 
   defp handoff_target(board, %{lead_agent_id: id}, look) when is_binary(id) do
     agent = look.agents[id]
@@ -2068,8 +2075,12 @@ defmodule Ontic.Attention do
   defp hand_to_pm_target(_row), do: {:error, :not_settleable}
 
   defp lead_for_repo(key, opts) do
-    with {:ok, project} <- Ontic.Repos.ensure_project(:owner, key, opts),
-         do: Ontic.Projects.Lead.ensure(:owner, project)
+    with {:ok, project} <- Ontic.Repos.ensure_project(:owner, key, opts) do
+      case Projects.LeadPin.elsewhere(project) do
+        nil -> Projects.Lead.ensure(:owner, project)
+        %{machine: machine} -> {:error, {:led_elsewhere, machine}}
+      end
+    end
   end
 
   # The outbox sentence goes only to a PM that holds outbox.draft.
