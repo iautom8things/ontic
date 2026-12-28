@@ -26,6 +26,37 @@ defmodule Ontic.Attention.LoudExceptionsAndGuardsTest do
     {Repo.reload!(project), pm}
   end
 
+  @tag spec: "ontic.attention.quota_per_thread"
+  test "a turn that ended early goes by its thread, and by its agent in the agent's own chat" do
+    {project, pm} = fresh_pm!()
+
+    ended = fn reason, title ->
+      thread_id =
+        if title do
+          {:ok, thread} = Ontic.Threads.create(project, %{title: title}, by: :owner)
+          thread.id
+        end
+
+      ToolsHelpers.session!(pm, %{
+        thread_id: thread_id,
+        status: :ended,
+        end_reason: reason,
+        ended_at: DateTime.utc_now()
+      }).id
+    end
+
+    quota = ended.(:quota, "Late parcels")
+    crashed = ended.(:crashed, "Refund mails")
+    own = ended.(:crashed, nil)
+
+    rows = Attention.state(cards: [], agents: false, fleet: false).rows
+    row = fn id -> Enum.find(rows, &(&1.data[:session] && &1.data.session.id == id)) end
+
+    assert %{title: "Late parcels: quota ran out", data: %{path: "/chat/" <> _}} = row.(quota)
+    assert row.(crashed).title == "Refund mails: crashed"
+    assert row.(own).title == pm.name <> " crashed"
+  end
+
   test "Attention.state/1 surfaces all loud exceptions and ack handles stuck_session" do
     {project, pm} = fresh_pm!()
     now = DateTime.utc_now()

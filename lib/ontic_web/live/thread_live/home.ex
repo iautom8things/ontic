@@ -3030,7 +3030,7 @@ defmodule OnticWeb.ThreadLive.Home do
                 item.answered && "[&_[data-intent]]:invisible [&_[data-lamp]]:invisible",
                 if(in_place?(item.row, @open, details_of(item, @details)),
                   do: "items-start py-1.5",
-                  else: "min-h-(--o-row) items-center py-1"
+                  else: ["min-h-(--o-row) items-center py-1", action_below(item.row)]
                 )
               ]}
             >
@@ -3120,7 +3120,7 @@ defmodule OnticWeb.ThreadLive.Home do
                 "relative flex min-w-0 scroll-mt-24 gap-2.5 rounded-md px-2 max-desk:px-0",
                 if(in_place?(row, @open, @details),
                   do: "items-start py-1.5",
-                  else: "min-h-(--o-row) items-center py-1"
+                  else: ["min-h-(--o-row) items-center py-1", action_below(row)]
                 )
               ]}
             >
@@ -3268,6 +3268,13 @@ defmodule OnticWeb.ThreadLive.Home do
     do: %{retry: retries[session.id]}
 
   defp row_detail(row, details, _retries), do: Map.get(details, row.id, %{})
+
+  # A turn that ended early is named by its thread. On the phone its action stands
+  # under that name, which would keep two short words beside "Retry on Antigravity".
+  defp action_below(%Row{kind: kind}) when kind in [:quota, :stuck_session],
+    do: "max-desk:flex-wrap max-desk:*:data-intent:order-last max-desk:*:data-intent:basis-full"
+
+  defp action_below(_row), do: nil
 
   # A row's title. A handover step or grade run opens its project's
   # Handover tab at the item, but one that proposes sources opens here, where

@@ -3665,6 +3665,14 @@ defmodule OnticWeb.ObjectComponents do
         <.badge :if={p.headroom} tone={:quiet}>{round(p.headroom)}% left</.badge>
       </:actions>
       <:actions
+        :if={@row.data[:path]}
+        id={@id <> "-open"}
+        intent={:tertiary}
+        navigate={@row.data.path}
+      >
+        Open thread
+      </:actions>
+      <:actions
         id={@id <> "-mark"}
         type="button"
         intent={:tertiary}
