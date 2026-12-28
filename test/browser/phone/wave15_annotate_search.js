@@ -13,6 +13,12 @@ async (page, {requests}) => {
     const tab = await page.context().browser().newPage({storageState, reducedMotion: "reduce",
       hasTouch: phone, isMobile: phone, viewport: {width, height: phone ? 844 : 900}})
     tab.setDefaultTimeout(15000)
+    // The linked machine here takes pictures. While `old`, the server's answer to Enter says it does not.
+    let old = false
+    await tab.routeWebSocket(/\/live\/websocket/, ws => {
+      const server = ws.connectToServer()
+      server.onMessage(text => ws.send(old && typeof text === "string" ? text.replace('"words_only":false', '"words_only":true') : text))
+    })
     const say = why => failed.push(width + " search: " + why)
     const el = selector => tab.locator(selector)
     const annotator = el("#annotator"), canvas = el("#annotator-canvas")
@@ -96,6 +102,16 @@ async (page, {requests}) => {
       await tab.mouse.move(x + w * 0.7, y + h * 0.5, {steps: 6})
       await tab.mouse.up()
       await another()
+      // A machine that would drop the drawing: Enter picks it and leaves Send to them.
+      old = true
+      const held = requests().length
+      await tab.keyboard.type("sparebox")
+      await tab.keyboard.press("Enter")
+      await focused("annotator-comment")
+      await tab.waitForTimeout(500)
+      if (!await annotator.isVisible() || requests().length !== held) say("a drawing went where it would be dropped")
+      if (await el("#annotator-send").isDisabled()) say("Send is off after the pick")
+      old = false
       await el("#" + linked).click()
       await tab.waitForFunction(() => !document.querySelector("#annotator-send").disabled)
       if (!await annotator.isVisible()) say("a click sent it")

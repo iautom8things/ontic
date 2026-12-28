@@ -154,11 +154,13 @@ defmodule OnticWeb.PageSnap do
   def handle_event("go", %{"q" => q}, %{assigns: %{snap: %{} = snap}} = socket)
       when is_binary(q) do
     snap = search(snap, q)
-    {:reply, %{picked: snap.lit != nil}, assign(socket, snap: %{snap | picked: snap.lit})}
+    snap = take_row(snap, snap.lit)
+    reply = %{picked: snap.picked != nil, words_only: words_only(snap) != nil}
+    {:reply, reply, assign(socket, snap: snap)}
   end
 
   def handle_event("pick", %{"slug" => slug}, %{assigns: %{snap: %{} = snap}} = socket),
-    do: {:noreply, assign(socket, snap: %{snap | lit: slug, picked: slug})}
+    do: {:noreply, assign(socket, snap: take_row(snap, slug))}
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
@@ -188,6 +190,10 @@ defmodule OnticWeb.PageSnap do
         %{snap | lit: lit, picked: nil}
     end
   end
+
+  # A click on a row the filter has since taken away picks nothing.
+  defp take_row(snap, slug),
+    do: if(slug in in_reach(snap), do: %{snap | lit: slug, picked: slug}, else: snap)
 
   # The threads on the list that can be picked.
   defp in_reach(snap),

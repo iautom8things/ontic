@@ -75,7 +75,7 @@ export const Annotator = {
       if (this.sending || (!by && e.repeat)) return
       const q = this.search.value
       if (by) this.pushEventTo("#page-snap", "step", {q, by})
-      else this.pushEventTo("#page-snap", "go", {q}, ({picked}) => { if (picked) this.go() })
+      else this.pushEventTo("#page-snap", "go", {q}, reply => { if (reply.picked) this.go(reply.words_only) })
     })
     if (!nativeSnap()) {
       this.el.querySelector("#annotator-import").hidden = false
@@ -349,9 +349,10 @@ export const Annotator = {
     this.lit = lit
   },
   // The thread is picked. What they wrote or drew goes at once. With neither, or while
-  // the picture is still being taken, the comment is next.
-  go() {
-    const ready = !this.el.querySelector("#annotator-send").disabled
+  // the picture is still being taken, the comment is next. So it is when the picture
+  // would not get there: the annotator says so, and Send is theirs to press.
+  go(wordsOnly) {
+    const ready = !this.el.querySelector("#annotator-send").disabled && !(wordsOnly && this.image)
     if (ready && (this.comment() || this.strokes.length)) this.attach("send")
     else this.el.querySelector("#annotator-comment").focus()
   },

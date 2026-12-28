@@ -281,9 +281,11 @@ defmodule OnticWeb.PageSnapTest do
       assert lit(view) == heap
       assert goes_to(view) == nil
 
+      # Its machine takes no pictures, so the browser leaves Send to them.
       hook(view, "go", %{"q" => "compost"})
-      assert_reply(view, %{picked: true})
+      assert_reply(view, %{picked: true, words_only: true})
       assert goes_to(view) == "peer:annex/heap"
+      assert has_element?(view, "#annotator-words-only", "annex gets your words, not the picture")
 
       # The filter for the same words comes late and changes nothing.
       view |> element("#annotator-find") |> render_change(%{"q" => "compost"})
@@ -294,11 +296,26 @@ defmodule OnticWeb.PageSnapTest do
       assert lit(view) == beds
       assert goes_to(view) == nil
 
+      # A click on a row the filter has taken away comes late and picks nothing.
+      hook(view, "pick", %{"slug" => "chief-of-staff"})
+      assert lit(view) == beds
+      assert goes_to(view) == nil
+      hook(view, "go", %{"q" => "beds"})
+      assert_reply(view, %{picked: true})
+      assert goes_to(view) == "peer:annex/beds"
+
+      view |> element("#annotator-find") |> render_change(%{"q" => "bins"})
+      hook(view, "pick", %{"slug" => "chief-of-staff"})
+      hook(view, "pick", %{"slug" => "machine:barn"})
       hook(view, "go", %{"q" => "bins"})
       assert_reply(view, %{picked: false})
       assert has_element?(view, "#annotator-target-machine-barn[disabled]")
       refute has_element?(view, "#annotator-find-q[aria-activedescendant]")
       assert goes_to(view) == nil
+
+      hook(view, "go", %{"q" => "chief"})
+      assert_reply(view, %{picked: true, words_only: false})
+      assert goes_to(view) == "chief-of-staff"
     end
 
     @tag spec: "ontic.web.shell.req.annotation_send"
