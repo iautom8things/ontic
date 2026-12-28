@@ -71,17 +71,16 @@ defmodule Ontic.Ops.HealthTest do
 
     log_ok =
       capture_log([level: :error], fn ->
-        for i <- 1..4 do
-          assert {:ok, %{count: ^i}} =
+        # The build that ran a day before, then two starts of it.
+        for {at, i} <- [{-86_400, 0}, {10, 1}, {20, 2}, {25, 2}] do
+          assert {:ok, _} =
                    Health.record_boot(
                      state_dir: state_dir,
-                     now: base + i * 10,
-                     boot_id: "boot-#{i}"
+                     now: base + at,
+                     boot_id: "boot-#{i}",
+                     build: "a"
                    )
         end
-
-        assert {:ok, %{count: 4}} =
-                 Health.record_boot(state_dir: state_dir, now: base + 45, boot_id: "boot-4")
       end)
 
     assert log_ok == ""
@@ -90,25 +89,67 @@ defmodule Ontic.Ops.HealthTest do
 
     log_storm =
       capture_log([level: :error], fn ->
-        assert {:storm, %{count: 5, threshold: 5, window_seconds: 300}} =
-                 Health.record_boot(state_dir: state_dir, now: base + 60, boot_id: "boot-5")
+        assert {:storm, %{count: 3, threshold: 3, window_seconds: 600}} =
+                 Health.record_boot(
+                   state_dir: state_dir,
+                   now: base + 60,
+                   boot_id: "boot-3",
+                   build: "a"
+                 )
       end)
 
-    assert log_storm =~ "Restart storm detected: Ontic restarted 5 times within 5m"
+    assert log_storm =~ "Restart storm detected: Ontic restarted 3 times within 10m"
 
     assert_received {:telemetry, [:ontic, :ops, :restart_storm],
-                     %{restarts: 5, window_seconds: 300}, %{threshold: 5, boot_id: "boot-5"}}
+                     %{restarts: 3, window_seconds: 600}, %{threshold: 3, boot_id: "boot-3"}}
 
     poll_log =
       capture_log([level: :warning], fn ->
         assert {200, %{status: "ok", failing: [], restart_storm: storm}} =
                  Health.report(state_dir: state_dir, now: base + 70)
 
-        assert storm == "degraded: restart storm (5 restarts in 5m)"
+        assert storm == "degraded: restart storm (3 restarts in 10m)"
       end)
 
     assert poll_log == ""
-    assert Health.restart_storm_status(state_dir: state_dir, now: base + 400) == "ok"
+    assert Health.restart_storm_status(state_dir: state_dir, now: base + 700) == "ok"
+  end
+
+  @tag spec: "ontic.platform.restart_storm"
+  test "a deploy, an update, a rollback and a development server never make a storm" do
+    boots = fn boots ->
+      dir = Ontic.TestTmp.dir!("restart-builds")
+
+      for {{at, build}, i} <- Enum.with_index(boots) do
+        {kind, _} =
+          Health.record_boot(
+            state_dir: dir,
+            now: 1_700_000_000 + at,
+            boot_id: "b#{i}",
+            build: build
+          )
+
+        kind
+      end
+    end
+
+    capture_log(fn ->
+      # Three updates in a row, and one that goes back.
+      assert boots.([{0, "a"}, {60, "b"}, {120, "c"}, {180, "d"}, {240, "c"}]) ==
+               [:ok, :ok, :ok, :ok, :ok]
+
+      # A new build that fails twice while the deploy checks it, then the old one again.
+      assert boots.([{0, "a"}, {5000, "b"}, {5010, "b"}, {5020, "b"}, {5140, "a"}]) ==
+               [:ok, :ok, :ok, :ok, :ok]
+
+      # The update is long over, and the build still starts again and again.
+      assert List.last(boots.([{0, "a"}, {5000, "b"}, {5700, "b"}, {5710, "b"}, {5720, "b"}])) ==
+               :storm
+
+      # The first start of all, and a server with no build.
+      assert boots.([{0, "a"}, {10, "a"}, {20, "a"}]) == [:ok, :ok, :ok]
+      assert boots.([{0, nil}, {5000, nil}, {5010, nil}, {5020, nil}]) == [:ok, :ok, :ok, :ok]
+    end)
   end
 
   @tag skip: only(:sqlite)

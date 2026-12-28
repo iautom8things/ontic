@@ -10,8 +10,8 @@ defmodule Ontic.Runtime.Recovery.Report do
 
   `watch/0` runs once per boot. A session whose harness ended again before it
   finished a turn gets one fresh session with the handoff. Then the owner hears
-  once how many agents stopped. A second restart in between keeps what the owner was not
-  told yet.
+  once how many agents stopped. Before that they hear once of a restart storm
+  (`tell_storm/1`). A second restart in between keeps what the owner was not told yet.
 
   The record is a file in Ontic's state folder, so it needs no migration and an
   older build runs beside it.
@@ -20,8 +20,9 @@ defmodule Ontic.Runtime.Recovery.Report do
 
   require Logger
 
-  alias Ontic.{Ledger, Pending, Repo, Runtime, Threads}
+  alias Ontic.{Ledger, Pending, Repo, Runtime, Stamp, Threads}
   alias Ontic.Agents.Presence
+  alias Ontic.Ops.Health
   alias Ontic.Runtime.Recovery
   alias Ontic.Sessions.{Session, Turn}
 
@@ -85,6 +86,7 @@ defmodule Ontic.Runtime.Recovery.Report do
   def watch(opts \\ []) do
     settle = Keyword.get(opts, :settle_ms, @settle_ms)
     wait_ready()
+    tell_storm()
     started = now_ms()
     follow(started + settle, started + Keyword.get(opts, :limit_ms, @limit_ms), MapSet.new())
     tell()
@@ -136,9 +138,40 @@ defmodule Ontic.Runtime.Recovery.Report do
         )
 
     case Runtime.start_session(last.agent_id, opts) do
-      {:ok, id} -> Runtime.send_system(id, Recovery.continue_line(), "recovery")
-      {:error, reason} -> stopped(row.id, reason)
+      {:ok, id} ->
+        Runtime.send_system(id, Recovery.with_restarts(Recovery.continue_line()), "recovery")
+
+      {:error, reason} ->
+        stopped(row.id, reason)
     end
+  end
+
+  @doc """
+  Tells the owner once that Ontic starts again and again on one build. Another report
+  follows only after an hour without such a storm.
+  """
+  @spec tell_storm(keyword()) :: :ok
+  def tell_storm(opts \\ []) do
+    if starts = Health.untold_storm(opts) do
+      {:ok, _} =
+        Ledger.transact({:system, :runtime}, "Ontic started again and again", fn _change ->
+          {:ok,
+           Pending.open!({:system, :runtime}, %{
+             kind: :report,
+             summary:
+               "Ontic started #{length(starts)} times in 10 minutes, and no update did it: " <>
+                 "#{Enum.map_join(starts, ", ", &Stamp.clock/1)}.",
+             refs: %{
+               "about" => "restart_storm",
+               "starts" => Enum.map(starts, &DateTime.to_iso8601/1)
+             }
+           })}
+        end)
+
+      Health.storm_told(opts)
+    end
+
+    :ok
   end
 
   @doc "Tells the owner once which agents stopped. Says nothing when all went on."

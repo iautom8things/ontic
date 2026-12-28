@@ -944,6 +944,20 @@ decisions:
     the request a live thread's stream goes out on, the stream channel.
   priority: must
   stability: evolving
+- id: ontic.platform.restart_storm
+  statement: >-
+    Each start of Ontic goes into boot_history.json in the state folder with
+    its time and its build, the release's sha and build time. Three starts in
+    10 minutes, all on the build that ran before them, are a restart storm:
+    /healthz's restart_storm reads degraded, and the owner gets one report with
+    the times (Ontic.Runtime.Recovery.Report.tell_storm/1), and another only
+    after an hour without one. A deploy, an update and a rollback start another
+    build, so there is no storm while such a switch lies in those 10 minutes,
+    also when the new build fails and starts again. The first start on a
+    machine and a development server, which has no build, make none. A recovery
+    notice says how often Ontic restarted in the last hour, updates included.
+  priority: must
+  stability: evolving
 - id: ontic.platform.fleet_reason
   statement: >-
     The store shall keep the last line ssh gave when a peer's tunnel fails, and
@@ -1811,6 +1825,7 @@ decisions:
     - ontic.platform.fleet_store
     - ontic.platform.fleet_transport
     - ontic.platform.fleet_peer
+    - ontic.platform.restart_storm
     - ontic.platform.fleet_reason
     - ontic.platform.open_line
     - ontic.platform.seed_sets
