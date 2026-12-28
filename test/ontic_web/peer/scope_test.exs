@@ -523,6 +523,11 @@ defmodule OnticWeb.Peer.ScopeTest do
     assert %{"crashed" => true} = worker = read.(["work"])
     assert hidden?(Jason.encode!(worker))
     assert %{"last_error" => "hobbyhorse is locked"} = read.(["work", "personal"])
+
+    change!(c.work.worker, status: :failed, error: "hobbyhorse is not signed in")
+    assert %{"start_error" => "It did not start there."} = worker = read.(["work"])
+    assert hidden?(Jason.encode!(worker))
+    assert %{"start_error" => "hobbyhorse is not signed in"} = read.(["work", "personal"])
   end
 
   test "an approval between the two domains stays here", c do

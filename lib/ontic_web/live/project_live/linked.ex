@@ -205,7 +205,7 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   # The machine is the page's own, never the one a click names.
   def handle_event("remote_" <> action, %{"ticket" => ref}, socket)
-      when action in ~w(stop retry start_now),
+      when action in ~w(stop retry start_now dismiss),
       do: {:noreply, WorkerCards.operate(socket, socket.assigns.instance, action, ref)}
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}

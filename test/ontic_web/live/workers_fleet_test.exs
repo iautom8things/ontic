@@ -57,10 +57,10 @@ defmodule OnticWeb.WorkersFleetTest do
 
   # annex online: every POST it gets goes to the test, and `routes` answers
   # by path (404 for anything else).
-  defp online!(routes) do
+  defp online!(routes, snapshot \\ snapshot()) do
     test = self()
 
-    FleetStub.online!("annex", snapshot(), fn conn ->
+    FleetStub.online!("annex", snapshot, fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       if body != "", do: send(test, {:posted, conn.request_path, Jason.decode!(body)})
 
@@ -361,6 +361,94 @@ url = git@github.com:team/fork.git
     assert_receive {:posted, "/peer/v1/operator/workers/retry", %{"ticket_ref" => "bw-e1"}}
     render_async(view)
     assert render(view) =~ "Running bw-e1 again on annex, on Codex, work."
+  end
+
+  @tag spec: ["ontic.workers.remote_operator", "ontic.workers.federated_list"]
+  test "a worker that broke there says why, and Dismiss goes to its machine", %{conn: conn} do
+    old = %{"at" => "2026-12-09T08:00:00Z"}
+
+    broke = [
+      {"bw-c1", %{"state" => "ended", "crashed" => true, "last_error" => "out of memory"}},
+      {"bw-h1", %{"state" => "ended", "crashed" => true, "end_reason" => "hung"}},
+      {"bw-l1", %{"state" => "ended_early", "end_reason" => "login_expired"}},
+      {"bw-s1", %{"state" => "ended", "end_reason" => "host_restarted"}},
+      {"bw-f1", %{"state" => "failed", "start_error" => "No such branch."}},
+      # An older release sends no start_error, and refuses a Dismiss of it.
+      {"bw-f2", %{"state" => "failed"}},
+      {"bw-d1", %{"state" => "ended"}}
+    ]
+
+    workers =
+      for {ref, more} <- broke,
+          do: old |> Map.merge(%{"ref" => ref, "title" => ref}) |> Map.merge(more)
+
+    snapshot = Map.update!(snapshot(), "workers", &(&1 ++ workers))
+    dismissed = %{"ticket" => "bw-c1", "status" => "dismissed"}
+    online!(%{"/peer/v1/operator/workers/dismiss" => dismissed}, snapshot)
+
+    {:ok, view, _html} = live(conn, "/workers")
+    render_async(view)
+    card = &"#worker-annex--#{&1}"
+
+    for {ref, words} <- [
+          {"bw-c1", "Crashed"},
+          {"bw-h1", "Stopped answering"},
+          {"bw-l1", "Login expired"},
+          {"bw-s1", "Ended by a restart"},
+          {"bw-f1", "Did not start"},
+          {"bw-f2", "Did not start"},
+          {"bw-d1", "Ended"},
+          # An older release says no more than this.
+          {"bw-e1", "Turn ended early"}
+        ] do
+      assert has_element?(view, card.(ref) <> "-state", words)
+      stuck? = ref not in ~w(bw-f2 bw-d1)
+      assert has_element?(view, card.(ref) <> "-dismiss") == stuck?
+    end
+
+    assert has_element?(view, card.("bw-c1") <> "-error", "out of memory")
+    assert has_element?(view, card.("bw-f1") <> "-error", "No such branch.")
+    refute has_element?(view, card.("bw-h1") <> "-error")
+
+    view |> element(card.("bw-c1") <> "-dismiss") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/workers/dismiss", %{"ticket_ref" => "bw-c1"}}
+    render_async(view)
+    assert render(view) =~ "Dismissed bw-c1 on annex. Its worktree stays as it was."
+
+    never = %{"ticket" => "bw-f1", "status" => "dismissed", "never_started" => true}
+    view |> element(card.("bw-f1") <> "-dismiss") |> render_click()
+    assert_receive {:posted, "/peer/v1/operator/workers/dismiss", %{"ticket_ref" => "bw-f1"}}
+
+    assert OnticWeb.WorkerCards.outcome(
+             {:remote, :dismiss, "annex", "bw-f1"},
+             {:ok, {:ok, never}}
+           ) ==
+             {:info, "Dismissed bw-f1 on annex."}
+  end
+
+  @tag spec: "ontic.workers.federated_list"
+  test "a worker that crashed there stands in the sidebar as stuck, with why" do
+    crashed = %{"ref" => "bw-c1", "title" => "Fix it", "state" => "ended", "crashed" => true}
+    row = %{"slug" => "bw-c1", "name" => "bw-c1", "presence" => "off", "open" => false}
+
+    agent = fn worker ->
+      FleetStub.peer!("annex", %{
+        status: :online,
+        snapshot: %{"workers" => [worker], "agents" => [row]}
+      })
+
+      [agent] = Ontic.Fleet.Remote.agents()
+      agent
+    end
+
+    assert %{presence: :stuck, why: "crashed", open: true} = agent.(crashed)
+    assert OnticWeb.RailTriage.for_row(agent.(crashed)) == [:dismiss, :retry]
+    failed = %{"ref" => "bw-c1", "title" => "Fix it", "state" => "failed"}
+    assert OnticWeb.RailTriage.for_row(agent.(failed)) == [:retry]
+    failed = Map.put(failed, "start_error", "No such branch.")
+    assert OnticWeb.RailTriage.for_row(agent.(failed)) == [:dismiss, :retry]
+    assert %{presence: :off, why: nil} = agent.(%{crashed | "crashed" => nil})
+    assert %{presence: :off, why: nil} = agent.(%{crashed | "state" => "stopped"})
   end
 
   @tag spec: ["ontic.workers.remote_operator", "ontic.workers.setup_machine"]

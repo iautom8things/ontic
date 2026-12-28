@@ -1176,7 +1176,8 @@ defmodule OnticWeb.WorkerComponents do
 
   Its actions go to that machine (ontic.workers.remote_operator): Stop on
   a live or queued worker, Start now anyway on a queued one, Try again on
-  one that did not start, and Retry on a turn that ended early. Each is
+  one that did not start, and Retry and Dismiss on a turn that ended early,
+  which says why and the last error when that machine sends them. Each is
   off, with the card's out-of-reach line as its reason, while the machine
   is down. Try again and Retry sit beside Diagnose, which stays on.
   """
@@ -1191,6 +1192,8 @@ defmodule OnticWeb.WorkerComponents do
       assign(assigns,
         id: "worker-" <> w.key,
         state: state,
+        state_text: failure_text(w[:failure]) || remote_state_text(w.state, w.cap, w.instance),
+        error: w[:failure] && w.failure.error,
         tone: Atom.to_string(tone(state)),
         presence: remote_presence(state),
         remote_live: @remote_live,
@@ -1284,7 +1287,7 @@ defmodule OnticWeb.WorkerComponents do
                 id={@id <> "-meta-state"}
                 class={["min-w-0 truncate desk:hidden", tone_ink(tone(@state))]}
               >
-                {remote_state_text(@worker.state, @worker.cap, @worker.instance)}
+                {@state_text}
               </span>
             </p>
           </div>
@@ -1295,7 +1298,7 @@ defmodule OnticWeb.WorkerComponents do
             size="body"
             class="pt-0.5 max-desk:hidden"
           >
-            {remote_state_text(@worker.state, @worker.cap, @worker.instance)}
+            {@state_text}
           </.lamp>
         </header>
         <.lamp
@@ -1306,7 +1309,7 @@ defmodule OnticWeb.WorkerComponents do
           class="self-start desk:hidden"
           aria-hidden="true"
         >
-          {remote_state_text(@worker.state, @worker.cap, @worker.instance)}
+          {@state_text}
         </.lamp>
         <p
           :if={@worker.last_action}
@@ -1314,6 +1317,13 @@ defmodule OnticWeb.WorkerComponents do
           class={["text-body-sm text-ink", @row? && "max-desk:hidden"]}
         >
           <span class="text-graphite">Last action</span> {@worker.last_action}
+        </p>
+        <p
+          :if={@error}
+          id={@id <> "-error"}
+          class="line-clamp-3 text-body-sm break-words text-ink"
+        >
+          <span class="text-graphite">Last error</span> {@error}
         </p>
         <p :if={@worker.down} id={@id <> "-down"} class="text-meta text-graphite">
           {@worker.instance} is out of reach, so this is how it last looked.
@@ -1369,6 +1379,19 @@ defmodule OnticWeb.WorkerComponents do
             class={!@row? && "max-desk:flex-1"}
           />
           <.button
+            :if={@state == :ended_early or (@worker[:failure] && @worker.failure.dismiss?)}
+            id={@id <> "-dismiss"}
+            size="sm"
+            phx-click="remote_dismiss"
+            phx-value-instance={@worker.instance}
+            phx-value-ticket={@worker.ref}
+            disabled={@worker.down}
+            aria-describedby={@worker.down && @id <> "-down"}
+            class={!@row? && "max-desk:flex-1"}
+          >
+            <.icon name="hero-x-mark-mini" class="size-4" /> Dismiss
+          </.button>
+          <.button
             :if={@state in @remote_live}
             id={@id <> "-stop"}
             size="sm"
@@ -1387,6 +1410,14 @@ defmodule OnticWeb.WorkerComponents do
     """
   end
 
+  # Why a peer's worker broke, when its machine says so.
+  defp failure_text(%{reason: :crashed}), do: "Crashed"
+  defp failure_text(%{reason: :hung}), do: "Stopped answering"
+  defp failure_text(%{reason: :quota}), do: "Quota used up"
+  defp failure_text(%{reason: :login_expired}), do: "Login expired"
+  defp failure_text(%{reason: :host_restarted}), do: "Ended by a restart"
+  defp failure_text(_failure), do: nil
+
   # What a peer worker's Diagnose sends: what its machine's snapshot says.
   defp remote_failure(worker, state) do
     {what, error, modules} =
@@ -1402,9 +1433,15 @@ defmodule OnticWeb.WorkerComponents do
            ["Ontic.Workers", "Ontic.Runtime.Session", "Ontic.Usage"]}
       end
 
+    said =
+      case worker[:failure] do
+        %{why: why, error: line} -> Enum.join([" It #{why}." | List.wrap(line && " " <> line)])
+        nil -> ""
+      end
+
     %{
       what: what,
-      error: error,
+      error: error <> said,
       at: worker.at,
       host: worker.instance,
       records: [{"ticket", worker.ref}, {"session", worker.session_id}],
@@ -1522,11 +1559,11 @@ defmodule OnticWeb.WorkerComponents do
   defp shown(%{state: state}), do: state
 
   @doc """
-  Whether a worker's object offers Dismiss: its session ended stuck and
-  nobody has stopped it yet. Dismiss is `Ontic.Workers.dismiss/2`.
+  Whether a worker's object offers Dismiss: it could not start, or its session
+  ended stuck, and nobody has stopped it yet. Dismiss is `Ontic.Workers.dismiss/2`.
   """
   @spec dismissable?(map()) :: boolean()
-  def dismissable?(view), do: shown(view) == :ended_early
+  def dismissable?(view), do: shown(view) in [:failed, :ended_early]
 
   # What ended a worker's turn early, on its failure line.
   defp ended_line(%{session: s, now: now}) do

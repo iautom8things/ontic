@@ -257,6 +257,39 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert text =~ "Its last error: out of memory"
   end
 
+  @tag spec: "ontic.workers.stopped_answering"
+  test "a worker there that Ontic stopped as hung is told so once, and no peer's words without write",
+       %{seeded: s, log: log} do
+    peers!(["work"])
+    {ctx, said} = starter!(s, log)
+
+    hung = fn ref ->
+      %{
+        "ref" => ref,
+        "session_id" => Ecto.UUID.generate(),
+        "turn" => 1,
+        "state" => "idle",
+        "stopped_answering" => true,
+        "last_action" => "running mix test"
+      }
+    end
+
+    {:ok, _watch} = RemoteNotify.register("annex", "work-9", ctx.session, "running")
+    worker = hung.("work-9")
+    for _twice <- 1..2, do: RemoteNotify.on_snapshot("annex", %{"workers" => [worker]})
+    assert eventually(fn -> length(said.()) == 1 end)
+    assert [text] = said.()
+    assert text =~ "work-9 on annex stopped answering, so Ontic there stopped its turn."
+    assert text =~ "Last action: running mix test. It is idle now."
+
+    peers!(["work"], %{"may_write_here" => false})
+    {:ok, _watch} = RemoteNotify.register("annex", "work-8", ctx.session, "running")
+    RemoteNotify.on_snapshot("annex", %{"workers" => [hung.("work-8")]})
+    assert eventually(fn -> length(said.()) == 2 end)
+    assert List.last(said.()) =~ "work-8 on annex stopped answering"
+    refute List.last(said.()) =~ "mix test"
+  end
+
   # annex on this release, with the workers its snapshot lists.
   defp annex!(workers \\ []) do
     peers!(["work", "personal"])

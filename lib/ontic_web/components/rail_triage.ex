@@ -38,9 +38,9 @@ defmodule OnticWeb.RailTriage do
   def for_row(%{tuck: :snoozed}), do: [:wake]
   def for_row(%{tuck: :settled}), do: [:unsettle]
 
-  def for_row(%{ref: ref, presence: presence}) when is_binary(ref) do
+  def for_row(%{ref: ref, presence: presence} = row) when is_binary(ref) do
     case presence do
-      :stuck -> [:dismiss, :retry]
+      :stuck -> if row[:dismiss?] == false, do: [:retry], else: [:dismiss, :retry]
       :waiting -> []
       _running_or_idle -> [:stop]
     end
@@ -478,7 +478,7 @@ defmodule OnticWeb.RailTriage do
 
   defp dismiss_worker(ref) do
     case Workers.dismiss(Workers.owner(), ref) do
-      {:ok, _answer} -> {:info, "Dismissed #{ref}. Its worktree stays as it was."}
+      {:ok, answer} -> {:info, WorkerCards.dismissed(ref, answer[:never_started])}
       {:error, message} -> {:error, message}
     end
   end

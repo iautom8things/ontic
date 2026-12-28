@@ -602,7 +602,7 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
-  presence, own_presence, harness, mark, session_id, last_active_at, created_at, waiting,
+  presence, why, dismiss?, own_presence, harness, mark, session_id, last_active_at, created_at, waiting,
   down, open, pinned, acts?, project, project_slug, repo_key, no_repo?, lead?, domain,
   started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
   finished_at, active_descendants, completed_24h, completed_7d}`, where `acts?` says that its
@@ -633,6 +633,7 @@ defmodule Ontic.Fleet.Remote do
       held = Map.get(waiting, slug, [])
       waiting_ids = for {id, true} <- held, do: id
       presence = presence(held, worker, agent["presence"])
+      failure = worker && failure(worker)
 
       %{
         key: key(peer.name, slug),
@@ -643,6 +644,8 @@ defmodule Ontic.Fleet.Remote do
         label: (worker && worker["title"]) || name,
         ref: worker && slug,
         presence: presence,
+        why: if(presence == :stuck and failure != nil and failure.dismiss?, do: failure.why),
+        dismiss?: worker == nil or worker["state"] != "failed" or failure.dismiss?,
         own_presence: own_presence(presence, agent["own_presence"]),
         harness: atom(agent["harness"], @harnesses),
         mark: mark(agent["mark"]) || harness_mark(agent),
@@ -834,12 +837,15 @@ defmodule Ontic.Fleet.Remote do
 
   defp presence([_ | _] = _held, _worker, _sent), do: :waiting
 
-  defp presence(_waiting, %{"state" => state}, sent) do
+  defp presence(_waiting, %{"state" => state} = worker, sent) do
+    failure = failure(worker)
+
     case state do
       state when state in ["running", "starting"] -> :working
       "waiting" -> :waiting
       "idle" -> :idle
       state when state in ["failed", "ended_early"] -> :stuck
+      "ended" when is_map(failure) -> :stuck
       _other -> atom(sent, @presences) || :off
     end
   end
@@ -854,7 +860,7 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The workers each peer's snapshot lists, for /workers: `%{key, instance,
   ref, title, state, stage, cap, last_action, project, session_id,
-  harness, mark, at, down, domain}`, newest first per peer. A live
+  harness, mark, failure, at, down, domain}`, newest first per peer. A live
   worker whose agent has items waiting on the owner reads `"waiting"`, as
   the rail reads it (`agents/1`). A worker the peer sent no pick for
   wears the one its agent carries in the same snapshot, so its card
@@ -874,7 +880,8 @@ defmodule Ontic.Fleet.Remote do
         ticket_id: worker["ticket_id"] || ref,
         board_key: worker["board_key"],
         title: worker["title"] || ref,
-        state: worker_state(worker["state"] || "queued", MapSet.member?(waiting, ref)),
+        state: worker_state(worker, MapSet.member?(waiting, ref)),
+        failure: failure(worker),
         stage: atom(worker["stage"], @stages),
         cap: get_in(snapshot, ["capabilities", "worker_cap"]),
         last_action: worker["last_action"],
@@ -907,8 +914,41 @@ defmodule Ontic.Fleet.Remote do
 
   # A live worker whose agent waits on the owner reads waiting, as the rail
   # reads it.
-  defp worker_state(state, true) when state in ["running", "starting", "idle"], do: "waiting"
-  defp worker_state(state, _waiting?), do: state
+  defp worker_state(%{"state" => state}, true) when state in ["running", "starting", "idle"],
+    do: "waiting"
+
+  # One that broke reads as its own machine shows it, a turn that ended early.
+  defp worker_state(%{"state" => "ended"} = worker, _waiting?),
+    do: if(failure(worker), do: "ended_early", else: "ended")
+
+  defp worker_state(worker, _waiting?), do: worker["state"] || "queued"
+
+  # Why a worker there broke, and what it said last. Nil for one that did not, and for one
+  # whose machine does not say.
+  defp failure(%{"state" => "failed"} = worker),
+    do: %{
+      reason: :failed,
+      why: "did not start",
+      error: short(worker["start_error"]),
+      # An older release refuses it.
+      dismiss?: is_map_key(worker, "start_error")
+    }
+
+  defp failure(%{"state" => state} = worker) when state in ["ended", "ended_early"] do
+    crashed = if worker["crashed"] == true, do: :crashed
+
+    if reason = atom(worker["end_reason"], Presence.stuck_ends()) || crashed,
+      do: %{
+        reason: reason,
+        why: Presence.why(reason),
+        error: short(worker["last_error"]),
+        dismiss?: true
+      }
+  end
+
+  defp failure(_worker), do: nil
+
+  defp short(text), do: if(text = present(text), do: String.slice(text, 0, 200))
 
   @live_states ~w(starting running idle waiting queued)
 
