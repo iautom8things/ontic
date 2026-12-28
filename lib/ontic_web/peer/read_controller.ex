@@ -138,11 +138,11 @@ defmodule OnticWeb.Peer.ReadController do
         boards: Enum.any?(rows, &(&1.kind == :bw))
       )
 
-    workers = workers_json(views)
-    by_ref = Map.new(workers, &{&1["ref"], &1["domain"]})
-
     # A link with one domain gets nothing that has none (`OnticWeb.Peer.Scope`).
     one = if key_focus in [:work, :personal], do: key_focus
+
+    workers = workers_json(views, one)
+    by_ref = Map.new(workers, &{&1["ref"], &1["domain"]})
 
     keep = fn json ->
       domain = domain_atom(json["domain"])
@@ -172,11 +172,18 @@ defmodule OnticWeb.Peer.ReadController do
     shared = if one, do: agent_domains(attention.agents, lookup, by_ref)
     agents = agents_json(attention.agents, lookup, by_ref, key_focus, shared, now)
 
+    # A repository of one domain can stand under a project of the other.
+    domains_of = if one, do: Map.new(Repo.all(from p in Project, select: {p.slug, p.domain}))
+
     pr_watches =
       for watch <- pr_watches_json(now),
           pr_keep.(watch),
           one in [nil, one && Scope.target_domain(watch["target_kind"], watch["target_ref"])],
-          do: watch
+          do:
+            if(one in [nil, domains_of[watch["project"]]],
+              do: watch,
+              else: %{watch | "project" => nil}
+            )
 
     flows = flows_json() |> Enum.filter(pr_keep)
     outbox_summary = outbox_summary_json(pr_filter)
@@ -543,12 +550,12 @@ defmodule OnticWeb.Peer.ReadController do
   defp pick_json(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
   defp pick_json(_tile), do: nil
 
-  defp workers_json(views) do
+  defp workers_json(views, one) do
     ids = for %{worker: %{ticket_key_id: id}} <- views, not is_nil(id), do: id
     keys = Ontic.Bw.TicketKey.peer_keys(ids)
     ended = for %{session: %{id: id}, state: s} <- views, to_string(s) in @finished, do: id
     crashes = Workers.crashes(ended)
-    Enum.map(views, &worker_json(&1, keys, crashes))
+    Enum.map(views, &(&1 |> worker_json(keys, crashes) |> unnamed(&1.session, one)))
   end
 
   defp worker_json(view, keys, crashes) do
@@ -580,6 +587,15 @@ defmodule OnticWeb.Peer.ReadController do
       )
     )
   end
+
+  # What a program wrote as it crashed can name its login.
+  defp unnamed(%{"last_error" => _line} = json, %{harness: harness, profile: profile}, one) do
+    if Ontic.Domains.shown?(one, {harness, profile}),
+      do: json,
+      else: Map.delete(json, "last_error")
+  end
+
+  defp unnamed(json, _session, _one), do: json
 
   # The reader takes idle as the end, so a worker that waits for what it started runs.
   defp worker_state(%{state: :idle, worker: worker}),
@@ -1163,7 +1179,8 @@ defmodule OnticWeb.Peer.ReadController do
         "kind" => project.kind,
         "domain" => project.domain,
         "boards" => project_boards(project, conn.assigns.peer_domains),
-        "workers" => project.id |> Workers.list() |> workers_json() |> newest_first()
+        "workers" =>
+          project.id |> Workers.list() |> workers_json(Scope.one(conn)) |> newest_first()
       })
     else
       # A project of a domain the key does not serve reads as one that is not here.

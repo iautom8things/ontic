@@ -1054,7 +1054,8 @@ defmodule Ontic.Threads do
       %{
         id: b.id,
         at: b.started_at,
-        project: names[b.project_id],
+        project: names[b.project_id][:name],
+        domain: names[b.project_id][:domain],
         folder: Ontic.Threads.Place.words(b.cwd),
         from: Ontic.Threads.Away.from(a),
         came: came
@@ -1065,7 +1066,14 @@ defmodule Ontic.Threads do
   defp project_names([]), do: %{}
 
   defp project_names(ids),
-    do: Map.new(Repo.all(from p in Project, where: p.id in ^ids, select: {p.id, p.name}))
+    do:
+      Map.new(
+        Repo.all(
+          from p in Project,
+            where: p.id in ^ids,
+            select: {p.id, %{name: p.name, domain: p.domain}}
+        )
+      )
 
   @doc """
   The switches among `sessions`, oldest first: each one whose harness,

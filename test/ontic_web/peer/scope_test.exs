@@ -14,13 +14,14 @@ defmodule OnticWeb.Peer.ScopeTest do
 
   import Ontic.ToolsHelpers, only: [put_env: 2, session!: 2]
 
-  alias Ontic.{Agents, Attachments, FleetStub, Ledger, Projects, Repo, Threads}
+  alias Ontic.{Agents, Attachments, Domains, FleetStub, Ledger, Projects, Repo, Threads}
   alias Ontic.Holds.Hold
   alias Ontic.PrWatcher.Watch
   alias Ontic.Workers.Worker
   alias OnticWeb.AgentRouter
   alias OnticWeb.Peer.Scope
   alias OnticWeb.Peer.ScopeTest.LaterRouter
+  alias OnticWeb.ThreadLive.Remote
 
   @looked_up [:thread, :worker, :session, :file, :approval, :start, :watch, :repository, :never]
 
@@ -107,9 +108,14 @@ defmodule OnticWeb.Peer.ScopeTest do
     }
   end
 
-  defp insert!(row) do
+  defp insert!(row), do: write!(fn -> Repo.insert!(row) end)
+
+  defp change!(row, fields),
+    do: write!(fn -> Repo.update!(Ecto.Changeset.change(row, fields)) end)
+
+  defp write!(run) do
     {:ok, {_change, row}} =
-      Ledger.transact({:system, :test}, "A fixture", fn _change -> {:ok, Repo.insert!(row)} end)
+      Ledger.transact({:system, :test}, "A fixture", fn _change -> {:ok, run.()} end)
 
     row
   end
@@ -363,6 +369,183 @@ defmodule OnticWeb.Peer.ScopeTest do
     end
 
     assert Repo.reload!(project).lead_pin == nil
+  end
+
+  defp logins! do
+    {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "hobbyhorse"}, :personal)
+    {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "work"}, :work)
+    Ontic.HostCatalog.put_for_test(%{profiles: %{claude: ["work", "hobbyhorse"]}})
+  end
+
+  # A work thread that the owner put on the personal login.
+  defp on_personal_login!(world) do
+    logins!()
+    world.thread |> Ecto.Changeset.change(profile: "hobbyhorse") |> Repo.update!()
+
+    session!(world.agent, %{
+      agent_id: world.thread.agent_id,
+      thread_id: world.thread.id,
+      profile: "hobbyhorse",
+      status: :ended,
+      end_reason: :quota,
+      ended_at: DateTime.utc_now()
+    })
+  end
+
+  defp hidden?(text), do: not (String.downcase(text) =~ ~r/hobbyhorse|quillfeather/)
+
+  test "a thread names no login of the other domain, not even its own", c do
+    logins!()
+    path = "/peer/v1/operator/threads/#{c.work.thread.id}"
+
+    read = fn domains ->
+      allow!(domains)
+      call(:get, path)
+    end
+
+    # On its work login: the model switch.
+    assert %{"thread" => %{"switch" => %{"models" => [_ | _]}, "profile" => "work"}} =
+             json_response(read.(["work"]), 200)
+
+    assert hidden?(read.(["work"]).resp_body)
+    assert read.(["work", "personal"]).resp_body =~ "claude:hobbyhorse:"
+
+    on_personal_login!(c.work)
+    answer = read.(["work"])
+    assert hidden?(answer.resp_body)
+
+    assert %{"thread" => %{"profile" => nil, "domain" => nil}, "ended" => %{"next" => next}} =
+             json_response(answer, 200)
+
+    assert next =~ "Your next message"
+
+    assert %{"thread" => %{"profile" => "hobbyhorse", "domain" => "personal"}} =
+             json_response(read.(["work", "personal"]), 200)
+  end
+
+  test "where a thread can go on names nothing of the other domain", c do
+    on_personal_login!(c.work)
+    path = "/peer/v1/operator/threads/#{c.work.thread.id}"
+
+    for act <- ["retry_list", "projects"] do
+      allow!(["work"])
+      answer = call(:post, "#{path}/act/#{act}")
+      assert answer.status == 200 and hidden?(answer.resp_body), act
+      allow!(["work", "personal"])
+      refute hidden?(call(:post, "#{path}/act/#{act}").resp_body), act
+    end
+
+    allow!(["work"])
+    moved = call(:post, "#{path}/act/attach_project", %{"id" => c.personal.project.id})
+    assert moved.status == 422 and hidden?(moved.resp_body)
+    switched = call(:post, "#{path}/switch", %{"pick" => "claude:hobbyhorse:opus"})
+    assert switched.status == 422 and hidden?(switched.resp_body)
+  end
+
+  test "a sender and a former project of the other domain go unnamed", c do
+    sent = fn world ->
+      sender = %{"by" => "peer", "name" => world.agent.name, "session_id" => world.session.id}
+      %{"id" => "sent-1", "type" => "sent", "text" => "Hello", "sender" => sender}
+    end
+
+    names = fn focus ->
+      {entries, _facts} = Remote.with_facts([sent.(c.work), sent.(c.personal)], focus)
+      Enum.map(entries, & &1["sender"]["name"])
+    end
+
+    assert names.(:work) == ["Oakfield PM", "Another agent"]
+    assert names.(:all) == ["Oakfield PM", "Quillfeather PM"]
+
+    # The asking machine's own agent keeps its name there.
+    allow!(["work"])
+    own = %{"by" => "peer", "name" => "Bridge PM", "instance" => "annex", "session_id" => nil}
+    assert Remote.sender_for(own, :work) == own
+    assert %{"name" => "Another agent"} = Remote.sender_for(%{own | "instance" => "attic"}, :work)
+
+    # It ran in the other project last, and the owner brought it back since.
+    for {world, n} <- [{c.work, 0}, {c.personal, 1}] do
+      session!(world.agent, %{
+        agent_id: c.work.thread.agent_id,
+        thread_id: c.work.thread.id,
+        project_id: world.project.id,
+        cwd: "/tmp/#{n}",
+        status: :ended,
+        started_at: DateTime.add(DateTime.utc_now(), n - 60)
+      })
+    end
+
+    read = fn domains ->
+      allow!(domains)
+      call(:get, "/peer/v1/operator/threads/#{c.work.thread.id}").resp_body
+    end
+
+    assert hidden?(read.(["work"]))
+    assert read.(["work", "personal"]) =~ "Moved to Quillfeather"
+  end
+
+  test "an agent there hears no login of the other domain from a worker's status", c do
+    key = 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+    FleetStub.write_key!("annex", key, :agent_work)
+    Process.put(:link_key, key)
+    on_personal_login!(c.work)
+    change!(c.work.worker, harness: :claude, profile: "hobbyhorse", error: "No hobbyhorse here.")
+
+    read = fn domains ->
+      allow!(domains)
+      call(:get, "/peer/v1/agent/workers/status") |> json_response(200)
+    end
+
+    assert %{"workers" => [%{"ticket" => "oakfield-7"} = worker]} = read.(["work"])
+    assert hidden?(Jason.encode!(worker))
+    assert %{"workers" => [%{"profile" => "hobbyhorse"}]} = read.(["work", "personal"])
+  end
+
+  test "the last error of a worker on a login of the other domain stays here", c do
+    logins!()
+
+    session!(c.work.agent, %{
+      kind: :worker,
+      ticket_ref: c.work.worker.ticket_ref,
+      profile: "hobbyhorse",
+      status: :ended,
+      end_reason: :crashed,
+      ended_at: DateTime.utc_now(),
+      stderr_tail: "hobbyhorse is locked"
+    })
+    |> then(&change!(c.work.worker, session_id: &1.id))
+
+    read = fn domains ->
+      allow!(domains)
+      %{"workers" => workers} = call(:get, "/peer/v1/snapshot") |> json_response(200)
+      Enum.find(workers, &(&1["ref"] == "oakfield-7"))
+    end
+
+    assert %{"crashed" => true} = worker = read.(["work"])
+    assert hidden?(Jason.encode!(worker))
+    assert %{"last_error" => "hobbyhorse is locked"} = read.(["work", "personal"])
+  end
+
+  test "an approval between the two domains stays here", c do
+    change!(c.work.hold,
+      payload: %{
+        "sender_domain" => "work",
+        "target_domain" => "personal",
+        "target" => "Quillfeather PM"
+      }
+    )
+
+    read = fn domains ->
+      allow!(domains)
+      call(:get, "/peer/v1/snapshot").resp_body
+    end
+
+    refute read.(["work"]) =~ c.work.hold.ref
+    assert read.(["work", "personal"]) =~ c.work.hold.ref
+
+    allow!(["work"])
+    {parts, params} = named(:approval, c.work)
+    [{verb, path, _plug, _action}] = for {_, _, _, :approve} = route <- routes(), do: route
+    assert call(verb, fill(path, parts), params).status == 410
   end
 
   test "a file of links that cannot be read opens nothing" do

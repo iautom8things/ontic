@@ -58,11 +58,13 @@ defmodule OnticWeb.Peer.AgentController do
   """
   use OnticWeb, :controller
 
+  alias Ontic.{Domains, Harness}
   alias Ontic.Fleet.Outbox
   alias Ontic.ThreadGroups.Open
   alias Ontic.Tools.Conversations
   alias Ontic.Workers
   alias Ontic.Workers.Admission
+  alias OnticWeb.Peer.Scope
 
   @run ~w(harness model profile account target board from)
   @brief ~w(repo project title name)
@@ -101,7 +103,12 @@ defmodule OnticWeb.Peer.AgentController do
 
     case id && Workers.start_status(id, DateTime.utc_now(), opts) do
       {start, worker, run} ->
-        json(conn, %{start_id: id, start: start, start_ids: run, workers: [busy(worker)]})
+        json(conn, %{
+          start_id: id,
+          start: start,
+          start_ids: run,
+          workers: [worker |> busy() |> shown(conn)]
+        })
 
       :hidden ->
         conn
@@ -120,7 +127,7 @@ defmodule OnticWeb.Peer.AgentController do
         work_only: domain(conn) == :work
       )
 
-    json(conn, %{workers: Enum.map(workers, &busy/1)})
+    json(conn, %{workers: Enum.map(workers, &(&1 |> busy() |> shown(conn)))})
   end
 
   defp start_id(params) do
@@ -135,6 +142,16 @@ defmodule OnticWeb.Peer.AgentController do
     do: if(Workers.still_working?(ref), do: %{worker | state: "running"}, else: worker)
 
   defp busy(worker), do: worker
+
+  # A worker of this domain can run on a login of the other one, which a link with one domain
+  # does not hear, nor an error that may name it.
+  defp shown(%{profile: profile, harness: label} = worker, conn) do
+    if Domains.shown?(Scope.one(conn), {Harness.labelled(label), profile}),
+      do: worker,
+      else: worker |> Map.delete(:profile) |> Map.replace(:error, "It did not start there.")
+  end
+
+  defp shown(worker, _conn), do: worker
 
   def read(conn, params) do
     with {:ok, ref} <- visible(conn, params) do

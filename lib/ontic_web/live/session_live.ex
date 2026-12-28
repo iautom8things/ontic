@@ -1087,7 +1087,7 @@ defmodule OnticWeb.SessionLive do
     do: %{name: name, instance: instance, mark: :remote}
 
   defp prompt_actor(%{by: :peer, name: name, session_id: id}),
-    do: %{name: name, mark: sender_mark(id)}
+    do: %{name: name, session_id: id, mark: sender_mark(id)}
 
   defp prompt_actor(%{by: :system}), do: %{name: "Ontic", mark: :system}
   defp prompt_actor(_sender), do: nil

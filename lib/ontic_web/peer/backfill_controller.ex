@@ -35,6 +35,8 @@ defmodule OnticWeb.Peer.BackfillController do
   use OnticWeb, :controller
 
   alias Ontic.Backfill.{SessionDiscovery, Tail}
+  alias Ontic.Domains
+  alias OnticWeb.Peer.Scope
 
   @fetch_keys ~w(repo_key profile session_id domain harness offset prefix_sha256)
   @harness_error "Send harnesses from claude, codex, antigravity and grok."
@@ -47,12 +49,19 @@ defmodule OnticWeb.Peer.BackfillController do
              harnesses: harnesses
            ) do
         {:ok, result} ->
-          json(conn, SessionDiscovery.to_json(result))
+          json(conn, result |> shown(Scope.one(conn)) |> SessionDiscovery.to_json())
 
         {:error, :busy} ->
           refuse(conn, 429, "Another scan is running on this machine. Try again in a moment.")
       end
     end
+  end
+
+  # A work scan also lists what a personal login did in the repository, which names that login.
+  defp shown(result, only) do
+    Map.update!(result, :sessions, fn sessions ->
+      Enum.filter(sessions, &Domains.shown?(only, {&1.harness, &1.profile}))
+    end)
   end
 
   def fetch(conn, params) do
@@ -177,13 +186,16 @@ defmodule OnticWeb.Peer.BackfillController do
   end
 
   defp locate(conn, params, domain, harness) do
-    case SessionDiscovery.locate(%{repo_key: params["repo_key"], domain: domain}, %{
-           harness: harness,
-           profile: params["profile"],
-           session_id: params["session_id"]
-         }) do
-      {:ok, found} -> {:ok, found}
-      {:error, :not_found} -> refuse(conn, 404, "No session of that repo has that id here.")
+    with {:ok, found} <-
+           SessionDiscovery.locate(%{repo_key: params["repo_key"], domain: domain}, %{
+             harness: harness,
+             profile: params["profile"],
+             session_id: params["session_id"]
+           }),
+         true <- Domains.shown?(Scope.one(conn), {harness, params["profile"]}) do
+      {:ok, found}
+    else
+      _not_found -> refuse(conn, 404, "No session of that repo has that id here.")
     end
   end
 

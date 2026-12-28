@@ -7,7 +7,7 @@ defmodule OnticWeb.ThreadLive.TurnEnd do
   """
   import OnticWeb.Components.Marks, only: [harness_text: 1]
 
-  alias Ontic.{Harness, HostCatalog, Stamp}
+  alias Ontic.{Domains, Harness, HostCatalog, Stamp}
   alias Ontic.Sessions.Session
   alias OnticWeb.ThreadLive.Thread
 
@@ -15,10 +15,11 @@ defmodule OnticWeb.ThreadLive.TurnEnd do
 
   @doc """
   The object for `session`, which ended early on `thread`. `where` names the machine for a
-  reader on another one.
+  reader on another one, and `only` the one domain its link serves: a login of the other
+  domain goes unnamed there.
   """
-  @spec entry(Thread.t() | nil, Session.t(), map() | nil, String.t()) :: map()
-  def entry(thread, session, failure, where \\ @here) do
+  @spec entry(Thread.t() | nil, Session.t(), map() | nil, String.t(), atom()) :: map()
+  def entry(thread, session, failure, where \\ @here, only \\ nil) do
     harness = harness_text(session.harness)
     reason = session.end_reason
     at = Stamp.at(session.ended_at)
@@ -33,7 +34,7 @@ defmodule OnticWeb.ThreadLive.TurnEnd do
     next =
       cond do
         Thread.resumable?(session) ->
-          "Your next message resumes it on #{harness}, #{session.profile}."
+          "Your next message resumes it on #{on(session, only)}."
 
         thread && thread.kind == :helper ->
           next_words(thread, session, nil)
@@ -49,7 +50,7 @@ defmodule OnticWeb.ThreadLive.TurnEnd do
       reason: reason,
       at: session.ended_at,
       title: title(why, harness, at, where),
-      detail: detail(why, session, failure, where),
+      detail: detail(why, unnamed(session, only), failure, where),
       next: next,
       retryable?:
         reason in [:crashed, :quota, :login_expired, :host_restarted] and thread != nil and
@@ -65,14 +66,30 @@ defmodule OnticWeb.ThreadLive.TurnEnd do
   def settled(entry, session),
     do: %{entry | next: started(session), retryable?: false, retry: nil, pick: nil}
 
-  @doc "What `json/1` said, once `session` took the turn over."
-  @spec settled_json(map(), Session.t()) :: map()
-  def settled_json(json, session),
-    do: Map.merge(json, %{"next" => started(session), "retryable" => false})
+  @doc "What `json/1` said, once `session` took the turn over. `only` as in `entry/5`."
+  @spec settled_json(map(), Session.t(), atom()) :: map()
+  def settled_json(json, session, only \\ nil),
+    do: Map.merge(json, %{"next" => started(session, only), "retryable" => false})
 
-  defp started(session) do
-    where = Thread.pair_label(session.harness, session.profile)
+  defp started(session, only \\ nil) do
+    where =
+      if unnamed(session, only).profile,
+        do: Thread.pair_label(session.harness, session.profile),
+        else: harness_text(session.harness)
+
     "Started again on #{where} #{Stamp.at(DateTime.utc_now())}."
+  end
+
+  defp unnamed(session, only) do
+    if Domains.shown?(only, {session.harness, session.profile}),
+      do: session,
+      else: %{session | profile: nil}
+  end
+
+  defp on(session, only) do
+    [harness_text(session.harness), unnamed(session, only).profile]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(", ")
   end
 
   @doc "What another machine's page draws of the object, without what Diagnose sends."
@@ -141,7 +158,7 @@ defmodule OnticWeb.ThreadLive.TurnEnd do
 
   defp detail(:signed_out, session, _failure, where),
     do:
-      "The #{session.profile} profile has no login #{if where == @here, do: "here", else: "there"}. Sign in to #{harness_text(session.harness)} #{where}, or run the turn on another profile below."
+      "#{if session.profile, do: "The #{session.profile}", else: "Its"} profile has no login #{if where == @here, do: "here", else: "there"}. Sign in to #{harness_text(session.harness)} #{where}, or run the turn on another profile below."
 
   defp detail(:quota, %{reset_at: %DateTime{} = reset}, _failure, _where),
     do: "The quota resets #{Stamp.at(reset)}."
@@ -150,7 +167,7 @@ defmodule OnticWeb.ThreadLive.TurnEnd do
 
   defp detail(:crashed, session, %{detail: "Exit " <> code}, _where),
     do:
-      "#{harness_text(session.harness)} exited with code #{code} on the #{session.profile} profile."
+      "#{harness_text(session.harness)} exited with code #{code}#{session.profile && " on the #{session.profile} profile"}."
 
   defp detail(:login_expired, session, _failure, where),
     do:

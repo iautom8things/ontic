@@ -43,7 +43,7 @@ defmodule OnticWeb.SessionLive.Linked do
     |> Map.merge(%{
       "by" => turn.by,
       "prompt" => prompt_json(turn),
-      "from" => from_json(turn.from),
+      "from" => from_json(turn.from, focus),
       "command" => turn.command?,
       "replied" => turn.replied?,
       "reply_at" => turn.reply_at,
@@ -66,12 +66,24 @@ defmodule OnticWeb.SessionLive.Linked do
     json
   end
 
-  defp from_json(nil), do: nil
+  defp from_json(nil, _focus), do: nil
 
-  defp from_json(from) do
-    %{
+  # Ontic and the thread a helper answers have neither, and belong to this session.
+  defp from_json(from, focus) do
+    sender = %{
       "name" => from.name,
-      "mark" => mark_json(from.mark),
+      "session_id" => from[:session_id],
+      "instance" => from[:instance]
+    }
+
+    shown =
+      if sender["session_id"] || sender["instance"],
+        do: RemoteThread.sender_for(sender, focus),
+        else: sender
+
+    %{
+      "name" => shown["name"],
+      "mark" => if(shown == sender, do: mark_json(from.mark)),
       "instance" => from[:instance],
       "helper" => slug(from[:helper_path])
     }

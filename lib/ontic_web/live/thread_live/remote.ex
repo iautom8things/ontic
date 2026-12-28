@@ -83,7 +83,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
   import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1]
 
-  alias Ontic.{Attention, Runtime, Stamp}
+  alias Ontic.{Attention, Domains, Runtime, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
@@ -119,6 +119,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     Thread
   }
 
+  alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.TurnEnd
   alias OnticWeb.ThreadLive.ContextMenu
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -166,7 +167,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   @doc """
   A page of the local thread `thread` as another machine reads it: at
   most `:limit` entries (50 unless given, never over 200) before the
-  `:before` cursor, newest last. Answers the JSON map (`thread`,
+  `:before` cursor, newest last. `:only` is the one domain the asking link serves: nothing
+  of the other domain is named to it. Answers the JSON map (`thread`,
   `entries`, `cursor`, the opaque cursor of the page before it or nil,
   `status` and `mode`), the `Entries` state its live events go on from,
   and the live session's id.
@@ -176,7 +178,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     limit = opts |> Keyword.get(:limit, @limit) |> max(1) |> min(@limit_max)
     {window, upto} = decode_cursor(opts[:before])
     id = Runtime.lookup(thread.key)
-    read = read(thread, id, window)
+    only = opts[:only]
+    read = read(thread, id, window, only)
 
     entries = Enum.flat_map(read.entries, &entry_json/1)
     upto = min(upto || length(entries), length(entries))
@@ -190,25 +193,25 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     json = %{
-      "thread" => thread_json(thread, read.session),
+      "thread" => thread_json(thread, read.session, only),
       "entries" => Enum.slice(entries, from, upto - from),
       "cursor" => cursor,
       "session_id" => id || (read.session && read.session.id),
       "status" => read.status && to_string(read.status),
       "mode" => read.mode && to_string(read.mode),
       "live" => if(window == nil and id != nil, do: live(read.state)),
-      "ended" => if(window == nil and id == nil, do: ended_json(thread))
+      "ended" => if(window == nil and id == nil, do: ended_json(thread, only))
     }
 
     {json, read.state, id}
   end
 
   @doc "The object of the turn that ended `thread` early, or nil while nothing did."
-  @spec ended_json(Thread.t()) :: map() | nil
-  def ended_json(thread) do
+  @spec ended_json(Thread.t(), atom()) :: map() | nil
+  def ended_json(thread, only \\ nil) do
     if session = Act.ended_early(thread) do
       where = "on " <> Ontic.Instances.name()
-      thread |> TurnEnd.entry(session, nil, where) |> TurnEnd.json()
+      thread |> TurnEnd.entry(session, nil, where, only) |> TurnEnd.json()
     end
   end
 
@@ -226,7 +229,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   # What the thread holds: the stored window at `window` (nil for the
   # newest) and, for the newest, the live session's ring and queued
   # messages, as ThreadLive's own history read builds them.
-  defp read(thread, id, window) do
+  defp read(thread, id, window, only \\ nil) do
     session = session(thread, id)
 
     info =
@@ -257,7 +260,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       Entries.reattach(history, ring, running && running - before, holds, before, work)
 
     top? = page.cursor == nil
-    moves = for %{came: _} = move <- Ontic.Threads.dividers(session, chain, top?), do: move
+
+    # The thread may have been in a project of the other domain before.
+    moves =
+      for %{came: _, domain: domain} = move <- Ontic.Threads.dividers(session, chain, top?),
+          only == nil or domain in [nil, only],
+          do: move
+
     entries = Entries.place_switches(entries, moves, top?)
 
     working = live? and info.status in [:running, :waiting]
@@ -279,7 +288,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     %{
-      entries: entries ++ queued ++ if(window == nil, do: Kept.entries(thread.slug), else: []),
+      entries: entries ++ queued ++ if(window == nil, do: kept(thread, only), else: []),
       session: session,
       cursor: page.cursor,
       state: if(live?, do: %{state | seq: max(state.seq, info.seq)}, else: state),
@@ -288,16 +297,25 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
   end
 
+  defp kept(thread, only) do
+    for entry <- Kept.entries(thread.slug),
+        do: if(entry[:kept], do: %{entry | kept: told(entry.kept, thread, only)}, else: entry)
+  end
+
   @doc "The session the thread's page shows: the live one, `id`, or its newest."
   @spec session(Thread.t(), String.t() | nil) :: Ontic.Sessions.Session.t() | nil
   def session(_thread, id) when is_binary(id), do: Thread.session(id)
   def session(%Thread{kind: :helper} = thread, nil), do: Thread.session(thread.slug)
   def session(thread, nil), do: Thread.history_session(thread)
 
-  @doc "What the other machine draws in the thread's header, with `session`'s folder."
-  @spec thread_json(Thread.t(), Ontic.Sessions.Session.t() | nil) :: map()
-  def thread_json(%Thread{} = thread, session) do
+  @doc """
+  What the other machine draws in the thread's header, with `session`'s folder. A link that
+  serves `only` one domain hears no login of the other, not even the one the thread runs on.
+  """
+  @spec thread_json(Thread.t(), Ontic.Sessions.Session.t() | nil, atom()) :: map()
+  def thread_json(%Thread{} = thread, session, only \\ nil) do
     runs = thread.runs || %{}
+    named? = own_login?(thread, only)
     permission = permission(thread)
 
     %{
@@ -309,8 +327,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "mark" => mark_json(thread.mark),
       "harness" => runs[:harness] && to_string(runs[:harness]),
       "model" => runs[:model],
-      "profile" => runs[:profile],
-      "domain" => runs[:domain] && to_string(runs[:domain]),
+      "profile" => if(named?, do: runs[:profile]),
+      "domain" => if(named? and runs[:domain] != nil, do: to_string(runs[:domain])),
       "permission" => permission,
       "cwd" => Thread.cwd(thread, session),
       # What this machine takes and answers, for one that asks (req.remote_activity).
@@ -319,8 +337,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
       "watch" => watch_json(ThreadGuard.watch_target(thread)),
       "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
-      "switch" => switch_json(thread),
-      "switching" => switching(thread, session),
+      "switch" => switch_json(thread, only),
+      "switching" => if(named?, do: switching(thread, session)),
       "new" => session == nil and match?(%Thread{record: %{title: nil}}, thread),
       "may_lead" => OnticWeb.ThreadComponents.may_lead?(thread),
       "project" =>
@@ -346,13 +364,29 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp watch_json({kind, ref}), do: "#{kind}:#{ref}"
   defp watch_json(nil), do: nil
 
+  @doc "Whether a link that serves `only` one domain may hear which login `thread` runs on."
+  @spec own_login?(Thread.t(), atom()) :: boolean()
+  def own_login?(%Thread{runs: %{harness: harness, profile: profile}}, only),
+    do: profile == nil or Domains.shown?(only, {harness, profile})
+
+  def own_login?(_thread, _only), do: true
+
+  @doc "`words` for such a link: a refusal that names the thread's hidden login says less."
+  @spec told(String.t(), Thread.t(), atom()) :: String.t()
+  def told(words, thread, only) do
+    if own_login?(thread, only) or not String.contains?(words, thread.runs.profile),
+      do: words,
+      else: "Its login on #{Ontic.Instances.name()} did not start it. Look there."
+  end
+
   # What the page's quick switches offer, for a thread whose harness can change.
-  defp switch_json(%Thread{kind: :chat, version: %{}} = thread) do
+  defp switch_json(%Thread{kind: :chat, version: %{}} = thread, only) do
     {pairs, _domains} = Thread.picker(thread)
+    pairs = Enum.filter(pairs, &Domains.shown?(only, {&1.harness, &1.profile}))
     ThreadComponents.switch_json(thread, pairs, Ontic.Instances.enabled_harnesses())
   end
 
-  defp switch_json(_thread), do: nil
+  defp switch_json(_thread, _only), do: nil
 
   # What the running turn makes way for.
   defp switching(%Thread{kind: :chat, version: %{}} = thread, %{id: id, status: status} = session)
@@ -455,7 +489,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   `entries` as JSON, each agent message with the facts it cites as their
   chips read on this machine. `focus` is what the asking machine's key
   serves (`:none` for nothing): a fact outside it is left out, and reads as
-  an unknown one there. `known` holds the facts read so far, so a message
+  an unknown one there. So is the name of an agent of the other domain that wrote into the
+  thread. `known` holds the facts read so far, so a message
   that grows word by word reads each once, and again when it is done.
   """
   @spec with_facts([map()], DomainFocus.focus() | :none, map()) :: {[map()], map()}
@@ -478,11 +513,37 @@ defmodule OnticWeb.ThreadLive.Remote do
     entries =
       for entry <- entries do
         facts = for ref <- cited.(entry), fact = known[ref], into: %{}, do: {ref, fact}
+        entry = sender(entry, focus)
         if facts == %{}, do: entry, else: Map.put(entry, "facts", facts)
       end
 
     {entries, known}
   end
+
+  defp sender(%{"sender" => %{"by" => "peer"} = sender} = entry, focus),
+    do: %{entry | "sender" => sender_for(sender, focus)}
+
+  defp sender(entry, _focus), do: entry
+
+  @doc """
+  The agent `sender` as a link that serves `focus` may hear of it. Its session here tells its
+  domain, and for one on another machine the link to that machine, when it serves one.
+  """
+  @spec sender_for(map(), DomainFocus.focus() | :none) :: map()
+  def sender_for(sender, focus) when focus in [:work, :personal] do
+    domain =
+      case sender do
+        %{"instance" => "" <> _ = machine} -> Ontic.Instances.only_domain(machine)
+        %{"session_id" => "" <> _ = id} -> id |> Thread.session() |> Scope.session_domain()
+        _unknown -> nil
+      end
+
+    if domain == focus,
+      do: sender,
+      else: Map.merge(sender, %{"name" => "Another agent", "session_id" => nil})
+  end
+
+  def sender_for(sender, _focus), do: sender
 
   defp fact_json(nil), do: nil
 
