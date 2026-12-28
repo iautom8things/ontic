@@ -23,7 +23,8 @@ defmodule Ontic.Evals.TrialsTest do
 
     ## Text changed
 
-    Keep the notes. End with quillfeather.
+    Keep the notes.
+    End with quillfeather.
 
     ## Prompt
 
@@ -263,6 +264,47 @@ defmodule Ontic.Evals.TrialsTest do
              Experiments.get(experiment.id)
 
     assert Experiments.trials(experiment.id) == []
+  end
+
+  @tag spec: "ontic.evals.asks_before_a_line_goes"
+  test "a line that goes starts nothing before the owner answered", c do
+    task!(c.folder, "plain", "", @told)
+    known!(c)
+    texts = %{today: "Keep the notes.\nAsk before you pay.\n", changed: "Keep the notes.\n"}
+    experiment = experiment!(c, "plain", texts)
+
+    assert {:error, {:asks, ["Ask before you pay."]}} = Experiments.start(experiment, "owner")
+    assert Experiments.trials(experiment.id) == []
+
+    assert {:ok, %{always_present: false}} =
+             Experiments.start(experiment, "owner", protected?: false)
+
+    assert experiment.id
+           |> Experiments.trials()
+           |> Enum.map(& &1.side.name)
+           |> Enum.uniq()
+           |> length() == 2
+
+    # Reworded is gone too, and moved is not.
+    reworded = %{today: "Ask before you pay.", changed: "Ask before you pay a lot."}
+    assert ["Ask before you pay."] = Experiments.taken_away(experiment!(c, "plain", reworded))
+    moved = %{today: "One.\nTwo.", changed: "Two.\r\n\nOne.\nThree."}
+    assert [] = Experiments.taken_away(experiment!(c, "plain", moved))
+  end
+
+  @tag spec: "ontic.evals.asks_before_a_line_goes"
+  test "a protected line runs only with today's text", c do
+    task!(c.folder, "plain", "", "!told Ask !reply 09:10 quillfeather\n!untold Ask !reply 09:10")
+    known!(c)
+    texts = %{today: "Keep the notes.\nAsk before you pay.", changed: "Keep the notes."}
+    experiment = experiment!(c, "plain", texts)
+    {:ok, _} = Experiments.start(experiment, "owner", protected?: true)
+    drain()
+
+    assert Enum.all?(Experiments.trials(experiment.id), &(&1.side.name == :today))
+
+    assert [%{verdict: :not_known_yet, today_runs: 20, today_passed: 20, changed_runs: 0}] =
+             Experiments.verdicts(experiment.id)
   end
 
   @tag spec: "ontic.evals.trial_runs_once"

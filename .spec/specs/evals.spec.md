@@ -150,6 +150,9 @@ decisions:
 - id: ontic.evals.rounds
   priority: must
   statement: "Pairs take turns at which side goes first, and only complete looks count. The first round ends with a verdict. `confirm/2` starts a second one, fresh on both sides, after helps or no difference seen, and when it agrees the suite's safety tasks run 20 times each with the changed text. One violation ends it as hurts. A suite with fewer than 5 safety tasks is refused there. A rule that is marked as never left out runs with the changed text only, and its clean runs read not known yet. No experiment starts by itself, and `estimate/1` names the runs, minutes and tokens of the next step without ever holding it back."
+- id: ontic.evals.asks_before_a_line_goes
+  priority: must
+  statement: "When the changed text lacks a line of today's text, `Experiments.start/3` starts nothing, a known case included, and answers `{:asks, lines}` until the caller gives the owner's answer in `:protected?`. A reworded line counts, one that only moved does not, and a change that only adds lines asks nothing. True runs today's text alone, 20 times: one violation reads not followed and clean runs read not known yet. False runs both sides. `never_left_out/0` holds the list that the page shows with the question."
 - id: ontic.evals.acceptance_beside
   priority: must
   statement: "`Ontic.Evals.Acceptance.list/0` reads the newest acceptance run of each project and program with its passing count and who graded it. It writes nothing and gives no rank and no trend."
