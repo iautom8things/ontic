@@ -148,10 +148,13 @@ defmodule OnticWeb.RailTriage do
     |> start_async({:triage, row}, fun)
   end
 
-  @doc "What `dismiss_all` sends of a stuck row."
+  @doc "What an event for many rows sends of one."
   @spec ask(map()) :: map()
   def ask(row),
-    do: %{slug: if(row[:instance], do: row.ref, else: row.slug), instance: row[:instance]}
+    do: %{
+      slug: if(row[:instance], do: row[:there] || row.ref, else: row.slug),
+      instance: row[:instance]
+    }
 
   @doc """
   Dismisses every stuck row a `dismiss_all` event names. This machine's go at once
@@ -175,6 +178,100 @@ defmodule OnticWeb.RailTriage do
   end
 
   def dismiss_all(_params, socket), do: socket
+
+  @doc """
+  Settles or snoozes the rows a `select_tuck` event names (ontic.web.shell.req.row_select).
+  This machine's go at once with a toast. Another machine's go over the link, and once it
+  answered, the toast counts them too and its one Undo is for all of them. A second one says
+  what stayed and why.
+  """
+  @spec tuck_all(map(), Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def tuck_all(%{"rows" => rows, "do" => act} = params, socket)
+      when is_list(rows) and act in ~w(settle snooze) do
+    rows =
+      for %{"slug" => slug, "name" => name} = row when is_binary(slug) and is_binary(name) <- rows,
+          do: row
+
+    {here, there} = Enum.split_with(rows, &(&1["instance"] == nil))
+
+    if rows == [] or tucking?(socket) do
+      socket
+    else
+      done = for row <- here, do: {row, tuck_here(row["slug"], act, params["pick"])}
+
+      say(tucked(done, act))
+
+      if there == [] do
+        socket
+      else
+        slow(socket, {nil, :tucked}, fn ->
+          tucked(done ++ tuck_there(there, act, params), act)
+        end)
+      end
+    end
+  end
+
+  def tuck_all(_params, socket), do: socket
+
+  @doc "Whether a batch still waits for another machine."
+  @spec tucking?(Phoenix.LiveView.Socket.t()) :: boolean()
+  def tucking?(socket), do: {nil, :tucked} in pending(socket)
+
+  defp tuck_here(slug, act, pick) do
+    case {act, record(slug)} do
+      {_act, nil} -> {:error, "That thread is gone."}
+      {"settle", record} -> settle(record)
+      {"snooze", record} -> snooze(record, pick)
+    end
+  end
+
+  defp tuck_there(rows, act, params) do
+    case LinkedRows.body(act, params, %{}) do
+      {:ok, body} ->
+        rows
+        |> Task.async_stream(
+          &{&1, LinkedRows.run(&1["instance"], &1["slug"], act, body)},
+          timeout: :infinity
+        )
+        |> Enum.map(fn {:ok, answer} -> answer end)
+
+      {:error, _words} = error ->
+        Enum.map(rows, &{&1, error})
+    end
+  end
+
+  # What one row did reads as it does alone, which names it.
+  defp tucked([], _act), do: []
+  defp tucked([{_row, toast}], _act), do: [toast]
+
+  defp tucked(answers, act) do
+    done = for {_row, {:info, message}} <- answers, do: message
+    failed = for {row, {:error, words}} <- answers, do: {row, words}
+    word = if act == "settle", do: "settled", else: "snoozed"
+
+    info =
+      case done do
+        [] ->
+          []
+
+        [message] ->
+          [{:info, message}]
+
+        _many ->
+          text = "#{String.capitalize(word)} #{length(done)} threads."
+          [{:info, Shell.undo_all_flash(text, done)}]
+      end
+
+    info ++ stayed(failed, word)
+  end
+
+  defp stayed([], _word), do: []
+
+  defp stayed(failed, word) do
+    names = Enum.map(failed, fn {row, _words} -> "“#{row["name"]}”" end)
+    why = failed |> Enum.map(&elem(&1, 1)) |> Enum.uniq() |> Enum.join(" ")
+    [{:error, "Not #{word}: #{Enum.join(names, ", ")}. #{why}"}]
+  end
 
   @doc """
   Reads the replies a `mark_replies` event names (ontic.web.shell.req.mark_replies). This
@@ -300,7 +397,7 @@ defmodule OnticWeb.RailTriage do
   @doc "Puts up what `row`'s slow action answered and lets the row act again."
   @spec finished(
           Phoenix.LiveView.Socket.t(),
-          {String.t() | nil, String.t() | :replies},
+          {String.t() | nil, String.t() | :replies | :tucked},
           {:ok, toast() | [toast()]} | {:exit, term()}
         ) :: Phoenix.LiveView.Socket.t()
   def finished(socket, row, result) do

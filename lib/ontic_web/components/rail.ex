@@ -126,6 +126,7 @@ defmodule OnticWeb.Rail do
     QuickAct,
     RailMenu,
     RailTree,
+    RailSelect,
     RailTriage,
     ShellCache,
     ShellComponents
@@ -328,6 +329,7 @@ defmodule OnticWeb.Rail do
        )
      )
      |> assign_new(:rename, fn -> nil end)
+     |> assign_new(:selecting, fn -> nil end)
      |> assign_new(:settings_open, fn -> false end)
      |> assign_new(:more?, fn -> false end)
      |> assign_new(:waiting_by, &Shell.waiting_by/0)
@@ -473,6 +475,9 @@ defmodule OnticWeb.Rail do
 
   def handle_event("ctx_" <> _ = event, params, socket),
     do: {:noreply, RailMenu.handle(event, params, socket)}
+
+  def handle_event("select_" <> _ = event, params, socket),
+    do: {:noreply, RailSelect.event(event, params, socket)}
 
   def handle_event(event, params, socket), do: {:noreply, group_event(event, params, socket)}
 
@@ -1132,14 +1137,22 @@ defmodule OnticWeb.Rail do
             class="shrink-0"
           />
         </div>
-        <.live_component
-          module={DomainFocus}
-          id="domain-switch"
-          focus={@focus}
-          waiting={@waiting_by}
-          spaces_at={@spaces_at}
-          class="mt-2 px-0.5 [&:has(#domain-switch_button:nth-child(6))_#domain-switch-caption]:basis-full"
-        />
+        <div class="mt-2 flex items-start gap-1">
+          <.live_component
+            module={DomainFocus}
+            id="domain-switch"
+            focus={@focus}
+            waiting={@waiting_by}
+            spaces_at={@spaces_at}
+            class="min-w-0 flex-1 px-0.5 [&:has(#domain-switch_button:nth-child(6))_#domain-switch-caption]:basis-full"
+          />
+          <RailSelect.toggle
+            id="rail-select"
+            selecting={@selecting}
+            target={@myself}
+            class="shrink-0"
+          />
+        </div>
         <MachineStrip.strip
           id="rail-machines"
           machines={@machines}
@@ -1159,7 +1172,8 @@ defmodule OnticWeb.Rail do
         <nav
           id="rail-scroll"
           phx-hook=".Drafts"
-          class="min-h-0 flex-1 overflow-auto px-2.5 pt-2 pb-6 mask-t-from-transparent mask-t-to-6 mask-t-to-shelf mask-b-from-transparent mask-b-to-2 mask-b-to-shelf"
+          data-selecting={@selecting && "true"}
+          class="min-h-0 flex-1 overflow-auto px-2.5 pt-2 pb-6 data-selecting:pb-28 mask-t-from-transparent mask-t-to-6 mask-t-to-shelf mask-b-from-transparent mask-b-to-2 mask-b-to-shelf"
           aria-label="Threads and places"
         >
           <div class="o-triage-row">
@@ -1187,6 +1201,7 @@ defmodule OnticWeb.Rail do
               rename={@rename}
               here={@here}
               unfolded={@unfolded}
+              selecting={@selecting}
             />
           </section>
 
@@ -1200,6 +1215,7 @@ defmodule OnticWeb.Rail do
                 rename={@rename}
                 here={@here}
                 unfolded={@unfolded}
+                selecting={@selecting}
               />
             </section>
             <.show_more id="rail-more" more={@list.more} all?={@more?} target={@myself} />
@@ -1226,6 +1242,7 @@ defmodule OnticWeb.Rail do
             rename={@rename}
             size={32}
             unfolded={@unfolded}
+            selecting={@selecting}
           />
 
           <section
@@ -1242,6 +1259,7 @@ defmodule OnticWeb.Rail do
               rename={@rename}
               here={@here}
               unfolded={@unfolded}
+              selecting={@selecting}
             />
           </section>
 
@@ -1290,6 +1308,14 @@ defmodule OnticWeb.Rail do
         </nav>
       </.row_menus>
 
+      <RailSelect.bar
+        :if={@selecting}
+        id="rail-select-bar"
+        rows={RailSelect.chosen(@list, @selecting)}
+        note={@selecting.note}
+        target={@myself}
+        class="absolute inset-x-0 bottom-0"
+      />
       <RailMenu.menu ctx={@ctx_menu} sheet={@ctx_sheet} target={@myself} />
       <MachineStrip.sheets id="rail-machines" machines={@machines} />
       <.width_handle />
@@ -1495,6 +1521,7 @@ defmodule OnticWeb.Rail do
   attr :rename, :map, default: nil
   attr :size, :integer, default: 40
   attr :unfolded, :any, default: nil
+  attr :selecting, :any, default: nil
 
   @doc """
   What is not in the list now, on two folded lines
@@ -1544,6 +1571,7 @@ defmodule OnticWeb.Rail do
             open={@open}
             target={@target}
             size={@size}
+            selecting={@selecting}
           />
           <.linked_away
             :for={machine <- @linked}
@@ -1555,6 +1583,7 @@ defmodule OnticWeb.Rail do
             open={@open}
             target={@target}
             size={@size}
+            selecting={@selecting}
           />
         </div>
       </section>
@@ -1577,6 +1606,7 @@ defmodule OnticWeb.Rail do
               rename={@rename}
               size={@size}
               unfolded={@unfolded}
+              selecting={@selecting}
             />
           <% end %>
           <.thread_block
@@ -1586,6 +1616,7 @@ defmodule OnticWeb.Rail do
             open={@open}
             target={@target}
             size={@size}
+            selecting={@selecting}
           />
           <.linked_away
             :for={machine <- @linked}
@@ -1597,6 +1628,7 @@ defmodule OnticWeb.Rail do
             open={@open}
             target={@target}
             size={@size}
+            selecting={@selecting}
           />
         </div>
       </section>
@@ -1611,6 +1643,7 @@ defmodule OnticWeb.Rail do
   attr :open, :string, default: nil
   attr :target, :any, default: nil
   attr :size, :integer, default: 40
+  attr :selecting, :any, default: nil
 
   # One linked machine's rows on a line, and a word when some are missing.
   defp linked_away(assigns) do
@@ -1652,6 +1685,7 @@ defmodule OnticWeb.Rail do
         open={@open}
         target={@target}
         size={@size}
+        selecting={@selecting}
       />
       <p :if={@words} id={@id <> "-words"} class="px-2.5 py-1.5 text-meta text-graphite">{@words}</p>
       <.button
@@ -1963,6 +1997,7 @@ defmodule OnticWeb.Rail do
   attr :here, :string, default: nil
 
   attr :unfolded, :any, required: true
+  attr :selecting, :any, default: nil
 
   # One section's entries, each a thread group or a thread's rows.
   defp section_rows(assigns) do
@@ -1977,6 +2012,7 @@ defmodule OnticWeb.Rail do
         here={@here}
         size={32}
         unfolded={@unfolded}
+        selecting={@selecting}
       />
     <% end %>
     """
@@ -1991,6 +2027,7 @@ defmodule OnticWeb.Rail do
   attr :size, :integer, default: 40
 
   attr :unfolded, :any, default: nil
+  attr :selecting, :any, default: nil
 
   @doc "One of `list/2`'s entries: a thread group, the ones one failure stopped, or a thread's rows."
   def entry(%{entry: {:failures, failures}} = assigns) do
@@ -2053,6 +2090,7 @@ defmodule OnticWeb.Rail do
           here={@here}
           size={@size}
           unfolded={@unfolded}
+          selecting={@selecting}
         />
       </div>
     </div>
@@ -2072,6 +2110,7 @@ defmodule OnticWeb.Rail do
       here={@here}
       size={@size}
       unfolded={@unfolded}
+      selecting={@selecting}
     />
     """
   end
@@ -2088,6 +2127,7 @@ defmodule OnticWeb.Rail do
       here={@here}
       size={@size}
       unfolded={@unfolded}
+      selecting={@selecting}
     />
     """
   end
@@ -2698,6 +2738,7 @@ defmodule OnticWeb.Rail do
   attr :here, :string, default: nil
   attr :size, :integer, default: 40, doc: "the row's mark size, 32 in the desk rail"
   attr :unfolded, :any, default: nil, doc: "the keys of the rows whose branch shows"
+  attr :selecting, :any, default: nil
 
   def thread_block(%{row: %{project_row?: true}} = assigns) do
     assigns = assign(assigns, :dom, "tree-" <> String.replace(assigns.row.slug, ":", "-"))
@@ -2727,6 +2768,7 @@ defmodule OnticWeb.Rail do
       open={@open}
       target={@target}
       unfolded={@unfolded}
+      selecting={@selecting}
     />
     """
   end
@@ -2745,13 +2787,14 @@ defmodule OnticWeb.Rail do
     <div class="o-triage-row">
       <.thread_row
         row={@row}
-        link={@link.(@row.path)}
+        link={row_link(@link, @row.path, @selecting)}
         active={@open == @row.slug}
         id={@dom}
         instance={@machine}
         offline={@row[:offline] || false}
         size={@size}
       />
+      <RailSelect.box :if={@selecting} row={@row} dom={@dom} selecting={@selecting} target={@target} />
       <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} />
       <QuickAct.row_count row={@row} dom={@dom} />
       <RailTriage.actions row={@row} dom={@dom} target={@target} />
@@ -2763,9 +2806,14 @@ defmodule OnticWeb.Rail do
       open={@open}
       target={@target}
       unfolded={@unfolded}
+      selecting={@selecting}
     />
     """
   end
+
+  # In Select mode the row's checkbox takes its place in the Tab order.
+  defp row_link(link, path, nil), do: link.(path)
+  defp row_link(link, path, _selecting), do: link.(path) ++ [tabindex: "-1"]
 
   @typedoc "A section's entry: a thread's rows, or a group with its rows."
   @type entry :: {:row, map()} | {:group, map()}
@@ -2846,6 +2894,7 @@ defmodule OnticWeb.Rail do
   attr :here, :string, default: nil
   attr :size, :integer, default: 40, doc: "its rows' mark size, 32 in the desk rail"
   attr :unfolded, :any, default: nil
+  attr :selecting, :any, default: nil
 
   def group_tree(assigns) do
     %{group: group, open: open} = assigns
@@ -2979,6 +3028,7 @@ defmodule OnticWeb.Rail do
             here={@here}
             size={@size}
             unfolded={@unfolded}
+            selecting={@selecting}
           />
         </div>
         <div :if={@folded != []} class="o-group-member before:h-5!">
@@ -2997,6 +3047,7 @@ defmodule OnticWeb.Rail do
               here={@here}
               size={@size}
               unfolded={@unfolded}
+              selecting={@selecting}
             />
           </.worker_fold>
         </div>
@@ -3424,6 +3475,7 @@ defmodule OnticWeb.Rail do
   attr :open, :string, default: nil
   attr :target, :any, default: nil
   attr :unfolded, :any, default: nil
+  attr :selecting, :any, default: nil
   attr :level, :integer, default: 1
 
   def branch(assigns) do
@@ -3467,6 +3519,7 @@ defmodule OnticWeb.Rail do
         open={@open}
         target={@target}
         unfolded={@unfolded}
+        selecting={@selecting}
         level={@level}
       />
       <%= for row <- @rows do %>
@@ -3476,6 +3529,7 @@ defmodule OnticWeb.Rail do
           open={@open}
           target={@target}
           unfolded={@unfolded}
+          selecting={@selecting}
           level={@level}
         />
       <% end %>
@@ -3508,6 +3562,7 @@ defmodule OnticWeb.Rail do
               open={@open}
               target={@target}
               unfolded={@unfolded}
+              selecting={@selecting}
               level={@level}
             />
           <% end %>
@@ -3525,6 +3580,7 @@ defmodule OnticWeb.Rail do
   attr :open, :string, default: nil
   attr :target, :any, default: nil
   attr :unfolded, :any, default: nil
+  attr :selecting, :any, default: nil
   attr :level, :integer, default: 1
 
   defp nested_row(assigns) do
@@ -3533,7 +3589,7 @@ defmodule OnticWeb.Rail do
     ~H"""
     <div class="o-triage-row">
       <.nav_row
-        {@link.(@row.path)}
+        {row_link(@link, @row.path, @selecting)}
         id={@dom}
         current={@open == @row.slug}
         data-thread-row
@@ -3561,6 +3617,7 @@ defmodule OnticWeb.Rail do
         <ShellComponents.active_slot row={@row} />
         <.harness_slot harness={@row[:harness]} runs={ShellComponents.harness_tip(@row)} />
       </.nav_row>
+      <RailSelect.box :if={@selecting} row={@row} dom={@dom} selecting={@selecting} target={@target} />
       <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} level={@level} />
       <QuickAct.row_count row={@row} dom={@dom} />
       <RailTriage.actions
@@ -3576,6 +3633,7 @@ defmodule OnticWeb.Rail do
       open={@open}
       target={@target}
       unfolded={@unfolded}
+      selecting={@selecting}
       level={@level + 1}
     />
     """

@@ -545,6 +545,24 @@ defmodule OnticWeb.Live.Shell do
     {:halt, socket |> put_flash(:info, message) |> push_patch(to: "/")}
   end
 
+  # Select mode put the open thread away among others: the page goes to Home too, and the
+  # one Undo brings them all back from there.
+  defp handle_info(
+         {:shell_flash, :info, %{undo: "shell_undo_all", undo_value: %{all: all}} = message},
+         %{view: ThreadLive, assigns: %{live_action: :show, thread: %{agent: %{id: _}} = thread}} =
+           socket
+       ) do
+    open =
+      case thread.record do
+        %{id: id} -> %{"id" => id}
+        nil -> %{"agent" => thread.agent.id}
+      end
+
+    if Enum.any?(Jason.decode!(all), &(&1["value"] == open)),
+      do: {:halt, socket |> put_flash(:info, message) |> push_patch(to: "/")},
+      else: {:halt, put_flash(socket, :info, message)}
+  end
+
   # Ontic's own model answered Suggest a name (ontic.house.req.suggest_name):
   # the new title with Undo, which puts back the one before and who wrote it.
   defp handle_info({:shell_linked_undone, params, answer}, socket) do
@@ -969,17 +987,7 @@ defmodule OnticWeb.Live.Shell do
   # (ontic.web.threads.req.settle_inbox_zero).
   defp handle_event(event, params, socket)
        when event in @undos and (is_map_key(params, "id") or is_map_key(params, "agent")) do
-    case params do
-      %{"agent" => id} ->
-        if agent = Agents.get(id), do: undo(event, agent)
-
-      %{"id" => id} ->
-        if thread = Ontic.Threads.get(id) do
-          {:ok, thread} = undo(event, thread)
-          moved(thread)
-        end
-    end
-
+    undo_here(event, params)
     socket = clear_flash(socket, :info)
 
     case params do
@@ -1000,6 +1008,35 @@ defmodule OnticWeb.Live.Shell do
         answer = Remote.thread_act(instance, params["slug"], act, body)
         send(page, {:shell_linked_undone, params, answer})
       end)
+
+    {:halt, clear_flash(socket, :info)}
+  end
+
+  # Undo of Select mode's Settle or Snooze (ontic.web.shell.req.row_select): each row's own
+  # undo, this machine's first.
+  defp handle_event("shell_undo_all", %{"all" => all}, socket) do
+    page = self()
+
+    with {:ok, all} when is_list(all) <- Jason.decode(all) do
+      for %{"undo" => undo, "value" => value} <- all, undo in @undos, do: undo_here(undo, value)
+
+      there =
+        for %{"undo" => "shell_linked_undo", "value" => %{"act" => act} = value} <- all,
+            act in @linked_undos,
+            do: value
+
+      {:ok, _task} =
+        Task.start(fn ->
+          there
+          |> Task.async_stream(
+            &{&1, Remote.thread_act(&1["instance"], &1["slug"], &1["act"], %{})},
+            timeout: :infinity
+          )
+          |> Enum.each(fn {:ok, {value, answer}} ->
+            send(page, {:shell_linked_undone, value, answer})
+          end)
+        end)
+    end
 
     {:halt, clear_flash(socket, :info)}
   end
@@ -1091,6 +1128,19 @@ defmodule OnticWeb.Live.Shell do
     "Ontic could not open a new thread. Ontic's log on this machine has the reason."
   end
 
+  defp undo_here(event, %{"agent" => id}) do
+    if agent = Agents.get(id), do: undo(event, agent)
+  end
+
+  defp undo_here(event, %{"id" => id}) do
+    if thread = Ontic.Threads.get(id) do
+      {:ok, thread} = undo(event, thread)
+      moved(thread)
+    end
+  end
+
+  defp undo_here(_event, _params), do: nil
+
   defp undo("shell_unarchive", thread), do: Ontic.Threads.unarchive(thread)
   defp undo("shell_unsettle", record), do: OnticWeb.RailTriage.unsettle(record)
   defp undo("shell_wake", record), do: OnticWeb.RailTriage.wake(record)
@@ -1139,6 +1189,13 @@ defmodule OnticWeb.Live.Shell do
   def linked_undo_flash(text, act, {instance, slug}, values \\ %{}) when act in @linked_undos do
     value = Map.merge(values, %{act: act, instance: instance, slug: slug})
     %{text: text, undo: "shell_linked_undo", undo_value: value}
+  end
+
+  @doc "The toast of one act on many threads, with one Undo for all the `toasts` they gave."
+  @spec undo_all_flash(String.t(), [map()]) :: map()
+  def undo_all_flash(text, toasts) do
+    all = for %{undo: undo, undo_value: value} <- toasts, do: %{undo: undo, value: value}
+    %{text: text, undo: "shell_undo_all", undo_value: %{all: Jason.encode!(all)}}
   end
 
   @doc "The toast of Mark replies read. `rows` say which replies, and the visit each has now."

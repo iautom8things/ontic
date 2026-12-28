@@ -666,6 +666,43 @@ const checks = [
     }
     must(await page.locator("#rail [id$='-stop']").count() === 0, "A row has Stop")
   }},
+  {name: "Select mode moves no row, and Escape ends it before it stops a turn", async run({page, go}) {
+    await go("/")
+    await page.locator("#rail a[data-thread-row][data-presence=working]:visible").first().click()
+    await page.locator("#composer-stop:visible").waitFor()
+    const places = () => page.locator("#rail .o-triage-row:visible").evaluateAll(rows => rows.map(row => {
+      const box = row.getBoundingClientRect(), name = row.querySelector("[data-name]").getBoundingClientRect()
+      return [box.top, box.height, name.left, name.width].join(" ")
+    }).join("|"))
+    await page.mouse.move(700, 5)
+    const before = await places()
+    await page.locator("#rail-select").click()
+    await page.locator("#rail-select-bar").waitFor()
+    must(await places() === before, "Entering Select mode moved a row")
+    await page.locator("#composer-input").focus()
+    await page.keyboard.press("Escape")
+    await page.locator("#rail-select-bar").waitFor({state: "detached"})
+    must(await page.locator("#composer-stop").isVisible(), "Escape stopped the turn")
+    must(await places() === before, "Leaving Select mode moved a row")
+  }},
+  {name: "Select mode settles threads of two machines, and one Undo brings them back", async run({page, go}) {
+    await go("/")
+    await page.locator("#rail a[id^=peer-thread-buildbox]:visible").first().waitFor()
+    await page.locator("#rail-select").click()
+    const picks = ["#rail input[id^=thread-row-]:visible", "#rail input[id^=peer-thread-buildbox]:visible"]
+    const rows = []
+    for (const pick of picks) {
+      const box = page.locator(pick).first()
+      rows.push((await box.getAttribute("id")).replace(/-pick$/, ""))
+      await box.click()
+    }
+    await page.locator("#rail-select-bar-settle", {hasText: "Settle 2"}).click()
+    await page.locator("#toast-info", {hasText: "Settled 2 threads."}).waitFor()
+    for (const id of rows) await page.locator("#" + id).waitFor({state: "detached"})
+    await page.locator("#toast-info-undo").click()
+    for (const id of rows) await page.locator("#" + id).waitFor()
+    await page.keyboard.press("Escape")
+  }},
   {name: "a row's menu opens from the keyboard", async run({page, go}) {
     await go("/")
     const row = page.locator("#rail a[id^=thread-row-]:visible").first()

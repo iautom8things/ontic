@@ -42,7 +42,7 @@ defmodule OnticWeb.ThreadsLive do
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
   alias Ontic.ThreadGroups
-  alias OnticWeb.{DomainFocus, MachineStrip, Rail, RailTriage, ShellCache}
+  alias OnticWeb.{DomainFocus, MachineStrip, Rail, RailSelect, RailTriage, ShellCache}
   alias OnticWeb.Live.Shell
 
   import OnticWeb.ShellComponents, only: [focus_note: 1, page_bar: 1, thread_row: 1]
@@ -77,6 +77,7 @@ defmodule OnticWeb.ThreadsLive do
         tree_epoch: Rail.tree_epoch(),
         thread_groups: ThreadGroups.empty(),
         rename: nil,
+        selecting: nil,
         rail_mode: Shell.rail_mode(),
         peer_agents: [],
         peers: [],
@@ -186,6 +187,14 @@ defmodule OnticWeb.ThreadsLive do
     do: {:noreply, push_navigate(socket, to: ~p"/", replace: true)}
 
   def handle_event("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
+
+  # The days are a stream, so what a row shows of the mode draws them again, each in its
+  # place, so the checkbox they pressed keeps the keyboard.
+  def handle_event("select_" <> _ = event, params, socket) do
+    socket = RailSelect.event(event, params, socket)
+    {days, _more} = paginate_days(socket.assigns.list.days, socket.assigns.threads_limit)
+    {:noreply, stream(socket, :day_sections, days)}
+  end
 
   # The days are a stream, so a fold draws them again.
   def handle_event(event, params, socket) when event in ~w(toggle_tree open_trees),
@@ -375,6 +384,7 @@ defmodule OnticWeb.ThreadsLive do
       <%!-- A tab root: the bar holds the title, New thread and Search. --%>
       <.page_bar crumbs={@crumbs} title="Threads" pull={false}>
         <:trailing>
+          <RailSelect.toggle :if={@loaded?} id="threads-select" selecting={@selecting} words />
           <.icon_button
             id="threads-new-thread"
             icon="hero-pencil-square"
@@ -386,7 +396,8 @@ defmodule OnticWeb.ThreadsLive do
       <div
         id="threads"
         phx-hook=".Wide"
-        class="mx-auto w-full max-w-(--o-layout-column) px-3 pt-4 pb-6"
+        data-selecting={@selecting && "true"}
+        class="mx-auto w-full max-w-(--o-layout-column) px-3 pt-4 pb-6 data-selecting:pb-28"
       >
         <h1 class="sr-only">Threads</h1>
         <.focus_note
@@ -438,6 +449,7 @@ defmodule OnticWeb.ThreadsLive do
             rename={@rename}
             here={Rail.here_tag(@machines)}
             unfolded={@unfolded}
+            selecting={@selecting}
           />
           <div
             :if={not @threads_loading? and (@list.days != [] or @list.more > 0)}
@@ -452,6 +464,7 @@ defmodule OnticWeb.ThreadsLive do
                 rename={@rename}
                 here={Rail.here_tag(@machines)}
                 unfolded={@unfolded}
+                selecting={@selecting}
               />
             </div>
             <.button
@@ -483,10 +496,18 @@ defmodule OnticWeb.ThreadsLive do
             link={&[navigate: &1]}
             rename={@rename}
             unfolded={@unfolded}
+            selecting={@selecting}
           />
         </div>
         <Rail.tree_folds id="threads-trees" unfolded={@unfolded} epoch={@tree_epoch} />
       </div>
+      <RailSelect.bar
+        :if={@selecting}
+        id="threads-select-bar"
+        rows={RailSelect.chosen(@list, @selecting)}
+        note={@selecting.note}
+        class={["fixed inset-x-0 bottom-safe-tabbar", OnticWeb.SessionComponents.tabbar_fill()]}
+      />
       <MachineStrip.sheets
         :if={not @threads_loading? and @loaded?}
         id="threads-machines"
@@ -513,6 +534,7 @@ defmodule OnticWeb.ThreadsLive do
   attr :rename, :map, required: true
   attr :here, :string, default: nil
   attr :unfolded, :any, required: true
+  attr :selecting, :any, default: nil
 
   # A heading with its threads, then other machines' live agents.
   defp section(assigns) do
@@ -525,7 +547,13 @@ defmodule OnticWeb.ThreadsLive do
         <Rail.mark_replies prefix="threads" replies={@section[:replies] || []} />
       </div>
       <Rail.needs_elsewhere machines={@section[:elsewhere] || []} prefix="threads" />
-      <.rows section={@section} rename={@rename} here={@here} unfolded={@unfolded} />
+      <.rows
+        section={@section}
+        rename={@rename}
+        here={@here}
+        unfolded={@unfolded}
+        selecting={@selecting}
+      />
     </section>
     """
   end
@@ -534,6 +562,7 @@ defmodule OnticWeb.ThreadsLive do
   attr :rename, :map, required: true
   attr :here, :string, default: nil
   attr :unfolded, :any, required: true
+  attr :selecting, :any, default: nil
 
   defp rows(assigns) do
     ~H"""
@@ -544,6 +573,7 @@ defmodule OnticWeb.ThreadsLive do
         rename={@rename}
         here={@here}
         unfolded={@unfolded}
+        selecting={@selecting}
       />
     </div>
     """
