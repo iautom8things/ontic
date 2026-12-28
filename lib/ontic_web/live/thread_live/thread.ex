@@ -850,18 +850,19 @@ defmodule OnticWeb.ThreadLive.Thread do
         &{Ontic.Domains.default?(t.project, {&1.harness, &1.profile}), &1.headroom || -1},
         :desc
       )
-      |> Enum.split_with(
-        &(&1.harness == ended.harness and
-            Enum.any?(&1.names, fn name ->
-              Ontic.Runtime.Profiles.same_login?(ended.harness, name, ended.profile)
-            end))
-      )
+      |> Enum.split_with(&(&1.harness == ended.harness and ran_on?(&1.names, ended)))
 
     # A restart says nothing against the login, so one button is enough.
     if ended.end_reason == :host_restarted and same != [],
       do: %{allowed: same, refused: []},
       else: %{allowed: others ++ same, refused: refused}
   end
+
+  # Antigravity has one login, whatever name the session's project gave it.
+  defp ran_on?(_names, %{harness: :antigravity}), do: true
+
+  defp ran_on?(names, %{harness: harness, profile: profile}),
+    do: Enum.any?(names, &Ontic.Runtime.Profiles.same_login?(harness, &1, profile))
 
   defp headroom(harnesses) do
     Map.new(harnesses, fn harness ->

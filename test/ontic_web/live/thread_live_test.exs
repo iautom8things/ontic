@@ -2092,6 +2092,18 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#{object}-retry-claude\\:personal", "90% left")
   end
 
+  @tag spec: "ontic.web.threads.req.retry_allowed_profiles"
+  test "Antigravity's one login comes last after its quota ran out, whatever the project called it" do
+    usage!([{"claude", "personal", 60}, {"codex", "team", 80}, {"antigravity", "default", 5}])
+
+    for profile <- ["default", "personal", "work"] do
+      ended = %Session{harness: :antigravity, profile: profile, end_reason: :quota}
+      offered = Thread.retry(Thread.load("triage-pm"), ended).allowed
+      assert List.last(offered).harness == :antigravity
+      assert length(offered) > 1
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.turn_end_lines"
   @tag spec: "ontic.platform.profile_accounts"
   test "a turn on a profile with no login says so, not that a login expired", %{conn: conn, s: s} do
