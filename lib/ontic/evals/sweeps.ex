@@ -198,6 +198,7 @@ defmodule Ontic.Evals.Sweeps do
       runs: sum(each, :runs),
       known_cases: known,
       later: 0,
+      no_second: false,
       minutes: sum(each, :minutes),
       tokens: sum(each, :tokens),
       rough: Enum.any?(each, & &1.rough)

@@ -85,6 +85,11 @@ defmodule OnticWeb.AgentLiveTest do
       Layers.Sent.save(session.id, 1, Layers.Sent.tools(tools))
     end
 
+    # A run of an experiment on this agent is no session of its own.
+    trial = Ontic.ToolsHelpers.session!(pm, %{kind: :eval})
+    layers = for name <- [:agent, :house_lines], do: Layers.layer(name, "Text on trial.")
+    Layers.Sent.save(trial.id, 1, layers)
+
     {:ok, view, _} = live(conn, ~p"/agents/#{pm.slug}")
     render_async(view)
     assert has_element?(view, "#sent-agent", "Second text.")

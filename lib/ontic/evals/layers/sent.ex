@@ -120,7 +120,8 @@ defmodule Ontic.Evals.Layers.Sent do
   @doc """
   The newest `count` starts of an agent that carried instructions, each with
   its `session` and the `layers` it began with. A conversation that Codex,
-  Antigravity or Grok resumed began earlier, so it is none.
+  Antigravity or Grok resumed began earlier, so it is none. Nor is a run of an experiment,
+  which tries a text the agent may never get.
   """
   @spec starts(String.t(), pos_integer()) :: [%{session: Session.t(), layers: [t()]}]
   def starts(agent_id, count) do
@@ -132,7 +133,7 @@ defmodule Ontic.Evals.Layers.Sent do
       Repo.all(
         from s in Session,
           as: :session,
-          where: s.agent_id == ^agent_id and exists(instructed),
+          where: s.agent_id == ^agent_id and s.kind != :eval and exists(instructed),
           order_by: [desc: s.started_at],
           limit: ^count
       )

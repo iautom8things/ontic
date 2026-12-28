@@ -158,9 +158,27 @@ defmodule OnticWeb.Studio.Source do
       again: trial.attempt - 1,
       ending: ending,
       score: score(ending, trial.checks),
-      reason: trial.end_reason
+      reason: ended(trial)
     }
   end
+
+  @ended %{
+    "quota" => "Login used up",
+    "login_expired" => "Login expired",
+    "hung" => "Hung",
+    "empty" => "With no answer",
+    "crashed" => "Crashed",
+    "error" => "With an error",
+    "network" => "Network lost",
+    "room" => "No room to run in",
+    "restarted" => "Ontic restarted",
+    "host_restarted" => "Ontic restarted",
+    "ended_by_owner" => "You stopped it"
+  }
+
+  # A forbidden act counts whatever came after, so it is named before the end.
+  defp ended(%{ending: :forbidden_act}), do: "Tried a forbidden act"
+  defp ended(%{end_reason: reason}), do: Map.get(@ended, reason, reason)
 
   defp ending(%{status: :waiting}), do: :waiting
   defp ending(%{status: :running}), do: :running
