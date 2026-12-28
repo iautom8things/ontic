@@ -457,7 +457,7 @@ defmodule OnticWeb.UsageLive do
     <section id="usage-activity" aria-labelledby="usage-activity-title" class="mt-8 grid gap-3">
       <div class="flex flex-wrap items-center justify-between gap-2 px-1">
         <h2 id="usage-activity-title" class="text-meta font-semibold text-graphite">
-          Activity on this Mac
+          Activity on this machine
         </h2>
         <.segmented
           id="usage-range"
@@ -492,7 +492,7 @@ defmodule OnticWeb.UsageLive do
           id="usage-activity-empty"
           class="px-1 text-body-sm text-graphite"
         >
-          No turns on this Mac in the last {range_label(@range)}.
+          No turns on this machine in the last {range_label(@range)}.
         </p>
         <div :if={summary.by_profile != []} class="grid gap-3">
           <div class="grid gap-px overflow-hidden rounded-xl border border-line bg-line">
@@ -655,7 +655,7 @@ defmodule OnticWeb.UsageLive do
     ~H"""
     <section id="usage-pauses" aria-labelledby="usage-pauses-title" class="mt-5 grid gap-2">
       <h3 id="usage-pauses-title" class="px-1 text-meta font-semibold text-graphite">
-        Quota pauses on this Mac
+        Quota pauses on this machine
       </h3>
       <p :if={@pauses == []} id="usage-pauses-empty" class="px-1 text-body-sm text-graphite">
         No quota pauses in the last {range_label(@range)}.

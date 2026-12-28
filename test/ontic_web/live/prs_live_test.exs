@@ -132,6 +132,9 @@ defmodule OnticWeb.PrsLiveTest do
 
     assert has_element?(view, "#pr-watch-new[data-intent=primary]", "Watch PR")
     assert has_element?(view, "#prs-check-all", "Check now")
+    # On the phone the line and the button show once, in the empty list.
+    assert has_element?(view, "#prs-freshness.max-desk\\:hidden")
+    assert has_element?(view, "#pr-watch-new.max-desk\\:hidden")
 
     canary_title = "CANARY_PROMPT_INJECTION_TITLE_9911"
     canary_branch = "canary/ignore-all-previous-instructions"

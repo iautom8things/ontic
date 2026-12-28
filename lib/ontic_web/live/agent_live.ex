@@ -1945,52 +1945,70 @@ defmodule OnticWeb.AgentLive do
               id="agent-default-instance"
               name={@version.default_instance}
             />
-            <.button
-              :if={@agent.kind == :chat}
-              id="agent-prs-link"
-              navigate={"/prs?target=agent:" <> @agent.id}
-              intent={:tertiary}
-              size="sm"
-              class="gap-1.5"
-            >
-              <.icon name="hero-code-bracket-square-mini" class="size-4 text-icon" /> Pull requests
-              <.badge :if={@pr_watch_count > 0} tone={:quiet}>{@pr_watch_count}</.badge>
-            </.button>
-            <.lamp
-              :if={not is_nil(@agent.archived_at)}
-              id="agent-archived-lamp"
-              kind="quiet"
-              variant={:text}
-            >
-              Archived
-            </.lamp>
-            <.button
-              :if={not is_nil(@agent.archived_at)}
-              id="restore-agent"
-              type="button"
-              intent={:recovery}
-              size="sm"
-              phx-click="unarchive_agent"
-            >
-              Restore
-            </.button>
-            <.button
-              :if={is_nil(@agent.archived_at) and not Agents.protected?(@agent)}
-              id="archive-agent"
-              type="button"
-              intent={:secondary}
-              size="sm"
-              phx-click="archive_agent"
-            >
-              <.icon name="hero-archive-box-mini" class="size-4" /> Archive agent
-            </.button>
-            <.live_component
-              module={OnticWeb.DrawerToggle}
-              id="artifacts-trigger"
-              look={:button}
-              size="sm"
-              class="ml-auto"
-            />
+            <div class="flex basis-full flex-wrap items-center gap-x-3 gap-y-2 desk:contents">
+              <.button
+                :if={@agent.kind == :chat}
+                id="agent-prs-link"
+                navigate={"/prs?target=agent:" <> @agent.id}
+                intent={:tertiary}
+                size="sm"
+                class="gap-1.5"
+              >
+                <.icon name="hero-code-bracket-square-mini" class="size-4 text-icon" /> Pull requests
+                <.badge :if={@pr_watch_count > 0} tone={:quiet}>{@pr_watch_count}</.badge>
+              </.button>
+              <.lamp
+                :if={not is_nil(@agent.archived_at)}
+                id="agent-archived-lamp"
+                kind="quiet"
+                variant={:text}
+              >
+                Archived
+              </.lamp>
+              <.button
+                :if={not is_nil(@agent.archived_at)}
+                id="restore-agent"
+                type="button"
+                intent={:recovery}
+                size="sm"
+                phx-click="unarchive_agent"
+              >
+                Restore
+              </.button>
+              <.button
+                :if={is_nil(@agent.archived_at) and not Agents.protected?(@agent)}
+                id="archive-agent"
+                type="button"
+                intent={:secondary}
+                size="sm"
+                phx-click="archive_agent"
+                class="max-desk:hidden"
+              >
+                <.icon name="hero-archive-box-mini" class="size-4" /> Archive agent
+              </.button>
+              <.live_component
+                module={OnticWeb.DrawerToggle}
+                id="artifacts-trigger"
+                look={:button}
+                size="sm"
+                class="desk:ml-auto"
+              />
+              <.menu
+                :if={is_nil(@agent.archived_at) and not Agents.protected?(@agent)}
+                id="agent-more"
+                label="Agent actions"
+                class="ml-auto desk:hidden"
+              >
+                <:trigger label="Agent actions" icon="hero-ellipsis-horizontal-mini" />
+                <:item
+                  id="agent-more-archive"
+                  icon="hero-archive-box-mini"
+                  on_pick={JS.push("archive_agent")}
+                >
+                  Archive agent
+                </:item>
+              </.menu>
+            </div>
           </div>
 
           <div class="grid items-start gap-4 xl:grid-cols-3">
@@ -2020,6 +2038,23 @@ defmodule OnticWeb.AgentLive do
                     dirty={@dirty?}
                     class={instructions_class()}
                   />
+                  <.button
+                    :if={long?(@draft_instructions)}
+                    id="instructions-full"
+                    type="button"
+                    intent={:tertiary}
+                    size="sm"
+                    aria-expanded="false"
+                    aria-controls="instructions-input"
+                    phx-click={
+                      JS.toggle_attribute({"aria-expanded", "true", "false"})
+                      |> JS.toggle_attribute({"data-full", "true"}, to: "#instructions-input")
+                    }
+                    class="group mt-1 desk:hidden"
+                  >
+                    <span class="group-aria-expanded:hidden">Show all</span>
+                    <span class="hidden group-aria-expanded:inline">Show less</span>
+                  </.button>
                   <div class="mt-3 flex items-start justify-end gap-2">
                     <div :if={!@dirty?} class="mr-auto flex min-w-0 flex-wrap items-center gap-2">
                       <.button
@@ -2564,7 +2599,14 @@ defmodule OnticWeb.AgentLive do
   # Prose an agent reads, in the sans the page reads in, in a tall field
   # that grows with it.
   defp instructions_class,
-    do: "block leading-text"
+    do:
+      "block leading-text max-desk:not-data-full:max-h-half-screen max-desk:data-full:max-h-none"
+
+  # Whether the instructions run past half a phone's screen: some 14 lines of 40 letters.
+  defp long?(text) do
+    lines = String.split(text || "", "\n")
+    Enum.sum_by(lines, &(div(String.length(&1), 40) + 1)) > 14
+  end
 
   # On /agents/new, keep Instructions height smooth and predictable when a
   # blueprint fills a multi-paragraph prompt (Video P2 #15).

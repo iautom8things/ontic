@@ -481,6 +481,12 @@ html[data-snapping] [data-snap-ui] * {
   }
 }
 
+/* A long text field on the phone (AgentLive's instructions) leaves the rest of its
+   page in sight, and scrolls inside. */
+@utility max-h-half-screen {
+  max-height: 50dvh;
+}
+
 /* Quiet thread lines (ontic.web.threads.req.one_line_tool_rows): a 44 px
    row on the phone, 32 px on the desk, whatever the type size. */
 @utility py-line {

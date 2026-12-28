@@ -2917,7 +2917,7 @@ defmodule OnticWeb.Components.Surfaces do
         class="flex flex-wrap items-start gap-2 px-4 py-2.5 desk:items-center"
       >
         <div class={[
-          "flex min-w-0 grow items-start gap-2 desk:items-center",
+          "flex min-w-0 grow items-start gap-2 max-desk:has-data-row-toggle:pr-8 desk:items-center",
           if(!@banded? and length(@buttons) > 1, do: "basis-full", else: "basis-80"),
           @wide_lamp && !@banded? && "desk:basis-full"
         ]}>

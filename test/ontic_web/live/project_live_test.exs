@@ -65,6 +65,9 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#lead-place a[href='/instances/cedar/chat/tree-pm']", "cedar")
     assert has_element?(view, "#lead-row-cedar--tree-pm", "Tree PM")
     assert has_element?(view, "#lead-row-cedar--tree-pm", "Idle")
+    # The phone's one line, which opens the rest.
+    assert has_element?(view, "#lead-more[aria-expanded=false]", "cedar has a lead too")
+    assert has_element?(view, "#lead-more-chat[href='/instances/cedar/chat/tree-pm']")
     # It does not say what the project is called there, so no thread starts there from here.
     refute has_element?(view, "#lead-new-thread-cedar--tree-pm")
     assert has_element?(view, "#chat-lead", "Led #{u} PM")

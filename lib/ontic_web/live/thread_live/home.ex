@@ -3022,7 +3022,7 @@ defmodule OnticWeb.ThreadLive.Home do
             <div
               inert={item.answered != nil}
               class={[
-                "flex min-w-0 gap-2.5",
+                "relative flex min-w-0 gap-2.5",
                 item.answered && "[&_[data-intent]]:invisible [&_[data-lamp]]:invisible",
                 if(in_place?(item.row, @open, details_of(item, @details)),
                   do: "items-start py-1.5",
@@ -3072,7 +3072,10 @@ defmodule OnticWeb.ThreadLive.Home do
                   class={@wide_end && "min-w-11 sm:min-w-32"}
                 />
               <% end %>
-              <.row_menu_button id={"waiting-more-" <> item.row.id} class="desk:hidden" />
+              <.row_menu_button
+                id={"waiting-more-" <> item.row.id}
+                class={more_class(in_place?(item.row, @open, details_of(item, @details)))}
+              />
             </div>
             <.answered
               :if={item.answered}
@@ -3110,7 +3113,7 @@ defmodule OnticWeb.ThreadLive.Home do
               data-kind={row.kind}
               data-open={to_string(in_place?(row, @open, @details))}
               class={[
-                "flex min-w-0 scroll-mt-24 gap-2.5 rounded-md px-2 max-desk:px-0",
+                "relative flex min-w-0 scroll-mt-24 gap-2.5 rounded-md px-2 max-desk:px-0",
                 if(in_place?(row, @open, @details),
                   do: "items-start py-1.5",
                   else: "min-h-(--o-row) items-center py-1"
@@ -3151,7 +3154,10 @@ defmodule OnticWeb.ThreadLive.Home do
                   class={@wide_end && "min-w-11 sm:min-w-32"}
                 />
               <% end %>
-              <.row_menu_button id={"waiting-more-" <> row.id} class="desk:hidden" />
+              <.row_menu_button
+                id={"waiting-more-" <> row.id}
+                class={more_class(in_place?(row, @open, @details))}
+              />
             </li>
           <% end %>
         </ul>
@@ -3216,6 +3222,10 @@ defmodule OnticWeb.ThreadLive.Home do
   defp details_of(%{answered: %{details: details}}, _details), do: details
   defp details_of(_item, details), do: details
 
+  # On the phone the "…" of an open card sits in its head, which keeps the room for it.
+  defp more_class(true), do: "absolute top-1.5 right-1 desk:hidden"
+  defp more_class(false), do: "desk:hidden"
+
   # What became of an answered card, in the place of its buttons. Undo shows
   # only for what the server can reverse.
   attr :id, :string, required: true
@@ -3229,7 +3239,7 @@ defmodule OnticWeb.ThreadLive.Home do
       class={[
         "absolute flex items-center gap-2 bg-raised text-body font-semibold text-ink",
         if(@card?,
-          do: "right-16 bottom-4 left-4 desk:right-6 desk:left-auto",
+          do: "right-4 bottom-4 left-4 desk:right-6 desk:left-auto",
           else: "inset-y-0 right-0 pl-2 max-desk:bg-canvas desk:right-2"
         )
       ]}

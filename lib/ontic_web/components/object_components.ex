@@ -4579,7 +4579,7 @@ defmodule OnticWeb.ObjectComponents do
       phx-value-row={@row.id}
       aria-expanded="true"
       data-row-toggle
-      class="group flex min-w-0 max-w-full cursor-pointer items-start gap-1.5 text-left desk:items-center"
+      class="group flex min-w-0 max-w-full cursor-pointer items-start gap-1.5 text-left max-desk:-my-2.5 max-desk:py-2.5 desk:items-center"
     >
       <b class="min-w-0 break-words wrap-anywhere text-body font-semibold text-ink">
         {@row.title} <.ref_after :if={@ref} ref={@ref} />
@@ -5343,7 +5343,10 @@ defmodule OnticWeb.ObjectComponents do
 
   defp tray(assigns) do
     ~H"""
-    <header class="flex items-start gap-2 border-b border-line bg-tray px-4 py-2.5 desk:items-center">
+    <header class={[
+      "flex items-start gap-2 border-b border-line bg-tray px-4 py-2.5 desk:items-center",
+      @fold && "max-desk:pr-12"
+    ]}>
       <.agent_mark :if={@pick} mark={@pick} size={20} />
       <div class={tray_stack_class()}>
         <button
@@ -5354,7 +5357,7 @@ defmodule OnticWeb.ObjectComponents do
           phx-value-row={@fold}
           aria-expanded="true"
           data-row-toggle
-          class="group flex min-w-0 cursor-pointer items-start gap-1.5 text-left desk:grow desk:basis-60 desk:items-center"
+          class="group flex min-w-0 cursor-pointer items-start gap-1.5 text-left max-desk:-my-2.5 max-desk:py-2.5 desk:grow desk:basis-60 desk:items-center"
         >
           <b id={@id} class="line-clamp-2 min-w-0 break-words wrap-anywhere text-body font-semibold">
             {render_slot(@inner_block)}
