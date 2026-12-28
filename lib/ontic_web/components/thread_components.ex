@@ -5314,7 +5314,8 @@ defmodule OnticWeb.ThreadComponents do
         sources: sources,
         copies: copies,
         holds: Map.get(run, :holds, %{}),
-        since: Map.get(run, :since) || run.at
+        since: Map.get(run, :since) || run.at,
+        asked: assigns.remote && get_in(assigns.remote, [:activity, :helpers])
       )
 
     ~H"""
@@ -5393,8 +5394,9 @@ defmodule OnticWeb.ThreadComponents do
           >
             <%!-- What the link does not carry (ontic.web.threads.req.linked_header). --%>
             <p :if={@remote} id="activity-elsewhere" class="order-last text-caption text-graphite">
-              {if @subagent_href, do: "Councils", else: "Subagent transcripts, councils"}, helpers and the turn's diff show on {@remote.instance}.
+              {elsewhere(@subagent_href, @asked)} show on {@remote.instance}.
             </p>
+            <.linked_helpers :if={@asked} instance={@remote.instance} helpers={@asked} />
             <section :if={@run[:receipt]} id="citation-receipt" class="grid min-w-0 gap-1">
               <% receipt = @run.receipt %>
               <h3 class="text-meta font-semibold text-ink">{receipt_label(receipt)}</h3>
@@ -6660,6 +6662,79 @@ defmodule OnticWeb.ThreadComponents do
     do: Activity.duration(DateTime.diff(to, from, :millisecond))
 
   def call_duration(_call), do: nil
+
+  # What a linked machine keeps to itself. An older one names no helpers either.
+  defp elsewhere(work, nil),
+    do:
+      if(work, do: "Councils", else: "Subagent transcripts, councils") <>
+        ", helpers and the turn's diff"
+
+  defp elsewhere(work, _helpers),
+    do:
+      if(work, do: "Council rooms", else: "Subagent transcripts, council rooms") <>
+        " and the turn's diff"
+
+  @doc """
+  The helpers a thread of the linked machine `instance` asked, from
+  `OnticWeb.ThreadLive.RemoteActivity.asked/1`. Each opens its own thread there.
+  """
+  attr :instance, :string, required: true
+  attr :helpers, :list, required: true
+
+  def linked_helpers(assigns) do
+    ~H"""
+    <section :if={@helpers != []} id="linked-helpers" class="grid min-w-0 grid-cols-1 gap-1">
+      <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
+        Helpers
+        <OnticWeb.ShellComponents.badge tone={:quiet}>
+          {length(@helpers)}
+        </OnticWeb.ShellComponents.badge>
+      </h3>
+      <div class="grid min-w-0 grid-cols-1 divide-y divide-line">
+        <.link
+          :for={helper <- @helpers}
+          id={"linked-helper-" <> helper.id}
+          navigate={Ontic.Fleet.Remote.thread_path(@instance, helper.id)}
+          class="flex min-h-(--o-hit) min-w-0 items-center gap-2 rounded-md px-1 py-2 text-meta hover:bg-hover"
+        >
+          <span class="grid min-w-0 flex-1 grid-cols-1">
+            <span class="truncate font-medium text-ink">{helper.title || helper.label}</span>
+            <span class="truncate text-caption text-graphite">
+              {helper.title && "#{helper.label} · "}{helper.council && "Council: #{helper.council} · "}
+              <.helper_state helper={helper} />
+            </span>
+          </span>
+          <.harness_mark :if={helper.harness} harness={helper.harness} />
+          <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
+        </.link>
+      </div>
+    </section>
+    """
+  end
+
+  attr :helper, :map, required: true
+
+  defp helper_state(%{helper: %{state: :running, since: %DateTime{}}} = assigns) do
+    ~H"""
+    <span class="font-semibold text-live-ink">
+      {Presence.word(:working)}
+      <.clock
+        id={"linked-helper-clock-" <> @helper.id}
+        since={@helper.since}
+      />
+    </span>
+    """
+  end
+
+  defp helper_state(%{helper: %{state: :running}} = assigns), do: ~H"{Presence.word(:working)}"
+
+  defp helper_state(assigns) do
+    ~H"""
+    {if @helper.state == :failed, do: "Ended without an answer", else: "Answered"}<span :if={
+      @helper.ended_at
+    }>, {Stamp.stamp(@helper.ended_at)}</span>
+    """
+  end
 
   @doc """
   A running clock from `since` or live countdown to `until`. `long` counts hours too,

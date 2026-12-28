@@ -420,6 +420,35 @@ defmodule OnticWeb.Peer.Scope do
   def session?(only, id), do: only in [nil, id |> session() |> session_domain()]
 
   @doc """
+  Those of `sessions` that the link of `conn` may know of, as `session?/2` says of one. Sessions
+  that get their domain from the same place are asked for once, however many they are.
+  """
+  @spec sessions(Plug.Conn.t(), [Session.t()]) :: [Session.t()]
+  def sessions(conn, sessions) do
+    case one(conn) do
+      nil ->
+        sessions
+
+      only ->
+        from =
+          &Map.take(&1, [
+            :kind,
+            :thread_id,
+            :ticket_ref,
+            :project_id,
+            :parent_session_id,
+            :agent_id,
+            :domain
+          ])
+
+        domains =
+          for s <- Enum.uniq_by(sessions, from), into: %{}, do: {from.(s), session_domain(s)}
+
+        Enum.filter(sessions, &(domains[from.(&1)] == only))
+    end
+  end
+
+  @doc """
   Those of the artifact `nodes` that a link for `only` one domain may see. An artifact belongs to
   its project and to every session and project that made it, whatever login they ran on, and each
   of them has to be of that domain. One that nothing here tells the maker of has no domain, and

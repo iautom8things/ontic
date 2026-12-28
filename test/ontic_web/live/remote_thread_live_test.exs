@@ -959,7 +959,9 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#evidence-drawer #inspector-tabs", "Usage")
     refute has_element?(view, "#evidence-drawer #inspector-tabs", "Ledger")
     refute has_element?(view, "#evidence-drawer #inspector-tabs", "Context")
+    # A machine that names no helpers keeps the line that says where they are.
     assert has_element?(view, "#activity-elsewhere", "helpers and the turn's diff show on annex")
+    refute has_element?(view, "#linked-helpers")
 
     view |> element("#call-c-1") |> render_click()
     render_async(view)
@@ -967,6 +969,67 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     view |> element("#inspector-toggle") |> render_click()
     refute has_element?(view, "#evidence-drawer")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "Activity lists the helpers of annex's thread, with and without a turn", %{conn: conn} do
+    [running, answered, failed] = for _ <- 1..3, do: Ecto.UUID.generate()
+    now = DateTime.to_iso8601(DateTime.utc_now())
+
+    helpers = [
+      %{
+        "id" => running,
+        "label" => "Claude Opus",
+        "harness" => "claude",
+        "state" => "running",
+        "since" => now
+      },
+      %{
+        "id" => answered,
+        "title" => "Check the rounding",
+        "label" => "Claude Opus",
+        "state" => "answered",
+        "ended_at" => now
+      },
+      %{"id" => failed, "label" => "Codex", "council" => "Which ledger?", "state" => "failed"},
+      %{"id" => "../x", "label" => "Not an id"}
+    ]
+
+    turn = %{"id" => "run-a-0", "done" => true, "calls" => [], "subagents" => [], "sources" => []}
+    page = page() |> put_in(["thread", "takes"], ["files", "activity"])
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      case conn.request_path do
+        "/peer/v1/operator/threads/triage-pm/activity" ->
+          turn = if conn.query_string =~ "run-a-0", do: turn
+          Req.Test.json(conn, %{"turn" => turn, "helpers" => helpers})
+
+        "/peer/v1/operator/threads/triage-pm/stream" ->
+          {owner, ref} = conn.private.req_private.ontic_thread
+          send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+
+          receive do
+            :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+          end
+      end
+    end)
+
+    for asked <- ["latest", "run-a-0"] do
+      {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm?evidence=#{asked}")
+      render_async(view)
+
+      assert has_element?(
+               view,
+               "#linked-helper-#{answered}[href='/instances/annex/chat/#{answered}']",
+               "Check the rounding"
+             )
+
+      assert has_element?(view, "#linked-helper-#{answered}", "Answered")
+      assert has_element?(view, "#linked-helper-#{running}", "Working")
+      assert has_element?(view, "#linked-helper-#{failed}", "Council: Which ledger?")
+      assert has_element?(view, "#linked-helper-#{failed}", "Ended without an answer")
+      refute has_element?(view, "#linked-helpers", "Not an id")
+    end
   end
 
   @tag spec: "ontic.web.threads.req.remote_activity"

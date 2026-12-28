@@ -1115,7 +1115,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
   def thread_activity(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- allowed_thread(conn, slug),
-         do: json(conn, %{"turn" => RemoteActivity.turn(thread, text(params["run"]))})
+         do:
+           json(conn, %{
+             "turn" => RemoteActivity.turn(thread, text(params["run"])),
+             "helpers" => RemoteActivity.helpers(thread, &Scope.sessions(conn, &1))
+           })
   end
 
   def thread_work(conn, %{"slug" => slug, "id" => id} = params) do
