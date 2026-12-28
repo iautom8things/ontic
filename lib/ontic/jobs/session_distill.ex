@@ -25,6 +25,7 @@ defmodule Ontic.Jobs.SessionDistill do
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.Records
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Said
   alias Ontic.Tools.Conversations
 
   @doc "Enqueues asynchronous distillation for `session_id`."
@@ -110,38 +111,22 @@ defmodule Ontic.Jobs.SessionDistill do
 
     case safe_read_transcript(session.id, work_only?) do
       {:ok, %{messages: messages}} when is_list(messages) and messages != [] ->
-        cleaned =
-          messages
-          |> Enum.map(fn %{role: role, text: text} -> {role, sanitize_message(text)} end)
-          |> Enum.reject(fn {_role, text} -> text == "" end)
+        said =
+          for message <- messages, text = sanitize_message(words(message)), text != "" do
+            {asked?(message),
+             whose(message) <> clip(text, if(asked?(message), do: 300, else: 600))}
+          end
 
-        first_user =
-          Enum.find_value(cleaned, fn
-            {role, text} when role in ["user", :user] -> text
-            _ -> nil
-          end)
-
-        last_user =
-          cleaned
-          |> Enum.reverse()
-          |> Enum.find_value(fn
-            {role, text} when role in ["user", :user] -> text
-            _ -> nil
-          end)
-
-        last_assistant =
-          cleaned
-          |> Enum.reverse()
-          |> Enum.find_value(fn
-            {role, text} when role not in ["user", :user] -> text
-            _ -> nil
-          end)
+        asked = for {true, text} <- said, do: text
+        reply = for {false, text} <- said, do: text
+        goal = List.first(asked)
+        latest = List.last(asked)
 
         parts =
           [
-            first_user && "Goal: #{clip(first_user, 300)}",
-            last_user && last_user != first_user && "Latest request: #{clip(last_user, 300)}",
-            last_assistant && "Latest reply: #{clip(last_assistant, 600)}"
+            goal && "Goal: #{goal}",
+            latest && latest != goal && "Latest request: #{latest}",
+            reply != [] && "Latest reply: #{List.last(reply)}"
           ]
           |> Enum.filter(&is_binary/1)
 
@@ -154,6 +139,18 @@ defmodule Ontic.Jobs.SessionDistill do
         nil
     end
   end
+
+  # A prompt's own words, without the header that names its sender. What Ontic, the
+  # harness or a tool wrote is nobody's request, so it has none.
+  defp words(%{from: from}) when from in ["system", "tool"], do: nil
+  defp words(%{role: "user", text: text}), do: text |> Said.read() |> elem(1)
+  defp words(%{text: text}), do: text
+
+  defp asked?(%{role: role}), do: role == "user"
+
+  defp whose(%{from: "agent"}), do: "(from an agent) "
+  defp whose(%{from: "unknown"}), do: "(sender not known) "
+  defp whose(_message), do: ""
 
   defp safe_read_transcript(session_id, work_only?) do
     Conversations.read_session(session_id, work_only?, nil)

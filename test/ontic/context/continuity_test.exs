@@ -469,6 +469,31 @@ defmodule Ontic.Context.ContinuityTest do
   end
 
   @tag spec: "ontic.runtime.session.req.handoff"
+  test "a session's summary says which request came from an agent, and takes none from Ontic",
+       %{seeded: s} do
+    import ClaudeTranscript
+
+    peer =
+      "[Ontic: Scout, session 01a2b6f2-929c-7ba3-a0e3-db0435268843, sent this with messages.send. Not from Owner.]"
+
+    records = [
+      prompt("[Ontic: recovery]\n\nOntic restarted.", "2026-12-18T01:57:00Z"),
+      prompt("Paint the pier", "2026-12-18T01:58:00Z"),
+      prompt("#{peer}\n\nUse blue paint", "2026-12-18T01:59:00Z"),
+      prompt("[Ontic: hold decision]\n\nAllowed.", "2026-12-18T02:00:00Z")
+    ]
+
+    {hsid, pointer} = ClaudeTranscript.write!(records, "distill-who")
+    attrs = %{status: :ended, harness_session_id: hsid, pointer: pointer}
+    session = ToolsHelpers.session!(s.pm, attrs)
+
+    assert :ok = SessionDistill.perform(%Oban.Job{args: %{"session_id" => session.id}})
+
+    assert Checkpoint.latest_for_session(session.id).summary ==
+             "Goal: Paint the pier\nLatest request: (from an agent) Use blue paint"
+  end
+
+  @tag spec: "ontic.runtime.session.req.handoff"
   test "Checkpoint and SessionDistill strip <ontic-context>, [Ontic: ...] prefixes, and ## Evidence and truncate at sentence or word boundaries",
        %{seeded: s} do
     import ClaudeTranscript
@@ -532,10 +557,10 @@ defmodule Ontic.Context.ContinuityTest do
     assert cp.summary =~ "Verify continuity smoke check"
     assert cp.summary =~ "create a 60s watch"
 
-    # Internal [Ontic: Watch ...] dispatch header is stripped while keeping the watch prompt.
+    # The watch's text is Ontic's own, so it is no request.
     refute cp.summary =~ "[Ontic:"
-    refute cp.summary =~ "sent on watch"
-    assert cp.summary =~ "Check sandbox continuity heartbeat"
+    refute cp.summary =~ "Check sandbox continuity heartbeat"
+    refute cp.summary =~ "Latest request:"
 
     # Markdown ## Evidence section and its raw path wall of text are stripped.
     refute cp.summary =~ "## Evidence"

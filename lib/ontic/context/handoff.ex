@@ -12,9 +12,13 @@ defmodule Ontic.Context.Handoff do
   own transcript with the first prompt and are never written to Postgres
   or sent as a system message (ontic.decision.pointers_not_copies).
 
+  Only what the owner typed stands under "User:". An agent's message stands under
+  "Agent:", Ontic's own text under "System:", and one nobody can name under "Sender
+  not known:" (`Ontic.Threads.Said`).
+
   The lines keep, in this order of priority: the original goal (the first
-  prompt of the thread's first session), the newest prompts and replies in
-  file order up to the token cap, what was left open (a turn the end cut
+  prompt of the thread's first session that Ontic did not write), the newest
+  prompts and replies in file order up to the token cap, what was left open (a turn the end cut
   off, a hold still waiting on the owner), and a note that turns were left
   out, pointing at `conversations_read` when the new session holds it
   (`read?`, default true). Every `<ontic-context>` span
@@ -41,6 +45,7 @@ defmodule Ontic.Context.Handoff do
   alias Ontic.Repo
   alias Ontic.Runtime.Records
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Said
   alias Ontic.Tools.Conversations
 
   @tokens 10_000
@@ -96,7 +101,7 @@ defmodule Ontic.Context.Handoff do
       turns = Enum.flat_map(read.messages, &turn/1)
       {kept, dropped?} = newest(turns, tokens - Ontic.Context.tokens(goal || ""))
       # A short conversation carries its first prompt among its turns.
-      goal = if goal && ("User: " <> goal) in kept, do: nil, else: goal
+      goal = if goal && (goal in kept or ("User: " <> goal) in kept), do: nil, else: goal
       left_out? = dropped? or Map.get(read, :earlier_left_out, 0) > 0 or read[:truncated] == true
 
       lines =
@@ -168,15 +173,27 @@ defmodule Ontic.Context.Handoff do
 
   # A message as the line it carries: a prompt or a reply, with context
   # blocks and tool output left out. A message with nothing left carries none.
-  defp turn(%{role: role, text: text}) do
-    case clean(text) do
+  defp turn(message) do
+    case words(message) do
       "" -> []
-      text -> ["#{speaker(role)}: #{text}"]
+      text -> ["#{speaker(message)}: #{text}"]
     end
   end
 
-  defp speaker(role) when role in ["user", :user], do: "User"
-  defp speaker(_assistant), do: "You"
+  defp speaker(%{role: "user"} = message) do
+    case message[:from] do
+      nil -> "User"
+      "agent" -> "Agent"
+      "unknown" -> "Sender not known"
+      _system -> "System"
+    end
+  end
+
+  defp speaker(_reply), do: "You"
+
+  # A message's own words, without the header that names its sender.
+  defp words(%{role: "user", text: text}), do: text |> Said.read() |> elem(1) |> clean()
+  defp words(%{text: text}), do: clean(text)
 
   @doc false
   # Text without `<ontic-context>` spans (an unclosed one runs to the end)
@@ -218,9 +235,9 @@ defmodule Ontic.Context.Handoff do
     String.slice(text, 0, max(tokens * 4 - 4, 0)) <> " [cut]"
   end
 
-  # The first prompt of the thread's first session: from the read when it
-  # reaches the start of that conversation, else from the head of its Claude or
-  # Codex file.
+  # The first prompt of the thread's first session that somebody wrote: from the
+  # read when it reaches the start of that conversation, else from the head of its
+  # Claude or Codex file.
   defp goal(previous, read, tokens) do
     first = first_session(previous)
 
@@ -239,9 +256,8 @@ defmodule Ontic.Context.Handoff do
           end
       end
 
-    case text && clean(text) do
+    case text do
       nil -> nil
-      "" -> nil
       text -> if Ontic.Context.tokens(text) > tokens, do: cut(text, tokens), else: text
     end
   end
@@ -249,14 +265,27 @@ defmodule Ontic.Context.Handoff do
   defp complete?(read),
     do: Map.get(read, :earlier_left_out, 0) == 0 and read[:truncated] != true
 
+  # The owner's words stand alone, anybody else's under who wrote them.
   defp first_prompt(messages) do
     Enum.find_value(messages, fn
-      %{role: role, text: text} when role in ["user", :user] ->
-        if clean(text) != "" and not String.starts_with?(text, "[tool result]"), do: text
+      %{role: "user"} = message ->
+        text = words(message)
 
-      _message ->
+        cond do
+          text == "" or message[:from] in ["system", "tool"] -> nil
+          message[:from] == nil -> text
+          true -> "#{speaker(message)}: #{text}"
+        end
+
+      _reply ->
         nil
     end)
+  end
+
+  defp first_prompt(text, doubt) do
+    {writer, _words} = Said.read(text, doubt)
+    from = if writer != :person, do: Atom.to_string(writer)
+    first_prompt([%{role: "user", text: text, from: from}])
   end
 
   # The canonical chat runs on with no goal of its own, so it carries none.
@@ -280,11 +309,17 @@ defmodule Ontic.Context.Handoff do
   defp same_ticket(ref), do: dynamic([s], s.ticket_ref == ^ref)
 
   # The first prompt at the head of a long Claude, Codex, Antigravity or Grok store.
-  defp head(%Session{pointer: %{"harness" => "claude"} = pointer}) do
+  defp head(%Session{} = session) do
+    doubt = Said.doubt(session)
+    head(session.pointer, &first_prompt(&1, doubt))
+  end
+
+  defp head(%{"harness" => "claude"} = pointer, prompt) do
     head_lines(ClaudeHistory.locate(pointer), fn line ->
       case ClaudeHistory.decode(line) do
         %{"type" => "user", "message" => %{"content" => text}} = record when is_binary(text) ->
-          if record["isSidechain"] != true and record["isMeta"] != true, do: text
+          if not Enum.any?(~w(isSidechain isMeta isCompactSummary), &(record[&1] == true)),
+            do: prompt.(text)
 
         _record ->
           nil
@@ -292,23 +327,23 @@ defmodule Ontic.Context.Handoff do
     end)
   end
 
-  defp head(%Session{pointer: %{"harness" => "codex"} = pointer}) do
+  defp head(%{"harness" => "codex"} = pointer, prompt) do
     head_lines(CodexHistory.locate(pointer), fn line ->
       Enum.find_value(CodexHistory.conversation_line(line), fn
-        %{role: "user", text: text} -> text
+        %{role: "user", text: text} -> prompt.(text)
         _message -> nil
       end)
     end)
   end
 
-  defp head(%Session{pointer: %{"harness" => "antigravity"} = pointer}) do
+  defp head(%{"harness" => "antigravity"} = pointer, prompt) do
     case AgyStore.head_prompt(pointer) do
-      {:ok, text} -> text
-      _error -> nil
+      {:ok, text} when is_binary(text) -> prompt.(text)
+      _none -> nil
     end
   end
 
-  defp head(%Session{pointer: %{"harness" => "grok", "id" => id} = pointer}) do
+  defp head(%{"harness" => "grok", "id" => id} = pointer, prompt) do
     case GrokStore.locate(pointer) do
       {:ok, path} ->
         path
@@ -318,14 +353,17 @@ defmodule Ontic.Context.Handoff do
         |> Stream.map(fn {line, idx} -> GrokStore.decode_line(line, idx) end)
         |> Stream.reject(&is_nil/1)
         |> GrokStore.fold(id)
-        |> first_prompt()
+        |> Enum.find_value(fn
+          %{role: :user, text: text} -> prompt.(text)
+          _message -> nil
+        end)
 
       _error ->
         nil
     end
   end
 
-  defp head(_session), do: nil
+  defp head(_pointer, _prompt), do: nil
 
   defp head_lines({:ok, path}, find) do
     path

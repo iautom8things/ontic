@@ -3,10 +3,25 @@ defmodule Ontic.Threads.Said do
   What a person or an agent wrote in one prompt of a transcript
   (ontic.house.req.prose). A transcript keeps each prompt as the harness got
   it, so Ontic's own words sit in it too: the context block at its top, a
-  recovery note, a watch's text. A thread's name must not come from those.
+  recovery note, a watch's text. None of those is what the owner said
+  (ontic.house.req.only_typed_words).
+
+  Two kinds of text reach a harness with no header although the owner did not type
+  them: a command an agent or Ontic sent, and what a program wrote in the owner's
+  place. `doubt/1` says whether a session had one, and then `read/2` calls such a
+  text's writer unknown.
   """
+  import Ecto.Query
+  import Ontic.Repo.Dialect, only: [json_text: 2, starts_with: 2]
+
   alias Ontic.Agents.HouseLines
+  alias Ontic.Repo
   alias Ontic.Runtime.Inbox
+  alias Ontic.Sessions.Session
+
+  @typedoc "Which prompts without a header somebody else may have written."
+  @type doubt :: :none | :commands | :all
+  @type writer :: :person | :agent | :system | :unknown
 
   # A prompt can start with more than one block. One that a reader cut off
   # before its end runs to the end of the text.
@@ -20,13 +35,63 @@ defmodule Ontic.Threads.Said do
   @doc "Who wrote `prompt` and their words, or nil when Ontic or the harness did."
   @spec by(String.t()) :: {:person | :agent, String.t()} | nil
   def by(prompt) when is_binary(prompt) do
+    with {:system, _words} <- read(prompt), do: nil
+  end
+
+  @doc """
+  Who wrote `prompt` and their words, without the header: `:system` is Ontic or the
+  harness. A worker's brief counts as the agent's that started it.
+  """
+  @spec read(String.t(), doubt()) :: {writer(), String.t()}
+  def read(prompt, doubt \\ :none) when is_binary(prompt) do
     text = prompt |> without_launch_lines() |> String.replace(@context, "") |> String.trim()
 
     case Inbox.stamped(text) do
-      {%{from_kind: :watch}, _body} -> nil
+      {%{from_kind: :watch}, body} -> {:system, body}
       {%{by: :peer}, body} -> {:agent, body}
-      {%{by: :system, via: via}, body} -> if via =~ @routine, do: {:person, body}
-      nil -> if not String.starts_with?(text, ["[Ontic: " | @harness]), do: {:person, text}
+      {%{by: :system, via: "kickoff"}, body} -> {:agent, body}
+      {%{by: :system, via: via}, body} -> {if(via =~ @routine, do: :person, else: :system), body}
+      nil -> {unstamped(text, doubt), text}
+    end
+  end
+
+  defp unstamped(text, doubt) do
+    cond do
+      String.starts_with?(text, ["[Ontic: " | @harness]) -> :system
+      doubt == :all or (doubt == :commands and command?(text)) -> :unknown
+      true -> :person
+    end
+  end
+
+  # Claude stores a command in tags of its own.
+  defp command?(text),
+    do: String.starts_with?(text, ["<command-message>", "<command-name>"]) or Inbox.command?(text)
+
+  @doc "What `read/2` must doubt in the transcript of `session`, which the sessions it resumed share."
+  @spec doubt(Session.t()) :: doubt()
+  def doubt(%Session{} = session) do
+    same =
+      if session.harness_session_id,
+        do: dynamic([s], s.harness_session_id == ^session.harness_session_id),
+        else: dynamic([s], s.id == ^session.id)
+
+    sent =
+      Repo.all(
+        from s in Session,
+          where: ^same,
+          join: r in Inbox.Row,
+          on: s.id == r.session_id,
+          where:
+            starts_with(r.message_id, "command-") or
+              not is_nil(json_text(r.attachments, "starter")),
+          distinct: true,
+          select: is_nil(json_text(r.attachments, "starter"))
+      )
+
+    cond do
+      false in sent -> :all
+      true in sent -> :commands
+      true -> :none
     end
   end
 

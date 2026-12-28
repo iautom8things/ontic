@@ -163,6 +163,60 @@ defmodule Ontic.Context.HandoffTest do
              "Turns before these are left out. Read them with conversations_read, session #{previous.id}."
   end
 
+  @peer "[Ontic: Scout, session 01a2b6f2-929c-7ba3-a0e3-db0435268843, sent this with messages.send. Not from Owner.]"
+
+  @tag spec: "ontic.runtime.session.req.handoff"
+  test "only what the owner typed is the owner's, and Ontic's own text is never the goal",
+       %{seeded: s, thread: thread} do
+    import ClaudeTranscript
+
+    records = [
+      prompt(
+        "[Ontic: recovery]\n\nOntic restarted during your last turn.",
+        "2026-12-09T06:41:00Z"
+      ),
+      prompt("#{@peer}\n\nCheck the poller", "2026-12-09T06:42:00Z"),
+      said("msg_1", "Checked.", "2026-12-09T06:42:10Z"),
+      prompt("Cap it at three tries", "2026-12-09T06:43:00Z"),
+      prompt(
+        "[Ontic: Watch · Poller, sent on watch. Not from Owner.]\n\nRun 1. Check on it now." <>
+          String.duplicate(" x", 110),
+        "2026-12-09T06:44:00Z"
+      )
+    ]
+
+    previous = session!(s.pm, Map.put(transcript(records), :thread_id, thread.id))
+    text = previous |> Context.Handoff.carry(:work) |> Enum.join("\n")
+
+    assert text =~ "System: Ontic restarted during your last turn."
+    assert text =~ "Agent: Check the poller"
+    assert text =~ "User: Cap it at three tries"
+    assert text =~ "System: Run 1. Check on it now."
+    assert length(String.split(text, "User: ")) == 2
+
+    # Past the cap the goal stands alone: the first thing somebody asked.
+    put_env(Context.Handoff, tokens: 70, budget_ms: 2_000)
+    text = previous |> Context.Handoff.carry(:work) |> Enum.join("\n")
+    assert text =~ "### Original goal\nAgent: Check the poller"
+  end
+
+  @tag spec: "ontic.runtime.session.req.handoff"
+  test "a worker's brief stays its goal and is not the owner's", %{seeded: s} do
+    import ClaudeTranscript
+
+    records = [
+      prompt("[Ontic: kickoff]\n\nBuild the poller", "2026-12-09T06:41:00Z"),
+      said("msg_1", "Done.", "2026-12-09T06:41:10Z")
+    ]
+
+    worker =
+      session!(s.worker, Map.merge(transcript(records), %{kind: :worker, ticket_ref: "t-1"}))
+
+    text = worker |> Context.Handoff.carry(:work) |> Enum.join("\n")
+    assert text =~ "Agent: Build the poller"
+    refute text =~ "User:"
+  end
+
   @tag spec: "ontic.runtime.session.req.handoff"
   test "what the end left open: the cut turn and a hold still waiting", %{
     seeded: s,
