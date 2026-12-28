@@ -534,7 +534,8 @@ defmodule Ontic.Messages do
         {:error, closed(attrs.target_instance)}
 
       {mode, [domain]}
-      when mode in [:configured, :operator_only] and domain != attrs.sender_domain ->
+      when mode in [:configured, :operator_only] and domain != attrs.sender_domain and
+             attrs.via != "swarm" ->
         Outbox.enqueue(%{attrs | sender_domain: domain})
 
       _ ->
@@ -582,6 +583,10 @@ defmodule Ontic.Messages do
            %{session_id: String.t() | nil, target_name: String.t() | nil, delivery: String.t()}}
           | {:cross_domain, :work | :personal, String.t()}
           | {:error, String.t() | :moving}
+  def receive_remote(%{via: "swarm", to: "swarm:" <> _, domain: domain} = message)
+      when domain in [:work, :personal],
+      do: Ontic.Swarms.Linked.received(message)
+
   def receive_remote(%{instance: instance, domain: domain} = message)
       when domain in [:work, :personal] do
     with {:ok, text} <- remote_text(message[:text]),
@@ -892,6 +897,16 @@ defmodule Ontic.Messages do
       # It stays in the domain it came with (ontic.tools.passed_on).
       row.origin_instance != nil ->
         Outbox.failed!(row, "It is in the #{domain} domain there.", notify: true)
+
+        :failed
+
+      # A swarm has one domain, so its messages never go under the other one.
+      row.via == "swarm" ->
+        Outbox.failed!(
+          row,
+          "This machine shares nothing of that swarm with #{row.target_instance}."
+        )
+
         :failed
 
       domain not in allowed ->

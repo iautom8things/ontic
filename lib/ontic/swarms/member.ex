@@ -5,7 +5,7 @@ defmodule Ontic.Swarms.Member do
   The target is what a wake reaches (`t:Ontic.Watches.target/0`): the ref of a
   worker, or for the coordinator also its thread or chat agent. A worker that is
   being started has no `target_id` yet. `read_to` is the number of the last post it
-  has read.
+  has read. `peer` names the linked machine it runs on, or is nil when it runs here.
   """
   use Ontic, :schema
 
@@ -19,6 +19,7 @@ defmodule Ontic.Swarms.Member do
     field :target_type, Ecto.Enum, values: [:thread, :agent, :worker]
     field :target_id, :string
     field :read_to, :integer, default: 0
+    field :peer, :string
     timestamps()
   end
 end

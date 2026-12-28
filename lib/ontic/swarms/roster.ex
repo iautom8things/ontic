@@ -10,7 +10,7 @@ defmodule Ontic.Swarms.Roster do
 
   alias Ontic.{Repo, Swarms, Workers}
   alias Ontic.Agents.Presence
-  alias Ontic.Swarms.{Board, Member, Swarm}
+  alias Ontic.Swarms.{Board, Linked, Member, Swarm}
   alias Ontic.Workers.{Tickets, Worker}
 
   @handle ~r/\A[a-z][a-z0-9_-]{0,23}\z/
@@ -23,6 +23,7 @@ defmodule Ontic.Swarms.Roster do
   """
   @spec check(Workers.caller(), :work | :personal, [map()]) :: :ok | {:error, String.t()}
   def check(caller, domain, members) do
+    members = Enum.map(members, &here/1)
     handles = Enum.map(members, & &1.handle)
 
     if handles == Enum.uniq(handles) do
@@ -39,7 +40,7 @@ defmodule Ontic.Swarms.Roster do
 
   defp check_one(caller, domain, member) do
     with :ok <- handle(member.handle),
-         {:ok, own} <- domain(caller, member) do
+         {:ok, own} <- domain(caller, member, domain) do
       if own == domain,
         do: :ok,
         else: {:error, "This swarm is #{domain} and that work is #{own}. A swarm has one domain."}
@@ -54,6 +55,17 @@ defmodule Ontic.Swarms.Roster do
       else:
         {:error, "A handle has up to 24 small letters, digits, - or _, and begins with a letter."}
   end
+
+  # Its own machine knows what it works on and checks the domain there (`seat_here/4`).
+  defp domain(caller, %{machine: peer} = member, domain) when is_binary(peer) do
+    cond do
+      member[:ticket_ref] && member[:task] -> domain(caller, Map.delete(member, :machine))
+      !member[:ticket_ref] && !member[:task] -> domain(caller, %{})
+      true -> with :ok <- Linked.check(peer, domain), do: {:ok, domain}
+    end
+  end
+
+  defp domain(caller, member, _domain), do: domain(caller, member)
 
   defp domain(caller, %{ticket_ref: ref} = member) when is_binary(ref) do
     if member[:task] do
@@ -75,7 +87,9 @@ defmodule Ontic.Swarms.Roster do
   @doc "Writes `members` into the running swarm and starts their workers. One answer for each."
   @spec add(Workers.caller(), Swarm.t(), [map()]) :: {:ok, [map()]} | {:error, String.t()}
   def add(caller, swarm, members) do
-    with {:ok, rows} <- write(swarm.id, members) do
+    members = Enum.map(members, &here/1)
+
+    with {:ok, rows} <- write(caller, swarm.id, members) do
       answers =
         rows
         |> Enum.zip(members)
@@ -89,7 +103,14 @@ defmodule Ontic.Swarms.Roster do
     end
   end
 
-  defp write(swarm_id, members) do
+  # The name of this machine is no linked one.
+  defp here(member) do
+    if member[:machine] in [nil, Ontic.Instances.name()],
+      do: Map.delete(member, :machine),
+      else: member
+  end
+
+  defp write(caller, swarm_id, members) do
     Swarms.locked(swarm_id, fn swarm ->
       there = Repo.all(from m in Member, where: m.swarm_id == ^swarm_id)
       # One without a worker is a start that was cut, so it goes on.
@@ -106,7 +127,14 @@ defmodule Ontic.Swarms.Roster do
         true ->
           Board.watch!(swarm_id)
           Swarms.changed(swarm_id)
-          {:ok, Enum.map(members, &(cut[&1.handle] || row!(swarm_id, &1)))}
+          rows = Enum.map(members, &(cut[&1.handle] || row!(swarm_id, &1)))
+
+          there =
+            for {%{peer: peer}, _work} = pair when is_binary(peer) <- Enum.zip(rows, members),
+                do: pair
+
+          Linked.start!(caller, swarm, there)
+          {:ok, rows}
       end
     end)
   end
@@ -116,8 +144,38 @@ defmodule Ontic.Swarms.Roster do
       swarm_id: swarm_id,
       handle: member.handle,
       role: member[:role] || :author,
-      target_type: :worker
+      target_type: :worker,
+      peer: member[:machine]
     })
+  end
+
+  @doc """
+  Starts the worker of a member that a linked machine asked for, after the checks that
+  `check/3` makes for one here.
+  """
+  @spec seat_here(Workers.caller(), Swarm.t(), Member.t(), map()) :: map()
+  def seat_here(caller, swarm, row, work) do
+    case check(caller, swarm.domain, [Map.put(work, :handle, row.handle)]) do
+      :ok ->
+        start(caller, row, work)
+
+      {:error, why} ->
+        Repo.delete!(row, allow_stale: true)
+        # Home puts the name before it.
+        %{handle: row.handle, error: String.replace_prefix(why, "@#{row.handle}: ", "")}
+    end
+  end
+
+  # copy: agent
+  defp start(_caller, %Member{peer: peer} = row, _member) when is_binary(peer) do
+    %{
+      handle: row.handle,
+      ref: nil,
+      session_id: nil,
+      status: "asked",
+      machine: peer,
+      message: "#{peer} starts it as soon as it is awake. You hear of it when it cannot."
+    }
   end
 
   defp start(caller, row, member) do
@@ -160,7 +218,7 @@ defmodule Ontic.Swarms.Roster do
   defp start_worker(caller, row, member) do
     opts =
       member
-      |> Map.take([:harness, :model, :profile])
+      |> Map.take([:harness, :model, :profile, :account])
       |> Keyword.new()
       |> Keyword.merge(start_id: row.id, notify: false)
 
@@ -179,7 +237,8 @@ defmodule Ontic.Swarms.Roster do
     Repo.transact(fn ->
       other =
         from m in Member,
-          where: m.swarm_id == ^member.swarm_id and m.target_id == ^ref and m.id != ^id
+          where: m.swarm_id == ^member.swarm_id and m.target_id == ^ref and m.id != ^id,
+          where: is_nil(m.peer)
 
       if Repo.exists?(other) do
         {:error, "#{ref} is another member's worker already."}
@@ -215,7 +274,7 @@ defmodule Ontic.Swarms.Roster do
         from m in Member,
           join: s in Swarm,
           on: s.id == m.swarm_id and s.status == :running,
-          where: m.target_type == :worker and m.role != :coordinator,
+          where: m.target_type == :worker and m.role != :coordinator and is_nil(m.peer),
           where: m.target_id == ^ref or m.id in ^ids,
           order_by: [desc: m.inserted_at],
           limit: 1,

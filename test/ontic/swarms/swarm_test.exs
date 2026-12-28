@@ -11,7 +11,8 @@ defmodule Ontic.Swarms.SwarmTest do
   import Ecto.Query, only: [from: 2]
   import Ontic.WorkersHelpers
 
-  alias Ontic.{Attachments, FakeHarness, Repo, Runtime, Swarms, ToolsHelpers, Workers}
+  alias Ontic.{Attachments, FakeHarness, Ledger, Repo, Runtime, Swarms, ToolsHelpers, Workers}
+  alias Ontic.Holds.Hold
   alias Ontic.Jobs.{SwarmQuiet, SwarmWake}
   alias Ontic.Pending.Item
   alias Ontic.Sessions.Session
@@ -373,6 +374,76 @@ defmodule Ontic.Swarms.SwarmTest do
   end
 
   @tag spec: "ontic.swarms.quiet"
+  test "a member that waits for the owner reads so, and the coordinator hears it once", %{pm: pm} do
+    id = swarm!(pm)
+    hold = ask!("bw-9k1", 9001)
+
+    state = fn ->
+      Enum.find(elem(Swarms.read(pm, nil), 1).members, &(&1.handle == "api")).state
+    end
+
+    assert state.() == "waits for the owner"
+
+    assert Wakes.look(id) == :busy
+
+    assert [%{from: :ontic, text: "The swarm stands still: @api waits for " <> _}] =
+             Swarms.posts(id)
+
+    assert [:ok] = wake!()
+
+    # The coordinator's own turn does not make it news again.
+    assert Wakes.look(id) == :busy
+    assert eventually(fn -> Repo.get!(Swarm, id).waits_told and Wakes.look(id) == :busy end)
+    assert length(Swarms.posts(id)) == 1
+
+    # Answered, and somebody works. A later question is told again.
+    settle!(hold)
+    api = Repo.get!(Session, worker!("bw-9k1").session_id)
+    api |> Ecto.Changeset.change(status: :running) |> Repo.update!()
+    assert Wakes.look(id) == :busy
+    api |> Repo.reload!() |> Ecto.Changeset.change(status: :idle) |> Repo.update!()
+    ask!("bw-9k1", 9002)
+    ask!("bw-7q2", 9003)
+    assert eventually(fn -> Wakes.look(id) == :busy and length(Swarms.posts(id)) == 2 end)
+    assert List.last(Swarms.posts(id)).text =~ "@api, @ui wait for "
+  end
+
+  defp ask!(ref, n) do
+    hold = %Hold{
+      n: n,
+      ref: "h-#{n}",
+      kind: :question,
+      status: :pending,
+      session_id: worker!(ref).session_id
+    }
+
+    {:ok, {_change, hold}} =
+      Ledger.transact({:system, :test}, "Ask", fn _change -> {:ok, Repo.insert!(hold)} end)
+
+    hold
+  end
+
+  defp settle!(hold) do
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "Answer", fn _change ->
+        {:ok, hold |> Ecto.Changeset.change(status: :approved) |> Repo.update!()}
+      end)
+  end
+
+  @tag spec: "ontic.swarms.end"
+  test "stop also ends who still runs in a finished swarm, and keeps its summary", %{pm: pm} do
+    id = swarm!(pm)
+    {:ok, _} = Swarms.finish(pm, nil, "The importer runs.")
+    refute worker!("bw-9k1").stopped_at
+    assert {:error, "Only @coordinator stops" <> _} = Swarms.stop(caller("bw-9k1"), id)
+
+    assert {:ok, %{status: :stopped, members: ["api", "ui"]}} = Swarms.stop(pm, nil)
+    assert worker!("bw-9k1").stopped_at
+    assert %{status: :stopped, summary: "The importer runs."} = Swarms.get(id)
+    assert {:error, "This swarm is stopped already."} = Swarms.finish(pm, id, "Again")
+  end
+
+  @tag spec: "ontic.swarms.quiet"
   test "a swarm whose workers were all stopped wakes nobody", %{pm: pm} do
     id = swarm!(pm)
     for ref <- ["bw-9k1", "bw-7q2"], do: Workers.stop(Workers.owner(), ref)
@@ -455,7 +526,7 @@ defmodule Ontic.Swarms.SwarmTest do
     assert [%{shows: [image, change]}] = Swarms.posts(id)
 
     assert %{kind: :image, id: ^mine, mime: "image/png", width: 40, height: 30} = image
-    assert change == %{kind: :change, path: "lib/a.ex", status: :modified, added: 5, deleted: 1}
+    assert %{kind: :change, path: "lib/a.ex", status: :modified, added: 5, deleted: 1} = change
 
     assert {:ok, %{posts: [%{shows: [%{kind: :image}, %{kind: :change, name: "lib/a.ex"}]}]}} =
              Swarms.read(caller("bw-7q2"), nil)

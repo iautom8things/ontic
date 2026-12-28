@@ -26,7 +26,7 @@ defmodule Ontic.Fleet.Line do
 
   @registry Ontic.Runtime.Registry
   @tickets Bw.Linked.kinds()
-  @kinds ~w(threads session recall) ++ @tickets
+  @kinds ~w(threads session recall swarm) ++ @tickets
   @max_question 16 * 1024
   @max_answer 512 * 1024
 
@@ -42,6 +42,7 @@ defmodule Ontic.Fleet.Line do
   def question(:get, "/threads", params), do: {"threads", params}
   def question(:get, "/sessions/" <> id, _params), do: {"session", %{"id" => URI.decode(id)}}
   def question(:get, "/recall", params), do: {"recall", params}
+  def question(:get, "/swarms/" <> id, params), do: {"swarm", Map.put(params, "id", id)}
   def question(_method, _path, _params), do: nil
 
   ## The machine that asks
@@ -62,6 +63,12 @@ defmodule Ontic.Fleet.Line do
   @doc "Whether `peer` follows this machine's events now."
   @spec open?(String.t()) :: boolean()
   def open?(peer), do: newest(peer) != nil
+
+  @doc "Whether `peer` answers `kind` on its open stream, or nil without one."
+  @spec answers?(String.t(), kind()) :: boolean() | nil
+  def answers?(peer, kind) do
+    with {_stream, kinds} <- newest(peer), do: kind in kinds
+  end
 
   @doc """
   Asks `peer` and waits at most `wait_ms`. Answers the status and body its agent route would
@@ -196,6 +203,7 @@ defmodule Ontic.Fleet.Line do
     do: Conversations.read_session(id, domain == :work)
 
   defp read("recall", peer, domain, params), do: {:ok, Linked.answer(peer, domain, params)}
+  defp read("swarm", peer, domain, params), do: Ontic.Swarms.Linked.board(peer, domain, params)
 
   defp read(kind, _peer, domain, params) when kind in @tickets,
     do: Bw.Linked.answer(kind, domain, params)

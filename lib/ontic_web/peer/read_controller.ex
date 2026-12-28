@@ -231,6 +231,7 @@ defmodule OnticWeb.Peer.ReadController do
         "thread_pictures" => true,
         "thread_tree" => true,
         "start_ids" => true,
+        "swarms" => true,
         "start_places" => true,
         "tickets" => true,
         "ticket_changes" => true,

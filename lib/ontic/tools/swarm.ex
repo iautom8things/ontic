@@ -17,7 +17,7 @@ defmodule Ontic.Tools.Swarm do
   alias Ontic.Tools.Context
 
   @roles ~w(author reviewer)
-  @member ~w(handle task ticket_ref harness model profile)a
+  @member ~w(handle task ticket_ref machine harness model profile)a
 
   @impl Ontic.Tools
   def tools do
@@ -33,10 +33,11 @@ defmodule Ontic.Tools.Swarm do
                 "handle" => str("Short name on the board, such as api."),
                 "task" => str("The member's part. Or pass ticket_ref."),
                 "ticket_ref" => str("A bw ticket to work on."),
+                "machine" => str("Linked machine."),
                 "role" =>
                   enum(
                     @roles,
-                    "author (default) writes in a worktree of its own, reviewer is told to only read."
+                    "author (default) has its own worktree, reviewer is told to only read."
                   ),
                 "harness" => enum(Enum.map(Models.harnesses(), &Atom.to_string/1), "Optional."),
                 "model" => str("Optional."),
@@ -75,13 +76,13 @@ defmodule Ontic.Tools.Swarm do
       ),
       tool(
         "swarm.finish",
-        "End the swarm you started, with a summary. Members end their turn, and worktrees and branches stay. The answer names work that is still open.",
+        "End the swarm you started, with a summary. Members end their turn. Worktrees and branches stay. The answer names work that is still open.",
         %{"summary" => str("What came out of it."), "swarm" => swarm()},
         ["summary"]
       ),
       tool(
         "swarm.stop",
-        "Stop the swarm you started and all its members now. Worktrees and branches stay.",
+        "Stop the swarm you started and all its members. Worktrees and branches stay.",
         %{"swarm" => swarm()}
       )
     ]

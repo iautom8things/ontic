@@ -171,6 +171,9 @@ defmodule OnticWeb.AgentRouter do
     post "/threads", AgentController, :open_thread, log: false
     get "/sessions/:id", AgentController, :session, log: false
 
+    # The board of a swarm that has a member there (ontic.swarms.linked).
+    get "/swarms/:id", SwarmController, :show, log: false
+
     # What this machine remembers about a project (ontic.platform.peer_recall).
     get "/recall", RecallController, :show, log: false
   end

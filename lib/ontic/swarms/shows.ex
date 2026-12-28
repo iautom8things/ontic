@@ -5,7 +5,7 @@ defmodule Ontic.Swarms.Shows do
   A post names a picture by the id that its author's tool answered, and a changed file
   by its path as `Ontic.Swarms.changes/1` lists it for the author. Neither is ever
   opened as a path. What a page needs to draw it is kept with the post, so reading a
-  board opens no file.
+  board opens no file. `machine` names the linked machine that has it, nil for this one.
   """
   alias Ontic.{Attachments, Swarms}
   alias Ontic.Sessions.Session
@@ -19,14 +19,16 @@ defmodule Ontic.Swarms.Shows do
           name: String.t(),
           mime: String.t(),
           width: pos_integer() | nil,
-          height: pos_integer() | nil
+          height: pos_integer() | nil,
+          machine: String.t() | nil
         }
   @type change :: %{
           kind: :change,
           path: String.t(),
           status: atom(),
           added: non_neg_integer() | nil,
-          deleted: non_neg_integer() | nil
+          deleted: non_neg_integer() | nil,
+          machine: String.t() | nil
         }
   @type t :: image() | change()
 
@@ -64,7 +66,15 @@ defmodule Ontic.Swarms.Shows do
   defp image(id) do
     with {:ok, bytes, "image/" <> _ = mime} <- Attachments.read(id, false),
          {:ok, ext, width, height} <- Attachments.inspect_image(bytes) do
-      %{kind: :image, id: id, name: "picture.#{ext}", mime: mime, width: width, height: height}
+      %{
+        kind: :image,
+        id: id,
+        name: "picture.#{ext}",
+        mime: mime,
+        width: width,
+        height: height,
+        machine: nil
+      }
     else
       _gone -> nil
     end
@@ -75,7 +85,9 @@ defmodule Ontic.Swarms.Shows do
       %{files: files} ->
         Map.new(files, fn file ->
           {file.path,
-           file |> Map.take([:path, :status, :added, :deleted]) |> Map.put(:kind, :change)}
+           file
+           |> Map.take([:path, :status, :added, :deleted])
+           |> Map.merge(%{kind: :change, machine: nil})}
         end)
 
       nil ->
@@ -102,7 +114,8 @@ defmodule Ontic.Swarms.Shows do
             name: image["name"],
             mime: image["mime"],
             width: image["width"],
-            height: image["height"]
+            height: image["height"],
+            machine: image["machine"]
           }
 
         %{"path" => path} = change ->
@@ -111,11 +124,42 @@ defmodule Ontic.Swarms.Shows do
             path: path,
             status: String.to_existing_atom(to_string(change["status"])),
             added: change["added"],
-            deleted: change["deleted"]
+            deleted: change["deleted"],
+            machine: change["machine"]
           }
       end
     end
   end
+
+  @statuses ~w(modified added deleted renamed copied untracked conflict)
+
+  @doc """
+  What a member on the linked machine `peer` put into its post, or [] when it is not that.
+  Its own machine checked that it is the member's. The picture and the branch are there.
+  """
+  @spec received(term(), String.t()) :: [t()]
+  def received(items, peer) when is_list(items) and length(items) <= @most do
+    if Enum.all?(items, &received?/1),
+      do: load(%Post{shows: %{"items" => Enum.map(items, &Map.put(&1, "machine", peer))}}),
+      else: []
+  end
+
+  def received(_other, _peer), do: []
+
+  defp received?(
+         %{"kind" => "image", "id" => id, "name" => name, "mime" => "image/" <> _} = image
+       ),
+       do:
+         is_binary(id) and is_binary(name) and count?(image["width"]) and count?(image["height"])
+
+  defp received?(%{"kind" => "change", "path" => path, "status" => status} = change),
+    do:
+      is_binary(path) and status in @statuses and count?(change["added"]) and
+        count?(change["deleted"])
+
+  defp received?(_other), do: false
+
+  defp count?(n), do: is_nil(n) or (is_integer(n) and n >= 0)
 
   @doc "The words that name one item in a line of text."
   @spec name(t()) :: String.t()
