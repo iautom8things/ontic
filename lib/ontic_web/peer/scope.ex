@@ -78,6 +78,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_end} => :thread,
     {OperatorController, :thread_act} => :thread,
     {RowController, :act} => :thread,
+    {RowController, :index} => :narrowed,
     {ThreadTabsController, :ledger} => :thread,
     {ThreadTabsController, :context} => :thread,
     {MoveController, :conversation} => :thread,

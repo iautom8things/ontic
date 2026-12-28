@@ -93,6 +93,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
           {:post, "/peer/v1/operator/threads/triage-pm/permission"},
           {:post, "/peer/v1/operator/threads/triage-pm/switch"},
           {:post, "/peer/v1/operator/threads/triage-pm/end"},
+          {:get, "/peer/v1/operator/rows"},
           {:post, "/peer/v1/operator/rows/triage-pm/pin"}
         ] do
       assert call(key, method, path, %{"text" => "hi", "message_id" => "m-1"}).status == 403
@@ -1137,5 +1138,63 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     grant!([:work])
     assert row_act(thread.id, "pin").status == 403
     refute Repo.reload!(thread).pinned_at
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_put_away"
+  test "what is put away here goes to another machine by its domains, a page at a time" do
+    alias OnticWeb.Peer.ReadController
+    grant!([:personal, :work])
+    {:ok, tunnel} = Ontic.Threads.create_standalone(%{title: "Fix the tunnel"})
+    {:ok, cable} = Ontic.Threads.create_standalone(%{title: "Order the cable"})
+    {:ok, _} = Ontic.Threads.settle(tunnel)
+    {:ok, _} = Ontic.Threads.snooze(cable, DateTime.add(DateTime.utc_now(), 1, :hour))
+    ask = fn query -> call("operator-key", :get, "/peer/v1/operator/rows" <> query) end
+
+    assert %{"put_away" => %{"settled" => 1, "snoozed" => 1}} = ReadController.build_snapshot()
+    assert %{"rows" => rows, "counts" => counts} = json_response(ask.(""), 200)
+    assert counts == %{"settled" => 1, "snoozed" => 1}
+
+    assert Map.new(rows, &{&1["name"], &1["tuck"]}) ==
+             %{"Fix the tunnel" => "settled", "Order the cable" => "snoozed"}
+
+    assert %{"rows" => [_one], "counts" => ^counts} = json_response(ask.("?count=1"), 200)
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_put_away"
+  test "a work-only link counts and lists no personal thread that is put away" do
+    grant!([:work])
+    later = DateTime.add(DateTime.utc_now(), 1, :hour)
+
+    # The project's domain counts, not the login's, which is the same for all four.
+    for domain <- [:work, :personal] do
+      attrs = %{name: "#{domain} things", slug: "#{domain}-things", domain: domain}
+      {:ok, project} = Ontic.Projects.create(:owner, attrs)
+      {:ok, _lead} = Ontic.Projects.Lead.ensure(:owner, project)
+      project = Ontic.Projects.get_by_slug(project.slug, as: :owner)
+      attrs = %{harness: "claude", profile: "work"}
+      {:ok, done} = Ontic.Threads.create(project, Map.put(attrs, :title, "#{domain} settled"))
+      {:ok, later_on} = Ontic.Threads.create(project, Map.put(attrs, :title, "#{domain} snoozed"))
+      {:ok, _} = Ontic.Threads.settle(done)
+      {:ok, _} = Ontic.Threads.snooze(later_on, later)
+    end
+
+    # One of Ontic's own agents has no domain, so its chat is not shared either.
+    {:ok, _} = Agents.settle(Agents.get("chief-of-staff"))
+    one_each = %{"settled" => 1, "snoozed" => 1}
+    answer = "operator-key" |> call(:get, "/peer/v1/operator/rows") |> json_response(200)
+    assert answer["counts"] == one_each
+    assert Enum.sort(Enum.map(answer["rows"], & &1["name"])) == ["work settled", "work snoozed"]
+
+    # The snapshot's counts are the same, also when the machine asks for the other domain.
+    for {query, counts} <- [
+          {"", one_each},
+          {"?domains=personal", %{"settled" => 0, "snoozed" => 0}}
+        ] do
+      snapshot = "operator-key" |> call(:get, "/peer/v1/snapshot" <> query) |> json_response(200)
+      assert snapshot["put_away"] == counts
+    end
+
+    unplaced = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, :none)
+    assert unplaced["put_away"] == %{"settled" => 0, "snoozed" => 0}
   end
 end

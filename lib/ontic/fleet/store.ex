@@ -44,6 +44,7 @@ defmodule Ontic.Fleet.Store do
           optional(:may_call_here) => boolean(),
           optional(:instance_id) => Ecto.UUID.t() | nil,
           optional(:snapshot) => map() | nil,
+          optional(:put_away) => Ontic.Fleet.Remote.kept_away() | nil,
           optional(:error) => String.t() | nil,
           optional(:failed_at) => DateTime.t() | nil
         }
@@ -52,7 +53,7 @@ defmodule Ontic.Fleet.Store do
   @type status :: :online | :offline | :auth_error | :degraded
 
   # What a peer's process learns while it runs. Reloading peers.json keeps it.
-  @live [:status, :snapshot, :error, :failed_at]
+  @live [:status, :snapshot, :error, :failed_at, :put_away]
 
   @doc false
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)

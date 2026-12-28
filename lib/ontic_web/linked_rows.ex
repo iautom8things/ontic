@@ -14,7 +14,7 @@ defmodule OnticWeb.LinkedRows do
 
   # What `OnticWeb.Peer.RowController` takes. The rest are acts of `OnticWeb.ThreadLive.Act`.
   @row_acts ~w(pin unpin unread)
-  @acts @row_acts ++ ~w(rename settle snooze archive read)
+  @acts @row_acts ++ ~w(rename settle unsettle snooze wake archive read)
 
   @doc "The menu's facts of a linked row: what it offers, or `why` it offers nothing."
   @spec menu(Remote.item(), boolean()) :: map()
@@ -29,8 +29,8 @@ defmodule OnticWeb.LinkedRows do
   def menu(%{acts?: true} = agent, open?) do
     %{
       tuck: %{
-        settled_at: nil,
-        snoozed_until: nil,
+        settled_at: agent[:settled_at],
+        snoozed_until: agent[:snoozed_until],
         pinned_at: if(agent.pinned, do: DateTime.utc_now())
       },
       record: if(thread?(agent), do: %{title: agent.name}),
@@ -61,11 +61,17 @@ defmodule OnticWeb.LinkedRows do
   @doc "Runs `act` on the thread `slug` of `instance`. Answers the toast to put up, or [] for none."
   @spec run(String.t(), String.t(), String.t(), map()) :: RailTriage.toast() | []
   def run(instance, slug, act, body \\ %{}) when act in @acts do
-    case Enum.find(Remote.agents(), &(&1.instance == instance and &1.slug == slug)) do
-      nil ->
+    it? = &(&1.instance == instance and &1.slug == slug)
+    away = Enum.flat_map(Remote.put_away(), & &1.rows)
+
+    case {Enum.find(Remote.agents(), it?), Enum.find(away, it?)} do
+      {nil, nil} ->
         {:error, "That thread is gone from #{instance}."}
 
-      agent ->
+      {nil, agent} ->
+        run_away(agent, act, body)
+
+      {agent, _away} ->
         was = Remote.move_row(instance, slug, change(act, body))
 
         case send_act(agent, act, body) do
@@ -76,6 +82,22 @@ defmodule OnticWeb.LinkedRows do
             Remote.move_row(instance, slug, was)
             {:error, refusal(reason, instance)}
         end
+    end
+  end
+
+  # One that was put away. Its row leaves the fold at once, but for a new name or a pin.
+  defp run_away(%{instance: instance} = agent, act, body) do
+    change = if act in ~w(rename pin unpin), do: change(act, body)
+    was = Remote.move_put_away(instance, agent.slug, change)
+
+    case send_act(agent, act, body) do
+      {:ok, _done} ->
+        Remote.ask_put_away(instance, was.count)
+        said(act, agent, body)
+
+      {:error, reason} ->
+        Remote.keep_put_away(instance, was)
+        {:error, refusal(reason, instance)}
     end
   end
 
@@ -112,6 +134,9 @@ defmodule OnticWeb.LinkedRows do
 
   defp said("settle", agent, _body), do: undo("Settled “#{agent.label}”.", "unsettle", agent)
   defp said("archive", agent, _body), do: undo("Archived this thread.", "unarchive", agent)
+
+  defp said(back, agent, _body) when back in ~w(unsettle wake),
+    do: {:info, "Brought back “#{agent.label}”."}
 
   defp said("snooze", agent, %{"at" => at}) do
     {:ok, until, _offset} = DateTime.from_iso8601(at)

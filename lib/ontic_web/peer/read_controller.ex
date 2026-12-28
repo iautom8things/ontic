@@ -21,6 +21,8 @@ defmodule OnticWeb.Peer.ReadController do
       the rows Home settles (ontic.attention.remote_home_actions).
       `leads` lists the open projects of the domains the key serves, each
       with its repository and the conversation that leads it, and is never cut.
+      `put_away` counts the settled and the snoozed threads, whose rows
+      `GET /peer/v1/operator/rows` answers when asked.
     * `GET /peer/v1/events` - server-sent events: `ready` when the stream
       opens, then `invalidate` at most every 200 ms after a local change
       on attention, threads, workers or the host catalog, and for this
@@ -55,7 +57,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Workers.Worker
   alias OnticWeb.DomainFocus
-  alias OnticWeb.Peer.{Scope, ScribeNote}
+  alias OnticWeb.Peer.{PutAway, Scope, ScribeNote}
 
   @coalesce_ms 200
   @heartbeat_ms to_timeout(second: 15)
@@ -191,6 +193,11 @@ defmodule OnticWeb.Peer.ReadController do
         |> Enum.filter(keep)
         |> Enum.map(&ScribeNote.withhold(&1, key_focus)),
       "agents" => Enum.filter(agents, keep),
+      # A machine Ontic cannot place learns of none, whatever it asks for.
+      "put_away" =>
+        PutAway.counts(
+          if(key_focus == :none, do: :none, else: effective_domain_filter(focus, key_focus))
+        ),
       "leads" => key_focus |> leads_json() |> Enum.filter(keep),
       "workers" => workers |> Enum.filter(keep) |> newest_first(),
       "flows" => flows,

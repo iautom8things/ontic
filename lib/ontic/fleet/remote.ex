@@ -2144,7 +2144,7 @@ defmodule Ontic.Fleet.Remote do
       )
     end)
 
-    Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, instance, :snapshot})
+    tell_moved(instance)
     Map.new(change, fn {field, _new} -> {field, agent[field]} end)
   end
 
@@ -2154,6 +2154,134 @@ defmodule Ontic.Fleet.Remote do
          do: agent,
          else: (_none -> %{})
   end
+
+  ## Put away there
+
+  @away_page 50
+
+  @typedoc "What a peer last answered of its settled and snoozed threads, and the counts it had then."
+  @type kept_away :: %{rows: [map()], count: pos_integer(), seen: map() | nil, failed?: boolean()}
+
+  @doc """
+  The settled and snoozed threads of each peer that has some, for the sidebar's Snoozed and
+  Older & settled (ontic.web.shell.req.linked_put_away). The `counts` come with its snapshot.
+  The `rows`, items as `agents/1` gives them with `tuck`, `settled_at` and `snoozed_until`, are
+  what `ask_put_away/2` last kept. `ask?` says that they are older than the counts.
+  """
+  @spec put_away([map()]) :: [map()]
+  def put_away(peers \\ Store.list()) do
+    for {peer, %{"put_away" => %{"settled" => settled, "snoozed" => snoozed} = seen} = snapshot} <-
+          with_snapshot(peers),
+        is_integer(settled) and is_integer(snoozed) and settled + snoozed > 0 do
+      kept = kept_away(peer)
+
+      %{
+        instance: peer.name,
+        down: down?(peer),
+        counts: %{settled: settled, snoozed: snoozed},
+        rows: away_rows(peer, snapshot, kept.rows),
+        read?: kept.seen != nil,
+        failed?: kept.failed?,
+        count: kept.count,
+        ask?: not down?(peer) and kept.seen != seen
+      }
+    end
+  end
+
+  defp kept_away(peer),
+    do: peer[:put_away] || %{rows: [], count: @away_page, seen: nil, failed?: false}
+
+  # One that is back stands among the snapshot's agents.
+  defp away_rows(peer, snapshot, rows) do
+    back = for %{"slug" => slug} <- List.wrap(snapshot["agents"]), into: MapSet.new(), do: slug
+    tucks = for %{"slug" => slug} = row <- rows, into: %{}, do: {slug, row}
+    capabilities = Map.get(snapshot, "capabilities", %{})
+
+    for item <- agents([%{peer | snapshot: %{"capabilities" => capabilities, "agents" => rows}}]),
+        item.slug not in back,
+        tuck = atom(tucks[item.slug]["tuck"], [:settled, :snoozed]) do
+      Map.merge(item, %{
+        tuck: tuck,
+        settled_at: time(tucks[item.slug]["settled_at"]),
+        snoozed_until: time(tucks[item.slug]["snoozed_until"])
+      })
+    end
+  end
+
+  @doc """
+  Asks the peer for the `count` threads it put away last, by default a page, keeps the answer
+  and tells every page. Without an answer the rows read before stay, marked `failed?`.
+  """
+  @spec ask_put_away(String.t(), pos_integer()) :: :ok
+  def ask_put_away(instance, count \\ @away_page) do
+    seen = with %{snapshot: %{} = snapshot} <- Store.get(instance), do: snapshot["put_away"]
+
+    answer =
+      with {:ok, req} <- Peer.rpc(instance) do
+        req
+        |> Req.get(
+          url: "/peer/v1/operator/rows",
+          params: [count: count],
+          receive_timeout: @decide_ms
+        )
+        |> answer()
+      end
+
+    Store.update(instance, fn peer ->
+      kept = kept_away(peer)
+
+      Map.put(
+        peer,
+        :put_away,
+        case answer do
+          {:ok, %{"rows" => rows}} when is_list(rows) ->
+            %{rows: rows, count: count, seen: seen, failed?: false}
+
+          _none ->
+            %{kept | seen: seen, failed?: true}
+        end
+      )
+    end)
+
+    tell_moved(instance)
+  end
+
+  @doc "How many more `ask_put_away/2` asks for at a time."
+  @spec away_page() :: pos_integer()
+  def away_page, do: @away_page
+
+  @doc """
+  Changes the kept put away row `slug` of the peer, or takes it out with nil, before that
+  machine answered. Answers what was kept, for `keep_put_away/2` after a refusal.
+  """
+  @spec move_put_away(String.t(), String.t(), map() | nil) :: kept_away()
+  def move_put_away(instance, slug, change) do
+    was = instance |> Store.get() |> kept_away()
+
+    rows =
+      Enum.flat_map(was.rows, fn
+        %{"slug" => ^slug} = row -> if change, do: [Map.merge(row, change)], else: []
+        row -> [row]
+      end)
+
+    keep_put_away(instance, %{was | rows: rows})
+    was
+  end
+
+  @doc "Keeps `away` as the peer's put away rows and tells every page."
+  @spec keep_put_away(String.t(), kept_away()) :: :ok
+  def keep_put_away(instance, away) do
+    Store.update(instance, &Map.put(&1, :put_away, away))
+    tell_moved(instance)
+  end
+
+  defp tell_moved(instance),
+    do:
+      Phoenix.PubSub.broadcast(
+        Ontic.PubSub,
+        Peer.topic(),
+        {:fleet_changed, instance, :snapshot}
+      )
 
   @file_ms to_timeout(second: 30)
 

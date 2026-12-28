@@ -447,6 +447,9 @@ defmodule OnticWeb.Rail do
   def handle_event("toggle_fold", %{"fold" => fold}, socket),
     do: {:noreply, toggle_fold(socket, fold)}
 
+  def handle_event("more_away", %{"machine" => machine}, socket),
+    do: {:noreply, more_away(socket, machine)}
+
   def handle_event(event, params, socket) when event in ~w(toggle_tree open_trees),
     do: {:noreply, tree_event(event, params, socket)}
 
@@ -508,6 +511,9 @@ defmodule OnticWeb.Rail do
 
   @impl Phoenix.LiveComponent
   def handle_async({:prefetch_thread, _slug}, _result, socket), do: {:noreply, socket}
+
+  def handle_async({:put_away, instance}, _result, socket),
+    do: {:noreply, asked_away(socket, instance)}
 
   def handle_async({:triage, row}, result, socket),
     do: {:noreply, RailTriage.finished(socket, row, result)}
@@ -622,6 +628,7 @@ defmodule OnticWeb.Rail do
       if fold in folds, do: MapSet.delete(folds, fold), else: MapSet.put(folds, fold)
     end)
     |> put_settled()
+    |> ask_away(true)
   end
 
   def toggle_fold(socket, _fold), do: socket
@@ -651,6 +658,75 @@ defmodule OnticWeb.Rail do
       else: put_settled(socket)
   end
 
+  @doc """
+  Reads what the linked machines have put away (ontic.web.shell.req.linked_put_away) into
+  `linked_away`. While Snoozed or Older is open it asks each machine whose counts changed
+  since its rows were read, off the page's process. `asked_away/2` hears that it ended.
+  `again?` asks one that did not answer the last time too.
+  """
+  @spec ask_away(Phoenix.LiveView.Socket.t(), boolean()) :: Phoenix.LiveView.Socket.t()
+  def ask_away(socket, again? \\ false) do
+    away = if connected?(socket), do: Remote.put_away(), else: []
+    open? = MapSet.size(socket.assigns[:folds] || MapSet.new()) > 0
+
+    for(
+      %{ask?: ask?, failed?: failed?} = machine <- away,
+      ask? or (again? and failed?),
+      do: machine
+    )
+    |> Enum.filter(fn machine -> open? and not machine.down end)
+    |> Enum.reduce(assign(socket, :linked_away, away), &ask_machine(&2, &1.instance, &1.count))
+  end
+
+  @doc "Asks the linked machine `instance` for one page more of what it has put away."
+  @spec more_away(Phoenix.LiveView.Socket.t(), String.t()) :: Phoenix.LiveView.Socket.t()
+  def more_away(socket, instance) do
+    case Enum.find(socket.assigns.linked_away, &(&1.instance == instance)) do
+      nil -> socket
+      machine -> ask_machine(socket, instance, machine.count + Remote.away_page())
+    end
+  end
+
+  defp ask_machine(socket, instance, count) do
+    asked = socket.private[:asked_away] || MapSet.new()
+
+    if instance in asked do
+      socket
+    else
+      socket
+      |> put_private(:asked_away, MapSet.put(asked, instance))
+      |> start_async({:put_away, instance}, fn -> Remote.ask_put_away(instance, count) end)
+    end
+  end
+
+  @doc "Lets `instance` be asked again once `ask_away/2`'s call ended. Its rows come with the fleet's change."
+  @spec asked_away(Phoenix.LiveView.Socket.t(), String.t()) :: Phoenix.LiveView.Socket.t()
+  def asked_away(socket, instance) do
+    asked = socket.private[:asked_away] || MapSet.new()
+    socket |> put_private(:asked_away, MapSet.delete(asked, instance)) |> ask_away()
+  end
+
+  @doc "The `linked_away` a list shows: under the machine filter only the `picked` one's."
+  @spec shown_away([map()], String.t() | nil) :: [map()]
+  def shown_away(linked, picked),
+    do: for(machine <- linked, picked in [nil, machine.instance], do: machine)
+
+  defp away_row(%{tuck: tuck} = item) do
+    row = peer_row(item)
+    row = if item.down, do: offline(row), else: row
+    Map.merge(row, %{tuck: tuck, sub: tuck_word(item), last_active_at: away_time(item)})
+  end
+
+  # The time at the row's end: when a snooze ends, or when it was settled. A
+  # settle that was not theirs can date from before its last turn.
+  defp away_time(%{tuck: :snoozed, snoozed_until: until}), do: until
+
+  defp away_time(row),
+    do:
+      [row.settled_at, row[:last_active_at]]
+      |> Enum.filter(& &1)
+      |> Enum.max(DateTime, fn -> nil end)
+
   defp tucked_row(thread) do
     %{
       slug: thread.slug,
@@ -664,14 +740,7 @@ defmodule OnticWeb.Rail do
       harness: thread.harness,
       count: thread.waiting,
       helpers: [],
-      # The time at the row's end: when a snooze ends, or when it was settled. A
-      # settle that was not theirs can date from before its last turn.
-      last_active_at:
-        if(thread.tuck == :snoozed,
-          do: thread.snoozed_until,
-          else:
-            Enum.max([thread.settled_at, thread[:last_active_at] || thread.settled_at], DateTime)
-        ),
+      last_active_at: away_time(thread),
       tuck: thread.tuck
     }
   end
@@ -729,6 +798,7 @@ defmodule OnticWeb.Rail do
   defp put_fleet(socket) do
     peers = Store.list()
     local_build = Remote.local_build()
+    socket = ask_away(socket)
 
     if connected?(socket) do
       assign(socket,
@@ -1173,6 +1243,7 @@ defmodule OnticWeb.Rail do
             aside={@list.aside}
             settled={settled_rows(@settled, @threads)}
             counts={if(@picked in [nil, instance_name()], do: @tuck_counts)}
+            linked={shown_away(@linked_away, @picked)}
             folds={@folds}
             view={@view}
             link={&thread_row_link(@nav_active, &1)}
@@ -1443,6 +1514,7 @@ defmodule OnticWeb.Rail do
   attr :aside, :map, required: true, doc: "list/2's aside"
   attr :settled, :list, default: nil, doc: "the rows put away, nil while both lines are folded"
   attr :counts, :map, default: nil, doc: "Presence.tucked_counts/1's, nil to leave them out"
+  attr :linked, :list, default: [], doc: "the linked machines' `Ontic.Fleet.Remote.put_away/1`"
   attr :folds, :any, required: true
   attr :view, :atom, required: true
   attr :link, :any, required: true
@@ -1457,7 +1529,8 @@ defmodule OnticWeb.Rail do
   What is not in the list now, on two folded lines
   (ontic.web.shell.req.put_away): Snoozed, whose rows say when they come back,
   and Older & settled, which holds the settled threads and the quiet ones
-  the inbox let go. Each line counts
+  the inbox let go. What the linked machines have put away stands after this machine's,
+  each machine's with its name. Each line counts
   its rows, leaves at zero, and draws no row while it is folded, not even the
   open thread's. Under All the older rows stand in the list, so the second line
   reads Settled. The rail and /threads draw it.
@@ -1468,13 +1541,16 @@ defmodule OnticWeb.Rail do
     {snoozed, settled} = if assigns.counts, do: {snoozed, settled}, else: {[], []}
     read? = assigns.settled != nil
     aside = length(assigns.aside)
+    there = fn tuck -> assigns.linked |> Enum.map(& &1.counts[tuck]) |> Enum.sum() end
 
     assigns =
       assign(assigns,
         snoozed: snoozed,
         put_down: settled,
-        snoozed_count: if(read?, do: length(snoozed), else: counts.snoozed_count),
-        older_count: aside + if(read?, do: length(settled), else: counts.settled_count),
+        snoozed_count:
+          there.(:snoozed) + if(read?, do: length(snoozed), else: counts.snoozed_count),
+        older_count:
+          aside + there.(:settled) + if(read?, do: length(settled), else: counts.settled_count),
         label: if(assigns.view == :all, do: "Settled", else: "Older & settled")
       )
 
@@ -1493,6 +1569,18 @@ defmodule OnticWeb.Rail do
           <.thread_block
             :for={row <- @snoozed}
             row={row}
+            link={@link}
+            open={@open}
+            target={@target}
+            size={@size}
+            menu={@menu}
+          />
+          <.linked_away
+            :for={machine <- @linked}
+            :if={machine.counts.snoozed > 0}
+            id={"#{@prefix}-snoozed-#{machine.instance}"}
+            machine={machine}
+            tuck={:snoozed}
             link={@link}
             open={@open}
             target={@target}
@@ -1532,8 +1620,89 @@ defmodule OnticWeb.Rail do
             size={@size}
             menu={@menu}
           />
+          <.linked_away
+            :for={machine <- @linked}
+            :if={machine.counts.settled > 0}
+            id={"#{@prefix}-older-#{machine.instance}"}
+            machine={machine}
+            tuck={:settled}
+            link={@link}
+            open={@open}
+            target={@target}
+            size={@size}
+            menu={@menu}
+          />
         </div>
       </section>
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :machine, :map, required: true
+  attr :tuck, :atom, required: true
+  attr :link, :any, required: true
+  attr :open, :string, default: nil
+  attr :target, :any, default: nil
+  attr :size, :integer, default: 40
+  attr :menu, :boolean, default: false
+
+  # One linked machine's rows on a line, and a word when some are missing.
+  defp linked_away(assigns) do
+    %{machine: machine, tuck: tuck} = assigns
+    rows = for item <- machine.rows, item.tuck == tuck, do: away_row(item)
+    missing = max(machine.counts[tuck] - length(rows), 0)
+
+    words =
+      cond do
+        missing == 0 ->
+          nil
+
+        machine.down ->
+          "#{machine.instance} is out of reach. #{missing} more show once it is back."
+
+        machine.failed? ->
+          "#{machine.instance} did not answer. Open this again to ask once more."
+
+        not machine.read? ->
+          "Asking #{machine.instance}"
+
+        true ->
+          nil
+      end
+
+    assigns =
+      assign(assigns,
+        rows: rows,
+        words: words,
+        more?: words == nil and missing > 0 and not machine.ask?
+      )
+
+    ~H"""
+    <div id={@id}>
+      <.thread_block
+        :for={row <- @rows}
+        row={row}
+        link={@link}
+        open={@open}
+        target={@target}
+        size={@size}
+        menu={@menu}
+      />
+      <p :if={@words} id={@id <> "-words"} class="px-2.5 py-1.5 text-meta text-graphite">{@words}</p>
+      <.button
+        :if={@more?}
+        id={@id <> "-more"}
+        type="button"
+        intent={:tertiary}
+        size="xs"
+        class="mt-1"
+        phx-click="more_away"
+        phx-value-machine={@machine.instance}
+        phx-target={@target}
+      >
+        Show more from {@machine.instance}
+      </.button>
     </div>
     """
   end
@@ -3694,7 +3863,9 @@ defmodule OnticWeb.Rail do
   end
 
   defp describe(:peer, key, assigns) do
-    case Enum.find(assigns.peer_agents, &(&1.key == key)) do
+    away = Enum.flat_map(assigns.linked_away, & &1.rows)
+
+    case Enum.find(assigns.peer_agents ++ away, &(&1.key == key)) do
       nil ->
         nil
 

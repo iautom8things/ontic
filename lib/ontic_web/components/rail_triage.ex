@@ -379,8 +379,9 @@ defmodule OnticWeb.RailTriage do
     )
   end
 
-  def run(:settle, slug, instance, _session) when is_binary(instance),
-    do: LinkedRows.run(instance, slug, "settle")
+  def run(action, slug, instance, _session)
+      when is_binary(instance) and action in [:settle, :unsettle, :wake],
+      do: LinkedRows.run(instance, slug, Atom.to_string(action))
 
   def run(_action, _slug, instance, _session) when is_binary(instance),
     do: {:error, "Open #{instance} to change this thread."}
