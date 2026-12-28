@@ -1181,6 +1181,19 @@ defmodule Ontic.Fleet.RemoteNotify do
       "You hear how it ends. " <> check(watch)
   end
 
+  # Its row keeps the state, which decides whether a round can follow.
+  defp notice_text(watch, "ended", %{"crashed" => true} = worker) do
+    error =
+      with "" <> line when line != "" <- worker["last_error"],
+           true <- Ontic.Instances.may_write_here?(watch.peer) do
+        " Its last error: #{String.slice(line, 0, 200)}"
+      else
+        _ -> ""
+      end
+
+    notice_text(watch, "crashed", nil) <> error
+  end
+
   defp notice_text(watch, state, worker) do
     detail =
       with %{"last_action" => action} when is_binary(action) and action != "" <- worker,

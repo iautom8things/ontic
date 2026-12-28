@@ -21,16 +21,19 @@ defmodule Ontic.Workers.ReliabilityTest do
     workers_supervisor!()
     _ = :sys.get_state(Ontic.Workers.Server)
 
-    on_exit(fn ->
-      eventually(fn ->
-        case Process.whereis(Ontic.Workers.Tasks) do
-          nil -> true
-          _pid -> Task.Supervisor.children(Ontic.Workers.Tasks) == []
-        end
-      end)
-    end)
+    on_exit(&tasks_done/0)
 
     {:ok, t: t, bearer: bearer, pm: pm, s: s}
+  end
+
+  # A task that is stopped in the middle of a query takes the test's connection with it.
+  defp tasks_done do
+    eventually(fn ->
+      case Process.whereis(Ontic.Workers.Tasks) do
+        nil -> true
+        _pid -> Task.Supervisor.children(Ontic.Workers.Tasks) == []
+      end
+    end)
   end
 
   defp notices(session_id),
@@ -166,12 +169,36 @@ defmodule Ontic.Workers.ReliabilityTest do
 
     # 2. Simulate Recovery ending the session silently, then Workers.Server booting.
     Records.end_row!(session, :host_restarted, DateTime.utc_now())
+    assert tasks_done()
     :ok = stop_supervised(Workers.Supervisor)
     workers_supervisor!()
 
     assert eventually(fn ->
              Enum.any?(notices(pm.id), &(&1.text =~ "ended (host restarted)"))
            end)
+  end
+
+  @tag spec: "ontic.workers.crash_words"
+  test "the starter of a crashed worker reads that it crashed, and its last error", %{seeded: s} do
+    pm = ToolsHelpers.session!(s.pm, status: :running)
+    ended = %{status: :ended, end_reason: :crashed, ended_at: DateTime.utc_now()}
+
+    session =
+      worker_session!("bw-r1", Map.put(ended, :stderr_tail, "warning: slow\nout of memory\n"))
+
+    insert_worker!(%{
+      ticket_ref: "bw-r1",
+      repo: "/tmp/x",
+      status: :started,
+      session_id: session.id,
+      session_ids: [session.id],
+      notify_starter: true,
+      started_by_session_id: pm.id
+    })
+
+    :ok = Workers.notify_starter("bw-r1", {:ended, session.id, :crashed})
+    assert [%{text: text}] = notices(pm.id)
+    assert text =~ "The bw-r1 worker crashed. Its last error: out of memory"
   end
 
   @tag spec: "ontic.worktrees.put_away"

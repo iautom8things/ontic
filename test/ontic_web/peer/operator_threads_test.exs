@@ -514,7 +514,9 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     grant!([:personal])
     outside = %{"pick" => "claude:work:#{before.model}"}
-    assert call("operator-key", :post, url <> "/switch", outside).status == 403
+
+    assert %{"error" => "This link is for Personal only." <> _} =
+             call("operator-key", :post, url <> "/switch", outside) |> json_response(422)
   end
 
   @tag spec: "ontic.web.threads.req.thread_acts"

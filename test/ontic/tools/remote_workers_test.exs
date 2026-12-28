@@ -232,6 +232,31 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert List.last(said.()) =~ "work-9 on annex is now idle."
   end
 
+  @tag spec: "ontic.workers.crash_words"
+  test "a worker there that crashed is told as crashed, with its last error", %{
+    seeded: s,
+    log: log
+  } do
+    peers!(["work"])
+    {ctx, said} = starter!(s, log)
+    {:ok, _watch} = RemoteNotify.register("annex", "work-9", ctx.session, "running")
+
+    worker = %{
+      "ref" => "work-9",
+      "session_id" => Ecto.UUID.generate(),
+      "turn" => 1,
+      "state" => "ended",
+      "crashed" => true,
+      "last_error" => "out of memory"
+    }
+
+    for _twice <- 1..2, do: RemoteNotify.on_snapshot("annex", %{"workers" => [worker]})
+    assert eventually(fn -> length(said.()) == 1 end)
+    assert [text] = said.()
+    assert text =~ "Remote worker work-9 on annex is now crashed."
+    assert text =~ "Its last error: out of memory"
+  end
+
   # annex on this release, with the workers its snapshot lists.
   defp annex!(workers \\ []) do
     peers!(["work", "personal"])

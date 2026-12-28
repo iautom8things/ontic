@@ -539,11 +539,14 @@ defmodule OnticWeb.Peer.ReadController do
   defp workers_json(views) do
     ids = for %{worker: %{ticket_key_id: id}} <- views, not is_nil(id), do: id
     keys = Ontic.Bw.TicketKey.peer_keys(ids)
-    Enum.map(views, &worker_json(&1, keys))
+    ended = for %{session: %{id: id}, state: s} <- views, to_string(s) in @finished, do: id
+    crashes = Workers.crashes(ended)
+    Enum.map(views, &worker_json(&1, keys, crashes))
   end
 
-  defp worker_json(view, keys) do
+  defp worker_json(view, keys, crashes) do
     worker = view.worker
+    session_id = view.session && view.session.id
 
     %{
       "key" => "worker:" <> view.id,
@@ -556,13 +559,19 @@ defmodule OnticWeb.Peer.ReadController do
       "stage" => worker.stage && to_string(worker.stage),
       "last_action" => last_action(view.last),
       "project" => view.project && view.project.slug,
-      "session_id" => view.session && view.session.id,
+      "session_id" => session_id,
       "turn" => view[:last_turn],
       "harness" => view.session && view.session.harness,
       "mark" => pick_json(Ontic.Agents.Icon.mark_for(worker)),
       "at" => worker.stopped_at || worker.merged_at || worker.started_at || worker.inserted_at
     }
     |> then(&if(worker.start_ids == [], do: &1, else: Map.put(&1, "start_ids", worker.start_ids)))
+    |> then(
+      &if(is_map_key(crashes, session_id),
+        do: Map.merge(&1, %{"crashed" => true, "last_error" => crashes[session_id]}),
+        else: &1
+      )
+    )
   end
 
   # The reader takes idle as the end, so a worker that waits for what it started runs.

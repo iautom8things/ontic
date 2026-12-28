@@ -163,6 +163,18 @@ defmodule Ontic.Domains do
     do: mapping(profile).domain in [nil, domain(project) || :personal]
 
   @doc """
+  Why nothing that another machine asks for runs on `profile` when its link serves `domain`
+  alone, or nil. A login marked with no domain serves both. A link with both has no `domain`.
+  """
+  @spec link_refusal(domain() | nil, profile()) :: String.t() | nil
+  def link_refusal(domain, profile) do
+    unless domain == nil or fits?(domain, profile) do
+      mark = domain |> to_string() |> String.capitalize()
+      "This link is for #{mark} only. Name a #{domain} login, or none."
+    end
+  end
+
+  @doc """
   Why an agent may not pick `profile` for `project` on its own, or nil when it
   may. The one login it may not pick is a work login for a personal project,
   while the machine has another of the same tool. `own` is the login the calling session runs

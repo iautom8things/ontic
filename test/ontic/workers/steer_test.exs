@@ -271,6 +271,7 @@ defmodule Ontic.Workers.SteerTest do
     assert crashed_read["state"] == "crashed"
     assert crashed_read["end_reason"] == "crashed"
     assert crashed_read["stderr_tail"] =~ "warning: docker socket slow"
+    assert Ontic.Workers.last_error(Repo.get!(Session, id)) =~ "warning: docker socket slow"
 
     assert {:ok, %{"workers" => [status_row]}} =
              call!(bearer, "workers.status", %{"ticket_ref" => "bw-9k1"})

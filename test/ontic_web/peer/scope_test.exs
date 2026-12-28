@@ -326,6 +326,31 @@ defmodule OnticWeb.Peer.ScopeTest do
     assert %{"hits" => [_, _]} = find.(["work", "personal"])
   end
 
+  @tag spec: "ontic.domains.req.link_logins"
+  test "no thread starts on or moves to a login of the other domain", c do
+    words = "This link is for Personal only. Name a personal login, or none."
+    create = &call(:post, "/peer/v1/operator/threads", %{"project" => &1.project.slug})
+    pick = %{"pick" => "claude:work:opus"}
+    switch = &call(:post, "/peer/v1/operator/threads/#{&1.thread.id}/switch", pick)
+    count = fn -> Repo.aggregate(Threads.Thread, :count) end
+    before = count.()
+
+    # A new thread takes the login of its project's agent.
+    for %{project: project, agent: agent} <- [c.work, c.personal],
+        do: {:ok, _} = Projects.update(:owner, project, %{lead_agent_id: agent.id})
+
+    allow!(["personal"])
+    assert c.personal |> create.() |> json_response(422) == %{"error" => words}
+    assert c.personal |> switch.() |> json_response(422) == %{"error" => words}
+    assert count.() == before
+
+    for {domains, world} <- [{["work"], c.work}, {["work", "personal"], c.personal}] do
+      allow!(domains)
+      assert world |> create.() |> json_response(200)
+      assert world |> switch.() |> json_response(200)
+    end
+  end
+
   test "who leads a project of the other domain stays as it is", c do
     allow!(["work"])
     project = c.personal.project
