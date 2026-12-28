@@ -10,7 +10,7 @@ defmodule Ontic.Workers.SetupTest do
   @moduletag :workers
 
   import Ontic.WorkersHelpers
-  import Ontic.WorktreeFixtures, only: [fake_git!: 1, fake_wt!: 1, git_calls: 1]
+  import Ontic.WorktreeFixtures, only: [fake_git!: 0, fake_git!: 1, fake_wt!: 1, git_calls: 1]
 
   alias Ontic.{FakeHarness, Repo, Runtime, Workers}
   alias Ontic.Sessions.Session
@@ -68,6 +68,14 @@ defmodule Ontic.Workers.SetupTest do
     assert {:ok, next} = Runtime.resume_for_message(Repo.get!(Session, id))
     assert %{cwd: ^path, parent_session_id: ^id} = Repo.get!(Session, next)
     assert File.ls!(path) == []
+
+    # The next resume tries again, and this time the worktree comes back.
+    follow!(next)
+    :ok = Runtime.end_session(next, :idle)
+    await_status(next, :ended)
+    fake_git!()
+    assert {:ok, _last} = Runtime.resume_for_message(Repo.get!(Session, id))
+    assert File.exists?(Path.join(path, ".git"))
   end
 
   @tag spec: "ontic.workers.pushed_work"

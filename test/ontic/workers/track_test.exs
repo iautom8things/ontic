@@ -172,7 +172,41 @@ defmodule Ontic.Workers.TrackTest do
     assert merge.("other", "gh pr merge 12 --squash") == before
     assert merge.("flags", "gh pr merge --squash --body 'for 2150' 12") == before
     assert merge.("repo", "gh pr merge 2150 -R someone/else") == before
-    assert %{stage: :merged, pr_number: 2150} = merge.("own", "gh pr merge --squash")
+    # It can stand on somebody else's branch, so the PR watch tells this one.
+    assert merge.("unnamed", "gh pr merge --squash") == before
+    assert %{stage: :merged, pr_number: 2150} = merge.("own", "gh pr merge --squash 2150")
+  end
+
+  @tag spec: "ontic.workers.over_by_owner"
+  @tag spec: "ontic.workers.track_from_own_events"
+  test "the next PR after a merge starts at PR open, and a new start on the ticket starts clean",
+       %{
+         t: t,
+         bearer: bearer
+       } do
+    {_answer, id} = launched!(bearer, "bw-7q2")
+
+    create = fn name, n ->
+      url = "https://github.com/o/r/pull/#{n}"
+      turn!(id, replay!(t, name, [bash(name, "gh pr create"), done(name, "completed", url)]))
+      Map.take(worker!("bw-7q2"), [:stage, :pr_number, :merged_at])
+    end
+
+    merge = fn name, n ->
+      turn!(id, replay!(t, name, [bash(name, "gh pr merge #{n}"), done(name, "completed")]))
+      worker!("bw-7q2")
+    end
+
+    create.("first", 2150)
+    assert %{stage: :merged, merged_at: %DateTime{}} = merge.("m1", 2150)
+    assert create.("second", 2151) == %{stage: :pr_open, pr_number: 2151, merged_at: nil}
+    assert %{stage: :merged, merged_at: %DateTime{}} = merge.("m2", 2151)
+
+    :ok = Runtime.close(id)
+    await_status(id, :ended)
+    follow_idle!(start_worker!(bearer, "bw-7q2")["session_id"])
+    assert %{pr_number: nil, merged_at: nil, stage: stage} = worker!("bw-7q2")
+    assert stage in [:started, :working]
   end
 
   @tag spec: "ontic.workers.track_from_own_events"
@@ -180,10 +214,9 @@ defmodule Ontic.Workers.TrackTest do
     worker = %{ticket_ref: "bw-3m8", worktree: "/w/triage-bw-3m8"}
 
     for {args, moves} <- [
-          {"", [{:merged_pr, nil, nil}]},
-          {"--squash --delete-branch 2>&1", [{:merged_pr, nil, nil}]},
-          {"-t 'Ship 12 things' --squash # 7", [{:merged_pr, nil, nil}]},
-          {"bw-3m8 --squash", [{:merged_pr, nil, nil}]},
+          {"", []},
+          {"--squash --delete-branch 2>&1", []},
+          {"-t 'Ship 12 things' --squash # 7", []},
           {"#12 -s", [{:merged_pr, nil, 12}]},
           {"--squash -R O/r 12", [{:merged_pr, "o/r", 12}]},
           {"https://github.com/O/r/pull/12 -s", [{:merged_pr, "o/r", 12}]},

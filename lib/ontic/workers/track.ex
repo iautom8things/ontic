@@ -34,7 +34,7 @@ defmodule Ontic.Workers.Track do
           {:stage, :working | :checks | :pr_open | :merged}
           | {:pr, pos_integer()}
           | {:pr_repo, String.t()}
-          | {:merged_pr, repo :: String.t() | nil, pos_integer() | nil}
+          | {:merged_pr, repo :: String.t() | nil, pos_integer()}
           | :merged
           | :worktree_removed
           | :branch_deleted
@@ -133,7 +133,7 @@ defmodule Ontic.Workers.Track do
       Regex.match?(~r/^(?:[\w]+=\S+\s+)*gh\s+pr\s+merge\b/, segment) and
         not Regex.match?(@heredoc, segment) and
           not Regex.match?(~r/(?:^|\s)--auto\b/, segment) ->
-        merged_pr(segment, worker)
+        merged_pr(segment)
 
       worktree_remove?(segment, worker) ->
         [:worktree_removed]
@@ -146,9 +146,9 @@ defmodule Ontic.Workers.Track do
     end
   end
 
-  # The PR a merge command names: a number, a URL, or a branch, which is the worker's own
-  # or somebody else's. With none it is the PR of the branch the command ran on.
-  defp merged_pr(segment, worker) do
+  # The PR a merge command names by number or URL. One that names a branch or nothing says
+  # not whose PR it is, so the PR watcher tells that merge.
+  defp merged_pr(segment) do
     [_, args] = Regex.run(~r/\bgh\s+pr\s+merge\b(.*)$/s, segment)
     # A quoted text with spaces is one value, whatever it says.
     args = String.replace(args, @quoted, &if(&1 =~ ~r/\s/, do: "_", else: &1))
@@ -156,7 +156,7 @@ defmodule Ontic.Workers.Track do
 
     case names do
       [] ->
-        [{:merged_pr, repo, nil}]
+        []
 
       [name | _] ->
         case Regex.run(
@@ -165,7 +165,7 @@ defmodule Ontic.Workers.Track do
              ) do
           [_, "", n] -> [{:merged_pr, repo, String.to_integer(n)}]
           [_, url_repo, n] -> [{:merged_pr, String.downcase(url_repo), String.to_integer(n)}]
-          nil -> if name == worker.ticket_ref, do: [{:merged_pr, repo, nil}], else: []
+          nil -> []
         end
     end
   end

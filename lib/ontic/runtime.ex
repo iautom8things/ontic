@@ -2169,8 +2169,14 @@ defmodule Ontic.Runtime do
 
   defp there?(path, {:worker, ref}, plan) do
     case ref && Ontic.Workers.get(ref) do
-      %{repo: "/" <> _ = repo} -> back?(path, repo, ref) or plan.resume_id != nil
-      _none -> true
+      %{repo: "/" <> _ = repo} ->
+        # The empty folder of an earlier try is no worktree, so this tries again.
+        resumes? = plan.resume_id != nil
+        if resumes?, do: File.rmdir(path)
+        back?(path, repo, ref) or resumes?
+
+      _none ->
+        true
     end
   end
 

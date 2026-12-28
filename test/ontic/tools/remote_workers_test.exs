@@ -848,6 +848,15 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     seen(row(id, "ended", at.(session, 2)))
     assert RemoteNotify.list_active() == []
     assert length(said.()) == 2
+
+    # An earlier release stopped following it at its merge. That row tells nothing late,
+    # and its next round is told.
+    Repo.update_all(RemoteNotify, set: [last_state: "merged", told: "#{session}:1"])
+    seen(row(id, "ended", at.(session, 2)))
+    assert Repo.one!(RemoteNotify).last_state == "ended"
+    seen(row(id, "running", %{"stage" => "merged"}))
+    seen(row(id, "idle", at.(session, 3)))
+    assert eventually(fn -> length(said.()) == 3 end)
   end
 
   @tag spec: "ontic.workers.next_round"
