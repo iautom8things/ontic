@@ -147,6 +147,10 @@ config :ontic, :req_options, plug: {Req.Test, Ontic.Req}
 # No test reads Exoterm with the token of the shell that runs it.
 config :ontic, Ontic.Artifacts.Exoterm, token: nil
 
+# No page a test opens starts a browser for its tiles; a test about them turns
+# this on and puts a stub under :part_snap (ontic.artifacts.thumbs).
+config :ontic, Ontic.Artifacts.Thumbs, enabled: false
+
 # Disable swoosh api client as it is only required for production adapters
 config :swoosh, :api_client, false
 

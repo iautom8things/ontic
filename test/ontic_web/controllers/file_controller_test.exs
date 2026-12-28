@@ -352,6 +352,87 @@ defmodule OnticWeb.FileControllerTest do
 
   defp disposition(conn), do: get_resp_header(conn, "content-disposition")
 
+  describe "/files/artifacts/:id/thumb" do
+    @tag spec: ["ontic.artifacts.thumbs", "ontic.web.project.req.files_login_read_only"]
+    test "serves a picture behind the login, and none of an artifact that does not stand", ctx do
+      version = "0123456789abcdef"
+
+      thumb! = fn node ->
+        path =
+          Path.join([
+            Ontic.Artifacts.Thumbs.dir(),
+            to_string(node.domain),
+            "#{node.id}-dark-#{version}.png"
+          ])
+
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, Ontic.Parts.SnapStub.png())
+        on_exit(fn -> File.rm(path) end)
+        "/files/artifacts/#{node.id}/thumb?theme=dark&v=#{version}"
+      end
+
+      node! = fn name, props, kind ->
+        {:ok, node} =
+          Ontology.create_node({:system, :fixture}, %{
+            kind: kind,
+            name: name,
+            props: props,
+            project_id: ctx.triage.id
+          })
+
+        node
+      end
+
+      page = node!.("Page", %{"path" => "/x/page.html"}, "artifact")
+      url = thumb!.(page)
+      served = get(ctx.conn, url)
+      assert response(served, 200) == Ontic.Parts.SnapStub.png()
+
+      for {header, value} <- [
+            {"content-type", "image/png"},
+            {"content-security-policy", "sandbox; frame-ancestors 'self'"},
+            {"x-content-type-options", "nosniff"},
+            {"cache-control", "private, max-age=86400"}
+          ],
+          do: assert(get_resp_header(served, header) == [value])
+
+      assert build_conn() |> get(url) |> redirected_to() =~ "/log"
+
+      assert build_conn()
+             |> put_req_header("authorization", "Bearer ops-key-for-tests")
+             |> dispatch(OnticWeb.AgentEndpoint, :get, url, nil)
+             |> Map.fetch!(:status) == 404
+
+      held = node!.("Held", %{"path" => "/x/page.html", "hold" => "h-1"}, "artifact")
+      person = node!.("Alice", %{"path" => "/x/page.html"}, "person")
+      retired = node!.("Retired", %{"path" => "/x/page.html"}, "artifact")
+
+      {:ok, _} =
+        Ledger.transact({:system, :fixture}, "retire artifact", fn _change ->
+          {:ok, Repo.update!(Ecto.Changeset.change(retired, retired_at: DateTime.utc_now()))}
+        end)
+
+      refused =
+        for(node <- [held, person, retired], do: thumb!.(node)) ++
+          [
+            "/files/artifacts/not-a-uuid/thumb?theme=dark&v=#{version}",
+            "/files/artifacts/#{Ecto.UUID.generate()}/thumb?theme=dark&v=#{version}",
+            "/files/artifacts/#{page.id}/thumb?theme=light&v=#{version}",
+            "/files/artifacts/#{page.id}/thumb?theme=dark&v=..",
+            "/files/artifacts/#{page.id}/thumb"
+          ]
+
+      for url <- refused do
+        refusal = get(ctx.conn, url)
+        assert response(refusal, 404) == "Not found"
+
+        assert get_resp_header(refusal, "content-security-policy") == [
+                 "sandbox; frame-ancestors 'self'"
+               ]
+      end
+    end
+  end
+
   describe "/files/artifacts/:id" do
     @png Base.decode64!(
            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP8z8Dwn4GBgYEJRIAwAB8XAgICR7MUAAAAAElFTkSuQmCC"

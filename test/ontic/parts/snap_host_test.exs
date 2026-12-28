@@ -77,6 +77,14 @@ defmodule Ontic.Parts.SnapHostTest do
   end
 
   @tag spec: "ontic.tools.part_snap"
+  test "a height given is the picture's height, in one pass outside the two slots" do
+    tall = ~s(<style>body{margin:0}</style><div style="height:3000px;background:tomato"></div>)
+    opts = [width: 1280, height: 800, dpr: 0.75, slot: :caller]
+    assert {:ok, png} = Snap.capture(doc(tall), opts)
+    assert size(png) == {960, 600}
+  end
+
+  @tag spec: "ontic.tools.part_snap"
   test "a widget that reaches for local files or the network reaches nothing" do
     dir = Ontic.TestTmp.dir!("snap-file")
     spy = Path.join(dir, "spy.html")
