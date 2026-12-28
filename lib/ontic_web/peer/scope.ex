@@ -118,6 +118,8 @@ defmodule OnticWeb.Peer.Scope do
   @opened for action <- ~w(thread thread_stream thread_send thread_cancel thread_stop)a,
               do: {OperatorController, action}
   @opened_acts ~w(read send_now take_back find)
+  # The kinds of hold that go along with it (`opened_rows/2`).
+  @asked ~w(ask tool question decision_ask routine_proposal draft)a
 
   @type domain :: :work | :personal
 
@@ -414,15 +416,16 @@ defmodule OnticWeb.Peer.Scope do
   domain (ontic.access.req.shared_project): the questions, holds and drafts of its threads. The
   snapshot lists these, an answer is taken for these, and `unseen/1` counts by them.
 
-  One that names a closed project as well stays here: a decision or a routine for it, a draft
-  that cites a fact of it or of none, and a message that waits between two agents.
+  One that names a closed project as well stays here: a decision or a routine for it, and a draft
+  that cites a fact of it, about something of it, or of no project. So does every other kind: a
+  message that waits between two agents, and a change of a setting.
   """
   @spec opened_rows([Row.t()], Shared.t()) :: [Row.t()]
   def opened_rows(_rows, %Shared{projects: none}) when none == %{}, do: []
 
   def opened_rows(rows, shared) do
     rows =
-      for %Row{data: %{hold: %Hold{kind: kind}}} = row <- rows, kind != :cross_domain, do: row
+      for %Row{data: %{hold: %Hold{kind: kind}}} = row <- rows, kind in @asked, do: row
 
     holds = Enum.map(rows, & &1.data.hold)
     sessions = Shared.open(shared, :session, for(%{session_id: "" <> _ = id} <- holds, do: id))
@@ -439,7 +442,11 @@ defmodule OnticWeb.Peer.Scope do
           Repo.all(
             from f in Fact,
               where: f.id in ^cites,
-              where: is_nil(f.project_id) or f.project_id in ^shared.closed,
+              left_join: s in assoc(f, :subject),
+              left_join: o in assoc(f, :object_node),
+              where:
+                is_nil(f.project_id) or f.project_id in ^shared.closed or
+                  s.project_id in ^shared.closed or o.project_id in ^shared.closed,
               select: f.id
           )
 

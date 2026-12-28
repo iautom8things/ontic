@@ -576,13 +576,13 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       hold
     end
 
-    defp draft!(row, cites) do
+    defp draft!(row, cites, n \\ 900) do
       {:ok, {_change, hold}} =
         Ontic.Ledger.transact({:system, :test}, "A fixture", fn _change ->
           {:ok,
            Repo.insert!(%Holds.Hold{
-             n: 900,
-             ref: "h-900",
+             n: n,
+             ref: "h-#{n}",
              kind: :draft,
              agent_id: row.agent_id,
              session_id: row.session_id,
@@ -597,12 +597,12 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       hold
     end
 
-    defp fact!(project) do
+    defp fact!(project, about \\ nil) do
       {:ok, node} =
         Ontic.Ontology.create_node(:owner, %{
           kind: :decision,
           name: "The hedge",
-          project_id: project.id
+          project_id: (about || project).id
         })
 
       {:ok, %{fact: fact}} =
@@ -684,11 +684,32 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       row = waiting!(c.pm, thread, c.opened)
       hidden = "decision-" <> decision!(row, %{project: c.closed}).ref
       cited = "hold-" <> draft!(row, [fact!(c.closed)]).ref
+      about = "hold-" <> draft!(row, [fact!(c.opened, c.closed)], 901).ref
+
+      {:ok, {_change, change}} =
+        Ontic.Ledger.transact({:system, :test}, "A fixture", fn _change ->
+          {:ok,
+           Repo.insert!(%Holds.Hold{
+             n: 902,
+             ref: "h-902",
+             kind: :field_change,
+             agent_id: row.agent_id,
+             session_id: row.session_id,
+             project_id: row.project_id,
+             target: "Larkspur",
+             payload: %{"field" => "domain", "table" => "projects", "to" => "work"}
+           })}
+        end)
 
       assert asks() == []
       assert presence(thread.id) == "working"
 
-      for {id, kind} <- [{hidden, "decision_ask"}, {cited, "draft"}],
+      for {id, kind} <- [
+            {hidden, "decision_ask"},
+            {cited, "draft"},
+            {about, "draft"},
+            {"hold-" <> change.ref, "field_change"}
+          ],
           do: assert(json_response(answer(id, kind, "deny"), 410)["error"] == "gone")
 
       seen = "decision-" <> decision!(row).ref
