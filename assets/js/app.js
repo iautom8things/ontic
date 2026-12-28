@@ -761,6 +761,13 @@ const liveSocket = new LiveSocket("/live", Socket, {
       if (from.classList?.contains("md-code") && from.hasAttribute("data-all")) to.setAttribute("data-all", "")
       const animState = from.style?.getPropertyValue("--o-anim-state")
       if (animState) to.style.setProperty("--o-anim-state", animState)
+      // A picture that was asked for again (.ArtifactThumb) keeps that address until the
+      // server gives it another one.
+      const given = from.dataset?.src
+      if (given && given === to.getAttribute("src")) {
+        to.dataset.src = given
+        to.setAttribute("src", from.getAttribute("src"))
+      }
     },
   },
 })

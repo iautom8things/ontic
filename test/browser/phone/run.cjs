@@ -1,4 +1,5 @@
-const {chromium} = require("playwright")
+// ONTIC_BROWSER=webkit runs them in the engine of Safari and the Mac app.
+const engine = require("playwright")[process.env.ONTIC_BROWSER || "chromium"]
 const fs = require("node:fs")
 const path = require("node:path")
 const {Script} = require("node:vm")
@@ -70,7 +71,7 @@ async function run(browser) {
 }
 
 process.chdir(proof) // reading_flow.js uses relative screenshot paths
-chromium.launch().then(async browser => {
+engine.launch().then(async browser => {
   try { await run(browser) } finally {
     await browser.close()
     process.stdin.destroy() // or a probe that read from the fixture keeps node alive
