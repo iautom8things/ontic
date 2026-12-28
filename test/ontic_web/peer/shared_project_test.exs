@@ -26,6 +26,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
   alias OnticWeb.AgentRouter
   alias OnticWeb.Peer.{OperatorController, Scope}
+  alias OnticWeb.ThreadLive.Remote
 
   setup do
     owner = self()
@@ -121,6 +122,50 @@ defmodule OnticWeb.Peer.SharedProjectTest do
   end
 
   defp ends?(stream), do: Task.yield(stream, 3_000) || Task.shutdown(stream, :brutal_kill)
+
+  test "a page of many messages asks about each agent that wrote them once", c do
+    opened = session!(c.pm, %{thread_id: thread!(c.opened, c.pm, "A plan").id})
+    closed = session!(c.clerk, %{thread_id: thread!(c.closed, c.clerk, "Another plan").id})
+
+    page = fn count ->
+      for n <- 1..count, session <- [opened, closed] do
+        sender = %{"by" => "peer", "name" => "Agent of the project", "session_id" => session.id}
+        %{"id" => "sent-#{n}", "type" => "sent", "text" => "Hello", "sender" => sender}
+      end
+    end
+
+    # The first read of the test also pays for what is kept after it.
+    Remote.with_facts(page.(1), :work)
+    {_shown, few} = queries(fn -> Remote.with_facts(page.(1), :work) end)
+    {{shown, _facts}, many} = queries(fn -> Remote.with_facts(page.(100), :work) end)
+
+    assert length(shown) == 200
+
+    assert Enum.uniq(Enum.map(shown, &Map.take(&1["sender"], ["name", "session_id"]))) == [
+             %{"name" => "Agent of the project", "session_id" => nil},
+             %{"name" => "Another agent", "session_id" => nil}
+           ]
+
+    assert few > 0 and many == few
+  end
+
+  defp queries(fun) do
+    test = self()
+    id = {__MODULE__, make_ref()}
+    count = fn _, _, _, _ -> if self() == test, do: send(test, id) end
+    :telemetry.attach(id, [:ontic, :repo, :query], count, nil)
+    result = fun.()
+    :telemetry.detach(id)
+    {result, received(id, 0)}
+  end
+
+  defp received(id, count) do
+    receive do
+      ^id -> received(id, count + 1)
+    after
+      0 -> count
+    end
+  end
 
   test "each route that names a thread, and which of them an opened one passes", c do
     thread = thread!(c.opened, c.pm, "A plan")

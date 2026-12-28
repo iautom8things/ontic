@@ -658,48 +658,56 @@ defmodule OnticWeb.ThreadLive.Remote do
     found = if focus == :none, do: %{}, else: Thread.facts(refs, nil, focus)
     known = Map.merge(known, Map.new(refs, &{&1, fact_json(found[&1])}))
 
+    heard = entries |> Enum.flat_map(&peer_sender/1) |> heard(focus)
+
     entries =
       for entry <- entries do
         facts = for ref <- cited.(entry), fact = known[ref], into: %{}, do: {ref, fact}
-        entry = sender(entry, focus)
+        entry = Map.replace_lazy(entry, "sender", &Map.get(heard, &1, &1))
         if facts == %{}, do: entry, else: Map.put(entry, "facts", facts)
       end
 
     {entries, known}
   end
 
-  defp sender(%{"sender" => %{"by" => "peer"} = sender} = entry, focus),
-    do: %{entry | "sender" => sender_for(sender, focus)}
-
-  defp sender(entry, _focus), do: entry
+  defp peer_sender(%{"sender" => %{"by" => "peer"} = sender}), do: [sender]
+  defp peer_sender(_entry), do: []
 
   @doc """
   The agent `sender` as a link that serves `focus` may hear of it. Its session here tells its
   domain, and for one on another machine the link to that machine, when it serves one.
   """
   @spec sender_for(map(), DomainFocus.focus() | :none) :: map()
-  def sender_for(sender, focus) when focus in [:work, :personal] do
-    domain =
-      case sender do
-        %{"instance" => "" <> _ = machine} -> Ontic.Instances.only_domain(machine)
-        %{"session_id" => "" <> _ = id} -> id |> Thread.session() |> Scope.session_domain()
-        _unknown -> nil
-      end
+  def sender_for(sender, focus), do: [sender] |> heard(focus) |> Map.get(sender, sender)
 
-    cond do
-      domain == focus -> sender
-      opened_sender?(sender, focus) -> %{sender | "session_id" => nil}
-      true -> Map.merge(sender, %{"name" => "Another agent", "session_id" => nil})
-    end
+  # Each of `senders` with what the link may hear of it. A page can hold 200 messages of a few
+  # agents, so each agent is looked up once and what the owner opened is read once.
+  defp heard(senders, focus) when focus in [:work, :personal] do
+    others = for sender <- Enum.uniq(senders), sender_domain(sender) != focus, do: sender
+    opened = opened(for(%{"session_id" => "" <> _ = id} = s <- others, here?(s), do: id), focus)
+
+    Map.new(others, fn sender ->
+      # An agent of a project the owner opened to the link keeps its name there.
+      if here?(sender) and sender["session_id"] in opened,
+        do: {sender, %{sender | "session_id" => nil}},
+        else: {sender, Map.merge(sender, %{"name" => "Another agent", "session_id" => nil})}
+    end)
   end
 
-  def sender_for(sender, _focus), do: sender
+  defp heard(_senders, _focus), do: %{}
 
-  # An agent of a project the owner opened to the link keeps its name there.
-  defp opened_sender?(%{"instance" => "" <> _}, _focus), do: false
+  defp opened([], _focus), do: MapSet.new()
+  defp opened(ids, focus), do: focus |> Shared.with_link() |> Shared.open(:session, ids)
 
-  defp opened_sender?(sender, focus),
-    do: focus |> Shared.with_link() |> Shared.open?(:session, sender["session_id"])
+  defp here?(%{"instance" => "" <> _}), do: false
+  defp here?(_sender), do: true
+
+  defp sender_domain(%{"instance" => "" <> _ = machine}), do: Ontic.Instances.only_domain(machine)
+
+  defp sender_domain(%{"session_id" => "" <> _ = id}),
+    do: id |> Thread.session() |> Scope.session_domain()
+
+  defp sender_domain(_unknown), do: nil
 
   defp fact_json(nil), do: nil
 
