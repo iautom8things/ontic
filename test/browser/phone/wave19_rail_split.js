@@ -90,6 +90,17 @@ async page => {
       same(await tab.evaluate(() => [...new Set(window.tops)]), [Math.round(rest.top)], "Every top of Projects")
     })
 
+    await step("domain", async () => {
+      await tab.evaluate(() => { window.tops = [] })
+      for (const focus of ["work", "all"]) {
+        await tab.locator("#domain-switch-" + focus).click()
+        await tab.locator("#domain-switch-" + focus + "[aria-checked=true]").waitFor()
+        await settle()
+        same((await shown()).includes("Almanac"), focus === "all", "A personal project under " + focus)
+      }
+      same(await tab.evaluate(() => [...new Set(window.tops)]), [Math.round(rest.top)], "Every top through a focus")
+    })
+
     await step("scroll apart", async () => {
       await wheel("rail-projects-list", 90)
       const down = await look()
@@ -106,7 +117,7 @@ async page => {
       near((await look()).up, both.up, "The threads' place after the filter")
       await tab.locator("#rail-projects-list a:visible").evaluateAll(links => {
         const list = document.getElementById("rail-projects-list").getBoundingClientRect()
-        links.find(a => { const r = a.getBoundingClientRect(); return r.top >= list.top && r.bottom <= list.bottom && !a.hasAttribute("aria-current") }).click()
+        links.find(a => { const r = a.getBoundingClientRect(); return r.bottom > list.top && r.top < list.bottom && !a.hasAttribute("aria-current") }).click()
       })
       await tab.waitForURL(url => url.pathname !== "/projects/cedar")
       await tab.waitForSelector(".phx-connected #rail-projects-list [data-project]")
