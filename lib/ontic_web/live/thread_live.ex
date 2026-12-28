@@ -2016,7 +2016,10 @@ defmodule OnticWeb.ThreadLive do
     {before, history, running, holds, ship_receipts, raw_restarts, queued, switches, helpers} =
       Repo.read_many([
         fn -> window_offset(session, page, chain) end,
-        fn -> prompt_senders(page.messages, chain) end,
+        fn ->
+          history = prompt_senders(page.messages, chain)
+          if has_newer?, do: history, else: history ++ unstored_prompt(session, info)
+        end,
         fn -> if has_newer?, do: nil, else: running_prompt(session, info, chain) end,
         fn ->
           # An ask another of the thread's sessions holds stays in the thread
@@ -2581,6 +2584,28 @@ defmodule OnticWeb.ThreadLive do
       :count
     ) + 1
   end
+
+  # What the owner said in the running turn while the harness has not answered, so no store
+  # holds it yet. The inbox gave its text away with the prompt.
+  @doc false
+  def unstored_prompt(%{pointer: nil, harness_session_id: nil}, %{
+        current_turn: %{said: %{message_id: id} = said, started_at: at}
+      }) do
+    [
+      %{
+        message_id: id,
+        inbox_message_id: id,
+        role: :user,
+        text: Inbox.Row.owner_text(said),
+        via: said[:via],
+        attachments: said[:attachments] || [],
+        tools: [],
+        at: DateTime.to_iso8601(at)
+      }
+    ]
+  end
+
+  def unstored_prompt(_session, _info), do: []
 
   @doc false
   def prompt_senders([], _chain), do: []

@@ -9,7 +9,7 @@ defmodule OnticWeb.ThreadStartingTest do
   import Ontic.RuntimeCase, only: [eventually: 2]
   import Ontic.ToolsHelpers, only: [session!: 2]
 
-  alias Ontic.{FakeHarness, Threads}
+  alias Ontic.{FakeHarness, Runtime, Threads}
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
   setup :register_and_log_in_owner
@@ -68,6 +68,31 @@ defmodule OnticWeb.ThreadStartingTest do
 
     {page, _state, _id} = Remote.page(Thread.load(ctx.thread.id))
     assert Jason.encode!(page["entries"]) =~ "The rate of the day."
+  end
+
+  @tag spec: "ontic.web.threads.req.history_across_sessions"
+  test "the message that starts the session stands below, before the harness answers", ctx do
+    FakeHarness.put_env(
+      FakeHarness,
+      FakeHarness |> Ontic.Env.get([]) |> Keyword.put(:answers, false)
+    )
+
+    {:ok, id} = Runtime.start_session(ctx.s.pm, thread_id: ctx.thread.id)
+    :ok = Runtime.send_message(id, Ecto.UUID.generate(), "And on Friday?\n!hang")
+    assert eventually(fn -> match?(%{current_turn: %{seq: 1}}, Runtime.info(id)) end, 5_000)
+    assert %{harness_session_id: nil, pointer: nil} = Thread.session(id)
+
+    {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
+    assert eventually(fn -> render(view) =~ "And on Friday?" end, 5_000)
+
+    assert [_before, below] =
+             view |> element("#entries") |> render() |> String.split("The rate of the day.")
+
+    assert below =~ "And on Friday?"
+
+    {page, _state, _id} = Remote.page(Thread.load(ctx.thread.id))
+    said = for %{"type" => "you", "text" => text} <- page["entries"], do: text
+    assert said == ["Which rate applies?", "And on Friday?\n!hang"]
   end
 
   @tag spec: "ontic.web.threads.req.history_across_sessions"

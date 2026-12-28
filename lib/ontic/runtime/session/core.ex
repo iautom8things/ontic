@@ -1209,6 +1209,8 @@ defmodule Ontic.Runtime.Session.Core do
         usage: %{},
         cancel: nil,
         message_id: msg && msg.message_id,
+        # In memory only: a page opened before the harness has a store draws it from here.
+        said: if(by == :owner, do: msg),
         senders: sender(msg)
       })
 
