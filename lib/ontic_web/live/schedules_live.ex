@@ -1449,9 +1449,9 @@ defmodule OnticWeb.SchedulesLive do
           <.row_menus
             id="schedules-menus"
             rows="li:is([id^=routine-], [id^=command-], [id^=starter-], [id^=watch-], [id^=pr-watch-], [id^=maintenance-])"
-            class="grid gap-8"
+            class="grid grid-cols-1 gap-8"
           >
-            <section id="routines" aria-labelledby="routines-title" class="grid gap-2">
+            <section id="routines" aria-labelledby="routines-title" class="grid grid-cols-1 gap-2">
               <.section_head id="routines-title" title="Routines" count={page.routines_count} />
               <%= if page.routines_count == 0 do %>
                 <p id="routines-empty" class="px-1 text-body-sm text-ink-2">

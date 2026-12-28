@@ -249,6 +249,10 @@
    of the width. A low window on a computer has a fine pointer. */
 @custom-variant phone-side (@media (pointer: coarse) and (height < 500px));
 
+/* A phone whose page is set larger, about 300 px wide at 130 percent. Every phone at its
+   normal size is wider, so nothing under this shows there. */
+@custom-variant narrow (@media (width < 360px));
+
 /* The theme segment lights the choice html's data-theme holds, so it is right
    on first paint. */
 @custom-variant theme-system (&:where(:root:not([data-theme]) *));
