@@ -52,7 +52,7 @@ defmodule OnticWeb.MachineLoad do
         end
       ]}
     >
-      <span class="sr-only">load </span>{@text}
+      {@text} load
     </span>
     """
   end
