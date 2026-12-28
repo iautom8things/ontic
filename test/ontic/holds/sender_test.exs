@@ -197,8 +197,7 @@ defmodule Ontic.Holds.SenderTest do
     seeded: seeded,
     session: session
   } do
-    {:ok, personal} =
-      Projects.create(:owner, %{name: "Agent environment", slug: "agent-env", domain: :personal})
+    personal = Ontic.ToolsHelpers.env_project!()
 
     work = draft!(session, @thursday)
     home = session!(seeded.pm, %{project_id: personal.id}) |> draft!("A note to self.")

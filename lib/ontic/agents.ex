@@ -276,8 +276,11 @@ defmodule Ontic.Agents do
             fn change ->
               with :ok <- Pending.lock_open(opts[:item]),
                    :ok <- check_profile(actor, agent_cs, version_cs, current),
+                   # Not FOR UPDATE, which would hold up a session starting for the agent.
                    locked =
-                     Repo.one!(from a in Agent, where: a.id == ^agent.id, lock: "FOR UPDATE"),
+                     Repo.one!(
+                       from a in Agent, where: a.id == ^agent.id, lock: "FOR NO KEY UPDATE"
+                     ),
                    :ok <- check_version(locked, expected_version, opts[:item]) do
                 write(change, actor, locked, agent_cs, version_cs, changed, restores, opts)
               end

@@ -312,8 +312,7 @@ defmodule Ontic.VisibilitySweepTest do
   @tag spec: "ontic.runtime.session.req.context_visibility"
   @tag spec: "ontic.runtime.session.scenario.canaries_absent"
   test "every seeded definition's context block and a handoff hold no canary", ctx do
-    {:ok, env} =
-      Projects.create(:owner, %{name: "Agent environment", slug: "agent-env", domain: :personal})
+    env = env_project!()
 
     {:ok, owner_row} =
       Ontology.create_node(:owner, %{kind: :person, name: "Garage helper", project_id: env.id})

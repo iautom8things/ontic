@@ -14,8 +14,10 @@ defmodule Ontic.Projects.LeadPinTest do
 
   setup do
     FleetStub.use_stub!()
-    put_env(Ontic.Instances.Config, name: "homebox")
+    # Seeded first: under another name the seeds rewrite this machine's one row, and every
+    # test that makes a project waits for it.
     s = seed!()
+    put_env(Ontic.Instances.Config, name: "homebox")
 
     # Its own project. Tests that change the seeded one can wait for each other.
     u = System.unique_integer([:positive])

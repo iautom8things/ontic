@@ -9,7 +9,7 @@ defmodule OnticWeb.MessageReferenceTest do
 
   import Phoenix.LiveViewTest
   import Ontic.ClaudeTranscript
-  import Ontic.RuntimeCase, only: [env_pm!: 0, eventually: 2]
+  import Ontic.RuntimeCase, only: [env_pm!: 0, env_slug: 0, eventually: 2]
 
   alias Ontic.{Agents, FakeHarness, Repo, ToolsHelpers}
   alias Ontic.Sessions.{Session, Turn}
@@ -33,22 +33,26 @@ defmodule OnticWeb.MessageReferenceTest do
        %{conn: conn, agent: agent} do
     session = stored!(agent, 30)
 
-    {:ok, view, _html} = live(conn, "/chat/env-pm?turn=28&session=#{session.id}")
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?turn=28&session=#{session.id}")
     render_async(view)
     assert_push_event(view, "thread-turn:reveal", %{id: "entry-you-s-u-28", ring: ring})
     assert ring == "p[data-bubble], details[data-brief]"
 
-    reference = "/chat/env-pm?turn=27&session=#{session.id}"
+    reference = "/chat/#{env_slug()}?turn=27&session=#{session.id}"
     open_menu(view, %{"kind" => "you", "id" => "you-s-u-27", "text" => "Turn 27 asks"})
     assert has_element?(view, "#msg-ctx-reference[data-copy-here][data-copy-menu='#{reference}']")
-    assert has_element?(view, "#thread-copy-link[data-copy-here][data-copy='/chat/env-pm']")
+
+    assert has_element?(
+             view,
+             "#thread-copy-link[data-copy-here][data-copy='/chat/#{env_slug()}']"
+           )
 
     {run, _} = Enum.find(assigns(view).runs, fn {_id, run} -> run.turn == 27 end)
     open_menu(view, %{"kind" => "run", "id" => run})
     assert has_element?(view, "#msg-ctx-reference[data-copy-menu='#{reference}']")
 
     # Turn 4 sits before the first window of ten: one load reaches it.
-    {:ok, view, _html} = live(conn, "/chat/env-pm?turn=4&session=#{session.id}")
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?turn=4&session=#{session.id}")
     render_async(view)
     assert eventually(fn -> assigns(view).turn_target == nil end, 5_000)
     render_async(view)
@@ -63,7 +67,7 @@ defmodule OnticWeb.MessageReferenceTest do
       })
 
     turn!(other, 2, ~U[2026-12-08 07:02:00.000000Z])
-    {:ok, view, _html} = live(conn, "/chat/env-pm?turn=2&session=#{other.id}")
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?turn=2&session=#{other.id}")
     assert_redirect(view, "/sessions/#{other.id}#t-2", 5_000)
   end
 
@@ -76,7 +80,7 @@ defmodule OnticWeb.MessageReferenceTest do
     # Before the first window, inside it but dropped by the page, and one turn that alone is
     # more than the page keeps.
     for turn <- [8, 22, 15] do
-      {:ok, view, _html} = live(conn, "/chat/env-pm?turn=#{turn}&session=#{session.id}")
+      {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?turn=#{turn}&session=#{session.id}")
       assert eventually(fn -> assigns(view).turn_target == nil end, 5_000)
       render_async(view)
       id = "entry-you-s-u-#{turn}"
@@ -93,7 +97,7 @@ defmodule OnticWeb.MessageReferenceTest do
        %{conn: conn, agent: agent} do
     session = stored!(agent, 30)
 
-    {:ok, view, _html} = live(conn, "/chat/env-pm?turn=99&session=#{session.id}")
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?turn=99&session=#{session.id}")
     render_async(view)
     assert has_element?(view, "#toast-error[role=alert]", "That turn is not in this thread's")
 
@@ -122,7 +126,7 @@ defmodule OnticWeb.MessageReferenceTest do
     sent!(claude, "waiting", nil)
 
     assigns = %{
-      slug: "env-pm",
+      slug: env_slug(),
       session_id: claude.id,
       thread: %{kind: :chat, name: "Env PM", agent: agent},
       long_prompts: %{},
@@ -145,12 +149,12 @@ defmodule OnticWeb.MessageReferenceTest do
     old_reply = ContextMenu.open(assigns, %{"kind" => "run", "id" => "run-a"})
 
     assert ContextMenu.reference_path(old_reply, assigns) ==
-             "/chat/env-pm?turn=2&session=#{codex.id}"
+             "/chat/#{env_slug()}?turn=2&session=#{codex.id}"
 
     new_reply = ContextMenu.open(assigns, %{"kind" => "run", "id" => "run-b"})
 
     assert ContextMenu.reference_path(new_reply, assigns) ==
-             "/chat/env-pm?turn=1&session=#{claude.id}"
+             "/chat/#{env_slug()}?turn=1&session=#{claude.id}"
 
     assert %{turn: 2} =
              ContextMenu.open(assigns, %{"kind" => "you", "id" => "you-fast", "text" => "Hi"})

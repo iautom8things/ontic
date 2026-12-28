@@ -229,8 +229,10 @@ defmodule Ontic.ThreadsTest do
                Threads.create(s.triage, %{model: "gpt-6.2-sol"})
 
       # An agent keeps to the default. The owner picks any login.
-      assert {:error, {:refused, "Agent environment is personal" <> _}} =
+      assert {:error, {:refused, refusal}} =
                Threads.create(env, %{profile: "work"}, by: :agent)
+
+      assert refusal =~ "#{env.name} is personal"
 
       assert count(Thread) == before
       assert {:ok, %{profile: "work"}} = Threads.create(env, %{profile: "work"}, by: :owner)

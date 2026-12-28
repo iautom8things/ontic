@@ -140,18 +140,22 @@ defmodule Ontic.RuntimeCase do
     )
   end
 
-  @doc "Creates Env PM on the personal project agent-env, on Claude personal."
+  @doc """
+  Env PM's slug in the calling test. Each test has its own: a slug stays locked until the
+  test that wrote it ends, and two tests that hold what the other wants deadlock.
+  """
+  def env_slug do
+    test = List.last(Process.get(:"$callers", [])) || self()
+    "env-pm-" <> (test |> :erlang.pid_to_list() |> to_string() |> String.replace(~r/\D/, ""))
+  end
+
+  @doc "Creates Env PM on a personal project (`Ontic.ToolsHelpers.env_project!/0`), on Claude personal."
   def env_pm! do
-    {:ok, env} =
-      Ontic.Projects.create(:owner, %{
-        name: "Agent environment",
-        slug: "agent-env",
-        domain: :personal
-      })
+    env = Ontic.ToolsHelpers.env_project!()
 
     {:ok, %{agent: env_pm}} =
       Ontic.Agents.create(:owner, %{
-        slug: "env-pm",
+        slug: env_slug(),
         name: "Env PM",
         kind: :chat,
         project_id: env.id,

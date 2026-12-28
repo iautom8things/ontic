@@ -318,8 +318,7 @@ defmodule Ontic.SourcesTest do
     assert {:error, why} = search.(%{})
     assert why =~ "has no Slack channel on an approved source list"
 
-    {:ok, env} =
-      Projects.create(:owner, %{name: "Agent environment", slug: "agent-env", domain: :personal})
+    env = env_project!()
 
     approved_sources!(env, Enum.take(@five, 1))
     assert {:error, why} = search.(%{"project" => env.id})
@@ -358,8 +357,7 @@ defmodule Ontic.SourcesTest do
   @tag spec: "ontic.domains.req.scoped_reads"
   test "a work session reads no personal project's source, upload or artifact location",
        %{pm: pm} do
-    {:ok, env} =
-      Projects.create(:owner, %{name: "Agent environment", slug: "agent-env", domain: :personal})
+    env = env_project!()
 
     tmp = Path.join(Ontic.TestTmp.dir!("upload"), "standup.txt")
     File.write!(tmp, "PERSONAL-CANARY standup")

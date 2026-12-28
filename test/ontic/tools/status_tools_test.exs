@@ -180,7 +180,7 @@ defmodule Ontic.Tools.StatusToolsTest do
     {:ok, pm_before} = Tools.call(ctx(pm), "status.project", %{"project" => "triage"})
     {:ok, chief_before} = Tools.call(ctx(chief), "status.project", %{"project" => "triage"})
 
-    {:ok, env} = Projects.create(:owner, %{name: "Agent environment", domain: :personal})
+    env = Ontic.ToolsHelpers.env_project!()
     personal = Repo.get!(Node, env.node_id)
 
     {:ok, %{fact: link}} =

@@ -8,7 +8,7 @@ defmodule OnticWeb.ThreadFindTest do
 
   import Phoenix.LiveViewTest
   import Ontic.ClaudeTranscript
-  import Ontic.RuntimeCase, only: [env_pm!: 0, eventually: 2]
+  import Ontic.RuntimeCase, only: [env_pm!: 0, env_slug: 0, eventually: 2]
 
   alias Ontic.{Agents, FakeHarness, Repo, ToolsHelpers}
   alias Ontic.Sessions.Session
@@ -75,7 +75,7 @@ defmodule OnticWeb.ThreadFindTest do
   end
 
   defp page(conn) do
-    {:ok, view, _html} = live(conn, ~p"/chat/env-pm")
+    {:ok, view, _html} = live(conn, ~p"/chat/#{env_slug()}")
 
     assert eventually(
              fn -> :sys.get_state(view.pid).socket.assigns[:loading_history] == nil end,
@@ -104,7 +104,7 @@ defmodule OnticWeb.ThreadFindTest do
     {:ok, palette, _html} = live(conn, ~p"/instances")
     palette |> element("#palette-form") |> render_change(%{"q" => "needle"})
     render_async(palette)
-    assert has_element?(palette, "#palette-messages-0 a[href='/chat/env-pm?find=needle']")
+    assert has_element?(palette, "#palette-messages-0 a[href='/chat/#{env_slug()}?find=needle']")
     assert has_element?(palette, "#palette-messages-0 mark", "needle")
     assert has_element?(palette, "#palette-searched", "last 30 days on this machine")
 
@@ -131,14 +131,14 @@ defmodule OnticWeb.ThreadFindTest do
 
     assert has_element?(palette, "#palette-messages-0", plain.name <> ": ")
 
-    {:ok, view, _html} = live(conn, ~p"/chat/env-pm?find=needle")
+    {:ok, view, _html} = live(conn, ~p"/chat/#{env_slug()}?find=needle")
     render_async(view)
     assert has_element?(view, "#thread-find-input[value=needle]")
     assert eventually(fn -> has_element?(view, "#thread-find-count", "1 of 3") end, 5_000)
     assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-m-25", query: "needle"})
 
     # A hit opens by the search's rule, and what they type there is a text as typed.
-    {:ok, view, _html} = live(conn, ~p"/chat/env-pm?find=eedle")
+    {:ok, view, _html} = live(conn, ~p"/chat/#{env_slug()}?find=eedle")
     render_async(view)
     assert eventually(fn -> has_element?(view, "#thread-find-count", "No matches") end, 5_000)
     search(view, "eedle")
@@ -229,7 +229,7 @@ defmodule OnticWeb.ThreadFindTest do
        %{agent: agent} do
     {hsid, pointer} = transcript()
     row!(agent, %{harness_session_id: hsid, pointer: pointer})
-    thread = OnticWeb.ThreadLive.Thread.load("env-pm")
+    thread = OnticWeb.ThreadLive.Thread.load(env_slug())
     find = &OnticWeb.ThreadLive.Act.run(thread, "find", %{"query" => &1}, [:personal])
 
     assert {:ok, found} = find.("needle")

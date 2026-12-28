@@ -133,7 +133,7 @@ defmodule Ontic.Tools.StatusThreadsTest do
     assert threads(pm, %{"agent" => "chief-of-staff"}) ==
              {:error, "Unknown agent chief-of-staff."}
 
-    {:ok, env} = Projects.create(:owner, %{name: "Agent environment", domain: :personal})
+    env = Ontic.ToolsHelpers.env_project!()
     assert threads(pm, %{"project" => env.slug}) == {:error, "Unknown project #{env.slug}."}
     assert {:ok, %{threads: []}} = threads(chief, %{"project" => env.slug})
   end

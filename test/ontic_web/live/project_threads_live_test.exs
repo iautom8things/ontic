@@ -69,7 +69,7 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
       enabled_harnesses: [:claude, :codex]
     )
 
-    {:ok, picker, _} = live(conn, ~p"/projects/agent-env")
+    {:ok, picker, _} = live(conn, ~p"/projects/#{project.slug}")
     render_async(picker)
     picker |> element("#new-thread") |> render_click()
 

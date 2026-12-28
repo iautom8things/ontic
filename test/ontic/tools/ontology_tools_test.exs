@@ -434,7 +434,7 @@ defmodule Ontic.Tools.OntologyToolsTest do
   @tag spec: "ontic.tools.reads_scoped"
   @tag spec: "ontic.domains.req.scoped_reads"
   test "a work session reads no personal node, fact or project; the chief reads both", ctx do
-    {:ok, env} = Projects.create(:owner, %{name: "Agent environment", domain: :personal})
+    env = Ontic.ToolsHelpers.env_project!()
     personal = Repo.get!(Node, env.node_id)
     work = Repo.get!(Node, ctx.triage.node_id)
 
@@ -502,7 +502,7 @@ defmodule Ontic.Tools.OntologyToolsTest do
   @tag spec: "ontic.visibility.retired_values_hidden"
   test "served refs record visible facts once per session/turn and never expose or record retired or cross-domain facts",
        ctx do
-    {:ok, env} = Projects.create(:owner, %{name: "Agent environment", domain: :personal})
+    env = Ontic.ToolsHelpers.env_project!()
 
     {:ok, %{fact: link}} =
       Ontology.assert(:owner, %{

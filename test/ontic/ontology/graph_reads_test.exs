@@ -46,8 +46,9 @@ defmodule Ontic.Ontology.GraphReadsTest do
     test "finds facts by the nodes they link and the excerpts they cite, work excerpts only", %{
       triage: triage
     } do
-      zuri = node!(triage, "person", "Zuri Yale")
+      # The ticket first, as in the other tests: each name stays locked until its test ends.
       ticket = node!(triage, "ticket", "Quokka migration")
+      zuri = node!(triage, "person", "Zuri Yale")
       {:ok, home} = Projects.create(:owner, %{name: "Home", domain: :personal})
 
       link = assert!(%{subject_id: zuri.id, predicate: "works_on", object_id: ticket.id})

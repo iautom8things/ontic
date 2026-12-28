@@ -58,6 +58,23 @@ defmodule Ontic.ToolsHelpers do
   end
 
   @doc """
+  A personal project beside the seeded work project, with a slug and a name of its own:
+  a test keeps both until it ends, and two that wait for each other's deadlock.
+  """
+  def env_project! do
+    n = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{
+        name: "Agent environment #{n}",
+        slug: "agent-env-#{n}",
+        domain: :personal
+      })
+
+    project
+  end
+
+  @doc """
   A session record of `agent` at its current version, on the version's
   harness and profile unless `attrs` says otherwise, with turns 1 to
   `:turn` (default 1).

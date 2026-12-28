@@ -19,10 +19,13 @@ defmodule Ontic.Fleet.LineTest do
 
   setup do
     FleetStub.use_stub!()
+    # Seeded first: under another name the seeds rewrite this machine's one row, and every
+    # test that makes a project waits for it.
+    s = ToolsHelpers.seed!()
     ToolsHelpers.put_env(Ontic.Instances.Config, name: "homebox")
     FleetStub.peer!("annex")
     entry!(%{})
-    %{s: ToolsHelpers.seed!()}
+    %{s: s}
   end
 
   defp entry!(fields) do

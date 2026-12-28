@@ -826,12 +826,11 @@ defmodule Ontic.Helpers.CouncilTest do
                "members" => [hd(two), %{"harness" => "codex", "model" => "gpt-9"}]
              })
 
-    %{agent: env_pm} = env_pm!()
+    %{project: env, agent: env_pm} = env_pm!()
     {:ok, _} = Agents.update(:owner, env_pm, %{tools: ["helpers.*"]}, env_pm.version)
     personal = start!(Agents.get(env_pm.id))
 
-    assert {:error,
-            "Member 2: Agent environment is personal and Claude work is a work login" <> _} =
+    assert {:error, refusal} =
              council(personal, %{
                "topic" => "t",
                "brief" => "Check.",
@@ -840,6 +839,8 @@ defmodule Ontic.Helpers.CouncilTest do
                  %{"harness" => "claude", "profile" => "work"}
                ]
              })
+
+    assert refusal =~ "Member 2: #{env.name} is personal and Claude work is a work login"
 
     use_secrets(impl: Ontic.FoundSecrets)
 

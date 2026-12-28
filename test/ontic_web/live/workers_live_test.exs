@@ -704,11 +704,11 @@ defmodule OnticWeb.WorkersLiveTest do
        %{
          conn: conn
        } do
-    env_pm!()
+    %{project: env} = env_pm!()
 
     boards!(%{
       "triage" => [project: "triage"],
-      "agent-env" => [project: "agent-env", tickets: ["ae-4k2"]]
+      "agent-env" => [project: env.slug, tickets: ["ae-4k2"]]
     })
 
     {:ok, view, _html} = live(conn, ~p"/workers")

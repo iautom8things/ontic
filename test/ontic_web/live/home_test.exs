@@ -1620,7 +1620,7 @@ defmodule OnticWeb.HomeTest do
     render_async(view)
     object = "#object-quota-" <> ended.id
 
-    retry = Thread.retry(Thread.load("env-pm"), ended)
+    retry = Thread.retry(Thread.load(env.slug), ended)
     [best | _] = retry.allowed
 
     assert has_element?(

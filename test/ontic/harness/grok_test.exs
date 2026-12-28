@@ -28,8 +28,7 @@ defmodule Ontic.Harness.GrokTest do
     put_env(Ontic.Harness, modules: %{})
     on_exit(fn -> :persistent_term.erase({ACP, :caps, :grok}) end)
 
-    {:ok, project} =
-      Projects.create(:owner, %{name: "Agent environment", slug: "agent-env", domain: :personal})
+    project = Ontic.ToolsHelpers.env_project!()
 
     %{grok_home: home, project: project, shims: fake.shims}
   end

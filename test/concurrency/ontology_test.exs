@@ -261,4 +261,54 @@ defmodule Ontic.Concurrency.OntologyTest do
     assert right.id in corrected
     assert Repo.get!(Fact, wrong.id).retired_at
   end
+
+  @tag spec: "ontic.ontology.req.remember"
+  test "decisions recorded in one project at the same moment all land", %{repo: repo} do
+    project = Projects.get_by_slug("triage", as: :owner)
+
+    for round <- 1..5 do
+      results =
+        at_once(repo, 8, fn i ->
+          Ontology.remember(:owner, %{
+            text: "Round #{round} settles question #{i}.",
+            type: "decision",
+            project: project
+          })
+        end)
+
+      assert [] == Enum.reject(results, &match?({:ok, %{outcome: :created}}, &1))
+    end
+  end
+
+  @tag spec: "ontic.ontology.req.remember"
+  test "a decision recorded again while it is revised never deadlocks", %{repo: repo} do
+    project = Projects.get_by_slug("triage", as: :owner)
+
+    for round <- 1..5 do
+      record =
+        &Ontology.capture_agreement(:owner, project, "Interval #{round}", &1, %{"where" => "chat"})
+
+      assert {:ok, _} = record.("Poll every minute.")
+
+      seen =
+        Repo.one!(
+          from f in Fact,
+            join: n in Node,
+            on: n.id == f.subject_id,
+            where: n.name == ^"Interval #{round}" and f.predicate == "agreement"
+        )
+
+      results =
+        at_once(repo, 8, fn
+          i when rem(i, 2) == 0 -> record.("Poll every #{i} minutes.")
+          i -> Ontology.revise_agreement(:owner, seen, "Poll every #{i} hours.")
+        end)
+
+      # One wins, and each of the others hears that the decision changed.
+      assert [{:ok, _}] = Enum.filter(results, &match?({:ok, _}, &1))
+
+      assert [{:error, :decision_changed}] =
+               results |> Enum.reject(&match?({:ok, _}, &1)) |> Enum.uniq()
+    end
+  end
 end

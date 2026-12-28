@@ -569,14 +569,14 @@ defmodule Ontic.Workers.StartTest do
   @tag spec: "ontic.workers.scenario.personal_profile_starts"
   test "a work login an agent picks for a personal project is a caution before any worktree, queue row or bearer, even at a full cap",
        %{bearer: bearer} do
-    %{agent: env_pm} = env_pm!()
+    %{project: env, agent: env_pm} = env_pm!()
     {:ok, _} = Agents.update(:owner, env_pm, %{tools: ["workers.start"]}, env_pm.version)
     %{bearer: env_bearer} = caller!(env_pm)
 
     t =
       boards!(%{
         "triage" => [project: "triage"],
-        "agent-env" => [project: "agent-env", tickets: ["ae-4k2"]]
+        "agent-env" => [project: env.slug, tickets: ["ae-4k2"]]
       })
 
     cap!(0)
@@ -594,8 +594,10 @@ defmodule Ontic.Workers.StartTest do
       "harness" => "claude"
     }
 
-    assert {:tool_error, "Agent environment is personal and Claude k3 is a work login" <> _} =
+    assert {:tool_error, refusal} =
              call!(env_bearer, "workers.start", Map.put(target, "profile", "k3"))
+
+    assert refusal =~ "#{env.name} is personal and Claude k3 is a work login"
 
     assert {:tool_error, _reason} =
              call!(bearer, "workers.start", Map.put(target, "profile", "personal"))
