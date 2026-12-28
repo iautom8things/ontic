@@ -202,6 +202,28 @@ defmodule OnticWeb.RemoteUsageTest do
   end
 
   @tag spec: "ontic.web.shell.req.ring_machine"
+  test "a linked machine's login with no mark counts as work", %{conn: conn} do
+    here!([])
+    unmarked = Map.put(usage("default", 12), "domain", nil)
+    personal = Map.put(usage("home", 40), "domain", "personal")
+    FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "logins", [unmarked, personal]))
+    {:ok, view, _html} = live(conn, "/projects")
+    render_async(view)
+    view |> element("#rail-machines-pick-annex") |> render_click()
+    assert length(rings(view)) == 2
+
+    OnticWeb.DomainFocus.set(:work)
+    render(view)
+    assert [work] = rings(view)
+    assert work =~ "12%"
+
+    OnticWeb.DomainFocus.set(:personal)
+    render(view)
+    assert [personal] = rings(view)
+    assert personal =~ "40%"
+  end
+
+  @tag spec: "ontic.web.shell.req.ring_machine"
   test "a picked machine's ring on a page with no Inspector opens that machine", %{conn: conn} do
     here!([row("claude", "default", 91)])
     FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "logins", [usage("default", 12)]))

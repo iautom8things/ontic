@@ -128,6 +128,56 @@ defmodule OnticWeb.ThreadQuotaTest do
     assert has_element?(view, "#toolbar-rings [data-level=near]")
   end
 
+  @tag spec: ["ontic.web.shell.req.places_dock", "ontic.web.threads.req.composer_quota"]
+  test "a login with no mark shows under All and Work and never under Personal", %{conn: conn} do
+    {:ok, thread} =
+      Ontic.Threads.create_standalone(%{harness: :claude, profile: "default"}, by: :owner)
+
+    # agent-usage names the login of Claude's own home "".
+    usage!([row(:claude, "", "7d", 84, 60, nil), row(:claude, "personal", "7d", 100, 95, nil)])
+    {:ok, view, _} = live(conn, "/chat/#{thread.id}")
+    render_async(view)
+    view |> element("#inspector-toggle") |> render_click()
+    view |> element("#inspector-tabs-usage") |> render_click()
+
+    for {focus, unmarked?, personal?} <- [
+          {:all, true, true},
+          {:work, true, false},
+          {:personal, false, true}
+        ] do
+      OnticWeb.DomainFocus.set(focus)
+      render(view)
+      if focus == :all, do: view |> element("#usage-domain-all") |> render_click()
+
+      for strip <- ["#toolbar-rings", "#more-rings"] do
+        assert has_element?(view, "#{strip} [data-level=near]") == unmarked?
+        assert has_element?(view, "#{strip} [data-level=used_up]") == personal?
+      end
+
+      assert has_element?(view, "#toolbar-rings [aria-current=true]") == unmarked?
+      assert has_element?(view, "#thread-inspector h3", "Claude · default") == unmarked?
+      # Under Personal the panel follows its work thread, so it lists neither.
+      assert has_element?(view, "#thread-inspector h3", "Claude · personal") == (focus == :all)
+    end
+
+    OnticWeb.DomainFocus.set(:work)
+    assert has_element?(view, "#composer-quota[data-level=near]")
+  end
+
+  @tag spec: "ontic.web.shell.req.places_dock"
+  test "the rings kept between pages count a login with no mark as work" do
+    Ontic.TestEnv.put(:shell_cache_enabled, true)
+    usage!([row(:claude, "", "7d", 84, 60, nil), row(:claude, "personal", "7d", 10, 60, nil)])
+    [only: [:claude]] |> Ontic.Logins.windows() |> Enum.flat_map(& &1.profiles) |> cache_rings!()
+
+    names = fn focus -> focus |> OnticWeb.Rail.cached_usage_rings() |> Enum.map(& &1.profile) end
+    assert Enum.sort(names.(:all)) == ["default", "personal"]
+    assert names.(:work) == ["default"]
+    assert names.(:personal) == ["personal"]
+  end
+
+  defp cache_rings!(profiles), do: :ok = OnticWeb.Rail.cache_usage_profiles(profiles)
+
   @tag spec: ["ontic.web.threads.req.composer_quota", "ontic.web.shell.req.usage_pace"]
   test "rings open a profile and the usage pin follows navigation until reset", %{
     conn: conn,

@@ -47,8 +47,17 @@ defmodule OnticWeb.ThreadLive.Quota do
     }
   end
 
-  def focused(profiles, :all), do: profiles
-  def focused(profiles, domain), do: Enum.filter(profiles, &(&1.domain == domain))
+  @doc "The `profiles` that show under `wall` (`OnticWeb.DomainFocus.wall/1`)."
+  @spec focused([map()], :all | :work | :personal) :: [map()]
+  def focused(profiles, wall), do: Enum.filter(profiles, &in_focus?(&1, wall))
+
+  @doc """
+  Whether the login `profile` shows under `wall`. One with no mark counts as
+  work (`Ontic.Domains.domain_of/1`), so it never shows under Personal.
+  """
+  @spec in_focus?(map(), :all | :work | :personal) :: boolean()
+  def in_focus?(_profile, :all), do: true
+  def in_focus?(profile, wall), do: (profile.domain || :work) == wall
 
   def pin(requested, :all), do: requested
   def pin(requested, domain), do: if(requested == to_string(domain), do: requested, else: "auto")
@@ -62,7 +71,7 @@ defmodule OnticWeb.ThreadLive.Quota do
     Enum.filter(profiles, fn p ->
       running? = p.harness == thread.runs.harness and p.profile == thread.runs.profile
 
-      domain in [nil, "all"] or to_string(domain) == to_string(p.domain) or
+      domain in [nil, "all"] or to_string(domain) == to_string(p.domain || :work) or
         (pin == "auto" and running? and is_nil(p.domain))
     end)
   end

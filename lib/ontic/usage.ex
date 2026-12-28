@@ -76,7 +76,7 @@ defmodule Ontic.Usage do
   (ontic.web.threads.req.retry_allowed_profiles). A profile with no row,
   or whose rows are errors or carry no used percent (a profile not signed
   in on this machine), is left out, so its headroom reads as unknown.
-  Antigravity's one unnamed profile reads as personal, as in `windows/1`.
+  An unnamed profile reads as in `windows/1`.
   """
   @spec headroom(atom(), keyword()) :: {:ok, %{String.t() => number()}} | {:error, String.t()}
   def headroom(harness, opts \\ []) do
@@ -100,10 +100,11 @@ defmodule Ontic.Usage do
   profile carries its domain, when it was last fetched
   (`cache_fetched_at`), its default windows (5h, 7d) and its extra credits.
   A profile whose only row is an error carries that row's detail as
-  `error`. Antigravity's one unnamed profile reads as personal. An
-  inactive window has no reset time. The four harnesses run in parallel
-  and read the cache `headroom/2` fills. `force: true` measures
-  again past that cache, joining a measurement already running.
+  `error`. Antigravity's one unnamed profile reads as personal, and another
+  harness's as default unless a profile of that name is there too. An inactive window has no reset time. The four
+  harnesses run in parallel and read the cache `headroom/2` fills.
+  `force: true` measures again past that cache, joining a measurement
+  already running.
   `only: [harness]` reads just those harnesses, as a thread's composer
   reads its own. With a preloaded `:shell_domains` snapshot the shell uses
   the bounded cache without querying profile mappings or session ends.
@@ -147,7 +148,7 @@ defmodule Ontic.Usage do
 
     for harness <- @harnesses,
         [{^harness, _at, _expires, {:ok, rows}}] <- [:ets.lookup(@cache, harness)] do
-      rows = Enum.map(rows, &Map.update!(&1, "profile", fn name -> named(harness, name) end))
+      rows = named(harness, rows)
       %{harness: harness, error: nil, profiles: profiles(harness, rows, domains, now)}
     end
   end
@@ -265,17 +266,26 @@ defmodule Ontic.Usage do
         cached(harness, opts)
       end
 
-    with {:ok, rows} <- result do
-      {:ok,
-       Enum.map(rows, &Map.update!(&1, "profile", fn profile -> named(harness, profile) end))}
-    end
+    with {:ok, rows} <- result, do: {:ok, named(harness, rows)}
   end
 
-  # Antigravity has one profile, and agent-usage reports it as "". The
-  # profile table and Ontic's sessions call it personal. reset_at/3 reads
-  # the raw rows, so its callers still name the profile as agent-usage does.
-  defp named(:antigravity, ""), do: "personal"
-  defp named(_harness, profile), do: profile
+  # agent-usage reports the login of a CLI's own home as "". Ontic's sessions
+  # and the profile table know it by another name.
+  defp named(harness, rows) do
+    home = home_name(harness, rows)
+
+    Enum.map(
+      rows,
+      &Map.update!(&1, "profile", fn name -> if(name == "", do: home, else: name) end)
+    )
+  end
+
+  # A registry may have a default of its own, on another account. Then the home
+  # keeps its empty name, so neither takes the other's domain or numbers.
+  defp home_name(:antigravity, _rows), do: "personal"
+
+  defp home_name(_harness, rows),
+    do: if(Enum.any?(rows, &(&1["profile"] == "default")), do: "", else: "default")
 
   defp cached(harness, opts) do
     utc_now = Keyword.get(opts, :now, DateTime.utc_now())
@@ -553,7 +563,13 @@ defmodule Ontic.Usage do
     opts = Keyword.merge(Ontic.Env.get(__MODULE__, []), opts)
 
     with {:ok, rows} <- measure(harness, opts) do
-      reset(rows, to_string(profile))
+      profile = to_string(profile)
+      name = if profile == "", do: home_name(harness, rows), else: profile
+
+      harness
+      |> named(rows)
+      |> Enum.filter(&(&1["profile"] == name))
+      |> reset(profile)
     end
   end
 
@@ -608,7 +624,7 @@ defmodule Ontic.Usage do
 
   defp reset(rows, profile) do
     rows
-    |> Enum.filter(&(is_map(&1) and &1["profile"] == profile and &1["state"] != "error"))
+    |> Enum.reject(&(&1["state"] == "error"))
     |> default_first()
     |> Enum.max_by(&reset_rank/1, fn -> %{} end)
     |> Map.get("ends_at")
