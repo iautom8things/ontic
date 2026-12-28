@@ -34,7 +34,7 @@ defmodule Ontic.Tools.Helpers do
       ),
       tool(
         "helpers.ask",
-        "Spin up, launch or start another agent for a check, a review, a critique or a second opinion, on any harness, model and effort level. Use it whenever #{Ontic.Identity.display_name()} asks for another agent or another model's view. It runs as its own Ontic session on your project, reads your thread with conversations.read when the brief says so, and answers once: its answer comes back to you as a message when it finishes, so end your turn after you ask. Prefer workers.start for code work on a bw ticket; use helpers.ask as a fallback for focused unblocking when workers.start is broken or blocked. #{choices()}.",
+        "Spin up, launch or start another agent for a check, a review, a critique or a second opinion, on any harness, model and effort level. Use it whenever #{Ontic.Identity.display_name()} asks for another agent or another model's view. It runs as its own Ontic session on your project, reads your thread with conversations.read when the brief says so, and answers once: its answer comes back to you as a message when it finishes, so end your turn after you ask. It can write files: name the ones you want in the brief. It leaves a repo's own files alone unless the brief tells it to change them. Prefer workers.start for code work on a bw ticket; use helpers.ask as a fallback for focused unblocking when workers.start is broken or blocked. #{choices()}.",
         %{
           "topic" =>
             str(
@@ -42,7 +42,7 @@ defmodule Ontic.Tools.Helpers do
             ),
           "brief" =>
             str(
-              "What to check or answer, and what to send back: the claims, the files or the question, and the shape of the answer."
+              "What to check or answer, and what to send back: the claims, the files or the question, the files to write, if any, and the shape of the answer."
             ),
           "harness" => enum(Enum.map(Models.harnesses(), &Atom.to_string/1), "Where it runs."),
           "model" => model,
@@ -57,7 +57,7 @@ defmodule Ontic.Tools.Helpers do
       ),
       tool(
         "helpers.council",
-        "Ask a council: 2 to #{Helpers.council_max()} agents answer one brief side by side, on any mix of harnesses, models and effort levels, each in its own Ontic session. Use it when #{Ontic.Identity.display_name()} asks for several views at once, a panel, a vote or a debate. Their answers come back to you as one message once every member has finished, so end your turn after you ask. #{choices()}.",
+        "Ask a council: 2 to #{Helpers.council_max()} agents answer one brief side by side, on any mix of harnesses, models and effort levels, each in its own Ontic session. Use it when #{Ontic.Identity.display_name()} asks for several views at once, a panel, a vote or a debate. Their answers come back to you as one message once every member has finished, so end your turn after you ask. Each member can write files, as a helper of helpers.ask can: give each a path of its own. #{choices()}.",
         %{
           "topic" =>
             str(
