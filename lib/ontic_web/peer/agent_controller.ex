@@ -356,8 +356,11 @@ defmodule OnticWeb.Peer.AgentController do
     }
   end
 
+  # For a link with one domain a session of the other one is not there, whatever login it ran on.
   def session(conn, %{"id" => id}) do
-    reply(conn, Conversations.read_session(id, domain(conn) == :work))
+    if Scope.session?(conn, id),
+      do: reply(conn, Conversations.read_session(id, domain(conn) == :work)),
+      else: reply(conn, {:error, "No session has the id #{id}."})
   end
 
   defp actor(conn) do

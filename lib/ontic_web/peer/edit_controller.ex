@@ -12,6 +12,7 @@ defmodule OnticWeb.Peer.EditController do
   alias Ontic.{Flows, PrWatcher, Repo}
   alias Ontic.Flows.Run
   alias Ontic.PrWatcher.Watch
+  alias OnticWeb.Peer.Scope
   alias Ontic.Projects.Project
 
   @gone "That pull request watch is no longer active."
@@ -20,6 +21,7 @@ defmodule OnticWeb.Peer.EditController do
   def wake_on(conn, %{"watch_id" => "" <> id, "wake_on" => wake_on}) when is_list(wake_on) do
     with %Watch{} = watch <- fetch(Watch, id),
          true <- serves?(conn, watch.domain),
+         true <- Scope.watch?(conn, watch),
          {:ok, watch} <- PrWatcher.update_wake_on(watch.id, wake_on) do
       json(conn, %{"watch_id" => watch.id, "wake_on" => watch.wake_on})
     else
