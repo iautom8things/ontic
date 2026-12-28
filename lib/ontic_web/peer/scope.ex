@@ -29,6 +29,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.{Agents, Attachments, Attention, Bw, Domains, Holds, Instances, Pending, Repo}
   alias Ontic.{Threads, Workers}
   alias Ontic.Agents.Presence
+  alias Ontic.Artifacts.Membership
   alias Ontic.Attention.Row
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Holds.Hold
@@ -40,7 +41,8 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Tickets, Worker}
   alias OnticWeb.DomainFocus
-  alias OnticWeb.Peer.{AnswerController, BackfillController, EditController, HandoverController}
+  alias OnticWeb.Peer.{AnswerController, ArtifactsController, BackfillController}
+  alias OnticWeb.Peer.{EditController, HandoverController}
   alias OnticWeb.Peer.{MoveController, OperatorController, OutboxController, ReadController}
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
@@ -96,6 +98,10 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadFilesController, :artifact_image} => :thread,
     {ThreadFilesController, :diff} => :thread,
     {ThreadFilesController, :diff_file} => :thread,
+    {ArtifactsController, :index} => :narrowed,
+    {ArtifactsController, :show} => :narrowed,
+    {ArtifactsController, :image} => :narrowed,
+    {ArtifactsController, :thumb} => :narrowed,
     {MoveController, :conversation} => :thread,
     {MoveController, :keep} => :open,
     {MoveController, :arrive} => :narrowed,
@@ -411,6 +417,48 @@ defmodule OnticWeb.Peer.Scope do
   @spec session?(Plug.Conn.t() | domain() | nil, String.t()) :: boolean()
   def session?(%Plug.Conn{} = conn, id), do: conn |> one() |> session?(id)
   def session?(only, id), do: only in [nil, id |> session() |> session_domain()]
+
+  @doc """
+  Those of the artifact `nodes` that a link for `only` one domain may see. An artifact belongs to
+  its project and to every session and project that made it, whatever login they ran on, and each
+  of them has to be of that domain. One that nothing here tells the maker of has no domain, and
+  neither has what Ontic's own agents made. What a project made that the owner opened to the
+  link stays here, as the artifacts of its threads do (ontic.access.req.shared_project).
+  """
+  @spec artifacts([Ontic.Ontology.Node.t()], domain()) :: [Ontic.Ontology.Node.t()]
+  def artifacts(nodes, only) do
+    ids = Enum.map(nodes, & &1.id)
+    made = Repo.all(from m in Membership, where: m.artifact_id in ^ids)
+    by_node = Enum.group_by(made, & &1.artifact_id, &maker/1)
+
+    makers =
+      Map.new(nodes, fn node ->
+        named =
+          for key <- ~w(session_id created_session_id), id = node.props[key], do: {:session, id}
+
+        own = if node.project_id, do: [{:project, node.project_id}], else: []
+        {node.id, Enum.uniq(own ++ named ++ Map.get(by_node, node.id, []))}
+      end)
+
+    domains =
+      for maker <- makers |> Map.values() |> List.flatten() |> Enum.uniq(),
+          into: %{},
+          do: {maker, maker_domain(maker)}
+
+    Enum.filter(nodes, fn node ->
+      made = makers[node.id]
+      made != [] and Enum.all?(made, &(domains[&1] == only))
+    end)
+  end
+
+  # One from before memberships has a credit instead of its session.
+  defp maker(%Membership{session_id: "" <> _ = id}), do: {:session, id}
+  defp maker(%Membership{project_id: "" <> _ = id}), do: {:project, id}
+  defp maker(%Membership{agent_id: id}), do: {:agent, id}
+
+  defp maker_domain({:session, id}), do: id |> session() |> session_domain()
+  defp maker_domain({:project, id}), do: project_domain(id)
+  defp maker_domain({:agent, id}), do: id && id |> Agents.get() |> agent_domain()
 
   @doc "The domain of a chat agent: its project's or the one it leads, else its login's."
   @spec agent_domain(Agents.Agent.t() | nil) :: domain() | nil

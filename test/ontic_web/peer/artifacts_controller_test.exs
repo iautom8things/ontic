@@ -1,0 +1,269 @@
+defmodule OnticWeb.Peer.ArtifactsControllerTest do
+  # What a linked machine reads of the artifacts here. Every login in it is for work, since a
+  # thing is its project's before it is its login's, so a domain check on the node alone fails.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+  @moduletag spec: "ontic.artifacts.linked_library"
+
+  import Ontic.ToolsHelpers, only: [session!: 2]
+
+  alias Ontic.{Agents, FleetStub, Instances, Ontology, Projects, Repo, Threads, ToolsHelpers}
+  alias Ontic.Artifacts.{Membership, Thumbs}
+  alias OnticWeb.LinkedArtifacts
+  alias OnticWeb.Peer.{ArtifactsController, Scope}
+
+  @png Base.decode64!(
+         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+       )
+
+  setup do
+    ToolsHelpers.clean_secrets(%{})
+    ToolsHelpers.seed!()
+    FleetStub.use_stub!()
+    for scope <- [:operator, :agent_work], do: FleetStub.write_key!("annex", "#{scope}", scope)
+    link!(["work"])
+    {:ok, work: world!("Oakfield", :work), personal: world!("Quillfeather", :personal)}
+  end
+
+  defp link!(domains) do
+    path = Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+  end
+
+  defp world!(name, domain) do
+    slug = String.downcase(name)
+    {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: domain})
+
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: slug <> "-pm",
+        name: name <> " PM",
+        kind: :chat,
+        project_id: project.id,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    {:ok, thread} = Threads.create(project, %{title: name <> " plan"}, by: :owner)
+    session = session!(agent, %{domain: :work, thread_id: thread.id, project_id: project.id})
+    %{project: project, agent: agent, thread: thread, session: session}
+  end
+
+  defp node!(name, sessions, attrs \\ %{}) do
+    n = System.unique_integer([:positive])
+
+    props =
+      Map.merge(
+        %{
+          "provider" => "field_note",
+          "content_type" => "markdown",
+          "path" => "/gone/#{n}.md",
+          "last_published_at" => DateTime.to_iso8601(DateTime.utc_now())
+        },
+        Map.get(attrs, :props, %{})
+      )
+
+    attrs = attrs |> Map.put(:props, props) |> Map.merge(%{kind: "artifact", name: name})
+    {:ok, node} = Ontology.create_node({:system, :test}, Map.put_new(attrs, :domain, :work))
+    for session <- sessions, do: Membership.record(node, session, 1)
+    node
+  end
+
+  defp call(path, params \\ %{}, key \\ "operator") do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer #{key}")
+    |> dispatch(OnticWeb.AgentEndpoint, :get, "/peer/v1/artifacts" <> path, params)
+  end
+
+  defp list(params \\ %{}), do: call("", params) |> json_response(200)
+  defp names(params \\ %{}), do: for(%{"name" => name} <- list(params)["rows"], do: name)
+
+  test "a link for one domain lists what that domain's sessions and projects made alone", c do
+    work = node!("Work report", [c.work.session], %{project_id: c.work.project.id})
+    hidden = node!("Diary one", [c.personal.session])
+    owned = node!("Diary two", [], %{project_id: c.personal.project.id, domain: :personal})
+    # Made in both, so it is the stricter one's.
+    both = node!("Diary three", [c.work.session, c.personal.session])
+    helper = %{kind: :helper, domain: :work, project_id: nil}
+
+    helped =
+      session!(c.personal.agent, Map.put(helper, :parent_session_id, c.personal.session.id))
+
+    asked = node!("Diary four", [helped])
+    own = session!(Agents.get("chief-of-staff"), %{domain: :work, project_id: nil})
+    chief = node!("Diary five", [own])
+    unknown = node!("Diary six", [])
+
+    named =
+      node!("Diary seven", [c.work.session], %{props: %{"session_id" => c.personal.session.id}})
+
+    assert %{"rows" => [row], "next" => nil} = answer = list()
+    assert row["key"] == "n-" <> work.id
+    assert row["domain"] == "work"
+    assert row["thread"] == %{"path" => "/chat/" <> c.work.thread.id, "name" => "Oakfield plan"}
+    refute answer |> Jason.encode!() |> String.downcase() =~ ~r/quillfeather|diary/
+    assert Map.keys(answer) == ["next", "rows"]
+
+    # The same rule under each key, for the image too, and no answer tells the two apart.
+    gone = call("/n-" <> Ecto.UUID.generate())
+    assert gone.status == 404
+
+    for node <- [hidden, owned, both, asked, chief, unknown, named],
+        rest <- ["", "/image", "/thumb"] do
+      refused = call("/n-#{node.id}#{rest}")
+      assert {refused.status, refused.resp_body} == {404, gone.resp_body}, node.name <> rest
+    end
+
+    assert %{"row" => %{"name" => "Work report"}, "failed" => _} =
+             call("/n-" <> work.id) |> json_response(200)
+
+    # Asking for the other domain gets nothing more.
+    assert names(%{"domain" => "personal"}) == []
+    assert call("/n-" <> hidden.id, %{"domain" => "personal"}).status == 404
+
+    link!(["work", "personal"])
+    assert length(names()) == 8
+    assert call("/n-" <> hidden.id).status == 200
+  end
+
+  test "the rule itself: one maker of the other domain is enough to leave an artifact out", c do
+    ours = node!("Work report", [c.work.session])
+    both = node!("Diary", [c.work.session, c.personal.session])
+    assert Scope.artifacts([ours, both], :work) == [ours]
+    assert Scope.artifacts([ours, both], :personal) == []
+
+    assert %{"rows" => [%{key: key}]} = LinkedArtifacts.page_json(%{}, [:work])
+    assert key == "n-" <> ours.id
+    assert LinkedArtifacts.item_json("n-" <> both.id, %{}, [:work]) == nil
+
+    conn = Plug.Conn.assign(build_conn(), :peer_domains, [:work])
+    assert %{"rows" => [_]} = conn |> ArtifactsController.index(%{}) |> json_response(200)
+    assert conn |> ArtifactsController.show(%{"key" => "n-" <> both.id}) |> response(404)
+  end
+
+  test "a filter or a search tells nothing of the other domain", c do
+    node!("Work report", [c.work.session])
+    node!("Diary", [c.personal.session])
+
+    # A personal project's agent wrote in a work thread, which is work and does not name it.
+    guest =
+      session!(c.personal.agent, %{domain: :work, project_id: nil, thread_id: c.work.thread.id})
+
+    node!("Guest note", [guest])
+
+    for {field, asked} <- [
+          {"q", "quillfeather"},
+          {"q", "diary"},
+          {"agent", "quillfeather-pm"},
+          {"project", "quillfeather"}
+        ],
+        do: assert(list(%{field => asked}) == list(%{field => "nobody"}), "#{field}=#{asked}")
+
+    assert Enum.sort(names()) == ["Guest note", "Work report"]
+    assert names(%{"agent" => "oakfield-pm"}) == ["Work report"]
+    assert names(%{"project" => "oakfield"}) != []
+    refute list() |> Jason.encode!() |> String.downcase() =~ "quillfeather"
+  end
+
+  test "what the owner opened to the link keeps its artifacts here", c do
+    node!("Diary", [c.personal.session])
+
+    {:ok, _} =
+      Projects.update_autonomy(:owner, c.personal.project, %{"linked_messages" => true})
+
+    assert list() == %{"rows" => [], "next" => nil}
+  end
+
+  test "pages are filled past what is left out, and the cursor names a row that was sent", c do
+    at = &(~U[2026-12-01 10:00:00.000000Z] |> DateTime.add(-&1, :minute) |> DateTime.to_iso8601())
+
+    for n <- 1..60 do
+      {name, session} = if rem(n, 3) == 0, do: {"Row", c.work}, else: {"Diary", c.personal}
+      node!("#{name} #{n}", [session.session], %{props: %{"last_published_at" => at.(n)}})
+    end
+
+    first = list(%{"limit" => "15"})
+    assert length(first["rows"]) == 15
+    {:ok, cursor} = Base.url_decode64(first["next"], padding: false)
+    refute cursor =~ ~r/diary/i
+    last = list(%{"limit" => "15", "cursor" => first["next"]})
+    assert Enum.map(last["rows"], & &1["name"]) == for(n <- 48..60//3, do: "Row #{n}")
+    assert last["next"] == nil
+    assert length(list(%{"limit" => "15", "cursor" => "nonsense"})["rows"]) == 15
+  end
+
+  test "it answers what one shows, and an image's bytes", c do
+    dir = Ontic.TestTmp.dir!("linked-artifacts")
+    File.write!(Path.join(dir, "plan.md"), "# The plan")
+    File.write!(Path.join(dir, "dot.png"), @png)
+    note = node!("Plan", [c.work.session], %{props: %{"path" => Path.join(dir, "plan.md")}})
+
+    image = %{
+      "provider" => "file",
+      "content_type" => "image",
+      "path" => Path.join(dir, "dot.png")
+    }
+
+    image = node!("Dot", [c.work.session], %{props: image})
+
+    assert %{"preview" => %{"kind" => "markdown", "source" => "# The plan"}} =
+             call("/n-" <> note.id) |> json_response(200)
+
+    assert %{"preview" => %{"kind" => "image", "width" => 1}} =
+             call("/n-" <> image.id) |> json_response(200)
+
+    answer = call("/n-#{image.id}/image")
+    assert {answer.status, answer.resp_body} == {200, @png}
+    assert get_resp_header(answer, "content-type") == ["image/png"]
+    assert call("/n-#{note.id}/image").status == 404
+
+    # A small image is its own tile, and a note has none.
+    answer = call("/n-#{image.id}/thumb", %{"theme" => "dark"})
+    assert {answer.status, answer.resp_body} == {200, @png}
+    assert call("/n-#{note.id}/thumb").status == 404
+    pictured = for row <- list()["rows"], into: %{}, do: {row["name"], row["pictured"]}
+    assert pictured == %{"Dot" => true, "Plan" => false}
+  end
+
+  test "a drawn picture goes to a link that sees its artifact, and to no other", c do
+    Ontic.TestEnv.put(Thumbs, enabled: true)
+    Ontic.TestEnv.put(:part_snap, Ontic.Parts.SnapStub)
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Thumbs.topic())
+    {name, tasks} = {:linked_thumbs_test, :linked_thumb_tasks_test}
+    start_supervised!({Task.Supervisor, name: tasks, max_children: 1})
+    start_supervised!({Thumbs, name: name, tasks: tasks, load: fn -> %{band: :calm} end})
+
+    path = Path.join(Ontic.TestTmp.dir!("linked-thumbs"), "page.html")
+    File.write!(path, "<h1>Page</h1>")
+    page = %{props: %{"provider" => "file", "content_type" => "html", "path" => path}}
+    shown = node!("Page", [c.work.session], page)
+    hidden = node!("Diary", [c.personal.session], page)
+
+    for node <- [shown, hidden] do
+      row = Ontic.Artifacts.get("n-" <> node.id)
+      stamp = Thumbs.stamp(row)
+      Thumbs.find([row], "light", fn _, _ -> nil end, name)
+      assert_receive {:artifact_thumb, %{stamp: ^stamp}}, 5_000
+    end
+
+    answer = call("/n-#{shown.id}/thumb")
+    assert {answer.status, answer.resp_body} == {200, Ontic.Parts.SnapStub.png()}
+    assert call("/n-#{hidden.id}/thumb").status == 404
+  end
+
+  test "a machine with no known domain gets nothing, and no agent may ask", c do
+    node = node!("Work report", [c.work.session])
+    assert call("", %{}, "agent_work").status == 403
+    File.write!(Instances.peers_path(), "[]")
+    assert list() == %{"rows" => [], "next" => nil}
+    assert call("/n-" <> node.id).status == 404
+    assert Repo.reload!(node)
+  end
+end

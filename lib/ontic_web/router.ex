@@ -140,6 +140,8 @@ defmodule OnticWeb.Router do
     get "/instances/:instance/files/a/:id", FileController, :remote_attachment
     get "/files/artifacts/:id", FileController, :artifact
     get "/files/artifacts/:id/thumb", FileController, :artifact_thumb
+    get "/instances/:instance/files/artifacts/:key", FileController, :linked_artifact
+    get "/instances/:instance/files/artifacts/:key/thumb", FileController, :linked_thumb
     get "/instances/:instance/files/artifacts/:slug/:key", FileController, :remote_artifact
     get "/files/widgets/:key", WidgetController, :show
     get "/files/:source_id", FileController, :show

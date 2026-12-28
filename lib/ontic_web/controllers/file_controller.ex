@@ -70,6 +70,21 @@ defmodule OnticWeb.FileController do
     |> through(key, nil, &Remote.get_artifact_image(instance, slug, key, &1))
   end
 
+  # The same of any thread there, for /artifacts (ontic.artifacts.linked_library).
+  def linked_artifact(conn, %{"instance" => instance, "key" => key}) do
+    conn
+    |> put_resp_header("cache-control", "private, no-cache")
+    |> through(key, nil, &Remote.get_library_image(instance, key, "image", [], &1))
+  end
+
+  def linked_thumb(conn, %{"instance" => instance, "key" => key} = params) do
+    theme = if params["theme"] == "dark", do: "dark", else: "light"
+
+    conn
+    |> put_resp_header("cache-control", "private, no-cache")
+    |> through(key, nil, &Remote.get_library_image(instance, key, "thumb", [theme: theme], &1))
+  end
+
   defp through(conn, id, name, read) do
     conn = file_headers(conn)
     path = Path.join(System.tmp_dir!(), "ontic-file-" <> Ecto.UUID.generate() <> Path.extname(id))

@@ -253,6 +253,7 @@ defmodule OnticWeb.Peer.ReadController do
       "updates" => updates(one && not may_update?),
       "capabilities" => %{
         "schedules" => true,
+        "artifacts" => true,
         "harnesses" => Instances.enabled_harnesses(),
         "profiles" => profiles,
         "skills" => if(scanned?(host, :skills_error), do: Enum.map(host.skills, & &1.name)),

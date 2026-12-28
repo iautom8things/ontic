@@ -213,6 +213,17 @@ defmodule OnticWeb.AgentRouter do
     post "/", SchedulesController, :act
   end
 
+  # Everything agents made here, for the owner's Artifacts page on another machine
+  # (ontic.artifacts.linked_library). What they search for stays out of the request log.
+  scope "/peer/v1/artifacts", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", ArtifactsController, :index, log: false
+    get "/:key", ArtifactsController, :show, log: false
+    get "/:key/image", ArtifactsController, :image, log: false
+    get "/:key/thumb", ArtifactsController, :thumb, log: false
+  end
+
   # The owner's handover steps of a project here from another machine. The questions stay
   # out of the request log.
   scope "/peer/v1/operator/projects/:slug/handover", OnticWeb.Peer do

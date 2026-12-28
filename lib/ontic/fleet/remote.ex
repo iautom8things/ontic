@@ -2721,6 +2721,27 @@ defmodule Ontic.Fleet.Remote do
   def get_artifact_image(instance, slug, key, path),
     do: download(instance, below_thread(slug, ["artifacts", key, "image"]), [], path)
 
+  @doc """
+  Reads the `image` an artifact of a peer is, or the `thumb` that machine drew of it, into the
+  file `path`, and answers its type.
+  """
+  @spec get_library_image(String.t(), String.t(), String.t(), keyword(), Path.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def get_library_image(instance, key, kind, params, path) when kind in ["image", "thumb"],
+    do: download(instance, library_url(key) <> "/" <> kind, params, path)
+
+  @doc "Reads a page of everything a peer's agents made, within `wait` milliseconds."
+  @spec list_library(String.t(), keyword(), pos_integer()) :: {:ok, map()} | {:error, term()}
+  def list_library(instance, params, wait),
+    do: get(instance, "/peer/v1/artifacts", params: params, receive_timeout: wait)
+
+  @doc "Reads one artifact of a peer and what it shows. A page may take long."
+  @spec read_library(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def read_library(instance, key, params),
+    do: get(instance, library_url(key), params: params, receive_timeout: @file_ms)
+
+  defp library_url(key), do: "/peer/v1/artifacts/" <> URI.encode(key, &URI.char_unreserved?/1)
+
   defp download(instance, url, params, path) do
     with {:ok, req} <- Peer.rpc(instance),
          {:ok, %Req.Response{status: 200} = response} <-

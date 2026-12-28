@@ -15,6 +15,10 @@ defmodule OnticWeb.ArtifactsLive do
   A tile stands in words until its picture is there (ontic.artifacts.thumbs). The
   browser says which tiles are on screen and in which theme, `Ontic.Artifacts.Thumbs`
   answers the ready ones, and each other one comes as a message when it is drawn.
+
+  Each linked machine is asked for its own page beside this one's, all at once and with a
+  short limit (`OnticWeb.LinkedArtifacts`, ontic.artifacts.linked_library). The rows of this
+  machine show without waiting, and the others join them as they come.
   """
   use OnticWeb, :live_view
 
@@ -23,16 +27,15 @@ defmodule OnticWeb.ArtifactsLive do
 
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
 
-  alias Ontic.{Artifacts, Spaces, Stamp}
+  alias Ontic.{Artifacts, Instances, Spaces, Stamp}
   alias Ontic.Artifacts.Thumbs
-  alias Ontic.Fleet.Store
-  alias OnticWeb.{ArtifactComponents, WidgetController}
+  alias OnticWeb.{ArtifactComponents, LinkedArtifacts, WidgetController}
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
 
   @page_rows 48
   @coalesce_ms 500
-  @filters ~w(q kind source project agent)
+  @filters ~w(q kind source project agent machine)
   @days [today: "Today", yesterday: "Yesterday", earlier: "Earlier"]
   @kinds Artifacts.kinds()
   @kind_words %{
@@ -60,7 +63,10 @@ defmodule OnticWeb.ArtifactsLive do
        filters: nil,
        view: "grid",
        page: AsyncResult.loading(),
+       machines: [],
+       linked: %{},
        more?: false,
+       gone: nil,
        item: nil,
        row: nil,
        preview: nil,
@@ -79,7 +85,7 @@ defmodule OnticWeb.ArtifactsLive do
     socket = assign(socket, filters: filters, view: view, ctx: nil)
 
     if connected?(socket) do
-      socket = if changed?, do: load(socket, @page_rows), else: socket
+      socket = if changed?, do: socket |> load(@page_rows) |> load_linked(), else: socket
       {:noreply, open(socket, params["item"])}
     else
       {:noreply, socket}
@@ -117,7 +123,30 @@ defmodule OnticWeb.ArtifactsLive do
     |> start_async(:page, fn ->
       opts
       |> Artifacts.library()
-      |> Map.merge(%{makers: Artifacts.library_makers(opts[:focus]), linked?: Store.list() != []})
+      |> Map.merge(%{makers: Artifacts.library_makers(opts[:focus])})
+    end)
+  end
+
+  # The machines the focus and the filter leave, each on its own, so a slow one holds up no
+  # other. What one showed before stays until it answers.
+  defp load_linked(socket) do
+    opts = query(socket)
+    focus = opts[:focus]
+    machines = LinkedArtifacts.machines(focus)
+    picked = socket.assigns.filters["machine"]
+    was = socket.assigns.linked
+
+    asked = for {name, why} <- machines, picked in ["", name], do: {name, why}
+
+    linked =
+      Map.new(asked, fn {name, why} ->
+        rows = if why, do: [], else: get_in(was, [name, :rows]) || []
+        {name, %{rows: rows, next_cursor: nil, reading?: why == nil, why: why}}
+      end)
+
+    for({name, nil} <- asked, do: name)
+    |> Enum.reduce(assign(socket, machines: machines, linked: linked), fn name, socket ->
+      start_async(socket, {:linked, name}, fn -> LinkedArtifacts.read(name, focus, opts) end)
     end)
   end
 
@@ -139,19 +168,60 @@ defmodule OnticWeb.ArtifactsLive do
   defp rows(%{assigns: %{page: %{result: %{rows: rows}}}}), do: rows
   defp rows(_unread), do: []
 
+  defp find(socket, key) do
+    linked = for {_name, page} <- socket.assigns.linked, row <- page.rows, do: row
+    Enum.find(rows(socket) ++ linked, &(&1.key == key))
+  end
+
+  # The pages of every machine as one list, the newest first. A machine with more to read has
+  # said nothing yet about the time before its last row, so older rows of the others wait for
+  # it, and `from` names it for Show more: nil for this machine.
+  defp merged(page, linked, machine) do
+    own = if machine in ["", Instances.name()], do: [{nil, page}], else: []
+
+    case for {name, page} <- linked, page.rows != [], do: {name, page} do
+      [] when own != [] ->
+        %{rows: page.rows, more?: page.next_cursor != nil, from: nil}
+
+      theirs ->
+        pages = own ++ theirs
+        rows = pages |> Enum.flat_map(fn {_name, page} -> page.rows end) |> newest()
+
+        case for {name, %{next_cursor: next} = page} <- pages,
+                 next,
+                 do: {name, List.last(page.rows)} do
+          [] ->
+            %{rows: rows, more?: false, from: nil}
+
+          ends ->
+            {from, last} = Enum.max_by(ends, fn {_name, row} -> row.at end, DateTime)
+            rows = Enum.filter(rows, &(DateTime.compare(&1.at, last.at) != :lt))
+            %{rows: rows, more?: true, from: from}
+        end
+    end
+  end
+
+  defp newest(rows),
+    do: Enum.sort_by(rows, &{DateTime.to_unix(&1.at, :microsecond), &1.key}, :desc)
+
   defp open(%{assigns: %{item: key}} = socket, key), do: socket
 
   defp open(socket, key) do
     focus = focus(socket.assigns.domain_focus)
     WidgetController.prune(:artifact_preview)
-    socket = assign(socket, item: key, row: nil, preview: nil)
+    socket = assign(socket, item: key, row: nil, preview: nil, gone: nil)
 
     cond do
       key == nil ->
         socket
 
-      row = Enum.find(rows(socket), &(&1.key == key)) ->
+      row = find(socket, key) ->
         read(socket, row)
+
+      LinkedArtifacts.split(key) ->
+        socket
+        |> assign(preview: AsyncResult.loading())
+        |> start_async(:linked_item, fn -> {key, opened(key)} end)
 
       true ->
         socket
@@ -160,7 +230,25 @@ defmodule OnticWeb.ArtifactsLive do
     end
   end
 
+  # A frame there goes by the domain alone, since its thread is not here.
+  defp opened(key) do
+    with {:ok, row, shows} <- LinkedArtifacts.open(key),
+         do: {:ok, row, drawn(%{row | thread: nil}, shows)}
+  end
+
   # Reading a page can take seconds, so it never holds this one.
+  defp read(socket, %{instance: _} = row) do
+    socket
+    |> assign(row: row, preview: AsyncResult.loading())
+    |> start_async(:preview, fn ->
+      case opened(row.key) do
+        {:ok, _row, drawn} -> {row.key, drawn}
+        {:error, words} -> {row.key, {:error, words}}
+        nil -> {row.key, {:error, "This is no longer on #{row.instance}."}}
+      end
+    end)
+  end
+
   defp read(socket, row) do
     socket
     |> assign(row: row, preview: AsyncResult.loading())
@@ -175,6 +263,53 @@ defmodule OnticWeb.ArtifactsLive do
 
   def handle_async(:page, {:exit, reason}, socket),
     do: {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
+
+  def handle_async({:linked, name}, {:ok, {:ok, page}}, socket),
+    do: {:noreply, put_linked(socket, name, Map.merge(page, %{reading?: false, why: nil}))}
+
+  def handle_async({:linked, name}, {:ok, {:error, why}}, socket) do
+    silent = %{rows: [], next_cursor: nil, reading?: false, why: why}
+    {:noreply, put_linked(socket, name, silent)}
+  end
+
+  def handle_async({:linked, name}, {:exit, reason}, socket)
+      when reason != {:shutdown, :cancel} do
+    why = "The artifacts of #{name} could not be read."
+    handle_async({:linked, name}, {:ok, {:error, why}}, socket)
+  end
+
+  def handle_async({:linked_more, name}, answer, %{assigns: %{more?: true}} = socket) do
+    socket = assign(socket, more?: false)
+
+    case {answer, socket.assigns.linked[name]} do
+      {{:ok, {:ok, next}}, %{rows: rows} = page} ->
+        {:noreply,
+         put_linked(socket, name, %{page | rows: rows ++ next.rows, next_cursor: next.next_cursor})}
+
+      # The rows it sent stay, and Show more goes on with the other machines.
+      {{:ok, {:error, why}}, %{} = page} ->
+        {:noreply, put_linked(socket, name, %{page | next_cursor: nil, why: why})}
+
+      _exit_or_left ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async(:linked_item, {:ok, {key, answer}}, %{assigns: %{item: key}} = socket) do
+    case answer do
+      {:ok, row, drawn} ->
+        handle_async(:preview, {:ok, {key, drawn}}, assign(socket, row: row))
+
+      {:error, words} ->
+        {:noreply, assign(socket, preview: nil, gone: words)}
+
+      nil ->
+        {:noreply, assign(socket, preview: nil)}
+    end
+  end
+
+  def handle_async(:linked_item, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, preview: nil)}
 
   def handle_async(:more, {:ok, next}, %{assigns: %{more?: true}} = socket) do
     page = socket.assigns.page.result
@@ -212,6 +347,13 @@ defmodule OnticWeb.ArtifactsLive do
   # What came back for an artifact that is no longer open.
   def handle_async(_task, _stale, socket), do: {:noreply, socket}
 
+  # A machine the filters left meanwhile stays out.
+  defp put_linked(socket, name, page) do
+    if is_map_key(socket.assigns.linked, name),
+      do: assign(socket, linked: Map.put(socket.assigns.linked, name, page)),
+      else: socket
+  end
+
   @impl Phoenix.LiveView
   def handle_info({:ledger_changed, _notice}, socket) do
     if socket.private.refreshing? do
@@ -235,9 +377,10 @@ defmodule OnticWeb.ArtifactsLive do
 
     socket =
       socket
-      |> assign(page: AsyncResult.loading(), ctx: nil, thumbs: %{})
+      |> assign(page: AsyncResult.loading(), linked: %{}, ctx: nil, thumbs: %{})
       |> open(nil)
       |> load(@page_rows)
+      |> load_linked()
 
     if open?,
       do: {:noreply, push_patch(socket, to: address(socket.assigns, %{}))},
@@ -283,19 +426,15 @@ defmodule OnticWeb.ArtifactsLive do
   end
 
   def handle_event("reload", _params, socket) do
-    {:noreply, socket |> assign(page: AsyncResult.loading()) |> load(@page_rows)}
+    {:noreply, socket |> assign(page: AsyncResult.loading()) |> load(@page_rows) |> load_linked()}
   end
 
   def handle_event("more", _params, socket) do
-    case socket.assigns do
-      %{more?: false, page: %{result: %{next_cursor: cursor}}} when cursor != nil ->
-        opts = [limit: @page_rows, cursor: cursor] ++ query(socket)
-
-        {:noreply,
-         socket |> assign(more?: true) |> start_async(:more, fn -> Artifacts.library(opts) end)}
-
-      _none ->
-        {:noreply, socket}
+    with %{more?: false, page: %{result: %{} = page}, linked: linked} <- socket.assigns,
+         %{more?: true, from: from} <- merged(page, linked, socket.assigns.filters["machine"]) do
+      {:noreply, socket |> assign(more?: true) |> more(from)}
+    else
+      _none -> {:noreply, socket}
     end
   end
 
@@ -336,12 +475,25 @@ defmodule OnticWeb.ArtifactsLive do
 
   def handle_event("ctx_open", %{"row" => "library-row-" <> key, "x" => x, "y" => y}, socket)
       when is_number(x) and is_number(y) do
-    row = Enum.find(rows(socket), &(&1.key == key))
+    row = find(socket, key)
     {:noreply, assign(socket, ctx: row && %{row: row, x: round(x), y: round(y)})}
   end
 
   def handle_event("ctx_open", _params, socket), do: {:noreply, socket}
   def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, ctx: nil)}
+
+  defp more(socket, nil) do
+    opts = [limit: @page_rows, cursor: socket.assigns.page.result.next_cursor] ++ query(socket)
+    start_async(socket, :more, fn -> Artifacts.library(opts) end)
+  end
+
+  defp more(socket, name) do
+    opts = [cursor: socket.assigns.linked[name].next_cursor] ++ query(socket)
+
+    start_async(socket, {:linked_more, name}, fn ->
+      LinkedArtifacts.read(name, opts[:focus], opts)
+    end)
+  end
 
   ## The page
 
@@ -361,8 +513,13 @@ defmodule OnticWeb.ArtifactsLive do
     >
       <.page id="artifacts-page" width={:wide}>
         <.page_head title="Artifacts" crumbs={@crumbs} desk_actions>
-          <:description :if={@page.result && (@page.result.total > 0 || @set?)}>
-            <span id="library-count" class="tabular-nums">{count_words(@page.result, @set?)}</span>
+          <:description :if={
+            @page.result && (@page.result.total > 0 || @set?) &&
+              @filters["machine"] in ["", Instances.name()]
+          }>
+            <span id="library-count" class="tabular-nums">
+              {count_words(@page.result.total, @set?, @machines != [])}
+            </span>
           </:description>
           <:actions>
             <.segmented
@@ -379,7 +536,7 @@ defmodule OnticWeb.ArtifactsLive do
           </:actions>
         </.page_head>
 
-        <.async_result :let={page} assign={@page}>
+        <.async_result :let={own} assign={@page}>
           <:loading>
             <p id="library-loading" class="flex items-center gap-2 text-body-sm text-graphite">
               <.spinner /> Reading the artifacts
@@ -393,8 +550,19 @@ defmodule OnticWeb.ArtifactsLive do
               </:retry>
             </.failure>
           </:failed>
-          <.filters :if={page.total > 0 or @set?} filters={@filters} makers={page.makers} />
-          <.empty_state :if={page.rows == []} id="library-empty" icon="hero-window">
+          <% page = merged(own, @linked, @filters["machine"]) %>
+          <.filters
+            :if={own.total > 0 or page.rows != [] or @set?}
+            filters={@filters}
+            makers={own.makers}
+            machines={for {name, _why} <- @machines, do: name}
+          />
+          <.linked_lines linked={@linked} />
+          <.empty_state
+            :if={page.rows == [] and not Enum.any?(@linked, fn {_, page} -> page.reading? end)}
+            id="library-empty"
+            icon="hero-window"
+          >
             {if @set?,
               do: "Nothing matches these filters.",
               else:
@@ -495,13 +663,13 @@ defmodule OnticWeb.ArtifactsLive do
               }
             }
           </script>
-          <div :if={page.next_cursor} class="mt-6 flex justify-center">
+          <div :if={page.more?} class="mt-6 flex justify-center">
             <.button id="library-more" type="button" size="sm" disabled={@more?} phx-click="more">
               <.spinner :if={@more?} /> Show more
             </.button>
           </div>
           <p
-            :if={page.rows != [] and page.next_cursor == nil}
+            :if={page.rows != [] and not page.more?}
             id="library-older"
             class="mt-8 text-meta text-graphite"
           >
@@ -546,7 +714,13 @@ defmodule OnticWeb.ArtifactsLive do
           />
         </header>
         <div class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pb-safe-sheet">
-          <ArtifactComponents.preview :if={@row} row={@row} preview={@preview} go_to_turn />
+          <ArtifactComponents.preview
+            :if={@row}
+            row={@row}
+            preview={@preview}
+            linked={@row[:instance]}
+            go_to_turn
+          />
           <p
             :if={!@row && @preview}
             id="library-item-loading"
@@ -556,7 +730,7 @@ defmodule OnticWeb.ArtifactsLive do
             <.spinner /> Opening it here
           </p>
           <.empty_state :if={!@row && !@preview} id="library-item-gone" icon="hero-window">
-            This artifact is no longer here. It was put away, or the link is wrong.
+            {@gone || "This artifact is no longer here. It was put away, or the link is wrong."}
           </.empty_state>
         </div>
       </.sheet>
@@ -564,8 +738,37 @@ defmodule OnticWeb.ArtifactsLive do
     """
   end
 
+  attr :linked, :map, required: true
+
+  # One line for each machine whose rows are not all here, and one for those asked now.
+  defp linked_lines(assigns) do
+    ~H"""
+    <div
+      :if={Enum.any?(@linked, fn {_name, page} -> page.reading? or page.why end)}
+      id="library-linked"
+      role="status"
+      class="mb-5 grid gap-1 text-meta text-graphite"
+    >
+      <p
+        :if={names = names(@linked)}
+        id="library-linked-reading"
+        class="flex min-w-0 items-center gap-2"
+      >
+        <.spinner /> Asking {names}
+      </p>
+      <p :for={{name, %{why: "" <> why}} <- @linked} id={"library-linked-" <> name}>{why}</p>
+    </div>
+    """
+  end
+
+  defp names(linked) do
+    names = for {name, %{reading?: true}} <- linked, do: name
+    if names != [], do: Enum.join(names, ", ")
+  end
+
   attr :filters, :map, required: true
   attr :makers, :map, required: true
+  attr :machines, :list, required: true, doc: "the linked ones"
 
   defp filters(assigns) do
     assigns =
@@ -604,6 +807,18 @@ defmodule OnticWeb.ArtifactsLive do
         options={[
           {"Every source", ""} | for({value, label} <- Artifacts.sources(), do: {label, value})
         ]}
+      />
+      <:filter
+        :if={@machines != [] or @filters["machine"] != ""}
+        field={:machine}
+        label="Machine"
+        options={
+          makers(
+            "Every machine",
+            for(name <- [Instances.name() | @machines], do: %{name: name, slug: name}),
+            @filters["machine"]
+          )
+        }
       />
     </.filter_bar>
     <div class="mb-6 flex min-w-0 items-center gap-1">
@@ -693,6 +908,7 @@ defmodule OnticWeb.ArtifactsLive do
           <.provider row={@row} />
           <span aria-hidden="true">·</span>
           <span>{Stamp.stamp(@row.at)}</span>
+          <.instance_tag :if={@row[:instance]} name={@row.instance} variant={:pill} />
         </p>
         <.turn_link
           id={"library-turn-" <> @row.key}
@@ -787,6 +1003,13 @@ defmodule OnticWeb.ArtifactsLive do
     """
   end
 
+  # Its own machine draws it, and until it has the tile stays in words.
+  defp src(%{instance: name, pictured: true} = row, _shown, theme) do
+    {_name, key} = LinkedArtifacts.split(row.key)
+
+    ~p"/instances/#{name}/files/artifacts/#{key}/thumb?#{[theme: theme, v: DateTime.to_unix(row.at)]}"
+  end
+
   defp src(_row, nil, _theme), do: nil
 
   defp src(%{key: "n-" <> id} = row, :original, _theme),
@@ -806,10 +1029,8 @@ defmodule OnticWeb.ArtifactsLive do
     for {day, label} <- @days, rows = days[day], do: {Atom.to_string(day), label, rows}
   end
 
-  defp count_words(%{total: 1} = page, set?), do: "1 artifact" <> where_words(page, set?)
-  defp count_words(page, set?), do: "#{page.total} artifacts" <> where_words(page, set?)
-
-  defp where_words(_page, true), do: " found"
-  defp where_words(%{linked?: true}, _set?), do: " on this machine"
-  defp where_words(_page, _set?), do: ""
+  defp count_words(total, set?, linked?) do
+    if(total == 1, do: "1 artifact", else: "#{total} artifacts") <>
+      if(set?, do: " found", else: "") <> if(linked?, do: " on this machine", else: "")
+  end
 end
