@@ -381,7 +381,7 @@ defmodule OnticWeb.ProjectLive do
   end
 
   def handle_params(params, _uri, %{assigns: %{live_action: :remote}} = socket),
-    do: {:noreply, Linked.pick_tab(socket, params["tab"])}
+    do: {:noreply, Linked.pick_tab(socket, params)}
 
   def handle_params(_params, _uri, socket), do: {:noreply, socket}
 

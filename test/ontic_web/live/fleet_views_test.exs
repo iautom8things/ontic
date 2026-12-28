@@ -206,6 +206,55 @@ defmodule OnticWeb.FleetViewsTest do
     refute has_element?(view, "#waiting-row-peer-airbox--slack-D0ZURI")
   end
 
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "a peer's questions and archive open its Handover tab here, when it takes them",
+       %{conn: conn} do
+    detail = %{"project_slug" => "harbour", "skip" => true}
+
+    waiting =
+      for {id, group} <- [{"q", "write"}, {"a", "import"}, {"g", "grade"}] do
+        %{
+          "id" => "item-" <> id,
+          "group" => group,
+          "kind" => "handover",
+          "source" => "ontic",
+          "title" => "Handover step " <> id,
+          "action" => nil,
+          "at" => "2026-12-09T09:05:00Z",
+          "detail" => detail,
+          "digest" => Ontic.Fleet.Remote.digest(detail)
+        }
+      end
+
+    snapshot =
+      FleetStub.snapshot()
+      |> Map.put("waiting", waiting)
+      |> Map.update(
+        "capabilities",
+        %{},
+        &Map.merge(&1, %{"handover" => true, "home_actions" => true})
+      )
+
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    {:ok, view, _html} = live(conn, "/")
+
+    for {id, step, label} <- [{"q", "questions", "Write them"}, {"a", "archive", "Import it"}] do
+      card = "#object-peer-annex--item-" <> id
+      href = "/instances/annex/projects/harbour?tab=handover&step=" <> step
+      unless has_element?(view, card), do: open_row(view, id)
+      assert has_element?(view, "#{card}-open[href='#{href}']", label)
+      assert has_element?(view, "#{card}-settle", "Skip")
+      refute has_element?(view, "#{card}-where")
+    end
+
+    unless has_element?(view, "#object-peer-annex--item-g"), do: open_row(view, "g")
+    refute has_element?(view, "#object-peer-annex--item-g-open")
+    assert has_element?(view, "#object-peer-annex--item-g-where", "Grade it on this project's")
+  end
+
+  defp open_row(view, id),
+    do: view |> element("#waiting-row-peer-annex--item-#{id}-open") |> render_click()
+
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.index_primary_actions"]
   test "a peer's handover row opens its object in place, and says where its step is done",
        %{conn: conn} do

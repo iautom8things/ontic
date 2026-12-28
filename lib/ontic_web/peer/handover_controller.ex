@@ -1,0 +1,131 @@
+defmodule OnticWeb.Peer.HandoverController do
+  @moduledoc """
+  The first steps of a project's Handover tab for the owner on a linked machine
+  (ontic.web.project.req.linked_handover):
+
+    * `GET /peer/v1/operator/projects/:slug/handover` - the owner's questions, the archive,
+      the files in Downloads here and the list of sources.
+    * `POST` to the same address - one `step`: `questions` with `texts` by number, `archive`
+      with the names of `files` in Downloads, or `sources` with the id of the `list` to
+      approve. It answers what the `GET` does.
+
+  Each step does what the tab here does and starts the backfill once nothing is missing. The
+  link must serve the project's domain. The questions stay out of the request log, as they
+  stay hidden from the agents until the acceptance run.
+  """
+  use OnticWeb, :controller
+
+  require Logger
+
+  alias Ontic.{Archive, Attention, Backfill, Handover, Instances, Projects, Sources}
+
+  def show(conn, %{"slug" => slug}), do: answer(conn, slug, fn _project -> :ok end)
+
+  def create(conn, %{"slug" => slug} = params), do: answer(conn, slug, &step(&1, params))
+
+  defp answer(conn, slug, run) do
+    with {:ok, project} <- project(conn, slug),
+         :ok <- run.(project) do
+      json(conn, state(project))
+    else
+      {:error, status, why} -> refuse(conn, status, why)
+      {:error, why} -> refuse(conn, 422, why)
+    end
+  end
+
+  defp refuse(conn, status, why), do: conn |> put_status(status) |> json(%{error: why})
+
+  defp project(conn, slug) do
+    with %{archived_at: nil} = project <- Projects.get_by_slug(slug, as: :owner),
+         true <- project.domain in conn.assigns.peer_domains,
+         true <- Handover.handover?(project) do
+      {:ok, project}
+    else
+      _missing_or_outside -> {:error, 404, "#{Instances.name()} has no handover of #{slug}."}
+    end
+  end
+
+  defp step(project, %{"step" => "questions", "texts" => %{} = texts}) do
+    if Enum.all?(texts, fn {_n, text} -> is_binary(text) end) do
+      with {:ok, _saved} <- Handover.save_questions(:owner, project, texts),
+           do: start_backfill(project),
+           else: (_error -> {:error, "The questions were not saved. Try again."})
+    else
+      unreadable()
+    end
+  end
+
+  # Only names of files that Downloads lists here, so no other path can be read.
+  defp step(project, %{"step" => "archive", "files" => [_ | _] = names}) do
+    with {:ok, files} <- Archive.downloads(),
+         paths = for(%{name: name, path: path} <- files, name in names, do: path),
+         {:ok, _archive} <- Archive.import(project, paths) do
+      :ok
+    else
+      {:error, why} when is_binary(why) -> {:error, why}
+      {:error, error} -> {:error, Archive.message(error)}
+    end
+  end
+
+  defp step(project, %{"step" => "sources", "list" => id}) when is_binary(id) do
+    with %{id: ^id} <- Sources.proposed_list(project) || Sources.approved_list(project),
+         {:ok, _list} <- Attention.approve_sources(id) do
+      :ok
+    else
+      _replaced -> {:error, "There is a newer list now. Look at it and approve that one."}
+    end
+  end
+
+  defp step(_project, _params), do: unreadable()
+
+  defp unreadable, do: {:error, "#{Instances.name()} could not read that step."}
+
+  defp start_backfill(project) do
+    case Backfill.start(project) do
+      {:ok, _run} -> :ok
+      {:error, {:missing, _steps}} -> :ok
+      {:error, why} -> Logger.warning("the backfill did not start: #{inspect(why)}")
+    end
+
+    :ok
+  end
+
+  defp state(project) do
+    questions = Handover.questions(project)
+
+    %{
+      "from" => project.handover_from,
+      "count" => Handover.count(),
+      "questions" => Map.new(questions, fn {n, question} -> {n, question.text} end),
+      "saved_at" => Handover.saved_at(questions),
+      "archive" => archive(Archive.for_project(project)),
+      "downloads" => downloads(),
+      "list" => list(Sources.proposed_list(project) || Sources.approved_list(project))
+    }
+  end
+
+  defp archive(nil), do: nil
+
+  defp archive(archive) do
+    %{
+      "at" => archive.inserted_at,
+      "files" => for(file <- archive.files, do: %{"name" => file.name, "size" => file.size})
+    }
+  end
+
+  defp downloads do
+    case Archive.downloads() do
+      {:ok, files} ->
+        for file <- files, do: %{"name" => file.name, "size" => file.size, "at" => file.mtime}
+
+      {:error, why} ->
+        %{"error" => why}
+    end
+  end
+
+  defp list(nil), do: nil
+
+  defp list(list) do
+    %{"id" => list.id, "approved_at" => list.approved_at, "sources" => list.sources}
+  end
+end

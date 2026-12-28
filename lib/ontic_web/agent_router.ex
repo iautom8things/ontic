@@ -201,6 +201,15 @@ defmodule OnticWeb.AgentRouter do
     post "/", SchedulesController, :act
   end
 
+  # The owner's handover steps of a project here from another machine. The questions stay
+  # out of the request log.
+  scope "/peer/v1/operator/projects/:slug/handover", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", HandoverController, :show, log: false
+    post "/", HandoverController, :create, log: false
+  end
+
   # What that machine answers to a question it read on its event stream
   # (OnticWeb.Peer.AnswerController). Answers stay out of the request log.
   scope "/peer/v1", OnticWeb.Peer do
