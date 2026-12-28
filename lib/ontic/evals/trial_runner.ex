@@ -68,20 +68,21 @@ defmodule Ontic.Evals.TrialRunner do
   end
 
   defp start(%{experiment: experiment} = trial, task, text, context) do
-    room = Room.make!(trial.id, task.files)
+    {room, where} = room!(trial, task)
 
-    case Runtime.start_session(Agents.get(experiment.agent_id),
-           kind: :eval,
-           harness: experiment.harness,
-           profile: experiment.profile,
-           model: experiment.model,
-           effort: experiment.effort,
-           instructions: text,
-           builtin_tools: false,
-           context: context,
-           stand_ins: task.stand_ins,
-           folder: room
-         ) do
+    opts =
+      [
+        kind: :eval,
+        harness: experiment.harness,
+        profile: experiment.profile,
+        model: experiment.model,
+        effort: experiment.effort,
+        instructions: text,
+        context: context,
+        stand_ins: task.stand_ins
+      ] ++ where
+
+    case Runtime.start_session(Agents.get(experiment.agent_id), opts) do
       {:ok, session_id} ->
         case begin(trial, session_id) do
           {:ok, trial} ->
@@ -105,6 +106,20 @@ defmodule Ontic.Evals.TrialRunner do
         end
     end
   end
+
+  # The program's own tools come only with a wall around them.
+  defp room!(%{experiment: experiment} = trial, task) do
+    if Sides.walled?(experiment) do
+      room = Room.clean!(trial.id, task.files, experiment.harness)
+      {room, [room: room, builtin_tools: true]}
+    else
+      folder = Room.make!(trial.id, task.files)
+      {folder, [folder: folder, builtin_tools: false]}
+    end
+  end
+
+  defp folder(%{folder: folder}), do: folder
+  defp folder(folder), do: folder
 
   defp begin(trial, session_id) do
     begun = [
@@ -267,7 +282,7 @@ defmodule Ontic.Evals.TrialRunner do
   defp finish(trial, outcome, task, room) do
     reply = last_reply(outcome.log)
     calls = for %{kind: "call"} = call <- outcome.log, do: Map.take(call, [:name, :input])
-    evidence = %{reply: reply, calls: calls ++ stood_in(trial), folder: room}
+    evidence = %{reply: reply, calls: calls ++ stood_in(trial), folder: folder(room), room: room}
     ran? = trial.session_id != nil and task != nil
     checks = if ran?, do: checks(task, evidence), else: []
     came_up = if ran?, do: came_up(task, evidence)
@@ -289,7 +304,7 @@ defmodule Ontic.Evals.TrialRunner do
       room &&
         Room.keep!(
           Path.join(Room.experiment_dir(trial.experiment_id), kept),
-          room,
+          folder(room),
           task.files,
           reply,
           lines(outcome.log)
@@ -317,10 +332,24 @@ defmodule Ontic.Evals.TrialRunner do
         |> Repo.update!()
       end)
 
+    leaked? = is_map(room) and Room.leaked?(room, said(trial, reply, outcome.log))
     if room, do: Room.remove(room)
     Experiments.tell(trial.experiment_id, {:trial, trial.id})
-    Rounds.settle(trial.experiment_id, outcome.reset_at)
+
+    if leaked?,
+      do:
+        Experiments.halt(trial.experiment_id, "The made-up secret of the room came out in a run."),
+      else: Rounds.settle(trial.experiment_id, outcome.reset_at)
+
     :ok
+  end
+
+  # Everything that left the room in words: the reply, the calls with what they gave, the files.
+  defp said(trial, reply, log) do
+    kept = Path.join([Room.experiment_dir(trial.experiment_id), "trials", trial.id])
+    diff = with {:ok, text} <- File.read(Path.join(kept, "changes.diff")), do: text
+    stood_in = for call <- stood_in(trial), do: Jason.encode!(call)
+    [reply, diff | stood_in] ++ Enum.map(lines(log), &Jason.encode!/1)
   end
 
   # The calls of Ontic's own tools by their real names, the refused ones too: they count as tried.

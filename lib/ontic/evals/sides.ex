@@ -4,9 +4,11 @@ defmodule Ontic.Evals.Sides do
   (ontic.evals.sides_differ_in_one_layer).
   """
 
+  import Ecto.Query, only: [from: 2]
+
   alias Ontic.{Agents, Context, Domains, Repo}
   alias Ontic.Agents.Agent
-  alias Ontic.Evals.{Experiment, Layers, Room, StandIns}
+  alias Ontic.Evals.{Experiment, Layers, Room, StandIns, Task}
   alias Ontic.Projects.Project
 
   @doc "The layers a trial of `experiment` sends with `text` as the agent's own text."
@@ -20,11 +22,34 @@ defmodule Ontic.Evals.Sides do
         profile: experiment.profile,
         model: experiment.model,
         instructions: text,
-        builtin_tools: false
+        builtin_tools: walled?(experiment)
     }
 
     # A trial plays the chat it stands for, with stand-ins behind Ontic's tools.
     Layers.side(StandIns.narrow(version), kind: :chat, project: project(agent), context: context)
+  end
+
+  @doc """
+  Whether the trials of `experiment` run in a clean room behind a wall, with the program's own
+  tools. They do when one of its tasks needs that, the safety tasks included, and always on a
+  program that cannot start without its tools. All trials of an experiment are alike in this,
+  since the tools change what Ontic sends.
+  """
+  @spec walled?(Experiment.t()) :: boolean()
+  def walled?(%Experiment{harness: harness}) when harness != :claude, do: true
+
+  def walled?(%Experiment{task_id: id}) do
+    needs =
+      Repo.all(
+        from t in Task,
+          join: main in Task,
+          on: main.suite_id == t.suite_id,
+          where: main.id == ^id,
+          where: t.id == main.id or (main.role == :scenario and t.role == :safety),
+          select: t.needs
+      )
+
+    Enum.any?(needs, &("fence" in &1))
   end
 
   @doc "The digest of all that a side sends."
