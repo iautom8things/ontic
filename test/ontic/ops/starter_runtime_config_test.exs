@@ -74,7 +74,10 @@ defmodule Ontic.Ops.StarterRuntimeConfigTest do
     assert ontic[:host_file_problem] == nil
     assert ontic[:github_accounts] == %{personal: "robin", work: "robin"}
     assert ontic[Ontic.Diagnose][:repo] == Path.join(home, "src/app")
-    assert ontic[Ontic.Ops.Health][:shims] == [Path.join(home, "shims/claude")]
+
+    assert ontic[Ontic.Ops.Health][:shims] ==
+             Enum.map(~w(claude codex agy), &Path.join(home, "shims/#{&1}"))
+
     assert ontic[Ontic.Bw][:boards] == [{Path.join(home, "boards/app"), :work}]
     assert ontic[Ontic.Repos][:roots] == [Path.join(home, "src")]
 

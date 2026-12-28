@@ -71,6 +71,9 @@ defmodule Ontic.Workers.Admission do
     label = Ontic.Harness.label(harness)
 
     cond do
+      off = Instances.Harnesses.refusal(harness) ->
+        {:error, "On #{Instances.name()}: #{off}"}
+
       harness not in Instances.enabled_harnesses() ->
         {:error, "#{Instances.name()} does not run #{label}."}
 

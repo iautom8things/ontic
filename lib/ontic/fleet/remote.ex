@@ -1090,7 +1090,8 @@ defmodule Ontic.Fleet.Remote do
   does.
   """
   @spec capabilities(map()) :: %{atom() => [String.t()]} | nil
-  def capabilities(%{snapshot: %{"capabilities" => %{"harnesses" => [_ | _] = names} = caps}}) do
+  def capabilities(%{snapshot: %{"capabilities" => %{"harnesses" => names} = caps}})
+      when is_list(names) do
     profiles = if is_map(caps["profiles"]), do: caps["profiles"], else: %{}
 
     for name <- names, harness = atom(name, @harnesses), into: %{} do

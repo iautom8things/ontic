@@ -99,8 +99,11 @@ defmodule Ontic.House do
 
           _ ->
             Enum.find_value(choices(domains), fn
-              %{harness: :claude, profile: profile} -> profile
-              _ -> nil
+              %{harness: :claude, profile: profile} ->
+                if Domains.automatic?(domains, {:claude, profile}), do: profile
+
+              _ ->
+                nil
             end)
         end
 
@@ -172,7 +175,7 @@ defmodule Ontic.House do
   def serves?(%{profile: nil}, _domain), do: false
 
   def serves?(%{saved?: true} = pick, _domain),
-    do: Domains.enabled?({pick.harness, pick.profile})
+    do: Domains.refusal({pick.harness, pick.profile}) == nil
 
   def serves?(pick, domain),
     do: Domains.serves?(domain, {pick.harness, pick.profile})
@@ -183,8 +186,16 @@ defmodule Ontic.House do
   def note(%{profile: nil}, _domains), do: nil
 
   def note(pick, domains) do
-    if Domains.disabled?(domains, {pick.harness, pick.profile}),
-      do: "This profile is disabled. Enable it or choose another profile."
+    cond do
+      off = Instances.Harnesses.refusal(pick.harness) ->
+        off
+
+      Domains.disabled?(domains, {pick.harness, pick.profile}) ->
+        "This profile is disabled. Enable it or choose another profile."
+
+      true ->
+        nil
+    end
   end
 
   ## Substantive messages

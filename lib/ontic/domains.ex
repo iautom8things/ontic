@@ -138,11 +138,31 @@ defmodule Ontic.Domains do
   @spec enabled?(profile()) :: boolean()
   def enabled?(profile), do: not mapping(profile).disabled
 
-  @doc "Why nothing runs on `profile`: the owner turned it off. Nil when they did not."
+  @doc "Why nothing runs on `profile`: the owner turned it or its program off. Nil when they did not."
   @spec refusal(profile()) :: String.t() | nil
-  def refusal(profile) do
-    unless enabled?(profile),
-      do: "#{label_profile(profile)} is disabled. Enable it in Settings → Profiles and models."
+  def refusal({harness, _name} = profile) do
+    cond do
+      reason = Instances.Harnesses.refusal(harness) ->
+        reason
+
+      not enabled?(profile) ->
+        "#{label_profile(profile)} is disabled. Enable it in Settings → Profiles and models."
+
+      true ->
+        nil
+    end
+  end
+
+  @doc """
+  Whether something may start on `login` when nobody named a program. One that is on only
+  because it was found (`Ontic.Instances.Harnesses.found?/1`) needs a login that works, and on
+  a machine with both domains the owner's mark. Whoever picks takes it after every other.
+  """
+  @spec automatic?(snapshot(), profile()) :: boolean()
+  def automatic?(snapshot, {harness, name} = login) do
+    not Instances.Harnesses.found?(harness) or
+      (HostCatalog.signed_in?(HostCatalog.snapshot(), harness, name) and
+         (length(Instances.local_domains()) < 2 or mapped_domain(snapshot, login) != nil))
   end
 
   @doc """
@@ -301,14 +321,18 @@ defmodule Ontic.Domains do
     configured = defaults()[domain]
     first = configured && {elem(configured, 0), elem(configured, 2)}
     logins = if first && launches?(first), do: Enum.uniq([first | logins()]), else: logins()
+    logins = Enum.filter(logins, &automatic?(snapshot, &1))
 
     # The configured one stands first, so it wins when it ties. Without a mark
-    # it counts as marked.
-    order = fn login ->
-      case rank(snapshot, login) do
-        1 when login == first -> 0
-        rank -> rank
-      end
+    # it counts as marked. A program that a scan found stands behind the others.
+    order = fn {harness, _name} = login ->
+      rank =
+        case rank(snapshot, login) do
+          1 when login == first -> 0
+          rank -> rank
+        end
+
+      {Instances.Harnesses.found?(harness), rank}
     end
 
     case Enum.sort_by(logins, order) do

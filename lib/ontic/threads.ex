@@ -346,8 +346,10 @@ defmodule Ontic.Threads do
           pair = {harness, name},
           not Domains.disabled?(domains, pair),
           not Ontic.HostCatalog.signed_out?(catalog, harness, name),
-          Ontic.Runtime.Profiles.installed?(harness, name) do
-        {Map.get(ranks, Domains.mapped_domain(domains, pair), 2), pair}
+          Ontic.Runtime.Profiles.installed?(harness, name),
+          Domains.automatic?(domains, pair) do
+        found? = Ontic.Instances.Harnesses.found?(harness)
+        {{found?, Map.get(ranks, Domains.mapped_domain(domains, pair), 2)}, pair}
       end
       # On a CLI's default account Codex goes first when it is ready.
       |> Enum.min_by(

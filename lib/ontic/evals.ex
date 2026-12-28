@@ -122,6 +122,9 @@ defmodule Ontic.Evals do
 
   defp readiness(questions, reviewed?, harness, set) do
     cond do
+      reason = Ontic.Instances.Harnesses.refusal(harness) ->
+        {:refused, reason}
+
       questions == [] ->
         {:refused, if(set == :acceptance, do: @save_first, else: @no_rehearsal)}
 

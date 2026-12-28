@@ -461,7 +461,7 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     now = DateTime.utc_now()
 
     assert why.(%{checked_at: now}).line ==
-             "Install Claude Code or Codex on this machine and sign in."
+             "Install Claude Code, Codex, Antigravity or Grok on this machine and sign in."
 
     signed_out = codex.(%{installed: true, account: "Sign in required"})
 

@@ -193,11 +193,14 @@ defmodule OnticWeb.Peer.ReadController do
     domains = Ontic.Domains.snapshot(nil)
     may_update? = Scope.updates?(one)
 
+    on = Instances.enabled_harnesses()
+
     profiles =
       Map.new(host.profiles, fn {harness, names} ->
         {harness,
          for(
            name <- names,
+           harness in on,
            not Ontic.Domains.disabled?(domains, {harness, name}),
            one in [nil, Ontic.Domains.mapped_domain(domains, {harness, name}) || :work],
            do: name

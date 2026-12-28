@@ -163,6 +163,7 @@ defmodule OnticWeb.ThreadLive do
     if connected?(socket), do: Phoenix.PubSub.subscribe(Ontic.PubSub, "bw:tickets")
 
     if connected?(socket) do
+      Ontic.HostCatalog.look()
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Watches.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.PrWatcher.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Schedules.topic())

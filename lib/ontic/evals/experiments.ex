@@ -66,12 +66,13 @@ defmodule Ontic.Evals.Experiments do
   @typedoc """
   Why nothing starts: layers that differ beside the tested one, lines that go and nobody was
   asked about, or what is missing, of `"fence"`, `"known_cases"` (the suite has none),
-  `"safety_tasks"` and `"clear_first_round"`.
+  `"safety_tasks"` and `"clear_first_round"`. `:off` says that the owner turned the program off.
   """
   @type refusal ::
           {:differs, [String.t()]}
           | {:needs, [String.t()]}
           | {:asks, [String.t()]}
+          | {:off, String.t()}
           | {:status, atom()}
 
   @never_left_out [
@@ -581,9 +582,16 @@ defmodule Ontic.Evals.Experiments do
   defp can_run(%{id: id}) do
     experiment = get(id)
 
-    if Sides.walled?(experiment) and Fence.find(experiment.harness) == :none,
-      do: {:error, {:needs, ["fence"]}},
-      else: :ok
+    cond do
+      off = Instances.Harnesses.refusal(experiment.harness) ->
+        {:error, {:off, off}}
+
+      Sides.walled?(experiment) and Fence.find(experiment.harness) == :none ->
+        {:error, {:needs, ["fence"]}}
+
+      true ->
+        :ok
+    end
   end
 
   @doc """

@@ -9,7 +9,8 @@ defmodule OnticWeb.InstancesLive do
   peer's state opens a popover with Retry and Diagnose. Check now and Retry
   read peers.json and the peers' keys again (`Ontic.Fleet.Manager`).
   Profiles leads with Ontic's own model, its pick and its runs, with Change
-  (ontic.house.req.settings_card), then has one card per harness with a
+  (ontic.house.req.settings_card), then has one card per harness with its switch
+  (`Ontic.Instances.Harnesses`), how to install it when it is not here, and a
   row per profile: its domain, its sign-in state and weekly headroom from
   `Ontic.Logins.windows/1`, and inline controls for its domain, availability and note
   (ontic.web.shell.req.instances_profiles). Add a profile shows the
@@ -47,6 +48,7 @@ defmodule OnticWeb.InstancesLive do
 
   alias Ontic.Fleet.{AgentRpc, Links, Manager, Outbox, Peer, Remote, RemoteNotify, Store}
   alias Ontic.Flows.Run
+  alias Ontic.Instances.Harnesses
   alias Ontic.Mcp.Servers
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.Capacity
@@ -101,6 +103,7 @@ defmodule OnticWeb.InstancesLive do
         house: nil,
         image_gen: nil,
         host: HostCatalog.snapshot(),
+        programs: Harnesses.states(),
         mcpd: Poller.status(),
         canaries: %{}
       )
@@ -113,7 +116,7 @@ defmodule OnticWeb.InstancesLive do
       Phoenix.PubSub.subscribe(Ontic.PubSub, "workers")
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Env.test_topic(Workers.Server.topic()))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Env.test_topic("flows"))
-      HostCatalog.ensure_fresh()
+      HostCatalog.look()
     end
 
     {:ok, socket}
@@ -458,6 +461,25 @@ defmodule OnticWeb.InstancesLive do
   end
 
   def handle_event("dismiss-toast", _params, socket), do: {:noreply, assign(socket, :toast, nil)}
+
+  # The switch of a program (ontic.platform.enabled_harnesses). What runs on it goes on.
+  def handle_event("switch-program", %{"harness" => name, "program" => word}, socket)
+      when word in ["on", "off"] do
+    case Enum.find(@harnesses, &(Atom.to_string(&1) == name)) do
+      nil ->
+        {:noreply, socket}
+
+      harness ->
+        case Harnesses.set(@actor, harness, word == "on") do
+          :ok ->
+            {:noreply, socket |> read_host() |> refresh_profiles()}
+
+          {:error, _reason} ->
+            {:noreply,
+             put_flash(socket, :error, "Could not switch #{harness_text(harness)}. Try again.")}
+        end
+    end
+  end
 
   def handle_event("add-profile", _params, socket) do
     harness = socket.assigns.instance |> add_harnesses() |> List.first()
@@ -838,6 +860,7 @@ defmodule OnticWeb.InstancesLive do
 
     assign(socket,
       host: HostCatalog.snapshot(),
+      programs: Harnesses.states(),
       mcpd: Poller.status(),
       canaries: canaries
     )
@@ -950,7 +973,8 @@ defmodule OnticWeb.InstancesLive do
           host={@host}
           ctx={@ctx}
           domains={@domains}
-          harnesses={Instances.enabled_harnesses()}
+          programs={@programs}
+          domains_here={@instance.domains}
           limits={@limits}
           profile_pins={@pins.profiles}
           peers={@peers}
@@ -976,7 +1000,7 @@ defmodule OnticWeb.InstancesLive do
         <.mounts
           :if={@loaded? and not @tab_loading? and @tab == "mcp" and @domains != nil}
           host={@host}
-          harnesses={Instances.enabled_harnesses()}
+          harnesses={for %{on?: true, harness: harness} <- @programs, do: harness}
           canaries={@canaries}
           mcpd={@mcpd}
           pins={@pins.mounts}

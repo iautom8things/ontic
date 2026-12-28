@@ -212,10 +212,12 @@ defmodule Ontic.Backfill do
     with nil <- Agents.get(@extractor),
          profile when is_binary(profile) <-
            Domains.default_profile(:claude, project) || {:error, :no_claude},
+         true <- Domains.automatic?(Domains.snapshot(project), {:claude, profile}),
          {:ok, _agent} <- Agents.Seeds.ensure_extractor(:owner, project, profile) do
       :ok
     else
       %Agents.Agent{} -> :ok
+      false -> {:error, :no_claude}
       error -> error
     end
   end
@@ -863,7 +865,7 @@ defmodule Ontic.Backfill do
 
         cond do
           Domains.default?(project, {own.harness, own.profile}) and
-              Domains.enabled?({own.harness, own.profile}) ->
+              Domains.refusal({own.harness, own.profile}) == nil ->
             own
 
           match?({:ok, _}, Domains.default_runtime(project)) ->

@@ -195,7 +195,7 @@ if config_env() == :prod do
       shims:
         for(
           {harness, name} <- shim_names,
-          shim_dir != nil and harness in instance.enabled_harnesses,
+          shim_dir != nil,
           not Keyword.has_key?(pins, harness),
           do: Path.join(shim_dir, name)
         )
@@ -451,8 +451,7 @@ if config_env() == :prod do
       acceptance_running: :auto,
       shims:
         for(
-          {harness, name} <- shim_names,
-          harness in instance.enabled_harnesses,
+          {_harness, name} <- shim_names,
           do: Path.join(home, Ontic.Compat.HostDefaults.shim(name))
         ),
       mcpd_url: "http://127.0.0.1:7425/healthz"
@@ -468,10 +467,9 @@ if config_env() == :prod do
   end
 
   # Grok has no agent shim yet, so sessions run the installed binary by its
-  # absolute path (ontic.harness.acp.req.grok_launch), on a host that runs it.
-  if :grok in instance.enabled_harnesses do
-    config :ontic, Ontic.Runtime.Launch, grok: Path.join(home, ".local/bin/grok")
-  end
+  # absolute path (ontic.harness.acp.req.grok_launch). Whether it is there and on is
+  # asked while Ontic runs (Ontic.Instances.Harnesses).
+  config :ontic, Ontic.Runtime.Launch, grok: Path.join(home, ".local/bin/grok")
 
   # The nightly backup dumps the Postgres this host's instance file names.
   config :ontic, Ontic.Jobs.Backup, port: instance.pg_port

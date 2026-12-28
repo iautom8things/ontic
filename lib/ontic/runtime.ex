@@ -1318,7 +1318,9 @@ defmodule Ontic.Runtime do
     domain = Domains.domain_of({harness, profile})
     claude = Domains.default_profile(:claude, domain)
 
-    if claude && Domains.mapped?({:claude, claude}) &&
+    # A Claude that a scan found takes nothing over from the program the thread runs on.
+    if claude && not Ontic.Instances.Harnesses.found?(:claude) &&
+         Domains.mapped?({:claude, claude}) &&
          Domains.domain_of({:claude, claude}) == domain,
        do: {:claude, claude, Models.default_model(:claude)},
        else: {harness, profile, model || Models.default_model(harness)}

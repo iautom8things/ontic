@@ -38,6 +38,7 @@ defmodule OnticWeb.AgentLive.Grid do
           domain: String.t(),
           domain_key: :work | :personal | nil,
           allowed?: boolean(),
+          automatic?: boolean(),
           reason: String.t() | nil,
           installed?: boolean(),
           account: String.t() | nil,
@@ -49,7 +50,9 @@ defmodule OnticWeb.AgentLive.Grid do
           name: String.t(),
           profiles: [profile_row()],
           allowed?: boolean(),
-          installed?: boolean()
+          installed?: boolean(),
+          off?: boolean(),
+          found?: boolean()
         }
 
   @doc "The four harnesses, in the grid's order."
@@ -109,13 +112,45 @@ defmodule OnticWeb.AgentLive.Grid do
   allowed profile is not allowed; one with none of its profiles here is not
   installed. Only the harnesses this host runs show
   (`Ontic.Instances.enabled_harnesses/0`), and any harness an agent in
-  `in_use` already runs on, so its page still shows where it runs.
+  `in_use` already runs on, so its page still shows where it runs. When that one is off,
+  its row says so and where to turn it on.
   """
   @spec rows(Ontic.Projects.Project.t() | nil, [{atom(), String.t()}], HostCatalog.snapshot()) ::
           [harness_row()]
   def rows(project, in_use, host \\ HostCatalog.snapshot()) do
-    shown = Instances.enabled_harnesses() ++ for({harness, _profile} <- in_use, do: harness)
-    build_rows(Domains.snapshot(project), in_use, host, shown)
+    states = Instances.Harnesses.states()
+    on = for %{on?: true, harness: harness} <- states, do: harness
+    shown = on ++ for({harness, _profile} <- in_use, do: harness)
+
+    snapshot = Domains.snapshot(project)
+
+    for row <- build_rows(snapshot, in_use, host, shown) do
+      state = Enum.find(states, &(&1.harness == row.key))
+
+      profiles =
+        Enum.map(
+          row.profiles,
+          &Map.put(&1, :automatic?, Domains.automatic?(snapshot, {row.key, &1.name}))
+        )
+
+      row = Map.merge(row, %{found?: state.found?, profiles: profiles})
+      if state.on?, do: row, else: closed(row, state)
+    end
+  end
+
+  # A program an agent runs on that is off, or that is not here any more: its page shows
+  # it, and why nothing can start there.
+  defp closed(row, %{pick: pick}) do
+    off = pick == :off && Instances.Harnesses.refusal(row.key)
+    change = %{allowed?: false, installed?: is_binary(off), reason: off || @absent <> "."}
+    profiles = Enum.map(row.profiles, &Map.merge(&1, change))
+
+    Map.merge(row, %{
+      profiles: profiles,
+      allowed?: false,
+      installed?: is_binary(off),
+      off?: is_binary(off)
+    })
   end
 
   @doc """
@@ -159,6 +194,8 @@ defmodule OnticWeb.AgentLive.Grid do
       profiles = by_account(profiles)
 
       Map.merge(harness, %{
+        off?: false,
+        found?: false,
         profiles: profiles,
         allowed?: Enum.any?(profiles, & &1.allowed?),
         installed?: profiles == [] or Enum.any?(profiles, & &1.installed?)
@@ -188,7 +225,8 @@ defmodule OnticWeb.AgentLive.Grid do
   @doc """
   The login a form shows while the owner has picked none, or nil when `rows`
   allow none: for a personal domain one not marked Work before one that is,
-  then `login` itself, then the rest in order, its own harness first.
+  then `login` itself, then the rest in order, its own harness first. A program that is on
+  only because a scan found it comes after all of these.
   """
   @spec default_login([harness_row()], {atom(), String.t() | nil}, :work | :personal | nil) ::
           {atom(), String.t()} | nil
@@ -196,15 +234,16 @@ defmodule OnticWeb.AgentLive.Grid do
     allowed =
       for row <- rows,
           p <- row.profiles,
-          p.allowed?,
-          do: {{row.key, p.name}, p.domain_key, p.names}
+          p.allowed? and (row.key == harness or p.automatic?),
+          do: {{row.key, p.name}, p.domain_key, p.names, row.found?}
 
     allowed
     |> Enum.min_by(
-      fn {{key, _}, mark, names} ->
-        {rank(mark, domain), key != harness or name not in names, key != harness}
+      fn {{key, _}, mark, names, found?} ->
+        {found? and key != harness, rank(mark, domain), key != harness or name not in names,
+         key != harness}
       end,
-      fn -> {nil, nil, nil} end
+      fn -> {nil, nil, nil, nil} end
     )
     |> elem(0)
   end
@@ -234,6 +273,7 @@ defmodule OnticWeb.AgentLive.Grid do
       domain: domain_word(domain),
       domain_key: domain,
       allowed?: installed? and not signed_out?,
+      automatic?: true,
       installed?: installed?,
       account: account.name,
       signed_out?: signed_out?,

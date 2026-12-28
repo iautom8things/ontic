@@ -552,6 +552,8 @@ defmodule OnticWeb.Studio.Source do
   defp refused({:needs, needs}),
     do: "Nothing started. #{Enum.map_join(needs, " ", &need/1)}"
 
+  defp refused({:off, words}), do: "Nothing started. #{words}"
+
   defp refused({:asks, _lines}),
     do: "Nothing started. The new text takes a line away, so answer the question first."
 

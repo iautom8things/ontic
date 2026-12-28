@@ -8,6 +8,7 @@ defmodule OnticWeb.InstancesComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.ProgramSwitch
   import OnticWeb.ShellComponents, only: [lamp: 1, badge: 1]
 
   alias Ontic.Agents.{Icon, Presence}
@@ -1204,7 +1205,8 @@ defmodule OnticWeb.InstancesComponents do
   """
   attr :host, :map, required: true
   attr :domains, :map, required: true
-  attr :harnesses, :list, required: true
+  attr :programs, :list, required: true, doc: "Ontic.Instances.Harnesses.states/0"
+  attr :domains_here, :list, default: [:work], doc: "the domains this machine serves"
   attr :ctx, :map, default: nil, doc: "the open row menu (`profile_ctx/2`), nil at rest"
   attr :limits, :any, default: nil, doc: "an AsyncResult of Usage.windows/1, or nil"
   attr :profile_pins, :map, default: %{}
@@ -1221,13 +1223,32 @@ defmodule OnticWeb.InstancesComponents do
     doc: "the choice being browsed while its sheet is open"
 
   def profiles(assigns) do
-    cards = Enum.map(assigns.harnesses, &profile_card(&1, assigns.host, assigns.domains))
+    cards =
+      for %{harness: harness} = program <- assigns.programs,
+          do:
+            harness
+            |> profile_card(assigns.host, assigns.domains)
+            |> Map.merge(program)
+            |> unknown(assigns.host)
+
+    one_domain = Enum.filter(assigns.peers, &one_domain?/1)
+
+    # A link with one domain needs a mark on every login. A program that was found needs one
+    # before anything starts on it by itself, when this machine has both domains.
+    asks? = fn card ->
+      card.on? and (one_domain != [] or (card.found? and length(assigns.domains_here) > 1))
+    end
+
+    unmarked =
+      for card <- cards, asks?.(card), %{here?: true, domain: nil} = row <- card.rows do
+        Map.put(row, :found?, card.found?)
+      end
 
     assigns =
       assign(assigns,
         cards: cards,
-        unmarked: for(card <- cards, %{here?: true, domain: nil} = row <- card.rows, do: row),
-        one_domain: Enum.filter(assigns.peers, &one_domain?/1),
+        unmarked: unmarked,
+        one_domain: one_domain,
         windows: limits_by_profile(assigns.limits)
       )
 
@@ -1252,7 +1273,7 @@ defmodule OnticWeb.InstancesComponents do
       </div>
       <.checked :if={@host.checked_at == nil or @host.stalled} host={@host} />
       <.unmarked_logins
-        :if={@unmarked != [] and @one_domain != []}
+        :if={@unmarked != []}
         rows={@unmarked}
         peers={@one_domain}
       />
@@ -1272,16 +1293,29 @@ defmodule OnticWeb.InstancesComponents do
           <h2 class="min-w-0 flex-1">
             <.harness_name harness={card.harness} class="text-body" mark="size-4" />
           </h2>
+          <.program_switch program={card} />
         </header>
+        <.program_note
+          :if={card.pick == :off or card.installed? == false}
+          program={card}
+          host={@host}
+        />
         <p
-          :if={card.rows == [] and @host.checked_at != nil}
+          :if={card.unknown?}
+          id={"program-#{card.harness}-unknown"}
+          class="border-t border-line px-4 py-3 text-body-sm text-ink-2"
+        >
+          Ontic cannot check this login. It starts only when you pick it. Tap On to let Ontic pick it too.
+        </p>
+        <p
+          :if={card.on? and card.rows == [] and @host.checked_at != nil}
           id={"profiles-" <> Atom.to_string(card.harness) <> "-empty"}
           class="border-t border-line px-4 py-3 text-body-sm text-graphite"
         >
           No profiles on this Mac yet.
         </p>
         <.row_menus
-          :if={card.rows != []}
+          :if={card.on? and card.rows != []}
           id={"profiles-#{card.harness}-menus"}
           rows="[data-profile-row]"
         >
@@ -1308,6 +1342,78 @@ defmodule OnticWeb.InstancesComponents do
     """
   end
 
+  # Whether nothing says that a found program has a working login, so no automatic pick
+  # takes it (`Ontic.Domains.automatic?/2`). The owner's tap on On lifts that.
+  defp unknown(card, host) do
+    asked? = fn row ->
+      Ontic.HostCatalog.account(host, card.harness, row.name) != nil or
+        Ontic.HostCatalog.signed_in?(host, card.harness, row.name)
+    end
+
+    here = for row <- card.rows, row.here? and not row.disabled, do: row
+    unknown? = card.on? and card.found? and here != [] and not Enum.any?(here, asked?)
+    Map.put(card, :unknown?, unknown?)
+  end
+
+  attr :program, :map, required: true
+  attr :host, :map, required: true
+
+  # Why a program is not used here, and the way to use it.
+  defp program_note(%{program: %{pick: :off}} = assigns) do
+    ~H"""
+    <p
+      id={"program-#{@program.harness}-off-note"}
+      class="border-t border-line px-4 py-3 text-body-sm text-ink-2"
+    >
+      Nothing new starts on it.
+      <span :if={@program.installed? == false}>It is not installed on this machine.</span>
+      <span :if={@program.installed? != false}>What runs now goes on.</span>
+    </p>
+    """
+  end
+
+  defp program_note(assigns) do
+    ~H"""
+    <div
+      id={"program-#{@program.harness}-missing"}
+      class="grid grid-cols-1 gap-3 border-t border-line px-4 py-3"
+    >
+      <p class="text-body-sm text-ink-2">
+        Not installed on this machine. Ontic uses it once it is installed and signed in.
+      </p>
+      <.commands
+        id={"program-#{@program.harness}-install"}
+        commands={install_commands(@program.harness)}
+      />
+      <.button
+        id={"program-#{@program.harness}-check"}
+        type="button"
+        intent={:secondary}
+        size="sm"
+        phx-click="check-profiles"
+        disabled={@host.scanning?}
+        class="justify-self-start"
+      >
+        <.icon name="hero-arrow-path-mini" class="size-4" /> Check now
+      </.button>
+    </div>
+    """
+  end
+
+  @doc "The commands that install `harness` and sign it in, as its maker gives them."
+  @spec install_commands(atom()) :: [{String.t(), String.t()}]
+  def install_commands(harness) do
+    {install, sign_in} =
+      case harness do
+        :claude -> {"curl -fsSL https://claude.ai/install.sh | bash", "claude"}
+        :codex -> {"npm install -g @openai/codex", "codex login"}
+        :antigravity -> {"curl -fsSL https://antigravity.google/cli/install.sh | bash", "agy"}
+        :grok -> {"curl -fsSL https://x.ai/cli/install.sh | bash", "grok"}
+      end
+
+    [{install, "Install it in a terminal on this machine"}, {sign_in, "Sign in once"}]
+  end
+
   # A link that is on, serves one domain and lets that machine read here.
   defp one_domain?(peer) do
     (peer.enabled or Ontic.Instances.connects?(peer)) and
@@ -1317,9 +1423,12 @@ defmodule OnticWeb.InstancesComponents do
   attr :rows, :list, required: true
   attr :peers, :list, required: true
 
-  # The logins nobody marked, while a linked machine gets one domain only. The rows
-  # below show them as Work, so here neither choice is lit.
+  # The logins nobody marked, while a linked machine gets one domain only or the program was
+  # just found. The rows below show them as Work, so here neither choice is lit.
   defp unmarked_logins(assigns) do
+    found = for %{found?: true, harness: harness} <- assigns.rows, uniq: true, do: harness
+    assigns = assign(assigns, :found, Enum.map(found, &{harness_text(&1), true}))
+
     ~H"""
     <section
       id="unmarked-logins"
@@ -1335,6 +1444,9 @@ defmodule OnticWeb.InstancesComponents do
             @peers,
             :personal
           )}
+          <span :if={@found != []} id="unmarked-logins-found">
+            {listed(@found, "and")} {if length(@found) == 1, do: "is", else: "are"} new here. Until you mark the login, nothing starts on it by itself.
+          </span>
         </p>
       </header>
       <ul class="divide-y divide-line border-t border-line">
@@ -1945,7 +2057,7 @@ defmodule OnticWeb.InstancesComponents do
         :if={!@work_only}
         id={@id <> "-domain"}
         label={"Domain for " <> @row.name}
-        value={@row.domain || :work}
+        value={@row.domain}
         name="domain"
         on_pick="map-profile"
         phx-value-harness={@row.harness}
@@ -2662,6 +2774,13 @@ defmodule OnticWeb.InstancesComponents do
             </div>
           </li>
         </ul>
+        <p class="px-1 text-meta text-graphite">
+          Turn a program on or off in <.link
+            id="harnesses-switches"
+            patch={tab_path("profiles")}
+            class="text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink"
+          >Profiles and models</.link>.
+        </p>
       </section>
       <section
         :if={@own_servers != []}

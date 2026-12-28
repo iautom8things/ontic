@@ -140,7 +140,7 @@ defmodule Ontic.Ops.Health do
         look_cache: fn -> look_cache(opts) end,
         protocol_canary: fn -> protocol_canary(opts) end,
         acceptance_running: fn -> acceptance_running(opts) end,
-        shims: fn -> shims(Keyword.get(opts, :shims, []), timeout) end,
+        shims: fn -> shims(on_shims(opts), timeout) end,
         secret_scan: fn -> secret_scan(secret_scan_command(opts), timeout) end,
         mcpd: fn -> mcpd(Keyword.get(opts, :mcpd_url), timeout) end,
         file_server: fn -> Ontic.Ops.FileServerWatch.health_field() end,
@@ -367,6 +367,13 @@ defmodule Ontic.Ops.Health do
         {:error, _reason} -> "degraded: #{command} is not runnable"
       end
     end)
+  end
+
+  # A shim of a program that is off or not installed has nothing to resolve.
+  defp on_shims(opts) do
+    names = %{"claude" => :claude, "codex" => :codex, "agy" => :antigravity}
+    on = Ontic.Instances.enabled_harnesses()
+    Enum.reject(opts[:shims] || [], &(names[Path.basename(&1)] not in [nil | on]))
   end
 
   defp shims([], _timeout), do: @not_installed
