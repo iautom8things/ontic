@@ -178,6 +178,7 @@ defmodule Ontic.Runtime.Recovery do
     run_optional_reconcile(Ontic.Jobs.SnoozeWake, :reconcile_boot, reconcile_opts)
     run_optional_reconcile(Ontic.PrWatcher, :reconcile_boot, reconcile_opts)
     run_phase(:schedules_reconcile, fn -> Ontic.Schedules.Reconcile.boot(reconcile_opts) end)
+    run_phase(:evals, &Ontic.Evals.Experiments.boot/0)
     run_phase(:command_routines, fn -> Ontic.CommandRoutines.Reconcile.boot(reconcile_opts) end)
     # Run Watches.Reconcile.boot last so Watches.ready? flips true only after
     # schedules, commands, PR watcher, snooze wakes and worktree creates have reconciled.

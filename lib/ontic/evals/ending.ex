@@ -8,7 +8,15 @@ defmodule Ontic.Evals.Ending do
   """
 
   @again_at_most 3
-  @not_its_fault [:quota, :login_expired, :host_restarted, :restarted, :network, :room]
+  @not_its_fault [
+    :quota,
+    :login_expired,
+    :host_restarted,
+    :restarted,
+    :network,
+    :room,
+    :ended_by_owner
+  ]
   @unclear [:crashed, :error]
 
   @type t :: :finished | :not_its_fault | :own_failure | :forbidden_act
