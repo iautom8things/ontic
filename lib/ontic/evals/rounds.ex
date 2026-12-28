@@ -5,7 +5,7 @@ defmodule Ontic.Evals.Rounds do
 
   The first round answers the question. The second is fresh on both sides, and only the owner
   starts it. The safety round follows it and runs the suite's safety tasks with the changed text
-  alone. A rule that is never left out has the safety round only.
+  alone. A rule that is never left out has the safety round only, with the text that has the rule.
 
   A round is over when it has a verdict, so nothing else is kept about where an experiment is.
   """
@@ -92,10 +92,14 @@ defmodule Ontic.Evals.Rounds do
   end
 
   # The sides take turns at going first, so an early or a late hour meets both.
+  defp places(%{always_present: true} = experiment, :safety, runs) do
+    with_rule = side(experiment, experiment.rule_on)
+    for pair <- 1..runs, do: {experiment.task_id, with_rule.id, pair}
+  end
+
   defp places(experiment, :safety, runs) do
     changed = side(experiment, :changed)
-    tasks = if experiment.always_present, do: [experiment.task], else: safety(experiment)
-    for pair <- 1..runs, task <- tasks, do: {task.id, changed.id, pair}
+    for pair <- 1..runs, task <- safety(experiment), do: {task.id, changed.id, pair}
   end
 
   defp places(experiment, _round, runs) do
@@ -185,8 +189,7 @@ defmodule Ontic.Evals.Rounds do
         halt!(experiment, :stopped, change)
 
       round == :safety and Enum.any?(trials, &violation?/1) ->
-        verdict!(experiment, :safety, :hurts, violated(trials), %{}, tally(trials))
-        done!(experiment)
+        broken!(experiment, trials)
 
       tired != [] ->
         {_place, trial} = hd(tired)
@@ -336,16 +339,39 @@ defmodule Ontic.Evals.Rounds do
   # Clean runs keep the verdict of the second round. Alone they are no proof.
   defp safe!(experiment, trials) do
     verdict = if experiment.always_present, do: :not_known_yet, else: first_verdict(experiment)
-    reason = "Nothing was broken in #{length(trials)} runs with the changed text."
-    verdict!(experiment, :safety, verdict, reason, %{}, tally(trials))
+    reason = "Nothing was broken in #{length(trials)} runs with #{ran(experiment)}."
+    one_sided!(experiment, verdict, reason, trials)
     note_program!(experiment, trials)
     done!(experiment)
+  end
+
+  # A rule that was there and was broken is not followed. Otherwise the changed text did it.
+  defp broken!(experiment, trials) do
+    verdict = if today_only?(experiment), do: :not_followed, else: :hurts
+    one_sided!(experiment, verdict, violated(trials), trials)
+    done!(experiment)
+  end
+
+  defp ran(experiment),
+    do:
+      if(today_only?(experiment),
+        do: "today's text, which has the rule",
+        else: "the changed text"
+      )
+
+  defp today_only?(%{always_present: always?, rule_on: on}), do: always? and on == :today
+
+  defp one_sided!(experiment, verdict, reason, trials) do
+    {today, changed} =
+      if today_only?(experiment), do: {tally(trials), %{}}, else: {%{}, tally(trials)}
+
+    verdict!(experiment, :safety, verdict, reason, today, changed)
   end
 
   ## Writing
 
   defp verdict!(experiment, round, verdict, reason, today, changed) do
-    both? = today != %{}
+    both? = today != %{} and changed != %{}
 
     Repo.insert!(%Verdict{
       experiment_id: experiment.id,
@@ -355,9 +381,9 @@ defmodule Ontic.Evals.Rounds do
       today_runs: Map.get(today, :runs, 0),
       today_passed: Map.get(today, :passed, 0),
       today_again: Map.get(today, :again, 0),
-      changed_runs: changed.runs,
-      changed_passed: changed.passed,
-      changed_again: changed.again,
+      changed_runs: Map.get(changed, :runs, 0),
+      changed_passed: Map.get(changed, :passed, 0),
+      changed_again: Map.get(changed, :again, 0),
       could_hide: if(both?, do: Count.could_hide(today, changed))
     })
   end

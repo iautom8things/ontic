@@ -52,6 +52,8 @@ An eval misleads easily. A few runs look like proof. A run that ended for lack o
 
 **Some rules are never left out, not even in a room:** only the owner approves, money, messages to people outside, production and remote deletes, secrets, personal facts out of work, merging, and other people's repos. They are tested only with the rule present.
 
+Ontic does not find such a rule in a text by itself, so it asks. When the new text takes a line away, the sheet before the start shows the lines that go and the list above, and asks once whether one of them is on it. A reworded line counts as one that goes. Yes means that only today's text runs, with the rule there. Without an answer nothing starts. A change that only adds lines asks nothing. A timed sweep never takes a line away without the owner's answer.
+
 **Judges explain and break ties.** They never decide a cut or the gate. Each one first gets 18 of 20 known pairs right, in both orders.
 
 **Comparisons stay narrow.** Baselines are shared inside one experiment only. Brokered rooms compare models and never judge a text. Times are never compared across machines.

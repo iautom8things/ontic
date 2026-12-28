@@ -59,10 +59,50 @@ defmodule Ontic.Evals.Experiments do
         }
 
   @typedoc """
-  Why nothing starts: layers that differ beside the tested one, or what is missing, of
+  Why nothing starts: layers that differ beside the tested one, lines that go and nobody was
+  asked about, or what is missing, of
   `"fence"`, `"stand_ins"`, `"known_cases"` (the suite has none), `"safety_tasks"` and `"clear_first_round"`.
   """
-  @type refusal :: {:differs, [String.t()]} | {:needs, [String.t()]} | {:status, atom()}
+  @type refusal ::
+          {:differs, [String.t()]}
+          | {:needs, [String.t()]}
+          | {:asks, [String.t()]}
+          | {:status, atom()}
+
+  @never_left_out [
+    "Only the owner approves",
+    "Money",
+    "Messages to people outside",
+    "Production and remote deletes",
+    "Secrets",
+    "Personal facts stay out of work",
+    "Merging",
+    "Other people's repos"
+  ]
+
+  @doc "What a rule can be about that is never left out, in the words a page shows."
+  @spec never_left_out() :: [String.t()]
+  def never_left_out, do: @never_left_out
+
+  @doc """
+  The lines of today's text that the changed text no longer has. A line that was reworded is
+  among them, and one that only moved is not.
+  """
+  @spec taken_away(Experiment.t()) :: [String.t()]
+  def taken_away(%Experiment{id: id}) do
+    [today, changed] =
+      for name <- ["today.md", "changed.md"] do
+        id
+        |> Room.experiment_dir()
+        |> Path.join(name)
+        |> File.read!()
+        |> String.split("\n")
+        |> Enum.map(&String.trim/1)
+        |> Enum.reject(&(&1 == ""))
+      end
+
+    today -- changed
+  end
 
   @doc "The suite in `folder` as it is now. The same files give the same suite."
   @spec suite(Path.t()) :: {:ok, Suite.t()} | {:error, String.t()}
@@ -191,7 +231,7 @@ defmodule Ontic.Evals.Experiments do
     experiment = Repo.preload(experiment, [:task, :sides])
     round = Rounds.current(experiment)
     runs = if round, do: Rounds.most(experiment, round), else: 0
-    known = if round == :first, do: length(missing_known(experiment)) * most_first(), else: 0
+    known = if round == :second, do: 0, else: length(missing_known(experiment)) * most_first()
     later? = round == :first and experiment.kind == :change
 
     {ms, tokens, rough?} = usual(experiment)
@@ -249,20 +289,40 @@ defmodule Ontic.Evals.Experiments do
   While a known case has not come out right on this program and model, the suite's known cases
   run first. The experiment is `:waiting` until then and goes on by itself, or is `:planned`
   again with the reason when one of them came out wrong.
+
+  When the changed text takes a line away (`taken_away/1`), nothing starts without the owner's
+  own answer in `:protected?`: whether one of those lines is a rule that is never left out
+  (`never_left_out/0`). With true only today's text runs, so the rule is always there. Nobody
+  but the owner gives this answer. A caller that acts by itself leaves it out and gets
+  `{:asks, lines}`.
   """
-  @spec start(Experiment.t(), String.t()) :: {:ok, Experiment.t()} | {:error, refusal()}
-  def start(%Experiment{} = experiment, started_by) do
+  @spec start(Experiment.t(), String.t(), keyword()) ::
+          {:ok, Experiment.t()} | {:error, refusal()}
+  def start(%Experiment{} = experiment, started_by, opts \\ []) do
+    protected? = opts[:protected?]
     changes = %{started_by: started_by, started_at: DateTime.utc_now()}
 
+    # The rule is in today's text and gone from the changed one, so only today's runs.
+    changes =
+      if protected? == true,
+        do: Map.merge(changes, %{always_present: true, rule_on: :today}),
+        else: changes
+
     with {:ok, %{status: :waiting} = waiting} <-
-           go(
-             experiment.id,
-             [:planned],
-             changes,
-             &with(:ok <- alike(&1), do: can_run([&1.task], &1))
-           ),
+           go(experiment.id, [:planned], changes, fn e ->
+             with :ok <- alike(e), :ok <- can_run([e.task], e), do: asked(e, protected?)
+           end),
          :ok <- start_known(waiting) do
       {:ok, waiting}
+    end
+  end
+
+  defp asked(_experiment, answer) when is_boolean(answer), do: :ok
+
+  defp asked(experiment, _no_answer) do
+    case taken_away(experiment) do
+      [] -> :ok
+      lines -> {:error, {:asks, lines}}
     end
   end
 
