@@ -404,6 +404,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def opened_json("page", page) do
     page
     |> Map.take(@opened_page)
+    |> opened_status()
     |> Map.merge(opened_entries(page))
     |> Map.merge(%{
       "thread" => opened_json("thread", page["thread"]),
@@ -414,7 +415,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   def opened_json("entries", data), do: opened_entries(data)
 
   def opened_json("status", data),
-    do: data |> Map.take(~w(status session_id)) |> Map.put("live", opened_live(data["live"]))
+    do:
+      data
+      |> Map.take(~w(status session_id))
+      |> opened_status()
+      |> Map.put("live", opened_live(data["live"]))
 
   def opened_json("thread", json) do
     record = json["record"] && Map.take(json["record"], ~w(id title settled_at archived_at))
@@ -445,6 +450,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp opened_entry(entry), do: entry
 
+  # What waits for the owner is in the snapshot, which leaves out what the link may not see. So
+  # the stream says only that a turn runs, and the page takes the waiting from there.
+  defp opened_status(%{"status" => "waiting"} = data), do: %{data | "status" => "running"}
+  defp opened_status(data), do: data
+
   # The words of a call can name a file of another project.
   defp opened_live(nil), do: nil
 
@@ -452,8 +462,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: %{
       "work" => [],
       "works" => live["works"],
-      "waiting" => live["waiting"],
-      "text" => if(live["waiting"], do: live["text"], else: Presence.word(:working))
+      "waiting" => false,
+      "text" => Presence.word(:working)
     }
 
   @doc "Whether a link that serves `only` one domain may hear which login `thread` runs on."

@@ -28,7 +28,8 @@ But one personal project can be about work on both machines. Its lead is on one 
 - **What came from elsewhere stays closed.** Of a conversation from another machine or from the disk nothing here tells which project it was in.
 - **Ontic's general agent is of no project.** Any project can be led by a thread of it, so leading a closed one closes nothing else. Each of its threads is judged by its own projects, and its own chat stays closed.
 - **The page goes over by name.** The fields and events of an opened thread stand in a list. What somebody adds later stays on its machine until it is listed.
-- **What was not asked for stays closed.** Starting and stopping, approvals, tickets, memory, files and settings do not open, and the other machine draws no button for them.
+- **Its questions go along.** What its threads ask the owner can be seen and answered on the other machine, since the thread there would say that it waits and nobody could answer. The list, the count and the answer follow one rule.
+- **What was not asked for stays closed.** Starting and stopping, tickets, memory, files and settings do not open, and the other machine draws no button for them.
 
 ## Decided against
 

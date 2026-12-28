@@ -1311,6 +1311,33 @@ const checks = [
     await hidden("the lead's thread")
     await picture("answer")
 
+    // What the lead asks waits here too, in its thread, on Home and in the sheet of its row.
+    const {hold: hedge} = await other({ask: "Larkspur lead", question: "Trim the hedge in May?"})
+    const {hold: push} = await other({hold: "Larkspur lead", command: "git push --force origin beds"})
+    const {hold: kept} = await other({ask: "Quillfeather lead", question: "Move Quillfeather?"})
+    const status = async hold => (await other({holds: true})).holds[hold]
+    const asked = page.locator("#remote-holds")
+    await asked.getByText("Trim the hedge in May?").first().waitFor({timeout: 20000})
+    await asked.getByText("git push --force origin beds").first().waitFor()
+    await picture("questions")
+    await asked.getByRole("button", {name: "One day"}).click()
+    await until(async () => await status(hedge) === "approved", "The answer in the thread did not arrive", 10000)
+    const thread = page.url()
+    await go("/")
+    await page.locator("#main").getByText("git push --force origin beds").first().waitFor()
+    await hidden("Home")
+    await picture("home")
+    await page.setViewportSize({width: 390, height: 844})
+    await go("/threads")
+    await page.locator(".o-triage-row:visible", {hasText: "Larkspur lead"}).locator("[title^='Act on']").first().click()
+    await page.locator("#shell-quick-act-sheet").getByRole("button", {name: "Deny"}).first().click()
+    await until(async () => await status(push) === "denied", "Deny in the sheet did not arrive", 10000)
+    await page.setViewportSize({width: 1440, height: 900})
+    must(await status(kept) === "pending", "The closed project's question was answered")
+    await page.goto(thread)
+    await page.locator("#composer-input").waitFor()
+    await until(async () => !/Waiting on you/.test(await page.locator("#thread-header").innerText()), "The answered thread still waits", 10000)
+
     // Agents write to each other over the same link.
     const title = "Checkout on narrow screens"
     const url = page.url()
