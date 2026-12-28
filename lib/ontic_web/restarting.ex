@@ -43,7 +43,14 @@ defmodule OnticWeb.Restarting do
     |> halt()
   end
 
-  def call(conn), do: if(stopping?(), do: refuse(conn), else: conn)
+  def call(conn), do: hold(conn)
+
+  @doc """
+  Refuses `conn` with 503 while Ontic stops. A linked machine gets it too: no session starts
+  any more, and that machine keeps a message until this one is back.
+  """
+  @spec hold(Plug.Conn.t()) :: Plug.Conn.t()
+  def hold(conn), do: if(stopping?(), do: refuse(conn), else: conn)
 
   defp refuse(conn) do
     # An idle connection would hold up the web server's own stop.

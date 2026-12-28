@@ -277,6 +277,22 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert %Plug.Conn{status: 200, state: :chunked} = Task.await(stream)
   end
 
+  @tag spec: "ontic.web.shell.req.restart_page"
+  test "while Ontic stops a linked machine hears that it restarts, and nothing is started",
+       %{s: s} do
+    Ontic.TestEnv.mark_async()
+    Ontic.TestEnv.put(:web_stopping, true)
+    message = %{"text" => "Read this.", "message_id" => "m-stop"}
+    url = "/peer/v1/operator/threads/triage-pm/send"
+
+    # The machine that sent it keeps it on a 503 with no reason in it.
+    assert %{status: 503, resp_body: "Ontic is restarting."} =
+             call("operator-key", :post, url, message)
+
+    assert call("another-key", :post, url, message).status in [401, 403]
+    refute Repo.exists?(from x in Ontic.Sessions.Session, where: x.agent_id == ^s.pm.id)
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread_api"
   test "a reply carries the facts it cites, only those the other machine's key may read", %{s: s} do
     refs =
