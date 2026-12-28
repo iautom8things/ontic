@@ -1,3 +1,4 @@
+Code.require_file("../../ontic/backfill/backfill_helper.exs", __DIR__)
 Code.require_file("../../ontic/evals/evals_helper.exs", __DIR__)
 
 defmodule OnticWeb.Peer.HandoverGradeTest do
