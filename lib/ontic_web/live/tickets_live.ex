@@ -7,7 +7,7 @@ defmodule OnticWeb.TicketsLive do
   require Logger
 
   alias Ontic.{Bw, Workers}
-  alias Ontic.Bw.{Listing, Normalize, Store}
+  alias Ontic.Bw.{Changes, Listing, Normalize, Store}
   alias Ontic.Fleet.Tickets
   alias OnticWeb.Live.Shell
   alias Phoenix.LiveView.AsyncResult
@@ -32,7 +32,6 @@ defmodule OnticWeb.TicketsLive do
   @fields Listing.filters()
   @links [links: false]
   @ticket_fields ~w(title description priority type status assignee due defer parent)a
-  @create_fields @ticket_fields -- [:status, :assignee]
   @undo_window to_timeout(second: 20)
   @info_window to_timeout(second: 5)
 
@@ -75,6 +74,7 @@ defmodule OnticWeb.TicketsLive do
        full_description?: false,
        comment_limit: 20,
        linked: %{},
+       asked: nil,
        linked_boards: [],
        linked_notes: [],
        linked_loading?: false,
@@ -92,6 +92,7 @@ defmodule OnticWeb.TicketsLive do
 
     same? = socket.assigns[:filters] == filters
     limit = if same?, do: socket.assigns.limit, else: @page_size
+    asked? = same? && socket.assigns.asked == action
 
     selection =
       case {action, params} do
@@ -108,7 +109,7 @@ defmodule OnticWeb.TicketsLive do
 
     socket =
       if connected?(socket) do
-        socket |> ask_linked(same?) |> reload()
+        socket |> ask_linked(asked?) |> reload()
       else
         assign(socket,
           boards: [],
@@ -194,15 +195,14 @@ defmodule OnticWeb.TicketsLive do
       when assigns.live_action == :new and is_nil(assigns.partial_create) do
     socket = update(socket, :create_fields, &Map.merge(&1, params))
 
-    case board_for_slug(assigns.create_fields["board"]) do
-      %{path: path, slug: slug} ->
-        attrs = Map.put(ticket_attrs(params, @create_fields), :labels, labels(params["labels"]))
+    params = Map.put(params, "labels", labels(params["labels"]))
 
-        {:noreply,
-         write(socket, :create, slug, path, fn -> Bw.create(:owner, path, attrs, @links) end)}
-
+    case new_ticket_board(socket.assigns) do
       nil ->
         {:noreply, assign(socket, write_failure: %{kind: :create, refusal: "Choose a board."})}
+
+      %{slug: slug} = board ->
+        {:noreply, change(socket, :create, slug, board, nil, params)}
     end
   end
 
@@ -229,14 +229,13 @@ defmodule OnticWeb.TicketsLive do
   def handle_event("save-ticket", %{"ticket" => params}, %{assigns: %{edit: edit}} = socket)
       when not is_nil(edit) do
     draft = Map.merge(edit.draft, Map.take(params, Map.keys(edit.saved)))
-    attrs = draft |> Map.reject(fn {key, value} -> edit.saved[key] == value end)
-    attrs = attrs |> ticket_attrs(@ticket_fields) |> description_update()
+    changed = Map.reject(draft, fn {key, value} -> edit.saved[key] == value end)
     socket = assign(socket, edit: %{edit | draft: draft})
 
-    if attrs == %{} do
+    if changed == %{} do
       {:noreply, socket}
     else
-      ticket_write(socket, :edit, &Bw.update(:owner, &1, &2, attrs, @links))
+      ticket_write(socket, :edit, changed)
     end
   end
 
@@ -245,7 +244,7 @@ defmodule OnticWeb.TicketsLive do
 
   def handle_event("post-ticket-comment", %{"comment" => %{"text" => text}}, socket) do
     socket = assign(socket, comment: text)
-    ticket_write(socket, :comment, &Bw.comment(:owner, &1, &2, text, @links))
+    ticket_write(socket, :comment, %{"text" => text})
   end
 
   def handle_event("toggle-ticket-links", _params, socket),
@@ -258,26 +257,25 @@ defmodule OnticWeb.TicketsLive do
     do: {:noreply, assign(socket, dependency_query: query)}
 
   def handle_event("add-ticket-label", %{"label" => %{"name" => name}}, socket),
-    do: ticket_write(socket, :label, &Bw.label(:owner, &1, &2, [String.trim(name)], [], @links))
+    do: ticket_write(socket, :label, %{"add" => [String.trim(name)]})
 
   def handle_event("ticket-label", %{"action" => action, "label" => label}, socket)
-      when action in ["add", "remove"] do
-    {add, remove} = if action == "add", do: {[label], []}, else: {[], [label]}
-    ticket_write(socket, :label, &Bw.label(:owner, &1, &2, add, remove, @links))
-  end
+      when action in ["add", "remove"],
+      do: ticket_write(socket, :label, %{action => [label]})
 
   def handle_event(
         "ticket-dependency",
         %{"action" => action, "id" => other, "side" => side},
-        socket
+        %{assigns: %{detail: %{board: %{path: path}, ticket: %{"id" => id}}}} = socket
       )
       when action in ["add", "remove"] and side in ["blocker", "blocked"] do
     change = if action == "add", do: &Bw.dep_add/5, else: &Bw.dep_remove/5
+    {blocker, blocked} = if side == "blocker", do: {other, id}, else: {id, other}
 
-    ticket_write(socket, :dependency, fn path, id ->
-      {blocker, blocked} = if side == "blocker", do: {other, id}, else: {id, other}
-      change.(:owner, path, blocker, blocked, @links)
-    end)
+    {:noreply,
+     write(socket, :dependency, socket.assigns.selection, path, fn ->
+       change.(:owner, path, blocker, blocked, @links)
+     end)}
   end
 
   def handle_event("show-ticket-lifecycle", %{"action" => action}, socket)
@@ -288,16 +286,16 @@ defmodule OnticWeb.TicketsLive do
     do: {:noreply, assign(socket, lifecycle: nil)}
 
   def handle_event("close-ticket", %{"lifecycle" => %{"reason" => reason}}, socket),
-    do: ticket_write(socket, :close, &reversible_write(:close, &1, &2, reason))
+    do: ticket_write(socket, :close, %{"reason" => reason})
 
   def handle_event("reopen-ticket", _params, socket),
-    do: ticket_write(socket, :reopen, &reversible_write(:reopen, &1, &2, nil))
+    do: ticket_write(socket, :reopen, %{})
 
   def handle_event("defer-ticket", %{"lifecycle" => %{"until" => until}}, socket),
-    do: ticket_write(socket, :defer, &Bw.defer(:owner, &1, &2, until, @links))
+    do: ticket_write(socket, :defer, %{"until" => until})
 
   def handle_event("undefer-ticket", _params, socket),
-    do: ticket_write(socket, :undefer, &Bw.undefer(:owner, &1, &2, @links))
+    do: ticket_write(socket, :undefer, %{})
 
   def handle_event("sync-ticket-board", %{"board" => slug}, socket) do
     case board_for_slug(slug) do
@@ -329,9 +327,8 @@ defmodule OnticWeb.TicketsLive do
         socket = assign(socket, undo_toast: nil)
 
         if System.monotonic_time(:millisecond) < expires do
-          %{path: path, id: id} = checkpoint
-          target = {nil, id}
-          {:noreply, write(socket, :undo, target, path, fn -> undo(checkpoint) end)}
+          {board, id, before} = checkpoint
+          {:noreply, change(socket, :undo, {board.slug, id}, board, id, before)}
         else
           {:noreply, socket}
         end
@@ -405,7 +402,7 @@ defmodule OnticWeb.TicketsLive do
   def handle_async({:linked, key}, result, socket) do
     case socket.assigns.linked do
       %{^key => was} ->
-        {:noreply, socket |> linked_page(key, was, result) |> load_index(Store.boards())}
+        {:noreply, socket |> linked_page(key, was, result) |> show_linked()}
 
       _unlinked ->
         {:noreply, socket}
@@ -493,38 +490,39 @@ defmodule OnticWeb.TicketsLive do
     end)
   end
 
-  defp ticket_attrs(params, fields) do
-    for key <- fields,
-        value = params[Atom.to_string(key)],
-        is_binary(value),
-        into: %{},
-        do: {key, value}
-  end
-
-  # The board update treats an empty string as an omitted flag. Empty
-  # chardata sends an explicit empty description.
-  defp description_update(%{description: ""} = attrs), do: %{attrs | description: []}
-  defp description_update(attrs), do: attrs
-
   defp labels(nil), do: []
 
   defp labels(value),
     do: value |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
 
-  defp ticket_write(
-         %{
-           assigns: %{
-             detail: %{board: %{path: path}, ticket: %{"id" => id}},
-             selection: selection
-           }
-         } = socket,
-         kind,
-         run
-       ) do
-    {:noreply, write(socket, kind, selection, path, fn -> run.(path, id) end)}
+  defp ticket_write(%{assigns: %{detail: %{board: board} = detail}} = socket, kind, params) do
+    if changes?(detail),
+      do:
+        {:noreply,
+         change(socket, kind, socket.assigns.selection, board, detail.ticket["id"], params)},
+      else: {:noreply, socket}
   end
 
-  defp ticket_write(socket, _kind, _run), do: {:noreply, socket}
+  defp ticket_write(socket, _kind, _params), do: {:noreply, socket}
+
+  # A ticket here, or one on a linked machine that takes changes from here.
+  defp changes?(%{board: %{machine: _name} = board}), do: board.changes?
+  defp changes?(_here), do: true
+
+  defp change(socket, kind, target, board, id, params) do
+    write(socket, kind, target, board[:path] || board.name, fn ->
+      with {:ok, %{checkpoint: %{} = before} = done} <- make_change(board, kind, id, params),
+           do: {:ok, %{done | checkpoint: {board, id, before}}}
+    end)
+  end
+
+  defp make_change(%{path: path}, kind, id, params), do: Changes.run(kind, path, id, params)
+  defp make_change(board, kind, id, params), do: Tickets.change(board, kind, id, params)
+
+  # The board picked for a new ticket, here or on a linked machine.
+  defp new_ticket_board(%{create_fields: %{"board" => slug}, linked_boards: linked}) do
+    board_for_slug(slug) || Enum.find(linked, &(&1.slug == slug && &1.changes?))
+  end
 
   defp write(%{assigns: %{write: nil}} = socket, kind, target, path, run) do
     socket
@@ -533,53 +531,6 @@ defmodule OnticWeb.TicketsLive do
   end
 
   defp write(socket, _kind, _target, _path, _run), do: socket
-
-  defp reversible_write(action, path, id, reason) do
-    with {:ok, before} <- Bw.show(:owner, path, id, @links),
-         {:ok, result} <- close_or_reopen(action, path, id, reason) do
-      ticket = if action == :close, do: result.ticket, else: result
-
-      checkpoint =
-        if is_map(ticket) do
-          %{
-            action: action,
-            path: path,
-            id: id,
-            assignee: before["assignee"],
-            reason: before["close_reason"],
-            version: version(ticket)
-          }
-        end
-
-      {:ok, %{checkpoint: checkpoint, unblocked: length(result[:unblocked] || [])}}
-    end
-  end
-
-  defp close_or_reopen(:close, path, id, reason),
-    do: Bw.close(:owner, path, id, [reason: reason] ++ @links)
-
-  defp close_or_reopen(:reopen, path, id, _reason),
-    do: Bw.reopen(:owner, path, id, @links)
-
-  defp version(ticket), do: {ticket["updated_at"], :crypto.hash(:sha256, Jason.encode!(ticket))}
-
-  defp undo(checkpoint) do
-    %{path: path, id: id, version: expected} = checkpoint
-
-    with {:ok, current} <- Bw.show(:owner, path, id, @links),
-         true <- version(current) == expected do
-      case checkpoint do
-        %{action: :close, assignee: assignee} ->
-          Bw.reopen(:owner, path, id, [restore_assignee: assignee] ++ @links)
-
-        %{action: :reopen, reason: reason} ->
-          close_or_reopen(:close, path, id, reason)
-      end
-    else
-      false -> {:error, :changed_since}
-      error -> error
-    end
-  end
 
   defp finish_write(socket, %{kind: :create, target: slug}, {:ok, %{"id" => id}}) do
     {:noreply,
@@ -604,7 +555,7 @@ defmodule OnticWeb.TicketsLive do
     do: {:noreply, info_toast(socket, "It changed after you acted, so Undo did nothing.")}
 
   defp finish_write(socket, %{kind: kind, target: target}, {:ok, result}) do
-    socket = socket |> reload() |> clear_draft(kind, target)
+    socket = socket |> reload() |> clear_draft(kind, target) |> after_linked_write(target)
 
     case result do
       %{checkpoint: checkpoint, unblocked: unblocked} when kind in [:close, :reopen] ->
@@ -621,12 +572,20 @@ defmodule OnticWeb.TicketsLive do
     end
   end
 
+  # The machine may have made the change before the line broke, so the page looks again.
+  defp finish_write(socket, %{kind: kind, target: target}, {:error, {:linked, why}}) do
+    {:noreply,
+     socket
+     |> assign(write_failure: %{kind: kind, refusal: why})
+     |> after_linked_write(target)}
+  end
+
   defp finish_write(socket, %{kind: kind, target: target, path: path}, {:error, reason}) do
     Logger.warning("Ticket #{kind} failed: #{inspect(reason)}")
     message = write_error_message(kind)
 
     failure =
-      case refusal_message(kind, reason) do
+      case Changes.refusal(kind, reason) do
         nil -> %{message: message, details: failure_details(message, reason, path, target)}
         refusal -> %{refusal: refusal}
       end
@@ -637,15 +596,33 @@ defmodule OnticWeb.TicketsLive do
   defp clear_draft(%{assigns: %{selection: target}} = socket, :edit, target),
     do: assign(socket, edit: nil)
 
-  defp clear_draft(%{assigns: %{selection: target, detail: detail}} = socket, :comment, target)
-       when not is_nil(detail),
-       do: socket |> assign(comment: "") |> body_read(detail.board.path, detail.ticket["id"])
+  defp clear_draft(%{assigns: %{selection: target, detail: detail}} = socket, :comment, target) do
+    socket = assign(socket, comment: "")
+
+    case detail do
+      %{board: %{path: path}, ticket: %{"id" => id}} -> body_read(socket, path, id)
+      _linked_or_gone -> socket
+    end
+  end
 
   defp clear_draft(%{assigns: %{selection: target}} = socket, kind, target)
        when kind in [:close, :defer],
        do: assign(socket, lifecycle: nil)
 
   defp clear_draft(socket, _kind, _target), do: socket
+
+  defp after_linked_write(%{assigns: %{source: {:linked, _, board, id}}} = socket, {slug, id}) do
+    if String.ends_with?(slug, "--" <> board) do
+      socket
+      |> assign(history: nil, history_open?: false)
+      |> ask_linked_again()
+      |> ask_linked_ticket()
+    else
+      socket
+    end
+  end
+
+  defp after_linked_write(socket, _target), do: ask_linked_again(socket)
 
   defp failure_details(what, reason, path, target) do
     records = [{"board", path}]
@@ -658,49 +635,6 @@ defmodule OnticWeb.TicketsLive do
       records: records,
       modules: ["Ontic.Bw"]
     }
-  end
-
-  defp refusal_message(kind, reason)
-       when kind in [:create, :edit, :defer] and is_binary(reason) do
-    cond do
-      Regex.match?(~r/\A(?:bw \w+ failed \(exit \d+\):\s*)?error: invalid date\b/, reason) ->
-        "Enter a date in YYYY-MM-DD format."
-
-      reason == "title cannot start with a dash." ->
-        "Start the title with something other than a dash."
-
-      reason == "title is required." ->
-        "Enter a title."
-
-      String.starts_with?(reason, "Not a label: ") ->
-        label_refusal()
-
-      reason in [
-        "Use close to close a ticket.",
-        "Use reopen to reopen a closed ticket.",
-        "Use undefer to clear the defer date and reopen.",
-        "Name a field to update."
-      ] ->
-        reason
-
-      true ->
-        nil
-    end
-  end
-
-  defp refusal_message(:label, "Not a label: " <> _), do: label_refusal()
-  defp refusal_message(:label, "Name a label to add or remove." = reason), do: reason
-  defp refusal_message(:comment, "Write a comment first." = reason), do: reason
-
-  defp refusal_message(:dependency, reason) when is_binary(reason) do
-    if Regex.match?(~r/(?:\A|:\s*)error: [^\n]*(?:cycle|circular)/i, reason),
-      do: "Choose a different ticket. This dependency would create a cycle."
-  end
-
-  defp refusal_message(_kind, _reason), do: nil
-
-  defp label_refusal do
-    ~s(Start each label with a letter A to Z or a digit. After that, you can also use ":", ".", "_" and "-". For example, use needs-review.)
   end
 
   defp write_message(:close, 0), do: "Ticket closed."
@@ -850,12 +784,18 @@ defmodule OnticWeb.TicketsLive do
 
   ## Linked machines
 
+  defp show_linked(%{assigns: %{live_action: :new, linked: linked}} = socket),
+    do: assign(socket, linked_boards: linked |> Map.values() |> Enum.flat_map(& &1.boards))
+
+  defp show_linked(socket), do: load_index(socket, Store.boards())
+
   # What each linked machine has shown of each domain so far, by {machine, domain}.
   @nothing %{boards: [], rows: [], total: 0, closed: 0, types: [], labels: []}
 
   # Asks each machine for its first page. With `same?` only those that could not be asked
   # before, or were not there.
-  defp ask_linked(%{assigns: %{live_action: :index}} = socket, same?) do
+  defp ask_linked(%{assigns: %{live_action: action}} = socket, same?)
+       when action in [:index, :new] do
     was = socket.assigns.linked
 
     asked =
@@ -864,12 +804,12 @@ defmodule OnticWeb.TicketsLive do
           into: %{},
           do: {{name, domain}, ask_state(was[{name, domain}], machine, same?)}
 
-    for {key, %{ask?: true}} <- asked, reduce: assign(socket, linked: asked) do
+    for {key, %{ask?: true}} <- asked, reduce: assign(socket, linked: asked, asked: action) do
       socket -> ask_page(socket, key, 0, socket.assigns.limit)
     end
   end
 
-  defp ask_linked(socket, _same?), do: socket
+  defp ask_linked(socket, _same?), do: assign(socket, asked: nil)
 
   defp ask_state(%{machine: %{way: way}} = was, %{way: way}, true), do: %{was | ask?: false}
 
@@ -920,9 +860,11 @@ defmodule OnticWeb.TicketsLive do
     %{filters: filters, boards: boards, linked: %{^key => %{machine: machine}}} =
       Map.put_new(socket.assigns, :boards, Store.boards())
 
-    # With another machine's board picked only the names of the boards there are asked for.
+    # With another machine's board picked, and for a new ticket, only the names of the boards
+    # there are asked for.
     {limit, params} =
       case filters["board"] && linked_board(filters["board"], boards) do
+        _any when socket.assigns.live_action == :new -> {0, %{}}
         nil when is_map_key(filters, "board") -> {0, %{}}
         nil -> {limit, %{}}
         {^name, board} -> {limit, %{"board" => board}}
@@ -1202,7 +1144,7 @@ defmodule OnticWeb.TicketsLive do
           <:actions>
             <.button
               id="new-ticket"
-              navigate={~p"/tickets/new?#{new_params(@filters, @boards)}"}
+              navigate={~p"/tickets/new?#{new_params(@filters, @boards, @linked_boards)}"}
               intent={:primary}
             >
               New ticket
@@ -1213,7 +1155,7 @@ defmodule OnticWeb.TicketsLive do
               id="new-ticket-bar"
               icon="hero-plus"
               label="New ticket"
-              navigate={~p"/tickets/new?#{new_params(@filters, @boards)}"}
+              navigate={~p"/tickets/new?#{new_params(@filters, @boards, @linked_boards)}"}
             />
           </:bar>
         </.page_head>
@@ -1394,7 +1336,7 @@ defmodule OnticWeb.TicketsLive do
           <.ticket_write_failure :if={@write_failure} failure={@write_failure} />
           <.create_form
             form={to_form(@create_fields, as: :ticket)}
-            boards={@boards}
+            boards={@boards ++ Enum.filter(@linked_boards, & &1.changes?)}
             pending={@write != nil}
           />
         <% end %>
@@ -1429,13 +1371,16 @@ defmodule OnticWeb.TicketsLive do
     """
   end
 
-  # A new ticket goes on a board here, so a picked board of a linked machine stays out.
-  defp new_params(filters, boards) do
-    if linked_board(filters["board"], boards), do: %{}, else: Map.take(filters, ["board"])
+  # The picked board stands in the form when a new ticket can go on it.
+  defp new_params(filters, boards, linked_boards) do
+    if linked_board(filters["board"], boards) &&
+         !Enum.any?(linked_boards, &(&1.slug == filters["board"] && &1.changes?)),
+       do: %{},
+       else: Map.take(filters, ["board"])
   end
 
-  # A ticket of a linked machine reads here and changes on its own machine.
-  defp editable_detail(%{detail: %{board: %{machine: _name}}} = assigns) do
+  # A linked machine that takes no changes from here.
+  defp editable_detail(%{detail: %{board: %{changes?: false}}} = assigns) do
     ~H"""
     <.ticket_detail
       boards={@boards}

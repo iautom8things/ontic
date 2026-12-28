@@ -196,6 +196,7 @@ defmodule OnticWeb.Peer.ReadController do
         "start_ids" => true,
         "start_places" => true,
         "tickets" => true,
+        "ticket_changes" => true,
         "start_branch" => true,
         "page_places" => true,
         "pr_watches" => true,

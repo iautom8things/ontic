@@ -18,9 +18,17 @@ defmodule Ontic.Fleet.Tickets do
     "ticket_history" => "/peer/v1/operator/tickets/history"
   }
   @wait_ms to_timeout(second: 5)
+  @change "/peer/v1/operator/tickets/change"
+  # A change waits its turn behind a sync of the board there.
+  @change_ms to_timeout(second: 30)
 
   @typedoc "A linked machine, the domains its link serves and how it can be asked now."
-  @type machine :: %{name: String.t(), domains: [Bw.Linked.domain()], way: way()}
+  @type machine :: %{
+          name: String.t(),
+          domains: [Bw.Linked.domain()],
+          way: way(),
+          changes?: boolean()
+        }
   @type way :: :direct | :line | :offline | :outdated
 
   @typedoc "A board there. Its `slug` names the machine too, so it can stand in an address here."
@@ -29,6 +37,7 @@ defmodule Ontic.Fleet.Tickets do
           name: String.t(),
           domain: Bw.Linked.domain(),
           machine: String.t(),
+          changes?: boolean(),
           state: String.t()
         }
 
@@ -38,8 +47,19 @@ defmodule Ontic.Fleet.Tickets do
     for peer <- Store.list(),
         peer.enabled or Instances.connects?(peer),
         peer.allowed_domains != [],
-        do: %{name: peer.name, domains: peer.allowed_domains, way: way(peer)}
+        do: %{
+          name: peer.name,
+          domains: peer.allowed_domains,
+          way: way(peer),
+          changes?: changes?(peer)
+        }
   end
+
+  # The open line carries reads only, so a machine that only connects here takes none.
+  defp changes?(peer),
+    do:
+      way(peer) == :direct and
+        get_in(peer, [:snapshot, "capabilities", "ticket_changes"]) == true
 
   defp way(%{enabled: true, status: :online} = peer) do
     if get_in(peer, [:snapshot, "capabilities", "tickets"]) == true, do: :direct, else: :outdated
@@ -73,7 +93,7 @@ defmodule Ontic.Fleet.Tickets do
 
     with {:ok, %{"boards" => boards, "rows" => rows, "total" => total, "closed" => closed} = page}
          when is_list(boards) and is_list(rows) <- ask(machine, domain, "tickets", params) do
-      boards = for %{} = json <- boards, board = board(machine.name, domain, json), do: board
+      boards = for %{} = json <- boards, board = board(machine, domain, json), do: board
       by_slug = Map.new(boards, &{&1.slug, &1})
 
       rows =
@@ -108,10 +128,11 @@ defmodule Ontic.Fleet.Tickets do
     first(machine, "ticket", board, id, fn
       domain, %{"ticket" => %{} = ticket, "board" => %{} = json} = found ->
         %{
-          board: board(machine.name, domain, json),
+          board: board(machine, domain, json),
           ticket: Map.put_new(ticket, "labels", []),
           blockers: found["blockers"] || [],
           titles: found["titles"] || %{},
+          labels: found["labels"] || [],
           url: found["url"]
         }
 
@@ -124,6 +145,47 @@ defmodule Ontic.Fleet.Tickets do
   @spec history(machine(), String.t(), String.t()) :: {:ok, [map()] | nil} | {:error, String.t()}
   def history(machine, board, id),
     do: first(machine, "ticket_history", board, id, fn _domain, found -> found["history"] end)
+
+  @doc """
+  Makes a change on `board` there as the owner: `kind`, `id` and `params` as
+  `Ontic.Bw.Changes.run/4` takes them, and it answers as that does. It is sent once and never
+  again by itself. `{:error, {:linked, sentence}}` says why it was not made, or that nobody
+  knows whether it was.
+  """
+  @spec change(board(), atom(), String.t() | nil, map()) :: {:ok, map()} | {:error, term()}
+  def change(%{machine: name} = board, kind, id, params) do
+    {^name, there} = split(board.slug)
+    body = %{act: kind, domain: board.domain, board: there, id: id, params: params}
+
+    with {:ok, req} <- Peer.rpc(name),
+         {:ok, done} <-
+           req
+           |> Req.post(url: @change, json: body, redirect: false, receive_timeout: @change_ms)
+           |> answer() do
+      changed(done)
+    else
+      {:error, why} when is_binary(why) -> {:error, {:linked, why}}
+      {:error, why} -> {:error, {:linked, unsure(name, why)}}
+    end
+  end
+
+  defp changed(%{"labels_failed" => true, "id" => id}),
+    do: {:error, {:partial_create, %{"id" => id}, "The labels were not added."}}
+
+  defp changed(%{"changed_since" => true}), do: {:error, :changed_since}
+
+  defp changed(%{"checkpoint" => checkpoint, "unblocked" => unblocked}),
+    do: {:ok, %{checkpoint: checkpoint, unblocked: unblocked}}
+
+  defp changed(done), do: {:ok, done}
+
+  defp unsure(name, :outdated),
+    do: "#{name} runs an older Ontic, which takes no changes from here. Update it there."
+
+  defp unsure(name, _no_answer) do
+    "#{name} did not answer. The change may be there already, so look at the ticket " <>
+      "before you try again."
+  end
 
   # An address does not say the domain of its board, so each one the link serves is asked.
   defp first(machine, kind, board, id, read) do
@@ -139,10 +201,11 @@ defmodule Ontic.Fleet.Tickets do
        when is_binary(slug) and is_binary(name) do
     if json["domain"] == Atom.to_string(domain) do
       %{
-        slug: slug(machine, slug),
-        name: "#{name} on #{machine}",
+        slug: slug(machine.name, slug),
+        name: "#{name} on #{machine.name}",
         domain: domain,
-        machine: machine,
+        machine: machine.name,
+        changes?: machine.changes?,
         state: json["state"]
       }
     end

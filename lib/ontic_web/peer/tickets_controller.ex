@@ -5,6 +5,7 @@ defmodule OnticWeb.Peer.TicketsController do
     * `GET /peer/v1/operator/tickets` - a page of the tickets of one `domain`, with counts.
     * `GET /peer/v1/operator/tickets/one` - one ticket with its body.
     * `GET /peer/v1/operator/tickets/history` - its last changes.
+    * `POST /peer/v1/operator/tickets/change` - one change, made as the owner.
 
   Each takes the `domain` it reads, which the link must serve. `Ontic.Bw.Linked` names the
   other parameters and answers.
@@ -18,9 +19,13 @@ defmodule OnticWeb.Peer.TicketsController do
   def show(conn, params), do: read(conn, "ticket", params)
   def history(conn, params), do: read(conn, "ticket_history", params)
 
-  defp read(conn, kind, params) do
+  def change(conn, params), do: answer(conn, params, &Linked.change/2)
+
+  defp read(conn, kind, params), do: answer(conn, params, &Linked.answer(kind, &1, &2))
+
+  defp answer(conn, params, run) do
     with {:ok, domain} <- domain(conn, params["domain"]),
-         {:ok, answer} <- Linked.answer(kind, domain, params) do
+         {:ok, answer} <- run.(domain, params) do
       json(conn, answer)
     else
       {:error, why} -> conn |> put_status(422) |> json(%{error: why})

@@ -539,6 +539,7 @@ defmodule OnticWeb.TicketComponents do
         closed?: ticket["status"] == "closed",
         deferred?: ticket["status"] == "deferred" || ticket["defer_until"] not in [nil, ""],
         busy?: not is_nil(assigns.write),
+        linked?: is_map_key(assigns.detail.board, :machine),
         link_write?: match?(%{kind: kind} when kind in [:label, :dependency], assigns.write),
         comment_form: to_form(%{"text" => assigns.comment}, as: :comment)
       )
@@ -619,7 +620,7 @@ defmodule OnticWeb.TicketComponents do
             aria-controls="ticket-links-sheet"
             disabled={@busy?}
           >
-            Labels and dependencies
+            {if(@linked?, do: "Labels", else: "Labels and dependencies")}
           </.button>
           <.sheet
             :if={@pick_links?}
@@ -632,14 +633,16 @@ defmodule OnticWeb.TicketComponents do
             follow={!@panel}
             pad={false}
             class="desk:max-w-full overflow-visible!"
-            aria-label="Labels and dependencies"
+            aria-label={if(@linked?, do: "Labels", else: "Labels and dependencies")}
           >
             <div class="flex items-center justify-between gap-2 border-b border-line px-3">
-              <h3 class="text-body-sm font-semibold">Labels and dependencies</h3>
+              <h3 class="text-body-sm font-semibold">
+                {if(@linked?, do: "Labels", else: "Labels and dependencies")}
+              </h3>
               <.icon_button
                 id="close-ticket-links"
                 icon="hero-x-mark"
-                label="Close labels and dependencies"
+                label={if(@linked?, do: "Close labels", else: "Close labels and dependencies")}
                 phx-click="close-ticket-links"
               />
             </div>
@@ -933,7 +936,7 @@ defmodule OnticWeb.TicketComponents do
   defp ticket_link_editor(assigns) do
     %{board: board, ticket: ticket} = assigns.detail
     attached = ticket["labels"] || []
-    labels = Store.board(board.path).labels
+    labels = assigns.detail[:labels] || Store.board(board.path).labels
     blockers = blocker_ids(ticket)
     blocked = ticket["blocks"] || []
     query = String.downcase(String.trim(assigns.query))
@@ -958,7 +961,7 @@ defmodule OnticWeb.TicketComponents do
         available: Enum.sort(labels -- attached),
         blocker_ids: blockers,
         blocked_ids: blocked,
-        board_path: board.path,
+        board_path: board[:path],
         candidates: candidates,
         search: to_form(%{"q" => assigns.query}, as: :dependency),
         label_form: to_form(%{}, as: :label)
@@ -968,7 +971,7 @@ defmodule OnticWeb.TicketComponents do
     <section id="ticket-link-editor" class="grid min-w-0 gap-4 px-3 pt-3 pb-safe-sheet desk:pb-3">
       {render_slot(@inner_block)}
       <div class="grid gap-2">
-        <h3 class="font-semibold">Labels</h3>
+        <h3 :if={@board_path} class="font-semibold">Labels</h3>
         <.form for={@label_form} id="ticket-new-label" phx-submit="add-ticket-label">
           <.input field={@label_form[:name]} label="New label" disabled={@busy} required />
           <.button id="add-ticket-label-name" size="sm" type="submit" disabled={@busy}>
@@ -1000,7 +1003,7 @@ defmodule OnticWeb.TicketComponents do
           </.menu>
         </fieldset>
       </div>
-      <div class="grid gap-2">
+      <div :if={@board_path} class="grid gap-2">
         <h3 class="font-semibold">Dependencies</h3>
         <.form
           for={@search}

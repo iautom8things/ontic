@@ -37,6 +37,8 @@ defmodule OnticWeb.LinkedTicketsTest do
         "status" => "open",
         "created" => "2026-12-01",
         "updated_at" => "2026-12-07T10:00:00.#{String.pad_leading("#{n}", 3, "0")}Z",
+        "priority" => 2,
+        "type" => "bug",
         "labels" => ["billing"]
       },
       attrs
@@ -84,6 +86,30 @@ defmodule OnticWeb.LinkedTicketsTest do
 
   defp cedar(%{request_path: "/peer/v1/operator/tickets/history"} = conn),
     do: Req.Test.json(conn, %{"history" => [%{"intent" => "Opened it", "timestamp" => nil}]})
+
+  defp cedar(%{request_path: "/peer/v1/operator/tickets/change"} = conn) do
+    [owner | _] = Process.get(:"$callers", [self()]) |> Enum.reverse()
+    change = conn.body_params
+    send(owner, {:change, change})
+
+    case change do
+      %{"act" => "create"} ->
+        Req.Test.json(conn, %{"id" => "tr-7"})
+
+      %{"act" => "close", "id" => id} ->
+        before = %{"action" => "close", "version" => "v1", "assignee" => "Zuri"}
+        Req.Test.json(conn, %{"id" => id, "checkpoint" => before, "unblocked" => 2})
+
+      %{"act" => "defer"} ->
+        conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "cedar says no."})
+
+      %{"act" => "reopen"} ->
+        Req.Test.transport_error(conn, :timeout)
+
+      %{"id" => id} ->
+        Req.Test.json(conn, %{"id" => id})
+    end
+  end
 
   defp cedar(conn), do: Plug.Conn.send_resp(conn, 404, "")
 
@@ -170,6 +196,83 @@ defmodule OnticWeb.LinkedTicketsTest do
     {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-9")
     render_async(view)
     assert has_element?(view, "#ticket-unavailable")
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_ticket_writes"
+  test "a linked ticket changes on its own machine and says what came of it", %{conn: conn} do
+    online!(%{"tickets" => true, "ticket_changes" => true})
+    {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-7")
+    render_async(view)
+    refute has_element?(view, "#ticket-start-worker")
+
+    view |> element("#edit-ticket") |> render_click()
+    view |> form("#ticket-edit", %{"ticket" => %{"title" => "Case seven"}}) |> render_submit()
+    render_async(view)
+
+    assert_received {:change, %{"act" => "edit", "board" => "triage", "domain" => "work"} = edit}
+    assert %{"id" => "tr-7", "params" => %{"title" => "Case seven"}} = edit
+    assert map_size(edit["params"]) == 1
+    assert has_element?(view, "#ticket-info-toast", "Changes saved.")
+    refute has_element?(view, "#ticket-edit")
+
+    view |> form("#ticket-comment", %{"comment" => %{"text" => "Looks fine."}}) |> render_submit()
+    render_async(view)
+    assert_received {:change, %{"act" => "comment", "params" => %{"text" => "Looks fine."}}}
+
+    # Labels change there. A dependency needs the whole board, so its picker is not drawn.
+    view |> element("#edit-ticket-links", "Labels") |> render_click()
+    refute has_element?(view, "#ticket-find-dependency")
+    view |> form("#ticket-new-label", %{"label" => %{"name" => "urgent"}}) |> render_submit()
+    render_async(view)
+    assert_received {:change, %{"act" => "label", "params" => %{"add" => ["urgent"]}}}
+
+    view |> element("#show-close-ticket") |> render_click()
+
+    view
+    |> form("#ticket-lifecycle-close", %{"lifecycle" => %{"reason" => ""}})
+    |> render_submit()
+
+    render_async(view)
+    assert_received {:change, %{"act" => "close"}}
+    assert has_element?(view, "#ticket-undo-toast", "Ticket closed. 2 tickets unblocked.")
+    view |> element("#ticket-undo-toast button", "Undo") |> render_click()
+    render_async(view)
+
+    assert_received {:change,
+                     %{"act" => "undo", "id" => "tr-7", "params" => %{"version" => "v1"}}}
+
+    # A refusal, and a line that broke in the middle, never read as done.
+    view |> element("#show-defer-ticket") |> render_click()
+    until = %{"lifecycle" => %{"until" => "2027-01-05"}}
+    view |> form("#ticket-lifecycle-defer", until) |> render_submit()
+    render_async(view)
+    assert has_element?(view, "#ticket-write-refused", "cedar says no.")
+    refute has_element?(view, "#ticket-info-toast", "Ticket deferred.")
+    render_click(view, "reopen-ticket", %{})
+    render_async(view)
+    assert has_element?(view, "#ticket-write-refused", "The change may be there already")
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_ticket_writes"
+  test "a new ticket goes on a linked board", %{conn: conn} do
+    online!(%{"tickets" => true, "ticket_changes" => true})
+    {:ok, view, _html} = live(conn, "/tickets?board=cedar--triage")
+    render_async(view)
+    assert has_element?(view, ~s|#new-ticket[href="/tickets/new?board=cedar--triage"]|)
+
+    {:ok, view, _html} = live(conn, "/tickets/new?board=cedar--triage")
+    render_async(view)
+    assert has_element?(view, "#ticket-board-picker", "triage on cedar")
+    fields = %{"title" => "Leak in the roof", "labels" => "billing, roof"}
+    view |> form("#ticket-create", %{"ticket" => fields}) |> render_submit()
+    render_async(view)
+
+    assert_received {:change, %{"act" => "create", "board" => "triage", "params" => params}}
+    assert %{"title" => "Leak in the roof", "labels" => ["billing", "roof"]} = params
+    assert_patch(view, "/tickets?board=cedar--triage&ticket=cedar--triage%3Atr-7")
+    render_async(view)
+    assert has_element?(view, "#ticket-description strong", "whole")
+    assert count(view) == 50
   end
 
   @tag spec: "ontic.web.shell.req.linked_tickets"
