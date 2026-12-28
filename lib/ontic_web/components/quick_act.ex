@@ -854,7 +854,9 @@ defmodule OnticWeb.QuickAct do
     %{id: row.id, row: row, name: name, mark: row.who[:pick], path: path}
   end
 
-  # Whether the page under the dialog is the item's own thread, which needs no way there.
+  # Whether the page under the dialog is the one that shows the item, which needs no way there.
+  defp here?(%{path: "/"}, :home), do: true
+
   defp here?(%{path: path}, {:thread, "peer:" <> key}),
     do: Enum.any?(Remote.agents(), &(&1.key == key and &1.path == path))
 
