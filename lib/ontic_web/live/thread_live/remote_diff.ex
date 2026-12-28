@@ -1,0 +1,171 @@
+defmodule OnticWeb.ThreadLive.RemoteDiff do
+  @moduledoc """
+  The Diff of a thread on another of the owner's machines, both ends of it
+  (ontic.web.threads.req.linked_diff).
+
+  The machine that runs the thread reads git (`Ontic.Worktrees.Diff`) in the folder it finds
+  for the thread itself: the changed files with `files_json/2`, then the lines of one of them
+  with `lines_json/2`. It holds back and screens what its own drawer does.
+
+  The machine the owner looks from turns the answers into the listing and the lines
+  `OnticWeb.DiffDrawer` draws, with `files/4` and `lines/5`.
+  """
+
+  alias Ontic.Fleet.Remote, as: Fleet
+  alias Ontic.Runtime
+  alias Ontic.Worktrees.Diff
+  alias OnticWeb.DiffDrawer
+  alias OnticWeb.ThreadLive.{Remote, Thread}
+
+  @statuses [:modified, :added, :deleted, :renamed, :copied, :untracked, :conflict]
+  @holds [:secret, :binary, :link, :outside, :special, :large]
+  @kinds [:hunk, :ctx, :add, :del, :note]
+  @most 100_000
+  @unreadable "Ontic could not read what it sent."
+
+  ## The machine that runs the thread
+
+  @doc "The changed files of `thread`'s folder, for the `scope` and `limit` of the request."
+  @spec files_json(Thread.t(), map()) :: {:ok, map()} | {:error, String.t()}
+  def files_json(thread, params) do
+    with {:ok, _root, listing} <-
+           listing(thread, params, count(params["limit"], Diff.max_files())) do
+      {:ok,
+       %{
+         "files" =>
+           Enum.map(listing.files, &Map.take(&1, [:path, :old, :status, :added, :deleted, :hold])),
+         "more" => listing.more,
+         "capped" => listing.capped?,
+         "head" => listing.head,
+         "base" => listing.base
+       }}
+    end
+  end
+
+  @doc "The lines of the file `path`, which must be among the first `files` changed ones."
+  @spec lines_json(Thread.t(), map()) :: {:ok, map()} | {:error, String.t()}
+  def lines_json(thread, %{"path" => path} = params) when is_binary(path) do
+    limit = count(params["limit"], Diff.max_lines())
+
+    with {:ok, root, listing} <- listing(thread, params, count(params["files"], Diff.max_files())) do
+      case Diff.hunks(root, listing, path, limit) do
+        {:ok, %{lines: lines, cut: cut}} ->
+          {:ok, %{"lines" => for(l <- lines, do: [l.kind, l.old, l.new, l.text]), "cut" => cut}}
+
+        {:error, hold} when is_atom(hold) ->
+          {:ok, %{"hold" => hold}}
+
+        {:error, words} ->
+          {:error, words}
+      end
+    end
+  end
+
+  def lines_json(_thread, _params), do: {:error, "Name the file to read."}
+
+  defp listing(thread, params, limit) do
+    scope = if params["scope"] == "branch", do: :branch, else: :uncommitted
+
+    case DiffDrawer.root(thread, Remote.session(thread, Runtime.lookup(thread.key))) do
+      nil ->
+        {:error, "This thread has no folder with a git repository any more."}
+
+      root ->
+        with {:ok, listing} <- Diff.files(root, scope, limit) do
+          # JSON holds text alone, and git takes any bytes as a file's name.
+          files =
+            Enum.filter(listing.files, &(String.valid?(&1.path) and String.valid?(&1.old || "")))
+
+          {:ok, root, %{listing | files: files}}
+        end
+    end
+  end
+
+  defp count(text, default) do
+    case Integer.parse(to_string(text)) do
+      {n, ""} when n > 0 -> min(n, @most)
+      _other -> default
+    end
+  end
+
+  ## The machine the owner looks from
+
+  @doc "The changed files of the thread `slug` on `instance`, as `Diff.files/3` answers them."
+  @spec files(String.t(), String.t(), Diff.scope(), pos_integer()) ::
+          {:ok, Diff.listing()} | {:error, String.t()}
+  def files(instance, slug, scope, limit) do
+    case read(instance, slug, ["diff"], scope: scope, limit: limit) do
+      {:ok, %{"files" => files} = json} when is_list(files) ->
+        {:ok,
+         %{
+           scope: scope,
+           files: Enum.flat_map(files, &file/1),
+           more: number(json["more"]) || 0,
+           capped?: json["capped"] == true,
+           head: text(json["head"]),
+           base: text(json["base"]),
+           git: []
+         }}
+
+      other ->
+        unread(other)
+    end
+  end
+
+  @doc "The lines of one file of `listing`, as `Diff.hunks/4` answers them."
+  @spec lines(String.t(), String.t(), Diff.listing(), String.t(), pos_integer()) ::
+          {:ok, map()} | {:error, Diff.hold() | String.t()}
+  def lines(instance, slug, listing, path, limit) do
+    files = max(length(listing.files), Diff.max_files())
+    params = [scope: listing.scope, files: files, path: path, limit: limit]
+
+    case read(instance, slug, ["diff", "file"], params) do
+      {:ok, %{"lines" => lines} = json} when is_list(lines) ->
+        {:ok,
+         %{lines: Enum.flat_map(lines, &line/1), cut: number(json["cut"]) || 0, limit: limit}}
+
+      {:ok, %{"hold" => hold}} ->
+        {:error, atom(hold, @holds) || :special}
+
+      other ->
+        unread(other)
+    end
+  end
+
+  defp read(instance, slug, path, params) do
+    with {:error, reason} <- Fleet.read_thread(instance, slug, path, params),
+         do: {:error, Remote.act_words(reason, instance)}
+  end
+
+  defp unread({:error, words}), do: {:error, words}
+  defp unread({:ok, _other}), do: {:error, @unreadable}
+
+  defp file(%{"path" => "" <> _ = path} = json) do
+    [
+      %{
+        path: path,
+        old: text(json["old"]),
+        status: atom(json["status"], @statuses) || :modified,
+        added: number(json["added"]),
+        deleted: number(json["deleted"]),
+        # A reason this Ontic does not know still holds the file back.
+        hold: json["hold"] && (atom(json["hold"], @holds) || :special)
+      }
+    ]
+  end
+
+  defp file(_unreadable), do: []
+
+  defp line([kind, old, new, "" <> _ = text]) do
+    case atom(kind, @kinds) do
+      nil -> []
+      kind -> [%{kind: kind, text: text, old: number(old), new: number(new)}]
+    end
+  end
+
+  defp line(_unreadable), do: []
+
+  defp atom(value, allowed), do: Enum.find(allowed, &(to_string(&1) == value))
+  defp number(value), do: if(is_integer(value) and value >= 0, do: value)
+  defp text(value), do: if(is_binary(value), do: value)
+end

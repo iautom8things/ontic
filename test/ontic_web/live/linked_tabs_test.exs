@@ -6,6 +6,7 @@ defmodule OnticWeb.LinkedTabsTest do
   @moduletag :web_threads
   @moduletag spec: "ontic.web.threads.req.linked_tabs"
 
+  import OnticWeb.Taps
   import Phoenix.LiveViewTest
 
   alias Ontic.{FleetStub, Repo, ToolsHelpers}
@@ -96,6 +97,9 @@ defmodule OnticWeb.LinkedTabsTest do
 
         {"GET", "/activity"} ->
           Req.Test.json(conn, %{"turn" => nil})
+
+        {"GET", "/artifacts"} ->
+          Req.Test.json(conn, %{"rows" => []})
 
         {"GET", "/" <> name} when name in ["ledger", "context"] ->
           send(test, {:read, name})
@@ -266,27 +270,5 @@ defmodule OnticWeb.LinkedTabsTest do
 
     # The log is everybody's, so this looks for the buttons of this page.
     for name <- names, do: refute(log =~ "has no answer for " <> name)
-  end
-
-  # What a tap on each button sends to the page itself, components aside.
-  defp taps(html) do
-    for node <- html |> LazyHTML.from_fragment() |> LazyHTML.query("[phx-click]"),
-        [] == LazyHTML.attribute(node, "phx-target"),
-        [click] = LazyHTML.attribute(node, "phx-click"),
-        {event, params} <- sent(click),
-        do: {event, Map.merge(values(node), params)}
-  end
-
-  defp sent("[" <> _ = js) do
-    for ["push", %{"event" => event} = push] <- Jason.decode!(js),
-        not is_map_key(push, "target"),
-        do: {event, push["value"] || %{}}
-  end
-
-  defp sent(event), do: [{event, %{}}]
-
-  defp values(node) do
-    [attributes] = LazyHTML.attributes(node)
-    for {"phx-value-" <> key, value} <- attributes, into: %{}, do: {key, value}
   end
 end

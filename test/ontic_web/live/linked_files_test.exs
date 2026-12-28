@@ -1,0 +1,468 @@
+Code.require_file("../../ontic/worktrees/fixtures.exs", __DIR__)
+
+defmodule OnticWeb.LinkedFilesTest do
+  # Artifacts and Diff of a thread on another machine. annex is this machine behind its own
+  # peer routes, so both ends are read together.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+
+  import Ontic.WorktreeFixtures
+  import OnticWeb.Taps
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{Agents, FleetStub, Repo, Threads, Turns}
+  alias Ontic.Artifacts.Exoterm
+  alias Ontic.Sessions.Session
+  alias Ontic.Worktrees.Diff
+  alias OnticWeb.Peer.ThreadFilesController
+  alias OnticWeb.ThreadLive.{Remote, RemoteArtifacts, RemoteDiff, Thread}
+
+  @png Base.decode64!(
+         "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP8z8Dwn4GBgYEJRIAwAB8XAgICR7MUAAAAAElFTkSuQmCC"
+       )
+
+  @a_ex """
+  diff --git a/lib/a.ex b/lib/a.ex
+  --- a/lib/a.ex
+  +++ b/lib/a.ex
+  @@ -1,2 +1,3 @@ defmodule A
+   keep
+  -old
+  +new
+  +more
+  """
+
+  defmodule Reader do
+    @behaviour Exoterm
+    @impl Exoterm
+    def read("ex-md"), do: {:ok, %{source: "# Week two", type: "markdown", version: 2}}
+    def read(_id), do: {:ok, %{source: "<h1>Retries by hour</h1>", type: "html", version: 3}}
+  end
+
+  defmodule Stored do
+    def history(_pointer) do
+      tools = [
+        part("c-widget", "html", %{"title" => "Queue layout", "html" => "<p>queue</p>"}),
+        part("c-chart", "chart", %{
+          "mark" => "bar",
+          "title" => "Runs by day",
+          "data" => %{
+            "values" => [%{"day" => "Mon", "runs" => 3}, %{"day" => "Tue", "runs" => 5}]
+          },
+          "encoding" => %{
+            "x" => %{"field" => "day", "type" => "nominal"},
+            "y" => %{"field" => "runs", "type" => "quantitative"}
+          }
+        })
+      ]
+
+      at = DateTime.to_iso8601(DateTime.utc_now())
+      {:ok, [%{role: :assistant, message_id: "m-1", text: "", at: at, tools: tools}]}
+    end
+
+    defp part(id, kind, spec) do
+      ref = "p-" <> String.pad_trailing(String.replace(id, "-", ""), 16, "a")
+
+      %{
+        call_id: id,
+        name: "mcp__ontic__thread_show_part",
+        input: %{"kind" => kind, "spec" => spec},
+        output: Jason.encode!(%{part_ref: ref})
+      }
+    end
+  end
+
+  setup :register_and_log_in_owner
+
+  setup do
+    FleetStub.use_stub!(thread_backoff: [20])
+    Ontic.TestEnv.put(Exoterm, reader: Reader)
+    Ontic.TestEnv.put(Ontic.Harness, modules: %{claude: Stored})
+
+    repo = repo!()
+    feat = linked!(repo, "app-feat-x", "ref: refs/heads/feat/x")
+    %{project: project} = project!(repo)
+    made!(project, feat)
+    {:ok, thread} = Threads.create_in_worktree(project, feat, %{title: "Login fix"}, by: :owner)
+
+    Ontic.TestEnv.put(Diff,
+      impl: Diff.Stub,
+      answers: %{
+        feat => %{
+          uncommitted: [
+            %{path: "lib/a.ex", added: 2, deleted: 1},
+            %{path: ".env", added: 1, deleted: 1},
+            %{path: "logo.png", hold: :binary}
+          ],
+          branch: [%{path: "lib/c.ex", status: :added, added: 1, deleted: 0}],
+          patches: %{"lib/a.ex" => @a_ex}
+        }
+      }
+    )
+
+    %{thread: thread, path: "/instances/annex/chat/#{thread.id}", session: session!(thread)}
+  end
+
+  defp session!(thread) do
+    agent = Agents.get("triage-pm")
+
+    Repo.insert!(%Session{
+      agent_id: agent.id,
+      agent_version_id: Agents.current_version(agent).id,
+      kind: :chat,
+      harness: :claude,
+      model: "opus",
+      profile: "work",
+      domain: Thread.domain(Thread.load(thread.id)),
+      project_id: thread.project_id,
+      thread_id: thread.id,
+      status: :ended,
+      pointer: %{"id" => "old"},
+      started_at: DateTime.utc_now(),
+      ended_at: DateTime.utc_now()
+    })
+  end
+
+  defp artifact!(session, seq, name, input, output) do
+    id = "c-#{System.unique_integer([:positive])}"
+
+    events = [
+      {:tool_started, %{call_id: id, name: name, kind: :tool}},
+      {:tool_updated, %{call_id: id, status: :completed, summary: ""}}
+    ]
+
+    output = %{id => %{input: input, output: Jason.encode!(output)}}
+    %{artifacts: [%{id: node}]} = Turns.check(session, seq, events, output)
+    "n-" <> node
+  end
+
+  defp exoterm!(session, seq, id, title) do
+    artifact!(session, seq, "mcp__exoterm-artifacts__artifact_publish", %{"type" => "html"}, %{
+      id: id,
+      url: "https://exoterm.example/artifacts/#{id}",
+      title: title,
+      version: 1
+    })
+  end
+
+  defp image!(session, seq, bytes) do
+    path = Path.join(Ontic.TestTmp.dir!("linked-image"), "poller.png")
+    File.write!(path, bytes)
+    made = %{path: path, caption: "Poller chart"}
+    artifact!(session, seq, "mcp__ontic__media_generate_image", %{"prompt" => "chart"}, made)
+  end
+
+  defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
+
+  # annex, which answers the pane's reads with this machine's own controller. `change` may
+  # put another answer in its place, and `takes` what an older Ontic says of itself.
+  defp annex!(thread, opts \\ []) do
+    test = self()
+    base = "/peer/v1/operator/threads/#{thread.id}"
+    loaded = Thread.load(thread.id)
+    json = Remote.thread_json(loaded, Remote.session(loaded, nil))
+    json = if opts[:takes], do: %{json | "takes" => opts[:takes]}, else: json
+    page = %{"thread" => json, "entries" => [], "cursor" => nil, "status" => "idle"}
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      path = String.replace_prefix(conn.request_path, base, "")
+
+      if path == "/stream" do
+        {owner, ref} = conn.private.req_private.ontic_thread
+        send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+
+        receive do
+          :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+        end
+      else
+        send(test, {:read, path})
+
+        older = if conn.query_string =~ "older", do: "?older", else: ""
+
+        case opts[:change] && opts[:change].(path <> older) do
+          nil -> ask(conn, String.split(path, "/", trim: true), thread.id)
+          status when is_integer(status) -> Plug.Conn.send_resp(conn, status, "")
+          answer -> Req.Test.json(conn, answer)
+        end
+      end
+    end)
+  end
+
+  defp ask(conn, path, slug) do
+    {action, params} =
+      case Enum.map(path, &URI.decode/1) do
+        ["artifacts"] -> {:artifacts, %{}}
+        ["artifacts", key] -> {:artifact, %{"key" => key}}
+        ["artifacts", key, "image"] -> {:artifact_image, %{"key" => key}}
+        ["diff"] -> {:diff, %{}}
+        ["diff", "file"] -> {:diff_file, %{}}
+      end
+
+    conn = Plug.Conn.fetch_query_params(conn)
+
+    %{conn | params: conn.query_params |> Map.merge(params) |> Map.put("slug", slug)}
+    |> Plug.Conn.assign(:peer_domains, [:work, :personal])
+    |> ThreadFilesController.call(action)
+  end
+
+  defp open!(c) do
+    {:ok, view, _html} = live(c.conn, c.path)
+    render_async(view)
+    view
+  end
+
+  defp artifacts!(view) do
+    view |> element("#artifacts-toggle") |> render_click()
+    render_async(view)
+    render_async(view)
+  end
+
+  defp pick!(view, key) do
+    view |> element("#artifact-pick-#{key}") |> render_click()
+    render_async(view)
+  end
+
+  defp frame(conn, view) do
+    html = view |> element("#artifacts-preview iframe") |> render()
+    assert html =~ ~s(sandbox="allow-scripts")
+
+    [src] =
+      html |> LazyHTML.from_fragment() |> LazyHTML.query("iframe") |> LazyHTML.attribute("src")
+
+    conn |> get(src) |> html_response(200)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_artifacts"
+  test "Artifacts lists what annex's thread made, and each one shows here as it does there", c do
+    page = exoterm!(c.session, 1, "ex-1", "Retry report")
+    prose = exoterm!(c.session, 2, "ex-md", "Week two notes")
+    image = image!(c.session, 3, @png)
+    annex!(c.thread)
+    view = open!(c)
+    assert has_element?(view, "#artifacts-count", "3")
+
+    artifacts!(view)
+    assert has_element?(view, "#artifacts-sheet.o-inspector #inspector-tabs")
+    assert has_element?(view, "#artifact-row-#{page}", "Retry report")
+    assert has_element?(view, "#artifact-row-p-c-widget[data-provider=widget]", "Queue layout")
+    refute has_element?(view, "#artifacts-scope, [id^=artifact-turn-], #artifacts-older")
+
+    pick!(view, page)
+    assert frame(c.conn, view) =~ "Retries by hour"
+    assert has_element?(view, "#artifact-open[href='https://exoterm.example/artifacts/ex-1']")
+
+    pick!(view, "p-c-widget")
+    assert frame(c.conn, view) =~ "queue"
+
+    pick!(view, "p-c-chart")
+    assert has_element?(view, "#artifacts-preview .o-chart [data-chart-view=chart]", "Tue")
+    view |> element("#artifacts-preview .o-chart [data-value=table]") |> render_click()
+    assert has_element?(view, "#artifacts-preview [data-chart-view=table]", "Tue")
+
+    pick!(view, prose)
+    assert has_element?(view, "#artifacts-preview .md-prose h1", "Week two")
+
+    pick!(view, image)
+
+    [src] =
+      view
+      |> element("#artifact-image-#{image}")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.attribute("src")
+
+    assert src =~ "/instances/annex/files/artifacts/#{c.thread.id}/#{image}?v="
+    served = get(c.conn, src)
+    assert response(served, 200) == @png
+    assert get_resp_header(served, "content-type") == ["image/png"]
+
+    assert get_resp_header(served, "content-security-policy") == [
+             "sandbox; frame-ancestors 'self'"
+           ]
+
+    view |> element("#artifacts-close") |> render_click()
+    refute has_element?(view, "#artifacts-sheet")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_artifacts"
+  test "another tab takes the place of Artifacts, and a machine that does not answer says so",
+       c do
+    page = exoterm!(c.session, 1, "ex-1", "Retry report")
+    {:ok, broken} = Agent.start_link(fn -> nil end)
+    annex!(c.thread, change: fn _path -> Agent.get(broken, & &1) end)
+    view = open!(c)
+    artifacts!(view)
+    render_click(view, "inspect_tab", %{"tab" => "usage"})
+    refute has_element?(view, "#artifacts-sheet")
+
+    Agent.update(broken, fn _ -> 503 end)
+    artifacts!(view)
+    assert has_element?(view, "#artifacts-failed", "It answered 503.")
+    refute has_element?(view, "#artifacts-failed-diagnose")
+
+    Agent.update(broken, fn _ -> nil end)
+    view |> element("#artifacts-retry") |> render_click()
+    render_async(view)
+    Agent.update(broken, fn _ -> 503 end)
+    pick!(view, page)
+    assert has_element?(view, "#artifact-failed", "It answered 503.")
+    refute has_element?(view, "#artifact-failed-diagnose")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_artifacts"
+  test "a link that is no web address and a row that cannot be read are never drawn", c do
+    at = DateTime.to_iso8601(DateTime.utc_now())
+    row = %{"key" => "n-1", "name" => "Report", "at" => at, "url" => "javascript:alert(1)"}
+
+    annex!(c.thread,
+      change: fn
+        "/artifacts" -> %{"rows" => [row, %{"key" => "n-2"}]}
+        "/artifacts?older" -> %{"rows" => []}
+      end
+    )
+
+    view = open!(c)
+    artifacts!(view)
+    assert has_element?(view, "#artifact-row-n-1", "Report")
+    refute has_element?(view, "#artifact-open-n-1, #artifact-row-n-2")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_diff"
+  test "Diff lists annex's changed files, opens one, and a line goes into the message", c do
+    annex!(c.thread)
+    view = open!(c)
+    view |> element("#header-diff-toggle") |> render_click()
+    render_async(view)
+
+    assert has_element?(view, "#diff-total", "3 files")
+    assert has_element?(view, "#diff-file-1", ".env")
+    assert has_element?(view, "#diff-body", "Hidden (may hold secrets)")
+    assert has_element?(view, "#diff-body", "Binary file")
+    assert has_element?(view, "#diff-scope", "Branch vs origin/")
+    refute has_element?(view, "#diff-editor-menu, [id^=diff-open-editor-], #diff-scope-turn")
+
+    view |> element("#diff-file-0") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-lines-0-2[data-kind=del]", "old")
+    view |> element("#diff-lines-0-3") |> render_click()
+    render_async(view)
+    view |> element("#diff-comment") |> render_click()
+    assert has_element?(view, "[id^='chip-diff_line-']", "lib/a.ex:2")
+
+    view |> element("#diff-scope [data-value=branch]") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-file-0", "lib/c.ex")
+
+    # Cmd+D closes it and opens it again.
+    render_hook(view, "toggle_diff", %{})
+    refute has_element?(view, "#diff-sheet")
+    render_hook(view, "toggle_diff", %{})
+    assert has_element?(view, "#diff-sheet")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_diff"
+  test "a long file comes in parts, and a failed read says why", c do
+    long = "@@ -0,0 +1,1600 @@\n" <> Enum.map_join(1..1600, "\n", &"+line #{&1}")
+    config = Application.get_env(:ontic, Diff, [])
+    [{root, answer}] = Map.to_list(Ontic.Env.get(Diff, config)[:answers])
+    answer = put_in(answer.patches["lib/a.ex"], long)
+    Ontic.TestEnv.put(Diff, impl: Diff.Stub, answers: %{root => answer})
+
+    {:ok, broken} = Agent.start_link(fn -> nil end)
+    annex!(c.thread, change: fn _path -> Agent.get(broken, & &1) end)
+    view = open!(c)
+    render_hook(view, "toggle_diff", %{})
+    render_async(view)
+    view |> element("#diff-file-0") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#diff-lines-0", "line 1600")
+    view |> element("#diff-cut-0") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-lines-0", "line 1600")
+
+    Agent.update(broken, fn _ -> 503 end)
+    view |> element("#diff-refresh") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-failed", "It answered 503.")
+    refute has_element?(view, "#diff-failed-diagnose")
+  end
+
+  @tag spec: ["ontic.web.threads.req.linked_artifacts", "ontic.web.threads.req.linked_diff"]
+  test "an older Ontic, or a thread with no git folder, gets no control it cannot answer", c do
+    annex!(c.thread, takes: ["files", "activity"])
+    view = open!(c)
+    refute has_element?(view, "#artifacts-toggle, #header-diff-toggle, #diff-drawer-toggle")
+    render_hook(view, "toggle_diff", %{})
+    refute has_element?(view, "#diff-sheet")
+    refute_received {:read, _path}
+
+    here = Thread.load(c.thread.id)
+    assert ["artifacts", "diff"] -- Remote.thread_json(here, nil)["takes"] == []
+    bare = %{here | record: %{here.record | worktree: "/nowhere", worktree_state: :pending}}
+    refute "diff" in Remote.thread_json(bare, nil)["takes"]
+  end
+
+  @tag spec: ["ontic.web.threads.req.linked_artifacts", "ontic.web.threads.req.linked_diff"]
+  test "the machine that has the files answers for its own thread and domains alone", c do
+    page = exoterm!(c.session, 1, "ex-1", "Retry report")
+    image = image!(c.session, 2, @png)
+
+    {:ok, other} =
+      Threads.create(Repo.reload!(c.thread) |> project(), %{title: "Other"}, by: :owner)
+
+    mine = Thread.load(c.thread.id)
+    theirs = Thread.load(other.id)
+    domains = [:work, :personal]
+
+    assert %{"rows" => [_, _]} = RemoteArtifacts.list_json(mine, domains)
+    assert %{"rows" => []} = RemoteArtifacts.list_json(mine, [])
+
+    # The project counts before the login the session ran on.
+    login = c.session.domain
+    other_domain = if login == :work, do: :personal, else: :work
+    moved = %{mine | project: %{mine.project | domain: other_domain}}
+    assert %{"rows" => []} = RemoteArtifacts.list_json(moved, [login])
+    assert %{"rows" => [_, _]} = RemoteArtifacts.list_json(moved, [other_domain])
+    assert {:ok, %{"kind" => :html}} = RemoteArtifacts.preview_json(mine, page, domains)
+    assert RemoteArtifacts.preview_json(theirs, page, domains) == nil
+    assert {:ok, %{mime: "image/png"}} = RemoteArtifacts.image(mine, image, domains)
+    assert RemoteArtifacts.image(theirs, image, domains) == {:error, :not_found}
+    assert RemoteArtifacts.image(mine, image, []) == {:error, :not_found}
+
+    assert {:ok, %{"hold" => :secret}} = RemoteDiff.lines_json(mine, %{"path" => ".env"})
+
+    assert {:error, "This file is no longer" <> _} =
+             RemoteDiff.lines_json(mine, %{"path" => "../../etc/passwd"})
+  end
+
+  defp project(thread), do: Repo.get!(Ontic.Projects.Project, thread.project_id)
+
+  test "every button of both has an answer", c do
+    page = exoterm!(c.session, 1, "ex-1", "Retry report")
+    annex!(c.thread)
+    view = open!(c)
+    artifacts!(view)
+    list = render(view)
+    pick!(view, page)
+    shown = render(view)
+    view |> element("#artifacts-close") |> render_click()
+    render_hook(view, "toggle_diff", %{})
+    render_async(view)
+    view |> element("#diff-file-0") |> render_click()
+    render_async(view)
+    view |> element("#diff-lines-0-3") |> render_click()
+    render_async(view)
+
+    taps = [list, shown, render(view)] |> Enum.flat_map(&taps/1) |> Enum.uniq()
+    names = Enum.map(taps, &elem(&1, 0))
+    for name <- ~w(toggle_diff shell_copied chip-add inspect_tab), do: assert(name in names)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        for {event, params} <- taps, do: c |> open!() |> render_click(event, params)
+      end)
+
+    for name <- names, do: refute(log =~ "has no answer for " <> name)
+  end
+end

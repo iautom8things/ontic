@@ -2322,11 +2322,22 @@ defmodule Ontic.Fleet.Remote do
   @spec get_file(String.t(), String.t(), boolean(), Path.t()) ::
           {:ok, String.t()} | {:error, term()}
   def get_file(instance, id, thumbnail?, path) do
+    url = "/peer/v1/operator/files/" <> URI.encode(id, &URI.char_unreserved?/1)
+    download(instance, url, if(thumbnail?, do: [thumb: 1], else: []), path)
+  end
+
+  @doc "Reads the image artifact `key` of a peer's thread into the file `path`, and answers its type."
+  @spec get_artifact_image(String.t(), String.t(), String.t(), Path.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def get_artifact_image(instance, slug, key, path),
+    do: download(instance, below_thread(slug, ["artifacts", key, "image"]), [], path)
+
+  defp download(instance, url, params, path) do
     with {:ok, req} <- Peer.rpc(instance),
          {:ok, %Req.Response{status: 200} = response} <-
            Req.get(req,
-             url: "/peer/v1/operator/files/" <> URI.encode(id, &URI.char_unreserved?/1),
-             params: if(thumbnail?, do: [thumb: 1], else: []),
+             url: url,
+             params: params,
              into: File.stream!(path),
              receive_timeout: @file_ms
            ) do
@@ -2443,6 +2454,19 @@ defmodule Ontic.Fleet.Remote do
   @spec get_tab(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_tab(instance, slug, name) when name in ["ledger", "context"],
     do: get(instance, thread_url(slug) <> "/" <> name, receive_timeout: @update_ms)
+
+  @doc "Reads what a peer's thread made or changed, at `path` below the thread. Git and a page may take long."
+  @spec read_thread(String.t(), String.t(), [String.t()], keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def read_thread(instance, slug, path, params \\ []),
+    do: get(instance, below_thread(slug, path), params: params, receive_timeout: @file_ms)
+
+  defp below_thread(slug, path),
+    do:
+      Enum.join(
+        [thread_url(slug) | Enum.map(path, &URI.encode(&1, fn c -> URI.char_unreserved?(c) end))],
+        "/"
+      )
 
   @doc """
   Opens the live stream of a peer's thread, `GET

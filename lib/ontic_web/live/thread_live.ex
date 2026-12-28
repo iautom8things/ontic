@@ -7922,9 +7922,6 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  def handle_info({:inspect_artifacts, open?}, socket),
-    do: {:noreply, inspect_tab(socket, if(open?, do: "artifacts"))}
-
   def handle_info({:commitments_changed, _project_id, _thread_id}, socket),
     do: {:noreply, socket |> load_thread_trust() |> maybe_refresh_context_tab()}
 
@@ -7939,6 +7936,9 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_info(message, %{assigns: %{remote: %{}}} = socket),
     do: Remote.handle_info(message, socket)
+
+  def handle_info({:inspect_artifacts, open?}, socket),
+    do: {:noreply, inspect_tab(socket, if(open?, do: "artifacts"))}
 
   def handle_info(
         {:session, id, payload},

@@ -1,0 +1,73 @@
+defmodule OnticWeb.Peer.ThreadFilesController do
+  @moduledoc """
+  What a thread made and changed, for another of the owner's machines
+  (ontic.web.threads.req.linked_artifacts, linked_diff), behind the operator key and below
+  `GET /peer/v1/operator/threads/:slug`:
+
+    * `/artifacts` lists its artifacts, or with `older` the widgets older sessions showed.
+    * `/artifacts/:key` answers what one shows, and `/artifacts/:key/image` an image's bytes.
+    * `/diff` (`scope`, `limit`) lists the changed files of its folder.
+    * `/diff/file` (`scope`, `files`, `path`, `limit`) answers the lines of one of them.
+
+  A thread outside the domains the calling machine may see gets 403.
+  """
+  use OnticWeb, :controller
+
+  alias OnticWeb.Peer.Scope
+  alias OnticWeb.ThreadLive.{RemoteArtifacts, RemoteDiff, Thread}
+
+  plug :put_thread
+
+  def artifacts(conn, params) do
+    %{thread: thread, peer_domains: domains} = conn.assigns
+
+    json(
+      conn,
+      if(params["older"],
+        do: RemoteArtifacts.older_json(thread, domains),
+        else: RemoteArtifacts.list_json(thread, domains)
+      )
+    )
+  end
+
+  def artifact(conn, %{"key" => key}) do
+    %{thread: thread, peer_domains: domains} = conn.assigns
+    answer(conn, RemoteArtifacts.preview_json(thread, key, domains))
+  end
+
+  def artifact_image(conn, %{"key" => key}) do
+    %{thread: thread, peer_domains: domains} = conn.assigns
+
+    case RemoteArtifacts.image(thread, key, domains) do
+      {:ok, %{bytes: bytes, mime: mime}} ->
+        conn |> put_resp_header("content-type", mime) |> send_resp(200, bytes)
+
+      {:error, :not_found} ->
+        refuse(conn, 404, "The thread has no such image.")
+    end
+  end
+
+  def diff(conn, params), do: answer(conn, RemoteDiff.files_json(conn.assigns.thread, params))
+
+  def diff_file(conn, params),
+    do: answer(conn, RemoteDiff.lines_json(conn.assigns.thread, params))
+
+  defp put_thread(%{params: %{"slug" => slug}} = conn, _opts) do
+    with %Thread{} = thread <- Thread.load(slug),
+         {:domain, true} <- {:domain, Scope.shared?(conn, Thread.domain(thread))} do
+      assign(conn, :thread, thread)
+    else
+      nil ->
+        conn |> refuse(404, "No thread is called #{slug} here.") |> halt()
+
+      {:domain, false} ->
+        conn |> refuse(403, "This thread is outside the allowed domains.") |> halt()
+    end
+  end
+
+  defp answer(conn, {:ok, json}), do: json(conn, json)
+  defp answer(conn, {:error, words}), do: refuse(conn, 422, words)
+  defp answer(conn, nil), do: refuse(conn, 404, "The thread has no such artifact.")
+
+  defp refuse(conn, status, words), do: conn |> put_status(status) |> json(%{error: words})
+end

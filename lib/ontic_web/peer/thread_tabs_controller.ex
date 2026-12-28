@@ -13,7 +13,7 @@ defmodule OnticWeb.Peer.ThreadTabsController do
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.Peer.ReadController
+  alias OnticWeb.Peer.{ReadController, Scope}
   alias OnticWeb.ThreadLive.{RemoteTabs, Thread}
 
   def ledger(conn, params), do: tab(conn, params, "ledger")
@@ -23,7 +23,7 @@ defmodule OnticWeb.Peer.ThreadTabsController do
     domains = conn.assigns.peer_domains
 
     with %Thread{} = thread <- Thread.load(slug),
-         {:domain, true} <- {:domain, Thread.domain(thread) in domains} do
+         {:domain, true} <- {:domain, Scope.shared?(conn, Thread.domain(thread))} do
       json(conn, RemoteTabs.json(thread, name, ReadController.key_focus(domains)))
     else
       nil ->

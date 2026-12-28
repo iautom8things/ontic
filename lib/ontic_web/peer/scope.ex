@@ -33,7 +33,8 @@ defmodule OnticWeb.Peer.Scope do
   alias OnticWeb.DomainFocus
   alias OnticWeb.Peer.{AnswerController, BackfillController, MoveController, OperatorController}
   alias OnticWeb.Peer.{OutboxController, ReadController, RowController, SessionController}
-  alias OnticWeb.Peer.{SchedulesController, ThreadTabsController, TicketsController}
+  alias OnticWeb.Peer.{SchedulesController, ThreadFilesController, ThreadTabsController}
+  alias OnticWeb.Peer.TicketsController
   alias OnticWeb.ThreadLive.Thread
 
   @outside "Nothing by that name is shared with your machine."
@@ -81,6 +82,11 @@ defmodule OnticWeb.Peer.Scope do
     {RowController, :index} => :narrowed,
     {ThreadTabsController, :ledger} => :thread,
     {ThreadTabsController, :context} => :thread,
+    {ThreadFilesController, :artifacts} => :thread,
+    {ThreadFilesController, :artifact} => :thread,
+    {ThreadFilesController, :artifact_image} => :thread,
+    {ThreadFilesController, :diff} => :thread,
+    {ThreadFilesController, :diff_file} => :thread,
     {MoveController, :conversation} => :thread,
     {MoveController, :keep} => :open,
     {MoveController, :arrive} => :narrowed,

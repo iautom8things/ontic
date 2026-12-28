@@ -14,6 +14,9 @@ defmodule OnticWeb.DiffDrawer do
   Collapse all, Hide whitespace, Refresh, and Open in editor. Multiple files
   can be open at once; expanded files beyond the initial viewport lazy-load
   hunks via an `IntersectionObserver` (`600px` margin).
+
+  With `linked`, the name of another machine, the thread runs there and that machine reads its
+  git (`OnticWeb.ThreadLive.RemoteDiff`). Its files open in no editor here.
   """
   use OnticWeb, :live_component
 
@@ -24,7 +27,7 @@ defmodule OnticWeb.DiffDrawer do
   alias Ontic.Workers.Worker
   alias Ontic.Worktrees.Diff
   alias OnticWeb.DiffComponents
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{RemoteDiff, Thread}
   alias Phoenix.LiveView.AsyncResult
 
   @eager_expand_count 4
@@ -72,11 +75,13 @@ defmodule OnticWeb.DiffDrawer do
     )
   end
 
-  defp root(nil, _session), do: nil
-  defp root(%{record: %{worktree: "" <> _}} = thread, _session), do: worktree(thread)
-  defp root(%{kind: :worker, ref: "" <> _} = thread, _session), do: worktree(thread)
+  @doc "The folder the drawer reads for a thread or worker of this machine, or nil."
+  @spec root(map() | nil, map() | nil) :: Path.t() | nil
+  def root(nil, _session), do: nil
+  def root(%{record: %{worktree: "" <> _}} = thread, _session), do: worktree(thread)
+  def root(%{kind: :worker, ref: "" <> _} = thread, _session), do: worktree(thread)
 
-  defp root(thread, session) when is_map(thread) do
+  def root(thread, session) when is_map(thread) do
     candidates =
       [
         session_cwd(session),
@@ -89,7 +94,25 @@ defmodule OnticWeb.DiffDrawer do
     Enum.find_value(candidates, &git_root/1)
   end
 
-  defp root(_thread, _session), do: nil
+  def root(_thread, _session), do: nil
+
+  # What is read and where: a folder here, or a thread of another machine.
+  defp read_root(%{linked: nil} = assigns), do: root(assigns.thread, assigns.session)
+  defp read_root(%{linked: instance} = assigns), do: {:linked, instance, assigns.thread.slug}
+
+  defp files({:linked, instance, slug}, scope, limit),
+    do: RemoteDiff.files(instance, slug, scope, limit)
+
+  defp files(root, scope, limit), do: Diff.files(root, scope, limit)
+
+  defp hunks({:linked, instance, slug}, listing, path, limit),
+    do: RemoteDiff.lines(instance, slug, listing, path, limit)
+
+  defp hunks(root, listing, path, limit), do: Diff.hunks(root, listing, path, limit)
+
+  # Another machine names its base with the first list.
+  defp base({:linked, _instance, _slug}), do: nil
+  defp base(root), do: Diff.base(root)
 
   defp session_cwd(%{cwd: "/" <> _ = cwd}), do: cwd
   defp session_cwd(%{worktree: "/" <> _ = wt}), do: wt
@@ -139,7 +162,8 @@ defmodule OnticWeb.DiffDrawer do
   }
 
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, open: false, session: nil, latest_turn_files: [])}
+  def mount(socket),
+    do: {:ok, assign(socket, open: false, session: nil, linked: nil, latest_turn_files: [])}
 
   @impl Phoenix.LiveComponent
   def update(%{toggle: true}, socket) do
@@ -160,8 +184,10 @@ defmodule OnticWeb.DiffDrawer do
   end
 
   def update(%{thread: thread} = assigns, socket) do
-    socket =
-      if moved?(socket.assigns[:thread], thread), do: close(socket), else: socket
+    linked = assigns[:linked]
+    was = {socket.assigns.linked, thread_key(socket.assigns[:thread])}
+    moved? = socket.assigns[:thread] != nil and was != {linked, thread_key(thread)}
+    socket = if moved?, do: close(socket), else: socket
 
     latest_turn_files =
       if Map.has_key?(assigns, :turn_files),
@@ -172,13 +198,14 @@ defmodule OnticWeb.DiffDrawer do
      assign(socket,
        id: assigns.id,
        thread: thread,
+       linked: linked,
        session: Map.get(assigns, :session, socket.assigns[:session]),
        latest_turn_files: latest_turn_files
      )}
   end
 
   defp open(socket, opts) do
-    case root(socket.assigns.thread, socket.assigns[:session]) do
+    case read_root(socket.assigns) do
       nil ->
         socket
 
@@ -203,24 +230,25 @@ defmodule OnticWeb.DiffDrawer do
         |> assign(
           open: true,
           root: root,
-          base: Diff.base(root),
+          base: base(root),
           scope: scope,
           turn_files: turn_files
         )
-        |> start_async(:editors, fn ->
-          {Editors.available(), Editors.preferred_editor()}
-        end)
+        |> find_editors()
         |> load()
     end
   end
+
+  defp find_editors(%{assigns: %{linked: nil}} = socket) do
+    start_async(socket, :editors, fn -> {Editors.available(), Editors.preferred_editor()} end)
+  end
+
+  defp find_editors(socket), do: socket
 
   defp close(socket) do
     send_update(OnticWeb.DrawerToggle, id: "diff-trigger", open: false)
     assign(socket, @closed)
   end
-
-  defp moved?(nil, _thread), do: false
-  defp moved?(was, thread), do: thread_key(was) != thread_key(thread)
 
   defp thread_key(thread), do: Map.take(thread || %{}, [:kind, :slug, :ref])
 
@@ -488,7 +516,12 @@ defmodule OnticWeb.DiffDrawer do
 
     socket =
       socket
-      |> assign(listing: AsyncResult.ok(listing), open_files: open_files, file_lines: file_lines)
+      |> assign(
+        listing: AsyncResult.ok(listing),
+        base: socket.assigns.base || listing.base,
+        open_files: open_files,
+        file_lines: file_lines
+      )
       |> then(fn s ->
         if s.assigns.pick_file && not MapSet.member?(open_files, s.assigns.pick_file) do
           assign(s, pick_file: nil, pick: nil, anchor: nil, chip: nil)
@@ -541,7 +574,7 @@ defmodule OnticWeb.DiffDrawer do
 
     socket
     |> assign(file_lines: Map.put(file_lines, path, next), sent: nil)
-    |> start_async({:hunks, path}, fn -> Diff.hunks(root, listing, path, limit) end)
+    |> start_async({:hunks, path}, fn -> hunks(root, listing, path, limit) end)
   end
 
   defp load(socket, limit \\ Diff.max_files()) do
@@ -552,7 +585,7 @@ defmodule OnticWeb.DiffDrawer do
 
     socket
     |> assign(:listing, loading(socket.assigns.listing, append?))
-    |> start_async(:list, fn -> Diff.files(root, git_scope, limit) end)
+    |> start_async(:list, fn -> files(root, git_scope, limit) end)
   end
 
   defp clear_files(socket) do
@@ -631,7 +664,10 @@ defmodule OnticWeb.DiffDrawer do
     scope_options =
       [
         %{value: :uncommitted, label: "Uncommitted"},
-        %{value: :branch, label: "Branch vs #{assigns.base}"}
+        %{
+          value: :branch,
+          label: if(assigns.base, do: "Branch vs #{assigns.base}", else: "Branch")
+        }
       ] ++
         if(assigns.turn_files != [] or assigns.scope == :turn,
           do: [%{value: :turn, label: "Last turn"}],
@@ -787,7 +823,7 @@ defmodule OnticWeb.DiffDrawer do
         </div>
       </div>
       <.total :if={@listing && @listing.ok?} {assigns} />
-      <p :if={@scope == :branch} id="diff-base" class="text-caption text-graphite">
+      <p :if={@scope == :branch && @base} id="diff-base" class="text-caption text-graphite">
         Against {@base} as last fetched.
       </p>
       <p :if={@scope == :turn} id="diff-turn-note" class="text-caption text-graphite">
@@ -806,7 +842,12 @@ defmodule OnticWeb.DiffDrawer do
           </p>
         </:loading>
         <:failed :let={words}>
-          <.failure id="diff-failed" failure={failure(@thread, words)} class="px-4 py-3">
+          <.failure
+            id="diff-failed"
+            failure={failure(@thread, words)}
+            linked={@linked != nil}
+            class="px-4 py-3"
+          >
             {words}
             <:retry>
               <.button
