@@ -525,6 +525,18 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       refute_received {:flush_timer, _, _, _}
     end
 
+    # Its database went away: the reader hears it at once, and reads again once it is back.
+    Ontic.TestEnv.put(:database_gone, ~U[2026-03-01 15:53:02Z])
+    send(pid, {:database, :gone})
+
+    assert_receive {:fleet_stream, 1,
+                    "event: database\ndata: {\"gone_since\":\"2026-03-01T15:53:02Z\"}\n\n"}
+
+    Ontic.TestEnv.put(:database_gone, nil)
+    send(pid, {:database, :back})
+
+    assert_receive {:fleet_stream, 1, "event: database\ndata: {}\n\nevent: ready\ndata: {}\n\n"}
+
     assert "profiles" in ReadController.local_topics()
 
     Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, "annex", :snapshot})

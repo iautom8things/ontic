@@ -223,6 +223,17 @@ defmodule OnticWeb.ShellTest do
                  "Still reconnecting. Running turns keep going on #{instance}."
                )
 
+        assert has_element?(
+                 view,
+                 "#reconnect-database",
+                 "The database on #{instance} does not answer. Nothing can be saved until it is back."
+               )
+
+        send(view.pid, {:database, :gone})
+        assert_push_event(view, "database", %{gone: true})
+        send(view.pid, {:database, :back})
+        assert_push_event(view, "database", %{gone: false})
+
         # The composer speaks for the draft; the banner says it once per page.
         refute has_element?(view, "#reconnect-still", "draft")
 

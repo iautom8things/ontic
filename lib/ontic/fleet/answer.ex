@@ -5,7 +5,8 @@ defmodule Ontic.Fleet.Answer do
   reads the same everywhere.
 
     * 502 and 503: that machine restarts or is away, `:offline`. What can wait goes out
-      again by itself, under the same message id.
+      again by itself, under the same message id. With the header `x-ontic-database: gone`
+      it runs and its database does not answer.
     * 504: no answer came in time, `:timeout`. The request may have arrived.
     * any other 5xx: a fault over there. Nothing tries that again by itself.
 
@@ -51,8 +52,15 @@ defmodule Ontic.Fleet.Answer do
   @spec words(Req.Response.t()) :: String.t()
   def words(%Req.Response{status: status} = response) do
     {name, sent?} = from(response)
-    words(status, name, sent?)
+
+    if Req.Response.get_header(response, "x-ontic-database") == ["gone"],
+      do: database(name),
+      else: words(status, name, sent?)
   end
+
+  @doc "That the machine `name` runs without its database."
+  @spec database(String.t()) :: String.t()
+  def database(name), do: "#{name}'s database does not answer."
 
   @doc """
   The words `text` of a refusal or an error that the machine `name` wrote, with its own

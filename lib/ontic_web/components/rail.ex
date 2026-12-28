@@ -813,7 +813,7 @@ defmodule OnticWeb.Rail do
       end
 
     peer
-    |> Map.take([:name, :enabled, :they_connect, :status, :allowed_domains])
+    |> Map.take([:name, :enabled, :they_connect, :status, :database_gone, :allowed_domains])
     |> Map.merge(%{
       heard_at: Remote.heard_at(peer),
       parity: Remote.parity(peer, local_build),

@@ -44,6 +44,19 @@ defmodule OnticWeb.Peer.PeerAuthTest do
     end
   end
 
+  @tag spec: "ontic.platform.database_gone"
+  test "while the database is gone a call with the right key hears so, and another only its 401",
+       %{conn: conn} do
+    Ontic.TestEnv.put(:database_gone, DateTime.utc_now())
+    refused = read(conn, "/peer/v1/snapshot", "annex", "operator-key-for-tests")
+    assert %{"error" => why} = json_response(refused, 503)
+    assert why == "#{Ontic.Instances.name()}'s database does not answer."
+
+    answer = Req.Response.new(status: 503, headers: refused.resp_headers)
+    assert Ontic.Fleet.Answer.words(answer) == "That machine's database does not answer."
+    assert conn |> read("/peer/v1/snapshot", "annex", "wrong-key") |> json_response(401)
+  end
+
   @tag spec: "ontic.access.req.peer_bearer"
   test "an agent key gets 403 on every read route, and the operator key reads the snapshot", %{
     conn: conn

@@ -624,6 +624,7 @@ defmodule OnticWeb.InstancesComponents do
     end
   end
 
+  def status_word(%{database_gone: %DateTime{}}), do: "Database down"
   def status_word(%{status: :online}), do: "Online"
   def status_word(%{status: :auth_error}), do: "Auth error"
   def status_word(%{status: :degraded}), do: "Degraded"
@@ -851,6 +852,10 @@ defmodule OnticWeb.InstancesComponents do
   @spec problem_line(map()) :: String.t()
   def problem_line(%{status: :auth_error} = peer),
     do: "#{peer[:error]} Check the tunnel key on both machines, then retry."
+
+  def problem_line(%{database_gone: %DateTime{}} = peer),
+    do:
+      "#{Reach.why(peer)} Ontic runs there and cannot save. This goes away by itself once it is back."
 
   def problem_line(%{status: :degraded} = peer),
     do: "#{peer[:error]} Ontic reads it again on the next change."

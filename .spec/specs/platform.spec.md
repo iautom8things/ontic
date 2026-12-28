@@ -87,6 +87,7 @@ surface:
   - lib/ontic/repo/pool.ex
   - lib/ontic/repo/sqlite_json.ex
   - lib/ontic/repo/snapshot.ex
+  - lib/ontic/repo/watch.ex
   - lib/ontic/search/index.ex
   - lib/ontic/release.ex
   - lib/mix/tasks/ontic.sqlite.baseline.ex
@@ -965,6 +966,25 @@ decisions:
     a two-domain peer's personal rows out of memory until the owner switches
     (ontic.domains.req.peer_domains). Ontic.Fleet.Peer.stream/1 gives
     the request a live thread's stream goes out on, the stream channel.
+  priority: must
+  stability: evolving
+- id: ontic.platform.database_gone
+  statement: >-
+    Ontic.Repo.Watch shall know when this machine's own Postgres does not
+    answer, without asking it while all is well: the pool tells it of each
+    connection that opens or closes. With none open for 10 s and one query
+    that fails, Watch.gone_since/0 gives the time and {:database, :gone}
+    goes out; the first connection that opens takes both back. A shorter
+    pause, a busy pool and a stop of Ontic say nothing. While it is gone,
+    open pages say in #reconnect-banner that nothing can be saved, GET /up
+    answers 503 with the word database, the peer event stream sends
+    database with gone_since, and every other peer request gets 503 with
+    x-ontic-database: gone and a sentence. The reading machine then shows
+    Database down with that sentence and the time, in the machine strip,
+    on /instances and where it says why a machine cannot act, and does not
+    call it offline. Back, the stream sends an empty database event and
+    ready, so the reader reads again at once. Nothing is written to a
+    database for it. A SQLite build runs no watch.
   priority: must
   stability: evolving
 - id: ontic.platform.restart_storm
@@ -1875,6 +1895,7 @@ decisions:
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport
     - ontic.platform.fleet_peer
+    - ontic.platform.database_gone
     - ontic.platform.restart_storm
     - ontic.platform.stop_in_seconds
     - ontic.platform.low_disk

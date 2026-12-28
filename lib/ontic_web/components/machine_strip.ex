@@ -10,7 +10,8 @@ defmodule OnticWeb.MachineStrip do
   A tap on the name keeps only that machine's rows in the list, and a second
   tap brings the rest back. A lone machine has nothing to filter, so its name is
   plain text. A tap on the gauge opens `sheets/1`'s sheet with the load averages.
-  Machines out of reach fold into one quiet line that opens /instances.
+  Machines out of reach fold into one quiet line that opens /instances. One that runs
+  without its database has a line of its own that says so.
 
   On the phone `folded/1` keeps the lines behind one, so the threads start on
   the first screen.
@@ -36,7 +37,11 @@ defmodule OnticWeb.MachineStrip do
           stuck: non_neg_integer()
         }
 
-  @type t :: %{online: [machine()], offline: [{String.t(), DateTime.t() | nil}]}
+  @type t :: %{
+          online: [machine()],
+          offline: [{String.t(), DateTime.t() | nil}],
+          database: [String.t()]
+        }
 
   @doc """
   This machine, then each peer that is online, with the counts of `rows` (this
@@ -50,6 +55,7 @@ defmodule OnticWeb.MachineStrip do
     {online, away} =
       peers |> Enum.filter(&(&1[:enabled] != false)) |> Enum.split_with(&(not Remote.down?(&1)))
 
+    {gone, away} = Enum.split_with(away, & &1[:database_gone])
     local = machine(Ontic.Instances.name(), true, load, rows)
     by_name = Enum.group_by(agents, & &1.instance)
 
@@ -57,7 +63,8 @@ defmodule OnticWeb.MachineStrip do
       online: [
         local | for(p <- online, do: machine(p.name, false, p[:host_load], by_name[p.name] || []))
       ],
-      offline: Enum.map(away, &{&1.name, &1[:heard_at]})
+      offline: Enum.map(away, &{&1.name, &1[:heard_at]}),
+      database: Enum.map(gone, & &1.name)
     }
   end
 
@@ -93,7 +100,7 @@ defmodule OnticWeb.MachineStrip do
   hyphen is written as _ and its hex: the id is safe in a selector and two names
   never share one.
   """
-  @spec dom_id(String.t(), :pick | :load | :sheet | :title, String.t()) :: String.t()
+  @spec dom_id(String.t(), :pick | :load | :sheet | :title | :database, String.t()) :: String.t()
   def dom_id(id, part, name) do
     safe = Regex.replace(~r/[^A-Za-z0-9-]/, name, &("_" <> Base.encode16(&1)))
     "#{id}-#{part}-#{safe}"
@@ -137,6 +144,19 @@ defmodule OnticWeb.MachineStrip do
         />
       </div>
       <.button
+        :for={name <- @machines.database}
+        id={dom_id(@id, :database, name)}
+        data-database
+        navigate="/instances"
+        intent={:tertiary}
+        size="xs"
+        class="w-full min-w-0 justify-start gap-2 px-2! text-caption! font-regular!"
+        title={"#{name}'s database is down"}
+      >
+        <.icon name="hero-exclamation-circle-micro" class="size-3.5 shrink-0 text-stuck-ink" />
+        <span class="min-w-0 truncate text-stuck-ink">{name}'s database is down</span>
+      </.button>
+      <.button
         :if={@machines.offline != []}
         id={"#{@id}-offline"}
         data-offline
@@ -164,14 +184,15 @@ defmodule OnticWeb.MachineStrip do
   picked machine's line stays in sight (`.o-fold-current` in app.css), so a
   filter always shows with its way out. A lone machine is one line already.
   """
-  def folded(%{machines: %{online: [_only], offline: []}} = assigns), do: strip(assigns)
+  def folded(%{machines: %{online: [_only], offline: [], database: []}} = assigns),
+    do: strip(assigns)
 
   def folded(assigns) do
-    %{online: online, offline: offline} = assigns.machines
+    %{online: online, offline: offline, database: database} = assigns.machines
 
     assigns =
       assign(assigns,
-        total: length(online) + length(offline),
+        total: length(online) + length(offline) + length(database),
         away: length(offline),
         needs:
           for {kind, word} <- signals(), kind != :running do

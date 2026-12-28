@@ -34,6 +34,14 @@ defmodule OnticWeb.RestartingTest do
     assert %{status: 503, resp_body: ""} = ask("/up", "*/*")
   end
 
+  @tag spec: "ontic.platform.database_gone"
+  test "/up says when it is the database, which a page that lost its connection shows" do
+    test = self()
+    # No connection of this test's is lent to it.
+    spawn(fn -> send(test, {:up, ask("/up", "*/*")}) end)
+    assert_receive {:up, %{status: 503, resp_body: "database"}}, 5_000
+  end
+
   @tag spec: "ontic.web.shell.req.restart_page"
   test "while Ontic stops a page waits, a form too, and a socket is refused" do
     stopping!()

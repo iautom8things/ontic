@@ -177,6 +177,7 @@ defmodule OnticWeb.Live.Shell do
         Phoenix.PubSub.subscribe(Ontic.PubSub, "profiles")
         Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, HostLoad.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Repo.Watch.topic())
 
         socket =
           if static_changed?(socket), do: push_event(socket, "static:changed", %{}), else: socket
@@ -506,6 +507,10 @@ defmodule OnticWeb.Live.Shell do
       do: {:cont, socket},
       else: {:halt, socket}
   end
+
+  # The banner says it, and reads nothing.
+  defp handle_info({:database, change}, socket),
+    do: {:halt, push_event(socket, "database", %{gone: change == :gone})}
 
   defp handle_info({:attention, :changed}, socket) do
     case coalesce_attention(socket) do

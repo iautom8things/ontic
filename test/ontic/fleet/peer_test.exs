@@ -8,7 +8,7 @@ defmodule Ontic.Fleet.PeerTest do
   @moduletag :projects
 
   alias Ontic.FleetStub
-  alias Ontic.Fleet.{Manager, Peer, Store, Transport}
+  alias Ontic.Fleet.{Manager, Peer, Reach, Store, Transport}
   alias Ontic.Projects.Instance
 
   setup do
@@ -127,6 +127,40 @@ defmodule Ontic.Fleet.PeerTest do
     assert_receive {:fleet_changed, ^name, :status}
     assert %{status: :offline, last_seen_at: heard_at} = Store.get(name)
     assert DateTime.after?(heard_at, read_at)
+  end
+
+  @tag spec: "ontic.platform.database_gone"
+  test "a machine that says its database is gone is not offline, and a read that works clears it",
+       %{name: name} do
+    FleetStub.use_stub!(backoff: [60_000])
+    FleetStub.peer!(name)
+    FleetStub.serve(&FleetStub.snapshot_json/1)
+    pid = start!(name)
+    assert_receive {:events_opened, gen}
+    assert_receive {:fleet_changed, ^name, :snapshot}
+
+    gone = ~s(event: database\ndata: {"gone_since":"2026-03-01T15:53:02Z"}\n\n)
+    send(pid, {:fleet_stream, gen, gone})
+    assert_receive {:fleet_changed, ^name, :status}
+    peer = Store.get(name)
+    assert %{status: :degraded, database_gone: ~U[2026-03-01 15:53:02Z]} = peer
+    assert Reach.why(peer) =~ "#{name}'s database has not answered since"
+    assert Reach.away(name) == Reach.why(peer)
+    assert OnticWeb.InstancesComponents.status_word(peer) == "Database down"
+
+    # A read that fails meanwhile keeps the reason.
+    FleetStub.serve(&Plug.Conn.send_resp(&1, 503, ""))
+    send(pid, {:fleet_stream, gen, "event: invalidate\ndata: {}\n\n"})
+    _ = :sys.get_state(pid)
+    refute_receive {:fleet_changed, ^name, _}, 100
+
+    assert %{database_gone: %DateTime{}, error: why} = Store.get(name)
+    assert why == "#{name}'s database does not answer."
+
+    FleetStub.serve(&FleetStub.snapshot_json/1)
+    send(pid, {:fleet_stream, gen, "event: database\ndata: {}\n\nevent: ready\ndata: {}\n\n"})
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    assert %{status: :online, database_gone: nil, error: nil} = Store.get(name)
   end
 
   @tag spec: "ontic.platform.fleet_transport"

@@ -812,6 +812,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       closed: false,
       # Why, in words, once something failed. Kept here so the page follows a new reason.
       offline_why: Reach.why(Store.get(instance)),
+      database_down?: database_down?(Store.get(instance)),
       live: nil,
       # What the program there runs by itself: the strip's rows, and whether it works.
       work: [],
@@ -1093,6 +1094,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         |> put(
           offline: true,
           offline_why: Reach.why(Store.get(remote.instance)),
+          database_down?: database_down?(Store.get(remote.instance)),
           ref: nil,
           pid: nil
         )
@@ -1260,10 +1262,19 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket =
       cond do
         offline ->
-          put(socket, offline: true, offline_why: Reach.why(peer))
+          put(socket,
+            offline: true,
+            offline_why: Reach.why(peer),
+            database_down?: database_down?(peer)
+          )
 
         remote.closed and listed?(remote) ->
           socket |> put(closed: false, loaded: false, attempt: 0) |> connect()
+
+        # Its stream reads no database and may have lasted, and then nothing else says that
+        # the thread answers again.
+        remote.database_down? and not remote.closed ->
+          socket |> cancel_retry() |> put(attempt: 0, database_down?: false) |> stop_and_connect()
 
         remote.offline and remote.pid == nil and not remote.closed ->
           socket |> cancel_retry() |> put(attempt: 0) |> connect()
@@ -3066,10 +3077,14 @@ defmodule OnticWeb.ThreadLive.Remote do
           <div class="flex flex-col gap-2 rounded-obj border border-line bg-raised px-4 py-3 desk:flex-row desk:items-center desk:gap-3">
             <div class="flex min-w-0 flex-1 items-baseline gap-3">
               <.lamp id="remote-offline-lamp" kind="quiet" variant={:text} class="shrink-0">
-                Offline
+                {if @remote.database_down?, do: "Database down", else: "Offline"}
               </.lamp>
               <p id="remote-offline-words" class="min-w-0 text-body-sm text-ink">
-                Can't reach {@remote.instance}. Running turns keep going there. {@remote.offline_why}
+                <%= if @remote.database_down? do %>
+                  {@remote.offline_why} What you send waits here until it is back.
+                <% else %>
+                  Can't reach {@remote.instance}. Running turns keep going there. {@remote.offline_why}
+                <% end %>
               </p>
             </div>
             <.button
@@ -3279,6 +3294,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     </Layouts.app>
     """
   end
+
+  defp database_down?(peer), do: match?(%{database_gone: %DateTime{}}, peer)
 
   # Why the message field takes no files. A machine that said nothing about it yet is away.
   defp no_files(%{thread: thread, instance: name} = remote) do

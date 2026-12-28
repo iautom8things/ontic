@@ -11,10 +11,10 @@ defmodule OnticWeb.Restarting do
 
   The waiting page asks `GET /up` and loads itself again once that answers 204.
   """
-  import Ecto.Query, only: [from: 1]
   import Plug.Conn
 
-  alias Ontic.{Presence, Repo}
+  alias Ontic.Presence
+  alias Ontic.Repo.Watch
 
   @doc "From now on this Ontic takes no more requests from a browser."
   @spec stopping() :: :ok
@@ -33,7 +33,13 @@ defmodule OnticWeb.Restarting do
     conn
     |> put_resp_header("cache-control", "no-store")
     |> put_resp_header("connection", "close")
-    |> send_resp(if(up?(), do: 204, else: 503), "")
+    |> then(fn conn ->
+      cond do
+        stopping?() -> send_resp(conn, 503, "")
+        Watch.answers?(1_000) -> send_resp(conn, 204, "")
+        true -> send_resp(conn, 503, "database")
+      end
+    end)
     |> halt()
   end
 
@@ -57,15 +63,6 @@ defmodule OnticWeb.Restarting do
     else
       conn |> send_resp(503, "Ontic is restarting.") |> halt()
     end
-  end
-
-  # The database is asked with a limit of its own, so the answer comes without one too.
-  defp up? do
-    not stopping?() and Repo.exists?(from(m in "schema_migrations"), timeout: 1_000, log: false)
-  rescue
-    _error -> false
-  catch
-    :exit, _reason -> false
   end
 
   @doc "Why a page broke: Ontic stops, its database does not answer, or the page itself."

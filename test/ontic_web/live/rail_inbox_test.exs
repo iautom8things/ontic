@@ -892,6 +892,14 @@ defmodule OnticWeb.RailInboxTest do
       assert LazyHTML.text(away) =~ "2 offline"
       assert LazyHTML.attribute(away, "title") == ["annex is offline, depot is offline"]
 
+      # One that runs without its database says so, and is not counted offline.
+      gone = :degraded |> then(&peer("depot", &1)) |> Map.put(:database_gone, DateTime.utc_now())
+      doc = strip([peer("annex", :offline), gone], nil)
+      assert doc |> LazyHTML.query("#m-offline") |> LazyHTML.text() =~ "annex is offline"
+
+      assert doc |> LazyHTML.query("#m-database-depot") |> LazyHTML.text() =~
+               "depot's database is down"
+
       # A pick goes when its machine does, and when nothing is left to filter.
       assert MachineStrip.keep("annex", [peer("annex", :online)]) == "annex"
       assert MachineStrip.keep(name, [peer("annex", :online)]) == name
