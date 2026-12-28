@@ -20,6 +20,9 @@ code. Open the browser URL it prints. Both endpoints bind to loopback.
 Omit --foreground to install io.ontic.server on macOS or ontic.service under
 systemd --user. Without a user manager the launcher stays in the foreground.
 Run ontic stop before changing ports. Start reuses the saved ports and mode.
+Only ontic start writes the service file. An update keeps the one you have, so run
+ontic stop and then ontic start once to get a newer one. On Linux one from before
+KillMode=mixed stops the database together with Ontic, which then takes 30 seconds to end.
 If a first migration fails, correct the release or database permissions and
 run ontic start again. The launcher keeps the pending database and reuses
 the bootstrap UUID. It records the installation after the migration and
@@ -34,7 +37,9 @@ file there, and ontic.db in ~/.local/state/ontic is a link to the one in use.
 Ontic, its nightly snapshot and bin/ontic eval always open ontic.db. On Linux it uses absolute
 XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_DATA_HOME values. The systemd unit
 lives under the config root and updates under the data root. Relative values
-fall back to the defaults under HOME. Protect ~/.config/ontic and backups as
+fall back to the defaults under HOME. If HOME is not your login home, Ontic
+refuses values that point into your login home, so that a second install never
+works on the first one's database. Protect ~/.config/ontic and backups as
 secrets. Run ontic status for liveness and ontic doctor inside a board for
 provider, gate, scanner, board and database checks.
 
