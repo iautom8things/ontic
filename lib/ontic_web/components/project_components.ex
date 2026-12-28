@@ -395,6 +395,11 @@ defmodule OnticWeb.ProjectComponents do
     default: nil,
     doc: "the conversation that leads here, `Ontic.Projects.Lead.chat/2`"
 
+  attr :there, :map,
+    default: nil,
+    doc: "the machine that leads when none leads here, `OnticWeb.ProjectLive.Leading.there/2`"
+
+  attr :led_on, :string, default: nil, doc: "the machine that leads when it is not this one"
   attr :new_thread, :map, default: nil, doc: "the open New thread popover's pairs, or nil"
   attr :crumbs, :list, required: true
   attr :upload_ref, :string, required: true
@@ -547,6 +552,9 @@ defmodule OnticWeb.ProjectComponents do
             class="mt-1.5 max-w-(--o-measure) wrap-anywhere text-body-sm text-graphite"
           >
             {about(@project)}{cond do
+              @led_on ->
+                ", led on #{@led_on}."
+
               @chat ->
                 ", led by #{@chat.name}."
 
@@ -599,8 +607,18 @@ defmodule OnticWeb.ProjectComponents do
             <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
             Chat with {@chat.name}
           </.button>
+          <.button
+            :if={@there && @there.path}
+            intent={:primary}
+            id="chat-lead-there"
+            navigate={@there.path}
+            class="max-w-full whitespace-normal! wrap-anywhere max-desk:min-w-0 max-desk:flex-1"
+          >
+            <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
+            Chat with {@there.name} on {@there.machine}
+          </.button>
           <.form
-            :if={!@lead and @project.repo_key}
+            :if={!@lead and !@there and @project.repo_key}
             for={%{}}
             id="start-pm-form"
             phx-submit="start-pm"
@@ -816,21 +834,42 @@ defmodule OnticWeb.ProjectComponents do
     doc: "whether no conversation leads here yet: the plain chat agent has none of its own"
 
   attr :places, :list, default: [], doc: "from `OnticWeb.ProjectLive.SetUp.rows/1`"
+  attr :leading, :map, default: nil, doc: "from `OnticWeb.ProjectLive.Leading.read/2`"
+  attr :there, :map, default: nil, doc: "as in `project_head/1`, which opens the chat there"
 
   def lead_place(assigns) do
     ~H"""
     <section
-      :if={@others != [] or @pick?}
+      :if={@others != [] or @pick? or @leading}
       id="lead-place"
       class="mb-4 grid gap-2 text-body-sm text-ink-2"
     >
       <div class="min-w-0 max-w-(--o-measure) text-pretty wrap-anywhere">
-        <p :if={@others != []}>
+        <p :if={@others != [] and !@there}>
           <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
         </p>
         <p :if={@pick?} id="lead-pick">
           No thread leads it here yet. Open the one that should, then More, and pick Make this the project's lead.
         </p>
+      </div>
+      <div
+        :if={@leading && (@leading.says != [] or @leading.here?)}
+        id="lead-pin"
+        class="flex flex-wrap items-center gap-x-3 gap-y-2"
+      >
+        <p class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
+          {Enum.join(@leading.says, " ")}
+        </p>
+        <.button
+          :if={@leading.here?}
+          id="take-lead"
+          size="sm"
+          phx-click="take-lead"
+          disabled={@leading.busy?}
+          class="desk:ml-auto"
+        >
+          Take lead here
+        </.button>
       </div>
       <ul :if={@others != []} class="grid gap-2">
         <li
@@ -838,7 +877,7 @@ defmodule OnticWeb.ProjectComponents do
           id={"lead-row-" <> lead.key}
           class="flex flex-wrap items-center gap-x-3 gap-y-2"
         >
-          <div class="flex min-w-0 max-w-(--o-measure) grow basis-56 items-center gap-2.5">
+          <div class="flex min-w-0 grow basis-56 items-center gap-2.5">
             <.agent_mark
               :if={lead.mark}
               mark={lead.mark}
@@ -864,18 +903,40 @@ defmodule OnticWeb.ProjectComponents do
           </div>
           <%!-- An older Ontic does not say what the project is called there. --%>
           <.button
-            :if={lead.project_slug}
+            :if={lead.project_slug && !lead.down}
             id={"lead-new-thread-" <> lead.key}
             size="sm"
             phx-click="new-thread-there"
             phx-value-instance={lead.instance}
-            disabled={lead.down or lead.instance in @starting}
+            disabled={lead.instance in @starting}
           >
             New thread on {lead.instance}
           </.button>
-          <.button id={"lead-chat-" <> lead.key} size="sm" navigate={lead.path}>
+          <.button
+            :if={@leading && !lead.down && lead.instance in @leading.can}
+            id={"make-lead-" <> lead.key}
+            size="sm"
+            phx-click="make-lead"
+            phx-value-instance={lead.instance}
+            disabled={@leading.busy?}
+          >
+            Make {lead.instance} the lead
+          </.button>
+          <.button
+            :if={!@there or @there.path != lead.path}
+            id={"lead-chat-" <> lead.key}
+            size="sm"
+            navigate={lead.path}
+          >
             Open chat on {lead.instance}
           </.button>
+          <p
+            :if={@leading && lead.instance in @leading.older}
+            id={"lead-older-" <> lead.key}
+            class="basis-full text-pretty wrap-anywhere text-graphite"
+          >
+            {lead.instance} has an older Ontic. It keeps its own lead until it is updated.
+          </p>
         </li>
       </ul>
     </section>
