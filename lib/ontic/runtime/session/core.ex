@@ -1485,6 +1485,15 @@ defmodule Ontic.Runtime.Session.Core do
     |> Enum.sort_by(& &1.started_at, DateTime)
   end
 
+  @doc "When the newest running subagent started, or nil when none runs."
+  @spec subagent_since(t()) :: DateTime.t() | nil
+  def subagent_since(s) do
+    case List.last(live_subagents(s)) do
+      nil -> nil
+      %{started_at: started_at} -> started_at
+    end
+  end
+
   @doc "The subagents that finished in this session, newest first, at most #{@finished_work}."
   @spec finished_subagents(t()) :: [map()]
   def finished_subagents(%__MODULE__{finished_work: finished}), do: finished

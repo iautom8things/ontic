@@ -23,14 +23,21 @@ defmodule Ontic.Ops.QuietTest do
     {:ok, s: Map.put(seed!(), :helper, Agents.get(Ontic.Helpers.template_slug()))}
   end
 
-  # Holds the session's id in the runtime registry until the test ends.
-  defp live!(session) do
+  # Holds the session's id in the runtime registry until the test ends, and
+  # what its program runs by itself, as `since` its newest subagent started.
+  defp live!(session, own_work \\ []) do
     test = self()
 
     start_supervised!(
       {Task,
        fn ->
          {:ok, _} = Registry.register(Ontic.Runtime.Registry, {:session, session.id}, session.id)
+
+         for since <- own_work do
+           key = Ontic.Agents.Presence.own_work_key(session.id)
+           {:ok, _} = Registry.register(Ontic.Runtime.Registry, key, since)
+         end
+
          send(test, {:live, session.id})
          receive do: (:stop -> :ok)
        end},
@@ -98,6 +105,22 @@ defmodule Ontic.Ops.QuietTest do
              agents: 4,
              acceptance_running: true
            }
+  end
+
+  @tag spec: "ontic.deploy.req.ship_waits_for_quiet"
+  test "a subagent holds quiet for half an hour, and only while its session is idle", %{s: s} do
+    ago = &DateTime.add(DateTime.utc_now(), -&1, :minute)
+
+    # One that never reported its end, one whose session waits on the owner, and a command.
+    live!(session!(s.pm, %{status: :idle}), [ago.(31)])
+    live!(session!(s.chief, %{status: :waiting}), [ago.(1)])
+    live!(session!(s.pm, %{status: :idle}), [nil])
+    assert Quiet.report().quiet
+
+    chat = live!(session!(s.pm, %{status: :idle}), [ago.(28)])
+    # The updaters stop waiting for exactly these words after a while.
+    assert %{waiting_on: ["1 session still busy"], agents: 1} = Quiet.report()
+    assert Quiet.report(except: chat.id).quiet
   end
 
   @tag spec: "ontic.deploy.req.ship_waits_for_quiet"
