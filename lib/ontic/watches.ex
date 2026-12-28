@@ -983,18 +983,11 @@ defmodule Ontic.Watches do
 
   @doc """
   Why `watch`'s target can take no more runs, or nil: the owner ended its
-  newest session, its worker was stopped, merged or lost its worktree, or
-  its thread was archived.
+  newest session, its worker is over (`Ontic.Workers.over/1`), or its thread
+  was archived.
   """
   @spec gone(Watch.t()) :: atom() | nil
-  def gone(%Watch{target_type: :worker, target_id: ref}) do
-    case Repo.get_by(Worker, ticket_ref: ref) do
-      %Worker{stopped_at: %DateTime{}} -> :worker_stopped
-      %Worker{worktree_removed_at: %DateTime{}} -> :worktree_removed
-      %Worker{stage: :merged} -> :worker_merged
-      _live -> owner_ended(from s in Session, where: s.kind == :worker and s.ticket_ref == ^ref)
-    end
-  end
+  def gone(%Watch{target_type: :worker, target_id: ref}), do: Ontic.Workers.over(ref)
 
   def gone(%Watch{target_type: :thread, target_id: id}) do
     case Repo.get(Thread, id) do
@@ -1013,8 +1006,6 @@ defmodule Ontic.Watches do
   @doc "Why a gone target takes no more runs, as a clause: \"this worker was stopped\"."
   @spec why(atom()) :: String.t()
   def why(:worker_stopped), do: "this worker was stopped"
-  def why(:worktree_removed), do: "this worker's worktree was removed"
-  def why(:worker_merged), do: "this worker's change merged"
   def why(:thread_archived), do: "this thread was archived"
 
   def why(:ended_by_owner),

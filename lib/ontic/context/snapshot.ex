@@ -928,13 +928,13 @@ defmodule Ontic.Context.Snapshot do
         on: s.id == w.session_id,
         left_join: p in Project,
         on: p.id == w.project_id,
-        where: is_nil(w.stopped_at) and (is_nil(w.stage) or w.stage != :merged),
+        where: is_nil(w.stopped_at),
         where:
           w.status in [:queued, :starting] or
             (not is_nil(s.id) and s.status != :ended) or
             (w.status == :failed and w.updated_at >= ^recent_cutoff) or
             (not is_nil(s.id) and s.status == :ended and s.end_reason in ^@stuck_reasons and
-               s.ended_at >= ^recent_cutoff),
+               s.ended_at >= ^recent_cutoff and (is_nil(w.stage) or w.stage != :merged)),
         order_by: [asc: w.inserted_at, asc: w.ticket_ref],
         limit: @list_limit,
         select: {w, s}

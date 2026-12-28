@@ -14,7 +14,9 @@ defmodule Ontic.Workers.Track do
     * PR open when a `gh pr create` call completes; the PR number and its
       repo come from the URL in its result, and `Ontic.Workers.apply_moves/3` registers a PR watch
       on them (ontic.workers.pr_watch).
-    * Merged when a `gh pr merge` call without `--auto` completes. The PR
+    * Merged when a `gh pr merge` call without `--auto` completes on the worker's
+      own PR. The move names the PR the command named, and
+      `Ontic.Workers.apply_moves/3` drops it when that is another one. The PR
       watcher also moves a worker to Merged when GitHub reads its PR
       merged (`Ontic.PrWatcher.Poller`), which no event of its own shows
       when the owner merges on GitHub.
@@ -32,6 +34,7 @@ defmodule Ontic.Workers.Track do
           {:stage, :working | :checks | :pr_open | :merged}
           | {:pr, pos_integer()}
           | {:pr_repo, String.t()}
+          | {:merged_pr, repo :: String.t() | nil, pos_integer() | nil}
           | :merged
           | :worktree_removed
           | :branch_deleted
@@ -39,6 +42,8 @@ defmodule Ontic.Workers.Track do
   @type worker :: %{ticket_ref: String.t(), worktree: String.t() | nil}
 
   @shells ~w(Bash bash shell execute exec_command)
+  # The flags of `gh pr merge` that take a value.
+  @merge_values ~w(-b --body -F --body-file -t --subject -A --author-email --match-head-commit)
   @checks ~r/\b(?:mix\s+precommit|make\s+gates|mix\s+test)\b/
   @quoted ~r/\$'(?:\\.|[^'\\])*(?:'|\z)|'[^']*(?:'|\z)|"(?:\\.|[^"\\])*(?:"|\z)|\\./s
   # Skip quoted and escaped text without altering the delimiter after a real <<.
@@ -128,8 +133,7 @@ defmodule Ontic.Workers.Track do
       Regex.match?(~r/^(?:[\w]+=\S+\s+)*gh\s+pr\s+merge\b/, segment) and
         not Regex.match?(@heredoc, segment) and
           not Regex.match?(~r/(?:^|\s)--auto\b/, segment) ->
-        [{:stage, :merged}, :merged] ++
-          pr(Regex.run(~r/^(?:[\w]+=\S+\s+)*gh\s+pr\s+merge\s+#?(\d+)\b/, segment))
+        merged_pr(segment, worker)
 
       worktree_remove?(segment, worker) ->
         [:worktree_removed]
@@ -142,8 +146,57 @@ defmodule Ontic.Workers.Track do
     end
   end
 
-  defp pr([_, n]), do: [{:pr, String.to_integer(n)}]
-  defp pr(_none), do: []
+  # The PR a merge command names: a number, a URL, or a branch, which is the worker's own
+  # or somebody else's. With none it is the PR of the branch the command ran on.
+  defp merged_pr(segment, worker) do
+    [_, args] = Regex.run(~r/\bgh\s+pr\s+merge\b(.*)$/s, segment)
+    # A quoted text with spaces is one value, whatever it says.
+    args = String.replace(args, @quoted, &if(&1 =~ ~r/\s/, do: "_", else: &1))
+    {repo, names} = args |> words() |> merge_args(nil, [])
+
+    case names do
+      [] ->
+        [{:merged_pr, repo, nil}]
+
+      [name | _] ->
+        case Regex.run(
+               ~r{^(?:https://github\.com/([\w.-]+/[\w.-]+)/pull/|#)?(\d+)(?:[/?#].*)?$},
+               name
+             ) do
+          [_, "", n] -> [{:merged_pr, repo, String.to_integer(n)}]
+          [_, url_repo, n] -> [{:merged_pr, String.downcase(url_repo), String.to_integer(n)}]
+          nil -> if name == worker.ticket_ref, do: [{:merged_pr, repo, nil}], else: []
+        end
+    end
+  end
+
+  defp merge_args([], repo, names), do: {repo, Enum.reverse(names)}
+  defp merge_args(["#" | _comment], repo, names), do: {repo, Enum.reverse(names)}
+
+  defp merge_args([flag, repo | rest], _repo, names) when flag in ~w(-R --repo),
+    do: merge_args(rest, slug(repo), names)
+
+  defp merge_args(["--repo=" <> repo | rest], _repo, names),
+    do: merge_args(rest, slug(repo), names)
+
+  defp merge_args([flag, _value | rest], repo, names) when flag in @merge_values,
+    do: merge_args(rest, repo, names)
+
+  # What a redirection sends away is no name.
+  defp merge_args([word | rest], repo, names) do
+    cond do
+      word =~ ~r/^\d*[<>]+$/ -> merge_args(Enum.drop(rest, 1), repo, names)
+      word =~ ~r/^(?:-|\d*[<>])/ -> merge_args(rest, repo, names)
+      true -> merge_args(rest, repo, [word | names])
+    end
+  end
+
+  defp slug(repo) do
+    repo
+    |> String.downcase()
+    |> String.replace_prefix("https://", "")
+    |> String.replace_prefix("github.com/", "")
+  end
 
   defp created_pr(result) when is_binary(result) do
     standalone =

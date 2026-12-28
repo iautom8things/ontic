@@ -43,6 +43,7 @@ defmodule Ontic.Fleet.RemoteNotify do
   @ref ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/
   @terminal_states ~w(idle failed ended_early ended merged stopped dequeued) ++
                      ["crashed", "failed to start"]
+  @live_states ~w(starting running idle waiting) ++ ["waiting on you"]
   # A worker in one of these can still get another round.
   @round_ends ~w(idle ended)
   @messaged "messaged"
@@ -1074,6 +1075,8 @@ defmodule Ontic.Fleet.RemoteNotify do
   defp keep_state(%{last_state: state}, state), do: :ok
   defp keep_state(watch, state), do: update_open(watch, last_state: state)
 
+  # Its change merged and its session goes on: it can still get another round.
+  defp normalize_state(state, "merged") when state in @live_states, do: state
   defp normalize_state(_state, "merged"), do: "merged"
   defp normalize_state(state, _stage) when is_binary(state), do: state
   defp normalize_state(_, _), do: "running"

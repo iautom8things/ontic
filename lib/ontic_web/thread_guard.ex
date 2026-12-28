@@ -280,7 +280,7 @@ defmodule OnticWeb.ThreadGuard do
 
     from w in Worker,
       as: :worker,
-      where: is_nil(w.stopped_at) and is_nil(w.merged_at),
+      where: is_nil(w.stopped_at),
       where: w.status in [:queued, :starting] or (w.status == :started and exists(live)),
       where: ^any_of([owned(:started_by_agent_id, agent_id), owned(:project_id, project_id)])
   end
@@ -632,7 +632,7 @@ defmodule OnticWeb.ThreadGuard do
     from w in Worker,
       as: :worker,
       where:
-        is_nil(w.stopped_at) and is_nil(w.merged_at) and
+        is_nil(w.stopped_at) and
           (w.status in [:queued, :starting] or
              (w.status == :started and exists(subquery(active))))
   end
@@ -916,7 +916,7 @@ defmodule OnticWeb.ThreadGuard do
       from w in Worker,
         as: :worker,
         where:
-          is_nil(w.stopped_at) and is_nil(w.merged_at) and
+          is_nil(w.stopped_at) and
             (w.status in [:queued, :starting] or
                (w.status == :started and exists(subquery(live_session_exists)))),
         select: struct(w, ^@worker_summary_fields)
@@ -936,6 +936,13 @@ defmodule OnticWeb.ThreadGuard do
   end
 
   defp list_thread_workers(_), do: []
+
+  # A worker whose change merged goes on while its session is live.
+  defp live_refs do
+    from s in Session,
+      where: s.kind == :worker and s.status != :ended and not is_nil(s.ticket_ref),
+      select: s.ticket_ref
+  end
 
   defp list_workers_for_lookup(_thread, holds) when is_list(holds) and holds != [] do
     sids =
@@ -971,7 +978,8 @@ defmodule OnticWeb.ThreadGuard do
        when is_binary(project_id) do
     from(w in Worker,
       where:
-        is_nil(w.stopped_at) and is_nil(w.merged_at) and
+        is_nil(w.stopped_at) and
+          (is_nil(w.merged_at) or w.ticket_ref in subquery(live_refs())) and
           (w.project_id == ^project_id or w.started_by_agent_id == ^agent_id),
       select: struct(w, ^@worker_summary_fields)
     )
@@ -982,7 +990,9 @@ defmodule OnticWeb.ThreadGuard do
   defp list_workers_for_lookup(%{project: %{id: project_id}}, _holds)
        when is_binary(project_id) do
     from(w in Worker,
-      where: is_nil(w.stopped_at) and is_nil(w.merged_at) and w.project_id == ^project_id,
+      where:
+        is_nil(w.stopped_at) and w.project_id == ^project_id and
+          (is_nil(w.merged_at) or w.ticket_ref in subquery(live_refs())),
       select: struct(w, ^@worker_summary_fields)
     )
     |> Repo.all()
@@ -991,7 +1001,9 @@ defmodule OnticWeb.ThreadGuard do
 
   defp list_workers_for_lookup(%{agent: %{id: agent_id}}, _holds) do
     from(w in Worker,
-      where: is_nil(w.stopped_at) and is_nil(w.merged_at) and w.started_by_agent_id == ^agent_id,
+      where:
+        is_nil(w.stopped_at) and w.started_by_agent_id == ^agent_id and
+          (is_nil(w.merged_at) or w.ticket_ref in subquery(live_refs())),
       select: struct(w, ^@worker_summary_fields)
     )
     |> Repo.all()
@@ -1879,7 +1891,7 @@ defmodule OnticWeb.ThreadGuard do
       from w in Worker,
         as: :worker,
         where:
-          w.project_id == ^project_id and is_nil(w.stopped_at) and is_nil(w.merged_at) and
+          w.project_id == ^project_id and is_nil(w.stopped_at) and
             (w.status in [:queued, :starting] or
                (w.status == :started and exists(subquery(live_session_exists)))),
         order_by: [asc: w.inserted_at]
@@ -1902,7 +1914,7 @@ defmodule OnticWeb.ThreadGuard do
         as: :worker,
         where:
           w.project_id == ^project_id and
-            (not is_nil(w.stopped_at) or not is_nil(w.merged_at) or
+            (not is_nil(w.stopped_at) or
                w.status not in [:queued, :starting, :started] or
                (w.status == :started and not exists(subquery(live_session_exists)))),
         order_by: [desc: w.updated_at, desc: w.inserted_at],

@@ -4248,6 +4248,34 @@ defmodule Ontic.Workers do
   defp minutes(at, now), do: max(div(DateTime.diff(now, at, :second), 60), 0)
 
   @doc """
+  Why the worker on `ref` is over, or nil while it can still run: somebody
+  stopped or dismissed it (`stopped_at`), or the owner ended its newest session.
+  Everything that refuses a watch, a wake or a message asks this
+  (ontic.workers.over_by_owner). Its pull requests, its stage and its worktree say
+  nothing here, so this never reads `stage`, `merged_at` or `worktree_removed_at`.
+  """
+  @spec over(String.t()) :: :worker_stopped | :ended_by_owner | nil
+  def over(ref) do
+    newest =
+      from s in Session,
+        where: s.kind == :worker and s.ticket_ref == ^ref,
+        order_by: [desc: s.inserted_at, desc: s.updated_at],
+        limit: 1,
+        select: s.end_reason
+
+    cond do
+      Repo.exists?(from w in Worker, where: w.ticket_ref == ^ref and not is_nil(w.stopped_at)) ->
+        :worker_stopped
+
+      Repo.one(newest) == :ended_by_owner ->
+        :ended_by_owner
+
+      true ->
+        nil
+    end
+  end
+
+  @doc """
   A worker's state: `:queued`, `:starting`, `:running`, `:waiting` (an
   open hold or an approval), `:idle`, `:merged`, `:stopped`,
   `:ended_early` (quota or an expired login), `:failed` or `:ended`.
@@ -4388,6 +4416,18 @@ defmodule Ontic.Workers do
   end
 
   defp change({:pr, n}, _worker, _acc, _at), do: %{pr_number: n}
+
+  # A merge is a milestone of the worker's own PR. Merging any other moves nothing.
+  defp change({:merged_pr, repo, n}, worker, acc, at) do
+    own = Map.get(acc, :pr_number, worker.pr_number)
+
+    if own != nil and n in [nil, own] and
+         (repo == nil or repo in Ontic.PrWatcher.worker_own_repos(worker)),
+       do:
+         Map.merge(change({:stage, :merged}, worker, acc, at), change(:merged, worker, acc, at)),
+       else: %{}
+  end
+
   defp change(:merged, %{merged_at: nil}, _acc, at), do: %{merged_at: at}
 
   defp change(:worktree_removed, %{worktree_removed_at: nil}, _acc, at),

@@ -1138,6 +1138,79 @@ defmodule Ontic.PrWatcherTest do
     end
   end
 
+  # A worker opens and merges its own PR and goes on: it sets a timer and watches two
+  # other PRs. Its own cleanup changes nothing about that, and a stop ends all of it.
+  @tag spec: "ontic.workers.over_by_owner"
+  @tag spec: "ontic.workers.scenario.goes_on_after_merge"
+  test "a worker whose own PR merged and whose worktree is gone still gets its timer and PR wakes" do
+    Ontic.ToolsHelpers.put_env(Watches, ready: true)
+    session = worker!("bw-train")
+    own = opened!("bw-train")
+    now = DateTime.utc_now()
+    ctx = Ontic.ToolsHelpers.ctx(session)
+    call = &Ontic.Tools.call(ctx, &1, &2)
+    texts = fn -> Enum.map(Inbox.waiting(session.id), & &1.text) end
+    timer = %{"label" => "Look at the deploy", "delay_seconds" => 60}
+
+    github!(pr("SUCCESS", state: "MERGED"))
+    assert PrWatchPoll.run(@account, now) == %{checked: 1, woke: 0}
+    assert Repo.reload!(own).status == :merged
+    assert %{stage: :merged, merged_at: %DateTime{}} = Workers.get("bw-train")
+
+    for {cleanup, number, timers} <- [{[], 900, 1}, {[:worktree_removed], 901, 2}] do
+      :ok = Workers.apply_moves("bw-train", cleanup, now)
+      assert {:ok, %{watch: %{id: id}}} = call.("watches.create", timer)
+      assert {:ok, _} = call.("pr.watch", %{"number" => number})
+
+      github!(pr("FAILURE", sha: "head-#{number}"))
+      assert %{woke: woke} = PrWatchPoll.run(@account, now)
+      assert woke > 0
+      assert Enum.any?(texts.(), &(&1 =~ "#{@slug}##{number}" and &1 =~ "Checks failed"))
+
+      watch = Repo.get!(Watches.Watch, id)
+      assert Ontic.Jobs.WatchTick.run(id, watch.next_run_at) == :delivered
+      assert Enum.count(texts.(), &(&1 =~ "Look at the deploy")) == timers
+    end
+
+    assert %{worktree_removed_at: %DateTime{}, pr_number: 2141} = Workers.get("bw-train")
+    assert Workers.over("bw-train") == nil
+    assert {:ok, %{watch: %{id: id}}} = call.("watches.create", timer)
+    heard = length(texts.())
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Stopped for the test", fn _change ->
+        worker = Workers.get("bw-train")
+        {:ok, worker |> Ecto.Changeset.change(stopped_at: now) |> Repo.update!()}
+      end)
+
+    assert Workers.over("bw-train") == :worker_stopped
+
+    assert {:error, "No watch was set: this worker was stopped" <> _} =
+             call.("watches.create", timer)
+
+    github!(pr("SUCCESS", sha: "later"))
+    assert %{woke: 0} = PrWatchPoll.run(@account, now)
+
+    watch = Repo.get!(Watches.Watch, id)
+    assert Ontic.Jobs.WatchTick.run(id, watch.next_run_at) == :ended
+    assert length(texts.()) == heard
+
+    refute Repo.exists?(
+             from w in Watch, where: w.target_ref == "bw-train" and w.status == :active
+           )
+  end
+
+  @tag spec: "ontic.workers.over_by_owner"
+  test "a watched PR that merges moves no worker that has another PR or none" do
+    for {ref, own} <- [{"bw-has-own", 2141}, {"bw-has-none", nil}] do
+      worker!(ref)
+      :ok = Workers.apply_moves(ref, [{:pr, own}], DateTime.utc_now())
+      other = %Watch{repo_slug: @slug, pr_number: 900, target_kind: :worker, target_ref: ref}
+      assert :ok = PrWatcher.merged!(other, DateTime.utc_now())
+      assert %{stage: :pr_open, merged_at: nil, pr_number: ^own} = Workers.get(ref)
+    end
+  end
+
   @tag spec: "ontic.workers.pr_watch"
   test "merged! ignores PR merges from a different repo for both workers and worktree threads" do
     seeded = Ontic.ToolsHelpers.seed!()

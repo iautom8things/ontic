@@ -2156,6 +2156,8 @@ defmodule Ontic.Runtime do
   # A folder that was put away or deleted comes back first
   # (ontic.worktrees.bound_launch). A bound thread runs there only when that
   # is a checkout of its worktree's repo, and never falls back to another cwd.
+  # A worker's conversation goes on without it (ontic.workers.over_by_owner), in an
+  # empty folder at the same path, since a harness finds a conversation by its folder.
   defp there?(path, {:thread, _id}, %{bound: %Thread{} = thread}) do
     with "/" <> _ = repo <- Ontic.Threads.repo(thread),
          {:ok, common} <- Worktrees.common_dir(repo) do
@@ -2165,9 +2167,9 @@ defmodule Ontic.Runtime do
     end
   end
 
-  defp there?(path, {:worker, ref}, _plan) do
+  defp there?(path, {:worker, ref}, plan) do
     case ref && Ontic.Workers.get(ref) do
-      %{repo: "/" <> _ = repo} -> back?(path, repo, ref)
+      %{repo: "/" <> _ = repo} -> back?(path, repo, ref) or plan.resume_id != nil
       _none -> true
     end
   end
