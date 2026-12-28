@@ -404,6 +404,29 @@ defmodule OnticWeb.AgentLiveTest do
     end
 
     @tag spec: "ontic.agents.new_agent_inline_project"
+    test "a new project whose PM the new agent is not gets its own", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/agents/new")
+
+      new_project(view, %{
+        name: "Vendor helper",
+        new_project_name: "Vendor desk",
+        new_project_domain: "work",
+        make_lead: "false"
+      })
+
+      {:ok, page, _html} =
+        view
+        |> form("#new-agent-form")
+        |> render_submit()
+        |> follow_redirect(conn, ~p"/agents/vendor-helper")
+
+      project = Projects.get_by_slug("vendor-desk", as: :owner)
+      pm = Ontic.Repo.get!(Ontic.Agents.Agent, project.lead_agent_id)
+      assert pm.name == "Vendor desk PM"
+      assert has_element?(page, "#toast-info", "Vendor desk PM is its PM.")
+    end
+
+    @tag spec: "ontic.agents.new_agent_inline_project"
     test "a personal project takes a work profile, and a taken or blank name refuses before any write",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/agents/new")

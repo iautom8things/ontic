@@ -11,7 +11,7 @@ defmodule Ontic.Tools.Projects do
   import Ecto.Query, only: [from: 2]
   import Ontic.Tools.Schema
 
-  alias Ontic.{Agents, Ledger, Projects, Repo, Repos}
+  alias Ontic.{Agents, Helpers, Ledger, Projects, Repo, Repos}
   alias Ontic.Agents.Agent
   alias Ontic.Pending.Item
   alias Ontic.Projects.Project
@@ -46,7 +46,7 @@ defmodule Ontic.Tools.Projects do
       ),
       tool(
         "projects.create",
-        "Create a project. Defaults to your session's domain when domain is omitted; #{Ontic.Identity.display_name()} hears about it in a report.",
+        "Create a project, with its PM. Defaults to your session's domain when domain is omitted; #{Ontic.Identity.display_name()} hears about it in a report.",
         fields_text(),
         ["name"]
       ),
@@ -109,7 +109,8 @@ defmodule Ontic.Tools.Projects do
            %{
              project: Render.project(project),
              message:
-               "Created #{project.name} (#{project.domain}). #{Ontic.Identity.display_name()} hears about it in a report."
+               "Created #{project.name} (#{project.domain}). #{pm(project, ctx)} " <>
+                 "#{Ontic.Identity.display_name()} hears about it in a report."
            }}
 
         {:error, reason} ->
@@ -190,6 +191,12 @@ defmodule Ontic.Tools.Projects do
 
     [row[:name], row[:slug], row.repo_key, row.workdir && Path.basename(row.workdir)]
     |> Enum.any?(&(is_binary(&1) and String.contains?(String.downcase(&1), query)))
+  end
+
+  # Its PM may do no more than the agent that made the project.
+  defp pm(project, ctx) do
+    opts = if ctx.session && Helpers.permission(ctx.session) == :ask, do: [permission: :ask]
+    {:system, :projects} |> Projects.Lead.ensure(project, opts || []) |> Projects.Lead.outcome()
   end
 
   defp project(key, ctx) do

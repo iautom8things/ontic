@@ -108,6 +108,7 @@ defmodule OnticWeb.ProjectLiveTest do
   test "one click makes a linked machine the lead, and Run the PM here brings it back",
        %{conn: conn} do
     project = place_project!()
+    {:ok, _pm} = Projects.Lead.ensure(:owner, project)
     linked!("cedar", leading(project, %{"lead_pin" => nil}))
     Ontic.FleetStub.write_key!("cedar", "a-key-for-tests")
     {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
@@ -929,7 +930,7 @@ defmodule OnticWeb.ProjectLiveTest do
 
     @tag spec: "ontic.web.project.req.overview_sections"
     @tag spec: "ontic.web.shell.req.button_kinds"
-    test "with no lead its one ink button makes the PM; a plain project asks for no lead",
+    test "with no lead its one ink button makes the PM, once, on a project with a repo or without",
          %{conn: conn} do
       entry = catalog!(:personal)
       {:ok, project} = Ontic.Repos.ensure_project(:owner, entry.repo_key)
@@ -959,11 +960,68 @@ defmodule OnticWeb.ProjectLiveTest do
         Projects.create(:owner, %{name: "Plain plive", slug: "plain-plive", domain: :work})
 
       {:ok, view, _} = live(conn, ~p"/projects/#{plain.slug}")
+      {:ok, second, _} = live(conn, ~p"/projects/#{plain.slug}")
       render_async(view)
-      refute has_element?(view, "#chat-lead")
       assert has_element?(view, "#project-about", "no PM yet.")
-      refute has_element?(view, "#project-about", "Edit")
-      assert has_element?(view, "#overview-empty", "Upload a transcript to add some.")
+      assert has_element?(view, "#overview-empty", "or chat with its PM.")
+      # Opening the page makes nothing.
+      assert Projects.get(plain.id, as: :owner).lead_agent_id == nil
+
+      # The same tap twice, from two open pages, makes one PM.
+      for page <- [view, second], do: page |> form("#start-pm-form") |> render_submit()
+      assert_redirect(view, "/chat/plain-plive-pm")
+      assert_redirect(second, "/chat/plain-plive-pm")
+      agents = from(a in Agents.Agent, where: a.project_id == ^plain.id)
+      assert Repo.aggregate(agents, :count) == 1
+    end
+
+    @tag spec: "ontic.web.project.req.lead_pick"
+    test "a PM on a machine that is offline: the tap says so and makes nothing", %{conn: conn} do
+      {:ok, project} = Projects.create(:owner, %{name: "Far away", domain: :work})
+      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+      Ontic.FleetStub.use_stub!()
+      snapshot = leading(project, %{"lead_pin" => nil})
+      Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: snapshot})
+      agents = count("agents")
+
+      assert render_click(view, "start-pm", %{}) =~
+               "The PM of this project runs on cedar, which is offline. Nothing was made here."
+
+      assert count("agents") == agents
+      assert Projects.get(project.id, as: :owner).lead_agent_id == nil
+
+      # Opened after that, the page says it before a tap, and offers this machine.
+      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+      assert has_element?(view, "#project-about", "PM on cedar.")
+      refute has_element?(view, "#start-pm-form")
+      refute has_element?(view, "#lead-place", "too")
+      view |> element("#take-lead") |> render_click()
+      assert has_element?(view, "#chat-lead", "Far away PM")
+      refute has_element?(view, "#lead-pin", "Each machine keeps its own PM")
+    end
+
+    @tag spec: "ontic.web.project.req.index"
+    test "Track as project makes the project with its PM", %{conn: conn} do
+      entry = catalog!(:personal)
+      {:ok, view, _} = live(conn, "/projects?" <> URI.encode_query(%{repo: entry.repo_key}))
+      view |> element("#repo-track") |> render_click()
+      {path, flash} = assert_redirect(view)
+      project = path |> Path.basename() |> Projects.get_by_slug(as: :owner)
+      assert Agents.get(project.lead_agent_id).project_id == project.id
+      assert flash["info"] == "Created #{project.name} with #{project.name} PM as its PM."
+
+      # One that a linked machine runs the PM of gets none here, and the message says where.
+      entry = catalog!(:work)
+      Ontic.FleetStub.use_stub!()
+      there = %{"no_repo" => false, "repo" => entry.repo_key, "lead_pin" => nil}
+      snapshot = leading(%{slug: "elsewhere", name: "Elsewhere"}, there)
+      Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: snapshot})
+      {:ok, view, _} = live(conn, "/projects?" <> URI.encode_query(%{repo: entry.repo_key}))
+      view |> element("#repo-track") |> render_click()
+      {path, flash} = assert_redirect(view)
+      project = path |> Path.basename() |> Projects.get_by_slug(as: :owner)
+      assert project.lead_agent_id == nil
+      assert flash["info"] == "Created #{project.name}. Its PM runs on cedar."
     end
 
     @tag spec: "ontic.web.project.req.add_local_board"
@@ -1179,6 +1237,107 @@ defmodule OnticWeb.ProjectLiveTest do
       })
 
       assert Projects.get(triage.id, as: :owner).lead_agent_id == Agents.get("triage-pm").id
+    end
+
+    @tag spec: "ontic.web.project.req.inline_pm"
+    test "a new project starts on a new PM, has no empty pick, and starts no turn", %{conn: conn} do
+      {:ok, view, _} = live(conn, ~p"/projects/new")
+      assert has_element?(view, "#project-lead-menu [data-value=__new_pm__]")
+      refute has_element?(view, "#project-lead-menu", "No PM")
+      refute has_element?(view, "#project-pm-machine")
+      sessions = count("sessions")
+
+      # The pick is left as the page opened, and a page that sends none gets one too.
+      for {name, params} <- [{"Left alone", %{}}, {"Sent blank", %{"lead_agent_id" => ""}}] do
+        {:ok, view, _} = live(conn, ~p"/projects/new")
+        params = Map.merge(params, %{"name" => name, "domain" => "work"})
+        render_submit(view, "save", %{"project" => params})
+        project = Projects.get_by_slug(Projects.Project.slugify(name), as: :owner)
+        assert Agents.get(project.lead_agent_id).name == name <> " PM"
+      end
+
+      assert count("sessions") == sessions
+    end
+
+    @tag spec: "ontic.web.project.req.inline_pm"
+    test "with no login for a PM the project is made, and its page says why", %{conn: conn} do
+      config = Ontic.Env.get(Ontic.Instances.Config, [])
+      Ontic.TestEnv.put(Ontic.Instances.Config, Keyword.put(config, :enabled_harnesses, []))
+      assert {:error, {:no_allowed_profile, :work}} = Domains.default_runtime(:work)
+      no_agent = OnticWeb.Live.Shell.thread_error(:no_agent)
+      {:ok, view, _} = live(conn, ~p"/projects/new")
+
+      {:ok, page, _} =
+        view
+        |> form("#project-form", project: %{name: "No login", domain: "work"})
+        |> render_submit()
+        |> follow_redirect(conn, "/projects/no-login")
+
+      assert has_element?(page, "#toast-error", "Created No login, but not its PM. #{no_agent}")
+      project = Projects.get_by_slug("no-login", as: :owner)
+      assert project.lead_agent_id == nil
+      assert has_element?(page, "#start-pm-form #chat-lead", "Chat with No login PM")
+      assert render_click(page, "start-pm", %{}) =~ no_agent
+      assert Projects.get(project.id, as: :owner).lead_agent_id == nil
+    end
+
+    @tag spec: "ontic.web.project.req.pm_machine"
+    test "Edit project moves the PM to a linked machine and back, and only when asked",
+         %{conn: conn} do
+      project = place_project!()
+      {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}/edit")
+      refute has_element?(view, "#project-pm-machine")
+
+      linked!("cedar", leading(project, %{"lead_pin" => nil}))
+      Ontic.FleetStub.write_key!("cedar", "a-key-for-tests")
+      here = Ontic.Instances.name()
+      lead = Projects.get(project.id, as: :owner).lead_agent_id
+      edit = ~p"/projects/#{project.slug}/edit"
+
+      {:ok, view, _} = live(conn, edit)
+      assert has_element?(view, "#project-pm-machine-menu [data-value='#{here}']")
+      assert has_element?(view, "#project-pm-machine-menu [data-value=cedar]")
+      assert has_element?(view, "#project-submit[disabled]")
+
+      form = %{"project" => %{"name" => project.name}, "pm_machine" => "cedar"}
+      render_change(view, "validate", form)
+      assert has_element?(view, "#project-pm-move", "The PM on cedar takes over.")
+      assert has_element?(view, "#project-submit:not([disabled])")
+
+      # A second tap while cedar answers asks nothing more.
+      render_submit(view, "save", form)
+      assert_receive {:asked, peer, "POST", %{"take" => true}}
+      assert has_element?(view, "#project-submit[disabled]", "Moving the PM to cedar")
+      render_submit(view, "save", form)
+      refute_receive {:asked, _, _, %{"take" => true}}, 50
+      send(peer, {:answer, %{pin: pin(1, "cedar")}})
+      {_path, flash} = assert_redirect(view, 5_000)
+      assert flash["info"] == "Saved. The PM runs on cedar now."
+
+      project = Projects.get(project.id, as: :owner)
+      assert project.lead_agent_id == lead
+      assert %{machine: "cedar"} = Projects.LeadPin.read(project)
+
+      {:ok, view, _} = live(conn, edit)
+      render_submit(view, "save", %{form | "pm_machine" => here})
+      {_path, flash} = assert_redirect(view)
+      assert flash["info"] == "Saved. The PM runs on #{here} now."
+      project = Projects.get(project.id, as: :owner)
+      assert %{here?: true} = Projects.LeadPin.read(project)
+      assert project.lead_agent_id == lead
+
+      # A move that fails says so, and a name the page does not offer moves nothing.
+      {:ok, view, _} = live(conn, edit)
+      render_submit(view, "save", form)
+      assert_receive {:asked, peer, "POST", %{"take" => true}}
+      send(peer, :time_out)
+      {_path, flash} = assert_redirect(view, 5_000)
+      assert flash["error"] =~ "Saved, but the PM did not move. cedar did not answer in time."
+
+      {:ok, view, _} = live(conn, edit)
+      render_submit(view, "save", %{form | "pm_machine" => "elsewhere"})
+      refute_receive {:asked, _, _, %{"take" => true}}, 50
     end
 
     @tag spec: "ontic.web.project.req.form_domain_refusal"

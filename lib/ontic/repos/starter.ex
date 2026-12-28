@@ -3,7 +3,7 @@ defmodule Ontic.Repos.Starter do
   import Ecto.Query, only: [from: 2]
   alias Ontic.{Bw, Ontology, Repo, Repos, Secrets}
   alias Ontic.Bw.Provision
-  alias Ontic.Projects.{BoardLinks, Project}
+  alias Ontic.Projects.{BoardLinks, Lead, Project}
 
   @doc """
   Tracks the repo of a catalog `entry` as a project, attaches its local board
@@ -38,6 +38,8 @@ defmodule Ontic.Repos.Starter do
              }
            ) do
       Bw.Store.warm()
+      # Without one the project stands too, and its page offers the chat that makes it.
+      _ = Lead.ensure(:owner, project)
       {:ok, project, suggestions(path, commit)}
     else
       {:error, _reason} = error -> error

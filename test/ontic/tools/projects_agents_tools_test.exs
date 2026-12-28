@@ -112,6 +112,8 @@ defmodule Ontic.Tools.ProjectsAgentsToolsTest do
 
     env = Projects.get_by_slug("garage-remodel", as: :owner)
     assert env.domain == :personal
+    pm = Repo.get!(Ontic.Agents.Agent, env.lead_agent_id)
+    assert {pm.project_id, pm.name} == {env.id, "Garage remodel PM"}
 
     assert {:ok, %{"project" => %{"domain" => "work"}}} =
              call_tool(ctx.chief_b, "projects.update", %{
@@ -121,6 +123,19 @@ defmodule Ontic.Tools.ProjectsAgentsToolsTest do
 
     assert Repo.get!(Projects.Project, env.id).domain == :work
     assert Repo.aggregate(from(h in Hold, where: h.kind == :field_change), :count) == 0
+  end
+
+  @tag spec: "ontic.tools.owner_fields_held"
+  test "the PM of an agent's new project may do no more than that agent" do
+    chief = Ontic.Agents.get("chief-of-staff")
+
+    for {permission, slug} <- [ask: "asks", run_free: "runs"] do
+      bearer = chief |> session!(%{mode: permission}) |> bearer!()
+      assert {:ok, _} = call_tool(bearer, "projects.create", %{"name" => slug, "slug" => slug})
+      project = Projects.get_by_slug(slug, as: :owner)
+      pm = Repo.get!(Ontic.Agents.Agent, project.lead_agent_id)
+      assert Agents.current_version(pm).permission == permission
+    end
   end
 
   describe "projects.list and repo projects" do

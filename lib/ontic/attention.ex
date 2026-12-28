@@ -2141,12 +2141,8 @@ defmodule Ontic.Attention do
   defp hand_to_pm_target(_row), do: {:error, :not_settleable}
 
   defp lead_for_repo(key, opts) do
-    with {:ok, project} <- Ontic.Repos.ensure_project(:owner, key, opts) do
-      case Projects.LeadPin.elsewhere(project) do
-        nil -> Projects.Lead.ensure(:owner, project)
-        %{machine: machine} -> {:error, {:led_elsewhere, machine}}
-      end
-    end
+    with {:ok, project} <- Ontic.Repos.ensure_project(:owner, key, opts),
+         do: Projects.Lead.ensure(:owner, project)
   end
 
   # The outbox sentence goes only to a PM that holds outbox.draft.
