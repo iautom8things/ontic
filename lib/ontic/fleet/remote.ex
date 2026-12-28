@@ -412,6 +412,8 @@ defmodule Ontic.Fleet.Remote do
       %Row{
         id: "peer-" <> key(peer.name, id),
         group: group,
+        # An older release does not say it, so its row keeps its place.
+        shelf: if(item["holds_up"] == true, do: :agents),
         kind: kind,
         source: :peer,
         title: item["title"] || "Waiting on " <> peer.name,

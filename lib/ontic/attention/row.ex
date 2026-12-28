@@ -26,11 +26,14 @@ defmodule Ontic.Attention.Row do
     * `who` - the agent it comes from (`%{name:, pick:}`), or a neutral
       tile (`%{tile: :ticket | :person | :mention | :quota | :mcpd | :command | :update}`).
     * `at` - when it started waiting; rows sort by it within a group.
+    * `shelf` - `:agents` on a row that holds up an agent, which stands before all
+      groups (ontic.attention.held_up_first), else nil. Home sets `:new` on a row that
+      came while the owner uses the list, which waits at its end.
     * `data` - what its object needs: the hold and card, the item, the
       ticket, the conversation or the ended session.
   """
   @enforce_keys [:id, :group, :kind, :source, :title]
-  defstruct [:id, :group, :kind, :source, :title, :action, :at, who: %{}, data: %{}]
+  defstruct [:id, :group, :kind, :source, :title, :action, :at, :shelf, who: %{}, data: %{}]
 
   @type t :: %__MODULE__{
           id: String.t(),
@@ -40,6 +43,7 @@ defmodule Ontic.Attention.Row do
           title: String.t(),
           action: :approve | :thumbs_up | :retry | :mark_handled | :skip | :dismiss | nil,
           at: DateTime.t() | nil,
+          shelf: :agents | :new | nil,
           who: map(),
           data: map()
         }
