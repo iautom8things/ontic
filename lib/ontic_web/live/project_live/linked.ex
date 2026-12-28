@@ -121,7 +121,8 @@ defmodule OnticWeb.ProjectLive.Linked do
       name: (project || entry || %{})["name"] || slug,
       domain: domain,
       lead: lead(agents, entry, instance),
-      threads: threads(agents),
+      # Not `threads`, where the Shell hook puts this machine's rows when one changes.
+      linked_threads: threads(agents),
       workers: workers(peer, slug, project),
       start?: domain != nil and instance in Remote.thread_machines(domain)
     )
@@ -293,7 +294,8 @@ defmodule OnticWeb.ProjectLive.Linked do
         ended: if(assigns.show_ended, do: ended, else: Enum.take(ended, @ended_shown)),
         more: length(ended) - @ended_shown,
         tabs: tabs(assigns, shown?),
-        nothing?: assigns.project == nil and assigns.threads == [] and assigns.workers == {[], []}
+        nothing?:
+          assigns.project == nil and assigns.linked_threads == [] and assigns.workers == {[], []}
       )
 
     ~H"""
@@ -346,12 +348,12 @@ defmodule OnticWeb.ProjectLive.Linked do
       <Tabs.strip :if={!@nothing?} tabs={@tabs} tab={@tab} />
       <.project_threads
         :if={@tab == "overview"}
-        rows={thread_rows([], %{}, @threads, nil)}
+        rows={thread_rows([], %{}, @linked_threads, nil)}
         archived={[]}
         show_all={@show_all_threads}
       />
       <.empty_state
-        :if={@tab == "overview" and @threads == [] and !@nothing?}
+        :if={@tab == "overview" and @linked_threads == [] and !@nothing?}
         id="remote-project-no-threads"
         icon="hero-chat-bubble-left-right"
       >

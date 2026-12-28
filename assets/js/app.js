@@ -318,6 +318,13 @@ window.addEventListener("phx:usage-domain", ({detail: {pin}}) => {
   else tabStorage.setItem(usageKey, pin)
 })
 
+// The rail's project filter is this tab's, and goes with it from page to page.
+const railProjectKey = "ontic:rail-project"
+window.addEventListener("phx:rail-project", ({detail: {project}}) => {
+  if (project) tabStorage.setItem(railProjectKey, project)
+  else tabStorage.removeItem(railProjectKey)
+})
+
 const historyKey = "ontic:history"
 const departureKey = "ontic:departure"
 const traversalKey = "ontic:traversal"
@@ -711,6 +718,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   params: () => ({
     _csrf_token: csrfToken,
     usage_domain: tabStorage.getItem(usageKey),
+    rail_project: tabStorage.getItem(railProjectKey),
     browser_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     zone: localStorage.getItem("ontic-zone"),
     clock: localStorage.getItem("ontic-clock"),

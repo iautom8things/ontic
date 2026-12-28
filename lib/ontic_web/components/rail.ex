@@ -5,6 +5,9 @@ defmodule OnticWeb.Rail do
   the thread list with the count of what waits.
   The Inbox and All switch, the domain focus and the machines
   (`OnticWeb.MachineStrip`) stay above the list.
+  The funnel on the open project's row (`project_row/1`,
+  ontic.web.shell.req.project_filter) keeps only that project's threads in the list.
+  The browser tab holds the filter, so it stays from page to page.
 
   Each thread row is #thread-row-<slug> (ontic.web.threads.req.thread_lists).
   Rows stand as trees (`OnticWeb.RailTree`, ontic.web.shell.req.rail_trees):
@@ -269,7 +272,7 @@ defmodule OnticWeb.Rail do
 
   @impl Phoenix.LiveComponent
   def update(%{focus: focus}, socket),
-    do: {:ok, socket |> assign(:focus, focus) |> seed_usage_rings()}
+    do: {:ok, socket |> assign(:focus, focus) |> drop_filters() |> seed_usage_rings()}
 
   def update(%{mode: mode}, socket), do: {:ok, assign(socket, :mode, RailModeCookie.mode(mode))}
 
@@ -280,13 +283,7 @@ defmodule OnticWeb.Rail do
 
   def update(%{spaces: true}, socket), do: {:ok, assign(socket, :spaces_at, make_ref())}
 
-  def update(%{fleet: true}, socket) do
-    socket = put_fleet(socket)
-
-    {:ok,
-     socket
-     |> update(:machine, &MachineStrip.keep(&1, socket.assigns.peers))}
-  end
+  def update(%{fleet: true}, socket), do: {:ok, socket |> put_fleet() |> drop_filters()}
 
   def update(%{projects: children}, socket) do
     places =
@@ -294,7 +291,7 @@ defmodule OnticWeb.Rail do
         if place.key == :projects, do: %{place | children: children}, else: place
       end
 
-    {:ok, assign(socket, :places, places)}
+    {:ok, socket |> assign(:places, places) |> drop_filters()}
   end
 
   # New rows read every visit stamped so far, so the threads the owner left
@@ -308,7 +305,8 @@ defmodule OnticWeb.Rail do
      |> put_thread_groups()
      |> put_counts(true)
      |> refresh_tucked()
-     |> put_anchor()}
+     |> put_anchor()
+     |> drop_filters()}
   end
 
   def update(assigns, socket) do
@@ -340,6 +338,7 @@ defmodule OnticWeb.Rail do
      |> assign_new(:tree_epoch, &tree_epoch/0)
      |> assign_new(:view, fn -> :inbox end)
      |> assign_new(:machine, fn -> nil end)
+     |> assign_new(:project, fn -> project_named(Shell.rail_project()) end)
      |> assign_new(:load, &HostLoad.current/0)
      |> then(
        &if(Map.has_key?(&1.assigns, :tuck_counts), do: &1, else: put_tuck_counts(&1, preload))
@@ -353,6 +352,8 @@ defmodule OnticWeb.Rail do
      |> assign_new(:places, fn -> places(connected?(socket), preload) end)
      |> put_counts(false, preload)
      |> put_anchor()
+     |> drop_filters()
+     |> put_project_away()
      |> then(fn s ->
        if Map.has_key?(s.assigns, :usage_seeded?),
          do: s,
@@ -470,6 +471,15 @@ defmodule OnticWeb.Rail do
 
   # `machine_empty/1`'s button names none.
   def handle_event("pick_machine", _none, socket), do: {:noreply, assign(socket, :machine, nil)}
+
+  # A second tap, or no project, brings every thread back.
+  def handle_event("filter_project", params, socket) do
+    project = project_named(params["project"])
+    project = if project != socket.assigns.project, do: project
+
+    {:noreply,
+     socket |> put_project(project) |> drop_filters() |> refresh_tucked() |> ask_away(true)}
+  end
 
   def handle_event("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
 
@@ -596,7 +606,7 @@ defmodule OnticWeb.Rail do
   def toggle_fold(socket, _fold), do: socket
 
   defp put_settled(socket) do
-    if MapSet.size(socket.assigns.folds) == 0 do
+    if not read_away?(socket) do
       assign(socket, :settled, nil)
     else
       rows = Enum.map(Presence.tucked(), &tucked_row/1)
@@ -615,21 +625,94 @@ defmodule OnticWeb.Rail do
   """
   @spec refresh_tucked(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def refresh_tucked(socket) do
-    if MapSet.size(socket.assigns.folds) == 0,
-      do: put_tuck_counts(socket),
-      else: put_settled(socket)
+    if read_away?(socket),
+      do: put_settled(socket),
+      else: socket |> assign(:settled, nil) |> put_tuck_counts()
+  end
+
+  # Whether the rows put away are read: while a line is open, and under a project filter,
+  # since only the rows say which project they are of.
+  defp read_away?(%{assigns: assigns}) do
+    MapSet.size(assigns[:folds] || MapSet.new()) > 0 or
+      (assigns[:project] != nil and assigns[:rows?] == true)
+  end
+
+  # The filter a tab kept comes before its first read of what is put away.
+  defp put_project_away(%{assigns: %{project: project, settled: nil}} = socket)
+       when project != nil,
+       do: if(connected?(socket), do: refresh_tucked(socket), else: socket)
+
+  defp put_project_away(socket), do: socket
+
+  # The filter is the tab's own, so the browser keeps it for the next page.
+  defp put_project(%{assigns: %{project: project}} = socket, project), do: socket
+
+  defp put_project(socket, project) do
+    socket
+    |> assign(:project, project)
+    |> push_event("rail-project", %{project: project && project_value(project)})
+  end
+
+  # A project goes by its domain and slug, since a linked machine can have another one of the
+  # same slug across the wall. In the page and the browser it reads "work:garden".
+  defp project_value({domain, slug}), do: "#{domain}:#{slug}"
+
+  defp project_named("work:" <> slug), do: {:work, slug}
+  defp project_named("personal:" <> slug), do: {:personal, slug}
+  defp project_named(":" <> slug), do: {nil, slug}
+  defp project_named(_none), do: nil
+
+  # Forgets a picked machine that left the strip and a project the rail lists no more, under a
+  # new focus or not, so neither filter outlives its way out nor comes back by itself.
+  defp drop_filters(%{assigns: assigns} = socket) do
+    machines = machines(assigns, sections(assigns, open_thread(assigns.nav_active)))
+    socket = assign(socket, :machine, MachineStrip.picked(assigns.machine, machines))
+
+    if assigns.project != nil and connected?(socket) and
+         not is_map_key(filterable(assigns), assigns.project),
+       do: socket |> put_project(nil) |> refresh_tucked(),
+       else: socket
+  end
+
+  defp machines(assigns, sections) do
+    MachineStrip.machines(
+      Enum.flat_map(sections, &elem(&1, 1)),
+      Enum.filter(assigns.peer_agents, &Remote.shown?(&1, assigns.focus)),
+      assigns.peers,
+      assigns.load,
+      DomainFocus.wall(assigns.focus)
+    )
+  end
+
+  # The name of each project the focus shows under Projects, by its domain and slug. One on
+  # several machines is one project, as in the tree.
+  defp filterable(%{focus: focus} = assigns) do
+    here =
+      for %{key: :projects, children: children} <- assigns.places,
+          child <- children,
+          child[:domain]
+          |> DomainFocus.project_domain(child[:space_id], focus)
+          |> DomainFocus.matches?(focus),
+          into: %{},
+          do: {{child[:domain], child.key}, child.label}
+
+    for %{slug: slug, domain: domain} <- assigns.peer_projects,
+        Remote.in_focus?(domain, focus),
+        into: here,
+        do: {{domain, slug}, here[{domain, slug}] || slug}
   end
 
   @doc """
   Reads what the linked machines have put away (ontic.web.shell.req.linked_put_away) into
   `linked_away`. While Snoozed or Older is open it asks each machine whose counts changed
   since its rows were read, off the page's process. `asked_away/2` hears that it ended.
-  `again?` asks one that did not answer the last time too.
+  `again?` asks one that did not answer the last time too. Under a project filter it reads
+  and asks for that project's alone.
   """
   @spec ask_away(Phoenix.LiveView.Socket.t(), boolean()) :: Phoenix.LiveView.Socket.t()
   def ask_away(socket, again? \\ false) do
-    away = if connected?(socket), do: Remote.put_away(), else: []
-    open? = MapSet.size(socket.assigns[:folds] || MapSet.new()) > 0
+    away = if connected?(socket), do: Remote.put_away(socket.assigns[:project]), else: []
+    open? = read_away?(socket)
 
     for(
       %{ask?: ask?, failed?: failed?} = machine <- away,
@@ -651,13 +734,16 @@ defmodule OnticWeb.Rail do
 
   defp ask_machine(socket, instance, count) do
     asked = socket.private[:asked_away] || MapSet.new()
+    project = socket.assigns[:project]
 
     if instance in asked do
       socket
     else
       socket
       |> put_private(:asked_away, MapSet.put(asked, instance))
-      |> start_async({:put_away, instance}, fn -> Remote.ask_put_away(instance, count) end)
+      |> start_async({:put_away, instance}, fn ->
+        Remote.ask_put_away(instance, count, project)
+      end)
     end
   end
 
@@ -672,6 +758,9 @@ defmodule OnticWeb.Rail do
   @spec shown_away([map()], String.t() | nil) :: [map()]
   def shown_away(linked, picked),
     do: for(machine <- linked, picked in [nil, machine.instance], do: machine)
+
+  defp of?(_row, nil), do: true
+  defp of?(row, project), do: row[:of_project] == project
 
   defp away_row(%{tuck: tuck} = item) do
     row = peer_row(item)
@@ -703,6 +792,7 @@ defmodule OnticWeb.Rail do
       count: thread.waiting,
       helpers: [],
       last_active_at: away_time(thread),
+      of_project: thread.of_project,
       tuck: thread.tuck
     }
   end
@@ -739,9 +829,9 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  defp settled_rows(nil, _threads), do: nil
+  defp settled_rows(nil, _threads, _project), do: nil
 
-  defp settled_rows(settled, threads) do
+  defp settled_rows(settled, threads, project) do
     listed =
       for {key, rows} <- threads,
           key != "settled",
@@ -752,7 +842,7 @@ defmodule OnticWeb.Rail do
     open = kept_rows(threads)
     settled = Enum.reject(settled, &(&1.slug in listed))
     slugs = MapSet.new(settled, & &1.slug)
-    settled ++ Enum.reject(open, &(&1.slug in slugs))
+    Enum.filter(settled ++ Enum.reject(open, &(&1.slug in slugs)), &of?(&1, project))
   end
 
   # The peers, their live agents and their projects, read from the fleet
@@ -919,15 +1009,7 @@ defmodule OnticWeb.Rail do
         else: []
 
     sections = sections(assigns, open)
-
-    machines =
-      MachineStrip.machines(
-        Enum.flat_map(sections, &elem(&1, 1)),
-        Enum.filter(assigns.peer_agents, &Remote.shown?(&1, assigns.focus)),
-        assigns.peers,
-        assigns.load
-      )
-
+    machines = machines(assigns, sections)
     picked = MachineStrip.picked(assigns.machine, machines)
     ring_machine = machine_of(open, assigns.peers) || if(picked != instance_name(), do: picked)
 
@@ -936,6 +1018,7 @@ defmodule OnticWeb.Rail do
         mode: assigns.mode,
         view: assigns.view,
         machine: picked,
+        project: assigns.project,
         index: index,
         members: held_peers(members_shown, assigns, open),
         peers: held_peers(peers, assigns, open),
@@ -964,6 +1047,7 @@ defmodule OnticWeb.Rail do
         wall: wall,
         blank?:
           open != nil and Enum.any?(Map.get(assigns.threads, "blank", []), &(&1.slug == open)),
+        filterable: filterable(assigns),
         shown_peer_projects: peer_projects,
         shown_places: places,
         projects: Enum.find(places, &(&1.key == :projects))
@@ -1179,6 +1263,22 @@ defmodule OnticWeb.Rail do
           target={@myself}
           class="mt-2"
         />
+        <%!-- Projects can be folded or far below, so the way out stands here too. --%>
+        <.button
+          :if={@project}
+          id="rail-project-filter"
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          pressed
+          title="Show all threads"
+          phx-click="filter_project"
+          phx-target={@myself}
+          class="mt-1 h-7 w-full min-w-0 justify-start gap-2 px-2! font-regular!"
+        >
+          <.icon name="hero-x-mark-micro" class="size-3.5 shrink-0" />
+          <span class="min-w-0 truncate">Only {@filterable[@project]}</span>
+        </.button>
       </div>
 
       <%!-- The masks fade the last 24 px at the bottom and the first
@@ -1241,16 +1341,34 @@ defmodule OnticWeb.Rail do
           </div>
 
           <.machine_empty
-            :if={@picked && list_empty?(@list)}
+            :if={@picked && @project == nil && list_empty?(@list)}
             id="rail-machine-empty"
             machine={@picked}
             target={@myself}
           />
+          <.empty_state
+            :if={@project && list_empty?(@list)}
+            id="rail-project-empty"
+            icon="hero-funnel"
+          >
+            Nothing recent in {@filterable[@project]}{@picked && " on #{@picked}"}.
+            <:action>
+              <.button
+                type="button"
+                id="rail-project-empty-all"
+                size="sm"
+                phx-click="filter_project"
+                phx-target={@myself}
+              >
+                Show all threads
+              </.button>
+            </:action>
+          </.empty_state>
 
           <.put_away
             prefix="rail"
             aside={@list.aside}
-            settled={settled_rows(@settled, @threads)}
+            settled={settled_rows(@settled, @threads, @project)}
             counts={if(@picked in [nil, instance_name()], do: @tuck_counts)}
             linked={shown_away(@linked_away, @picked)}
             folds={@folds}
@@ -1267,10 +1385,12 @@ defmodule OnticWeb.Rail do
           <section
             :if={@list.elsewhere != []}
             id="rail-elsewhere"
-            aria-label="Open on another machine"
+            aria-label={elsewhere_label(@list.elsewhere, @picked, @filterable[@project])}
             class="mt-3.5 border-t border-line"
           >
-            <h2 class={group_heading_class()}>Open on another machine</h2>
+            <h2 class={group_heading_class()}>
+              {elsewhere_label(@list.elsewhere, @picked, @filterable[@project])}
+            </h2>
             <.section_rows
               entries={@list.elsewhere}
               nav_active={@nav_active}
@@ -1284,15 +1404,17 @@ defmodule OnticWeb.Rail do
 
           <section id="rail-projects" aria-label={@projects.label}>
             <.fold_section id="rail-projects" label={@projects.label}>
-              <.nav_row
+              <.project_row
                 :for={child <- @projects.children}
-                navigate={child.path}
                 id={"nav-projects-" <> child.key}
+                path={child.path}
+                project={{child[:domain], child.key}}
+                label={child.label}
                 current={@nav_active == {:projects, child.key}}
-                class="gap-3"
+                filter={@project}
+                filterable={@filterable}
+                target={@myself}
               >
-                <.project_slot />
-                <span class="min-w-0 flex-1 truncate">{child.label}</span>
                 <%!-- Under a focus the chip says what the strip already says,
                    so only an open project from across the wall keeps it. --%>
                 <.domain_tag
@@ -1300,18 +1422,20 @@ defmodule OnticWeb.Rail do
                   domain={child.domain}
                   class={rail_tag()}
                 />
-              </.nav_row>
-              <.nav_row
+              </.project_row>
+              <.project_row
                 :for={project <- @shown_peer_projects}
-                navigate={project.path}
                 id={"peer-project-" <> project.key}
+                path={project.path}
+                project={{project.domain, project.slug}}
+                label={project.slug}
                 current={@nav_active == {:projects, "peer:" <> project.key}}
-                class="gap-3"
+                filter={@project}
+                filterable={@filterable}
+                target={@myself}
               >
-                <.project_slot />
-                <span class="min-w-0 flex-1 truncate">{project.slug}</span>
                 <.instance_tag name={project.instance} variant={:pill} />
-              </.nav_row>
+              </.project_row>
               <.nav_row
                 navigate={@projects.add.path}
                 id={@projects.add.via}
@@ -1571,6 +1695,8 @@ defmodule OnticWeb.Rail do
       assign(assigns,
         snoozed: snoozed,
         put_down: settled,
+        # A linked machine that cannot say what it has of the project says so in the fold.
+        unknown?: Enum.any?(assigns.linked, & &1.unknown?),
         snoozed_count:
           there.(:snoozed) + if(read?, do: length(snoozed), else: counts.snoozed_count),
         older_count:
@@ -1579,7 +1705,11 @@ defmodule OnticWeb.Rail do
       )
 
     ~H"""
-    <div :if={@snoozed_count + @older_count > 0} id={@prefix <> "-put-away"} class="mt-3.5">
+    <div
+      :if={@snoozed_count + @older_count > 0 or @unknown?}
+      id={@prefix <> "-put-away"}
+      class="mt-3.5"
+    >
       <section :if={@snoozed_count > 0} id={@prefix <> "-snoozed"} aria-label="Snoozed">
         <.away_toggle
           prefix={@prefix}
@@ -1613,7 +1743,7 @@ defmodule OnticWeb.Rail do
           />
         </div>
       </section>
-      <section :if={@older_count > 0} id={@prefix <> "-older"} aria-label={@label}>
+      <section :if={@older_count > 0 or @unknown?} id={@prefix <> "-older"} aria-label={@label}>
         <.away_toggle
           prefix={@prefix}
           fold="older"
@@ -1646,7 +1776,7 @@ defmodule OnticWeb.Rail do
           />
           <.linked_away
             :for={machine <- @linked}
-            :if={machine.counts.settled > 0}
+            :if={machine.counts.settled > 0 or machine.unknown?}
             id={"#{@prefix}-older-#{machine.instance}"}
             machine={machine}
             tuck={:settled}
@@ -1679,7 +1809,13 @@ defmodule OnticWeb.Rail do
 
     words =
       cond do
-        missing == 0 ->
+        machine.unknown? and machine.down ->
+          "#{machine.instance} is out of reach. What it has put away shows once it is back."
+
+        machine.unknown? and not machine.failed? ->
+          "#{machine.instance} runs an older Ontic, which cannot list one project's threads."
+
+        missing == 0 and not machine.unknown? ->
           nil
 
         machine.down ->
@@ -1690,6 +1826,9 @@ defmodule OnticWeb.Rail do
 
         not machine.read? ->
           "Asking #{machine.instance}"
+
+        machine.cut? ->
+          "#{missing} more show only on #{machine.instance}."
 
         true ->
           nil
@@ -1764,10 +1903,10 @@ defmodule OnticWeb.Rail do
 
   # The local machine's name for the rows that run here, once another machine
   # is online to tell it from.
-  @doc "The name a row on this machine wears, or nil while no other machine is online."
+  @doc "The name a row on this machine wears, or nil while the strip has no other machine online."
   @spec here_tag(MachineStrip.t()) :: String.t() | nil
-  def here_tag(%{online: [here, _other | _]}), do: here.name
-  def here_tag(_machines), do: nil
+  def here_tag(%{online: online}),
+    do: if(Enum.any?(online, &(not &1.local?)), do: instance_name())
 
   @doc """
   Handles what the tree sends, on a socket that keeps `unfolded`, the keys of the
@@ -2199,6 +2338,57 @@ defmodule OnticWeb.Rail do
     """
   end
 
+  attr :id, :string, required: true
+  attr :path, :string, required: true
+  attr :project, :any, required: true, doc: "its domain and slug"
+  attr :label, :string, required: true
+  attr :current, :boolean, required: true
+  attr :filter, :any, default: nil, doc: "the project the list is filtered to"
+  attr :filterable, :map, required: true
+  attr :target, :any, required: true
+  slot :inner_block, doc: "its domain tag or its machine's"
+
+  # A pinned project's row. The open one and the one the list is filtered to hold the filter
+  # button between the name and the tag. It never comes with the pointer, so no row moves
+  # under it. A button cannot sit inside a link, so the link keeps its room and a layer with
+  # the link's own columns holds it.
+  defp project_row(assigns) do
+    on? = assigns.filter == assigns.project
+    filter? = on? or (assigns.current and is_map_key(assigns.filterable, assigns.project))
+    assigns = assign(assigns, on?: on?, filter?: filter?)
+
+    ~H"""
+    <div class="relative">
+      <.nav_row navigate={@path} id={@id} current={@current} class="gap-3">
+        <.project_slot />
+        <span class="min-w-0 flex-1 truncate">{@label}</span>
+        <span :if={@filter?} class="size-6 shrink-0" aria-hidden="true"></span>
+        {render_slot(@inner_block)}
+      </.nav_row>
+      <div
+        :if={@filter?}
+        class="pointer-events-none absolute inset-0 flex items-center gap-3 px-2.5 text-body-sm font-medium"
+      >
+        <span class="w-(--o-av-32) shrink-0"></span>
+        <span class="min-w-0 flex-1"></span>
+        <.icon_button
+          id={"filter-" <> @id}
+          icon="hero-funnel-mini"
+          label={"Show only " <> @label}
+          title={if(@on?, do: "Show all threads", else: "Show only " <> @label)}
+          size="xs"
+          pressed={@on?}
+          phx-click="filter_project"
+          phx-value-project={project_value(@project)}
+          phx-target={@target}
+          class="pointer-events-auto shrink-0"
+        />
+        <span class="invisible contents" aria-hidden="true">{render_slot(@inner_block)}</span>
+      </div>
+    </div>
+    """
+  end
+
   @doc """
   The quiet line under the day groups (ontic.web.shell.req.rail_days):
   "Show 6 more", or "Show fewer" once they are out. The rail and /threads
@@ -2320,7 +2510,10 @@ defmodule OnticWeb.Rail do
   ones, and `elsewhere` holds the open thread's row when it runs on another one,
   so no section holds or counts it.
 
-  Options: `mode`, `view`, `machine` (keeps the rows of one machine), `index`
+  Under a `project`, its domain and slug, only the rows of that project on any machine stand in the
+  list, and `elsewhere` holds the open thread's row when it is of none or another.
+
+  Options: `mode`, `view`, `machine` (keeps the rows of one machine), `project`, `index`
   (the thread groups), `members` (their rows on other machines), `peers` (other
   machines' open threads, `peer_rows/4`), `known` (`known/2`), `focus`, `open` and
   `all?`, as `OnticWeb.RailDays.split/2` takes them.
@@ -2341,10 +2534,11 @@ defmodule OnticWeb.Rail do
     key = if fixed?, do: "threads", else: "quiet"
     peers = (opts[:peers] || []) ++ (opts[:members] || [])
 
+    {rows, others} =
+      sections |> placed(peers, opts[:focus]) |> Enum.split_with(&of?(&1, opts[:project]))
+
     {rows, away} =
-      sections
-      |> placed(peers, opts[:focus])
-      |> Enum.split_with(&(opts[:machine] == nil or machine(&1) == opts[:machine]))
+      Enum.split_with(rows, &(opts[:machine] == nil or machine(&1) == opts[:machine]))
 
     needs? = &needs?(&1, now)
 
@@ -2388,7 +2582,7 @@ defmodule OnticWeb.Rail do
       days: sorted_times(days),
       more: more,
       aside: aside,
-      elsewhere: for(row <- away, RailTree.holds?(row, open), do: {:row, row})
+      elsewhere: for(row <- away ++ others, RailTree.holds?(row, open), do: {:row, row})
     }
   end
 
@@ -2473,6 +2667,13 @@ defmodule OnticWeb.Rail do
   defp peer_section(row), do: group_section(row.presence)
 
   defp machine(row), do: row[:instance] || instance_name()
+
+  # Why the open thread stands apart: the machine filter says it first.
+  defp elsewhere_label([{:row, row} | _], picked, project) do
+    if project == nil or (picked != nil and machine(row) != picked),
+      do: "Open on another machine",
+      else: "Open outside #{project}"
+  end
 
   defp tree(rows, opts, needs?) do
     rows
@@ -3313,6 +3514,7 @@ defmodule OnticWeb.Rail do
       domain: agent.domain,
       project: if(agent[:project] != label, do: agent[:project]),
       project_slug: agent[:project_slug],
+      of_project: agent[:of_project],
       pinned?: agent[:pinned] == true,
       acts?: LinkedRows.menu(agent, false)[:tuck] != nil,
       last_active_at: agent[:last_active_at],

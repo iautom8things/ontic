@@ -58,6 +58,7 @@ defmodule Ontic.Agents.Presence do
           optional(:pinned?) => boolean(),
           optional(:blank?) => boolean(),
           optional(:project) => String.t() | nil,
+          optional(:of_project) => project() | nil,
           optional(:standalone_profile) => Ontic.Domains.profile(),
           optional(:pr) => pos_integer(),
           optional(:checks) => :pending | :success | :failure,
@@ -88,6 +89,9 @@ defmodule Ontic.Agents.Presence do
           repo_project?: boolean(),
           rail_pinned?: boolean()
         }
+
+  @typedoc "A project as its domain and slug: two machines may each have one of the same slug."
+  @type project :: {:work | :personal | nil, String.t()}
 
   @type helper :: %{
           id: String.t(),
@@ -266,7 +270,9 @@ defmodule Ontic.Agents.Presence do
   thread, the agent or the worker was made, an order no turn moves.
   `project` names the project the thread belongs to (a lead's own, a
   project thread's, a worker's), nil with none, read in the same queries, and
-  `project_slug` and `repository` its slug and `Ontic.Projects.Repository.of/1` on a chat agent's or a thread's row. `lead?` marks
+  `project_slug` and `repository` its slug and `Ontic.Projects.Repository.of/1` on a chat agent's or a thread's row. `of_project` is the
+  domain and slug of the project any row belongs to, which the rail's project filter reads: a worker's,
+  and that of a chat agent, its own before one it leads, as its domain reads. `lead?` marks
   the one chat or thread that leads its project.
   `blank?` says a thread they opened has had no message yet: no title, no
   session, no pin and no worktree, so the lists leave it out
@@ -292,15 +298,14 @@ defmodule Ontic.Agents.Presence do
   @spec threads([map()]) :: [thread()]
   def threads(agents) do
     chat_agents = Enum.filter(agents, &(&1.kind == :chat))
-    chat_agent_ids = Enum.map(chat_agents, & &1.id)
 
-    {{held, hold_asks}, children, helpers, newest, {leads, open, asks, guards}} =
+    {{held, hold_asks}, children, helpers, newest, {leads, open, asks, guards, homes}} =
       Repo.read_many([
         &held_asks/0,
         &children/0,
         &helpers/0,
         &newest_chat_sessions/0,
-        fn -> leads(chat_agent_ids) end
+        fn -> leads(chat_agents) end
       ])
 
     chats = for s <- newest, is_nil(s.thread_id), into: %{}, do: {s.agent_id, s}
@@ -328,7 +333,8 @@ defmodule Ontic.Agents.Presence do
       helpers: helpers,
       delegated: delegated,
       activity: activity,
-      guards: guards
+      guards: guards,
+      homes: homes
     }
 
     now = DateTime.utc_now()
@@ -352,6 +358,7 @@ defmodule Ontic.Agents.Presence do
           children: Map.get(children, key, 0),
           created_at: (worker && worker.inserted_at) || session.inserted_at,
           project: row && row.project,
+          of_project: row && row.of_project,
           repo_project?: false,
           rail_pinned?: false
         })
@@ -421,6 +428,7 @@ defmodule Ontic.Agents.Presence do
       created_at: agent.inserted_at,
       project: project,
       project_slug: project_slug,
+      of_project: counts.homes[agent.project_id] || counts.homes[{:lead, agent.id}],
       repository: repository,
       lead?: lead?,
       repo_project?: repo?,
@@ -446,7 +454,12 @@ defmodule Ontic.Agents.Presence do
     row =
       agent
       |> thread_row(thread, in_threads[thread.id], counts)
-      |> Map.merge(%{project: project, project_slug: slug, repository: repository, lead?: lead?})
+      |> Map.merge(%{
+        project: project,
+        project_slug: slug,
+        repository: repository,
+        lead?: lead?
+      })
 
     cond do
       Ontic.Threads.tucked?(thread, unseen(row.presence, thread, row.session), now) -> nil
@@ -487,6 +500,7 @@ defmodule Ontic.Agents.Presence do
       ref: nil,
       thread_id: id,
       agent: agent,
+      of_project: counts.homes[thread.project_id],
       session: session,
       tokens: tokens(session),
       harness: (session && session.harness) || thread.harness,
@@ -673,7 +687,7 @@ defmodule Ontic.Agents.Presence do
   (`Ontic.Agents.tucked?/3`), settled or snoozed until a time still ahead,
   the latest change first. Each is a row as `threads/1` builds it, with its
   `settled_at`, its `snoozed_until`, `tuck`, which of the two holds it, and `record`, the
-  thread or agent itself.
+  thread or agent itself, and `of_project`.
   The rail reads them only when the owner opens Snoozed or Older & settled, so no page
   pays for them on mount.
   """
@@ -681,7 +695,16 @@ defmodule Ontic.Agents.Presence do
   def tucked(now \\ DateTime.utc_now()) do
     {entries, held} = tucked_entries(now, Session.__schema__(:fields))
 
-    counts = %{held: held, children: %{}, helpers: %{}, delegated: %{}, activity: %{}}
+    homes = if entries == [], do: %{}, else: homes()
+
+    counts = %{
+      held: held,
+      children: %{},
+      helpers: %{},
+      delegated: %{},
+      activity: %{},
+      homes: homes
+    }
 
     for {record, agent, session} <- entries do
       row =
@@ -697,6 +720,19 @@ defmodule Ontic.Agents.Presence do
         record: record
       })
     end
+  end
+
+  # Each project's domain and slug, by its id and by the agent that leads it (the oldest one's).
+  defp homes do
+    Repo.all(
+      from p in Project,
+        order_by: p.inserted_at,
+        select: map(p, [:id, :lead_agent_id, :domain, :slug])
+    )
+    |> Enum.reduce(%{}, fn project, homes ->
+      home = {project.domain, project.slug}
+      homes |> Map.put(project.id, home) |> Map.put_new({:lead, project.lead_agent_id}, home)
+    end)
   end
 
   @doc """
@@ -895,9 +931,11 @@ defmodule Ontic.Agents.Presence do
 
   defp put_guard(thread, _count), do: thread
 
-  defp leads([]), do: {%{}, %{}, %{}, %{}}
+  defp leads([]), do: {%{}, %{}, %{}, %{}, %{}}
 
-  defp leads(ids) do
+  defp leads(agents) do
+    ids = Enum.map(agents, & &1.id)
+
     led =
       from p in Project,
         where: p.lead_agent_id in ^ids,
@@ -911,6 +949,7 @@ defmodule Ontic.Agents.Presence do
           pinned?: boolean(over(filter(count(p.id), p.rail_pinned), :lead) > 0),
           name: p.name,
           slug: p.slug,
+          domain: p.domain,
           id: p.id,
           repo_key: p.repo_key,
           workdir: p.workdir,
@@ -951,7 +990,7 @@ defmodule Ontic.Agents.Presence do
         select:
           {pl.lead_agent_id,
            {pl.repo?, pl.pinned?, pl.name, pl.slug,
-            map(pl, [:id, :repo_key, :workdir, :lead_thread_id])},
+            map(pl, [:id, :domain, :repo_key, :workdir, :lead_thread_id])},
            coalesce(aw.cnt, 0) + coalesce(apw.cnt, 0) + coalesce(asc.cnt, 0)}
 
     # Pre-aggregate thread move asks and per-thread guards in one pass each so
@@ -997,7 +1036,7 @@ defmodule Ontic.Agents.Presence do
         where: t.agent_id in ^ids and is_nil(t.archived_at),
         order_by: [asc: t.inserted_at, asc_nulls_last: t.title],
         select:
-          {t, {p.name, p.slug, map(p, [:id, :repo_key, :workdir, :lead_thread_id])},
+          {t, {p.name, p.slug, map(p, [:id, :domain, :repo_key, :workdir, :lead_thread_id])},
            coalesce(tm.cnt, 0), coalesce(tw.cnt, 0) + coalesce(tpw.cnt, 0) + coalesce(tsc.cnt, 0)}
 
     read = fn ->
@@ -1008,11 +1047,34 @@ defmodule Ontic.Agents.Presence do
         for({_agent, {_, _, _, _, project}, _} <- rows, do: project) ++
           for {_thread, {_, _, %{id: _} = project}, _, _} <- open, do: project
 
-      {rows, open, projects |> Enum.uniq_by(& &1.id) |> Repository.all()}
+      homes =
+        for(
+          {agent, {_, _, _, slug, p}, _} <- rows,
+          id <- [p.id, {:lead, agent}],
+          do: {id, p, slug}
+        ) ++
+          for {_thread, {_, slug, %{id: id} = p}, _, _} <- open, do: {id, p, slug}
+
+      homes = Map.new(homes, fn {id, project, slug} -> {id, {project.domain, slug}} end)
+
+      # Read only for an agent of a project that no agent here leads or has a thread in.
+      others =
+        for %{project_id: id} when id != nil and not is_map_key(homes, id) <- agents, do: id
+
+      others =
+        if others == [],
+          do: [],
+          else:
+            Repo.all(
+              from p in Project, where: p.id in ^others, select: {p.id, {p.domain, p.slug}}
+            )
+
+      {rows, open, projects |> Enum.uniq_by(& &1.id) |> Repository.all(),
+       Map.merge(homes, Map.new(others))}
     end
 
     case run_guarded(read) do
-      {:ok, {rows, open, repositories}} ->
+      {:ok, {rows, open, repositories, homes}} ->
         asks = for {t, _project, n, _g} <- open, n > 0, into: %{}, do: {{:thread, t.id}, n}
 
         agent_guards =
@@ -1044,13 +1106,13 @@ defmodule Ontic.Agents.Presence do
               project != nil and project.lead_thread_id == t.id}}
           end)
 
-        {lead_meta, threads, asks, Map.merge(agent_guards, thread_guards)}
+        {lead_meta, threads, asks, Map.merge(agent_guards, thread_guards), homes}
 
       {:error, _reason} ->
-        {%{}, %{}, %{}, %{}}
+        {%{}, %{}, %{}, %{}, %{}}
     end
   rescue
-    _error in [query_error(), DBConnection.ConnectionError] -> {%{}, %{}, %{}, %{}}
+    _error in [query_error(), DBConnection.ConnectionError] -> {%{}, %{}, %{}, %{}, %{}}
   end
 
   # The newest session of each canonical chat (no thread) and of each
@@ -1637,7 +1699,7 @@ defmodule Ontic.Agents.Presence do
           order_by: w.ticket_ref,
           select: {
             w,
-            p.name,
+            {p.name, p.slug, p.domain},
             watch.checks_state,
             starter.id,
             starter.kind,
@@ -1650,7 +1712,7 @@ defmodule Ontic.Agents.Presence do
         from [w, p, starter, ww, wpw] in query,
           select: {
             w,
-            p.name,
+            {p.name, p.slug, p.domain},
             nil,
             starter.id,
             starter.kind,
@@ -1664,11 +1726,17 @@ defmodule Ontic.Agents.Presence do
     fetched = Repo.all(query)
 
     rows =
-      for {worker, name, checks, _, _, _, _, _, guard_count} <- fetched,
+      for {worker, {name, slug, domain}, checks, _, _, _, _, _, guard_count} <- fetched,
           Map.has_key?(sessions_by_ref, worker.ticket_ref),
           into: %{} do
         {worker.ticket_ref,
-         %{worker: worker, project: name, checks: checks, guard_count: guard_count}}
+         %{
+           worker: worker,
+           project: name,
+           of_project: slug && {domain, slug},
+           checks: checks,
+           guard_count: guard_count
+         }}
       end
 
     delegated =

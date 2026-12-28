@@ -153,13 +153,17 @@ defmodule OnticWeb.Live.Shell do
   @alerts :ontic_alerts
   @rail_preload :ontic_rail_preload
   @actor :ontic_actor
+  @rail_project :ontic_rail_project
   @thread_waiting :ontic_thread_waiting
   @thread_entities :ontic_thread_entities
   @shell_agents :ontic_shell_agents
 
   def on_mount(:default, params, session, socket) do
-    if connected?(socket),
-      do: Ontic.Stamp.configure(Phoenix.LiveView.get_connect_params(socket) || %{})
+    if connected?(socket) do
+      sent = Phoenix.LiveView.get_connect_params(socket) || %{}
+      Ontic.Stamp.configure(sent)
+      Process.put(@rail_project, sent["rail_project"])
+    end
 
     Process.put(@rail_mode, RailModeCookie.mode(session["rail_mode"]))
     Process.put(@actor, actor_of(socket.assigns[:current_scope]))
@@ -1647,6 +1651,16 @@ defmodule OnticWeb.Live.Shell do
   def rail_mode, do: Process.get(@rail_mode, RailModeCookie.mode(nil))
 
   @doc """
+  The project this tab's rail is filtered to, as its browser kept it ("work:garden"), or nil.
+  It comes with the connect, so a page that opens by navigating draws the filtered list at
+  once. The rail drops one it does not list.
+  """
+  @spec rail_project() :: String.t() | nil
+  def rail_project do
+    with value when not is_binary(value) <- Process.get(@rail_project), do: nil
+  end
+
+  @doc """
   Moves this page to `mode` (Keep threads in place): the rail, /threads
   and every open Preferences group follow at once. The .Preferences hook
   writes the cookie, so the next page loads the same way.
@@ -1960,6 +1974,7 @@ defmodule OnticWeb.Live.Shell do
     |> put_thread(thread)
     |> put_project(thread)
     |> put_project_slug(thread)
+    |> put_of_project(thread)
     |> put_tokens(thread[:tokens])
     |> put_guard(thread)
     |> put_runs(thread[:session])
@@ -2016,6 +2031,12 @@ defmodule OnticWeb.Live.Shell do
       do: Map.put(row, :project_slug, thread.project_slug),
       else: row
   end
+
+  # The project it belongs to, which the rail's project filter reads.
+  defp put_of_project(row, %{of_project: {_domain, _slug} = project}),
+    do: Map.put(row, :of_project, project)
+
+  defp put_of_project(row, _thread), do: row
 
   # Only a row whose session reached 100,000 tokens carries its count
   # (`Ontic.Agents.Presence.threads/1`), so the rest grow by nothing.

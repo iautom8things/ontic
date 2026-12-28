@@ -901,10 +901,11 @@ defmodule OnticWeb.RailInboxTest do
                "depot's database is down"
 
       # A pick goes when its machine does, and when nothing is left to filter.
-      assert MachineStrip.keep("annex", [peer("annex", :online)]) == "annex"
-      assert MachineStrip.keep(name, [peer("annex", :online)]) == name
-      assert MachineStrip.keep("annex", [peer("annex", :offline), peer("depot", :online)]) == nil
-      assert MachineStrip.keep(name, [peer("annex", :offline)]) == nil
+      picked = &MachineStrip.picked(&1, MachineStrip.machines([], [], &2, nil))
+      assert picked.("annex", [peer("annex", :online)]) == "annex"
+      assert picked.(name, [peer("annex", :online)]) == name
+      assert picked.("annex", [peer("annex", :offline), peer("depot", :online)]) == nil
+      assert picked.(name, [peer("annex", :offline)]) == nil
     end
 
     @tag spec: "ontic.web.shell.req.machine_strip"
