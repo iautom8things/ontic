@@ -13,6 +13,8 @@ defmodule Ontic.FakeHarness do
   `:history` (the messages `history/1` returns for a pointer with an id,
   default none), `:histories` (the same per harness session id, which wins), `:turn_started` (false drops the fake's turn_started, as
   Claude, Codex and ACP stamp none on a prompted turn; default true),
+  `:answers` (false drops the fake's session_started, as before Claude's first
+  answer; default true),
   `:told` (true gives the fake the session's instructions, for `!told`),
   `:subagents` (what `subagent_history/3` answers per work id, a result or a
   function giving one; any other id is gone) and `:test_pid` (gets
@@ -76,10 +78,13 @@ defmodule Ontic.FakeHarness do
   defp event("steer_result", d),
     do: {:steer_result, %{message_id: d["id"], accepted: d["accepted"]}}
 
-  defp event("session_started", d),
-    do:
-      {:session_started,
-       %{harness_session_id: d["harness_session_id"], model: d["model"], version: d["version"]}}
+  defp event("session_started", d) do
+    if Keyword.get(config(), :answers, true),
+      do:
+        {:session_started,
+         %{harness_session_id: d["harness_session_id"], model: d["model"], version: d["version"]}},
+      else: []
+  end
 
   defp event("turn_started", d) do
     if Keyword.get(config(), :turn_started, true),

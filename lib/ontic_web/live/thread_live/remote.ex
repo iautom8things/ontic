@@ -301,7 +301,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     chain = Thread.resume_chain(session)
     before = ThreadLive.window_offset(session, page, chain)
-    history = ThreadLive.prompt_senders(page.messages, chain)
+
+    history =
+      ThreadLive.prompt_senders(page.messages, chain) ++
+        ThreadLive.unstored_prompt(session, info)
+
     ring = if live?, do: info.ring, else: []
     running = ThreadLive.running_prompt(session, info, chain)
 
