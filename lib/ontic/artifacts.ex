@@ -421,8 +421,9 @@ defmodule Ontic.Artifacts do
     end
   end
 
-  # The agents a focus shows, as OnticWeb.DomainFocus.lookup/1 places them: by the
-  # project they are in or lead now, else by a personal login. Ontic's own show always.
+  # The agents a focus names: by the project they are in or lead now, else by their
+  # login, where one with no mark is work. Ontic's own show always. This is stricter than
+  # OnticWeb.DomainFocus, which shows an agent of a work login under every focus.
   defp agents_in(:all), do: from(a in Agent, select: a.id)
 
   defp agents_in(focus) do
@@ -436,8 +437,8 @@ defmodule Ontic.Artifacts do
         left_join: d in ProfileDomain,
         on: d.harness == v.harness and d.profile == v.profile,
         where:
-          not is_nil(p.id) or a.slug in ^OnticWeb.DomainFocus.own_agents() or is_nil(d.domain) or
-            d.domain == :work or d.domain == ^domain(focus),
+          not is_nil(p.id) or a.slug in ^OnticWeb.DomainFocus.own_agents() or
+            d.domain == ^domain(focus) or (is_nil(d.domain) and ^(domain(focus) == :work)),
         select: a.id
 
     in_focus(query, focus)

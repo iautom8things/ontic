@@ -302,6 +302,38 @@ defmodule Ontic.Artifacts.LibraryTest do
     end
   end
 
+  @tag spec: "ontic.artifacts.library"
+  test "an agent of no project is named by its login's domain, and one with no mark is work" do
+    for {slug, profile} <- [
+          {"loose-work", "work"},
+          {"loose-new", "nobody-marked"},
+          {"loose-mine", "personal"}
+        ] do
+      {:ok, %{agent: agent}} =
+        Agents.create(:owner, %{
+          slug: slug,
+          name: slug,
+          kind: :chat,
+          harness: :claude,
+          model: "opus",
+          profile: profile,
+          permission: :ask
+        })
+
+      for domain <- [:work, :personal],
+          do: published!(session!(agent, %{domain: domain}), 1, "#{slug} #{domain}")
+    end
+
+    named = fn domain ->
+      focus = {:domain, domain}
+      threads = for %{thread: %{name: name}} <- Artifacts.library(focus: focus).rows, do: name
+      {Enum.map(Artifacts.library_makers(focus).agents, & &1.slug), Enum.sort(threads)}
+    end
+
+    assert named.(:personal) == {["loose-mine"], ["loose-mine"]}
+    assert named.(:work) == {["loose-new", "loose-work"], ["loose-new", "loose-work"]}
+  end
+
   describe "a name that is a link" do
     @tag spec: "ontic.artifacts.library"
     test "loses its query and fragment, stored before or now, and opens whole", %{seeded: s} do
