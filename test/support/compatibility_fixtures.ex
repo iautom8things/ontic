@@ -419,7 +419,8 @@ defmodule Ontic.CompatibilityFixtures do
       links: expected_links(),
       look: expected_look(),
       writing: expected_writing(),
-      usage: expected_usage(),
+      # This host runs these two, so Usage lists no other.
+      usage: %{expected_usage() | harnesses_in_order: [:claude, :codex]},
       holds_and_gate: expected_holds_and_gate(),
       peers: %{
         peers: [

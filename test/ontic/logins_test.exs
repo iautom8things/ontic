@@ -66,6 +66,30 @@ defmodule Ontic.LoginsTest do
   defp used(%{windows: [%{used: used}]}), do: used
   defp used(%{windows: []}), do: nil
 
+  @tag spec: ["ontic.harness.claude.req.usage_windows", "ontic.platform.enabled_harnesses"]
+  test "a program that is off or not installed is in no list, here or for a linked machine" do
+    measured!([row("work", 40, "2026-12-28T10:00:00Z")])
+    now = DateTime.utc_now()
+
+    HostCatalog.put_for_test(%{
+      installed: %{claude: true, codex: true, antigravity: true, grok: false},
+      profiles: %{claude: ["work"], codex: ["work"], grok: ["home"]},
+      accounts: %{{:codex, "work"} => %{signed_in?: true, name: "a", key: "k", at: now}}
+    })
+
+    listed = fn -> Enum.map(Logins.windows(), & &1.harness) end
+    told = fn -> nil |> Ontic.Domains.snapshot() |> Logins.to_json(fn _ -> true end) end
+    assert listed.() == [:claude, :codex, :antigravity]
+    assert Enum.any?(told.(), &(&1["harness"] == :codex))
+
+    :ok = Ontic.Instances.Harnesses.set(:owner, :codex, false)
+    assert listed.() == [:claude, :antigravity]
+    assert Enum.uniq(Enum.map(told.(), & &1["harness"])) == [:claude]
+
+    # A thread that runs on it still reads its own login.
+    assert [%{harness: :codex}] = Logins.windows(only: [:codex])
+  end
+
   @tag spec: @spec_id
   test "the same account shows the newest reading, and the same profile name proves nothing" do
     measured!([

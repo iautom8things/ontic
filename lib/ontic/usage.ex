@@ -94,26 +94,27 @@ defmodule Ontic.Usage do
   end
 
   @doc """
-  Every harness's quota windows, one entry per harness in a fixed order
+  The quota windows of every harness that is on and installed
+  (`Ontic.Instances.enabled_harnesses/0`), one entry per harness in a fixed order
   (ontic.harness.claude.req.usage_windows): `%{harness, error, profiles}`,
   where `error` says why the measurement failed for that harness and each
   profile carries its domain, when it was last fetched
   (`cache_fetched_at`), its default windows (5h, 7d) and its extra credits.
   A profile whose only row is an error carries that row's detail as
   `error`. An unnamed profile reads as default unless a profile of that name
-  is there too, and every name of Antigravity's one login as default. An inactive window has no reset time. The four
+  is there too, and every name of Antigravity's one login as default. An inactive window has no reset time. The
   harnesses run in parallel and read the cache `headroom/2` fills.
   `force: true` measures again past that cache, joining a measurement
   already running.
   `only: [harness]` reads just those harnesses, as a thread's composer
-  reads its own. With a preloaded `:shell_domains` snapshot the shell uses
+  reads its own, also when the owner turned that one off since. With a preloaded `:shell_domains` snapshot the shell uses
   the bounded cache without querying profile mappings or session ends.
   """
   @spec windows(keyword()) :: [
           %{harness: atom(), error: String.t() | nil, profiles: [profile_windows()]}
         ]
   def windows(opts \\ []) do
-    {only, opts} = Keyword.pop(opts, :only, @harnesses)
+    {only, opts} = Keyword.pop_lazy(opts, :only, &Ontic.Instances.enabled_harnesses/0)
     utc_now = Keyword.get(opts, :now, DateTime.utc_now())
     opts = Keyword.put(opts, :now, utc_now)
 
@@ -139,14 +140,18 @@ defmodule Ontic.Usage do
 
   @doc """
   The last measurement of each harness as `windows/1` shapes it, however old,
-  without running a command. A harness nobody measured yet is left out.
+  without running a command. A harness nobody measured yet is left out, and so is
+  one that is off or not installed.
   `domains` is the caller's `Ontic.Domains.snapshot/1`.
   """
   @spec known(map()) :: [map()]
   def known(domains) do
     now = DateTime.utc_now()
 
+    on = Ontic.Instances.enabled_harnesses()
+
     for harness <- @harnesses,
+        harness in on,
         [{^harness, _at, _expires, {:ok, rows}}] <- [:ets.lookup(@cache, harness)] do
       rows = named(harness, rows)
       %{harness: harness, error: nil, profiles: profiles(harness, rows, domains, now)}
