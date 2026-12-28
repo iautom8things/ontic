@@ -261,7 +261,9 @@ defmodule OnticWeb.Peer.ReadController do
         "page_places" => true,
         "pr_watches" => true,
         "flows" => true,
-        "owner_edits" => true
+        "owner_edits" => true,
+        # A shared project's threads take the owner's files (ontic.access.req.shared_project).
+        "shared_files" => true
       }
     }
   end

@@ -351,8 +351,9 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
 
       case off(peer, composer?) do
         nil ->
-          # A note from the page goes with a picture, which no shared thread takes.
-          Enum.reject(threads, &(opens?(reference, &1.path) or (&1.shared? and not composer?)))
+          # A note from the page goes with a picture, which a shared thread on an older Ontic refuses.
+          refuses? = not composer? and not Remote.takes_files?(peer, true)
+          Enum.reject(threads, &(opens?(reference, &1.path) or (&1.shared? and refuses?)))
 
         why ->
           words = Enum.map_join(threads, " ", & &1.label)
@@ -365,15 +366,10 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   defp off(peer, composer?) do
     cond do
       Remote.down?(peer) -> "Out of reach"
-      not composer? or quotes?(peer) -> nil
+      not composer? or Remote.takes_files?(peer, false) -> nil
       true -> "Runs an older Ontic"
     end
   end
-
-  # No snapshot says that a thread takes files and quotes. Each Ontic that
-  # sends the thread tree does.
-  defp quotes?(%{snapshot: %{"capabilities" => %{"thread_tree" => true}}}), do: true
-  defp quotes?(_peer), do: false
 
   defp linked(peer) do
     rows = Remote.agents([peer])

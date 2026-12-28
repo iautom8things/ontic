@@ -198,19 +198,22 @@ defmodule OnticWeb.PageSnap do
     end
   end
 
-  # A linked machine's thread, a new one and a decision have no composer here.
-  # Quote is the way to put words on it.
+  # A new thread and a decision have no composer here, nor has a linked machine's thread
+  # that takes no files. Quote is the way to put words on it.
   defp composer?(%{quote: %{}}), do: false
 
   defp composer?(snap) do
     case goes_to(snap) do
       nil -> false
       "new" -> false
-      "peer:" <> _ -> false
+      "peer:" <> address -> linked_composer?(String.split(address, "/", parts: 2))
       "decision:" <> _ -> false
       _slug -> true
     end
   end
+
+  defp linked_composer?([instance, slug]), do: Remote.thread_takes_files?(instance, slug)
+  defp linked_composer?(_no_thread), do: false
 
   # The decision in view, while it still waits.
   defp decision(id) when is_binary(id) do

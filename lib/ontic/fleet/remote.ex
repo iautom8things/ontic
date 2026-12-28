@@ -234,6 +234,28 @@ defmodule Ontic.Fleet.Remote do
   def pictures?(_peer), do: false
 
   @doc """
+  Whether a thread of the peer takes files into its message field here. No snapshot says it of
+  a thread the peer does not share, but each Ontic that sends the thread tree does.
+  """
+  @spec takes_files?(map() | nil, boolean()) :: boolean()
+  def takes_files?(%{snapshot: %{"capabilities" => %{} = caps}}, shared?),
+    do: caps[if(shared?, do: "shared_files", else: "thread_tree")] == true
+
+  def takes_files?(_peer, _shared?), do: false
+
+  # A settled lead of a shared project has no row.
+  defp all_agents(peer), do: agents([peer]) ++ shared_leads([peer])
+
+  @doc "As `takes_files?/2`, for the thread `slug` of the machine `instance`."
+  @spec thread_takes_files?(String.t(), String.t()) :: boolean()
+  def thread_takes_files?(instance, slug) do
+    case Store.get(instance) do
+      nil -> false
+      peer -> takes_files?(peer, Enum.any?(all_agents(peer), &(&1.slug == slug and &1.shared?)))
+    end
+  end
+
+  @doc """
   Whether the peer keeps the id of a start, so the same one twice runs once. Nil
   while this machine has not heard from it.
   """

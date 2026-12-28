@@ -326,8 +326,10 @@ export const PageSnap = {
   async send({files, comment, act}) {
     const {to, choice} = document.getElementById("annotator-to").dataset
     // A drawing brought back can come from another page. Only a field on this one hears the event.
-    if (act === "attach" && to && to === here()) {
-      window.dispatchEvent(new CustomEvent("ontic:attach", {detail: {thread: to, files, chip: this.chip(), text: comment}}))
+    // A linked thread's field goes by a name of its own, and comes with the thread's page.
+    const field = document.getElementById("composer")
+    if (act === "attach" && to && to === here() && field?.querySelector("#composer-image-picker")) {
+      window.dispatchEvent(new CustomEvent("ontic:attach", {detail: {thread: field.dataset.thread, files, chip: this.chip(), text: comment}}))
       return this.sent()
     }
     try {

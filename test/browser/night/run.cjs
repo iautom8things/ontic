@@ -1306,7 +1306,7 @@ const checks = [
     await page.click("#composer-send")
     await page.locator("#entries").getByText("Does this change your plan?").waitFor()
     await page.locator("#entries").getByText("The lock wait went from").last().waitFor({timeout: 20000})
-    must(await page.locator("#thread-rename, #inspector-toggle, #composer-add-image").count() === 0,
+    must(await page.locator("#thread-rename, #inspector-toggle, #permission-switch").count() === 0,
       "The page draws a control that the other machine refuses")
     await hidden("the lead's thread")
     await picture("answer")
@@ -1337,6 +1337,66 @@ const checks = [
     await page.goto(thread)
     await page.locator("#composer-input").waitFor()
     await until(async () => !/Waiting on you/.test(await page.locator("#thread-header").innerText()), "The answered thread still waits", 10000)
+
+    // The owner's annotated page goes there from another page, and shows on both machines. The
+    // agent of these checks keeps no history, so both have the thread open.
+    const lead_page = "/instances/buildbox/chat/" + lead
+    const over = await (await page.context().browser().newContext({viewport: {width: 1440, height: 900}})).newPage()
+    await signIn(over, there)
+    await over.goto(there + "/chat/" + lead)
+    await over.locator("#composer-input").waitFor()
+    const drawn = async (at, words) => {
+      await at.keyboard.press("ControlOrMeta+Shift+s")
+      const canvas = at.locator("[data-annotate-canvas]")
+      await until(() => canvas.evaluate(el => el.width > 400 && el.getContext("2d").getImageData(el.width / 2, el.height / 2, 1, 1).data[3] > 0).catch(() => false), "No picture")
+      await at.locator("#annotator textarea").fill(words)
+    }
+    const toLead = async at => {
+      await at.locator("#annotator-destination-button").click()
+      await at.getByRole("menuitemradio", {name: "Another thread"}).or(at.getByRole("option", {name: "Another thread"})).first().click()
+      const row = at.locator("[id^=annotator-target-peer-buildbox]", {hasText: "Larkspur lead"})
+      await row.waitFor()
+      must(!/quillfeather/i.test(await at.content()), "The closed project shows on Another thread")
+      await row.click()
+    }
+    const pictures = (at, n) => until(() => at.locator("#entries img").evaluateAll((all, n) =>
+      all.filter(img => img.complete && img.naturalWidth > 100).length >= n, n), "The thread shows fewer than " + n + " pictures on " + new URL(at.url()).pathname, 20000)
+    const field = async (at, words) => {
+      await at.locator("#composer-shelf img").first().waitFor()
+      await until(async () => (await at.locator("#composer-input").inputValue()).includes(words), "The comment is lost")
+    }
+    const tab = await page.context().newPage()
+    await tab.goto(new URL("/schedules", page.url()).href)
+    await tab.locator(".phx-connected").first().waitFor()
+    await drawn(tab, "Which bed gets the roses?")
+    await toLead(tab)
+    await tab.screenshot({path: path.join(proof, "shared-annotate-desk.png")})
+    await tab.setViewportSize({width: 390, height: 844})
+    await wait(400)
+    await tab.screenshot({path: path.join(proof, "shared-annotate-phone.png")})
+    await tab.setViewportSize({width: 1440, height: 900})
+    await tab.locator("#annotator-send").click()
+    await tab.getByText("Sent to buildbox.").waitFor()
+    await pictures(page, 1)
+    await pictures(over, 1)
+    await picture("annotated")
+    await over.screenshot({path: path.join(proof, "shared-annotated-there-desk.png")})
+    // Add to message takes it to the thread's field here, and it goes when they send.
+    await drawn(tab, "And the tulips?")
+    await toLead(tab)
+    await tab.locator("#annotator-attach").click()
+    await tab.waitForURL(url => url.pathname === lead_page)
+    await field(tab, "tulips")
+    await tab.close()
+    // On the thread's own page it joins the field there.
+    await drawn(page, "Later, maybe.")
+    await page.locator("#annotator-attach").click()
+    await field(page, "Later")
+    await picture("message-field")
+    await page.click("#composer-send")
+    await pictures(page, 2)
+    await pictures(over, 2)
+    await over.context().close()
 
     // Agents write to each other over the same link.
     const title = "Checkout on narrow screens"

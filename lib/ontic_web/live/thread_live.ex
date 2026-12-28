@@ -383,7 +383,9 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> Remote.find(params["find"])
      |> Remote.find_message(params["message"])
-     |> Remote.activity(params)}
+     |> Remote.activity(params)
+     |> assign(linked_snap: params["snap"])
+     |> take_linked_snap()}
   end
 
   # The plain chat agent has no chat of its own: its link opens a New thread.
@@ -698,27 +700,13 @@ defmodule OnticWeb.ThreadLive do
       %{slug: slug, session_id: session_id, path: path} = socket.assigns
       socket = push_patch(socket, to: path, replace: true)
 
-      with {:ok, %{slug: ^slug, image: image, chip: chip, comment: comment}} <-
-             OnticWeb.PageSnap.take(token),
+      with {:ok, %{slug: ^slug, image: image} = snap} <- OnticWeb.PageSnap.take(token),
            true <-
              image == nil or
                Attachments.in_scope?(image, Thread.image_scope(thread, session_id)) do
-        socket
-        |> update(:image_drafts, &Map.put(&1, slug, draft_images(socket) ++ List.wrap(image)))
-        |> add_chip(chip)
-        |> then(
-          &if(comment == "",
-            do: &1,
-            else: push_event(&1, "composer:prefill", %{thread: slug, text: comment})
-          )
-        )
+        draft_snap(socket, snap)
       else
-        _ ->
-          put_flash(
-            socket,
-            :error,
-            "That snapshot is out of date. Open the page and annotate it again."
-          )
+        _ -> stale_snap(socket)
       end
     else
       socket
@@ -726,6 +714,48 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp take_snap(socket, _token), do: socket
+
+  # A linked machine's thread has its composer once its page is drawn, and the comment goes
+  # into that.
+  defp take_linked_snap(
+         %{assigns: %{linked_snap: token, remote: %{closed: false} = remote}} = socket
+       )
+       when is_binary(token) and (remote.loaded or remote.offline) do
+    if connected?(socket) do
+      slug = draft_slug(socket)
+
+      socket =
+        socket |> assign(linked_snap: nil) |> push_patch(to: socket.assigns.path, replace: true)
+
+      case OnticWeb.PageSnap.take(token) do
+        {:ok, %{slug: ^slug} = snap} -> draft_snap(socket, snap)
+        _ -> stale_snap(socket)
+      end
+    else
+      socket
+    end
+  end
+
+  defp take_linked_snap(socket), do: socket
+
+  defp draft_snap(socket, %{slug: slug, image: image, chip: chip, comment: comment}) do
+    socket =
+      socket
+      |> update(:image_drafts, &Map.put(&1, slug, draft_images(socket) ++ List.wrap(image)))
+      |> add_chip(chip)
+
+    if comment == "",
+      do: socket,
+      else: push_event(socket, "composer:prefill", %{thread: slug, text: comment})
+  end
+
+  defp stale_snap(socket),
+    do:
+      put_flash(
+        socket,
+        :error,
+        "That snapshot is out of date. Open the page and annotate it again."
+      )
 
   ## Opening and leaving a thread
 
@@ -8094,8 +8124,10 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:flow_changed, _run_id}, socket),
     do: {:noreply, coalesce_thread_info(socket, :flows, true)}
 
-  def handle_info(message, %{assigns: %{remote: %{}}} = socket),
-    do: Remote.handle_info(message, socket)
+  def handle_info(message, %{assigns: %{remote: %{}}} = socket) do
+    {:noreply, socket} = Remote.handle_info(message, socket)
+    {:noreply, take_linked_snap(socket)}
+  end
 
   def handle_info({:inspect_artifacts, open?}, socket),
     do: {:noreply, inspect_tab(socket, if(open?, do: "artifacts"))}

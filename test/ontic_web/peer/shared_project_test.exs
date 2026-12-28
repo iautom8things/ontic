@@ -138,8 +138,8 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     assert passed |> Enum.uniq() |> Enum.sort() ==
              Enum.sort(
-               for action <- ~w(thread thread_stream thread_send thread_cancel thread_stop
-                                thread_act)a,
+               for action <- ~w(thread thread_stream thread_send thread_file thread_cancel
+                                thread_stop thread_act)a,
                    do: {OperatorController, action}
              )
   end
@@ -183,7 +183,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
   end
 
   @tag leak: 10
-  test "the calls, the tabs, the files and the settings of an opened thread stay here", c do
+  test "the calls, the tabs, the artifacts and the settings of an opened thread stay here", c do
     thread = thread!(c.opened, c.pm, "A plan")
 
     for {verb, rest} <- [
@@ -195,7 +195,6 @@ defmodule OnticWeb.Peer.SharedProjectTest do
           get: "/artifacts",
           get: "/diff",
           get: "/conversation",
-          post: "/files",
           post: "/permission",
           post: "/switch",
           post: "/lead",
@@ -214,7 +213,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     assert %{
              "name" => "A plan",
              "shared" => true,
-             "takes" => [],
+             "takes" => ["files"],
              "switch" => nil,
              "permission" => nil,
              "watch" => nil,
@@ -326,6 +325,29 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     assert Page.opened_json("later", %{}) == nil
   end
 
+  test "a file that stays here is named with where it opens, never a broken picture" do
+    alias OnticWeb.ThreadLive.Remote, as: Page
+    here = "Opens on #{Ontic.Instances.name()} only"
+    [mine, theirs] = for id <- ["a", "b"], do: %{id: id, name: id <> ".png"}
+    you = %{"id" => "you-1", "type" => "you", "text" => "Look", "attachments" => [mine, theirs]}
+
+    shown =
+      Page.entry_json(%{type: :images, id: "images-1", images: [%{}, %{}]}) ++
+        Page.entry_json(%{type: :files, id: "files-1", files: [%{}]})
+
+    told = Page.opened_json("entries", %{"entries" => [you | shown], "live" => nil}, ["a"])
+    assert [%{"attachments" => [^mine], "text" => text}, pictures, file] = told["entries"]
+    assert text == "Look\n\n#{here}: b.png"
+    assert %{"type" => "system", "text" => words} = pictures
+    assert words == here <> ": 2 pictures"
+    assert file["text"] == here <> ": a file"
+
+    # One that is not stored yet, as while Ontic updates, is only named.
+    kept = %{you | "attachments" => [theirs]} |> Map.put("kept", "Sends after the update")
+    told = Page.opened_json("entries", %{"entries" => [kept], "live" => nil}, [])
+    assert [%{"text" => "Look\n\nAttached: b.png", "attachments" => []}] = told["entries"]
+  end
+
   @tag leak: 2
   test "a side question asked here goes to no linked machine", c do
     id = start!(c.pm)
@@ -382,7 +404,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     Task.shutdown(stream, :brutal_kill)
   end
 
-  test "the owner writes to it, sends no file and starts no ended worker", c do
+  test "the owner writes to it, and an agent there sends it no file", c do
     id = start!(c.pm)
     send = &call(:post, thread_path(c.pm.slug, "/send"), &1)
     message = %{"text" => "Ship it", "message_id" => "m-1"}
@@ -393,12 +415,81 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert %{"error" => error} =
                message
                |> Map.merge(more)
-               |> Map.put("message_id", "m-2")
+               |> Map.merge(%{"message_id" => "m-2", "starter" => "Some agent"})
                |> send.()
                |> json_response(422)
 
       assert error =~ "takes no files from your machine"
     end
+  end
+
+  test "the owner's files go in and are read back, and no other file of the thread is", c do
+    id = start!(c.pm)
+
+    attach = fn slug, bytes, name ->
+      build_conn()
+      |> put_req_header("x-ontic-peer", "annex")
+      |> put_req_header("authorization", "Bearer operator-key")
+      |> put_req_header("content-type", "application/octet-stream")
+      |> dispatch(OnticWeb.AgentEndpoint, :post, thread_path(slug, "/files?name=#{name}"), bytes)
+    end
+
+    read = &call(:get, "/peer/v1/operator/files/" <> &1)
+    file = c.pm.slug |> attach.("line one", "run.log") |> json_response(200)
+    # Nothing is read that no message of the owner's holds.
+    assert read.(file["id"]).status == 403
+
+    png = Base.encode64(Ontic.Parts.SnapStub.png())
+    picture = %{"name" => "page.png", "png" => png}
+    message = %{"text" => "Look", "attachments" => [file], "picture" => picture}
+    path = thread_path(c.pm.slug, "/send")
+    stream = stream!(c.pm.slug)
+    sent_until("event: page")
+    assert call(:post, path, Map.put(message, "message_id", "m-1")).status == 200
+
+    # The files come once the message is stored, and until then their names do.
+    said = sent_until(~s("name":"page.png"))
+    refute said =~ "Opens on"
+
+    [data | _older] =
+      Regex.scan(~r/data: (.*)\n/, said, capture: :all_but_first) |> Enum.reverse()
+
+    Task.shutdown(stream, :brutal_kill)
+    await_status(id, :idle)
+
+    refs =
+      for entry <- Jason.decode!(data)["entries"], file <- entry["attachments"] || [], do: file
+
+    assert refs |> Enum.map(& &1["name"]) |> Enum.sort() == ["page.png", "run.log"]
+    assert read.(file["id"]).resp_body == "line one"
+    assert Enum.all?(refs, &(read.(&1["id"]).status == 200))
+
+    # What an agent left beside them, or a program sent in the owner's name.
+    session = Repo.get!(Ontic.Sessions.Session, id)
+    scope = Ontic.Attachments.scope(session)
+
+    {:ok, theirs} =
+      Ontic.Attachments.put(scope, Ontic.Parts.SnapStub.png() <> "x", "theirs.png", nil)
+
+    for {by, more, n} <- [{:peer, %{}, 1}, {:owner, %{"starter" => "Some agent"}, 2}] do
+      images = [Map.new(theirs, fn {key, value} -> {to_string(key), value} end)]
+
+      Repo.insert!(%Ontic.Runtime.Inbox.Row{
+        session_id: id,
+        message_id: "theirs-#{n}",
+        by: by,
+        text: "Look",
+        attachments: Map.put(more, "images", images)
+      })
+    end
+
+    assert read.(theirs.id).status == 403
+
+    # A closed project takes none and shows none, also of what it showed before.
+    assert attach.(c.clerk.slug, "x", "x.log").status == 403
+    {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
+    assert read.(file["id"]).status == 403
+    assert attach.(c.pm.slug, "x", "x.log").status == 403
   end
 
   test "a message starts a lead with no session, and no worker that ended", c do

@@ -749,12 +749,18 @@ defmodule OnticWeb.Peer.OperatorController do
         kept = json["kept"] && RemoteThread.told(json["kept"], s.thread, Scope.one(conn))
         json = %{json | "kept" => kept}
 
+        # It is said before it is stored, and an opened thread shows a file once it is. So one
+        # with files goes out again when the session took it.
+        later? = opened?(conn) and json["attachments"] != []
+
         queued =
-          if entry.queued,
+          if entry.queued or later?,
             do: Map.put(s.queued, entry.message_id, json),
             else: Map.delete(s.queued, entry.message_id)
 
-        emit_entries(conn, %{s | queued: queued}, [json])
+        emit_entries(conn, %{s | queued: queued}, [
+          if(later?, do: Map.put(json, "fresh", true), else: json)
+        ])
 
       {:thread, topic, {:sent, entry}} ->
         if s.queued[entry.message_id]["kept"], do: send(self(), {:thread, topic, {:said, entry}})
@@ -1000,7 +1006,17 @@ defmodule OnticWeb.Peer.OperatorController do
   defp opened?(conn), do: conn.assigns[:opened] == true
 
   defp told(conn, event, data),
-    do: if(opened?(conn), do: RemoteThread.opened_json(event, data), else: data)
+    do: if(opened?(conn), do: opened_json(conn, event, data), else: data)
+
+  defp opened_json(conn, event, data) do
+    files =
+      for %{"entries" => entries} <- [data],
+          %{"attachments" => files} <- entries,
+          %{id: id} <- files,
+          do: id
+
+    RemoteThread.opened_json(event, data, Scope.owners_files(files, Scope.one(conn)))
+  end
 
   # Asked again while a stream is open: the owner can close the project, or tie it to a closed one.
   defp still?(conn, thread) do
@@ -1039,7 +1055,8 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  # The owner opened the project to words, not to files or to starts of its workers.
+  # The owner opened the project to their own words and files, not to files of agents or to
+  # starts of its workers.
   defp takes(conn, thread, params) do
     here = Ontic.Instances.name()
 
@@ -1047,7 +1064,8 @@ defmodule OnticWeb.Peer.OperatorController do
       not opened?(conn) ->
         :ok
 
-      params["picture"] != nil or params["attachments"] not in [nil, []] ->
+      text(params["starter"]) != nil and
+          (params["picture"] != nil or params["attachments"] not in [nil, []]) ->
         reply(conn, 422, %{error: "#{here} takes no files from your machine. Send text only."})
 
       thread.kind == :worker and Runtime.lookup(thread.key) == nil ->
