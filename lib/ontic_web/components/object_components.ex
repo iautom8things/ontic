@@ -4972,6 +4972,9 @@ defmodule OnticWeb.ObjectComponents do
           update={@row.data.update}
           machine={@instance}
         />
+        <p :if={@row.data[:note]} id={@id <> "-reason"} class="text-meta text-graphite">
+          {@row.data.note}
+        </p>
         <.remote_note id={@id <> "-note"} note={@note} />
       </:body>
       <:actions
@@ -5017,7 +5020,7 @@ defmodule OnticWeb.ObjectComponents do
   # Settling a change keeps it and a handover row skips it; settling anything
   # else only says they read it.
   defp remote_label(:agent_changed, "settle", _label), do: "Keep the change"
-  defp remote_label(:handover, "settle", _label), do: "Skip"
+  defp remote_label(kind, "settle", _label) when kind in [:handover, :proposal], do: "Skip"
   defp remote_label(_kind, _decision, label), do: label
 
   # What a handover step without Approve still needs, and where: a linked

@@ -80,23 +80,39 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
     )
   end
 
-  @tag spec: "ontic.attention.remote_approvals"
-  test "Scribe proposals stay on the owning host even with a matching peer digest" do
-    item =
-      item!(
-        :proposal,
-        "Decision: Keep it.",
-        %{
-          "scribe_proposal" => Ecto.UUID.generate(),
-          "project" => "Example",
-          "source" => "Git commit"
-        },
-        %{offers: ["approve"]}
+  defp allow!(domains) do
+    peer = %{
+      name: "homebox",
+      ssh_target: "me@homebox",
+      ssh_key_path: "/k",
+      allowed_domains: domains
+    }
+
+    File.write!(Ontic.Instances.peers_path(), Jason.encode!([peer]))
+  end
+
+  # A Scribe note read from a commit, and its row as the other machine draws it.
+  defp scribe!(text) do
+    dir = Ontic.TestTmp.dir!("linked-scribe")
+    git = &System.cmd("git", ["-C", dir | &1])
+    {_, 0} = git.(["init", "-q"])
+
+    {_, 0} =
+      git.(
+        ~w(-c user.name=Fixture -c user.email=test@example.org -c core.hooksPath=/dev/null) ++
+          ["commit", "--no-gpg-sign", "--allow-empty", "-qm", text]
       )
 
-    id = "item-" <> item.id
-    snapshot = ReadController.build_snapshot()
+    slug = "scribe-#{System.unique_integer([:positive])}"
 
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{slug: slug, name: slug, domain: :personal, workdir: dir})
+
+    {:ok, note} = Ontic.Scribe.index(project.id, :git_commit, %{})
+    {project, note.item_id}
+  end
+
+  defp linked_row(item_id, snapshot) do
     peer = %{
       enabled: true,
       name: "other",
@@ -105,19 +121,104 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
       snapshot: snapshot
     }
 
-    row = Enum.find(Remote.rows([peer]), &(&1.data.remote_id == id))
-    assert row.action == nil
-    assert Remote.offered(row) == []
-    assert row.data.blind?
-    assert is_binary(row.data.digest)
+    Enum.find(Remote.rows([peer]), &(&1.data.remote_id == "item-" <> item_id))
+  end
 
-    for digest <- [nil, "wrong", row.data.digest] do
-      params = %{"idempotency_key" => Ecto.UUID.generate(), "decision" => "approve"}
-      params = if digest, do: Map.put(params, "digest", digest), else: params
-      assert %{"error" => _} = json_response(send_decision("proposal", id, params), 422)
+  @tag spec: "ontic.attention.remote_approvals"
+  test "a Scribe note travels with its text and is approved once, as the owner on that machine" do
+    allow!(["personal"])
+    {project, item_id} = scribe!("Decision: Keep the receipt.")
+    id = "item-" <> item_id
+    row = linked_row(item_id, ReadController.build_snapshot(DateTime.utc_now(), :all, :personal))
+    assert row.data.note == "Decision: Keep the receipt."
+    assert Remote.offered(row) == ["approve", "settle"]
+
+    # A text that is not the one they saw saves nothing.
+    for digest <- [nil, "wrong"] do
+      params = %{
+        "idempotency_key" => Ecto.UUID.generate(),
+        "decision" => "approve",
+        "digest" => digest
+      }
+
+      assert json_response(send_decision("proposal", id, params), 409)["error"] =~ "changed"
     end
 
-    assert Pending.get(item.id).status == :open
+    params = %{
+      "idempotency_key" => "note-1",
+      "decision" => "approve",
+      "digest" => row.data.digest
+    }
+
+    assert json_response(send_decision("proposal", id, params), 200) == %{"outcome" => "decided"}
+    fact = Repo.get_by!(Ontic.Ontology.Fact, subject_id: project.node_id, predicate: "note")
+    assert fact.review == :confirmed
+    assert {:owner, "peer:homebox"} in actors("Accepted a project note")
+
+    again = %{params | "idempotency_key" => "note-2"}
+    assert json_response(send_decision("proposal", id, again), 200) == %{"outcome" => "already"}
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "Skip settles a Scribe note from another machine and saves nothing" do
+    allow!(["personal"])
+    {project, item_id} = scribe!("Decision: Drop the receipt.")
+    id = "item-" <> item_id
+    assert json_response(send_decision("proposal", id, body(id, "settle")), 200)
+    assert Pending.get(item_id).status == :settled
+    refute Repo.get_by(Ontic.Ontology.Fact, subject_id: project.node_id, predicate: "note")
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "a Scribe note outside the link's domains keeps its text and takes no answer" do
+    allow!(["work"])
+    {_project, item_id} = scribe!("Decision: Keep it here.")
+    id = "item-" <> item_id
+    snapshot = ReadController.build_snapshot(DateTime.utc_now(), :all, :work)
+    row = linked_row(item_id, snapshot)
+    refute Jason.encode!(snapshot) =~ "Keep it here"
+    assert row.data.blind?
+    assert Remote.offered(row) == []
+
+    for decision <- ~w(approve settle) do
+      assert json_response(send_decision("proposal", id, body(id, decision)), 403)
+    end
+
+    assert Pending.get(item_id).status == :open
+  end
+
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "Skip puts away a proposal of any kind, and an older Ontic offers only Approve" do
+    for refs <- [%{"board" => "/srv/boards/garden"}, %{"kind_key" => "a-new-kind"}] do
+      item = item!(:proposal, "A proposal to skip", refs, %{offers: ["approve"]})
+      id = "item-" <> item.id
+      snapshot = ReadController.build_snapshot()
+      assert Remote.offered(linked_row(item.id, snapshot)) == ["approve", "settle"]
+
+      older =
+        update_in(snapshot["waiting"], fn all -> Enum.map(all, &%{&1 | "detail" => nil}) end)
+
+      assert Remote.offered(linked_row(item.id, older)) == ["approve"]
+
+      assert json_response(send_decision("proposal", id, body(id, "settle")), 200)
+      assert %Item{status: :settled, receipt: "Skipped."} = Pending.get(item.id)
+      assert {:owner, "peer:homebox"} in actors("Settled: A proposal to skip")
+    end
+  end
+
+  @tag spec: "ontic.attention.remote_approvals"
+  test "a Scribe note from a machine on an older Ontic offers nothing here" do
+    item = %{
+      "id" => "item-old",
+      "group" => "decide",
+      "kind" => "proposal",
+      "title" => "A note",
+      "detail" => %{"local_only" => true}
+    }
+
+    caps = %{"home_actions" => true}
+    row = linked_row("old", %{"waiting" => [item], "capabilities" => caps})
+    assert Remote.offered(row) == []
   end
 
   @tag spec: "ontic.attention.remote_home_actions"

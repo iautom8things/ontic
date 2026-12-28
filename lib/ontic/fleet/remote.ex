@@ -43,6 +43,8 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Updates.Updater
 
   @decide_ms to_timeout(second: 5)
+  # A Scribe note is read again at its source before it is saved.
+  @note_ms to_timeout(second: 20)
   # The conversation that led before is told first, which can start its session.
   @lead_ms to_timeout(second: 90)
   @worker_operate_ms to_timeout(second: 35)
@@ -89,7 +91,7 @@ defmodule Ontic.Fleet.Remote do
     routine_proposal: ~w(approve deny),
     report: ~w(thumbs_up),
     digest: ~w(thumbs_up),
-    proposal: ~w(approve),
+    proposal: ~w(approve settle),
     bw: ~w(mark_handled),
     slack: ~w(mark_handled),
     quota: ~w(mark_handled),
@@ -171,8 +173,8 @@ defmodule Ontic.Fleet.Remote do
   only on a change it undoes, Settle on a handover row only where its
   machine takes Skip, Approve there only with the sources it approves, Keep
   and Combine only on a conflict that came with its two sides, which takes no
-  Settle, and only Deny on a row that came without
-  the detail its decisions need. A routine without its detail offers none,
+  Settle, Settle on a proposal only where its machine takes Skip or a
+  Scribe note came with its text, and only Deny on a row that came without the detail its decisions need. A routine without its detail offers none,
   since a machine that sends none takes no answer to it.
   """
   @spec offered(Row.t()) :: [String.t()]
@@ -187,6 +189,8 @@ defmodule Ontic.Fleet.Remote do
         decision != "restore" or data.meta[:restore?] == true,
         kind != :handover or offers_step?(decision, data.meta),
         kind != :conflict or offers_side?(decision, data.meta[:conflict]),
+        kind != :proposal or decision != "settle" or is_binary(data[:note]) or
+          data.meta[:skip?] == true,
         do: decision
   end
 
@@ -296,7 +300,8 @@ defmodule Ontic.Fleet.Remote do
 
       blind? =
         (kind in @detailed and detail == %{}) or
-          (kind == :proposal and match?(%{"local_only" => true}, item["detail"]))
+          (kind == :proposal and match?(%{"local_only" => true}, item["detail"]) and
+             detail == %{})
 
       %Row{
         id: "peer-" <> key(peer.name, id),
@@ -402,12 +407,18 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
+  # A Scribe note's text, which is what Approve saves.
+  defp detail(:proposal, %{"note" => note}) when is_binary(note) and note != "",
+    do: %{note: note}
+
   defp detail(_kind, _detail), do: %{}
 
   # Where a row Home settles opens on its machine, from its detail: a
   # ticket's ref, board and link and its project, a Slack link, a chat
   # slug, a project and a path. Anything missing or malformed is left out,
   # so an older snapshot reads as an empty map.
+  defp meta(:proposal, %{"skip" => true}), do: %{skip?: true}
+
   defp meta(kind, %{} = detail) when kind in @home_kinds do
     %{
       ref: present(detail["ref"]),
@@ -1647,11 +1658,12 @@ defmodule Ontic.Fleet.Remote do
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     path = "/peer/v1/operator/approvals/#{kind}/#{URI.encode(remote_id)}"
+    timeout = if kind == :proposal, do: @note_ms, else: @decide_ms
 
     with {:ok, req} <- Peer.rpc(instance),
          {:ok, %{"outcome" => outcome}} <-
            req
-           |> Req.post(url: path, json: body, receive_timeout: @decide_ms)
+           |> Req.post(url: path, json: body, receive_timeout: timeout)
            |> answer() do
       {:ok, outcome}
     else

@@ -110,7 +110,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
-  alias OnticWeb.Peer.ReadController
+  alias OnticWeb.Peer.{ReadController, ScribeNote}
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -144,7 +144,10 @@ defmodule OnticWeb.Peer.OperatorController do
         reply(conn, status, body)
 
       nil ->
-        {status, body} = decide(peer, kind, id, params)
+        {status, body} =
+          ScribeNote.refusal(id, conn.assigns[:peer_domains] || []) ||
+            decide(peer, kind, id, params)
+
         if params["idempotency_key"] && status == 200, do: Store.idem_put(idem, {status, body})
         reply(conn, status, body)
     end
@@ -1352,9 +1355,6 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # Deny is safe on any rendering; every other decision needs the digest of
   # the detail they saw to match this row's now.
-  defp seen(%Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}}}}, _, _),
-    do: {:error, :wrong_decision}
-
   defp seen(_row, decision, _params) when decision in ["deny", "dismiss"], do: :ok
 
   defp seen(row, _decision, params) do
@@ -1461,8 +1461,11 @@ defmodule OnticWeb.Peer.OperatorController do
     })
   end
 
-  def detail(%Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}}}}),
-    do: %{"local_only" => true}
+  def detail(%Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}} = item}}),
+    do: ScribeNote.detail(item)
+
+  # It takes Skip here. A machine on an older Ontic does not say so.
+  def detail(%Row{kind: :proposal}), do: %{"skip" => true}
 
   def detail(%Row{kind: kind, data: %{update: update}})
       when kind in [:update_approval, :update_failed],
@@ -1619,6 +1622,18 @@ defmodule OnticWeb.Peer.OperatorController do
   defp run(%Row{kind: kind, data: %{item: item}}, "thumbs_up", actor, _peer, _params)
        when kind in [:report, :digest],
        do: Attention.thumbs_up(item.id, actor: actor)
+
+  defp run(
+         %Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}}}} = row,
+         decision,
+         actor,
+         _peer,
+         _params
+       ),
+       do: ScribeNote.decide(row, decision, actor)
+
+  defp run(%Row{kind: :proposal, data: %{item: item}}, "settle", actor, _peer, _params),
+    do: Attention.skip(item.id, actor: actor)
 
   defp run(%Row{kind: :proposal, data: %{item: item}}, "approve", actor, _peer, params) do
     domain = if params["domain"] == "work", do: :work, else: :personal

@@ -32,9 +32,8 @@ defmodule OnticWeb.Peer.ReadController do
       heartbeat every 15 s. It
       never listens on `fleet`, so a peer's own updates never come back
       to it.
-    * `GET /peer/v1/projects/:slug`, `GET /peer/v1/sessions/:id` (turns
-      a page at a time) and `GET /peer/v1/tickets/:ref` (a lookup on the
-      listed boards that opens nothing).
+    * `GET /peer/v1/projects/:slug` and `GET /peer/v1/tickets/:ref` (a lookup on the
+      listed boards that opens nothing). `OnticWeb.Peer.SessionController` answers for a session.
     * `GET /peer/v1/messages?q=` - what was said here in the last 30 days
       (`Ontic.Search.Transcripts`), of the domains the reading machine's
       key serves only, for the palette there. It reads for 2.5 seconds. `left` says
@@ -53,17 +52,15 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Ops.{Capacity, HostLoad}
   alias Ontic.Projects.{Lead, Project, Repository}
   alias Ontic.Search.Transcripts
-  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Workers.Worker
   alias OnticWeb.DomainFocus
+  alias OnticWeb.Peer.ScribeNote
 
   @coalesce_ms 200
   @heartbeat_ms to_timeout(second: 15)
   @load_ms to_timeout(second: 30)
   @off_threads 200
-  @turns_page 50
-  @turns_max 200
   # A conversation may take this long again after it, and the reader waits 6 s.
   @messages_ms 2_500
   @nothing_said %{hits: [], left: 0, failed: 0, next: nil}
@@ -168,7 +165,10 @@ defmodule OnticWeb.Peer.ReadController do
       "host_load" => HostLoad.to_json(HostLoad.current()),
       "capacity" => Capacity.to_json(Capacity.current()),
       "waiting" =>
-        rows |> Enum.map(&row_json(&1, DomainFocus.domain_of(&1, lookup))) |> Enum.filter(keep),
+        rows
+        |> Enum.map(&row_json(&1, DomainFocus.domain_of(&1, lookup)))
+        |> Enum.filter(keep)
+        |> Enum.map(&ScribeNote.withhold(&1, key_focus)),
       "agents" => Enum.filter(agents, keep),
       "leads" => key_focus |> leads_json() |> Enum.filter(keep),
       "workers" => workers |> Enum.filter(keep) |> newest_first(),
@@ -1095,40 +1095,6 @@ defmodule OnticWeb.Peer.ReadController do
     end
   end
 
-  def session(conn, %{"id" => id} = params) do
-    with {:ok, id} <- Ecto.UUID.cast(id),
-         %Session{} = session <- Repo.get(Session, id),
-         true <- session.domain in conn.assigns.peer_domains do
-      after_seq = int(params["after"], 0)
-      limit = params["limit"] |> int(@turns_page) |> max(1) |> min(@turns_max)
-
-      turns =
-        Repo.all(
-          from t in Turn,
-            where: t.session_id == ^session.id and t.seq > ^after_seq,
-            order_by: [asc: t.seq],
-            limit: ^(limit + 1)
-        )
-
-      {page, more} = Enum.split(turns, limit)
-
-      json(conn, %{
-        "id" => session.id,
-        "kind" => session.kind,
-        "harness" => session.harness,
-        "model" => session.model,
-        "status" => session.status,
-        "ticket_ref" => session.ticket_ref,
-        "started_at" => session.started_at,
-        "ended_at" => session.ended_at,
-        "turns" => Enum.map(page, &turn_json/1),
-        "next" => if(more != [], do: List.last(page).seq)
-      })
-    else
-      _missing_or_outside -> not_found(conn, "no session #{id}")
-    end
-  end
-
   def messages(conn, params) do
     key_focus = key_focus(conn.assigns[:peer_domains])
     query = if is_binary(params["q"]), do: params["q"], else: ""
@@ -1230,25 +1196,6 @@ defmodule OnticWeb.Peer.ReadController do
       end
 
     Workers.Tickets.lookup_result(:owner, ref, nil, board_key: board_key, scope: scope)
-  end
-
-  defp turn_json(turn) do
-    %{
-      "seq" => turn.seq,
-      "by" => turn.by,
-      "started_at" => turn.started_at,
-      "ended_at" => turn.ended_at,
-      "stop_reason" => turn.stop_reason
-    }
-  end
-
-  defp int(nil, default), do: default
-
-  defp int(text, default) do
-    case Integer.parse(text) do
-      {n, ""} -> n
-      _other -> default
-    end
   end
 
   defp not_found(conn, reason), do: conn |> put_status(404) |> json(%{error: reason})

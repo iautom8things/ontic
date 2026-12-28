@@ -746,10 +746,17 @@ defmodule OnticWeb.SessionComponents do
               :if={entry.type == :agent}
               id={"#{@id}-reply-#{index}"}
               text={entry.text}
-              facts={@facts}
+              facts={entry[:facts] || @facts}
               links={@links}
             />
             <ThreadComponents.shown_images :if={entry.type == :images} entry={entry} />
+            <p
+              :if={entry.type == :remote_run and entry.label}
+              class="flex min-w-0 items-center gap-2 text-body-sm text-graphite"
+            >
+              <.icon name="hero-list-bullet-micro" class="size-4 shrink-0 text-icon" />
+              <span class="min-w-0 truncate">{entry.label}</span>
+            </p>
             <%= if entry.type == :part do %>
               <%= if entry.input["kind"] == "chart" do %>
                 <.live_component module={OnticWeb.SessionLive.Chart} id={entry.id} entry={entry} />

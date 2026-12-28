@@ -1336,9 +1336,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # A peer's entries as the thread's components draw them. A sender on
   # the peer itself reads as on that machine, and opens its session there.
-  defp decode_entries(entries, socket) do
-    instance = socket.assigns.remote.instance
+  defp decode_entries(entries, socket), do: decoded(entries, socket.assigns.remote.instance)
 
+  @doc "`entries` as `instance` sent them, for the thread's components."
+  @spec decoded([map()], String.t()) :: [map()]
+  def decoded(entries, instance) do
     for %{"id" => id, "type" => type} = json <- entries,
         is_binary(id),
         entry = decode(type, json, instance),

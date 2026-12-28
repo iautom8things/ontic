@@ -7,11 +7,14 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   @moduletag :web_platform
 
   import Ontic.ToolsHelpers, only: [put_env: 2]
+  import Phoenix.LiveViewTest
 
-  alias Ontic.{Attention, FleetStreamAdapter, FleetStub}
+  alias Ontic.{Attention, FleetStreamAdapter, FleetStub, Repo}
   alias Ontic.Fleet.Peer
   alias Ontic.Fleet.Transport.SshTunnel
+  alias Ontic.Harness.History.Claude, as: History
   alias Ontic.Ops.HostLoad
+  alias Ontic.Sessions.{Session, Turn}
   alias OnticWeb.Peer.ReadController
 
   defmodule ShowOnly do
@@ -399,17 +402,6 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
     File.rm!(Ontic.Instances.peers_path())
     assert read("/peer/v1/tickets/bw-7") |> json_response(404)
-  end
-
-  @tag spec: "ontic.access.req.peer_read_api"
-  test "a session reads only for a key that serves its domain" do
-    s = Ontic.ToolsHelpers.seed!()
-    %{id: id} = Ontic.ToolsHelpers.session!(s.pm, %{domain: :work})
-    path = "/peer/v1/sessions/#{id}"
-    allow!(["work"])
-    assert %{"id" => ^id} = read(path) |> json_response(200)
-    allow!(["personal"])
-    assert read(path) |> json_response(404) == %{"error" => "no session #{id}"}
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
@@ -846,6 +838,174 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert_receive {:fleet_stream, 2, "event: invalidate\ndata: {}\n\n"}
 
     Task.shutdown(stream, :brutal_kill)
+  end
+
+  defp said_session!(s, turns, lines) do
+    home = Ontic.TestTmp.dir!("claude-linked")
+    id = Ecto.UUID.generate()
+    path = Path.join([home, "projects", History.project_dir("/tmp/ontic-work"), id <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, Enum.map_join(lines, &(Jason.encode!(&1) <> "\n")))
+
+    session =
+      Ontic.ToolsHelpers.session!(s.pm, %{
+        domain: :work,
+        harness: :claude,
+        turn: 0,
+        status: :ended,
+        end_reason: :idle,
+        pointer: %{"harness" => "claude", "home" => home, "id" => id, "store" => path}
+      })
+
+    for n <- 1..turns//1 do
+      at = DateTime.add(~U[2026-12-03 17:30:00.000000Z], n, :minute)
+      Repo.insert!(%Turn{session_id: session.id, seq: n, by: :owner, started_at: at})
+    end
+
+    {session, path}
+  end
+
+  defp said(role, content, minute) do
+    %{
+      "type" => role,
+      "uuid" => Ecto.UUID.generate(),
+      "timestamp" => "2026-12-03T17:#{String.pad_leading(to_string(minute), 2, "0")}:00Z",
+      "message" => %{"id" => Ecto.UUID.generate(), "role" => role, "content" => content}
+    }
+  end
+
+  defp text(text), do: [%{"type" => "text", "text" => text}]
+
+  defp conversation do
+    call = %{
+      "type" => "tool_use",
+      "id" => "toolu_1",
+      "name" => "Bash",
+      "input" => %{"command" => "cat notes.md"}
+    }
+
+    output = %{"type" => "tool_result", "tool_use_id" => "toolu_1", "content" => "PRIVATE-OUTPUT"}
+
+    [
+      said("user", "Where are we on the write switch?", 31),
+      said("assistant", text("It waits for **one** review."), 32),
+      said("user", "Read the notes.", 33),
+      said("assistant", [call], 34),
+      said("user", [output], 35),
+      said("assistant", text("The notes agree."), 36)
+    ]
+  end
+
+  # The page on the other machine, over what this one answered.
+  defp page(conn, path) do
+    FleetStub.online!("box", FleetStub.snapshot(), fn conn ->
+      Req.Test.json(conn, path.(conn.query_string))
+    end)
+
+    {:ok, view, _html} =
+      live(conn, "/instances/box/sessions/0193a0a0-0000-7000-8000-000000000001")
+
+    _ = render_async(view)
+    view
+  end
+
+  describe "a session another machine reads" do
+    setup [:register_and_log_in_owner]
+
+    setup do
+      Ontic.FakeHarness.setup()
+      Ontic.FakeHarness.put_env(Ontic.Harness, modules: %{})
+      allow!(["work"])
+      %{s: Ontic.ToolsHelpers.seed!()}
+    end
+
+    @tag spec: "ontic.web.shell.req.federated_views"
+    test "a linked session shows what was said in each turn and opens its thread", %{
+      conn: conn,
+      s: s
+    } do
+      {session, _path} = said_session!(s, 2, conversation())
+      path = "/peer/v1/sessions/#{session.id}"
+      json = read(path) |> json_response(200)
+
+      assert %{"said" => "ok", "thread" => "triage-pm", "next" => nil, "turns" => [one, two]} =
+               json
+
+      assert %{"seq" => 1, "by" => "owner", "started_at" => "2026-12-03T17:31" <> _} = one
+      assert one["prompt"]["text"] == "Where are we on the write switch?"
+      assert Enum.map(two["entries"], & &1["type"]) == ["agent", "run"]
+      refute Jason.encode!(json) =~ "PRIVATE-OUTPUT"
+
+      view = page(conn, fn _query -> json end)
+      assert has_element?(view, "#open-thread[href='/instances/box/chat/triage-pm']")
+      assert has_element?(view, "#t-1", "Where are we on the write switch?")
+      assert has_element?(view, "#t-1 strong", "one")
+      assert has_element?(view, "#t-2", "The notes agree.")
+      refute has_element?(view, "#remote-session-turns")
+      refute has_element?(view, "#remote-session-unsaid")
+      refute render(view) =~ "Read only."
+    end
+
+    @tag spec: "ontic.web.shell.req.federated_views"
+    test "a long session comes a page at a time, each turn once", %{conn: conn, s: s} do
+      lines =
+        for n <- 1..30,
+            line <- [
+              said("user", "Question #{n}.", n),
+              said("assistant", text("Answer #{n}."), n)
+            ],
+            do: line
+
+      {session, _path} = said_session!(s, 30, lines)
+      path = "/peer/v1/sessions/#{session.id}"
+      assert %{"next" => 25} = read(path) |> json_response(200)
+
+      view = page(conn, fn query -> read(path <> "?" <> query) |> json_response(200) end)
+      assert has_element?(view, "#t-25", "Answer 25.")
+      refute has_element?(view, "#t-26")
+      view |> element("#remote-session-more") |> render_click()
+      _ = render_async(view)
+      assert has_element?(view, "#t-30", "Answer 30.")
+      refute has_element?(view, "#remote-session-more")
+    end
+
+    @tag spec: "ontic.web.shell.req.federated_views"
+    test "a session whose messages are gone keeps its turns and says why", %{conn: conn, s: s} do
+      {session, path} = said_session!(s, 2, conversation())
+      File.rm!(path)
+      json = read("/peer/v1/sessions/#{session.id}") |> json_response(200)
+      assert %{"said" => "gone", "turns" => [%{"seq" => 1}, %{"seq" => 2}]} = json
+
+      view = page(conn, fn _query -> json end)
+      assert has_element?(view, "#remote-session-unsaid", "box no longer has")
+      assert has_element?(view, "#remote-session-turns #t-2")
+      assert has_element?(view, "#open-thread")
+    end
+
+    @tag spec: "ontic.web.shell.req.federated_views"
+    test "a machine on an older Ontic gets no thread link and a reason", %{conn: conn} do
+      json = %{
+        "id" => "x",
+        "harness" => "claude",
+        "turns" => [%{"seq" => 1, "by" => "owner", "started_at" => "2026-12-03T17:31:00Z"}],
+        "next" => nil
+      }
+
+      view = page(conn, fn _query -> json end)
+      assert has_element?(view, "#remote-session-unsaid", "Update it")
+      assert has_element?(view, "#t-1", "From you")
+      refute has_element?(view, "#open-thread")
+    end
+
+    @tag spec: "ontic.access.req.peer_read_api"
+    test "a key that does not serve the session's domain reads none of it", %{s: s} do
+      {%Session{id: id}, _path} = said_session!(s, 2, conversation())
+      allow!(["personal"])
+
+      assert read("/peer/v1/sessions/#{id}") |> json_response(404) == %{
+               "error" => "no session #{id}"
+             }
+    end
   end
 end
 
