@@ -197,8 +197,6 @@ jobs:
               -cf "downloads/$target-update.tar" release.tar.gz update.json update.sig
           done
           cp packaging/install.sh "downloads/install-$VERSION.sh"
-          python3 packaging/formula.py "$VERSION" downloads > downloads/ontic.rb
-          ruby -c downloads/ontic.rb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: downloads
