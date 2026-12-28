@@ -187,7 +187,7 @@ defmodule OnticWeb.WorkersLive do
   defp with_load(name) do
     case MachineLoad.text(name) do
       nil -> name
-      load -> "#{name} #{load}"
+      load -> "#{name} #{load} load"
     end
   end
 

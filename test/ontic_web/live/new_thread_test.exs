@@ -62,7 +62,7 @@ defmodule OnticWeb.NewThreadTest do
 
     {:ok, busy, _} = live(conn, ~p"/chat/#{thread.id}")
     render_async(busy)
-    assert has_element?(busy, "#new-where-machine-office", "0.50×")
+    assert has_element?(busy, "#new-where-machine-office", "0.50× load")
     refute has_element?(busy, "#new-where-machine-here [data-load]")
     refute has_element?(busy, "#new-where-machine-auto")
 
