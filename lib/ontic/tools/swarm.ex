@@ -36,7 +36,7 @@ defmodule Ontic.Tools.Swarm do
                 "role" =>
                   enum(
                     @roles,
-                    "author (default) writes in a worktree of its own, reviewer only reads."
+                    "author (default) writes in a worktree of its own, reviewer is told to only read."
                   ),
                 "harness" => enum(Enum.map(Models.harnesses(), &Atom.to_string/1), "Optional."),
                 "model" => str("Optional."),
