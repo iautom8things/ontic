@@ -2506,7 +2506,8 @@ defmodule OnticWeb.ShellComponents do
   app.js moves it through its states: lost, still reconnecting after 5
   seconds with Try now, and back with the time and Dismiss, gone after 12
   seconds. A fourth says that Ontic's database does not answer
-  (`Ontic.Repo.Watch`), which leaves the same way.
+  (`Ontic.Repo.Watch`), and a fifth that Ontic restarts (`OnticWeb.Restarting`).
+  Both leave the same way.
   """
   def reconnect_banner(assigns) do
     assigns = assign(assigns, :instance, instance_name())
@@ -2537,6 +2538,15 @@ defmodule OnticWeb.ShellComponents do
             The database on {@instance} does not answer. Nothing can be saved until it is back.
             <span id="reconnect-hand" data-hand hidden>
               Ontic could not bring it back, so it needs a hand.
+            </span>
+          </span>
+          <span
+            id="reconnect-restarting"
+            class="hidden py-1.5 group-data-[state=restarting]:inline"
+          >
+            Ontic is restarting on {@instance}. Chats and workers stop now and go on after the start.
+            <span id="reconnect-update" data-update hidden>
+              A large database takes longer.
             </span>
           </span>
           <span id="reconnect-back" class="hidden py-1.5 group-data-[state=back]:inline">

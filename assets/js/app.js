@@ -467,7 +467,7 @@ window.addEventListener("pageshow", event => {
 // shows only after "lost" did. While lost, html carries data-offline, which
 // app.css's offline variant reads to stop what looks live. While Ontic's database
 // does not answer it says that instead: the server tells an open page, and a page
-// that broke over it asks /up.
+// that broke over it asks /up. The same two ways tell it that Ontic restarts.
 const GRACE = 2000
 const Reconnect = {
   mounted() {
@@ -485,6 +485,7 @@ const Reconnect = {
     }
     document.addEventListener("visibilitychange", this.onVisibility)
     this.handleEvent("database", ({gone, hand}) => gone ? this.databaseGone(hand) : this.returned())
+    this.handleEvent("restarting", ({update}) => this.restarting(update))
     this.el.addEventListener("click", event => {
       const action = event.target.closest("[data-reconnect]")?.dataset.reconnect
       if (action === "try") this.retry()
@@ -507,12 +508,13 @@ const Reconnect = {
       this.offline(true)
     }, GRACE))
     this.timers.push(setTimeout(async () => {
-      if (this.banner.dataset.state !== "database") this.show("still")
+      if (!["database", "restarting"].includes(this.banner.dataset.state)) this.show("still")
       const why = await fetch("/up", {cache: "no-store", signal: AbortSignal.timeout(5000)})
         .then(answer => answer.text(), () => "")
       if (!this.down) return
       if (why.startsWith("database")) this.databaseGone(why.endsWith("hand"))
-      else this.show("still")
+      else if (why === "restarting") this.restarting(false)
+      else if (this.banner.dataset.state !== "restarting") this.show("still")
     }, 5000))
   },
   reconnected() {
@@ -521,9 +523,19 @@ const Reconnect = {
   },
   databaseGone(hand) {
     this.banner.querySelector("[data-hand]").hidden = !hand
+    this.instead("database")
+  },
+  restarting(update) {
+    const line = this.banner.querySelector("[data-update]")
+    // /up does not know of the update that the server told.
+    if (update || this.banner.dataset.state !== "restarting") line.hidden = !update
+    this.instead("restarting")
+  },
+  // What the banner says in place of a lost connection.
+  instead(state) {
     this.clear()
     this.lost = true
-    this.show("database")
+    this.show(state)
     this.offline(true)
   },
   returned() {

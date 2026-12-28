@@ -6,23 +6,34 @@ defmodule OnticWeb.Restarting do
   Ontic's sessions take their time to end, and the web server stops after them. The
   database can be gone before that, since the machine may end it by itself. So
   `stopping/0`, the first thing a stop does, has `OnticWeb.Endpoint` answer every
-  request with a page that waits. Open pages lose their connection then and connect
-  again by themselves, with what was typed in them.
+  request with a page that waits. Open pages hear it (`topic/0`) and say so. Then they lose
+  their connection and connect again by themselves, with what was typed in them.
 
   The waiting page asks `GET /up` and loads itself again once that answers 204.
   """
   import Plug.Conn
 
+  alias Ontic.Ops.Quiet
   alias Ontic.Presence
   alias Ontic.Repo.Watch
+
+  @doc "The topic of `{:restarting, update?}`, the last thing an open page hears."
+  @spec topic() :: String.t()
+  def topic, do: Ontic.Env.test_topic("restarting")
 
   @doc "From now on this Ontic takes no more requests from a browser."
   @spec stopping() :: :ok
   def stopping do
     # Not the application's settings, since they take no change while it stops.
     :persistent_term.put(__MODULE__, true)
+    announce()
     Presence.drain()
   end
+
+  @doc "Tells the open pages. An update leaves its drain file in place when it stops Ontic."
+  @spec announce() :: :ok | {:error, term()}
+  def announce,
+    do: Phoenix.PubSub.local_broadcast(Ontic.PubSub, topic(), {:restarting, Quiet.draining?()})
 
   @spec stopping?() :: boolean()
   def stopping?, do: Ontic.Env.get(:web_stopping, :persistent_term.get(__MODULE__, false))
@@ -35,7 +46,7 @@ defmodule OnticWeb.Restarting do
     |> put_resp_header("connection", "close")
     |> then(fn conn ->
       cond do
-        stopping?() -> send_resp(conn, 503, "")
+        stopping?() -> send_resp(conn, 503, "restarting")
         Watch.answers?(1_000) -> send_resp(conn, 204, "")
         Watch.needs_hand?() -> send_resp(conn, 503, "database needs a hand")
         true -> send_resp(conn, 503, "database")

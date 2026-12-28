@@ -81,6 +81,21 @@ defmodule OnticWeb.MachineUpdatesTest do
     assert UpdaterStub.asked(dir) == ["now", "restart"]
   end
 
+  test "while a build goes in, the note names no time" do
+    UpdaterStub.install!(%{work: "installing"})
+    assert eventually(fn -> Machine.status() != nil end)
+    machine = %{name: "homebox", status: Machine.status(), down: false, here?: true}
+
+    steps =
+      render_component(&OnticWeb.UpdateComponents.machine_steps/1,
+        id: "steps",
+        row: "update",
+        machines: [machine]
+      )
+
+    assert steps =~ "Ontic restarts. A large database takes longer."
+  end
+
   test "an approval names the files and the changes, and goes for that commit", %{conn: conn} do
     {dir, view} = machines(conn, UpdaterStub.approval())
     assert has_element?(view, "#machine-update-lamp[data-lamp=turn]", "Needs your approval")

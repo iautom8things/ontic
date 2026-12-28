@@ -244,6 +244,32 @@ defmodule OnticWeb.ShellTest do
       end
     end
 
+    @tag spec: "ontic.web.shell.req.reconnect_banner"
+    test "a stop tells the open pages, and an update that it can take longer", %{conn: conn} do
+      state = Ontic.TestTmp.dir!("restarting")
+      Ontic.TestEnv.put(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, state))
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      assert has_element?(
+               view,
+               "#reconnect-restarting",
+               "Ontic is restarting on #{ShellComponents.instance_name()}. " <>
+                 "Chats and workers stop now and go on after the start."
+             )
+
+      assert has_element?(
+               view,
+               "#reconnect-update[data-update][hidden]",
+               "A large database takes longer."
+             )
+
+      OnticWeb.Restarting.announce()
+      assert_push_event(view, "restarting", %{update: false})
+      File.touch!(Ontic.Ops.Quiet.drain_file())
+      OnticWeb.Restarting.announce()
+      assert_push_event(view, "restarting", %{update: true})
+    end
+
     @tag spec: ["ontic.web.shell.req.button_kinds", "ontic.web.shell.req.toast_undo"]
     test "the sweep passes /, /look and /login and fails a page with two ink buttons", %{
       conn: conn
