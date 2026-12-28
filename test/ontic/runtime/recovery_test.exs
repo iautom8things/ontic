@@ -712,6 +712,30 @@ defmodule Ontic.Runtime.RecoveryTest do
     Recovery.boot()
   end
 
+  @tag spec: "ontic.platform.stop_in_seconds"
+  test "a stop lets an agent save its last turn, and the next start resumes that conversation", %{
+    seeded: s,
+    log: log
+  } do
+    id = start!(s.pm)
+    :ok = Runtime.send_system(id, "!slow_term 2000\n!hang", "test")
+    assert eventually(fn -> length(FakeHarness.prompts(log)) == 1 end)
+    assert eventually(fn -> Repo.get!(Session, id).harness_session_id != nil end)
+    conversation = Repo.get!(Session, id).harness_session_id
+
+    pid = Runtime.whereis(id)
+    :ok = DynamicSupervisor.terminate_child(Ontic.Runtime.SessionSupervisor, pid)
+    assert FakeHarness.entries(log, "saved") == []
+    :ok = Ontic.Ops.LastChildren.stop()
+
+    assert [%{"turn" => 1, "script" => "!slow_term 2000\n!hang"}] =
+             FakeHarness.entries(log, "saved")
+
+    assert [{^id, :resumed}] = Recovery.boot()
+    assert eventually(fn -> length(FakeHarness.starts(log)) == 2 end)
+    assert List.last(FakeHarness.starts(log))["resume"] == conversation
+  end
+
   defp told(log, id),
     do:
       for(

@@ -272,7 +272,9 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert await_sse("status", "idle")
     assert Enum.any?(FakeHarness.prompts(log), &(&1["text"] =~ "Hello from the peer"))
 
-    Task.shutdown(stream, :brutal_kill)
+    # A server that stops ends the stream in full.
+    send(stream.pid, {:EXIT, self(), :shutdown})
+    assert %Plug.Conn{status: 200, state: :chunked} = Task.await(stream)
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"

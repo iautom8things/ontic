@@ -680,6 +680,11 @@ defmodule OnticWeb.Peer.OperatorController do
   # One live thread's events, until the reading machine hangs up.
   defp follow(conn, %{id: id, usage: usage} = s) do
     receive do
+      # The web server stops, as in `ReadController`'s event stream.
+      {:EXIT, _server, :shutdown} = stop ->
+        send(self(), stop)
+        conn
+
       {^usage, json} when is_reference(usage) ->
         Process.demonitor(usage, [:flush])
         s = %{s | usage: nil}

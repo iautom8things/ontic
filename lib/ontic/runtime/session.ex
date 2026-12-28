@@ -1842,8 +1842,8 @@ defmodule Ontic.Runtime.Session do
     end
   end
 
-  # erlexec sends the group SIGTERM, then SIGKILL after a second, so a
-  # harness can flush its session store.
+  # erlexec sends the group SIGTERM, then SIGKILL after three seconds, so a
+  # harness can save its conversation.
   defp stop_process(%{exited?: true}), do: :ok
 
   defp stop_process(%{os_pid: os_pid, exec_pid: exec_pid}) do
@@ -1852,7 +1852,7 @@ defmodule Ontic.Runtime.Session do
     receive do
       {:EXIT, ^exec_pid, _reason} -> :ok
     after
-      3_000 -> :ok
+      4_000 -> :ok
     end
   catch
     _kind, _reason -> :ok
@@ -1901,7 +1901,7 @@ defmodule Ontic.Runtime.Session do
       {:stderr, self()},
       :kill_group,
       {:group, 0},
-      {:kill_timeout, 1},
+      {:kill_timeout, 3},
       {:cd, launch.cwd},
       {:env, Ontic.Runtime.ChildEnv.scrub_exec_env(launch.env)}
     ]

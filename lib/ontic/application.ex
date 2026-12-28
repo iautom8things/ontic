@@ -65,6 +65,9 @@ defmodule Ontic.Application do
     state
   end
 
+  @impl Application
+  def stop(_state), do: Ontic.Ops.LastChildren.stop()
+
   defp background, do: Application.get_env(:ontic, :start_background, true)
 
   # macOS answers for its keychain through a command. A slow one must not keep Ontic

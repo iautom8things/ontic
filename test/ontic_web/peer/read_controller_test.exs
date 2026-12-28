@@ -574,7 +574,9 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert_receive {:fleet_stream, 1, "event: outbox\ndata: {}\n\n"}
     refute_received {:flush_timer, _, _, _}
 
-    Task.shutdown(stream, :brutal_kill)
+    # A server that stops ends the stream in full, so the peer reads a restart.
+    send(pid, {:EXIT, self(), :shutdown})
+    assert %Plug.Conn{status: 200, state: :chunked} = Task.await(stream)
   end
 
   @tag spec: "ontic.access.req.peer_read_api"
