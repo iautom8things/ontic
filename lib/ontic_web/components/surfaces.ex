@@ -497,7 +497,7 @@ defmodule OnticWeb.Components.Surfaces do
     >
       <div
         data-sheet-grab
-        class="relative flex h-(--o-hit) shrink-0 cursor-grab touch-none items-center justify-center desk:hidden"
+        class="relative flex h-(--o-hit) shrink-0 cursor-grab touch-none items-center justify-center in-data-keyboard-open:h-4 desk:hidden"
       >
         <span class="h-1 w-9 rounded-full bg-line-strong" aria-hidden="true"></span>
         <.icon_button
@@ -509,7 +509,10 @@ defmodule OnticWeb.Components.Surfaces do
           aria-haspopup="dialog"
           aria-controls="palette"
           data-sheet-search
-          class={["absolute top-0", if(@pad, do: "-right-2", else: "right-2")]}
+          class={[
+            "absolute top-0 in-data-keyboard-open:hidden",
+            if(@pad, do: "-right-2", else: "right-2")
+          ]}
         />
       </div>
       <div

@@ -270,7 +270,7 @@ defmodule OnticWeb.ShellComponents do
         <%!-- Two lines high: a ref after a title that needs both wraps out
              of sight. --%>
         <span
-          class="o-row-name flex min-w-0 flex-wrap items-baseline gap-x-1.5 overflow-hidden [&:has([data-draft])]:flex-nowrap"
+          class="o-row-name flex min-w-0 flex-wrap items-baseline gap-x-1.5 overflow-hidden text-body-sm leading-meta [&:has([data-draft])]:flex-nowrap"
           data-name
         >
           <span

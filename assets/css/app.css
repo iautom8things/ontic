@@ -2563,6 +2563,12 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   display: none;
 }
 
+/* A field they type in keeps clear of the sheet's head and its row of buttons:
+   the browser scrolls only the cursor into view. */
+:root[data-keyboard-open] .o-sheet :not(textarea) {
+  scroll-padding-block: var(--o-sp-6);
+}
+
 /* While they type on a touch keyboard, a phone in either orientation, the
    conversation keeps the room the keyboard leaves: the header's Run free
    pill and guard with the dots before them, the worker's status under the
@@ -2867,8 +2873,9 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
    keeps for actions left of the harness column. */
 .o-triage-row { position: relative; --row-end: var(--o-sp-2_5); --row-acts: 0px; }
 
-/* A row's name takes at most two lines, its ref included. */
-.o-row-name { max-block-size: calc(var(--o-lh-meta) * 2); }
+/* A row's name takes at most two lines, its ref included. lh counts the lines as
+   large text draws them, where the token would cut the second one. */
+.o-row-name { max-block-size: 2lh; }
 
 /* The orange count as a button (QuickAct.row_count/1), right over the one the
    link draws: left of the harness column, and of the green count when a row

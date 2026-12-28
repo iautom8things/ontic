@@ -2011,8 +2011,8 @@ defmodule OnticWeb.AgentLive do
             </div>
           </div>
 
-          <div class="grid items-start gap-4 xl:grid-cols-3">
-            <div class="grid min-w-0 gap-4 xl:col-span-2">
+          <div class="grid grid-cols-1 items-start gap-4 xl:grid-cols-3">
+            <div class="grid min-w-0 grid-cols-1 gap-4 xl:col-span-2">
               <.card id="instructions" title="Instructions">
                 <:aside>
                   <.lamp :if={@dirty?} id="instructions-unsaved" kind="turn">Not saved</.lamp>
