@@ -14,7 +14,8 @@ defmodule Ontic.UsageTest do
     # Passing PATH as an option would test the bypass instead of the cache.
     path = System.get_env("PATH")
     dir = Ontic.TestTmp.dir!("usage-cache")
-    System.put_env("PATH", dir <> ":" <> path)
+    # It is all of PATH, or the machine's own agy answers for its signed-in owner.
+    System.put_env("PATH", dir)
     on_exit(fn -> System.put_env("PATH", path) end)
     # config/test.exs hides agent-usage; these read the fake on the OS PATH.
     Ontic.TestEnv.put(Ontic.Usage, [])

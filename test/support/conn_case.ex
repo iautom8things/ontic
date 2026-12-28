@@ -38,7 +38,7 @@ defmodule OnticWeb.ConnCase do
     file = Path.expand("test/fixtures/claude/agent_usage.json")
 
     Ontic.TestEnv.put(Ontic.Usage,
-      env: [{"PATH", bin <> ":" <> System.get_env("PATH", "")}, {"FAKE_AGENT_USAGE_OUT", file}]
+      env: [{"PATH", bin <> ":/usr/bin:/bin"}, {"FAKE_AGENT_USAGE_OUT", file}]
     )
   end
 

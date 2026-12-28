@@ -274,7 +274,7 @@ defmodule OnticWeb.MachineUpdatesTest do
     view |> element("##{id}-approve") |> render_click()
     render_async(view)
     assert_receive {:asked, "/peer/v1/operator/updates"}
-    refute_received {:asked, _}
+    refute_received {:asked, "/peer/v1/operator/updates"}
     refute has_element?(view, "##{id}-steps", "did not answer")
   end
 
@@ -340,7 +340,8 @@ defmodule OnticWeb.MachineUpdatesTest do
     test = self()
 
     Ontic.FleetStub.online!("annex", Map.delete(waits_there(nil), "capabilities"), fn conn ->
-      send(test, :asked)
+      # The page also reads what each build changed from GitHub, through the same stub.
+      if conn.request_path == "/peer/v1/operator/updates", do: send(test, :asked)
 
       conn
       |> Plug.Conn.put_status(403)

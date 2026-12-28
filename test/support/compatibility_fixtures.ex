@@ -164,7 +164,6 @@ defmodule Ontic.CompatibilityFixtures do
       end
 
     Ontic.TestEnv.put(Bw, impl: Ontic.CompatibilityBwStub, boards: configured_boards)
-    Ontic.TestEnv.put(Ontic.Usage, [])
     fx
   end
 
