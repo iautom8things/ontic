@@ -663,7 +663,10 @@ defmodule Ontic.Tools.Workers do
 
     result =
       with {:ok, params} <- crossing(ctx, peer, key_domain, params, tool) do
-        params = if tool == "workers.start", do: team(params, ctx, key_domain), else: params
+        params =
+          if tool == "workers.start",
+            do: params |> team(ctx, key_domain) |> run_free(ctx),
+            else: params
 
         if tool in ["workers.start", "workers.stop"],
           do: AgentRpc.ask(peer, key_domain, method, path, params, sender(ctx, key_domain)),
@@ -681,6 +684,13 @@ defmodule Ontic.Tools.Workers do
       result ->
         result
     end
+  end
+
+  # That machine cannot see that the caller runs free. An older one reads past it.
+  defp run_free(params, ctx) do
+    if Ontic.Helpers.permission(ctx.session) == :run_free,
+      do: Map.put(params, "run_free", true),
+      else: params
   end
 
   # That machine does not know the caller's workers here (ontic.workers.team).

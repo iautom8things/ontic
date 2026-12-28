@@ -99,7 +99,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start", body: body}}
     # annex was not heard from yet, so the id goes along and its answer says if it knows it.
     assert {<<_::binary-size(36)>>, body} = Map.pop(body, "start_id")
-    assert body == %{"prompt" => "Fix the upload.", "repo" => "octocat/api"}
+    assert body == %{"prompt" => "Fix the upload.", "repo" => "octocat/api", "run_free" => true}
 
     serve(fn conn, _request -> Plug.Conn.send_resp(conn, 403, "") end)
 
@@ -116,6 +116,19 @@ defmodule Ontic.Tools.RemoteWorkersTest do
 
     assert how =~ "Ask Owner to open annex in Settings, Instances, press Change this link"
     assert how =~ "save the same key on annex in its link to homebox."
+  end
+
+  @tag spec: "ontic.workers.linked_run_free"
+  test "a start from a session in Ask me does not say that it runs free", %{seeded: s} do
+    peers!(["work", "personal"])
+    ctx = s.pm |> ToolsHelpers.session!(%{mode: :ask}) |> ToolsHelpers.ctx()
+    serve(&ok/2)
+
+    assert {:ok, _} =
+             Tool.call("workers.start", %{"instance" => "annex", "ticket_ref" => "work-1"}, ctx)
+
+    assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start", body: body}}
+    refute is_map_key(body, "run_free")
   end
 
   @tag spec: "ontic.tools.remote_workers"
@@ -644,7 +657,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert {:error, why} = Tool.call("workers.start", @ticket, ctx)
     assert why =~ "The work may have started there, and an older Ontic there cannot say."
     assert_received {:peer_request, %{body: body}}
-    assert body == %{"ticket_ref" => "work-7"}
+    assert body == %{"ticket_ref" => "work-7", "run_free" => true}
     assert Repo.all(RemoteNotify) == []
 
     # Right after a restart nothing is known of it. Then it turns out to be older.
