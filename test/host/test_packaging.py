@@ -8,11 +8,13 @@ import os
 from pathlib import Path
 import re
 import select
+import struct
 import subprocess as sp
 import sys
 import tarfile
 import tempfile
 import unittest
+import uuid
 from unittest.mock import Mock, patch
 
 TREE = Path(__file__).resolve().parents[2]
@@ -144,6 +146,48 @@ class PackagingTests(unittest.TestCase):
                 self.assertNotIn(b"/home/", data)
                 self.assertTrue(data.startswith(b"before\0/src"))
                 self.assertEqual(data[7 + len(path):], b"\0after")
+
+    def test_the_server_on_macos_gets_a_uuid_of_its_own_before_it_is_signed(self):
+        erlang = uuid.UUID("D373447C-D0A2-3EC9-B067-ED7CABD4FA41")
+
+        def program(own=erlang, commands=2):
+            other = struct.pack("<2I", 0x32, 24) + b"\x1b" * 16
+            named = struct.pack("<2I", 0x1B, 24) + own.bytes
+            body = other + named if commands == 2 else other
+            return struct.pack("<8I", 0xFEEDFACF, 0x100000C, 0, 2, commands, len(body), 0, 0) + body + b"code"
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "platform", "darwin"), \
+                patch.object(build_paths.sp, "run") as signed:
+            built = {}
+            for name in ("one", "two", "plain"):
+                file = Path(tmp) / name / "erts-16.2/bin/beam.smp"
+                file.parent.mkdir(parents=True)
+                file.write_bytes(program())
+                if name != "plain":
+                    signed.side_effect = lambda *_, **__: self.assertNotEqual(
+                        build_paths.read_uuid(file.read_bytes()), erlang)
+                    build_paths.normalize(Path(tmp) / name)
+                built[name] = file.read_bytes()
+            # The same in every build of one Erlang, or macOS would ask again at each update.
+            self.assertEqual(built["one"], built["two"])
+            self.assertEqual(signed.call_count, 4)
+            own = build_paths.read_uuid(built["one"])
+            self.assertNotEqual(own, erlang)
+            self.assertEqual(built["one"].replace(own.bytes, erlang.bytes), built["plain"])
+            newer = build_paths.with_own_uuid(program(uuid.UUID(int=7)))
+            self.assertNotIn(build_paths.read_uuid(newer), (own, uuid.UUID(int=7)))
+
+            archive = Path(tmp) / "ontic.tar.gz"
+            for name, wrong in (("one", None), ("plain", "UUID of plain Erlang")):
+                archive.write_bytes(pack({"release/erts-16.2/bin/beam.smp": built[name]}))
+                if wrong:
+                    with self.assertRaisesRegex(RuntimeError, wrong):
+                        build_paths.check_own_uuid(archive, Path(tmp) / "plain")
+                else:
+                    build_paths.check_own_uuid(archive, Path(tmp) / "plain")
+        for broken in (program(commands=1), b"\xca\xfe\xba\xbe" + bytes(40), b"\x7fELF" + bytes(40)):
+            with self.assertRaises(RuntimeError):
+                build_paths.with_own_uuid(broken)
 
     def test_nearest_rank_incomplete_and_deadline(self):
         rows = [dict.fromkeys(cold.METRICS, n) | {"stage": "complete"} for n in range(1, 21)]
