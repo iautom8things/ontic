@@ -1862,8 +1862,9 @@ defmodule OnticWeb.Components.Controls do
           class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-edge bg-raised py-1 pr-1 pl-2.5"
         >
           <.icon name="hero-document" class="size-4 shrink-0 text-icon" />
-          <span class="grid min-w-0 gap-0.5">
+          <span class="grid min-w-0 gap-1">
             <span class="truncate text-meta font-semibold text-ink">{entry.client_name}</span>
+            <.upload_percent :if={upload_errors(@upload, entry) == []} entry={entry} />
             <span
               :for={error <- upload_errors(@upload, entry)}
               role="alert"
@@ -1892,6 +1893,17 @@ defmodule OnticWeb.Components.Controls do
         Only Claude reads PDFs. Switch to Claude, or attach the text instead.
       </p>
     </div>
+    """
+  end
+
+  attr :entry, :any, required: true, doc: "a `Phoenix.LiveView.UploadEntry`"
+
+  @doc "How much of a file is sent, on the line where a chip says Preparing before and its size after."
+  def upload_percent(assigns) do
+    ~H"""
+    <span class="text-caption text-graphite tabular-nums" aria-hidden="true">
+      {@entry.progress}%
+    </span>
     """
   end
 

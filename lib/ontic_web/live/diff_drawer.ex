@@ -881,7 +881,7 @@ defmodule OnticWeb.DiffDrawer do
               data-file-head
               class={[
                 "flex min-w-0 items-center",
-                is_open && "sticky top-0 layer-sticky bg-raised pr-2"
+                is_open && "group/head sticky top-0 layer-sticky bg-raised"
               ]}
             >
               <DiffComponents.file_row
@@ -890,7 +890,16 @@ defmodule OnticWeb.DiffDrawer do
                 open={is_open}
                 target={@myself}
               />
-              <div :if={is_nil(file.hold)} class="flex shrink-0 items-center pr-1">
+              <div
+                :if={is_nil(file.hold)}
+                class={[
+                  "flex shrink-0 items-center self-stretch",
+                  if(is_open,
+                    do: "pr-3 group-has-[[aria-expanded]:hover]/head:bg-hover",
+                    else: "pr-1"
+                  )
+                ]}
+              >
                 <.icon_button
                   :if={@root && @editors != []}
                   id={"diff-open-editor-#{i}"}
@@ -1075,7 +1084,7 @@ defmodule OnticWeb.DiffDrawer do
           <%= if @sent do %>
             Added to your message.
           <% else %>
-            Tap a line or hunk header to comment.
+            Choose a line or hunk header to comment.
           <% end %>
         </p>
         <DiffComponents.lines
