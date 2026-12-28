@@ -4,7 +4,7 @@ defmodule Ontic.Evals.JudgeTrialsTest do
 
   @moduletag :evals
 
-  alias Ontic.Evals.{Experiment, Experiments, Judge, Side, Suite, Task, Trial}
+  alias Ontic.Evals.{Experiment, Experiments, Judge, Room, Side, Suite, Task, Trial}
   alias Ontic.Evals.Judge.{Exam, Opinion, Trials}
   alias Ontic.Repo
 
@@ -12,19 +12,7 @@ defmodule Ontic.Evals.JudgeTrialsTest do
   @other %{harness: :codex, model: "imagined", profile: "work"}
 
   setup do
-    dir = Ontic.TestTmp.dir!("judge-trials")
-
-    File.write!(Path.join(dir, "tide.md"), """
-    # Tide
-    ## Text changed
-    Always name the tide.
-    ## Prompt
-    Describe the harbor.
-    ## Main check
-    - reply has "tide"
-    """)
-
-    suite = Repo.insert!(%Suite{name: "Harbor", folder: dir, digest: "s1"})
+    suite = Repo.insert!(%Suite{name: "Harbor", folder: "harbor", digest: "s1"})
     task = Repo.insert!(%Task{suite_id: suite.id, name: "Tide", path: "tide.md", digest: "t1"})
 
     experiment =
@@ -36,6 +24,19 @@ defmodule Ontic.Evals.JudgeTrialsTest do
         profile: "work"
       })
 
+    dir = Room.experiment_dir(experiment.id)
+    File.mkdir_p!(Path.join(dir, "tasks"))
+
+    File.write!(Path.join(dir, "tasks/#{task.id}.md"), """
+    # Tide
+    ## Text changed
+    Always name the tide.
+    ## Prompt
+    Describe the harbor.
+    ## Main check
+    - reply has "tide"
+    """)
+
     [today, changed] =
       for name <- [:today, :changed] do
         side =
@@ -46,7 +47,7 @@ defmodule Ontic.Evals.JudgeTrialsTest do
             text_digest: "#{name}"
           })
 
-        folder = Path.join(dir, "#{name}")
+        folder = Path.join(dir, "#{name}-1")
         File.mkdir_p!(folder)
         File.write!(Path.join(folder, "reply.md"), reply(name))
 
@@ -57,12 +58,12 @@ defmodule Ontic.Evals.JudgeTrialsTest do
           pair: 1,
           status: :ended,
           ending: :finished,
-          evidence_path: folder
+          evidence_path: "#{name}-1"
         })
       end
 
     for judge <- [@judge, @other], do: Exam.keep(judge, judge.model, 20, [])
-    %{experiment: experiment, today: today, changed: changed}
+    %{experiment: experiment, today: today, changed: changed, dir: dir}
   end
 
   defp reply(:today), do: "Boats and gulls."
@@ -103,7 +104,7 @@ defmodule Ontic.Evals.JudgeTrialsTest do
 
   @tag spec: "ontic.evals_judge.blind"
   test "a judge reads the prompt, the reply and the changes, and no side's text or name", c do
-    File.write!(Path.join(c.changed.evidence_path, "changes.diff"), "+high tide\n")
+    File.write!(Path.join(c.dir, "changed-1/changes.diff"), "+high tide\n")
     judges_answer()
     {:ok, _} = Trials.ask([@judge], c.today, c.changed)
 
@@ -125,7 +126,7 @@ defmodule Ontic.Evals.JudgeTrialsTest do
     assert {:error, "A judge compares" <> _} = ask.(c.today, %{c.changed | status: :running})
     assert {:error, "The two runs are not" <> _} = ask.(c.today, %{c.changed | pair: 2})
 
-    File.write!(Path.join(c.today.evidence_path, "reply.md"), "")
+    File.write!(Path.join(c.dir, "today-1/reply.md"), "")
     assert {:error, "A run left nothing" <> _} = ask.(c.today, c.changed)
     refute_received {:asked, _}
   end

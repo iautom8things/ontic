@@ -393,7 +393,8 @@ defmodule Ontic.HouseTest do
 
   @tag spec: "ontic.house.req.daily_cap"
   test "House.reconcile_interrupted excludes stale unfinished runs from runs_today and requeues executing jobs" do
-    now = DateTime.utc_now()
+    # Noon, so that a minute earlier is the same day whenever this runs.
+    now = ~U[2026-12-11 12:00:00.000000Z]
     before = DateTime.add(now, -60)
 
     Repo.insert!(%Run{

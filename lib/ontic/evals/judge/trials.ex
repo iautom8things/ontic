@@ -11,7 +11,7 @@ defmodule Ontic.Evals.Judge.Trials do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Domains, House, Repo, Secrets}
-  alias Ontic.Evals.{Experiment, Judge, TaskFile, Trial}
+  alias Ontic.Evals.{Experiment, Judge, Room, TaskFile, Trial}
   alias Ontic.Evals.Judge.Opinion
   alias Ontic.Harness.Models
   alias Ontic.Projects.Project
@@ -39,10 +39,10 @@ defmodule Ontic.Evals.Judge.Trials do
   """
   @spec ask([Judge.t()], Trial.t(), Trial.t()) :: {:ok, [Opinion.t()]} | {:error, String.t()}
   def ask(judges, %Trial{} = today, %Trial{} = changed) do
-    [today, changed] = Repo.preload([today, changed], [:side, task: :suite])
+    [today, changed] = Repo.preload([today, changed], :side)
 
     with :ok <- same_place(today, changed),
-         {:ok, task} <- TaskFile.read(Path.join(today.task.suite.folder, today.task.path)),
+         {:ok, task} <- TaskFile.read(frozen(today, "tasks/#{today.task_id}.md")),
          {:ok, a} <- left(today),
          {:ok, b} <- left(changed) do
       opinions = Judge.explain(judges, %{question: task.prompt, a: a, b: b})
@@ -90,7 +90,9 @@ defmodule Ontic.Evals.Judge.Trials do
   # What a trial left. One that changed no file has no diff.
   defp left(%{evidence_path: nil}), do: {:error, "A run left nothing to compare."}
 
-  defp left(%{evidence_path: folder}) do
+  defp left(trial) do
+    folder = frozen(trial, trial.evidence_path)
+
     with {:ok, reply} <- read(folder, "reply.md"),
          {:ok, changes} <- read(folder, "changes.diff") do
       case {String.trim(reply), String.trim(changes)} do
@@ -100,6 +102,9 @@ defmodule Ontic.Evals.Judge.Trials do
       end
     end
   end
+
+  # The experiment keeps its own copy of the task, and the evidence beside it.
+  defp frozen(trial, path), do: Path.expand(path, Room.experiment_dir(trial.experiment_id))
 
   defp read(folder, name) do
     case File.read(Path.join(folder, name)) do
