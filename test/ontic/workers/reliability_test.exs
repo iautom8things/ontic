@@ -262,6 +262,39 @@ defmodule Ontic.Workers.ReliabilityTest do
              Enum.find(workers, &(&1["ref"] == "bw-r1"))
   end
 
+  @tag spec: "ontic.access.req.one_domain_link"
+  test "what a personal worker did last does not cross a link for work only" do
+    for {ref, domain, object} <- [
+          {"bw-r1", :personal, "mix test garden"},
+          {"bw-r2", :work, "mix test invoices"}
+        ] do
+      session = worker_session!(ref, %{status: :idle, domain: domain})
+
+      insert_worker!(%{
+        ticket_ref: ref,
+        repo: "/tmp/x",
+        domain: domain,
+        status: :started,
+        session_id: session.id,
+        session_ids: [session.id]
+      })
+
+      action = {"running", object, DateTime.utc_now()}
+      :sys.replace_state(Server, &put_in(&1.last[ref], action))
+    end
+
+    sent = fn key ->
+      DateTime.utc_now()
+      |> OnticWeb.Peer.ReadController.build_snapshot(:all, key)
+      |> Jason.encode!()
+    end
+
+    assert sent.(:all) =~ "mix test garden"
+    assert sent.(:work) =~ "mix test invoices"
+    refute sent.(:work) =~ "garden"
+    refute sent.(:work) =~ "bw-r1"
+  end
+
   @tag spec: "ontic.worktrees.put_away"
   test "F2: Workers.message wakes a Recovery-idle worker, and its worktree comes back first", %{
     t: t,
