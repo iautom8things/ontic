@@ -68,7 +68,7 @@ defmodule Ontic.Runtime.Recovery do
 
   alias Ontic.{Harness, Helpers, Repo, Runtime}
   alias Ontic.Mcpd.Poller
-  alias Ontic.Ops.ShipReceipt
+  alias Ontic.Ops.{Health, ShipReceipt}
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
   alias Ontic.Runtime.Recovery.{Background, Report}
   alias Ontic.Runtime.Session.Core
@@ -154,6 +154,18 @@ defmodule Ontic.Runtime.Recovery do
   @doc "The continue line a resumed session gets in its inbox."
   @spec continue_line() :: String.t()
   def continue_line, do: @continue
+
+  @doc "`text`, then how often Ontic restarted in the last hour, so an agent can tell a storm."
+  @spec with_restarts(String.t()) :: String.t()
+  def with_restarts(text) do
+    text = Regex.replace(~r/ Ontic restarted (once|\d+ times) in the last hour\.\z/, text, "")
+
+    case Health.starts_last_hour() do
+      0 -> text
+      1 -> text <> " Ontic restarted once in the last hour."
+      n -> text <> " Ontic restarted #{n} times in the last hour."
+    end
+  end
 
   @doc """
   Recovers every session row that has not ended, relaunching through
@@ -465,7 +477,7 @@ defmodule Ontic.Runtime.Recovery do
 
       case existing_recovery_row(row.id) do
         %Inbox.Row{} = existing ->
-          existing
+          existing |> Ecto.Changeset.change(text: with_restarts(existing.text)) |> Repo.update!()
 
         nil ->
           extra =
@@ -483,7 +495,7 @@ defmodule Ontic.Runtime.Recovery do
               " "
             )
 
-          {:ok, line} = Inbox.system(row.id, text, "recovery", extra)
+          {:ok, line} = Inbox.system(row.id, with_restarts(text), "recovery", extra)
           line
       end
     end)
@@ -494,7 +506,8 @@ defmodule Ontic.Runtime.Recovery do
     names = Background.cut(row.id)
 
     if names != [] and is_nil(existing_recovery_row(row.id)) do
-      {:ok, _} = Inbox.system(row.id, "Ontic restarted. " <> Background.line(names), "recovery")
+      text = with_restarts("Ontic restarted. " <> Background.line(names))
+      {:ok, _} = Inbox.system(row.id, text, "recovery")
     end
 
     Background.keep(row.id, [])

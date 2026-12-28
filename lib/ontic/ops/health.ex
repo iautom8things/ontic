@@ -94,9 +94,10 @@ defmodule Ontic.Ops.Health do
   @tasks Ontic.Ops.Health.Tasks
   @probe_ttl to_timeout(second: 5)
   @boot_history_file "boot_history.json"
-  @restart_storm_threshold 5
-  @restart_storm_window_seconds 300
-  @max_boot_history 50
+  @restart_storm_threshold 3
+  @restart_storm_window_seconds 600
+  @boot_history_seconds 3_600
+  @max_boot_history 200
 
   @type report :: {200 | 503, map()}
 
@@ -510,7 +511,13 @@ defmodule Ontic.Ops.Health do
   @doc """
   Records this BEAM boot in `<state_dir>/boot_history.json` (deduplicated by
   `boot_id`) and detects restart storms (>= #{@restart_storm_threshold} boots
-  within #{div(@restart_storm_window_seconds, 60)} minutes).
+  within #{div(@restart_storm_window_seconds, 60)} minutes, all on the build
+  that ran before them).
+
+  A deploy, an update and a rollback each start another build. While one of them
+  lies in the window there is no storm, also when the new build fails and
+  starts again, because the program that switched it checks it and says so. A
+  development server has no build and never makes a storm.
 
   When the threshold is reached, logs a loud `Logger.error` and emits
   `[:ontic, :ops, :restart_storm]` telemetry.
@@ -528,21 +535,31 @@ defmodule Ontic.Ops.Health do
     path = Path.join(state_dir, @boot_history_file)
     existing = read_boot_history(path)
 
-    retain_after = now - max(window * 2, 3_600)
+    boot = %{
+      "at" => now,
+      "boot_id" => boot_id,
+      "pid" => String.to_integer(System.pid()),
+      "build" => Keyword.get_lazy(opts, :build, fn -> build(opts) end)
+    }
 
-    updated =
+    # The last boot before the kept hour stays, since it says which build ran before.
+    {old, kept} =
       existing
       |> Enum.reject(&(&1["boot_id"] == boot_id))
-      |> Kernel.++([
-        %{"at" => now, "boot_id" => boot_id, "pid" => String.to_integer(System.pid())}
-      ])
-      |> Enum.filter(&(is_integer(&1["at"]) and &1["at"] >= retain_after))
+      |> Kernel.++([boot])
       |> Enum.sort_by(& &1["at"])
-      |> Enum.take(-@max_boot_history)
+      |> Enum.split_while(&(&1["at"] < now - max(window * 2, @boot_history_seconds)))
+
+    updated = Enum.take(Enum.take(old, -1) ++ kept, -@max_boot_history)
+    count = updated |> storm_starts(now, window) |> length()
+
+    # A storm the owner knows of stays told while it goes on.
+    updated =
+      if count >= threshold and Enum.any?(kept, & &1["told"]),
+        do: mark_told(updated),
+        else: updated
 
     write_boot_history(state_dir, path, updated)
-
-    count = recent_boot_count(updated, now, window)
     info = %{count: count, window_seconds: window, threshold: threshold}
 
     if count >= threshold do
@@ -575,12 +592,56 @@ defmodule Ontic.Ops.Health do
     window = Keyword.get(opts, :restart_storm_window_seconds, @restart_storm_window_seconds)
 
     path = Path.join(state_dir, @boot_history_file)
-    count = path |> read_boot_history() |> recent_boot_count(now, window)
+    count = path |> read_boot_history() |> storm_starts(now, window) |> length()
 
     if count >= threshold do
       "degraded: restart storm (#{count} restarts in #{format_window(window)})"
     else
       "ok"
+    end
+  end
+
+  @doc "When the boots of a restart storm were, while the owner was not told of it; else nil."
+  @spec untold_storm(keyword()) :: [DateTime.t()] | nil
+  def untold_storm(opts \\ []) do
+    {path, now} = history(opts)
+    entries = read_boot_history(path)
+    starts = storm_starts(entries, now, @restart_storm_window_seconds)
+    told? = Enum.any?(entries, &(&1["told"] == true and &1["at"] >= now - @boot_history_seconds))
+
+    if length(starts) >= @restart_storm_threshold and not told?,
+      do: Enum.map(starts, &DateTime.from_unix!(&1["at"]))
+  end
+
+  @doc "Notes that the owner was told of the storm that this boot belongs to."
+  @spec storm_told(keyword()) :: :ok
+  def storm_told(opts \\ []) do
+    {path, _now} = history(opts)
+    write_boot_history(Path.dirname(path), path, path |> read_boot_history() |> mark_told())
+  end
+
+  @doc "How often Ontic started in the last hour, updates included."
+  @spec starts_last_hour(keyword()) :: non_neg_integer()
+  def starts_last_hour(opts \\ []) do
+    {path, now} = history(opts)
+    path |> read_boot_history() |> recent_boots(now, @boot_history_seconds) |> length()
+  end
+
+  defp history(opts) do
+    dir = Keyword.get_lazy(opts, :state_dir, &Ontic.Paths.state_dir/0)
+
+    {Path.join(dir, @boot_history_file),
+     unix_seconds(Keyword.get_lazy(opts, :now, fn -> System.os_time(:second) end))}
+  end
+
+  defp mark_told([]), do: []
+  defp mark_told(entries), do: List.update_at(entries, -1, &Map.put(&1, "told", true))
+
+  # Which build runs: another one after each deploy, update and rollback.
+  defp build(opts) do
+    case release(opts) do
+      %{"sha" => sha} = release when sha != "dev" -> "#{sha} #{release["built_at"]}"
+      _development -> nil
     end
   end
 
@@ -641,13 +702,22 @@ defmodule Ontic.Ops.Health do
     _ -> :ok
   end
 
-  defp recent_boot_count(entries, now, window) do
-    cutoff = now - window
-
+  defp recent_boots(entries, now, window) do
     entries
-    |> Enum.filter(fn %{"at" => at} -> at >= cutoff and at <= now + 60 end)
+    |> Enum.filter(fn %{"at" => at} -> at >= now - window and at <= now + 60 end)
     |> Enum.uniq_by(& &1["boot_id"])
-    |> length()
+  end
+
+  # The boots in the window when each one, and the last one before them, ran one build.
+  # Without a boot before them nothing says that the first was no update.
+  defp storm_starts(entries, now, window) do
+    recent = recent_boots(entries, now, window)
+    before = entries |> Enum.filter(&(&1["at"] < now - window)) |> List.last()
+
+    case Enum.uniq_by([before | recent], &(&1 && &1["build"])) do
+      [%{"build" => build}] when is_binary(build) -> recent
+      _another_build_or_none -> []
+    end
   end
 
   defp format_window(seconds) when rem(seconds, 60) == 0, do: "#{div(seconds, 60)}m"

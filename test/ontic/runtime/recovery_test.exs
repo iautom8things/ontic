@@ -425,6 +425,55 @@ defmodule Ontic.Runtime.RecoveryTest do
     assert FakeHarness.starts(log) == []
   end
 
+  @tag spec: "ontic.platform.restart_storm"
+  test "the owner hears once of a restart storm, and a recovery notice counts the restarts" do
+    dir = Ontic.TestTmp.dir!("storm-told")
+    base = 1_700_000_000
+    alias Ontic.Ops.Health
+
+    reports = fn ->
+      Repo.all(
+        from i in Ontic.Pending.Item,
+          where: i.kind == :report and like(i.summary, "Ontic started%"),
+          select: i.summary
+      )
+    end
+
+    boot = fn at ->
+      opts = [state_dir: dir, now: base + at]
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        Health.record_boot([boot_id: "b#{at}", build: "a"] ++ opts)
+      end)
+
+      Report.tell_storm(opts)
+      reports.()
+    end
+
+    assert boot.(-86_400) == []
+    assert boot.(0) == []
+    assert boot.(60) == []
+    assert [text] = boot.(120)
+    assert text =~ "Ontic started 3 times in 10 minutes, and no update did it: "
+
+    # It goes on for longer than an hour and stays one report.
+    for at <- 180..5_400//300, do: boot.(at)
+    for at <- 5_460..5_520//30, do: assert(length(boot.(at)) == 1)
+
+    # A new one after a quiet hour is a second report.
+    assert length(boot.(12_720)) == 1
+    assert length(boot.(12_780)) == 1
+    assert length(boot.(12_840)) == 2
+
+    put_env(Ontic.Paths, Keyword.put(Ontic.Env.get(Ontic.Paths, []), :state, dir))
+    assert Recovery.with_restarts("Go on.") == "Go on."
+    for i <- 1..2, do: Health.record_boot(boot_id: "now-#{i}", build: "#{i}")
+    text = Recovery.with_restarts("Go on.")
+    assert text == "Go on. Ontic restarted 2 times in the last hour."
+    Health.record_boot(boot_id: "now-3", build: "3")
+    assert Recovery.with_restarts(text) == "Go on. Ontic restarted 3 times in the last hour."
+  end
+
   @tag spec: "ontic.runtime.session.req.recovery_report"
   test "a session whose harness fails right after the restart gets one fresh start", %{
     seeded: s,
