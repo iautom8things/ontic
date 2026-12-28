@@ -58,7 +58,7 @@ Ontic does not find such a rule in a text by itself, so it asks. When the new te
 
 **Comparisons stay narrow.** Baselines are shared inside one experiment only. Brokered rooms compare models and never judge a text. Times are never compared across machines.
 
-**The owner says yes.** An agent's text is then saved as a version, with Undo. A change to a file in a repo becomes a pull request. Files in the owner's home folder are never written. A timed sweep names candidates. It sends at most one card, and only after the second round.
+**The owner says yes.** An agent's text is then saved as a version, with Undo. A change to a file in a repo becomes a pull request. Files in the owner's home folder are never written. A timed sweep names candidates. It sends at most one card, and only after the second round. A sweep tries an agent's text without one part, and only parts the owner marked for it, because no program can tell a rule that is never left out from one that may go. A file in a repo is swept only once AGENTS.md is a layer that a trial can change.
 
 **Evals says what to run, never where.** It owns texts, tasks, checks and counts. The planned scheduler of ontic.decision.where_work_starts picks machine, login and waiting time. Whole pairs go to one machine, one login and one version of the program. A start by the owner may spread over machines. A timed one stays on its own. The number of runs, the time and the tokens show before the start, and quota never holds it back.
 
