@@ -23,6 +23,7 @@ defmodule Ontic.Tools.Workers do
   alias Ontic.Domains.Crossing
   alias Ontic.Fleet.{AgentRpc, RemoteNotify, Scheduler, Starters}
   alias Ontic.Fleet.Scheduler.Picks
+  alias Ontic.Messages.OneDomain
   alias Ontic.Projects.Project
   alias Ontic.Tools.Context
   alias Ontic.Workers.Machines
@@ -712,6 +713,23 @@ defmodule Ontic.Tools.Workers do
   defp crossing(ctx, peer, domain, params, "workers.start") do
     with :ok <- Crossing.check(ctx.session, domain, "A worker on #{peer.name} is #{domain} there"),
          do: {:ok, with_background(params, peer, domain)}
+  end
+
+  # A link with one domain takes a message of that domain alone (Ontic.Messages.OneDomain).
+  defp crossing(ctx, %{allowed_domains: [only]} = peer, key, params, "workers.message") do
+    message = %{
+      sender_session_id: ctx.session.id,
+      sender_domain: domain(ctx),
+      target_instance: peer.name
+    }
+
+    with {:ok, _domain} <- OneDomain.leave(message, [only]) do
+      {:ok,
+       if(key == :personal,
+         do: Map.put(params, "project_approval", Ecto.UUID.generate()),
+         else: params
+       )}
+    end
   end
 
   # A peer takes a message to a personal worker once per id. An older one also

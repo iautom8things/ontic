@@ -221,6 +221,10 @@ defmodule Ontic.Messages.Files do
   end
 
   defp push_row(peer, row) do
+    if row = Outbox.leaving(row, peer.allowed_domains), do: push_files(peer, row)
+  end
+
+  defp push_files(peer, row) do
     if row.sender_domain in peer.allowed_domains do
       case each(wire(row.files), &send_file(peer, row, &1, 0)) do
         {:ok, _all} -> Outbox.files_there!(row)

@@ -164,7 +164,7 @@ defmodule Ontic.Threads.OnwardTest do
     away!(thread, move, "gone")
     link!(["annex"], ["work"])
 
-    assert {:error, "annex takes no personal messages."} =
+    assert {:error, "The link to annex is for work only" <> _} =
              Deliver.to_target({:thread, thread.id}, "x", %{via: "watches"}, "w-1")
 
     assert outbox() == []

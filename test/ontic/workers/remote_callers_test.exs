@@ -269,6 +269,56 @@ defmodule Ontic.Workers.RemoteCallersTest do
     assert Repo.get!(Session, id).status != :ended
   end
 
+  @tag spec: "ontic.domains.req.one_domain_messages"
+  test "a project opened to a link for work takes a message for its worker, and nothing else", %{
+    t: t,
+    log: log
+  } do
+    File.write!(
+      Ontic.Instances.peers_path(),
+      ~s([{"name":"annex","ssh_target":"me@annex","allowed_domains":["work"]}])
+    )
+
+    File.chmod!(Ontic.Instances.peers_path(), 0o600)
+    repo!(t, "api", :work)
+    begin = %{"prompt" => "Water the plants.", "repo" => "octocat/api", "name" => "Plants"}
+
+    %{"ticket" => ref} =
+      call("work-key", :post, "/peer/v1/agent/workers/start", begin) |> json_response(200)
+
+    follow_idle!(worker!(ref).session_id)
+    {:ok, project} = Ontic.Projects.create(:owner, %{name: "Garden", domain: :personal})
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Move the worker for the test", fn _change ->
+        {:ok,
+         ref
+         |> worker!()
+         |> Ecto.Changeset.change(project_id: project.id, domain: :personal)
+         |> Repo.update!()}
+      end)
+
+    act = fn path, status ->
+      call("work-key", :post, "/peer/v1/agent/workers/#{path}", %{
+        "ticket_ref" => ref,
+        "text" => "Now the roses."
+      })
+      |> json_response(status)
+    end
+
+    unseen = %{"error" => "#{ref} has no worker."}
+    assert act.("message", 422) == unseen
+
+    {:ok, _} = Ontic.Projects.update_autonomy(:owner, project, %{"linked_messages" => true})
+    assert %{"delivery" => "delivered"} = act.("message", 200)
+    assert eventually(fn -> List.last(FakeHarness.prompts(log))["text"] =~ "Now the roses." end)
+
+    assert act.("stop", 422) == unseen
+
+    assert %{"workers" => []} =
+             call("work-key", :get, "/peer/v1/agent/workers/status") |> json_response(200)
+  end
+
   @tag spec: "ontic.workers.remote_callers"
   @tag spec: "ontic.domains.req.remote_agent_scope"
   test "a work key never sees, stops or messages a personal worker", %{t: t} do

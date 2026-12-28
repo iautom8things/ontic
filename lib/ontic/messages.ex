@@ -49,7 +49,7 @@ defmodule Ontic.Messages do
   alias Ontic.Domains.{Crossing, ProfileDomain}
   alias Ontic.Fleet.Outbox
   alias Ontic.Holds.Hold
-  alias Ontic.Messages.{Files, Relay}
+  alias Ontic.Messages.{Files, OneDomain, Relay}
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
@@ -230,19 +230,10 @@ defmodule Ontic.Messages do
 
   @doc "Queues a wake for a thread that moved to another machine (`Ontic.Threads.Onward`)."
   @spec pass_on(map()) :: {:ok, Outbox.t()} | {:error, String.t()}
-  def pass_on(%{target_instance: machine, sender_domain: domain} = attrs) do
-    {_mode, allowed} = Outbox.pull_policy(machine)
-
-    cond do
-      not machine?(machine) ->
-        {:error, "This machine has no link to #{machine}."}
-
-      domain == :personal and :personal not in allowed ->
-        {:error, "#{machine} takes no personal messages."}
-
-      true ->
-        enqueue_remote(attrs)
-    end
+  def pass_on(%{target_instance: machine} = attrs) do
+    if machine?(machine),
+      do: enqueue_remote(attrs),
+      else: {:error, "This machine has no link to #{machine}."}
   end
 
   defp notice?(payload, _sender, target, _via) when is_map(payload) do
@@ -567,16 +558,9 @@ defmodule Ontic.Messages do
       {:disabled, []} ->
         {:error, closed(attrs.target_instance)}
 
-      {_mode, [:work]} when attrs.sender_domain == :personal and is_list(attrs.files) ->
-        {:error, @no_personal_files}
-
-      {mode, [domain]}
-      when mode in [:configured, :operator_only] and domain != attrs.sender_domain and
-             attrs.via != "swarm" ->
-        Outbox.enqueue(%{attrs | sender_domain: domain})
-
-      _ ->
-        Outbox.enqueue(attrs)
+      {_mode, allowed} ->
+        with {:ok, domain} <- OneDomain.leave(attrs, allowed),
+             do: Outbox.enqueue(%{attrs | sender_domain: domain})
     end
   end
 
@@ -680,7 +664,7 @@ defmodule Ontic.Messages do
     actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
     caller = %{actor: actor, scope: Bw.scope(actor), to: to}
 
-    may_reach = &may_reach(from.instance, domain, &1)
+    may_reach = &may_reach(from.instance, domain, to, &1)
 
     with {:ok, requested} <- resolve(to) do
       case moved(requested, to) do
@@ -811,9 +795,28 @@ defmodule Ontic.Messages do
     {:start, Agents.get(agent_id), row.thread_id}
   end
 
-  defp may_reach(instance, domain, target) do
-    with :ok <- same_domain(domain, target), do: may_wake(instance, target)
+  defp may_reach(instance, domain, to, target) do
+    with :ok <- in_reach(Outbox.pull_policy(instance), domain, to, target),
+         do: may_wake(instance, target)
   end
+
+  # A link with one domain says nothing of the other one, not even that somebody is there.
+  defp in_reach({:configured, [domain]}, domain, to, target) do
+    case OneDomain.reach(target, target_domain(target), domain) do
+      :own -> :ok
+      :opened -> if ended_worker?(target), do: not_started(to), else: :ok
+      :closed -> {:error, "No agent or session goes by #{to}."}
+    end
+  end
+
+  defp in_reach(_both_or_unlisted, domain, _to, target), do: same_domain(domain, target)
+
+  defp ended_worker?(target),
+    do: match?(%Session{kind: :worker, status: :ended}, target) or match?({:stopped, _}, target)
+
+  # The owner opened the project to messages, not to starts.
+  defp not_started(to),
+    do: {:error, "#{to} is not running, and a message over this link does not start it."}
 
   # A message that wakes an ended worker sets it to work again, so it needs what a start
   # needs, unless that machine started it itself. A chat may be woken.
@@ -979,8 +982,20 @@ defmodule Ontic.Messages do
         :failed
 
       true ->
+        again(row, domain, allowed)
+    end
+  end
+
+  # The owner can have narrowed the link since the row was written.
+  defp again(row, domain, allowed) do
+    case OneDomain.leave(row, allowed) do
+      {:ok, _domain} ->
         Outbox.switch!(row, domain)
         :again
+
+      {:error, why} ->
+        Outbox.failed!(row, why, notify: true)
+        :failed
     end
   end
 

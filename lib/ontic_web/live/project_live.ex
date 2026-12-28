@@ -4786,6 +4786,7 @@ defmodule OnticWeb.ProjectLive do
     {"Coordination",
      [
        {"cross_domain", "Cross domains without asking"},
+       {"linked_messages", nil},
        {"routines_auto", "Start routines and commands without asking"},
        {"outside_agents", "Run outside agent CLIs in guarded mode"}
      ]}
@@ -4811,6 +4812,8 @@ defmodule OnticWeb.ProjectLive do
       assign(assigns,
         eff: eff,
         active_autonomy: active_autonomy,
+        # The domain of the links that keep this project out.
+        other: if(assigns.project.domain == :work, do: :personal, else: :work),
         groups: @autonomy_groups,
         allowlist_form: allowlist_form
       )
@@ -4844,11 +4847,16 @@ defmodule OnticWeb.ProjectLive do
           <h3 class="mb-1.5 text-meta font-semibold text-graphite">{group_title}</h3>
           <ul class="divide-y divide-line">
             <li :for={{key, label} <- items} class="flex items-center justify-between gap-4 py-2">
-              <span class="min-w-0 flex-1 text-body-sm text-ink">{label}</span>
+              <span class="min-w-0 flex-1 text-body-sm text-ink">
+                {label || Autonomy.link_label(@other)}
+                <span :if={key == "linked_messages"} class="block text-meta text-graphite">
+                  Messages only, both ways. Starting agents and reading threads, tickets and memory stay closed.
+                </span>
+              </span>
               <.switch
                 id={"project-autonomy-" <> key}
                 on={@eff[key] == true}
-                label={label}
+                label={label || Autonomy.link_label(@other)}
                 phx-click="toggle-project-autonomy"
                 phx-value-key={key}
               />

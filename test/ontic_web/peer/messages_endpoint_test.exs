@@ -97,62 +97,16 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
   end
 
   @tag spec: "ontic.domains.req.remote_message_notice"
-  test "operator-only pulls hand a personal session's message over under work", %{
+  test "a machine that is not listed here gets work alone, and a personal message stays here", %{
     s: s
   } do
-    {:ok, thread} =
-      Ontic.Threads.create_standalone(%{agent: s.chief, title: "Private thread"}, by: :owner)
+    sender = ToolsHelpers.session!(s.chief) |> Ontic.Tools.Context.for_session()
 
-    sender =
-      ToolsHelpers.session!(s.chief, thread_id: thread.id) |> Ontic.Tools.Context.for_session()
+    assert {:error, "The link to annex is for work only" <> _} =
+             Ontic.Messages.send(sender, "annex/env-pm", "Forward", "messages.send")
 
-    send_message = fn text ->
-      {:ok, %{message_id: id}} =
-        Ontic.Messages.send(sender, "annex/env-pm", text, "messages.send")
-
-      id
-    end
-
-    pull = fn ->
-      %{"messages" => rows} =
-        call(:get, "/peer/v1/outbox/pending", "operator-key") |> json_response(200)
-
-      rows
-    end
-
-    holds = fn ->
-      Repo.all(
-        from h in Ontic.Holds.Hold, where: h.session_id == ^sender.session.id, order_by: h.n
-      )
-    end
-
-    approved = send_message.("Forward")
-
-    assert [
-             %{
-               "message_id" => ^approved,
-               "sender_domain" => "work",
-               "sender_name" => "Chief of staff"
-             } = wire
-           ] = pull.()
-
-    refute Map.has_key?(wire, "personal_sender_name")
-
-    receipt = %{
-      "message_id" => approved,
-      "status" => "delivered",
-      "session_id" => Ecto.UUID.generate()
-    }
-
-    assert %{"ok" => true} =
-             call(:post, "/peer/v1/outbox/ack", "operator-key", %{"results" => [receipt]})
-             |> json_response(200)
-
-    assert %Outbox{status: :delivered, body: nil} = Repo.get_by!(Outbox, message_id: approved)
-    assert [] == pull.()
-    next = send_message.("Next")
-    assert [%{"message_id" => ^next, "sender_domain" => "work"}] = pull.()
-    assert holds.() == []
+    assert %{"messages" => []} =
+             call(:get, "/peer/v1/outbox/pending", "operator-key") |> json_response(200)
   end
 
   @tag spec: "ontic.tools.remote_messages"
@@ -320,14 +274,16 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
     list.(["personal"])
     deliver.("work-key", pm.id, 200)
 
-    for domains <- [["work"], ["work", "personal"]] do
-      list.(domains)
+    list.(["work"])
+    said = "No agent or session goes by #{env.id}."
+    assert %{"error" => ^said} = deliver.("work-key", env.id, 422)
 
-      assert %{
-               "error" => "a personal project is in the personal domain.",
-               "target_name" => "a personal project"
-             } = deliver.("work-key", env.id, 409)
-    end
+    list.(["work", "personal"])
+
+    assert %{
+             "error" => "a personal project is in the personal domain.",
+             "target_name" => "a personal project"
+           } = deliver.("work-key", env.id, 409)
 
     assert inbox(env.id) == []
     deliver.("personal-key", env.id, 200)

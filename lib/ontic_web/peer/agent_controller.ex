@@ -63,6 +63,7 @@ defmodule OnticWeb.Peer.AgentController do
 
   alias Ontic.{Domains, Harness}
   alias Ontic.Fleet.Outbox
+  alias Ontic.Messages.OneDomain
   alias Ontic.ThreadGroups.Open
   alias Ontic.Tools.Conversations
   alias Ontic.Workers
@@ -182,10 +183,12 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   def message(conn, params) do
-    with {:ok, ref} <- visible(conn, params) do
-      caller = Workers.remote_caller(actor(conn))
+    opened? = opened?(conn, params["ticket_ref"])
 
-      case {domain(conn), worker_domain(ref), params["text"]} do
+    with {:ok, ref} <- if(opened?, do: {:ok, params["ticket_ref"]}, else: visible(conn, params)) do
+      caller = conn |> actor() |> Workers.remote_caller() |> Map.put(:opened?, opened?)
+
+      case {domain(conn), if(opened?, do: domain(conn), else: worker_domain(ref)), params["text"]} do
         {same, same, text} when is_binary(text) ->
           caller =
             case Ontic.UUID.cast_text(params["project_approval"]) do
@@ -201,6 +204,15 @@ defmodule OnticWeb.Peer.AgentController do
           |> json(%{error: "The #{ref} worker is in the #{target} domain.", domain: target})
       end
     end
+  end
+
+  # A worker of the other domain whose project the owner opened to a link with one domain takes
+  # a message, and nothing else.
+  defp opened?(conn, ref) do
+    only = Scope.one(conn)
+
+    only != nil and only == domain(conn) and is_binary(ref) and
+      OneDomain.reach_worker(ref, only) == :opened
   end
 
   # A worker a work key cannot see reads as missing, as workers.status

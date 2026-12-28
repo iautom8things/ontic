@@ -2451,6 +2451,26 @@ defmodule OnticWeb.ProjectLiveTest do
       assert Repo.get!(Fact, authored.id).end_reason == :retracted
     end
 
+    @tag spec: "ontic.domains.req.one_domain_messages"
+    test "the owner opens a project to the links for the other domain alone", %{conn: conn} do
+      for {domain, label} <- [
+            personal: "Write to agents on work-only links",
+            work: "Write to agents on personal-only links"
+          ] do
+        u = System.unique_integer([:positive])
+        {:ok, project} = Projects.create(:owner, %{name: "Linked #{u}", domain: domain})
+        {:ok, view, _html} = live(conn, ~p"/projects/#{project.slug}")
+        render_async(view)
+
+        assert has_element?(view, "#project-autonomy", label)
+        assert has_element?(view, "#project-autonomy", "Messages only, both ways.")
+        refute Ontic.Autonomy.linked_messages?(Repo.reload!(project))
+
+        view |> element("#project-autonomy-linked_messages") |> render_click()
+        assert Ontic.Autonomy.linked_messages?(Repo.reload!(project))
+      end
+    end
+
     @tag spec: "ontic.web.project.req.fact_authoring_and_autonomy"
     test "toggles project autonomy switches and saves Slack and Jira allowlists", %{conn: conn} do
       u = System.unique_integer([:positive])
