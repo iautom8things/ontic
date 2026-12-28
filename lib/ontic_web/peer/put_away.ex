@@ -3,7 +3,8 @@ defmodule OnticWeb.Peer.PutAway do
   The settled and snoozed threads of this machine as another machine's sidebar lists them
   (ontic.web.shell.req.linked_put_away). The snapshot says only how many there are
   (`counts/1`). `OnticWeb.Peer.RowController` answers the rows (`page/2`) when that machine
-  asks. Each row names its project's slug, which that sidebar filters by.
+  asks. Each row names its project's slug. Asked for one project, it answers that one's rows
+  and counts alone, so what it cuts is of that project too.
 
   A link that serves one domain gets that domain's rows and counts. A thread's domain is its
   project's, else its login's. Ontic's own agents have none, so only a link with both gets
@@ -22,10 +23,13 @@ defmodule OnticWeb.Peer.PutAway do
 
   def counts(focus), do: focus |> served() |> count()
 
-  @doc "The `most` put away last, and how many there are."
-  @spec page(DomainFocus.focus() | :none, pos_integer()) :: map()
-  def page(focus, most) do
-    rows = served(focus)
+  @doc """
+  The `most` put away last, and how many there are: of `project` alone when it names one,
+  a domain (nil for any) and a slug. A project of a domain the link does not serve has none.
+  """
+  @spec page(DomainFocus.focus() | :none, pos_integer(), Presence.project() | nil) :: map()
+  def page(focus, most, project \\ nil) do
+    rows = for {row, domain} <- served(focus), of?(row, project), do: {row, domain}
     %{"rows" => rows |> Enum.take(most) |> Enum.map(&json/1), "counts" => count(rows)}
   end
 
@@ -34,13 +38,18 @@ defmodule OnticWeb.Peer.PutAway do
     %{"settled" => counts[:settled] || 0, "snoozed" => counts[:snoozed] || 0}
   end
 
+  defp of?(_row, nil), do: true
+  defp of?(%{of_project: {_domain, slug}}, {nil, slug}), do: true
+  defp of?(row, project), do: row.of_project == project
+
   defp served(:none), do: []
 
   defp served(focus) do
     lookup = DomainFocus.lookup()
 
+    # A thread may have no domain, and still counts for a link with both.
     for row <- Presence.tucked(),
-        domain = domain(row.record, lookup),
+        {row, domain} <- [{row, domain(row.record, lookup)}],
         focus in [:all, domain],
         do: {row, domain}
   end
@@ -60,7 +69,7 @@ defmodule OnticWeb.Peer.PutAway do
       "key" => "#{kind}:#{id}",
       "slug" => row.slug,
       "name" => row.name,
-      "project_slug" => row.of_project,
+      "project_slug" => with({_domain, slug} <- row.of_project, do: slug),
       "domain" => domain,
       # They have seen how it ended, so it rests.
       "presence" => if(row.presence == :stuck, do: :off, else: row.presence),

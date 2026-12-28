@@ -775,7 +775,9 @@ defmodule OnticWeb.Peer.ReadController do
         if(served? and match?({:ok, _key}, agent.repository), do: elem(agent.repository, 1)),
       "no_repo" => served? and agent.repository == :none,
       "project_slug" => agent.project_slug,
-      "project_name" => agent.project
+      "project_name" => agent.project,
+      # The project of any row, also of an agent or a worker that leads none.
+      "of_project" => if(served?, do: with({_domain, slug} <- agent[:of_project], do: slug))
     }
   end
 

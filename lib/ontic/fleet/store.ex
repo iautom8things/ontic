@@ -44,7 +44,7 @@ defmodule Ontic.Fleet.Store do
           optional(:may_call_here) => boolean(),
           optional(:instance_id) => Ecto.UUID.t() | nil,
           optional(:snapshot) => map() | nil,
-          optional(:put_away) => Ontic.Fleet.Remote.kept_away() | nil,
+          optional(:put_away) => Ontic.Fleet.Remote.kept_lists() | nil,
           optional(:refused_update) => {:build, String.t() | nil},
           optional(:error) => String.t() | nil,
           optional(:database_gone) => DateTime.t() | nil,

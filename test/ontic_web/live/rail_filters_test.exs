@@ -95,7 +95,7 @@ defmodule OnticWeb.RailFiltersTest do
 
     @tag spec: "ontic.web.shell.req.project_filter"
     test "only the open project's row offers it, between the name and the tag, and it narrows every section",
-         %{conn: conn, s: s, cedar: cedar, garden: garden} do
+         %{conn: conn, cedar: cedar, garden: garden} do
       {:ok, thread} = Threads.create(cedar.project, %{title: "Saw the planks"})
       ToolsHelpers.session!(cedar.pm, %{thread_id: thread.id, project_id: cedar.project.id})
 
@@ -113,7 +113,8 @@ defmodule OnticWeb.RailFiltersTest do
 
       # What waits elsewhere is hidden too, and put away threads count by project.
       ToolsHelpers.session!(garden.pm, %{status: :ended, end_reason: :crashed})
-      {:ok, _} = Agents.settle(s.pm)
+      {:ok, theirs} = Threads.create(garden.project, %{title: "Buy the seeds"})
+      {:ok, _} = Threads.settle(theirs)
       {:ok, done} = Threads.create(cedar.project, %{title: "Buy the planks"})
       {:ok, _} = Threads.settle(done)
 
@@ -138,8 +139,8 @@ defmodule OnticWeb.RailFiltersTest do
       older = rail_text(view, "#rail-older-count")
 
       view |> element(button) |> render_click()
-      assert_push_event(view, "rail-project", %{slug: slug})
-      assert slug == cedar.slug
+      assert_push_event(view, "rail-project", %{project: kept})
+      assert kept == "work:" <> cedar.slug
       assert has_element?(view, button <> "[aria-pressed=true]")
       assert has_element?(view, "#rail-project-filter[aria-pressed=true]", "Only " <> cedar.slug)
       assert has_element?(view, cedar.row)
@@ -150,14 +151,14 @@ defmodule OnticWeb.RailFiltersTest do
       assert has_element?(view, "#rail-older-count", "1")
       view |> element("#rail-older-toggle") |> render_click()
       assert has_element?(view, "#rail-older-rows #thread-row-" <> done.id)
-      refute has_element?(view, "#rail-older-rows #thread-row-" <> s.pm.slug)
+      refute has_element?(view, "#rail-older-rows #thread-row-" <> theirs.id)
       view |> element("#rail-older-toggle") |> render_click()
       assert has_element?(view, "#rail-older-count", "1")
       assert drawn?(view, "cedar-w1")
       assert drawn?(view, thread.id)
 
       view |> element(button) |> render_click()
-      assert_push_event(view, "rail-project", %{slug: nil})
+      assert_push_event(view, "rail-project", %{project: nil})
       assert has_element?(view, garden.row)
       assert has_element?(view, "#rail-needs-you " <> String.trim_leading(garden.row, "#rail "))
       refute has_element?(view, "#rail-project-filter")
@@ -167,7 +168,7 @@ defmodule OnticWeb.RailFiltersTest do
     @tag spec: "ontic.web.shell.req.project_filter"
     test "the tab keeps it into a thread, where the open thread of another project stands apart",
          %{conn: conn, cedar: cedar, garden: garden} do
-      conn = put_connect_params(conn, %{"rail_project" => cedar.slug})
+      conn = put_connect_params(conn, %{"rail_project" => "work:" <> cedar.slug})
       view = page(conn, "/chat/" <> cedar.pm.slug)
       button = "#filter-nav-projects-" <> cedar.slug
       assert has_element?(view, cedar.row <> "[aria-current=page]")
@@ -193,7 +194,7 @@ defmodule OnticWeb.RailFiltersTest do
       refute has_element?(view, button)
 
       # A project the rail does not list, such as a deleted one, filters nothing.
-      conn = put_connect_params(conn, %{"rail_project" => "gone"})
+      conn = put_connect_params(conn, %{"rail_project" => "work:gone"})
       view = page(conn, "/projects")
       assert has_element?(view, cedar.row)
       refute has_element?(view, "#rail-project-filter")
@@ -246,19 +247,18 @@ defmodule OnticWeb.RailFiltersTest do
       }
 
       FleetStub.online!("annex", snapshot, fn conn ->
-        conn = Plug.Conn.fetch_query_params(conn)
-        send(test, {:asked, conn.request_path, conn.query_params["count"]})
+        params = Plug.Conn.fetch_query_params(conn).query_params
+        send(test, {:asked, conn.request_path, params})
 
         Req.Test.json(conn, %{
-          "rows" => [
-            away.("larch-old", %{"project_slug" => "larch"}),
-            away.("other-old", %{"project_slug" => "other"}),
-            away.("older-ontic", %{})
-          ]
+          "project" => params["project"],
+          "rows" => [away.("larch-old", %{"project_slug" => "larch"})],
+          "counts" => %{"settled" => 600, "snoozed" => 0},
+          "cut" => true
         })
       end)
 
-      conn = put_connect_params(conn, %{"rail_project" => "larch"})
+      conn = put_connect_params(conn, %{"rail_project" => "work:larch"})
       view = page(conn, "/projects")
       button = "#filter-peer-project-annex--larch"
       assert has_element?(view, button <> "[aria-pressed=true]")
@@ -267,14 +267,17 @@ defmodule OnticWeb.RailFiltersTest do
       refute has_element?(view, "#rail #peer-thread-annex--other-pm")
       refute has_element?(view, cedar.row)
 
-      # It asks for all that is put away there, once, and counts what is of the project.
-      assert_receive {:asked, "/peer/v1/operator/rows", "61"}, 2_000
+      # That machine picks the project's threads and counts them, and it is asked once.
+      asked = %{"count" => "50", "project" => "larch", "domain" => "work"}
+      assert_receive {:asked, "/peer/v1/operator/rows", ^asked}, 2_000
       older = fn count -> has_element?(view, "#rail-older-count", count) end
-      assert Ontic.RuntimeCase.eventually(fn -> older.("1") end, 2_000)
+      assert Ontic.RuntimeCase.eventually(fn -> older.("600") end, 2_000)
       refute has_element?(view, "#rail-snoozed")
       view |> element("#rail-older-toggle") |> render_click()
       assert has_element?(view, "#rail-older-rows #peer-thread-annex--larch-old")
-      refute has_element?(view, "#rail-older-rows #peer-thread-annex--other-old")
+      # It lists no more than this, so no button promises the rest.
+      assert has_element?(view, "#rail-older-annex-words", "599 more show only on annex.")
+      refute has_element?(view, "#rail-older-annex-more")
       view |> element("#rail-older-toggle") |> render_click()
       refute_received {:asked, "/peer/v1/operator/rows", _}
 
@@ -305,20 +308,168 @@ defmodule OnticWeb.RailFiltersTest do
       {:ok, alone} = Threads.create_standalone(%{title: "Read the news"})
       {:ok, _} = Threads.settle(alone)
 
-      %{"rows" => rows} = OnticWeb.Peer.PutAway.page(:all, 10)
-      slugs = Map.new(rows, &{&1["slug"], &1["project_slug"]})
+      page = &OnticWeb.Peer.PutAway.page(&1, &2, &3)
+      slugs = Map.new(page.(:all, 10, nil)["rows"], &{&1["slug"], &1["project_slug"]})
 
       assert slugs == %{
                thread.id => cedar.slug,
                cedar.pm.slug => cedar.slug,
                alone.id => nil
              }
+
+      # Asked for one project, it counts all of it, however few it lists, and none of another
+      # domain's, by the link or by the project's own.
+      two = %{"settled" => 2, "snoozed" => 0}
+      none = %{"rows" => [], "counts" => %{"settled" => 0, "snoozed" => 0}}
+      assert %{"rows" => [_one], "counts" => ^two} = page.(:all, 1, {:work, cedar.slug})
+      assert %{"rows" => [_, _], "counts" => ^two} = page.(:work, 10, {nil, cedar.slug})
+      assert page.(:all, 10, {:personal, cedar.slug}) == none
+      assert page.(:personal, 10, {nil, cedar.slug}) == none
+    end
+
+    @tag spec: ["ontic.web.shell.req.project_filter", "ontic.web.shell.req.linked_put_away"]
+    test "a linked project of the other domain with the same slug stays out, in the list and put away",
+         %{conn: conn, cedar: cedar} do
+      FleetStub.use_stub!()
+
+      kept = fn rows, settled ->
+        %{
+          rows: rows,
+          count: 50,
+          counts: %{settled: settled, snoozed: 0},
+          cut?: false,
+          seen: %{"settled" => 1, "snoozed" => 0},
+          failed?: false
+        }
+      end
+
+      mine = %{"domain" => "personal", "project_slug" => cedar.slug}
+      old = agent("same-old", Map.merge(mine, %{"open" => false, "tuck" => "settled"}))
+
+      peer!("annex", [:work, :personal], [agent("same-pm", mine)], %{
+        put_away: %{
+          nil => kept.([old], 1),
+          {:work, cedar.slug} => kept.([], 0),
+          {:personal, cedar.slug} => kept.([old], 1)
+        },
+        snapshot: %{
+          "waiting" => [],
+          "workers" => [],
+          "projects" => [%{"slug" => cedar.slug, "domain" => "personal"}],
+          "agents" => [agent("same-pm", mine)],
+          "put_away" => %{"settled" => 1, "snoozed" => 0}
+        }
+      })
+
+      theirs = "#filter-peer-project-annex--" <> cedar.slug
+      conn = put_connect_params(conn, %{"rail_project" => "work:" <> cedar.slug})
+      view = page(conn, "/projects")
+      assert has_element?(view, cedar.row)
+      refute has_element?(view, "#rail #peer-thread-annex--same-pm")
+      refute has_element?(view, "#rail-older")
+      refute has_element?(view, theirs)
+
+      conn = put_connect_params(conn, %{"rail_project" => "personal:" <> cedar.slug})
+      view = page(conn, "/projects")
+      assert has_element?(view, theirs <> "[aria-pressed=true]")
+      refute has_element?(view, "#filter-nav-projects-" <> cedar.slug)
+      assert has_element?(view, "#rail #peer-thread-annex--same-pm")
+      refute has_element?(view, cedar.row)
+      assert has_element?(view, "#rail-older-count", "1")
+      view |> element("#rail-older-toggle") |> render_click()
+      assert has_element?(view, "#rail-older-rows #peer-thread-annex--same-old")
+    end
+
+    @tag spec: ["ontic.web.shell.req.project_filter", "ontic.web.shell.req.linked_put_away"]
+    test "a machine on an older Ontic says that it cannot list one project's threads", %{
+      conn: conn,
+      cedar: cedar
+    } do
+      FleetStub.use_stub!()
+
+      snapshot = %{
+        "waiting" => [],
+        "workers" => [],
+        "agents" => [],
+        "put_away" => %{"settled" => 3, "snoozed" => 0}
+      }
+
+      FleetStub.online!("annex", snapshot, fn conn ->
+        Req.Test.json(conn, %{
+          "rows" => [agent("some-old", %{"open" => false, "tuck" => "settled"})],
+          "counts" => snapshot["put_away"]
+        })
+      end)
+
+      view =
+        page(put_connect_params(conn, %{"rail_project" => "work:" <> cedar.slug}), "/projects")
+
+      words = "annex runs an older Ontic, which cannot list one project's threads."
+      assert Ontic.RuntimeCase.eventually(fn -> has_element?(view, "#rail-older") end, 2_000)
+      view |> element("#rail-older-toggle") |> render_click()
+      assert has_element?(view, "#rail-older-annex-words", words)
+      refute has_element?(view, "#rail-older-rows [data-thread-row]")
+
+      view |> element("#rail-project-filter") |> render_click()
+      refute has_element?(view, "#rail-older-annex-words", words)
+    end
+
+    @tag spec: "ontic.web.shell.req.project_filter"
+    test "an agent of a project that leads nothing carries its project, here and to a linked machine",
+         %{conn: conn, s: s, cedar: cedar} do
+      version = Agents.current_version(s.chief)
+      {:ok, bare} = Projects.create(:owner, %{name: "Bare " <> cedar.slug, domain: :work})
+
+      helper = fn slug, project ->
+        {:ok, %{agent: agent}} =
+          Agents.create(:owner, %{
+            slug: "#{slug}-#{cedar.slug}",
+            name: "#{slug} helper",
+            kind: :chat,
+            project_id: project.id,
+            harness: version.harness,
+            model: version.model,
+            profile: version.profile,
+            permission: version.permission,
+            tools: version.tools
+          })
+
+        ToolsHelpers.session!(agent, %{status: :ended, end_reason: :crashed})
+        agent
+      end
+
+      saws = helper.("saws", cedar.project)
+      # Of a project with no lead at all.
+      lone = helper.("lone", bare)
+
+      rows = Map.new(Ontic.Agents.Presence.threads(Agents.list()), &{&1.slug, &1[:of_project]})
+      assert rows[saws.slug] == {:work, cedar.slug}
+      assert rows[lone.slug] == {:work, bare.slug}
+      assert rows["chief-of-staff"] == nil
+
+      sent = OnticWeb.Peer.ReadController.build_snapshot()["agents"]
+      sent = Map.new(sent, &{&1["slug"], &1})
+      assert %{"of_project" => slug, "project_slug" => nil} = sent[saws.slug]
+      assert slug == cedar.slug
+
+      # The other side reads it: a stuck one stands in Needs you under the filter.
+      FleetStub.use_stub!()
+      there = agent("saws-there", %{"presence" => "stuck", "of_project" => cedar.slug})
+      peer!("annex", [:work], [there, agent("alone-there", %{"presence" => "stuck"})])
+
+      view =
+        page(put_connect_params(conn, %{"rail_project" => "work:" <> cedar.slug}), "/projects")
+
+      assert has_element?(view, "#rail-needs-you #thread-row-" <> saws.slug)
+      assert has_element?(view, "#rail-needs-you #peer-thread-annex--saws-there")
+      refute has_element?(view, "#rail #peer-thread-annex--alone-there")
+      refute has_element?(view, "#rail #thread-row-" <> lone.slug)
     end
 
     @tag spec: "ontic.web.shell.req.project_filter"
     test "a project with nothing recent says so with the way back", %{conn: conn, cedar: cedar} do
       {:ok, _} = Agents.settle(cedar.pm)
-      conn = put_connect_params(conn, %{"rail_project" => cedar.slug})
+      conn = put_connect_params(conn, %{"rail_project" => "work:" <> cedar.slug})
       view = page(conn, "/projects")
 
       assert has_element?(view, "#rail-project-empty-text", "Nothing recent in #{cedar.slug}.")

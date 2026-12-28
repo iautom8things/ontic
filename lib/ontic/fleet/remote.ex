@@ -680,7 +680,8 @@ defmodule Ontic.Fleet.Remote do
   finished_at, active_descendants, completed_24h, completed_7d}`, where `acts?` says that its
   machine takes the sidebar's actions (`row_act/4`), `shared?` that its project is of a domain
   the link does not serve and the owner opened it to this machine
-  (ontic.access.req.shared_project), `of_project` is its project's slug, a worker's too, `peer_key` is
+  (ontic.access.req.shared_project), `of_project` is its project's domain and slug
+  (`Ontic.Agents.Presence.project/0`), a worker's too, `peer_key` is
   the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
   or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
   too old to say so sends no off thread, so there an agent that is not off is
@@ -732,7 +733,7 @@ defmodule Ontic.Fleet.Remote do
         shared?: agent["shared"] == true,
         project: present(agent["project_name"]),
         project_slug: present(agent["project_slug"]),
-        of_project: present(agent["project_slug"]) || (worker && present(worker["project"])),
+        of_project: of_project(peer, agent, worker),
         repo_key: present(agent["repo"]),
         no_repo?: agent["no_repo"] == true,
         lead?: lead?(agent),
@@ -746,6 +747,15 @@ defmodule Ontic.Fleet.Remote do
       }
       |> Map.merge(tree(agent, get_in(snapshot, ["capabilities", "thread_tree"]) == true))
     end
+  end
+
+  # An older Ontic says it of leads and workers alone.
+  defp of_project(peer, agent, worker) do
+    slug =
+      present(agent["of_project"]) || present(agent["project_slug"]) ||
+        (worker && present(worker["project"]))
+
+    slug && {domain(peer, agent), slug}
   end
 
   # A worker says it by how it broke, a chat by how its last session ended. Nil for a worker
@@ -2413,26 +2423,51 @@ defmodule Ontic.Fleet.Remote do
 
   @away_page 50
 
-  @typedoc "What a peer last answered of its settled and snoozed threads, and the counts it had then."
-  @type kept_away :: %{rows: [map()], count: pos_integer(), seen: map() | nil, failed?: boolean()}
+  @typedoc """
+  What a peer last answered of its settled and snoozed threads, and the counts it had then:
+  `counts` of a project's own when it was asked for one, nil when its Ontic cannot tell them
+  apart, and `cut?` when it lists no more however many are asked for.
+  """
+  @type kept_away :: %{
+          rows: [map()],
+          count: pos_integer(),
+          counts: map() | nil,
+          cut?: boolean(),
+          seen: map() | nil,
+          failed?: boolean()
+        }
+
+  @typedoc "What a peer answered for all it put away, under nil, and for each project asked for."
+  @type kept_lists :: %{(Presence.project() | nil) => kept_away()}
 
   @doc """
   The settled and snoozed threads of each peer that has some, for the sidebar's Snoozed and
   Older & settled (ontic.web.shell.req.linked_put_away). The `counts` come with its snapshot.
   The `rows`, items as `agents/1` gives them with `tuck`, `settled_at` and `snoozed_until`, are
-  what `ask_put_away/2` last kept. `ask?` says that they are older than the counts.
+  what `ask_put_away/3` last kept. `ask?` says that they are older than the counts.
+
+  Under a `project` both are of that project alone, as the peer answered. Until it did the
+  counts are 0, and `unknown?` says that they stay so: it is out of reach, did not answer or
+  its Ontic is too old to answer for one.
   """
-  @spec put_away([map()]) :: [map()]
-  def put_away(peers \\ Store.list()) do
+  @spec put_away(Presence.project() | nil) :: [map()]
+  def put_away(project \\ nil) do
     for {peer, %{"put_away" => %{"settled" => settled, "snoozed" => snoozed} = seen} = snapshot} <-
-          with_snapshot(peers),
+          with_snapshot(Store.list()),
         is_integer(settled) and is_integer(snoozed) and settled + snoozed > 0 do
-      kept = kept_away(peer)
+      kept = kept_away(peer, project)
+
+      counts =
+        if project,
+          do: kept.counts || %{settled: 0, snoozed: 0},
+          else: %{settled: settled, snoozed: snoozed}
 
       %{
         instance: peer.name,
         down: down?(peer),
-        counts: %{settled: settled, snoozed: snoozed},
+        counts: counts,
+        cut?: kept.cut?,
+        unknown?: project != nil and kept.counts == nil and (kept.seen != nil or down?(peer)),
         rows: away_rows(peer, snapshot, kept.rows),
         read?: kept.seen != nil,
         failed?: kept.failed?,
@@ -2442,8 +2477,35 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  defp kept_away(peer),
-    do: peer[:put_away] || %{rows: [], count: @away_page, seen: nil, failed?: false}
+  @doc "The thread `slug` among what the peer answered of what it put away, or nil."
+  @spec put_away_item(String.t(), String.t()) :: item() | nil
+  def put_away_item(instance, slug) do
+    rows =
+      for {_project, kept} <- kept_lists(Store.get(instance)),
+          %{"slug" => ^slug} = row <- kept.rows,
+          do: row
+
+    for(
+      {peer, snapshot} <- with_snapshot(Store.list()),
+      peer.name == instance,
+      do: {peer, snapshot}
+    )
+    |> Enum.flat_map(fn {peer, snapshot} -> away_rows(peer, snapshot, Enum.take(rows, 1)) end)
+    |> List.first()
+  end
+
+  defp kept_lists(peer), do: (peer && peer[:put_away]) || %{}
+
+  defp kept_away(peer, project) do
+    Map.get(kept_lists(peer), project, %{
+      rows: [],
+      count: @away_page,
+      counts: nil,
+      cut?: false,
+      seen: nil,
+      failed?: false
+    })
+  end
 
   # One that is back stands among the snapshot's agents.
   defp away_rows(peer, snapshot, rows) do
@@ -2465,9 +2527,12 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   Asks the peer for the `count` threads it put away last, by default a page, keeps the answer
   and tells every page. Without an answer the rows read before stay, marked `failed?`.
+
+  With a `project` the peer itself picks that project's, so none past its limit is missed for
+  being behind others. An older Ontic answers for all, which says nothing of one project.
   """
-  @spec ask_put_away(String.t(), pos_integer()) :: :ok
-  def ask_put_away(instance, count \\ @away_page) do
+  @spec ask_put_away(String.t(), pos_integer(), Presence.project() | nil) :: :ok
+  def ask_put_away(instance, count \\ @away_page, project \\ nil) do
     seen = with %{snapshot: %{} = snapshot} <- Store.get(instance), do: snapshot["put_away"]
 
     answer =
@@ -2475,54 +2540,75 @@ defmodule Ontic.Fleet.Remote do
         req
         |> Req.get(
           url: "/peer/v1/operator/rows",
-          params: [count: count],
+          params: [count: count] ++ asked_project(project),
           receive_timeout: @decide_ms
         )
         |> answer()
       end
 
     Store.update(instance, fn peer ->
-      kept = kept_away(peer)
-
-      Map.put(
-        peer,
-        :put_away,
+      kept =
         case answer do
-          {:ok, %{"rows" => rows}} when is_list(rows) ->
-            %{rows: rows, count: count, seen: seen, failed?: false}
+          {:ok, %{"rows" => rows} = body} when is_list(rows) ->
+            body |> answered(project, count) |> Map.merge(%{seen: seen, failed?: false})
 
           _none ->
-            %{kept | seen: seen, failed?: true}
+            %{kept_away(peer, project) | seen: seen, failed?: true}
         end
-      )
+
+      Map.put(peer, :put_away, Map.put(kept_lists(peer), project, kept))
     end)
 
     tell_moved(instance)
   end
 
-  @doc "How many more `ask_put_away/2` asks for at a time."
+  defp asked_project(nil), do: []
+  defp asked_project({nil, slug}), do: [project: slug]
+  defp asked_project({domain, slug}), do: [project: slug, domain: domain]
+
+  defp answered(%{"project" => slug} = body, {_domain, slug}, count), do: kept(body, count)
+  defp answered(body, nil, count), do: kept(body, count)
+  defp answered(_older, _project, count), do: %{rows: [], count: count, counts: nil, cut?: false}
+
+  defp kept(%{"rows" => rows} = body, count) do
+    [settled, snoozed] =
+      for tuck <- ~w(settled snoozed) do
+        case body["counts"] do
+          %{^tuck => n} when is_integer(n) -> n
+          _none -> Enum.count(rows, &(&1["tuck"] == tuck))
+        end
+      end
+
+    %{
+      rows: rows,
+      count: count,
+      counts: %{settled: settled, snoozed: snoozed},
+      cut?: body["cut"] == true
+    }
+  end
+
+  @doc "How many more `ask_put_away/3` asks for at a time."
   @spec away_page() :: pos_integer()
   def away_page, do: @away_page
 
   @doc """
   Changes the kept put away row `slug` of the peer, or takes it out with nil, before that
-  machine answered. Answers what was kept, for `put_away_again/3` after a refusal.
+  machine answered. Answers the lists that held it, for `put_away_again/3` after a refusal.
   """
-  @spec move_put_away(String.t(), String.t(), map() | nil) :: kept_away()
+  @spec move_put_away(String.t(), String.t(), map() | nil) :: kept_lists()
   def move_put_away(instance, slug, change) do
-    was = instance |> Store.get() |> kept_away()
+    was =
+      instance
+      |> Store.get()
+      |> kept_lists()
+      |> Map.filter(fn {_project, kept} -> Enum.any?(kept.rows, &(&1["slug"] == slug)) end)
 
-    # Several rows can move at once, so the list is made from what stands there by then.
-    Store.update(instance, fn peer ->
-      kept = kept_away(peer)
-
-      rows =
-        Enum.flat_map(kept.rows, fn
-          %{"slug" => ^slug} = row -> if change, do: [Map.merge(row, change)], else: []
-          row -> [row]
-        end)
-
-      Map.put(peer, :put_away, %{kept | rows: rows})
+    # Several rows can move at once, so each list is made from what stands there by then.
+    move_kept(instance, fn _project, kept ->
+      Enum.flat_map(kept.rows, fn
+        %{"slug" => ^slug} = row -> if change, do: [Map.merge(row, change)], else: []
+        row -> [row]
+      end)
     end)
 
     tell_moved(instance)
@@ -2530,23 +2616,31 @@ defmodule Ontic.Fleet.Remote do
   end
 
   @doc """
-  Puts the row `slug` back as it stood in `was`, in its place, and tells every page. What
-  happened to the other rows since stays.
+  Puts the row `slug` back as it stood in each list of `was`, in its place, and tells every
+  page. What happened to the other rows since stays.
   """
-  @spec put_away_again(String.t(), String.t(), kept_away()) :: :ok
+  @spec put_away_again(String.t(), String.t(), kept_lists()) :: :ok
   def put_away_again(instance, slug, was) do
-    {before, back} = Enum.split_while(was.rows, &(&1["slug"] != slug))
-    above = MapSet.new(before, & &1["slug"])
+    move_kept(instance, fn
+      project, kept when is_map_key(was, project) ->
+        {before, back} = Enum.split_while(was[project].rows, &(&1["slug"] != slug))
+        above = MapSet.new(before, & &1["slug"])
+        others = Enum.reject(kept.rows, &(&1["slug"] == slug))
+        {first, rest} = Enum.split(others, Enum.count(others, &(&1["slug"] in above)))
+        first ++ Enum.take(back, 1) ++ rest
 
-    Store.update(instance, fn peer ->
-      kept = kept_away(peer)
-      others = Enum.reject(kept.rows, &(&1["slug"] == slug))
-      at = Enum.count(others, &(&1["slug"] in above))
-      {first, rest} = Enum.split(others, at)
-      Map.put(peer, :put_away, %{kept | rows: first ++ Enum.take(back, 1) ++ rest})
+      _project, kept ->
+        kept.rows
     end)
 
     tell_moved(instance)
+  end
+
+  defp move_kept(instance, rows) do
+    Store.update(instance, fn peer ->
+      lists = Map.new(kept_lists(peer), fn {p, kept} -> {p, %{kept | rows: rows.(p, kept)}} end)
+      Map.put(peer, :put_away, lists)
+    end)
   end
 
   defp tell_moved(instance),

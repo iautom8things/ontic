@@ -6,7 +6,9 @@ defmodule OnticWeb.Peer.RowController do
   `act` is `pin`, `unpin` or `unread`.
 
   `GET /peer/v1/operator/rows?count=50` answers the settled and snoozed threads, the `count`
-  put away last (`OnticWeb.Peer.PutAway`).
+  put away last (`OnticWeb.Peer.PutAway`), at most 500, and `cut` says
+  that it lists no more. With `project=garden`, and `domain=work` when the caller knows it, it
+  answers those of that project alone, and its `project` says so, which an older Ontic does not.
 
   A thread outside the calling machine's domains answers 403, and an act it does not know 404.
   """
@@ -21,8 +23,27 @@ defmodule OnticWeb.Peer.RowController do
 
   def index(conn, params) do
     focus = ReadController.key_focus(conn.assigns[:peer_domains])
-    json(conn, PutAway.page(focus, count(params["count"])))
+    most = count(params["count"])
+
+    case params["project"] do
+      "" <> slug when slug != "" ->
+        page = PutAway.page(focus, most, {domain(params["domain"]), slug})
+        json(conn, page |> cut(most) |> Map.put("project", slug))
+
+      _none ->
+        json(conn, focus |> PutAway.page(most) |> cut(most))
+    end
   end
+
+  # At the limit asking for more brings no more.
+  defp cut(page, most) do
+    more? = Enum.sum(Map.values(page["counts"])) > length(page["rows"])
+    Map.put(page, "cut", most == @most and more?)
+  end
+
+  defp domain("work"), do: :work
+  defp domain("personal"), do: :personal
+  defp domain(_other), do: nil
 
   defp count(text) when is_binary(text) do
     case Integer.parse(text) do

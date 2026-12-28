@@ -1181,6 +1181,31 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
              %{"Fix the tunnel" => "settled", "Order the cable" => "snoozed"}
 
     assert %{"rows" => [_one], "counts" => ^counts} = json_response(ask.("?count=1"), 200)
+
+    # One project's alone, and the answer names it.
+    slug = "larch-#{System.unique_integer([:positive])}"
+    {:ok, larch} = Ontic.Projects.create(:owner, %{name: slug, slug: slug, domain: :work})
+    {:ok, _lead} = Ontic.Projects.Lead.ensure(:owner, larch)
+    larch = Ontic.Projects.get_by_slug(slug, as: :owner)
+    {:ok, done} = Ontic.Threads.create(larch, %{title: "Fell the tree"})
+    {:ok, _} = Ontic.Threads.settle(done)
+
+    answer = json_response(ask.("?count=50&project=#{slug}&domain=work"), 200)
+    assert %{"project" => ^slug, "rows" => [%{"name" => "Fell the tree"}]} = answer
+    assert answer["counts"] == %{"settled" => 1, "snoozed" => 0}
+    assert %{"rows" => []} = json_response(ask.("?project=#{slug}&domain=personal"), 200)
+    refute Map.has_key?(json_response(ask.(""), 200), "project")
+
+    # It says when it lists no more: at its limit of 500, with more put away.
+    fields = Map.take(Ontic.Repo.reload!(done), Ontic.Threads.Thread.__schema__(:fields))
+    rows = for _n <- 1..501, do: %{fields | id: Ecto.UUID.generate()}
+
+    assert {501, _} = Ontic.Repo.insert_all(Ontic.Threads.Thread, rows)
+    query = "?project=#{slug}&domain=work&count="
+    assert %{"rows" => rows, "cut" => true} = json_response(ask.(query <> "550"), 200)
+    assert length(rows) == 500
+    assert %{"cut" => false, "counts" => counts} = json_response(ask.(query <> "50"), 200)
+    assert counts["settled"] == 502
   end
 
   @tag spec: "ontic.web.shell.req.linked_put_away"

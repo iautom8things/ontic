@@ -79,9 +79,8 @@ defmodule OnticWeb.LinkedRows do
   @spec run(String.t(), String.t(), String.t(), map()) :: RailTriage.toast() | []
   def run(instance, slug, act, body \\ %{}) when act in @acts do
     it? = &(&1.instance == instance and &1.slug == slug)
-    away = Enum.flat_map(Remote.put_away(), & &1.rows)
 
-    case {Enum.find(Remote.agents(), it?), Enum.find(away, it?)} do
+    case {Enum.find(Remote.agents(), it?), Remote.put_away_item(instance, slug)} do
       {nil, nil} ->
         {:error, "That thread is gone from #{instance}."}
 
@@ -109,7 +108,7 @@ defmodule OnticWeb.LinkedRows do
 
     case send_act(agent, act, body) do
       {:ok, _done} ->
-        Remote.ask_put_away(instance, was.count)
+        for {project, kept} <- was, do: Remote.ask_put_away(instance, kept.count, project)
         said(act, agent, body)
 
       {:error, reason} ->

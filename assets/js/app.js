@@ -320,8 +320,8 @@ window.addEventListener("phx:usage-domain", ({detail: {pin}}) => {
 
 // The rail's project filter is this tab's, and goes with it from page to page.
 const railProjectKey = "ontic:rail-project"
-window.addEventListener("phx:rail-project", ({detail: {slug}}) => {
-  if (slug) tabStorage.setItem(railProjectKey, slug)
+window.addEventListener("phx:rail-project", ({detail: {project}}) => {
+  if (project) tabStorage.setItem(railProjectKey, project)
   else tabStorage.removeItem(railProjectKey)
 })
 

@@ -1646,13 +1646,13 @@ defmodule OnticWeb.Live.Shell do
   def rail_mode, do: Process.get(@rail_mode, RailModeCookie.mode(nil))
 
   @doc """
-  The slug of the project this tab's rail is filtered to, as its browser kept it, or nil.
+  The project this tab's rail is filtered to, as its browser kept it ("work:garden"), or nil.
   It comes with the connect, so a page that opens by navigating draws the filtered list at
   once. The rail drops one it does not list.
   """
   @spec rail_project() :: String.t() | nil
   def rail_project do
-    with slug when not is_binary(slug) <- Process.get(@rail_project), do: nil
+    with value when not is_binary(value) <- Process.get(@rail_project), do: nil
   end
 
   @doc """
@@ -2028,8 +2028,8 @@ defmodule OnticWeb.Live.Shell do
   end
 
   # The project it belongs to, which the rail's project filter reads.
-  defp put_of_project(row, %{of_project: slug}) when is_binary(slug),
-    do: Map.put(row, :of_project, slug)
+  defp put_of_project(row, %{of_project: {_domain, _slug} = project}),
+    do: Map.put(row, :of_project, project)
 
   defp put_of_project(row, _thread), do: row
 

@@ -1835,6 +1835,7 @@ defmodule Ontic.Attention do
       open?: t.presence != :off or t[:thread_id] != nil or t[:finished_at] != nil,
       project: t[:project],
       project_slug: t[:project_slug],
+      of_project: t[:of_project],
       repository: t[:repository],
       pinned?: t[:pinned?] == true,
       created_at: t[:created_at],
