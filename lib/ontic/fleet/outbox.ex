@@ -32,7 +32,7 @@ defmodule Ontic.Fleet.Outbox do
   alias Ontic.Fleet.AgentRpc
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.PeerOutboxDrain
-  alias Ontic.Messages.Relay
+  alias Ontic.Messages.{Files, Relay}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
 
@@ -69,6 +69,10 @@ defmodule Ontic.Fleet.Outbox do
     # Set on a message this machine passes on between two others (Ontic.Messages.Relay).
     field :origin_instance, :string
     field :origin_ref, :string
+    # Kept copies that go with the message (Ontic.Messages.Files). It waits until the other
+    # machine has them.
+    field :files, {:array, :map}
+    field :files_wait, :boolean, default: false
     timestamps()
   end
 
@@ -118,6 +122,8 @@ defmodule Ontic.Fleet.Outbox do
               if parked?,
                 do: %{next_attempt_at: nil},
                 else: behind(attrs) || %{next_attempt_at: now}
+
+            waits = Map.put(waits, :files_wait, attrs[:files] not in [nil, []])
 
             row =
               %{status: :queued, expires_at: DateTime.add(now, @ttl_hours, :hour)}
@@ -176,7 +182,7 @@ defmodule Ontic.Fleet.Outbox do
     from o in __MODULE__,
       where:
         o.status == :queued and o.target_instance == ^instance and o.target_ref == ^ref and
-          o.sender_session_id == ^sender and not is_nil(o.next_attempt_at)
+          o.sender_session_id == ^sender and not is_nil(o.next_attempt_at) and not o.files_wait
   end
 
   defp queued_count(instance),
@@ -197,20 +203,72 @@ defmodule Ontic.Fleet.Outbox do
     Repo.all(from row in due_query(instance, now), limit: @batch)
   end
 
-  defp due_query(instance, now) do
+  defp due_query(instance, now),
+    do:
+      from(o in waiting_query(instance, now),
+        where: o.next_attempt_at <= ^now and not o.files_wait
+      )
+
+  defp waiting_query(instance, now) do
     from o in __MODULE__,
       where:
         o.target_instance == ^instance and o.status == :queued and
-          o.next_attempt_at <= ^now and o.expires_at > ^now,
+          not is_nil(o.next_attempt_at) and o.expires_at > ^now,
       order_by: [asc: o.inserted_at, asc: o.message_id]
   end
+
+  @doc "The rows for `instance` whose files are to be pushed now, oldest first."
+  @spec waiting_for_files(String.t(), DateTime.t()) :: [t()]
+  def waiting_for_files(instance, now \\ DateTime.utc_now()) do
+    Repo.all(
+      from o in waiting_query(instance, now), where: o.next_attempt_at <= ^now and o.files_wait
+    )
+  end
+
+  @doc "The other machine has the files of `row`, so the message goes."
+  @spec files_there!(t()) :: :ok
+  def files_there!(%__MODULE__{id: id, target_instance: instance}) do
+    now = DateTime.utc_now()
+
+    queued_update(id,
+      files_wait: false,
+      attempts: 0,
+      next_attempt_at: now,
+      last_error: nil,
+      updated_at: now
+    )
+
+    announce(instance)
+    _ = PeerOutboxDrain.schedule(instance, now)
+    :ok
+  end
+
+  @doc "The files of `row` could not go now. A later try goes on where this one stopped."
+  @spec files_later!(t(), String.t()) :: :ok
+  def files_later!(%__MODULE__{id: id, target_instance: instance, attempts: attempts}, why) do
+    now = DateTime.utc_now()
+    next_at = DateTime.add(now, pause(attempts), :second)
+
+    queued_update(id,
+      attempts: attempts + 1,
+      next_attempt_at: next_at,
+      last_error: why,
+      updated_at: now
+    )
+
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:outbox_retry, instance, next_at})
+    _ = PeerOutboxDrain.schedule(instance, next_at)
+    :ok
+  end
+
+  defp pause(attempts), do: min(30 * Integer.pow(2, min(attempts, 5)), 600)
 
   @doc "When the next queued row for `instance` is due, or nil."
   @spec next_attempt_at(String.t()) :: DateTime.t() | nil
   def next_attempt_at(instance) do
     Repo.one(
       from o in __MODULE__,
-        where: o.target_instance == ^instance and o.status == :queued,
+        where: o.target_instance == ^instance and o.status == :queued and not o.files_wait,
         select: min(o.next_attempt_at)
     )
   end
@@ -347,7 +405,11 @@ defmodule Ontic.Fleet.Outbox do
     text =
       case kind do
         :expired ->
-          "Your cross-machine message to #{target} on #{row.target_instance} expired after #{@ttl_hours} hours without being delivered."
+          "Your cross-machine message to #{target} on #{row.target_instance} expired after #{@ttl_hours} hours without being delivered." <>
+            if(row.files_wait,
+              do: " Its files did not get there. An older Ontic there cannot take files.",
+              else: ""
+            )
 
         :failed ->
           "Your cross-machine message to #{target} on #{row.target_instance} could not be delivered: #{why}"
@@ -373,8 +435,7 @@ defmodule Ontic.Fleet.Outbox do
         why
       ) do
     now = DateTime.utc_now()
-    wait = min(30 * Integer.pow(2, min(attempts, 5)), 600)
-    next_at = DateTime.add(now, wait, :second)
+    next_at = DateTime.add(now, pause(attempts), :second)
 
     # Approval can change both the key and the delivery time during a request.
     {count, _} =
@@ -537,6 +598,7 @@ defmodule Ontic.Fleet.Outbox do
     }
 
     message = if ref = sender_ref(row), do: Map.put(message, "sender_ref", ref), else: message
+    message = if row.files, do: Map.put(message, "files", Files.wire(row.files)), else: message
 
     case row.sender_domain do
       # Its sender has no session here, only the name the row holds.
@@ -598,6 +660,8 @@ defmodule Ontic.Fleet.Outbox do
 
       {:ok, peer} ->
         for row <- due(name), still_due?(row), do: push_one(peer, row)
+        # A big file does not hold up what is said after it.
+        if waiting_for_files(name) != [], do: Files.push_later(peer)
         next_attempt_at(name)
 
       {:error, _why} ->
@@ -694,13 +758,14 @@ defmodule Ontic.Fleet.Outbox do
   end
 
   defp pull_all(name, req) do
-    with {:ok, messages} <- pending(req) do
+    with {:ok, %{"messages" => messages} = held} <- pending(req) do
       allowed =
         case AgentRpc.peer(name) do
           {:ok, peer} -> peer.allowed_domains
           {:error, _why} -> []
         end
 
+      Files.fetch_later(name, req, List.wrap(held["files"]), allowed)
       results = receive_all(name, allowed, messages)
 
       with :ok <- ack(req, results) do
@@ -730,11 +795,13 @@ defmodule Ontic.Fleet.Outbox do
     results
   end
 
-  defp pending(req) do
+  @doc "What the other machine holds for this one: its `messages`, and `files` it has to have first."
+  @spec pending(Req.Request.t()) :: {:ok, map()} | {:error, String.t()}
+  def pending(req) do
     case Req.get(req, url: "/peer/v1/outbox/pending") do
       {:ok, %Req.Response{status: 200, body: body}} ->
         case decode(body) do
-          {:ok, %{"messages" => messages}} when is_list(messages) -> {:ok, messages}
+          {:ok, %{"messages" => messages} = held} when is_list(messages) -> {:ok, held}
           _other -> {:error, "It sent waiting messages Ontic could not read."}
         end
 
@@ -746,9 +813,11 @@ defmodule Ontic.Fleet.Outbox do
     end
   end
 
-  defp ack(_req, []), do: :ok
+  @doc "Sends the receipts `results` for what `pending/1` answered."
+  @spec ack(Req.Request.t(), [map()]) :: :ok | {:error, String.t()}
+  def ack(_req, []), do: :ok
 
-  defp ack(req, results) do
+  def ack(req, results) do
     case Req.post(req, url: "/peer/v1/outbox/ack", json: %{"results" => results}) do
       {:ok, %Req.Response{status: 200}} -> :ok
       {:ok, %Req.Response{status: status}} -> {:error, "It answered #{status} to the receipts."}
@@ -756,8 +825,10 @@ defmodule Ontic.Fleet.Outbox do
     end
   end
 
-  defp decode(body) when is_binary(body), do: Jason.decode(body)
-  defp decode(body) when is_map(body), do: {:ok, body}
+  @doc "The body of a peer's answer, which its own channel hands over as it came."
+  @spec decode(term()) :: {:ok, term()} | {:error, Jason.DecodeError.t()}
+  def decode(body) when is_binary(body), do: Jason.decode(body)
+  def decode(body) when is_map(body), do: {:ok, body}
 
   @doc """
   Why a personal message that the machine `name` pushes here is refused, or nil:
@@ -798,7 +869,8 @@ defmodule Ontic.Fleet.Outbox do
           sender_session_id: message["sender_session_id"],
           sender_name: message["sender_name"],
           personal_sender_name: message["personal_sender_name"],
-          sender_ref: message["sender_ref"]
+          sender_ref: message["sender_ref"],
+          files: message["files"]
         })
       else
         {:error, takes_none(name, domain)}
@@ -860,12 +932,45 @@ defmodule Ontic.Fleet.Outbox do
   end
 
   defp fetchable_query(instance, now) do
-    from o in __MODULE__,
-      where:
-        o.target_instance == ^instance and o.status == :queued and
-          not is_nil(o.next_attempt_at) and o.expires_at > ^now,
-      where: o.next_attempt_at <= ^now or is_nil(o.last_error) or o.last_error != @not_taken,
-      order_by: [asc: o.inserted_at, asc: o.message_id]
+    from o in waiting_query(instance, now),
+      where: not o.files_wait,
+      where: o.next_attempt_at <= ^now or is_nil(o.last_error) or o.last_error != @not_taken
+  end
+
+  @doc "The rows whose files `instance` has to fetch before it gets the message, at most 20."
+  @spec files_for(String.t()) :: [map()]
+  def files_for(instance) do
+    {_mode, allowed} = pull_policy(instance)
+
+    from(o in waiting_query(instance, DateTime.utc_now()),
+      where: o.files_wait and o.sender_domain in ^allowed,
+      limit: @batch
+    )
+    |> Repo.all()
+    |> Enum.map(
+      &%{
+        "message_id" => &1.message_id,
+        "sender_domain" => to_string(&1.sender_domain),
+        "files" => Files.wire(&1.files)
+      }
+    )
+  end
+
+  @doc "A piece of a file that `instance` fetches, for a message that still waits for it."
+  @spec file_piece(String.t(), String.t(), String.t(), non_neg_integer()) ::
+          {:ok, binary()} | {:error, String.t()}
+  def file_piece(instance, message_id, sha256, offset) do
+    {_mode, allowed} = pull_policy(instance)
+
+    case get(instance, message_id) do
+      %__MODULE__{status: :queued, files_wait: true, sender_domain: domain} = row ->
+        if domain in allowed,
+          do: Files.piece(row, sha256, offset),
+          else: {:error, takes_none(instance, domain)}
+
+      _none ->
+        {:error, "No message waits for that file."}
+    end
   end
 
   # No push process will request approval for these rows. Serialize pulls
@@ -937,6 +1042,15 @@ defmodule Ontic.Fleet.Outbox do
     do: domain != to_string(row.sender_domain)
 
   defp late?(_row, _result), do: false
+
+  defp apply_receipt(%{files_wait: true} = row, %{"status" => "files"}), do: files_there!(row)
+
+  defp apply_receipt(%{files_wait: true} = row, %{"status" => "files_failed", "error" => why})
+       when is_binary(why),
+       do: failed!(row, String.slice(why, 0, 500), notify: refusal(row.target_instance))
+
+  # A push brought the files meanwhile, so the message goes on its way.
+  defp apply_receipt(_row, %{"status" => "files" <> _}), do: :ok
 
   defp apply_receipt(row, %{"status" => "delivered"} = r),
     do: Messages.remote_delivered(row, r["session_id"], r["target_name"])

@@ -336,6 +336,9 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
 
   @tag spec: "ontic.tools.remote_messages"
   test "deliver takes only agent keys, and the outbox only the operator key" do
+    assert call(:post, "/peer/v1/agent/messages/file", "operator-key", %{}) |> json_response(403)
+    assert call(:get, "/peer/v1/outbox/file", "work-key") |> json_response(403)
+
     assert call(:post, "/peer/v1/agent/messages/deliver", "operator-key", message(%{}))
            |> json_response(403)
 
@@ -361,5 +364,37 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
            |> json_response(200)
 
     assert [_row] = inbox(pm.id)
+  end
+
+  @tag spec: "ontic.tools.message_files"
+  test "a file is handed out before its message, and a piece is taken with an agent key", %{s: s} do
+    sender = ToolsHelpers.session!(s.pm) |> Ontic.Tools.Context.for_session()
+    path = Path.join(System.tmp_dir!(), "#{Ecto.UUID.generate()}.log")
+    File.write!(path, "3 retries")
+    on_exit(fn -> File.rm(path) end)
+
+    {:ok, %{message_id: id}} =
+      Ontic.Messages.send(sender, "annex/env-pm", "Look.", "messages.send", [path])
+
+    pending = fn ->
+      call(:get, "/peer/v1/outbox/pending", "operator-key") |> json_response(200)
+    end
+
+    assert %{"messages" => [], "files" => [%{"message_id" => ^id, "files" => [file]}]} =
+             pending.()
+
+    query = URI.encode_query(message_id: id, sha256: file["sha256"], offset: 2)
+    answer = call(:get, "/peer/v1/outbox/file?" <> query, "operator-key") |> json_response(200)
+    assert Base.decode64!(answer["data"]) == "retries"
+
+    receipt = %{"message_id" => id, "status" => "files"}
+    call(:post, "/peer/v1/outbox/ack", "operator-key", %{"results" => [receipt]})
+    assert %{"messages" => [%{"files" => [^file]}], "files" => []} = pending.()
+    assert call(:get, "/peer/v1/outbox/file?" <> query, "operator-key") |> json_response(422)
+
+    piece = Map.merge(file, %{"message_id" => id, "offset" => 0, "data" => Base.encode64("3 re")})
+    take = &call(:post, "/peer/v1/agent/messages/file", "work-key", &1)
+    assert %{"have" => 4} = take.(piece) |> json_response(200)
+    assert %{"error" => _} = take.(%{piece | "data" => "?"}) |> json_response(422)
   end
 end

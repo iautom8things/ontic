@@ -93,6 +93,7 @@ defmodule OnticWeb.Peer.Scope do
     {EditController, :wake_on} => :narrowed,
     {EditController, :cancel_flow} => :narrowed,
     {OutboxController, :pending} => :open,
+    {OutboxController, :file} => :open,
     {OutboxController, :ack} => :open,
     {AnswerController, :create} => :open,
     {SchedulesController, :index} => :narrowed,

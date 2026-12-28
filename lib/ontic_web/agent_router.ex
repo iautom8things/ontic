@@ -163,6 +163,7 @@ defmodule OnticWeb.AgentRouter do
     post "/workers/stop", AgentController, :stop, log: false
     post "/workers/message", AgentController, :message, log: false
     post "/messages/deliver", AgentController, :deliver, log: false
+    post "/messages/file", AgentController, :file, log: false
 
     # Threads an agent there opens here or lists, and the sessions it reads
     # (ontic.tools.thread_open, ontic.tools.status_threads,
@@ -185,6 +186,7 @@ defmodule OnticWeb.AgentRouter do
     pipe_through :peer_operator
 
     get "/pending", OutboxController, :pending, log: false
+    get "/file", OutboxController, :file, log: false
     post "/ack", OutboxController, :ack, log: false
   end
 

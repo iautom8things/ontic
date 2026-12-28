@@ -19,7 +19,11 @@ defmodule Ontic.Tools.Messages do
             str(
               "Agent name, session id, bw ticket, thread id or thread title, or <machine>/<one of those but a title>."
             ),
-          "text" => str("Your message.")
+          "text" => str("Your message."),
+          "files" =>
+            strs(
+              "Paths of logs or pictures that go with it, up to 10 and 32 MB together. The recipient gets the path of a copy, also on another machine. For code, push a branch and name it in text."
+            )
         },
         ["to", "text"]
       ),
@@ -40,7 +44,14 @@ defmodule Ontic.Tools.Messages do
 
   @impl Ontic.Tools
   def call("messages.send", args, caller),
-    do: Messages.send(caller, args["to"], args["text"], "messages.send")
+    do:
+      Messages.send(
+        caller,
+        args["to"],
+        args["text"],
+        "messages.send",
+        strings(args, "files") || []
+      )
 
   def call("messages.reply", args, caller),
     do: Messages.reply(caller, args["text"], optional(args, "to"))

@@ -12,6 +12,7 @@ defmodule Ontic.Messages.Relay do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.{Outbox, RemoteNotify}
+  alias Ontic.Messages.Files
   alias Ontic.{Messages, Repo}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
@@ -29,20 +30,27 @@ defmodule Ontic.Messages.Relay do
   @doc """
   Passes `text` from `sender` on when `to` is a worker on another linked machine that the
   sender's own starter started, or the sender of a message that was passed on to it. Nil when
-  `to` is nothing of the kind, so it resolves here.
+  `to` is nothing of the kind, so it resolves here. `land` keeps the files that came with it.
   """
-  @spec pass_on(sender(), :work | :personal, String.t(), String.t(), String.t()) ::
+  @spec pass_on(
+          sender(),
+          :work | :personal,
+          String.t(),
+          String.t(),
+          String.t(),
+          (-> {:ok, [Files.kept()]} | {:error, String.t()})
+        ) ::
           nil | {:ok, map()} | {:error, String.t()}
-  def pass_on(sender, domain, to, text, message_id) do
+  def pass_on(sender, domain, to, text, message_id, land) do
     case answered(sender, to) || addressed(to) do
       nil -> nil
-      %Outbox{} = row -> back(sender, row, to, domain, text, message_id)
-      {machine, ref} -> between(sender, machine, ref, domain, text, message_id)
+      %Outbox{} = row -> back(sender, row, to, domain, text, message_id, land)
+      {machine, ref} -> between(sender, machine, ref, domain, text, message_id, land)
     end
   end
 
   # The one that got the message answers it, whose name the row can lack.
-  defp back(sender, row, to, domain, text, message_id) do
+  defp back(sender, row, to, domain, text, message_id, land) do
     if sender.ref == nil or row.origin_ref == nil or
          same_starter?({sender.instance, sender.ref}, {row.origin_instance, row.origin_ref}),
        do:
@@ -52,7 +60,8 @@ defmodule Ontic.Messages.Relay do
            {row.origin_instance, to},
            domain,
            text,
-           message_id
+           message_id,
+           land
          ),
        else: not_between(sender)
   end
@@ -81,12 +90,12 @@ defmodule Ontic.Messages.Relay do
     end
   end
 
-  defp between(%{instance: machine}, machine, ref, _domain, _text, _id),
+  defp between(%{instance: machine}, machine, ref, _domain, _text, _id, _land),
     do: {:error, "#{ref} is on your own machine. Write to #{ref}."}
 
-  defp between(sender, machine, ref, domain, text, message_id) do
+  defp between(sender, machine, ref, domain, text, message_id, land) do
     if sender.ref != nil and same_starter?({sender.instance, sender.ref}, {machine, ref}),
-      do: go_on(sender, sender.ref, {machine, ref}, domain, text, message_id),
+      do: go_on(sender, sender.ref, {machine, ref}, domain, text, message_id, land),
       else: not_between(sender)
   end
 
@@ -131,7 +140,7 @@ defmodule Ontic.Messages.Relay do
     end
   end
 
-  defp go_on(sender, ref, {machine, to}, domain, text, message_id) do
+  defp go_on(sender, ref, {machine, to}, domain, text, message_id, land) do
     {_mode, allowed} = Outbox.pull_policy(machine)
 
     cond do
@@ -142,21 +151,24 @@ defmodule Ontic.Messages.Relay do
         {:error, "#{machine} takes no #{domain} messages from #{Ontic.Instances.name()}."}
 
       true ->
-        row = %{
-          message_id: message_id,
-          sender_session_id: sender.session_id,
-          sender_agent_id: nil,
-          sender_name: Inbox.shown_name("#{ref} from #{sender.instance}"),
-          sender_domain: domain,
-          target_instance: machine,
-          target_ref: to,
-          via: sender.via,
-          body: text,
-          origin_instance: sender.instance,
-          origin_ref: ref
-        }
+        with {:ok, files} <- land.() do
+          row = %{
+            message_id: message_id,
+            sender_session_id: sender.session_id,
+            sender_agent_id: nil,
+            sender_name: Inbox.shown_name("#{ref} from #{sender.instance}"),
+            sender_domain: domain,
+            target_instance: machine,
+            target_ref: to,
+            via: sender.via,
+            body: text,
+            files: if(files != [], do: files),
+            origin_instance: sender.instance,
+            origin_ref: ref
+          }
 
-        with {:ok, _row} <- Outbox.enqueue(row), do: passed()
+          with {:ok, _row} <- Outbox.enqueue(row), do: passed()
+        end
     end
   end
 
