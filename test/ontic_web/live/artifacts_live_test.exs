@@ -7,7 +7,8 @@ defmodule OnticWeb.ArtifactsLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, Ontology, Projects, Repo, Threads, Turns}
+  alias Ontic.{Agents, Artifacts, Ledger, Ontology, Projects, Repo, Threads, Turns}
+  alias Ontic.Artifacts.Thumbs
   alias Ontic.Sessions.Session
   alias OnticWeb.{ArtifactsLive, DomainFocus, PageBudget}
 
@@ -122,9 +123,11 @@ defmodule OnticWeb.ArtifactsLiveTest do
     end
 
     @tag spec: "ontic.artifacts.library_page"
-    test "an image shows itself, and anything else its kind, words and place without a token",
+    test "a tile says its kind, words and place without a token, and a small image shows itself",
          ctx do
-      image = node!("Poller chart", %{"path" => "/x/chart.png"})
+      path = Path.join(Ontic.TestTmp.dir!("library-image"), "chart.png")
+      File.write!(path, Ontic.Parts.SnapStub.png())
+      image = node!("Poller chart", %{"path" => path})
 
       page =
         node!("Brief", %{
@@ -134,6 +137,7 @@ defmodule OnticWeb.ArtifactsLiveTest do
 
       view = open!(ctx.conn)
       "n-" <> id = image
+      on_screen(view, [image, page])
 
       assert has_element?(
                view,
@@ -144,6 +148,76 @@ defmodule OnticWeb.ArtifactsLiveTest do
       for text <- ["Page", "What changed this week", "claude.ai"], do: assert(words =~ text)
       refute render(view) =~ "hush"
       refute has_element?(view, "#library-image-#{page}")
+    end
+
+    @tag spec: ["ontic.artifacts.library_page", "ontic.artifacts.thumbs"]
+    test "a page's words give way to its picture once it is drawn, in the page's theme", ctx do
+      Ontic.TestEnv.put(Thumbs, enabled: true)
+      Ontic.TestEnv.put(:part_snap, Ontic.Parts.SnapStub)
+      path = Path.join(Ontic.TestTmp.dir!("library-thumb"), "retries.html")
+      File.write!(path, "<h1>Retries</h1>")
+      page = node!("Retries", %{"path" => path})
+      "n-" <> id = page
+
+      view = open!(ctx.conn)
+      refute has_element?(view, "#library-image-#{page}")
+
+      on_screen(view, [page], "dark")
+      picture = "#library-image-#{page}[src^='/files/artifacts/#{id}/thumb?theme=dark&v=']"
+      assert Ontic.RuntimeCase.eventually(fn -> has_element?(view, picture) end)
+      assert has_element?(view, "#library-row-#{page} [data-words]")
+
+      # A light page never shows the dark one.
+      Ontic.TestEnv.put(:part_snap_result, {:error, :no_browser})
+      on_screen(view, [page], "light")
+      refute has_element?(view, "#library-image-#{page}")
+
+      # It is ready for the next visit.
+      again = open!(ctx.conn)
+      on_screen(again, [page], "dark")
+      assert has_element?(again, picture)
+    end
+
+    @tag spec: ["ontic.artifacts.library_page", "ontic.artifacts.thumbs"]
+    test "a picture that comes late never shows on an artifact that moved to the other domain",
+         ctx do
+      page = node!("Retries", %{"path" => "/x/retries.html"})
+      "n-" <> id = page
+      work = Artifacts.get(page)
+      view = open!(ctx.conn)
+      picture = "#library-image-#{page}"
+
+      drawn = fn row ->
+        notice = %{stamp: Thumbs.stamp(row), theme: "light", shown: "0123456789abcdef"}
+        send(view.pid, {:artifact_thumb, notice})
+      end
+
+      drawn.(work)
+      assert has_element?(view, picture)
+
+      {:ok, _node} =
+        Ledger.transact({:system, :test}, "move artifact", fn _change ->
+          node = Repo.get!(Ontology.Node, id)
+          {:ok, Repo.update!(Ecto.Changeset.change(node, domain: :personal))}
+        end)
+
+      send(view.pid, :refresh)
+      render_async(view)
+      refute has_element?(view, picture)
+
+      drawn.(work)
+      refute has_element?(view, picture)
+
+      drawn.(Artifacts.get(page))
+      assert has_element?(view, picture)
+    end
+
+    defp on_screen(view, keys, theme \\ "light") do
+      view
+      |> element("#library-tiles")
+      |> render_hook("thumbs", %{"theme" => theme, "keys" => keys})
+
+      render_async(view)
     end
 
     @tag spec: "ontic.artifacts.library_page"

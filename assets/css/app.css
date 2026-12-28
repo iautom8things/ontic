@@ -2226,6 +2226,11 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   }
 }
 
+/* An artifact's picture comes in over the words of its tile (/artifacts). */
+.o-thumb {
+  animation: o-fade-in var(--o-dur-enter) var(--o-ease-out);
+}
+
 @keyframes o-fade-in {
   from { opacity: 0; }
 }

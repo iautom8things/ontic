@@ -104,6 +104,23 @@ defmodule OnticWeb.FileController do
     end
   end
 
+  # A small picture of an artifact (ontic.artifacts.thumbs). Its address names the
+  # version of what it shows, so the browser may keep it.
+  def artifact_thumb(conn, %{"id" => id} = params) do
+    conn = file_headers(conn)
+
+    case Artifacts.Thumbs.locate(id, params["theme"], params["v"]) do
+      {:ok, path} ->
+        conn
+        |> put_resp_header("content-type", "image/png")
+        |> put_resp_header("cache-control", "private, max-age=86400")
+        |> send_file(200, path)
+
+      {:error, :not_found} ->
+        conn |> put_resp_content_type("text/plain") |> send_resp(404, "Not found")
+    end
+  end
+
   @inline ~w(image/png image/jpeg image/gif image/webp)
 
   # Only `Attachments.href/1` of a file carries a name.

@@ -19,8 +19,13 @@ defmodule Ontic.Parts.Snap do
   so nothing leaves the machine. Each pass gets 8 seconds, so a widget that
   never stops running ends in `:timeout`.
 
+  With a `:height` the picture is that tall whatever the body holds, so
+  `--dump-dom` is skipped and one pass does it. Everything else is the same.
+
   At most two captures run at once, under the `Ontic.Parts.Snaps` task
-  supervisor; a third gets `:busy`. A capture's slot is free again by the
+  supervisor; a third gets `:busy`. A caller with a slot of its own
+  (`Ontic.Artifacts.Thumbs`) passes `slot: :caller`, and the capture then
+  runs in its process and takes neither of the two. A capture's slot is free again by the
   time it returns, so a caller that runs two at a time never sees `:busy`.
 
   `page/4` takes the picture of one of Ontic's own pages under the same two
@@ -55,19 +60,23 @@ defmodule Ontic.Parts.Snap do
   @doc """
   The PNG of `doc` at `width` CSS pixels and `dpr` device pixels each
   (default 1), in `theme` (`"light"`, the default, or `"dark"`), the color
-  scheme its frame holds as the thread's does.
+  scheme its frame holds as the thread's does. It is as tall as the body, or
+  `height` CSS pixels when given. `slot: :caller` runs it in the calling
+  process, outside the two slots.
   """
   @spec capture(String.t(), keyword()) :: {:ok, binary()} | {:error, error()}
   def capture(doc, opts) do
     shot = %{
       width: Keyword.fetch!(opts, :width),
+      height: opts[:height],
       dpr: Keyword.get(opts, :dpr, 1),
       theme: if(opts[:theme] == "dark", do: "dark", else: "light")
     }
 
-    case browser() do
-      nil -> {:error, :no_browser}
-      exe -> supervised(fn -> run(exe, doc, shot) end)
+    case {browser(), opts[:slot]} do
+      {nil, _slot} -> {:error, :no_browser}
+      {exe, :caller} -> run(exe, doc, shot)
+      {exe, _shared} -> supervised(fn -> run(exe, doc, shot) end)
     end
   end
 
@@ -234,6 +243,8 @@ defmodule Ontic.Parts.Snap do
 
     "file://" <> path
   end
+
+  defp probe(_exe, _dir, _doc, %{height: height}) when is_integer(height), do: {:ok, height}
 
   defp probe(exe, dir, doc, shot) do
     url = page(dir, "probe", doc, shot.theme, 800)

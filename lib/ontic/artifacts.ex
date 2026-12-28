@@ -863,7 +863,8 @@ defmodule Ontic.Artifacts do
   end
 
   def preview(%{provider: "exoterm", external_id: id} = row, _stored_call) do
-    case Exoterm.read(id, row[:version]) do
+    # One published through the CLI names no version, so its time tells two publishes apart.
+    case Exoterm.read(id, row[:version] || row[:at]) do
       {:ok, page} ->
         sized(page.source, fn ->
           {:ok,
@@ -907,7 +908,7 @@ defmodule Ontic.Artifacts do
           | {:error, :not_found}
   def read_image(id) do
     with {:ok, uuid} <- Ecto.UUID.cast(id),
-         %{"path" => "/" <> _ = path} <- active_artifact_props(uuid),
+         %Node{props: %{"path" => "/" <> _ = path}} <- standing(uuid),
          {:ok, image} <- read_image_file(path) do
       {:ok, image}
     else
@@ -915,14 +916,9 @@ defmodule Ontic.Artifacts do
     end
   end
 
-  defp active_artifact_props(uuid) do
-    Repo.one(
-      from n in Node,
-        where: n.id == ^uuid and n.kind_key == "artifact" and is_nil(n.retired_at),
-        where: fragment("?->'hold' IS NULL", n.props),
-        select: n.props
-    )
-  end
+  @doc "The artifact node `uuid` while it stands: not put away, and no hold's receipt."
+  @spec standing(Ecto.UUID.t()) :: Node.t() | nil
+  def standing(uuid), do: Repo.one(from n in active(), where: n.id == ^uuid)
 
   defp artifact_id(%{id: "" <> id}), do: valid_uuid(id)
   defp artifact_id(%{key: "n-" <> id}), do: valid_uuid(id)

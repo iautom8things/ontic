@@ -52,6 +52,7 @@ defmodule Ontic.PhoneProbes do
     File.write!(requests, "")
     delete_dependency = seed_thread(tmp)
     seed_peer(requests)
+    seed_wave17(tmp)
 
     server = start_supervised!({Bandit, plug: OnticWeb.Endpoint, ip: {127, 0, 0, 1}, port: 0})
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
@@ -629,6 +630,107 @@ defmodule Ontic.PhoneProbes do
 
       System.put_env("ONTIC_IMPORT_LOG_#{width}", session.id)
     end
+  end
+
+  defmodule Pages do
+    @moduledoc false
+    @behaviour Ontic.Artifacts.Exoterm
+    @impl Ontic.Artifacts.Exoterm
+    def read(_id) do
+      {:ok,
+       %{source: Ontic.PhoneProbes.page("Weekly review", "#7c3aed"), type: "html", version: 1}}
+    end
+  end
+
+  # Artifacts for /artifacts, their pictures drawn by the real browser. The real home
+  # holds it, as in test/ontic/parts/snap_host_test.exs.
+  defp seed_wave17(tmp) do
+    shell = Ontic.Parts.Snap.newest_shell(Ontic.TestTripwire.real_home())
+    if shell, do: TestEnv.put(:snap_browser, shell)
+    TestEnv.put(Ontic.Artifacts.Thumbs, enabled: true)
+    TestEnv.put(Ontic.Artifacts.Exoterm, reader: Pages)
+
+    files = [
+      {"retry-report.html", page("Retry report", "#0f766e")},
+      {"latency.html", page("Poller latency", "#b45309")},
+      {"endless.html", "<h1>Never settles</h1><script>for(;;){}</script>"},
+      {"photo.png", photo(2400, 1500)},
+      {"small.png", photo(320, 200)}
+    ]
+
+    for {name, content} <- files do
+      path = Path.join(tmp, name)
+      File.write!(path, content)
+      artifact!(name, %{"path" => path, "summary" => "What changed in the poller this week."})
+    end
+
+    artifact!("Weekly review", %{
+      "provider" => "exoterm",
+      "content_type" => "html",
+      "external_id" => "weekly"
+    })
+
+    artifact!("Team notes", %{
+      "path" => Path.join(tmp, "notes.md"),
+      "summary" => "Three open questions."
+    })
+  end
+
+  defp artifact!(name, props) do
+    {:ok, _node} =
+      Ontic.Ontology.create_node({:system, :fixture}, %{
+        kind: "artifact",
+        name: name,
+        props: props,
+        domain: :personal
+      })
+  end
+
+  # A page with a look of its own for day and night.
+  def page(title, accent) do
+    bars =
+      for {height, n} <- Enum.with_index([38, 62, 45, 80, 57, 92, 70, 48, 66, 85]),
+          do: ~s(<i style="height:#{height}%" title="#{n}"></i>)
+
+    """
+    <style>
+      :root{color-scheme:light dark}
+      body{margin:0;font:16px/1.5 system-ui;background:light-dark(#fff,#15171c);color:light-dark(#1c1f26,#e8eaf0)}
+      header{background:#{accent};color:#fff;padding:36px 64px}h1{margin:0;font-size:44px}
+      main{padding:36px 64px;display:grid;gap:28px}
+      .n{display:grid;grid-template-columns:repeat(3,1fr);gap:24px}
+      .n div{border:1px solid light-dark(#d9dce3,#343944);border-radius:12px;padding:20px 24px}
+      .n b{display:block;font-size:36px}
+      .c{display:flex;align-items:end;gap:14px;height:260px}
+      .c i{flex:1;background:#{accent};border-radius:6px 6px 0 0}
+    </style>
+    <header><h1>#{title}</h1>Seven days, all pollers</header>
+    <main>
+      <div class="n"><div><b>1,204</b>Runs</div><div><b>38</b>Retries</div><div><b>99.2%</b>Landed</div></div>
+      <div class="c">#{bars}</div>
+      #{String.duplicate("<p>Every retry waits twice as long as the one before it.</p>", 40)}
+    </main>
+    """
+  end
+
+  # A gradient with grain, so it weighs what a photo does.
+  defp photo(width, height) do
+    rows =
+      for y <- 0..(height - 1) do
+        grain = :crypto.strong_rand_bytes(width)
+        [0, for(<<g <- grain>>, do: <<div(y * 200, height) + rem(g, 24), 90 + rem(g, 24), 170>>)]
+      end
+
+    chunk = fn type, data ->
+      [<<IO.iodata_length(data)::32>>, type, data, <<:erlang.crc32([type, data])::32>>]
+    end
+
+    [
+      <<137, "PNG\r\n", 26, 10>>,
+      chunk.("IHDR", <<width::32, height::32, 8, 2, 0, 0, 0>>),
+      chunk.("IDAT", :zlib.compress(rows)),
+      chunk.("IEND", "")
+    ]
   end
 
   # A linked thread that gains messages each time it opens, 50 to a page.

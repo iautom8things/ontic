@@ -34,7 +34,10 @@ defmodule Ontic.Artifacts.Exoterm do
     not host.mcpd_off? and Enum.any?(host.mounts, &(&1.name == @mount))
   end
 
-  @doc "The page's source, from the last two minutes or fresh. `version` keys the cache."
+  @doc """
+  The page's source, from the last two minutes or fresh. `version` keys the cache: the
+  publish's version, or its time when Exoterm named none.
+  """
   @spec read(String.t(), term()) :: {:ok, page()} | {:error, String.t()}
   def read(id, version \\ nil) do
     reader = config()[:reader]
