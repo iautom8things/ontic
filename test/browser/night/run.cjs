@@ -709,7 +709,7 @@ const checks = [
     await go("/projects/payments-api")
     await page.locator("#project-threads", {hasText: "Load test for the sale"}).waitFor()
     await page.locator("#project-threads", {hasText: "Restore test of the backup"}).waitFor()
-    await page.locator("#lead-place a", {hasText: "Open chat on buildbox"}).click()
+    await page.locator("#lead-place a", {hasText: "Open chat on buildbox"}).filter({visible: true}).click()
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
   }},
   {name: "a linked thread the owner leads from becomes the project's lead", async run({other, page, go, palette}) {
@@ -736,7 +736,7 @@ const checks = [
       await wait(400)
       await page.screenshot({path: path.join(proof, "lead-thread-" + width + ".png")})
     }
-    await page.locator("#lead-place a", {hasText: "Open chat on buildbox"}).click()
+    await page.locator("#lead-place a", {hasText: "Open chat on buildbox"}).filter({visible: true}).click()
     await page.waitForURL(lead)
     await go("/")
     await palette("Garden lead")

@@ -639,7 +639,8 @@ defmodule OnticWeb.ProjectLive do
   # Which rows of /projects another machine leads, with the chat there while it is in reach.
   defp put_led(%{assigns: %{projects: projects, leads: leads}} = socket) do
     led =
-      for %{lead_pin: %{}} = project <- projects,
+      for project <- projects,
+          project.lead_pin || is_nil(project.lead_agent_id),
           there = Leading.elsewhere(project, leads[project.lead_agent_id]),
           into: %{},
           do: {project.id, Leading.there(there, Remote.of_project(project).leads)}

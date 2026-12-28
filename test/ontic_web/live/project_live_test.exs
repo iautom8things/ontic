@@ -990,6 +990,10 @@ defmodule OnticWeb.ProjectLiveTest do
       assert count("agents") == agents
       assert Projects.get(project.id, as: :owner).lead_agent_id == nil
 
+      # The list says it too.
+      {:ok, index, _} = live(conn, ~p"/projects")
+      assert has_element?(index, "#project-row-#{project.slug}", "PM on cedar.")
+
       # Opened after that, the page says it before a tap, and offers this machine.
       {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
       assert has_element?(view, "#project-about", "PM on cedar.")
