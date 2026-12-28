@@ -6,9 +6,11 @@ defmodule OnticWeb.UsageLive do
   under the domain focus, with the recent quota pauses.
 
   The head says once when the limits were checked. Closest to a limit
-  follows native activity with up to three windows ranked by `Ontic.Usage.Pace`, then each
+  comes first with up to three windows ranked by `Ontic.Usage.Pace`, then each
   signed-in profile's windows sit side by side from `sm` up, and the
-  profiles agent-usage could not read fold into one closing line.
+  profiles agent-usage could not read fold into one closing line. Native
+  activity follows once the limits are read or have failed, so no part
+  moves when the other lands.
 
   Both reads start on the connected mount through `assign_async/3`, so the
   first paint runs no query and no command, and agent-usage never holds
@@ -195,8 +197,13 @@ defmodule OnticWeb.UsageLive do
           id="usage-menus"
           rows="#usage-limits > li[data-profile-row], #usage-closest li, #usage-by-profile > li, #usage-by-project > li, #usage-pauses a, #usage-signed-out a"
         >
-          <.activity summary={@summary} range={@range} />
           <.limits windows={@windows} selected={@selected} />
+          <%!-- Waits for the limits above it, which would push it down. --%>
+          <.activity
+            :if={@windows.ok? or @windows.failed != nil}
+            summary={@summary}
+            range={@range}
+          />
         </.row_menus>
         <.row_context id="usage-ctx" ctx={@ctx} />
       </.settings_page>

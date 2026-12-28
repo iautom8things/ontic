@@ -187,6 +187,36 @@ defmodule OnticWeb.UsageLiveTest do
     assert has_element?(view, "#usage-by-profile-claude-work-work")
   end
 
+  @tag spec: "ontic.web.shell.req.usage_page"
+  test "the limits stand first, and the activity below waits for them", %{conn: conn, pm: pm} do
+    turn!(session!(pm, :claude, "work", :work), 2, %{"input" => 1_200, "output" => 300})
+    dir = Ontic.TestTmp.dir!("usage-live-slow")
+    go = Path.join(dir, "go")
+    slow = Path.join(dir, "agent-usage")
+    File.write!(slow, "#!/bin/sh\nuntil [ -e '#{go}' ]; do sleep 0.02; done\ncat '#{@fixture}'\n")
+    File.chmod!(slow, 0o755)
+    Ontic.TestEnv.put(Ontic.Usage, bin: slow)
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+    assert has_element?(view, "#usage-windows-loading", "Checking limits")
+    refute has_element?(view, "#usage-activity")
+
+    File.touch!(go)
+    html = render_async(view, 5_000)
+    {limits, _} = :binary.match(html, ~s(id="usage-limits"))
+    {activity, _} = :binary.match(html, ~s(id="usage-activity"))
+    assert limits < activity
+
+    # A new measure keeps the old limits up, so the activity stays too.
+    File.rm!(go)
+    view |> element("#usage-refresh") |> render_click()
+    assert has_element?(view, "#usage-refresh[disabled]")
+    assert has_element?(view, "#usage-limits")
+    assert has_element?(view, "#usage-activity")
+    File.touch!(go)
+    render_async(view, 5_000)
+  end
+
   @tag spec: ["ontic.web.shell.req.usage_page", "ontic.platform.enabled_harnesses"]
   test "a program that is off has no limits, and its past activity stays", %{conn: conn, pm: pm} do
     turn!(session!(pm, :claude, "work", :work), 2, %{"input" => 1_200, "output" => 300})
