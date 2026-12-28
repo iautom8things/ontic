@@ -8,6 +8,7 @@ defmodule OnticWeb.LinkedQuestionsTest do
   @moduletag spec: "ontic.attention.remote_approvals"
 
   import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 2]
 
   alias Ontic.{FleetStub, ToolsHelpers}
   alias Ontic.Fleet.{Remote, Store}
@@ -133,6 +134,47 @@ defmodule OnticWeb.LinkedQuestionsTest do
 
       assert has_element?(view, "#toast-info-text", "Decision recorded on annex.")
     end
+  end
+
+  @tag spec: "ontic.attention.decision_undo"
+  test "a machine that keeps an answer offers Undo, here and on every page", %{conn: conn} do
+    card = "#object-peer-annex--decision-ask-h-31"
+    annex!([item("decision_ask")], &Req.Test.json(&1, %{"outcome" => "kept"}))
+
+    for {path, answered} <- [
+          {"/", "#waiting-row-peer-annex--decision-h-31-answered"},
+          {@path, card <> "-answered"}
+        ] do
+      {:ok, view, _html} = live(conn, path)
+      view |> element(card <> "-opt-1", "Delete them") |> render_click()
+      render_async(view)
+      assert_receive {:posted, _path, %{"decision" => "decide"}}
+      assert has_element?(view, answered, "You chose Delete them.")
+
+      view |> element(answered <> "-undo", "Undo") |> render_click()
+
+      assert_receive {:posted, "/peer/v1/operator/approvals/decision_ask/decision-h-31",
+                      %{"decision" => "undo"}}
+    end
+
+    # Its snapshot tells a page where nobody tapped.
+    answer = %{"answer" => %{"choice" => "Move them"}, "answer_at" => DateTime.utc_now()}
+    kept = Map.merge(item("decision_ask"), answer)
+
+    Store.update("annex", fn peer ->
+      %{peer | snapshot: Map.merge(peer.snapshot, %{"waiting" => [], "answered" => [kept]})}
+    end)
+
+    {:ok, home, _html} = live(conn, "/")
+    row = "#waiting-row-peer-annex--decision-h-31-answered"
+    assert has_element?(home, row, "You chose Move them.")
+    assert has_element?(home, row <> "-undo")
+
+    # Once the answer is out the card says it a moment longer, without Undo, and leaves.
+    Store.update("annex", &put_in(&1.snapshot["answered"], []))
+    :ok = Ontic.Attention.broadcast()
+    assert eventually(fn -> not has_element?(home, row <> "-undo") end, 5_000)
+    assert eventually(fn -> not has_element?(home, row) end, 5_000)
   end
 
   test "a question and a routine are answered from Home and from the count", %{conn: conn} do

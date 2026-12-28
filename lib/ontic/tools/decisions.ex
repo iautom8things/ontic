@@ -105,6 +105,10 @@ defmodule Ontic.Tools.Decisions do
         {:ok, hold} ->
           {:ok, %{answer: "Withdrew #{hold.ref}. It no longer waits.", hold: hold.ref}}
 
+        # The owner's answer may still be taken back, so nothing says there is one.
+        {:already, %{status: :pending, ref: ref}} ->
+          {:error, "#{ref} could not be withdrawn just now. Try again in 10 seconds."}
+
         {:already, hold} ->
           {:ok,
            %{

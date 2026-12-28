@@ -56,7 +56,8 @@ defmodule OnticWeb.QuickAct do
     note: "",
     sent: %{},
     done: [],
-    details: %{}
+    details: %{},
+    back: nil
   }
 
   @doc "Reads what waits again, on a page whose dialog is open."
@@ -70,6 +71,13 @@ defmodule OnticWeb.QuickAct do
   @spec snoozed([String.t()], boolean()) :: :ok
   def snoozed(tokens, away?),
     do: send_update(__MODULE__, [{:id, @id}, {if(away?, do: :away, else: :back), tokens}])
+
+  @doc """
+  The owner took back the answer to the decision `id`, a hold's id or a linked machine's
+  row id. It is offered in the dialog again, and with `open?` the dialog opens on it.
+  """
+  @spec took_back(String.t(), boolean()) :: :ok
+  def took_back(id, open?), do: send_update(__MODULE__, id: @id, took_back: id, open?: open?)
 
   ## The count
 
@@ -265,9 +273,13 @@ defmodule OnticWeb.QuickAct do
 
   @impl Phoenix.LiveComponent
   def mount(socket),
-    do: {:ok, assign(socket, Map.merge(@closed, %{from: nil, nav_active: nil}))}
+    do: {:ok, assign(socket, Map.merge(@closed, %{from: nil, nav_active: nil, chosen: %{}}))}
 
   @impl Phoenix.LiveComponent
+  # A linked machine's card comes back with its next snapshot.
+  def update(%{refresh: true}, %{assigns: %{rows: nil, back: id}} = socket) when id != nil,
+    do: {:ok, bring_back(socket, id)}
+
   def update(%{refresh: true}, %{assigns: %{rows: nil}} = socket), do: {:ok, socket}
 
   def update(%{refresh: true}, %{assigns: %{items: had}} = socket) do
@@ -277,6 +289,11 @@ defmodule OnticWeb.QuickAct do
       do: Shell.flash(:info, "Nothing left to answer here.")
 
     {:ok, socket}
+  end
+
+  def update(%{took_back: id, open?: open?}, socket) do
+    socket = update(socket, :done, &List.delete(&1, id))
+    {:ok, if(open?, do: bring_back(socket, id), else: reload(socket))}
   end
 
   def update(%{away: _tokens}, %{assigns: %{rows: nil}} = socket), do: {:ok, socket}
@@ -289,6 +306,31 @@ defmodule OnticWeb.QuickAct do
     do: {:ok, socket |> update(:done, &(&1 -- tokens)) |> reload()}
 
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
+
+  # Shows the item the owner took back: in the open dialog, or alone in one that opens for it.
+  defp bring_back(socket, id) do
+    rows = socket.assigns.rows || ["item:" <> id]
+    {items, more} = load(rows)
+    items = Enum.reject(items, &(&1.id in socket.assigns.done))
+
+    if Enum.any?(items, &(&1.id == id)) do
+      socket
+      |> assign(rows: rows, items: items, more: more, at: id, back: nil)
+      |> assign(note: note_of(items, id))
+      |> read_detail()
+    else
+      assign(socket, back: id)
+    end
+  end
+
+  # The note of an answer that was taken back is there for the next one.
+  defp note_of(items, at) do
+    case Enum.find(items, &(&1.id == at)) do
+      %{entry: %{hold: %Hold{answer: %{"note" => note}}}} -> note
+      %{row: %Row{data: %{hold: %Hold{answer: %{"note" => note}}}}} -> note
+      _none -> ""
+    end
+  end
 
   @impl Phoenix.LiveComponent
   def handle_event("open", %{"rows" => rows, "from" => from} = params, socket)
@@ -304,7 +346,8 @@ defmodule OnticWeb.QuickAct do
 
       {items, more} ->
         at = (Enum.find(items, &(&1.id == params["at"])) || hd(items)).id
-        open = %{@closed | rows: rows, items: items, more: more, at: at}
+        note = note_of(items, at)
+        open = %{@closed | rows: rows, items: items, more: more, at: at, note: note}
         {:noreply, socket |> assign(open) |> assign(:from, from) |> read_detail()}
     end
   end
@@ -312,8 +355,10 @@ defmodule OnticWeb.QuickAct do
   def handle_event("close", _params, socket), do: {:noreply, close(socket)}
 
   def handle_event("turn", %{"to" => id}, socket) do
-    if Enum.any?(socket.assigns.items, &(&1.id == id)),
-      do: {:noreply, socket |> assign(at: id, note: "") |> read_detail()},
+    items = socket.assigns.items
+
+    if Enum.any?(items, &(&1.id == id)),
+      do: {:noreply, socket |> assign(at: id, note: note_of(items, id)) |> read_detail()},
       else: {:noreply, socket}
   end
 
@@ -465,8 +510,11 @@ defmodule OnticWeb.QuickAct do
   defp act("att_approve", params, item, socket),
     do: send_peer(socket, item, "approve", ObjectComponents.approval_opts(params))
 
-  defp act("att_decide", %{"choice" => choice}, item, socket),
-    do: send_peer(socket, item, "decide", choice: choice, note: socket.assigns.note)
+  defp act("att_decide", %{"choice" => choice}, item, socket) do
+    socket
+    |> update(:chosen, &Map.put(&1, item.id, choice))
+    |> send_peer(item, "decide", choice: choice, note: socket.assigns.note)
+  end
 
   defp act("att_answer", params, %{row: %{data: %{hold: hold}}} = item, socket) do
     answers = ObjectComponents.question_answers(hold, params["answers"])
@@ -495,7 +543,7 @@ defmodule OnticWeb.QuickAct do
 
   defp act("answer_decision_ask", %{"choice" => choice}, %{entry: %{hold: hold}}, socket) do
     result = Holds.answer_decision(hold.id, choice, socket.assigns.note)
-    decided(socket, result, "Decision recorded: #{choice}.")
+    decided(socket, result, Shell.decision_flash(choice, %{id: hold.id, open: "true"}))
   end
 
   defp act("answer_question", params, %{entry: %{hold: hold}}, socket) do
@@ -560,6 +608,10 @@ defmodule OnticWeb.QuickAct do
     case result do
       {:ok, {:ok, "already"}} ->
         {:noreply, peer_done(socket, id, "Already settled on #{name}. Nothing changed.")}
+
+      {:ok, {:ok, "kept"}} ->
+        choice = socket.assigns.chosen[id]
+        {:noreply, peer_done(socket, id, Shell.decision_flash(choice, %{row: id, open: "true"}))}
 
       {:ok, {:ok, _decided}} ->
         {:noreply, peer_done(socket, id, Home.remote_text(decision, name))}
@@ -674,7 +726,7 @@ defmodule OnticWeb.QuickAct do
     cond do
       items == [] -> close(socket)
       next[:id] == at -> assign(socket, items: items, more: more)
-      true -> assign(socket, items: items, more: more, at: next.id, note: "")
+      true -> assign(socket, items: items, more: more, at: next.id, note: note_of(items, next.id))
     end
     |> read_detail()
   end

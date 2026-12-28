@@ -379,7 +379,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   defp hold_row_actions(%{hold: %{kind: :decision_ask} = hold} = assigns) do
     payload = hold.payload || %{}
     options = normalize_decision_options(payload["options"] || payload[:options] || [])
-    assigns = assign(assigns, options: options)
+    recommendation = payload["recommendation"] || payload[:recommendation]
+    assigns = assign(assigns, options: options, recommendation: recommendation)
 
     ~H"""
     <div class="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
@@ -388,7 +389,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         id={"#{@id_prefix}-opt-#{@hold.id}-#{idx}"}
         type="button"
         size="xs"
-        intent={if idx == 0, do: :secondary, else: :tertiary}
+        intent={option_intent(@options, @recommendation, opt.label)}
         phx-click="answer_decision_ask"
         phx-value-id={@hold.id}
         phx-value-choice={opt.label}
@@ -2056,7 +2057,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             :for={{opt, idx} <- Enum.with_index(@options)}
             id={"ledger-dec-opt-#{@hold.id}-#{idx}"}
             size="sm"
-            intent={if idx == 0, do: :secondary, else: :tertiary}
+            intent={option_intent(@options, @recommendation, opt.label)}
             phx-click="answer_decision_ask"
             phx-value-id={@hold.id}
             phx-value-choice={opt.label}
@@ -2600,6 +2601,29 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   end
 
   def normalize_decision_options(_), do: []
+
+  @doc """
+  How the button of option `label` is drawn: the one the agent recommends stands out,
+  and without a recommendation all are alike. The recommendation is the label and a
+  sentence on why, so it names the option it starts with, else the only one it holds.
+  """
+  @spec option_intent([map()], String.t() | nil, String.t()) :: :secondary | :tertiary
+  def option_intent(options, recommendation, label) do
+    if recommended(options, recommendation) in [nil, label], do: :secondary, else: :tertiary
+  end
+
+  defp recommended(options, text) when is_binary(text) do
+    text = String.downcase(text)
+    labels = options |> Enum.map(& &1.label) |> Enum.sort_by(&String.length/1, :desc)
+
+    Enum.find(labels, &(text =~ ~r/\A\W*#{Regex.escape(String.downcase(&1))}(?!\w)/u)) ||
+      case Enum.filter(labels, &(text =~ ~r/(?<!\w)#{Regex.escape(String.downcase(&1))}(?!\w)/u)) do
+        [only] -> only
+        _none_or_more -> nil
+      end
+  end
+
+  defp recommended(_options, _none), do: nil
 
   ## 9. Project Work Tab (/projects/:slug?tab=work)
 

@@ -1407,6 +1407,55 @@ defmodule OnticWeb.HomeTest do
         do: id
   end
 
+  @tag spec: "ontic.attention.decision_undo"
+  test "an answered decision keeps its card with Undo until it goes out, on every open Home", %{
+    conn: conn,
+    s: s
+  } do
+    put_env(:home_answered_ms, 50)
+    session = Ontic.ToolsHelpers.session!(s.pm)
+    row = %{agent_id: s.pm.id, session_id: session.id, project_id: s.triage.id, turn: 1}
+    ask = %{topic: "The bridge", question: "Merge it now?", options: ["Yes", "Later"]}
+    {:ok, hold} = Ontic.Holds.open_decision_ask(row, ask)
+    [one, two] = for _ <- 1..2, do: home(conn)
+    card = "#object-decision-#{hold.ref}"
+    kept = "#waiting-row-decision-#{hold.ref}-answered"
+
+    # The agent recommends none, so no option stands out.
+    for n <- 0..1, do: assert(has_element?(one, "#{card}-opt-#{n}[data-intent=secondary]"))
+
+    one |> element(card <> "-opt-1") |> render_click()
+
+    for page <- [one, two] do
+      assert eventually(fn -> has_element?(page, kept, "You chose Later.") end, 5_000)
+      refute has_element?(page, "#home-count", "1")
+    end
+
+    # It outlasts the time an answered card is kept.
+    over? = fn ->
+      page = :sys.get_state(one.pid).socket.assigns
+
+      page.home_answered_until == nil and
+        Enum.any?(page.home_answered, fn {_, row} -> row.gone? end)
+    end
+
+    assert eventually(over?, 5_000)
+    assert has_element?(one, kept)
+
+    two |> element(kept <> "-undo") |> render_click()
+
+    for page <- [one, two] do
+      assert eventually(fn -> not has_element?(page, kept) end, 5_000)
+      assert has_element?(page, card <> "-opt-0")
+    end
+
+    one |> element(card <> "-opt-0") |> render_click()
+    {:ok, _} = Ontic.Holds.send_answer(hold.id, DateTime.add(DateTime.utc_now(), 7))
+    :ok = Attention.broadcast()
+    for page <- [one, two], do: assert(eventually(fn -> not has_element?(page, kept) end, 5_000))
+    refute has_element?(one, card)
+  end
+
   defp waiting_items(view) do
     for "waiting-row-item-" <> id <-
           view

@@ -114,6 +114,7 @@ defmodule Ontic.Holds.SnoozeTest do
     assert {:error, :owner_only} = Holds.unsnooze(agent, [hold.ref])
 
     {:ok, _} = Holds.answer_decision(hold.ref, "Yes")
+    {:ok, _} = Holds.send_answer(hold.id, DateTime.add(DateTime.utc_now(), 7))
     assert {_rows, [], _count} = listed()
     refute Hold.snoozed?(Repo.reload!(hold))
     assert {:error, :decided} = Holds.snooze(:owner, [hold.ref], soon())

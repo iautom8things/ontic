@@ -210,6 +210,7 @@ defmodule Ontic.Runtime.Recovery do
     run_phase(:backfill_reconcile, fn -> Ontic.Backfill.Reconcile.boot(opts) end)
     run_optional_reconcile(Ontic.Jobs.WorktreeCreate, :reconcile_boot, reconcile_opts)
     run_optional_reconcile(Ontic.Jobs.SnoozeWake, :reconcile_boot, reconcile_opts)
+    run_optional_reconcile(Ontic.Jobs.DecisionAnswer, :reconcile_boot, reconcile_opts)
     run_optional_reconcile(Ontic.PrWatcher, :reconcile_boot, reconcile_opts)
     run_phase(:schedules_reconcile, fn -> Ontic.Schedules.Reconcile.boot(reconcile_opts) end)
     run_phase(:evals, &Ontic.Evals.Experiments.boot/0)

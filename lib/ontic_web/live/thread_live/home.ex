@@ -351,7 +351,11 @@ defmodule OnticWeb.ThreadLive.Home do
          {:att_answered_over, last},
          %{assigns: %{home_answered_until: last}} = socket
        ) do
-    waiting = Map.reject(socket.assigns.home_answered, fn {_id, kept} -> kept.gone? end)
+    # One whose answer can still be taken back stays until it goes out.
+    waiting =
+      Map.reject(socket.assigns.home_answered, fn {_id, kept} ->
+        kept.gone? and kept.undo == nil
+      end)
 
     {:halt,
      socket
@@ -1092,6 +1096,7 @@ defmodule OnticWeb.ThreadLive.Home do
         project: lead && lead[:row_projects][row.id],
         text: nil,
         change_id: nil,
+        undo: nil,
         gone?: false
       }
 
@@ -1130,7 +1135,7 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp keep_answered(%{assigns: %{home_answered: answered}} = socket, _state)
+  defp keep_answered(%{assigns: %{home_answered: answered}} = socket, %{answered: []})
        when answered == %{},
        do: socket
 
@@ -1138,12 +1143,24 @@ defmodule OnticWeb.ThreadLive.Home do
     open = MapSet.new(state.rows, & &1.id)
 
     # Undo brought a kept row back.
-    answered = Map.reject(answered, fn {id, kept} -> kept.gone? and id in open end)
+    {back, answered} = Map.split_with(answered, fn {id, kept} -> kept.gone? and id in open end)
     new = for {id, kept} <- answered, not kept.gone?, id not in open, do: id
 
     answered = Enum.reduce(new, answered, &put_in(&2, [&1, :gone?], true))
 
-    socket = assign(socket, home_answered: answered)
+    # A decision shows its answer and Undo until it goes out, also on a page where
+    # nobody tapped (ontic.attention.decision_undo).
+    held = Map.new(state.answered, &{&1.id, held(&1, answered[&1.id])})
+    sent = for {id, %{undo: undo}} <- answered, undo != nil, not is_map_key(held, id), do: id
+    answered = sent |> Enum.reduce(answered, &put_in(&2, [&1, :undo], nil)) |> Map.merge(held)
+    new = new ++ sent
+
+    socket =
+      socket
+      |> assign(home_answered: answered)
+      |> update(:home_lead, fn lead ->
+        %{lead | decisions: Map.drop(lead.decisions, Map.keys(back))}
+      end)
 
     if new == [] do
       socket
@@ -1154,7 +1171,14 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  # Each kept row goes back in front of the row that followed it.
+  defp held(%Row{source: source, data: %{hold: hold}} = row, kept) do
+    kept = kept || %{row: row, details: %{}, project: nil, change_id: nil}
+    undo = if source == :peer, do: %{row: row.id}, else: %{id: hold.id}
+    Map.merge(kept, %{text: ObjectComponents.chose(hold.answer), undo: undo, gone?: true})
+  end
+
+  # Each kept row goes back in front of the row that followed it, and one that
+  # this page never listed goes last.
   defp with_kept(rows, kept, _order) when kept == %{}, do: rows
 
   defp with_kept(rows, kept, order) do
@@ -1175,7 +1199,7 @@ defmodule OnticWeb.ThreadLive.Home do
         {rows, [id | following]}
       end)
 
-    rows
+    rows ++ for({id, %{row: row}} <- kept, id not in order, do: row)
   end
 
   defp answered_for, do: Ontic.Env.get(:home_answered_ms, @answered_for)
@@ -2087,7 +2111,7 @@ defmodule OnticWeb.ThreadLive.Home do
          socket
        ) do
     case OnticWeb.ThreadGuard.answer_decision(hold.id, choice, params["note"]) do
-      {:ok, _} -> socket |> settled() |> put_flash(:info, "Decision recorded: #{choice}.")
+      {:ok, _} -> settled(socket)
       {:error, reason} -> put_flash(socket, :error, message(reason))
     end
   end
@@ -2307,7 +2331,10 @@ defmodule OnticWeb.ThreadLive.Home do
           if not socket.assigns.home_on or open?(row, open), do: open, else: toggle(open, row.id)
         end)
         |> decision_state(row.id, ref)
-        |> start_async(key, fn -> Remote.decide_approval(instance, target, opts) end)
+        |> start_async(key, fn ->
+          with {:ok, "kept"} <- Remote.decide_approval(instance, target, opts),
+               do: {:ok, {:kept, opts[:choice]}}
+        end)
     end
   end
 
@@ -2329,6 +2356,9 @@ defmodule OnticWeb.ThreadLive.Home do
         |> decision_state(id, :settled)
         |> put_flash(:error, "Already settled on #{instance}. Nothing changed.")
 
+      {:ok, {:kept, choice}} ->
+        socket |> decision_state(id, nil) |> put_kept(id, choice)
+
       {:ok, _decided} ->
         socket
         |> update(:home_names, &Map.delete(&1, id))
@@ -2349,6 +2379,16 @@ defmodule OnticWeb.ThreadLive.Home do
       {:error, reason} ->
         decision_state(socket, id, remote_refusal(reason, decision, instance))
     end
+  end
+
+  # The machine holds the answer for its few seconds. The page shows that at once, and
+  # its next snapshot says the same.
+  defp put_kept(%{assigns: %{attention: state}} = socket, id, choice) do
+    {[row], rows} = Enum.split_with(state.rows, &(&1.id == id))
+    hold = %{row.data.hold | answer: %{"choice" => choice}, answer_at: DateTime.utc_now()}
+    row = put_in(row.data.hold, hold)
+    state = %{state | rows: rows, answered: [row | state.answered], count: state.count - 1}
+    socket |> Shell.put_attention(state) |> load()
   end
 
   @doc "Why a decision sent to the machine `instance` did not settle, in words."
@@ -3339,6 +3379,17 @@ defmodule OnticWeb.ThreadLive.Home do
     >
       <.icon name="hero-check-circle-mini" class="size-4.5 shrink-0 text-icon" />
       <span class="min-w-0 flex-1 wrap-anywhere">{@answered.text}</span>
+      <.button
+        :if={@answered.undo}
+        id={@id <> "-undo"}
+        type="button"
+        intent={:recovery}
+        phx-click="shell_undo_decision"
+        phx-value-id={@answered.undo[:id]}
+        phx-value-row={@answered.undo[:row]}
+      >
+        Undo
+      </.button>
       <.button
         :if={@answered.change_id}
         id={@id <> "-undo"}

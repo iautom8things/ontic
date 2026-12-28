@@ -227,8 +227,8 @@ defmodule OnticWeb.SnapController do
         answer = if choice == "", do: comment, else: choice
 
         case Holds.answer_decision(hold.id, answer, note) do
-          {:ok, %{hold: decided}} ->
-            for key <- key, do: settled(key, decided)
+          {:ok, answered} ->
+            for key <- key, do: settled(key, answered)
             {:ok, hold.payload["topic"] || "the decision"}
 
           {:error, :decided} ->

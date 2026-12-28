@@ -1681,19 +1681,9 @@ defmodule OnticWeb.ThreadGuard do
 
   ## Actions on holds / commitments (defensive bridge)
 
-  @doc "Answers a `:decision_ask` hold via `Holds.answer_decision/4` when exported, else approves."
-  def answer_decision(hold_id, choice, note \\ nil, actor \\ :owner) do
-    cond do
-      Code.ensure_loaded?(Holds) and function_exported?(Holds, :answer_decision, 4) ->
-        apply(Holds, :answer_decision, [hold_id, choice, note, [actor: actor]])
-
-      Code.ensure_loaded?(Holds) and function_exported?(Holds, :answer_decision, 3) ->
-        apply(Holds, :answer_decision, [hold_id, choice, note])
-
-      true ->
-        Holds.approve(actor, hold_id)
-    end
-  end
+  @doc "Answers a `:decision_ask` hold (`Ontic.Holds.answer_decision/4`)."
+  def answer_decision(hold_id, choice, note \\ nil, actor \\ :owner),
+    do: Holds.answer_decision(hold_id, choice, note, actor: actor)
 
   @doc "Retries a failed/blocked commitment."
   def retry_commitment(id) do

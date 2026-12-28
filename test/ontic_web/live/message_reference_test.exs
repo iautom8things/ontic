@@ -60,6 +60,13 @@ defmodule OnticWeb.MessageReferenceTest do
     assert_push_event(view, "thread-turn:reveal", %{id: "entry-you-s-u-4"})
     assert has_element?(view, "#entry-you-s-u-4")
 
+    # A number no turn can have opens the thread as it is.
+    assert Turn.parse_seq("4") == {:ok, 4}
+    for text <- ["0", "-1", "4x", "99999999999"], do: assert(Turn.parse_seq(text) == :error)
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?turn=99999999999")
+    render_async(view)
+    assert has_element?(view, "#entry-you-s-u-30")
+
     # A session this thread's history no longer reads opens the session reader.
     other =
       row!(agent, %{
@@ -124,7 +131,7 @@ defmodule OnticWeb.MessageReferenceTest do
     hidden = ask.(2, asked)
     assert {hidden.status, hidden.resp_body} == {404, none.resp_body}
 
-    for {seq, params} <- [{99, %{}}, {"x", %{}}, {4, %{"session" => "x"}}],
+    for {seq, params} <- [{99, %{}}, {99_999_999_999, %{}}, {"x", %{}}, {4, %{"session" => "x"}}],
         do: assert(ask.(seq, params).status == 404)
   end
 

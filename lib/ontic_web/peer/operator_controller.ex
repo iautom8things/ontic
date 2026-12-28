@@ -103,7 +103,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
   alias Ontic.PrWatcher
   alias Ontic.PrWatcher.Watch, as: PrWatch
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Workers.{Admission, Tickets}
   alias Ontic.Agents
   alias Ontic.Agents.Presence
@@ -1132,7 +1132,7 @@ defmodule OnticWeb.Peer.OperatorController do
   def thread_turn(conn, %{"slug" => slug, "seq" => seq} = params) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
       found =
-        with {seq, ""} when seq > 0 <- Integer.parse(seq),
+        with {:ok, seq} <- Turn.parse_seq(seq),
              {:ok, session} <- session_asked(params["session"]),
              do: RemoteThread.turn_entry(thread, seq, session)
 
@@ -1437,6 +1437,15 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # The owner takes back an answer that this machine still holds.
+  defp decide(peer, "decision_ask", "decision-" <> ref = id, %{"decision" => "undo"}) do
+    answered = Attention.state(fleet: false).answered
+
+    if Enum.any?(answered, &(&1.id == id)),
+      do: {:owner, "peer:" <> peer} |> Holds.take_back_answer(ref) |> outcome(),
+      else: outcome({:error, :decided})
+  end
+
   defp decide(peer, kind, id, params) do
     actor = {:owner, "peer:" <> peer}
     decision = params["decision"]
@@ -1520,6 +1529,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp hold_settled(ref) do
     case Holds.get(ref) do
       %Hold{status: status} when status != :pending -> {:already, status}
+      %Hold{answer_at: %DateTime{}} -> {:already, :answered}
       _other -> {:error, :gone}
     end
   end
@@ -1859,6 +1869,13 @@ defmodule OnticWeb.Peer.OperatorController do
     do: Attention.agent_change(item.id, :restore, actor: actor)
 
   defp mcpd_actor(peer), do: "ontic-peer-" <> peer
+
+  # "kept" tells a machine that knows it that the answer can still be taken back.
+  # An older one reads every outcome but "already" as decided.
+  defp outcome({:ok, %Hold{answer_at: %DateTime{}}}) do
+    :ok = Attention.broadcast()
+    {200, %{outcome: "kept"}}
+  end
 
   defp outcome({:ok, _result}) do
     :ok = Attention.broadcast()
