@@ -13,9 +13,10 @@ defmodule OnticWeb.StudioLive do
 
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
   import OnticWeb.StudioComponents
+  import OnticWeb.ThreadComponents, only: [folder: 1]
 
   alias Ontic.Evals.Experiments
-  alias Ontic.Stamp
+  alias Ontic.{Paths, Stamp}
   alias OnticWeb.Studio
 
   @questions [
@@ -64,7 +65,7 @@ defmodule OnticWeb.StudioLive do
 
       from ->
         socket
-        |> assign(page_title: "Try a change", from: from, refusal: nil)
+        |> assign(page_title: "Try a change", from: from, refusal: nil, folder: nil)
         |> fill(List.first(from.tasks))
     end
   end
@@ -108,6 +109,16 @@ defmodule OnticWeb.StudioLive do
     else
       _ -> push_navigate(socket, to: ~p"/evals/#{id}")
     end
+  end
+
+  # The tasks after the list of folders changed, with `task_id` picked while it is there.
+  defp list_again(socket, task_id) do
+    # The agent's text stays the one this page was opened with.
+    now = source().start_from(socket.assigns.from.slug)
+    from = %{socket.assigns.from | tasks: now.tasks, folders: now.folders}
+    picked = Enum.find(from.tasks, List.first(from.tasks), &(&1.id == task_id))
+    socket = assign(socket, :from, from)
+    if picked == socket.assigns.task, do: socket, else: take(socket, picked)
   end
 
   # Another task keeps the text the owner typed.
@@ -177,6 +188,24 @@ defmodule OnticWeb.StudioLive do
       {:ok, id} -> {:noreply, push_navigate(socket, to: ~p"/evals/#{id}?start=1")}
       {:error, words} -> {:noreply, assign(socket, :refusal, words)}
     end
+  end
+
+  def handle_event("open_folder", _params, socket),
+    do: {:noreply, assign(socket, :folder, %{path: "", refusal: nil})}
+
+  def handle_event("close_folder", _params, socket),
+    do: {:noreply, assign(socket, :folder, nil)}
+
+  def handle_event("add_folder", %{"path" => path}, socket) do
+    case source().add_folder(socket.assigns.from.slug, path) do
+      {:ok, task_id} -> {:noreply, socket |> assign(:folder, nil) |> list_again(task_id)}
+      {:error, words} -> {:noreply, assign(socket, :folder, %{path: path, refusal: words})}
+    end
+  end
+
+  def handle_event("remove_folder", %{"id" => id}, socket) do
+    source().remove_folder(socket.assigns.from.slug, id)
+    {:noreply, list_again(socket, socket.assigns.task && socket.assigns.task.id)}
   end
 
   # The owner's own answer. Nothing fills it in and nothing is picked before.
@@ -396,7 +425,87 @@ defmodule OnticWeb.StudioLive do
           <.button :if={@changed} id="studio-next" type="submit" intent={:primary}>Next</.button>
         </div>
       </form>
+      <.folders from={@from} folder={@folder} />
     </.page>
+    """
+  end
+
+  # The owner's own folders of tasks, for agents of this one's domain.
+  defp folders(assigns) do
+    ~H"""
+    <section id="studio-folders" class="mt-8 grid grid-cols-1 gap-3 border-t border-line pt-4">
+      <div :if={@from.folders != []}>
+        <h2 class="text-meta font-semibold text-ink-2">
+          Your folders of tasks for {domain_word(@from.domain)} agents
+        </h2>
+        <ul class="mt-1">
+          <li
+            :for={folder <- @from.folders}
+            id={"studio-folder-#{folder.id}"}
+            class="flex items-start justify-between gap-3 border-b border-line py-2.5"
+          >
+            <div class="grid min-w-0 gap-0.5">
+              <.folder id={"studio-folder-path-#{folder.id}"} path={folder.path} />
+              <p :if={!folder.broken} class="text-meta text-graphite">
+                {case folder.tasks do
+                  0 -> "No task to try a text on"
+                  1 -> "1 task"
+                  n -> "#{n} tasks"
+                end}
+              </p>
+              <p :if={folder.broken} class="text-body-sm wrap-anywhere text-ink">
+                Not read. {folder.broken}
+              </p>
+            </div>
+            <.button
+              id={"studio-folder-off-#{folder.id}"}
+              size="sm"
+              phx-click="remove_folder"
+              phx-value-id={folder.id}
+              title="Your files stay where they are"
+            >
+              Take off the list
+            </.button>
+          </li>
+        </ul>
+      </div>
+      <.button
+        :if={!@folder}
+        id="studio-folder-open"
+        intent={:tertiary}
+        phx-click="open_folder"
+        class="-ml-3.5 justify-self-start"
+      >
+        Add a folder of tasks
+      </.button>
+      <form :if={@folder} id="studio-folder-form" phx-submit="add_folder" class="grid gap-3">
+        <div>
+          <.input
+            id="studio-folder-path"
+            name="path"
+            label="Folder of tasks"
+            value={@folder.path}
+            placeholder={Paths.condense(Path.join(Paths.home(), "evals/my-tasks"))}
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            phx-mounted={JS.focus()}
+          />
+          <p class="mt-1 text-meta text-graphite">
+            Each task is one .md file in it. Ontic only reads them, and offers them to {domain_word(
+              @from.domain
+            )} agents.
+          </p>
+        </div>
+        <.refusal :if={@folder.refusal} id="studio-folder-refusal">
+          <span class="wrap-anywhere">{@folder.refusal}</span>
+        </.refusal>
+        <div class="flex justify-end gap-2">
+          <.button id="studio-folder-close" type="button" phx-click="close_folder">Cancel</.button>
+          <.button id="studio-folder-add" type="submit" intent={:primary}>Add</.button>
+        </div>
+      </form>
+    </section>
     """
   end
 

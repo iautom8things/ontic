@@ -75,6 +75,8 @@ defmodule OnticWeb.StudioExample do
       slug: slug,
       name: "Release helper",
       version: 13,
+      domain: :work,
+      folders: [],
       text:
         "You prepare releases for the shop.\nKeep each change small.\nPush when the tests pass.\nSay what you pushed.",
       tasks: [
