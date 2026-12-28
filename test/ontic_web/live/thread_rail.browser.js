@@ -4,7 +4,7 @@
 async page => {
   const rail = page.locator("#thread-rail [data-track]")
   const ticks = rail.locator("[data-i]")
-  const rows = page.locator("#turn-index-rows button[data-i]:not([data-i=earlier])")
+  const rows = page.locator("#turn-index-rows button[data-i]:not([data-i=earlier]):not([data-i=last])")
   try {
     await page.locator("#entries [data-entry=sent]").first().waitFor()
     const checkPreview = async (item, {author, at, preview, mark}) => {

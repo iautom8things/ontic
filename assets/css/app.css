@@ -788,6 +788,18 @@ button[role="switch"][data-optimistic-checked="false"] [data-switch-knob] > .her
   opacity: 1;
 }
 
+/* The first message they have not seen, where the server drew no New since marker. */
+#entries > [data-new]::before {
+  content: "New messages";
+  display: block;
+  margin-bottom: var(--o-gap-item);
+  font-size: var(--o-fs-meta);
+  line-height: var(--o-lh-meta);
+  font-weight: var(--o-weight-semibold);
+  color: var(--o-graphite);
+  background: linear-gradient(var(--o-line), var(--o-line)) no-repeat right center / calc(100% - 8em) 1px;
+}
+
 /* Delay the loading status so fast local reads never flash a spinner void. */
 .o-loading-delayed {
   animation: o-fade-in var(--o-dur-fast) var(--o-ease-out) var(--o-dur-quick) both;

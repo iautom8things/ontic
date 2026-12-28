@@ -2607,7 +2607,7 @@ defmodule OnticWeb.ThreadLiveTest do
     # or inflates #thread-end to push earlier conversation off screen.
     for fun <- ~w(release open onSend) do
       [_indent, body] =
-        Regex.run(~r/\n( +)#{fun}\(\w*\) \{\n(.*?)\n\1\},/s, scroll, capture: :all_but_first)
+        Regex.run(~r/\n( +)#{fun}\([^)]*\) \{\n(.*?)\n\1\},/s, scroll, capture: :all_but_first)
 
       assert body =~ "this.down = 0", fun
     end

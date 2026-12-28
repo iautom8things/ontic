@@ -811,6 +811,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       loaded: false,
       # Whether the page came from that machine since this thread opened here.
       fresh: false,
+      # Whether it ever did. The page then finds the reader's place again, once.
+      landed: false,
       earlier: false,
       find: nil,
       # Find in this thread while it is open, and what each entry this page drew says.
@@ -1335,6 +1337,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       cursor: page["cursor"],
       loaded: true,
       fresh: true,
+      landed: true,
       offline: false,
       attempt: 0,
       error: nil
@@ -2203,6 +2206,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     # A second tap may come after the last page.
     {:noreply, if(is_binary(cursor), do: earlier(socket, @limit), else: socket)}
   end
+
+  def handle_event("last_sent_missing", %{"why" => why}, socket),
+    do: {:noreply, put_flash(socket, :info, ThreadLive.last_sent_missing(why))}
 
   def handle_event("inspect_tab", %{"tab" => "usage", "profile" => key}, socket) do
     socket =
@@ -3153,7 +3159,13 @@ defmodule OnticWeb.ThreadLive.Remote do
               phx-hook="OnticWeb.ThreadLive.ThreadScroll"
               data-thread={"peer:" <> @remote.key}
               data-earlier="0"
-              data-history-seq={if(@remote.loaded, do: "1", else: "0")}
+              data-history-seq={
+                cond do
+                  @remote.landed -> "2"
+                  @remote.loaded -> "1"
+                  true -> "0"
+                end
+              }
               data-loading={to_string(!@remote.loaded && !@remote.offline)}
               data-centered="false"
               data-rejoining="false"

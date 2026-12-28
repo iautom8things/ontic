@@ -264,6 +264,7 @@ defmodule OnticWeb.ThreadLive do
       rejoin_entries: [],
       history_page: nil,
       history_seq: 0,
+      last_visit: nil,
       earlier_loading: false,
       earlier_revision: 0,
       newer_loading: false,
@@ -2332,6 +2333,7 @@ defmodule OnticWeb.ThreadLive do
         rejoin_entries: [],
         history_page: page,
         history_seq: socket.assigns.history_seq + 1,
+        last_visit: load.from,
         resume_chain: load.chain,
         session: session,
         status: (live? && info.status) || nil,
@@ -7058,6 +7060,9 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("show_earlier", _params, socket), do: {:noreply, socket}
 
+  def handle_event("last_sent_missing", %{"why" => why}, socket),
+    do: {:noreply, put_flash(socket, :info, last_sent_missing(why))}
+
   def handle_event(
         "show_newer",
         _params,
@@ -10879,17 +10884,52 @@ defmodule OnticWeb.ThreadLive do
 
   defp inspecting?(tab, info_open, run), do: !!(tab || info_open || run)
 
+  @doc "Why Jump to my last message landed nowhere, in words."
+  @spec last_sent_missing(String.t()) :: String.t()
+  def last_sent_missing("far"),
+    do: "Your last message is further up than this loaded. Show earlier goes on from here."
+
+  def last_sent_missing("newer"),
+    do: "This is an older part of the thread. Show newer until its end, then try again."
+
+  def last_sent_missing(_none), do: "You have not sent a message in this thread."
+
+  @doc """
+  The two buttons that float over the thread's end. `#thread-return` goes to the
+  newest message and counts the ones that came below what they have seen.
+  `#last-sent` goes to their own last message while it is above the page. The
+  `.ThreadScroll` hook shows, counts and places both.
+  """
   attr :running, :boolean, required: true
 
   def return_live(assigns) do
     ~H"""
     <div class="sticky bottom-(--o-dock-h) layer-sticky mx-auto h-0 w-full max-w-(--o-layout-column)">
       <div
+        id="last-sent"
+        phx-update="ignore"
+        inert
+        class="absolute right-3 bottom-2 grid rounded-full bg-raised shadow-raise transition-opacity duration-(--o-dur-quick) inert:pointer-events-none inert:opacity-0 motion-reduce:transition-none desk:right-6"
+      >
+        <.icon_button
+          id="jump-last-sent"
+          icon="hero-arrow-up"
+          label="Jump to my last message"
+          title="Jump to my last message"
+          tone={:secondary}
+          class="flex h-(--o-hit)! w-auto! items-center gap-1 rounded-full! pr-3 pl-4 transition-none! aria-busy:opacity-50"
+        >
+          <:badge>
+            <span aria-hidden="true" class="order-first text-meta font-semibold text-ink">You</span>
+          </:badge>
+        </.icon_button>
+      </div>
+      <div
         id="thread-return"
         phx-update="ignore"
         data-running={to_string(@running)}
         inert
-        class="group absolute right-3 bottom-2 grid rounded-round bg-raised shadow-raise transition-opacity duration-(--o-dur-quick) inert:pointer-events-none inert:opacity-0 motion-reduce:transition-none desk:right-6"
+        class="group absolute right-3 bottom-2 grid rounded-full bg-raised shadow-raise transition-opacity duration-(--o-dur-quick) inert:pointer-events-none inert:opacity-0 motion-reduce:transition-none desk:right-6"
       >
         <.icon_button
           id="return-live"
@@ -10897,8 +10937,16 @@ defmodule OnticWeb.ThreadLive do
           label="Jump to latest message"
           tone={:secondary}
           round
-          class="size-(--o-hit)! transition-none!"
-        />
+          class="size-(--o-hit)! rounded-full! transition-none! data-count:flex data-count:w-auto! data-count:items-center data-count:gap-1.5 data-count:pr-3 data-count:pl-4"
+        >
+          <:badge>
+            <span
+              data-words
+              class="order-first text-meta font-semibold whitespace-nowrap text-ink tabular-nums empty:hidden"
+            >
+            </span>
+          </:badge>
+        </.icon_button>
         <span
           aria-hidden="true"
           class="pointer-events-none absolute top-1 right-1 hidden size-2 rounded-round bg-live ring-2 ring-raised group-data-[running=true]:block"
@@ -11290,10 +11338,12 @@ defmodule OnticWeb.ThreadLive do
               data-thread={@slug}
               data-earlier={@earlier_revision}
               data-history-seq={@history_seq}
+              data-last-visit={@last_visit && DateTime.to_iso8601(@last_visit)}
               data-loading={to_string(@loading_history != nil && !@rejoining?)}
               data-centered={
                 to_string(!!(@history_page && @history_page[:has_newer?]) or @turn_target != nil)
               }
+              data-has-newer={@history_page && @history_page[:has_newer?] && "true"}
               data-rejoining={to_string(@rejoining?)}
               data-top={
                 (@live_action == :home or @item != nil) &&
@@ -11799,6 +11849,15 @@ defmodule OnticWeb.ThreadLive do
         const PILL_SHOW_DELAY_MS = 150
         const COL_GUARD_MS = 250
         const SCROLL_KEY = "ontic:scroll:"
+        const MESSAGE = "[data-entry=you], [data-entry=sent], [data-entry=agent], [data-entry=system][data-helper]"
+        // A helper's brief is drawn as a prompt too, with who sent it.
+        const SENT = "[data-entry=you]:not(:has([data-from]))"
+        // How many older pages Jump to my last message may load.
+        const HUNT_PAGES = 12
+        const HUNT_MS = 20000
+        // How many it may load to find the row they read, and for how long.
+        const SEEK_PAGES = 5
+        const SEEK_MS = 3000
         const UP = ["ArrowUp", "PageUp", "Home"]
         const DOWN = ["ArrowDown", "PageDown", "End", " "]
         const FIELD = "input, textarea, select, [contenteditable]"
@@ -11829,6 +11888,19 @@ defmodule OnticWeb.ThreadLive do
             this.seeking = null
             this.pillShowTimer = null
             this.scrollMemory = new Map()
+            // The newest row they have had in view, its id and those before it, and how many
+            // messages came below it. The first new row wears the divider (marked).
+            this.newest = null
+            this.tail = []
+            this.unread = 0
+            this.marked = null
+            // The row they saw last is older than the page, so what is stored of it stays
+            // until they move.
+            this.gapped = false
+            this.wasOlder = false
+            // Their own last message on the page, looked up again once rows come or go.
+            this.sent = undefined
+            this.hunt = null
             this.seen = new Set()
             this.ro = new ResizeObserver(entries => this.changed(entries))
             this.earlierIO = typeof IntersectionObserver !== "undefined"
@@ -11840,7 +11912,10 @@ defmodule OnticWeb.ThreadLive do
             this.observedEarlier = null
             this.pill = document.getElementById("thread-return")
             this.pill.onpointerdown = e => e.preventDefault()
-            this.pill.onclick = () => this.onSend()
+            this.pill.onclick = () => this.onSend(true)
+            this.sentPill = document.getElementById("last-sent")
+            this.sentPill.onpointerdown = e => e.preventDefault()
+            this.sentPill.onclick = () => this.jumpSent()
             this.sends = new Set()
             this.mo = new MutationObserver(records => {
               const ids = []
@@ -11853,6 +11928,7 @@ defmodule OnticWeb.ThreadLive do
               if (ids.length) this.pushEvent("pr_entries_removed", {
                 ids, thread: this.el.dataset.thread, history: Number(this.el.dataset.historySeq)
               })
+              this.sent = undefined
               this.watch()
               this.watchEarlier()
               this.drawPill()
@@ -11949,7 +12025,7 @@ defmodule OnticWeb.ThreadLive do
             const patch = e => {
               if (e.detail?.contains(this.el)) this.preUpdate = this.measure()
             }
-            const touched = () => { this.placed = false; if (this.seeking) this.stopSeek() }
+            const touched = () => { this.placed = false; this.stopHunt(); if (this.seeking) this.stopSeek() }
             const toggleDiff = () => this.pushEvent("toggle_diff", {})
             const toggleInspector = () => this.pushEvent("toggle_inspector", {})
             const openImportCli = e => {
@@ -11964,7 +12040,7 @@ defmodule OnticWeb.ThreadLive do
               [s, "scroll", scroll, true], [s, "scrollend", () => this.settle(), true], [s, "wheel", wheel, true],
               [s, "touchstart", touchStart, true], [s, "touchmove", touchMove, true], [s, "pointerdown", press, true],
               [window, "pointerup", lift, true], [window, "pointercancel", lift, true], [window, "keydown", key, true],
-              [window, "ontic:reveal", reveal, true], [document, "selectionchange", select, true], [this.el, "click", click, true],
+              [window, "ontic:reveal", reveal, true], [window, "ontic:last-sent", () => this.jumpSent(), true], [document, "selectionchange", select, true], [this.el, "click", click, true],
               [window, "ontic:patch", patch, true],
               [s, "wheel", touched, true], [s, "touchstart", touched, true], [s, "pointerdown", touched, true], [window, "keydown", touched, true],
               [window, "ontic:toggle-diff", toggleDiff, true],
@@ -12017,23 +12093,26 @@ defmodule OnticWeb.ThreadLive do
           // which is what the thread opens with, so the place from before it stays.
           saveScroll({anchor, edge, scrollTop, centered} = this.measure()) {
             if (!this.place || centered || this.seeking || this.el.dataset.loading === "true") return
+            if (this.gapped && this.placed) return
             const state = this.mode === "end"
-              ? {mode: "end", anchorId: null, offsetTop: 0, scrollTop}
-              : {mode: "free", anchorId: anchor?.id || null, offsetTop: anchor ? anchor.top - edge : 0, scrollTop, pages: this.pages}
+              ? {mode: "end", anchorId: null, offsetTop: 0, scrollTop, seen: this.tail}
+              : {mode: "free", anchorId: anchor?.id || null, offsetTop: anchor ? anchor.top - edge : 0, scrollTop, pages: this.pages, seen: this.tail}
             const key = this.place
             this.scrollMemory.set(key, state)
             if (this.scrollMemory.size > 50) {
               const oldest = this.scrollMemory.keys().next().value
               this.scrollMemory.delete(oldest)
             }
-            try { sessionStorage.setItem(SCROLL_KEY + key, JSON.stringify(state)) } catch {}
+            try { this.store(key).setItem(SCROLL_KEY + key, JSON.stringify(state)) } catch {}
           },
+          // This machine keeps no visits to a linked thread, so its place outlives the tab.
+          store(key) { return key.startsWith("peer:") ? localStorage : sessionStorage },
           loadScroll() {
             const key = this.place
             if (!key) return null
             if (this.scrollMemory.has(key)) return this.scrollMemory.get(key)
             try {
-              const raw = sessionStorage.getItem(SCROLL_KEY + key)
+              const raw = this.store(key).getItem(SCROLL_KEY + key)
               if (!raw) return null
               const parsed = JSON.parse(raw)
               if (parsed && (parsed.mode === "end" || parsed.mode === "free")) {
@@ -12180,9 +12259,15 @@ defmodule OnticWeb.ThreadLive do
             this.resumeStream()
             this.col = document.getElementById("thread-col")
             this.watchEarlier()
+            if (this.hunt) this.later(() => this.hunting())
+            const older = this.older()
+            if (this.wasOlder && !older) this.passed()
+            this.wasOlder = older
             const nowRejoining = this.el.dataset.rejoining === "true"
             const finishedRejoin = this.wasRejoining && !nowRejoining
             this.wasRejoining = nowRejoining
+            // A lost connection is no visit: who followed the end goes on following it.
+            const stay = (nowRejoining || finishedRejoin) && this.follows()
             if (!nowRejoining && (this.rejoinAnchor || finishedRejoin)) {
               this.watch()
               if (this.spacer) this.spacer.style.height = "0px"
@@ -12206,6 +12291,9 @@ defmodule OnticWeb.ThreadLive do
               this.place = nextPlace
               this.pages = 0
               this.returning = false
+              this.newest = this.marked = null
+              this.tail = []
+              this.stopHunt()
               this.dropSeek()
               if (nextTop) {
                 this.mode = "free"
@@ -12238,7 +12326,7 @@ defmodule OnticWeb.ThreadLive do
               this.historySeq = nextSeq
               this.earlier = revision
               if (!nextLoading) {
-                this.open()
+                this.open(stay)
               } else {
                 this.setReady(false)
               }
@@ -12286,13 +12374,14 @@ defmodule OnticWeb.ThreadLive do
             cancelAnimationFrame(this.frame)
             clearTimeout(this.pillShowTimer)
             this.stopGlide()
-            if (this.pill) this.pill.onpointerdown = this.pill.onclick = null
+            this.stopHunt()
+            for (const pill of [this.pill, this.sentPill]) if (pill) pill.onpointerdown = pill.onclick = null
             this.ro.disconnect()
             this.mo.disconnect()
             this.earlierIO?.disconnect()
             for (const [target, type, fun] of this.listeners) target.removeEventListener(type, fun)
           },
-          open() {
+          open(stay = false) {
             const back = this.returning ? this.preUpdate?.anchor || this.rejoinAnchor : null
             cancelAnimationFrame(this.frame)
             clearTimeout(this.pillShowTimer)
@@ -12308,13 +12397,14 @@ defmodule OnticWeb.ThreadLive do
             this.jump = false
             if (this.spacer) this.spacer.style.height = "0px"
             this.sends.clear()
+            this.sent = undefined
             this.watch()
             this.watchEarlier()
             this.colWidth = this.col?.offsetWidth || 0
             this.height = this.readingHeight()
             this.dropSeek()
             if (this.el.dataset.rejoining !== "true") this.returning = false
-            this.restoreOrLand(back)
+            this.restoreOrLand(back, stay)
             this.setReady(!this.seeking)
             const mode = this.mode
             const top = this.el.dataset.top === "true"
@@ -12325,9 +12415,10 @@ defmodule OnticWeb.ThreadLive do
               }
             })
           },
-          restoreOrLand(back = null) {
+          restoreOrLand(back = null, stay = false) {
             this.restoring = true
-            this.placed = false
+            this.placed = this.gapped = false
+            this.wasOlder = this.older()
             const s = this.scroller
             const top = this.el.dataset.top === "true"
             const centered = this.el.dataset.centered === "true"
@@ -12338,23 +12429,113 @@ defmodule OnticWeb.ThreadLive do
             } else if (centered) {
               this.mode = "free"
               this.last = s.scrollTop
-            } else if (saved && saved.mode === "free") {
+              if (!this.firstNew(this.loadScroll())) this.see(this.el.querySelector("#entries")?.lastElementChild || null)
+            } else if (!stay && this.lost(saved)) {
               this.mode = "free"
               this.restoreGuardUntil = Date.now() + 120
               this.placed = true
-              if (!this.savedRow(saved) && saved.pages > this.pages && document.getElementById("show-earlier")) {
-                this.seeking = saved
-                this.seekTimer = setTimeout(() => this.stopSeek(), 3000)
-                this.later(() => { if (this.seeking === saved) this.seek() })
+              // A linked machine that has not answered yet sends no older page.
+              if (document.getElementById("show-earlier").disabled) {
+                this.landGap(saved)
               } else {
-                this.land(saved)
+                const seeking = this.seeking = {...saved, pages: Math.max(saved.pages || 0, SEEK_PAGES)}
+                this.seekTimer = setTimeout(() => this.stopSeek(), SEEK_MS)
+                this.later(() => { if (this.seeking === seeking) this.seek() })
               }
             } else {
-              this.mode = "end"
-              this.landEnd()
+              this.resume(saved, stay)
             }
             this.restoring = false
             this.drawPill(true)
+          },
+          resume(saved, stay = false) {
+            if (saved?.mode === "free") {
+              this.mode = "free"
+              this.markNew(this.firstNew(saved))
+              this.restoreGuardUntil = Date.now() + 120
+              this.placed = true
+              this.land(saved)
+              return
+            }
+            const first = stay ? null : this.firstNew(saved)
+            this.mode = "end"
+            this.landEnd()
+            if (first && first.getBoundingClientRect().top < this.edge()) this.landNew(this.markNew(first))
+          },
+          // A page opens with fewer turns than it had once a visit is stamped, and a linked one
+          // with its newest 50 rows. The row to come back to can be older than those.
+          lost(saved) {
+            if (!saved || !document.getElementById("show-earlier")) return false
+            if (saved.mode === "free") return !!saved.anchorId && !this.savedRow(saved)
+            return !!saved.seen?.length && !this.el.dataset.lastVisit && !document.getElementById("entry-new") &&
+              !saved.seen.some(id => document.getElementById(id))
+          },
+          // It is further up than the pages loaded for it, so every message here is new.
+          landGap(saved) {
+            const first = this.el.querySelector("#entries").firstElementChild
+            this.gapped = true
+            this.newest = null
+            this.tail = saved.seen || []
+            if (first) this.landNew(this.markNew(first))
+          },
+          // The server knows of newer messages than the page holds. Show newer leaves when a
+          // page fails, so no button says it.
+          older() { return this.el.dataset.hasNewer === "true" },
+          // They came to the end of the thread from an older part of it: what filled the page
+          // on the way is history, but for what stands under the server's marker.
+          passed() {
+            const marker = document.getElementById("entry-new")
+            this.see(marker ? marker.previousElementSibling : this.el.querySelector("#entries")?.lastElementChild || null)
+          },
+          // The first row they have not seen, null when no message is new. This browser knows
+          // the row they saw last. The server's New since marker, or a last visit with no
+          // marker after it, knows of their other devices. The later of the two counts, but a
+          // place they scrolled up to is this browser's own.
+          firstNew(saved) {
+            const rows = this.el.querySelector("#entries")
+            if (!rows?.lastElementChild) return null
+            const within = id => { const row = document.getElementById(id); return row?.parentElement === rows ? row : null }
+            const marker = within("entry-new")
+            const mine = (saved?.seen || []).map(within).find(Boolean) || null
+            const theirs = marker ? marker.previousElementSibling : this.el.dataset.lastVisit ? rows.lastElementChild : null
+            const later = mine && theirs && mine.compareDocumentPosition(theirs) & Node.DOCUMENT_POSITION_FOLLOWING
+            const seen = mine && (saved.mode === "free" || !later) ? mine : theirs
+            this.see(seen)
+            const first = seen ? seen.nextElementSibling : marker
+            return this.messagesFrom(first) > 0 ? first : null
+          },
+          messagesFrom(row) {
+            let count = 0
+            for (; row; row = row.nextElementSibling) if (row.querySelector(MESSAGE)) count++
+            return count
+          },
+          // The divider over the first new row: the server's marker where the page has one.
+          markNew(first) {
+            if (!first) return null
+            const drawn = this.marked && document.getElementById(this.marked)
+            if (drawn) return drawn
+            const marker = document.getElementById("entry-new")
+            if (!marker) this.js().setAttribute(first, "data-new", "true")
+            this.marked = (marker || first).id
+            return first
+          },
+          // Once they are back at the end the divider goes, out of their sight.
+          dropMark() {
+            const row = document.getElementById(this.marked)
+            if (row && row.getBoundingClientRect().bottom >= this.edge()) return
+            if (row?.id === "entry-new") this.js().setAttribute(row, "hidden", "")
+            else if (row) this.js().removeAttribute(row, "data-new")
+            this.marked = null
+          },
+          // What they saw last stays above the first new row. Rows get their real height as
+          // they come near, so the next frame sets the place right.
+          landNew(first) {
+            const place = {anchorId: first.id, offsetTop: Math.round(this.readingHeight() * 0.3)}
+            this.mode = "free"
+            this.restoreGuardUntil = Date.now() + 120
+            this.placed = true
+            this.land(place)
+            this.later(() => { if (this.placed && this.mode === "free") this.land(place) })
           },
           savedRow({anchorId}) {
             const row = anchorId && document.getElementById(anchorId)
@@ -12367,15 +12548,15 @@ defmodule OnticWeb.ThreadLive do
             this.last = s.scrollTop
             this.colAnchor = this.visibleAnchor()
           },
-          // A thread opens with its newest page. A place above it takes as many
-          // older pages as they had loaded, with the messages hidden until then.
+          // A thread opens with its newest page. A place above it takes as many older pages as
+          // they had loaded, or SEEK_PAGES, with the messages hidden until then.
           seek() {
             const btn = document.getElementById("show-earlier")
             const rows = this.el.querySelector("#entries").children
             const from = rows[0]?.id + rows[1]?.id
             this.setReady(false)
             if (btn && (btn.disabled || from === this.seekFrom)) return
-            if (!btn || this.savedRow(this.seeking) || this.pages >= this.seeking.pages) return this.stopSeek()
+            if (!btn || !this.lost(this.seeking) || this.pages >= this.seeking.pages) return this.stopSeek()
             this.seekFrom = from
             this.markEarlierBusy(btn)
             this.pushEvent("show_earlier", {})
@@ -12383,7 +12564,10 @@ defmodule OnticWeb.ThreadLive do
           stopSeek() {
             const saved = this.seeking
             this.dropSeek()
-            this.land(saved)
+            this.restoring = true
+            if (this.lost(saved)) this.landGap(saved)
+            else this.resume(saved)
+            this.restoring = false
             this.setReady(true)
             this.drawPill(true)
           },
@@ -12482,16 +12666,53 @@ defmodule OnticWeb.ThreadLive do
             this.stopGlide()
             if (this.gap() > 1) this.queueFollow(true)
           },
-          pillHidden(pill) {
-            const home = document.getElementById("home")
-            const viewingHome =
-              !!home && home.getBoundingClientRect().bottom > this.scroller.getBoundingClientRect().top
-            return viewingHome || this.gap() <= this.scroller.clientHeight + (pill.inert ? 12 : -12)
+          see(row) {
+            if (row === this.newest) return
+            this.newest = row
+            this.tail = []
+            for (; row && this.tail.length < 5; row = row.previousElementSibling) if (row.id) this.tail.push(row.id)
+            if (this.follows() && !this.restoring) this.saveScroll()
           },
-          positionPill(pill) {
+          // How many messages came below the newest row they have had in view.
+          tally() {
+            const rows = this.el.querySelector("#entries")
+            if (this.restoring || this.seeking || this.el.dataset.loading === "true" || this.older() || !rows?.lastElementChild) return 0
+            if (this.follows()) {
+              this.see(rows.lastElementChild)
+              return 0
+            }
+            const known = this.newest?.isConnected ? this.newest : this.tail.map(id => document.getElementById(id)).find(Boolean)
+            const line = (this.dock || this.pill).getBoundingClientRect().top - 16
+            let seen = known, next = known ? known.nextElementSibling : rows.firstElementChild
+            while (next && next.getBoundingClientRect().top < line) {
+              seen = next
+              next = next.nextElementSibling
+            }
+            if (this.gapped && this.placed) return this.messagesFrom(next)
+            this.see(seen || null)
+            return this.messagesFrom(next)
+          },
+          count(n) {
+            if (n === this.unread) return
+            this.unread = n
+            const button = this.pill.querySelector("button")
+            const words = n ? n + (n === 1 ? " new message" : " new messages") : ""
+            button.querySelector("[data-words]").textContent = words
+            button.toggleAttribute("data-count", n > 0)
+            button.setAttribute("aria-label", (words && words + ". ") + "Jump to latest message")
+          },
+          viewingHome() {
+            const home = document.getElementById("home")
+            return !!home && home.getBoundingClientRect().bottom > this.scroller.getBoundingClientRect().top
+          },
+          pillHidden(pill) {
+            return this.viewingHome() ||
+              (!this.unread && this.gap() <= this.scroller.clientHeight + (pill.inert ? 12 : -12))
+          },
+          positionPill(pill, under = Infinity) {
             const box = pill.getBoundingClientRect()
             const bottom = (this.dock || pill.parentElement).getBoundingClientRect().top + pill.offsetTop + box.height
-            let edge = bottom
+            let edge = Math.min(bottom, under)
             const actions = document.querySelectorAll(
               ":is(#pending-approvals, #pinned-item, [data-waiting-actions], [data-status=pending]) :is(button, a, input, textarea, select, [role=button])"
             )
@@ -12504,8 +12725,77 @@ defmodule OnticWeb.ThreadLive do
             pill.style.transform = edge === bottom ? "" : "translateY(" + (edge - bottom) + "px)"
           },
           drawPill(immediate = false) {
+            if (!this.pill) return
+            this.count(this.tally())
+            if (this.marked && this.follows() && !this.gliding && !this.restoring) this.dropMark()
+            this.drawReturn(immediate)
+            this.drawSent()
+          },
+          // Their last message on this page. The server sends every row between it and the end.
+          sentRow() {
+            if (this.sent === undefined || (this.sent && !this.sent.isConnected)) {
+              const mine = this.el.querySelectorAll("#entries " + SENT)
+              this.sent = mine.length ? mine[mine.length - 1].closest("#entries > *") : null
+            }
+            return this.sent
+          },
+          drawSent() {
+            const pill = this.sentPill, row = this.sentRow()
+            const above = row
+              ? row.getBoundingClientRect().bottom <= this.edge()
+              : !!document.getElementById("show-earlier") && !!this.el.querySelector("#entries")?.lastElementChild
+            const hidden = !above || this.viewingHome() || this.el.dataset.loading === "true" || !!this.seeking || this.older()
+            if (pill.inert !== hidden) pill.inert = hidden
+            if (!hidden) this.positionPill(pill, this.pill.inert ? Infinity : this.pill.getBoundingClientRect().top - 8)
+          },
+          // A message above the loaded page comes with the pages between, one at a time, so
+          // this never lands on another one.
+          jumpSent() {
+            if (this.hunt || !this.el.querySelector("#entries")) return
+            if (this.older()) return this.pushEvent("last_sent_missing", {why: "newer"})
+            const row = this.sentRow()
+            if (row) return this.toSent(row)
+            this.release()
+            this.hunt = {left: HUNT_PAGES, from: null, timer: setTimeout(() => this.stopHunt(), HUNT_MS)}
+            this.sentPill.querySelector("button").setAttribute("aria-busy", "true")
+            this.hunting()
+          },
+          hunting() {
+            if (!this.hunt) return
+            const row = this.sentRow()
+            if (row) {
+              this.stopHunt()
+              return this.toSent(row)
+            }
+            // A failed page says so itself, beside its Retry.
+            if (document.getElementById("retry-earlier")) return this.stopHunt()
+            const btn = document.getElementById("show-earlier")
+            const rows = this.el.querySelector("#entries").children
+            const from = rows[0]?.id + rows[1]?.id
+            if (btn && (btn.disabled || from === this.hunt.from)) return
+            if (!btn || this.hunt.left === 0) {
+              this.stopHunt()
+              return this.pushEvent("last_sent_missing", {why: btn ? "far" : "none"})
+            }
+            this.hunt.left--
+            this.hunt.from = from
+            this.readingEarlier = true
+            this.earlierAnchor = this.visibleAnchor()
+            this.markEarlierBusy(btn)
+            this.pushEvent("show_earlier", {})
+          },
+          stopHunt() {
+            if (!this.hunt) return
+            clearTimeout(this.hunt.timer)
+            this.hunt = null
+            this.sentPill?.querySelector("button").removeAttribute("aria-busy")
+          },
+          toSent(row) {
+            window.dispatchEvent(new CustomEvent("ontic:reveal"))
+            window.dispatchEvent(new CustomEvent("phx:rail:reveal", {detail: {id: row.id, ring: "[data-bubble]"}}))
+          },
+          drawReturn(immediate) {
             const pill = this.pill
-            if (!pill) return
             const hidden = this.pillHidden(pill)
             if (hidden) {
               clearTimeout(this.pillShowTimer)
@@ -12530,6 +12820,7 @@ defmodule OnticWeb.ThreadLive do
                 if (!this.gone && this.pill && !this.pillHidden(this.pill)) {
                   this.pill.inert = false
                   this.positionPill(this.pill)
+                  this.drawSent()
                 }
               }, PILL_SHOW_DELAY_MS)
             }
@@ -12572,13 +12863,13 @@ defmodule OnticWeb.ThreadLive do
             }
           },
           aside(el) { return !!el.closest?.("[phx-hook$=Overlay], textarea") },
-          onSend() {
+          onSend(glide = false) {
             this.mode = "end"
             this.userScrolledUp = false
             this.held = 0
             this.down = 0
             if (this.spacer) this.spacer.style.height = "0px"
-            this.toEnd(false, true)
+            this.toEnd(glide, true)
             this.saveScroll()
             this.drawPill(true)
           },
