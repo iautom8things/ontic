@@ -1199,6 +1199,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :ctx, :map, default: nil, doc: "the open row menu (`profile_ctx/2`), nil at rest"
   attr :limits, :any, default: nil, doc: "an AsyncResult of Usage.windows/1, or nil"
   attr :profile_pins, :map, default: %{}
+  attr :peers, :list, default: []
   attr :work_only, :boolean, default: false
   attr :adding, :map, default: nil, doc: "Add a profile's %{harness, name} while open"
   attr :add_harnesses, :list, default: []
@@ -1211,9 +1212,13 @@ defmodule OnticWeb.InstancesComponents do
     doc: "the choice being browsed while its sheet is open"
 
   def profiles(assigns) do
+    cards = Enum.map(assigns.harnesses, &profile_card(&1, assigns.host, assigns.domains))
+
     assigns =
       assign(assigns,
-        cards: Enum.map(assigns.harnesses, &profile_card(&1, assigns.host, assigns.domains)),
+        cards: cards,
+        unmarked: for(card <- cards, %{here?: true, domain: nil} = row <- card.rows, do: row),
+        one_domain: Enum.filter(assigns.peers, &one_domain?/1),
         windows: limits_by_profile(assigns.limits)
       )
 
@@ -1237,6 +1242,11 @@ defmodule OnticWeb.InstancesComponents do
         </.button>
       </div>
       <.checked :if={@host.checked_at == nil or @host.stalled} host={@host} />
+      <.unmarked_logins
+        :if={@unmarked != [] and @one_domain != []}
+        rows={@unmarked}
+        peers={@one_domain}
+      />
       <.house_card :if={@house} domains={@domains} house={@house} editing={@house_edit} />
       <.image_gen_card
         :if={@image_gen}
@@ -1287,6 +1297,77 @@ defmodule OnticWeb.InstancesComponents do
       <.add_profile :if={@adding} adding={@adding} harnesses={@add_harnesses} host={@host} />
     </div>
     """
+  end
+
+  # A link that is on, serves one domain and lets that machine read here.
+  defp one_domain?(peer) do
+    (peer.enabled or Ontic.Instances.connects?(peer)) and
+      match?([_one], peer.allowed_domains) and peer[:may_call_here] != false
+  end
+
+  attr :rows, :list, required: true
+  attr :peers, :list, required: true
+
+  # The logins nobody marked, while a linked machine gets one domain only. The rows
+  # below show them as Work, so here neither choice is lit.
+  defp unmarked_logins(assigns) do
+    ~H"""
+    <section
+      id="unmarked-logins"
+      aria-labelledby="unmarked-logins-title"
+      class="rounded-xl border border-line bg-raised"
+    >
+      <header class="grid gap-0.5 px-4 py-3">
+        <h2 id="unmarked-logins-title" class="text-body font-semibold text-ink">
+          {length(@rows)} {plural(length(@rows), "login has", "logins have")} no mark
+        </h2>
+        <p id="unmarked-logins-why" class="text-body-sm text-ink-2">
+          Without a mark a login counts as work. {link_reach(@peers, :work)} {link_reach(
+            @peers,
+            :personal
+          )}
+        </p>
+      </header>
+      <ul class="divide-y divide-line border-t border-line">
+        <li
+          :for={row <- @rows}
+          id={"unmarked-" <> profile_key(row.harness, row.name)}
+          class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5"
+        >
+          <span class="flex min-w-0 flex-1 items-center gap-2 text-body-sm font-semibold text-ink">
+            <.harness_mark harness={row.harness} class="size-4 shrink-0" />
+            <span class="min-w-0 wrap-anywhere">
+              {(row.account && row.account.name) || row.name}
+            </span>
+          </span>
+          <.segmented
+            id={"unmarked-" <> profile_key(row.harness, row.name) <> "-domain"}
+            label={"Mark " <> row.name}
+            name="domain"
+            on_pick="map-profile"
+            phx-value-harness={row.harness}
+            phx-value-profile={row.name}
+            options={[%{value: :personal, label: "Personal"}, %{value: :work, label: "Work"}]}
+            size="sm"
+          />
+        </li>
+      </ul>
+    </section>
+    """
+  end
+
+  defp link_reach(peers, domain) do
+    case for(%{allowed_domains: [^domain], name: name} <- peers, do: name) do
+      [] ->
+        nil
+
+      names ->
+        "#{listed(Enum.map(names, &{&1, true}), "and")} #{plural(length(names), "gets", "get")} " <>
+          if(domain == :work,
+            do: "work only, so such a login shows there.",
+            else: "personal only, so such a login does not show there."
+          )
+    end
   end
 
   attr :house, :map, required: true
