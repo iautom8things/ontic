@@ -98,6 +98,27 @@ defmodule Ontic.UsageWindowsTest do
   end
 
   @tag spec: "ontic.harness.claude.req.usage_windows"
+  test "the login of a CLI's own home reads as default", %{dir: dir} do
+    ends_at = DateTime.utc_now() |> DateTime.add(9_000) |> DateTime.truncate(:second)
+
+    row = %{
+      "tool" => "claude",
+      "profile" => "",
+      "window" => "5h",
+      "used_percent" => 90,
+      "ends_at" => ends_at
+    }
+
+    fake!(dir, "agent-usage", "echo '#{Jason.encode!([row])}'")
+
+    assert [%{profiles: [%{profile: "default", domain: nil}]}] = Usage.windows(only: [:claude])
+    assert [%{profiles: [%{profile: "default"}]}] = Usage.known(Domains.snapshot(nil))
+    assert Usage.headroom(:claude) == {:ok, %{"default" => 10}}
+    assert Usage.reset_at(:claude, "default") == {:ok, ends_at}
+    assert {:error, _} = Usage.reset_at(:claude, "personal")
+  end
+
+  @tag spec: "ontic.harness.claude.req.usage_windows"
   test "expired and disabled buckets cannot mask a blocked window", %{dir: dir} do
     now = DateTime.utc_now()
     later = DateTime.add(now, 20_000)

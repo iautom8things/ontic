@@ -14,7 +14,7 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
   """
 
   alias Ontic.{Domains, Logins}
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{Quota, Thread}
 
   @harnesses [:claude, :codex, :antigravity, :grok]
   @domains [:work, :personal]
@@ -64,7 +64,7 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
     all
     |> Enum.filter(&(&1.machine == instance))
     |> Enum.uniq_by(&pair/1)
-    |> Enum.filter(&(pair(&1) == pair or wall in [:all, &1.domain]))
+    |> Enum.filter(&(pair(&1) == pair or Quota.in_focus?(&1, wall)))
     |> Enum.sort_by(&(pair(&1) != pair))
     |> Enum.map(fn login ->
       login.key

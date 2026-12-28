@@ -206,7 +206,8 @@ defmodule Ontic.LoginsTest do
     assert %{error: "No limits reported", windows: []} = List.last(all)
     assert length(OnticWeb.Inspector.ring_profiles(all)) == 3
     # The open thread's login shows under any focus, and the others only under theirs.
-    assert names.(runs, :work) == ~w(two one three)
+    # "quiet" has no mark, which counts as work.
+    assert names.(runs, :work) == ~w(two one three quiet)
     assert names.(nil, :personal) == ~w(two)
 
     assert [%{profile: "two"}] =
