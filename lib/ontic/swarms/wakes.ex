@@ -15,7 +15,7 @@ defmodule Ontic.Swarms.Wakes do
   alias Ontic.Helpers.Open
   alias Ontic.Runtime.{Inbox, Records}
   alias Ontic.Sessions.Session
-  alias Ontic.Swarms.{Board, Member, Mention, Post, Swarm}
+  alias Ontic.Swarms.{Board, Member, Mention, Post, Shows, Swarm}
   alias Ontic.Watches.Deliver
   alias Ontic.Workers.{Mail, Worker}
 
@@ -136,7 +136,14 @@ defmodule Ontic.Swarms.Wakes do
         else:
           "#{who} wrote post ##{post.n} on the swarm's board. It names nobody, so it comes to you:"
 
-    said <> "\n\n" <> post.text <> "\n\n" <> unread(post, member) <> how(member)
+    said <> "\n\n" <> post.text <> "\n\n" <> with_it(post) <> unread(post, member) <> how(member)
+  end
+
+  defp with_it(post) do
+    case Shows.load(post) do
+      [] -> ""
+      shows -> "With it: #{Enum.map_join(shows, ", ", &Shows.name/1)}. "
+    end
   end
 
   defp unread(post, member) do

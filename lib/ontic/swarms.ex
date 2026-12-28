@@ -14,7 +14,7 @@ defmodule Ontic.Swarms do
 
   alias Ontic.{Messages, Repo, Secrets, Watches, Workers}
   alias Ontic.Sessions.Session
-  alias Ontic.Swarms.{Board, Member, Mention, Post, Roster, Swarm, Wakes}
+  alias Ontic.Swarms.{Board, Member, Mention, Post, Roster, Shows, Swarm, Wakes}
   alias Ontic.Watches.Deliver
   alias Ontic.Workers.Worker
   alias Ontic.Worktrees.{Diff, Inventory}
@@ -57,6 +57,7 @@ defmodule Ontic.Swarms do
           from: String.t() | :owner | :ontic,
           to: [String.t()],
           text: String.t(),
+          shows: [Shows.t()],
           at: DateTime.t()
         }
 
@@ -152,6 +153,7 @@ defmodule Ontic.Swarms do
         from: if(post.by == :member, do: handle, else: post.by),
         to: Map.get(named, post.id, []),
         text: post.text,
+        shows: Shows.load(post),
         at: post.inserted_at
       }
     end
@@ -183,11 +185,36 @@ defmodule Ontic.Swarms do
   members changed stands in both.
   """
   @spec changes(String.t()) :: [%{handle: String.t(), branch: String.t(), files: [Diff.entry()]}]
-  def changes(id) do
-    for %{role: :author, ref: ref} = member when is_binary(ref) <- members(id),
-        %Worker{worktree: path} = worker when is_binary(path) <- [Workers.get(ref)],
-        {:ok, %{files: [_ | _] = files}} <- [Diff.files(path, :branch)] do
+  def changes(id), do: for(member <- rows(id), found = change(member), do: found)
+
+  @doc false
+  def change(%Member{role: :author, target_id: ref} = member) when is_binary(ref) do
+    with %Worker{worktree: path} = worker when is_binary(path) <- Workers.get(ref),
+         {:ok, %{files: [_ | _] = files}} <- Diff.files(path, :branch) do
       %{handle: member.handle, branch: branch(worker), files: files}
+    else
+      _nothing -> nil
+    end
+  end
+
+  def change(%Member{}), do: nil
+
+  @doc """
+  The lines that the author `handle` changed in `path` against its branch's base, as the
+  branch is now, answered as `Ontic.Worktrees.Diff.hunks/4` does.
+  """
+  @spec change_lines(String.t(), String.t(), String.t()) ::
+          {:ok, %{lines: [Diff.line()], cut: non_neg_integer(), limit: pos_integer()}}
+          | {:error, Diff.hold() | String.t()}
+  def change_lines(id, handle, path) do
+    with %Member{role: :author, target_id: ref} when is_binary(ref) <-
+           Repo.get_by(Member, swarm_id: id, handle: handle),
+         %Worker{worktree: root} when is_binary(root) <- Workers.get(ref),
+         {:ok, listing} <- Diff.files(root, :branch) do
+      Diff.hunks(root, listing, path)
+    else
+      {:error, _why} = error -> error
+      _none -> {:error, "The branch of @#{handle} is not here any more."}
     end
   end
 
@@ -299,17 +326,21 @@ defmodule Ontic.Swarms do
   mentions and the jobs that wake are one transaction.
 
   `woke` has the handles that are being woken, and `note` says why another one is not.
+
+  `:shows` names up to 4 pictures and changed files of the author's own: a picture by
+  the id that the tool which showed it answered, a file by its path in `changes/1`.
   """
-  @spec post(Workers.caller(), String.t() | nil, String.t(), [String.t()]) ::
+  @spec post(Workers.caller(), String.t() | nil, String.t(), [String.t()], keyword()) ::
           {:ok, %{post: pos_integer(), woke: [String.t()], note: String.t() | nil}}
           | {:error, String.t()}
-  def post(caller, swarm_id, text, handles \\ []) do
+  def post(caller, swarm_id, text, handles \\ [], opts \\ []) do
     handles = handles |> Enum.map(&String.trim_leading(&1, "@")) |> Enum.uniq()
 
     with {:ok, swarm, member} <- find(caller, swarm_id),
          {:ok, text, removed} <- text(text, @max_text, "post"),
+         {:ok, shows} <- Shows.find(member, opts[:shows] || []),
          depth = if(caller.session_id, do: Board.depth(caller.session_id), else: 0),
-         {:ok, answer} <- Board.write(swarm.id, member, text, handles, depth) do
+         {:ok, answer} <- Board.write(swarm.id, member, text, handles, depth, shows) do
       {:ok, Map.update!(answer, :note, &join(removed, &1))}
     end
   end
@@ -347,7 +378,7 @@ defmodule Ontic.Swarms do
       status: swarm.status,
       summary: swarm.summary,
       members: states(swarm.id),
-      posts: Enum.map(posts, &%{&1 | text: line(&1.text)}),
+      posts: Enum.map(posts, &brief/1),
       more: count - length(posts)
     }
   end
@@ -370,6 +401,11 @@ defmodule Ontic.Swarms do
         state: Wakes.activity(member)
       }
     end
+  end
+
+  defp brief(post) do
+    shows = for item <- post.shows, do: %{kind: item.kind, name: Shows.name(item)}
+    %{post | text: line(post.text), shows: shows}
   end
 
   # One line of at most #{@line} letters. The whole text is there by its number.

@@ -9,7 +9,7 @@ defmodule Ontic.Swarms.Board do
   alias Ontic.{Ledger, Pending, Repo, Swarms}
   alias Ontic.Jobs.{SwarmQuiet, SwarmWake}
   alias Ontic.Runtime.{Inbox, Records}
-  alias Ontic.Swarms.{Member, Mention, Post, Swarm}
+  alias Ontic.Swarms.{Member, Mention, Post, Shows, Swarm}
   alias Ontic.Workers.Worker
 
   @rounds 6
@@ -53,18 +53,18 @@ defmodule Ontic.Swarms.Board do
     end
   end
 
-  @doc "Writes `text` by `author`, whose turn has `depth`, naming `handles`."
-  @spec write(String.t(), author(), String.t(), [String.t()], non_neg_integer()) ::
+  @doc "Writes `text` and what it `shows` by `author`, whose turn has `depth`, naming `handles`."
+  @spec write(String.t(), author(), String.t(), [String.t()], non_neg_integer(), [Shows.t()]) ::
           {:ok, %{post: pos_integer(), woke: [String.t()], note: String.t() | nil}}
           | {:error, String.t()}
-  def write(swarm_id, author, text, handles, depth) do
+  def write(swarm_id, author, text, handles, depth, shows \\ []) do
     Swarms.locked(swarm_id, fn swarm ->
       members = members(swarm_id)
 
       with :ok <- running(swarm),
            {:ok, named} <- named(members, author, handles) do
-        case same(swarm_id, author, text, handles) do
-          nil -> {:ok, insert(swarm, members, author, text, named, depth + 1)}
+        case same(swarm_id, author, {text, shows}, handles) do
+          nil -> {:ok, insert(swarm, members, author, {text, shows}, named, depth + 1)}
           post -> {:ok, answer(post, handles_of(members, mentions(post.id)), [])}
         end
       end
@@ -99,11 +99,12 @@ defmodule Ontic.Swarms.Board do
 
   # An agent whose turn was cut may write its last post again. With anything written
   # since, or by the owner, the same words are a new post.
-  defp same(swarm_id, %Member{id: id}, text, handles) do
+  defp same(swarm_id, %Member{id: id}, {text, shows}, handles) do
     last =
       Repo.one(from p in Post, where: p.swarm_id == ^swarm_id, order_by: [desc: p.n], limit: 1)
 
     with %Post{member_id: ^id, text: ^text} <- last,
+         true <- Shows.load(last) == shows,
          true <- DateTime.diff(DateTime.utc_now(), last.inserted_at, :minute) < @same_minutes,
          named = for(%{named: true, member_id: id} <- mentions(last.id), do: id),
          true <- Enum.sort(handles) == named |> handles_by_id() |> Enum.sort() do
@@ -115,8 +116,8 @@ defmodule Ontic.Swarms.Board do
 
   defp same(_swarm_id, _owner, _text, _handles), do: nil
 
-  defp insert(swarm, members, author, text, named, depth) do
-    post = post!(swarm.id, author, text)
+  defp insert(swarm, members, author, content, named, depth) do
+    post = post!(swarm.id, author, content)
     {targets, named?} = targets(members, author, named)
     written = Enum.map(targets, &mention!(post, &1, named?, depth))
     if Enum.any?(written, &(&1.state == :waiting)), do: watch!(swarm.id)
@@ -128,11 +129,19 @@ defmodule Ontic.Swarms.Board do
   defp targets(members, _author, []), do: {[coordinator(members)], false}
   defp targets(_members, _author, named), do: {named, true}
 
-  defp post!(swarm_id, author, text) do
+  defp post!(swarm_id, author, {text, shows}) do
     last = Repo.one(from p in Post, where: p.swarm_id == ^swarm_id, select: max(p.n)) || 0
     {by, member_id} = if is_atom(author), do: {author, nil}, else: {:member, author.id}
     Swarms.changed(swarm_id)
-    Repo.insert!(%Post{swarm_id: swarm_id, n: last + 1, by: by, member_id: member_id, text: text})
+
+    Repo.insert!(%Post{
+      swarm_id: swarm_id,
+      n: last + 1,
+      by: by,
+      member_id: member_id,
+      text: text,
+      shows: Shows.dump(shows)
+    })
   end
 
   defp mention!(post, member, named?, depth) do
@@ -198,7 +207,7 @@ defmodule Ontic.Swarms.Board do
   @doc "Writes `text` as Ontic, which wakes the coordinator when `wake?`. Needs the swarm's lock."
   @spec say(String.t(), String.t(), boolean()) :: Post.t()
   def say(swarm_id, text, wake?) do
-    post = post!(swarm_id, :ontic, text)
+    post = post!(swarm_id, :ontic, {text, []})
 
     if wake? do
       mention = row!(post, coordinator(members(swarm_id)), false, 0, :waiting, nil)
