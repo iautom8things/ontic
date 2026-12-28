@@ -65,6 +65,18 @@ export const Annotator = {
       e.preventDefault()
       if (!send.disabled) this.attach("send")
     })
+    // Another thread's search holds the focus while the arrows light a row. Enter takes it.
+    this.el.addEventListener("keydown", e => {
+      if (e.target !== this.search || e.isComposing || e.keyCode === 229) return
+      const by = {ArrowDown: 1, ArrowUp: -1}[e.key]
+      if (by ? e.shiftKey || e.altKey || e.metaKey || e.ctrlKey : e.key !== "Enter") return
+      e.preventDefault()
+      // The Enter that chose Another thread can still be held down.
+      if (this.sending || (!by && e.repeat)) return
+      const q = this.search.value
+      if (by) this.pushEventTo("#page-snap", "step", {q, by})
+      else this.pushEventTo("#page-snap", "go", {q}, ({picked}) => { if (picked) this.go() })
+    })
     if (!nativeSnap()) {
       this.el.querySelector("#annotator-import").hidden = false
       this.onPaste = e => {
@@ -322,6 +334,26 @@ export const Annotator = {
   updated() {
     if (this.el.dataset.part !== this.part) this.open()
     else this.sync()
+    this.find()
+  },
+  // Another thread opens on its search, ready to type, and keeps the lit row in view.
+  find() {
+    const search = this.el.querySelector("#annotator-find-q")
+    if (search && search !== this.search) {
+      search.focus()
+      search.select()
+    }
+    this.search = search
+    const lit = search?.getAttribute("aria-activedescendant")
+    if (lit && lit !== this.lit) document.getElementById(lit)?.scrollIntoView({block: "nearest"})
+    this.lit = lit
+  },
+  // The thread is picked. What they wrote or drew goes at once. With neither, or while
+  // the picture is still being taken, the comment is next.
+  go() {
+    const ready = !this.el.querySelector("#annotator-send").disabled
+    if (ready && (this.comment() || this.strokes.length)) this.attach("send")
+    else this.el.querySelector("#annotator-comment").focus()
   },
   open() {
     this.releaseImport()
@@ -568,9 +600,9 @@ export const Annotator = {
     }
   },
   // The annotated picture as one PNG an attachment can hold.
-  async blob() {
+  async blob(to) {
     // A linked machine takes the picture inside a message, which holds less.
-    const most = this.el.querySelector("#annotator-to")?.dataset.to?.startsWith("peer:") ? 5000000 : BYTES
+    const most = to?.startsWith("peer:") ? 5000000 : BYTES
     const png = canvas => new Promise(done => canvas.toBlob(done, "image/png"))
     let scale = Math.min(1, EDGE / Math.max(this.canvas.width, this.canvas.height))
     let blob = scale === 1 ? await png(this.canvas) : null
@@ -590,16 +622,18 @@ export const Annotator = {
     this.sending = true
     this.unsent(false)
     this.sync()
+    // Where it goes is settled now, whatever they type in the search meanwhile.
+    const {to, choice} = this.el.querySelector("#annotator-to").dataset
     const comment = this.comment()
     const name = `${this.title} snapshot.png`
     let files = []
     if (this.image) {
       this.draw(false)
-      const blob = await this.blob()
+      const blob = await this.blob(to)
       this.draw()
       if (!blob) { this.sending = false; return this.state("failed") }
       files = [new File([blob], name, {type: "image/png"})]
     }
-    this.tell("attach", {files, comment, act})
+    this.tell("attach", {files, comment, act, to, choice})
   },
 }

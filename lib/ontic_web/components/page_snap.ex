@@ -113,6 +113,8 @@ defmodule OnticWeb.PageSnap do
         end,
       targets: nil,
       q: "",
+      # The row Enter picks. Once one is picked, it is that one.
+      lit: nil,
       picked: nil
     }
 
@@ -129,12 +131,7 @@ defmodule OnticWeb.PageSnap do
   # The threads are read when they ask for another one, never on open.
   def handle_event("to", %{"to" => to}, %{assigns: %{snap: %{} = snap}} = socket)
       when to in ["decision", "thread", "new", "diagnose", "other"] do
-    targets =
-      if to == "other",
-        do: snap.targets || Enum.reject(ContextMenu.send_targets(snap.thread), &diagnose?/1),
-        else: snap.targets
-
-    {:noreply, assign(socket, snap: %{snap | to: to, targets: targets})}
+    {:noreply, assign(socket, snap: find(%{snap | to: to}))}
   end
 
   def handle_event("choice", %{"choice" => choice}, %{assigns: %{snap: %{} = snap}} = socket),
@@ -146,14 +143,56 @@ defmodule OnticWeb.PageSnap do
   end
 
   def handle_event("filter", %{"q" => q}, %{assigns: %{snap: %{} = snap}} = socket),
-    do: {:noreply, assign(socket, snap: %{snap | q: q})}
+    do: {:noreply, assign(socket, snap: search(snap, q))}
+
+  # The arrows and Enter in the search. Each carries the words as they stand, since
+  # they can come before the filter does.
+  def handle_event("step", %{"q" => q, "by" => by}, %{assigns: %{snap: %{} = snap}} = socket)
+      when is_binary(q) and by in [1, -1],
+      do: {:noreply, assign(socket, snap: snap |> search(q) |> step(by))}
+
+  def handle_event("go", %{"q" => q}, %{assigns: %{snap: %{} = snap}} = socket)
+      when is_binary(q) do
+    snap = search(snap, q)
+    {:reply, %{picked: snap.lit != nil}, assign(socket, snap: %{snap | picked: snap.lit})}
+  end
 
   def handle_event("pick", %{"slug" => slug}, %{assigns: %{snap: %{} = snap}} = socket),
-    do: {:noreply, assign(socket, snap: %{snap | picked: slug})}
+    do: {:noreply, assign(socket, snap: %{snap | lit: slug, picked: slug})}
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
+  defp find(%{to: "other", targets: nil} = snap) do
+    targets = Enum.reject(ContextMenu.send_targets(snap.thread), &diagnose?/1)
+    light(%{snap | targets: targets})
+  end
+
+  defp find(snap), do: snap
+
   defp diagnose?(target), do: target.slug == Ontic.Diagnose.slug()
+
+  # Other words look for another thread, so what they had picked goes.
+  defp search(%{q: q} = snap, q), do: snap
+  defp search(snap, q), do: light(%{snap | q: q})
+
+  defp light(snap), do: %{snap | lit: List.first(in_reach(snap)), picked: nil}
+
+  defp step(snap, by) do
+    case in_reach(snap) do
+      [] ->
+        snap
+
+      slugs ->
+        at = Enum.find_index(slugs, &(&1 == snap.lit)) || 0
+        lit = Enum.at(slugs, Integer.mod(at + by, length(slugs)))
+        %{snap | lit: lit, picked: nil}
+    end
+  end
+
+  # The threads on the list that can be picked.
+  defp in_reach(snap),
+    do:
+      for(target <- ContextMenu.shown(snap.targets || [], snap.q), !target[:off], do: target.slug)
 
   defp int(n) when is_integer(n), do: n
   defp int(n) when is_float(n), do: round(n)
@@ -435,12 +474,19 @@ defmodule OnticWeb.PageSnap do
               placeholder="Find an agent or thread"
               autocomplete="off"
               phx-debounce="100"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="true"
+              aria-controls="annotator-targets"
+              aria-activedescendant={
+                @snap.lit && ContextMenu.target_id("annotator-target-", @snap.lit)
+              }
             />
             <ContextMenu.target_list
               id="annotator-targets"
               row="annotator-target-"
               targets={ContextMenu.shown(@snap.targets, @snap.q)}
-              picked={@snap.picked}
+              picked={@snap.lit}
               on_pick="pick"
               target={@myself}
               class="max-h-36"
