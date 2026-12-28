@@ -87,6 +87,8 @@ defmodule Ontic.Swarms.LinkedTest do
 
   defp sent(act), do: Enum.filter(sent(), &(Jason.decode!(&1.body)["do"] == act))
 
+  defp works, do: for(row <- sent("start"), do: Jason.decode!(row.body)["work"])
+
   defp hand!(row, fields \\ %{}) do
     Messages.receive_remote(
       Map.merge(
@@ -215,6 +217,69 @@ defmodule Ontic.Swarms.LinkedTest do
 
     # Its ref names a worker there, not one here.
     assert Swarms.handles(["bw-9k1"]) == %{}
+  end
+
+  @tag spec: "ontic.swarms.linked"
+  test "a brief for a linked machine names the swarm's project, unless it names a place", %{
+    pm: pm
+  } do
+    places = [%{}, %{repo: "acme/shop"}, %{project: "shop"}]
+
+    members =
+      for {place, n} <- Enum.with_index(places),
+          do: Map.merge(%{handle: "m#{n}", task: "Look", machine: "annex"}, place)
+
+    {:ok, _} = Swarms.start(pm, %{goal: "Ship", members: members})
+    work!()
+
+    assert Enum.sort_by(works(), & &1["project"]) |> Enum.map(&Map.take(&1, ["project", "repo"])) ==
+             [%{"repo" => "acme/shop"}, %{"project" => "shop"}, %{"project" => pm.project.slug}]
+  end
+
+  @tag spec: "ontic.swarms.linked"
+  test "a project that the link may not see is never named to the other machine", %{pm: pm} do
+    # The link of annex serves work alone.
+    member = &%{handle: &1, task: "Look", machine: "annex"}
+    {:ok, %{swarm: id}} = Swarms.start(pm, %{goal: "Ship", members: [member.("one")]})
+    work!()
+    assert [%{"project" => slug}] = works()
+    assert slug == pm.project.slug
+
+    # The project is personal from now on, and the swarm began as work.
+    {:ok, _} = Projects.update(:owner, pm.project, %{domain: :personal})
+
+    swarm = Swarms.get(id)
+
+    row =
+      Repo.insert!(%Member{
+        swarm_id: id,
+        handle: "two",
+        role: :author,
+        target_type: :worker,
+        peer: "annex"
+      })
+
+    :ok = Linked.start!(pm, swarm, [{row, member.("two")}])
+    work!()
+    assert [_one, two] = works()
+    refute is_map_key(two, "project")
+
+    # So annex refuses it as before.
+    start = List.last(sent("start"))
+    clear!()
+    assert {:ok, _} = hand!(start)
+    for _ <- 1..2, do: work!()
+    assert [failed] = sent("failed")
+    assert Jason.decode!(failed.body)["why"] =~ "Name a repo or a project"
+
+    # A swarm of a personal project gets no member there at all.
+    clear!()
+    session = Repo.get!(Session, pm.session_id)
+
+    assert {:error, "@three: The link to annex serves nothing personal."} =
+             Swarms.start(caller(session), %{goal: "Ship", members: [member.("three")]})
+
+    assert sent() == []
   end
 
   @tag spec: "ontic.swarms.linked"
