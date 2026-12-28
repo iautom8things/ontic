@@ -113,7 +113,7 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
     assert has_element?(view, row <> " img[src^='#{thumb}']")
     assert has_element?(view, "#library-turn-#{@key}[href='/instances/annex/chat/garden-pm']")
     refute render(view) =~ "Diary"
-    assert has_element?(view, "#library-count", "2 artifacts on this machine")
+    assert has_element?(view, "#library-count", "2 artifacts on this machine, and those of annex")
     refute has_element?(view, "#library-linked")
 
     view |> element("#library-open-" <> @key) |> render_click()

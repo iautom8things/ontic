@@ -518,7 +518,7 @@ defmodule OnticWeb.ArtifactsLive do
               @filters["machine"] in ["", Instances.name()]
           }>
             <span id="library-count" class="tabular-nums">
-              {count_words(@page.result.total, @set?, @machines != [])}
+              {count_words(@page.result.total, @set?, @machines != []) <> beside(@linked)}
             </span>
           </:description>
           <:actions>
@@ -1027,6 +1027,14 @@ defmodule OnticWeb.ArtifactsLive do
     now = DateTime.utc_now()
     days = Enum.group_by(rows, &Stamp.day(&1.at, now))
     for {day, label} <- @days, rows = days[day], do: {Atom.to_string(day), label, rows}
+  end
+
+  # The count is this machine's alone, so it names the others whose rows stand below it.
+  defp beside(linked) do
+    case for {name, %{rows: [_ | _]}} <- linked, do: name do
+      [] -> ""
+      names -> ", and those of " <> Enum.join(names, ", ")
+    end
   end
 
   defp count_words(total, set?, linked?) do
