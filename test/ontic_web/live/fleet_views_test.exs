@@ -106,6 +106,8 @@ defmodule OnticWeb.FleetViewsTest do
     )
 
     {:ok, gone, _html} = live(conn, "/")
+    # Home reads its machines in a task.
+    render_async(gone, 5_000)
     assert has_element?(gone, "#lamp-peer-annex", "annex database down")
     assert has_element?(gone, "[data-host=annex]", "Database down")
     Ontic.Fleet.Store.update("annex", &Map.merge(&1, %{status: :offline, database_gone: nil}))
