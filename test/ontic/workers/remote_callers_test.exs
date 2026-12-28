@@ -149,6 +149,11 @@ defmodule Ontic.Workers.RemoteCallersTest do
     assert by.(:work) == %{"machine" => "annex", "conversation" => lead, "session" => @session}
     assert by.(:all) == by.(:work)
 
+    # This machine's own row of it names that conversation too.
+    rows = OnticWeb.Live.Shell.threads() |> Map.values() |> Enum.concat()
+    started = Enum.find(rows, &(&1[:ref] == ref)).place.started_there
+    assert started == %{machine: "annex", conversation: lead, session: @session}
+
     # The third machine calls the first cedar and the second birch.
     now = DateTime.utc_now() |> DateTime.to_iso8601()
     row = &%{"slug" => &1, "key" => &2, "name" => &1, "presence" => &3, "last_active_at" => now}

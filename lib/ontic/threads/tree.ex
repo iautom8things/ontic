@@ -25,6 +25,7 @@ defmodule Ontic.Threads.Tree do
 
   alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Domains.ProfileDomain
+  alias Ontic.Fleet.Starters
   alias Ontic.Projects.Project
   alias Ontic.Repo
   alias Ontic.Runtime.Inbox
@@ -42,8 +43,9 @@ defmodule Ontic.Threads.Tree do
   @typedoc """
   One row: the key of its parent, that one's domain, the lead of its project, what its thread
   keeps of who started it (on an agent's own chat only when the owner last wrote, on a worker
-  the `starter_name` and `starter`, the key of the conversation that started it) and the
-  counts below it by domain. `moved` is where a conversation between it and its parent went on,
+  the `starter_name`, `starter`, the key of the conversation that started it, and
+  `started_there`, that one on another machine as `Ontic.Fleet.Starters.among/1` takes it)
+  and the counts below it by domain. `moved` is where a conversation between it and its parent went on,
   as `moved_to/1` names it.
   """
   @type node_info :: %{
@@ -338,7 +340,7 @@ defmodule Ontic.Threads.Tree do
 
       worker ->
         @unstarted
-        |> Map.merge(Map.take(worker, [:starter, :starter_name]))
+        |> Map.merge(Map.take(worker, [:starter, :starter_name, :started_there]))
         |> Map.put(:source, key(worker.starter))
     end
   end
@@ -483,10 +485,21 @@ defmodule Ontic.Threads.Tree do
          domain: domain_atom(w.domain),
          starter: starter && Presence.key(starter),
          starter_name: starter_name(starter, w),
+         started_there: unless(starter, do: started_there(w.away)),
          done_at: unless(w.live, do: w.merged_at || if(w.end_reason in @finished, do: w.ended_at))
        }}
     end
   end
+
+  defp started_there(%{"peer" => machine} = by) do
+    %{
+      machine: machine,
+      conversation: Starters.cast(by["conversation"]),
+      session: by["session_id"]
+    }
+  end
+
+  defp started_there(_none), do: nil
 
   # What the conversation that started a worker is called now, or the agent on another machine
   # as its start named it. Nil for one the owner started.

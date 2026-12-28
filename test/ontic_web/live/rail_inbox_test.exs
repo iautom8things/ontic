@@ -623,6 +623,45 @@ defmodule OnticWeb.RailInboxTest do
       assert lead.active == %{threads: 0, workers: 2, helpers: 0}
     end
 
+    @tag spec: ["ontic.web.shell.req.linked_starters", "ontic.web.shell.req.rail_tree"]
+    test "a worker here stands under the conversation on another machine that started it" do
+      key = "thread:" <> Ecto.UUID.generate()
+
+      # That machine counts the worker below its lead too, and it counts once.
+      lead = peer_agent("annex", "lead", :idle, peer_key: key, active_descendants: 1)
+
+      worker = fn presence ->
+        by = %{machine: "annex", conversation: key, session: nil}
+        place = %{key: "worker:ev-1", up: [], started_there: by}
+        "ev-1" |> row(presence, ref: "ev-1") |> Map.put(:place, place)
+      end
+
+      assert [%{entries: [{:row, top}]}] =
+               list(%{"working" => [worker.(:working)]}, peers: peer_rows([lead])).days
+
+      assert {top.slug, Enum.map(top.under, & &1.slug)} == {"peer:annex--lead", ["ev-1"]}
+      assert top.active == %{threads: 0, workers: 1, helpers: 0}
+
+      # Under a row of another machine it names its own.
+      drawn = block(top, unfolded: MapSet.new([top.key]))
+
+      assert drawn |> LazyHTML.query("#thread-row-ev-1") |> LazyHTML.text() =~
+               OnticWeb.ShellComponents.instance_name()
+
+      # One that waits or is stuck stays in sight, on top.
+      for presence <- [:waiting, :stuck] do
+        list = list(%{"needs-you" => [worker.(presence)]}, peers: peer_rows([lead]))
+        assert slugs(list.needs) == ["ev-1"]
+      end
+
+      # Without a row of that conversation here it stands alone.
+      other = %{lead | peer_key: "thread:" <> Ecto.UUID.generate()}
+      sections = %{"working" => [worker.(:working)]}
+      assert [recent] = list(sections, peers: peer_rows([other])).days
+      assert Enum.sort(slugs(recent)) == ["ev-1", "peer:annex--lead"]
+      assert [%{entries: [{:row, %{slug: "ev-1"}}]}] = list(sections).days
+    end
+
     @tag spec: "ontic.web.project.req.threads"
     test "a project's page counts what works below a thread and lists that one first" do
       busy = row("busy", :idle, last_active_at: ago(30), place: %{key: "thread:busy"})

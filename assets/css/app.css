@@ -3144,7 +3144,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     /* A state that does not fit beside the machine's name and the buttons has the next line whole. */
     & [data-row-main] > :has(> [data-instance]) {
       display: block;
-      overflow: visible;
 
       & > * { display: inline-flex; max-width: 100%; vertical-align: top; }
     }

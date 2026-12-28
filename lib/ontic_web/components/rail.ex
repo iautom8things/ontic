@@ -2968,6 +2968,7 @@ defmodule OnticWeb.Rail do
       for row <- here, key <- row[:away_workers] || [], into: %{}, do: {key, row.place.key}
 
     rows_there = MapSet.new(there, &(&1[:place] || %{})[:key])
+    started_there = started_there(here, there)
 
     for row <- here ++ there do
       place = row[:place] || %{key: "slug:" <> row.slug}
@@ -2976,6 +2977,17 @@ defmodule OnticWeb.Rail do
       place =
         if starter = starters[place.key],
           do: Map.update(place, :up, [starter], &[starter | &1]),
+          else: place
+
+      # A worker here that a conversation on another machine started.
+      place =
+        if starter = row[:instance] == nil && started_there[row[:ref]],
+          do:
+            Map.merge(place, %{
+              up: [starter | place[:up] || []],
+              opened_by: starter,
+              counted_by: starter_machine(starter)
+            }),
           else: place
 
       # Its own machine may have no lead with a row, while this one has.
@@ -2999,6 +3011,21 @@ defmodule OnticWeb.Rail do
         true -> row
       end
     end
+  end
+
+  # The rows of other machines that workers here stand under, by the worker's ref.
+  defp started_there(here, there) do
+    workers =
+      for %{ref: ref, place: %{started_there: %{} = by}} <- here,
+          do: %{instance: instance_name(), ref: ref, started_by_remote: by}
+
+    rows =
+      for %{instance: machine, place: %{key: key}} = row <- there do
+        key = String.replace_prefix(key, machine <> ":", "")
+        %{instance: machine, peer_key: key, session_id: row[:stuck_session]}
+      end
+
+    for {{_here, ref}, key} <- Starters.among(workers ++ rows), into: %{}, do: {ref, key}
   end
 
   # A question on a machine out of reach still waits.
@@ -4213,7 +4240,16 @@ defmodule OnticWeb.Rail do
   end
 
   defp nested_row(assigns) do
-    assigns = assign(assigns, :dom, assigns.row[:id] || "thread-row-" <> assigns.row.slug)
+    %{row: row} = assigns
+    # Under a row of another machine, one of this machine says so too.
+    under_there? = match?(%{above: %{instance: name}} when is_binary(name), row)
+
+    assigns =
+      assign(assigns,
+        dom: row[:id] || "thread-row-" <> row.slug,
+        machine: row[:instance] || if(under_there?, do: instance_name()),
+        row: Map.put_new_lazy(row, :sub, fn -> Presence.word(row.presence) end)
+      )
 
     ~H"""
     <div class="o-triage-row">
@@ -4232,10 +4268,10 @@ defmodule OnticWeb.Rail do
             <span class="min-w-0 line-clamp-2">{ShellComponents.row_name(@row)}</span>
           </span>
           <ShellComponents.act_room row={@row} />
-          <ShellComponents.machine_line :if={@row[:instance]} row={@row} instance={@row.instance} />
+          <ShellComponents.machine_line :if={@machine} row={@row} instance={@machine} />
           <ShellComponents.row_meta
-            :if={!@row[:instance]}
-            row={Map.put_new_lazy(@row, :sub, fn -> Presence.word(@row.presence) end)}
+            :if={!@machine}
+            row={@row}
             bare={@row.presence == :working}
             quiet?={@row.presence in [:idle, :off]}
             class="text-caption leading-caption"
