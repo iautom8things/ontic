@@ -192,17 +192,20 @@ defmodule Ontic.Fleet.Line do
     end
   end
 
+  defp only(peer), do: with([only] <- domains(peer), do: only, else: (_both_or_none -> nil))
+
   # What `OnticWeb.Peer.AgentController` answers on the route of the same name.
   defp read("threads", peer, domain, params) do
-    only = with [only] <- domains(peer), do: only, else: (_both_or_none -> nil)
-
     params
     |> Map.take(~w(q status project agent limit))
-    |> Status.list_threads(DateTime.utc_now(), work_only: domain == :work, link: only)
+    |> Status.list_threads(DateTime.utc_now(), work_only: domain == :work, link: only(peer))
   end
 
-  defp read("session", _peer, domain, %{"id" => id}) when is_binary(id),
-    do: Conversations.read_session(id, domain == :work)
+  defp read("session", peer, domain, %{"id" => id}) when is_binary(id) do
+    if OnticWeb.Peer.Scope.session?(only(peer), id),
+      do: Conversations.read_session(id, domain == :work),
+      else: {:error, "No session has the id #{id}."}
+  end
 
   defp read("recall", peer, domain, params), do: {:ok, Linked.answer(peer, domain, params)}
   defp read("swarm", peer, domain, params), do: Ontic.Swarms.Linked.board(peer, domain, params)

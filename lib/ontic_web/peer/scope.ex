@@ -407,9 +407,10 @@ defmodule OnticWeb.Peer.Scope do
 
   defp own_domain(%Session{domain: domain}), do: domain
 
-  @doc "Whether the link of `conn` may know of the session `id`."
-  @spec session?(Plug.Conn.t(), String.t()) :: boolean()
-  def session?(conn, id), do: one(conn) in [nil, id |> session() |> session_domain()]
+  @doc "Whether the link of `conn`, or one that serves `only`, may know of the session `id`."
+  @spec session?(Plug.Conn.t() | domain() | nil, String.t()) :: boolean()
+  def session?(%Plug.Conn{} = conn, id), do: conn |> one() |> session?(id)
+  def session?(only, id), do: only in [nil, id |> session() |> session_domain()]
 
   @doc "The domain of a chat agent: its project's or the one it leads, else its login's."
   @spec agent_domain(Agents.Agent.t() | nil) :: domain() | nil

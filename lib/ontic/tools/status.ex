@@ -506,8 +506,9 @@ defmodule Ontic.Tools.Status do
     # A snoozed question still counts here, so it is weighed as well.
     unseen = if link, do: OnticWeb.Peer.Scope.unseen(link, Hold.waiting()), else: MapSet.new()
 
-    with {:ok, filter} <- filter(args, ctx, @thread_statuses, @threads_default, shared) do
-      {hidden, seen} = ctx |> thread_rows(unseen, link) |> Enum.split_with(&hidden?(&1, ctx))
+    with {:ok, filter} <- filter(args, ctx, @thread_statuses, @threads_default, link, shared) do
+      {hidden, seen} =
+        ctx |> thread_rows(unseen, link) |> Enum.split_with(&hidden?(&1, ctx, link))
 
       rows =
         (unnamed(seen, link) ++ opened(hidden, shared))
@@ -689,7 +690,10 @@ defmodule Ontic.Tools.Status do
 
   # A work caller never sees a personal thread. A thread with no known
   # domain shows, as a profile with no row counts as work.
-  defp hidden?(row, ctx),
+  # Over a link for personal alone only what is known to be personal does.
+  defp hidden?(%{domain: domain}, _ctx, :personal) when domain != :personal, do: true
+
+  defp hidden?(row, ctx, _link),
     do:
       Context.work?(ctx) and row.domain == :personal and
         row.project_id not in List.wrap(ctx.shared_project_id)
@@ -982,23 +986,33 @@ defmodule Ontic.Tools.Status do
   # (one of `statuses`, the first by default for sessions, active for
   # threads), `project` and `agent` the caller can see, and `limit` within
   # 1..50.
-  defp filter(args, ctx, statuses, default_limit, shared \\ Shared.with_link(nil)) do
+  defp filter(args, ctx, statuses, limit, link \\ nil, shared \\ Shared.with_link(nil)) do
     default = if statuses == @thread_statuses, do: "active", else: hd(statuses)
     status = optional(args, "status") || default
     q = optional(args, "q")
 
     with :ok <- one_of(status, statuses),
          {:ok, project} <-
-           scoped(args, "project", &(project(&1, ctx) || opened_project(&1, shared)), "project"),
+           scoped(
+             args,
+             "project",
+             &(project(&1, ctx, link) || opened_project(&1, shared)),
+             "project"
+           ),
          {:ok, agent} <-
-           scoped(args, "agent", &(visible_agent(&1, ctx) || opened_agent(&1, shared)), "agent") do
+           scoped(
+             args,
+             "agent",
+             &(visible_agent(&1, ctx, link) || opened_agent(&1, shared)),
+             "agent"
+           ) do
       {:ok,
        %{
          q: q && String.downcase(q),
          status: status,
          project: project,
          agent: agent,
-         limit: (integer(args, "limit") || default_limit) |> max(1) |> min(@list_cap)
+         limit: (integer(args, "limit") || limit) |> max(1) |> min(@list_cap)
        }}
     end
   end
@@ -1025,6 +1039,18 @@ defmodule Ontic.Tools.Status do
   defp opened_agent(key, shared) do
     with %Agent{} = agent <- Agents.get(key),
          do: if(Shared.open?(shared, :agent, agent.id), do: agent)
+  end
+
+  # What a link for personal alone may not see reads as unknown.
+  defp project(key, ctx, link) do
+    with %{domain: domain} = project <- project(key, ctx),
+         do: if(link != :personal or domain == :personal, do: project)
+  end
+
+  defp visible_agent(key, ctx, link) do
+    with %Agent{} = agent <- visible_agent(key, ctx) do
+      if link != :personal or ThreadGroups.domain({:agent, agent.id}) == :personal, do: agent
+    end
   end
 
   # An agent the caller may see: a work caller gets the same answer for a
