@@ -4521,6 +4521,9 @@ defmodule OnticWeb.ThreadLive do
   def handle_async({:remote, _, _, _} = key, result, socket),
     do: OnticWeb.WorkerCards.result(key, result, socket)
 
+  def handle_async({:worker_retry, ref}, result, socket),
+    do: {:noreply, socket |> WorkerCards.retried(ref, result) |> load_worker()}
+
   def handle_async({:remote, _action, _key} = name, result, socket),
     do: Remote.handle_async(name, result, socket)
 
@@ -5319,7 +5322,7 @@ defmodule OnticWeb.ThreadLive do
       do: Remote.handle_event(event, params, socket)
 
   def handle_event(event, %{"ticket" => ref} = params, socket)
-      when event in ~w(worker_stop worker_dismiss watch_pr unwatch_pr) do
+      when event in ~w(worker_stop worker_dismiss worker_retry watch_pr unwatch_pr) do
     with %{id: ^ref, project: project} = card <- socket.assigns[:worker_card],
          true <- WorkerCards.visible?(card, socket.assigns.domain_focus) do
       action = String.trim_leading(event, "worker_")

@@ -57,7 +57,8 @@ defmodule OnticWeb.ThreadLive.TurnEnd do
           thread.kind == :chat,
       retry: nil,
       pick: nil,
-      diagnose: failure(thread, session, failure)
+      # A worker's card above its thread offers Retry and Diagnose.
+      diagnose: if(not match?(%{kind: :worker}, thread), do: failure(thread, session, failure))
     }
   end
 
