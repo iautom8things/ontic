@@ -14,8 +14,18 @@ defmodule Ontic.Artifacts.ThumbsTest do
     @impl Ontic.Parts.Snap
     def capture(html, opts) do
       send(Ontic.Env.get(:thumbs_test), {:drawing, self(), html, opts})
-      receive do: (:go -> {:ok, Ontic.Parts.SnapStub.png()})
+
+      receive do
+        :go -> {:ok, Ontic.Parts.SnapStub.png()}
+        :fail -> {:error, :timeout}
+      end
     end
+  end
+
+  defmodule Broken do
+    @behaviour Ontic.Parts.Snap
+    @impl Ontic.Parts.Snap
+    def capture(_html, _opts), do: {:error, :failed}
   end
 
   setup do
@@ -30,7 +40,7 @@ defmodule Ontic.Artifacts.ThumbsTest do
     n = System.unique_integer([:positive])
     {name, tasks} = {:"thumbs_#{n}", :"thumb_tasks_#{n}"}
     start_supervised!({Task.Supervisor, name: tasks, max_children: 1}, id: tasks)
-    defaults = [name: name, tasks: tasks, load: fn -> %{band: :unknown} end]
+    defaults = [name: name, tasks: tasks, load: fn -> %{ratio: nil} end]
     start_supervised!({Thumbs, Keyword.merge(defaults, opts)}, id: name)
     name
   end
@@ -150,15 +160,15 @@ defmodule Ontic.Artifacts.ThumbsTest do
   end
 
   test "one that moves while it is queued is drawn into the domain it is in by then", ctx do
-    band = start_supervised!({Agent, fn -> :hot end})
-    server = server!(load: fn -> %{band: Agent.get(band, & &1)} end)
+    load = start_supervised!({Agent, fn -> 3.2 end})
+    server = server!(load: fn -> %{ratio: Agent.get(load, & &1)} end)
     row = page!(ctx.dir, "retries.html")
     gone = page!(ctx.dir, "gone.html")
     Thumbs.find([row, gone], "light", fn _, _ -> nil end, server)
 
     change!(id(row), domain: :personal)
     change!(id(gone), retired_at: DateTime.utc_now())
-    Agent.update(band, fn _hot -> :calm end)
+    Agent.update(load, fn _full -> 2.6 end)
     send(server, {:host_load_changed, %{}})
 
     moved = Thumbs.stamp(Artifacts.get(row.key))
@@ -207,15 +217,15 @@ defmodule Ontic.Artifacts.ThumbsTest do
         do: path |> Path.dirname() |> Path.basename()
   end
 
-  test "nothing is drawn while the machine is busy, and the queue goes on once it is calm", ctx do
-    band = start_supervised!({Agent, fn -> :hot end})
-    server = server!(load: fn -> %{band: Agent.get(band, & &1)} end)
+  test "what is on a screen waits only while the machine is really full", ctx do
+    load = start_supervised!({Agent, fn -> 3.2 end})
+    server = server!(load: fn -> %{ratio: Agent.get(load, & &1)} end)
     row = page!(ctx.dir, "retries.html")
 
     assert find(row, "light", server) == %{}
     refute_receive {:artifact_thumb, _notice}, 100
 
-    Agent.update(band, fn _hot -> :calm end)
+    Agent.update(load, fn _full -> 2.6 end)
     send(server, {:host_load_changed, %{}})
     assert_receive {:artifact_thumb, _notice}, 2_000
   end
@@ -322,22 +332,168 @@ defmodule Ontic.Artifacts.ThumbsTest do
     send(pid, :go)
   end
 
-  test "a chart, a note, a link and a missing file have no picture", ctx do
-    note = Path.join(ctx.dir, "note.md")
-    File.write!(note, "# Note")
-
+  test "a link and a missing file have no picture", ctx do
     for props <- [
-          %{"path" => note},
           %{"path" => Path.join(ctx.dir, "gone.html")},
-          %{"url" => "https://claude.ai/artifact/brief"},
-          %{"provider" => "chart", "part_ref" => "p-1", "call_id" => "c-1"}
+          %{"url" => "https://claude.ai/artifact/brief"}
         ] do
       row = row!("Row #{System.unique_integer([:positive])}", props)
       assert find(row, "light", ctx.server) == %{}
+      assert Thumbs.words(row) == nil
     end
 
     assert %{queue: [], running: nil, failed: failed} = :sys.get_state(ctx.server)
     assert failed == %{}
+  end
+
+  test "a chart and a note are drawn in Ontic's own styles", ctx do
+    Ontic.TestEnv.put(:part_snap, Held)
+    Ontic.TestEnv.put(:thumbs_test, self())
+    session = Ontic.ToolsHelpers.session!(Ontic.Agents.get("triage-pm"))
+
+    chart =
+      row!("Payments", %{
+        "provider" => "chart",
+        "part_ref" => "p-1",
+        "call_id" => "c-1",
+        "session_id" => session.id
+      })
+
+    spec = %{
+      "title" => "Payments by hour",
+      "mark" => "bar",
+      "encoding" => %{
+        "x" => %{"field" => "hour", "type" => "ordinal"},
+        "y" => %{"field" => "count", "type" => "quantitative"}
+      },
+      "data" => %{
+        "values" => [%{"hour" => "9", "count" => 12}, %{"hour" => "10", "count" => 7}]
+      }
+    }
+
+    styles = Path.join(ctx.dir, "app.css")
+    File.write!(styles, ".o-chart{display:block}")
+    Ontic.TestEnv.put(:picture_styles, styles)
+
+    call = fn _session, "c-1" -> %{input: %{"kind" => "chart", "spec" => spec}} end
+    assert Thumbs.find([chart], "light", call, ctx.server) == %{}
+    assert_receive {:drawing, pid, html, opts}, 2_000
+    assert html =~ "Payments by hour"
+    assert html =~ "o-chart-bar"
+    assert {opts[:width], opts[:height]} == {640, 400}
+    send(pid, :go)
+
+    path = Path.join(ctx.dir, "note.md")
+    File.write!(path, "# Two banks\n\nBoth run for three days.")
+    note = row!("note.md", %{"path" => path})
+    assert find(note, "dark", ctx.server) == %{}
+    assert_receive {:drawing, pid, html, _opts}, 2_000
+    assert html =~ "Both run for three days."
+    assert html =~ "md-prose"
+    send(pid, :go)
+  end
+
+  test "a round draws the newest first before anybody looks, in the theme they looked in last",
+       ctx do
+    Ontic.TestEnv.put(:part_snap, Held)
+    Ontic.TestEnv.put(:thumbs_test, self())
+    load = start_supervised!({Agent, fn -> 1.2 end})
+
+    server =
+      server!(load: fn -> %{ratio: Agent.get(load, & &1)} end, callers: Ontic.Env.test_callers())
+
+    looked = page!(ctx.dir, "looked.html", "<h1>Looked at</h1>")
+    find(looked, "dark", server)
+    assert_receive {:drawing, pid, _html, _opts}, 2_000
+
+    [old, new] =
+      for {name, day} <- [{"old.html", 1}, {"new.html", 9}] do
+        path = Path.join(ctx.dir, name)
+        File.write!(path, "<h1>#{name}</h1>")
+        at = DateTime.to_iso8601(DateTime.new!(Date.new!(2099, 1, day), ~T[10:00:00]))
+        row!(name, %{"path" => path, "last_published_at" => at})
+      end
+
+    send(server, :round)
+
+    assert Ontic.RuntimeCase.eventually(fn ->
+             match?([_, _ | _], :sys.get_state(server).later)
+           end)
+
+    send(pid, :go)
+
+    # At its cores the machine has better to do, though a look would still be answered.
+    refute_receive {:drawing, _pid, _html, _opts}, 100
+    Agent.update(load, fn _busy -> 0.4 end)
+    send(server, {:host_load_changed, %{}})
+
+    for row <- [new, old] do
+      assert_receive {:drawing, pid, html, opts}, 2_000
+      assert html =~ row.name
+      assert opts[:theme] == "dark"
+      send(pid, :go)
+    end
+  end
+
+  test "a round leaves what failed alone for a day, and a look tries it again", ctx do
+    server = server!(callers: Ontic.Env.test_callers())
+    Ontic.TestEnv.put(:part_snap, Ontic.Artifacts.ThumbsTest.Broken)
+    row = page!(ctx.dir, "broken.html")
+    find(row, "light", server)
+    settle(server)
+    assert [marker] = Path.wildcard(Path.join(Thumbs.dir(), "work/#{id(row)}-*.failed"))
+
+    Ontic.TestEnv.put(:part_snap, SnapStub)
+    :sys.replace_state(server, &%{&1 | failed: %{}})
+    send(server, :round)
+    stamp = Thumbs.stamp(row)
+    refute_receive {:artifact_thumb, %{stamp: ^stamp}}, 200
+
+    assert drawn!(row, "light", server)
+    refute File.exists?(marker)
+  end
+
+  test "a round tries a picture once more before it leaves it alone", ctx do
+    Ontic.TestEnv.put(:part_snap, Held)
+    Ontic.TestEnv.put(:thumbs_test, self())
+    server = server!(callers: Ontic.Env.test_callers())
+    row = page!(ctx.dir, "slow.html", "<h1>Slow start</h1>")
+    stamp = Thumbs.stamp(row)
+
+    send(server, :round)
+    assert_receive {:drawing, pid, _html, _opts}, 2_000
+    send(pid, :fail)
+    assert_receive {:drawing, pid, html, _opts}, 2_000
+    assert html =~ "Slow start"
+    send(pid, :go)
+    assert_receive {:artifact_thumb, %{stamp: ^stamp}}, 2_000
+  end
+
+  test "a change to a node asks for a round soon, and the next one waits two minutes", ctx do
+    change = {:ledger_changed, %{}}
+    send(ctx.server, change)
+    first = :sys.get_state(ctx.server).recent
+    assert Process.read_timer(first) <= to_timeout(second: 20)
+
+    send(ctx.server, change)
+    assert :sys.get_state(ctx.server).recent == first
+
+    send(ctx.server, :recent)
+    send(ctx.server, change)
+    next = Process.read_timer(:sys.get_state(ctx.server).recent)
+    assert next > to_timeout(second: 100) and next <= to_timeout(minute: 2)
+  end
+
+  test "a page's first words leave out its styles, scripts and tags", ctx do
+    html = """
+    <html><head><title>T</title><style>h1{color:red}</style></head><body><script>let a = 1</script>
+    <h1>Retries</h1><p>Seven &amp; done</p></body></html>
+    """
+
+    assert Thumbs.words(page!(ctx.dir, "words.html", html)) == "Retries Seven & done"
+    note = Path.join(ctx.dir, "words.md")
+    File.write!(note, "# Plan\n\n- **Import** the [rows](https://example.com/x)")
+    assert Thumbs.words(row!("words.md", %{"path" => note})) == "Plan - Import the rows"
   end
 
   test "the least recently used pictures go first once the cache is full", ctx do

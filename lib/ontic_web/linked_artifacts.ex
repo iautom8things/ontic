@@ -144,6 +144,9 @@ defmodule OnticWeb.LinkedArtifacts do
   defp row_json(row) do
     thread = row.thread
 
+    # What its tile says there until it has a picture.
+    row = if row[:summary], do: row, else: Map.put(row, :summary, Thumbs.words(row))
+
     row
     |> RemoteArtifacts.row_json(thread && thread.slug, thread && thread.project_id)
     |> Map.put(:thread, thread && thread_json(thread, row))
