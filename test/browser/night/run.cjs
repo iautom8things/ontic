@@ -615,6 +615,34 @@ const checks = [
     const words = (await chip.innerText()).trim()
     must(words === "Import plan: daily before the bank opens", "The chip reads " + words)
   }},
+  {name: "a linked thread's tabs answer here, and its words go to a linked lead", async run({page, open}) {
+    await open("Pump installed")
+    const pane = page.locator("#thread-inspector")
+    await page.locator("#inspector-toggle").click()
+    for (const [tab, says] of [["ledger", "Watch PR"], ["context", "External writes"], ["usage", "Signed in on buildbox"]]) {
+      await page.locator("#inspector-tabs-" + tab).click()
+      await pane.getByText(says).first().waitFor()
+    }
+    const pick = async item => {
+      await page.locator("#thread-more-toggle").click()
+      await page.locator(item).click()
+    }
+    await pick("#artifacts-toggle")
+    await page.locator("#artifacts-filter-all").waitFor()
+    await pick("#diff-drawer-toggle")
+    await page.locator("#diff-drawer").getByText("valve.md").first().click()
+    await page.locator("#diff-drawer").getByText("Open it by hand once a month.").waitFor()
+    await page.keyboard.press("Escape")
+
+    await page.locator("[id^=msg-][id$=-more]").first().click()
+    await page.getByText("Send to another agent").first().click()
+    await page.getByPlaceholder("Find an agent or thread").filter({visible: true}).fill("Garden lead")
+    const lead = page.locator("[role=dialog]:visible, dialog:visible").getByText("Garden lead").first()
+    await lead.click()
+    await page.getByRole("button", {name: "Open Garden lead"}).click()
+    await page.waitForURL(/\/instances\/buildbox\/chat\//)
+    await page.locator("#composer").getByText("Batch 1 is done.").waitFor()
+  }},
   {name: "a machine filter shows only that machine", async run({page, go, threads}) {
     await go("/")
     await page.locator("#rail button", {hasText: "buildbox"}).first().click()

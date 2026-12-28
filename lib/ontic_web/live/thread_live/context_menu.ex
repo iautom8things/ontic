@@ -488,6 +488,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
       up={@ctx.up}
       opener={@ctx.opener}
       close="msg_ctx_close"
+      layer={:top}
     >
       <:item
         :if={@entity}
