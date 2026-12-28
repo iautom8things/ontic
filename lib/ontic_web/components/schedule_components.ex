@@ -814,7 +814,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
     <li id={"maintenance-" <> @row.key} class="grid gap-1 px-4 py-3">
       <div class="flex flex-wrap items-baseline justify-between gap-x-3">
         <span class="font-semibold text-ink">{@row.name}</span>
-        <span class="text-body-sm text-ink-2">{@row.cadence}</span>
+        <span class="text-body-sm text-ink-2">{Ontic.Schedules.cadence(@row.cron)}</span>
       </div>
       <%= case @row.status do %>
         <% :done -> %>

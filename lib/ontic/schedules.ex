@@ -427,7 +427,7 @@ defmodule Ontic.Schedules do
 
   @doc """
   Ontic's own scheduled work on this Mac, read from the running crontab:
-  each entry's key, name, cadence in words, and its last result where
+  each entry's key, name, cron line, and its last result where
   Ontic keeps one (`:done` or `:stuck`, when, the reason in words and,
   for Diagnose, its `:detail`). `[]` where
   no crontab runs, as in dev and test. Options: `:plugins` (default: the
@@ -452,18 +452,23 @@ defmodule Ontic.Schedules do
       end)
 
     for {worker, key, name} <- @maintenance, expr = crontab[worker], expr != nil do
-      Map.merge(%{key: key, name: name, cadence: every(expr)}, last(key, opts))
+      Map.merge(%{key: key, name: name, cron: expr}, last(key, opts))
     end
   end
 
-  defp every("*/" <> n = expr) do
+  @doc """
+  The cadence of a maintenance entry in words. The page asks for them as it draws, since
+  `maintenance/1` may run in another process, which does not know the reader's clock.
+  """
+  @spec cadence(String.t()) :: String.t()
+  def cadence("*/" <> n = expr) do
     case String.split(n, " ", parts: 2) do
       [n, "* * * *"] -> "Every #{n} minutes"
       _other -> Cadence.phrase(expr)
     end
   end
 
-  defp every(expr), do: Cadence.phrase(expr)
+  def cadence(expr), do: Cadence.phrase(expr)
 
   defp last("backup", opts) do
     dir = Keyword.get_lazy(opts, :backups_dir, &Ontic.Paths.backups_dir/0)

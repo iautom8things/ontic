@@ -313,9 +313,14 @@ defmodule Ontic.SchedulesTest do
       )
 
     assert [backup, protocol, refresh] = Schedules.maintenance(plugins: plugins, backups_dir: dir)
-    assert %{name: "Nightly backup", cadence: "Daily at 3:30\u00A0AM", status: :done} = backup
+    assert %{name: "Nightly backup", cron: "30 3 * * *", status: :done} = backup
     assert %DateTime{} = backup.at
-    assert %{name: "Claude protocol check", cadence: "Daily at 3:50\u00A0AM"} = protocol
-    assert %{name: "Home refresh", cadence: "Every 5 minutes", status: nil} = refresh
+    assert %{name: "Claude protocol check", cron: "50 3 * * *"} = protocol
+    assert %{name: "Home refresh", cron: "*/5 * * * *", status: nil} = refresh
+
+    assert Schedules.cadence(refresh.cron) == "Every 5 minutes"
+    assert Schedules.cadence(backup.cron) == "Daily at 3:30\u00A0AM"
+    Ontic.Stamp.configure(%{"clock" => "24"})
+    assert Schedules.cadence(backup.cron) == "Daily at 03:30"
   end
 end
