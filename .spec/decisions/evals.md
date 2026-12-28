@@ -30,7 +30,7 @@ An eval misleads easily. A few runs look like proof. A run that ended for lack o
 - **Does this text change what my agent does here?** Two sides that are otherwise equal run in the owner's real setup. The label is: in your setup.
 - **Which program is best at this task?** Each run gets a clean room, and the key to the task stays hidden. The label is: clean room.
 
-**Eval rooms may have a wall.** A session in an eval room may run inside a write and read fence. A normal thread, worker or helper never does. This amends ontic.decision.friction_floor for eval rooms only. The program's own sandbox is tried first. Without a working fence, a trial with a shell gives no verdict. A secret from the room that shows up in a transcript stops the suite.
+**Eval rooms may have a wall.** A session in an eval room may run inside a write and read fence. A normal thread, worker or helper never does. This amends ontic.decision.friction_floor for eval rooms only. The fence is the system's: bubblewrap on Linux, `sandbox-exec` on macOS. A program's own sandbox does not count, because Claude's covers only its shell and Codex's leaves reading open. A machine that has no such fence answers `none`. The macOS one was never tried on a Mac. Without a working fence, a trial with a shell gives no verdict. A secret from the room that shows up in a transcript stops the suite.
 
 **Ontic shows what reached the model.** Launch keeps the layers apart: agent text, writing rule, house lines, context, tools and skills. "Sent by Ontic" is certain. "Loaded by the program" is shown only when a program proves it. Both sides are built and compared before anything is paid. If more than the tested layer differs, nothing starts. The same capture serves a prompt view later.
 
