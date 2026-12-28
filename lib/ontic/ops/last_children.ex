@@ -30,17 +30,20 @@ defmodule Ontic.Ops.LastChildren do
     end
   end
 
+  # Every round asks again for all that are left. A second stop changes nothing while the
+  # child still has time. Once that is over it kills, which erlexec 2.6.3 forgets when it
+  # wakes in the very microsecond of the deadline. That was 1 stop of 240 in a trial.
   defp stop_all do
-    Enum.each(:exec.which_children(), &:exec.stop/1)
-    wait()
+    case :exec.which_children() do
+      [] ->
+        :ok
+
+      left ->
+        Enum.each(left, &:exec.stop/1)
+        Process.sleep(@ask_every_ms)
+        stop_all()
+    end
   catch
     :exit, _reason -> :ok
-  end
-
-  defp wait do
-    if :exec.which_children() != [] do
-      Process.sleep(@ask_every_ms)
-      wait()
-    end
   end
 end
