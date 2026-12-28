@@ -376,6 +376,15 @@ defmodule Ontic.Agents.Presence do
     Enum.map(chat_rows ++ worker_rows, &put_ask(&1, hold_asks))
   end
 
+  @doc """
+  How many threads of `agent` have a row in `threads/1`, which all leave with it when it is
+  archived. Its own chat is not one of them, and neither is a thread with no message yet.
+  """
+  @spec thread_count(Agent.t()) :: non_neg_integer()
+  def thread_count(%Agent{} = agent) do
+    Enum.count(threads([agent]), &(match?({:thread, _id}, &1.key) and &1[:blank?] != true))
+  end
+
   # What a waiting thread's newest hold asks, from the read that counted it.
   defp put_ask(%{presence: :waiting, key: key} = thread, asks) when is_map_key(asks, key),
     do: Map.put(thread, :ask, Map.fetch!(asks, key))

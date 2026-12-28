@@ -14,7 +14,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   """
 
   alias Ontic.{Agents, Domains, Runtime}
-  alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Agents.{Agent, Presence, Version}
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Harness.Models
   alias Ontic.Mcp.Mounts
@@ -43,7 +43,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           effort: String.t(),
           permission: :run_free | :ask,
           logins: [login()],
-          archived?: boolean() | nil
+          archived?: boolean() | nil,
+          threads_left: non_neg_integer()
         }
 
   ## The machine that has the agent
@@ -83,8 +84,9 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   @doc """
   Saves what `params` change as the next version, or with `undo` the version before again, when
   the agent is still at their `version`. Answers `read_json/2` with the new version as `saved`, or
-  the version somebody else saved as `stale`. With `archive` it archives the agent, or brings it
-  back on false, at whatever version it is.
+  the version somebody else saved as `stale`. With `archive` it archives the agent, and says as
+  `threads_left` how many threads left the sidebar with it, or brings it back on false, at
+  whatever version it is.
   """
   @spec save_json(Agent.t(), map(), Scope.domain() | nil, Ontic.Ledger.actor()) ::
           {:ok, map()} | {:error, String.t()}
@@ -92,7 +94,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
     done = if archive?, do: Agents.archive(actor, agent), else: Agents.unarchive(actor, agent)
 
     case done do
-      {:ok, agent} -> {:ok, read_json(agent, only)}
+      {:ok, agent} -> {:ok, agent |> read_json(only) |> put_left(agent, archive?)}
       {:error, :protected} -> {:error, "Core system agents cannot be archived."}
       {:error, _reason} -> {:error, "Ontic could not save that. Try again."}
     end
@@ -124,6 +126,11 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   end
 
   def save_json(_agent, _params, _only, _actor), do: {:error, "Name the version you changed."}
+
+  defp put_left(json, agent, true),
+    do: Map.put(json, "threads_left", Presence.thread_count(agent))
+
+  defp put_left(json, _agent, false), do: json
 
   defp write(agent, %{n: n} = _before, %{"undo" => true, "version" => n}, only, actor)
        when n > 1 do
@@ -293,7 +300,9 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
            effort: json["effort"] || "",
            permission: atom(json["permission"], @permissions) || :ask,
            logins: logins,
-           archived?: if(is_boolean(json["archived"]), do: json["archived"])
+           archived?: if(is_boolean(json["archived"]), do: json["archived"]),
+           # An older Ontic does not say.
+           threads_left: count(json["threads_left"])
          }},
       else: {:error, @unreadable}
   end
@@ -316,6 +325,9 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   end
 
   defp read_login(_unreadable), do: []
+
+  defp count(n) when is_integer(n) and n > 0, do: n
+  defp count(_none), do: 0
 
   defp atom(value, allowed), do: Enum.find(allowed, &(to_string(&1) == value))
 end
