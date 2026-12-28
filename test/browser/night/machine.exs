@@ -97,6 +97,7 @@ put.(:req_options, [])
 put.(:start_background, true)
 put.(:home_answered_ms, 2_000)
 put.(Ontic.CommandRoutines, [])
+put.(Ontic.Worktrees.Diff, [])
 put.(Ontic.Bw, impl: Ontic.CompatibilityBwStub)
 put.(:change_listener, Ontic.Ledger.Listener)
 Application.delete_env(:ontic, Oban)
@@ -533,7 +534,15 @@ else
 
   Seed.past!(payments, "Backup policy", 6, List.insert_at(talk.(60), 4, keep), root)
   # The same traps on the other side of the link.
-  Seed.past!(payments, "Pump installed", 1, talk.(2), root)
+  # Its folder has a file that is not committed, for the diff seen from the other machine.
+  pump = Path.join(root, "pump")
+  File.mkdir_p!(pump)
+  {_, 0} = System.cmd("git", ["init", "-q", pump])
+  sam = ~w(-c user.name=Sam -c user.email=sam@example.com commit -q --allow-empty -m Start)
+  {_, 0} = System.cmd("git", ["-C", pump | sam])
+  File.write!(Path.join(pump, "valve.md"), "Open it by hand once a month.\n")
+  bind = %{worktree: pump, worktree_state: :ready, worktree_branch: "fix/pump"}
+  Seed.past!(payments, "Pump installed", 1, talk.(2), root, bind: bind)
   Seed.old_worker!("Back door of the depot", "depot-1", 20)
 
   Seed.live!(payments, "Restore test of the backup", "Restore the backup and compare the rows.")

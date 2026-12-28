@@ -11172,6 +11172,8 @@ defmodule OnticWeb.ThreadLive do
           away={@thread.record.away}
           running={@status in [:running, :waiting]}
         />
+        <%!-- Last, so it opens over the inspector. --%>
+        <ContextMenu.forward_sheet :if={@forward_msg} forward={@forward_msg} />
       </:overlays>
       <div
         id="thread"
@@ -11472,7 +11474,6 @@ defmodule OnticWeb.ThreadLive do
                 slug={@slug}
                 diagnose?={@msg_ctx[:session] != nil && !Ontic.Instances.work_default?()}
               />
-              <ContextMenu.forward_sheet :if={@forward_msg} forward={@forward_msg} />
               <.archived_line
                 :if={@thread && @thread.record && @thread.record.archived_at}
                 record={@thread.record}

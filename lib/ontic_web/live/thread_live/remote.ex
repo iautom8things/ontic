@@ -3034,6 +3034,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           away={@remote.thread.record && @remote.thread.record.away}
           running={@running}
         />
+        <%!-- Last, so it opens over the inspector. --%>
+        <ContextMenu.forward_sheet :if={@forward_msg} forward={@forward_msg} />
       </:overlays>
       <div
         id="thread"
@@ -3169,7 +3171,6 @@ defmodule OnticWeb.ThreadLive.Remote do
                 thread={@remote.thread}
                 diagnose?={!Ontic.Instances.work_default?()}
               />
-              <ContextMenu.forward_sheet :if={@forward_msg} forward={@forward_msg} />
               <div :if={@holds != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
                 <.home_object
                   :for={row <- @holds}

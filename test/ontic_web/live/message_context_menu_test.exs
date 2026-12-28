@@ -73,6 +73,8 @@ defmodule OnticWeb.MessageContextMenuTest do
 
     open_menu(view, %{"kind" => "run", "id" => run})
     assert has_element?(view, "#msg-ctx-menu[phx-hook$=Overlay][data-x='240'][data-y='360']")
+    # Over the inspector, which may stand beside the thread.
+    assert has_element?(view, "#msg-ctx-menu-menu.layer-toast")
     assert has_element?(view, "#msg-ctx-copy[data-copy-menu='Ship the poller fix today.']")
 
     comment = view |> element("#msg-ctx-comment") |> render()
