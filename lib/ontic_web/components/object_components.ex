@@ -5535,6 +5535,8 @@ defmodule OnticWeb.ObjectComponents do
 
   def handover_href(_item, _slug), do: nil
 
+  attr :text, :string, default: "No item matches this link."
+
   @doc "What a deep link to an id that matches no item reads; it neither raises nor redirects."
   def missing_item(assigns) do
     ~H"""
@@ -5543,7 +5545,7 @@ defmodule OnticWeb.ObjectComponents do
       class="flex items-center gap-2.5 rounded-obj border border-dashed border-line-strong bg-raised px-4 py-3 text-body-sm text-ink-2"
     >
       <.icon name="hero-question-mark-circle" class="size-5 shrink-0 text-icon" />
-      No item matches this link.
+      {@text}
     </div>
     """
   end

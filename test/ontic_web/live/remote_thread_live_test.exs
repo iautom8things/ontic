@@ -1361,6 +1361,28 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#object-peer-annex--ask-h-7 [role=status]", "Settled on annex.")
   end
 
+  @tag spec: "ontic.web.threads.req.deep_links"
+  test "?item= lands on the ask after annex's newest message, or says that nothing matches", %{
+    conn: conn
+  } do
+    annex!()
+    path = "/instances/annex/chat/triage-pm"
+
+    {view, _stream} = open!(conn, path <> "?item=h-7")
+    assert_push_event(view, "thread-item:reveal", %{id: "object-peer-annex--ask-h-7"})
+    assert has_element?(view, "#entries ~ #remote-holds #object-peer-annex--ask-h-7")
+    refute has_element?(view, "#item-missing")
+
+    {view, _stream} = open!(conn, path <> "?item=h-999")
+    assert_push_event(view, "thread-item:reveal", %{id: "remote-item"})
+
+    assert has_element?(
+             view,
+             "#entries ~ #remote-item #item-missing",
+             "This was answered already, or it is gone."
+           )
+  end
+
   @tag spec: "ontic.web.threads.req.remote_thread"
   test "a peer that drops out shows the calm strip, apart from the reconnect banner, and keeps a send",
        %{conn: conn} do

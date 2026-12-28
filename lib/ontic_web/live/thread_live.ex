@@ -260,6 +260,8 @@ defmodule OnticWeb.ThreadLive do
       find: nil,
       find_reveal: nil,
       turn_target: nil,
+      item_target: nil,
+      item_landing?: false,
       history_buffer: [],
       rejoin_entries: [],
       history_page: nil,
@@ -388,6 +390,7 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> Remote.find(params["find"])
      |> Remote.find_message(params["message"])
+     |> Remote.find_item(params["item"])
      |> Remote.activity(params)
      |> assign(linked_snap: params["snap"])
      |> take_linked_snap()}
@@ -1765,6 +1768,9 @@ defmodule OnticWeb.ThreadLive do
   # With `to:`, the window reaches back to the page whose cursor that is,
   # so a Find match outside the loaded window lands in one load.
   defp load_history(socket, id, show_since?, opts \\ []) do
+    {landing?, opts} = Keyword.pop(opts, :landing?, false)
+    # An item link lands once. Any later load opens the thread as always.
+    socket = assign(socket, item_landing?: landing?)
     thread = socket.assigns.thread
     previous_since = socket.assigns.since
     entity_links = socket.assigns.links
@@ -1915,6 +1921,7 @@ defmodule OnticWeb.ThreadLive do
     |> assign_presence()
     |> find_landed()
     |> turn_landed()
+    |> item_landed()
   end
 
   defp cancel_history_task(socket) do
@@ -4295,13 +4302,15 @@ defmodule OnticWeb.ThreadLive do
 
   # `back?` is a page that lost its connection and has it again.
   defp pin(%{assigns: %{pinned_id: id}} = socket, id, _back?), do: socket
-  defp pin(socket, nil, _back?), do: assign(socket, pinned_id: nil, item: nil)
+
+  defp pin(socket, nil, _back?),
+    do: assign(socket, pinned_id: nil, item: nil, item_target: nil, item_landing?: false)
 
   defp pin(socket, id, back?) do
     socket = assign(socket, pinned_id: id)
 
     case Thread.item(id) do
-      nil -> assign(socket, item: :missing)
+      nil -> assign(socket, item: :missing, item_target: nil, item_landing?: not back?)
       hold -> pin_hold(socket, hold, back?)
     end
   end
@@ -4318,7 +4327,91 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  defp pin_hold(socket, hold, _back?), do: prepare_pin(socket, pinned(hold))
+  defp pin_hold(%{assigns: %{thread: nil}} = socket, hold, _back?),
+    do: prepare_pin(socket, pinned(hold))
+
+  # In a thread the link lands on the item in its own place among the messages, so what led
+  # to it stands above it. A page that is back stays where the owner left it.
+  defp pin_hold(socket, hold, back?) do
+    step = if back?, do: :stay, else: :first
+
+    socket =
+      assign(socket,
+        item: nil,
+        item_target: %{hold: hold, step: step},
+        item_landing?: not back?
+      )
+
+    if connected?(socket) and socket.assigns.loading_history == nil,
+      do: item_landed(socket),
+      else: socket
+  end
+
+  defp item_landed(%{assigns: %{item_target: %{} = target, history_page: %{} = page}} = socket) do
+    %{hold: hold, step: step} = target
+    id = Entries.hold_entry(hold).id
+    here? = shown?(socket, id)
+    turn = if step == :first, do: item_turn(hold, socket.assigns.resume_chain)
+
+    cond do
+      step == :stay ->
+        socket = assign(socket, item_target: nil)
+        if here?, do: socket, else: prepare_pin(socket, pinned(hold))
+
+      here? and (step == :end or owner_run(socket, hold) != nil or newest_turn?(turn)) ->
+        reveal_item(socket, id)
+
+      turn != nil and (page.cursor != nil or dropped?(socket, id)) ->
+        place = prompt_place(turn, socket.assigns.resume_chain)
+        reload_for_item(socket, :around, to_turn: place)
+
+      # Its call is in no message, so it stands after the newest one.
+      page[:has_newer?] ->
+        reload_for_item(socket, :end, [])
+
+      here? ->
+        reveal_item(socket, id)
+
+      true ->
+        socket |> assign(item_target: nil) |> prepare_pin(pinned(hold))
+    end
+  end
+
+  defp item_landed(socket), do: socket
+
+  defp reveal_item(socket, id) do
+    socket
+    |> assign(item_target: nil)
+    |> push_event("thread-item:reveal", %{id: "entry-" <> id, ring: "section"})
+  end
+
+  defp reload_for_item(socket, step, opts) do
+    socket
+    |> reset_entries()
+    |> assign(history_page: nil, rejoining?: true, rejoin_entries: [])
+    |> update(:item_target, &%{&1 | step: step})
+    |> load_history(socket.assigns.session_id, false, [landing?: true] ++ opts)
+  end
+
+  # The turn that ran when the item was raised.
+  defp item_turn(hold, chain) do
+    if hold.session_id in chain do
+      Repo.one(
+        from t in Turn,
+          where: t.session_id == ^hold.session_id and t.started_at <= ^hold.inserted_at,
+          order_by: [desc: t.started_at],
+          limit: 1
+      )
+    end
+  end
+
+  defp newest_turn?(nil), do: false
+
+  defp newest_turn?(%Turn{} = turn) do
+    not Repo.exists?(
+      from t in Turn, where: t.session_id == ^turn.session_id and t.seq > ^turn.seq
+    )
+  end
 
   # A worker's hold carries the Worker template's agent_id, so it names
   # and marks its worker through its session, as Home's rows do.
@@ -4446,7 +4539,8 @@ defmodule OnticWeb.ThreadLive do
          |> maybe_refresh_context_tab()
          |> assign_presence()
          |> find_landed()
-         |> turn_landed()}
+         |> turn_landed()
+         |> item_landed()}
 
   def handle_async(
         {:history, visit},
@@ -8508,7 +8602,8 @@ defmodule OnticWeb.ThreadLive do
          |> maybe_refresh_context_tab()
          |> assign_presence()
          |> find_landed()
-         |> turn_landed()}
+         |> turn_landed()
+         |> item_landed()}
 
       _ ->
         {:noreply, socket}
@@ -10875,6 +10970,23 @@ defmodule OnticWeb.ThreadLive do
 
   ## Render
 
+  attr :item, :any, required: true
+  attr :thread, :any, required: true
+
+  # The Reveal hook brings it into view, focuses it and flashes it once.
+  defp pinned_item(assigns) do
+    ~H"""
+    <div id="pinned-item" class="outline-none">
+      <.reveal id="pinned-reveal" target="pinned-item" key={pinned_key(@item)} />
+      <%= if @item == :missing do %>
+        <.missing_item />
+      <% else %>
+        <.object entry={@item} thread={@thread} />
+      <% end %>
+    </div>
+    """
+  end
+
   defp pinned_key(:missing), do: "missing"
   defp pinned_key(%{hold: %{ref: ref}}), do: ref
 
@@ -11039,6 +11151,7 @@ defmodule OnticWeb.ThreadLive do
       <.find_keys :if={@thread && @thread.version} open={@find != nil} />
       <.reveal id="thread-find-reveal" on="thread-find:reveal" />
       <.reveal id="thread-turn-reveal" on="thread-turn:reveal" />
+      <.reveal id="thread-item-reveal" on="thread-item:reveal" />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Seen">
         import {dropSent, keepChips} from "@/js/stored_drafts.js"
         export default {
@@ -11321,21 +11434,14 @@ defmodule OnticWeb.ThreadLive do
         <%!-- The turn spine in the margin left of the lane, where it fits
              (ontic.web.threads.req.turn_spine). --%>
         <.thread_rail :if={@thread} />
-        <%!-- A followed ?item= lands on its object: the Reveal hook brings it
-             into the band under the header, focuses it and flashes it
+        <%!-- An item no row of Home draws stands above the page
              (ontic.web.threads.req.deep_links). --%>
         <div
-          :if={@item}
-          id="pinned-item"
-          class="border-b border-line bg-shelf px-4 py-3 outline-none desk:px-6"
+          :if={@item && !@thread}
+          class="border-b border-line bg-shelf px-4 py-3 desk:px-6"
         >
-          <.reveal id="pinned-reveal" target="pinned-item" key={pinned_key(@item)} />
           <div class="mx-auto max-w-(--o-layout-column)">
-            <%= if @item == :missing do %>
-              <.missing_item />
-            <% else %>
-              <.object entry={@item} thread={@thread} />
-            <% end %>
+            <.pinned_item item={@item} thread={@thread} />
           </div>
         </div>
 
@@ -11352,14 +11458,14 @@ defmodule OnticWeb.ThreadLive do
               data-last-visit={@last_visit && DateTime.to_iso8601(@last_visit)}
               data-loading={to_string(@loading_history != nil && !@rejoining?)}
               data-centered={
-                to_string(!!(@history_page && @history_page[:has_newer?]) or @turn_target != nil)
+                to_string(
+                  !!(@history_page && @history_page[:has_newer?]) or @turn_target != nil or
+                    @item_landing?
+                )
               }
               data-has-newer={@history_page && @history_page[:has_newer?] && "true"}
               data-rejoining={to_string(@rejoining?)}
-              data-top={
-                (@live_action == :home or @item != nil) &&
-                  "true"
-              }
+              data-top={@live_action == :home && "true"}
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"
             >
               <Home.home
@@ -11533,6 +11639,11 @@ defmodule OnticWeb.ThreadLive do
                 >
                   <.spinner :if={@newer_loading != false} size="sm" /> Show newer
                 </.button>
+              </div>
+              <%!-- In a thread an item with no place among the messages stands after
+                   the newest one (ontic.web.threads.req.deep_links). --%>
+              <div :if={@item && @thread && !@loading_history} class="pt-(--o-gap-block)">
+                <.pinned_item item={@item} thread={@thread} />
               </div>
               <div id="thread-pending" phx-update="ignore"></div>
               <.decision_receipt
@@ -12099,9 +12210,11 @@ defmodule OnticWeb.ThreadLive do
             }
           },
           // A place in a window around an older turn says nothing about the newest page,
-          // which is what the thread opens with, so the place from before it stays.
+          // which is what the thread opens with, so the place from before it stays. So it
+          // does where a link landed on a card, until they come to the thread's end.
           saveScroll({anchor, edge, scrollTop, centered} = this.measure()) {
-            if (!this.place || centered || this.seeking || this.el.dataset.loading === "true") return
+            if (centered && (this.mode !== "end" || this.older())) return
+            if (!this.place || this.seeking || this.el.dataset.loading === "true") return
             if (this.gapped && this.placed) return
             const state = this.mode === "end"
               ? {mode: "end", anchorId: null, offsetTop: 0, scrollTop, seen: this.tail}

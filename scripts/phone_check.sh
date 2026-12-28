@@ -69,7 +69,7 @@
 #                stop below the header, with the first choice tappable.
 #   dock         downscroll at 390 px folds the composer. A tap on Message
 #                opens it and focuses the field.
-#   in view      Session info, ?item=<ITEM>'s #pinned-item whether
+#   in view      Session info, ?item=<ITEM>'s card whether
 #                loaded or patched in from the thread's end, and the sheet of
 #                a file reference just above the dock at the thread's end (on
 #                the desk within 16 px of the reference), land between the
@@ -1107,7 +1107,7 @@ check() {
   case "$route" in
     /look) line="$(pw eval "$look_layout" | verdict)"; row "$scheme" "$route (section order)" "${line:-FAIL no measurement | -}" ;;
     *\?fact=*) line="$(pw eval "$panel" | verdict)"; row "$scheme" "$route (side panel)" "${line:-FAIL no measurement | -}" ;;
-    *\?item=*) line="$(pw eval "${inband//@ID@/pinned-item}" | verdict)"; row "$scheme" "$route (in view)" "${line:-FAIL no measurement | -}" ;;
+    *\?item=*) line="$(pw eval "${inband//@ID@/entry-ask-$ITEM}" | verdict)"; row "$scheme" "$route (in view)" "${line:-FAIL no measurement | -}" ;;
   esac
 }
 
@@ -1183,7 +1183,7 @@ placement_check() {
   if [ -n "${ITEM:-}" ]; then
     pw eval "() => { const m = document.getElementById('main'); m.scrollTop = m.scrollHeight; liveSocket.execJS(document.getElementById('thread'), JSON.stringify([['patch', {href: '/chat/$thread?item=$ITEM', replace: false}]])); return 1 }" >/dev/null 2>&1
     sleep 1.5
-    line="$(pw eval "${inband//@ID@/pinned-item}" | verdict)"
+    line="$(pw eval "${inband//@ID@/entry-ask-$ITEM}" | verdict)"
     pw screenshot --filename="$out/$scheme-$width-thread-item-patched.png" >/dev/null 2>&1
     row "$scheme" "$route?item=$ITEM (patched in view)" "${line:-FAIL no measurement | -}"
     pw goto "$base$route" >/dev/null 2>&1
