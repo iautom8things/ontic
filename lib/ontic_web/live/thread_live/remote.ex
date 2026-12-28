@@ -3202,6 +3202,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               images={if @files?, do: Map.get(@image_drafts, "peer:" <> @remote.key, []), else: []}
               image_upload={@files? && @uploads.images}
               image_error={@image_error}
+              no_files={no_files(@remote)}
               chips={Map.get(assigns[:chips] || %{}, "peer:" <> @remote.key, [])}
               file_upload={@files? && @uploads[:files]}
               harness={@remote.thread.runs[:harness]}
@@ -3262,6 +3263,20 @@ defmodule OnticWeb.ThreadLive.Remote do
       <.reveal id="thread-find-reveal" on="thread-find:reveal" />
     </Layouts.app>
     """
+  end
+
+  # Why the message field takes no files. A machine that said nothing about it yet is away.
+  defp no_files(%{thread: thread, instance: name} = remote) do
+    cond do
+      remote.offline and thread[:takes] == nil ->
+        "#{name} is out of reach. Add files once it is back."
+
+      thread[:shared?] ->
+        "#{name} takes files for a shared thread only with a newer Ontic. Update it there."
+
+      true ->
+        "#{name} takes no files from here. It needs a newer Ontic."
+    end
   end
 
   # A thread that started, on a machine whose Ontic can move it.

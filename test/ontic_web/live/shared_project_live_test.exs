@@ -231,6 +231,8 @@ defmodule OnticWeb.SharedProjectLiveTest do
       refute has_element?(view, "#" <> id), id
     end
 
+    refute has_element?(view, "#composer[data-no-files]")
+
     assert has_element?(view, "#composer-stop")
     assert has_element?(view, "#thread-project", "Larkspur")
     render_click(view, "info")

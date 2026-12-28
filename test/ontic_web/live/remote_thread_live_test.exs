@@ -1080,12 +1080,19 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert get(build_conn(), "/instances/annex/files/a/work-a.png").status == 302
   end
 
-  @tag spec: ["ontic.web.threads.req.remote_activity", "ontic.web.threads.req.remote_files"]
+  @tag spec: [
+         "ontic.web.threads.req.remote_activity",
+         "ontic.web.threads.req.remote_files",
+         "ontic.web.threads.req.file_not_taken"
+       ]
   test "a machine on an older Ontic offers neither Activity nor attach", %{conn: conn} do
     annex!()
     {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
     assert has_element?(view, "#composer")
     refute has_element?(view, "#composer-add-image")
+    # What a dropped file is told.
+    why = "annex takes no files from here. It needs a newer Ontic."
+    assert has_element?(view, "#composer[data-no-files='#{why}'] #composer-refused[hidden]")
     refute has_element?(view, "#inspector-toggle")
     refute has_element?(view, "#entry-run-a-0 a")
   end
