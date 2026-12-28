@@ -307,8 +307,7 @@ defmodule Ontic.Fleet.Tickets do
   @doc "Why the tickets of `board` cannot be changed from here."
   @spec no_changes(board()) :: String.t()
   def no_changes(%{machine: name, way: :line}) do
-    "Change this ticket on #{name}. It connects to this machine but cannot be reached from " <>
-      "here, so its tickets can only be read here."
+    "Change this ticket on #{name}. That machine cannot be reached from here."
   end
 
   def no_changes(%{machine: name}),
