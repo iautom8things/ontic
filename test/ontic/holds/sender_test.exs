@@ -506,6 +506,70 @@ defmodule Ontic.Holds.SenderTest do
     end
   end
 
+  describe "a deny while mcpd does not answer" do
+    @describetag spec: "ontic.outbox.deny_reaches_agent"
+
+    defp gone(ref), do: %{decide: fn _ -> closed() end, outcome: fn ^ref -> closed() end}
+    defp closed, do: {:transport_error, :econnrefused}
+
+    defp denied_alone!(session) do
+      hold = session |> draft!(@thursday) |> set!(card_state: :live)
+      card = Map.put(@card, "hold", hold.ref)
+      away = [client: ScratchMcpd.stub!(gone(hold.ref)), ready?: true, card: card]
+
+      assert {:ok, %Hold{status: :denied, decided_via: :ontic, card_state: :live}} =
+               Sender.deny(hold.ref, "ontic-session-1", nil, away)
+
+      assert [%{status: :settled, receipt: receipt}] = items(hold)
+      assert receipt == "Denied in Ontic. mcpd closes its card once it is back."
+      assert texts(session) == ["[Ontic: draft decision]\n\n#{hold.ref} denied."]
+      flush()
+      {hold, card}
+    end
+
+    defp texts(session), do: Enum.map(Inbox.waiting(session.id), & &1.text)
+
+    test "counts at once, and mcpd's card is closed when it is back", %{session: session} do
+      {hold, card} = denied_alone!(session)
+      ref = hold.ref
+
+      {:ok, state} = Agent.start_link(fn -> %{"hold" => ref, "state" => "pending"} end)
+      back = [client: ScratchMcpd.stub!(%{outcome: fn ^ref -> Agent.get(state, & &1) end})]
+
+      assert :ok = Sender.reconcile(back)
+      assert Repo.get!(Hold, hold.id).card_state == :live
+      assert :ok = Sender.end_cards([card], back ++ [ready?: true])
+      assert_received {:mcpd, :ontic, %{path: "/ontic/cards/decide", body: body}}
+      assert %{"hold" => ^ref, "decision" => "reject"} = body
+
+      rejected = %{outcome(ref, "ontic") | "decision" => "rejected", "outcome" => "not_run"}
+      Agent.update(state, fn _ -> rejected end)
+      assert :ok = Sender.reconcile(back)
+      assert %Hold{status: :denied, card_state: :gone} = Repo.get!(Hold, hold.id)
+      assert length(texts(session)) == 1
+    end
+
+    test "before mcpd ever answered needs no card either", %{session: session} do
+      hold = session |> draft!(@thursday) |> set!(card_state: :live)
+
+      assert {:ok, %Hold{status: :denied}} =
+               Sender.deny(hold.ref, "ontic-session-1", nil, card: nil)
+    end
+
+    test "says so when the message had already gone out", %{session: session} do
+      {hold, _card} = denied_alone!(session)
+      ref = hold.ref
+      back = ScratchMcpd.stub!(%{outcome: fn ^ref -> outcome(ref, "slack") end})
+
+      assert :ok = Sender.reconcile(client: back)
+
+      assert %Hold{status: :sent, decided_via: :slack, card_state: :gone} =
+               Repo.get!(Hold, hold.id)
+
+      assert List.last(texts(session)) =~ "#{ref} was sent after all"
+    end
+  end
+
   @tag spec: "ontic.outbox.resubmit_only_on_tap"
   @tag spec: "ontic.outbox.scn.tap_resubmits_and_decides"
   @tag spec: "ontic.outbox.decide_with_mcpd_digest"

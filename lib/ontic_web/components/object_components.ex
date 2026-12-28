@@ -2361,6 +2361,7 @@ defmodule OnticWeb.ObjectComponents do
 
   attr :disabled, :boolean, default: false
 
+  attr :no_approve, :boolean, default: false, doc: "only Approve is off: that machine's mcpd is"
   attr :preparing, :boolean, default: false
   attr :preparation_failure, :map, default: nil
 
@@ -2489,7 +2490,7 @@ defmodule OnticWeb.ObjectComponents do
             "phx-value-hold" => @hold.ref,
             "phx-value-digest" => (@view[:card] || %{})["digest"]
           })}
-          disabled={@disabled or @preparing or @preparation_failure != nil}
+          disabled={@disabled or @no_approve or @preparing or @preparation_failure != nil}
           class={grow()}
         >
           {@view.approve}
@@ -4944,6 +4945,7 @@ defmodule OnticWeb.ObjectComponents do
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
       disabled={@off?}
+      no_approve={@no_approve?}
       remote={@row.id}
       instance={@instance}
       thread={@row.data[:thread]}
@@ -5278,14 +5280,16 @@ defmodule OnticWeb.ObjectComponents do
 
   # What every peer's object reads: its machine, the prefix that makes its
   # ids "object-<row id>", whether its buttons are off and the line that
-  # says why. A card or a draft needs that machine's mcpd.
+  # says why. A card needs that machine's mcpd, and so does a draft's Approve.
   defp remote_assigns(%{row: %Row{kind: kind, data: data}, down: down} = assigns) do
     mcpd_off? = kind in [:card, :draft] and not data.mcpd?
+    no_approve? = mcpd_off? and is_map(data[:signoff])
 
     assign(assigns,
       instance: data.instance,
       prefix: assigns.within <> "object-peer-" <> data.instance <> "--",
-      off?: down or mcpd_off? or assigns.decision in [:sending, :settled],
+      no_approve?: no_approve?,
+      off?: down or (mcpd_off? and not no_approve?) or assigns.decision in [:sending, :settled],
       note:
         cond do
           assigns.decision == :sending ->
@@ -5299,6 +5303,9 @@ defmodule OnticWeb.ObjectComponents do
 
           down ->
             "You can act on this once #{data.instance} answers."
+
+          no_approve? ->
+            "mcpd on #{data.instance} is not connected. Approve waits until it is back."
 
           mcpd_off? ->
             "mcpd on #{data.instance} is not connected. This waits until it is back."
