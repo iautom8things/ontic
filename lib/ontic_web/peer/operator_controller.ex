@@ -503,7 +503,8 @@ defmodule OnticWeb.Peer.OperatorController do
              {:ok, bind} <- starter(params, domains),
              opts = [by: :owner, account: text(params["account"]), bind: bind],
              {:ok, thread} <- create_thread(params["project"], domains, opts),
-             true <- Ontic.Threads.domain(thread) in domains do
+             true <- Ontic.Threads.domain(thread) in domains,
+             :ok <- link_login(conn, thread) do
           {:ok, thread}
         else
           {:error, _} = error -> error
@@ -1202,7 +1203,7 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- load_thread(conn, slug) do
       with %Thread{kind: :chat, version: %{}} <- thread,
            {:ok, picked} <- Thread.picked(thread, params),
-           :ok <- switch_allowed(conn, thread, picked),
+           :ok <- link_login(conn, picked),
            :ok <- Thread.save_switch(thread, picked, operator(conn).actor) do
         session = Thread.session(Runtime.lookup(thread.key))
         _ = session && Thread.end_for_switch(session, picked)
@@ -1212,20 +1213,17 @@ defmodule OnticWeb.Peer.OperatorController do
       else
         {:error, :no_change} -> json(conn, %{"outcome" => "switched"})
         {:error, {_kind, words}} -> reply(conn, 422, %{error: words})
-        :outside -> reply(conn, 403, %{error: "This profile is outside the allowed domains."})
         %Thread{} -> reply(conn, 422, %{error: "Only a chat thread can switch its model."})
         :error -> reply(conn, 422, %{error: "Pick a model or effort this machine offers."})
       end
     end
   end
 
-  # A pick that moves the thread to a domain the other machine may not see.
-  defp switch_allowed(conn, thread, %{harness: harness, profile: profile}) do
-    domain = Ontic.Domains.domain_of({harness, profile})
-
-    if domain in [Thread.domain(thread) | conn.assigns.peer_domains],
-      do: :ok,
-      else: :outside
+  defp link_login(conn, %{harness: harness, profile: profile}) do
+    case Ontic.Domains.link_refusal(Scope.one(conn), {harness, profile}) do
+      nil -> :ok
+      words -> {:error, {:refused, words}}
+    end
   end
 
   defp session_id({:session, id}), do: id

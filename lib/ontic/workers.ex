@@ -83,6 +83,8 @@ defmodule Ontic.Workers do
   @harnesses ~w(claude codex antigravity grok)a
   @system {:system, :workers}
   @status_cap 50
+  # Its program ended by itself or answered no more.
+  @crashes [:crashed, :error, :hung]
   @work_files 20
   @slug_max 20
   @title_max 72
@@ -671,7 +673,11 @@ defmodule Ontic.Workers do
   # worktree, queue row or launch. The owner starts a worker on any login; an
   # agent answers to Domains.agent_refusal/3 for its pick.
   defp domain(caller, project, run) do
-    case login_refusal(caller, project, {run.harness, run.profile}) do
+    reason =
+      login_refusal(caller, project, {run.harness, run.profile}) ||
+        Domains.link_refusal(link_domain(caller.actor), {run.harness, run.profile})
+
+    case reason do
       nil when is_struct(project, Project) ->
         case Ontic.Ontology.Impact.authorize(project.id, run) do
           :ok -> :ok
@@ -683,6 +689,23 @@ defmodule Ontic.Workers do
 
       reason ->
         {:error, reason}
+    end
+  end
+
+  # The domains of a link decide its logins too, whatever this machine alone would allow.
+  defp link_domain({:remote_agent, peer, _agent, _session, _domain}),
+    do: Ontic.Instances.only_domain(peer)
+
+  defp link_domain({:owner, "peer:" <> peer}), do: Ontic.Instances.only_domain(peer)
+  defp link_domain(_here), do: nil
+
+  # A queued worker starts under the link as it is by then.
+  defp link_login(nil, _pick), do: :ok
+
+  defp link_login(peer, pick) do
+    case Domains.link_refusal(Ontic.Instances.only_domain(peer), {pick.harness, pick.profile}) do
+      nil -> :ok
+      why -> {:error, why}
     end
   end
 
@@ -1444,6 +1467,7 @@ defmodule Ontic.Workers do
         result =
           with :ok <- Commitment.check(worker),
                :ok <- domain(owner(), project || worker.domain, pick),
+               :ok <- link_login(worker.started_by_remote["peer"] || worker.policy_peer, pick),
                :ok <- TruthRevision.authorize(worker.policy_peer, project),
                do: checked_workspace(worker)
 
@@ -2526,6 +2550,12 @@ defmodule Ontic.Workers do
   end
 
   # copy: agent
+  defp notice(worker, {:ended, id, reason}, target) when reason in @crashes do
+    {"Worker notice: #{subject(worker.ticket_ref)} crashed. #{last_words(id)}" <>
+       work_words(worker) <> others(worker, target), end_id(worker, id, reason), id}
+  end
+
+  # copy: agent
   defp notice(worker, {:ended, id, reason}, target) do
     {"Worker notice: #{subject(worker.ticket_ref)} ended#{ended_why(reason)}. " <>
        work_words(worker) <> others(worker, target), end_id(worker, id, reason), id}
@@ -2557,6 +2587,37 @@ defmodule Ontic.Workers do
       %{seq: seq, ended_at: %DateTime{}} -> idle_id(id, seq)
       _ -> "worker-#{worker.ticket_ref}-#{id}-ended"
     end
+  end
+
+  defp last_words(id) do
+    case last_error(Repo.get(Session, id)) do
+      nil -> ""
+      line -> "Its last error: #{line} "
+    end
+  end
+
+  @doc "The last line a crashed session wrote to stderr, or nil when it did not crash or wrote none."
+  @spec last_error(Session.t() | nil) :: String.t() | nil
+  def last_error(%Session{end_reason: reason, stderr_tail: "" <> tail}) when reason in @crashes do
+    case tail |> String.split("\n", trim: true) |> List.last() do
+      nil -> nil
+      line -> line |> String.trim() |> String.slice(0, 200)
+    end
+  end
+
+  def last_error(_session), do: nil
+
+  @doc "Which of the sessions `ids` crashed, each with its last error (`last_error/1`)."
+  @spec crashes([String.t()]) :: %{String.t() => String.t() | nil}
+  def crashes([]), do: %{}
+
+  def crashes(ids) do
+    Repo.all(
+      from s in Session,
+        where: s.id in ^ids and s.status == :ended and s.end_reason in ^@crashes,
+        select: struct(s, [:id, :end_reason, :stderr_tail])
+    )
+    |> Map.new(&{&1.id, last_error(&1)})
   end
 
   defp ended_why(nil), do: ""
@@ -4094,7 +4155,7 @@ defmodule Ontic.Workers do
   defp answer_state(:ended_early, _s), do: "ended_early"
 
   defp answer_state(:ended, %Session{status: :ended, end_reason: reason})
-       when reason in [:crashed, :error, :hung],
+       when reason in @crashes,
        do: "crashed"
 
   defp answer_state(_ended, _s), do: "ended"

@@ -473,4 +473,91 @@ defmodule Ontic.Workers.RemoteCallersTest do
     assert call("work-key", :get, "/peer/v1/snapshot").status == 403
     assert call("wrong-key", :get, "/peer/v1/agent/workers/status").status == 401
   end
+
+  @only_work "This link is for Work only. Name a work login, or none."
+
+  @tag spec: "ontic.domains.req.link_logins"
+  test "over a link for work only no worker starts on a personal login", %{t: t} do
+    repo!(t, "api", :work)
+    brief = %{"prompt" => "Review the retry logic.", "repo" => "octocat/api"}
+    start = &call("work-key", :post, "/peer/v1/agent/workers/start", Map.merge(brief, &1))
+
+    link!(%{"allowed_domains" => ["work"]})
+    personal = %{"profile" => "personal", "name" => "One"}
+    assert %{"error" => @only_work} = personal |> start.() |> json_response(422)
+    assert Repo.aggregate(Ontic.Workers.Worker, :count) == 0
+
+    ref = %{"name" => "Two"} |> start.() |> json_response(200) |> Map.fetch!("ticket")
+    assert Repo.get!(Session, worker!(ref).session_id).profile == "work"
+
+    # A link with both domains keeps the rule of this machine.
+    link!(%{"allowed_domains" => ["work", "personal"]})
+    assert start.(%{personal | "name" => "Three"}) |> json_response(200)
+  end
+
+  @tag spec: "ontic.domains.req.link_logins"
+  test "a queued worker starts under the link as it is by then", %{t: t} do
+    repo = repo!(t, "api", :work)
+
+    for {ref, by} <- [{"adhoc-far-1", %{"peer" => "annex"}}, {"adhoc-here-1", nil}] do
+      insert_worker!(%{
+        ticket_ref: ref,
+        mode: :prompt,
+        repo: repo,
+        domain: :work,
+        status: :queued,
+        queued_at: DateTime.utc_now(),
+        profile: "personal",
+        harness: :claude,
+        started_by_remote: by
+      })
+    end
+
+    link!(%{"allowed_domains" => ["work"]})
+    Ontic.Workers.promote()
+    assert eventually(fn -> worker!("adhoc-far-1").status == :failed end)
+    assert worker!("adhoc-far-1").error =~ @only_work
+    assert eventually(fn -> worker!("adhoc-here-1").status != :queued end)
+    refute to_string(worker!("adhoc-here-1").error) =~ @only_work
+  end
+
+  @tag spec: "ontic.domains.req.link_logins"
+  test "over a link for work only no thread opens on a personal login", %{t: _t} do
+    link!(%{"allowed_domains" => ["work"]})
+    before = Repo.aggregate(Ontic.Threads.Thread, :count)
+
+    params = %{
+      "title" => "Retries",
+      "brief" => "Look at the retries.",
+      "project" => "triage",
+      "harness" => "claude",
+      "profile" => "personal"
+    }
+
+    assert %{"error" => @only_work} =
+             call("work-key", :post, "/peer/v1/agent/threads", params) |> json_response(422)
+
+    assert Repo.aggregate(Ontic.Threads.Thread, :count) == before
+  end
+
+  @tag spec: "ontic.workers.crash_words"
+  test "the list that a linked machine reads says that a worker crashed, and its last error" do
+    insert_worker!(%{ticket_ref: "bw-9k1", repo: "/tmp/x", domain: :work, status: :started})
+    session = worker_session!("bw-9k1")
+
+    session
+    |> Ecto.Changeset.change(
+      status: :ended,
+      end_reason: :crashed,
+      ended_at: DateTime.utc_now(),
+      stderr_tail: "warning: slow\nout of memory\n"
+    )
+    |> Repo.update!()
+
+    snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, :all)
+    workers = snapshot |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("workers")
+
+    assert %{"crashed" => true, "last_error" => "out of memory"} =
+             Enum.find(workers, &(&1["ref"] == "bw-9k1"))
+  end
 end

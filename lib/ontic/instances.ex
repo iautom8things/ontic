@@ -348,6 +348,17 @@ defmodule Ontic.Instances do
   @spec may_ask_here?(String.t()) :: boolean()
   def may_ask_here?(name), do: allows?(name, :may_ask_here, true)
 
+  @doc "The one domain the link to `name` serves, or nil for both and for a machine that is not listed."
+  @spec only_domain(String.t()) :: :work | :personal | nil
+  def only_domain(name) do
+    with {:ok, %{peers: peers}} <- read_peers(),
+         %{allowed_domains: [domain]} <- Enum.find(peers, &(&1.name == name)) do
+      domain
+    else
+      _both_or_unlisted -> nil
+    end
+  end
+
   @doc "Whether agents on the machine `name` may do any of the three things here."
   @spec agents_may_act_here?(String.t()) :: boolean()
   def agents_may_act_here?(name),

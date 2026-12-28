@@ -251,7 +251,7 @@ defmodule Ontic.ThreadGroups.Open do
            bind: starter(from)
          ) do
       {:ok, thread} ->
-        {:ok, thread}
+        link_login(thread, from[:instance])
 
       {:error, :no_pm} ->
         {:error, "#{project.slug} has no PM to run a thread."}
@@ -267,6 +267,22 @@ defmodule Ontic.ThreadGroups.Open do
 
       {:error, _why} ->
         {:error, "Ontic could not open that thread. Try again."}
+    end
+  end
+
+  # The login can be the pick of the call or of the project's PM.
+  defp link_login(thread, nil), do: {:ok, thread}
+
+  defp link_login(thread, instance) do
+    domain = Ontic.Instances.only_domain(instance)
+
+    case Ontic.Domains.link_refusal(domain, {thread.harness, thread.profile}) do
+      nil ->
+        {:ok, thread}
+
+      why ->
+        cleanup_failed_open(thread, nil)
+        {:error, why}
     end
   end
 
