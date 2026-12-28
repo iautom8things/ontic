@@ -129,7 +129,8 @@ defmodule Ontic.Fleet.Tickets do
 
     params = %{
       "board" => there,
-      "q" => query, "offset" => 0,
+      "q" => query,
+      "offset" => 0,
       "status" => "all",
       "sort" => "title",
       "limit" => @found
