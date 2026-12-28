@@ -27,20 +27,46 @@ defmodule Ontic.Agents.ChiefCharterTest do
     do:
       "You are the chief of staff. You keep #{name} ahead of what waits on them:\nstatus, projects and agents. You change the look when they ask. Cite ontology\nfacts with their [[f-...]] markers.\n"
 
-  # The first charter, which told the chief to find another machine's lead by hand.
-  defp first_charter(set, name) do
+  # The second charter, which said "lead" for a project's PM, by what the third one changed.
+  # That it is the very text of those builds shows in its digest (`seeded?/1`).
+  @third [
+    {"bring each request to the PM of the right project",
+     "bring each request to the lead of the right project"},
+    {"Each project has a PM who runs its work.", "Each project has a lead who runs its work."},
+    {"and what its PM should hear.", "and what its lead should hear."},
+    {"that the project has no PM yet.", "that the project has no lead yet."},
+    {"All work on a project goes to its PM, small",
+     "All work on a project goes to its lead, small"},
+    {"each with the `to` of its PM there.", "each with the `to` of its lead there."},
+    {"That does not tell the PM anything, so send the PM a message for what the PM must do.",
+     "That does not tell the lead anything, so send the lead a message for what the lead must do."},
+    {"and its PM is made with it. Say both, and when the answer says it has no PM, say why.",
+     "and it has no lead yet. Say both."},
+    {"so take them from the project's PM and say so.",
+     "so take them from the project's lead and say so."}
+  ]
+
+  defp second_charter(set, name) do
     was = Ontic.Env.get(Ontic.Identity, [])
     Ontic.TestEnv.put(Ontic.Identity, if(name, do: [display_name: name], else: []))
 
     text =
-      String.replace(
-        ChiefCharter.text(set),
-        ~r/^- `status_project` lists in `linked`.* with `lead` true\./m,
-        "- `status_project` knows this machine only. For a project on another machine, find its lead's thread with `status_threads` and `instance`, and send to `<machine>/<to>`."
-      )
+      Enum.reduce(@third, ChiefCharter.text(set), fn {now, before}, text ->
+        assert text =~ now
+        String.replace(text, now, before)
+      end)
 
     Ontic.TestEnv.put(Ontic.Identity, was)
     text
+  end
+
+  # The first charter, which told the chief to find another machine's lead by hand.
+  defp first_charter(set, name) do
+    String.replace(
+      second_charter(set, name),
+      ~r/^- `status_project` lists in `linked`.* with `lead` true\./m,
+      "- `status_project` knows this machine only. For a project on another machine, find its lead's thread with `status_threads` and `instance`, and send to `<machine>/<to>`."
+    )
   end
 
   # A chief as an earlier build seeded it: the old text, and no word on tools_off.
@@ -164,6 +190,32 @@ defmodule Ontic.Agents.ChiefCharterTest do
   end
 
   @tag spec: "ontic.agents.seed_chief_of_staff"
+  test "the second charter becomes today's under any name, and an edited one stays" do
+    for name <- ["Rae", "Sam O'Neil's Team", "Al"] do
+      truncate_seeds!()
+      seed_old!(second_charter(:home, name))
+      assert version().instructions =~ "it has no lead yet. Say both."
+      seed!()
+      assert version().instructions == ChiefCharter.text(:home)
+
+      before = {chief().version, changes()}
+      seed!()
+      assert {chief().version, changes()} == before
+    end
+
+    for set <- [:home, :starter], name <- [nil, "Kim"], set == :starter or name do
+      assert ChiefCharter.seeded?(second_charter(set, name))
+      refute ChiefCharter.seeded?(second_charter(set, name) <> "- Be brief.\n")
+    end
+
+    truncate_seeds!()
+    edited = second_charter(:home, "Rae") <> "- Be brief.\n"
+    seed_old!(edited)
+    seed!()
+    assert version().instructions == edited
+  end
+
+  @tag spec: "ontic.agents.seed_chief_of_staff"
   test "a workers tool the owner switched on again after the first charter stays on" do
     seed_old!(first_charter(:home, "Rae"))
     change!(%{tools_off: @workers}, {:system, :seeds})
@@ -200,6 +252,12 @@ defmodule Ontic.Agents.ChiefCharterTest do
 
   @tag spec: ["ontic.agents.seed_chief_of_staff", "ontic.agents.starter_activation"]
   test "a Starter chief the owner's first message made takes the neutral charter at boot" do
+    for text <- [:old, :second], do: starter_takes!(text)
+  end
+
+  defp starter_takes!(text) do
+    truncate_seeds!()
+
     Ontic.TestEnv.put(Ontic.Instances.Config,
       id: "0193a000-0000-7000-8000-000000000303",
       name: "starter-one",
@@ -218,7 +276,8 @@ defmodule Ontic.Agents.ChiefCharterTest do
     assert @workers -- Tools.held(fresh, :chat) == @workers
 
     # As the owner's first message made it on an earlier build, under no name.
-    older = %{Map.delete(fresh, :tools_off) | instructions: old(:starter, "the owner")}
+    text = if text == :old, do: old(:starter, "the owner"), else: second_charter(:starter, nil)
+    older = %{Map.delete(fresh, :tools_off) | instructions: text}
     {:ok, _} = Agents.create(:owner, older)
     {:ok, _} = Seeds.activate_starter(:owner, harness: :codex, profile: "default")
     change!(%{model: "gpt-other"})
@@ -263,6 +322,10 @@ defmodule Ontic.Agents.ChiefCharterTest do
 
     assert ChiefCharter.text(:home) =~ "You can read Slack"
     refute ChiefCharter.text(:starter) =~ "You can read Slack"
+
+    # "lead" is left as a tool's field and as a verb.
+    said = Regex.replace(~r/`[^`]*`/, ChiefCharter.text(:home), "")
+    refute said =~ ~r/\b(a|its|the|no|project's) lead\b/
     Ontic.TestEnv.put(Ontic.Identity, [])
     assert ChiefCharter.text(:starter) =~ "You keep the owner ahead of what waits on them"
   end
