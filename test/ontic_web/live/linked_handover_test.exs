@@ -41,8 +41,45 @@ defmodule OnticWeb.LinkedHandoverTest do
       }
     }
 
+    @answer %{
+      "id" => "answer-1",
+      "position" => 1,
+      "question" => "Who opens the lock?",
+      "text" => "Zuri does. [f-1]",
+      "no_text" => nil,
+      "mark" => nil,
+      "cited" => [],
+      "not_looked_up" => ["Slack #harbour, Dec 4"],
+      "unknown" => [],
+      "grader" => nil,
+      "missing" => []
+    }
+
+    @claude %{
+      "harness" => "claude",
+      "state" => "done",
+      "line" => "Finished 10:00.",
+      "kind" => "turn",
+      "word" => "1 to grade",
+      "start" => "Run again",
+      "refused" => false,
+      "answers" => [@answer]
+    }
+
+    @acceptance %{
+      "state" => "call",
+      "lamp" => ["turn", "1 to grade"],
+      "verdict" => "Not passing yet. Codex has no finished run.",
+      "facts" => %{"f-1" => "Slack #harbour, Dec 5"},
+      "runs" => [
+        @claude,
+        %{@claude | "harness" => "codex", "state" => "not_run", "word" => "Not run"}
+        |> Map.merge(%{"kind" => "quiet", "start" => "Run", "answers" => []})
+      ]
+    }
+
     # annex answers each step with `reply`.
-    defp annex!(project \\ %{"handover" => true}, reply \\ &{200, &1}) do
+    defp annex!(project \\ %{"handover" => true}, reply \\ &{200, &1}, state \\ @state) do
       test = self()
 
       FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "leads", [@entry]), fn conn ->
@@ -51,12 +88,12 @@ defmodule OnticWeb.LinkedHandoverTest do
             Req.Test.json(conn, @entry |> Map.put("workers", []) |> Map.merge(project))
 
           {"GET", "/peer/v1/operator/projects/harbour/handover"} ->
-            Req.Test.json(conn, @state)
+            Req.Test.json(conn, state)
 
           {"POST", "/peer/v1/operator/projects/harbour/handover"} ->
             {:ok, body, conn} = Plug.Conn.read_body(conn)
             send(test, {:step, Jason.decode!(body)})
-            {status, answer} = reply.(@state)
+            {status, answer} = reply.(state)
             conn |> Plug.Conn.put_status(status) |> Req.Test.json(answer)
         end
       end)
@@ -106,6 +143,49 @@ defmodule OnticWeb.LinkedHandoverTest do
       render_async(view)
       assert render(view) =~ "The disk is full."
       assert has_element?(view, "#question-2", "Who pays the pilot?")
+    end
+
+    @tag spec: "ontic.web.project.req.linked_handover"
+    test "grades an answer and starts a run there", %{conn: conn} do
+      annex!(%{"handover" => true}, &{200, &1}, Map.put(@state, "acceptance", @acceptance))
+      view = open!(conn, "?tab=handover&step=acceptance")
+
+      assert has_element?(view, "#hs-acceptance[data-target]", "1 to grade")
+      assert has_element?(view, "#run-claude-answer-1", "Zuri does.")
+      assert has_element?(view, "#run-claude-answer-1", "Slack #harbour, Dec 5")
+      assert has_element?(view, "#run-claude-answer-1-unserved", "Slack #harbour, Dec 4")
+      refute has_element?(view, "#linked-handover-rest", "acceptance run")
+
+      view |> element("#run-claude-answer-1-grade-right") |> render_click()
+      render_async(view)
+      assert_received {:step, %{"step" => "mark", "answer" => "answer-1", "mark" => "right"}}
+
+      view |> element("#run-codex-start") |> render_click()
+      render_async(view)
+      assert_received {:step, %{"step" => "run", "harness" => "codex"}}
+
+      view |> element("#run-claude-toggle") |> render_click()
+      refute has_element?(view, "#run-claude-answers")
+    end
+
+    @tag spec: "ontic.web.project.req.linked_handover"
+    test "reads again while a run asks, and holds no button back", %{conn: conn} do
+      running = put_in(@acceptance, ["runs", Access.at(0), "state"], "running")
+      annex!(%{"handover" => true}, &{200, &1}, Map.put(@state, "acceptance", running))
+      view = open!(conn)
+
+      send(view.pid, :read_linked_handover)
+      view |> element("#run-claude-answer-1-grade-wrong") |> render_click()
+      render_async(view)
+      assert_received {:step, %{"step" => "mark", "mark" => "wrong"}}
+    end
+
+    @tag spec: "ontic.web.project.req.linked_handover"
+    test "an older Ontic keeps its acceptance run", %{conn: conn} do
+      annex!()
+      view = open!(conn)
+      refute has_element?(view, "#hs-acceptance")
+      assert has_element?(view, "#linked-handover-rest", "acceptance run")
     end
 
     @tag spec: "ontic.web.project.req.linked_handover"

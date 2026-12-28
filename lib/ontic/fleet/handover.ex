@@ -1,6 +1,6 @@
 defmodule Ontic.Fleet.Handover do
   @moduledoc """
-  The first handover steps of a project on a linked machine, read and done from here
+  The owner's handover steps of a project on a linked machine, read and done from here
   (ontic.web.project.req.linked_handover). `OnticWeb.Peer.HandoverController` answers there.
 
   A step is sent once. After no answer it may still have worked, and a new read says so.
@@ -11,7 +11,7 @@ defmodule Ontic.Fleet.Handover do
   # An import copies files of up to 2 GB there.
   @step_ms to_timeout(minute: 5)
 
-  @doc "The questions, the archive, the files in Downloads and the sources there."
+  @doc "The questions, the archive, the files in Downloads, the sources and the acceptance runs there."
   @spec get(String.t(), String.t()) :: {:ok, map()} | {:error, String.t()}
   def get(instance, slug), do: ask(instance, slug, method: :get, receive_timeout: @read_ms)
 
