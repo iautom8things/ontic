@@ -97,7 +97,7 @@ defmodule Ontic.Backfill.Merge do
 
   alias Ontic.{Ledger, Ontology, Repo, Sources}
   alias Ontic.Backfill.{Candidate, Chunk, Run}
-  alias Ontic.Ontology.{Conflict, Fact, FactSource, LinkKind, Node, Source}
+  alias Ontic.Ontology.{Conflict, Fact, FactSource, LinkKind, Node, Numbered, Source}
   alias Ontic.Projects.Project
 
   defp retracted_note_text,
@@ -348,13 +348,24 @@ defmodule Ontic.Backfill.Merge do
   defp node(_at, nil, _name), do: {:error, "the candidate names no kind"}
 
   defp node({actor, run, scope}, kind, name) do
-    case Ontology.create_node(actor, %{kind: kind, name: name, project_id: run.project_id}) do
+    case known(run, scope, kind, name) ||
+           Ontology.create_node(actor, %{kind: kind, name: name, project_id: run.project_id}) do
+      %Node{} = node -> in_domain(node, scope)
       {:ok, node} -> in_domain(node, scope)
       {:error, {:unknown_kind, kind}} -> {:error, "#{kind} is no approved kind"}
       {:error, {:proposed_kind, kind}} -> {:error, "#{kind} is no approved kind"}
       {:error, {:screen_unfinished, _, _} = reason} -> stop_pass!(reason)
       {:error, reason} -> {:error, "the node could not be resolved: #{inspect(reason)}"}
     end
+  end
+
+  # The standing node of that name in either domain, so a name only the other
+  # domain knows is held back and gets no entry of its own here.
+  defp known(run, {:agent, domain}, kind, name) do
+    Ontology.node_named(kind, Numbered.name(kind, name, run.project_id),
+      domain: domain,
+      domain_only: kind == "artifact"
+    )
   end
 
   # A scan cut short says nothing about the candidates, so none is skipped
@@ -365,9 +376,8 @@ defmodule Ontic.Backfill.Merge do
             "the merge stops and runs again"
   end
 
-  # A node a session of the run's domain can read, or a note. Nodes are one
-  # per kind and name across both domains, so a work run meets a personal
-  # node only when one already holds the name; which domain a shared person
+  # A node a session of the run's domain can read, or a note. A work run
+  # meets a personal node when that alone holds the name (`known/4`); which domain a shared person
   # belongs to is the owner's call, so the merge writes nothing on it.
   defp in_domain(node, {:agent, domain} = scope) do
     case Ontology.get(node.id, as: scope) do

@@ -303,6 +303,31 @@ defmodule OnticWeb.MemoryLiveTest do
     assert has_element?(view, "#memory-fact-toast", "Retracted")
   end
 
+  @tag spec: "ontic.ontology.req.personal_fact_own_entry"
+  test "a personal fact about a picked work subject stands on a personal entry", %{conn: conn} do
+    name = unique("Mira")
+    {:ok, mira} = Ontology.create_node(:owner, %{kind: "person", name: name, domain: :work})
+
+    {:ok, view, _html} = live(conn, ~p"/memory")
+    render_async(view)
+    view |> element("#memory-add-fact") |> render_click()
+
+    view
+    |> element("#fact-author-form")
+    |> render_submit(%{
+      "author" => %{
+        "domain" => "personal",
+        "subject_kind" => "person",
+        "subject_id" => mira.id,
+        "predicate" => "note",
+        "value" => "Plays chess with #{name}."
+      }
+    })
+
+    fact = Fact |> Repo.get_by!(value: "Plays chess with #{name}.") |> Repo.preload(:subject)
+    assert %{name: ^name, domain: :personal} = fact.subject
+  end
+
   @tag spec: [
          "ontic.web.shell.req.memory_place",
          "ontic.web.project.req.fact_authoring_and_autonomy"

@@ -324,12 +324,20 @@ defmodule OnticWeb.Components.FactAuthorSheet do
     })
   end
 
-  defp resolve_subject(id, _kind, _name, _project_id, _domain) do
+  defp resolve_subject(id, _kind, _name, project_id, domain) do
     case Ecto.UUID.cast(id) do
       {:ok, uuid} ->
         case Repo.get(Node, uuid) do
-          %Node{retired_at: nil} = node -> {:ok, node}
-          _ -> {:error, :unknown_subject}
+          # The domain can change after the subject was picked.
+          %Node{retired_at: nil, domain: other} = node
+          when is_nil(project_id) and other != domain ->
+            resolve_subject("", node.kind_key, node.name, nil, domain)
+
+          %Node{retired_at: nil} = node ->
+            {:ok, node}
+
+          _ ->
+            {:error, :unknown_subject}
         end
 
       :error ->

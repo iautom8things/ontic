@@ -253,7 +253,8 @@ defmodule Ontic.Ontology do
   The node of `kind` named `name`, created when none matches. A name
   matches a standing node of that kind with the same normalized name, or
   one alias of exactly one standing node (`node_named/3`), in the new
-  node's domain first. Attributes: `kind`, `name`, `aliases`, `props`,
+  node's domain only: each domain has an entry of its own, since a fact on
+  the other domain's entry would be read there. Attributes: `kind`, `name`, `aliases`, `props`,
   `project_id` and `domain` (default: the project's domain, else
   personal). Two concurrent creates of one name give one node. A pull
   request is named by its repository and number (`Ontic.Ontology.Numbered`).
@@ -266,7 +267,7 @@ defmodule Ontic.Ontology do
 
     with {:ok, _kind} <- approved_kind(kind),
          {:ok, domain} <- node_domain(attrs) do
-      case node_named(kind, name, domain: domain, domain_only: kind == "artifact") do
+      case node_named(kind, name, domain: domain, domain_only: true) do
         %Node{} = node ->
           {:ok, node}
 
@@ -283,7 +284,7 @@ defmodule Ontic.Ontology do
             fn change ->
               with {:ok, domain} <- creation_domain(kind, attrs, domain) do
                 {:ok,
-                 insert_locked_node!(%{
+                 insert_own_node!(%{
                    kind_key: kind,
                    name: change.texts.name,
                    aliases: change.texts.aliases,
@@ -390,16 +391,20 @@ defmodule Ontic.Ontology do
   @doc false
   # Inserts a node, or returns the standing node of that kind and normalized
   # name when one exists or a concurrent create wins. Agreement topics
-  # stay in their project and domain. General lookups use this domain first,
-  # else the other domain's, which callers adopt or step around. Inside a
+  # stay in their project and domain. A project or repository looks in this domain
+  # first, else in the other, whose node callers adopt or step around. Inside a
   # ledger change. The lock on kind and name serializes creates across
   # domains, which the index alone no longer does.
   def insert_node!(attrs) do
     if attrs.kind_key == "decision", do: lock_owner!(attrs[:project_id])
-    insert_locked_node!(attrs)
+    insert_locked_node!(attrs, domain_only: attrs.kind_key == "artifact")
   end
 
-  defp insert_locked_node!(attrs, topic_project_id \\ nil) do
+  # Never answers with the other domain's node.
+  defp insert_own_node!(attrs, topic_project_id \\ nil),
+    do: insert_locked_node!(attrs, domain_only: true, project_id: topic_project_id)
+
+  defp insert_locked_node!(attrs, opts) do
     if attrs.kind_key == "decision" do
       lock_projects!([attrs[:project_id]])
     end
@@ -411,8 +416,8 @@ defmodule Ontic.Ontology do
     # creation waits for the owner lock. Repeat the lookup in that domain.
     case node_named(attrs.kind_key, attrs.name,
            domain: attrs[:domain],
-           project_id: topic_project_id,
-           domain_only: attrs.kind_key == "artifact" or everywhere?(attrs),
+           project_id: opts[:project_id],
+           domain_only: opts[:domain_only],
            aliases: attrs.kind_key == "decision"
          ) do
       %Node{} = node -> node
@@ -679,8 +684,6 @@ defmodule Ontic.Ontology do
   # other domain's, since its readers would see the sentence.
   @everywhere "Everywhere"
 
-  defp everywhere?(attrs), do: attrs.kind_key == "note" and attrs.name == @everywhere
-
   defp sentence_qualifiers(actor, "decision", why),
     do: %{"role" => if(owner?(actor), do: "owner", else: "delegated"), "note" => why}
 
@@ -691,7 +694,7 @@ defmodule Ontic.Ontology do
   # already has the short name.
   defp sentence_slot(actor, "decision", text, project, domain) do
     named = fn name ->
-      insert_locked_node!(
+      insert_own_node!(
         %{
           kind_key: "decision",
           project_id: project && project.id,
@@ -723,7 +726,7 @@ defmodule Ontic.Ontology do
 
   defp sentence_slot(_actor, _type, _text, project, domain) do
     node =
-      insert_locked_node!(%{
+      insert_own_node!(%{
         kind_key: "note",
         project_id: project && project.id,
         name: @everywhere,
@@ -840,7 +843,7 @@ defmodule Ontic.Ontology do
       if project_id, do: lock_owner!(project_id)
 
       node =
-        insert_locked_node!(
+        insert_own_node!(
           %{
             kind_key: "decision",
             project_id: project_id,
@@ -892,7 +895,7 @@ defmodule Ontic.Ontology do
         lock_owner!(project.id)
 
         node =
-          insert_locked_node!(
+          insert_own_node!(
             %{
               kind_key: "decision",
               project_id: project.id,
