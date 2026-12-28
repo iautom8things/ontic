@@ -163,7 +163,7 @@ defmodule Ontic.Runtime.Launch do
           codex_mcp_plan: Ontic.Harness.Codex.mcp_plan() | nil,
           permission: :run_free | :ask | :gate_answered | nil,
           room: Fence.room() | nil,
-          own_servers: Ontic.OwnServers.Claude.plan() | nil,
+          own_servers: Ontic.OwnServers.Claude.plan() | Ontic.OwnServers.Codex.plan() | nil,
           mcpd_mounts: [String.t()],
           skills: [String.t()],
           autonomy: map()

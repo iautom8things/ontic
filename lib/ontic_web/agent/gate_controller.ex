@@ -2,7 +2,8 @@ defmodule OnticWeb.Agent.GateController do
   @moduledoc """
   The gate on the agent endpoint (ontic.runtime.floor). Native Codex's
   session-only hook (`Ontic.Runtime.HookPlan`, priv/bin/ontic-gate) posts
-  each tool call to `POST /gate`. Claude, Grok, Antigravity and legacy Codex
+  each tool call to `POST /gate`. So does any Codex with the owner's own MCP servers
+  on, its MCP calls alone. Claude, Grok, Antigravity and legacy Codex
   ask over their own protocols, and come here only from a hook the host's
   profile still has.
 

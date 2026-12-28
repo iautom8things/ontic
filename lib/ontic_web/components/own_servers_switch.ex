@@ -166,7 +166,12 @@ defmodule OnticWeb.OwnServersSwitch do
   end
 
   defp what(nil),
-    do: "Sessions also load the MCP servers and connectors you set up in Claude."
+    do:
+      "Sessions also load the MCP servers and connectors you set up in Claude, and the MCP servers you set up in Codex. A project's own servers and ChatGPT apps stay off in Codex for now."
+
+  defp what(:codex),
+    do:
+      "Also loads the MCP servers you set up in Codex. A project's own servers and ChatGPT apps stay off for now."
 
   defp what(harness),
     do: "Also loads the MCP servers and connectors you set up in #{harness_text(harness)}."

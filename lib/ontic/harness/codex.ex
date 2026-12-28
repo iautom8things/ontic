@@ -101,7 +101,12 @@ defmodule Ontic.Harness.Codex do
   time from the error's text, else from `Ontic.Usage` (`agent-usage --tool
   codex`), else none, and as `login_expired` on a 401 or `unauthorized`.
 
-  A legacy thread has no hook of Ontic's, so the gate checks each call when
+  A session that loads the owner's own MCP servers (`Ontic.OwnServers.Codex`) has
+  Ontic's hook, and starts no thread before `hooks/list` says that Codex runs it. Each
+  of those servers is reported with the tools that only read, asked again when a server
+  gets ready.
+
+  Any other legacy thread has no hook of Ontic's, so the gate checks each call when
   Codex asks about it. A PreToolUse hook that posts to `POST /gate` runs
   before Codex starts the item and asks, under the same item id, so a
   request for a call a hook already took through the gate is answered from
@@ -275,6 +280,9 @@ defmodule Ontic.Harness.Codex do
   def handshake(%Launch{} = launch) do
     mounts = launch.mcpd_mounts || []
     plan = launch.codex_mcp_plan || empty_mcp_plan()
+    own = launch.own_servers || %{}
+    names = Map.get(own, :names, [])
+    notices = plan.notices ++ List.wrap(own[:note])
 
     state = %{
       native?: launch.native?,
@@ -289,8 +297,10 @@ defmodule Ontic.Harness.Codex do
       resume_id: launch.resume_id,
       mode: mode(launch.permission),
       mounts: Enum.uniq(["ontic" | mounts]),
-      expected: Enum.uniq(["ontic" | mounts]),
-      launch_notices: Enum.map(plan.notices, &{:notice, %{text: &1, severity: :info}}),
+      expected: Enum.uniq(["ontic" | mounts] ++ names),
+      own: names,
+      calls: own[:calls],
+      launch_notices: Enum.map(notices, &{:notice, %{text: &1, severity: :info}}),
       foreign: [],
       gate: gate(),
       phase: :initializing,
@@ -456,13 +466,25 @@ defmodule Ontic.Harness.Codex do
   end
 
   defp answered(:hooks, result, state) do
-    if HookPlan.trusted?(result) do
+    trusted? =
+      if state.calls,
+        do: HookPlan.trusted?(result, state.calls),
+        else: HookPlan.trusted?(result)
+
+    if trusted? do
       method = if state.resume_id, do: "thread/resume", else: "thread/start"
       {thread, state} = request(method, thread_params(state), :thread, state)
       {[], [thread], %{state | phase: :thread}}
     else
       failed_request(:hooks, %{}, state)
     end
+  end
+
+  defp answered(:initialize, result, %{calls: :mcp} = state) do
+    {check, state} = request("hooks/list", %{"cwds" => [state.cwd]}, :hooks, state)
+
+    {[], [line(%{"method" => "initialized"}), check],
+     %{state | version: version(result["userAgent"])}}
   end
 
   defp answered(:initialize, result, state) do
@@ -480,7 +502,7 @@ defmodule Ontic.Harness.Codex do
     end
   end
 
-  defp answered(purpose, result, state) when purpose in [:mcp_status, :mcp_refresh],
+  defp answered(purpose, result, state) when purpose in [:mcp_status, :mcp_refresh, :own_tools],
     do: answered({:inventory, purpose, [], MapSet.new()}, result, state)
 
   defp answered({:inventory, purpose, pages, seen}, %{"data" => entries} = result, state)
@@ -530,7 +552,8 @@ defmodule Ontic.Harness.Codex do
 
     if "ontic" in loaded and (not state.native? or foreign == []) do
       {flushed_events, replies, state} = flush(%{state | phase: :ready})
-      {events ++ Enum.map(foreign, &foreign_notice/1) ++ flushed_events, replies, state}
+
+      {events ++ Enum.map(foreign, &foreign_notice(&1, state)) ++ flushed_events, replies, state}
     else
       text =
         if state.native? and foreign != [],
@@ -543,7 +566,8 @@ defmodule Ontic.Harness.Codex do
     end
   end
 
-  defp answered({:complete, :mcp_refresh}, entries, state) do
+  defp answered({:complete, purpose}, entries, state)
+       when purpose in [:mcp_refresh, :own_tools] do
     {status, state} = statuses(entries, state)
     {[status], [], state}
   end
@@ -615,12 +639,39 @@ defmodule Ontic.Harness.Codex do
         phase: :mcp
     }
 
-    {status, state} =
-      request("mcpServerStatus/list", mcp_status_params(state), :mcp_status, state)
-
+    {status, state} = first_status(state)
     {skills, state} = skills_request(state)
     {models, state} = models_request(nil, [], MapSet.new(), 0, state)
-    {[], [status, skills, models], state}
+    {[], status ++ [skills, models], state}
+  end
+
+  defp first_status(%{calls: nil} = state) do
+    {line, state} =
+      request("mcpServerStatus/list", mcp_status_params(state), :mcp_status, state)
+
+    {[line], state}
+  end
+
+  # One question for all is answered when the last server is up, and a server of the
+  # owner's can hang. So each gets its own, and the session waits for Ontic's alone.
+  defp first_status(state) do
+    waiting =
+      for name <- state.own, into: %{} do
+        server = %{name: name, status: :pending, tools: nil, error: nil, foreign?: false}
+        {name, Map.merge(server, own_server(name, [], state))}
+      end
+
+    {line, state} = status_request("ontic", :mcp_status, %{state | servers: waiting})
+    {lines, state} = status_requests(state.expected -- ["ontic"], state)
+    {[line | lines], state}
+  end
+
+  defp status_requests(names, state),
+    do: Enum.map_reduce(names, state, &status_request(&1, :own_tools, &2))
+
+  defp status_request(name, purpose, state) do
+    params = Map.put(mcp_status_params(state), "serverName", name)
+    request("mcpServerStatus/list", params, purpose, state)
   end
 
   defp unexpected_server?(%{"runtimeStatus" => "disabled"} = entry, _expected),
@@ -645,8 +696,15 @@ defmodule Ontic.Harness.Codex do
   defp failed_request(:mcp_refresh, _, %{native?: true} = state),
     do: native_failure(state, "Codex could not verify the MCP servers.")
 
+  # The tools stay unknown, so the gate asks about each.
+  defp failed_request(:own_tools, _, state), do: {[], [], state}
+
   defp failed_request(:hooks, _, state) do
-    text = "Codex did not verify the Ontic hook and workspace sandbox."
+    text =
+      if state.calls == :mcp,
+        do:
+          "Codex did not confirm Ontic's hook, which asks you before one of your MCP servers acts, so the session ended before its first prompt. Switch your MCP servers off for it, or try again.",
+        else: "Codex did not verify the Ontic hook and workspace sandbox."
 
     {[{:notice, %{text: text, severity: :error}}, failure(:error, text)], [],
      %{state | phase: :failed, queue: []}}
@@ -834,6 +892,8 @@ defmodule Ontic.Harness.Codex do
           into: %{},
           do: {name, server(entry, state)}
 
+    # An own session is told about one server at a time.
+    known = if state.calls, do: Map.merge(state.servers, known), else: known
     state = %{state | servers: known}
     {{:mcp_status, %{servers: servers(state)}}, state}
   end
@@ -846,7 +906,27 @@ defmodule Ontic.Harness.Codex do
       error: entry["toolsError"],
       foreign?: entry["name"] not in state.expected
     }
+    |> Map.merge(own_server(entry["name"], reads(entry["tools"]), state))
   end
+
+  defp own_server(name, reads, state),
+    do: if(name in state.own, do: %{own?: true, reads: reads}, else: %{})
+
+  # The tools their server marks as reading and not as destructive, by the name Codex
+  # gives a call. Two tools can share one, and then both must read.
+  defp reads(tools) when is_map(tools) do
+    tools
+    |> Enum.group_by(fn {name, _tool} -> Ontic.OwnServers.Codex.called(name) end, &elem(&1, 1))
+    |> Enum.filter(fn {_name, all} -> Enum.all?(all, &reads?/1) end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp reads(_none), do: []
+
+  defp reads?(%{"annotations" => %{"readOnlyHint" => true} = hint}),
+    do: Map.get(hint, "destructiveHint") in [nil, false]
+
+  defp reads?(_unmarked), do: false
 
   defp runtime_status("connected", _error), do: :connected
   defp runtime_status("authenticationRequired", _error), do: :needs_auth
@@ -883,10 +963,16 @@ defmodule Ontic.Harness.Codex do
       entry["serverInfo"] != nil or map_size(entry["tools"] || %{}) > 0
   end
 
-  defp foreign_notice(server) do
+  # With the owner's own servers on, the gate holds what it does not know.
+  defp foreign_notice(server, state) do
+    what =
+      if state.calls,
+        do: "Ontic asks you before each of its tools.",
+        else: "Its tools are denied."
+
     {:notice,
      %{
-       text: "#{server} loaded though this agent does not mount it. Its tools are denied.",
+       text: "#{server} loaded though this agent does not mount it. #{what}",
        severity: :info
      }}
   end
@@ -922,7 +1008,7 @@ defmodule Ontic.Harness.Codex do
          %{native?: true, expected: expected} = state
        ) do
     if is_binary(name) and name in expected do
-      if state.phase == :ready,
+      if state.phase == :ready or state.calls != nil,
         do: mcp_server_status_updated(name, params, state),
         else: {[], [], state}
     else
@@ -1073,7 +1159,7 @@ defmodule Ontic.Harness.Codex do
            name not in state.foreign do
         foreign = state.foreign ++ [name]
 
-        {[{:foreign_servers, %{servers: foreign}}, foreign_notice(name)],
+        {[{:foreign_servers, %{servers: foreign}}, foreign_notice(name, state)],
          %{state | foreign: foreign}}
       else
         {[], state}
@@ -1081,17 +1167,37 @@ defmodule Ontic.Harness.Codex do
 
     server =
       state.servers
-      |> Map.get(name, %{name: name, tools: nil, foreign?: name not in state.expected})
+      |> Map.get_lazy(name, fn ->
+        Map.merge(
+          %{name: name, tools: nil, foreign?: name not in state.expected},
+          own_server(name, [], state)
+        )
+      end)
       |> Map.merge(%{
         status: startup_status(status, params["failureReason"]),
         error: params["error"]
       })
+      |> forget_reads(status)
 
     state = %{state | servers: Map.put(state.servers, name, server)}
-    {foreign ++ [{:mcp_status, %{servers: servers(state)}}], [], state}
+    {ask, state} = own_tools(name, status, state)
+    {foreign ++ [{:mcp_status, %{servers: servers(state)}}], ask, state}
   end
 
   defp mcp_server_status_updated(_name, _params, state), do: {[], [], state}
+
+  # What a server said about its tools counts while it is connected.
+  defp forget_reads(%{own?: true} = server, status) when status != "ready",
+    do: %{server | reads: [], tools: nil}
+
+  defp forget_reads(server, _status), do: server
+
+  # Only its tool list says which tools of an own server read.
+  defp own_tools(name, "ready", %{phase: :ready} = state) do
+    if name in state.own, do: status_requests([name], state), else: {[], state}
+  end
+
+  defp own_tools(_name, _status, state), do: {[], state}
 
   ## Subagent threads
 
@@ -1969,7 +2075,7 @@ defmodule Ontic.Harness.Codex do
       call.server == "ontic" ->
         {[], [answer_line(call, "accept")], state}
 
-      state.native? and foreign?(call.server, state) ->
+      state.native? and foreign?(call.server, state) and call.server not in state.own ->
         native_failure(state, "Codex requested an external MCP tool.")
 
       foreign?(call.server, state) or state.mode in [:gate_answered, :run_free] ->
@@ -2235,6 +2341,12 @@ defmodule Ontic.Harness.Codex do
     do: {:write, [], %{state | mode: mode}}
 
   def command(:close, _state), do: {:error, :no_close}
+
+  def command(:mcp_status, %{thread: thread, calls: calls} = state)
+      when is_binary(thread) and calls != nil do
+    {lines, state} = status_requests(state.expected, state)
+    {:write, lines, state}
+  end
 
   def command(:mcp_status, %{thread: thread} = state) when is_binary(thread) do
     {line, state} = request("mcpServerStatus/list", mcp_status_params(state), :mcp_refresh, state)

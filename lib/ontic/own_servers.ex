@@ -13,28 +13,31 @@ defmodule Ontic.OwnServers do
   Only the owner picks, here or from a linked machine. No tool of an agent reaches
   `set/3`, and it refuses any other actor.
 
-  `Ontic.OwnServers.Claude` says what a Claude session loads and what it leaves out.
+  `Ontic.OwnServers.Claude` and `Ontic.OwnServers.Codex` say what a session loads and
+  what it leaves out.
   Every call to such a server meets `Ontic.Runtime.Gate`.
   """
   import Ecto.Query
 
   alias Ontic.{Ledger, Repo, Runtime, Workers}
-  alias Ontic.OwnServers.{Claude, Pick}
+  alias Ontic.OwnServers.{Claude, Codex, Pick}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Launch
   alias Ontic.Runtime.Profiles
   alias Ontic.Sessions.Session
 
   @type thing :: :all | {:agent | :thread | :worker | :helper, String.t()}
+  @harnesses [:claude, :codex]
+
   @type state :: %{pick: boolean() | nil, default: boolean(), on?: boolean()}
 
   @doc "The programs whose own servers Ontic can load."
   @spec harness?(atom()) :: boolean()
-  def harness?(harness), do: harness == :claude
+  def harness?(harness), do: harness in @harnesses
 
   @doc "Why `harness` never loads its own servers under Ontic, or nil for one that can."
   @spec why_not(atom()) :: String.t() | nil
-  def why_not(:claude), do: nil
+  def why_not(harness) when harness in @harnesses, do: nil
 
   def why_not(harness), do: "#{Ontic.Harness.label(harness)}'s own servers stay off for now."
 
@@ -142,7 +145,8 @@ defmodule Ontic.OwnServers do
       Repo.all(
         from s in Session,
           where:
-            s.status != :ended and s.kind in [:chat, :worker, :helper] and s.harness == :claude
+            s.status != :ended and s.kind in [:chat, :worker, :helper] and
+              s.harness in ^@harnesses
       )
 
     for session <- live, row = Rows.get(session.id), chain = chain(session), thing in chain do
@@ -154,9 +158,14 @@ defmodule Ontic.OwnServers do
 
   @doc """
   What the program of `session` is started with, or nil with the switch off.
-  `launching` and `project` are what `Ontic.Runtime.Launch.build/3` gets.
+  `launching` and `project` are what `Ontic.Runtime.Launch.build/3` gets. Codex says
+  itself what it would load, once the launch is built (`Codex.prepare/1`).
   """
-  @spec plan(Session.t(), map(), map(), Ontic.Projects.Project.t() | nil) :: Claude.plan() | nil
+  @spec plan(Session.t(), map(), map(), Ontic.Projects.Project.t() | nil) ::
+          Claude.plan() | Codex.plan() | nil
+  def plan(session, %{harness: :codex}, _launching, _project),
+    do: if(on?(session), do: Codex.plan())
+
   def plan(session, version, launching, project) do
     with true <- harness?(version.harness),
          true <- on?(session),

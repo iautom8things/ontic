@@ -342,6 +342,20 @@ defmodule Ontic.Runtime.LaunchTest do
              Jason.decode!(settings)
   end
 
+  @tag spec: "ontic.runtime.own_servers.off_is_today"
+  test "Codex's launch is the same whatever its switch says, until Codex was asked" do
+    build = fn extra ->
+      {:ok, launch} = Launch.build(version(:codex), session(:chat, extra), project())
+      launch
+    end
+
+    before = build.(%{})
+    assert build.(%{own_servers: nil}) == before
+    plan = Ontic.OwnServers.Codex.plan()
+    assert build.(%{own_servers: plan}) == %{before | own_servers: plan}
+    assert Codex.argv(%{before | own_servers: %{on?: false, note: "Off."}}) == Codex.argv(before)
+  end
+
   @tag spec: "ontic.runtime.session.req.launch_cwd_and_fences"
   @tag spec: "ontic.runtime.session.scenario.cwd_without_fence"
   test "the cwd comes from the session, and no harness runs inside a write fence" do

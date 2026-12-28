@@ -10,12 +10,15 @@ What it cannot do: an agent with a shell can use a login straight from the progr
 id: ontic.runtime.own_servers
 kind: module
 status: draft
-summary: "Ontic.OwnServers keeps the owner's picks in own_server_picks: the setting, and one for each agent, thread, worker or helper. Ontic.OwnServers.Claude says what a Claude session leaves out. The gate runs a tool its server marks as reading and holds every other call. OnticWeb.OwnServersSwitch is the switch."
+summary: "Ontic.OwnServers keeps the owner's picks in own_server_picks: the setting, and one for each agent, thread, worker or helper. Ontic.OwnServers.Claude and Ontic.OwnServers.Codex say what a session leaves out. The gate runs a tool its server marks as reading and holds every other call. OnticWeb.OwnServersSwitch is the switch."
 surface:
   - lib/ontic/own_servers.ex
   - lib/ontic/own_servers/pick.ex
   - lib/ontic/own_servers/claude.ex
+  - lib/ontic/own_servers/codex.ex
   - lib/ontic/harness/claude.ex
+  - lib/ontic/harness/codex.ex
+  - lib/ontic/runtime/hook_plan.ex
   - lib/ontic/runtime/gate.ex
   - lib/ontic/runtime/gate/normalize.ex
   - lib/ontic_web/components/own_servers_switch.ex
@@ -29,7 +32,7 @@ decisions:
   statement: "A program's own servers are what loads when the owner starts it by hand on the same login. The setting is off until the owner turns it on. A thread, an agent, a worker and a helper each have a pick: on, off or none. The nearest pick wins: a thread's, then its agent's, then the setting. A worker's or a helper's comes before its template's. None takes what its starter has. An eval, an extractor and a side chat never load them."
 - id: ontic.runtime.own_servers.off_is_today
   priority: must
-  statement: "With the switch off, Claude gets the same start command, the same hook and the same answers as before there was a switch. A server the agent does not mount is reported and its tools are denied."
+  statement: "With the switch off, Claude and Codex get the same start command, the same hooks and the same answers as before there was a switch. A server the agent does not mount is reported and its tools are denied."
 - id: ontic.runtime.own_servers.owner_only
   priority: must
   statement: "Only the owner picks, on this machine or a linked one. `Ontic.OwnServers.set/3` refuses every other actor, and no tool reaches it."
@@ -54,6 +57,15 @@ decisions:
 - id: ontic.runtime.own_servers.claude_hooks
   priority: must
   statement: "A Claude hook of type mcp_tool calls a server without asking Ontic. When a settings file, a plugin, a skill or a subagent has one, or one of them cannot be read, or a project's hook before a tool could change an MCP call, the session starts with `disableAllHooks` and its thread says so. When the machine's managed settings have one, the own servers stay off. Otherwise the owner's hooks run as always."
+- id: ontic.runtime.own_servers.codex_start
+  priority: must
+  statement: "With the switch on, Ontic asks Codex which servers it would load, for the folder untrusted and trusted. A server that only the trusted list has, or has with other settings, comes from the project and is off for the session, since Codex trusts a folder by itself. The folder's own trust stays as it was, so its AGENTS.md is read. ChatGPT apps stay off. A server the agent mounts stays its mount, and when the project adds or changes one or Ontic's own, the own servers stay off. The thread says in one line what was left out. When Codex does not answer, the own servers stay off and the thread says why. The first prompt waits for Ontic's server alone, so an own server that hangs ends no session."
+- id: ontic.runtime.own_servers.codex_hook
+  priority: must
+  statement: "Codex runs a reading tool, and one its settings approve, without a request. So Ontic's hook before a tool sees every MCP call of a session with the switch on, also one from a script or a subagent, and blocks the call when it fails. No thread starts before Codex says that it trusts and runs this hook, and a project's settings cannot turn it off. A hook that calls an MCP tool itself, or that can change or answer an MCP call, is off for the session, and its thread says so. The owner's other hooks run as always. Where the machine's administrator set such a hook, the own servers stay off."
+- id: ontic.runtime.own_servers.codex_names
+  priority: must
+  statement: "Codex sends the hook no exact server name, only the tool's name with every other character as an underscore. A server whose name in that form is another's, starts or ends with an underscore or has two in a row stays out. So the server of each call is certain, and a server called `ontic__mail` never passes for Ontic's."
 - id: ontic.runtime.own_servers.words
   priority: must
   statement: "Each switch says that reading runs without a question, that what is read can carry instructions, and that Ontic asks before a tool sends or changes something but cannot see what a shell command does. It names how many own servers a live session runs. For a program that cannot have them it gives the reason instead of a switch."
@@ -75,6 +87,9 @@ decisions:
     - ontic.runtime.own_servers.claude_start
     - ontic.runtime.own_servers.project_servers
     - ontic.runtime.own_servers.claude_hooks
+    - ontic.runtime.own_servers.codex_start
+    - ontic.runtime.own_servers.codex_hook
+    - ontic.runtime.own_servers.codex_names
     - ontic.runtime.own_servers.words
     - ontic.runtime.own_servers.linked
 ```

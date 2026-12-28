@@ -109,16 +109,17 @@ defmodule Ontic.Harness.Models.Refresh do
     end
   end
 
-  @doc "The hooks Codex would run in `cwd` under its own settings. No thread starts."
-  @spec hooks(Path.t(), list(), Path.t()) :: {:ok, map()} | {:error, failure()}
-  def hooks(exe, env, cwd), do: ask(exe, env, "hooks/list", %{cwds: [cwd]})
+  @doc "The hooks Codex would run in `cwd` under its own settings and `flags`. No thread starts."
+  @spec hooks(Path.t(), list(), Path.t(), [String.t()]) :: {:ok, map()} | {:error, failure()}
+  def hooks(exe, env, cwd, flags \\ []),
+    do: ask(exe, env, "hooks/list", %{cwds: [cwd]}, flags)
 
   @doc "What Codex says about its login: the result of its `account/read`. No thread starts."
   @spec account(Path.t(), list()) :: {:ok, map()} | {:error, failure()}
   def account(exe, env), do: ask(exe, env, "account/read", %{refreshToken: false})
 
-  defp ask(exe, env, method, params),
-    do: run({:ask, method, params}, [exe | argv(:codex)], env, to_timeout(second: 8))
+  defp ask(exe, env, method, params, flags \\ []),
+    do: run({:ask, method, params}, [exe | argv(:codex)] ++ flags, env, to_timeout(second: 8))
 
   defp run(harness, argv, env, timeout \\ @timeout) do
     cwd = Path.join(Ontic.Paths.state_dir(), "models-probe")
