@@ -757,7 +757,8 @@ defmodule Ontic.Workers do
         queued_at: nil,
         started_by_agent_id: caller.agent_id,
         started_by_session_id: caller.session_id,
-        started_by_remote: Team.with_names(remote(caller.actor), caller[:team]),
+        started_by_remote:
+          caller.actor |> remote() |> Team.with_names(caller[:team]) |> says(caller),
         policy_peer: TruthRevision.peer(caller.actor),
         stopped_by_remote: nil,
         session_id: nil,
@@ -782,6 +783,10 @@ defmodule Ontic.Workers do
     end)
     |> tap(&Ontic.ThreadGroups.inherit(caller, &1.ticket_ref))
   end
+
+  # Whether the session on the linked machine runs free, as that machine says.
+  defp says(%{} = starter, %{run_free: true}), do: Map.put(starter, "run_free", true)
+  defp says(starter, _caller), do: starter
 
   # A retry goes on with the same start, so whoever sent it still hears its end.
   defp start_ids(_worker, %{again: true}), do: %{}
@@ -2855,6 +2860,29 @@ defmodule Ontic.Workers do
       end
     end
   end
+
+  @doc """
+  The permission a session of `ticket_ref`'s worker starts with, or nil for the Worker
+  template's: the owner's pick on its switch, else Run free while the session that
+  started it runs free (ontic.workers.follows_run_free). Only the pick is saved, so
+  what a worker took over ends with its reason.
+  """
+  @spec permission(String.t()) :: :run_free | :ask | nil
+  def permission(ticket_ref) do
+    case get(ticket_ref) do
+      nil -> nil
+      %Worker{permission: nil} = worker -> passed_on(worker)
+      %Worker{permission: pick} -> pick
+    end
+  end
+
+  defp passed_on(%Worker{started_by_session_id: id}) when is_binary(id) do
+    if Ontic.Helpers.permission(Repo.get!(Session, id)) == :run_free, do: :run_free
+  end
+
+  # Its mode there is not known later, so what its start said counts.
+  defp passed_on(%Worker{started_by_remote: %{"run_free" => true}}), do: :run_free
+  defp passed_on(_worker), do: nil
 
   @doc """
   The owner's pick on `ticket_ref`'s Run free switch. The worker keeps it for

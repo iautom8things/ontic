@@ -17,8 +17,8 @@ defmodule Ontic.Workers.Worker do
   start screens the title through `Ontic.Secrets`, so it is agent-writable.
 
   Its `permission` is the owner's pick on its Run free switch
-  (`Ontic.Workers.set_permission/3`), which each of its sessions starts
-  with; nil takes the Worker template's.
+  (`Ontic.Workers.set_permission/3`), and nothing else is saved there.
+  `Ontic.Workers.permission/1` says what its sessions start with.
 
   `started_by_remote` and `stopped_by_remote` say which agent on another
   of the owner's machines started or stopped it through its peer key

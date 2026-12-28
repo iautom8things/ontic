@@ -106,6 +106,12 @@ decisions:
 - id: ontic.workers.start_runs_worker
   priority: must
   statement: "`workers.start(ticket_ref, harness?, model?, profile?)`, called over /mcp by a session whose agent version grants it, starts exactly one worker session through `Runtime.start_session/2` and no other process launcher. The session runs the Worker template's current agent version, and its row records kind worker, the ticket ref, the project whose board holds the ticket, the worktree as its cwd and the calling session as `parent_session_id`, or no parent when an agent on another machine started it (ontic.workers.remote_callers). A harness, model or profile left out of the call comes from the Worker template's version, but for the profile of a work ticket (ontic.workers.work_profile_default), and one given in the call applies to this session only and writes no agent version. No tmux, herdr or relay command runs. The answer names the ticket, harness, model, profile, worktree path and session id."
+- id: ontic.workers.follows_run_free
+  priority: must
+  statement: "Each session of a worker starts with `Ontic.Workers.permission/1`: the owner's pick on the worker's switch, else Run free while the session on this machine that started the worker runs free (`Ontic.Helpers.permission/1`), else the Worker template's permission. A member of a swarm is such a worker. Only the owner's pick is saved. So a restart, a resume and a later session keep Run free as long as the starter has it, and a later start of the same ticket by a session in Ask me, or by the owner, starts without it. The holds on irreversible acts stay."
+- id: ontic.workers.linked_run_free
+  priority: must
+  statement: "`workers.start` on a linked machine says with `run_free` that the calling session runs free. That machine keeps it with who started the worker, so the worker starts as ontic.workers.follows_run_free says, until somebody else starts the same ticket. A later change of the calling session does not reach it. A start that does not say so, such as one from a session in Ask me, leaves the Worker template's permission of the machine it runs on."
 - id: ontic.workers.crash_words
   priority: must
   statement: "When the program of a worker ends by itself or answers no more, its starter reads that the worker crashed and the last line it wrote to stderr, cut to 200 characters, when there is one (`Ontic.Workers.last_error/1`). For a worker on a linked machine the snapshot carries `crashed` and `last_error` beside the state `ended`, and the line is left out when that machine may not write here."
@@ -747,6 +753,8 @@ decisions:
     - ontic.workers.mail
     - ontic.workers.stop_holds
     - ontic.workers.work_profile_default
+    - ontic.workers.follows_run_free
+    - ontic.workers.linked_run_free
     - ontic.workers.configured_boards_only
     - ontic.workers.one_worker_per_ticket
     - ontic.workers.worktree_made_by_wt_or_git

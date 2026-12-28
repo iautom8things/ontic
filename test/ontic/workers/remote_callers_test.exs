@@ -219,6 +219,20 @@ defmodule Ontic.Workers.RemoteCallersTest do
   defp runs(ref),
     do: Repo.aggregate(from(s in Session, where: s.ticket_ref == ^ref), :count)
 
+  @tag spec: "ontic.workers.linked_run_free"
+  test "a worker takes over Run free from a linked start only when that start says so", %{t: t} do
+    repo!(t, "api", :work)
+    template!(%{permission: :ask})
+
+    for {said, saved} <- [{%{"run_free" => true}, :run_free}, {%{}, nil}] do
+      brief = %{"prompt" => "Review it.", "repo" => "octocat/api"}
+      %{"ticket" => ref} = brief |> Map.merge(said) |> start()
+      assert Ontic.Workers.permission(ref) == saved
+      # It never reads as a pick of the owner.
+      assert worker!(ref).permission == nil
+    end
+  end
+
   @tag spec: "ontic.workers.admission"
   test "a start that names no machine gets a word, and a machine without personal hears why" do
     entry = %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => ["work"]}
