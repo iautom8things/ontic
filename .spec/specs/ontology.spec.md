@@ -219,7 +219,7 @@ decisions:
     Neither a proposal nor these source kinds authorize agent replacement.
 - id: ontic.ontology.req.starter_confirmation
   priority: must
-  statement: "Only the explicit repo and board action confirms the repo belongs to the project. Keeping or editing a suggestion confirms its decision with the repository, selected commit, file, line and original excerpt. Skipping and replaying a previous suggestion’s action write no decision."
+  statement: "Only the explicit repo and board action confirms the repo belongs to the project, and makes the project's PM where one can run. Keeping or editing a suggestion confirms its decision with the repository, selected commit, file, line and original excerpt. Skipping and replaying a previous suggestion’s action write no decision."
 - id: ontic.ontology.req.core_kinds_seeded
   priority: must
   statement: >-

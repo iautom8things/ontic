@@ -273,6 +273,37 @@ defmodule Ontic.Projects.LeadTest do
     refute Map.has_key?(seen, :linked)
   end
 
+  @tag spec: "ontic.agents.project_lead"
+  test "a linked machine's own PM keeps one from being made here, also while it is offline" do
+    project = project!(:work)
+
+    peer!("annex", [
+      %{
+        "slug" => "t-1",
+        "name" => "Planning",
+        "key" => "thread:t-1",
+        "open" => true,
+        "no_repo" => true,
+        "project_slug" => project.slug,
+        "domain" => "work",
+        "lead" => true
+      }
+    ])
+
+    Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
+    agents = Repo.aggregate(Agent, :count)
+
+    # Nobody picked a machine, so only what annex last said tells.
+    assert {:error, {:led_elsewhere, "annex"}} = refused = Lead.ensure(:owner, project)
+    assert Lead.outcome(refused) == "Its PM runs on annex."
+    assert Repo.aggregate(Agent, :count) == agents
+    assert Repo.get!(Project, project.id).lead_agent_id == nil
+
+    # The owner picks this machine, and it makes its own.
+    {:ok, project} = Projects.LeadPin.take(project)
+    assert {:ok, %Agent{}} = Lead.ensure(:owner, project)
+  end
+
   defp peer!(name, rows, domains \\ [:work, :personal]) do
     Ontic.Fleet.Store.put(%{
       name: name,

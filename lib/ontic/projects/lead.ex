@@ -263,8 +263,11 @@ defmodule Ontic.Projects.Lead do
   `{:error, {:no_allowed_profile, domain}}` when this host has no login
   to run it, with nothing written.
 
-  While a linked machine leads the project, one without a lead here gets none: the answer is
-  `{:error, {:led_elsewhere, machine}}`. Only the tap that takes the lead (`take: true`) makes it.
+  While a linked machine leads the project, or last said that it has a lead for it, one without
+  a lead here gets none: the answer is `{:error, {:led_elsewhere, machine}}`, also while that
+  machine is offline. Only the tap that takes the lead (`take: true`) makes it.
+
+  `permission: :ask` keeps a new lead from running free, for one that an agent caused.
   """
   @spec ensure(Ledger.actor(), Project.t() | String.t(), keyword()) ::
           {:ok, Agent.t()} | {:error, term()}
@@ -273,8 +276,8 @@ defmodule Ontic.Projects.Lead do
 
     result =
       with nil <- lead(project),
-           nil <- if(!opts[:take], do: LeadPin.elsewhere(project)) do
-        create(actor, project)
+           nil <- if(!opts[:take], do: elsewhere(project)) do
+        create(actor, project, opts[:permission])
       else
         %Agent{} = agent -> {:ok, agent}
         %{machine: machine} -> {:error, {:led_elsewhere, machine}}
@@ -284,7 +287,37 @@ defmodule Ontic.Projects.Lead do
     result
   end
 
-  defp create(actor, project) do
+  @doc "How `ensure/3` went, in one sentence."
+  @spec outcome({:ok, Agent.t()} | {:error, term()}) :: String.t()
+  def outcome(result) do
+    case result do
+      {:ok, agent} ->
+        "#{agent.name} is its PM."
+
+      {:error, {:led_elsewhere, machine}} ->
+        "Its PM runs on #{machine}."
+
+      {:error, {:no_allowed_profile, _domain}} ->
+        "It has no PM yet, because #{Instances.name()} has no login an agent can use."
+
+      {:error, _reason} ->
+        "It has no PM yet, because making it failed."
+    end
+  end
+
+  @doc """
+  The machine that keeps `ensure/3` from making a lead here, or nil: the one the owner picked,
+  else one that has a lead of its own. Once the owner picked this machine, what another one
+  still has counts no more.
+  """
+  @spec elsewhere(Project.t()) :: %{machine: String.t()} | nil
+  def elsewhere(project) do
+    LeadPin.elsewhere(project) ||
+      if !match?(%{here?: true}, LeadPin.parse(project.lead_pin)),
+        do: Enum.find(linked(project), & &1.to)
+  end
+
+  defp create(actor, project, permission) do
     with {:ok, runtime} <- Domains.default_runtime(project) do
       actor
       |> Ledger.transact("Made a PM for #{project.name}", fn change ->
@@ -293,7 +326,7 @@ defmodule Ontic.Projects.Lead do
 
         case lead(project) do
           %Agent{} = agent -> {:error, {:exists, agent}}
-          nil -> insert(change, actor, project, runtime)
+          nil -> insert(change, actor, project, runtime, permission)
         end
       end)
       |> case do
@@ -304,7 +337,7 @@ defmodule Ontic.Projects.Lead do
     end
   end
 
-  defp insert(change, actor, project, runtime) do
+  defp insert(change, actor, project, runtime, wanted) do
     starter? = Instances.starter?()
 
     {template_instructions, template_tools, template_off, template_builtin_tools, permission} =
@@ -323,7 +356,7 @@ defmodule Ontic.Projects.Lead do
           skills: if(starter?, do: [], else: default_skills(project)),
           mcpd_mounts: if(starter?, do: [], else: default_mounts(project, runtime)),
           builtin_tools: template_builtin_tools,
-          permission: permission || if(starter?, do: :ask, else: :run_free)
+          permission: wanted || permission || if(starter?, do: :ask, else: :run_free)
         })
 
       with {:ok, %{agent: agent}} <- Agents.insert_in_tx(change, actor, attrs),

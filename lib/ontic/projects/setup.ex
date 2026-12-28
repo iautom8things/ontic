@@ -227,6 +227,10 @@ defmodule Ontic.Projects.Setup do
         if new?, do: permit(agent, wanted.permission, actor)
         nil
 
+      # A linked machine has one, so it needs none here.
+      {:error, {:led_elsewhere, _machine}} ->
+        nil
+
       {:error, {:no_allowed_profile, domain}} ->
         "It has no PM yet, because #{Instances.name()} has no login for #{domain} projects."
 

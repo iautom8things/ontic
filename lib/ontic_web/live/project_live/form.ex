@@ -3,14 +3,14 @@ defmodule OnticWeb.ProjectLive.Form do
   The project form behind /projects/new and /projects/:slug/edit
   (ontic.web.project.req.project_form, ontic.web.project.req.form_domain_refusal).
   One schemaless changeset over Name, Short name, Description, Kind,
-  Domain, Lead agent, Inside, Working folder and Takes over from. A
+  Domain, PM, Inside, Working folder and Takes over from. A
   description saved here is the owner's, so Ontic's own model never rewrites
   it (ontic.house.req.sources). Its submit is ready once there is something to save, and
   never with the Work domain on a working folder that holds a personal repo.
   The lead may run on any profile.
 
-  On create, the Lead agent select also offers "Create a new project
-  manager" (ontic.web.project.req.inline_pm). The changeset strips that
+  On create, the PM select starts on "Make a new PM" (ontic.web.project.req.inline_pm)
+  and has no empty pick. The changeset strips that
   pick from the lead into its `new_pm` flag, so no lookup or write ever
   sees it as an agent id, and the save makes the PM through
   `Ontic.Projects.Lead.ensure/3` once the project exists.
@@ -44,7 +44,7 @@ defmodule OnticWeb.ProjectLive.Form do
       description: "",
       lead_agent_id: "",
       parent_id: "",
-      new_pm: false
+      new_pm: true
     }
 
   def values(%Project{} = p) do
@@ -98,14 +98,14 @@ defmodule OnticWeb.ProjectLive.Form do
     |> validate_length(:description, max: Project.description_max())
   end
 
-  # The new manager pick never stands as a lead id. On create it sets the
-  # flag and leaves no lead; on edit, which does not offer it, it changes
+  # The new manager pick never stands as a lead id. On create it, or no pick,
+  # sets the flag and leaves no lead; on edit, which does not offer it, it changes
   # nothing. The flag never comes from the params as sent.
   defp new_pm(params, project) do
     params = Map.delete(params, "new_pm")
 
     case {params, project} do
-      {%{"lead_agent_id" => @new_pm}, nil} ->
+      {%{"lead_agent_id" => pick}, nil} when pick in [@new_pm, ""] ->
         Map.merge(params, %{"lead_agent_id" => "", "new_pm" => "true"})
 
       {%{"lead_agent_id" => @new_pm}, _project} ->

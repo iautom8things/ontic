@@ -631,7 +631,7 @@ defmodule OnticWeb.ProjectComponents do
             Chat with {@there.name} on {@there.machine}
           </.button>
           <.form
-            :if={!@lead and !@there and @project.repo_key}
+            :if={!@lead and !@there and is_nil(@project.archived_at)}
             for={%{}}
             id="start-pm-form"
             phx-submit="start-pm"

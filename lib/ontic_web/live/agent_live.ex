@@ -65,7 +65,7 @@ defmodule OnticWeb.AgentLive do
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Harness.Models
   alias Ontic.Ledger.Change
-  alias Ontic.Projects.{Instance, Project}
+  alias Ontic.Projects.{Instance, Lead, Project}
   alias Ontic.Schedules.{Cadence, Schedule}
   alias Ontic.Watches.Watch
   alias OnticWeb.{AgentComponents, DomainFocus}
@@ -674,7 +674,7 @@ defmodule OnticWeb.AgentLive do
                  nil
              end) do
           [_ | _] = unknown ->
-            Ontic.Projects.Lead.unknown_placeholder_reason(unknown)
+            Lead.unknown_placeholder_reason(unknown)
 
           _none ->
             fields = errors |> Keyword.keys() |> Enum.uniq() |> Enum.map(&field_words/1)
@@ -1262,11 +1262,11 @@ defmodule OnticWeb.AgentLive do
 
   defp made(socket, project, attrs, draft) do
     with {:ok, %{agent: agent}} <- Agents.create(@actor, Map.put(attrs, :project_id, project.id)),
-         {:ok, lead?} <- make_lead(project, agent, draft) do
+         {:ok, lead} <- make_lead(project, agent, draft) do
       receipt =
-        if lead?,
+        if lead == true,
           do: "Created #{project.name} with #{agent.name} as its PM.",
-          else: "Created #{project.name} and #{agent.name}."
+          else: "Created #{project.name} and #{agent.name}. For #{project.name}: #{lead}"
 
       socket |> put_flash(:info, receipt) |> push_navigate(to: ~p"/agents/#{agent.slug}")
     else
@@ -1298,7 +1298,9 @@ defmodule OnticWeb.AgentLive do
     end
   end
 
-  defp make_lead(_project, _agent, _draft), do: {:ok, false}
+  # Every project has a PM, so one that this agent is not gets its own.
+  defp make_lead(project, _agent, _draft),
+    do: {:ok, Lead.outcome(Lead.ensure(@actor, project))}
 
   defp late(socket, project, message),
     do: socket |> put_flash(:error, message) |> push_navigate(to: ~p"/projects/#{project.slug}")
@@ -2096,7 +2098,7 @@ defmodule OnticWeb.AgentLive do
                     </.button>
                   </div>
                 </form>
-                <:note :if={@agent.slug == Ontic.Projects.Lead.template_slug()}>
+                <:note :if={@agent.slug == Lead.template_slug()}>
                   Placeholders filled when a new PM is made: {"{{project}}"}, {"{{owner}}"} and {"{{review_label}}"}.
                 </:note>
               </.card>

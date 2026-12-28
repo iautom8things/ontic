@@ -11,7 +11,7 @@ defmodule OnticWeb.ProjectLive.Leading do
 
   alias Ontic.Fleet.{Line, Remote, Store}
   alias Ontic.{Instances, Stamp}
-  alias Ontic.Projects.LeadPin
+  alias Ontic.Projects.{Lead, LeadPin}
 
   @typedoc """
   What the page draws: sentences, whether Take lead here shows, the machines that can be made
@@ -43,11 +43,14 @@ defmodule OnticWeb.ProjectLive.Leading do
   @doc """
   The machine that leads `project` instead of this one (`LeadPin.elsewhere/1`), or nil. While two
   were made the lead apart, a lead `agent` here stays the one to open until the owner picks.
+  With no lead here, one that a machine has counts without a pick (`Lead.elsewhere/1`).
   """
   @spec elsewhere(map(), map() | nil) :: map() | nil
-  def elsewhere(project, agent) do
+  def elsewhere(project, nil), do: Lead.elsewhere(project)
+
+  def elsewhere(project, _agent) do
     there = LeadPin.elsewhere(project)
-    if agent && there && LeadPin.parse(project.lead_pin).tied, do: nil, else: there
+    if there && LeadPin.parse(project.lead_pin).tied, do: nil, else: there
   end
 
   @doc """
@@ -73,7 +76,7 @@ defmodule OnticWeb.ProjectLive.Leading do
 
     if others != [] or elsewhere?(pin) do
       %{
-        says: says(pin, knows, gone),
+        says: if(pin || project.lead_agent_id, do: says(pin, knows, gone), else: []),
         here?: if(pin, do: elsewhere?(pin), else: knows != []),
         can: if(pin && !pin.tied, do: knows -- [pin.machine], else: knows),
         older: older,
@@ -110,6 +113,27 @@ defmodule OnticWeb.ProjectLive.Leading do
     end
   end
 
+  @doc "The machine the PM of `project` runs on, by what the owner picked and the machines said."
+  @spec runs_on(map()) :: String.t()
+  def runs_on(project) do
+    case elsewhere(project, Lead.lead(project)) do
+      %{machine: machine} -> machine
+      nil -> Instances.name()
+    end
+  end
+
+  @doc "The machines Edit project offers for the PM, today's first, or none when there is one only."
+  @spec machines(map(), map()) :: [String.t()]
+  def machines(project, %{lead_pins: pins, lead_away: away}) do
+    others =
+      for %{machine: m, pin: pin} when pin != :older <- pins, not is_map_key(away, m), do: m
+
+    case Enum.uniq([runs_on(project), Instances.name() | others]) do
+      [_only] -> []
+      machines -> machines
+    end
+  end
+
   defp named(machine), do: if(machine == Instances.name(), do: "This machine", else: machine)
 
   @doc "One click on Take lead here. The linked machines are told at once, and else by their next snapshot."
@@ -143,13 +167,14 @@ defmodule OnticWeb.ProjectLive.Leading do
     socket |> assign(lead_busy: false) |> put_flash(:error, failed(reason, machine))
   end
 
-  defp failed({:refused, why}, _machine), do: why
-  defp failed(:updating, machine), do: "Update Ontic on #{machine} to run the PM there."
+  @doc "Why `machine` did not take the PM."
+  def failed({:refused, why}, _machine), do: why
+  def failed(:updating, machine), do: "Update Ontic on #{machine} to run the PM there."
 
-  defp failed(:timeout, machine),
+  def failed(:timeout, machine),
     do: "#{machine} did not answer in time. It may have worked. A second click is safe."
 
-  defp failed(_offline, machine), do: "#{machine} is offline. Check its connection."
+  def failed(_offline, machine), do: "#{machine} is offline. Check its connection."
 
   # A machine that misses this hears of it after its next snapshot (`LeadPin.sync/2`).
   defp tell(%{assigns: %{project: project, lead_pins: pins, lead_away: away}} = socket, except) do
