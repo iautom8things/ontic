@@ -354,7 +354,7 @@ defmodule Ontic.Swarms.Wakes do
   # A question or an approval counts also when its turn is over, or a helper asked.
   defp worker(ref, session) do
     cond do
-      Presence.waiting({:worker, ref}) > 0 -> :waiting
+      Presence.open?({:worker, ref}) -> :waiting
       Mail.starting?(ref) -> :starting
       true -> working(session)
     end

@@ -79,12 +79,13 @@ defmodule Ontic.Attention do
   @actor :owner
   @notes ~w(quota undelivered swarm restart_storm low_disk)
 
-  defstruct rows: [], agents: [], sources: %{}, count: 0, at: nil
+  defstruct rows: [], snoozed: [], agents: [], sources: %{}, count: 0, at: nil
 
   @type source :: Store.source()
 
   @type t :: %__MODULE__{
           rows: [Row.t()],
+          snoozed: [Row.t()],
           agents: [map()],
           sources: %{mcpd: source(), bw: source(), slack: source()},
           count: non_neg_integer(),
@@ -180,7 +181,11 @@ defmodule Ontic.Attention do
     sources =
       Map.merge(failed, %{mcpd: mcpd_source(), bw: Store.get(:bw), slack: Store.get(:slack)})
 
-    hold_built = hold_rows(holds, cards, who)
+    {away, asking} =
+      holds |> hold_rows(cards, who) |> Enum.split_with(&Hold.snoozed?(&1.data.hold, now))
+
+    fleet? = Keyword.get(opts, :fleet, true)
+    hold_built = asking
     decision_asks = Enum.filter(hold_built, &(&1.kind == :decision_ask))
     routine_proposals = Enum.filter(hold_built, &(&1.kind == :routine_proposal))
     pm_proposals = pm_proposal_rows(open_proposals, projects_by_id, who)
@@ -209,7 +214,7 @@ defmodule Ontic.Attention do
         slack_rows(sources.slack.items, acks),
         quota_rows(quota_sessions, who, names, handled),
         stuck_sessions,
-        if(Keyword.get(opts, :fleet, true),
+        if(fleet?,
           do: fleet_rows(update, sources, acks),
           else: Updates.rows(update)
         )
@@ -218,6 +223,7 @@ defmodule Ontic.Attention do
 
     base = %__MODULE__{
       rows: rows,
+      snoozed: sort(away ++ if(fleet?, do: Remote.snoozed(FleetStore.list()), else: [])),
       agents:
         if(Keyword.get(opts, :agents, true),
           do: agents |> Presence.threads() |> presence_rows(opts),

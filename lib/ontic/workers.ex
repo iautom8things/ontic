@@ -3556,6 +3556,8 @@ defmodule Ontic.Workers do
   end
 
   defp index_rows(project_id) do
+    now = DateTime.utc_now()
+
     query =
       from w in Worker,
         left_join: p in Project,
@@ -3601,7 +3603,15 @@ defmodule Ontic.Workers do
                   WHEN ? <> 'ended' AND EXISTS (
                     SELECT 1 FROM holds h
                     WHERE h.session_id = ? AND h.status = 'pending' AND h.kind IN ('ask', 'tool')
+                      AND (h.snoozed_until IS NULL OR h.snoozed_until <= ?)
                   ) THEN 'waiting'
+                  WHEN ? = 'waiting' AND EXISTS (
+                    SELECT 1 FROM holds h WHERE h.session_id = ? AND h.status = 'pending'
+                  ) AND NOT EXISTS (
+                    SELECT 1 FROM holds h
+                    WHERE h.session_id = ? AND h.status = 'pending'
+                      AND (h.snoozed_until IS NULL OR h.snoozed_until <= ?)
+                  ) THEN 'running'
                   WHEN ? <> 'ended' THEN ?
                   WHEN ? = 'merged' AND NOT COALESCE(?, FALSE) THEN 'merged'
                   WHEN ? IS NOT NULL THEN 'stopped'
@@ -3618,6 +3628,11 @@ defmodule Ontic.Workers do
                 s.id,
                 s.status,
                 s.id,
+                type(^now, :utc_datetime_usec),
+                s.status,
+                s.id,
+                s.id,
+                type(^now, :utc_datetime_usec),
                 s.status,
                 s.status,
                 w.stage,
@@ -4215,7 +4230,8 @@ defmodule Ontic.Workers do
   defp open_holds(session_ids) do
     Repo.all(
       from h in Hold,
-        where: h.session_id in ^session_ids and h.status == :pending and h.kind in [:ask, :tool],
+        where: ^Hold.asking(),
+        where: h.session_id in ^session_ids and h.kind in [:ask, :tool],
         order_by: [asc: h.inserted_at]
     )
     |> Enum.group_by(& &1.session_id)
@@ -4304,6 +4320,7 @@ defmodule Ontic.Workers do
     cond do
       session == nil -> :ended
       session.status != :ended and holds != [] -> :waiting
+      session.status == :waiting and Presence.all_snoozed?(session.id) -> :running
       session.status == :waiting -> :waiting
       session.status == :starting -> :starting
       session.status == :running -> :running

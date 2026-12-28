@@ -78,7 +78,8 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Workers.Commitment
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.HomeOpsComponents
-  alias OnticWeb.{DomainFocus, ObjectComponents, ThreadComponents, ThreadLive, UpdateComponents}
+  alias OnticWeb.{DomainFocus, ObjectComponents, SnoozeMenu, ThreadComponents, ThreadLive}
+  alias OnticWeb.{QuickAct, UpdateComponents}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
@@ -1388,6 +1389,7 @@ defmodule OnticWeb.ThreadLive.Home do
             params,
             "Waiting item actions",
             [open | actions] ++
+              row_snooze(row) ++
               [
                 %{
                   label: "Copy title",
@@ -1446,6 +1448,8 @@ defmodule OnticWeb.ThreadLive.Home do
     do: {:cont, note_tap(socket, params)}
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  defp row_snooze(row), do: row |> SnoozeMenu.token() |> List.wrap() |> SnoozeMenu.items()
 
   defp waiting_actions(%Row{action: :answer} = row) do
     case ObjectComponents.question_link(row) do
@@ -2776,6 +2780,7 @@ defmodule OnticWeb.ThreadLive.Home do
             check_labels={@check_labels}
             remaining={length(@rows) - @waiting_limit}
           />
+          <.snoozed :if={@attention.snoozed != []} rows={@attention.snoozed} />
           <.row_context id="waiting-ctx" ctx={@ctx} close="home_ctx_close" />
           <div :if={@lead.backlog} id="home-backlog-row" class="flex flex-wrap items-center gap-3">
             <p id="home-backlog" class="text-body text-ink">
@@ -3152,6 +3157,58 @@ defmodule OnticWeb.ThreadLive.Home do
       </.row_menus>
       <.page_more list="waiting" noun="item" remaining={@remaining} />
     </section>
+    """
+  end
+
+  # What the owner put away, on one quiet line that opens it.
+  attr :rows, :list, required: true
+
+  defp snoozed(assigns) do
+    ~H"""
+    <details
+      id="waiting-snoozed"
+      phx-mounted={JS.ignore_attributes(["open"])}
+      class="group/snoozed max-w-(--o-layout-object) text-meta"
+    >
+      <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 px-4 font-semibold text-graphite hover:text-ink max-desk:px-0 desk:min-h-(--o-control-sm)">
+        <.icon name="hero-bell-snooze-micro" class="size-4 shrink-0 text-icon" />
+        {length(@rows)} snoozed
+        <.icon
+          name="hero-chevron-right-micro"
+          class="size-3.5 transition-transform group-open/snoozed:rotate-90"
+        />
+      </summary>
+      <ul class="grid grid-cols-1 px-2 max-desk:px-0">
+        <li
+          :for={row <- @rows}
+          id={"snoozed-" <> row.id}
+          class="flex min-h-(--o-row) min-w-0 items-center gap-2.5 px-2 py-1 max-desk:px-0"
+        >
+          <.row_who who={row.who} />
+          <span class="flex min-w-0 flex-1 flex-col desk:flex-row desk:items-center desk:gap-2">
+            <button
+              id={"snoozed-" <> row.id <> "-open"}
+              type="button"
+              aria-haspopup="dialog"
+              phx-click={QuickAct.open_snoozed(row.id, "snoozed-" <> row.id <> "-open")}
+              class="max-w-full min-w-0 cursor-pointer truncate text-left text-body-sm text-ink hover:underline max-desk:min-h-(--o-hit)"
+            >
+              {index_title(row)}
+            </button>
+            <span class="shrink-0 text-caption text-graphite">
+              until {Stamp.stamp(SnoozeMenu.until(row), DateTime.utc_now())}
+            </span>
+          </span>
+          <.instance_tag :if={row.source == :peer} name={row.data.instance} class="shrink-0" />
+          <SnoozeMenu.bring_back
+            :if={named = SnoozeMenu.token(row)}
+            id={"snoozed-" <> row.id <> "-back"}
+            names={named}
+            name={index_title(row)}
+          />
+        </li>
+      </ul>
+    </details>
     """
   end
 

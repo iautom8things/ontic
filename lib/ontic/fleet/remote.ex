@@ -367,11 +367,17 @@ defmodule Ontic.Fleet.Remote do
   as `:other`, with no decision, so what waits is never hidden.
   """
   @spec rows([map()]) :: [Row.t()]
-  def rows(peers \\ Store.list()) do
+  def rows(peers \\ Store.list()), do: listed(peers, "waiting")
+
+  @doc "The peers' questions, holds and drafts that the owner snoozed, as `rows/1` gives those that wait."
+  @spec snoozed([map()]) :: [Row.t()]
+  def snoozed(peers \\ Store.list()), do: listed(peers, "snoozed")
+
+  defp listed(peers, list) do
     for {peer, snapshot} <- with_snapshot(peers),
         marks = agent_marks(snapshot),
         threads = threads(snapshot),
-        item <- List.wrap(snapshot["waiting"]),
+        item <- List.wrap(snapshot[list]),
         row = row(peer, item, marks, threads),
         do: row
   end
@@ -381,7 +387,7 @@ defmodule Ontic.Fleet.Remote do
     with kind when kind != nil <- row_kind(item),
          group when group != nil <- atom(group, @groups) || if(kind == :other, do: :decide) do
       action = atom(item["action"], [:approve, :thumbs_up])
-      detail = detail(kind, item["detail"])
+      detail = kind |> detail(item["detail"]) |> put_snooze(time(item["snoozed_until"]))
 
       blind? =
         (kind in @detailed and detail == %{}) or
@@ -410,6 +416,7 @@ defmodule Ontic.Fleet.Remote do
             domain: domain(peer, item),
             mcpd?: mcpd_cards?(peer),
             home_actions?: home_actions?(peer),
+            snoozes?: match?(%{"capabilities" => %{"snooze" => true}}, peer.snapshot),
             meta: meta(kind, item["detail"]),
             high?: kind == :card and action == nil,
             blind?: blind?,
@@ -420,6 +427,9 @@ defmodule Ontic.Fleet.Remote do
   end
 
   defp row(_peer, _item, _marks, _threads), do: nil
+
+  defp put_snooze(%{hold: %Hold{}} = detail, until), do: put_in(detail.hold.snoozed_until, until)
+  defp put_snooze(detail, _until), do: detail
 
   defp row_kind(%{"kind" => kind} = item),
     do: atom(kind, @kinds) || if(match?(%{"detail" => %{"hold" => %{}}}, item), do: :other)
@@ -1883,7 +1893,7 @@ defmodule Ontic.Fleet.Remote do
   `:note`, `:confirm` (the short name a high-risk card asks for),
   `:digest` (of the detail the owner saw, which the peer checks),
   `:domain` (a board proposal's), `:answers` (a question's), `:choice` (a
-  decision ask's) and `:run_now` (a proposed command's).
+  decision ask's), `:run_now` (a proposed command's) and `:until` (a snooze's).
 
   Answers `{:ok, outcome}` (`"decided"`, or `"already"` when the peer had
   settled it), or `{:error, reason}`: `:offline`, `:timeout`, `:updating`
@@ -1906,7 +1916,8 @@ defmodule Ontic.Fleet.Remote do
         "domain" => opts[:domain] && to_string(opts[:domain]),
         "answers" => opts[:answers],
         "choice" => opts[:choice],
-        "run_now" => opts[:run_now]
+        "run_now" => opts[:run_now],
+        "until" => opts[:until]
       }
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 

@@ -141,11 +141,12 @@ defmodule OnticWeb.Peer.ReadController do
       ) do
     attention = Attention.state(now: now, fleet: false, open_threads: true)
     rows = for row <- attention.rows, local?(row), do: row
+    away = attention.snoozed
     views = Workers.list(nil, now)
 
     lookup =
       DomainFocus.lookup(
-        sessions: DomainFocus.row_sessions(rows),
+        sessions: DomainFocus.row_sessions(rows ++ away),
         boards: Enum.any?(rows, &(&1.kind == :bw))
       )
 
@@ -165,8 +166,20 @@ defmodule OnticWeb.Peer.ReadController do
       DomainFocus.matches?(domain, focus) and one in [nil, domain]
     end
 
-    {rows, others} =
-      if one, do: Enum.split_with(rows, &(Scope.row_domain(&1, lookup) == one)), else: {rows, []}
+    listed = fn rows ->
+      {rows, others} =
+        if one,
+          do: Enum.split_with(rows, &(Scope.row_domain(&1, lookup) == one)),
+          else: {rows, []}
+
+      own =
+        rows
+        |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
+        |> Enum.filter(keep)
+        |> Enum.map(&ScribeNote.withhold(&1, key_focus))
+
+      own ++ for(row <- Scope.opened_rows(others, opened), do: opened_row(row, other(one)))
+    end
 
     pr_filter = effective_domain_filter(focus, key_focus)
     pr_keep = fn json -> matches_domain_filter?(domain_atom(json["domain"]), pr_filter) end
@@ -214,12 +227,8 @@ defmodule OnticWeb.Peer.ReadController do
       "build" => build_json(),
       "host_load" => HostLoad.to_json(HostLoad.current()),
       "capacity" => Capacity.to_json(Capacity.current()),
-      "waiting" =>
-        (rows
-         |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
-         |> Enum.filter(keep)
-         |> Enum.map(&ScribeNote.withhold(&1, key_focus))) ++
-          for(row <- Scope.opened_rows(others, opened), do: opened_row(row, other(one))),
+      "waiting" => listed.(rows),
+      "snoozed" => listed.(away),
       "agents" => Enum.filter(agents, &(&1["shared"] == true or keep.(&1))),
       # A machine Ontic cannot place learns of none, whatever it asks for.
       "put_away" =>
@@ -248,6 +257,7 @@ defmodule OnticWeb.Peer.ReadController do
         "backfill_harnesses" => Enum.map(Ontic.Archive.harnesses(), &Atom.to_string/1),
         "backfill_tail" => true,
         "home_actions" => true,
+        "snooze" => true,
         "row_acts" => true,
         "thread_pictures" => true,
         "thread_tree" => true,
@@ -540,11 +550,15 @@ defmodule OnticWeb.Peer.ReadController do
       "who" => row.who[:name],
       "session_id" => row_session(row),
       "thread" => row_thread(row),
+      "snoozed_until" => snoozed_until(row),
       "mark" => pick_json(row.who[:pick]),
       "detail" => detail,
       "digest" => detail && Remote.digest(detail)
     }
   end
+
+  defp snoozed_until(%{data: %{hold: %{snoozed_until: until}}}), do: until
+  defp snoozed_until(_row), do: nil
 
   # The session a hold or an item came from, so the other machine stands
   # it in that session's thread whatever the thread is named.

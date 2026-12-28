@@ -770,6 +770,37 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert Holds.get(hold.ref).status == :pending
     end
 
+    @tag spec: "ontic.web.shell.req.snooze_waiting"
+    test "a question is snoozed and brought back from there, one of a closed project not", c do
+      until = DateTime.utc_now() |> DateTime.add(1800) |> DateTime.to_iso8601()
+      thread = thread!(c.opened, c.pm, "A plan")
+      id = "decision-" <> decision!(waiting!(c.pm, thread, c.opened)).ref
+
+      act = fn id, kind, decision, status ->
+        path = "/peer/v1/operator/approvals/#{kind}/#{id}"
+        json_response(call(:post, path, %{"decision" => decision, "until" => until}), status)
+      end
+
+      assert %{"outcome" => "decided"} = act.(id, "decision_ask", "snooze", 200)
+      assert asks() == []
+      assert presence(thread.id) == "working"
+      assert [%{"id" => ^id, "snoozed_until" => away}] = shared(snapshot(), "snoozed")
+      assert away != nil
+
+      assert %{"outcome" => "decided"} = act.(id, "decision_ask", "unsnooze", 200)
+      assert [%{"id" => ^id}] = asks()
+      assert snapshot()["snoozed"] == []
+
+      closed = thread!(c.closed, c.clerk, "Another plan")
+      hold = tool!(waiting!(c.clerk, closed, c.closed))
+      hidden = "hold-" <> hold.ref
+      assert act.(hidden, "tool_hold", "snooze", 410)["error"] == "gone"
+      {:ok, 1} = Holds.snooze(:owner, [hold.ref], DateTime.add(DateTime.utc_now(), 1800))
+      assert snapshot()["snoozed"] == []
+      assert act.(hidden, "tool_hold", "unsnooze", 410)["error"] == "gone"
+      assert Holds.Hold.snoozed?(Holds.get(hold.ref))
+    end
+
     test "a thread does not read Waiting on you for what the other machine may not see", c do
       thread = thread!(c.opened, c.pm, "A plan")
       row = waiting!(c.pm, thread, c.opened)

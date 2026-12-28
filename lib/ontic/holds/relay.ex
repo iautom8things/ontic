@@ -42,6 +42,7 @@ defmodule Ontic.Holds.Relay do
         where:
           h.kind in [:ask, :tool] and h.status == :pending and h.card_state == :none and
             h.inserted_at <= ^cutoff,
+        where: ^Hold.asking(now),
         order_by: [asc: h.inserted_at, asc: h.n]
     )
   end

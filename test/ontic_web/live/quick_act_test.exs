@@ -662,6 +662,111 @@ defmodule OnticWeb.QuickActTest do
     refute has_element?(view, "#shell-quick-act-open")
   end
 
+  defp snooze!(view, pick) do
+    view |> element("#shell-snooze-#{pick}") |> render_click()
+    holds_changed(view)
+  end
+
+  # What the change listener, which tests run without, tells every page.
+  defp holds_changed(view),
+    do: send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
+
+  # What the listener of the .Snooze hook sends for a button.
+  defp snooze_menu!(view, button) do
+    [tokens] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(button)
+      |> LazyHTML.attribute("data-snooze")
+
+    params = %{"tokens" => String.split(tokens), "x" => 10, "y" => 10, "opener" => "x"}
+    view |> with_target("#shell-snooze") |> render_hook("open", params)
+  end
+
+  @tag spec: "ontic.web.shell.req.snooze_waiting"
+  test "Snooze all takes a thread's questions out of the way, with one Undo", %{conn: conn} do
+    at = agent!("Release desk")
+    holds = [decision!(at, "the parser"), tool!(at, "rm -rf /tmp/old")]
+    view = open!(conn, at)
+
+    snooze_menu!(view, "#shell-quick-act-snooze-all")
+    assert has_element?(view, "#shell-snooze-tomorrow", "Tomorrow at")
+    snooze!(view, "hour")
+    assert Enum.all?(holds, &Hold.snoozed?(Repo.reload!(&1)))
+    assert eventually(fn -> not has_element?(view, count(at)) end, 2_000)
+    refute has_element?(view, @dialog)
+
+    assert has_element?(view, "#toast-info-text", "Snoozed until")
+    view |> element("#toast-info-undo") |> render_click()
+    holds_changed(view)
+    assert eventually(fn -> has_element?(view, count(at), "2") end, 2_000)
+    refute Enum.any?(holds, &Hold.snoozed?(Repo.reload!(&1)))
+  end
+
+  @tag spec: "ontic.web.shell.req.snooze_waiting"
+  test "Home lists what is snoozed, opens one to read it and brings it back", %{conn: conn} do
+    at = agent!("Release desk")
+    hold = decision!(at, "the parser")
+    {:ok, view, _html} = live(conn, "/")
+    refute has_element?(view, "#waiting-snoozed")
+    snooze_menu!(view, "#object-decision-#{hold.ref}-snooze")
+    snooze!(view, "half_hour")
+
+    row = "#snoozed-decision-#{hold.ref}"
+    assert eventually(fn -> has_element?(view, "#waiting-snoozed", "1 snoozed") end, 2_000)
+    refute has_element?(view, "#object-decision-#{hold.ref}")
+
+    view |> element(row <> "-open") |> render_click()
+    card = "#{@dialog} #act-decision-ask-#{hold.ref}"
+    assert has_element?(view, card <> "[data-status=snoozed]", "Ship the parser now or wait?")
+    refute has_element?(view, card <> "[data-folded]")
+    assert Hold.snoozed?(Repo.reload!(hold))
+    view |> element("#shell-quick-act-close") |> render_click()
+
+    view |> element(row <> "-back") |> render_click()
+    holds_changed(view)
+    assert eventually(fn -> has_element?(view, "#object-decision-#{hold.ref}") end, 2_000)
+    refute has_element?(view, "#waiting-snoozed")
+  end
+
+  @tag spec: "ontic.web.shell.req.snooze_waiting"
+  test "another machine's question is snoozed there", %{conn: conn} do
+    test = self()
+    FleetStub.use_stub!()
+    can = &Map.put(&1 || %{}, "snooze", true)
+    {_was, snapshot} = Map.get_and_update(FleetStub.snapshot(), "capabilities", &{&1, can.(&1)})
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:posted, conn.request_path, Jason.decode!(body)})
+      Req.Test.json(conn, %{"outcome" => "decided"})
+    end)
+
+    {:ok, view, _html} = live(conn, "/settings")
+    view |> element("#act-peer-thread-annex--triage-pm") |> render_click()
+    snooze_menu!(view, "#act-object-peer-annex--ask-h-7-snooze")
+    snooze!(view, "hour")
+    render_async(view)
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/ask/ask-h-7",
+                    %{"decision" => "snooze", "until" => until}}
+
+    assert {:ok, until, 0} = DateTime.from_iso8601(until)
+    assert DateTime.after?(until, DateTime.utc_now())
+    assert has_element?(view, "#toast-info-undo")
+  end
+
+  @tag spec: "ontic.web.shell.req.snooze_waiting"
+  test "a machine on an older release is offered no Snooze", %{conn: conn} do
+    FleetStub.use_stub!()
+    FleetStub.online!("annex", FleetStub.snapshot())
+    {:ok, view, _html} = live(conn, "/settings")
+    view |> element("#act-peer-thread-annex--triage-pm") |> render_click()
+    assert has_element?(view, "#act-object-peer-annex--ask-h-7")
+    refute has_element?(view, "#{@dialog} [data-snooze]")
+  end
+
   test "a count that is settled by the time of the tap opens nothing", %{conn: conn} do
     at = agent!("Cleaner")
     hold = tool!(at, "rm -rf /a")

@@ -2875,8 +2875,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   hold reads "The bw-ev4 worker" and a project thread's its PM's name.
   """
   @spec holds(Attention.t() | nil, map()) :: [Row.t()]
-  def holds(%{rows: rows}, %{instance: instance} = remote) do
-    for %Row{source: :peer, kind: kind, data: %{instance: ^instance} = data} = row <- rows,
+  def holds(%{rows: rows, snoozed: snoozed}, %{instance: instance} = remote) do
+    for %Row{source: :peer, kind: kind, data: %{instance: ^instance} = data} = row <-
+          rows ++ snoozed,
         kind in @inline,
         data[:thread][:slug] == remote.slug or
           (is_binary(remote.session_id) and data.session_id == remote.session_id),
@@ -2884,6 +2885,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def holds(_attention, _remote), do: []
+
+  defp asks?(%Row{data: %{hold: %Ontic.Holds.Hold{} = hold}}),
+    do: not Ontic.Holds.Hold.snoozed?(hold)
+
+  defp asks?(_row), do: true
 
   @doc "Whether the quiet note shows: a personal thread opened on a work-only host."
   @spec note?(map()) :: boolean()
@@ -2902,7 +2908,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         holds: holds,
         # Not `presence`: the page holds that for a thread of this machine, and a value
         # equal to it would count as unchanged and never draw.
-        linked_presence: if(holds != [], do: :waiting, else: remote.presence),
+        linked_presence: if(Enum.any?(holds, &asks?/1), do: :waiting, else: remote.presence),
         running: remote.status in [:running, :waiting],
         permission?: remote.thread.permission != nil,
         files?: "files" in (remote.thread[:takes] || []),
@@ -3172,7 +3178,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               <.work_row
                 :if={@running && @remote.loaded}
                 live={work_line(@remote)}
-                waiting={@remote.status == :waiting}
+                waiting={@remote.status == :waiting and @linked_presence == :waiting}
                 since={@remote.turn_at}
               />
               <.subagent_strip

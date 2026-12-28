@@ -1068,6 +1068,71 @@ defmodule Ontic.Holds do
     end
   end
 
+  ## Snooze (ontic.attention.req.snooze)
+
+  @doc """
+  The owner puts the open holds `refs` away until `until`: they leave every list
+  and count, and `Ontic.Jobs.SnoozeWake` brings them back. They stay open and
+  their agents hear nothing. Answers how many it put away.
+  """
+  @spec snooze(Ledger.actor(), [String.t()], DateTime.t()) ::
+          {:ok, pos_integer()} | {:error, :owner_only | :past | :decided}
+  def snooze(actor, refs, %DateTime{} = until) do
+    # A pick at 9 AM carries whole seconds; the column keeps microseconds.
+    until = %{until | microsecond: {elem(until.microsecond, 0), 6}}
+
+    with :ok <- owner_only(actor),
+         true <- DateTime.after?(until, DateTime.utc_now()) || {:error, :past} do
+      put_snooze(actor, "Snoozed", from(h in Hold, where: h.ref in ^refs), until)
+    end
+  end
+
+  @doc "The owner brings the snoozed holds `refs` back now."
+  @spec unsnooze(Ledger.actor(), [String.t()]) ::
+          {:ok, pos_integer()} | {:error, :owner_only | :decided}
+  def unsnooze(actor, refs) do
+    with :ok <- owner_only(actor) do
+      snoozed = from h in Hold, where: h.ref in ^refs and not is_nil(h.snoozed_until)
+      put_snooze(actor, "Brought back", snoozed, nil)
+    end
+  end
+
+  @doc "Brings hold `id` back when its snooze is over by `now`. One snoozed again stays away."
+  @spec wake_due(String.t(), DateTime.t()) :: :ok | {:error, term()}
+  def wake_due(id, now \\ DateTime.utc_now()) do
+    due = from h in Hold, where: h.id == ^id and h.snoozed_until <= ^now
+
+    case put_snooze({:system, :snooze}, "Brought back", due, nil) do
+      {:ok, _woken} -> :ok
+      {:error, :decided} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp put_snooze(actor, verb, query, until) do
+    open = from h in query, where: ^Hold.waiting(), select: h
+
+    actor
+    |> Ledger.transact(verb <> " what waits", fn _change ->
+      case Repo.update_all(open, set: [snoozed_until: until]) do
+        {0, []} ->
+          {:error, :decided}
+
+        {n, holds} ->
+          for %{id: id} <- holds, until != nil do
+            {:ok, _job} =
+              Oban.insert(Ontic.Jobs.SnoozeWake.new(%{hold_id: id}, scheduled_at: until))
+          end
+
+          {:ok, n}
+      end
+    end)
+    |> case do
+      {:ok, {_change, n}} -> {:ok, n}
+      {:error, _reason} = error -> error
+    end
+  end
+
   defp owner_only(:owner), do: :ok
   defp owner_only({:owner, _id}), do: :ok
   defp owner_only(_actor), do: {:error, :owner_only}
