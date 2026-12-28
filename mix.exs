@@ -165,10 +165,11 @@ defmodule Ontic.MixProject do
       "ecto.reset": ["ecto.drop", "ecto.setup"],
       test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
       "test.run": ["test"],
-      # ontic.tailwind.sign re-signs Tailwind's macOS binary, which macOS
-      # otherwise kills on launch. assets.build and assets.deploy start here.
+      # ontic.tailwind.fetch downloads Tailwind's binary. ontic.tailwind.sign
+      # re-signs it on macOS, which otherwise kills it on launch. assets.build
+      # and assets.deploy start here.
       "assets.setup": [
-        "tailwind.install --if-missing",
+        "ontic.tailwind.fetch",
         "ontic.tailwind.sign",
         "esbuild.install --if-missing"
       ],
