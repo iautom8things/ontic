@@ -145,13 +145,18 @@ defmodule Ontic.Evals.Room.Fence do
     word = Base.encode16(:crypto.strong_rand_bytes(8))
     outside = [beside, Path.join(System.tmp_dir!(), Path.basename(root))]
 
+    # Made here and new, or this raises: what goes at the end is only what the try made.
+    File.mkdir_p!(Path.dirname(root))
+    File.mkdir!(root)
+
     try do
       Enum.each([room.folder, Path.join(room.home, "tmp")], &File.mkdir_p!/1)
-      Enum.each(outside, &File.write!(&1, word))
+      Enum.each(outside, &File.write!(&1, word, [:exclusive]))
 
       shut?(room, outside, word) and starts?(room, executable)
     after
-      Enum.each([root | outside], &File.rm_rf!/1)
+      Enum.each(outside, fn file -> Enum.each([file, file <> ".new"], &File.rm/1) end)
+      File.rm_rf!(root)
     end
   end
 
