@@ -8,7 +8,7 @@ defmodule OnticWeb.ThreadRailTest do
   @moduletag :web_threads
 
   import Phoenix.LiveViewTest
-  import Ontic.RuntimeCase, only: [await_event: 2, env_pm!: 0, eventually: 2]
+  import Ontic.RuntimeCase, only: [await_event: 2, env_pm!: 0, env_slug: 0, eventually: 2]
 
   alias Ontic.{Agents, FakeHarness, Helpers, Repo, Runtime, Stamp, ToolsHelpers}
   alias Ontic.Harness.History.Claude, as: History
@@ -32,7 +32,7 @@ defmodule OnticWeb.ThreadRailTest do
     {:ok, pm} = Runtime.start_session(agent, kind: :chat)
     Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(pm))
     await_event(pm, {:session_started, _})
-    {:ok, view, _} = live(conn, ~p"/chat/env-pm")
+    {:ok, view, _} = live(conn, ~p"/chat/#{env_slug()}")
     render_async(view, 5_000)
 
     id = Ecto.UUID.generate()
@@ -110,7 +110,7 @@ defmodule OnticWeb.ThreadRailTest do
       ended_at: ~U[2026-12-09 17:40:00.000000Z]
     })
 
-    {:ok, view, _html} = live(conn, ~p"/chat/env-pm")
+    {:ok, view, _html} = live(conn, ~p"/chat/#{env_slug()}")
     assert eventually(fn -> has_element?(view, "#entries [data-entry=you]") end, 5_000)
     doc = view |> render() |> LazyHTML.from_fragment()
 

@@ -639,8 +639,7 @@ defmodule Ontic.Harness.HarnessGlobalTest do
     put_env(Ontic.Harness, modules: %{})
     on_exit(fn -> :persistent_term.erase({ACP, :caps, :grok}) end)
 
-    {:ok, project} =
-      Projects.create(:owner, %{name: "Agent environment", slug: "agent-env", domain: :personal})
+    project = Ontic.ToolsHelpers.env_project!()
 
     names = Path.join(Ontic.TestTmp.dir!("secret-env"), "names")
     File.write!(names, "OPENAI_API_KEY\top\tcodex\nGH_TOKEN\top\tgh\n")

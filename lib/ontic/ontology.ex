@@ -652,11 +652,15 @@ defmodule Ontic.Ontology do
     replaces = attrs[:replaces] || []
     sources = (attrs[:sources] || []) ++ turn_source(actor, nil)
 
+    agreement? =
+      project != nil and
+        (type == "decision" or Enum.any?(replaces, &(&1.predicate == "agreement")))
+
     with {:ok, qualifiers} <- Qualifiers.cast(sentence_qualifiers(actor, type, attrs[:why])),
          :ok <- screen_agreement([text, qualifiers["note"] || "none", Jason.encode!(sources)]),
          :ok <- may_replace(actor, replaces) do
       transact(actor, "Remembered: #{String.slice(text, 0, 120)}", fn change ->
-        lock_owner!(project && project.id)
+        if agreement?, do: lock_decisions!(project.id), else: lock_owner!(project && project.id)
 
         with {:ok, node, predicate} <- sentence_slot(actor, type, text, project, attrs[:domain]),
              lock_fact_slot!(node.id, predicate),
@@ -671,10 +675,9 @@ defmodule Ontic.Ontology do
             })
           end
 
-          if project &&
-               Enum.any?([predicate | Enum.map(replaces, & &1.predicate)], &(&1 == "agreement")),
-             do: Ontic.Ontology.Impact.changing(project.id, change.id, write),
-             else: write.()
+          if agreement?,
+            do: Ontic.Ontology.Impact.changing(project.id, change.id, write),
+            else: write.()
         end
       end)
     end
@@ -840,7 +843,7 @@ defmodule Ontic.Ontology do
            screen_agreement([title, text, qualifiers["note"] || "none", Jason.encode!(sources)]),
          {:ok, _} <- approved_link_kind("agreement") do
       project_id = project && project.id
-      if project_id, do: lock_owner!(project_id)
+      lock_decisions!(project_id)
 
       node =
         insert_own_node!(
@@ -892,7 +895,7 @@ defmodule Ontic.Ontology do
            screen_agreement([title, text, qualifiers["note"] || "none", Jason.encode!(sources)]),
          {:ok, _} <- approved_link_kind("agreement") do
       Ledger.transact(actor, "Recorded a project decision", fn change ->
-        lock_owner!(project.id)
+        lock_decisions!(project.id)
 
         node =
           insert_own_node!(
@@ -1792,6 +1795,7 @@ defmodule Ontic.Ontology do
     with :ok <- owner_only(actor),
          :ok <- if(value == :retire, do: :ok, else: screen_agreement([value])) do
       transact(actor, "Revised decision #{seen.ref}", fn change ->
+        lock_decisions!(seen.project_id)
         lock_fact_slot!(seen.subject_id, "agreement")
 
         case standing_facts(seen.subject_id, "agreement") do
@@ -2171,6 +2175,14 @@ defmodule Ontic.Ontology do
         actor,
         "Undid: #{undone.reason}",
         fn change ->
+          project_id =
+            Enum.find_value(slots(rows), fn
+              {subject, "agreement"} -> Repo.get!(Node, subject).project_id
+              _ -> nil
+            end)
+
+          lock_decisions!(project_id)
+
           for {subject_id, "agreement"} <- slots(rows) do
             lock_fact_slot!(subject_id, "agreement")
             ids = for %{table: "facts", row_id: id} <- rows, do: id
@@ -2179,12 +2191,6 @@ defmodule Ontic.Ontology do
                  Enum.any?(standing_facts(subject_id, "agreement"), &(&1.id not in ids)),
                do: Repo.rollback(:changed_since)
           end
-
-          project_id =
-            Enum.find_value(slots(rows), fn
-              {subject, "agreement"} -> Repo.get!(Node, subject).project_id
-              _ -> nil
-            end)
 
           Ontic.Ontology.Impact.changing(project_id, change.id, fn ->
             revert_rows!(change, rows, @restorable)
@@ -2960,6 +2966,8 @@ defmodule Ontic.Ontology do
   # Every (subject, predicate) slot a merge writes, the loser's and the
   # survivor's, locked in one sorted order so two merges never deadlock.
   defp lock_slots!(loser, survivor) do
+    if loser.kind_key == "decision", do: lock_decisions!(loser.project_id)
+
     agreements =
       if loser.kind_key == "decision",
         do: [{loser.id, "agreement"}, {survivor.id, "agreement"}],
@@ -5037,6 +5045,16 @@ defmodule Ontic.Ontology do
   @doc false
   def lock_owner!(nil), do: :ok
   def lock_owner!(id), do: Repo.advisory_shared_lock!(owner_key(id))
+
+  # Whoever changes what a project agreed on takes its decision key alone, before any
+  # fact slot. Two writers that share it first would wait for each other in
+  # `Impact.changing/3`, which needs it alone.
+  defp lock_decisions!(nil), do: :ok
+
+  defp lock_decisions!(project_id) do
+    lock_owner!(project_id)
+    Repo.advisory_lock!(decision_key(project_id))
+  end
 
   @doc false
   def lock_decision_domains!(project_id, extra_ids \\ []) do

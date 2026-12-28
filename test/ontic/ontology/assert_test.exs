@@ -580,8 +580,7 @@ defmodule Ontic.Ontology.AssertTest do
     test "explain leaves out a conflict whose other fact the reader cannot see", ctx do
       {:ok, work} = Ontic.Projects.create(:owner, %{name: "Case routing", domain: :work})
 
-      {:ok, personal} =
-        Ontic.Projects.create(:owner, %{name: "Agent environment", domain: :personal})
+      personal = Ontic.ToolsHelpers.env_project!()
 
       routing = Repo.get!(Ontic.Ontology.Node, work.node_id)
 

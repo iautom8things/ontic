@@ -7,7 +7,9 @@ defmodule OnticWeb.ThreadSwitchTest do
   @moduletag :web_threads
 
   import Phoenix.LiveViewTest
-  import Ontic.RuntimeCase, only: [await_event: 2, await_status: 2, env_pm!: 0, eventually: 2]
+
+  import Ontic.RuntimeCase,
+    only: [await_event: 2, await_status: 2, env_pm!: 0, env_slug: 0, eventually: 2]
 
   alias Ontic.{Agents, FakeHarness, Repo, Runtime, ToolsHelpers}
   alias Ontic.Harness.History.Claude, as: History
@@ -68,7 +70,7 @@ defmodule OnticWeb.ThreadSwitchTest do
       enabled_harnesses: [:claude, :codex]
     )
 
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
     pick_model(view, "codex:personal:gpt-6.3-astra")
     assert %{permission: :run_free, harness: :codex} = version()
     assert has_element?(view, "#permission-switch[aria-checked=true]:not([disabled])")
@@ -79,7 +81,7 @@ defmodule OnticWeb.ThreadSwitchTest do
     assert %{permission: :run_free, harness: :codex} = version()
   end
 
-  defp version, do: Agents.current_version(Agents.get("env-pm"))
+  defp version, do: Agents.current_version(Agents.get(env_slug()))
 
   @tag spec: [
          "ontic.web.threads.req.composer_switch",
@@ -99,7 +101,7 @@ defmodule OnticWeb.ThreadSwitchTest do
 
     id = start!(agent)
     await_event(id, {:session_started, _})
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
 
     assert has_element?(
              view,
@@ -172,8 +174,8 @@ defmodule OnticWeb.ThreadSwitchTest do
     await_event(id, {:session_started, _})
     :ok = Runtime.send_message(id, "m-1", "!approval Bash")
     await_event(id, {:approval_requested, _})
-    view = page(conn, ~p"/chat/env-pm")
-    other = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
+    other = page(conn, ~p"/chat/#{env_slug()}")
 
     assert values(view, "composer-model-picker") ==
              ~w(claude:personal:opus claude:personal:fable claude:personal:sonnet claude:personal:haiku
@@ -335,7 +337,7 @@ defmodule OnticWeb.ThreadSwitchTest do
         ended_at: ~U[2026-12-09 17:40:00.000000Z]
       })
 
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
     divider = "[data-entry=switch-divider][data-harness=claude][data-label='Claude Opus · High']"
     assert has_element?(view, "#entries #entry-switch-#{second.id} #{divider}")
 

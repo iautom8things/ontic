@@ -606,10 +606,12 @@ defmodule OnticWeb.ThreadContinuityTest do
     refute has_element?(view, "#context-rotate-session")
 
     # Without any user send or reload, the surviving watch wakes a brand-new live session.
+    # Its turn waits for an answer until the page is on it: the fake harness keeps no
+    # transcript, so a page that comes after the turn finds no reply to load.
     assert :ok ==
              Deliver.watch(
                watch,
-               "[Ontic: Watch] Continuity seam probe wake\n!reply Watch wake live reply",
+               "[Ontic: Watch] Continuity seam probe wake\n!approval Bash\n!reply Watch wake live reply",
                "watch-#{watch.id}-3"
              )
 
@@ -625,6 +627,13 @@ defmodule OnticWeb.ThreadContinuityTest do
     s2_id = Runtime.lookup({:chat, pm.id})
     assert is_binary(s2_id) and s2_id != s1_id
     assert Repo.get!(Session, s2_id).handoff_from_id == s1_id
+
+    assert eventually(
+             fn -> :sys.get_state(view.pid).socket.assigns.session_id == s2_id end,
+             5_000
+           )
+
+    assert eventually(fn -> Runtime.answer_waiting(s2_id, "req-1", :allow) == :ok end, 5_000)
 
     # The already-open ThreadLive auto-attaches live with zero user send or reload:
     # 1. session_id updates to S2 and header presence leaves :off

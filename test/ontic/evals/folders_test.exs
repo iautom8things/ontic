@@ -40,6 +40,7 @@ defmodule Ontic.Evals.FoldersTest do
   end
 
   test "an empty, a missing and a half written path save nothing" do
+    suites = Repo.all(Suite)
     empty = Ontic.TestTmp.dir!("folders")
     missing = Path.join(empty, "gone")
 
@@ -53,6 +54,6 @@ defmodule Ontic.Evals.FoldersTest do
     end
 
     assert Folders.read(:work) == []
-    assert Repo.all(Suite) == []
+    assert Repo.all(Suite) == suites
   end
 end

@@ -375,15 +375,9 @@ defmodule Ontic.Harness.CodexTest do
     agent
   end
 
-  # A Codex agent on the personal project agent-env.
+  # A Codex agent on the personal project.
   defp personal_agent!(profile) do
-    {:ok, env} =
-      Ontic.Projects.create(:owner, %{
-        name: "Agent environment",
-        slug: "agent-env",
-        domain: :personal
-      })
-
+    env = Ontic.ToolsHelpers.env_project!()
     agent!(%{project_id: env.id, profile: profile, name: "Env PM"})
   end
 

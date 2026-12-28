@@ -32,8 +32,7 @@ defmodule Ontic.Harness.AntigravityTest do
     put_env(Antigravity, home: home)
     on_exit(fn -> :persistent_term.erase({ACP, :caps, :antigravity}) end)
 
-    {:ok, project} =
-      Projects.create(:owner, %{name: "Agent environment", slug: "agent-env", domain: :personal})
+    project = Ontic.ToolsHelpers.env_project!()
 
     %{agy_home: home, shims: fake.shims, project: project}
   end

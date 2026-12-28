@@ -16,6 +16,7 @@ defmodule OnticWeb.ThreadLiveTest do
       await_event: 2,
       eventually: 2,
       env_pm!: 0,
+      env_slug: 0,
       kill!: 1
     ]
 
@@ -1394,7 +1395,7 @@ defmodule OnticWeb.ThreadLiveTest do
     wait(fn -> not has_element?(view, "#starting") end)
 
     %{agent: env} = env_pm!()
-    env_view = page(conn, ~p"/chat/env-pm")
+    env_view = page(conn, ~p"/chat/#{env_slug()}")
     say(env_view, "Plan the week", "m-plan")
     render_async(env_view)
 
@@ -1411,7 +1412,7 @@ defmodule OnticWeb.ThreadLiveTest do
     {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {:claude, "k3"}, true)
 
     before = count(Session)
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
     say(view, "Plan the next step", "m-refused")
     render_async(view)
 
@@ -2109,9 +2110,9 @@ defmodule OnticWeb.ThreadLiveTest do
         env.version
       )
 
-    id = start!(Agents.get("env-pm"))
+    id = start!(Agents.get(env_slug()))
     await_event(id, {:session_started, _})
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
     say(view, "Plan\n!exit 137", "m-1")
     await_status(id, :ended)
     settle(view)
@@ -2154,19 +2155,19 @@ defmodule OnticWeb.ThreadLiveTest do
     %{agent: env} = env_pm!()
     id = start!(env)
     await_event(id, {:session_started, _})
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
     say(view, "Plan\n!exit 137", "m-1")
     await_status(id, :ended)
 
-    retry = fn -> OnticWeb.RailTriage.run(:retry, "env-pm", nil, id) end
+    retry = fn -> OnticWeb.RailTriage.run(:retry, env_slug(), nil, id) end
 
     # Another tab dismissed it, then this one is drawn for an older crash.
-    {:ok, settled} = Agents.settle(Agents.get("env-pm"))
+    {:ok, settled} = Agents.settle(Agents.get(env_slug()))
     assert {:error, "This thread is not stuck any more" <> _} = retry.()
-    assert Agents.get("env-pm").settled_at
+    assert Agents.get(env_slug()).settled_at
     {:ok, _} = Agents.unsettle(settled)
     older = Ecto.UUID.generate()
-    assert {:error, _} = OnticWeb.RailTriage.run(:retry, "env-pm", nil, older)
+    assert {:error, _} = OnticWeb.RailTriage.run(:retry, env_slug(), nil, older)
     assert length(starts(log)) == 1
 
     answers = Task.await_many([Task.async(retry), Task.async(retry)], 15_000)
@@ -2199,9 +2200,9 @@ defmodule OnticWeb.ThreadLiveTest do
         env.version
       )
 
-    id = start!(Agents.get("env-pm"))
+    id = start!(Agents.get(env_slug()))
     await_event(id, {:session_started, _})
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
     say(view, "Plan\n!quota 2026-12-25T14:00:00Z", "m-1")
     await_status(id, :ended)
     settle(view)
@@ -2223,7 +2224,7 @@ defmodule OnticWeb.ThreadLiveTest do
 
     # Claude takes no Ultra, so the saved pick runs at its default.
     assert %{harness: :claude, profile: "personal", effort: nil} =
-             Agents.current_version(Agents.get("env-pm"))
+             Agents.current_version(Agents.get(env_slug()))
 
     assert %Session{harness: :claude, profile: "personal"} = Repo.get!(Session, new)
     assert has_element?(view, runs_on.("Claude"))
@@ -2238,7 +2239,7 @@ defmodule OnticWeb.ThreadLiveTest do
     refute has_element?(view, "#{object}-retry-form")
 
     # Another tab reads the same saved pick.
-    other = page(conn, ~p"/chat/env-pm")
+    other = page(conn, ~p"/chat/#{env_slug()}")
     settle(other)
     assert has_element?(other, runs_on.("Claude"))
     assert has_element?(other, claude_ring)
@@ -2284,7 +2285,7 @@ defmodule OnticWeb.ThreadLiveTest do
              Repo.get!(Session, new)
 
     assert tid == thread.id
-    assert Agents.get("env-pm").version == env.version
+    assert Agents.get(env_slug()).version == env.version
   end
 
   ## The thread header
@@ -2385,7 +2386,7 @@ defmodule OnticWeb.ThreadLiveTest do
   test "the header names the agent and its picker offers every login, each with its mark",
        %{conn: conn} do
     env_pm!()
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
 
     assert has_element?(view, "#thread-header h1", "Env PM")
     assert has_element?(view, "#thread-header svg[data-shape]")
@@ -2397,7 +2398,7 @@ defmodule OnticWeb.ThreadLiveTest do
 
     assert has_element?(
              view,
-             "#thread-title-line #thread-title + #thread-definition[href='/agents/env-pm'][aria-label='Edit agent']"
+             "#thread-title-line #thread-title + #thread-definition[href='/agents/#{env_slug()}'][aria-label='Edit agent']"
            )
 
     view |> element("#thread-info") |> render_click()
@@ -2409,7 +2410,7 @@ defmodule OnticWeb.ThreadLiveTest do
                 antigravity:personal grok:personal)
 
     assert offered ==
-             Enum.map(Thread.pairs(Thread.load("env-pm")), &"#{&1.harness}:#{&1.profile}")
+             Enum.map(Thread.pairs(Thread.load(env_slug())), &"#{&1.harness}:#{&1.profile}")
 
     # Each row draws its harness's mark and name in that harness's color.
     for pair <- offered do
@@ -2549,7 +2550,7 @@ defmodule OnticWeb.ThreadLiveTest do
     %{agent: agent} = env_pm!()
     id = start!(agent)
     await_event(id, {:session_started, _})
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
 
     assert has_element?(
              view,
@@ -2558,7 +2559,7 @@ defmodule OnticWeb.ThreadLiveTest do
 
     view |> element("#permission-switch") |> render_click()
 
-    assert %{n: 2, permission: :run_free} = Agents.current_version(Agents.get("env-pm"))
+    assert %{n: 2, permission: :run_free} = Agents.current_version(Agents.get(env_slug()))
     assert %{mode: :gate_answered} = Runtime.info(id)
     assert has_element?(view, "#permission-switch[aria-checked=true]")
     wait_for(view, "#entries", "Switched to Run free.")
@@ -3601,7 +3602,7 @@ defmodule OnticWeb.ThreadLiveTest do
     %{agent: agent} = env_pm!()
     id = start!(agent)
     await_event(id, {:session_started, _})
-    view = page(conn, ~p"/chat/env-pm")
+    view = page(conn, ~p"/chat/#{env_slug()}")
     view |> element("#thread-info") |> render_click()
     assert has_element?(view, "#session-rotate", "Fresh session (keep memory)")
     refute has_element?(view, "#restart-session")

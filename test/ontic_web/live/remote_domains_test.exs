@@ -10,7 +10,7 @@ defmodule OnticWeb.RemoteDomainsTest do
   @moduletag :web_pages
 
   import Phoenix.LiveViewTest
-  import Ontic.RuntimeCase, only: [eventually: 1, env_pm!: 0]
+  import Ontic.RuntimeCase, only: [eventually: 1, env_pm!: 0, env_slug: 0]
 
   alias Ontic.{FleetStub, Instances, Ledger, Repo, ToolsHelpers}
   alias Ontic.Fleet.{Peer, Store}
@@ -57,8 +57,8 @@ defmodule OnticWeb.RemoteDomainsTest do
 
     assert %{"key" => key, "domain" => :work} = agents["triage-pm"]
     assert key == "chat:" <> s.pm.id
-    assert %{"key" => "chat:" <> _, "domain" => :personal} = agents["env-pm"]
-    assert agents["env-pm"]["key"] == "chat:" <> home.id
+    assert %{"key" => "chat:" <> _, "domain" => :personal} = agents[env_slug()]
+    assert agents[env_slug()]["key"] == "chat:" <> home.id
     assert %{"domain" => nil} = agents["chief-of-staff"]
 
     workers = Map.new(all["workers"], &{&1["ref"], &1})
@@ -68,12 +68,12 @@ defmodule OnticWeb.RemoteDomainsTest do
     work = ReadController.build_snapshot(DateTime.utc_now(), :work)
     assert Map.has_key?(by_slug(work), "triage-pm")
     assert Map.has_key?(by_slug(work), "chief-of-staff")
-    refute Map.has_key?(by_slug(work), "env-pm")
+    refute Map.has_key?(by_slug(work), env_slug())
     assert Enum.map(work["workers"], & &1["ref"]) == ["bw-work-1"]
 
     personal = ReadController.build_snapshot(DateTime.utc_now(), :personal)
     refute Map.has_key?(by_slug(personal), "triage-pm")
-    assert Map.has_key?(by_slug(personal), "env-pm")
+    assert Map.has_key?(by_slug(personal), env_slug())
   end
 
   # homebox as annex reads it: the Triage PM (work) and Home PM (personal)

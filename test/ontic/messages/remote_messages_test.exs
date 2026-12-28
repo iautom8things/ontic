@@ -227,7 +227,7 @@ defmodule Ontic.Messages.RemoteMessagesTest do
 
     assert DateTime.diff(row.expires_at, row.inserted_at, :minute) in 1439..1440
 
-    for target <- ["env-pm", "homebox/env-pm", "nowhere/env-pm"] do
+    for target <- [env_slug(), "homebox/#{env_slug()}", "nowhere/env-pm"] do
       assert {:error, "No visible agent, thread, or session goes by " <> _} =
                Messages.send(sender, target, "Hello", "messages.send")
     end

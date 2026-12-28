@@ -21,7 +21,7 @@ defmodule Ontic.Evals.SuiteFakeTest do
     """
 
     for reply <- ~w(first later later) do
-      id = start!(Agents.get("env-pm"), kind: :eval)
+      id = start!(Agents.get(env_slug()), kind: :eval)
       say!(id, Ecto.UUID.generate(), script)
       assert await_event(id, {:text_delta, _}).event |> elem(1) |> Map.fetch!(:text) == reply
       await_event(id, {:turn_done, _})

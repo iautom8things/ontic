@@ -13,7 +13,7 @@ defmodule Ontic.Domains.ScopedReadsTest do
   setup do
     Ontology.Seeds.run!()
     triage = Projects.get_by_slug("triage")
-    {:ok, env} = Projects.create(:owner, %{name: "Agent environment", domain: :personal})
+    env = Ontic.ToolsHelpers.env_project!()
     work = Repo.get!(Node, triage.node_id)
     personal = Repo.get!(Node, env.node_id)
 

@@ -1163,7 +1163,7 @@ defmodule Ontic.Agents.Seeds do
   defp seeded_chief(opts) do
     chief =
       if id = opts[:lock],
-        do: Repo.one(from a in Agent, where: a.id == ^id, lock: "FOR UPDATE"),
+        do: Repo.one(from a in Agent, where: a.id == ^id, lock: "FOR NO KEY UPDATE"),
         else: Agents.get("chief-of-staff")
 
     with %Agent{kind: :chat, project_id: nil} <- chief,

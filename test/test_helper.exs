@@ -57,6 +57,10 @@ else
            Ontic.Ontology.insert_node!(%{kind_key: "note", name: "Everywhere", domain: domain})}
         end)
     end
+
+    # The example suite, for the same reason: every page that starts an experiment reads it.
+    {:ok, _} =
+      :ontic |> Application.app_dir("priv/evals/example") |> Ontic.Evals.Experiments.suite()
   end)
 end
 

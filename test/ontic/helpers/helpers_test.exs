@@ -395,14 +395,14 @@ defmodule Ontic.HelpersTest do
   @tag spec: "ontic.helpers.refusals_write_nothing"
   test "a domain refusal and an unknown model or level answer an error and write no helper row",
        %{seeded: s} do
-    %{agent: env_pm} = env_helpers!()
+    %{project: env, agent: env_pm} = env_helpers!()
     personal = start!(env_pm)
+    refusal = "#{env.name} is personal and Claude work is a work login"
 
     crossing = %{"brief" => "Check it.", "harness" => "claude", "profile" => "work"}
 
-    assert {:error, "Agent environment is personal and Claude work is a work login" <> caution} =
-             ask(personal, crossing)
-
+    assert {:error, caution} = ask(personal, crossing)
+    assert String.starts_with?(caution, refusal)
     assert caution =~ "Ask Owner in this chat."
 
     # Its own word is not the owner's.

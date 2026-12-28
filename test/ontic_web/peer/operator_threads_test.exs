@@ -9,7 +9,9 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   @moduletag :web_threads
 
   import Ecto.Query, only: [from: 2]
-  import Ontic.RuntimeCase, only: [await_event: 2, await_status: 2, env_pm!: 0, eventually: 1]
+
+  import Ontic.RuntimeCase,
+    only: [await_event: 2, await_status: 2, env_pm!: 0, env_slug: 0, eventually: 1]
 
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
@@ -356,7 +358,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     :ok = Runtime.send_message(id, "busy", "!approval Bash")
     await_event(id, {:approval_requested, _})
     :ok = Runtime.send_message(id, "pending", "Edit me")
-    url = "/peer/v1/operator/threads/env-pm/cancel"
+    url = "/peer/v1/operator/threads/#{env_slug()}/cancel"
     params = %{"message_id" => "pending"}
     assert call("work-key", :post, url, params).status == 403
 
@@ -390,16 +392,19 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     Ontic.TestEnv.put(Ontic.Instances.Config, seed_set: :starter)
     Ontic.TestEnv.put(Runtime.Profiles, root: Ontic.TestTmp.dir!("peer-registry"))
-    page = call("operator-key", :get, "/peer/v1/operator/threads/env-pm") |> json_response(200)
+
+    page =
+      call("operator-key", :get, "/peer/v1/operator/threads/#{env_slug()}") |> json_response(200)
+
     assert page["thread"]["permission"] == "ask"
 
     assert %{"permission" => "run_free"} =
-             call("operator-key", :post, "/peer/v1/operator/threads/env-pm/permission", %{
+             call("operator-key", :post, "/peer/v1/operator/threads/#{env_slug()}/permission", %{
                "permission" => "run_free"
              })
              |> json_response(200)
 
-    assert %{permission: :run_free} = Agents.current_version(Agents.get("env-pm"))
+    assert %{permission: :run_free} = Agents.current_version(Agents.get(env_slug()))
   end
 
   @tag spec: "ontic.web.threads.req.remote_thread_api"
@@ -409,20 +414,20 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     await_event(id, {:session_started, _})
 
     answer =
-      call("operator-key", :post, "/peer/v1/operator/threads/env-pm/permission", %{
+      call("operator-key", :post, "/peer/v1/operator/threads/#{env_slug()}/permission", %{
         "permission" => "run_free"
       })
       |> json_response(200)
 
     assert %{"permission" => "run_free", "mode" => "gate_answered"} = answer
-    assert %{permission: :run_free} = Agents.current_version(Agents.get("env-pm"))
+    assert %{permission: :run_free} = Agents.current_version(Agents.get(env_slug()))
     assert %{mode: :gate_answered} = Runtime.info(id)
 
     assert Repo.exists?(
              from c in Change, where: c.actor_kind == :owner and c.actor_id == "peer:homebox"
            )
 
-    assert call("operator-key", :post, "/peer/v1/operator/threads/env-pm/permission", %{
+    assert call("operator-key", :post, "/peer/v1/operator/threads/#{env_slug()}/permission", %{
              "permission" => "everything"
            }).status == 422
   end
@@ -477,8 +482,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     await_event(id, {:session_started, _})
     :ok = Runtime.send_message(id, "busy", "!approval Bash")
     await_event(id, {:approval_requested, _})
-    url = "/peer/v1/operator/threads/env-pm"
-    before = Agents.current_version(Agents.get("env-pm"))
+    url = "/peer/v1/operator/threads/#{env_slug()}"
+    before = Agents.current_version(Agents.get(env_slug()))
 
     %{"thread" => %{"switch" => switch, "switching" => nil}} =
       call("operator-key", :get, url) |> json_response(200)
@@ -491,7 +496,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
              call("operator-key", :post, url <> "/switch", %{"pick" => value})
              |> json_response(200)
 
-    assert %{model: ^model} = Agents.current_version(Agents.get("env-pm"))
+    assert %{model: ^model} = Agents.current_version(Agents.get(env_slug()))
     assert %{status: :waiting, switching?: true} = Runtime.info(id)
 
     %{"thread" => %{"switching" => words}} =
@@ -607,7 +612,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     await_event(id, {:approval_requested, _})
     for n <- 1..3, do: :ok = Runtime.send_message(id, "wait-#{n}", "Then #{n}")
 
-    url = "/peer/v1/operator/threads/env-pm/act/"
+    url = "/peer/v1/operator/threads/#{env_slug()}/act/"
 
     assert %{"message_id" => "wait-3", "text" => "Then 3"} =
              call("operator-key", :post, url <> "take_back") |> json_response(200)
@@ -710,7 +715,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     %{agent: agent} = env_pm!()
     id = start!(agent)
     await_event(id, {:session_started, _})
-    fresh = "/peer/v1/operator/threads/env-pm/act/fresh"
+    fresh = "/peer/v1/operator/threads/#{env_slug()}/act/fresh"
     assert call("operator-key", :post, fresh) |> json_response(200) == %{"outcome" => "fresh"}
     await_status(id, :ended)
     assert call("operator-key", :post, fresh) |> json_response(200) == %{"outcome" => "idle"}
@@ -793,15 +798,15 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     %{agent: agent} = env_pm!()
     id = start!(agent)
     await_event(id, {:session_started, _})
-    stream = open_stream("env-pm")
-    await_sse("page", "env-pm")
+    stream = open_stream(env_slug())
+    await_sse("page", env_slug())
     :ok = Runtime.send_message(id, "m-1", "Plan\n!quota 2026-12-25T14:00:00Z")
 
     assert %{"reason" => "quota", "retryable" => true, "title" => title} =
              await_sse("ended", "ended-" <> id)
 
     assert title =~ "hit its quota"
-    url = "/peer/v1/operator/threads/env-pm"
+    url = "/peer/v1/operator/threads/#{env_slug()}"
 
     assert %{"ended" => %{"retryable" => true}} =
              call("operator-key", :get, url) |> json_response(200)
@@ -839,9 +844,9 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     await_event(id, {:session_started, _})
     :ok = Runtime.send_message(id, "busy", "!approval Bash")
     await_event(id, {:approval_requested, _})
-    stream = open_stream("env-pm")
-    %{"thread" => %{"switch" => switch}} = await_sse("page", "env-pm")
-    url = "/peer/v1/operator/threads/env-pm"
+    stream = open_stream(env_slug())
+    %{"thread" => %{"switch" => switch}} = await_sse("page", env_slug())
+    url = "/peer/v1/operator/threads/#{env_slug()}"
     body = %{"text" => "!reply From the next session", "message_id" => "behind"}
     call("operator-key", :post, url <> "/send", body)
     assert %{"entries" => [%{"queued" => true}]} = await_sse("entries", "you-behind")
@@ -1065,7 +1070,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     @tag spec: "ontic.web.threads.req.remote_thread_api"
     test "the owner's visit and words from another machine count here, a program's do not", c do
       %{agent: agent} = env_pm!()
-      url = "/peer/v1/operator/threads/env-pm/send"
+      url = "/peer/v1/operator/threads/#{env_slug()}/send"
       id = start!(agent)
       visit = fn -> Repo.get!(Ontic.Sessions.Session, id).last_visit_at end
 
@@ -1084,8 +1089,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
       assert %{attachments: %{"starter" => "Nightly bot"}} =
                Repo.get_by!(Ontic.Runtime.Inbox.Row, session_id: id, message_id: "one")
 
-      stream = open_stream("env-pm")
-      await_sse("page", "env-pm")
+      stream = open_stream(env_slug())
+      await_sse("page", env_slug())
       assert eventually(visit)
       opened = visit.()
       assert say.("two", %{}).status == 200
