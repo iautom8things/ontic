@@ -2491,13 +2491,20 @@ defmodule Ontic.Fleet.Remote do
   def move_put_away(instance, slug, change) do
     was = instance |> Store.get() |> kept_away()
 
-    rows =
-      Enum.flat_map(was.rows, fn
-        %{"slug" => ^slug} = row -> if change, do: [Map.merge(row, change)], else: []
-        row -> [row]
-      end)
+    # Several rows can move at once, so the list is made from what stands there by then.
+    Store.update(instance, fn peer ->
+      kept = kept_away(peer)
 
-    keep_put_away(instance, %{was | rows: rows})
+      rows =
+        Enum.flat_map(kept.rows, fn
+          %{"slug" => ^slug} = row -> if change, do: [Map.merge(row, change)], else: []
+          row -> [row]
+        end)
+
+      Map.put(peer, :put_away, %{kept | rows: rows})
+    end)
+
+    tell_moved(instance)
     was
   end
 

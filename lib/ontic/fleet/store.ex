@@ -88,14 +88,23 @@ defmodule Ontic.Fleet.Store do
 
   @doc """
   Applies `fun` to the peer named `name` and writes the result. A peer
-  no longer configured stays gone.
+  no longer configured stays gone. When another process wrote the peer meanwhile, `fun` runs
+  again on what it wrote, so no change is lost and `fun` must have no side effects.
   """
   @spec update(String.t(), (peer() -> peer())) :: :ok
   def update(name, fun) do
     case get(name) do
       nil -> :ok
-      peer -> put(fun.(peer))
+      peer -> if swap(name, peer, fun.(peer)), do: :ok, else: update(name, fun)
     end
+  end
+
+  # Writes `new` only where `old` still stands. A peer holds what another machine sent, so it is
+  # compared as a constant: in the pattern itself an atom of it could match anything.
+  defp swap(name, old, new) do
+    same = {:"=:=", :"$1", {:const, old}}
+    row = {{{:element, 1, :"$_"}, {:const, new}}}
+    :ets.select_replace(@fleet, [{{{scope(), name}, :"$1"}, [same], [row]}]) == 1
   end
 
   @doc """
@@ -112,10 +121,12 @@ defmodule Ontic.Fleet.Store do
         name not in keep,
         do: :ets.delete(@fleet, {scope, name})
 
-    Enum.each(peers, &(&1 |> keep_live(get(&1.name)) |> put()))
-  end
+    for %{name: name} = peer <- peers do
+      if get(name), do: update(name, &keep_live(peer, &1)), else: put(peer)
+    end
 
-  defp keep_live(peer, nil), do: peer
+    :ok
+  end
 
   defp keep_live(peer, old) do
     peer
