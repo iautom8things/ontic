@@ -925,6 +925,71 @@ const checks = [
       }
     }
   }},
+  {name: "a tap right after Escape opens the evidence again", async run({page, open, key}) {
+    await open("Retry of the evening import")
+    const row = page.locator("#entries a[id^=run-][id$=-evidence]").last()
+    const drawer = page.locator("#evidence-drawer")
+    const open_ = () => drawer.evaluateAll(all => all.some(el => el.dataset.state === "open" &&
+      !el.classList.contains("o-drawer-closing") && el.getBoundingClientRect().width > 0))
+    const tap = () => row.evaluate(el => el.click())
+    await page.evaluate(() => window.liveSocket.enableLatencySim(400))
+    // Beside the thread the server hears of the close at once, over it after its exit.
+    for (const [width, pause] of [[1440, 60], [1000, 0], [1000, 250]]) {
+      await page.setViewportSize({width, height: 900})
+      await tap()
+      await until(open_, "The evidence does not open at " + width)
+      await wait(600)
+      await key("Escape")
+      await wait(pause)
+      await tap()
+      await wait(2000)
+      must(await open_(), "The tap after Escape did nothing at " + width + ", " + pause + " ms")
+      await key("Escape")
+      await until(async () => !await drawer.count(), "Escape no longer closes it at " + width)
+      // A click on the row of an open drawer closes it, and it stays closed.
+      await tap()
+      await until(open_, "The evidence does not open again at " + width)
+      await wait(600)
+      const at = await row.boundingBox()
+      await page.mouse.click(at.x + 6, at.y + at.height / 2)
+      await wait(2000)
+      must(!await open_(), "A click on its row keeps the drawer open at " + width)
+    }
+    await page.evaluate(() => window.liveSocket.disableLatencySim())
+  }},
+  {name: "a refused message with only a picture offers no text to restore", async run({page, open, composer}) {
+    await open("Retry of the evening import")
+    const refuse = () => page.evaluate(() => {
+      const hook = window.liveSocket.main.getHook(document.querySelector("#composer"))
+      const push = hook.pushEvent.bind(hook)
+      hook.pushEvent = (name, payload, reply) => {
+        if (name !== "send") return push(name, payload, reply)
+        const error = document.createElement("p")
+        error.id = "composer-error"
+        hook.el.append(error)
+        reply()
+        error.remove()
+      }
+    })
+    await page.locator("#composer-image-picker").setInputFiles(
+      {name: "shelf.png", mimeType: "image/png", buffer: await page.screenshot()})
+    await page.locator("[data-draft-image]").waitFor()
+    await page.locator("#composer[data-uploading=false]").waitFor()
+    await refuse()
+    const said = page.locator("#composer-recovery")
+    const restore = page.locator("#composer-restore")
+    await page.locator("#composer-send").click()
+    await said.getByText("Not sent").waitFor()
+    must(!await restore.isVisible(), "Restore has no text to put back")
+    must(await page.locator("[data-draft-image]").isVisible(), "The picture is gone")
+    await page.screenshot({path: path.join(proof, "refused-picture.png")})
+    await page.locator("#composer-dismiss").click()
+    await composer.fill("Is this the right shelf?")
+    await page.locator("#composer-send").click()
+    await said.getByText("Not sent").waitFor()
+    await restore.click()
+    must(await composer.inputValue() === "Is this the right shelf?", "The words are lost")
+  }},
   {name: "phone opens what a linked thread's last turn did", size: "phone", async run({page, go, threads}) {
     await go("/threads")
     await page.getByRole("button", {name: "All", exact: true}).or(page.locator("#threads-filter").getByText("All", {exact: true})).first().tap()

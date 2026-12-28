@@ -11282,6 +11282,7 @@ defmodule OnticWeb.ThreadLive do
                     @progress &&
                       evidence_path(@path, @call_query, unless(expanded, do: @progress.run.id))
                   }
+                  reopen={expanded && evidence_path(@path, @call_query, @progress.run.id)}
                   expanded={expanded}
                   waiting={@status == :waiting or live.waiting?}
                   since={@turn_at}

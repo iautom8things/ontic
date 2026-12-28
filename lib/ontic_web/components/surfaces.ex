@@ -582,6 +582,27 @@ defmodule OnticWeb.Components.Surfaces do
       const mac = /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform || "")
       const TEXT = "input, textarea, select, [contenteditable]"
       let palette = null, quiet = null
+      // A layer its close has hidden stays on the page until the server answers, and the
+      // link that opened it still leads to its close. A tap on that link opens it again
+      // (data-reopen, the address that opens it), but the tap that closed it does not.
+      let leaving = null
+      window.addEventListener("click", e => {
+        const link = e.target.closest?.('a[data-reopen][aria-expanded="true"]')
+        const layer = leaving?.layer
+        if (!link || !layer?.el.isConnected || layer.isOpen || link.getAttribute("aria-controls") !== layer.el.id) return
+        const own = leaving.tapped && link.contains(leaving.tapped)
+        leaving.tapped = null
+        if (own) return
+        if (!layer.closeTimer) return link.setAttribute("href", link.dataset.reopen)
+        // The server has not heard of the close yet, so there is nothing to ask it.
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        clearTimeout(layer.closeTimer)
+        layer.closeTimer = null
+        layer.closing = false
+        layer.el.classList.remove("o-drawer-closing")
+        layer.enter()
+      }, true)
       for (const type of ["blur", "focusout", "focus", "focusin"]) {
         window.addEventListener(type, e => {
           if (quiet && e.target instanceof Node && !quiet.contains(e.target)) e.stopImmediatePropagation()
@@ -810,6 +831,7 @@ defmodule OnticWeb.Components.Surfaces do
           window.removeEventListener("resize", this.onResize)
           this.leave()
           if (palette === this) palette = null
+          if (leaving?.layer === this) leaving = null
         },
         // Into the top layer and out of it. Focus and the text they had
         // selected on the page come back as they were.
@@ -881,6 +903,7 @@ defmodule OnticWeb.Components.Surfaces do
         },
         enter() {
           this.isOpen = true
+          if (leaving?.layer === this) leaving = null
           open.push(this)
           // A sheet the server renders over its preopen stand-in takes the
           // stand-in's place, detent and history entry: it is already there,
@@ -1040,6 +1063,7 @@ defmodule OnticWeb.Components.Surfaces do
           }
           if (this.el.dataset.close) {
             if (this.closing) return
+            leaving = {layer: this, tapped: next}
             if (this.shouldAnimateDrawerClose()) {
               this.closing = true
               this.el.classList.add("o-drawer-closing")

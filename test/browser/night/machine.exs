@@ -436,7 +436,12 @@ if name == "laptop" do
   Seed.fact!(payments, "Night import", "nothing is paid twice")
 
   retry = {"What catches a lost payment?", "A backstop runs at ten and sends it again."}
-  Seed.past!(payments, "Retry of the evening import", 0, [retry], root)
+
+  Seed.past!(payments, "Retry of the evening import", 0, [retry], root,
+    calls: [
+      {"Bash", %{"command" => "crontab -l", "description" => "List the timers"}, "0 22 * * *"}
+    ]
+  )
 
   Seed.live!(payments, "Checkout on narrow screens", "The pay button falls off the screen.")
   load = Seed.live!(payments, "Load test for the sale", "Run the load test until I say stop.")

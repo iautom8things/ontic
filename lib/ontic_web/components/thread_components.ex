@@ -3353,6 +3353,7 @@ defmodule OnticWeb.ThreadComponents do
           command={@entry[:command]}
           open={@open}
           href={@evidence.(if(@open, do: nil, else: @entry.id))}
+          reopen={@open && @evidence.(@entry.id)}
         />
         <ShellComponents.lamp
           :if={@tests}
@@ -4497,6 +4498,11 @@ defmodule OnticWeb.ThreadComponents do
   attr :live, :map, required: true
   attr :progress, :map, default: nil
   attr :evidence, :string, default: nil
+
+  attr :reopen, :any,
+    default: nil,
+    doc: "what opens the drawer, while `evidence` closes the open one"
+
   attr :expanded, :boolean, default: false
   attr :waiting, :boolean, required: true
   attr :since, :any, default: nil
@@ -4547,6 +4553,8 @@ defmodule OnticWeb.ThreadComponents do
         id="work-evidence"
         patch={@evidence}
         aria-expanded={to_string(@expanded)}
+        aria-controls={@expanded && "evidence-drawer"}
+        data-reopen={@reopen}
         aria-label={"#{if @expanded, do: "Close", else: "Open"} Evidence, #{@progress.done} #{plural("step", @progress.done)} finished"}
         class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 text-meta text-ink-2 tabular-nums hover:bg-hover max-desk:min-h-(--o-hit)"
       >
@@ -5042,6 +5050,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :command, :string, default: nil
   attr :href, :string, required: true
   attr :open, :boolean, default: false
+  attr :reopen, :any, default: nil, doc: "what opens the drawer, while `href` closes the open one"
 
   def evidence_row(assigns) do
     ~H"""
@@ -5049,7 +5058,9 @@ defmodule OnticWeb.ThreadComponents do
       id={@id}
       patch={@href}
       aria-expanded={to_string(@open)}
+      aria-controls={@open && "evidence-drawer"}
       aria-current={@open && "true"}
+      data-reopen={@reopen}
       data-activity-row
       class="flex min-h-(--o-control-sm) min-w-0 max-w-(--o-measure) items-center gap-2 rounded-md text-prose max-desk:min-h-(--o-hit) text-graphite underline-offset-4 hover:underline aria-expanded:underline [[data-activity=zen]_&]:hidden"
     >
@@ -9802,6 +9813,8 @@ defmodule OnticWeb.ThreadComponents do
           showRecovery() {
             this.recovery.hidden = !this.recoveries.length
             this.recovery.querySelector("[role=status]").textContent = this.recoveries[0]?.reason || ""
+            // Attachments stay in the composer, so without text there is nothing to put back.
+            this.recovery.querySelector("#composer-restore").hidden = !this.recoveries[0]?.text?.trim()
             this.storeRecovery()
           },
           // A reload before acknowledgment must leave a copy behind in this tab.
