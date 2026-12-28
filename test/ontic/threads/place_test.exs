@@ -223,5 +223,29 @@ defmodule Ontic.Threads.PlaceTest do
     plain = folder!("plain")
     File.mkdir_p!(Path.join(plain, ".git"))
     assert Place.left_behind(plain) == 0
+    assert Place.unpushed(plain) == nil and Place.unpushed(nil) == nil
+  end
+
+  @tag spec: "ontic.web.threads.req.place_button"
+  test "counts the commits that no branch on origin has" do
+    repo = folder!("pushed")
+    who = ["-c", "user.name=Ontic", "-c", "user.email=ontic@example.invalid"]
+    git = &({_, 0} = System.cmd("git", who ++ &1, cd: repo, stderr_to_stdout: true))
+    commit = fn -> git.(~w(commit -q --allow-empty -m x)) end
+    git.(~w(init -q -b main))
+    commit.()
+    # With no origin nothing can be pushed, so nothing is said of it.
+    assert Place.unpushed(repo) == nil
+
+    git.(~w(update-ref refs/remotes/origin/main HEAD))
+    assert Place.unpushed(repo) == nil
+    git.(~w(switch -q -c feat/upload))
+    commit.()
+    commit.()
+    assert Place.unpushed(repo) == {"feat/upload", 2}
+    git.(~w(switch -q --detach))
+    assert Place.unpushed(repo) == {nil, 2}
+    git.(~w(update-ref refs/remotes/origin/feat/upload HEAD))
+    assert Place.unpushed(repo) == nil
   end
 end

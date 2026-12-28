@@ -126,6 +126,29 @@ defmodule Ontic.Threads.Place do
     end
   end
 
+  @doc """
+  The branch in `path` and how many of its commits no branch on origin has, so another
+  machine cannot get them. Nil when there are none, without an origin that was fetched, or
+  when git does not answer. It asks no remote.
+  """
+  @spec unpushed(Path.t() | nil) :: {String.t() | nil, pos_integer()} | nil
+  def unpushed(path) do
+    with true <- is_binary(path) and git?(path),
+         {:ok, [_ | _]} <- lines(path, ~w(for-each-ref --count=1 refs/remotes/origin)),
+         {:ok, [count]} <- lines(path, ~w(rev-list --count HEAD --not --remotes=origin)),
+         {n, ""} when n > 0 <- Integer.parse(count),
+         {:ok, branch} <- lines(path, ~w(branch --show-current)) do
+      {List.first(branch), n}
+    else
+      _none -> nil
+    end
+  end
+
+  defp lines(path, args) do
+    with {:ok, out} <- Worktrees.run("git " <> hd(args), "git", args, path, @status_timeout),
+         do: {:ok, String.split(out, "\n", trim: true)}
+  end
+
   # Codex keeps an empty .git in a plain folder while it runs there.
   defp git?(path) do
     case Worktrees.common_dir(path) do
