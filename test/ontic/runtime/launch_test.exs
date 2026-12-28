@@ -114,6 +114,8 @@ defmodule Ontic.Runtime.LaunchTest do
       assert {"ONTIC_GATE_TOKEN", <<_, _::binary>>} = List.keyfind(env, "ONTIC_GATE_TOKEN", 0)
       assert ~s(sandbox_mode="workspace-write") in launch.argv
       refute ~s(sandbox_mode="danger-full-access") in launch.argv
+      # No project's settings can turn the hook off (Codex 0.179.0 lets them otherwise).
+      assert ["-c", "features.hooks=true"] in Enum.chunk_every(launch.argv, 2, 1)
 
       {[init], state} = Codex.handshake(launch)
 
