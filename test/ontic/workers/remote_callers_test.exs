@@ -485,6 +485,11 @@ defmodule Ontic.Workers.RemoteCallersTest do
     link!(%{"allowed_domains" => ["work"]})
     personal = %{"profile" => "personal", "name" => "One"}
     assert %{"error" => @only_work} = personal |> start.() |> json_response(422)
+
+    # That the login is turned off here is nothing for that machine either.
+    {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {:claude, "personal"}, true)
+    assert %{"error" => @only_work} = personal |> start.() |> json_response(422)
+    {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {:claude, "personal"}, false)
     assert Repo.aggregate(Ontic.Workers.Worker, :count) == 0
 
     ref = %{"name" => "Two"} |> start.() |> json_response(200) |> Map.fetch!("ticket")
