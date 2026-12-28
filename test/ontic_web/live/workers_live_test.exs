@@ -576,21 +576,27 @@ defmodule OnticWeb.WorkersLiveTest do
   end
 
   @tag spec: ["ontic.workers.stop", "ontic.web.shell.req.presence_words"]
-  test "a merged worker whose session crashed or ran out reads off in the fleet and its thread",
+  @tag spec: "ontic.workers.broke_after_merge"
+  test "a merged worker that broke before its merge reads off in its thread, one that broke after it reads stuck",
        %{conn: conn, s: s} do
-    worker = ended_worker!(s, :crashed, %{stage: :merged, merged_at: DateTime.utc_now()})
+    # Fixed times, both after the moment since which a break after a merge counts.
+    merged_at = DateTime.add(Workers.Worker.goes_on_since(), 2, :hour)
+    worker = ended_worker!(s, :crashed, %{stage: :merged, merged_at: merged_at})
 
-    for reason <- [:crashed, :quota] do
+    for reason <- [:crashed, :quota], {hours, presence} <- [{-1, "off"}, {1, "stuck"}] do
       Session
       |> Repo.get!(worker.session_id)
-      |> Ecto.Changeset.change(end_reason: reason)
+      |> Ecto.Changeset.change(
+        end_reason: reason,
+        ended_at: DateTime.add(merged_at, hours, :hour)
+      )
       |> Repo.update!()
 
       {:ok, thread, _html} = live(conn, ~p"/chat/bw-2x8")
       render_async(thread, 5_000)
-      assert has_element?(thread, "#thread-header [data-presence=off]")
-      refute has_element?(thread, "#thread-header [data-presence=stuck]")
-      refute has_element?(thread, "#rail-needs-you #thread-row-bw-2x8")
+      assert has_element?(thread, "#thread-header [data-presence=#{presence}]")
+
+      assert has_element?(thread, "#rail-needs-you #thread-row-bw-2x8") == (presence == "stuck")
     end
   end
 
