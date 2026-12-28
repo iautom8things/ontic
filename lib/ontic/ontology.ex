@@ -2763,16 +2763,27 @@ defmodule Ontic.Ontology do
   end
 
   # A retracted fact in the history: what it replaced now runs to what
-  # replaced it.
+  # replaced it. Only a superseded fact ended where the retracted one began, so
+  # only it gets a later end. What lost a conflict to it or was overridden did
+  # not end at that time, and keeps what it has.
   defp hand_on!(earlier, fact) do
     for old <- earlier do
       old
-      |> Ecto.Changeset.change(replaced_by_id: fact.replaced_by_id, valid_to: fact.valid_to)
+      |> Ecto.Changeset.change(
+        replaced_by_id: fact.replaced_by_id,
+        valid_to: handed_end(old, fact.valid_to)
+      )
       |> Repo.update!()
     end
 
     []
   end
+
+  defp handed_end(%Fact{valid_to: %DateTime{} = own} = old, %DateTime{} = later) do
+    if Fact.on_timeline?(old) and DateTime.after?(later, own), do: later, else: own
+  end
+
+  defp handed_end(old, _later), do: old.valid_to
 
   # Retraction memory: a value the owner retracted on a slot comes back only
   # with a source observed after they retracted it.

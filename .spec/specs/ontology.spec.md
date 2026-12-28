@@ -490,7 +490,9 @@ decisions:
     and agent_changed items naming it, and puts back what it replaced: the
     values a retracted standing fact replaced stand again (each one no other
     standing fact already holds), and the values a retracted history row
-    replaced run on to what replaced it. Two values standing again on a
+    superseded run on to what replaced it, never to an earlier end. A value that
+    lost a conflict to that row, or that it overrode, keeps its own end or none.
+    Two values standing again on a
     single-valued slot open one conflict. Agents stop reading the retracted
     fact, and Undo reverts the change.
 - id: ontic.ontology.req.retraction_memory
