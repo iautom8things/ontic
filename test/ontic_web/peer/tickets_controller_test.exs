@@ -173,6 +173,11 @@ defmodule OnticWeb.Peer.TicketsControllerTest do
     assert %{"id" => "dk-1"} = send.(edit, 200)
     assert_received {:bw, ["update", "dk-1", "--json", "--title", "New"]}
 
+    dependency = %{"action" => "add", "side" => "blocker", "other" => "dk-2"}
+    assert %{"id" => "dk-1"} = send.(%{"act" => "dependency", "params" => dependency}, 200)
+    assert_received {:bw, ["dep", "add", "dk-1", "blocks", "dk-1"]}
+    assert send.(%{"act" => "dependency", "params" => %{dependency | "side" => "both"}}, 422)
+
     # A close says what Undo needs, and Undo gives the assignee back.
     close = %{"act" => "close", "params" => %{"reason" => "Done"}}
     assert %{"checkpoint" => checkpoint, "unblocked" => 1} = send.(close, 200)

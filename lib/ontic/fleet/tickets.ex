@@ -18,6 +18,7 @@ defmodule Ontic.Fleet.Tickets do
     "ticket_history" => "/peer/v1/operator/tickets/history"
   }
   @wait_ms to_timeout(second: 5)
+  @found 30
   @change "/peer/v1/operator/tickets/change"
   # A change waits its turn behind a sync of the board there.
   @change_ms to_timeout(second: 30)
@@ -27,7 +28,8 @@ defmodule Ontic.Fleet.Tickets do
           name: String.t(),
           domains: [Bw.Linked.domain()],
           way: way(),
-          changes?: boolean()
+          changes?: boolean(),
+          dependencies?: boolean()
         }
   @type way :: :direct | :line | :offline | :outdated
 
@@ -38,6 +40,8 @@ defmodule Ontic.Fleet.Tickets do
           domain: Bw.Linked.domain(),
           machine: String.t(),
           changes?: boolean(),
+          dependencies?: boolean(),
+          way: way(),
           state: String.t()
         }
 
@@ -51,15 +55,14 @@ defmodule Ontic.Fleet.Tickets do
           name: peer.name,
           domains: peer.allowed_domains,
           way: way(peer),
-          changes?: changes?(peer)
+          changes?: takes?(peer, "ticket_changes"),
+          dependencies?: takes?(peer, "ticket_dependencies")
         }
   end
 
   # The open line carries reads only, so a machine that only connects here takes none.
-  defp changes?(peer),
-    do:
-      way(peer) == :direct and
-        get_in(peer, [:snapshot, "capabilities", "ticket_changes"]) == true
+  defp takes?(peer, capability),
+    do: way(peer) == :direct and get_in(peer, [:snapshot, "capabilities", capability]) == true
 
   defp way(%{enabled: true, status: :online} = peer) do
     if get_in(peer, [:snapshot, "capabilities", "tickets"]) == true, do: :direct, else: :outdated
@@ -115,6 +118,28 @@ defmodule Ontic.Fleet.Tickets do
        }}
     else
       {:ok, _unreadable} -> {:error, unreadable(machine.name)}
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  @doc "The first tickets on `board` there, open or not, whose id or title holds `query`."
+  @spec search(board(), String.t()) :: {:ok, [map()]} | {:error, String.t()}
+  def search(%{machine: name, domain: domain} = board, query) do
+    {^name, there} = split(board.slug)
+
+    params = %{
+      "board" => there,
+      "q" => query, "offset" => 0,
+      "status" => "all",
+      "sort" => "title",
+      "limit" => @found
+    }
+
+    with %{} = machine <- Enum.find(machines(), &(&1.name == name)),
+         {:ok, page} <- list(machine, domain, params) do
+      {:ok, Enum.map(page.rows, & &1.ticket)}
+    else
+      nil -> {:error, words(name, :offline)}
       {:error, why} -> {:error, why}
     end
   end
@@ -179,8 +204,7 @@ defmodule Ontic.Fleet.Tickets do
 
   defp changed(done), do: {:ok, done}
 
-  defp unsure(name, :outdated),
-    do: "#{name} runs an older Ontic, which takes no changes from here. Update it there."
+  defp unsure(name, :outdated), do: no_changes(%{machine: name, way: :outdated})
 
   defp unsure(name, _no_answer) do
     "#{name} did not answer. The change may be there already, so look at the ticket " <>
@@ -206,6 +230,8 @@ defmodule Ontic.Fleet.Tickets do
         domain: domain,
         machine: machine.name,
         changes?: machine.changes?,
+        dependencies?: machine.dependencies?,
+        way: machine.way,
         state: json["state"]
       }
     end
@@ -276,6 +302,16 @@ defmodule Ontic.Fleet.Tickets do
 
   def words(name, :late), do: "#{name} did not answer in time, so its tickets do not show."
   def words(name, _unreadable), do: unreadable(name)
+
+  @doc "Why the tickets of `board` cannot be changed from here."
+  @spec no_changes(board()) :: String.t()
+  def no_changes(%{machine: name, way: :line}) do
+    "Change this ticket on #{name}. It connects to this machine but cannot be reached from " <>
+      "here, so its tickets can only be read here."
+  end
+
+  def no_changes(%{machine: name}),
+    do: "#{name} runs an older Ontic, which takes no changes from here. Update it there."
 
   defp unreadable(name), do: "#{name} answered in a way Ontic could not read."
 end

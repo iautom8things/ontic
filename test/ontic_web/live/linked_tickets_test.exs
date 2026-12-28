@@ -8,6 +8,7 @@ defmodule OnticWeb.LinkedTicketsTest do
   import Ontic.ToolsHelpers, only: [put_env: 2]
 
   alias Ontic.Bw.Store
+  alias Ontic.Fleet.Line
   alias Ontic.FleetStub
 
   defmodule BareBw do
@@ -219,7 +220,7 @@ defmodule OnticWeb.LinkedTicketsTest do
     render_async(view)
     assert_received {:change, %{"act" => "comment", "params" => %{"text" => "Looks fine."}}}
 
-    # Labels change there. A dependency needs the whole board, so its picker is not drawn.
+    # Labels change there. An older Ontic takes no dependency, so its picker is not drawn.
     view |> element("#edit-ticket-links", "Labels") |> render_click()
     refute has_element?(view, "#ticket-find-dependency")
     view |> form("#ticket-new-label", %{"label" => %{"name" => "urgent"}}) |> render_submit()
@@ -251,6 +252,72 @@ defmodule OnticWeb.LinkedTicketsTest do
     render_click(view, "reopen-ticket", %{})
     render_async(view)
     assert has_element?(view, "#ticket-write-refused", "The change may be there already")
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_ticket_writes"
+  test "a dependency is searched and changed on the ticket's own machine", %{conn: conn} do
+    online!(%{"tickets" => true, "ticket_changes" => true, "ticket_dependencies" => true})
+    {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-7")
+    render_async(view)
+    view |> element("#edit-ticket-links", "Labels and dependencies") |> render_click()
+
+    find = &(view |> form("#ticket-find-dependency", dependency: %{q: &1}) |> render_change())
+    find.("Case 11")
+    assert has_element?(view, "#ticket-dependency-searched", "Searching on cedar.")
+    render_async(view)
+    refute has_element?(view, "#ticket-dependency-searched")
+    assert has_element?(view, "#ticket-dep-add-blocker-menu [data-value=tr-110]", "Case 110")
+    view |> element("#ticket-dep-add-blocker-menu [data-value=tr-11]") |> render_click()
+    render_async(view)
+    assert_received {:change, %{"act" => "dependency", "id" => "tr-7", "params" => params}}
+    assert params == %{"action" => "add", "side" => "blocker", "other" => "tr-11"}
+    assert has_element?(view, "#ticket-info-toast", "Dependencies updated.")
+
+    # The ticket itself is no choice, and one that it blocks already can only be taken off.
+    find.("Case 7")
+    render_async(view)
+    refute has_element?(view, "#ticket-dep-add-blocker-menu [data-value=tr-7]")
+    find.("Nothing like it")
+    render_async(view)
+    assert has_element?(view, "#ticket-dependency-searched", "No tickets match.")
+    blocked = "#ticket-dep-remove-blocked-menu [data-value=tr-8]"
+    view |> element(blocked, "Case 8") |> render_click()
+    render_async(view)
+
+    assert_received {:change, %{"act" => "dependency", "params" => params}}
+    assert params == %{"action" => "remove", "side" => "blocked", "other" => "tr-8"}
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_tickets"
+  test "a ticket of a machine that only connects here says why it cannot change", %{conn: conn} do
+    FleetStub.peer!("cedar", %{enabled: false, they_connect: true})
+    test = self()
+    ticket = row(7, %{"description" => "The whole story.", "body_loaded?" => true})
+
+    start_supervised!(
+      {Task,
+       fn ->
+         Process.put(:"$callers", [test])
+         Line.open("cedar", ["tickets", "ticket"])
+         send(test, :open)
+         answer_line(%{"board" => @board, "ticket" => ticket, "titles" => %{}})
+       end}
+    )
+
+    assert_receive :open
+    {:ok, view, _html} = live(conn, "/tickets/cedar--triage/tr-7")
+    render_async(view)
+    assert has_element?(view, "#ticket-description", "The whole story.")
+    assert has_element?(view, "#ticket-read-only", "Change this ticket on cedar.")
+    refute has_element?(view, "#ticket-editor")
+  end
+
+  defp answer_line(body) do
+    receive do
+      {:line_question, text} -> Line.take("cedar", Jason.decode!(text)["id"], 200, body)
+    end
+
+    answer_line(body)
   end
 
   @tag spec: "ontic.web.shell.req.linked_ticket_writes"
