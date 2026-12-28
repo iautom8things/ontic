@@ -10,7 +10,7 @@ defmodule Ontic.Fleet.Tickets do
   holds is dropped here too.
   """
   alias Ontic.{Bw, Instances}
-  alias Ontic.Fleet.{Line, Peer, Store}
+  alias Ontic.Fleet.{Answer, Line, Peer, Store}
 
   @paths %{
     "tickets" => "/peer/v1/operator/tickets",
@@ -164,7 +164,7 @@ defmodule Ontic.Fleet.Tickets do
            |> answer() do
       changed(done)
     else
-      {:error, why} when is_binary(why) -> {:error, {:linked, why}}
+      {:error, why} when is_binary(why) -> {:error, {:linked, Answer.named(why, name)}}
       {:error, why} -> {:error, {:linked, unsure(name, why)}}
     end
   end
@@ -239,11 +239,14 @@ defmodule Ontic.Fleet.Tickets do
 
   defp ask(%{name: name, way: way}, _domain, _kind, _params), do: {:error, words(name, way)}
 
-  defp answer({:ok, %Req.Response{status: status, body: body}}) do
+  defp answer({:ok, %Req.Response{status: status, body: body} = response}) do
     case {status, decode(body)} do
       {200, %{} = body} -> {:ok, body}
       {_refused, %{"error" => why}} when is_binary(why) -> {:error, why}
       {404, _no_route} -> {:error, :outdated}
+      {status, _none} when status in [502, 503] -> {:error, :offline}
+      {504, _none} -> {:error, :late}
+      {status, _none} when status >= 500 -> {:error, Answer.words(response)}
       _other -> {:error, :unreadable}
     end
   end
@@ -261,6 +264,7 @@ defmodule Ontic.Fleet.Tickets do
   end
 
   defp worded({:error, why}, name) when is_atom(why), do: {:error, words(name, why)}
+  defp worded({:error, why}, name) when is_binary(why), do: {:error, Answer.named(why, name)}
   defp worded(answer, _name), do: answer
 
   @doc "Why the boards of the machine `name` are not shown."

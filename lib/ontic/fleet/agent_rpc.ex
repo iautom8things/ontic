@@ -21,7 +21,7 @@ defmodule Ontic.Fleet.AgentRpc do
   the key alone.
   """
 
-  alias Ontic.Fleet.{Line, SshWords}
+  alias Ontic.Fleet.{Answer, Line, SshWords}
 
   @scopes %{work: :agent_work, personal: :agent_personal}
   @receive_ms to_timeout(minute: 2)
@@ -110,7 +110,7 @@ defmodule Ontic.Fleet.AgentRpc do
         {:ok, {:error, %{reason: :timeout}}} -> {:error, :late}
         {:ok, {:error, _dropped}} -> {:error, :offline}
         {:ok, {:ok, %Req.Response{status: 404}}} -> {:error, :outdated}
-        {:ok, response} -> answer(response, peer.name, domain)
+        {:ok, response} -> answer(response, peer.name, domain, method)
       end
     else
       with {:unsure, why} <- ask(peer, domain, method, path, params, from), do: {:error, why}
@@ -128,7 +128,7 @@ defmodule Ontic.Fleet.AgentRpc do
           | {:unsure, String.t()}
   def ask(peer, domain, method, path, params, from) do
     with {:ok, response} <- call(peer, domain, method, path, params, from),
-         {:error, why} <- answer(response, peer.name, domain),
+         {:error, why} <- answer(response, peer.name, domain, method),
          do: {if(unsure?(response), do: :unsure, else: :error), why}
   end
 
@@ -159,10 +159,10 @@ defmodule Ontic.Fleet.AgentRpc do
           {:cross_domain, String.to_existing_atom(d), body["target_name"]}
 
         {:ok, %Req.Response{status: 422, body: %{"error" => why}}} when is_binary(why) ->
-          {:refused, why}
+          {:refused, Answer.named(why, peer.name)}
 
         other ->
-          answer(other, peer.name, domain)
+          answer(other, peer.name, domain, :post)
       end
     else
       {_error_or_unsure, why} -> {:error, why}
@@ -197,10 +197,10 @@ defmodule Ontic.Fleet.AgentRpc do
            {:refused, "#{peer.name} runs an Ontic that takes no files yet. Update it there."}}
 
         {:ok, %Req.Response{status: 422, body: %{"error" => why}}} when is_binary(why) ->
-          {:error, {:refused, why}}
+          {:error, {:refused, Answer.named(why, peer.name)}}
 
         other ->
-          with {:ok, _unread} <- answer(other, peer.name, row.sender_domain),
+          with {:ok, _unread} <- answer(other, peer.name, row.sender_domain, :post),
                do: {:error, "#{peer.name} gave no answer that Ontic could read."}
       end
     else
@@ -467,29 +467,30 @@ defmodule Ontic.Fleet.AgentRpc do
   defp send_request(req, :get, url, params), do: Req.get(req, url: url, params: params)
   defp send_request(req, :post, url, params), do: Req.post(req, url: url, json: params)
 
-  defp answer({:ok, %Req.Response{status: status, body: %{} = body}}, _name, _domain)
+  defp answer({:ok, %Req.Response{status: status, body: %{} = body}}, _name, _domain, _method)
        when status in 200..299,
        do: {:ok, body}
 
-  defp answer({:ok, %Req.Response{status: 409, body: %{"domain" => d}}}, _name, _domain)
+  defp answer({:ok, %Req.Response{status: 409, body: %{"domain" => d}}}, _name, _domain, _method)
        when d in ["work", "personal"],
        do: {:cross_domain, String.to_existing_atom(d)}
 
-  defp answer({:ok, %Req.Response{status: status}}, name, domain) when status in [401, 403],
-    do: {:error, "#{name} refused this machine's #{domain} agent key."}
+  defp answer({:ok, %Req.Response{status: status}}, name, domain, _method)
+       when status in [401, 403],
+       do: {:error, "#{name} refused this machine's #{domain} agent key."}
 
   # Every agent route answers 409 or 422 when it refuses, so a 404 means
   # the other machine runs an Ontic older than the route.
-  defp answer({:ok, %Req.Response{status: 404}}, name, _domain),
+  defp answer({:ok, %Req.Response{status: 404}}, name, _domain, _method),
     do: {:error, "#{name} runs an Ontic without that request yet. Update it there."}
 
-  defp answer({:ok, %Req.Response{body: %{"error" => why}}}, _name, _domain)
+  defp answer({:ok, %Req.Response{body: %{"error" => why}}}, name, _domain, _method)
        when is_binary(why),
-       do: {:error, why}
+       do: {:error, Answer.named(why, name)}
 
-  defp answer({:ok, %Req.Response{status: status}}, name, _domain),
-    do: {:error, "#{name} answered #{status}."}
+  defp answer({:ok, %Req.Response{status: status}}, name, _domain, method),
+    do: {:error, Answer.words(status, name, method != :get)}
 
-  defp answer({:error, exception}, name, _domain),
+  defp answer({:error, exception}, name, _domain, _method),
     do: {:error, "Ontic could not reach #{name}: #{Exception.message(exception)}"}
 end

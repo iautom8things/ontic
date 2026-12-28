@@ -34,7 +34,7 @@ defmodule Ontic.Fleet.Remote do
 
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
-  alias Ontic.Fleet.{Peer, Starters, Store}
+  alias Ontic.Fleet.{Answer, Peer, Starters, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{LeadPin, Project, Repository}
@@ -2243,9 +2243,9 @@ defmodule Ontic.Fleet.Remote do
   end
 
   # The machine takes no message for that thread from here, also not later.
-  defp taken({:ok, %Req.Response{status: 403, body: body}} = answer, :send) do
+  defp taken({:ok, %Req.Response{status: 403, body: body} = response} = answer, :send) do
     case decode(body)["error"] do
-      "" <> _ = words -> {:error, {:closed, words}}
+      "" <> _ = words -> {:error, {:closed, Answer.named(words, elem(Answer.from(response), 0))}}
       _none -> answer(answer)
     end
   end
@@ -2504,9 +2504,14 @@ defmodule Ontic.Fleet.Remote do
            ) do
       {:ok, response |> Req.Response.get_header("content-type") |> List.first("")}
     else
-      {:ok, %Req.Response{}} -> {:error, :not_found}
-      {:error, :offline} -> {:error, :offline}
-      {:error, _exception} -> {:error, :offline}
+      {:ok, %Req.Response{status: status}} when status in [502, 503, 504] ->
+        {:error, Answer.meaning(status)}
+
+      {:ok, %Req.Response{}} ->
+        {:error, :not_found}
+
+      {:error, _exception} ->
+        {:error, :offline}
     end
   end
 
@@ -2718,10 +2723,22 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  defp answer({:ok, %Req.Response{status: status, body: body}}) do
+  defp answer({:ok, %Req.Response{status: status, body: body} = response}) do
+    {name, sent?} = Answer.from(response)
     error = decode(body)["error"]
+    error = if is_binary(error), do: Answer.named(error, name), else: error
 
     case {status, error} do
+      # What it says of a read is worth more than that it is away.
+      {503, text} when is_binary(text) and not sent? ->
+        {:error, {:refused, text}}
+
+      {status, _text} when status >= 500 ->
+        case Answer.meaning(status) do
+          :fault -> {:error, {:refused, Answer.words(response)}}
+          away -> {:error, away}
+        end
+
       {404, nil} ->
         {:error, :updating}
 
@@ -2743,8 +2760,8 @@ defmodule Ontic.Fleet.Remote do
       {_status, text} when is_binary(text) ->
         {:error, {:refused, text}}
 
-      {status, _none} ->
-        {:error, {:refused, "It answered #{status}."}}
+      {_status, _none} ->
+        {:error, {:refused, Answer.words(response)}}
     end
   end
 

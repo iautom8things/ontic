@@ -5,7 +5,7 @@ defmodule Ontic.Fleet.Handover do
 
   A step is sent once. After no answer it may still have worked, and a new read says so.
   """
-  alias Ontic.Fleet.Peer
+  alias Ontic.Fleet.{Answer, Peer}
 
   @read_ms to_timeout(second: 10)
   # An import copies files of up to 2 GB there.
@@ -25,22 +25,25 @@ defmodule Ontic.Fleet.Handover do
       [url: "/peer/v1/operator/projects/:slug/handover", path_params: [slug: slug]] ++ options
 
     with {:ok, req} <- Peer.rpc(instance),
-         {:ok, %Req.Response{status: status, body: body}} <-
+         {:ok, %Req.Response{} = response} <-
            Req.request(req, [redirect: false, retry: false] ++ options) do
-      read(status, body, instance)
+      read(response, instance)
     else
       {:error, %{reason: :timeout}} -> {:error, "#{instance} did not answer in time."}
       {:error, _dropped} -> {:error, "#{instance} is offline. Check its connection."}
     end
   end
 
-  defp read(status, body, instance) do
-    case {status, decode(body)} do
+  defp read(response, instance) do
+    case {response.status, decode(response.body)} do
       {200, %{"questions" => %{}, "count" => count} = state} when is_integer(count) ->
         {:ok, state}
 
       {_refused, %{"error" => why}} when is_binary(why) ->
-        {:error, why}
+        {:error, Answer.named(why, instance)}
+
+      {status, _none} when status >= 500 ->
+        {:error, Answer.words(response)}
 
       {404, _no_route} ->
         {:error, "Update Ontic on #{instance} to do these steps from here."}

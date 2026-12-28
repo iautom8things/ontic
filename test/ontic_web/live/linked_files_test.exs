@@ -298,7 +298,13 @@ defmodule OnticWeb.LinkedFilesTest do
 
     Agent.update(broken, fn _ -> 503 end)
     artifacts!(view)
-    assert has_element?(view, "#artifacts-failed", "It answered 503.")
+
+    assert has_element?(
+             view,
+             "#artifacts-failed",
+             "annex did not answer. Try again once it is back."
+           )
+
     refute has_element?(view, "#artifacts-failed-diagnose")
 
     Agent.update(broken, fn _ -> nil end)
@@ -306,7 +312,13 @@ defmodule OnticWeb.LinkedFilesTest do
     render_async(view)
     Agent.update(broken, fn _ -> 503 end)
     pick!(view, page)
-    assert has_element?(view, "#artifact-failed", "It answered 503.")
+
+    assert has_element?(
+             view,
+             "#artifact-failed",
+             "annex did not answer. Try again once it is back."
+           )
+
     refute has_element?(view, "#artifact-failed-diagnose")
   end
 
@@ -384,7 +396,7 @@ defmodule OnticWeb.LinkedFilesTest do
     Agent.update(broken, fn _ -> 503 end)
     view |> element("#diff-refresh") |> render_click()
     render_async(view)
-    assert has_element?(view, "#diff-failed", "It answered 503.")
+    assert has_element?(view, "#diff-failed", "annex did not answer. Try again once it is back.")
     refute has_element?(view, "#diff-failed-diagnose")
   end
 

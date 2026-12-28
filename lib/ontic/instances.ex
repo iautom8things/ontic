@@ -512,6 +512,20 @@ defmodule Ontic.Instances do
     |> Map.values()
   end
 
+  @doc """
+  What the linked machine `name` calls itself, as its last snapshot says, or nil when that
+  is not known, the same name or this machine's.
+  """
+  @spec calls_itself(String.t()) :: String.t() | nil
+  def calls_itself(name) do
+    with %{snapshot: %{"instance" => own}} when is_binary(own) <- Store.get(name),
+         false <- own in ["", name, name()] do
+      own
+    else
+      _unknown_or_same -> nil
+    end
+  end
+
   defp sanitize_peer_status(peer) do
     connects? = connects?(peer)
 
