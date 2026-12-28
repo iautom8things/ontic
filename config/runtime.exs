@@ -562,6 +562,12 @@ if quiet? do
   config :req, :default_options, adapter: Ontic.Ops.NoRequests
 end
 
+if config_env() == :prod do
+  config :ontic, Ontic.Updates.Starter,
+    root: System.get_env("ONTIC_STARTER_ROOT"),
+    key: System.get_env("ONTIC_UPDATE_KEY")
+end
+
 # The last thing here, since everything above reads these. A command of bin/ontic, such
 # as its eval, needs them for as long as it runs and serves no pages.
 if config_env() == :prod and System.get_env("PHX_SERVER") do
