@@ -85,6 +85,42 @@ defmodule OnticWeb.RailSelectTest do
   defp click(view, id), do: view |> element(id) |> render_click()
   defp settled?(thread), do: Repo.reload!(thread).settled_at != nil
 
+  @tag spec: ["ontic.web.shell.req.row_select", "ontic.web.shell.req.thread_pins"]
+  test "Pin takes the picked rows of both machines, with one Undo",
+       %{conn: conn, login: login} do
+    annex!()
+    view = open!(conn, "/projects")
+    click(view, "#rail-select")
+    click(view, "#thread-row-#{login.id}-pick")
+    click(view, "#peer-thread-annex--#{@far}-pick")
+    click(view, "#rail-select-bar-pin")
+    render_async(view)
+    assert_received {:asked, "pin", _there}
+    assert Repo.reload!(login).pinned_at
+    assert has_element?(view, "#toast-info", "Pinned 2 threads.")
+
+    view |> element("#toast-info-undo") |> render_click()
+    assert_receive {:asked, "unpin", _there}
+    assert Repo.reload!(login).pinned_at == nil
+  end
+
+  @tag spec: ["ontic.web.shell.req.row_select", "ontic.web.shell.req.thread_pins"]
+  test "Undo of a mixed pick leaves the older pin alone",
+       %{conn: conn, login: login, export: export} do
+    {:ok, %{pinned_at: at}} = Threads.pin(login)
+    view = open!(conn, "/projects")
+    click(view, "#rail-select")
+    click(view, "#thread-row-#{login.id}-pick")
+    click(view, "#thread-row-#{export.id}-pick")
+    click(view, "#rail-select-bar-pin")
+    assert Repo.reload!(export).pinned_at
+    assert has_element?(view, "#toast-info", "Pinned “Billing export”.")
+
+    click(view, "#toast-info-undo")
+    assert Repo.reload!(export).pinned_at == nil
+    assert Repo.reload!(login).pinned_at == at
+  end
+
   @tag spec: "ontic.web.shell.req.row_select"
   test "one batch goes to both machines, and one Undo brings all of it back",
        %{conn: conn, login: login, export: export} do

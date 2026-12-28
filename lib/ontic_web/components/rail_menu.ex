@@ -160,6 +160,7 @@ defmodule OnticWeb.RailMenu do
           label: row[:label] || slug,
           handle: slug,
           link: "/chat/" <> slug,
+          pin: Ontic.Workers.get(slug),
           target: {:worker, slug},
           group: ThreadGroups.group_of({:worker, slug})
         })
@@ -183,6 +184,7 @@ defmodule OnticWeb.RailMenu do
       kind: :thread,
       record: record,
       tuck: record,
+      pin: record,
       agent: agent,
       thread_id: record.id,
       label: Ontic.Threads.label(record, agent.name),
@@ -203,6 +205,7 @@ defmodule OnticWeb.RailMenu do
       kind: :chat,
       agent: agent,
       tuck: if(Ontic.Agents.tuckable?(agent), do: agent),
+      pin: if(Ontic.Agents.tuckable?(agent), do: agent),
       thread_id: nil,
       label: agent.name,
       handle: agent.slug,
@@ -241,6 +244,11 @@ defmodule OnticWeb.RailMenu do
     end
   end
 
+  defp ctx_pick(act, params, %{kind: :peer, pin: %{}} = ctx, socket) when act in ~w(pin unpin) do
+    {:ok, body} = LinkedRows.body(act, params, ctx)
+    RailTriage.linked({ctx.instance, ctx.slug}, act, body, socket)
+  end
+
   # A linked row's acts go to its machine. Rename and Pick a time open the sheet below.
   defp ctx_pick(act, params, %{kind: :peer, tuck: %{}} = ctx, socket)
        when act not in ~w(rename snooze_at) do
@@ -250,8 +258,11 @@ defmodule OnticWeb.RailMenu do
     end
   end
 
-  defp ctx_pick("pin", _params, %{tuck: %{} = tuck}, socket), do: tap_ok(socket, pin(tuck))
-  defp ctx_pick("unpin", _params, %{tuck: %{} = tuck}, socket), do: tap_ok(socket, unpin(tuck))
+  defp ctx_pick("pin", _params, %{pin: %{} = record}, socket),
+    do: say(socket, RailTriage.pin(record))
+
+  defp ctx_pick("unpin", _params, %{pin: %{} = record}, socket),
+    do: say(socket, RailTriage.unpin(record))
 
   defp ctx_pick("unread", _params, %{agent: agent} = ctx, socket) do
     Ontic.Sessions.mark_unread(agent, ctx.thread_id)
@@ -353,13 +364,6 @@ defmodule OnticWeb.RailMenu do
   defp ctx_pick(_action, _params, _ctx, socket), do: socket
 
   defp tap_ok(socket, {:ok, _record}), do: socket
-
-  # A thread, or an agent whose own chat it is.
-  defp pin(%Ontic.Threads.Thread{} = thread), do: Ontic.Threads.pin(thread)
-  defp pin(%Ontic.Agents.Agent{} = agent), do: Ontic.Agents.pin(agent)
-
-  defp unpin(%Ontic.Threads.Thread{} = thread), do: Ontic.Threads.unpin(thread)
-  defp unpin(%Ontic.Agents.Agent{} = agent), do: Ontic.Agents.unpin(agent)
 
   defp announce(%{kind: :thread, record: record}),
     do:
@@ -503,6 +507,7 @@ defmodule OnticWeb.RailMenu do
         close: JS.push("ctx_close", target: assigns.target),
         record: record,
         tuck: tuck,
+        pin: ctx[:pin],
         settled?: tuck != nil and tuck.settled_at != nil,
         snoozed?:
           tuck != nil and tuck.snoozed_until != nil and
@@ -602,13 +607,13 @@ defmodule OnticWeb.RailMenu do
         Hand off to a fresh session
       </:item>
       <:item
-        :if={@tuck}
-        id={if(@tuck.pinned_at, do: "rail-ctx-unpin", else: "rail-ctx-pin")}
+        :if={@pin}
+        id={if(@pin.pinned_at, do: "rail-ctx-unpin", else: "rail-ctx-pin")}
         separated
-        icon={if(@tuck.pinned_at, do: "hero-bookmark-slash-mini", else: "hero-bookmark-mini")}
-        on_pick={pick(if(@tuck.pinned_at, do: "unpin", else: "pin"), @target)}
+        icon="hero-pin-mini"
+        on_pick={pick(if(@pin.pinned_at, do: "unpin", else: "pin"), @target)}
       >
-        {if(@tuck.pinned_at, do: "Unpin", else: "Pin to top")}
+        {if(@pin.pinned_at, do: "Unpin", else: "Pin to top")}
       </:item>
       <:item
         :if={@ctx[:unread?] && @chat?}

@@ -52,10 +52,13 @@ defmodule OnticWeb.RailTree do
     * `lifted` - whether a row stands on top whatever is above it
     * `known` - by key, the `up` and `moved_to` of conversations with no row here, so the
       way up goes through them
+    * `traced` - whether a lifted row leaves a mark where it would stand, a map whose
+      `pin_of` is its key (ontic.web.shell.req.thread_pins)
   """
   @spec build([map()], keyword()) :: [tree()]
   def build(rows, opts \\ []) do
     lifted = Keyword.get(opts, :lifted, fn _row -> false end)
+    traced = Keyword.get(opts, :traced, fn _row -> false end)
     rows = Enum.uniq_by(rows, & &1.key)
     here = Map.new(rows, &{&1.key, &1})
     known = Map.merge(Keyword.get(opts, :known, %{}), here)
@@ -76,12 +79,26 @@ defmodule OnticWeb.RailTree do
     all = Map.merge(Map.new(homes), here)
     active = active(rows, above)
 
-    {top, under} = Enum.split_with(rows, &(above[&1.key] == nil or lifted.(&1)))
-    under = Enum.group_by(under, &above[&1.key])
+    {top, _under} = Enum.split_with(rows, &(above[&1.key] == nil or lifted.(&1)))
+
+    under =
+      for row <- rows, up = above[row.key], reduce: %{} do
+        under ->
+          cond do
+            not lifted.(row) -> Map.update(under, up, [row], &[row | &1])
+            traced.(row) -> Map.update(under, up, [mark(row)], &[mark(row) | &1])
+            true -> under
+          end
+      end
+      |> Map.new(fn {key, rows} -> {key, Enum.reverse(rows)} end)
 
     # The owner writes in no project's row, so those stand last, by name, and never move.
     drawn_homes =
-      for({key, home} <- homes, is_map_key(under, key), do: put_last_active(home, under[key]))
+      for(
+        {key, home} <- homes,
+        Enum.any?(under[key] || [], &(not mark?(&1))),
+        do: put_last_active(home, under[key])
+      )
       |> Enum.sort_by(&{&1[:label], &1.key})
 
     draw = fn row, draw ->
@@ -98,6 +115,23 @@ defmodule OnticWeb.RailTree do
   @doc "Every row of `trees`, each before the ones under it."
   @spec rows([tree()]) :: [tree()]
   def rows(trees), do: Enum.flat_map(trees, &[&1 | rows(&1.under)])
+
+  @doc "Whether a row only marks where a pinned one would stand."
+  @spec mark?(map()) :: boolean()
+  def mark?(row), do: is_map_key(row, :pin_of)
+
+  defp mark(row) do
+    %{
+      key: "pin:" <> row.key,
+      slug: "pin:" <> row.slug,
+      pin_of: row.key,
+      dom: row[:id] || "thread-row-" <> row.slug,
+      label: row.label,
+      presence: :off,
+      ref: row[:ref],
+      helpers: []
+    }
+  end
 
   @doc "What `active` reads with nothing below."
   @spec none() :: active()

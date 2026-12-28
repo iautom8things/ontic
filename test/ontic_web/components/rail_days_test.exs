@@ -39,21 +39,19 @@ defmodule OnticWeb.RailDaysTest do
   end
 
   @tag spec: "ontic.web.shell.req.rail_days"
-  test "rows sit under Pinned, Today, Yesterday and Earlier, in the order they came" do
+  test "rows sit under Today, Yesterday and Earlier, in the order they came" do
     {days, more} =
       split([
         row("old", 4),
         row("now", 0),
-        row("kept", 30, %{pinned?: true}),
         row("day", 1),
         row("also-now", 0)
       ])
 
     assert more == 0
-    assert Enum.map(days, & &1.label) == ~w(Pinned Today Yesterday Earlier)
+    assert Enum.map(days, & &1.label) == ~w(Today Yesterday Earlier)
 
     assert slugs(days) == [
-             {"pinned", ["kept"]},
              {"today", ["now", "also-now"]},
              {"yesterday", ["day"]},
              {"earlier", ["old"]}

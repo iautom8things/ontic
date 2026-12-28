@@ -325,6 +325,17 @@ window.addEventListener("phx:rail-project", ({detail: {project}}) => {
   else tabStorage.removeItem(railProjectKey)
 })
 
+// From the mark a pinned row left in its tree to the row on top.
+window.addEventListener("phx:rail-pin", ({detail: {id}}) => {
+  const row = document.getElementById(id)
+  if (!row) return
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  row.scrollIntoView({block: "center", behavior: still ? "auto" : "smooth"})
+  row.focus({preventScroll: true})
+  const lit = "color-mix(in oklab, var(--o-ink) 14%, transparent)"
+  row.animate([{backgroundColor: lit}, {backgroundColor: lit, offset: 0.5}, {}], 1600)
+})
+
 const historyKey = "ontic:history"
 const departureKey = "ontic:departure"
 const traversalKey = "ontic:traversal"

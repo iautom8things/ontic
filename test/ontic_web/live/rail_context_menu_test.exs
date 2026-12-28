@@ -253,10 +253,14 @@ defmodule OnticWeb.RailContextMenuTest do
     assert has_element?(view, "##{row} [data-pinned]", "Pinned")
     assert hd(Shell.threads()["quiet"]).slug == s.pm.slug
 
+    # The mark in a pinned row's tree sends the browser up to it.
+    view |> with_target("#rail") |> render_hook("go_to_pin", %{"dom" => row})
+    assert_push_event(view, "rail-pin", %{id: ^row})
+
     threads = page(conn, "/threads")
 
     # The page loads its list after it connects.
-    pinned = "#threads-recent ##{row} [data-pinned]"
+    pinned = "#threads-pins ##{row} [data-pinned]"
     assert eventually(fn -> has_element?(threads, pinned) end, 5_000)
 
     open_menu(view, row)
@@ -265,6 +269,8 @@ defmodule OnticWeb.RailContextMenuTest do
     refute Repo.reload!(s.pm).pinned_at
     tick(view)
     refute has_element?(view, "##{row} [data-pinned]")
+    view |> element("#toast-info-undo") |> render_click()
+    assert Repo.reload!(s.pm).pinned_at
   end
 
   defp tick(view) do

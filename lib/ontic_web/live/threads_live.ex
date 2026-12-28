@@ -218,7 +218,10 @@ defmodule OnticWeb.ThreadsLive do
     do: {:noreply, Rail.more_away(socket, machine)}
 
   def handle_event("toggle_fold", %{"fold" => fold}, socket),
-    do: {:noreply, Rail.toggle_fold(socket, fold)}
+    do: {:noreply, socket |> Rail.toggle_fold(fold) |> sync_view_state()}
+
+  def handle_event("go_to_pin", params, socket),
+    do: {:noreply, socket |> Rail.go_to_pin(params) |> sync_view_state()}
 
   def handle_event("set_view", %{"view" => view}, socket),
     do: {:noreply, socket |> assign(:view, Rail.view(view)) |> sync_view_state()}
@@ -277,6 +280,7 @@ defmodule OnticWeb.ThreadsLive do
         members: members,
         peers: peers,
         known: Rail.known(assigns.threads, assigns.peer_agents),
+        pins?: "pins" in assigns.folds,
         focus: assigns.domain_focus,
         all?: assigns.more?
       )
@@ -340,6 +344,7 @@ defmodule OnticWeb.ThreadsLive do
   defp empty_list,
     do: %{
       key: "quiet",
+      pins: %{entries: [], more: 0, behind: 0},
       needs: nil,
       days: [],
       more: 0,
@@ -438,6 +443,16 @@ defmodule OnticWeb.ThreadsLive do
               />
               <OnticWeb.QuickAct.row_count row={@home} dom="threads-home" />
             </div>
+            <Rail.pins
+              :if={not @threads_loading?}
+              prefix="threads"
+              pins={@list.pins}
+              all?={"pins" in @folds}
+              link={&[navigate: &1]}
+              here={Rail.here_tag(@machines)}
+              unfolded={@unfolded}
+              selecting={@selecting}
+            />
             <div
               :if={@loaded? and @threads_loading?}
               id="threads-loading"

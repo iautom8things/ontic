@@ -815,7 +815,8 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc """
   The actions that put the open thread away (ontic.web.threads.req.thread_section), only
-  those valid now, in the words and the order of its row's menu on the left rail: Settle or
+  those valid now, in the words and the order of its row's menu on the left rail: Pin to top
+  or Unpin, Settle or
   Bring back, Wake, Snooze until and Archive. Their ids start with `id`, and `send` makes
   the command that sends an event with its values.
   """
@@ -831,9 +832,22 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   defp tuck_acts(tuck, id, send),
-    do: [state_item(tuck, id, send)] ++ wake_item(tuck, id, send) ++ times(id, send)
+    do:
+      [pin_item(tuck, id, send), state_item(tuck, id, send)] ++
+        wake_item(tuck, id, send) ++ times(id, send)
 
   defp push(event, value), do: JS.push(event, value: value)
+
+  defp pin_item(tuck, id, send) do
+    {act, label} = if tuck.pinned_at, do: {"unpin", "Unpin"}, else: {"pin", "Pin to top"}
+
+    %{
+      id: "#{id}-#{act}",
+      icon: "hero-pin-mini",
+      label: label,
+      on_pick: send.("thread_#{act}", %{})
+    }
+  end
 
   defp state_item(tuck, id, send) do
     if settled?(tuck),

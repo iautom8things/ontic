@@ -1042,6 +1042,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       description: json["description"],
       settled_at: time(json["settled_at"]),
       snoozed_until: time(json["snoozed_until"]),
+      pinned_at: time(json["pinned_at"]),
       archived_at: time(json["archived_at"]),
       away: json["away"]
     }
@@ -1054,7 +1055,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: %{
       title: thread.name,
       settled_at: time(json["settled_at"]),
-      snoozed_until: time(json["snoozed_until"])
+      snoozed_until: time(json["snoozed_until"]),
+      pinned_at: time(json["pinned_at"])
     }
 
   defp chat(:unread, %{kind: :chat} = thread, slug) when slug != "plain",
@@ -1074,6 +1076,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           description: nil,
           settled_at: nil,
           snoozed_until: nil,
+          pinned_at: nil,
           archived_at: nil
         }
 
@@ -2337,6 +2340,20 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # Pin goes the way of the row's menu, so the row moves with it.
+  def handle_event("thread_" <> act, _params, %{assigns: %{remote: %{offline: true}}} = socket)
+      when act in ~w(pin unpin),
+      do: {:noreply, put_flash(socket, :error, offline_line(socket.assigns.remote.instance))}
+
+  def handle_event("thread_" <> act, _params, socket) when act in ~w(pin unpin) do
+    %{instance: instance, slug: slug, key: key} = socket.assigns.remote
+
+    {:noreply,
+     socket
+     |> put(info: false)
+     |> start_async({:remote, :pin, {key, act}}, fn -> LinkedRows.run(instance, slug, act) end)}
+  end
+
   def handle_event(event, params, socket) when is_map_key(@acts, event) do
     body = Map.take(params, ["title", "description"])
     {:noreply, socket |> put(info: false) |> act(act_name(socket, @acts[event]), body)}
@@ -2695,6 +2712,19 @@ defmodule OnticWeb.ThreadLive.Remote do
      )}
   end
 
+  def handle_async({:remote, :pin, {key, act}}, {:ok, {kind, message}}, socket) do
+    socket = put_flash(socket, kind, message)
+
+    {:noreply,
+     if(kind == :info and match?(%{key: ^key}, socket.assigns.remote),
+       do: pinned(socket, act),
+       else: socket
+     )}
+  end
+
+  def handle_async({:remote, :pin, _asked}, {:exit, _reason}, socket),
+    do: {:noreply, put_flash(socket, :error, "That did not finish. Try again.")}
+
   def handle_async({:remote, :act, {key, _name, _tag}}, _result, socket)
       when socket.assigns.remote == nil or socket.assigns.remote.key != key,
       do: {:noreply, socket}
@@ -2858,6 +2888,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_async({:remote, _action, _}, result, socket),
     do: {:noreply, put_flash(socket, :error, refused(result, socket.assigns.remote.instance))}
+
+  # What the page's own menu offers next.
+  defp pinned(socket, act) do
+    thread = socket.assigns.remote.thread
+    at = if act == "pin", do: DateTime.utc_now()
+    field = if thread.record, do: :record, else: :tuck
+    put(socket, thread: Map.update!(thread, field, &(&1 && %{&1 | pinned_at: at})))
+  end
 
   # As on a thread of this machine: a settle or a snooze opens Home, and each of these
   # comes with Undo.

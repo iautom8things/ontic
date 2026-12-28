@@ -5552,6 +5552,22 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("thread_settle", _params, socket),
     do: {:noreply, tuck_away(socket, "settle", %{})}
 
+  # The thread stays open, so its menu reads the pin again.
+  def handle_event("thread_" <> act, _params, socket) when act in ~w(pin unpin) do
+    case OnticWeb.ThreadComponents.tuck(socket.assigns.thread) do
+      nil ->
+        {:noreply, socket}
+
+      record ->
+        {kind, message} =
+          if act == "pin",
+            do: OnticWeb.RailTriage.pin(record),
+            else: OnticWeb.RailTriage.unpin(record)
+
+        {:noreply, socket |> put_flash(kind, message) |> reload_thread()}
+    end
+  end
+
   # Make this the project's lead (ontic.agents.lead_chat), with the conversation it holds.
   def handle_event("thread_lead", _params, %{assigns: %{thread: thread}} = socket) do
     if OnticWeb.ThreadComponents.may_lead?(thread) do
@@ -7457,9 +7473,9 @@ defmodule OnticWeb.ThreadLive do
          %{assigns: %{thread: %Thread{kind: :chat, record: nil, agent: was} = thread}} = socket
        ) do
     case Agents.get(was.id) do
-      %{settled_at: settled, snoozed_until: snoozed}
-      when settled != was.settled_at or snoozed != was.snoozed_until ->
-        agent = %{was | settled_at: settled, snoozed_until: snoozed}
+      %{settled_at: settled, snoozed_until: snoozed, pinned_at: pinned}
+      when settled != was.settled_at or snoozed != was.snoozed_until or pinned != was.pinned_at ->
+        agent = %{was | settled_at: settled, snoozed_until: snoozed, pinned_at: pinned}
         assign(socket, thread: %{thread | agent: agent})
 
       _same ->

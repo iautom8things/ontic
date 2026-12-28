@@ -538,7 +538,11 @@ defmodule OnticWeb.ThreadLive.Act do
   @spec chat_json(Thread.t() | Agent.t()) :: map() | nil
   def chat_json(%Agent{} = agent) do
     if Agents.tuckable?(agent),
-      do: %{"settled_at" => agent.settled_at, "snoozed_until" => agent.snoozed_until}
+      do: %{
+        "settled_at" => agent.settled_at,
+        "snoozed_until" => agent.snoozed_until,
+        "pinned_at" => agent.pinned_at
+      }
   end
 
   def chat_json(%Thread{kind: :chat, record: nil, agent: %Agent{} = agent}), do: chat_json(agent)
@@ -551,7 +555,7 @@ defmodule OnticWeb.ThreadLive.Act do
   def json(record),
     do:
       Map.new(
-        ~w(id title title_source description settled_at snoozed_until archived_at
+        ~w(id title title_source description settled_at snoozed_until pinned_at archived_at
            project_id folder worktree worktree_state away)a,
         &{to_string(&1), Map.get(record, &1)}
       )
