@@ -264,6 +264,21 @@ defmodule Ontic.Fleet.Remote do
   defp row_acts?(%{snapshot: %{"capabilities" => %{"row_acts" => true}}}), do: true
   defp row_acts?(_peer), do: false
 
+  @doc """
+  Where the owner does the handover `step` of the project `slug` on `instance` from here
+  (ontic.web.project.req.linked_handover), or nil while that machine is out of reach or runs
+  an Ontic that cannot take it.
+  """
+  @spec handover_path(String.t(), String.t() | nil, String.t()) :: String.t() | nil
+  def handover_path(instance, slug, step) when is_binary(slug) do
+    with %{status: :online, snapshot: %{"capabilities" => %{"handover" => true}}} <-
+           Store.get(instance),
+         do: "#{project_path(instance, slug)}?tab=handover&step=#{step}",
+         else: (_older_or_away -> nil)
+  end
+
+  def handover_path(_instance, _no_project, _step), do: nil
+
   defp home_actions?(%{snapshot: %{"capabilities" => %{"home_actions" => true}}}), do: true
   defp home_actions?(_peer), do: false
 

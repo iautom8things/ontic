@@ -6,7 +6,8 @@ defmodule OnticWeb.ProjectLive.Linked do
   A project that this machine has too opens its own page, which shows the leads and threads of
   every machine, so no link needs to know which it is.
 
-  Overview has its threads, Work its workers and Board its tickets. Its lead and threads come from what that
+  Overview has its threads, Work its workers, Board its tickets and Handover the first
+  steps of its handover. Its lead and threads come from what that
   machine last sent, so they stand there at once and while it is out of reach. Its workers come from the same and from one read of the project
   (`Ontic.Fleet.Remote.get_project/2`), which also has the ones that ended long ago. The read
   runs again when that machine sends something new, at most once every few seconds.
@@ -27,12 +28,16 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.Projects
   alias Ontic.Projects.Repository
-  alias OnticWeb.ProjectLive.{LinkedBoard, Tabs}
+  alias OnticWeb.ProjectLive.{LinkedBoard, LinkedHandover, Tabs}
   alias OnticWeb.WorkerCards
 
   @read_again_ms 3_000
   @ended ~w(merged stopped ended)
   @ended_shown 5
+
+  # The handover belongs to the project there, also when this machine has the project too.
+  def mount(%{"instance" => instance, "slug" => slug, "tab" => "handover"}, socket),
+    do: open(instance, slug, socket)
 
   def mount(%{"instance" => instance, "slug" => slug}, socket) do
     case here(instance, slug) do
@@ -51,6 +56,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        project: nil,
        tab: "overview",
        board: LinkedBoard.new(),
+       handover: LinkedHandover.new(),
        read_soon?: false,
        starting?: false,
        show_all_threads: false,
@@ -80,10 +86,16 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   defp same?(_project, :unknown, _entry), do: false
 
-  def pick_tab(socket, tab) do
-    tab = if tab in ~w(work tickets), do: tab, else: "overview"
-    socket |> assign(tab: tab) |> read_board()
+  def pick_tab(socket, params) do
+    tab = if params["tab"] in ~w(work tickets handover), do: params["tab"], else: "overview"
+    handover = %{socket.assigns.handover | step: params["step"]}
+    socket |> assign(tab: tab, handover: handover) |> read_board() |> read_handover()
   end
+
+  defp read_handover(%{assigns: %{tab: "handover", project: %{"handover" => true}}} = socket),
+    do: if(socket.assigns.handover.found, do: socket, else: LinkedHandover.read(socket))
+
+  defp read_handover(socket), do: socket
 
   defp read_board(%{assigns: %{tab: "tickets"}} = socket), do: LinkedBoard.read(socket)
   defp read_board(socket), do: socket
@@ -178,6 +190,10 @@ defmodule OnticWeb.ProjectLive.Linked do
      end)}
   end
 
+  def handle_event(event, params, socket)
+      when event in ~w(questions-change save-questions pick-downloads refresh-downloads import hs-approve),
+      do: {:noreply, LinkedHandover.handle_event(event, params, socket)}
+
   def handle_event("more_linked_tickets", _params, socket),
     do: {:noreply, LinkedBoard.more(socket)}
 
@@ -195,7 +211,12 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
   def handle_async(:linked_project, {:ok, {:ok, %{} = project}}, socket),
-    do: {:noreply, socket |> assign(read: :ok, project: project) |> put() |> read_board()}
+    do:
+      {:noreply,
+       socket |> assign(read: :ok, project: project) |> put() |> read_board() |> read_handover()}
+
+  def handle_async(:linked_handover, answer, socket),
+    do: {:noreply, LinkedHandover.answered(socket, answer)}
 
   def handle_async(:linked_board, answer, socket),
     do: {:noreply, LinkedBoard.answered(socket, answer)}
@@ -250,15 +271,18 @@ defmodule OnticWeb.ProjectLive.Linked do
     {active, ended} = assigns.workers
     # An older Ontic does not say which boards the project has, so it gets no Board tab.
     board? = is_list((assigns.project || %{})["boards"])
+    # The same holds for the Handover tab, which a project without a handover has nowhere.
+    handover? = (assigns.project || %{})["handover"] == true
+
+    shown? = %{"tickets" => board?, "handover" => handover?}
 
     assigns =
       assign(assigns,
-        board?: board?,
-        tab: if(assigns.tab == "tickets" and not board?, do: "overview", else: assigns.tab),
+        tab: if(Map.get(shown?, assigns.tab, true), do: assigns.tab, else: "overview"),
         active: active,
         ended: if(assigns.show_ended, do: ended, else: Enum.take(ended, @ended_shown)),
         more: length(ended) - @ended_shown,
-        tabs: tabs(assigns, board?),
+        tabs: tabs(assigns, shown?),
         nothing?: assigns.project == nil and assigns.threads == [] and assigns.workers == {[], []}
       )
 
@@ -323,6 +347,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       >
         No open threads in this project on {@instance}{if @lead, do: " beside its lead's"}.
       </.empty_state>
+      <LinkedHandover.tab :if={@tab == "handover"} handover={@handover} instance={@instance} />
       <LinkedBoard.tab :if={@tab == "tickets"} board={@board} instance={@instance} />
       <section
         :if={@tab == "work" and !@nothing?}
@@ -355,17 +380,16 @@ defmodule OnticWeb.ProjectLive.Linked do
     """
   end
 
-  defp tabs(%{instance: instance, slug: slug}, board?) do
+  defp tabs(%{instance: instance, slug: slug}, shown?) do
     base = Remote.project_path(instance, slug)
 
     [
       {"overview", "Overview", "hero-squares-2x2-mini", base},
-      {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"}
-      | if(board?,
-          do: [{"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"}],
-          else: []
-        )
+      {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"},
+      {"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"},
+      {"handover", "Handover", "hero-arrows-right-left-mini", base <> "?tab=handover"}
     ]
+    |> Enum.filter(fn {tab, _label, _icon, _path} -> Map.get(shown?, tab, true) end)
   end
 
   # As a project here reads: "Work unit, led by Harbour PM."

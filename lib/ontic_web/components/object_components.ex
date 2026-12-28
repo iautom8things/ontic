@@ -4919,6 +4919,8 @@ defmodule OnticWeb.ObjectComponents do
           d in decisions,
           do: {d, remote_label(row.kind, d, label), intent}
 
+    handover = if not assigns.off?, do: handover_open(row, meta)
+
     assigns =
       assign(assigns,
         id: assigns.within <> "object-" <> row.id,
@@ -4926,9 +4928,9 @@ defmodule OnticWeb.ObjectComponents do
         project_label: assigns.project || meta[:project_slug],
         thread: row.data[:thread],
         note: assigns.note || if(decisions == [], do: blind_note(row)),
-        where: handover_place(row, decisions),
+        where: if(!handover, do: handover_place(row, decisions)),
         buttons: buttons,
-        opens: remote_open(row, meta, buttons != [] and not assigns.off?)
+        opens: handover || remote_open(row, meta, buttons != [] and not assigns.off?)
       )
 
     ~H"""
@@ -5027,8 +5029,19 @@ defmodule OnticWeb.ObjectComponents do
   defp remote_label(kind, "settle", _label) when kind in [:handover, :proposal], do: "Skip"
   defp remote_label(_kind, _decision, label), do: label
 
-  # What a handover step without Approve still needs, and where: a linked
-  # machine's Handover tab does not open here.
+  # The questions and the archive are done from here, on the page of the linked project.
+  defp handover_open(%Row{kind: :handover, group: group, data: data}, meta)
+       when group in [:write, :import] do
+    step = if group == :write, do: "questions", else: "archive"
+
+    with to when is_binary(to) <- Remote.handover_path(data.instance, meta[:project_slug], step),
+         do: %{label: step_words(group), to: to, external?: false}
+  end
+
+  defp handover_open(_row, _meta), do: nil
+
+  # What a handover step still needs, and where, when it cannot be done from here: a run to
+  # grade, a machine out of reach and one with an older Ontic.
   defp handover_place(%Row{kind: :handover, group: group, data: data}, decisions) do
     if "approve" not in decisions,
       do: "#{step_words(group)} on this project's Handover tab on #{data.instance}."
@@ -5089,8 +5102,8 @@ defmodule OnticWeb.ObjectComponents do
   # on its link, a Slack conversation in Slack, a question or a quota-ended
   # turn in its thread, a change or a note in its agent's thread, and only a
   # card about the machine itself on /instances. The project page of another
-  # machine is read only and shows none of these, so no row opens it. A row
-  # whose decisions it can take now needs no other link.
+  # machine shows none of these, so no row opens it. A row whose decisions it
+  # can take now needs no other link.
   defp remote_open(%Row{kind: kind, data: %{instance: instance}} = row, meta, acts?) do
     on = "Open on " <> instance
     thread = row.data[:thread]

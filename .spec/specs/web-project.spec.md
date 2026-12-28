@@ -42,6 +42,7 @@ surface:
   - "lib/ontic_web/live/project_live/linked.ex"
   - "lib/ontic_web/live/project_live/tabs.ex"
   - "lib/ontic_web/live/project_live/linked_board.ex"
+  - "lib/ontic_web/live/project_live/linked_handover.ex"
   - "lib/ontic_web/live/project_live/truth.ex"
   - "lib/ontic_web/components/project_components.ex"
   - "lib/ontic_web/components/fact_components.ex"
@@ -179,6 +180,9 @@ decisions:
 - id: ontic.web.project.req.linked_board
   priority: must
   statement: "The Board tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedBoard`) lists the open tickets of the boards that machine has for the project, 50 at a time with Show more, each board with how many are open and closed. GET /peer/v1/projects/:slug names those boards, only the ones of domains the key serves, and `Ontic.Fleet.Tickets` reads their tickets (ontic.web.shell.req.linked_tickets) when the tab opens and again when the machine sends something new. A ticket opens its page here at /tickets/<machine>--<board>/<id>, and Search and filter opens the board on /tickets. A machine that does not answer keeps the tickets as they last were, with one sentence that says why. A project with no board there says so, and a machine that does not name the boards has no such tab."
+- id: ontic.web.project.req.linked_handover
+  priority: must
+  statement: "The Handover tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedHandover`) does the first three steps there: the owner's questions, the archive from the .jsonl files in Downloads there, and approving the proposed sources. `Ontic.Fleet.Handover` reads them when the tab opens and sends one step per click to /peer/v1/operator/projects/:slug/handover (`OnticWeb.Peer.HandoverController`), which takes the operator key, refuses a domain the link does not serve, does what the tab there does, starts the backfill when nothing is missing and answers the new state. It imports only files Downloads lists there, by name, and sends no path. The questions stay out of the request log. A step that is refused or gets no answer says why, and what was typed stays. The later steps stay on that machine, and the tab says so. ?tab=handover opens this page also when this machine has the project too. GET /peer/v1/projects/:slug says whether the project has a handover, and without that word there is no such tab."
 - id: ontic.web.project.req.nav
   priority: must
   statement: "OnticWeb.Nav declares /projects/:slug under Projects via #project-row-<slug>, /projects/new via #new-project, /projects/:slug/edit via #edit-project and /files/:source_id via the source's Open link, and each parent page renders that element. On every ProjectLive action the Projects place and the project are lit, and the crumbs read 'Projects / <name>', 'Projects / <name> / Edit' and 'Projects / New project'."
@@ -205,6 +209,7 @@ decisions:
     - ontic.web.project.req.threads
     - ontic.web.project.req.linked_page
     - ontic.web.project.req.linked_board
+    - ontic.web.project.req.linked_handover
   given:
     - "Support triage with its PM and no project thread"
   when:
