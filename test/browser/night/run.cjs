@@ -1313,11 +1313,23 @@ const checks = [
 
     // Agents write to each other over the same link.
     const title = "Checkout on narrow screens"
-    const send = {to: "buildbox/" + lead, text: "Reply with: The beds are planned."}
     const url = page.url()
+    const write = (from, name, to, text) =>
+      from({say: name, text: "!ontic messages_send " + JSON.stringify({to, text})})
     await open(title, {bare: true})
-    await ask({say: title, text: "!ontic messages_send " + JSON.stringify(send)})
-    await page.locator("[data-sender=peer]", {hasText: "The beds are planned."}).waitFor({timeout: 30000})
+    // The lead goes by its id, its project and its name. A closed one is nobody.
+    for (const [to, answer] of [[lead, "The beds are planned."], ["larkspur", "The seeds are here."], ["Larkspur lead", "The hedge is cut."]]) {
+      await write(ask, title, "buildbox/" + to, "Reply with: " + answer)
+      await page.locator("[data-sender=peer]", {hasText: answer}).waitFor({timeout: 30000})
+    }
+    for (const to of ["quillfeather", "Quillfeather lead", "nobody-here"]) {
+      await write(ask, title, "buildbox/" + to, "Are you there?")
+      await page.locator("#entries").getByText("No agent or session goes by " + to + ".").first().waitFor({timeout: 30000})
+    }
+    const mine = await ask({lead: "payments-api"})
+    await go("/chat/" + mine.to)
+    await write(other, "Larkspur lead", "laptop/payments-api", "The order goes out on Friday.")
+    await page.locator("[data-sender=peer]", {hasText: "The order goes out on Friday."}).waitFor({timeout: 30000})
 
     await page.goto(url)
     await page.locator("#composer-input").waitFor()

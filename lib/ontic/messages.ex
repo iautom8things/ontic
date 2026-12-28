@@ -9,12 +9,14 @@ defmodule Ontic.Messages do
 
   A recipient resolves as a session id, then a project thread's id
   (`Ontic.Threads`: its live session, else a start in that thread), then a
-  worker's ticket, then an agent's slug, id or name. A message sent here
-  that names no agent then tries an open thread's stored title, in any
+  worker's ticket, then an agent's slug, id or name, then a project's lead by
+  the project's slug or its own title (`Ontic.Projects.Lead.called/1`). A name
+  that finds two of these is refused with the ids the sender may see. A message
+  sent here that names none of them then tries an open thread's stored title, in any
   case, among the threads the sender's domain sees (`status.threads` lists
   the same), and a name nothing visible matches answers one sentence
   whether or not a thread in the other domain bears it. A message from
-  another machine never resolves by title. A chat session of a
+  another machine resolves by no title but a lead's. A chat session of a
   project thread that ended continues in that thread, never in its PM's
   canonical chat. A message into a settled thread brings it back into the
   lists (`Ontic.Threads.message_in/1`).
@@ -50,7 +52,7 @@ defmodule Ontic.Messages do
   alias Ontic.Fleet.Outbox
   alias Ontic.Holds.Hold
   alias Ontic.Messages.{Files, OneDomain, Relay}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Lead, Project, Shared}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Threads.{Onward, Thread}
@@ -698,28 +700,64 @@ defmodule Ontic.Messages do
   end
 
   # A link with one domain hears the same of nobody and of a closed one, and it hears it before
-  # a file lands. An agent it does not see takes no name from one that it does.
+  # a file lands. What it does not see takes no name from what it does.
   defp resolve_for(instance, domain, to, files?) do
-    case {Outbox.pull_policy(instance), resolve(to)} do
-      {{:configured, [_only]} = policy, {:ok, requested}} ->
-        target = at_last(requested)
-
-        with :ok <- in_reach(policy, domain, to, target),
+    case Outbox.pull_policy(instance) do
+      {:configured, [_only]} = policy ->
+        with {:ok, requested} <- resolve_open(to, domain),
+             target = at_last(requested),
+             :ok <- in_reach(policy, domain, to, target),
              :ok <- takes_files(files? and reach(target, domain) == :opened, to),
              do: {:ok, requested}
 
-      {{:configured, [_only]}, {:error, _several}} ->
-        seen =
-          for agent <- named(to),
-              {:ok, target} <- [agent_session(agent)],
-              reach(at_last(target), domain) != :closed,
-              do: agent
-
-        agent_session(one_of(seen, to))
-
-      {_both_or_unlisted, resolved} ->
-        resolved
+      _both_or_unlisted ->
+        resolve(to, {:linked, domain})
     end
+  end
+
+  defp resolve_open(to, domain) do
+    with {:ok, target} = found <- exact(to),
+         true <- reach(at_last(target), domain) != :closed do
+      found
+    else
+      _none_or_closed ->
+        shared = Shared.with_link(domain)
+
+        case candidates(to, &open?(&1, domain, shared)) do
+          {[], _closed} -> {:error, nobody(to)}
+          {seen, _closed} -> only(seen, to)
+        end
+    end
+  end
+
+  # An agent of the link's domain can lead a closed project, whose name then finds nobody.
+  defp open?(candidate, domain, shared) do
+    project = candidate.project
+
+    with true <-
+           project == nil or project.domain == domain or
+             Shared.open?(shared, :project, project.id),
+         {:ok, target} <- target(candidate),
+         do: reach(at_last(target), domain) != :closed,
+         else: (_closed -> false)
+  end
+
+  @doc """
+  The leads here that an agent of `domain` on the machine `instance` may write to, for one that
+  may not read the threads here: each project's slug, and the lead's name and id.
+  """
+  @spec leads_for(String.t(), domain :: :work | :personal) :: [
+          %{project: String.t(), name: String.t(), to: String.t()}
+        ]
+  def leads_for(instance, domain) do
+    only = Ontic.Instances.only_domain(instance)
+    shared = Shared.with_link(only)
+
+    for project <- Ontic.Projects.list(as: :owner),
+        chat = Lead.chat(project),
+        candidate = lead_candidate({project, chat}),
+        if(only, do: open?(candidate, only, shared), else: project.domain == domain),
+        do: %{project: project.slug, name: chat.name, to: chat.slug}
   end
 
   defp at_last(requested), do: requested |> waiting() |> effective_target()
@@ -1103,22 +1141,20 @@ defmodule Ontic.Messages do
   end
 
   # A session id, then a project thread's id, then a worker's ticket, then
-  # an agent. A message from another machine (`titles` nil) stops there;
-  # one sent here goes on to the titles of the threads its sender sees,
-  # `:work` ones only or `:all`.
-  defp resolve(to, titles \\ nil)
+  # an agent, then a project's lead. A message from another machine
+  # (`{:linked, domain}`) stops there; one sent here goes on to the titles of
+  # the threads its sender sees, `:work` ones only or `:all`.
+  defp resolve(to, titles) when is_binary(to), do: exact(to) || by_name(to, titles)
+  defp resolve(_to, _titles), do: {:error, "to is required."}
 
-  defp resolve(to, titles) when is_binary(to) do
+  # What an id, a ticket or an agent's slug names, or nil.
+  defp exact(to) do
     case session_id(to) || thread_session(to) || worker_session(to) do
-      %Session{} = row -> {:ok, row}
-      {:start, _agent, _thread_id} = start -> {:ok, start}
-      {at, _worker} = target when at in [:waits, :stopped] -> {:ok, target}
+      nil -> with(%Agent{} = agent <- Agents.get(to), do: agent_session(agent))
       {:error, _why} = error -> error
-      nil -> agent_session(Agents.get(to) || by_name(to, titles))
+      target -> {:ok, target}
     end
   end
-
-  defp resolve(_to, _titles), do: {:error, "to is required."}
 
   defp titles(caller), do: if(Context.work?(caller), do: :work, else: :all)
 
@@ -1161,24 +1197,91 @@ defmodule Ontic.Messages do
   defp waiting(target), do: target
 
   defp by_name(to, titles) do
-    case named(to) do
-      [] when titles != nil -> by_title(to, titles)
-      agents -> one_of(agents, to)
+    case {candidates(to, &(&1.kind == :agent or seen?(&1, titles))), titles} do
+      # The other machine sends it again under the domain it is in.
+      {{[], [one]}, {:linked, _domain}} -> only([one], to)
+      {{[], [_ | _]}, {:linked, _domain}} -> {:error, "Several go by #{to}. Name one by its id."}
+      {{[], []}, {:linked, _domain}} -> {:error, nobody(to)}
+      {{[], _hidden}, _here} -> by_title(to, titles)
+      {{seen, _hidden}, _titles} -> only(seen, to)
     end
   end
+
+  # Whom a name finds that the sender sees, each once: agents, the leads of projects, and beside
+  # a lead the open threads with the same title, since the sender may mean one of those. A lead
+  # that is not seen changes nothing in that, and is given apart.
+  defp candidates(to, seen?) do
+    agents = for agent <- named(to), do: candidate(agent)
+    leads = for lead <- Lead.called(to), do: lead_candidate(lead)
+    {leads, hidden} = Enum.split_with(leads, seen?)
+    threads = if leads == [], do: [], else: titled(to)
+    seen = Enum.filter(agents ++ threads, seen?) ++ leads
+
+    {Enum.uniq_by(seen, & &1.id), Enum.uniq_by(hidden, & &1.id)}
+  end
+
+  defp candidate(agent),
+    do: %{
+      kind: :agent,
+      id: agent.id,
+      to: agent.slug,
+      words: agent.name,
+      project: nil,
+      domain: nil
+    }
+
+  defp lead_candidate({project, %{target: {kind, id}} = chat}) do
+    agent = Agents.get(chat.agent_id)
+
+    %{
+      kind: if(kind == :agent, do: :lead, else: :thread),
+      id: id,
+      to: chat.slug,
+      words: with_agent(agent.name, project),
+      project: project,
+      domain: project.domain
+    }
+  end
+
+  defp target(%{kind: :thread, id: id}) do
+    case thread_session(id) do
+      nil -> {:error, :gone}
+      target -> {:ok, target}
+    end
+  end
+
+  defp target(%{id: id}), do: id |> Agents.get() |> agent_session()
+
+  defp only([one], to) do
+    with {:error, :gone} <- target(one), do: {:error, nobody(to)}
+  end
+
+  defp only(several, to) do
+    if Enum.all?(several, &(&1.kind == :agent)) do
+      names = Enum.map_join(several, ", ", & &1.words)
+      {:error, "Several agents go by #{to}: #{names}. Name one by its slug."}
+    else
+      ids = Enum.map_join(several, "; ", &"#{&1.to} (#{&1.words})")
+      {:error, "Several go by #{to}: #{ids}. Pass one of these ids."}
+    end
+  end
+
+  defp with_agent(agent, project), do: agent <> if(project, do: " in #{project.slug}", else: "")
 
   defp named(to) do
     name = String.downcase(to)
     Enum.filter(Agents.list(), &(String.downcase(&1.name) == name))
   end
 
-  defp one_of([], to), do: {:error, nobody(to)}
-  defp one_of([agent], _to), do: agent
+  # The threads and leads a sender sees by name, as `Ontic.Tools.Status` lists them.
+  defp seen?(%{domain: :work}, _titles), do: true
+  defp seen?(_personal, {:linked, mine}), do: mine == :personal
+  defp seen?(_personal, {:agent, :personal}), do: true
 
-  defp one_of(agents, to) do
-    names = Enum.map_join(agents, ", ", & &1.name)
-    {:error, "Several agents go by #{to}: #{names}. Name one by its slug."}
-  end
+  defp seen?(%{project: %{id: id}}, {:agent, :work, id}),
+    do: Domains.shared_project_id(:work, id) == id
+
+  defp seen?(_personal, _titles), do: false
 
   # An open thread whose stored title is `to`, in any case, among those the
   # sender's domain sees: a project thread by its project's domain, a
@@ -1187,6 +1290,22 @@ defmodule Ontic.Messages do
   # answers the same sentence whether or not a hidden thread bears the
   # title, so the answer tells nothing about the other domain.
   defp by_title(to, titles) do
+    case Enum.filter(titled(to), &seen?(&1, titles)) do
+      [] ->
+        {:error, no_one(to)}
+
+      [thread] ->
+        with {:error, :gone} <- target(thread), do: {:error, no_one(to)}
+
+      many ->
+        threads = Enum.map_join(many, "; ", &"#{&1.to} with #{&1.words}")
+
+        {:error,
+         "Several threads are titled #{to}: #{threads}. Pass a thread id from status.threads."}
+    end
+  end
+
+  defp titled(to) do
     wanted = String.downcase(String.trim(to))
 
     rows =
@@ -1200,33 +1319,18 @@ defmodule Ontic.Messages do
           on: d.harness == t.harness and d.profile == t.profile,
           where: is_nil(t.archived_at) and fragment("lower(trim(?))", t.title) == ^wanted,
           order_by: [asc: t.inserted_at],
-          select: {t.id, a.name, p.slug, p.domain, d.domain, t.project_id}
+          select: {t.id, a.name, p, d.domain}
       )
 
-    visible =
-      Enum.filter(rows, fn {_id, _agent, _project, project_domain, profile_domain, id} ->
-        domain = if is_nil(id), do: profile_domain || :work, else: project_domain
-
-        domain == :work or titles == {:agent, :personal} or
-          (is_binary(id) and titles == {:agent, :work, id} and
-             Domains.shared_project_id(:work, id) == id)
-      end)
-
-    case visible do
-      [] ->
-        {:error, no_one(to)}
-
-      [{id, _agent, _project, _pd, _fd, _project_id}] ->
-        thread_session(id) || {:error, no_one(to)}
-
-      many ->
-        threads =
-          Enum.map_join(many, "; ", fn {id, agent, project, _pd, _fd, _project_id} ->
-            "#{id} with #{agent}" <> if(project, do: " in #{project}", else: "")
-          end)
-
-        {:error,
-         "Several threads are titled #{to}: #{threads}. Pass a thread id from status.threads."}
+    for {id, agent, project, login} <- rows do
+      %{
+        kind: :thread,
+        id: id,
+        to: id,
+        words: with_agent(agent, project),
+        project: project,
+        domain: if(project, do: project.domain, else: login || :work)
+      }
     end
   end
 

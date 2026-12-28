@@ -524,6 +524,28 @@ defmodule Ontic.Projects.Lead do
 
   defp thread(_project), do: nil
 
+  @doc """
+  The leads that go by `name`, in any case, each with its project: by the project's slug, or by
+  the title of the thread that leads it. An agent's own name is the agent's
+  (`Ontic.Messages`), also where a thread of it with no title leads.
+  """
+  @spec called(String.t()) :: [{Project.t(), chat()}]
+  def called(name) do
+    wanted = name |> String.trim() |> String.downcase()
+
+    for project <- Projects.list(as: :owner),
+        %{target: {kind, _id}} = chat <- [chat(project)],
+        String.downcase(project.slug) == wanted or
+          (kind == :thread and titled?(chat, wanted)),
+        do: {project, chat}
+  end
+
+  defp titled?(%{target: {:thread, id}}, wanted) do
+    with %{title: title} when is_binary(title) <- Ontic.Threads.get(id),
+         do: title |> Thread.display_title() |> String.trim() |> String.downcase() == wanted,
+         else: (_untitled -> false)
+  end
+
   @doc "The conversations that lead a project here, each as the `target` `chat/2` gives it."
   @spec targets() :: MapSet.t({:agent | :thread, String.t()})
   def targets do
