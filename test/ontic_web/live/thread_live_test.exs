@@ -2710,8 +2710,13 @@ defmodule OnticWeb.ThreadLiveTest do
     |> element("#shell-quick-act-sheet #act-decision-ask-#{hold.ref}-opt-0")
     |> render_click()
 
-    assert Repo.reload!(hold).status == :approved
+    assert %{status: :pending, answer: %{"choice" => "Only the total"}} = Repo.reload!(hold)
+    notice = Ledger.notice(Repo.get_by!(Ledger.Change, reason: "Answered #{hold.ref}").id)
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Ontic.Attention.topic(), {:ledger_changed, notice})
     wait_for(view, pill <> "[data-waiting='0']")
+
+    {:ok, _sent} = Holds.send_answer(hold.id, DateTime.add(DateTime.utc_now(), 7))
+    assert Repo.reload!(hold).status == :approved
   end
 
   ## One-line tool rows, rendered prose and the phone

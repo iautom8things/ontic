@@ -79,13 +79,14 @@ defmodule Ontic.Attention do
   @actor :owner
   @notes ~w(quota undelivered swarm restart_storm low_disk database_started)
 
-  defstruct rows: [], snoozed: [], agents: [], sources: %{}, count: 0, at: nil
+  defstruct rows: [], snoozed: [], answered: [], agents: [], sources: %{}, count: 0, at: nil
 
   @type source :: Store.source()
 
   @type t :: %__MODULE__{
           rows: [Row.t()],
           snoozed: [Row.t()],
+          answered: [Row.t()],
           agents: [map()],
           sources: %{mcpd: source(), bw: source(), slack: source()},
           count: non_neg_integer(),
@@ -182,8 +183,10 @@ defmodule Ontic.Attention do
     sources =
       Map.merge(failed, %{mcpd: mcpd_source(), bw: Store.get(:bw), slack: Store.get(:slack)})
 
-    {away, asking} =
-      holds |> hold_rows(cards, who, now) |> Enum.split_with(&Hold.snoozed?(&1.data.hold, now))
+    {answered, open} =
+      holds |> hold_rows(cards, who, now) |> Enum.split_with(&Hold.answered?(&1.data.hold))
+
+    {away, asking} = Enum.split_with(open, &Hold.snoozed?(&1.data.hold, now))
 
     fleet? = Keyword.get(opts, :fleet, true)
     hold_built = asking
@@ -225,6 +228,8 @@ defmodule Ontic.Attention do
     base = %__MODULE__{
       rows: rows,
       snoozed: sort(away ++ if(fleet?, do: Remote.snoozed(FleetStore.list()), else: [])),
+      # Decisions they answered seconds ago and can still take back. They count nowhere.
+      answered: answered ++ if(fleet?, do: Remote.answered(FleetStore.list()), else: []),
       agents:
         if(Keyword.get(opts, :agents, true),
           do: agents |> Presence.threads() |> presence_rows(opts),

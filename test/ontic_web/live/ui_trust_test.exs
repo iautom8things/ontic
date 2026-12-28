@@ -736,7 +736,8 @@ defmodule OnticWeb.UITrustTest do
   end
 
   @tag spec: "ontic.web.threads.req.pm_workspace"
-  test "inline decision_ask renders choice buttons and settles immediately to its receipt", %{
+  @tag spec: "ontic.attention.decision_undo"
+  test "inline decision_ask takes a choice, can be taken back, and settles to its receipt", %{
     conn: conn,
     project_and_agent: {project, agent}
   } do
@@ -778,10 +779,52 @@ defmodule OnticWeb.UITrustTest do
     assert has_element?(view, "#decision-ask-#{hold.ref}-opt-1", "Ship now")
     assert has_element?(view, "#decision-ask-#{hold.ref}-dismiss", "Dismiss")
 
-    view |> element("#decision-ask-#{hold.ref}-opt-0") |> render_click()
+    # The option the agent recommends stands out.
+    assert has_element?(view, "#decision-ask-#{hold.ref}-opt-0[data-intent=secondary]")
+    assert has_element?(view, "#decision-ask-#{hold.ref}-opt-1[data-intent=tertiary]")
 
-    assert Repo.get!(Hold, hold.id).status == :approved
-    assert has_element?(view, "#decision-ask-#{hold.ref}[data-status=approved]")
+    # Another open page follows without a reload.
+    {:ok, other, _html} = live(conn, "/chat/" <> agent.slug)
+    answered = "#decision-ask-#{hold.ref}-answered"
+
+    changed = fn page ->
+      send(page.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
+    end
+
+    view |> element("#decision-ask-#{hold.ref}-opt-1") |> render_click()
+    assert has_element?(view, "#decision-ask-#{hold.ref}[data-status=answered]")
+    assert has_element?(view, answered, "You chose Ship now.")
+    refute has_element?(view, "#decision-ask-#{hold.ref}-dismiss")
+    refute has_element?(view, "#decision-ask-#{hold.ref}-lamp")
+    changed.(other)
+    assert eventually(fn -> has_element?(other, answered, "You chose Ship now.") end, 5_000)
+
+    other |> element(answered <> "-undo", "Undo") |> render_click()
+
+    for page <- [view, other] do
+      changed.(page)
+      assert eventually(fn -> has_element?(page, "#decision-ask-#{hold.ref}-opt-0") end, 5_000)
+      refute has_element?(page, answered)
+    end
+
+    view |> element("#decision-ask-#{hold.ref}-opt-0") |> render_click()
+    assert Repo.get!(Hold, hold.id).status == :pending
+    later = DateTime.add(DateTime.utc_now(), 7)
+    assert {:ok, _sent} = Ontic.Holds.send_answer(hold.id, later)
+    changed.(view)
+
+    assert eventually(
+             fn -> has_element?(view, "#decision-ask-#{hold.ref}[data-status=approved]") end,
+             5_000
+           )
+
+    refute has_element?(view, answered)
+
+    # The other page still draws Undo, but it is too late.
+    changed.(other)
+    render_hook(other, "shell_undo_decision", %{"id" => hold.id})
+    assert has_element?(other, "#toast-error-text", "The answer went out already.")
+
     assert has_element?(view, "#decision-ask-#{hold.ref}-receipt", "Decided: Wait for worker")
     refute has_element?(view, "#decision-ask-#{hold.ref}-opt-0")
 

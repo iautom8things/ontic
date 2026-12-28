@@ -144,11 +144,12 @@ defmodule OnticWeb.Peer.ReadController do
     attention = Attention.state(now: now, fleet: false, open_threads: true)
     rows = for row <- attention.rows, local?(row), do: row
     away = attention.snoozed
+    answered = attention.answered
     views = Workers.list(nil, now)
 
     lookup =
       DomainFocus.lookup(
-        sessions: DomainFocus.row_sessions(rows ++ away),
+        sessions: DomainFocus.row_sessions(rows ++ away ++ answered),
         boards: Enum.any?(rows, &(&1.kind == :bw))
       )
 
@@ -236,6 +237,7 @@ defmodule OnticWeb.Peer.ReadController do
       "capacity" => Capacity.to_json(Capacity.current()),
       "waiting" => listed.(rows),
       "snoozed" => listed.(away),
+      "answered" => listed.(answered),
       "agents" => Enum.filter(agents, &(&1["shared"] == true or keep.(&1))),
       # A machine Ontic cannot place learns of none, whatever it asks for.
       "put_away" =>
@@ -603,6 +605,8 @@ defmodule OnticWeb.Peer.ReadController do
       "session_id" => row_session(row),
       "thread" => row_thread(row),
       "snoozed_until" => snoozed_until(row),
+      "answer" => answer(row),
+      "answer_at" => answer_at(row),
       "mark" => pick_json(row.who[:pick]),
       "detail" => detail,
       "digest" => detail && Remote.digest(detail)
@@ -611,6 +615,13 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp snoozed_until(%{data: %{hold: %{snoozed_until: until}}}), do: until
   defp snoozed_until(_row), do: nil
+
+  # The choice and the note, or the note alone of an answer that was taken back.
+  defp answer(%{data: %{hold: %{answer: %{} = answer}}}), do: Map.take(answer, ~w(choice note))
+  defp answer(_row), do: nil
+
+  defp answer_at(%{data: %{hold: %{answer_at: at}}}), do: at
+  defp answer_at(_row), do: nil
 
   # The session a hold or an item came from, so the other machine stands
   # it in that session's thread whatever the thread is named.

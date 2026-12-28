@@ -1,5 +1,6 @@
 defmodule Ontic.Holds.DecisionAskAndRoutineTest do
   use Ontic.RuntimeCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :holds
 
@@ -24,6 +25,20 @@ defmodule Ontic.Holds.DecisionAskAndRoutineTest do
   end
 
   defp ctx_for(session), do: Context.for_session(Repo.get!(Session, session))
+
+  # The answer, its six seconds and the job that tells the agent.
+  defp decide!(hold, choice, note \\ nil) do
+    {:ok, %{id: id}} = Holds.answer_decision(hold, choice, note)
+    sent = Holds.send_answer(id, DateTime.add(DateTime.utc_now(), 7))
+    message = "decision-answer:" <> id
+
+    [args] =
+      for %{args: %{"message_id" => ^message} = args} <- all_enqueued(worker: Holds.Notify),
+          do: args
+
+    :ok = perform_job(Holds.Notify, args)
+    sent
+  end
 
   test "decisions.ask opens a hold, answers into a confirmed agreement, supersedes cleanly, and supports dismissal",
        %{log: log} do
@@ -59,7 +74,7 @@ defmodule Ontic.Holds.DecisionAskAndRoutineTest do
     assert {:error, :not_offered} = Holds.approve(:owner, hold.id)
 
     assert {:ok, %{hold: decided, fact: %Fact{} = fact, node: %Node{} = node}} =
-             Holds.answer_decision(hold.id, "TTL 15m", "Keep deploys stateless")
+             decide!(hold.id, "TTL 15m", "Keep deploys stateless")
 
     assert decided.status == :approved
     assert decided.result =~ "TTL 15m"
@@ -90,7 +105,7 @@ defmodule Ontic.Holds.DecisionAskAndRoutineTest do
                "options" => ["LRU 10k", "Keep TTL 15m"]
              })
 
-    assert {:ok, %{fact: second_fact}} = Holds.answer_decision(second_id, "LRU 10k")
+    assert {:ok, %{fact: second_fact}} = decide!(second_id, "LRU 10k")
     assert Repo.reload!(fact).status == :replaced
     assert Repo.reload!(fact).replaced_by_id == second_fact.id
 
@@ -159,7 +174,7 @@ defmodule Ontic.Holds.DecisionAskAndRoutineTest do
     assert {:error, :decided} = Holds.answer_decision(ref, "Yes")
 
     decided = ask.()
-    {:ok, _} = Holds.answer_decision(decided, "Yes")
+    {:ok, _} = decide!(decided, "Yes")
 
     assert {:ok, %{status: :approved, answer: answer}} =
              Tools.call(ctx, "decisions.withdraw", %{"hold" => decided})

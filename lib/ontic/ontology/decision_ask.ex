@@ -62,6 +62,25 @@ defmodule Ontic.Ontology.DecisionAsk do
 
   defp normalize_option(_), do: nil
 
+  @doc "Whether the owner's answer to `hold` can be recorded: it holds words and no secret."
+  @spec check(Hold.t(), String.t(), String.t() | nil) ::
+          :ok | {:error, :empty_choice | :invalid_agreement}
+  def check(%Hold{} = hold, choice, note) do
+    cond do
+      choice == "" ->
+        {:error, :empty_choice}
+
+      Secrets.screen(Enum.join(Enum.reject([topic(hold), choice, note], &is_nil/1), "\n")) !=
+          :clean ->
+        {:error, :invalid_agreement}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp topic(hold), do: hold.payload["topic"] || hold.target || "Decision #{hold.ref}"
+
   @doc """
   Records a confirmed `decision` node + `agreement` fact inside an already-open
   owner `Ledger.transact` change when `hold` (`kind: :decision_ask`) is answered.
@@ -71,53 +90,46 @@ defmodule Ontic.Ontology.DecisionAsk do
   def record_in_tx!(change, actor, %Hold{kind: :decision_ask} = hold, choice, note, opts \\ []) do
     choice = choice |> to_string() |> String.trim()
     note = if is_binary(note) and String.trim(note) != "", do: String.trim(note), else: nil
-    topic = hold.payload["topic"] || hold.target || "Decision #{hold.ref}"
+    topic = topic(hold)
     question = hold.payload["question"] || ""
 
-    cond do
-      choice == "" ->
-        {:error, :empty_choice}
+    with :ok <- check(hold, choice, note) do
+      project = resolve_project(hold, opts)
+      domain = resolve_domain(project, hold)
+      excerpt = clip(choice, 260)
 
-      Secrets.screen(Enum.join(Enum.reject([topic, choice, note], &is_nil/1), "\n")) != :clean ->
-        {:error, :invalid_agreement}
-
-      true ->
-        project = resolve_project(hold, opts)
-        domain = resolve_domain(project, hold)
-        excerpt = clip(choice, 260)
-
-        locator =
-          %{
-            "hold_ref" => hold.ref,
-            "hold_id" => hold.id,
-            "session_id" => hold.session_id,
-            "turn" => hold.payload["turn"],
-            "question" => clip(question, 240)
-          }
-          |> Map.reject(fn {_k, v} -> is_nil(v) or v == "" end)
-
-        qualifiers =
-          %{"role" => "owner"}
-          |> then(fn q ->
-            if note, do: Map.put(q, "note", clip(note, 200)), else: q
-          end)
-
-        source = %{
-          kind: :manual,
-          locator: locator,
-          title: "Decision ask #{hold.ref}: #{clip(topic, 120)}",
-          excerpt: excerpt
+      locator =
+        %{
+          "hold_ref" => hold.ref,
+          "hold_id" => hold.id,
+          "session_id" => hold.session_id,
+          "turn" => hold.payload["turn"],
+          "question" => clip(question, 240)
         }
+        |> Map.reject(fn {_k, v} -> is_nil(v) or v == "" end)
 
-        Ontology.record_decision_agreement_in_tx!(change, %{
-          actor: actor,
-          project: project,
-          domain: domain,
-          title: topic,
-          text: sentence(question, choice),
-          qualifiers: qualifiers,
-          sources: [source]
-        })
+      qualifiers =
+        %{"role" => "owner"}
+        |> then(fn q ->
+          if note, do: Map.put(q, "note", clip(note, 200)), else: q
+        end)
+
+      source = %{
+        kind: :manual,
+        locator: locator,
+        title: "Decision ask #{hold.ref}: #{clip(topic, 120)}",
+        excerpt: excerpt
+      }
+
+      Ontology.record_decision_agreement_in_tx!(change, %{
+        actor: actor,
+        project: project,
+        domain: domain,
+        title: topic,
+        text: sentence(question, choice),
+        qualifiers: qualifiers,
+        sources: [source]
+      })
     end
   end
 

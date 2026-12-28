@@ -379,8 +379,7 @@ defmodule OnticWeb.PageSnapTest do
       assert %{"sent" => "The import"} =
                send_to(conn, target, %{"send" => "true", "choice" => "Wait"})
 
-      assert %{status: :approved, payload: %{"decision" => decision}} = Ontic.Holds.get(hold.id)
-      assert %{"choice" => "Wait", "note" => note} = decision
+      assert %{answer: %{"choice" => "Wait", "note" => note}} = Ontic.Holds.get(hold.id)
       assert note =~ "Set all three up at once."
       assert [_, path] = Regex.run(~r/picture at `([^`]+)`/, note)
       assert File.read!(path) == SnapStub.png()

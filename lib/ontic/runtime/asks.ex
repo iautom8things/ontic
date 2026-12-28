@@ -157,7 +157,7 @@ defmodule Ontic.Runtime.Asks do
       pending =
         Repo.all(
           from h in Hold,
-            where: h.kind == :decision_ask and h.status == :pending,
+            where: h.kind == :decision_ask and h.status == :pending and is_nil(h.answer_at),
             order_by: [asc: h.inserted_at]
         )
 
@@ -209,7 +209,9 @@ defmodule Ontic.Runtime.Asks do
     else
       ids = Map.keys(matched)
       short_serving = short_sha(serving_sha)
-      query = from h in Hold, where: h.id in ^ids and h.kind == :decision_ask
+
+      query =
+        from h in Hold, where: h.id in ^ids and h.kind == :decision_ask and is_nil(h.answer_at)
 
       withdrawn =
         with_pending(query, fn holds ->

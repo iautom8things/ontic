@@ -3152,9 +3152,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   hold reads "The bw-ev4 worker" and a project thread's its PM's name.
   """
   @spec holds(Attention.t() | nil, map()) :: [Row.t()]
-  def holds(%{rows: rows, snoozed: snoozed}, %{instance: instance} = remote) do
+  def holds(%{rows: rows, snoozed: snoozed} = attention, %{instance: instance} = remote) do
     for %Row{source: :peer, kind: kind, data: %{instance: ^instance} = data} = row <-
-          rows ++ snoozed,
+          rows ++ snoozed ++ attention.answered,
         kind in @inline,
         data[:thread][:slug] == remote.slug or
           (is_binary(remote.session_id) and data.session_id == remote.session_id),
@@ -3164,7 +3164,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def holds(_attention, _remote), do: []
 
   defp asks?(%Row{data: %{hold: %Ontic.Holds.Hold{} = hold}}),
-    do: not Ontic.Holds.Hold.snoozed?(hold)
+    do: Ontic.Holds.Hold.asking?(hold)
 
   defp asks?(_row), do: true
 

@@ -9,6 +9,10 @@ defmodule Ontic.Holds.Hold do
   `payload`; an approved one carries a one-time allowance keyed by
   `digest`, spent when `used_at` is set. `Ontic.Holds` opens and decides
   them.
+
+  The owner's answer to a `decision_ask` waits in `answer` until `answer_at`, when
+  it goes out. Until then the hold is pending and can be opened again. One taken
+  back leaves its note in `answer`, for the next try. `change_rows` leaves it out too.
   """
   use Ontic, :schema
 
@@ -27,7 +31,9 @@ defmodule Ontic.Holds.Hold do
       :result,
       :class,
       :used_at,
-      :snoozed_until
+      :snoozed_until,
+      :answer,
+      :answer_at
     ],
     topics: [:project, "attention"]
 
@@ -84,6 +90,8 @@ defmodule Ontic.Holds.Hold do
 
     field :used_at, :utc_datetime_usec
     field :snoozed_until, :utc_datetime_usec
+    field :answer, :map
+    field :answer_at, :utc_datetime_usec
     timestamps()
   end
 
@@ -109,13 +117,18 @@ defmodule Ontic.Holds.Hold do
 
   @doc """
   Those of `waiting/0` that ask for the owner at `now`: the ones they did not
-  snooze, and the ones whose snooze is over. Every list and every count of what
+  snooze, and the ones whose snooze is over, but none they just answered. Every list and every count of what
   waits on the owner reads this.
   """
   @spec asking(DateTime.t()) :: Ecto.Query.dynamic_expr()
   def asking(now \\ DateTime.utc_now()) do
     import Ecto.Query
-    dynamic([h], ^waiting() and (is_nil(h.snoozed_until) or h.snoozed_until <= ^now))
+
+    dynamic(
+      [h],
+      ^waiting() and is_nil(h.answer_at) and
+        (is_nil(h.snoozed_until) or h.snoozed_until <= ^now)
+    )
   end
 
   @doc "Whether the hold is open and the owner snoozed it past `now`."
@@ -130,7 +143,14 @@ defmodule Ontic.Holds.Hold do
   @doc "Whether the hold is open and asks for the owner at `now`."
   @spec asking?(t(), DateTime.t()) :: boolean()
   def asking?(%__MODULE__{} = hold, now \\ DateTime.utc_now()),
-    do: current(hold).status == :pending and not snoozed?(hold, now)
+    do:
+      current(hold).status == :pending and not answered?(hold) and
+        not snoozed?(hold, now)
+
+  @doc "Whether the owner's answer waits to go out, so they can still take it back."
+  @spec answered?(t()) :: boolean()
+  def answered?(%__MODULE__{status: :pending, answer_at: %DateTime{}}), do: true
+  def answered?(%__MODULE__{}), do: false
 
   @doc "The ref of hold number `n`, as the owner and agents read it: h-<n>."
   @spec ref(pos_integer()) :: String.t()

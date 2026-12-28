@@ -114,15 +114,34 @@ defmodule OnticWeb.QuickActTest do
     view |> element("#shell-quick-act-note-form") |> render_change(%{"note" => "After lunch"})
     view |> element("#act-decision-ask-#{hold.ref}-opt-1") |> render_click()
 
-    assert %{status: :approved, payload: %{"decision" => decision}} = Repo.get!(Hold, hold.id)
-    assert %{"choice" => "Ship now", "note" => "After lunch"} = decision
+    assert %{status: :pending, answer: answer} = Repo.get!(Hold, hold.id)
+    assert %{"choice" => "Ship now", "note" => "After lunch"} = answer
     refute has_element?(view, @dialog)
-    assert has_element?(view, "#toast-info-text", "Decision recorded: Ship now.")
+    assert has_element?(view, "#toast-info-text", "You chose Ship now.")
 
     # The ledger's notice of the change takes the count off the row.
-    send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
+    changed = fn ->
+      send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
+    end
+
+    changed.()
     assert eventually(fn -> not has_element?(view, count(at)) end, 5_000)
     refute_redirected(view)
+
+    # Undo opens the card again with the note, and the count is back.
+    view |> element("#toast-info-undo") |> render_click()
+    assert has_element?(view, card, "Ship the parser now or wait?")
+    assert view |> element("#shell-quick-act-note") |> render() =~ "After lunch"
+    refute has_element?(view, "#toast-info")
+    assert Hold.asking?(Repo.get!(Hold, hold.id))
+    changed.()
+    assert eventually(fn -> has_element?(view, count(at), "1") end, 5_000)
+
+    # The toast goes when the answer does.
+    view |> element("#act-decision-ask-#{hold.ref}-opt-0") |> render_click()
+    message = OnticWeb.Live.Shell.decision_flash("Wait", %{id: hold.id, open: "true"})
+    send(view.pid, {:shell_decision_sent, message})
+    refute has_element?(view, "#toast-info")
   end
 
   test "a decision's choices stand outside what scrolls and a long impact folds", %{conn: conn} do
@@ -419,7 +438,7 @@ defmodule OnticWeb.QuickActTest do
     |> render_click("answer_decision_ask", %{"id" => newer.id, "choice" => "Wait"})
 
     refute has_element?(view, @dialog)
-    assert {status(newer), status(older)} == {:approved, :pending}
+    assert [true, false] = for(hold <- [newer, older], do: Hold.answered?(Repo.reload!(hold)))
     send(view.pid, {:ledger_changed, %{change_id: Ecto.UUID.generate(), tables: ["holds"]}})
     assert eventually(fn -> not has_element?(view, line.(newer)) end, 2_000)
     assert has_element?(view, line.(older))

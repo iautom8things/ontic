@@ -83,7 +83,7 @@ defmodule OnticWeb.Live.Shell do
 
   require Logger
 
-  alias Ontic.{Agents, Attention}
+  alias Ontic.{Agents, Attention, Holds}
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Peer, Remote}
   alias Ontic.Ops.HostLoad
@@ -619,6 +619,36 @@ defmodule OnticWeb.Live.Shell do
     end
   end
 
+  # The toast goes when the answer does. Another toast by then stays.
+  defp handle_info({:shell_flash, :info, %{undo: "shell_undo_decision"} = message}, socket) do
+    Process.send_after(self(), {:shell_decision_sent, message}, Holds.undo_ms())
+    {:halt, put_flash(socket, :info, message)}
+  end
+
+  defp handle_info({:shell_decision_sent, message}, socket) do
+    if Phoenix.Flash.get(socket.assigns.flash, :info) == message,
+      do: {:halt, clear_flash(socket, :info)},
+      else: {:halt, socket}
+  end
+
+  defp handle_info({:shell_decision_back, params, result}, socket) do
+    case result do
+      {:ok, "already"} ->
+        {:halt, put_flash(socket, :error, "The answer went out already.")}
+
+      {:ok, _back} ->
+        :ok = Attention.broadcast()
+        OnticWeb.QuickAct.took_back(params["row"] || params["id"], params["open"] == "true")
+        {:halt, socket}
+
+      {:error, :decided} ->
+        {:halt, put_flash(socket, :error, "The answer went out already.")}
+
+      {:error, _reason} ->
+        {:halt, put_flash(socket, :error, "Undo did not work. Try again.")}
+    end
+  end
+
   # A toast a live component asked for (`flash/2`): a component's own flash
   # reaches the page only on a redirect.
   defp handle_info({:shell_flash, kind, message}, socket),
@@ -1069,6 +1099,30 @@ defmodule OnticWeb.Live.Shell do
     {:halt, clear_flash(socket, :info)}
   end
 
+  # Undo of an answer to a decision, from its card or its toast on any page
+  # (ontic.attention.decision_undo). Every open page reads the card again from the
+  # ledger's notice. One in the dialog opens there again.
+  defp handle_event("shell_undo_decision", params, socket) do
+    socket = clear_flash(socket, :info)
+
+    case params do
+      %{"row" => row} when is_binary(row) and row != "" ->
+        page = self()
+
+        {:ok, _task} =
+          Task.start(fn -> send(page, {:shell_decision_back, params, undo_there(row)}) end)
+
+        {:halt, socket}
+
+      %{"id" => id} when is_binary(id) ->
+        send(self(), {:shell_decision_back, params, Holds.take_back_answer(:owner, id)})
+        {:halt, socket}
+
+      _none ->
+        {:halt, socket}
+    end
+  end
+
   # Undo of Mark replies read. What stands on another machine goes over the link.
   defp handle_event("shell_replies_unread", %{"rows" => rows}, socket) do
     page = self()
@@ -1089,6 +1143,19 @@ defmodule OnticWeb.Live.Shell do
     do: {:halt, put_flash(socket, :info, Map.fetch!(@copied, what))}
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  # The card of a linked machine, listed as answered or, in the first moment, still as open.
+  defp undo_there(id) do
+    rows = Remote.answered() ++ Remote.rows()
+
+    case Enum.find(rows, &(&1.id == id)) do
+      %{kind: kind, data: %{instance: instance, remote_id: remote_id}} ->
+        Remote.decide_approval(instance, {kind, remote_id}, decision: "undo")
+
+      nil ->
+        {:ok, "already"}
+    end
+  end
 
   defp local_thread(params, socket) do
     made =
@@ -1265,6 +1332,17 @@ defmodule OnticWeb.Live.Shell do
   @spec unsnooze_flash(String.t(), String.t()) :: map()
   def unsnooze_flash(text, tokens),
     do: %{text: text, undo: "shell_unsnooze", undo_value: %{tokens: tokens}}
+
+  @doc """
+  The toast of an answer to a decision, with Undo while it can be taken back. `undo`
+  names the hold by `id`, or a linked machine's by `row`, and with `open` Undo opens
+  the dialog on it.
+  """
+  @spec decision_flash(String.t(), map()) :: map()
+  def decision_flash(choice, undo) do
+    text = OnticWeb.ObjectComponents.chose(%{"choice" => choice})
+    %{text: text, undo: "shell_undo_decision", undo_value: undo}
+  end
 
   defp undo_problem({:error, {:refused, words}}, _instance), do: words
 

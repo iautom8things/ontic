@@ -42,4 +42,16 @@ defmodule Ontic.Sessions.Turn do
     field :uncited, :boolean, default: false
     timestamps()
   end
+
+  # The largest number the column holds. Postgres raises on a larger one.
+  @last_seq 2_147_483_647
+
+  @doc "The seq a link names, or `:error` for text that no turn can have."
+  @spec parse_seq(String.t()) :: {:ok, pos_integer()} | :error
+  def parse_seq(text) do
+    case Integer.parse(text) do
+      {seq, ""} when seq in 1..@last_seq//1 -> {:ok, seq}
+      _other -> :error
+    end
+  end
 end

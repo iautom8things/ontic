@@ -521,11 +521,38 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
       assert json_response(send_decision("decision_ask", id, stale), 409)["error"] =~ "changed"
 
       answer = %{answer | "choice" => "Move them", "idempotency_key" => "first"}
-      assert json_response(send_decision("decision_ask", id, answer), 200)["outcome"] == "decided"
+      assert json_response(send_decision("decision_ask", id, answer), 200)["outcome"] == "kept"
+
+      # It waits here, so the snapshot lists it apart, with the answer but not who gave it.
+      snapshot = ReadController.build_snapshot()
+      assert Enum.filter(snapshot["waiting"], &(&1["id"] == id)) == []
+
+      assert [%{"id" => ^id, "answer" => %{"choice" => "Move them"} = kept}] =
+               snapshot["answered"]
+
+      assert map_size(kept) == 1
 
       late = %{answer | "choice" => "Delete them", "idempotency_key" => "second"}
       assert json_response(send_decision("decision_ask", id, late), 200)["outcome"] == "already"
       "decision-" <> ref = id
+
+      # Undo opens it again there and here, for every link that lists it.
+      undo = &%{"decision" => "undo", "idempotency_key" => &1}
+
+      assert json_response(send_decision("decision_ask", id, undo.("u1")), 200)["outcome"] ==
+               "decided"
+
+      assert ReadController.build_snapshot()["answered"] == []
+
+      assert json_response(send_decision("decision_ask", id, undo.("u2")), 200)["outcome"] ==
+               "already"
+
+      again = %{answer | "idempotency_key" => "third"}
+      assert json_response(send_decision("decision_ask", id, again), 200)["outcome"] == "kept"
+      assert {:ok, _} = Holds.send_answer(Holds.get(ref).id, DateTime.add(DateTime.utc_now(), 7))
+
+      assert json_response(send_decision("decision_ask", id, undo.("u3")), 200)["outcome"] ==
+               "already"
 
       assert %{status: :approved, payload: %{"decision" => %{"choice" => "Move them"}}} =
                Holds.get(ref)
@@ -533,7 +560,7 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
       # Asked again, the same choice records again.
       id = ask.()
       again = Map.put(body(id, "decide"), "choice", "Move them")
-      assert json_response(send_decision("decision_ask", id, again), 200)["outcome"] == "decided"
+      assert json_response(send_decision("decision_ask", id, again), 200)["outcome"] == "kept"
     end
 
     @tag spec: "ontic.attention.remote_approvals"

@@ -800,7 +800,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
       assert json_response(answer(decision, "decision_ask", "decide", %{"choice" => "Yes"}), 200)
       assert json_response(answer(tool, "tool_hold", "deny", %{"note" => "Not today"}), 200)
-      assert %{status: :approved} = Holds.get(String.replace(decision, "decision-", ""))
+      assert Ontic.Holds.Hold.answered?(Holds.get(String.replace(decision, "decision-", "")))
       "hold-" <> ref = tool
       assert %{status: :denied} = Holds.get(ref)
 

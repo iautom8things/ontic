@@ -392,9 +392,9 @@ defmodule Ontic.Holds do
 
   @doc """
   Opens a durable, non-blocking `:decision_ask` hold for `decisions.ask`.
-  Never expires and never blocks the agent's turn; `answer_decision/4` resolves
-  it atomically with a confirmed ontology `decision` + `agreement` fact and
-  wakes the asking session/thread.
+  Never expires and never blocks the agent's turn. `answer_decision/4` keeps the
+  owner's answer, and `send_answer/2` resolves the hold with a confirmed ontology
+  `decision` + `agreement` fact and wakes the asking session/thread.
   """
   @spec open_decision_ask(Ontic.Tools.Context.t() | map(), map()) ::
           {:ok, Hold.t()} | {:error, term()}
@@ -867,102 +867,192 @@ defmodule Ontic.Holds do
   def answer_question(actor, hold, answers, opts \\ []) when is_map(answers),
     do: decide(actor, hold, :approved, nil, Keyword.put(opts, :answers, clean(answers)))
 
-  @doc """
-  The owner answers a `:decision_ask` hold (`hold_id` may be a hold UUID,
-  `"h-..."` ref, or `%Hold{}`). Atomically:
+  @undo_seconds 6
 
-    1. Writes a confirmed `decision` node + `agreement` fact in `Ontic.Ontology`
-       via `Ledger.transact`, citing the asking session, turn, and question.
-    2. Approves and settles the hold and its pending item with the chosen option.
-    3. Wakes the asking session/PM thread via durable `Ontic.Holds.Notify` with
-       the confirmed `[[f-...]]` decision ref.
+  @doc "How long the owner can take back an answer to a decision, in milliseconds."
+  @spec undo_ms() :: pos_integer()
+  def undo_ms, do: to_timeout(second: @undo_seconds)
+
+  @doc """
+  The owner answers a `:decision_ask` hold (its id, its `"h-..."` ref or the hold).
+  The answer is kept with the hold for #{@undo_seconds} seconds, in which
+  `take_back_answer/2` opens it again, and then `Ontic.Jobs.DecisionAnswer` sends it
+  (ontic.attention.decision_undo). Until then the hold is pending, asks for
+  nobody, and its agent hears nothing. The first answer counts: a second one is
+  `{:error, :decided}`.
   """
   @spec answer_decision(Hold.t() | String.t(), String.t(), String.t() | nil, keyword()) ::
-          {:ok, %{hold: Hold.t(), fact: Ontic.Ontology.Fact.t(), node: Ontic.Ontology.Node.t()}}
-          | {:error, term()}
+          {:ok, Hold.t()} | {:error, term()}
   def answer_decision(hold_id, choice, note \\ nil, opts \\ []) do
     actor = Keyword.get(opts, :actor, :owner)
-    via = Keyword.get(opts, :via, :ontic)
 
     with :ok <- owner_only(actor),
          %Hold{} = hold <- get(hold_id) || {:error, :not_found},
          :ok <- decision_ask_kind(hold),
          :ok <- pending(hold),
-         {:ok, clean_choice} <- clean_choice(choice) do
-      clean_note =
-        if is_binary(note) and String.trim(note) != "", do: String.trim(note), else: nil
+         {:ok, choice} <- clean_choice(choice),
+         note = clean_note(note),
+         :ok <- DecisionAsk.check(hold, choice, note) do
+      by = with {:owner, id} <- actor, do: id, else: (_owner -> nil)
+      answer = compact(%{"choice" => choice, "note" => note, "by" => by})
+      at = DateTime.add(DateTime.utc_now(), @undo_seconds)
+      open = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
 
+      change_answer(actor, "Answered #{hold.ref}", open, answer, at)
+    end
+  end
+
+  @doc """
+  The owner takes back the answer they gave `hold` before it went out: it asks them
+  again, with their note still in `answer`, and its agent never hears of it. One
+  that is open already stays as it is. After the answer went out it is
+  `{:error, :decided}`.
+  """
+  @spec take_back_answer(Ledger.actor(), Hold.t() | String.t()) ::
+          {:ok, Hold.t()} | {:error, term()}
+  def take_back_answer(actor, hold_id) do
+    with :ok <- owner_only(actor),
+         %Hold{} = hold <- get(hold_id) || {:error, :not_found},
+         :ok <- decision_ask_kind(hold) do
+      if hold.status == :pending and not Hold.answered?(hold) do
+        {:ok, hold}
+      else
+        kept =
+          from h in Hold,
+            where: h.id == ^hold.id and h.status == :pending and not is_nil(h.answer_at),
+            select: h
+
+        note = hold.answer && hold.answer["note"]
+        change_answer(actor, "Took back #{hold.ref}", kept, note && %{"note" => note}, nil)
+      end
+    end
+  end
+
+  defp change_answer(actor, reason, query, answer, at) do
+    actor
+    |> Ledger.transact(reason, fn _change ->
+      # An answer ends a snooze, so one that is taken back waits on them at once.
+      set = [answer: answer, answer_at: at, snoozed_until: nil, updated_at: DateTime.utc_now()]
+
+      case Repo.update_all(query, set: set) do
+        {1, [hold]} ->
+          if at do
+            {:ok, _job} =
+              Oban.insert(Ontic.Jobs.DecisionAnswer.new(%{hold_id: hold.id}, scheduled_at: at))
+          end
+
+          {:ok, hold}
+
+        {0, []} ->
+          {:error, :decided}
+      end
+    end)
+    |> case do
+      {:ok, {_change, hold}} -> {:ok, hold}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc """
+  Sends the answer kept with decision `id` once its time has come by `now`. In one
+  transaction it
+
+    1. writes a confirmed `decision` node and `agreement` fact in `Ontic.Ontology`,
+       citing the asking session, turn and question,
+    2. approves the hold and settles its pending item with the chosen option,
+    3. inserts the `Ontic.Holds.Notify` job that wakes the asking session with the
+       confirmed `[[f-...]]` ref.
+
+  So a restart neither loses the answer nor sends it twice. One that was taken back
+  or sent is `{:error, :decided}`, and one whose time is still ahead `{:error, :early}`.
+  """
+  @spec send_answer(String.t(), DateTime.t()) ::
+          {:ok, %{hold: Hold.t(), fact: Ontic.Ontology.Fact.t(), node: Ontic.Ontology.Node.t()}}
+          | {:error, term()}
+  def send_answer(id, now \\ DateTime.utc_now()) do
+    with %Hold{} = hold <- get(id) || {:error, :decided},
+         true <- Hold.answered?(hold) || {:error, :decided},
+         false <- DateTime.after?(hold.answer_at, now) && {:error, :early} do
+      actor = if by = hold.answer["by"], do: {:owner, by}, else: :owner
       topic = hold.payload["topic"] || hold.target || hold.ref
 
       actor
       |> Ledger.transact("Decided #{hold.ref}: #{clip(topic, 100)}", fn change ->
-        pending_query =
+        due =
           from h in Hold,
-            where: h.id == ^hold.id and h.status == :pending and h.kind == :decision_ask,
+            where: h.id == ^hold.id and h.status == :pending and h.answer_at <= ^now,
             lock: "FOR UPDATE"
 
-        case Repo.one(pending_query) do
-          nil ->
-            {:error, :decided}
-
-          locked_hold ->
-            with {:ok, %{node: node, fact: fact}} <-
-                   DecisionAsk.record_in_tx!(
-                     change,
-                     actor,
-                     locked_hold,
-                     clean_choice,
-                     clean_note,
-                     opts
-                   ) do
-              decision_meta =
-                %{
-                  "choice" => clean_choice,
-                  "note" => clean_note,
-                  "fact_ref" => fact.ref,
-                  "fact_id" => fact.id,
-                  "node_id" => node.id
-                }
-                |> Map.reject(fn {_k, v} -> is_nil(v) end)
-
-              summary = "Decided: #{clean_choice} ([[#{fact.ref}]])."
-              now = DateTime.utc_now()
-
-              decided =
-                locked_hold
-                |> Ecto.Changeset.change(
-                  status: :approved,
-                  decided_via: via,
-                  result: summary,
-                  payload: Map.put(locked_hold.payload || %{}, "decision", decision_meta),
-                  updated_at: now
-                )
-                |> Repo.update!()
-
-              for item <- Pending.open_for(:hold, "hold_id", locked_hold.id),
-                  do: Pending.settle!(change, item, summary)
-
-              {:ok, %{hold: decided, fact: fact, node: node}}
-            end
+        case Repo.one(due) do
+          nil -> {:error, :decided}
+          locked -> settle_answer(change, actor, locked)
         end
       end)
       |> case do
-        {:ok, {_change, %{hold: decided, fact: fact} = result}} ->
-          wake_decision_asker(decided, clean_choice, clean_note, fact.ref)
-          {:ok, result}
-
-        {:error, _reason} = error ->
-          error
+        {:ok, {_change, sent}} -> {:ok, sent}
+        {:error, _reason} = error -> error
       end
     end
   end
+
+  defp settle_answer(change, actor, %Hold{answer: %{"choice" => choice} = answer} = hold) do
+    note = answer["note"]
+
+    with {:ok, %{node: node, fact: fact}} <-
+           DecisionAsk.record_in_tx!(change, actor, hold, choice, note) do
+      decision =
+        compact(%{
+          "choice" => choice,
+          "note" => note,
+          "fact_ref" => fact.ref,
+          "fact_id" => fact.id,
+          "node_id" => node.id
+        })
+
+      summary = "Decided: #{choice} ([[#{fact.ref}]])."
+
+      decided =
+        hold
+        |> Ecto.Changeset.change(
+          status: :approved,
+          decided_via: :ontic,
+          result: summary,
+          payload: Map.put(hold.payload || %{}, "decision", decision),
+          answer: nil,
+          answer_at: nil,
+          updated_at: DateTime.utc_now()
+        )
+        |> Repo.update!()
+
+      for item <- Pending.open_for(:hold, "hold_id", hold.id),
+          do: Pending.settle!(change, item, summary)
+
+      tell_asker(decided, choice, note, fact.ref)
+      {:ok, %{hold: decided, fact: fact, node: node}}
+    end
+  end
+
+  # Open, with no answer on its way out.
+  defp unanswered, do: dynamic([h], h.status == :pending and is_nil(h.answer_at))
+
+  defp compact(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
+
+  defp clean_note(note) when is_binary(note) do
+    case String.trim(note) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp clean_note(_none), do: nil
 
   @doc """
   The agent of `ctx` takes back a decision ask of its own: the hold reads
   withdrawn, its pending item settles in the same change, and nothing wakes
   the agent. Its own is one its thread asked, in this session or an earlier
   one; an ask of another thread is not, even of the same agent. A hold already
-  decided stays as it is and answers `{:already, hold}`.
+  decided, or whose answer is on its way out, stays as it is and answers
+  `{:already, hold}`.
   """
   @spec withdraw_decision(Ontic.Tools.Context.t(), String.t()) ::
           {:ok, Hold.t()} | {:already, Hold.t()} | {:error, :not_found}
@@ -985,7 +1075,7 @@ defmodule Ontic.Holds do
 
     case Repo.one(own) do
       nil -> {:error, :not_found}
-      %Hold{status: :pending} = hold -> write_withdraw(ctx, hold)
+      %Hold{status: :pending, answer_at: nil} = hold -> write_withdraw(ctx, hold)
       hold -> {:already, hold}
     end
   end
@@ -998,7 +1088,7 @@ defmodule Ontic.Holds do
     |> Ledger.transact(
       "Withdrew #{hold.ref}",
       fn change ->
-        pending = from h in Hold, where: h.id == ^hold.id and h.status == :pending, select: h
+        pending = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
 
         case Repo.update_all(pending,
                set: [status: :withdrawn, result: receipt, updated_at: DateTime.utc_now()]
@@ -1033,9 +1123,9 @@ defmodule Ontic.Holds do
 
   defp clean_choice(_choice), do: {:error, :empty_choice}
 
-  defp wake_decision_asker(%Hold{session_id: nil}, _choice, _note, _ref), do: :ok
+  defp tell_asker(%Hold{session_id: nil}, _choice, _note, _ref), do: :ok
 
-  defp wake_decision_asker(%Hold{} = hold, choice, note, fact_ref) do
+  defp tell_asker(%Hold{} = hold, choice, note, fact_ref) do
     topic = hold.payload["topic"] || hold.target || hold.ref
     owner = Ontic.Identity.display_name()
     note_clause = if note, do: " Note: #{note}", else: ""
@@ -1044,12 +1134,17 @@ defmodule Ontic.Holds do
       "Decision #{hold.ref} answered by #{owner} for \"#{topic}\": #{choice}.#{note_clause} " <>
         "Recorded as confirmed agreement [[#{fact_ref}]]."
 
-    Ontic.Holds.Notify.deliver_or_enqueue(
-      hold.session_id,
-      text,
-      "decision answered",
-      "decision-answer:" <> hold.id
-    )
+    {:ok, _job} =
+      Oban.insert(
+        Ontic.Holds.Notify.new(%{
+          "session_id" => hold.session_id,
+          "text" => text,
+          "via" => "decision answered",
+          "message_id" => "decision-answer:" <> hold.id
+        })
+      )
+
+    :ok
   end
 
   @doc """
@@ -1127,7 +1222,7 @@ defmodule Ontic.Holds do
   end
 
   defp put_snooze(actor, verb, query, until) do
-    open = from h in query, where: ^Hold.waiting(), select: h
+    open = from h in query, where: ^Hold.waiting(), where: is_nil(h.answer_at), select: h
 
     actor
     |> Ledger.transact(verb <> " what waits", fn _change ->
@@ -1154,7 +1249,7 @@ defmodule Ontic.Holds do
   defp owner_only({:owner, _id}), do: :ok
   defp owner_only(_actor), do: {:error, :owner_only}
 
-  defp pending(%Hold{status: :pending}), do: :ok
+  defp pending(%Hold{status: :pending, answer_at: nil}), do: :ok
   defp pending(_hold), do: {:error, :decided}
 
   defp permanent_scope(
@@ -1314,7 +1409,7 @@ defmodule Ontic.Holds do
 
   defp write(change, hold, status, note, opts) do
     lock_change!(hold, status)
-    pending = from h in Hold, where: h.id == ^hold.id and h.status == :pending, select: h
+    pending = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
 
     with :ok <-
            if(status == :approved, do: Impact.session(hold.session_id), else: :ok),

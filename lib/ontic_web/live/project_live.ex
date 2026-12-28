@@ -2765,11 +2765,10 @@ defmodule OnticWeb.ProjectLive do
 
   def handle_event("answer_decision_ask", %{"id" => id, "choice" => choice} = params, socket) do
     case OnticWeb.ThreadGuard.answer_decision(id, choice, params["note"]) do
-      {:ok, _} ->
-        {:noreply,
-         socket
-         |> load_tab_with_stats(:reload)
-         |> put_flash(:info, "Decision recorded: #{choice}.")}
+      {:ok, hold} ->
+        toast = OnticWeb.Live.Shell.decision_flash(choice, %{id: hold.id})
+        OnticWeb.Live.Shell.flash(:info, toast)
+        {:noreply, load_tab_with_stats(socket, :reload)}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not save that decision. Try again.")}

@@ -34,7 +34,7 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.Holds.Hold
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
-  alias OnticWeb.Components.CommandComponents
+  alias OnticWeb.Components.{CommandComponents, ThreadTrustComponents}
 
   alias OnticWeb.{
     FactComponents,
@@ -915,10 +915,16 @@ defmodule OnticWeb.ObjectComponents do
 
   # A check only for a call that went ahead.
   # What a card says of its hold: the status, or that the owner put it away.
-  defp hold_status(hold), do: if(Hold.snoozed?(hold), do: "snoozed", else: hold.status)
+  defp hold_status(hold) do
+    cond do
+      Hold.answered?(hold) -> "answered"
+      Hold.snoozed?(hold) -> "snoozed"
+      true -> hold.status
+    end
+  end
 
   defp settled_lamp(%Hold{status: :approved}), do: "done"
-  defp settled_lamp(_hold), do: "quiet"
+  defp settled_lamp(hold), do: if(Hold.answered?(hold), do: "done", else: "quiet")
 
   defp settled_word(hold) do
     if Hold.snoozed?(hold),
@@ -929,7 +935,9 @@ defmodule OnticWeb.ObjectComponents do
   defp decided_word(%Hold{kind: kind, status: :approved}) when kind in [:ask, :cross_domain],
     do: "Allowed"
 
-  defp decided_word(%Hold{kind: :decision_ask, status: :approved}), do: "Decided"
+  defp decided_word(%Hold{kind: :decision_ask, status: status})
+       when status in [:approved, :pending],
+       do: "Decided"
 
   defp decided_word(%Hold{kind: kind, status: :denied})
        when kind in [:decision_ask, :routine_proposal],
@@ -1650,13 +1658,14 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         pending?: hold.status == :pending,
+        answered?: Hold.answered?(hold),
         asks?: Hold.asking?(hold),
         id: assigns.prefix <> "decision-ask-" <> hold.ref,
         topic: topic,
         question: non_empty_text(payload["question"] || payload[:question]),
         impact: impact,
         folds?: assigns.pinned and String.length(impact || "") > @impact_chars,
-        recommendation: non_empty_text(payload["recommendation"] || payload[:recommendation]),
+        recommendation: recommendation(hold),
         options: decision_options(hold)
       )
 
@@ -1737,8 +1746,14 @@ defmodule OnticWeb.ObjectComponents do
             <strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}
           </li>
         </ul>
+        <.answer_kept
+          :if={@answered?}
+          id={@id <> "-answered"}
+          answer={@hold.answer}
+          undo={if @remote, do: %{row: @remote}, else: %{id: @hold.id}}
+        />
         <.decision_choices
-          :if={!@pinned}
+          :if={!@pinned and !@answered?}
           id={@id}
           hold={@hold}
           options={@options}
@@ -1821,7 +1836,7 @@ defmodule OnticWeb.ObjectComponents do
         :for={{opt, idx} <- Enum.with_index(@options)}
         id={"#{@id}-opt-#{idx}"}
         type="button"
-        intent={if idx == 0, do: :secondary, else: :tertiary}
+        intent={ThreadTrustComponents.option_intent(@options, recommendation(@hold), opt.label)}
         phx-click={if(@remote, do: "att_decide", else: "answer_decision_ask")}
         phx-target={@events_to}
         phx-value-id={@hold.id}
@@ -1870,10 +1885,47 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  @doc "What the owner chose, in words."
+  @spec chose(map()) :: String.t()
+  def chose(%{"choice" => choice}), do: "You chose #{String.trim_trailing(choice, ".")}."
+
+  defp recommendation(%Hold{payload: payload}) do
+    payload = payload || %{}
+    non_empty_text(payload["recommendation"] || payload[:recommendation])
+  end
+
+  @doc """
+  What the owner chose and Undo, while the answer to a decision can still be taken back
+  (ontic.attention.decision_undo). `undo` names it to the Shell: `id` of a hold here
+  or `row` of one on a linked machine.
+  """
+  attr :id, :string, required: true
+  attr :answer, :map, required: true
+  attr :undo, :map, required: true
+
+  def answer_kept(assigns) do
+    ~H"""
+    <div id={@id} role="status" class="flex items-center gap-2 text-body font-semibold text-ink">
+      <.icon name="hero-check-circle-mini" class="size-4.5 shrink-0 text-icon" />
+      <span class="min-w-0 flex-1 wrap-anywhere">{chose(@answer)}</span>
+      <.button
+        id={@id <> "-undo"}
+        type="button"
+        intent={:recovery}
+        phx-click="shell_undo_decision"
+        phx-value-id={@undo[:id]}
+        phx-value-row={@undo[:row]}
+      >
+        Undo
+      </.button>
+    </div>
+    """
+  end
+
   defp decision_options(%Hold{payload: payload}) do
     payload = payload || %{}
 
-    OnticWeb.Components.ThreadTrustComponents.normalize_decision_options(
+    ThreadTrustComponents.normalize_decision_options(
       payload["options"] || payload[:options] || []
     )
   end
@@ -3692,7 +3744,7 @@ defmodule OnticWeb.ObjectComponents do
     data = assigns.row.data
 
     options =
-      OnticWeb.Components.ThreadTrustComponents.normalize_decision_options(data[:options] || [])
+      ThreadTrustComponents.normalize_decision_options(data[:options] || [])
 
     assigns =
       assign(assigns,
@@ -3726,7 +3778,8 @@ defmodule OnticWeb.ObjectComponents do
         :for={{opt, idx} <- Enum.with_index(@options)}
         id={"#{@id}-opt-#{idx}"}
         type="button"
-        intent={if idx == 0, do: :secondary, else: :tertiary}
+        intent={ThreadTrustComponents.option_intent(@options, @data[:recommendation], opt.label)}
+        alike
         phx-click="att_decide"
         phx-value-row={@row.id}
         phx-value-choice={opt.label}
@@ -5400,7 +5453,7 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <span
-      :if={Hold.current(@hold).status == :pending}
+      :if={Hold.current(@hold).status == :pending and not Hold.answered?(@hold)}
       class="-my-1 -mr-2 flex shrink-0 items-center gap-1"
     >
       <SnoozeMenu.bring_back

@@ -2910,7 +2910,8 @@ defmodule OnticWeb.Components.Surfaces do
   title it acts on: it keeps the strongest intent (irreversible, then
   primary, recovery and bordered, the first of equals) and draws the rest
   tertiary. A `safe` button, the Deny beside an irreversible call, keeps
-  its look, since it pairs with that call.
+  its look, since it pairs with that call, and so do `alike` ones, the options
+  of a decision that the agent leaves open.
 
   With no body and no field the card is one row: the actions end the
   head, and take a row of their own when the title would get less than
@@ -3029,7 +3030,7 @@ defmodule OnticWeb.Components.Surfaces do
   end
 
   # Each action with the intent it draws: the strongest bordered or filled
-  # one keeps its own, the rest go tertiary. A safe one keeps its look.
+  # one keeps its own, the rest go tertiary. A safe one and options that are alike keep theirs.
   defp drawn_buttons(entries) do
     keep =
       entries
@@ -3040,8 +3041,13 @@ defmodule OnticWeb.Components.Surfaces do
 
     for {entry, i} <- Enum.with_index(entries) do
       own = intent(entry)
-      drawn = if entry[:safe] || own == :tertiary || i == keep, do: own, else: :tertiary
-      {entry, drawn, Map.drop(entry, [:__slot__, :inner_block, :intent, :class])}
+
+      drawn =
+        if entry[:safe] || entry[:alike] || own == :tertiary || i == keep,
+          do: own,
+          else: :tertiary
+
+      {entry, drawn, Map.drop(entry, [:__slot__, :inner_block, :intent, :class, :alike])}
     end
   end
 

@@ -388,6 +388,16 @@ defmodule Ontic.Fleet.Remote do
   @spec snoozed([map()]) :: [Row.t()]
   def snoozed(peers \\ Store.list()), do: listed(peers, "snoozed")
 
+  @doc """
+  The peers' decisions whose answer can still be taken back, each with it on the row's hold.
+  A peer on an older release sends none, since there an answer goes out at once.
+  """
+  @spec answered([map()]) :: [Row.t()]
+  def answered(peers \\ Store.list()) do
+    for %Row{data: %{hold: %Hold{answer_at: %DateTime{}}}} = row <- listed(peers, "answered"),
+        do: row
+  end
+
   defp listed(peers, list) do
     for {peer, snapshot} <- with_snapshot(peers),
         marks = agent_marks(snapshot),
@@ -402,7 +412,12 @@ defmodule Ontic.Fleet.Remote do
     with kind when kind != nil <- row_kind(item),
          group when group != nil <- atom(group, @groups) || if(kind == :other, do: :decide) do
       action = atom(item["action"], [:approve, :thumbs_up])
-      detail = kind |> detail(item["detail"]) |> put_snooze(time(item["snoozed_until"]))
+
+      detail =
+        kind
+        |> detail(item["detail"])
+        |> put_snooze(time(item["snoozed_until"]))
+        |> put_answer(item["answer"], time(item["answer_at"]))
 
       blind? =
         (kind in @detailed and detail == %{}) or
@@ -447,6 +462,11 @@ defmodule Ontic.Fleet.Remote do
 
   defp put_snooze(%{hold: %Hold{}} = detail, until), do: put_in(detail.hold.snoozed_until, until)
   defp put_snooze(detail, _until), do: detail
+
+  defp put_answer(%{hold: %Hold{} = hold} = detail, %{} = answer, at),
+    do: %{detail | hold: %{hold | answer: answer, answer_at: at}}
+
+  defp put_answer(detail, _none, _at), do: detail
 
   defp row_kind(%{"kind" => kind} = item),
     do: atom(kind, @kinds) || if(match?(%{"detail" => %{"hold" => %{}}}, item), do: :other)

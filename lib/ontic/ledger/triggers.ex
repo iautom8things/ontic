@@ -51,7 +51,7 @@ defmodule Ontic.Ledger.Triggers do
     "fact_derivations" => [],
     "fact_sources" => [],
     "facts" => [],
-    "holds" => [exclude: ~w(payload)],
+    "holds" => [exclude: ~w(payload answer)],
     "house_model" => [],
     "image_gen" => [],
     "kinds" => [],

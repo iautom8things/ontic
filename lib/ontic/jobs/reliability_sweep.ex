@@ -23,6 +23,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
   alias Ontic.Fleet.{RemoteNotify, Store}
 
   alias Ontic.Jobs.{
+    DecisionAnswer,
     HoldDeliveryReconcile,
     PeerOutboxDrain,
     PmHandoffSweep,
@@ -65,6 +66,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
       which report nothing here (`Ontic.CommandRoutines.Reconcile.sweep/1`);
     * GitHub accounts with active PR watches missing a live `PrWatchPoll`;
     * non-archived snoozed threads missing a live `SnoozeWake`;
+    * answers to decisions that are past their time (`DecisionAnswer`);
     * stale interrupted `House.Run` placeholder rows;
     * superseded ship `:decision_ask` holds whose target SHA is already live;
     * active PM handoff commitments missing a `PmHandoffSweep` job;
@@ -101,6 +103,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     pr_accounts = sweep_pr_watches(now)
     pr_merged = PrWatcher.reconcile_pending_merges(now)
     snoozes = SnoozeWake.reconcile_boot(now: now).inserted
+    DecisionAnswer.reconcile_boot(now: now)
     house = House.reconcile_interrupted(now: now, stale_seconds: 300)
     ship_holds = Enum.map(Asks.withdraw_superseded_ship_holds(), & &1.ref)
     pm_handoffs = PmHandoffSweep.reconcile_if_pending(now)

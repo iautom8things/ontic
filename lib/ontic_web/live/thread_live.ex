@@ -513,8 +513,8 @@ defmodule OnticWeb.ThreadLive do
   # hook. A turn of a session this thread's history no longer reads opens
   # in the session reader (ontic.web.threads.req.message_reference).
   defp open_turn(socket, turn, session) when is_binary(turn) do
-    case Integer.parse(turn) do
-      {seq, ""} when seq > 0 ->
+    case Turn.parse_seq(turn) do
+      {:ok, seq} ->
         target = %{seq: seq, session: uuid(session), reloaded?: false}
         socket = assign(socket, turn_target: target)
 
@@ -6149,20 +6149,16 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("answer_decision_ask", %{"id" => id, "choice" => choice} = params, socket) do
     case ThreadGuard.answer_decision(id, choice, params["note"]) do
-      {:ok, result} ->
-        hold =
-          case result do
-            %{hold: %Hold{} = h} -> h
-            %Hold{} = h -> h
-            _ -> Holds.get(id)
-          end
+      {:ok, hold} ->
+        # Its card in the thread says it. One answered from a list has no card here.
+        if not inline_hold?(socket, hold),
+          do: Shell.flash(:info, Shell.decision_flash(choice, %{id: hold.id}))
 
         {:noreply,
          socket
          |> sync_inline_hold(hold)
          |> load_thread_trust()
-         |> refresh_worker_starts()
-         |> put_flash(:info, "Decision recorded: #{choice}.")}
+         |> refresh_worker_starts()}
 
       {:error, :decided} ->
         {:noreply,
@@ -7361,11 +7357,7 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp sync_inline_hold(socket, %Hold{} = hold) do
-    shown? =
-      Map.has_key?(socket.assigns[:asks] || %{}, hold.id) or
-        match?(%{hold: %Hold{id: id}} when id == hold.id, socket.assigns[:item])
-
-    if shown? do
+    if inline_hold?(socket, hold) do
       broadcast(socket, {:hold, hold})
       put_hold(socket, hold)
     else
@@ -7374,6 +7366,11 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp sync_inline_hold(socket, _), do: socket
+
+  defp inline_hold?(socket, %Hold{id: hold_id}) do
+    Map.has_key?(socket.assigns[:asks] || %{}, hold_id) or
+      match?(%{hold: %Hold{id: ^hold_id}}, socket.assigns[:item])
+  end
 
   defp decided("allow_once"), do: "Allowed once."
   defp decided("raise_limit"), do: "Allowed and saved the workspace limit."

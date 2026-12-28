@@ -190,7 +190,10 @@ decisions:
   statement: "Thumbs up shows a toast with Undo, and Undo returns the item to waiting and every fact that thumbs up confirmed to unreviewed. Approve on a kind or link kind proposal shows a toast with Undo, and Undo puts the kind back to proposed and its item back to waiting while nothing uses it (ontic.ontology.req.kind_approval_undo). Approve and Deny on a sign-off object and Retry on a quota object show a toast with no Undo. Home renders its toast through OnticWeb.ThreadLive.Home.att_toast/1 on the shared Surfaces.toast/1, in the page's one stack (ontic.web.shell.req.placement). Every toast's Dismiss is an icon button labelled Dismiss, a 44 px target on the phone. On a sign-off object Approve fills orange and Deny draws on the --o-safe-* tokens, so no look can make one read as the other; Approve on a proposal, which Undo reverses, is bordered."
 - id: ontic.attention.answered_stays
   priority: must
-  statement: "A card the owner answers on Home keeps its place, its height and its words until two seconds after their last answer, so no other card's buttons move under the thumb while they work down the list. In place of its buttons it says what became of it, in its own toast's words, with Undo only for what the server can reverse (undo_rule). An answer that cannot be taken back (a sign-off, a hold, an ask, a decision, anything on another machine) goes out at once and shows no Undo: holding it back would lose it when the phone locks. The card takes no tap but Undo, and the counts drop at once. When the kept cards leave, the list takes no tap for 0.4 seconds, so a tap meant for what stood there before does nothing."
+  statement: "A card the owner answers on Home keeps its place, its height and its words until two seconds after their last answer, so no other card's buttons move under the thumb while they work down the list. In place of its buttons it says what became of it, in its own toast's words, with Undo only for what the server can reverse (undo_rule). An answer that cannot be taken back (a sign-off, a hold, an ask, anything but a decision on another machine) goes out at once and shows no Undo: a page that holds it back would lose it when the phone locks. A decision's answer is kept on the server instead, and its card stays until it goes out (decision_undo). The card takes no tap but Undo, and the counts drop at once. When the kept cards leave, the list takes no tap for 0.4 seconds, so a tap meant for what stood there before does nothing."
+- id: ontic.attention.decision_undo
+  priority: must
+  statement: "The owner can take back an answer to a decision (decisions.ask) for 6 seconds. The tap saves the choice, the note and the time they go out with the hold (`answer`, `answer_at`, `Ontic.Holds.answer_decision/4`), so a closed page, a lost network or a restart loses nothing. Until then the hold is pending, stands in no count of what waits (`Ontic.Holds.Hold.asking/1`) and no agent hears of the answer: the ledger's history leaves the column out, as it does the payload, and decisions.withdraw says only to try again. `Ontic.Jobs.DecisionAnswer` then calls `Ontic.Holds.send_answer/2`, which records the agreement, approves the hold, settles its pending item and inserts the `Ontic.Holds.Notify` job for the asker in one transaction, so it goes out once. Boot and the reliability sweep insert a job for an answer past its time. The first answer counts: a second one, Dismiss and Snooze are refused as already decided. Undo (`Ontic.Holds.take_back_answer/2`) opens the card again and keeps the note for the next answer. A secret or an empty choice is refused at the tap. In place of its buttons the card says You chose Yes. with Undo, in its thread and on Home, on every open page, until the answer goes out. An answer given in the dialog of ontic.web.shell.req.quick_act or in a list without a card there shows the same words and Undo in a toast for that time, and Undo from the dialog opens it again. A linked machine keeps the 6 seconds itself: it answers a decide with outcome kept, lists the card under `answered` in its snapshot with the choice and the note, and takes the decision undo. One on an older Ontic takes the answer at once and shows no Undo. The option the agent recommends stands out (`OnticWeb.Components.ThreadTrustComponents.option_intent/3`), and without a recommendation, or with one that names no option, all are drawn alike."
 - id: ontic.attention.held_up_first
   priority: must
   statement: "What an agent waits for now stands first on Home, oldest first, under Agent waits, before every group (By project: first in its project). An ask and a question always do, since they stop a turn. A decision, a held call, a request from the other domain and a change of a setting do once their agent stopped for them: no turn of that conversation began after it, none runs, and its session did not break. One older than three days goes back to its group, so a forgotten one does not stand above everything. A draft never does. The counts and the sidebar do not change. A linked machine says it of each row in its snapshot (holds_up), and the row of an older release keeps its place. While the owner uses the list, no row changes its place and what is new waits at its end under New: while the mouse is on it, a field in it has the caret, a finger touched it in the last 30 seconds, an answered card still stands, or a card they opened is open. Then it takes its place."
@@ -706,6 +709,17 @@ decisions:
     - "the owner taps Thumbs up and then Undo in its toast"
   then:
     - "the report is waiting again, f-7k2q9mx reads unreviewed and f-9d4tr6k still reads confirmed"
+- id: ontic.attention.scn.decision_undo
+  covers:
+    - ontic.attention.decision_undo
+  given:
+    - "the Triage PM's decision The bridge with the options Yes and Later and no recommendation, open on two pages of Home"
+  when:
+    - "the owner taps Later on one page, Undo on the other, then Yes, and 6 seconds pass"
+  then:
+    - "both options look alike, and both pages say You chose Later. with Undo and count one item less"
+    - "after Undo both pages offer the options again and the PM heard nothing"
+    - "the PM hears Yes once, and Undo is gone"
 - id: ontic.attention.scn.kind_approval_undo
   covers:
     - ontic.attention.undo_rule
@@ -856,6 +870,7 @@ decisions:
     - ontic.attention.undo_rule
     - ontic.attention.answered_stays
     - ontic.attention.held_up_first
+    - ontic.attention.decision_undo
     - ontic.attention.quota_retry
     - ontic.attention.title_count
     - ontic.attention.backlog_tripwire
