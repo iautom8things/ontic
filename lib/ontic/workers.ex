@@ -12,8 +12,8 @@ defmodule Ontic.Workers do
       and otherwise makes or reuses the worktree (`Ontic.Worktrees`) and
       launches through `Ontic.Runtime.start_session/2`, the one launch path,
       keyed `{:worker, ticket_ref}` with the caller's session as parent.
-      A harness, model or profile the call names applies to that session
-      only and writes no agent version.
+      A harness, model, profile or effort the call names applies to that
+      session only and writes no agent version.
     * At most `cap/0` worker sessions run at once (`config :ontic,
       Ontic.Workers, cap:`, default 8). The next one queues as a row, so the
       queue survives a restart in its order, and `promote/0` starts the
@@ -65,6 +65,7 @@ defmodule Ontic.Workers do
 
   alias Ontic.Worktrees
   alias Ontic.Agents.{Agent, Icon, Presence}
+  alias Ontic.Harness.Models
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.TruthRevision
   alias Ontic.Pending
@@ -137,7 +138,7 @@ defmodule Ontic.Workers do
 
   @doc """
   Starts a worker on `ticket_ref` (ontic.workers.start_runs_worker).
-  Options: `:harness`, `:model` and `:profile`.
+  Options: `:harness`, `:model`, `:profile` and `:effort` (ontic.workers.effort).
   `notify: true` sends the calling session a notice when the worker goes idle
   after a turn, ends or fails to start from the queue
   (`notify_starter/2`). Answers
@@ -245,6 +246,10 @@ defmodule Ontic.Workers do
   @spec starts_from?(String.t()) :: boolean() | nil
   def starts_from?(name),
     do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.start_branch?()
+
+  @doc "Why a start with `effort` does not go to the linked machine `name`, or nil."
+  @spec effort_refusal(String.t(), String.t() | nil) :: String.t() | nil
+  defdelegate effort_refusal(name, effort), to: Ontic.Fleet.Remote
 
   defp start_ticket(caller, ticket_ref, opts) do
     # A preview constrains lookup without turning a bare ticket into an explicit board claim.
@@ -372,6 +377,7 @@ defmodule Ontic.Workers do
          {:ok, run} <- run_on(opts),
          run = place(run, ticket_domain(ticket), opts[:account]),
          :ok <- domain(caller, ticket.project || ticket_domain(ticket), run),
+         {:ok, run} <- with_effort(run, opts),
          :ok <- Admission.login(run, opts[:place]),
          :ok <- same_rules(caller, ticket.project) do
       key = Bw.TicketKey.claim!(identity, ref, not is_nil(opts[:board]))
@@ -579,12 +585,31 @@ defmodule Ontic.Workers do
 
       {:ok,
        %{
-         requested: %{harness: harness, model: model, profile: profile},
+         requested: %{harness: harness, model: model, profile: profile, effort: nil},
          harness: run,
          profile: profile || version.profile,
          model: model || model_for(run, version)
        }}
     end
+  end
+
+  # The effort the call names, checked against what the worker really runs on
+  # (ontic.workers.effort). A Retry keeps the worker's own while its model takes it.
+  defp with_effort(run, opts) do
+    asked = blank(opts[:effort])
+
+    case effort_fits(run, asked || opts[:own_effort]) do
+      {:ok, effort} -> {:ok, put_in(run.requested[:effort], effort)}
+      {:error, _why} when asked == nil -> {:ok, run}
+      refused -> refused
+    end
+  end
+
+  defp effort_fits(_run, nil), do: {:ok, nil}
+
+  defp effort_fits(run, effort) do
+    with {:ok, _model, effort} <- Models.check(run.harness, run.profile, run.model, effort),
+         do: {:ok, effort}
   end
 
   # A caller on another machine names the account it runs on. The worker takes the
@@ -751,6 +776,7 @@ defmodule Ontic.Workers do
         harness: run.requested.harness,
         model: run.requested.model,
         profile: run.requested.profile,
+        effort: run.requested.effort,
         mode: Map.get(ticket, :mode, :ticket),
         domain: Map.get(ticket, :domain),
         notify_starter: Map.get(ticket, :notify, false) and caller.session_id != nil,
@@ -953,7 +979,7 @@ defmodule Ontic.Workers do
          direct?,
          template,
          project,
-         %{harness: harness, profile: profile, model: model},
+         %{harness: harness, profile: profile, model: model, effort: effort},
          kickoff_ctx
        ) do
     opts = [
@@ -965,7 +991,8 @@ defmodule Ontic.Workers do
       parent_session_id: worker.started_by_session_id,
       harness: harness,
       profile: profile,
-      model: model
+      model: model,
+      effort: effort
     ]
 
     opts =
@@ -1025,6 +1052,7 @@ defmodule Ontic.Workers do
                harness: Harness.label(session.harness),
                model: session.model,
                profile: session.profile,
+               effort: worker.effort,
                project: project && project.slug,
                worktree: worker.worktree,
                session_id: id,
@@ -1483,6 +1511,7 @@ defmodule Ontic.Workers do
           with :ok <- Commitment.check(worker),
                :ok <- domain(owner(), project || worker.domain, pick),
                :ok <- link_login(worker.started_by_remote["peer"] || worker.policy_peer, pick),
+               {:ok, _effort} <- effort_fits(pick, pick.effort),
                :ok <- TruthRevision.authorize(worker.policy_peer, project),
                do: checked_workspace(worker)
 
@@ -1543,7 +1572,8 @@ defmodule Ontic.Workers do
     %{
       harness: harness,
       profile: worker.profile || version.profile,
-      model: worker.model || model_for(harness, version)
+      model: worker.model || model_for(harness, version),
+      effort: worker.effort
     }
   end
 
@@ -1598,7 +1628,7 @@ defmodule Ontic.Workers do
   too, the repo must be the project's own), `:title` (by default the
   opening words of the brief), `:name` (the words its ref takes, by
   default the title's given or the repo's),
-  `:harness`, `:model` and `:profile`. With
+  `:harness`, `:model`, `:profile` and `:effort`. With
   neither a repo nor a project, the caller's project's repo serves. A brief that
   names no repo Ontic lists answers an
   error, as does one outside the caller's domain or on a login it may not pick,
@@ -1623,6 +1653,7 @@ defmodule Ontic.Workers do
          {:ok, target} <- brief_target(caller, opts),
          run = place(run, brief_domain(target.project, target.domain), opts[:account]),
          :ok <- domain(caller, target.project || target.domain, run),
+         {:ok, run} <- with_effort(run, opts),
          :ok <- Admission.login(run, opts[:place]),
          :ok <- same_rules(caller, target.project),
          {:ok, prompt, note} <- screen_brief(prompt),
@@ -1674,7 +1705,7 @@ defmodule Ontic.Workers do
   Starts `ticket_ref`'s worker again the way it first ran: a ticket's
   through `start/3`, a brief's on its repo, project and brief file
   (ontic.workers.prompt_workers), with the call's harness, model or profile
-  in place of its own. /workers' Retry on a turn that ended early calls it.
+  in place of its own and at the effort its start named (ontic.workers.effort). /workers' Retry on a turn that ended early calls it.
 
   `:stuck`, which every Retry button passes, is the id of the session the
   button was drawn for, or `true` when the page does not know it. The worker
@@ -1714,13 +1745,17 @@ defmodule Ontic.Workers do
   end
 
   defp run_again(caller, ticket_ref, opts) do
-    case get(ticket_ref) do
-      %Worker{mode: :prompt} = worker ->
+    worker = get(ticket_ref)
+    opts = Keyword.put(opts, :own_effort, worker && worker.effort)
+
+    case worker do
+      %Worker{mode: :prompt} ->
         project = worker.project_id && Repo.get(Project, worker.project_id)
 
         with {:ok, run} <- run_on(opts),
              run = for_domain(run, brief_domain(project, worker.domain)),
              :ok <- domain(caller, project || worker.domain, run),
+             {:ok, run} <- with_effort(run, opts),
              :ok <- TruthRevision.authorize(TruthRevision.peer(caller.actor), project) do
           claim(
             caller,
@@ -1742,7 +1777,7 @@ defmodule Ontic.Workers do
           )
         end
 
-      %Worker{} = worker ->
+      %Worker{} ->
         opts = Keyword.merge(opts, board: worker.board, again: true, from: worker.from_branch)
 
         if Bw.TicketKey.current?(worker) do
@@ -4231,6 +4266,7 @@ defmodule Ontic.Workers do
       harness: Harness.label((s && s.harness) || w.harness || version.harness),
       model: (s && s.model) || w.model || (version && version.model),
       profile: (s && s.profile) || w.profile || (version && version.profile),
+      effort: w.effort,
       stage: w.stage,
       last_action: view.last && Enum.join(Tuple.to_list(view.last), " "),
       holds: Enum.map(view.holds, &Map.take(&1, [:ref, :minutes])),

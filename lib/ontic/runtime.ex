@@ -1079,6 +1079,7 @@ defmodule Ontic.Runtime do
             else: &1
           )
         )
+        |> Keyword.merge(worker_picks(session))
         |> Keyword.merge(
           Keyword.take(opts, [
             :harness,
@@ -1096,6 +1097,12 @@ defmodule Ontic.Runtime do
       {:ok, nil}
     end
   end
+
+  # A worker's start can have named them, and its template knows nothing of that.
+  defp worker_picks(%Session{kind: :worker} = session),
+    do: session |> Map.take([:harness, :profile, :model, :effort]) |> Map.to_list()
+
+  defp worker_picks(_session), do: []
 
   @doc "The owner closes a worker, extractor or eval session after its last turn: finished."
   @spec close(String.t()) :: :ok | {:error, :not_live}

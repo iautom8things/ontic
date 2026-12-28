@@ -427,6 +427,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
       assert caps["start_places"]
       assert caps["start_branch"]
+      assert caps["start_effort"]
       for %{"slug" => slug} = row <- leads, slug =~ "-#{u}", do: Map.delete(row, "slug")
     end
 

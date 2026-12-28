@@ -13,7 +13,8 @@ defmodule OnticWeb.Peer.AgentController do
       on an ad-hoc brief (`prompt` with `repo`, `project`, `title`,
       `name`), as `workers.start` takes them. `account` is the key of the
       account the caller runs on (`Ontic.Logins.key/1`), whose login here
-      the worker takes when the call names no `profile`. A work key reads no
+      the worker takes when the call names no `profile`. `effort` is one that the
+      worker's model takes here, or 422 names those (ontic.workers.effort). A work key reads no
       personal board or repo (`Ontic.Bw.scope/1`). `start_id` is the caller's own id
       for this start: the same one again answers its worker in any state and starts
       nothing (ontic.workers.start_once), and `start` says whether that run is current.
@@ -70,7 +71,7 @@ defmodule OnticWeb.Peer.AgentController do
   alias Ontic.Workers.Admission
   alias OnticWeb.Peer.Scope
 
-  @run ~w(harness model profile account target board from)
+  @run ~w(harness model profile effort account target board from)
   @brief ~w(repo project title name)
   @label ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
 

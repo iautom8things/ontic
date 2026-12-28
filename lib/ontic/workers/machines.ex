@@ -30,15 +30,17 @@ defmodule Ontic.Workers.Machines do
   @doc """
   The linked machines that are online, serve `domain` and answer a start that names
   nobody, sent by an agent or, with `from` `:page`, by the owner. An older release
-  would queue it, so it is left out. With `begins`, the branch the work begins at,
-  so is one that would drop that name.
+  would queue it, so it is left out. With `begins`, the branch the work begins at, or
+  `effort`, so is one that would drop that name.
   """
-  @spec linked(:work | :personal, :agent | :page, String.t() | nil) :: [Scheduler.machine()]
-  def linked(domain, from \\ :agent, begins \\ nil) do
+  @spec linked(:work | :personal, :agent | :page, String.t() | nil, String.t() | nil) ::
+          [Scheduler.machine()]
+  def linked(domain, from \\ :agent, begins \\ nil, effort \\ nil) do
     for %{enabled: true, status: :online} = peer <- Store.list(),
         domain in peer.allowed_domains,
         answers_place?(peer, from),
-        begins == nil or Remote.start_branch?(peer) == true do
+        begins == nil or Remote.start_branch?(peer) == true,
+        effort == nil or Remote.start_effort?(peer) == true do
       %{
         name: peer.name,
         capacity: Remote.capacity(peer),

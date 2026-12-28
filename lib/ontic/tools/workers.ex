@@ -23,6 +23,7 @@ defmodule Ontic.Tools.Workers do
   alias Ontic.Domains.Crossing
   alias Ontic.Fleet.{AgentRpc, RemoteNotify, Scheduler, Starters}
   alias Ontic.Fleet.Scheduler.Picks
+  alias Ontic.Harness.Models
   alias Ontic.Messages.OneDomain
   alias Ontic.Projects.Project
   alias Ontic.Tools.Context
@@ -33,7 +34,7 @@ defmodule Ontic.Tools.Workers do
     [
       tool(
         "workers.start",
-        "Start a worker session on one bw ticket, or on an ad-hoc brief for a repo with no board or a one-off job: its own git worktree, the Worker template's definition, run by Ontic. Pass ticket_ref or prompt, never both. The ticket must be on a configured board. If the ticket needs #{Ontic.Identity.display_name()} to decide, review or grant access, apply the #{Ontic.Identity.board_label()} label. A prompt needs a repo or a project (default: your project's repo), and its worker goes by a new adhoc- ref the answer names. Harness, model and profile default to the Worker template's and apply to this worker only. At most #{Workers.cap()} workers run at once; past that the worker queues and starts when a slot frees, and the answer says so. A ticket that already has a worker answers with that worker's state. A problem while its worktree was set up never stops it: the answer and the worker's first message name the problem.",
+        "Start a worker session on one bw ticket, or on an ad-hoc brief for a repo with no board or a one-off job: its own git worktree, the Worker template's definition, run by Ontic. Pass ticket_ref or prompt, never both. The ticket must be on a configured board. If the ticket needs #{Ontic.Identity.display_name()} to decide, review or grant access, apply the #{Ontic.Identity.board_label()} label. A prompt needs a repo or a project (default: your project's repo), and its worker goes by a new adhoc- ref the answer names. Harness, model, profile and effort default to the Worker template's and apply to this worker only. At most #{Workers.cap()} workers run at once; past that the worker queues and starts when a slot frees, and the answer says so. A ticket that already has a worker answers with that worker's state. A problem while its worktree was set up never stops it: the answer and the worker's first message name the problem.",
         %{
           "board" =>
             str("The configured board path. Required when several boards share a ticket id."),
@@ -51,6 +52,11 @@ defmodule Ontic.Tools.Workers do
           "harness" => enum(~w(claude codex antigravity grok), "Default: the Worker template's."),
           "model" => str("Default: the Worker template's, or the harness's first model."),
           "profile" => str("Default: a login of the ticket's domain."),
+          "effort" =>
+            enum(
+              Models.levels(),
+              "One the worker's model takes. Default: the Worker template's."
+            ),
           "instance" =>
             str(
               "Another of #{Ontic.Identity.display_name()}'s machines to start the worker on, by its peers.json name, such as laptop. Default: this one. notify: true also routes completion notices back when the remote worker finishes or goes idle."
@@ -68,7 +74,7 @@ defmodule Ontic.Tools.Workers do
       ),
       tool(
         "workers.status",
-        "Each worker, or one: ticket, project, session_id, state (queued, starting, running, waiting on you, idle, failed to start, ended_early, crashed, or ended with end_reason), harness, model, profile, track stage (started, working, checks, pr_open, merged), last action, open holds with the minutes each has waited, PR number, setup_log tail, stderr_tail, and own cleanup. With ticket_ref also its branch and commit, whether origin has that commit (pushed) and the files that are not committed. A read: it starts and changes nothing.",
+        "Each worker, or one: ticket, project, session_id, state (queued, starting, running, waiting on you, idle, failed to start, ended_early, crashed, or ended with end_reason), harness, model, profile, the effort its start named, track stage (started, working, checks, pr_open, merged), last action, open holds with the minutes each has waited, PR number, setup_log tail, stderr_tail, and own cleanup. With ticket_ref also its branch and commit, whether origin has that commit (pushed) and the files that are not committed. A read: it starts and changes nothing.",
         %{
           "ticket_ref" => str("One worker's ticket or adhoc- ref. Default: newest workers."),
           "limit" => int("Number of workers to list. Default 50, at most 500."),
@@ -187,7 +193,12 @@ defmodule Ontic.Tools.Workers do
 
   # `refused` holds {machine, why} for each one that was asked and did not take it.
   defp choose(args, ctx, refused \\ []) do
-    case Machines.linked(domain(ctx), :agent, optional(args, "from")) do
+    case Machines.linked(
+           domain(ctx),
+           :agent,
+           optional(args, "from"),
+           optional(args, "effort")
+         ) do
       [] ->
         args |> start_here(ctx) |> refused_by(refused)
 
@@ -360,6 +371,7 @@ defmodule Ontic.Tools.Workers do
       harness: optional(args, "harness"),
       model: optional(args, "model"),
       profile: optional(args, "profile"),
+      effort: optional(args, "effort"),
       from: optional(args, "from"),
       notify: notify(args["notify"])
     ]
@@ -422,6 +434,7 @@ defmodule Ontic.Tools.Workers do
     with {:ok, method, path, params, carried} <- remote_request(tool, args),
          {:ok, peer} <- AgentRpc.peer(instance),
          :ok <- begins_there(params["from"], peer.name),
+         nil <- Workers.effort_refusal(peer.name, params["effort"]),
          {:ok, from} <- key_domain(ctx, peer) do
       params =
         if tool == "workers.start", do: Context.with_account(params, ctx, peer), else: params
@@ -431,6 +444,9 @@ defmodule Ontic.Tools.Workers do
       if tool == "workers.start",
         do: remote_start(ctx, peer, from, request, notify(args["notify"])),
         else: tool |> remote_call(ctx, peer, from, request) |> followed(tool, peer, params, ctx)
+    else
+      "" <> why -> {:error, why}
+      error -> error
     end
   end
 
@@ -615,7 +631,8 @@ defmodule Ontic.Tools.Workers do
 
   defp remote_request("workers.start", args) do
     params =
-      for key <- ~w(ticket_ref board prompt repo project title name harness model profile from),
+      for key <-
+            ~w(ticket_ref board prompt repo project title name harness model profile effort from),
           value = optional(args, key),
           into: %{},
           do: {key, value}

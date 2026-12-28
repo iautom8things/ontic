@@ -1,7 +1,7 @@
 defmodule Ontic.Workers.Worker do
   @moduledoc """
   One worker (ontic.workers.records_hold_no_text): its ticket ref, title,
-  project, board and repo, the harness, model and profile the start
+  project, board and repo, the harness, model, profile and effort the start
   asked for (nil takes the Worker template's), its status, when it joined
   the queue, who started it and from which session, its session ids, its
   worktree, the track's stage, the PR number, when it merged, who stopped
@@ -59,6 +59,7 @@ defmodule Ontic.Workers.Worker do
       :harness,
       :model,
       :profile,
+      :effort,
       :permission,
       :status,
       :worktree,
@@ -93,6 +94,7 @@ defmodule Ontic.Workers.Worker do
     field :harness, Ecto.Enum, values: [:claude, :codex, :antigravity, :grok]
     field :model, :string
     field :profile, :string
+    field :effort, :string
     field :permission, Ecto.Enum, values: [:run_free, :ask]
     field :status, Ecto.Enum, values: [:queued, :starting, :started, :dequeued, :failed]
     field :queued_at, :utc_datetime_usec

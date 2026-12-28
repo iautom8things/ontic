@@ -38,8 +38,8 @@ defmodule OnticWeb.Peer.OperatorController do
   `Ontic.Runtime.start_session/2` and this machine's logins, cap and
   one-worker rule. A start takes `ticket_ref`, or a brief (`mode` prompt,
   `prompt`, `repo`, `project`, `title`, `name`), with `harness`, `model`,
-  `profile`, `target` and `anyway` (past the cross-host
-  duplicate check). With `place` (auto or spread) nobody named this machine, and
+  `profile`, `effort` (ontic.workers.effort), `target` and `anyway` (past the
+  cross-host duplicate check). With `place` (auto or spread) nobody named this machine, and
   the answer has an `admission` as an agent's start has
   (ontic.workers.admission); `start_id` is the asking machine's own id for the
   start (ontic.workers.start_once). A Retry that names no pair runs on the pair this
@@ -160,7 +160,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   ## Workers
 
-  @run ~w(harness model profile target board board_key)
+  @run ~w(harness model profile effort target board board_key)
   @brief ~w(repo project title name)
 
   def start_worker(conn, params) do
