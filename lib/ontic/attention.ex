@@ -1815,6 +1815,7 @@ defmodule Ontic.Attention do
       key: t.key,
       helpers: t[:helpers] || [],
       own_presence: t[:own_presence] || t.presence,
+      end_reason: t.session && t.session.end_reason,
       unread?: t[:unread?] == true,
       thread_id: t[:thread_id],
       open?: t.presence != :off or t[:thread_id] != nil or t[:finished_at] != nil,

@@ -43,7 +43,8 @@ defmodule OnticWeb.LinkedRowsTest do
       "waiting" => [],
       "workers" => [],
       "projects" => [],
-      "agents" => [Map.merge(agent, opts[:agent] || %{})],
+      "agents" =>
+        for(change <- opts[:agents] || [opts[:agent] || %{}], do: Map.merge(agent, change)),
       "capabilities" => %{"row_acts" => opts[:acts] != false, "thread_tree" => true}
     }
 
@@ -129,6 +130,73 @@ defmodule OnticWeb.LinkedRowsTest do
     view |> element("#toast-info-undo") |> render_click()
     undone = "/peer/v1/operator/threads/#{@id}/act/unsettle"
     assert_receive {:asked, ^undone, _}
+  end
+
+  describe "stuck chats there" do
+    @describetag spec: ["ontic.web.shell.req.row_triage", "ontic.web.shell.req.attention_flow"]
+
+    defp stuck(n, kind, more \\ %{}) do
+      id = "0193a0a0-0000-7000-8000-00000000b00#{n}"
+      slug = if kind == "chat", do: "helper-#{n}", else: id
+      why = %{"presence" => "stuck", "end_reason" => "quota"}
+
+      Map.merge(%{"key" => "#{kind}:#{id}", "slug" => slug, "name" => "Job #{n}"}, why)
+      |> Map.merge(more)
+    end
+
+    test "Dismiss all covers them, and an agent's own chat is brought back first", %{conn: conn} do
+      agents = [stuck(1, "thread"), stuck(2, "thread"), stuck(3, "chat")]
+      annex!(@done, agents: agents)
+      view = open!(conn)
+      line = "#rail-needs-you [data-failures='3']"
+      assert has_element?(view, line, "3 stuck, quota ran out")
+
+      view |> element("#rail-needs-you [id^=failures-][id$=-dismiss]") |> render_click()
+      render_async(view)
+      asked = fn slug, act -> "/peer/v1/operator/threads/#{slug}/act/#{act}" end
+
+      for %{"slug" => slug, "key" => "thread:" <> _} <- agents do
+        path = asked.(slug, "settle")
+        assert_receive {:asked, ^path, _}
+      end
+
+      back = asked.("helper-3", "chat_unsettle")
+      settle = asked.("helper-3", "chat_settle")
+      assert_receive {:asked, path, _} when path in [back, settle]
+      assert path == back
+      assert_receive {:asked, ^settle, _}
+      assert soon(fn -> not has_element?(view, "#rail-needs-you") end)
+    end
+
+    test "one is dismissed from its row, and comes back when its machine refuses", %{conn: conn} do
+      annex!({422, %{error: "This thread is gone."}}, agents: [stuck(1, "thread")])
+      view = open!(conn)
+      row = "#peer-thread-annex--0193a0a0-0000-7000-8000-00000000b001"
+      refute has_element?(view, row <> "-retry")
+      view |> element(row <> "-dismiss") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#toast-error", "This thread is gone.")
+      assert soon(fn -> has_element?(view, row <> "-dismiss") end)
+    end
+
+    test "what cannot be dismissed from here stays out of the line", %{conn: conn} do
+      shared = stuck(3, "thread", %{"shared" => true})
+      cut = stuck(4, "worker")
+      annex!(@done, agents: [stuck(1, "thread"), stuck(2, "thread"), shared, cut])
+      view = open!(conn)
+      refute has_element?(view, "#rail-needs-you [data-failures]")
+      row = "#peer-thread-annex--0193a0a0-0000-7000-8000-00000000b00"
+      assert has_element?(view, row <> "1-dismiss")
+      for n <- [3, 4], do: refute(has_element?(view, "#{row}#{n}-dismiss"))
+    end
+
+    test "an older machine gives no reason, and each has its own Dismiss", %{conn: conn} do
+      agents = for n <- 1..3, do: Map.delete(stuck(n, "thread"), "end_reason")
+      annex!(@done, agents: agents)
+      view = open!(conn)
+      refute has_element?(view, "#rail-needs-you [data-failures]")
+      assert has_element?(view, "#rail-needs-you [id$='b001-dismiss']")
+    end
   end
 
   @tag spec: "ontic.web.shell.req.linked_rows"

@@ -14,7 +14,7 @@ defmodule OnticWeb.LinkedRows do
 
   # What `OnticWeb.Peer.RowController` takes. The rest are acts of `OnticWeb.ThreadLive.Act`.
   @row_acts ~w(pin unpin unread)
-  @acts @row_acts ++ ~w(rename settle unsettle snooze wake archive read)
+  @acts @row_acts ++ ~w(rename settle dismiss unsettle snooze wake archive read)
 
   @doc "The menu's facts of a linked row: what it offers, or `why` it offers nothing."
   @spec menu(Remote.item(), boolean()) :: map()
@@ -46,6 +46,20 @@ defmodule OnticWeb.LinkedRows do
 
   def menu(%{instance: instance}, _open?),
     do: %{why: "#{instance} runs an older Ontic. Update it to change this thread from here."}
+
+  @doc "Whether a stuck linked row can be dismissed from here: a worker as its machine says, a chat that takes Settle."
+  @spec dismiss?(Remote.item()) :: boolean()
+  def dismiss?(%{ref: ref} = agent) when is_binary(ref), do: agent[:dismiss?] != false
+  def dismiss?(agent), do: chat?(agent) and menu(agent, false)[:tuck] != nil
+
+  @doc "Whether `slug` is a chat on `instance`, not a worker."
+  @spec chat?(String.t(), String.t()) :: boolean()
+  def chat?(instance, slug),
+    do: Enum.any?(Remote.agents(), &(&1.instance == instance and &1.slug == slug and chat?(&1)))
+
+  # A snapshot that was cut can name a worker's agent without its worker.
+  defp chat?(%{ref: nil, peer_key: "" <> _ = key}), do: not String.starts_with?(key, "worker:")
+  defp chat?(_agent), do: false
 
   @doc "What goes along with an act from the menu, or why it cannot be sent."
   @spec body(String.t(), map(), map()) :: {:ok, map()} | {:error, String.t()}
@@ -118,6 +132,16 @@ defmodule OnticWeb.LinkedRows do
 
   defp thread?(agent), do: match?("thread:" <> _, agent.peer_key)
 
+  # An agent's own chat that was settled before it got stuck keeps its old time, which its
+  # later end beats, so it is brought back first.
+  defp send_act(agent, "dismiss", body) do
+    if thread?(agent) do
+      send_act(agent, "settle", body)
+    else
+      with {:ok, _back} <- send_act(agent, "unsettle", body), do: send_act(agent, "settle", body)
+    end
+  end
+
   defp send_act(agent, act, body) when act in @row_acts,
     do: Remote.row_act(agent.instance, agent.slug, act, body)
 
@@ -135,9 +159,12 @@ defmodule OnticWeb.LinkedRows do
   defp change("unpin", _body), do: %{"pinned" => false}
   defp change("read", _body), do: %{"unread_reply" => false}
   defp change("unread", _body), do: %{"unread_reply" => true}
+  # What is stuck always shows, so it leaves only as one that is off.
+  defp change("dismiss", _body), do: %{"open" => false, "presence" => "off"}
   defp change(_put_away, _body), do: %{"open" => false}
 
   defp said("settle", agent, _body), do: undo("Settled “#{agent.label}”.", "unsettle", agent)
+  defp said("dismiss", agent, _body), do: undo("Dismissed “#{agent.label}”.", "unsettle", agent)
   defp said("archive", agent, _body), do: undo("Archived this thread.", "unarchive", agent)
 
   defp said(back, agent, _body) when back in ~w(unsettle wake),

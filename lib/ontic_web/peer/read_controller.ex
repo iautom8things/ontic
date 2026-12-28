@@ -718,6 +718,8 @@ defmodule OnticWeb.Peer.ReadController do
       "own_presence" => if(agent[:own_presence] != agent.presence, do: agent[:own_presence]),
       "harness" => agent.harness,
       "last_active_at" => agent.last_active_at,
+      # Why it is stuck, so a reader can group and dismiss it. Older releases read past it.
+      "end_reason" => if(agent.presence == :stuck, do: agent[:end_reason]),
       "session_id" => agent.session_id,
       "mark" => pick_json(agent.mark),
       "open" => agent.open?,
