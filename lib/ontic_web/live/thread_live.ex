@@ -390,6 +390,7 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> Remote.find(params["find"])
      |> Remote.find_message(params["message"])
+     |> Remote.find_turn(params["turn"], params["session"])
      |> Remote.find_item(params["item"])
      |> Remote.activity(params)
      |> assign(linked_snap: params["snap"])
@@ -588,8 +589,10 @@ defmodule OnticWeb.ThreadLive do
   # Where a turn stands among the prompts its harness conversation stores,
   # as the thread numbers its entries: one past the prompted turns before
   # it in the chain. A turn the agent started stores no prompt, so it lands
-  # on the prompt before it.
-  defp prompt_place(%Turn{} = row, chain) do
+  # on the prompt before it. A peer's page reads the same
+  # (OnticWeb.ThreadLive.Remote.turn_entry/3).
+  @doc false
+  def prompt_place(%Turn{} = row, chain) do
     before =
       Repo.aggregate(
         from(t in Turn,

@@ -1159,6 +1159,33 @@ defmodule OnticWeb.Peer.OperatorController do
          do: json(conn, RemoteActivity.work(thread, id, text(params["kind"])))
   end
 
+  # Which entry of the thread's page opens a turn (ontic.web.threads.req.linked_turn). A turn
+  # that is not here and one of a session the link may not see answer the same.
+  def thread_turn(conn, %{"slug" => slug, "seq" => seq} = params) do
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      found =
+        with {seq, ""} when seq > 0 <- Integer.parse(seq),
+             {:ok, session} <- session_asked(params["session"]),
+             do: RemoteThread.turn_entry(thread, seq, session)
+
+      case found do
+        {:entry, id} ->
+          json(conn, %{entry: id})
+
+        {:session, id} ->
+          if Scope.session?(conn, id), do: json(conn, %{session: id}), else: no_turn(conn)
+
+        _none ->
+          no_turn(conn)
+      end
+    end
+  end
+
+  defp session_asked(nil), do: {:ok, nil}
+  defp session_asked(id), do: Ecto.UUID.cast(id)
+
+  defp no_turn(conn), do: reply(conn, 404, %{error: "This thread has no such turn."})
+
   def thread_call(conn, %{"slug" => slug, "id" => id}) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
       case RemoteActivity.call(thread, id) do

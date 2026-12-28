@@ -85,7 +85,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
   import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1]
 
-  alias Ontic.{Attention, Domains, Runtime, Stamp}
+  alias Ontic.{Attention, Domains, Repo, Runtime, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
@@ -93,6 +93,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Projects.Shared
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
+  alias Ontic.Sessions.Turn
 
   alias OnticWeb.{
     ArtifactsDrawer,
@@ -221,6 +222,50 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   @doc """
+  Where turn `seq` of `session_id`, or of the thread's own session, opens on the page that
+  another machine draws of `thread`: `{:entry, id}` for the first entry of it that
+  `page/2` sends, `{:session, id}` for a session the thread no longer goes on from, or nil.
+  """
+  @spec turn_entry(Thread.t(), pos_integer(), String.t() | nil) ::
+          {:entry, String.t()} | {:session, String.t()} | nil
+  def turn_entry(%Thread{} = thread, seq, session_id) do
+    id = Runtime.lookup(thread.key)
+    chain = thread |> session(id) |> Thread.resume_chain()
+    session_id = session_id || List.first(chain)
+    row = session_id && Repo.get_by(Turn, session_id: session_id, seq: seq)
+
+    cond do
+      row == nil ->
+        nil
+
+      session_id not in chain ->
+        {:session, session_id}
+
+      true ->
+        place = ThreadLive.prompt_place(row, chain)
+
+        # The stored window around it, or the newest, where a running turn is not stored yet.
+        Enum.find_value([{:turn, place}, nil], fn window ->
+          entries = read(thread, id, window).entries
+          entry = opening(entries, place)
+          entry && {:entry, entry}
+        end)
+    end
+  end
+
+  # Its prompt, else its run. One that is not sent leaves its place to the next that is.
+  defp opening(entries, place) do
+    at =
+      Enum.find_index(entries, &(&1.type in [:you, :sent] and &1[:turn] == place)) ||
+        Enum.find_index(entries, &(&1[:turn] == place))
+
+    at &&
+      entries
+      |> Enum.drop(at)
+      |> Enum.find_value(fn entry -> if entry_json(entry) != [], do: entry.id end)
+  end
+
+  @doc """
   The turns in the history window `window` of `thread`, the running one last,
   the window before it, and the state that knows what still runs.
   """
@@ -247,7 +292,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     live? = is_map(info)
-    page = Thread.window(session, window, nil)
+
+    page =
+      case window do
+        {:turn, _place} -> Thread.window_around(session, window, @limit)
+        _cursor -> Thread.window(session, window, nil)
+      end
+
     chain = Thread.resume_chain(session)
     before = ThreadLive.window_offset(session, page, chain)
     history = ThreadLive.prompt_senders(page.messages, chain)
@@ -913,6 +964,43 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def find_message(socket, _none), do: socket
+
+  @doc """
+  Lands on turn `turn` of `session`, where `?turn=<n>&session=<id>` points, as on a thread of
+  this machine (ontic.web.threads.req.linked_turn). The other machine says which entry opens
+  it, and `find_message/2` goes there.
+  """
+  @spec find_turn(Phoenix.LiveView.Socket.t(), String.t() | nil, String.t() | nil) ::
+          Phoenix.LiveView.Socket.t()
+  def find_turn(%{assigns: %{remote: remote}} = socket, "" <> _ = turn, session) do
+    with true <- connected?(socket), {seq, ""} when seq > 0 <- Integer.parse(turn) do
+      %{key: key, instance: instance, slug: slug} = remote
+
+      start_async(socket, {:remote, :turn, {key, seq}}, fn ->
+        Fleet.get_turn(instance, slug, seq, session)
+      end)
+    else
+      _unreadable -> socket
+    end
+  end
+
+  def find_turn(socket, _none, _session), do: socket
+
+  defp turn_found(socket, {:ok, {:ok, %{"entry" => "" <> _ = id}}}, _seq),
+    do: find_message(socket, id)
+
+  defp turn_found(socket, {:ok, {:ok, %{"session" => "" <> _ = id}}}, seq) do
+    path = Fleet.session_path(socket.assigns.remote.instance, id)
+    push_navigate(socket, to: "#{path}#t-#{seq}")
+  end
+
+  defp turn_found(socket, {:ok, {:error, :not_found}}, _seq),
+    do: put_flash(socket, :error, "That turn is not in this thread's history.")
+
+  defp turn_found(socket, _older_or_away, _seq) do
+    instance = socket.assigns.remote.instance
+    put_flash(socket, :error, "#{instance} could not say where that turn is.")
+  end
 
   @doc """
   Lands on the waiting item `id` (h-42), which stands after the newest message here, as
@@ -2664,6 +2752,13 @@ defmodule OnticWeb.ThreadLive.Remote do
 
       _left ->
         {:noreply, socket}
+    end
+  end
+
+  def handle_async({:remote, :turn, {key, seq}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key} -> {:noreply, turn_found(socket, result, seq)}
+      _left -> {:noreply, socket}
     end
   end
 
