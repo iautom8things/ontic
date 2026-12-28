@@ -69,8 +69,8 @@ defmodule OnticWeb.OwnServersSwitchTest do
 
   @tag spec: "ontic.runtime.own_servers.words"
   test "a program that cannot have them says why" do
-    assert OwnServers.why_not(:claude) == nil
+    for harness <- [:claude, :codex], do: assert(OwnServers.why_not(harness) == nil)
     assert OwnServers.why_not(:antigravity) == "Antigravity's own servers stay off for now."
-    assert OwnServers.why_not(:codex) == "Codex's own servers stay off for now."
+    assert OwnServers.why_not(:grok) == "Grok's own servers stay off for now."
   end
 end

@@ -93,6 +93,7 @@ defmodule Ontic.Runtime.Gate do
   alias Ontic.{Autonomy, Holds, Ledger}
   alias Ontic.Harness.Antigravity
   alias Ontic.Mcpd.Policy
+  alias Ontic.OwnServers
   alias Ontic.Runtime.Gate.{Call, Normalize, Rows}
 
   @sql_delete ~r/\b(delete|truncate|drop)\b/i
@@ -1218,6 +1219,32 @@ defmodule Ontic.Runtime.Gate do
   end
 
   defp autonomous_target(_), do: nil
+
+  # Codex's hook sends no exact server name, only its spelling in the tool's. The start
+  # left out each server of the owner's whose spelling could be another's
+  # (ontic.runtime.own_servers.codex_names).
+  defp hook_tool(%{harness: :codex, own_servers?: true} = row, raw, "mcp__" <> rest = tool) do
+    ours = ["ontic" | row[:mounts] || []]
+    called = &(OwnServers.Codex.called(&1) <> "__")
+
+    name =
+      (ours ++ Map.keys(row[:own_reads] || %{}))
+      |> Enum.sort_by(&byte_size/1, :desc)
+      |> Enum.find(&String.starts_with?(rest, called.(&1)))
+
+    mcp_tool = name && String.replace_prefix(rest, called.(name), "")
+
+    if is_nil(name) or (name in ours and String.contains?(mcp_tool, "__")) do
+      {tool, raw}
+    else
+      tool = "mcp__#{name}__#{mcp_tool}"
+
+      {tool,
+       raw
+       |> Map.drop([:tool, :mcp_server])
+       |> Map.merge(%{"tool" => tool, "mcp_server" => %{"name" => name}})}
+    end
+  end
 
   defp hook_tool(_row, raw, "mcp__" <> _ = tool), do: {tool, raw}
 

@@ -2437,6 +2437,10 @@ defmodule Ontic.Runtime do
   defp credential({:ok, value}), do: value
   defp credential({:error, _}), do: nil
 
+  defp prepare_launch(%Launch{harness: :codex, own_servers: %{on?: true}} = launch) do
+    with {:off, launch} <- Ontic.OwnServers.Codex.prepare(launch), do: prepare_launch(launch)
+  end
+
   defp prepare_launch(%Launch{native?: true, harness: :codex} = launch) do
     env = Ontic.Runtime.ChildEnv.native(launch.profile_home)
 

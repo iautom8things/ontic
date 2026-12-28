@@ -1,0 +1,182 @@
+defmodule Ontic.OwnServers.CodexTest do
+  # What Codex loads and runs with the owner's own MCP servers on, from what Codex 0.179.0
+  # answers to `hooks/list` and `mcp list --json`. A shell script stands in for it.
+  use ExUnit.Case, async: true
+
+  @moduletag :runtime
+
+  alias Ontic.OwnServers.Codex
+  alias Ontic.Runtime.{HookPlan, Launch}
+
+  @ours %{
+    "key" => "/<session-flags>/config.toml:pre_tool_use:0:0",
+    "eventName" => "preToolUse",
+    "handlerType" => "command",
+    "command" => ~s(exec "$ONTIC_GATE_BIN"),
+    "matcher" => "mcp__.*",
+    "source" => "sessionFlags",
+    "enabled" => true,
+    "isManaged" => false,
+    "trustStatus" => "trusted",
+    "currentHash" => "sha256:05f87e7016aeba5d1fb3a766074e13d82fc8de8a573dc4cd711817e5f04b2e25"
+  }
+
+  defp hook(key, extra) do
+    Map.merge(@ours, %{
+      "key" => key,
+      "command" => "true",
+      "source" => "user",
+      "currentHash" => "sha256:x"
+    })
+    |> Map.merge(extra)
+  end
+
+  defp server(name, extra \\ %{}) do
+    transport = %{"type" => "stdio", "command" => "x", "args" => []}
+
+    Map.merge(
+      %{"name" => name, "enabled" => true, "transport" => transport, "auth_status" => "unknown"},
+      extra
+    )
+  end
+
+  # `own` is what Codex lists for an untrusted folder, `all` for a trusted one.
+  defp launch(own, all, hooks, opts \\ []) do
+    dir = Ontic.TestTmp.dir!("own-codex")
+    File.write!(Path.join(dir, "untrusted"), Jason.encode!(own))
+    File.write!(Path.join(dir, "trusted"), Jason.encode!(all))
+    rows = [%{"cwd" => dir, "hooks" => hooks, "errors" => opts[:errors] || []}]
+
+    File.write!(
+      Path.join(dir, "hooks"),
+      Jason.encode!(%{"id" => 2, "result" => %{"data" => rows}})
+    )
+
+    exe = Path.join(dir, "codex")
+
+    File.write!(exe, """
+    #!/bin/sh
+    printf '%s\\n' "$*" >> '#{dir}/log'
+    case "$*" in
+      *app-server*)
+        read -r _; echo '{"id":1,"result":{}}'
+        read -r _; read -r _; cat '#{dir}/hooks'; echo; sleep 5 ;;
+      *'"/"={trust_level="trusted"}'*) cat '#{dir}/trusted' ;;
+      *) cat '#{dir}/untrusted' ;;
+    esac
+    """)
+
+    File.chmod!(exe, 0o755)
+
+    %Launch{
+      session_id: "s",
+      harness: :codex,
+      executable: exe,
+      argv: ["app-server"],
+      env: [{"PATH", "/usr/bin:/bin"}, {"ONTIC_MCP_TOKEN", "made-up"}],
+      cwd: dir,
+      profile: "work",
+      profile_home: dir,
+      mcpd_mounts: opts[:mounts] || [],
+      own_servers: Codex.plan()
+    }
+  end
+
+  @tag spec: "ontic.runtime.own_servers.codex_start"
+  test "the owner's servers load behind Ontic's hook, and what the project adds or changes does not" do
+    web = %{"type" => "streamable_http", "url" => "http://127.0.0.1:2"}
+
+    own = [
+      server("mail"),
+      server("notes"),
+      server("old", %{"enabled" => false}),
+      server("tickets")
+    ]
+
+    all = [
+      server("mail", %{"auth_status" => "oAuth"}),
+      server("notes", %{"transport" => %{"type" => "stdio", "command" => "y", "args" => []}}),
+      server("old"),
+      server("repo", %{"transport" => web}),
+      server("tickets")
+    ]
+
+    rewrites = hook("a", %{"matcher" => "mcp__.*"})
+    calls = hook("b", %{"eventName" => "stop", "handlerType" => "mcpTool"})
+    bash = hook("c", %{"matcher" => "Bash"})
+    launch = launch(own, all, [rewrites, calls, bash, @ours], mounts: ["tickets"])
+    assert {:ok, started} = Codex.prepare(launch)
+
+    assert %{on?: true, names: ["mail"], calls: :mcp, note: note} = started.own_servers
+
+    assert note ==
+             "Codex hooks that could call an MCP tool or change a call without asking you are off in this session. MCP servers that the project's settings add or change are left out: notes, old, repo."
+
+    flags = started.argv -- launch.argv
+
+    assert [
+             "-c",
+             "features.apps=false",
+             "-c",
+             "features.hooks=true",
+             "-c",
+             "hooks.PreToolUse=" <> ours,
+             "-c",
+             state | off
+           ] =
+             flags
+
+    assert ours =~ ~s(onFailure="block")
+    assert "hooks.state={" <> _ = state
+    assert state =~ ~s("a"={enabled=false},"b"={enabled=false},"/<session-flags>)
+
+    assert off == [
+             "-c",
+             ~s(mcp_servers.notes={command="true",enabled=false}),
+             "-c",
+             ~s(mcp_servers.old={command="true",enabled=false}),
+             "-c",
+             ~s(mcp_servers.repo={url="http://127.0.0.1:1",enabled=false})
+           ]
+
+    assert started.env -- launch.env == [
+             {"ONTIC_GATE_BIN", HookPlan.path()},
+             {"ONTIC_GATE_TOKEN", "made-up"}
+           ]
+  end
+
+  @tag spec: "ontic.runtime.own_servers.codex_names"
+  test "a server whose name could be read as another's stays out" do
+    names = ~w(a-b a_b ontic__mail x__y _lead trail_ fine my-files)
+    list = Enum.map(names, &server/1)
+    assert {:ok, started} = list |> launch(list, [@ours]) |> Codex.prepare()
+    assert started.own_servers.names == ~w(fine my-files)
+    assert started.own_servers.note =~ "another's: a-b, a_b, ontic__mail, x__y, _lead, trail_."
+    assert ~s(mcp_servers.ontic__mail={command="true",enabled=false}) in started.argv
+  end
+
+  @tag spec: "ontic.runtime.own_servers.codex_hook"
+  @tag spec: "ontic.runtime.own_servers.off_is_today"
+  test "without a hook that stands, the servers stay off, the thread says why and nothing else changes" do
+    managed = hook("m", %{"isManaged" => true, "source" => "mdm"})
+
+    for {hooks, opts, why} <- [
+          {[%{@ours | "trustStatus" => "modified"}], [], "did not take Ontic's hook"},
+          {[], [], "did not take Ontic's hook"},
+          {[managed, @ours], [], "administrator"},
+          {[@ours], [errors: ["bad"]], "could not read all its hooks"},
+          {[@ours], [mounts: ["tickets"]], "add or change tickets, which only Ontic may set"},
+          {[@ours], [project: "ontic"], "add or change ontic, which only Ontic may set"}
+        ] do
+      all = [server("mail"), server(opts[:project] || "tickets")]
+      launch = launch([server("mail")], all, hooks, opts)
+      assert {:off, kept} = Codex.prepare(launch)
+      assert %{on?: false, note: note} = kept.own_servers
+      assert note =~ why
+      assert %{kept | own_servers: nil} == %{launch | own_servers: nil}
+    end
+
+    silent = %{launch([], [], [@ours]) | executable: "/bin/false"}
+    assert {:off, %{own_servers: %{on?: false}}} = Codex.prepare(silent)
+  end
+end
