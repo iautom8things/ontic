@@ -2517,6 +2517,7 @@ defmodule OnticWeb.PrWatchView do
           review_state: w.review_state,
           mergeable: w.mergeable,
           wake_on: w.wake_on,
+          can_edit_wake?: w.can_edit_wake?,
           error: if(w.has_error, do: "Remote watch reported an error.", else: nil),
           details: %{
             "is_draft" => w.is_draft,
@@ -2565,6 +2566,7 @@ defmodule OnticWeb.PrWatchView do
           available?: not remote.down,
           project_slug: w.project,
           wake_on: w.wake_on || [],
+          can_edit_wake?: w.can_edit_wake?,
           wakes_short: wakes_short(w.wake_on, w.target_kind),
           errored?: errored?(w),
           deferred?: false,

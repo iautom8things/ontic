@@ -1,0 +1,64 @@
+defmodule OnticWeb.Peer.EditController do
+  @moduledoc """
+  What the owner changes here from another of their machines, beside the
+  decisions and starts of `OnticWeb.Peer.OperatorController`: the wake triggers
+  of a pull request watch, and the end of a flow. Both take the operator key
+  only and touch only a domain that key serves: anything else reads as one that
+  is not here. The snapshot's capability
+  `owner_edits` says that this machine knows them.
+  """
+  use OnticWeb, :controller
+
+  alias Ontic.{Flows, PrWatcher, Repo}
+  alias Ontic.Flows.Run
+  alias Ontic.PrWatcher.Watch
+  alias Ontic.Projects.Project
+
+  @gone "That pull request watch is no longer active."
+
+  @doc "Sets `wake_on` of the watch `watch_id`."
+  def wake_on(conn, %{"watch_id" => "" <> id, "wake_on" => wake_on}) when is_list(wake_on) do
+    with %Watch{} = watch <- fetch(Watch, id),
+         true <- serves?(conn, watch.domain),
+         {:ok, watch} <- PrWatcher.update_wake_on(watch.id, wake_on) do
+      json(conn, %{"watch_id" => watch.id, "wake_on" => watch.wake_on})
+    else
+      {:error, message} when is_binary(message) -> refuse(conn, 422, message)
+      _gone -> refuse(conn, 409, @gone)
+    end
+  end
+
+  def wake_on(conn, _params),
+    do: refuse(conn, 422, "Name the pull request watch and its triggers.")
+
+  @doc "Cancels the flow `flow_id`. One that is over already is a refusal."
+  def cancel_flow(conn, %{"flow_id" => "" <> id}) do
+    with %Run{} = run <- fetch(Run, id),
+         true <- serves?(conn, domain(run)),
+         {:ok, run} <- Flows.cancel_run(run.id, Flows.owner_reason()) do
+      json(conn, %{"flow_id" => run.id, "status" => to_string(run.status)})
+    else
+      {:error, {:already_finished, _status}} -> refuse(conn, 409, "That flow already finished.")
+      _gone -> refuse(conn, 409, "That flow is gone.")
+    end
+  end
+
+  def cancel_flow(conn, _params), do: refuse(conn, 422, "Name the flow to cancel.")
+
+  defp fetch(schema, id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(id), do: Repo.get(schema, uuid)
+  end
+
+  # The project counts first: a flow that names no domain is kept as work.
+  defp domain(%Run{project_id: nil, domain: domain}), do: domain
+
+  defp domain(%Run{project_id: id}) do
+    with %Project{domain: domain} <- Repo.get(Project, id), do: domain
+  end
+
+  # A flow without a domain is for a machine that serves both, as in the snapshot.
+  defp serves?(conn, nil), do: serves?(conn, :work) and serves?(conn, :personal)
+  defp serves?(conn, domain), do: domain in (conn.assigns[:peer_domains] || [])
+
+  defp refuse(conn, status, message), do: conn |> put_status(status) |> json(%{error: message})
+end

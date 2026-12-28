@@ -238,7 +238,8 @@ defmodule OnticWeb.Peer.ReadController do
         "start_branch" => true,
         "page_places" => true,
         "pr_watches" => true,
-        "flows" => true
+        "flows" => true,
+        "owner_edits" => true
       }
     }
   end

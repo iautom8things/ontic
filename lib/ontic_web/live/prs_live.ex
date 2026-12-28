@@ -891,6 +891,7 @@ defmodule OnticWeb.PrsLive do
           target_name: watcher.name,
           target_kind: watcher.target_kind,
           wake_on: watcher.wake_on,
+          on: if(watcher[:remote?], do: {watcher.instance, watcher.remote_id}),
           error: nil
         }
 
@@ -934,6 +935,23 @@ defmodule OnticWeb.PrsLive do
 
   def handle_event("save_wake_on", params, socket) do
     case socket.assigns.wake_sheet do
+      %{on: {instance, remote_id}} = sheet ->
+        wake_on = Map.get(params, "wake_on", []) |> List.wrap()
+        body = %{"watch_id" => remote_id, "wake_on" => wake_on}
+
+        case Remote.operate_pr_watch(instance, :wake_on, body) do
+          {:ok, _} ->
+            {:noreply,
+             socket
+             |> assign(wake_sheet: nil)
+             |> load()
+             |> put_flash(:info, "Saved wake settings on #{instance}.")}
+
+          {:error, reason} ->
+            error = remote_pr_error(instance, reason)
+            {:noreply, assign(socket, wake_sheet: %{sheet | wake_on: wake_on, error: error})}
+        end
+
       %{watch_id: id} = sheet ->
         wake_on =
           if Map.has_key?(params, "wake_on_present"),
@@ -1023,7 +1041,11 @@ defmodule OnticWeb.PrsLive do
                     group: :act,
                     on_pick: JS.push("check_now_watch", value: %{id: check_watch.watch_id})
                   }
-                ]
+                ] ++
+                  if(single_active && single_active.can_edit_wake?,
+                    do: [edit_triggers(single_active)],
+                    else: []
+                  )
 
               group[:remote?] ->
                 []
@@ -1039,12 +1061,7 @@ defmodule OnticWeb.PrsLive do
                     on_pick: JS.push("check_now_watch", value: %{id: check_watch.watch_id})
                   },
                   if(single_active,
-                    do: %{
-                      label: "Edit triggers",
-                      icon: "hero-bell-mini",
-                      group: :act,
-                      on_pick: JS.push("edit_wake_on", value: %{id: single_active.watch_id})
-                    },
+                    do: edit_triggers(single_active),
                     else: %{
                       label: "Manage watchers",
                       icon: "hero-users-mini",
@@ -1087,7 +1104,7 @@ defmodule OnticWeb.PrsLive do
           ]
 
           danger_items =
-            if single_active and not (group[:down] == true) do
+            if single_active && not (group[:down] == true) do
               [
                 %{
                   label: "Stop watching",
@@ -1241,6 +1258,15 @@ defmodule OnticWeb.PrsLive do
       |> URI.encode_query()
 
     if query == "", do: "/prs", else: "/prs?" <> query
+  end
+
+  defp edit_triggers(watcher) do
+    %{
+      label: "Edit triggers",
+      icon: "hero-bell-mini",
+      group: :act,
+      on_pick: JS.push("edit_wake_on", value: %{id: watcher.watch_id})
+    }
   end
 
   defp remote_pr_error(instance, :offline), do: "#{instance} is out of reach right now."
