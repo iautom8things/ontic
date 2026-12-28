@@ -24,7 +24,7 @@ But one personal project can be about work on both machines. Its lead is on one 
 - **Nothing is relabelled.** The project stays personal and the link stays for work only. The rows carry their own domain and a mark that says they are shared.
 - **One function decides.** The snapshot, the routes, the streams, the lists and the messages ask the same question, and the answer is no unless the owner opened the project.
 - **A thing of two projects takes the stricter one.** A thread that came from a closed project, or whose agent leads one, stays closed.
-- **The database remembers the way.** In the statement that changes the project of a thread, an agent or a worker, a trigger writes the one it leaves to `former_projects`. So no writer can forget it, and the list only grows.
+- **The database remembers the way.** In the statement that changes the project of a thread, an agent or a worker, a trigger writes the one it leaves to `former_projects`. So no writer can forget it, and the list only grows. It notes a lead that a project loses too, since that agent's own chat was about the project.
 - **What came from elsewhere stays closed.** Of a conversation from another machine or from the disk nothing here tells which project it was in.
 - **Ontic's general agent is of no project.** Any project can be led by a thread of it, so leading a closed one closes nothing else. Each of its threads is judged by its own projects, and its own chat stays closed.
 - **The page goes over by name.** The fields and events of an opened thread stand in a list. What somebody adds later stays on its machine until it is listed.

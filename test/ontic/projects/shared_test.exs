@@ -240,6 +240,20 @@ defmodule Ontic.Projects.SharedTest do
     end
   end
 
+  @tag leak: 20
+  test "the chat of an agent that led a closed project stays closed, its threads do not", c do
+    thread = thread!(c.opened, c.pm)
+    chat = session!(c.pm, %{})
+    assert open?(:agent, c.pm.id)
+    {:ok, led} = Projects.update(:owner, c.closed, %{lead_agent_id: c.pm.id})
+    refute open?(:thread, thread.id)
+    {:ok, _} = Projects.update(:owner, led, %{lead_agent_id: c.clerk.id})
+
+    refute open?(:agent, c.pm.id)
+    refute open?(:session, chat.id)
+    assert open?(:thread, thread.id)
+  end
+
   test "a former project of the link's own domain closes nothing, one that is gone does", c do
     thread = thread!(project!("Bramble", :work), c.pm)
     {:ok, thread} = Threads.attach_project(thread, c.opened)

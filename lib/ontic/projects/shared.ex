@@ -11,7 +11,8 @@ defmodule Ontic.Projects.Shared do
   leads one. Then every one of them outside the link's domain has to be opened, so a thread that
   came from a closed project stays closed, with its title and all it says. The database keeps
   each project that a thread, an agent or a worker leaves (`former_projects`), and one that is
-  gone counts as closed. A thread that holds a conversation from another machine or from the disk
+  gone counts as closed. It keeps who led a project too: the own chat of an agent that led a
+  closed one stays closed, and its threads are judged by themselves. A thread that holds a conversation from another machine or from the disk
   is closed too, since nothing here tells which project that was in.
 
   Ontic's general agent (`Ontic.Threads.plain_slug/0`) is of no project, and any project can be
@@ -26,26 +27,27 @@ defmodule Ontic.Projects.Shared do
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
-  @enforce_keys [:projects, :closed, :strange, :left]
+  @enforce_keys [:projects, :closed, :strange, :left, :led]
   defstruct @enforce_keys
 
   @typedoc """
   What one link may see of the other domain: the opened projects by id, the ids of the closed
-  ones, those of the agents that belong to a closed one, did so once or lead it, and those of
-  everything that was in a closed one before.
+  ones, those of the agents that belong to a closed one, did so once or lead it, those of
+  everything that was in a closed one before, and those of the agents that led one.
   """
   @type t :: %__MODULE__{
           projects: %{String.t() => Project.t()},
           closed: [String.t()],
           strange: [String.t()],
-          left: [String.t()]
+          left: [String.t()],
+          led: [String.t()]
         }
 
   @type kind :: :project | :agent | :thread | :worker | :session
 
   @doc "What a link for `only` may see of the other domain. A link with both, nil, needs none of it."
   @spec with_link(:work | :personal | nil) :: t()
-  def with_link(nil), do: %__MODULE__{projects: %{}, closed: [], strange: [], left: []}
+  def with_link(nil), do: %__MODULE__{projects: %{}, closed: [], strange: [], left: [], led: []}
 
   def with_link(only) do
     {opened, closed} =
@@ -59,26 +61,28 @@ defmodule Ontic.Projects.Shared do
       ids = Enum.map(closed, & &1.id)
       leads = for %{lead_agent_id: "" <> _ = id} <- closed, do: id
       theirs = Repo.all(from a in Agent, where: a.project_id in ^ids, select: a.id)
-      left = left(only, Enum.map(opened, & &1.id))
+      {led, left} = only |> before(Enum.map(opened, & &1.id)) |> Enum.split_with(&elem(&1, 1))
+      left = for {id, _led} <- left, do: id
 
       %__MODULE__{
         projects: Map.new(opened, &{&1.id, &1}),
         closed: ids,
         strange: Enum.uniq((leads ++ left) -- general()) ++ theirs,
-        left: left
+        left: left,
+        led: for({id, _led} <- led, do: id)
       }
     end
   end
 
-  # What was in a project that is neither of the link's domain nor opened.
-  defp left(only, opened) do
+  # What was in a project that is neither of the link's domain nor opened, or led one.
+  defp before(only, opened) do
     Repo.all(
       from f in "former_projects",
         left_join: p in Project,
         on: p.id == f.project_id,
         where: is_nil(p.id) or (p.domain != ^only and p.id not in ^opened),
         distinct: true,
-        select: type(f.thing_id, Ecto.UUID)
+        select: {type(f.thing_id, Ecto.UUID), type(f.led, :boolean)}
     )
   end
 
@@ -123,7 +127,7 @@ defmodule Ontic.Projects.Shared do
 
     Repo.all(
       from a in Agent,
-        where: a.id in ^ids and a.id not in ^shared.strange,
+        where: a.id in ^ids and a.id not in ^shared.strange and a.id not in ^shared.led,
         where: a.project_id in ^Map.keys(shared.projects),
         select: a.id
     ) -- Repo.all(past)

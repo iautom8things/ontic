@@ -178,6 +178,15 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     end
   end
 
+  test "the general agent sounds like nobody, also while it leads the opened project", c do
+    plain = Agents.get(Threads.plain_slug())
+    {:ok, _} = Projects.update(:owner, c.opened, %{lead_agent_id: plain.id})
+    id = session!(plain, %{status: :idle}).id
+
+    for to <- [plain.slug, plain.name, id],
+        do: assert(json_response(deliver(to), 422)["error"] =~ "No agent or session goes by")
+  end
+
   @tag leak: 12
   @tag leak: 13
   test "a closed one answers a message as nobody does, also when it ended or shares its name",

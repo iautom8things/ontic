@@ -341,17 +341,21 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
   @tag leak: 6
   test "an open stream ends when the project is closed or its agent takes a closed one", c do
-    for close <- [
-          fn -> Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false}) end,
-          fn -> Projects.update(:owner, c.closed, %{lead_agent_id: c.pm.id}) end,
-          # Nothing is told of this one, so the next heartbeat finds it.
-          fn -> {:ok, session!(c.pm, %{project_id: c.closed.id, status: :ended})} end
-        ] do
+    # An agent of its own for each, since one that led a closed project or worked there stays closed.
+    for {close, n} <-
+          Enum.with_index([
+            fn _pm ->
+              Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
+            end,
+            fn pm -> Projects.update(:owner, c.closed, %{lead_agent_id: pm.id}) end,
+            # Nothing is told of this one, so the next heartbeat finds it.
+            fn pm -> {:ok, session!(pm, %{project_id: c.closed.id, status: :ended})} end
+          ]) do
       {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => true})
-      {:ok, _} = Projects.update(:owner, c.closed, %{lead_agent_id: nil})
-      stream = stream!(c.pm.slug)
+      pm = agent!("larkspur-pm-#{n}", c.opened)
+      stream = stream!(pm.slug)
       sent_until("event: page")
-      {:ok, _} = close.()
+      {:ok, _} = close.(pm)
       assert {:ok, %{status: 200}} = ends?(stream)
     end
   end

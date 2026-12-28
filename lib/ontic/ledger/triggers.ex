@@ -268,18 +268,30 @@ defmodule Ontic.Ledger.Triggers do
 
   defp old_value(name, _type), do: ~s(OLD."#{name}")
 
-  # The project a row leaves, kept in the statement that changes it.
+  # The project a row leaves and the lead a project loses, kept in the statement that changes it.
   defp former_projects do
-    for table <- @moves do
-      """
-      CREATE TRIGGER #{name("ontic_former_project", table, "UPDATE")} AFTER UPDATE ON "#{table}"
-      WHEN OLD.project_id IS NOT NULL AND OLD.project_id IS NOT NEW.project_id
-      BEGIN
-        INSERT INTO former_projects (thing_id, project_id) VALUES (OLD.id, OLD.project_id)
-        ON CONFLICT DO NOTHING;
-      END
-      """
-    end
+    lead = """
+    CREATE TRIGGER #{name("ontic_former_lead", "projects", "UPDATE")} AFTER UPDATE ON "projects"
+    WHEN OLD.lead_agent_id IS NOT NULL AND OLD.lead_agent_id IS NOT NEW.lead_agent_id
+    BEGIN
+      INSERT INTO former_projects (thing_id, project_id, led) VALUES (OLD.lead_agent_id, OLD.id, 1)
+      ON CONFLICT DO NOTHING;
+    END
+    """
+
+    moves =
+      for table <- @moves do
+        """
+        CREATE TRIGGER #{name("ontic_former_project", table, "UPDATE")} AFTER UPDATE ON "#{table}"
+        WHEN OLD.project_id IS NOT NULL AND OLD.project_id IS NOT NEW.project_id
+        BEGIN
+          INSERT INTO former_projects (thing_id, project_id) VALUES (OLD.id, OLD.project_id)
+          ON CONFLICT DO NOTHING;
+        END
+        """
+      end
+
+    [lead | moves]
   end
 
   # What each profile's mark grants, kept beside it (profile_grants).

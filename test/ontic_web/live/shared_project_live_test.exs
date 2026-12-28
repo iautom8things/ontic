@@ -110,9 +110,10 @@ defmodule OnticWeb.SharedProjectLiveTest do
         {"GET", 0} ->
           case conn.private.req_private do
             %{ontic_thread: {owner, ref}} ->
-              send(test, {:stream, self()})
               data = "event: page\ndata: #{Jason.encode!(page())}\n\n"
               send(owner, {:remote_thread, ref, {:data, data}})
+              # After the page, so a test that hears of the stream finds the page drawn.
+              send(test, {:stream, self()})
               receive do: (:close_stream -> Plug.Conn.send_resp(conn, 200, ""))
 
             _read ->
@@ -257,12 +258,18 @@ defmodule OnticWeb.SharedProjectLiveTest do
     Kept.subscribe(place)
     Kept.keep(place, "m-9", "Trim it again")
     assert_received {:kept, ^place, {:said, _entry}}
-    [job] = all_enqueued(worker: Kept)
-    assert {:cancel, "This link is for work only."} = Kept.perform(job)
+    drain = fn -> Oban.drain_queue(queue: :delivery, with_scheduled: true) end
+    drain.()
     assert_received {:kept, ^place, {:said, %{kept: "Not sent. This link is for work only."}}}
 
-    # Oban writes the state that perform/1 asks for.
-    :ok = Oban.cancel_job(Ontic.Repo.get!(Oban.Job, job.id))
+    # Oban deletes a job that ended a minute ago. This one is there after it, and is not sent.
+    ended = DateTime.add(DateTime.utc_now(), -120)
+    Ontic.Repo.update_all(Oban.Job, set: [cancelled_at: ended, completed_at: ended])
+    Oban.Engine.prune_jobs(Oban.config(), Oban.Job, max_age: 60, limit: 100)
+    share.(true)
+    drain.()
+    refute_received {:posted, _, _}
+    share.(false)
     refute Kept.waiting?(place)
     assert [%{text: "Trim it again"}] = Kept.entries(place)
 

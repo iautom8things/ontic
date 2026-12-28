@@ -182,6 +182,11 @@ defmodule Ontic.Repo.SqliteUpgradeTest do
     ledgered!(fn -> Sqlite.update_all("agents", set: [project_id: one]) end)
     ledgered!(fn -> Sqlite.update_all("agents", set: [project_id: two]) end)
     assert [agent, one] in kept.()
+    lead = &ledgered!(fn -> Sqlite.update_all("projects", set: [lead_agent_id: &1]) end)
+    lead.(agent)
+    lead.(nil)
+    led = "SELECT project_id FROM former_projects WHERE led ORDER BY 1"
+    assert Sqlite.query!(led).rows == Enum.sort([[one], [two], [three]])
 
     for sql <- ["DELETE FROM former_projects", "UPDATE former_projects SET project_id = 'x'"] do
       assert_raise Exqlite.Error, ~r/append-only/, fn -> Sqlite.query!(sql, [], write: true) end
@@ -396,7 +401,7 @@ defmodule Ontic.Repo.SqliteUpgradeTest do
 
     # A new kind of trigger needs a SQLite form too.
     assert rows |> Enum.map(&Enum.at(&1, 1)) |> Enum.uniq() |> Enum.sort() ==
-             ~w(ontic_change_rows ontic_former_project ontic_notify_change
+             ~w(ontic_change_rows ontic_former_lead ontic_former_project ontic_notify_change
                 ontic_refuse_write ontic_require_change ontic_sync_profile_grants)
   end
 

@@ -33,8 +33,8 @@ defmodule OnticWeb.ThreadLive.Kept do
   @offline 5
   @refused 30
 
-  @waiting ~w(available scheduled executing retryable)
-  @kept ["cancelled" | @waiting]
+  # A closed one only holds its text. Oban deletes ended jobs, so it stays a scheduled one.
+  @closed 30 * 24 * 60 * 60
 
   @typedoc "A thread here by its slug, or one on another machine."
   @type place :: String.t() | {instance :: String.t(), slug :: String.t()}
@@ -74,7 +74,7 @@ defmodule OnticWeb.ThreadLive.Kept do
   @spec entries(place()) :: [map()]
   def entries(place) do
     # One its session has already shows in the thread from there.
-    for job <- jobs(place, @kept), not taken?(job.args["message_id"]), do: entry(job)
+    for job <- kept(place), not taken?(job.args["message_id"]), do: entry(job)
   end
 
   @doc "Takes the message back: its text, or `:gone` once it was sent."
@@ -113,6 +113,8 @@ defmodule OnticWeb.ThreadLive.Kept do
   def backoff(_job), do: @refused
 
   @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"closed" => _words}}), do: {:snooze, @closed}
+
   def perform(%Oban.Job{args: args} = job) do
     place = place(args)
 
@@ -209,7 +211,7 @@ defmodule OnticWeb.ThreadLive.Kept do
   # That machine does not let this one write there, so no later try is taken either.
   defp closed(place, job, words) do
     note(place, job, "closed", words)
-    {:cancel, words}
+    {:snooze, @closed}
   end
 
   defp note(place, %{id: id, args: args} = job, key, value) do
@@ -225,17 +227,22 @@ defmodule OnticWeb.ThreadLive.Kept do
 
   # Few messages wait at a time, so the args are compared here and not in SQL,
   # which would need its own JSON operators for each database.
-  defp jobs(place, states \\ @waiting) do
+  defp jobs(place), do: Enum.reject(kept(place), &is_map_key(&1.args, "closed"))
+
+  # With those that are never sent.
+  defp kept(place) do
     worker = inspect(__MODULE__)
 
-    from(j in Oban.Job, where: j.worker == ^worker and j.state in ^states)
+    from(j in Oban.Job,
+      where: j.worker == ^worker,
+      where: j.state in ["available", "scheduled", "executing", "retryable"]
+    )
     |> Repo.all()
-    |> Enum.filter(&(&1.state != "cancelled" or is_map_key(&1.args, "closed")))
     |> Enum.sort_by(& &1.id)
     |> Enum.filter(&(place == :any or place(&1.args) == place))
   end
 
-  defp job(message_id), do: Enum.find(jobs(:any, @kept), &(&1.args["message_id"] == message_id))
+  defp job(message_id), do: Enum.find(kept(:any), &(&1.args["message_id"] == message_id))
 
   defp entry(%Oban.Job{args: args, inserted_at: at}), do: entry(args, at || DateTime.utc_now())
 
