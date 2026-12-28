@@ -585,6 +585,32 @@ defmodule Ontic.Harness.AntigravityTest do
   end
 
   @tag spec: "ontic.harness.acp.req.silent_turn"
+  test "a turn that worked and then met the limit is not done, and one that ends on a call is",
+       ctx do
+    put_env(Antigravity, home: ctx.agy_home, usage: __MODULE__.NoUsage)
+    fake_agy!(ctx, [{"FAKE_AGY_HOME", ctx.agy_home}])
+    id = start!(agent!(ctx, []))
+
+    done = [
+      "!ran ls",
+      "!reply I look.\n!ran ls",
+      # It went on after the error, so the error is not how it ended.
+      "!ran ls\n!logged #{@limit_line}\n!reply Done."
+    ]
+
+    for {text, seq} <- Enum.with_index(done, 1) do
+      assert {:turn_done, %{stop: :end_turn}} = id |> turn!("m-#{seq}", text) |> List.last()
+      await_status(id, :idle)
+      assert stop_reason(id, seq) == "end_turn"
+    end
+
+    events = turn!(id, "m-4", "!reply I look.\n!ran ls\n!logged #{@limit_line}")
+    assert {:turn_failed, %{reason: :quota}} = List.last(events)
+    await_status(id, :ended)
+    assert %Session{end_reason: :quota} = Repo.get!(Session, id)
+  end
+
+  @tag spec: "ontic.harness.acp.req.silent_turn"
   test "another error in the log is told in its own words, and a bare 429 is no limit", ctx do
     fake_agy!(ctx, [{"FAKE_AGY_HOME", ctx.agy_home}])
     id = start!(agent!(ctx, []))

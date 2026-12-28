@@ -122,8 +122,8 @@ defmodule Ontic.Harness.ACP do
   @doc "A harness error this client does not know: `{:quota, reset_at, detail}` or nil."
   @callback failure(error :: map(), t()) :: {:quota, DateTime.t() | nil, String.t()} | nil
   @doc """
-  Why the turn that just ended well said nothing and called nothing, when the
-  harness left the reason somewhere else: `{:quota, reset_at, detail}`,
+  Why the turn that just ended well said nothing, or nothing after its last
+  call, when the harness left the reason somewhere else: `{:quota, reset_at, detail}`,
   `{:error, text}`, or nil when it is not known.
   """
   @callback silence(t()) ::
@@ -535,8 +535,9 @@ defmodule Ontic.Harness.ACP do
   defp on_response(_method, _info, _msg, state), do: {[], [], state}
 
   # A harness can answer end_turn to a turn that failed and keep the error to
-  # itself, so a turn with no text and no call asks its module for the reason.
-  defp turn_ending(:end_turn, %{said?: false, tools: tools} = state) when tools == %{} do
+  # itself, so a turn that ends with no text after its last call asks its
+  # module for the reason.
+  defp turn_ending(:end_turn, %{said?: false} = state) do
     case function_exported?(state.agent, :silence, 1) && state.agent.silence(state) do
       {:quota, reset_at, detail} ->
         [{:turn_failed, %{reason: :quota, reset_at: reset_at, detail: detail}}]
@@ -909,7 +910,8 @@ defmodule Ontic.Harness.ACP do
         |> Map.reject(fn {_k, v} -> is_nil(v) end)
         |> Map.put(:input, tool.gate.input)
 
-      state = %{state | tools: Map.put(state.tools, call_id, tool.name)}
+      # Text before a call is no answer to it.
+      state = %{state | tools: Map.put(state.tools, call_id, tool.name), said?: false}
       {work, state} = work_started(update, tool, state)
       {job, state} = own_work(update, tool, state)
       {done, [], state} = finished(update, state)

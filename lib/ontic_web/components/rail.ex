@@ -3907,6 +3907,7 @@ defmodule OnticWeb.Rail do
       stuck_session: agent[:session_id],
       unread?: agent[:unread_reply?] == true,
       finished_at: if(agent[:unread_reply?] == true, do: agent[:last_active_at]),
+      no_answer?: agent[:no_answer?] == true,
       owner_last_wrote_at: agent[:owner_last_wrote_at],
       done:
         if(agent[:completed_7d],

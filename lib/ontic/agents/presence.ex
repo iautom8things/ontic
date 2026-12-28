@@ -85,6 +85,7 @@ defmodule Ontic.Agents.Presence do
           mark: Icon.mark(),
           last_active_at: DateTime.t(),
           finished_at: DateTime.t() | nil,
+          no_answer?: boolean(),
           unread?: boolean(),
           created_at: DateTime.t(),
           repo_project?: boolean(),
@@ -259,7 +260,8 @@ defmodule Ontic.Agents.Presence do
   running, else that session's start, else the thread's or the agent's
   own. One query on turns, grouped by session, reads it for every newest
   session at once. `finished_at` is when that session's last turn ended
-  (nil with none), and `unread?` says a chat thread holds a reply the owner
+  (nil with none), `no_answer?` that its newest turn ended with nothing said or
+  because the program stopped answering, and `unread?` says a chat thread holds a reply the owner
   has not seen: the last turn that answered them ended strictly after their last visit to
   that thread (a turn that read a message of theirs or of their routine, or in which they
   answered a question, never one that only an agent asked for; the newest `last_visit_at` on any of its sessions, nil when they
@@ -547,14 +549,15 @@ defmodule Ontic.Agents.Presence do
   # `owner` (the thread, the agent or the worker's session) stands in for
   # a thread with no session yet.
   defp active(nil, owner, _activity),
-    do: %{last_active_at: owner.inserted_at, finished_at: nil, unread?: false}
+    do: %{last_active_at: owner.inserted_at, finished_at: nil, no_answer?: false, unread?: false}
 
   defp active(%Session{} = session, _owner, activity) do
-    {last, finished, reply} = Map.get(activity, session.id, {nil, nil, nil})
+    {last, finished, stop, reply} = Map.get(activity, session.id, {nil, nil, nil, nil})
 
     %{
       last_active_at: last || session.inserted_at,
       finished_at: finished,
+      no_answer?: stop in ["no_text", "hung"],
       unread?: session.unread_mark_at != nil or after?(reply, session.last_visit_at)
     }
   end
@@ -564,7 +567,7 @@ defmodule Ontic.Agents.Presence do
   defp after?(at, visit), do: DateTime.compare(at, visit) == :gt
 
   # Per session: its newest turn's end or, for a turn still running, its
-  # start, and its newest turn's end. One statement for every session, which takes both
+  # start, its newest turn's end, and why its newest turn ended. One statement for every session, which takes both
   # from the ends of an index, however many turns a session has.
   defp activity([]), do: %{}
 
@@ -581,16 +584,24 @@ defmodule Ontic.Agents.Presence do
         limit: 1,
         select: coalesce(t.ended_at, t.started_at)
 
+    stop =
+      from t in Turn,
+        where: t.session_id == parent_as(:session).id,
+        order_by: [desc: t.seq],
+        limit: 1,
+        select: t.stop_reason
+
     turns =
       from s in Session,
         as: :session,
         where: s.id in ^ids,
         select:
           {s.id, type(fragment("?", subquery(newest)), :utc_datetime_usec),
-           type(fragment("?", subquery(ended)), :utc_datetime_usec)}
+           type(fragment("?", subquery(ended)), :utc_datetime_usec),
+           type(fragment("?", subquery(stop)), :string)}
 
-    for {id, newest, ended} <- Repo.all(turns), newest != nil, into: %{} do
-      {id, {if(after?(ended, newest), do: ended, else: newest), ended}}
+    for {id, newest, ended, stop} <- Repo.all(turns), newest != nil, into: %{} do
+      {id, {if(after?(ended, newest), do: ended, else: newest), ended, stop}}
     end
   end
 
@@ -599,13 +610,16 @@ defmodule Ontic.Agents.Presence do
   defp put_replies(turns, newest) do
     moved =
       for %{id: id, last_visit_at: visit} <- newest,
-          {last, _finished} <- [turns[id]],
+          {last, _finished, _stop} <- [turns[id]],
           after?(last, visit),
           into: %{},
           do: {id, visit}
 
     replies = replies(moved)
-    Map.new(turns, fn {id, {last, finished}} -> {id, {last, finished, replies[id]}} end)
+
+    Map.new(turns, fn {id, {last, finished, stop}} ->
+      {id, {last, finished, stop, replies[id]}}
+    end)
   end
 
   # A turn of its own accord goes on with the one before it, and so does one after a restart.
