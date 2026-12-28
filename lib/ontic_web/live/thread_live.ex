@@ -232,6 +232,8 @@ defmodule OnticWeb.ThreadLive do
   @stream_limit 120
   # What a window around a turn may fill of it. The rest is for day lines and what comes next.
   @fill 100
+  # What the page keeps once they read back, or more when they loaded more.
+  @read_back_limit 1_000
   @max_private_cache 24
   # Ontic.Usage answers from a failed read for a minute.
   @quota_again_ms to_timeout(second: 65)
@@ -328,6 +330,7 @@ defmodule OnticWeb.ThreadLive do
     |> put_private(:pr_owners, %{})
     |> put_private(:swarm_entries, %{})
     |> put_private(:shown, [])
+    |> put_private(:stream_limit, @stream_limit)
   end
 
   defp reset_entries(socket) do
@@ -2213,8 +2216,10 @@ defmodule OnticWeb.ThreadLive do
     match = Enum.at(find.matches, index)
     socket = assign(socket, find: %{find | index: index})
 
-    if find_loaded?(socket.assigns.history_page, match) and
-         not dropped?(socket, String.replace_prefix(match.entry_dom_id, "entry-", "")) do
+    id = String.replace_prefix(match.entry_dom_id, "entry-", "")
+
+    if (find_loaded?(socket.assigns.history_page, match) and not dropped?(socket, id)) or
+         shown?(socket, id) do
       push_event(socket, "thread-find:reveal", found(match.entry_dom_id, find))
     else
       socket
@@ -2346,7 +2351,7 @@ defmodule OnticWeb.ThreadLive do
 
         s
         |> scope_live_writes()
-        |> put_private(:stream_limit, stream_limit(load, placed))
+        |> put_private(:stream_limit, stream_limit(load, s.private.stream_limit))
         |> put_entries(placed, Keyword.put(opts, :sessions, load.sessions))
       end)
       |> open_file(socket.assigns.evidence_selection)
@@ -3833,7 +3838,10 @@ defmodule OnticWeb.ThreadLive do
   defp refresh_proposals(socket) do
     Enum.reduce(proposals(socket), socket, fn {id, entry}, socket ->
       entry = Map.merge(entry, proposal_view(socket, id))
-      socket |> assign(proposals: Map.put(proposals(socket), id, entry)) |> insert(entry)
+
+      socket
+      |> assign(proposals: Map.put(proposals(socket), id, entry))
+      |> insert(entry, update_only: true)
     end)
   end
 
@@ -3848,7 +3856,10 @@ defmodule OnticWeb.ThreadLive do
     case proposals(socket) do
       %{^id => entry} ->
         entry = Map.put(entry, :notice, text)
-        socket |> assign(proposals: Map.put(proposals(socket), id, entry)) |> insert(entry)
+
+        socket
+        |> assign(proposals: Map.put(proposals(socket), id, entry))
+        |> insert(entry, update_only: true)
 
       _none ->
         socket
@@ -4031,7 +4042,10 @@ defmodule OnticWeb.ThreadLive do
       case cards(socket) do
         %{^id => entry} ->
           entry = %{entry | members: council_members(socket, id)}
-          socket |> assign(councils: Map.put(cards(socket), id, entry)) |> insert(entry)
+
+          socket
+          |> assign(councils: Map.put(cards(socket), id, entry))
+          |> insert(entry, update_only: true)
 
         _none ->
           socket
@@ -4189,7 +4203,7 @@ defmodule OnticWeb.ThreadLive do
 
   defp restream_council(socket, %{id: id}) do
     case cards(socket) do
-      %{^id => entry} -> insert(socket, %{entry | open: open_seat(socket, id)})
+      %{^id => entry} -> insert(socket, %{entry | open: open_seat(socket, id)}, update_only: true)
       _none -> socket
     end
   end
@@ -4475,10 +4489,9 @@ defmodule OnticWeb.ThreadLive do
        },
        earlier_loading: false
      )
-     |> update(:earlier_revision, &(&1 + 1))
      |> update(:helper_links, &Map.merge(&1, links))
      |> put_hold_index(hold_entries)
-     |> prepend_entries(
+     |> earlier_landed(
        entries,
        cursor,
        current.session.id,
@@ -4518,10 +4531,10 @@ defmodule OnticWeb.ThreadLive do
        },
        earlier_loading: false
      )
-     |> update(:earlier_revision, &(&1 + 1))
+     |> put_private(:stream_limit, :infinity)
      |> update(:helper_links, &Map.merge(&1, links))
      |> put_hold_index(hold_entries)
-     |> prepend_entries(
+     |> earlier_landed(
        entries,
        "s-" <> prev_session.id,
        prev_session.id,
@@ -6844,6 +6857,21 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  # From the click on, nothing leaves the page, so no row falls between what it holds and
+  # what comes. `earlier_landed/5` goes on with `on` set.
+  def handle_event(
+        "show_earlier",
+        params,
+        %{assigns: %{history_page: %{}, earlier_loading: false}} = socket
+      )
+      when not is_map_key(params, "on"),
+      do:
+        handle_event(
+          "show_earlier",
+          %{"on" => true},
+          socket |> keep_rows(@fill) |> from_the_end()
+        )
+
   def handle_event(
         "show_earlier",
         _params,
@@ -6862,7 +6890,7 @@ defmodule OnticWeb.ThreadLive do
           }
         } = socket
       )
-      when is_integer(cursor) do
+      when is_integer(cursor) or cursor == :end do
     request = make_ref()
     entity_links = socket.assigns.links
     domain_focus = socket.assigns.domain_focus
@@ -6872,8 +6900,14 @@ defmodule OnticWeb.ThreadLive do
      |> assign(earlier_loading: request, earlier_failure: nil)
      |> start_async({:earlier, request}, fn ->
        chain = [session.id | Enum.map(ancestors, & &1.id)]
-       page = Thread.window(session, cursor, nil)
-       before = max(before - page.prompts, 0)
+       page = Thread.window(session, if(cursor != :end, do: cursor), nil)
+
+       before =
+         if cursor == :end,
+           do: window_offset(session, page, chain),
+           else: max(before - page.prompts, 0)
+
+       deploys = if cursor == :end, do: known_deploys(deploys, chain), else: deploys
        top? = page.cursor == nil
 
        {history, holds, switches} =
@@ -7283,7 +7317,7 @@ defmodule OnticWeb.ThreadLive do
     socket
     |> update(:seen, &MapSet.delete(&1, id))
     |> update(:rejoin_entries, &Enum.reject(&1, fn entry -> entry.id == id end))
-    |> stream_delete_by_dom_id(:entries, "entry-" <> id)
+    |> delete_row(id)
   end
 
   @doc """
@@ -8072,7 +8106,7 @@ defmodule OnticWeb.ThreadLive do
         _ -> false
       end)
     end)
-    |> stream_delete_by_dom_id(:entries, "entry-you-" <> mid)
+    |> delete_row("you-" <> mid)
   end
 
   defp put_you(%{assigns: %{loading_history: visit}} = socket, entry) when is_reference(visit) do
@@ -9157,7 +9191,7 @@ defmodule OnticWeb.ThreadLive do
       s
       |> update(:seen, &MapSet.delete(&1, id))
       |> update(:rejoin_entries, &Enum.reject(&1, fn entry -> entry.id == id end))
-      |> stream_delete_by_dom_id(:entries, "entry-" <> id)
+      |> delete_row(id)
     end)
     |> assign(pending_end_notices: [])
   end
@@ -9655,7 +9689,7 @@ defmodule OnticWeb.ThreadLive do
     socket
     |> put_private(:verifying_line, nil)
     |> update(:seen, &MapSet.delete(&1, id))
-    |> stream_delete_by_dom_id(:entries, "entry-" <> id)
+    |> delete_row(id)
   end
 
   defp resolve_verification(socket, _entry), do: socket
@@ -9941,8 +9975,68 @@ defmodule OnticWeb.ThreadLive do
       List.first(sessions)
   end
 
+  # The page dropped its first rows: Show earlier goes back from the end of what is stored
+  # now, and `missing/3` leaves out what the page still holds.
+  defp from_the_end(%{assigns: %{history_page: %{cursor: :end} = page}} = socket) do
+    session = socket.assigns.session || page.session
+    session = if session.pointer, do: session, else: Thread.session(session.id) || session
+    sessions = Thread.resume_sessions(session)
+
+    assign(socket,
+      history_page: %{
+        page
+        | session: session,
+          ancestors: Enum.drop(sessions, 1),
+          earlier_sessions: Thread.earlier_handoff_sessions(sessions, session)
+      }
+    )
+  end
+
+  defp from_the_end(socket), do: socket
+
+  defp known_deploys(deploys, chain) do
+    receipts = Enum.reject(Thread.ship_receipts(chain), & &1[:verifying?])
+    Enum.uniq_by(deploys ++ receipts, & &1.id)
+  end
+
+  # A page may hold nothing that is not shown already. Then the one before it comes too.
+  defp earlier_landed(socket, entries, cursor, session, opts) do
+    page = socket.assigns.history_page
+
+    case missing(socket, entries, cursor == :end) do
+      [] when page.cursor != nil or page.earlier_sessions != [] ->
+        {:noreply, socket} = handle_event("show_earlier", %{"on" => true}, socket)
+        socket
+
+      entries ->
+        socket
+        |> keep_rows(2 * length(entries) + @fill)
+        |> update(:earlier_revision, &(&1 + 1))
+        |> prepend_entries(entries, cursor, session, opts)
+    end
+  end
+
+  # The entries of a stored page that stand before the first message shown. A question may
+  # wait at the end of the page, so only messages tell where the page begins.
+  defp missing(socket, entries, from_end?) do
+    shown = MapSet.new(socket.private.shown)
+    message? = &(&1.type in [:you, :sent, :agent] and &1.id in shown)
+
+    case Enum.split_while(entries, &(not message?.(&1))) do
+      {_all, []} when from_end? -> Enum.reject(entries, &(&1.id in socket.assigns.seen))
+      {before, _shown} -> Enum.reject(before, &(&1.id in shown))
+    end
+  end
+
+  # Room for `more` rows beside those on the page.
+  defp keep_rows(%{private: %{stream_limit: :infinity}} = socket, _more), do: socket
+
+  defp keep_rows(%{private: %{stream_limit: limit, shown: shown}} = socket, more) do
+    limit = Enum.max([limit, @read_back_limit, length(shown) + more])
+    put_private(socket, :stream_limit, limit)
+  end
+
   defp prepend_entries(socket, entries, cursor, session, opts) do
-    entries = Enum.reject(entries, &MapSet.member?(socket.assigns.seen, &1.id))
     {entries, socket} = prepare_entries(socket, entries, Keyword.put(opts, :session, session))
     today = local_date(DateTime.utc_now())
 
@@ -9970,7 +10064,7 @@ defmodule OnticWeb.ThreadLive do
     socket =
       case current_first do
         {^last, id} when is_binary(id) ->
-          stream_delete_by_dom_id(socket, :entries, "entry-" <> id)
+          delete_row(socket, id)
 
         {date, nil} when last != nil and date != last ->
           insert(socket, day_entry(date, today), at: 0)
@@ -9988,44 +10082,62 @@ defmodule OnticWeb.ThreadLive do
   # Every entry the stream takes counts once by type on
   # [:ontic, :thread, :insert], the number each performance stage lowers
   # (req.thread_cost). Bounds DOM entries at @stream_limit so 500-turn
-  # threads stay flat in browser and LiveView memory.
+  # threads stay flat in browser and LiveView memory, until they read back.
   defp insert(socket, entry, opts \\ []) do
     :telemetry.execute([:ontic, :thread, :insert], %{count: 1}, %{type: entry.type})
 
     opts =
-      if Keyword.has_key?(opts, :limit) do
-        opts
-      else
-        limit = socket.private[:stream_limit] || @stream_limit
-        Keyword.put(opts, :limit, if(opts[:at] == 0, do: limit, else: -limit))
+      case socket.private.stream_limit do
+        :infinity -> opts
+        limit -> Keyword.put(opts, :limit, if(opts[:at] == 0, do: limit, else: -limit))
       end
 
     socket |> show(entry.id, opts) |> stream_insert(:entries, entry, opts)
   end
 
-  # A window around one long turn is more than the page keeps otherwise. It stays whole, or
-  # the turn it was loaded for would be the first to go.
-  defp stream_limit(%{around?: true}, entries),
-    do: max(@stream_limit, length(entries) + @stream_limit - @fill)
-
-  defp stream_limit(_load, _entries), do: @stream_limit
+  # A window around a turn stays whole, or the turn it was loaded for would be the first to
+  # go. A page they read back keeps its rows when its session goes on.
+  defp stream_limit(%{around?: true}, _limit), do: :infinity
+  defp stream_limit(_load, limit), do: limit
 
   # The ids the stream still holds, in order. The browser drops rows past the limit and
   # says nothing, so this drops them the same way.
   defp show(socket, id, opts) do
-    ids = socket.private[:shown] || []
+    ids = socket.private.shown
 
     cond do
-      opts[:update_only] || id in ids -> socket
-      opts[:at] == 0 -> put_private(socket, :shown, Enum.take([id | ids], opts[:limit]))
-      limit = opts[:limit] -> put_private(socket, :shown, Enum.take(ids ++ [id], limit))
-      true -> put_private(socket, :shown, ids ++ [id])
+      opts[:update_only] || id in ids ->
+        socket
+
+      opts[:at] == 0 ->
+        put_private(socket, :shown, [id | ids])
+
+      true ->
+        ids = ids ++ [id]
+        kept = if limit = opts[:limit], do: Enum.take(ids, limit), else: ids
+        socket = put_private(socket, :shown, kept)
+        if length(kept) < length(ids), do: first_rows_gone(socket), else: socket
     end
   end
 
+  # No stored place says where the page begins now (`from_the_end/1`).
+  defp first_rows_gone(%{assigns: %{history_page: %{cursor: cursor} = page}} = socket)
+       when cursor != :end,
+       do: assign(socket, history_page: %{page | cursor: :end})
+
+  defp first_rows_gone(socket), do: socket
+
+  defp delete_row(socket, id) do
+    socket
+    |> put_private(:shown, List.delete(socket.private.shown, id))
+    |> stream_delete_by_dom_id(:entries, "entry-" <> id)
+  end
+
+  defp shown?(socket, id), do: id in socket.private.shown
+
   # Whether the page drew the entry `id` and has dropped it since.
   defp dropped?(socket, id),
-    do: MapSet.member?(socket.assigns.seen, id) and id not in (socket.private[:shown] || [])
+    do: MapSet.member?(socket.assigns.seen, id) and not shown?(socket, id)
 
   # Each message keeps the session it arrived under, so after a harness
   # switch on an open page an older reply still names the session that ran
@@ -10510,7 +10622,7 @@ defmodule OnticWeb.ThreadLive do
       cites
       |> Map.values()
       |> Enum.filter(fn entry -> Enum.any?(entry.ticket_ids, &MapSet.member?(changed, &1)) end)
-      |> Enum.reduce(assign(socket, tickets: fresh), &insert(&2, &1))
+      |> Enum.reduce(assign(socket, tickets: fresh), &insert(&2, &1, update_only: true))
     end
   end
 
@@ -10595,7 +10707,7 @@ defmodule OnticWeb.ThreadLive do
       redraw = run_redraw ++ cite_redraw
 
       socket
-      |> put_entries(redraw)
+      |> put_entries(redraw, update_only: true)
       |> scope_live_writes()
       |> clear_hidden_detail()
     end
