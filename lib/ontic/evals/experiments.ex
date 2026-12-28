@@ -487,6 +487,7 @@ defmodule Ontic.Evals.Experiments do
     |> Repo.update_all(set: [status: :planned, status_reason: reason])
 
     tell(id, {:status, :planned})
+    Ontic.Evals.Sweeps.settle(id)
   end
 
   # The experiments, known cases or not, that run where this one does.
@@ -535,6 +536,7 @@ defmodule Ontic.Evals.Experiments do
       Rounds.end_running(id)
       tell(id, {:status, status})
       known_over(id)
+      Ontic.Evals.Sweeps.settle(id)
     end)
   end
 
