@@ -30,7 +30,7 @@ defmodule OnticWeb.QuickAct do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Hold, Sender}
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.{ObjectComponents, SnoozeMenu}
   alias OnticWeb.Live.Shell
@@ -363,9 +363,6 @@ defmodule OnticWeb.QuickAct do
 
   defp offered?(event, params, %{entry: %{hold: %Hold{kind: :draft} = hold} = entry}) do
     case event do
-      "att_name" ->
-        params["row"] == draft_row(entry)
-
       "att_signoff" ->
         params["hold"] == hold.ref and params["digest"] == shown_card(entry)["digest"]
 
@@ -480,15 +477,14 @@ defmodule OnticWeb.QuickAct do
 
   # The card they read goes with the tap, never a newer one: mcpd refuses a
   # digest that is no longer its own. With no card drawn there is no digest.
-  defp act("att_signoff", params, %{entry: %{hold: hold} = entry}, socket) do
-    name = socket.assigns.names[params["row"]]
+  # A card that ended leaves the one kept on the hold they read.
+  defp act("att_signoff", _params, %{entry: %{hold: hold} = entry}, socket) do
+    kept = if hold.card_state != :live, do: Sender.rendering(hold)
+    card = Map.merge(kept || %{}, shown_card(entry))
 
-    case Attention.approve_draft(hold.ref, Shell.actor(), shown_card(entry), name) do
-      {:ok, :submitted} ->
-        signed_off(socket, {:ok, hold}, "mcpd has the draft now. Approve its card here.")
-
-      result ->
-        signed_off(socket, result, "Approved.")
+    case Attention.approve_draft(hold.ref, Shell.actor(), card) do
+      {:ok, decided} -> signed_off(socket, {:ok, hold}, Home.approved(decided))
+      error -> signed_off(socket, error, nil)
     end
   end
 
@@ -614,9 +610,6 @@ defmodule OnticWeb.QuickAct do
     said(socket, :info, done)
   end
 
-  defp signed_off(socket, {:error, :no_rendering}, _done),
-    do: said(socket, :error, "mcpd has not shown this draft yet. Try again in a moment.")
-
   defp signed_off(socket, {:error, reason}, _done),
     do: said(socket, :error, Home.message(reason))
 
@@ -636,12 +629,17 @@ defmodule OnticWeb.QuickAct do
     reload(socket)
   end
 
-  defp send_peer(socket, %{id: id, row: %Row{kind: kind, data: data}}, decision, answer \\ []) do
+  defp send_peer(
+         socket,
+         %{id: id, row: %Row{kind: kind, data: data} = row},
+         decision,
+         answer \\ []
+       ) do
     if data.down or socket.assigns.sent[id] == :sending do
       socket
     else
-      opts =
-        [decision: decision, confirm: socket.assigns.names[id], digest: data.digest] ++ answer
+      name = Remote.confirm(row, socket.assigns.names[id])
+      opts = [decision: decision, confirm: name, digest: data.digest] ++ answer
 
       target = {kind, data.remote_id}
 
@@ -959,7 +957,7 @@ defmodule OnticWeb.QuickAct do
         >
           <.object
             :if={@item[:entry]}
-            entry={Map.merge(@item.entry, %{name: @names[draft_row(@item.entry)], pinned: @pinned?})}
+            entry={Map.put(@item.entry, :pinned, @pinned?)}
             events_to={@myself}
           />
           <.home_object
@@ -1089,6 +1087,4 @@ defmodule OnticWeb.QuickAct do
   defp decision?(%{home: _row}), do: false
   defp decision?(%{row: row}), do: row.kind == :decision_ask and "decide" in Remote.offered(row)
   defp decision?(_none), do: false
-
-  defp draft_row(%{hold: hold}), do: Row.dom_id(["hold", hold.ref])
 end

@@ -16,7 +16,7 @@ defmodule Ontic.Mcpd.Poller do
     3. A successful read replaces the card set whole: the cards
        Ontic offers are exactly that response's, so a card mcpd decided,
        expired or lost in a restart stops showing. A draft's last rendered
-       digest, card id, risk and listed facts are kept on its hold: the
+       digest, card id, risk, short name and listed facts are kept on its hold: the
        first three for an Approve after its card expired, the facts for the
        drafting check (`Ontic.Evals.drafting_check/2`). A failed read keeps
        the last set and reports the mcpd source failing, with a message that
@@ -406,11 +406,10 @@ defmodule Ontic.Mcpd.Poller do
     end
   end
 
-  # A draft keeps the digest, card id, risk and listed facts of its card's
-  # latest rendering, so their Approve after the card expired decides the
-  # fresh card with that digest, and asks for the short name first when it
-  # was high, and the drafting check reads what the card listed after the
-  # card ended.
+  # A draft keeps the digest, card id, risk, short name and listed facts of its
+  # card's latest rendering, so their Approve after the card expired decides
+  # the fresh card with that digest and name, and the drafting check reads what
+  # the card listed after the card ended.
   defp remember!(cards) do
     seen =
       for %{"client" => "ontic", "hold" => ref} = card <- cards,
@@ -425,8 +424,8 @@ defmodule Ontic.Mcpd.Poller do
         for hold <- Repo.all(from h in Hold, where: h.kind == :draft and h.ref in ^refs),
             card = seen[hold.ref],
             {hold.digest, hold.mcpd_card_id, hold.payload["card_risk"],
-             hold.payload["card_facts"]} !=
-              {card["digest"], card["id"], card["risk"], listed_facts(card)},
+             hold.payload["card_short_name"], hold.payload["card_facts"]} !=
+              {card["digest"], card["id"], card["risk"], card["short_name"], listed_facts(card)},
             do: {hold, card}
 
       if changed != [] do
@@ -434,7 +433,12 @@ defmodule Ontic.Mcpd.Poller do
           Ledger.transact({:system, :outbox}, "Recorded mcpd's renderings", fn _change ->
             for {hold, card} <- changed do
               {digest, id, now} = {card["digest"], card["id"], DateTime.utc_now()}
-              marks = %{"card_risk" => card["risk"], "card_facts" => listed_facts(card)}
+
+              marks = %{
+                "card_risk" => card["risk"],
+                "card_short_name" => card["short_name"],
+                "card_facts" => listed_facts(card)
+              }
 
               Repo.update_all(
                 from(h in Hold,

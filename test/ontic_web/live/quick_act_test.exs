@@ -291,6 +291,30 @@ defmodule OnticWeb.QuickActTest do
     assert has_element?(view, "#act-object-peer-annex--hold-h-8", "rm -rf /srv/old-cases")
   end
 
+  @tag spec: "ontic.attention.prod_card_short_name"
+  test "a draft on a machine with an older release takes one tap here", %{conn: conn} do
+    test = self()
+    FleetStub.use_stub!()
+
+    high = %{"high" => true, "short_name" => "1764838800.000100)"}
+    snapshot = FleetStub.snapshot()
+    draft = Enum.find(snapshot["waiting"], &(&1["id"] == "hold-h-9"))
+    draft = update_in(draft["detail"]["signoff"], &Map.merge(&1, high))
+
+    FleetStub.online!("annex", %{snapshot | "waiting" => [draft]}, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:posted, conn.request_path, Jason.decode!(body)})
+      Req.Test.json(conn, %{"outcome" => "decided"})
+    end)
+
+    {:ok, view, _html} = live(conn, "/settings")
+    view |> element("#act-peer-thread-annex--triage-pm") |> render_click()
+    view |> element("#act-object-peer-annex--hold-h-9-approve") |> render_click()
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/draft/hold-h-9",
+                    %{"decision" => "approve", "confirm" => "1764838800.000100)"}}
+  end
+
   test "a peer's thread shows only what its own session raised", %{conn: conn} do
     FleetStub.use_stub!()
     snapshot = FleetStub.snapshot()

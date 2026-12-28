@@ -45,9 +45,9 @@ defmodule Ontic.Holds.Draft do
   Approve in Ontic submits a fresh card (ontic.outbox.resubmit_only_on_tap).
   A refusal records `drain`, `cap` or `duplicate` in the payload's
   `refusal`; a duplicate waits for their tap too, so it is never refused
-  again on a loop. The payload's `card_risk` keeps the risk of the card's
-  last rendering, so an Approve after it expired still asks for the short
-  name of a high-risk card.
+  again on a loop. The payload's `card_risk` and `card_short_name`
+  keep what the card's last rendering said, so an Approve after it expired
+  still sends mcpd the short name of a high-risk card.
 
   A deny reaches the drafting session at its next turn: a live session
   takes it at its turn boundary, and an ended chat or worker session goes

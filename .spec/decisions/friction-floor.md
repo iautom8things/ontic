@@ -33,7 +33,7 @@ The spec's floor is short. External messages, deletes outside the allowed roots 
 
 The week-one specs held much more than that. A friction audit of the 25 open stage tickets on 2026-12-04 found rules beyond the floor that would hurt daily use, and two that would break the product as written. The cross-check gated Write and Edit, which warden never routes on Claude, so every run-free Claude session that edited a file would have ended as unguarded. The OS write fences failed vault field notes, package caches and dotfile edits, and no approval could get such a write through.
 
-The owner ruled the same day: "irreversible floor should not gate file write/edit", and "Do not be overly locked down and paranoid... UI/UX/DevX is paramount... I need it to be awesome." This record applies every recommendation of that audit except one: the typed short name on prod-target mcpd cards stays, as they approved in 07.
+The owner ruled the same day: "irreversible floor should not gate file write/edit", and "Do not be overly locked down and paranoid... UI/UX/DevX is paramount... I need it to be awesome." This record applies every recommendation of that audit except one: the typed short name on prod-target mcpd cards stays, as they approved in 07. Amended 2026-12-28 (ontic.decision.one_tap_target): it stays only for a command on a production machine or database, and a draft takes one tap.
 
 ## Decision
 

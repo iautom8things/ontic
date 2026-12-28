@@ -32,6 +32,7 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.Fleet.Remote
   alias Ontic.Attention.{Commands, Row, Updates}
   alias Ontic.Holds.Hold
+  alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias OnticWeb.Components.CommandComponents
 
@@ -97,7 +98,6 @@ defmodule OnticWeb.ObjectComponents do
       view={@view}
       who={@who}
       pick={@pick}
-      name={@entry[:name]}
       preparing={@entry[:signoff_loading] == true}
       instance={here(@entry.hold)}
       preparation_failure={@entry[:preparation_failure]}
@@ -2345,9 +2345,7 @@ defmodule OnticWeb.ObjectComponents do
   (a possible secret, an unscreened draft), "If you approve" and "If you
   deny", the line on where the hold stands (ontic.attention.hold_state_lines),
   and Deny and "Approve and confirm N facts", or "Approve" with nothing to
-  confirm. A card mcpd marks high risk adds the short-name field, and
-  Approve stays off until the typed text equals the target's short name
-  (ontic.attention.prod_card_short_name). Deny is one tap.
+  confirm. Each is one tap, whatever risk mcpd gives the card.
 
   `view` is `Ontic.Attention.signoff/3`'s map.
   """
@@ -2361,7 +2359,6 @@ defmodule OnticWeb.ObjectComponents do
     default: true,
     doc: "what names a peer's hold to the snooze menu, nil for none"
 
-  attr :name, :string, default: nil, doc: "the short name typed so far"
   attr :disabled, :boolean, default: false
 
   attr :preparing, :boolean, default: false
@@ -2383,8 +2380,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         hold: view.hold,
-        row: assigns.remote || Row.dom_id(["hold", view.hold.ref]),
-        named?: named?(view.short_name, assigns.name)
+        row: assigns.remote || Row.dom_id(["hold", view.hold.ref])
       )
       |> assign_failure()
 
@@ -2460,16 +2456,6 @@ defmodule OnticWeb.ObjectComponents do
         >
           <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" /> {@view.line}
         </p>
-        <.short_name
-          :if={@view.pending? and @view.high?}
-          id={@id <> "-name"}
-          row={@row}
-          disabled={@disabled}
-          short_name={@view.short_name}
-          name={@name}
-          approve={@id <> "-approve"}
-          events_to={@events_to}
-        />
         <.remote_note id={@id <> "-note"} note={@note} />
       </div>
       <div
@@ -2503,10 +2489,7 @@ defmodule OnticWeb.ObjectComponents do
             "phx-value-hold" => @hold.ref,
             "phx-value-digest" => (@view[:card] || %{})["digest"]
           })}
-          disabled={
-            @disabled or @preparing or @preparation_failure != nil or
-              (@view.high? and not @named?)
-          }
+          disabled={@disabled or @preparing or @preparation_failure != nil}
           class={grow()}
         >
           {@view.approve}
@@ -2647,13 +2630,13 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  # The short-name field of a high-risk card. The server keeps the typed
+  # The short-name field of a production command (`Ontic.Mcpd.Cards.typed_name/1`). The server keeps the typed
   # name and draws Approve off until it matches; the .ShortName hook does
   # the same at once where the object sits in a thread's stream.
   attr :id, :string, required: true
   attr :row, :string, required: true
   attr :disabled, :boolean, required: true
-  attr :short_name, :string, default: nil
+  attr :short_name, :string, required: true
   attr :name, :string, default: nil
   attr :approve, :string, required: true, doc: "the Approve button's id"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
@@ -2674,10 +2657,7 @@ defmodule OnticWeb.ObjectComponents do
       <input type="hidden" name="row" value={@row} />
       <label for={@id <> "-input"} class="text-meta text-ink-2">
         This writes to a production target. Type
-        <b :if={@short_name} class="font-mono text-code font-semibold whitespace-nowrap text-ink">
-          {@short_name}
-        </b>
-        <span :if={!@short_name}>the target's short name</span>
+        <b class="font-mono text-code font-semibold whitespace-nowrap text-ink">{@short_name}</b>
         to approve.
       </label>
       <.input
@@ -2702,15 +2682,12 @@ defmodule OnticWeb.ObjectComponents do
           const want = this.el.dataset.shortName
           const typed = this.el.querySelector("input[name=name]").value
           const button = document.getElementById(this.el.dataset.approve)
-          if (button) button.disabled = this.el.hasAttribute("data-disabled") || (want ? typed !== want : typed.trim() === "")
+          if (button) button.disabled = this.el.hasAttribute("data-disabled") || typed !== want
         },
       }
     </script>
     """
   end
-
-  defp named?(short_name, name) when is_binary(short_name), do: name == short_name
-  defp named?(_short_name, name), do: is_binary(name) and String.trim(name) != ""
 
   # mcpd's rendering keeps an external call's outbound text in its editor
   # fields (jira_add_comment's comment, with no body), and the digest
@@ -2976,7 +2953,6 @@ defmodule OnticWeb.ObjectComponents do
       view={@detail.signoff}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
-      name={@name}
       disabled={@down}
       project={@project}
       instance={here(@row.data.hold)}
@@ -4654,8 +4630,9 @@ defmodule OnticWeb.ObjectComponents do
   @doc """
   An mcpd card no Ontic hold owns, as Home draws it: what it calls and
   why, its body and editor fields as mcpd will run them, If you approve
-  and If you deny, the short-name field on a high-risk card, and Deny and
-  Approve. A peer's card (`instance`) tags its machine, and `note` says
+  and If you deny, the short-name field on a production command, and Deny and
+  Approve. A production command with a name nobody can type says only that it
+  writes to production. A peer's card (`instance`) tags its machine, and `note` says
   why its buttons are off.
   """
   attr :row, Row, required: true
@@ -4676,14 +4653,15 @@ defmodule OnticWeb.ObjectComponents do
 
   def card_object(assigns) do
     card = assigns.card
-    high? = card["risk"] == "high"
+    wanted = Cards.typed_name(card)
 
     assigns =
       assign(assigns,
         card: card,
-        high?: high?,
+        production?: Cards.production?(card),
+        wanted: wanted,
         id: assigns.within <> "object-" <> assigns.row.id,
-        named?: named?(card["short_name"], assigns.name),
+        named?: wanted == nil or wanted == assigns.name,
         body: get_in(card, ["body", "text"]),
         fields: editor_fields(card)
       )
@@ -4696,7 +4674,7 @@ defmodule OnticWeb.ObjectComponents do
         <.checked_age :if={@checked} id={@id} age={@checked} />
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
-        <.lamp :if={@high?} kind="stuck" id={@id <> "-risk"}>Production</.lamp>
+        <.lamp :if={@production?} kind="stuck" id={@id <> "-risk"}>Production</.lamp>
         <.lamp kind="turn">Your call</.lamp>
       </:lamp>
       <:body>
@@ -4720,20 +4698,23 @@ defmodule OnticWeb.ObjectComponents do
           >{field.value}</p>
         </div>
         <.consequences
-          approve={"#{Attention.card_words(@card)} runs once on #{@card["short_name"] || @card["target"]}."}
+          approve={"#{Attention.card_words(@card)} runs once on #{@wanted || @card["target_label"] || @card["target"]}."}
           deny="Nothing runs. The agent that asked reads that you said no."
         />
+        <p :if={@production? and !@wanted} id={@id <> "-production"} class="text-meta text-ink-2">
+          This writes to a production target.
+        </p>
         <.remote_note id={@id <> "-note"} note={@note} />
         <p :if={@checked} class="text-caption text-graphite sm:hidden">
           {String.capitalize(@checked)}.
         </p>
       </:body>
-      <:field :if={@high?}>
+      <:field :if={@wanted}>
         <.short_name
           id={@id <> "-name"}
           row={@row.id}
           disabled={@down}
-          short_name={@card["short_name"]}
+          short_name={@wanted}
           name={@name}
           approve={@id <> "-approve"}
           events_to={@events_to}
@@ -4757,7 +4738,7 @@ defmodule OnticWeb.ObjectComponents do
         phx-click="att_approve"
         phx-target={@events_to}
         phx-value-row={@row.id}
-        disabled={@down or (@high? and not @named?)}
+        disabled={@down or not @named?}
       >
         Approve
       </:actions>
@@ -4962,7 +4943,6 @@ defmodule OnticWeb.ObjectComponents do
       view={@row.data.signoff}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
-      name={@name}
       disabled={@off?}
       remote={@row.id}
       instance={@instance}

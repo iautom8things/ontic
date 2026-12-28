@@ -1194,6 +1194,81 @@ defmodule OnticWeb.HomeTest do
   end
 
   @tag spec: "ontic.attention.prod_card_short_name"
+  test "a production card whose name nobody can type says so and takes one tap", %{conn: conn} do
+    cards!([Map.put(@prod, "short_name", "annex prod (eu)")])
+    view = home(conn)
+    object = "#object-" <> Row.dom_id(["card", @prod["id"]])
+
+    refute has_element?(view, "#{object}-name")
+    assert has_element?(view, "#{object}-production", "This writes to a production target.")
+    view |> element("#{object}-approve") |> render_click()
+    assert_receive {:mcpd, :ontic, %{body: %{"confirm" => "annex prod (eu)"}}}
+  end
+
+  @tag spec: "ontic.attention.prod_card_short_name"
+  @tag spec: "ontic.attention.scn.draft_one_tap"
+  test "a high-risk draft takes one tap on Home, in the dialog and from a linked machine, live or expired",
+       %{conn: conn, s: s} do
+    session = session!(s.pm, %{turn: 2})
+    name = "1764838800.000100)"
+
+    dialog = fn hold ->
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      view |> element("#act-thread-row-triage-pm") |> render_click()
+      {view, "#act-signoff-" <> hold.ref}
+    end
+
+    linked = fn hold ->
+      row = Attention.row(Attention.state(fleet: false), "hold-" <> hold.ref)
+      detail = OnticWeb.Peer.OperatorController.detail(row)
+
+      build_conn()
+      |> assign(:peer_name, "homebox")
+      |> OnticWeb.Peer.OperatorController.approve(%{
+        "kind" => "draft",
+        "id" => "hold-" <> hold.ref,
+        "decision" => "approve",
+        "digest" => Ontic.Fleet.Remote.digest(detail)
+      })
+      |> json_response(200)
+    end
+
+    tap = fn {view, object} ->
+      refute has_element?(view, object <> "-name")
+      view |> element(object <> "-approve") |> render_click()
+    end
+
+    {:ok, list} = Agent.start_link(fn -> [] end)
+    listed = fn -> %{"cards" => Agent.get(list, & &1), "draining" => false} end
+    mcpd!(fn -> [] end, %{cards: listed})
+
+    show = fn cards ->
+      Agent.update(list, fn _ -> cards end)
+      :ok = Ontic.Mcpd.Poller.poll()
+    end
+
+    for state <- [:live, :expired],
+        approve <- [&tap.({home(conn), "#object-hold-" <> &1.ref}), &tap.(dialog.(&1)), linked] do
+      hold = session |> draft!([]) |> set!(card_state: :live)
+      ref = hold.ref
+      digest = "sha256:" <> ref
+      high = [client: "ontic", hold: ref, risk: "high", short_name: name, digest: digest]
+      show.([card("ap_" <> ref, high)])
+
+      if state == :expired do
+        set!(hold, card_state: :expired)
+        show.([])
+      end
+
+      approve.(hold)
+
+      assert_receive {:mcpd, :ontic, %{path: "/ontic/cards/decide", body: body}}
+      assert %{"hold" => ^ref, "digest" => ^digest, "confirm" => ^name} = body
+      set!(hold, status: :sent)
+    end
+  end
+
+  @tag spec: "ontic.attention.prod_card_short_name"
   @tag spec: "ontic.attention.scn.prod_card_deny"
   @tag spec: "ontic.attention.undo_rule"
   @tag spec: "ontic.attention.scn.no_undo_on_irreversible"
