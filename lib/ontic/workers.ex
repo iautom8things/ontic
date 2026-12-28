@@ -758,7 +758,11 @@ defmodule Ontic.Workers do
         started_by_agent_id: caller.agent_id,
         started_by_session_id: caller.session_id,
         started_by_remote:
-          caller.actor |> remote() |> Team.with_names(caller[:team]) |> says(caller),
+          caller.actor
+          |> remote()
+          |> Team.with_names(caller[:team])
+          |> says(caller)
+          |> in_conversation(caller),
         policy_peer: TruthRevision.peer(caller.actor),
         stopped_by_remote: nil,
         session_id: nil,
@@ -787,6 +791,12 @@ defmodule Ontic.Workers do
   # Whether the session on the linked machine runs free, as that machine says.
   defp says(%{} = starter, %{run_free: true}), do: Map.put(starter, "run_free", true)
   defp says(starter, _caller), do: starter
+
+  # The conversation there that started it, which outlives the session.
+  defp in_conversation(%{} = starter, %{conversation: key}) when is_binary(key),
+    do: Map.put(starter, "conversation", key)
+
+  defp in_conversation(starter, _caller), do: starter
 
   # A retry goes on with the same start, so whoever sent it still hears its end.
   defp start_ids(_worker, %{again: true}), do: %{}

@@ -141,7 +141,7 @@ defmodule OnticWeb.Peer.ReadController do
     # A link with one domain gets nothing that has none (`OnticWeb.Peer.Scope`).
     one = if key_focus in [:work, :personal], do: key_focus
 
-    workers = workers_json(views, one)
+    workers = views |> workers_json(one) |> put_starters(views, key_focus)
     by_ref = Map.new(workers, &{&1["ref"], &1["domain"]})
 
     keep = fn json ->
@@ -560,6 +560,29 @@ defmodule OnticWeb.Peer.ReadController do
     crashes = Workers.crashes(ended)
     Enum.map(views, &(&1 |> worker_json(keys, crashes) |> unnamed(&1.session || &1.worker, one)))
   end
+
+  # Who started a worker from a linked machine, so a third machine can put its row under that
+  # conversation (`Ontic.Fleet.Starters.among/1`). The key the start came with says which
+  # domain its starter may be known in, and only a link that serves that one hears of it.
+  defp put_starters(workers, views, key_focus) do
+    Enum.zip_with(workers, views, fn json, %{worker: %{started_by_remote: by}} ->
+      if by && starter_visible?(by, key_focus) do
+        Map.put(json, "started_by_remote", %{
+          "machine" => by["peer"],
+          "conversation" => by["conversation"],
+          "session" => by["session_id"]
+        })
+      else
+        json
+      end
+    end)
+  end
+
+  # What came without a conversation can be from a starter of the other domain, or an older Ontic.
+  defp starter_visible?(%{"conversation" => _, "domain" => domain}, key_focus),
+    do: login_visible?(domain_atom(domain), key_focus)
+
+  defp starter_visible?(_by, key_focus), do: key_focus == :all
 
   defp worker_json(view, keys, crashes) do
     worker = view.worker

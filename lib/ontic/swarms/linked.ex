@@ -25,7 +25,7 @@ defmodule Ontic.Swarms.Linked do
   import Ecto.Query
 
   alias Ontic.{Instances, Messages, Repo, Swarms, Threads, Workers}
-  alias Ontic.Fleet.{AgentRpc, Line, Outbox, Remote, Store}
+  alias Ontic.Fleet.{AgentRpc, Line, Outbox, Remote, Starters, Store}
   alias Ontic.Jobs.SwarmLinked
   alias Ontic.Swarms.{Board, Member, Mention, Post, Roster, Shows, Swarm, Wakes}
   alias Ontic.Tools.Context
@@ -148,6 +148,7 @@ defmodule Ontic.Swarms.Linked do
         "goal" => swarm.goal,
         "member" => row.id,
         "session" => asker(caller),
+        "conversation" => conversation(caller, swarm.domain),
         "roster" => roster,
         "work" => on_account(work, caller, row.peer)
       })
@@ -173,6 +174,12 @@ defmodule Ontic.Swarms.Linked do
   # The coordinator's session, which is there when its thread went on on a linked machine.
   defp asker(%{actor: {:remote_agent, _peer, _agent, session, _domain}}), do: session
   defp asker(caller), do: caller.session_id
+
+  # Its thread, so a machine that links to both puts the worker's row under it.
+  defp conversation(%{session_id: nil}, _domain), do: nil
+
+  defp conversation(%{session_id: id}, domain),
+    do: Ontic.Sessions.Session |> Repo.get!(id) |> Starters.conversation(domain)
 
   defp on_account(work, %{session_id: nil}, _peer), do: work
 
@@ -746,6 +753,7 @@ defmodule Ontic.Swarms.Linked do
         Workers.remote_caller(
           {:remote_agent, swarm.home, "coordinator", what["session"], swarm.domain}
         )
+        |> Map.put(:conversation, Starters.cast(what["conversation"]))
 
       work = for key <- @work, value = what["work"][to_string(key)], into: %{}, do: {key, value}
       started(swarm, member, Roster.seat_here(caller, swarm, member, work))

@@ -22,6 +22,8 @@ defmodule OnticWeb.RailTree do
     * `home` - the project's own row, a map with a key, drawn when no lead has one
     * `domain` - rows of two domains never nest; nil nests under any
     * `unseen_workers` - how many workers it runs that have no row on any page
+    * `counted_by` - for a worker that a linked machine started on another one, the machine
+      that started it, which counts it among its own `descendants` too
     * `descendants` - on another machine's row, how much that machine says works below it.
       What of that has no row here counts too, as helpers
   """
@@ -259,7 +261,7 @@ defmodule OnticWeb.RailTree do
 
   defp busy_below(row, rows, above) do
     Enum.count(rows, fn other ->
-      other[:presence] in @busy and other[:instance] == row.instance and
+      other[:presence] in @busy and row.instance in [other[:instance], other[:counted_by]] and
         row.key in line(above[other.key], above)
     end)
   end

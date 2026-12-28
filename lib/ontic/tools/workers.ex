@@ -21,7 +21,7 @@ defmodule Ontic.Tools.Workers do
   alias Ontic.{Repo, Workers}
   alias Ontic.Context.LinkedBrief
   alias Ontic.Domains.Crossing
-  alias Ontic.Fleet.{AgentRpc, RemoteNotify, Scheduler}
+  alias Ontic.Fleet.{AgentRpc, RemoteNotify, Scheduler, Starters}
   alias Ontic.Fleet.Scheduler.Picks
   alias Ontic.Projects.Project
   alias Ontic.Tools.Context
@@ -665,7 +665,7 @@ defmodule Ontic.Tools.Workers do
       with {:ok, params} <- crossing(ctx, peer, key_domain, params, tool) do
         params =
           if tool == "workers.start",
-            do: params |> team(ctx, key_domain) |> run_free(ctx),
+            do: params |> team(ctx, key_domain) |> run_free(ctx) |> conversation(ctx, key_domain),
             else: params
 
         if tool in ["workers.start", "workers.stop"],
@@ -691,6 +691,14 @@ defmodule Ontic.Tools.Workers do
     if Ontic.Helpers.permission(ctx.session) == :run_free,
       do: Map.put(params, "run_free", true),
       else: params
+  end
+
+  # So a third machine can put the worker's row under the caller's.
+  defp conversation(params, ctx, key_domain) do
+    case Starters.conversation(ctx.session, key_domain) do
+      nil -> params
+      key -> Map.put(params, "conversation", key)
+    end
   end
 
   # That machine does not know the caller's workers here (ontic.workers.team).
