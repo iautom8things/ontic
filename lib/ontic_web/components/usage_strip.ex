@@ -9,9 +9,12 @@ defmodule OnticWeb.UsageStrip do
   The two are kept apart, so neither undoes the other. While linked machines exist
   (`cap?`) a cap names the machine above the rings, and `away` says in its tooltip
   when one out of reach was last heard. A linked machine with no rings shows no Usage
-  icon, since that opens this machine's page.
+  icon, since that opens this machine's page. An account signed in under two profiles
+  is one ring and one login in the count (`Ontic.Logins.one_reading_each/2`).
   """
   use OnticWeb, :live_component
+
+  import Ontic.Logins, only: [one_reading_each: 1, one_reading_each: 2]
 
   @impl Phoenix.LiveComponent
   def mount(socket),
@@ -30,7 +33,8 @@ defmodule OnticWeb.UsageStrip do
   @impl Phoenix.LiveComponent
   def render(%{placement: :more} = assigns) do
     # More's rings open this machine's Usage page, so it shows none of theirs.
-    assigns = assign(assigns, :rings, if(assigns.linked, do: [], else: assigns.profiles))
+    rings = if assigns.linked, do: [], else: one_reading_each(assigns.profiles)
+    assigns = assign(assigns, :rings, rings)
 
     ~H"""
     <div
@@ -47,7 +51,7 @@ defmodule OnticWeb.UsageStrip do
 
   def render(assigns) do
     {rings, opens, active} = whose(assigns)
-    assigns = assign(assigns, rings: rings, opens: opens, lit: active)
+    assigns = assign(assigns, rings: one_reading_each(rings, active), opens: opens, lit: active)
 
     ~H"""
     <%!-- The box draws nothing, so the bar itself shares out a low window: the

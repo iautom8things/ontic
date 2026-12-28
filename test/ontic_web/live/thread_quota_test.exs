@@ -549,6 +549,43 @@ defmodule OnticWeb.ThreadQuotaTest do
     end)
   end
 
+  @tag spec: ["ontic.web.shell.req.usage_pace", "ontic.platform.account_usage"]
+  test "an account signed in under two profiles is one ring and one entry in Usage", %{
+    conn: conn,
+    harness: h,
+    profile: p
+  } do
+    at = DateTime.utc_now()
+
+    accounts =
+      for {name, key} <- [{p, "a"}, {"another", "a"}, {"second", "b"}],
+          into: %{},
+          do: {{h, name}, %{signed_in?: true, name: key, key: key, since: nil, at: at}}
+
+    Ontic.HostCatalog.put_for_test(%{
+      profiles: %{h => [p, "another", "second"]},
+      accounts: accounts
+    })
+
+    usage!(for name <- ["another", p, "second"], do: row(h, name, "7d", 40, 60, nil))
+    {:ok, view, _} = live(conn, "/chat/triage-pm")
+    render_async(view)
+
+    key = &OnticWeb.Inspector.key(%{harness: h, profile: &1})
+    rings = &(view |> ids("##{&1} [id*=-ring-]") |> Enum.sort())
+    # The open thread's login stands for its account, beside the other account.
+    assert rings.("toolbar-rings") ==
+             Enum.sort(["toolbar-ring-#{key.(p)}", "toolbar-ring-#{key.("second")}"])
+
+    assert length(rings.("more-rings")) == 2
+
+    view |> element("#toolbar-ring-#{key.(p)}") |> render_click()
+    view |> element("#usage-domain-all") |> render_click()
+    assert view |> ids("#thread-inspector section[id^=profile-]") |> length() == 2
+
+    assert has_element?(view, "#profile-#{key.(p)} [data-signed-in]", "as another")
+  end
+
   defp row(harness, profile, window, used, elapsed, ends_at) do
     %{
       "tool" => to_string(harness),

@@ -43,8 +43,8 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
   defp visible?(domain, domains), do: domain in domains
 
   @doc """
-  The logins of the linked machine `instance`, as the toolbar's rings and the Usage
-  panel draw them, one with no numbers with an `error` and so without a ring: the one a thread there `runs` on first, whatever
+  The logins of the linked machine `instance`, each account once, as the toolbar's
+  rings and the Usage panel draw them, one with no numbers with an `error` and so without a ring: the one a thread there `runs` on first, whatever
   its domain, then the others under `wall` (`OnticWeb.DomainFocus.wall/1`). `sent`
   is what `instance` sent on the thread's stream, if anything.
   """
@@ -72,9 +72,10 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
       |> Kernel.||(login.usage)
       |> Kernel.||(%{fetched_at: nil, windows: [], extra: [], error: "No limits reported"})
       |> Map.put_new(:error, nil)
-      |> Map.merge(Map.take(login, [:harness, :profile, :domain, :account, :machine]))
+      |> Map.merge(Map.take(login, [:harness, :profile, :domain, :account, :key, :machine]))
       |> Map.put(:signed_in, Logins.places(login, all))
     end)
+    |> Logins.one_reading_each(pair)
   end
 
   @doc "The one of `profiles/4` that a thread `runs` on, as a list."

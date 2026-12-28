@@ -924,7 +924,10 @@ defmodule OnticWeb.ThreadLive do
        ) do
     pin = a[:usage_pin] || "auto"
     focused = Quota.focused(profiles, OnticWeb.DomainFocus.wall(a.domain_focus))
-    visible = Quota.visible(focused, a.thread, pin)
+
+    visible =
+      focused |> Quota.visible(a.thread, pin) |> Ontic.Logins.one_reading_each({h, profile})
+
     quota = Quota.for_pair(focused, h, profile)
     own = Enum.find(visible, &(&1.harness == h && &1.profile == profile))
 
@@ -962,7 +965,7 @@ defmodule OnticWeb.ThreadLive do
 
   defp usage_view(socket, profiles) do
     visible = Quota.focused(profiles, OnticWeb.DomainFocus.wall(socket.assigns.domain_focus))
-    assign(socket, visible_profiles: visible, quota: nil)
+    assign(socket, visible_profiles: Ontic.Logins.one_reading_each(visible), quota: nil)
   end
 
   # Whether a limit has reset since the last read, and this read has nothing on its profile.
