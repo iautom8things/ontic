@@ -56,6 +56,8 @@ defmodule Ontic.Updates.Everywhere do
     * `:done`: "All on VERSION", for a minute.
 
   `total` counts the machines of the tap, or before it those that would take the build.
+  `news` is what is new since the oldest build a machine runs, in words, the newest first and
+  at most 20. It is empty when nobody knows.
   """
   @type t :: %{
           show: :offer | :going | :stopped | :done | nil,
@@ -63,7 +65,8 @@ defmodule Ontic.Updates.Everywhere do
           done: non_neg_integer(),
           total: non_neg_integer(),
           machines: [machine()],
-          changes: [change()]
+          changes: [change()],
+          news: [String.t()]
         }
 
   @doc "Where `{:update_everywhere, t()}` goes out."
@@ -80,7 +83,7 @@ defmodule Ontic.Updates.Everywhere do
   @doc "The state now. It is kept ready, so a page may ask on every mount."
   @spec state() :: t()
   def state,
-    do: %{show: nil, version: nil, done: 0, total: 0, machines: [], changes: []}
+    do: %{show: nil, version: nil, done: 0, total: 0, machines: [], changes: [], news: []}
 
   @doc """
   The owner's one tap: every machine of `seen`, the state the page drew, takes the build and
