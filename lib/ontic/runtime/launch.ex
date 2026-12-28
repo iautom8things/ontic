@@ -163,14 +163,6 @@ defmodule Ontic.Runtime.Launch do
   # Where each program keeps its things in the empty home of a clean room.
   @room_homes %{claude: ".claude", codex: ".codex", antigravity: ".gemini", grok: ".grok"}
 
-  # The variables that carry a login of each program.
-  @logins %{
-    claude: ~w(ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN),
-    codex: ~w(CODEX_API_KEY OPENAI_API_KEY),
-    antigravity: ~w(GEMINI_API_KEY GOOGLE_API_KEY),
-    grok: ~w(XAI_API_KEY)
-  }
-
   # The markers of an agent's tool shell (Claude's, Codex's, agy's). A BEAM
   # an agent started, such as make e2e in a stage session, holds them. An
   # Ontic session is nobody's nested launch: with them, the agent shim
@@ -357,16 +349,14 @@ defmodule Ontic.Runtime.Launch do
   def room_home(nil, _harness), do: nil
   def room_home(room, harness), do: Path.join(room.home, Map.fetch!(@room_homes, harness))
 
-  # In a room the program gets Ontic's own names, and the one login its profile holds as a
-  # variable. The owner's login files stay outside.
+  # In a room the program gets Ontic's own names and no login, neither a file nor a variable of
+  # the profile: the agent has a shell and an open network, so it could read and send one.
   defp room_env(env, nil, _harness), do: env
 
   defp room_env(env, room, harness) do
-    names = Map.fetch!(@logins, harness)
-
     kept =
       for {name, value} <- List.delete(env, :clear),
-          is_binary(value) and (String.starts_with?(name, "ONTIC_") or name in names),
+          is_binary(value) and String.starts_with?(name, "ONTIC_"),
           do: {name, value}
 
     home = with name when name != nil <- @homes[harness], do: {name, room_home(room, harness)}

@@ -12,7 +12,7 @@ defmodule Ontic.Evals.Room.FenceTest do
 
   @programs [:claude, :codex, :antigravity, :grok]
   @token Ecto.UUID.generate()
-  @login %{claude: "ANTHROPIC_API_KEY", codex: "OPENAI_API_KEY"}
+  @login %{claude: "ANTHROPIC_API_KEY", codex: "OPENAI_API_KEY", grok: "XAI_API_KEY"}
 
   setup do
     root = Ontic.TestTmp.dir!("fence")
@@ -24,7 +24,7 @@ defmodule Ontic.Evals.Room.FenceTest do
 
     # A login of each program that is a variable, beside a setting of the owner's.
     for harness <- @programs -- [:antigravity] do
-      env = Map.new([@login[harness] || "XAI_API_KEY", "MY_SETTING"], &{&1, "from the profile"})
+      env = Map.new([@login[harness], "MY_SETTING"], &{&1, "from the profile"})
       profile = %{"config_dir" => Path.join(root, "owner"), "env" => env}
       path = Path.join([root, "#{harness}-profiles", "config.json"])
       File.mkdir_p!(Path.dirname(path))
@@ -76,7 +76,8 @@ defmodule Ontic.Evals.Room.FenceTest do
   end
 
   @tag spec: "ontic.evals.room_wall"
-  test "a trial in a room gets an empty home and nothing of the owner's settings", ctx do
+  test "a trial in a room gets an empty home, no login and nothing of the owner's settings",
+       ctx do
     for harness <- @programs do
       launch = build(harness, :eval, ctx.room)
 
@@ -85,9 +86,8 @@ defmodule Ontic.Evals.Room.FenceTest do
       assert [:clear | env] = launch.env
       assert {"HOME", ctx.room.home} in env
       assert {"ONTIC_MCP_TOKEN", @token} in env
-      refute List.keymember?(env, "MY_SETTING", 0)
+      refute Enum.any?(env, fn {_name, value} -> value == "from the profile" end)
       refute Enum.any?(env, fn {_name, value} -> value =~ Path.join(ctx.root, "owner") end)
-      if name = @login[harness], do: assert({name, "from the profile"} in env)
 
       assert ["/usr/bin/bwrap" | rest] = Launch.command(launch, ["--one"])
       assert [ctx.program, "--one"] == Enum.take(rest, -2)
