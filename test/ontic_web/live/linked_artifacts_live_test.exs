@@ -124,6 +124,28 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
     assert has_element?(view, "#artifact-go-to-turn", "Open thread")
   end
 
+  test "a row opens the turn that made it, in its thread there", %{conn: conn} do
+    session = Ecto.UUID.generate()
+    turn = %{session_id: session, turn_seq: 3}
+    chat = Map.merge(%{path: "/chat/garden-pm", name: "Garden PM"}, turn)
+    ran = Map.merge(%{path: "/sessions/#{session}", name: "Garden PM"}, turn)
+
+    annex!(fn nil ->
+      rows = [
+        sent("Garden plan", 5, %{thread: chat}),
+        sent("Seed list", 6, %{key: "n-2", thread: ran})
+      ]
+
+      %{rows: rows, next: nil}
+    end)
+
+    view = open!(conn)
+    href = "/instances/annex/chat/garden-pm?turn=3&session=#{session}"
+    assert has_element?(view, "#library-turn-#{@key}[href='#{href}']", "Garden PM")
+    href = "/instances/annex/sessions/#{session}#t-3"
+    assert has_element?(view, "#library-turn-annex--n-2[href='#{href}']")
+  end
+
   test "an address opens one of its artifacts, and one that is gone says so", %{conn: conn} do
     annex!(fn nil -> %{rows: [], next: nil} end)
     view = open!(conn, "/artifacts?item=" <> @key)

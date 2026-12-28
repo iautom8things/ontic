@@ -724,7 +724,7 @@ defmodule Ontic.Artifacts do
   @doc "Where a row's turn opens in its thread, or nil when no thread made it."
   @spec turn_path(row() | map()) :: String.t() | nil
   def turn_path(%{thread: %{path: path}, session_id: id, turn_seq: seq}) when is_integer(seq) do
-    if String.starts_with?(path, "/sessions/"),
+    if String.contains?(path, "/sessions/"),
       do: "#{path}#t-#{seq}",
       else: "#{path}?turn=#{seq}&session=#{id}"
   end

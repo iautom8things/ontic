@@ -146,17 +146,18 @@ defmodule OnticWeb.LinkedArtifacts do
 
     row
     |> RemoteArtifacts.row_json(thread && thread.slug, thread && thread.project_id)
-    |> Map.put(:thread, thread && thread_json(thread))
+    |> Map.put(:thread, thread && thread_json(thread, row))
     |> Map.put(:pictured, Thumbs.stamp(row) != nil)
   end
 
   # The mark of its agent, so the tile there looks as the thread does in the sidebar.
-  defp thread_json(thread) do
+  defp thread_json(thread, row) do
     pick = with %{shape: shape, hue: hue} <- thread.mark, do: %{shape: shape, hue: hue}
 
     thread
     |> Map.take([:path, :name, :harness])
     |> Map.put(:mark, if(is_map(pick), do: pick))
+    |> Map.merge(Map.take(row, [:session_id, :turn_seq]))
   end
 
   ## The machine the owner looks from
@@ -271,11 +272,20 @@ defmodule OnticWeb.LinkedArtifacts do
     if row && (row.domain in domains or (row.domain == nil and length(domains) > 1)) do
       %{row | key: Remote.key(name, row.key), thread: thread(json["thread"], name)}
       |> Map.merge(%{instance: name, pictured: json["pictured"] == true})
-      |> Map.put(:session_id, name)
+      |> Map.merge(turn(json["thread"], name))
     end
   end
 
-  # A linked thread opens at its end, so the row names no turn of it.
+  # An older Ontic names no turn and cannot open its thread at one.
+  defp turn(%{"session_id" => id, "turn_seq" => seq}, name) when is_integer(seq) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> %{session_id: id, turn_seq: seq}
+      :error -> %{session_id: name}
+    end
+  end
+
+  defp turn(_none, name), do: %{session_id: name}
+
   defp thread(%{"path" => "/" <> path, "name" => "" <> _ = title} = json, name) do
     harness = Enum.find(Marks.harness_keys(), &(Atom.to_string(&1) == json["harness"]))
     mark = Remote.mark_of(json["mark"]) || (harness && :harness)

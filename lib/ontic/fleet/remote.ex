@@ -2875,6 +2875,19 @@ defmodule Ontic.Fleet.Remote do
         receive_timeout: @update_ms
       )
 
+  @doc """
+  Asks a peer where turn `seq` of `session` (its thread's own without one) opens in its thread:
+  `%{"entry" => id}`, or `%{"session" => id}` when only that session's page has it.
+  """
+  @spec get_turn(String.t(), String.t(), pos_integer(), String.t() | nil) ::
+          {:ok, map()} | {:error, term()}
+  def get_turn(instance, slug, seq, session) do
+    get(instance, thread_url(slug) <> "/turns/#{seq}",
+      params: if(session, do: [session: session], else: []),
+      receive_timeout: @update_ms
+    )
+  end
+
   @doc "Reads the Inspector tab `name`, `ledger` or `context`, of a peer's thread."
   @spec get_tab(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_tab(instance, slug, name) when name in ["ledger", "context"],

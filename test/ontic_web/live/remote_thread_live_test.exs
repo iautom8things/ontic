@@ -181,6 +181,10 @@ defmodule OnticWeb.RemoteThreadLiveTest do
         {"GET", "/activity"} ->
           Plug.Conn.send_resp(conn, 404, "")
 
+        {"GET", "/turns/" <> seq} ->
+          {status, body} = answer.({seq, Plug.Conn.fetch_query_params(conn).query_params})
+          Plug.Conn.send_resp(conn, status, body)
+
         {"POST", "/switch"} ->
           {:ok, body, conn} = Plug.Conn.read_body(conn)
           send(test, {:posted_switch, Jason.decode!(body)})
@@ -612,6 +616,37 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     {:ok, view, _html} = live(conn, path <> "?message=msg-a-0")
     assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0"})
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn"
+  test "?turn= asks annex where the turn is and lands on it", %{conn: conn} do
+    session = Ecto.UUID.generate()
+
+    annex_thread!(fn
+      {"3", %{"session" => ^session}} -> {200, ~s({"entry":"msg-a-0"})}
+      {"4", _params} -> {200, ~s({"session":"#{session}"})}
+      {"5", _params} -> {404, ~s({"error":"This thread has no such turn."})}
+      {"6", _older} -> {404, ""}
+    end)
+
+    path = "/instances/annex/chat/" <> @thread_id <> "?turn="
+    {:ok, view, _html} = live(conn, path <> "3&session=" <> session)
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0"}, 5_000)
+
+    # The same on a page that is open already.
+    render_patch(view, path <> "3&session=" <> session)
+    assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0"}, 5_000)
+
+    render_patch(view, path <> "5")
+    render_async(view)
+    assert render(view) =~ "That turn is not in this thread"
+    render_patch(view, path <> "6")
+    render_async(view)
+    assert render(view) =~ "annex could not say where that turn is."
+    render_patch(view, path <> "nonsense")
+
+    render_patch(view, path <> "4")
+    assert_redirect(view, "/instances/annex/sessions/#{session}#t-4", 5_000)
   end
 
   @tag spec: "ontic.web.threads.req.linked_header"

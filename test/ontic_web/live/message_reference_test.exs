@@ -14,7 +14,7 @@ defmodule OnticWeb.MessageReferenceTest do
   alias Ontic.{Agents, FakeHarness, Repo, ToolsHelpers}
   alias Ontic.Holds.Hold
   alias Ontic.Sessions.{Session, Turn}
-  alias OnticWeb.ThreadLive.ContextMenu
+  alias OnticWeb.ThreadLive.{ContextMenu, Remote, Thread}
 
   setup :register_and_log_in_owner
 
@@ -70,6 +70,69 @@ defmodule OnticWeb.MessageReferenceTest do
     turn!(other, 2, ~U[2026-12-08 07:02:00.000000Z])
     {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?turn=2&session=#{other.id}")
     assert_redirect(view, "/sessions/#{other.id}#t-2", 5_000)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_turn"
+  test "a linked machine hears which entry of the pages it reads opens a turn", %{agent: agent} do
+    work = Ontic.Projects.get_by_slug("triage")
+    of_work = Ecto.Changeset.change(agent, project_id: work.id)
+    write = fn _change -> {:ok, Repo.update!(of_work)} end
+    {:ok, {_change, agent}} = Ontic.Ledger.transact({:system, :test}, "A fixture", write)
+    session = stored!(agent, 30)
+    Ontic.FleetStub.use_stub!()
+    key = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+    Ontic.FleetStub.write_key!("annex", key)
+
+    ask = fn seq, params ->
+      build_conn()
+      |> put_req_header("x-ontic-peer", "annex")
+      |> put_req_header("authorization", "Bearer " <> key)
+      |> dispatch(
+        OnticWeb.AgentEndpoint,
+        :get,
+        "/peer/v1/operator/threads/#{env_slug()}/turns/#{seq}",
+        params
+      )
+    end
+
+    link = fn domains ->
+      entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+      File.write!(Ontic.Instances.peers_path(), Jason.encode!([entry]))
+    end
+
+    link.(["work"])
+    thread = Thread.load(env_slug())
+
+    for seq <- [4, 28] do
+      assert %{"entry" => id} = ask.(seq, %{"session" => session.id}) |> json_response(200)
+      assert id == "you-s-u-#{seq}"
+      assert ask.(seq, %{}) |> json_response(200) == %{"entry" => id}
+      assert id in sent_ids(thread, nil)
+    end
+
+    # A session the thread no longer goes on from has its own page.
+    before = ~U[2026-12-08 07:00:00.000000Z]
+    other = row!(agent, %{started_at: before, inserted_at: before})
+    turn!(other, 2, ~U[2026-12-08 07:02:00.000000Z])
+    asked = %{"session" => other.id}
+    assert ask.(2, asked) |> json_response(200) == %{"session" => other.id}
+
+    # One of the other domain reads as one that is not here.
+    {:ok, project} = Ontic.Projects.create(:owner, %{name: "Quillfeather", domain: :personal})
+    other |> Ecto.Changeset.change(project_id: project.id) |> Repo.update!()
+    none = ask.(2, %{"session" => Ecto.UUID.generate()})
+    hidden = ask.(2, asked)
+    assert {hidden.status, hidden.resp_body} == {404, none.resp_body}
+
+    for {seq, params} <- [{99, %{}}, {"x", %{}}, {4, %{"session" => "x"}}],
+        do: assert(ask.(seq, params).status == 404)
+  end
+
+  # The entries of every page, as a linked machine reads them.
+  defp sent_ids(thread, before) do
+    {page, _state, _id} = Remote.page(thread, limit: 7, before: before)
+    ids = Enum.map(page["entries"], & &1["id"])
+    if page["cursor"], do: sent_ids(thread, page["cursor"]) ++ ids, else: ids
   end
 
   # Each turn has `replies` messages, so ten of them are more than the page keeps.

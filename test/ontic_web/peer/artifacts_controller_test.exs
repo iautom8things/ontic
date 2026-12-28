@@ -110,7 +110,9 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     path = "/chat/" <> c.work.thread.id
     assert %{"path" => ^path, "name" => "Oakfield plan", "mark" => mark} = row["thread"]
     assert %{"shape" => _, "hue" => _} = mark
-    assert Map.keys(row["thread"]) == ~w(harness mark name path)
+    assert Map.keys(row["thread"]) == ~w(harness mark name path session_id turn_seq)
+    assert row["thread"]["session_id"] == c.work.session.id
+    assert row["thread"]["turn_seq"] == 1
     refute answer |> Jason.encode!() |> String.downcase() =~ ~r/quillfeather|diary/
     assert Map.keys(answer) == ["next", "rows"]
 
