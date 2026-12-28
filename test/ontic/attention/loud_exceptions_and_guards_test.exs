@@ -155,6 +155,37 @@ defmodule Ontic.Attention.LoudExceptionsAndGuardsTest do
     refute Enum.any?(after_state.stuck_sessions, &(&1.data.session.id == crashed.id))
   end
 
+  @tag spec: "ontic.attention.quota_per_thread"
+  test "a stuck chat the owner dismissed leaves Home until a later end" do
+    {project, pm} = fresh_pm!()
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Night import"})
+    ended = DateTime.add(DateTime.utc_now(), -60)
+    stuck = %{status: :ended, end_reason: :crashed, ended_at: ended}
+    own = ToolsHelpers.session!(pm, stuck)
+    quota = Map.merge(stuck, %{end_reason: :quota, thread_id: thread.id})
+    in_thread = ToolsHelpers.session!(pm, quota)
+
+    waiting = fn ->
+      state = Attention.state(cards: [], agents: false, fleet: false)
+      for %{data: %{session: %{id: id}}} <- state.rows, id in [own.id, in_thread.id], do: id
+    end
+
+    assert Enum.sort(waiting.()) == Enum.sort([own.id, in_thread.id])
+
+    {:ok, thread} = Ontic.Threads.settle(thread)
+    assert waiting.() == [own.id]
+    {:ok, pm} = Agents.settle(pm)
+    assert waiting.() == []
+
+    {:ok, _pm} = Agents.unsettle(pm)
+    assert waiting.() == [own.id]
+
+    # A settle that is not the owner's hides no crash.
+    {:ok, thread} = Ontic.Threads.unsettle(thread)
+    {:ok, _thread} = Ontic.Threads.settle_quietly(thread)
+    assert Enum.sort(waiting.()) == Enum.sort([own.id, in_thread.id])
+  end
+
   test "Presence keeps idle PM working with delegation metadata when notify: true local or remote workers are active" do
     {project, pm} = fresh_pm!()
     pm_session = ToolsHelpers.session!(pm, %{status: :idle})

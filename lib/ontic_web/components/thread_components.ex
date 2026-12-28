@@ -3582,7 +3582,7 @@ defmodule OnticWeb.ThreadComponents do
     <div
       :if={@images != []}
       id={@id}
-      class={["flex w-full min-w-0 flex-wrap gap-2", @align_end && "justify-end"]}
+      class={["flex w-full min-w-0 flex-wrap items-start gap-2", @align_end && "justify-end"]}
     >
       <.image_thumbnail
         :for={{image, n} <- Enum.with_index(@images)}
