@@ -258,8 +258,11 @@ defmodule OnticWeb.WorkersLive do
     mode = if cursor, do: :refresh, else: :initial
     domain = DomainFocus.wall(socket.assigns.domain_focus)
     status = socket.assigns.status
+    loading = make_ref()
 
-    start_async(socket, :load_workers, fn ->
+    socket
+    |> put_private(:loading, loading)
+    |> start_async(:load_workers, fn ->
       {views, raw_counts, local_flows} =
         Repo.read_many([
           fn -> Workers.index(project_id, cursor, @finished_limit, mode, domain, status) end,
@@ -267,11 +270,14 @@ defmodule OnticWeb.WorkersLive do
           fn -> fetch_local_flows(project_id, domain) end
         ])
 
-      {views, raw_counts, local_flows, cursor, domain, status}
+      {loading, {views, raw_counts, local_flows, cursor, domain, status}}
     end)
   end
 
+  # What load_async/1 still reads is older than this, so its answer no longer counts.
+  # cancel_async/2 would not do: an answer that is on its way still arrives.
   defp load(socket) do
+    socket = put_private(socket, :loading, nil)
     project_id = project_id(socket)
     cursor = socket.assigns.finished_cursor
     mode = if cursor, do: :refresh, else: :initial
@@ -1219,10 +1225,14 @@ defmodule OnticWeb.WorkersLive do
   @impl Phoenix.LiveView
   def handle_async(
         :load_workers,
-        {:ok, {views, raw_counts, local_flows, cursor, domain, status}},
+        {:ok, {loading, {views, raw_counts, local_flows, cursor, domain, status}}},
         socket
       ) do
-    {:noreply, apply_loaded(socket, views, raw_counts, local_flows, cursor, domain, status)}
+    if socket.private[:loading] == loading do
+      {:noreply, apply_loaded(socket, views, raw_counts, local_flows, cursor, domain, status)}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_async(:load_workers, {:exit, _reason}, socket) do
