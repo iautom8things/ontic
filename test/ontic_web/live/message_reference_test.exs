@@ -67,6 +67,27 @@ defmodule OnticWeb.MessageReferenceTest do
     assert_redirect(view, "/sessions/#{other.id}#t-2", 5_000)
   end
 
+  # Each turn has `replies` messages, so ten of them are more than the page keeps.
+  @tag spec: "ontic.web.threads.req.message_reference"
+  test "?turn= shows the turn it names also when the turns after it are long",
+       %{conn: conn, agent: agent} do
+    session = stored!(agent, 30, &if(&1 == 15, do: 150, else: 14))
+
+    # Before the first window, inside it but dropped by the page, and one turn that alone is
+    # more than the page keeps.
+    for turn <- [8, 22, 15] do
+      {:ok, view, _html} = live(conn, "/chat/env-pm?turn=#{turn}&session=#{session.id}")
+      assert eventually(fn -> assigns(view).turn_target == nil end, 5_000)
+      render_async(view)
+      id = "entry-you-s-u-#{turn}"
+      assert_push_event(view, "thread-turn:reveal", %{id: ^id})
+      assert has_element?(view, "#" <> id)
+      assert has_element?(view, "#entry-msg-m-#{turn}")
+      assert has_element?(view, "#show-earlier")
+      assert has_element?(view, "#show-newer")
+    end
+  end
+
   # A toast with a checkmark only says that something happened.
   test "a turn that is not there and a message no longer queued show as refusals",
        %{conn: conn, agent: agent} do
@@ -152,12 +173,13 @@ defmodule OnticWeb.MessageReferenceTest do
   end
 
   # The Env PM's ended Claude session holding `n` stored turns, one a minute
-  # from 07:01, each with its turn record.
-  defp stored!(agent, n) do
+  # from 07:01, each with its turn record and `replies` messages.
+  defp stored!(agent, n, replies \\ fn _turn -> 1 end) do
     {hsid, pointer} =
       for i <- 1..n do
         at = "2026-12-09T07:#{pad(i)}:00Z"
-        [prompt("Turn #{i} asks", at, "u-#{i}"), said("m-#{i}", "Turn #{i} answers.", at)]
+        more = for k <- 2..replies.(i)//1, do: said("m-#{i}-#{k}", "Step #{k}.", at)
+        [prompt("Turn #{i} asks", at, "u-#{i}"), said("m-#{i}", "Turn #{i} answers.", at) | more]
       end
       |> List.flatten()
       |> write!("msg-reference")

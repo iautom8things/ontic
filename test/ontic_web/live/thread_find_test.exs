@@ -27,8 +27,8 @@ defmodule OnticWeb.ThreadFindTest do
   end
 
   # Thirty turns: the thread loads the newest ten, so turns 1 to 20 sit
-  # outside its first window.
-  defp transcript do
+  # outside its first window. Each turn has `replies` messages.
+  defp transcript(replies \\ 1) do
     for n <- 1..30 do
       at = "2026-12-09T07:#{String.pad_leading("#{n}", 2, "0")}:00Z"
       question = if n == 4, do: "Where is the needle?", else: "Turn #{n} asks"
@@ -40,7 +40,8 @@ defmodule OnticWeb.ThreadFindTest do
           _ -> "Turn #{n} answers."
         end
 
-      [prompt(question, at, "u-#{n}"), said("m-#{n}", answer, at)]
+      more = for k <- 2..replies//1, do: said("m-#{n}-#{k}", "Step #{k}.", at)
+      [prompt(question, at, "u-#{n}"), said("m-#{n}", answer, at) | more]
     end
     |> List.flatten()
     |> write!("thread-find")
@@ -200,6 +201,27 @@ defmodule OnticWeb.ThreadFindTest do
     view |> element("#thread-find-phone") |> render_click()
     assert has_element?(view, "#thread-top #thread-find #thread-find-input")
     refute has_element?(view, "#session-info")
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_find"
+  test "Find lands on a match whose later turns are long, and on one the page has dropped",
+       %{conn: conn, agent: agent} do
+    {hsid, pointer} = transcript(14)
+    row!(agent, %{harness_session_id: hsid, pointer: pointer})
+    view = page(conn)
+    view |> element("#thread-find-toggle") |> render_click()
+
+    # Turn 22 is in the first window, but the page keeps only the end of it.
+    for {query, id} <- [
+          {"Turn 22 answers", "entry-msg-m-22"},
+          {"Turn 9 answers", "entry-msg-m-9"},
+          {"where is the", "entry-you-s-u-4"}
+        ] do
+      search(view, query)
+      render_async(view)
+      assert_push_event(view, "thread-find:reveal", %{id: ^id})
+      assert has_element?(view, "#" <> id)
+    end
   end
 
   @tag spec: "ontic.web.threads.req.linked_find"

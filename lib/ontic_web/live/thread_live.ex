@@ -230,6 +230,8 @@ defmodule OnticWeb.ThreadLive do
 
   @default_coalesce_ms if Mix.env() == :test, do: 0, else: 150
   @stream_limit 120
+  # What a window around a turn may fill of it. The rest is for day lines and what comes next.
+  @fill 100
   @max_private_cache 24
   # Ontic.Usage answers from a failed read for a minute.
   @quota_again_ms to_timeout(second: 65)
@@ -325,6 +327,7 @@ defmodule OnticWeb.ThreadLive do
     |> put_private(:pr_receipts, %{})
     |> put_private(:pr_owners, %{})
     |> put_private(:swarm_entries, %{})
+    |> put_private(:shown, [])
   end
 
   defp reset_entries(socket) do
@@ -542,9 +545,11 @@ defmodule OnticWeb.ThreadLive do
 
       true ->
         place = prompt_place(row, chain)
+        id = turn_entry(socket, place)
+        gone? = id != nil and dropped?(socket, id)
 
-        case turn_entry(socket, place) do
-          nil when not target.reloaded? and page.cursor != nil ->
+        case if(gone?, do: nil, else: id) do
+          nil when not target.reloaded? and (gone? or page.cursor != nil) ->
             socket
             |> reset_entries()
             |> assign(
@@ -1925,13 +1930,13 @@ defmodule OnticWeb.ThreadLive do
     page =
       case {opts[:to_match], Keyword.fetch(opts, :to), opts[:to_turn]} do
         {%{} = match, _, _} ->
-          Thread.centered_window(session, match, radius: 10)
+          Thread.window_around(session, match, @fill)
 
         {nil, {:ok, cursor}, _turn} ->
-          Thread.centered_window(session, {:cursor, cursor}, radius: 10)
+          Thread.window_around(session, {:cursor, cursor}, @fill)
 
         {nil, :error, place} when is_integer(place) ->
-          Thread.centered_window(session, {:turn, place}, radius: 10)
+          Thread.window_around(session, {:turn, place}, @fill)
 
         {nil, :error, nil} ->
           case prefetched do
@@ -2068,6 +2073,7 @@ defmodule OnticWeb.ThreadLive do
       receipts?: receipts?,
       from: from,
       raw_page: page,
+      around?: opts[:to_match] != nil or Keyword.has_key?(opts, :to) or opts[:to_turn] != nil,
       info: info,
       entries: entries ++ queued ++ verifying,
       earlier_deploys: earlier,
@@ -2177,7 +2183,8 @@ defmodule OnticWeb.ThreadLive do
     match = Enum.at(find.matches, index)
     socket = assign(socket, find: %{find | index: index})
 
-    if find_loaded?(socket.assigns.history_page, match) do
+    if find_loaded?(socket.assigns.history_page, match) and
+         not dropped?(socket, String.replace_prefix(match.entry_dom_id, "entry-", "")) do
       push_event(socket, "thread-find:reveal", found(match.entry_dom_id, find))
     else
       socket
@@ -2309,6 +2316,7 @@ defmodule OnticWeb.ThreadLive do
 
         s
         |> scope_live_writes()
+        |> put_private(:stream_limit, stream_limit(load, placed))
         |> put_entries(placed, Keyword.put(opts, :sessions, load.sessions))
       end)
       |> open_file(socket.assigns.evidence_selection)
@@ -9599,7 +9607,7 @@ defmodule OnticWeb.ThreadLive do
           else: socket |> day(entry) |> update(:seen, &MapSet.put(&1, entry.id))
 
       if needs_content?(entry),
-        do: stream_insert(socket, :entries, placeholder_content(entry)),
+        do: socket |> show(entry.id, []) |> stream_insert(:entries, placeholder_content(entry)),
         else: insert(socket, entry, Keyword.take(opts, [:update_only]))
     end)
     |> drop_empty_since()
@@ -9956,12 +9964,36 @@ defmodule OnticWeb.ThreadLive do
       if Keyword.has_key?(opts, :limit) do
         opts
       else
-        limit = if opts[:at] == 0, do: @stream_limit, else: -@stream_limit
-        Keyword.put(opts, :limit, limit)
+        limit = socket.private[:stream_limit] || @stream_limit
+        Keyword.put(opts, :limit, if(opts[:at] == 0, do: limit, else: -limit))
       end
 
-    stream_insert(socket, :entries, entry, opts)
+    socket |> show(entry.id, opts) |> stream_insert(:entries, entry, opts)
   end
+
+  # A window around one long turn is more than the page keeps otherwise. It stays whole, or
+  # the turn it was loaded for would be the first to go.
+  defp stream_limit(%{around?: true}, entries),
+    do: max(@stream_limit, length(entries) + @stream_limit - @fill)
+
+  defp stream_limit(_load, _entries), do: @stream_limit
+
+  # The ids the stream still holds, in order. The browser drops rows past the limit and
+  # says nothing, so this drops them the same way.
+  defp show(socket, id, opts) do
+    ids = socket.private[:shown] || []
+
+    cond do
+      opts[:update_only] || id in ids -> socket
+      opts[:at] == 0 -> put_private(socket, :shown, Enum.take([id | ids], opts[:limit]))
+      limit = opts[:limit] -> put_private(socket, :shown, Enum.take(ids ++ [id], limit))
+      true -> put_private(socket, :shown, ids ++ [id])
+    end
+  end
+
+  # Whether the page drew the entry `id` and has dropped it since.
+  defp dropped?(socket, id),
+    do: MapSet.member?(socket.assigns.seen, id) and id not in (socket.private[:shown] || [])
 
   # Each message keeps the session it arrived under, so after a harness
   # switch on an open page an older reply still names the session that ran
@@ -11802,11 +11834,14 @@ defmodule OnticWeb.ThreadLive do
               colWidth: this.col?.offsetWidth || 0,
               anchor: this.follows() && this.place !== "/" ? null : this.visibleAnchor(),
               edge: this.edge(),
-              scrollTop: this.scroller.scrollTop
+              scrollTop: this.scroller.scrollTop,
+              centered: this.el.dataset.centered === "true"
             }
           },
-          saveScroll({anchor, edge, scrollTop} = this.measure()) {
-            if (!this.place || this.seeking || this.el.dataset.loading === "true") return
+          // A place in a window around an older turn says nothing about the newest page,
+          // which is what the thread opens with, so the place from before it stays.
+          saveScroll({anchor, edge, scrollTop, centered} = this.measure()) {
+            if (!this.place || centered || this.seeking || this.el.dataset.loading === "true") return
             const state = this.mode === "end"
               ? {mode: "end", anchorId: null, offsetTop: 0, scrollTop}
               : {mode: "free", anchorId: anchor?.id || null, offsetTop: anchor ? anchor.top - edge : 0, scrollTop, pages: this.pages}

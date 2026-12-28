@@ -2987,7 +2987,9 @@ defmodule OnticWeb.Components.Surfaces do
   page's bar, a thread's header) and the dock (every visible `[data-band=bottom]`: the
   composer's dock, the tab bar), top first when it is taller than the band
   and not at all when it already sits inside, honoring the element's
-  scroll-margin-top. It focuses the element without scrolling and flashes
+  scroll-margin-top. A thread's turn always goes to the top, so its answer shows.
+  Once the scroll arrives it measures again and sets the place right, unless they
+  scrolled themselves. It focuses the element without scrolling and flashes
   its ring once the scroll arrives (.o-reveal in app.css). Before it
   scrolls it sends `ontic:reveal` on window, so a thread's .ThreadScroll
   stops holding the newest entry in view.
@@ -3063,12 +3065,17 @@ defmodule OnticWeb.Components.Surfaces do
           this.done && this.done()
           const scope = target.closest("[data-reveal-scope]")
           const scroller = scope || this.scroller(target)
-          const band = scope ? scope.getBoundingClientRect() : this.band(target, scroller)
-          const box = target.getBoundingClientRect()
-          const inside = box.top >= band.top && box.bottom <= band.bottom
-          const delta = inside ? 0
-            : box.height > band.bottom - band.top - 2 * GAP || box.top < band.top ? box.top - band.top - GAP
-            : box.bottom - band.bottom + GAP
+          // A turn goes to the top, so what followed its prompt shows too.
+          const first = this.el.id === "thread-turn-reveal"
+          const away = () => {
+            const band = scope ? scope.getBoundingClientRect() : this.band(target, scroller)
+            const box = target.getBoundingClientRect()
+            if (box.top >= band.top && box.bottom <= band.bottom) return 0
+            return first || box.height > band.bottom - band.top - 2 * GAP || box.top < band.top
+              ? box.top - band.top - GAP
+              : box.bottom - band.bottom + GAP
+          }
+          const delta = away()
           if (this.el.id === "thread-find-reveal") selector = "[data-bubble], .md-prose, [data-sent-body], [data-system-body]"
           const ring = (selector && target.querySelector(selector)) || target
           // An input can keep focus by naming this Reveal in data-preserve-focus.
@@ -3085,14 +3092,23 @@ defmodule OnticWeb.Components.Surfaces do
           // Each reveal ends through its own done, never a later one's.
           let settle = setTimeout(() => arrive(), 300)
           const onScroll = () => { clearTimeout(settle); settle = setTimeout(() => arrive(), 150) }
+          // Rows get their real height only as they come near, so a long scroll can
+          // miss. It is set right on arrival, unless they scroll themselves by then.
+          let theirs = false
+          const take = () => { theirs = true }
+          const inputs = ["wheel", "touchstart", "pointerdown", "keydown"]
+          for (const input of inputs) window.addEventListener(input, take, {passive: true, capture: true})
           const done = () => {
             clearTimeout(settle)
+            for (const input of inputs) window.removeEventListener(input, take, {capture: true})
             scroller.removeEventListener("scroll", onScroll)
             scroller.removeEventListener("scrollend", arrive)
             if (this.done === done) this.done = null
           }
           const arrive = () => {
             done()
+            const left = theirs || !target.isConnected ? 0 : away()
+            if (Math.abs(left) >= 1) scroller.scrollBy({top: left, behavior: "instant"})
             this.flash(ring)
           }
           this.done = done
