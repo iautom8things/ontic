@@ -62,6 +62,10 @@ defmodule Ontic.Runtime.Launch do
       on where its harness publishes a page, so every agent
       and worker on every harness gets them through the channel it reads
       instructions from.
+    * Antigravity gets a hook of Ontic's own in a folder it adds with
+      `--add-dir`, so that it asks before every MCP call
+      (`Ontic.Harness.Antigravity.Hook`). `Ontic.Runtime.start_session/2`
+      writes it.
     * The effort level a session names (`:effort`, from `helpers.ask`)
       goes to Claude as `--effort <level>` and to Codex as
       `-c model_reasoning_effort="<level>"`. Antigravity and Grok take it as
@@ -97,6 +101,7 @@ defmodule Ontic.Runtime.Launch do
   alias Ontic.Artifacts.Exoterm
   alias Ontic.Evals.Layers
   alias Ontic.Evals.Room.Fence
+  alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Mcpd.Keys
   alias Ontic.Runtime.{Profiles, Executables, HookPlan, ChildEnv}
 
@@ -119,6 +124,7 @@ defmodule Ontic.Runtime.Launch do
     :instructions,
     :resume_id,
     :mcp_config,
+    :hook,
     :mcpd,
     :codex_mcp_plan,
     :permission,
@@ -149,6 +155,7 @@ defmodule Ontic.Runtime.Launch do
           layers: [Layers.layer()],
           resume_id: String.t() | nil,
           mcp_config: mcp_config() | nil,
+          hook: Hook.t() | nil,
           mcpd: map() | nil,
           codex_mcp_plan: Ontic.Harness.Codex.mcp_plan() | nil,
           permission: :run_free | :ask | :gate_answered | nil,
@@ -191,6 +198,7 @@ defmodule Ontic.Runtime.Launch do
          {:ok, profile} <- Profiles.fetch(harness, version.profile),
          {:ok, cwd} <- cwd(session, project) do
       mcp_config = mcp_config(harness, version, session, cwd)
+      hook = if harness == :antigravity, do: Hook.new(session.id)
       effort = Map.get(session, :effort)
       mounts = Ontic.Agents.Version.normalize_mounts(Map.get(version, :mcpd_mounts))
 
@@ -214,7 +222,9 @@ defmodule Ontic.Runtime.Launch do
          harness: harness,
          kind: kind,
          executable: executable,
-         argv: argv(harness, version, session, mcp_config) ++ effort_argv(harness, effort),
+         argv:
+           argv(harness, version, session, mcp_config) ++
+             hook_argv(hook) ++ effort_argv(harness, effort),
          env: harness |> env(version, session, profile) |> room_env(room, harness),
          cwd: cwd,
          model: model(harness, version.model, effort),
@@ -227,6 +237,7 @@ defmodule Ontic.Runtime.Launch do
          layers: layers,
          resume_id: Map.get(session, :resume_id),
          mcp_config: mcp_config,
+         hook: hook,
          mcpd: mcpd(session),
          permission: permission,
          mcpd_mounts: mounts,
@@ -336,7 +347,8 @@ defmodule Ontic.Runtime.Launch do
   def command(%__MODULE__{kind: :eval, room: %{} = room} = launch, args) do
     gate = if launch.native? and launch.harness == :codex, do: [HookPlan.path()], else: []
     config = if launch.mcp_config, do: [launch.mcp_config.path], else: []
-    Fence.wrap(room, [launch.executable | args], config ++ gate)
+    hook = if launch.hook, do: Hook.paths(launch.hook), else: []
+    Fence.wrap(room, [launch.executable | args], config ++ gate ++ hook)
   end
 
   def command(%__MODULE__{} = launch, args), do: [launch.executable | args]
@@ -462,6 +474,9 @@ defmodule Ontic.Runtime.Launch do
   end
 
   defp argv(:grok, _version, _session, _mcp_config), do: ["agent", "stdio"]
+
+  defp hook_argv(nil), do: []
+  defp hook_argv(%{dir: dir}), do: ["--add-dir", dir]
 
   defp effort_argv(_harness, nil), do: []
   defp effort_argv(:claude, effort), do: ["--effort", effort]
@@ -695,7 +710,7 @@ defmodule Ontic.Runtime.Launch do
   def mcp_config_path(id), do: Path.join([Ontic.Paths.state_dir(), "mcp", "ontic-mcp-#{id}.json"])
 
   @doc """
-  Deletes the Claude MCP config file a session row may have left, for a
+  Deletes the Claude MCP config file or the Antigravity hook a session row may have left, for a
   session that ends or restarts with no process to do it (Recovery, a
   harness switch, a failed launch), and the copy a release before this one
   wrote in the session's cwd. No file is fine.
@@ -703,6 +718,7 @@ defmodule Ontic.Runtime.Launch do
   @spec delete_mcp_config(%{id: String.t(), cwd: Path.t() | nil}) :: :ok
   def delete_mcp_config(%{id: id} = session) do
     _ = File.rm(mcp_config_path(id))
+    Hook.delete(id)
     cwd = Map.get(session, :cwd)
     if is_binary(cwd), do: File.rm(Path.join(cwd, ".ontic-mcp-#{id}.json"))
     :ok

@@ -763,7 +763,7 @@ defmodule Ontic.CompatibilityFixtures do
       antigravity_chat: %{
         harness: :antigravity,
         executable: "<tmp>/shims/agy",
-        effective_argv: ["acp"],
+        effective_argv: ["acp", "--add-dir", "<tmp>/state/mcp/ontic-agy-sess-compat-1"],
         env_set_keys: ~w(
           ONTIC_GATE_URL
           ONTIC_MCP_TOKEN

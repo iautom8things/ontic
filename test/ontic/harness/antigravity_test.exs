@@ -11,9 +11,10 @@ defmodule Ontic.Harness.AntigravityTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, Holds, Pending, Projects, Repo, Runtime}
+  alias Ontic.{Agents, Holds, Pending, Repo, Runtime}
   alias Ontic.Harness.{ACP, Antigravity}
   alias Ontic.Harness.ACP.{AgyStore, Canary}
+  alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.{Gate, Launch}
   alias Ontic.Runtime.Gate.Rows
@@ -156,7 +157,7 @@ defmodule Ontic.Harness.AntigravityTest do
 
   @tag spec: "ontic.harness.acp.req.agy_unmodified"
   @tag spec: "ontic.harness.acp.scn.agy_argv_clean"
-  test "run free and ask both run the agy shim by absolute path with acp alone, on the one agy home",
+  test "run free and ask both run the agy shim by absolute path with acp and Ontic's hook alone, on the one agy home",
        %{shims: shims} do
     for permission <- [:run_free, :ask] do
       version = %{
@@ -174,7 +175,7 @@ defmodule Ontic.Harness.AntigravityTest do
 
       assert launch.executable == Path.join(shims, "agy")
       assert Path.type(launch.executable) == :absolute
-      assert argv == ["acp"]
+      assert argv == ["acp", "--add-dir", launch.hook.dir]
 
       for flag <-
             ~w(--override_user_agent_name --cloud_code_endpoint --dangerously-skip-permissions --sandbox),
@@ -190,6 +191,75 @@ defmodule Ontic.Harness.AntigravityTest do
     end
 
     assert Antigravity.home() == Ontic.Env.get(Antigravity)[:home]
+  end
+
+  @tag spec: "ontic.harness.acp.req.agy_mcp_asks"
+  @tag spec: "ontic.harness.acp.scn.agy_mcp_asks"
+  test "agy starts with a hook that makes it ask before every MCP call, there for a resumed session and gone after it",
+       ctx do
+    log = fake_agy!(ctx)
+    id = start!(agent!(ctx, permission: :run_free))
+    turn!(id, "m-1", "!reply hi")
+
+    assert [%{"argv" => ["acp", "--add-dir", dir]}] = agy_starts(log)
+    refute String.starts_with?(dir, Repo.get!(Session, id).cwd <> "/")
+    file = Path.join(dir, ".agents/hooks.json")
+
+    # Nobody writes there: the folders and the file are readable and no more.
+    modes =
+      for path <- [dir, Path.dirname(file), file], do: Bitwise.band(File.stat!(path).mode, 0o777)
+
+    assert modes == [0o500, 0o500, 0o400]
+
+    # The name holds the session, so no hooks file of a project can switch it off.
+    assert [{name, %{"PreToolUse" => [%{"matcher" => tools, "hooks" => [hook]}]}}] =
+             file |> File.read!() |> Jason.decode!() |> Map.to_list()
+
+    assert name == "ontic-#{id}"
+
+    for tool <- ~w(call_mcp_tool mcp_ontic_threads_list mcp_own_ping read_resource list_resources),
+        do: assert(Regex.match?(~r/\A(?:#{tools})\z/, tool))
+
+    refute Regex.match?(~r/\A(?:#{tools})\z/, "run_command")
+
+    # agy lets a call through when a hook fails, so it runs with nothing at all to find.
+    assert {answer, 0} =
+             System.cmd("/bin/sh", ["-c", hook["command"]], env: [{"PATH", "/nowhere"}], cd: dir)
+
+    assert %{"decision" => "force_ask"} = Jason.decode!(answer)
+
+    # A start of the same session writes it again over what the last one left.
+    {:ok, launch} =
+      Launch.build(
+        Agents.current_version(Agents.get(Repo.get!(Session, id).agent_id)),
+        %{id: id, kind: :chat, token: "t", resume_id: "r"},
+        nil
+      )
+
+    assert launch.hook.dir == dir
+    assert :ok = Hook.write(launch.hook)
+    assert File.exists?(file)
+
+    :ok = Runtime.end_session(id)
+    assert eventually(fn -> not File.exists?(dir) end)
+  end
+
+  @tag spec: "ontic.runtime.floor.mcp_set_proof"
+  test "a read of an MCP resource meets the gate as its server's tool" do
+    for name <- ["list_resources", "read_resource"] do
+      call = %{"name" => name, "rawInput" => %{"ServerName" => "own", "Uri" => "note://1"}}
+      tool = Antigravity.tool(call, %{mounts: ["ontic"], foreign: []})
+      assert {tool.server, tool.gate.tool} == {"own", "mcp__own__#{name}"}
+    end
+  end
+
+  @tag spec: "ontic.harness.acp.req.agy_mcp_asks"
+  test "a hook that cannot be written starts nothing", ctx do
+    log = fake_agy!(ctx)
+    File.mkdir_p!(Ontic.Paths.state_dir())
+    File.write!(Path.join(Ontic.Paths.state_dir(), "mcp"), "in the way")
+    assert {:error, _reason} = Runtime.start_session(agent!(ctx, []), kind: :chat)
+    assert agy_starts(log) == []
   end
 
   @tag spec: "ontic.harness.acp.req.client_info"
@@ -328,7 +398,7 @@ defmodule Ontic.Harness.AntigravityTest do
 
     events = turn!(id, "m-1", "!shell mix test\n!shell #{@rm}")
 
-    assert [%{"argv" => ["acp"]}] = agy_starts(log)
+    assert [%{"argv" => ["acp", "--add-dir", _hook]}] = agy_starts(log)
     assert notices(events) == []
     assert replies(log, "1") == [%{"outcome" => "selected", "optionId" => "allow"}]
     assert replies(log, "2") == [%{"outcome" => "selected", "optionId" => "allow"}]

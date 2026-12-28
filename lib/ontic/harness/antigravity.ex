@@ -4,8 +4,8 @@ defmodule Ontic.Harness.Antigravity do
   the ACP core in `Ontic.Harness.ACP`, pinned to what spike S0a recorded
   on agy 1.5.24.
 
-  The launch is the agy agent shim by its absolute path with `acp` and
-  nothing else (`argv/1`): never `--override_user_agent_name` or
+  The launch is the agy agent shim by its absolute path with `acp` and the
+  folder of Ontic's hook (`argv/1`): never `--override_user_agent_name` or
   `--cloud_code_endpoint`, no `--sandbox` (ontic.decision.friction_floor)
   and never `--dangerously-skip-permissions`. The shim sets
   `AGENT_REALM_PROFILE=antigravity-default` and agy uses its one home,
@@ -23,7 +23,8 @@ defmodule Ontic.Harness.Antigravity do
   The floor (ontic.runtime.floor). Ontic never passes
   `--dangerously-skip-permissions`, so agy asks permission for each tool
   call (its default mode) and the owner's live pick of Ask me still reaches
-  it. That request is where the gate checks the call: Ontic answers a
+  it. The owner's own allow rules or Turbo would let a call run unasked, so
+  a hook makes agy ask for every MCP call (`Ontic.Harness.Antigravity.Hook`). That request is where the gate checks the call: Ontic answers a
   run-free or gate-answered session's requests at once from
   `Gate.answer/2`. Run free has no shell floor
   (ontic.runtime.floor.run_free_no_floor), so every request gets
@@ -98,7 +99,7 @@ defmodule Ontic.Harness.Antigravity do
 
   ## Launch
 
-  @doc "The launch's own argv, `acp`: Antigravity adds no flag."
+  @doc "The launch's own argv: Antigravity adds no flag."
   @impl Ontic.Harness
   def argv(%Launch{argv: argv}), do: argv
 
@@ -409,7 +410,8 @@ defmodule Ontic.Harness.Antigravity do
   the thread; `mcp_<server>_<tool>` is `mcp__<server>__<tool>`, the server
   matched against the session's known servers first; `call_mcp_tool` is
   `mcp__<ServerName>__<ToolName>` with its Arguments, and one that names no
-  server reads as a server nobody mounts, so it is denied; a delete reads as
+  server reads as a server nobody mounts, so it is denied; `list_resources`
+  and `read_resource` read as tools of the server they name; a delete reads as
   an `rm` of its path, so the gate's allowed roots apply; anything else
   keeps agy's name.
   """
@@ -436,6 +438,11 @@ defmodule Ontic.Harness.Antigravity do
         gate = "mcp__" <> Normalize.mcp_name(server) <> "__" <> (text(input["ToolName"]) || "")
         args = if is_map(input["Arguments"]), do: input["Arguments"], else: %{}
         %{base | name: gate, kind: :mcp, server: server, gate: %{tool: gate, input: args}}
+
+      name in ["list_resources", "read_resource"] ->
+        server = text(input["ServerName"]) || @unnamed
+        gate = "mcp__" <> Normalize.mcp_name(server) <> "__" <> name
+        %{base | name: gate, kind: :mcp, server: server, gate: %{tool: gate, input: input}}
 
       String.starts_with?(name, "mcp_") ->
         {server, tool} = mcp(name, state)
