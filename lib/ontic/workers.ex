@@ -3481,7 +3481,7 @@ defmodule Ontic.Workers do
     |> views(now)
   end
 
-  @index_finished ~w(merged stopped ended crashed)
+  @index_finished ~w(merged stopped ended)
   @index_states %{
     running: ~w(running starting),
     idle: ~w(idle),
@@ -3517,7 +3517,7 @@ defmodule Ontic.Workers do
   ]
 
   @doc """
-  Worker cards for the index. Active workers and the first finished page
+  Worker cards for the index. Active and stuck workers and the first finished page
   load together; later pages use the last finished timestamp and ticket.
   A refresh includes the finished range that is already visible.
   """

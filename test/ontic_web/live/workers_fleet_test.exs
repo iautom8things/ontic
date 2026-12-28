@@ -11,6 +11,7 @@ defmodule OnticWeb.WorkersFleetTest do
   @moduletag :web_pages
 
   import Phoenix.LiveViewTest
+  import Ontic.WorkersHelpers, only: [insert_worker!: 1, worker_session!: 2]
 
   alias Ontic.{FleetStub, Instances, Ledger, Repo, ToolsHelpers}
   alias Ontic.Workers.Worker
@@ -363,6 +364,75 @@ url = git@github.com:team/fork.git
     assert render(view) =~ "Running bw-e1 again on annex, on Codex, work."
   end
 
+  @tag spec: ["ontic.workers.page_lists_workers", "ontic.workers.federated_list"]
+  test "stuck workers of both machines stand before a running one and twenty newer finished ones",
+       %{
+         conn: conn
+       } do
+    at = &DateTime.add(DateTime.utc_now(), &1, :hour)
+
+    worker = fn ref, attrs, session ->
+      session = worker_session!(ref, session)
+
+      insert_worker!(
+        Map.merge(
+          %{
+            ticket_ref: ref,
+            repo: "/tmp/triage",
+            status: :started,
+            session_id: session.id,
+            domain: :work
+          },
+          attrs
+        )
+      )
+    end
+
+    ended = &%{status: :ended, end_reason: &1, ended_at: at.(&2)}
+    worker.("bw-run", %{}, %{})
+    worker.("bw-crash", %{}, ended.(:crashed, -48))
+    for n <- 1..20, do: worker.("bw-over#{n}", %{}, ended.(:finished, -n))
+
+    insert_worker!(%{
+      ticket_ref: "bw-fail",
+      repo: "/tmp/triage",
+      status: :failed,
+      error: "No such branch.",
+      domain: :work
+    })
+
+    crash = %{"ref" => "bw-c1", "title" => "Crashed there", "state" => "ended", "crashed" => true}
+    online!(%{}, Map.update!(snapshot(), "workers", &(&1 ++ [crash])))
+
+    # The newest three of both machines, and the older one behind a button.
+    {:ok, view, _html} = live(conn, "/workers")
+    render_async(view)
+    assert has_element?(view, "#workers-stuck #worker-bw-crash")
+    refute has_element?(view, "#worker-annex--bw-c1")
+    view |> element("#workers-more-stuck", "Show 1 more stuck") |> render_click()
+
+    order =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#workers-page section[data-state][id^=worker-]")
+      |> LazyHTML.attribute("id")
+
+    {stuck, rest} = Enum.split(order, 4)
+
+    assert Enum.sort(stuck) ==
+             ~w(worker-annex--bw-c1 worker-annex--bw-e1 worker-bw-crash worker-bw-fail)
+
+    assert hd(rest) == "worker-bw-run"
+    assert List.last(rest) =~ "annex--"
+    refute has_element?(view, "#workers-more-finished")
+    refute has_element?(view, "#workers-more-stuck")
+
+    {:ok, view, _html} = live(conn, "/workers?status=stuck")
+    render_async(view)
+    assert has_element?(view, "#workers-remote-stuck #worker-annex--bw-c1")
+  end
+
   @tag spec: ["ontic.workers.remote_operator", "ontic.workers.federated_list"]
   test "a worker that broke there says why, and Dismiss goes to its machine", %{conn: conn} do
     old = %{"at" => "2026-12-09T08:00:00Z"}
@@ -388,6 +458,7 @@ url = git@github.com:team/fork.git
 
     {:ok, view, _html} = live(conn, "/workers")
     render_async(view)
+    view |> element("#workers-more-stuck") |> render_click()
     card = &"#worker-annex--#{&1}"
 
     for {ref, words} <- [
