@@ -3288,21 +3288,19 @@ defmodule OnticWeb.ThreadLive.Home do
       phx-value-row={@row.id}
       class={row_open_class()}
     >
-      <span class={title_class(@row)}>
-        {index_title(@row)} <.ref_after :if={ref = row_ref(@row)} ref={ref} />
-        <.icon
-          :if={@row.action}
-          name="hero-chevron-down-micro"
-          class="inline-block size-3.5 align-middle text-icon group-hover:text-ink"
-        />
+      <%!-- On the phone the machine stands under the title, as in Threads, so
+           the title keeps the width. --%>
+      <span class="flex min-w-0 flex-1 items-center gap-1.5 max-desk:flex-col max-desk:items-start max-desk:gap-0.5">
+        <%!-- The space that does not break keeps the arrow beside the last word. --%>
+        <span class={[title_class(@row), "max-desk:flex-none"]} phx-no-format>{index_title(@row)}<span :if={ref = row_ref(@row)}> <.ref_after ref={ref} /></span><span :if={@row.action} class="whitespace-nowrap">&nbsp;<.icon name="hero-chevron-down-micro" class="inline-block size-3.5 align-middle text-icon group-hover:text-ink" /></span></span>
+        <span
+          :if={@row.data[:thread][:name]}
+          class="max-w-48 truncate text-caption text-graphite max-desk:hidden"
+        >
+          {@row.data.thread.name}
+        </span>
+        <.instance_tag :if={@row.source == :peer} name={@row.data.instance} class="desk:shrink-0" />
       </span>
-      <span
-        :if={@row.data[:thread][:name]}
-        class="max-w-48 truncate text-caption text-graphite max-desk:hidden"
-      >
-        {@row.data.thread.name}
-      </span>
-      <.instance_tag :if={@row.source == :peer} name={@row.data.instance} class="shrink-0" />
       <.icon
         :if={@row.action == nil}
         name="hero-chevron-right-mini"

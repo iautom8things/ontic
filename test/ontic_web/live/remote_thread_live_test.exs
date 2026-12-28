@@ -1251,11 +1251,14 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#thread-header [data-instance=annex]")
 
     # The phone header is one row: no history row above it, its chevron
-    # opens Threads, and Session info stands in it at every width.
+    # opens Threads, and Session info and Search stand in More there, so the
+    # name keeps the width.
     refute has_element?(view, "#phone-history")
     assert has_element?(view, "#thread-header #thread-back[href='/threads']")
-    assert has_element?(view, "#thread-header #thread-info")
-    refute has_element?(view, "#thread-info.max-desk\\:hidden")
+    assert has_element?(view, "#thread-header #thread-info.max-desk\\:hidden")
+    refute has_element?(view, "#thread-search")
+    assert has_element?(view, "#thread-more #thread-more-search")
+    assert has_element?(view, "#thread-more #more-thread-info")
 
     assert has_element?(
              view,

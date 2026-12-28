@@ -3574,6 +3574,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         phx-click="info"
         aria-controls="session-info"
         expanded={@remote.info}
+        class="max-desk:hidden"
       />
       <.icon_button
         id="thread-more-toggle"

@@ -1322,15 +1322,8 @@ defmodule OnticWeb.ShellComponents do
       data-open-shortcuts={open_sheet("shortcuts")}
       data-ticket-pattern={OnticWeb.Markdown.ticket_pattern()}
     >
-      <%!-- A local thread's header holds three controls on the phone, so its
-           Search sits in More (#thread-more-search). Home's header has one. --%>
-      <.portal
-        :if={match?({:thread, "peer:" <> _}, @nav_active)}
-        id="thread-search-portal"
-        target="#thread-header"
-      >
-        <.search_button id="thread-search" />
-      </.portal>
+      <%!-- A thread's header holds three controls on the phone, so its Search
+           sits in More (#thread-more-search). Home's header has one. --%>
       <%!-- In the browser's top layer, so no surface can cover it. .Overlay
            opens and closes the dialog with the sheet (Surfaces). --%>
       <dialog
@@ -1348,7 +1341,7 @@ defmodule OnticWeb.ShellComponents do
           aria-label="Search Ontic"
           aria-modal="true"
           data-keys-dialog
-          trigger="#page-search, #thread-search, #thread-more-search, [data-sheet-search]"
+          trigger="#page-search, #thread-more-search, [data-sheet-search]"
           focus="#palette-query"
           keep="#palette-ctx"
           pad={false}

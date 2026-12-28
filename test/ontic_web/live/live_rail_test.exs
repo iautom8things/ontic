@@ -243,6 +243,18 @@ defmodule OnticWeb.LiveRailTest do
       assert has_element?(phone, "#threads-recent #thread-row-bw-7q2")
     end
 
+    @tag spec: "ontic.web.shell.req.phone_side"
+    test "the toolbar has the button that brings the threads back on a phone's side", %{
+      conn: conn
+    } do
+      {:ok, view, _html} = live(conn, "/")
+
+      assert has_element?(
+               view,
+               "#rail-toolbar #rail-open.hidden\\![aria-controls=rail][aria-expanded=false]"
+             )
+    end
+
     @tag spec: ["ontic.web.shell.req.inbox", "ontic.web.shell.req.rail_width"]
     test "workers stand among the chats by what they need, with no pane of their own", %{
       conn: conn
