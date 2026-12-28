@@ -119,6 +119,36 @@ defmodule Ontic.UsageWindowsTest do
   end
 
   @tag spec: "ontic.harness.claude.req.usage_windows"
+  test "a CLI's own home never merges with a registry profile named default", %{dir: dir} do
+    {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "default"}, :personal)
+    ends_at = DateTime.utc_now() |> DateTime.add(9_000) |> DateTime.truncate(:second)
+    failed = %{"tool" => "claude", "profile" => "default", "window" => "-", "state" => "error"}
+
+    home = %{
+      "tool" => "claude",
+      "profile" => "",
+      "window" => "5h",
+      "used_percent" => 90,
+      "ends_at" => ends_at
+    }
+
+    rows = [Map.put(failed, "detail", "Not signed in"), home]
+    fake!(dir, "agent-usage", "echo '#{Jason.encode!(rows)}'")
+    domains = Domains.snapshot(nil)
+
+    for [%{profiles: profiles}] <- [Usage.windows(only: [:claude]), Usage.known(domains)] do
+      assert [
+               %{profile: "default", domain: :personal, error: "Not signed in", windows: []},
+               %{profile: "", domain: nil, error: nil, windows: [%{used: 90}]}
+             ] = profiles
+    end
+
+    assert Usage.headroom(:claude) == {:ok, %{"" => 10}}
+    assert Usage.reset_at(:claude, "") == {:ok, ends_at}
+    assert {:error, _} = Usage.reset_at(:claude, "default")
+  end
+
+  @tag spec: "ontic.harness.claude.req.usage_windows"
   test "expired and disabled buckets cannot mask a blocked window", %{dir: dir} do
     now = DateTime.utc_now()
     later = DateTime.add(now, 20_000)

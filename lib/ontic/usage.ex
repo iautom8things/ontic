@@ -101,7 +101,7 @@ defmodule Ontic.Usage do
   (`cache_fetched_at`), its default windows (5h, 7d) and its extra credits.
   A profile whose only row is an error carries that row's detail as
   `error`. Antigravity's one unnamed profile reads as personal, and another
-  harness's as default. An inactive window has no reset time. The four
+  harness's as default unless a profile of that name is there too. An inactive window has no reset time. The four
   harnesses run in parallel and read the cache `headroom/2` fills.
   `force: true` measures again past that cache, joining a measurement
   already running.
@@ -148,7 +148,7 @@ defmodule Ontic.Usage do
 
     for harness <- @harnesses,
         [{^harness, _at, _expires, {:ok, rows}}] <- [:ets.lookup(@cache, harness)] do
-      rows = Enum.map(rows, &Map.update!(&1, "profile", fn name -> named(harness, name) end))
+      rows = named(harness, rows)
       %{harness: harness, error: nil, profiles: profiles(harness, rows, domains, now)}
     end
   end
@@ -266,17 +266,26 @@ defmodule Ontic.Usage do
         cached(harness, opts)
       end
 
-    with {:ok, rows} <- result do
-      {:ok,
-       Enum.map(rows, &Map.update!(&1, "profile", fn profile -> named(harness, profile) end))}
-    end
+    with {:ok, rows} <- result, do: {:ok, named(harness, rows)}
   end
 
-  # agent-usage reports the login of a CLI's own home as "". The profile table
-  # and Ontic's sessions call Antigravity's personal and any other default.
-  defp named(:antigravity, ""), do: "personal"
-  defp named(_harness, ""), do: "default"
-  defp named(_harness, profile), do: profile
+  # agent-usage reports the login of a CLI's own home as "". Ontic's sessions
+  # and the profile table know it by another name.
+  defp named(harness, rows) do
+    home = home_name(harness, rows)
+
+    Enum.map(
+      rows,
+      &Map.update!(&1, "profile", fn name -> if(name == "", do: home, else: name) end)
+    )
+  end
+
+  # A registry may have a default of its own, on another account. Then the home
+  # keeps its empty name, so neither takes the other's domain or numbers.
+  defp home_name(:antigravity, _rows), do: "personal"
+
+  defp home_name(_harness, rows),
+    do: if(Enum.any?(rows, &(&1["profile"] == "default")), do: "", else: "default")
 
   defp cached(harness, opts) do
     utc_now = Keyword.get(opts, :now, DateTime.utc_now())
@@ -555,9 +564,11 @@ defmodule Ontic.Usage do
 
     with {:ok, rows} <- measure(harness, opts) do
       profile = to_string(profile)
+      name = if profile == "", do: home_name(harness, rows), else: profile
 
-      rows
-      |> Enum.filter(&(named(harness, &1["profile"]) == named(harness, profile)))
+      harness
+      |> named(rows)
+      |> Enum.filter(&(&1["profile"] == name))
       |> reset(profile)
     end
   end
