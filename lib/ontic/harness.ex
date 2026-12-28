@@ -117,4 +117,8 @@ defmodule Ontic.Harness do
   def label(:codex), do: "Codex"
   def label(:antigravity), do: "Antigravity"
   def label(:grok), do: "Grok"
+
+  @doc "The harness that `label/1` names so, or nil."
+  @spec labelled(String.t()) :: harness() | nil
+  def labelled(name), do: Enum.find(Map.keys(@defaults), &(label(&1) == name))
 end

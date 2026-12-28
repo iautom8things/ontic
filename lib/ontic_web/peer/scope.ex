@@ -347,13 +347,23 @@ defmodule OnticWeb.Peer.Scope do
       for "" <> _ = id <- DomainFocus.row_sessions([row]), do: session_domain(session(id))
 
     with domain when domain != nil <- DomainFocus.domain_of(row, lookup) do
-      case Enum.uniq(row_project(row, lookup) ++ sessions) do
+      case Enum.uniq(row_project(row, lookup) ++ sessions ++ row_sides(row)) do
         [] -> domain
         [one] -> one
         _both -> nil
       end
     end
   end
+
+  # A message that waits between the two domains names an agent of each.
+  defp row_sides(%Row{data: %{hold: %{payload: %{} = payload}}}) do
+    for key <- ["sender_domain", "target_domain"],
+        domain <- [:work, :personal],
+        payload[key] == to_string(domain),
+        do: domain
+  end
+
+  defp row_sides(_row), do: []
 
   defp row_project(%Row{data: data}, lookup) do
     case data[:hold] || data[:item] do

@@ -18,6 +18,7 @@ defmodule OnticWeb.ThreadLive.Act do
   alias Ontic.Runtime.Inbox
   alias Ontic.Threads.Thread, as: Record
   alias OnticWeb.AgentLive.Grid
+  alias OnticWeb.Components.Marks
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -200,10 +201,15 @@ defmodule OnticWeb.ThreadLive.Act do
   end
 
   # Reads again which models the thread's login offers.
-  def run(%Thread{kind: :chat, version: %{}} = thread, "refresh_models", _params, _domains) do
+  def run(%Thread{kind: :chat, version: %{}} = thread, "refresh_models", _params, domains) do
     %{harness: harness, profile: profile} = OnticWeb.ThreadComponents.current_runs(thread)
     Ontic.Harness.Models.Catalog.refresh(harness, profile)
-    {:ok, %{"on" => Thread.pair_label(harness, profile)}}
+    shown? = domains == :all or offered?(thread, Domains.domain_of({harness, profile}), domains)
+
+    on =
+      if shown?, do: Thread.pair_label(harness, profile), else: Marks.harness_text(harness)
+
+    {:ok, %{"on" => on}}
   end
 
   # The place menu (ontic.web.threads.req.place_button).
@@ -420,6 +426,8 @@ defmodule OnticWeb.ThreadLive.Act do
     }
 
   defp offered?(_thread, _domain, :all), do: true
+  # The login a thread runs on opens nothing more to a link with one domain.
+  defp offered?(_thread, domain, [only]), do: domain == only
   defp offered?(thread, domain, domains), do: domain in [Thread.domain(thread) | domains]
 
   defp said_in(thread, %{"side" => side, "at" => at}) when side in ["you", "run"] do

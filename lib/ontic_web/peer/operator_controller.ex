@@ -231,7 +231,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
       case {text(params["harness"]), text(params["profile"])} do
         {nil, nil} ->
-          worker_reply(conn, retry_elsewhere(operator(conn), ref, stuck))
+          worker_reply(conn, retry_elsewhere(operator(conn), ref, stuck, Scope.one(conn)))
 
         {harness, profile} ->
           worker_reply(
@@ -245,14 +245,17 @@ defmodule OnticWeb.Peer.OperatorController do
   # A Retry that names no pair runs on the pair this machine's own Retry
   # offers first for the worker's last session (`Thread.retry/2`): the
   # project's defaults, then most headroom, the pair that ended last. The
-  # answer names it as `pair`.
-  defp retry_elsewhere(caller, ref, stuck) do
+  # answer names it as `pair`. A link that serves `only` one domain gets a login of that one.
+  defp retry_elsewhere(caller, ref, stuck, only) do
     with %Worker{} = worker <- Workers.get(ref),
          %Session{} = ended <- last_session(ref) do
       project = worker.project_id && Repo.get(Project, worker.project_id)
 
-      case Thread.retry(%Thread{project: project, kind: :worker, slug: ref}, ended) do
-        %{allowed: [pair | _]} ->
+      %{allowed: pairs} =
+        Thread.retry(%Thread{project: project, kind: :worker, slug: ref}, ended)
+
+      case Enum.filter(pairs, &Ontic.Domains.shown?(only, {&1.harness, &1.profile})) do
+        [pair | _] ->
           with {:ok, answer} <-
                  Workers.retry(caller, ref,
                    harness: pair.harness,
@@ -261,7 +264,7 @@ defmodule OnticWeb.Peer.OperatorController do
                  ),
                do: {:ok, Map.put(answer, :pair, pair.label)}
 
-        %{allowed: []} ->
+        [] ->
           {:error, "No profile is signed in here for #{ref}."}
       end
     else
@@ -591,7 +594,11 @@ defmodule OnticWeb.Peer.OperatorController do
   def thread(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug) do
       {page, _state, _id} =
-        RemoteThread.page(thread, limit: limit(params["limit"]), before: params["before"])
+        RemoteThread.page(thread,
+          limit: limit(params["limit"]),
+          before: params["before"],
+          only: Scope.one(conn)
+        )
 
       {entries, _known} = RemoteThread.with_facts(page["entries"], key_focus(conn))
       json(conn, %{page | "entries" => entries})
@@ -607,7 +614,9 @@ defmodule OnticWeb.Peer.OperatorController do
       if before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(before))
 
       # The ring and the live events meet at the page's sequence number.
-      {page, state, id} = RemoteThread.page(thread, limit: limit(params["limit"]))
+      {page, state, id} =
+        RemoteThread.page(thread, limit: limit(params["limit"]), only: Scope.one(conn))
+
       {entries, facts} = RemoteThread.with_facts(page["entries"], key_focus(conn))
       page = Map.merge(page, %{"entries" => entries, "side" => side})
       if id && id != before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
@@ -729,6 +738,8 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {:thread, _topic, {:said, entry}} ->
         [json] = RemoteThread.entry_json(entry)
+        kept = json["kept"] && RemoteThread.told(json["kept"], s.thread, Scope.one(conn))
+        json = %{json | "kept" => kept}
 
         queued =
           if entry.queued,
@@ -869,7 +880,8 @@ defmodule OnticWeb.Peer.OperatorController do
   defp arrived(conn, %{place: nil} = s), do: {:ok, conn, s}
 
   defp arrived(conn, s) do
-    json = RemoteThread.thread_json(s.thread, RemoteThread.session(s.thread, s.id))
+    json =
+      RemoteThread.thread_json(s.thread, RemoteThread.session(s.thread, s.id), Scope.one(conn))
 
     with {:ok, conn} <- chunk(conn, sse("thread", json)),
          do: {:ok, conn, %{s | place: json["place"]}}
@@ -877,7 +889,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # A turn that ended early leaves the object its own page draws, with Retry.
   defp emit_ended(conn, s) do
-    case RemoteThread.ended_json(s.thread) do
+    case RemoteThread.ended_json(s.thread, Scope.one(conn)) do
       nil -> emit_moved(conn, s)
       ended -> emit(conn, %{s | ended: ended}, "ended", ended)
     end
@@ -899,7 +911,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # Its stream ends there, and a new one is refused.
   defp emit_thread(conn, s, thread, session) do
     if Scope.one(conn) in [nil, Scope.thread_domain(thread)] do
-      json = RemoteThread.thread_json(thread, session)
+      json = RemoteThread.thread_json(thread, session, Scope.one(conn))
       emit(conn, %{s | thread: thread, place: json["place"]}, "thread", json)
     else
       conn
@@ -907,7 +919,13 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp settle_ended(conn, %{ended: %{} = ended} = s, %Session{} = session),
-    do: emit(conn, %{s | ended: nil}, "ended", TurnEnd.settled_json(ended, session))
+    do:
+      emit(
+        conn,
+        %{s | ended: nil},
+        "ended",
+        TurnEnd.settled_json(ended, session, Scope.one(conn))
+      )
 
   defp settle_ended(conn, s, _session), do: follow(conn, s)
 
@@ -968,7 +986,7 @@ defmodule OnticWeb.Peer.OperatorController do
               json(conn, %{"session_id" => id, "outcome" => to_string(outcome)})
 
             {:error, words} ->
-              reply(conn, 422, %{error: words})
+              reply(conn, 422, %{error: RemoteThread.told(words, thread, Scope.one(conn))})
           end
 
         _missing ->

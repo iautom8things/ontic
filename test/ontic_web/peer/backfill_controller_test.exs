@@ -226,4 +226,21 @@ defmodule OnticWeb.Peer.BackfillControllerTest do
     assert fetch(ctx, %{tail | "offset" => "-4"}).status == 400
     assert ReadController.build_snapshot()["capabilities"]["backfill_tail"] == true
   end
+
+  @tag spec: "ontic.access.req.one_domain_link"
+  test "a session of a personal login in a work repository names it to no work-only link", ctx do
+    id = session!(ctx)
+    {:ok, _} = Domains.set_profile_domain(:owner, {:claude, ctx.profile}, :personal)
+    body = %{"repo_key" => "acme/harbor", "domain" => "work"}
+    list = fn -> peer_post("operator-key", "/peer/v1/operator/backfill/sessions", body) end
+
+    assert %{"sessions" => []} = json_response(list.(), 200)
+    assert fetch(ctx, %{"session_id" => id}).status == 404
+
+    path = Path.join(Ontic.Paths.config_dir(), "peers.json")
+    [entry] = path |> File.read!() |> Jason.decode!()
+    File.write!(path, Jason.encode!([%{entry | "allowed_domains" => ["work", "personal"]}]))
+    assert %{"sessions" => [%{"session_id" => ^id}]} = json_response(list.(), 200)
+    assert fetch(ctx, %{"session_id" => id}).status == 200
+  end
 end

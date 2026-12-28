@@ -175,6 +175,13 @@ defmodule Ontic.Domains do
   end
 
   @doc """
+  Whether a link that serves `only` this domain may hear of the login `profile`. A link with
+  both domains has no `only` and hears of every one. An unmapped login counts as work.
+  """
+  @spec shown?(domain() | nil, profile()) :: boolean()
+  def shown?(only, profile), do: only == nil or domain_of(profile) == only
+
+  @doc """
   Why an agent may not pick `profile` for `project` on its own, or nil when it
   may. The one login it may not pick is a work login for a personal project,
   while the machine has another of the same tool. `own` is the login the calling session runs
