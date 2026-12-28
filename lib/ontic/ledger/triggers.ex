@@ -1,7 +1,7 @@
 defmodule Ontic.Ledger.Triggers do
   @moduledoc """
-  The ledger's triggers on a SQLite build, and the one that keeps
-  `profile_grants` beside the profiles' marks. Postgres builds get theirs from
+  The ledger's triggers on a SQLite build, the one that keeps `profile_grants` beside the
+  profiles' marks, and those that keep the projects a thing was in (`former_projects`). Postgres builds get theirs from
   migrations, through `Ontic.Ledger.Migration`.
 
   `refresh!/1` runs after every migrate and makes each trigger again from the
@@ -80,7 +80,10 @@ defmodule Ontic.Ledger.Triggers do
     "workers" => []
   }
 
-  @append_only ["changes", "change_rows"]
+  @append_only ["changes", "change_rows", "former_projects"]
+
+  # What can move from one project to another (ontic.access.req.shared_project).
+  @moves ~w(agents threads workers)
 
   @change "(SELECT change_id FROM current_change)"
   @now "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')"
@@ -140,7 +143,7 @@ defmodule Ontic.Ledger.Triggers do
             operation <- ["UPDATE", "DELETE"],
             do: create!(repo, refuse(table, operation, "ontic_append_only"))
 
-        Enum.each(grants(), &create!(repo, &1))
+        Enum.each(grants() ++ former_projects(), &create!(repo, &1))
         Index.refresh!(repo)
       end)
 
@@ -264,6 +267,32 @@ defmodule Ontic.Ledger.Triggers do
   end
 
   defp old_value(name, _type), do: ~s(OLD."#{name}")
+
+  # The project a row leaves and the lead a project loses, kept in the statement that changes it.
+  defp former_projects do
+    lead = """
+    CREATE TRIGGER #{name("ontic_former_lead", "projects", "UPDATE")} AFTER UPDATE ON "projects"
+    WHEN OLD.lead_agent_id IS NOT NULL AND OLD.lead_agent_id IS NOT NEW.lead_agent_id
+    BEGIN
+      INSERT INTO former_projects (thing_id, project_id, led) VALUES (OLD.lead_agent_id, OLD.id, 1)
+      ON CONFLICT DO NOTHING;
+    END
+    """
+
+    moves =
+      for table <- @moves do
+        """
+        CREATE TRIGGER #{name("ontic_former_project", table, "UPDATE")} AFTER UPDATE ON "#{table}"
+        WHEN OLD.project_id IS NOT NULL AND OLD.project_id IS NOT NEW.project_id
+        BEGIN
+          INSERT INTO former_projects (thing_id, project_id) VALUES (OLD.id, OLD.project_id)
+          ON CONFLICT DO NOTHING;
+        END
+        """
+      end
+
+    [lead | moves]
+  end
 
   # What each profile's mark grants, kept beside it (profile_grants).
   defp grants do

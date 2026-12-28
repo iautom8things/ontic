@@ -8497,7 +8497,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :chips, :list,
     default: nil,
     doc:
-      "the quotes and files above the field (`Controls.composer_chips/1`); nil leaves out chips, the selection's Quote pill and file attachments"
+      "the quotes and files above the field (`Controls.composer_chips/1`); nil leaves out chips, the selection's Quote pill and file attachments, and without `image_upload` there are quotes alone"
 
   attr :file_upload, :any,
     default: nil,
@@ -8803,7 +8803,8 @@ defmodule OnticWeb.ThreadComponents do
         data-running={to_string(@running)}
         data-session={to_string(@live)}
         data-image-budget={@image_upload && Ontic.Attachments.max_bytes()}
-        data-files={@chips && "true"}
+        data-chips={@chips && "true"}
+        data-files={@chips && @image_upload && "true"}
         data-new={@new && "true"}
         class="mx-auto grid max-w-(--o-layout-column) grid-cols-1 gap-1.5"
       >
@@ -9674,7 +9675,7 @@ defmodule OnticWeb.ThreadComponents do
             this.save()
             this.grow()
             this.syncButtons()
-            if (Array.isArray(stashed.chips) && stashed.chips.length && this.el.dataset.files === "true") {
+            if (Array.isArray(stashed.chips) && stashed.chips.length && this.el.dataset.chips === "true") {
               this.pushEvent("chip-restore", {chips: stashed.chips})
             }
             const end = this.input.value.length
@@ -9753,7 +9754,7 @@ defmodule OnticWeb.ThreadComponents do
             } catch (_e) {}
           },
           restoreChips() {
-            if (this.el.dataset.files !== "true" || this.el.querySelector("[data-chip]")) return
+            if (this.el.dataset.chips !== "true" || this.el.querySelector("[data-chip]")) return
             let chips = null
             try { chips = JSON.parse(localStorage.getItem("ontic:chips:" + this.thread) || "null") } catch (_e) {}
             if (Array.isArray(chips) && chips.length) this.pushEvent("chip-restore", {chips})

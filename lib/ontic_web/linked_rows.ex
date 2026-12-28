@@ -20,6 +20,9 @@ defmodule OnticWeb.LinkedRows do
   @spec menu(Remote.item(), boolean()) :: map()
   def menu(%{ref: ref}, _open?) when is_binary(ref), do: %{}
 
+  # The owner opened its project to this machine for reading and writing, and no more.
+  def menu(%{shared?: true}, _open?), do: %{}
+
   def menu(%{down: true, instance: instance}, _open?),
     do: %{why: "#{instance} is out of reach. You can change this thread once it is back."}
 
@@ -103,6 +106,8 @@ defmodule OnticWeb.LinkedRows do
 
   @doc "Reads the reply of a linked thread that opened here."
   @spec opened(Remote.item() | nil) :: :ok
+  def opened(%{shared?: true}), do: :ok
+
   def opened(%{unread_reply?: true, acts?: true, down: false, finished_at: %DateTime{}} = agent) do
     {:ok, body} = body("read", %{}, agent)
     {:ok, _task} = Task.start(fn -> run(agent.instance, agent.slug, "read", body) end)

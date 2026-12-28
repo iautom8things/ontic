@@ -6,13 +6,13 @@ defmodule Ontic.Messages.OneDomain do
   Such a link carries messages of its domain alone, and nothing is sent under another domain
   than its own. A sender and a recipient belong to the domain of their project, and only
   without one to that of their login. The owner can open one project to these links
-  (`Ontic.Autonomy.linked_messages?/1`). That project's agents then write over them and hear
-  the answer, and nothing else opens. The switch is read on the machine that has the project.
+  (`Ontic.Projects.Shared`). That project's agents then write over them and hear the answer.
+  The switch is read on the machine that has the project.
   """
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Autonomy, Identity, Instances, Repo, Threads, Workers}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Project, Shared}
   alias Ontic.Sessions.Session
 
   @type domain :: :work | :personal
@@ -92,9 +92,26 @@ defmodule Ontic.Messages.OneDomain do
             :own
 
           others ->
-            if Enum.all?(others, &Autonomy.linked_messages?/1), do: :opened, else: {:closed, true}
+            cond do
+              not Enum.all?(others, &Autonomy.linked_messages?/1) -> {:closed, true}
+              open?(subject, only) -> :opened
+              # It is of an opened project and of a closed one, which no switch there changes.
+              true -> {:closed, false}
+            end
         end
     end
+  end
+
+  defp open?(subject, only) do
+    {kind, id} =
+      case subject do
+        %Session{id: id} -> {:session, id}
+        {at, worker} when at in [:waits, :stopped] -> {:worker, worker.ticket_ref}
+        {:start, agent, nil} -> {:agent, agent.id}
+        {:start, _agent, thread_id} -> {:thread, thread_id}
+      end
+
+    only |> Shared.with_link() |> Shared.open?(kind, id)
   end
 
   # A thread can have moved since its session started, and then belongs to both projects.
@@ -135,7 +152,7 @@ defmodule Ontic.Messages.OneDomain do
     "The link to #{machine} is for #{only} only, and this is not #{only}, so the message stays here." <>
       if(project?,
         do:
-          " #{Identity.display_name()} can open this project to it: on the project's page, in the card Autonomy, the switch \"#{Autonomy.link_label(only)}\".",
+          " #{Identity.display_name()} can open this project to it: the switch \"#{Autonomy.link_label(only)}\" on the project's page, in the card Autonomy. It also shows the project on that machine.",
         else: ""
       )
   end

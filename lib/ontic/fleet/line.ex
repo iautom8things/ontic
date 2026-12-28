@@ -193,10 +193,12 @@ defmodule Ontic.Fleet.Line do
   end
 
   # What `OnticWeb.Peer.AgentController` answers on the route of the same name.
-  defp read("threads", _peer, domain, params) do
+  defp read("threads", peer, domain, params) do
+    only = with [only] <- domains(peer), do: only, else: (_both_or_none -> nil)
+
     params
     |> Map.take(~w(q status project agent limit))
-    |> Status.list_threads(DateTime.utc_now(), work_only: domain == :work)
+    |> Status.list_threads(DateTime.utc_now(), work_only: domain == :work, link: only)
   end
 
   defp read("session", _peer, domain, %{"id" => id}) when is_binary(id),

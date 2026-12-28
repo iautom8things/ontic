@@ -11,7 +11,8 @@ defmodule OnticWeb.ThreadLive.Kept do
   can be cancelled, which returns the text.
 
   A message the thread refuses stays kept with the reason on its bubble, and
-  is tried again.
+  is tried again. When its machine closed the thread to this one it is never sent, and the
+  bubble stays with its text until they take it back.
   """
   use Oban.Worker,
     queue: :delivery,
@@ -31,6 +32,9 @@ defmodule OnticWeb.ThreadLive.Kept do
   @soon 1
   @offline 5
   @refused 30
+
+  # A closed one only holds its text. Oban deletes ended jobs, so it stays a scheduled one.
+  @closed 30 * 24 * 60 * 60
 
   @typedoc "A thread here by its slug, or one on another machine."
   @type place :: String.t() | {instance :: String.t(), slug :: String.t()}
@@ -70,7 +74,7 @@ defmodule OnticWeb.ThreadLive.Kept do
   @spec entries(place()) :: [map()]
   def entries(place) do
     # One its session has already shows in the thread from there.
-    for job <- jobs(place), not taken?(job.args["message_id"]), do: entry(job)
+    for job <- kept(place), not taken?(job.args["message_id"]), do: entry(job)
   end
 
   @doc "Takes the message back: its text, or `:gone` once it was sent."
@@ -109,6 +113,8 @@ defmodule OnticWeb.ThreadLive.Kept do
   def backoff(_job), do: @refused
 
   @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"closed" => _words}}), do: {:snooze, @closed}
+
   def perform(%Oban.Job{args: args} = job) do
     place = place(args)
 
@@ -128,6 +134,7 @@ defmodule OnticWeb.ThreadLive.Kept do
       else
         {:error, reason} when reason in [:offline, :timeout, :updating] -> away(place, job)
         {:error, {:refused, words}} -> refused(place, job, words)
+        {:error, {:closed, words}} -> closed(place, job, words)
         {:error, _reason} -> refused(place, job, "#{instance} did not take it.")
       end
     end
@@ -201,6 +208,12 @@ defmodule OnticWeb.ThreadLive.Kept do
     {:snooze, @refused}
   end
 
+  # That machine does not let this one write there, so no later try is taken either.
+  defp closed(place, job, words) do
+    note(place, job, "closed", words)
+    {:snooze, @closed}
+  end
+
   defp note(place, %{id: id, args: args} = job, key, value) do
     args = Map.put(args, key, value)
     Repo.update_all(from(j in Oban.Job, where: j.id == ^id), set: [args: args])
@@ -214,7 +227,10 @@ defmodule OnticWeb.ThreadLive.Kept do
 
   # Few messages wait at a time, so the args are compared here and not in SQL,
   # which would need its own JSON operators for each database.
-  defp jobs(place) do
+  defp jobs(place), do: Enum.reject(kept(place), &is_map_key(&1.args, "closed"))
+
+  # With those that are never sent.
+  defp kept(place) do
     worker = inspect(__MODULE__)
 
     from(j in Oban.Job,
@@ -226,7 +242,7 @@ defmodule OnticWeb.ThreadLive.Kept do
     |> Enum.filter(&(place == :any or place(&1.args) == place))
   end
 
-  defp job(message_id), do: Enum.find(jobs(:any), &(&1.args["message_id"] == message_id))
+  defp job(message_id), do: Enum.find(kept(:any), &(&1.args["message_id"] == message_id))
 
   defp entry(%Oban.Job{args: args, inserted_at: at}), do: entry(args, at || DateTime.utc_now())
 
@@ -243,6 +259,7 @@ defmodule OnticWeb.ThreadLive.Kept do
     }
   end
 
+  defp note(%{"closed" => words}), do: "Not sent. " <> words
   defp note(%{"refused" => words}), do: "Not sent yet. " <> words
 
   defp note(%{"instance" => name} = args) when is_binary(name) do

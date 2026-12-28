@@ -641,10 +641,12 @@ defmodule Ontic.Fleet.Remote do
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
   presence, why, dismiss?, own_presence, harness, mark, session_id, last_active_at, created_at, waiting,
-  down, open, pinned, acts?, project, project_slug, repo_key, no_repo?, lead?, domain,
+  down, open, pinned, acts?, shared?, project, project_slug, repo_key, no_repo?, lead?, domain,
   started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
   finished_at, active_descendants, completed_24h, completed_7d}`, where `acts?` says that its
-  machine takes the sidebar's actions (`row_act/4`), `peer_key` is
+  machine takes the sidebar's actions (`row_act/4`), `shared?` that its project is of a domain
+  the link does not serve and the owner opened it to this machine
+  (ontic.access.req.shared_project), `peer_key` is
   the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
   or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
   too old to say so sends no off thread, so there an agent that is not off is
@@ -693,6 +695,7 @@ defmodule Ontic.Fleet.Remote do
         open: open?(agent, slug, presence, worker),
         pinned: agent["pinned"] == true,
         acts?: row_acts?(peer),
+        shared?: agent["shared"] == true,
         project: present(agent["project_name"]),
         project_slug: present(agent["project_slug"]),
         repo_key: present(agent["repo"]),
@@ -840,6 +843,18 @@ defmodule Ontic.Fleet.Remote do
   defp leads({peer, _older}, rows),
     do: Enum.filter(rows, &(&1.instance == peer.name and &1.lead?))
 
+  @doc "The leads of the projects that `peers` share with this machine, as `agents/1` gives them."
+  @spec shared_leads([map()]) :: [item()]
+  def shared_leads(peers \\ Store.list()) do
+    rows = agents(peers)
+
+    for {peer, %{"leads" => projects}} <- with_snapshot(peers),
+        is_list(projects),
+        shared = Enum.filter(projects, &match?(%{"shared" => true}, &1)),
+        lead <- leads({peer, %{"leads" => shared}}, rows),
+        do: %{lead | shared?: true}
+  end
+
   # A lead with no row among the agents, with every field `agents/1` gives.
   defp settled(peer, slug, name) do
     agent = %{"slug" => slug, "name" => name, "presence" => "off", "open" => false}
@@ -942,6 +957,7 @@ defmodule Ontic.Fleet.Remote do
         mark: mark(worker["mark"]) || marks[ref] || :template,
         at: time(worker["at"]),
         down: down?(peer),
+        shared?: worker["shared"] == true,
         domain: domain(peer, worker)
       }
     end
@@ -1444,7 +1460,7 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   The projects a peer's snapshot names — from its workers, explicit `projects`
-  list, agents, and waiting items — one each, for the rail and /projects:
+  list, agents, waiting items and the projects it shares — one each, for the rail and /projects:
   `%{key, instance, slug, path, down, domain}`.
   """
   @spec projects([map()]) :: [item()]
@@ -1485,7 +1501,12 @@ defmodule Ontic.Fleet.Remote do
         project_item(peer.name, slug, down, domain(peer, item))
       end
 
-    explicit ++ from_agents ++ from_waiting
+    # What a machine shares over a link for one domain is in its list of leads.
+    shared =
+      for %{"shared" => true, "slug" => "" <> _ = slug} = entry <- List.wrap(snapshot["leads"]),
+          do: project_item(peer.name, slug, down, domain(peer, entry))
+
+    explicit ++ from_agents ++ from_waiting ++ shared
   end
 
   defp project_entry(peer, %{"slug" => slug} = entry) when is_binary(slug),
@@ -2217,9 +2238,19 @@ defmodule Ontic.Fleet.Remote do
     with {:ok, req} <- Peer.rpc(instance) do
       req
       |> Req.post(url: path, json: body, receive_timeout: timeout)
-      |> answer()
+      |> taken(action)
     end
   end
+
+  # The machine takes no message for that thread from here, also not later.
+  defp taken({:ok, %Req.Response{status: 403, body: body}} = answer, :send) do
+    case decode(body)["error"] do
+      "" <> _ = words -> {:error, {:closed, words}}
+      _none -> answer(answer)
+    end
+  end
+
+  defp taken(answer, _action), do: answer(answer)
 
   # Archive waits for the session to end there, a name comes from a model, and Retry reads
   # what each login has left and starts a session.

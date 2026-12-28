@@ -7,7 +7,9 @@
 # then takes one JSON command per line: {"hold": TITLE, "command": TEXT},
 # {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
 # {"withdraw": TITLE, "hold": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
-# {"say": TITLE, "text": TEXT}, and answers each with a JSON line.
+# {"say": TITLE, "text": TEXT}, and answers each with a JSON line. {"link": DOMAINS} makes the link
+# serve these alone, and with "host" this machine too. {"private": true} adds the personal projects
+# Larkspur and Quillfeather, and {"share": true} opens the first one to the link.
 [dir, name, port, agent_port, other, other_port] = System.argv()
 [port, agent_port, other_port] = Enum.map([port, agent_port, other_port], &String.to_integer/1)
 root = Path.join(dir, name)
@@ -368,6 +370,45 @@ defmodule Ontic.Night.Seed do
 
   def run(%{"say" => title, "text" => text}) do
     :ok = Runtime.send_message(asker(title).session_id, Ecto.UUID.generate(), text)
+    %{}
+  end
+
+  def run(%{"link" => domains} = link) do
+    path = Ontic.Instances.peers_path()
+
+    peers =
+      for peer <- Jason.decode!(File.read!(path)), do: %{peer | "allowed_domains" => domains}
+
+    File.write!(path, Jason.encode!(peers))
+
+    if link["host"] do
+      config = Application.get_env(:ontic, Ontic.Instances.Config)
+      host = [domains: Enum.map(domains, &String.to_existing_atom/1)]
+      Application.put_env(:ontic, Ontic.Instances.Config, Keyword.merge(config, host))
+    end
+
+    Ontic.Fleet.Manager.check_now()
+    %{}
+  end
+
+  def run(%{"private" => true}) do
+    [lead, _closed] =
+      for name <- ["Larkspur", "Quillfeather"] do
+        {:ok, project} = Projects.create(:owner, %{name: name, domain: :personal})
+        {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+        project = Projects.get(project.id, as: :owner)
+        lead = live!(project, name <> " lead", "Plan the beds for spring.", by: :owner)
+        live!(project, name <> " order", "List the seeds to order.", by: :owner)
+        :ok = Projects.Lead.lead_with(Repo.reload!(lead))
+        lead
+      end
+
+    %{lead: lead.id}
+  end
+
+  def run(%{"share" => on?}) do
+    project = Projects.get_by_slug("larkspur", as: :owner)
+    {:ok, _} = Projects.update_autonomy(:owner, project, %{"linked_messages" => on?})
     %{}
   end
 

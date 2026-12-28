@@ -127,6 +127,78 @@ defmodule Ontic.Repo.SqliteUpgradeTest do
            ] = before |> SqliteSchema.diff(SqliteSchema.read(Sqlite)) |> Enum.sort()
   end
 
+  @tag spec: "ontic.access.req.shared_project"
+  test "a file of the release before keeps the project a thing leaves from the upgrade on" do
+    dir = Ontic.TestTmp.dir!("sqlite")
+    before = Path.join(dir, "before")
+    File.mkdir_p!(before)
+    File.cp!("priv/sqlite/baseline.sql", Path.join(dir, "baseline.sql"))
+
+    for path <- Path.wildcard(@ours <> "/*.exs"), Path.basename(path) < "20261228104506" do
+      File.cp!(path, Path.join(before, Path.basename(path)))
+    end
+
+    path = Path.join(dir, "test.db")
+    SqliteRepo.open!(Sqlite, path)
+
+    :global.trans({SqliteRepo, self()}, fn ->
+      Ecto.Migrator.run(Sqlite, [before], :up, all: true, log: false)
+    end)
+
+    [thread, agent, one, two, three] = for _ <- 1..5, do: Ecto.UUID.generate()
+    insert_agent!(agent)
+
+    home = Ecto.UUID.generate()
+    stamps = %{inserted_at: @now, updated_at: @now}
+    Sqlite.insert_all("instances", [Map.merge(stamps, %{id: home, name: "home"})])
+
+    projects =
+      for id <- [one, two, three],
+          do:
+            Map.merge(stamps, %{
+              id: id,
+              slug: id,
+              name: id,
+              domain: "work",
+              home_instance_id: home
+            })
+
+    ledgered!(fn -> Sqlite.insert_all("projects", projects) end)
+    row = Map.merge(stamps, %{id: thread, project_id: one, agent_id: agent})
+    picks = %{harness: "claude", profile: "work", permission: "ask"}
+    Sqlite.insert_all("threads", [Map.merge(row, picks)])
+    move = &Sqlite.update_all("threads", set: [project_id: &1])
+    move.(two)
+    stop_supervised!(Sqlite)
+
+    # The release's own upgrade, twice, since each makes the triggers again.
+    for _ <- 1..2, do: SqliteRepo.migrate!(Sqlite, path)
+    SqliteRepo.open!(Sqlite, path)
+    kept = fn -> Sqlite.query!("SELECT thing_id, project_id FROM former_projects").rows end
+    # What moved before the upgrade left nothing.
+    assert kept.() == []
+    move.(three)
+    assert kept.() == [[thread, two]]
+    ledgered!(fn -> Sqlite.update_all("agents", set: [project_id: one]) end)
+    ledgered!(fn -> Sqlite.update_all("agents", set: [project_id: two]) end)
+    assert [agent, one] in kept.()
+    lead = &ledgered!(fn -> Sqlite.update_all("projects", set: [lead_agent_id: &1]) end)
+    lead.(agent)
+    lead.(nil)
+    led = "SELECT project_id FROM former_projects WHERE led ORDER BY 1"
+    assert Sqlite.query!(led).rows == Enum.sort([[one], [two], [three]])
+
+    for sql <- ["DELETE FROM former_projects", "UPDATE former_projects SET project_id = 'x'"] do
+      assert_raise Exqlite.Error, ~r/append-only/, fn -> Sqlite.query!(sql, [], write: true) end
+    end
+
+    # The thread itself can go. What cannot be noted is not moved.
+    Sqlite.query!("DROP TABLE former_projects", [], write: true)
+    assert_raise Exqlite.Error, ~r/former_projects/, fn -> move.(one) end
+    assert [[^three]] = Sqlite.query!("SELECT project_id FROM threads").rows
+    assert {1, _} = Sqlite.delete_all("threads")
+  end
+
   @tag spec: "ontic.platform.sqlite_upgrade"
   test "a migrate with nothing to run changes nothing, and brings back a lost trigger", %{
     path: path
@@ -329,7 +401,7 @@ defmodule Ontic.Repo.SqliteUpgradeTest do
 
     # A new kind of trigger needs a SQLite form too.
     assert rows |> Enum.map(&Enum.at(&1, 1)) |> Enum.uniq() |> Enum.sort() ==
-             ~w(ontic_change_rows ontic_notify_change
+             ~w(ontic_change_rows ontic_former_lead ontic_former_project ontic_notify_change
                 ontic_refuse_write ontic_require_change ontic_sync_profile_grants)
   end
 

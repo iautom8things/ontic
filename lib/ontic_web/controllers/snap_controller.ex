@@ -176,7 +176,7 @@ defmodule OnticWeb.SnapController do
           Kept.keep(place, mid, text, refs)
           {:ok, "#{instance} once it is back"}
 
-        {:error, {:refused, words}} ->
+        {:error, {why, words}} when why in [:refused, :closed] ->
           {:error, words}
 
         {:error, _reason} ->

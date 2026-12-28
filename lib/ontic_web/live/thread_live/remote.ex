@@ -88,6 +88,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.{Reach, Store}
+  alias Ontic.Projects.Shared
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
 
@@ -179,7 +180,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     {window, upto} = decode_cursor(opts[:before])
     id = Runtime.lookup(thread.key)
     only = opts[:only]
-    read = read(thread, id, window, only)
+    read = read(thread, id, window, only, opts[:opened] == true)
 
     entries = Enum.flat_map(read.entries, &entry_json/1)
     upto = min(upto || length(entries), length(entries))
@@ -229,7 +230,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   # What the thread holds: the stored window at `window` (nil for the
   # newest) and, for the newest, the live session's ring and queued
   # messages, as ThreadLive's own history read builds them.
-  defp read(thread, id, window, only \\ nil) do
+  defp read(thread, id, window, only \\ nil, opened? \\ false) do
     session = session(thread, id)
 
     info =
@@ -261,10 +262,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     top? = page.cursor == nil
 
-    # The thread may have been in a project of the other domain before.
+    # The thread may have been in a project of the other domain before. The folder of a move
+    # with no project can name one too, so an opened thread shows none.
     moves =
       for %{came: _, domain: domain} = move <- Ontic.Threads.dividers(session, chain, top?),
-          only == nil or domain in [nil, only],
+          not opened? and (only == nil or domain in [nil, only]),
           do: move
 
     entries = Entries.place_switches(entries, moves, top?)
@@ -363,6 +365,96 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp watch_json({kind, ref}), do: "#{kind}:#{ref}"
   defp watch_json(nil), do: nil
+
+  # What the page of an opened thread has no button for, so that no tap there is refused.
+  @shut %{
+    "shared" => true,
+    "takes" => [],
+    "switch" => nil,
+    "switching" => nil,
+    "permission" => nil,
+    "watch" => nil,
+    "may_lead" => false,
+    "fits" => false,
+    "place" => nil,
+    "cwd" => nil,
+    "chat" => nil
+  }
+
+  # What goes over by name. A field or an event that is added later stays here until it is listed.
+  @opened_page ~w(cursor session_id status)
+  @opened_thread ~w(slug kind name helper_label ref mark harness model profile domain next_step
+                    new project)
+  @opened_ended ~w(id at session_id reason title detail next)
+  @opened_entry %{
+    "you" => ~w(id type at text queued read_at kept message_id attachments),
+    "agent" => ~w(id type at text head done reply facts),
+    "sent" => ~w(id type at text sender),
+    "system" => ~w(id type at text),
+    "run" => ~w(id type at head label)
+  }
+
+  @doc """
+  What event `name` of a thread's stream says to a link with one domain that the owner opened
+  the thread's project to (ontic.access.req.shared_project): what people and agents wrote, and
+  whether a turn runs. The calls, the work of subagents, the side chat, the files and the login
+  stay on this machine, and so does an event that is not named here (nil).
+  """
+  @spec opened_json(String.t(), map() | nil) :: map() | nil
+  def opened_json("page", page) do
+    page
+    |> Map.take(@opened_page)
+    |> Map.merge(opened_entries(page))
+    |> Map.merge(%{
+      "thread" => opened_json("thread", page["thread"]),
+      "ended" => opened_json("ended", page["ended"])
+    })
+  end
+
+  def opened_json("entries", data), do: opened_entries(data)
+
+  def opened_json("status", data),
+    do: data |> Map.take(~w(status session_id)) |> Map.put("live", opened_live(data["live"]))
+
+  def opened_json("thread", json) do
+    record = json["record"] && Map.take(json["record"], ~w(id title settled_at archived_at))
+    json |> Map.take(@opened_thread) |> Map.merge(@shut) |> Map.put("record", record)
+  end
+
+  def opened_json("ended", %{} = ended),
+    do: ended |> Map.take(@opened_ended) |> Map.put("retryable", false)
+
+  def opened_json("unsaid", data), do: Map.take(data, ["message_id"])
+  def opened_json(_other, _data), do: nil
+
+  defp opened_entries(data) do
+    entries =
+      for %{"type" => type} = entry <- data["entries"], fields = @opened_entry[type] do
+        entry |> Map.take(fields) |> opened_entry()
+      end
+
+    %{"entries" => entries, "live" => opened_live(data["live"])}
+  end
+
+  # A file of the message is named, since nothing there can open it.
+  defp opened_entry(%{"attachments" => [_ | _] = files} = entry) do
+    names = Enum.map_join(files, ", ", & &1.name)
+    text = String.trim("#{entry["text"]}\n\nFiles on #{Ontic.Instances.name()}: #{names}")
+    %{entry | "attachments" => [], "text" => text}
+  end
+
+  defp opened_entry(entry), do: entry
+
+  # The words of a call can name a file of another project.
+  defp opened_live(nil), do: nil
+
+  defp opened_live(live),
+    do: %{
+      "work" => [],
+      "works" => live["works"],
+      "waiting" => live["waiting"],
+      "text" => if(live["waiting"], do: live["text"], else: Presence.word(:working))
+    }
 
   @doc "Whether a link that serves `only` one domain may hear which login `thread` runs on."
   @spec own_login?(Thread.t(), atom()) :: boolean()
@@ -538,12 +630,20 @@ defmodule OnticWeb.ThreadLive.Remote do
         _unknown -> nil
       end
 
-    if domain == focus,
-      do: sender,
-      else: Map.merge(sender, %{"name" => "Another agent", "session_id" => nil})
+    cond do
+      domain == focus -> sender
+      opened_sender?(sender, focus) -> %{sender | "session_id" => nil}
+      true -> Map.merge(sender, %{"name" => "Another agent", "session_id" => nil})
+    end
   end
 
   def sender_for(sender, _focus), do: sender
+
+  # An agent of a project the owner opened to the link keeps its name there.
+  defp opened_sender?(%{"instance" => "" <> _}, _focus), do: false
+
+  defp opened_sender?(sender, focus),
+    do: focus |> Shared.with_link() |> Shared.open?(:session, sender["session_id"])
 
   defp fact_json(nil), do: nil
 
@@ -656,6 +756,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       attempt: 0,
       retry: nil,
       offline: Fleet.down?(Store.get(instance) || %{}),
+      # Whether its machine does not show this thread here, or not any more.
+      closed: false,
       # Why, in words, once something failed. Kept here so the page follows a new reason.
       offline_why: Reach.why(Store.get(instance)),
       live: nil,
@@ -827,12 +929,27 @@ defmodule OnticWeb.ThreadLive.Remote do
         mark: agent.mark || :unknown,
         runs: %{harness: agent.harness},
         permission: nil,
-        domain: agent.domain
+        domain: agent.domain,
+        shared?: agent.shared?
       }
       |> page_fields(slug, nil)
 
   # What the shared header, More and sheets read of a thread of this machine.
-  defp page_fields(thread, slug, record, chat \\ :unread) do
+  defp page_fields(thread, slug, record, chat \\ :unread)
+
+  # Its machine keeps the name, the shelf and the lead of a thread that it only shares.
+  defp page_fields(%{shared?: true} = thread, slug, _record, _chat) do
+    Map.merge(thread, %{
+      slug: slug,
+      agent: nil,
+      version: nil,
+      record: nil,
+      tuck: nil,
+      may_lead: false
+    })
+  end
+
+  defp page_fields(thread, slug, record, chat) do
     Map.merge(thread, %{
       slug: slug,
       agent: nil,
@@ -939,6 +1056,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp refresh_worker(%{assigns: %{remote: remote}} = socket) do
     worker =
       with %{kind: :worker, ref: ref} when is_binary(ref) <- remote.thread,
+           false <- remote.thread[:shared?] == true,
            %{} = worker <- Fleet.worker(remote.instance, ref),
            true <- Fleet.in_focus?(worker.domain, socket.assigns.domain_focus) do
         worker
@@ -995,6 +1113,24 @@ defmodule OnticWeb.ThreadLive.Remote do
     {events, rest} = Fleet.parse_events(socket.assigns.remote.buffer <> data)
     socket = put(socket, buffer: rest)
     {:noreply, Enum.reduce(events, socket, &on_event/2)}
+  end
+
+  # Its machine does not show it here, so nothing of it stays and nothing asks again until
+  # that machine lists it.
+  def handle_info(
+        {:remote_thread, ref, {:closed, {:status, 403}}},
+        %{assigns: %{remote: %{ref: ref} = remote}} = socket
+      ) do
+    Store.drop_page(remote.instance, remote.slug)
+
+    {:noreply,
+     socket
+     |> put(ref: nil, pid: nil, closed: true, loaded: true, cursor: nil, search: nil, side: nil)
+     |> put(status: nil, presence: :off, live: nil, work: [], ended: nil, info: false)
+     |> assign(msg_ctx: nil, forward_msg: nil)
+     |> stream(:entries, [], reset: true)
+     # What the owner wrote here and that machine did not take is still theirs.
+     |> put_kept()}
   end
 
   # The stream ended: back on a fresh page after the backoff.
@@ -1072,7 +1208,10 @@ defmodule OnticWeb.ThreadLive.Remote do
         offline ->
           put(socket, offline: true, offline_why: Reach.why(peer))
 
-        remote.offline and remote.pid == nil ->
+        remote.closed and listed?(remote) ->
+          socket |> put(closed: false, loaded: false, attempt: 0) |> connect()
+
+        remote.offline and remote.pid == nil and not remote.closed ->
           socket |> cancel_retry() |> put(attempt: 0) |> connect()
 
         true ->
@@ -1083,6 +1222,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp listed?(%{instance: instance, slug: slug}) do
+    peers = List.wrap(Store.get(instance))
+    Enum.any?(Fleet.agents(peers) ++ Fleet.shared_leads(peers), &(&1.slug == slug))
+  end
 
   defp cancel_retry(%{assigns: %{remote: %{retry: nil}}} = socket), do: socket
 
@@ -1168,7 +1312,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event(_event, socket), do: socket
 
-  # Ontic's own commands. That machine's agent has more, which it takes as typed.
+  # Ontic's own commands. That machine's agent has more, which it takes as typed. A shared
+  # thread takes none of Ontic's.
+  defp put_slash(%{assigns: %{remote: %{thread: %{shared?: true}}}} = socket),
+    do: ThreadLive.push_slash(socket, [])
+
   defp put_slash(%{assigns: %{remote: %{thread: thread}}} = socket),
     do: ThreadLive.push_slash(socket, ThreadLive.slash_options([], thread.project))
 
@@ -1356,6 +1504,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       project: project(json["project"]),
       fits: json["fits"] != false,
       place: json["place"],
+      shared?: json["shared"] == true,
       domain: atom(json["domain"], [:work, :personal]) || was[:domain]
     }
     |> page_fields(json["slug"] || was.slug, json["record"], Map.get(json, "chat", :unread))
@@ -1537,6 +1686,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     body = &%{"text" => &1, "message_id" => mid}
 
     cond do
+      remote.thread[:shared?] ->
+        if ThreadLive.decision(typed) || ThreadLive.sentence(typed) ||
+             Ontic.Commands.side_chat(typed),
+           do: put(socket, error: "That command works on #{remote.instance}, not from here."),
+           else: :none
+
       choice = ThreadLive.decision(typed) ->
         save(socket, "decide", body.(choice), mid, files? && "a decision")
 
@@ -2635,7 +2790,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp refused_text(:updating, instance),
     do: "#{instance} is updating to a newer release. Try again in a minute."
 
-  defp refused_text({:refused, text}, _instance) when is_binary(text), do: text
+  defp refused_text({why, text}, _instance) when why in [:refused, :closed] and is_binary(text),
+    do: text
+
   defp refused_text(_reason, instance), do: "#{instance} did not take that. Try again."
 
   defp offline_line(instance),
@@ -2877,6 +3034,13 @@ defmodule OnticWeb.ThreadLive.Remote do
               >
                 <.spinner size="sm" /> Loading messages from {@remote.instance}
               </p>
+              <.empty_state
+                :if={@remote.closed}
+                id="remote-closed"
+                icon="hero-lock-closed"
+              >
+                {@remote.instance} does not share this thread with this machine.
+              </.empty_state>
               <div :if={@remote.cursor} class="flex justify-center pb-3">
                 <.button
                   id="show-earlier"
@@ -2974,7 +3138,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             <%!-- The composer comes with the page, which names the agent
                  its placeholder reads. --%>
             <.composer
-              :if={@remote.loaded or @remote.offline}
+              :if={(@remote.loaded or @remote.offline) and !@remote.closed}
               slug={"peer:" <> @remote.key}
               running={@running}
               placeholder={"Message #{@remote.thread.name}"}
@@ -2983,13 +3147,13 @@ defmodule OnticWeb.ThreadLive.Remote do
               images={if @files?, do: Map.get(@image_drafts, "peer:" <> @remote.key, []), else: []}
               image_upload={@files? && @uploads.images}
               image_error={@image_error}
-              chips={if @files?, do: Map.get(assigns[:chips] || %{}, "peer:" <> @remote.key, [])}
+              chips={Map.get(assigns[:chips] || %{}, "peer:" <> @remote.key, [])}
               file_upload={@files? && @uploads[:files]}
               harness={@remote.thread.runs[:harness]}
               quote_author={@remote.thread.name}
               quote_mark={@remote.thread.mark}
               quota={@remote.quota && @remote.quota.warning}
-              slash
+              slash={!@remote.thread[:shared?]}
             >
               <:question>
                 <QuickAct.question_line
@@ -3153,7 +3317,10 @@ defmodule OnticWeb.ThreadLive.Remote do
             {Presence.word(@presence)}
           </span>
           <.link
-            :if={@remote.thread.record && @remote.thread[:project] && @remote.thread.project.slug}
+            :if={
+              (@remote.thread.record || @remote.thread[:shared?]) && @remote.thread[:project] &&
+                @remote.thread.project.slug
+            }
             id="thread-project"
             navigate={
               if @remote.thread.project.here?,
@@ -3303,7 +3470,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             do: "#{Presence.word(@presence)}.",
             else: "No live session. Your next message starts one."}
           <.link
-            :if={@remote.session_id}
+            :if={@remote.session_id && !@remote.thread[:shared?]}
             navigate={Fleet.session_path(@remote.instance, @remote.session_id)}
             id="session-info-record"
             class="font-semibold underline underline-offset-2"
@@ -3349,7 +3516,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       <div
         :if={
           @remote.thread[:may_lead] or @remote.thread.record != nil or
-            @remote.thread[:switch] != nil or live?(@remote)
+            @remote.thread[:switch] != nil or ends?(@remote)
         }
         class="grid gap-2 desk:flex desk:flex-wrap desk:justify-end"
       >
@@ -3370,7 +3537,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           <.icon name="hero-arrow-path-micro" class="size-4" /> Refresh models
         </.button>
         <.button
-          :if={live?(@remote)}
+          :if={ends?(@remote)}
           id="session-rotate"
           type="button"
           size="sm"
@@ -3412,7 +3579,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         </.button>
       </div>
       <div
-        :if={live?(@remote)}
+        :if={ends?(@remote)}
         id="session-info-danger"
         class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3"
       >
@@ -3435,6 +3602,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp live?(%{status: status}), do: status in [:starting, :idle, :running, :waiting]
+
+  defp ends?(remote), do: live?(remote) and not (remote.thread[:shared?] == true)
 
   defp presence_ink(:working), do: "text-live-ink"
   defp presence_ink(:waiting), do: "text-turn-ink"

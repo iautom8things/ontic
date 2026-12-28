@@ -1199,6 +1199,8 @@ defmodule OnticWeb.WorkerComponents do
         remote_live: @remote_live,
         remote_actionable: @remote_live ++ [:failed, :ended_early],
         row?: not assigns.in_thread,
+        # The owner shows this machine what such a worker does, and no more.
+        acts?: w[:shared?] != true,
         session_path:
           w.session_id && !assigns.in_thread &&
             Ontic.Fleet.Remote.session_path(w.instance, w.session_id)
@@ -1346,7 +1348,7 @@ defmodule OnticWeb.WorkerComponents do
             Open session
           </.button>
           <.button
-            :if={@state in [:queued, :failed]}
+            :if={@acts? and @state in [:queued, :failed]}
             id={@id <> "-start-now"}
             size="sm"
             phx-click="remote_start_now"
@@ -1360,7 +1362,7 @@ defmodule OnticWeb.WorkerComponents do
             {if @state == :queued, do: "Start now anyway", else: "Try again"}
           </.button>
           <.button
-            :if={@state == :ended_early}
+            :if={@acts? and @state == :ended_early}
             id={@id <> "-retry"}
             size="sm"
             phx-click="remote_retry"
@@ -1373,13 +1375,15 @@ defmodule OnticWeb.WorkerComponents do
             <.icon name="hero-arrow-path-mini" class="size-4" /> Retry
           </.button>
           <.diagnose
-            :if={@state in [:failed, :ended_early]}
+            :if={@acts? and @state in [:failed, :ended_early]}
             id={@id <> "-diagnose"}
             failure={remote_failure(@worker, @state)}
             class={!@row? && "max-desk:flex-1"}
           />
           <.button
-            :if={@state == :ended_early or (@worker[:failure] && @worker.failure.dismiss?)}
+            :if={
+              @acts? and (@state == :ended_early or (@worker[:failure] && @worker.failure.dismiss?))
+            }
             id={@id <> "-dismiss"}
             size="sm"
             phx-click="remote_dismiss"
@@ -1392,7 +1396,7 @@ defmodule OnticWeb.WorkerComponents do
             <.icon name="hero-x-mark-mini" class="size-4" /> Dismiss
           </.button>
           <.button
-            :if={@state in @remote_live}
+            :if={@acts? and @state in @remote_live}
             id={@id <> "-stop"}
             size="sm"
             phx-click="remote_stop"

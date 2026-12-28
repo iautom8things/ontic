@@ -315,8 +315,10 @@ defmodule Ontic.Workers.RemoteCallersTest do
 
     assert act.("stop", 422) == unseen
 
-    assert %{"workers" => []} =
+    assert %{"workers" => [%{"ticket" => ^ref, "project" => "garden"} = seen]} =
              call("work-key", :get, "/peer/v1/agent/workers/status") |> json_response(200)
+
+    assert Map.keys(seen) == ~w(project state ticket title)
   end
 
   @tag spec: "ontic.workers.remote_callers"

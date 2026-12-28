@@ -598,11 +598,12 @@ defmodule OnticWeb.Peer.OperatorController do
         RemoteThread.page(thread,
           limit: limit(params["limit"]),
           before: params["before"],
-          only: Scope.one(conn)
+          only: Scope.one(conn),
+          opened: opened?(conn)
         )
 
       {entries, _known} = RemoteThread.with_facts(page["entries"], key_focus(conn))
-      json(conn, %{page | "entries" => entries})
+      json(conn, told(conn, "page", %{page | "entries" => entries}))
     end
   end
 
@@ -610,13 +611,17 @@ defmodule OnticWeb.Peer.OperatorController do
     with %Thread{} = thread <- load_thread(conn, slug) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
-      side = side_chat(thread)
+      side = if not opened?(conn), do: side_chat(thread)
       before = Runtime.lookup(thread.key)
       if before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(before))
 
       # The ring and the live events meet at the page's sequence number.
       {page, state, id} =
-        RemoteThread.page(thread, limit: limit(params["limit"]), only: Scope.one(conn))
+        RemoteThread.page(thread,
+          limit: limit(params["limit"]),
+          only: Scope.one(conn),
+          opened: opened?(conn)
+        )
 
       {entries, facts} = RemoteThread.with_facts(page["entries"], key_focus(conn))
       page = Map.merge(page, %{"entries" => entries, "side" => side})
@@ -630,7 +635,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
       visited(thread)
 
-      case chunk(conn, sse("page", page)) do
+      case event(conn, "page", page) do
         {:ok, conn} ->
           beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
           Process.send_after(self(), :thread_usage, @usage_ms)
@@ -665,9 +670,11 @@ defmodule OnticWeb.Peer.OperatorController do
   defp read_usage(conn, thread) do
     domains = conn.assigns[:peer_domains] || []
 
-    Task.Supervisor.async_nolink(Ontic.Usage.Tasks, fn ->
-      RemoteUsage.json(thread, domains)
-    end).ref
+    if not opened?(conn) do
+      Task.Supervisor.async_nolink(Ontic.Usage.Tasks, fn ->
+        RemoteUsage.json(thread, domains)
+      end).ref
+    end
   end
 
   # One live thread's events, until the reading machine hangs up.
@@ -711,7 +718,7 @@ defmodule OnticWeb.Peer.OperatorController do
         if status in [:idle, :ended], do: visited(s.thread)
 
         with {:ok, conn, s} <- maybe_entries(conn, s, changed),
-             {:ok, conn} <- chunk(conn, sse("status", status_json(s, nil))) do
+             {:ok, conn} <- event(conn, "status", status_json(s, nil)) do
           if status == :ended, do: emit_ended(conn, s), else: follow(conn, s)
         end
 
@@ -779,19 +786,29 @@ defmodule OnticWeb.Peer.OperatorController do
 
       # Someone asked beside this thread, so this stream watches the answer too.
       {:thread, _topic, :side_chat} ->
-        if side = side_chat(s.thread),
+        if side = not opened?(conn) && side_chat(s.thread),
           do: emit(conn, s, "side", side),
           else: follow(conn, s)
 
       {:side_chat, _id, view} ->
-        emit(conn, s, "side", SideChatLive.json(newest_view(view)))
+        if opened?(conn),
+          do: follow(conn, s),
+          else: emit(conn, s, "side", SideChatLive.json(newest_view(view)))
+
+      # The owner opened or closed a project to such links, or gave one another lead.
+      {:thread_changed, :lead} ->
+        if opened?(conn) and not still?(conn, Thread.load(s.thread.slug)),
+          do: conn,
+          else: follow(conn, s)
 
       :thread_heartbeat ->
         beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
 
-        case chunk(conn, ": heartbeat\n\n") do
-          {:ok, conn} -> follow(conn, %{s | beat: beat})
-          {:error, _closed} -> conn
+        with true <- not opened?(conn) or still?(conn, Thread.load(s.thread.slug)),
+             {:ok, conn} <- chunk(conn, ": heartbeat\n\n") do
+          follow(conn, %{s | beat: beat})
+        else
+          _over -> conn
         end
 
       _other ->
@@ -861,6 +878,12 @@ defmodule OnticWeb.Peer.OperatorController do
   # What the session did before the stream joined it comes from its ring, and
   # a message it took already no longer reads queued.
   defp follow_session(conn, s, new) do
+    if opened?(conn) and not still?(conn, Thread.load(s.thread.slug)),
+      do: conn,
+      else: join_session(conn, s, new)
+  end
+
+  defp join_session(conn, s, new) do
     Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(new))
     {state, changed, status} = RemoteThread.join(new)
     waiting = MapSet.new(Inbox.waiting(new), & &1.message_id)
@@ -872,7 +895,7 @@ defmodule OnticWeb.Peer.OperatorController do
     sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
 
     with {:ok, conn, s} <- maybe_entries(conn, s, sent ++ changed),
-         {:ok, conn} <- chunk(conn, sse("status", status_json(s, nil))),
+         {:ok, conn} <- event(conn, "status", status_json(s, nil)),
          {:ok, conn, s} <- arrived(conn, s),
          do: settle_ended(conn, s, Thread.session(new))
   end
@@ -884,7 +907,7 @@ defmodule OnticWeb.Peer.OperatorController do
     json =
       RemoteThread.thread_json(s.thread, RemoteThread.session(s.thread, s.id), Scope.one(conn))
 
-    with {:ok, conn} <- chunk(conn, sse("thread", json)),
+    with {:ok, conn} <- event(conn, "thread", json),
          do: {:ok, conn, %{s | place: json["place"]}}
   end
 
@@ -911,7 +934,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # The owner may move the thread to a project of another domain while a machine follows it.
   # Its stream ends there, and a new one is refused.
   defp emit_thread(conn, s, thread, session) do
-    if Scope.one(conn) in [nil, Scope.thread_domain(thread)] do
+    if still?(conn, thread) do
       json = RemoteThread.thread_json(thread, session, Scope.one(conn))
       emit(conn, %{s | thread: thread, place: json["place"]}, "thread", json)
     else
@@ -931,7 +954,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp settle_ended(conn, s, _session), do: follow(conn, s)
 
   defp emit(conn, s, event, data) do
-    case chunk(conn, sse(event, data)) do
+    case event(conn, event, data) do
       {:ok, conn} -> follow(conn, s)
       {:error, _closed} -> conn
     end
@@ -948,10 +971,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp maybe_entries(conn, s, changed) do
     {changed, facts} = RemoteThread.with_facts(changed, key_focus(conn), s.facts)
 
-    case chunk(
-           conn,
-           sse("entries", %{"entries" => changed, "live" => RemoteThread.live(s.state)})
-         ) do
+    case event(conn, "entries", %{"entries" => changed, "live" => RemoteThread.live(s.state)}) do
       {:ok, conn} -> {:ok, conn, %{s | facts: facts}}
       {:error, _closed} -> conn
     end
@@ -967,10 +987,33 @@ defmodule OnticWeb.Peer.OperatorController do
       "live" => RemoteThread.live(s.state)
     }
 
-  defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
+  # Every event of a thread's stream goes out here.
+  defp event(conn, event, data) do
+    case told(conn, event, data) do
+      # An opened thread leaves this one out.
+      nil -> {:ok, conn}
+      told -> chunk(conn, "event: #{event}\ndata: #{Jason.encode!(told)}\n\n")
+    end
+  end
+
+  # A thread of a project the owner opened to a link with one domain (ontic.access.req.shared_project).
+  defp opened?(conn), do: conn.assigns[:opened] == true
+
+  defp told(conn, event, data),
+    do: if(opened?(conn), do: RemoteThread.opened_json(event, data), else: data)
+
+  # Asked again while a stream is open: the owner can close the project, or tie it to a closed one.
+  defp still?(conn, thread) do
+    only = Scope.one(conn)
+
+    if opened?(conn),
+      do: Scope.opened?(thread, only),
+      else: only in [nil, Scope.thread_domain(thread)]
+  end
 
   def thread_send(conn, %{"slug" => slug} = params) do
-    with %Thread{} = thread <- load_thread(conn, slug) do
+    with %Thread{} = thread <- load_thread(conn, slug),
+         :ok <- takes(conn, thread, params) do
       files = files(thread, params["attachments"])
       # A message can be its files alone.
       said = text(params["text"]) || (files != [] && "")
@@ -993,6 +1036,25 @@ defmodule OnticWeb.Peer.OperatorController do
         _missing ->
           reply(conn, 422, %{error: "Write a message first."})
       end
+    end
+  end
+
+  # The owner opened the project to words, not to files or to starts of its workers.
+  defp takes(conn, thread, params) do
+    here = Ontic.Instances.name()
+
+    cond do
+      not opened?(conn) ->
+        :ok
+
+      params["picture"] != nil or params["attachments"] not in [nil, []] ->
+        reply(conn, 422, %{error: "#{here} takes no files from your machine. Send text only."})
+
+      thread.kind == :worker and Runtime.lookup(thread.key) == nil ->
+        reply(conn, 422, %{error: "This worker is not running. Start it again on #{here}."})
+
+      true ->
+        :ok
     end
   end
 

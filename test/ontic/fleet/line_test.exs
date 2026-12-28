@@ -12,6 +12,7 @@ defmodule Ontic.Fleet.LineTest do
   alias Ontic.{FleetStreamAdapter, FleetStub, Instances, Messages, Repo, ToolsHelpers}
   alias Ontic.Fleet.{AgentRpc, Line, Outbox, Peer, Tickets}
   alias Ontic.Tools.Context
+  alias Ontic.Tools.Workers, as: WorkerTools
 
   @asking %{name: "annex", ssh_target: nil, enabled: false, they_connect: true}
   @from %{agent: "coordinator", session_id: "6f1c1f0e-8a52-4b38-9d1a-0c2f1f7d9a11"}
@@ -223,6 +224,18 @@ defmodule Ontic.Fleet.LineTest do
     row = Repo.one!(from o in Outbox, where: o.message_id == ^id)
     assert {row.status, row.attempts, row.last_error} == {:queued, 0, nil}
     assert [%{"message_id" => ^id}] = Outbox.pending_for("annex")
+  end
+
+  @tag spec: ["ontic.platform.open_line", "ontic.tools.remote_workers"]
+  test "so does a message to its worker, and the answer says it waits", %{s: s} do
+    ctx = s.pm |> ToolsHelpers.session!(domain: :work) |> Context.for_session()
+    connects!()
+    args = %{"instance" => "annex", "ticket_ref" => "work-1", "text" => "Rebase it"}
+
+    assert {:ok, %{delivery: "queued", message_id: id}} =
+             WorkerTools.call("workers.message", args, ctx)
+
+    assert [%{"message_id" => ^id, "to" => "work-1"}] = Outbox.pending_for("annex")
   end
 
   @tag spec: "ontic.platform.fleet_peer"

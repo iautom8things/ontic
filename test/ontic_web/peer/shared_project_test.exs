@@ -1,0 +1,568 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
+defmodule OnticWeb.Peer.SharedProjectTest do
+  # What a machine with a link for work reads and does in the one personal project that the
+  # owner opened to it, and what stays closed there. ClosedProjectTest asks about the others.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+  @moduletag spec: "ontic.access.req.shared_project"
+
+  import Ecto.Query, only: [from: 2]
+  import Ontic.RuntimeCase, only: [await_event: 2, await_status: 2]
+  import Ontic.ToolsHelpers, only: [session!: 2]
+
+  alias Ontic.{
+    Agents,
+    FakeHarness,
+    FleetStreamAdapter,
+    FleetStub,
+    Projects,
+    Repo,
+    Runtime,
+    Threads
+  }
+
+  alias OnticWeb.AgentRouter
+  alias OnticWeb.Peer.{OperatorController, Scope}
+
+  setup do
+    owner = self()
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    Ontic.ToolsHelpers.seed!()
+    FakeHarness.setup()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+    FleetStub.use_stub!(heartbeat_ms: 50)
+    FleetStub.write_key!("annex", "operator-key")
+    allow!(["work"])
+    opened = project!("Larkspur")
+    {:ok, opened} = Projects.update_autonomy(:owner, opened, %{"linked_messages" => true})
+    closed = project!("Quillfeather")
+    pm = agent!("larkspur-pm", opened)
+    {:ok, opened: opened, closed: closed, pm: pm, clerk: agent!("quillfeather-pm", closed)}
+  end
+
+  defp allow!(domains) do
+    path = Ontic.Instances.peers_path()
+    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+  end
+
+  defp project!(name) do
+    {:ok, project} =
+      Projects.create(:owner, %{name: name, slug: String.downcase(name), domain: :personal})
+
+    project
+  end
+
+  defp agent!(slug, project) do
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: slug,
+        name: slug <> " agent",
+        kind: :chat,
+        project_id: project.id,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    agent
+  end
+
+  defp thread!(project, agent, title) do
+    {:ok, thread} = Threads.create(project, %{title: title}, by: :owner)
+    thread |> Ecto.Changeset.change(agent_id: agent.id) |> Repo.update!()
+  end
+
+  defp call(method, path, params \\ %{}) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer operator-key")
+    |> dispatch(OnticWeb.AgentEndpoint, method, path, params)
+  end
+
+  defp start!(agent) do
+    {:ok, id} = Runtime.start_session(agent, [])
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+    await_event(id, {:session_started, _})
+    id
+  end
+
+  defp thread_path(slug, rest \\ ""), do: "/peer/v1/operator/threads/#{slug}#{rest}"
+
+  # The stream's chunks reach the test as {:fleet_stream, 1, chunk}.
+  defp stream!(slug) do
+    test = self()
+
+    Task.async(fn ->
+      build_conn(:get, thread_path(slug, "/stream"))
+      |> put_req_header("x-ontic-peer", "annex")
+      |> put_req_header("authorization", "Bearer operator-key")
+      |> FleetStreamAdapter.wrap(test, 1)
+      |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
+    end)
+  end
+
+  # What the stream sent until `words` came.
+  defp sent_until(words, sent \\ "") do
+    if sent =~ words do
+      sent
+    else
+      receive do
+        {:fleet_stream, 1, chunk} -> sent_until(words, sent <> chunk)
+      after
+        5_000 -> flunk("no #{words} in #{sent}")
+      end
+    end
+  end
+
+  defp ends?(stream), do: Task.yield(stream, 3_000) || Task.shutdown(stream, :brutal_kill)
+
+  test "each route that names a thread, and which of them an opened one passes", c do
+    thread = thread!(c.opened, c.pm, "A plan")
+    other = thread!(c.closed, c.clerk, "Another plan")
+
+    passed =
+      for %{verb: verb, path: "/peer/v1" <> _ = path, plug: plug, plug_opts: action} <-
+            Phoenix.Router.routes(AgentRouter),
+          Scope.rule(plug, action) == :thread,
+          slug <- [thread.id, c.pm.slug, other.id, c.clerk.slug],
+          passes?(verb, path, slug, %{"act" => "read"}) do
+        assert slug in [thread.id, c.pm.slug], "#{path} passes a closed thread"
+        {plug, action}
+      end
+
+    assert passed |> Enum.uniq() |> Enum.sort() ==
+             Enum.sort(
+               for action <- ~w(thread thread_stream thread_send thread_cancel thread_stop
+                                thread_act)a,
+                   do: {OperatorController, action}
+             )
+  end
+
+  # The plug alone, so nothing that passes runs.
+  defp passes?(verb, path, slug, parts) do
+    path =
+      Regex.replace(~r/:(\w+)/, path, fn _all, part ->
+        Map.get(Map.put(parts, "slug", slug), part, "x-1")
+      end)
+
+    conn =
+      build_conn(verb, path)
+      |> Plug.Conn.assign(:peer_name, "annex")
+      |> Plug.Conn.assign(:peer_domains, [:work])
+      |> Plug.Conn.put_private(:phoenix_router, AgentRouter)
+
+    %{path_params: params} = Phoenix.Router.route_info(AgentRouter, conn.method, path, "")
+    not Scope.call(%{conn | params: params}, []).halted
+  end
+
+  @tag leak: 11
+  test "an act is opened by its name", c do
+    thread = thread!(c.opened, c.pm, "A plan")
+
+    acts = ~w(read send_now take_back find unread inspector retry_list retry decide remember
+              undo_saved side_ask side_close fresh refresh_models place place_pick projects
+              attach_project rename suggest_name restore_name settle unsettle snooze wake archive
+              unarchive chat_settle chat_snooze something_new)
+
+    open =
+      Enum.filter(
+        acts,
+        &passes?(:post, thread_path(":slug", "/act/:act"), thread.id, %{"act" => &1})
+      )
+
+    assert open == ~w(read send_now take_back find)
+
+    refused = call(:post, thread_path(thread.id, "/act/projects"))
+    assert %{"error" => "Do that on " <> _} = json_response(refused, 403)
+  end
+
+  @tag leak: 10
+  test "the calls, the tabs, the files and the settings of an opened thread stay here", c do
+    thread = thread!(c.opened, c.pm, "A plan")
+
+    for {verb, rest} <- [
+          get: "/activity",
+          get: "/calls/c-1",
+          get: "/work/w-1",
+          get: "/ledger",
+          get: "/context",
+          get: "/artifacts",
+          get: "/diff",
+          get: "/conversation",
+          post: "/files",
+          post: "/permission",
+          post: "/switch",
+          post: "/lead",
+          post: "/end"
+        ],
+        do: assert(call(verb, thread_path(thread.id, rest)).status == 403, rest)
+
+    session = session!(c.pm, %{thread_id: thread.id})
+    assert call(:get, "/peer/v1/sessions/#{session.id}").status == 404
+  end
+
+  test "its page has the words and no button that is refused", c do
+    thread = thread!(c.opened, c.pm, "A plan")
+    page = call(:get, thread_path(thread.id)) |> json_response(200)
+
+    assert %{
+             "name" => "A plan",
+             "shared" => true,
+             "takes" => [],
+             "switch" => nil,
+             "permission" => nil,
+             "watch" => nil,
+             "may_lead" => false,
+             "cwd" => nil,
+             "project" => %{"slug" => "larkspur", "domain" => "personal"}
+           } = page["thread"]
+
+    assert call(:get, thread_path(c.pm.slug)).status == 200
+    assert call(:get, thread_path(c.clerk.slug)).status == 403
+
+    {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
+    assert call(:get, thread_path(thread.id)).status == 403
+  end
+
+  @tag leak: 4
+  test "a move into the project names no folder that it came from", c do
+    thread = thread!(c.opened, c.pm, "A plan")
+    at = DateTime.utc_now()
+
+    for {cwd, project, n} <- [
+          {"/tmp/quillfeather/notes", nil, 0},
+          {"/tmp/one", c.opened.id, 1},
+          {"/tmp/quillfeather/more", nil, 2},
+          {"/tmp/two", c.opened.id, 3}
+        ] do
+      session!(c.pm, %{
+        thread_id: thread.id,
+        project_id: project,
+        cwd: cwd,
+        status: :ended,
+        end_reason: :finished,
+        started_at: DateTime.add(at, n - 60)
+      })
+    end
+
+    answer = call(:get, thread_path(thread.id))
+    assert answer.status == 200
+    refute answer.resp_body =~ "quillfeather"
+  end
+
+  @tag leak: 1
+  test "the live stream carries the words, and no name or output of a subagent", c do
+    id = start!(c.pm)
+    stream = stream!(c.pm.slug)
+    assert sent_until("event: page") =~ ~s("shared":true)
+
+    work = %{work_id: "w-1", kind: :subagent, name: "Quillfeather import", summary: "It says so"}
+    stamped = %{seq: 1_000, at: DateTime.utc_now(), event: {:work_started, work}}
+    send(stream.pid, {:session, id, {:event, stamped}})
+    sent = sent_until(~s("works":true))
+    :ok = Runtime.send_message(id, "m-1", "Hello", [])
+    sent = sent_until(~s("status":"idle"), sent)
+    assert sent =~ ~s("text":"Working")
+    refute sent =~ "Quillfeather"
+    refute sent =~ "It says so"
+    Task.shutdown(stream, :brutal_kill)
+  end
+
+  @tag leak: 20
+  test "a message that waited under a closed project is not shown or sent after the way back",
+       c do
+    thread = thread!(c.opened, c.pm, "A plan")
+    session = session!(c.pm, %{thread_id: thread.id, project_id: c.opened.id})
+    assert call(:get, thread_path(thread.id)).status == 200
+    {:ok, there} = Threads.attach_project(thread, c.closed)
+
+    Repo.insert!(%Ontic.Runtime.Inbox.Row{
+      session_id: session.id,
+      message_id: "m-1",
+      by: :owner,
+      text: "Quillfeather is sold"
+    })
+
+    {:ok, _back} = Threads.attach_project(there, c.opened)
+
+    for {method, rest} <- [get: "", get: "/stream", post: "/send", post: "/stop"] do
+      answer =
+        call(method, thread_path(thread.id, rest), %{"text" => "Hi", "message_id" => "m-2"})
+
+      assert answer.status == 403, rest
+      refute answer.resp_body =~ "uillfeather"
+    end
+
+    refute thread.id in Enum.map(shared(snapshot(), "agents"), & &1["slug"])
+  end
+
+  test "an event or a field that nobody listed stays here" do
+    alias OnticWeb.ThreadLive.Remote, as: Page
+    entry = %{"id" => "you-1", "type" => "you", "text" => "Hi", "secret" => 1}
+
+    page = %{
+      "thread" => %{"slug" => "a", "cwd" => "/tmp", "secret" => 1, "record" => nil},
+      "entries" => [entry, %{"id" => "x", "type" => "secret"}],
+      "live" => %{"text" => "Reading", "waiting" => false, "works" => true, "secret" => 1},
+      "ended" => nil,
+      "side" => %{"secret" => 1},
+      "mode" => "run_free",
+      "status" => "idle",
+      "secret" => 1
+    }
+
+    told = Page.opened_json("page", page)
+    assert [%{"text" => "Hi"}] = told["entries"]
+    refute inspect(told) =~ "secret"
+    refute inspect(told) =~ "run_free"
+    refute Page.opened_json("status", page) |> inspect() =~ ~r/secret|run_free/
+    assert Page.opened_json("usage", %{"profile" => "work"}) == nil
+    assert Page.opened_json("later", %{}) == nil
+  end
+
+  @tag leak: 2
+  test "a side question asked here goes to no linked machine", c do
+    id = start!(c.pm)
+    stream = stream!(c.pm.slug)
+    sent_until("event: page")
+
+    topic = OnticWeb.ThreadLive.Thread.topic(OnticWeb.ThreadLive.Thread.load(c.pm.slug))
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, :side_chat})
+    send(stream.pid, {:side_chat, "s-1", %{}})
+    :ok = Runtime.send_message(id, "m-1", "Hello", [])
+    refute sent_until(~s("status":"idle")) =~ "event: side"
+    Task.shutdown(stream, :brutal_kill)
+  end
+
+  @tag leak: 6
+  test "an open stream ends when the project is closed or its agent takes a closed one", c do
+    # An agent of its own for each, since one that led a closed project or worked there stays closed.
+    for {close, n} <-
+          Enum.with_index([
+            fn _pm ->
+              Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
+            end,
+            fn pm -> Projects.update(:owner, c.closed, %{lead_agent_id: pm.id}) end,
+            # Nothing is told of this one, so the next heartbeat finds it.
+            fn pm -> {:ok, session!(pm, %{project_id: c.closed.id, status: :ended})} end
+          ]) do
+      {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => true})
+      pm = agent!("larkspur-pm-#{n}", c.opened)
+      stream = stream!(pm.slug)
+      sent_until("event: page")
+      {:ok, _} = close.(pm)
+      assert {:ok, %{status: 200}} = ends?(stream)
+    end
+  end
+
+  test "it stays open over a rename and a settle", c do
+    thread = thread!(c.opened, c.pm, "A plan")
+    stream = stream!(thread.id)
+    sent_until("event: page")
+
+    {:ok, _} =
+      OnticWeb.ThreadLive.Act.run(OnticWeb.ThreadLive.Thread.load(thread.id), "rename", %{
+        "title" => "A better plan"
+      })
+
+    OnticWeb.Live.Shell.moved(Threads.get(thread.id))
+    assert sent_until("A better plan") =~ "event: thread"
+
+    {:ok, _} =
+      OnticWeb.ThreadLive.Act.run(OnticWeb.ThreadLive.Thread.load(thread.id), "settle", %{})
+
+    OnticWeb.Live.Shell.moved(Threads.get(thread.id))
+    assert Task.yield(stream, 200) == nil
+    Task.shutdown(stream, :brutal_kill)
+  end
+
+  test "the owner writes to it, sends no file and starts no ended worker", c do
+    id = start!(c.pm)
+    send = &call(:post, thread_path(c.pm.slug, "/send"), &1)
+    message = %{"text" => "Ship it", "message_id" => "m-1"}
+    assert %{"session_id" => ^id} = send.(message) |> json_response(200)
+    await_status(id, :idle)
+
+    for more <- [%{"attachments" => [%{"id" => "x", "name" => "a.log"}]}, %{"picture" => %{}}] do
+      assert %{"error" => error} =
+               message
+               |> Map.merge(more)
+               |> Map.put("message_id", "m-2")
+               |> send.()
+               |> json_response(422)
+
+      assert error =~ "takes no files from your machine"
+    end
+  end
+
+  test "a message starts a lead with no session, and no worker that ended", c do
+    message = %{"text" => "Ship it", "message_id" => "m-1"}
+
+    assert %{"session_id" => id} =
+             call(:post, thread_path(c.pm.slug, "/send"), message) |> json_response(200)
+
+    assert Repo.get!(Ontic.Sessions.Session, id).agent_id == c.pm.id
+
+    ref = "adhoc-" <> Ecto.UUID.generate()
+    ended = %{project_id: c.opened.id, status: :ended, end_reason: :finished, domain: :work}
+    session = Ontic.WorkersHelpers.worker_session!(ref, ended)
+
+    Ontic.WorkersHelpers.insert_worker!(%{
+      ticket_ref: ref,
+      session_id: session.id,
+      project_id: c.opened.id,
+      status: :started,
+      mode: :prompt,
+      repo: "home/repo"
+    })
+
+    assert call(:get, thread_path(ref)).status == 200
+    answer = call(:post, thread_path(ref, "/send"), %{message | "message_id" => "m-2"})
+    assert %{"error" => _} = json_response(answer, 422)
+
+    assert Repo.aggregate(from(s in Ontic.Sessions.Session, where: s.ticket_ref == ^ref), :count) ==
+             1
+  end
+
+  describe "the snapshot" do
+    setup c do
+      thread = thread!(c.opened, c.pm, "A plan")
+      {:ok, _} = Projects.update(:owner, c.opened, %{lead_agent_id: c.pm.id})
+      session!(c.pm, %{thread_id: thread.id, project_id: c.opened.id})
+      other = thread!(c.closed, c.clerk, "Quillfeather plan")
+      session!(c.clerk, %{thread_id: other.id, project_id: c.closed.id})
+      {:ok, thread: thread, other: other}
+    end
+
+    defp snapshot(params \\ %{"shared" => "1"}) do
+      answer = call(:get, "/peer/v1/snapshot", params)
+      assert answer.status == 200
+      refute String.downcase(answer.resp_body) =~ "quillfeather"
+      Jason.decode!(answer.resp_body)
+    end
+
+    defp shared(snapshot, list), do: Enum.filter(snapshot[list], &(&1["shared"] == true))
+
+    test "names the opened project, its lead and its threads, marked and personal", c do
+      snapshot = snapshot()
+
+      assert [
+               %{
+                 "slug" => "larkspur",
+                 "domain" => "personal",
+                 "lead" => %{"slug" => "larkspur-pm"}
+               } = lead
+             ] =
+               shared(snapshot, "leads")
+
+      assert Map.keys(lead) == ~w(domain lead name shared slug)
+      rows = shared(snapshot, "agents")
+      assert c.thread.id in Enum.map(rows, & &1["slug"])
+
+      leads = Map.new(rows, &{&1["slug"], &1["lead"]})
+      assert leads == %{c.pm.slug => true, c.thread.id => false}
+
+      for row <- rows do
+        assert %{"domain" => "personal", "project_slug" => "larkspur"} = row
+
+        for field <- ~w(session_id repo no_repo starter_name opener moved_to active_descendants
+                        completed_24h completed_7d),
+            do: refute(is_map_key(row, field), field)
+      end
+
+      assert Enum.all?(snapshot["agents"] -- rows, &(&1["domain"] == "work"))
+
+      # An older Ontic does not ask for it, and one that closes it has nothing left to show.
+      assert shared(snapshot(%{}), "agents") == []
+      assert shared(snapshot(%{}), "leads") == []
+      {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
+      refute Jason.encode!(snapshot()) =~ "arkspur"
+    end
+
+    @tag leak: 7
+    test "a parent and a starter of a closed project go unnamed", c do
+      c.thread
+      |> Ecto.Changeset.change(
+        parent_thread_id: c.other.id,
+        opener: "thread:" <> c.other.id,
+        started_by: :agent,
+        starter_name: "quillfeather-pm agent"
+      )
+      |> Repo.update!()
+
+      row = Enum.find(shared(snapshot(), "agents"), &(&1["slug"] == c.thread.id))
+      assert row
+      refute is_map_key(row, "parent_thread_slug")
+    end
+
+    @tag leak: 8
+    test "an agent that also leads a closed project has no row and leads nothing there", c do
+      {:ok, _} = Projects.update(:owner, c.closed, %{lead_agent_id: c.pm.id})
+      snapshot = snapshot()
+      assert shared(snapshot, "agents") == []
+      assert [%{"slug" => "larkspur", "lead" => nil}] = shared(snapshot, "leads")
+    end
+
+    @tag leak: 9
+    test "a lead of a closed project is not named, also not by its untitled thread", c do
+      {:ok, project} = Projects.update(:owner, c.opened, %{lead_agent_id: c.clerk.id})
+      assert [%{"lead" => nil}] = shared(snapshot(), "leads")
+
+      thread = thread!(c.opened, c.pm, nil)
+      {:ok, _} = Projects.update(:owner, project, %{lead_thread_id: thread.id})
+      assert [%{"lead" => nil}] = shared(snapshot(), "leads")
+    end
+
+    test "the general agent can lead a closed project too, which then goes unnamed", c do
+      plain = Agents.get(Threads.plain_slug())
+      other = thread!(c.closed, plain, "Quillfeather lead")
+      thread = thread!(c.opened, plain, "Larkspur lead")
+
+      for {thread, project} <- [{other, c.closed}, {thread, c.opened}] do
+        lead = %{lead_agent_id: plain.id, lead_thread_id: thread.id}
+        {:ok, _} = Projects.update(:owner, project, lead)
+        session!(plain, %{thread_id: thread.id, project_id: project.id, status: :idle})
+      end
+
+      # Its own chat is of no project, though it leads two.
+      session!(plain, %{status: :idle})
+      snapshot = snapshot()
+      assert thread.id in Enum.map(shared(snapshot, "agents"), & &1["slug"])
+      refute plain.slug in Enum.map(shared(snapshot, "agents"), & &1["slug"])
+      assert [%{"lead" => %{"slug" => slug}}] = shared(snapshot, "leads")
+      assert slug == thread.id
+      assert call(:get, thread_path(thread.id)).status == 200
+      assert call(:get, thread_path(other.id)).status == 403
+      refute call(:get, thread_path(plain.slug)).resp_body =~ "uillfeather"
+    end
+
+    test "a settled lead is still named, though it has no row", c do
+      {:ok, _} = Agents.settle(c.pm)
+      snapshot = snapshot()
+      refute "larkspur-pm" in Enum.map(snapshot["agents"], & &1["slug"])
+      assert [%{"lead" => %{"slug" => "larkspur-pm"}}] = shared(snapshot, "leads")
+    end
+
+    @tag leak: 18
+    test "to open or close a project tells the linked machines at once", c do
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Agents.Presence.topic())
+      assert Ontic.Agents.Presence.topic() in OnticWeb.Peer.ReadController.local_topics()
+
+      for on? <- [false, true] do
+        {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => on?})
+        assert_receive {:thread_changed, :lead}
+      end
+    end
+
+    test "the project's page there has no board, no handover and no login", c do
+      page = call(:get, "/peer/v1/projects/larkspur") |> json_response(200)
+      assert %{"shared" => true, "boards" => [], "handover" => false, "workers" => []} = page
+      assert call(:get, "/peer/v1/projects/#{c.closed.slug}").status == 404
+    end
+  end
+end

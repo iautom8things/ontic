@@ -1,0 +1,195 @@
+defmodule Ontic.Projects.Shared do
+  @moduledoc """
+  Whether a machine whose link serves one domain may see a project of the other one, and what
+  belongs to it (ontic.access.req.shared_project).
+
+  The owner opens such a project with its autonomy key `linked_messages`. Everything that a link
+  reads or writes asks here: the snapshot, the routes and their streams, the lists for agents and
+  the messages. What nobody opened is closed, and so is what has no project.
+
+  A thing belongs to more than one project when it moved, or when its agent has another project or
+  leads one. Then every one of them outside the link's domain has to be opened, so a thread that
+  came from a closed project stays closed, with its title and all it says. The database keeps
+  each project that a thread, an agent or a worker leaves (`former_projects`), and one that is
+  gone counts as closed. It keeps who led a project too: the own chat of an agent that led a
+  closed one stays closed, and its threads are judged by themselves. A thread that holds a conversation from another machine or from the disk
+  is closed too, since nothing here tells which project that was in.
+
+  Ontic's general agent (`Ontic.Threads.plain_slug/0`) is of no project, and any project can be
+  led by a thread of it. So its threads are judged by themselves, and its own chat stays closed.
+  """
+  import Ecto.Query, only: [dynamic: 2, from: 2]
+
+  alias Ontic.Agents.Agent
+  alias Ontic.{Autonomy, Repo, Threads}
+  alias Ontic.Projects.Project
+  alias Ontic.Sessions.Session
+  alias Ontic.Threads.Thread
+  alias Ontic.Workers.Worker
+
+  @enforce_keys [:projects, :closed, :strange, :left, :led]
+  defstruct @enforce_keys
+
+  @typedoc """
+  What one link may see of the other domain: the opened projects by id, the ids of the closed
+  ones, those of the agents that belong to a closed one, did so once or lead it, those of
+  everything that was in a closed one before, and those of the agents that led one.
+  """
+  @type t :: %__MODULE__{
+          projects: %{String.t() => Project.t()},
+          closed: [String.t()],
+          strange: [String.t()],
+          left: [String.t()],
+          led: [String.t()]
+        }
+
+  @type kind :: :project | :agent | :thread | :worker | :session
+
+  @doc "What a link for `only` may see of the other domain. A link with both, nil, needs none of it."
+  @spec with_link(:work | :personal | nil) :: t()
+  def with_link(nil), do: %__MODULE__{projects: %{}, closed: [], strange: [], left: [], led: []}
+
+  def with_link(only) do
+    {opened, closed} =
+      from(p in Project, where: p.domain != ^only)
+      |> Repo.all()
+      |> Enum.split_with(&Autonomy.linked_messages?/1)
+
+    if opened == [] do
+      with_link(nil)
+    else
+      ids = Enum.map(closed, & &1.id)
+      leads = for %{lead_agent_id: "" <> _ = id} <- closed, do: id
+      theirs = Repo.all(from a in Agent, where: a.project_id in ^ids, select: a.id)
+      {led, left} = only |> before(Enum.map(opened, & &1.id)) |> Enum.split_with(&elem(&1, 1))
+      left = for {id, _led} <- left, do: id
+
+      %__MODULE__{
+        projects: Map.new(opened, &{&1.id, &1}),
+        closed: ids,
+        strange: Enum.uniq((leads ++ left) -- general()) ++ theirs,
+        left: left,
+        led: for({id, _led} <- led, do: id)
+      }
+    end
+  end
+
+  # What was in a project that is neither of the link's domain nor opened, or led one.
+  defp before(only, opened) do
+    Repo.all(
+      from f in "former_projects",
+        left_join: p in Project,
+        on: p.id == f.project_id,
+        where: is_nil(p.id) or (p.domain != ^only and p.id not in ^opened),
+        distinct: true,
+        select: {type(f.thing_id, Ecto.UUID), type(f.led, :boolean)}
+    )
+  end
+
+  defp general do
+    Repo.all(
+      from a in Agent,
+        where: a.slug == ^Threads.plain_slug() and is_nil(a.project_id),
+        select: a.id
+    )
+  end
+
+  @doc "Whether `shared` holds the thing `id`: a worker goes by its ticket, the others by their id."
+  @spec open?(t(), kind(), String.t() | nil) :: boolean()
+  def open?(_shared, _kind, nil), do: false
+  def open?(shared, kind, id), do: id in open(shared, kind, [id])
+
+  @doc "Those of `ids` that `shared` holds."
+  @spec open(t(), kind(), [String.t()]) :: MapSet.t(String.t())
+  def open(%__MODULE__{projects: none}, _kind, _ids) when none == %{}, do: MapSet.new()
+  def open(shared, kind, ids), do: shared |> holds(kind, Enum.uniq(ids)) |> MapSet.new()
+
+  @doc "The conversation that leads the opened `project`, or nil when it is also of a closed one."
+  @spec lead(t(), Project.t()) :: Ontic.Projects.Lead.chat() | nil
+  def lead(shared, project) do
+    # A lead thread with no title goes by the name of the lead agent.
+    with false <- project.lead_agent_id in shared.strange,
+         %{target: {kind, id}} = chat <- Ontic.Projects.Lead.chat(project),
+         true <- open?(shared, kind, id),
+         do: chat,
+         else: (_closed_or_none -> nil)
+  end
+
+  defp holds(shared, :project, ids), do: Enum.filter(ids, &is_map_key(shared.projects, &1))
+
+  # Its own chat holds the sessions it ran in each project it had.
+  defp holds(shared, :agent, ids) do
+    past =
+      from s in Session,
+        where: s.agent_id in ^ids and is_nil(s.thread_id) and s.kind == :chat,
+        where: s.project_id in ^shared.closed,
+        select: s.agent_id
+
+    Repo.all(
+      from a in Agent,
+        where: a.id in ^ids and a.id not in ^shared.strange and a.id not in ^shared.led,
+        where: a.project_id in ^Map.keys(shared.projects),
+        select: a.id
+    ) -- Repo.all(past)
+  end
+
+  defp holds(shared, :thread, ids) do
+    past =
+      from s in Session, where: s.thread_id in ^ids, where: ^closed(shared), select: s.thread_id
+
+    Repo.all(
+      from t in Thread,
+        where: t.id in ^ids and t.id not in ^shared.left,
+        where: t.project_id in ^Map.keys(shared.projects),
+        where: is_nil(t.agent_id) or t.agent_id not in ^shared.strange,
+        select: t.id
+    ) -- Enum.uniq(Repo.all(past))
+  end
+
+  defp holds(shared, :worker, refs) do
+    past =
+      from s in Session,
+        where: s.kind == :worker and s.ticket_ref in ^refs,
+        where: ^closed(shared),
+        select: s.ticket_ref
+
+    Repo.all(
+      from w in Worker,
+        where: w.ticket_ref in ^refs and w.id not in ^shared.left,
+        where: w.project_id in ^Map.keys(shared.projects),
+        select: w.ticket_ref
+    ) -- Enum.uniq(Repo.all(past))
+  end
+
+  # A session is open with the thread, the worker or the chat it is of, a helper's with the one
+  # that asked for it.
+  defp holds(shared, :session, ids) do
+    for session <- Repo.all(from s in Session, where: s.id in ^ids),
+        session.project_id not in shared.closed and session.agent_id not in shared.strange,
+        of(shared, session),
+        do: session.id
+  end
+
+  defp of(shared, %Session{kind: kind, parent_session_id: "" <> _ = id})
+       when kind in [:helper, :side_chat],
+       do: open?(shared, :session, id)
+
+  defp of(shared, %Session{thread_id: "" <> _ = id}), do: open?(shared, :thread, id)
+
+  defp of(shared, %Session{kind: :worker, ticket_ref: "" <> _ = ref}),
+    do: open?(shared, :worker, ref)
+
+  defp of(shared, %Session{kind: :chat, agent_id: id, project_id: "" <> _}),
+    do: open?(shared, :agent, id)
+
+  defp of(_shared, _session), do: false
+
+  # Where a conversation from another machine or from the disk was before, nothing here tells.
+  defp closed(shared) do
+    dynamic(
+      [s],
+      s.project_id in ^shared.closed or s.agent_id in ^shared.strange or
+        s.source == "external" or not is_nil(json_extract_path(s.pointer, ["from"]))
+    )
+  end
+end

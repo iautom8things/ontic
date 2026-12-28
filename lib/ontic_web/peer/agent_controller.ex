@@ -22,7 +22,9 @@ defmodule OnticWeb.Peer.AgentController do
       `admission` in the answer is accepted, existing, busy or ineligible, with a
       `message`, and `work` "light" needs only a free place (ontic.workers.admission).
     * `GET /peer/v1/agent/workers/status` - every worker, or `ticket_ref`'s;
-      a work key sees work workers only. With `start_id` it answers what became of
+      a work key sees work workers only, and with a link for work alone also those of a
+      project that the owner opened to it: ticket, title, project and state
+      (ontic.access.req.shared_project). With `start_id` it answers what became of
       that start: `start` is current, replaced or unknown.
     * `GET /peer/v1/agent/workers/read` - the live output of `ticket_ref`'s
       worker, at most `lines` of it, as `workers.read` answers it here. A work
@@ -55,7 +57,7 @@ defmodule OnticWeb.Peer.AgentController do
     * `GET /peer/v1/agent/threads` - the threads here as `status.threads`
       lists them (ontic.tools.status_threads), filtered by `q`, `status`,
       `project`, `agent` and `limit`, as of now. A work key lists work
-      threads only. The caller's machine names each handle after this one.
+      threads only, and those of an opened project over a link for work alone. The caller's machine names each handle after this one.
     * `GET /peer/v1/agent/sessions/:id` - one session's conversation as
       `conversations.read` reads it here (ontic.tools.remote_conversations).
       A work key reads only work sessions.
@@ -134,13 +136,17 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   def status(conn, params) do
+    ref = text(params["ticket_ref"])
+    now = DateTime.utc_now()
+
     workers =
-      Workers.status(text(params["ticket_ref"]), DateTime.utc_now(),
+      Workers.status(ref, now,
         limit: Ontic.Tools.Schema.integer(params, "limit"),
         work_only: domain(conn) == :work
       )
 
-    json(conn, %{workers: Enum.map(workers, &(&1 |> busy() |> shown(conn)))})
+    opened = Workers.opened(ref, Scope.one(conn), now)
+    json(conn, %{workers: Enum.map(workers ++ opened, &(&1 |> busy() |> shown(conn)))})
   end
 
   defp start_id(params) do
@@ -296,7 +302,10 @@ defmodule OnticWeb.Peer.AgentController do
 
     reply(
       conn,
-      Ontic.Tools.Status.list_threads(args, DateTime.utc_now(), work_only: domain(conn) == :work)
+      Ontic.Tools.Status.list_threads(args, DateTime.utc_now(),
+        work_only: domain(conn) == :work,
+        link: Scope.one(conn)
+      )
     )
   end
 
