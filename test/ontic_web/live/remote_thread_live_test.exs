@@ -1375,8 +1375,17 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(
              view,
              "#remote-offline[data-instance=annex]",
-             "Can't reach annex. Running turns keep going there."
+             "Can't reach annex."
            )
+
+    # Nobody here knows whether that machine's turns still run.
+    assert has_element?(
+             view,
+             "#remote-offline-words",
+             "What you send waits here until it is back."
+           )
+
+    refute has_element?(view, "#remote-offline", "keep going")
 
     # A reason that comes later shows too.
     Store.update("annex", &Map.put(&1, :error, "annex stopped answering."))

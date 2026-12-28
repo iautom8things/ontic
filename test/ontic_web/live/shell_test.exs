@@ -214,13 +214,13 @@ defmodule OnticWeb.ShellTest do
         assert has_element?(
                  view,
                  "#reconnect-lost",
-                 "Connection lost. Reconnecting. Running turns keep going on #{instance}."
+                 "Connection lost. Reconnecting to #{instance}."
                )
 
         assert has_element?(
                  view,
                  "#reconnect-still",
-                 "Still reconnecting. Running turns keep going on #{instance}."
+                 "Still reconnecting to #{instance}."
                )
 
         assert has_element?(
