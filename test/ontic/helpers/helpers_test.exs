@@ -343,6 +343,23 @@ defmodule Ontic.HelpersTest do
     assert {[], [{:approval_requested, %{request_id: "req-1"}}]} = ordinary_call(asking)
   end
 
+  @tag spec: "ontic.helpers.parent_permission"
+  test "a Run free template frees no helper of an ask-me parent, also not after a resume" do
+    assert Agents.current_version(Agents.get("helper")).permission == :run_free
+    %{agent: env_pm} = env_helpers!()
+    parent = start!(env_pm)
+
+    for harness <- ~w(claude codex antigravity grok) do
+      {:ok, %{session_id: id}} = ask(parent, %{"brief" => "!reply Done.", "harness" => harness})
+      assert eventually(fn -> Runtime.whereis(id) == nil end, 5_000)
+      assert Repo.get!(Session, id).mode == :ask
+
+      assert {:ok, ^id} = OnticWeb.SessionLive.resume(Repo.get!(Session, id))
+      assert mode(id) == :ask
+      assert :sys.get_state(Runtime.whereis(id)).launch.permission == :ask
+    end
+  end
+
   @tag spec: "ontic.helpers.profile_default"
   @tag spec: "ontic.helpers.own_workdir"
   @tag spec: "ontic.runtime.session.scenario.helper_sibling_cwd"

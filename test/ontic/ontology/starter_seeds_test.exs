@@ -322,6 +322,43 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     assert_clean_starter_agent!(work_lead)
   end
 
+  @tag spec: ["ontic.agents.starter_activation", "ontic.agents.project_lead"]
+  test "the templates that host.json names are made in Run free, and a later pick stays" do
+    configure_starter!()
+    Ontic.TestEnv.put(:host_defaults, Ontic.Compat.HostDefaults)
+
+    # A slug that is no template, or none at all, changes nothing.
+    Ontic.TestEnv.put(:host_file, %{
+      starter_run_free: ~w(worker helper project-manager plain wroker)
+    })
+
+    assert :ok = Ontology.Seeds.run!()
+    assert {:ok, _} = Agents.Seeds.activate_starter(harness: :codex, profile: "default")
+    permission = &Agents.current_version(Agents.get(&1)).permission
+
+    assert for(slug <- ~w(worker helper project-manager), do: permission.(slug)) ==
+             ~w(run_free run_free run_free)a
+
+    assert for(slug <- ~w(chief-of-staff plain diagnose), do: permission.(slug)) ==
+             ~w(ask ask ask)a
+
+    lead = fn slug ->
+      {:ok, project} = Projects.create(:owner, %{slug: slug, name: slug, domain: :personal})
+      {:ok, lead} = Lead.ensure(:owner, project)
+      permission.(lead.slug)
+    end
+
+    assert lead.("free-app") == :run_free
+
+    for slug <- ~w(worker project-manager),
+        do: {:ok, _} = Agents.update(:owner, slug, %{permission: :ask}, 1)
+
+    assert :ok = Ontology.Seeds.run!()
+    assert {:ok, _} = Agents.Seeds.activate_starter(harness: :codex, profile: "default")
+    assert {permission.("worker"), permission.("project-manager")} == {:ask, :ask}
+    assert lead.("asking-app") == :ask
+  end
+
   @tag spec: "ontic.agents.starter_activation"
   test "Home seed set refuses activate_starter, stays idempotent, keeps codex/team Personal, and preserves owner edits" do
     Ontic.TestEnv.put(Ontic.Instances.Config,

@@ -30,6 +30,7 @@ defmodule Ontic.Compat.HostFile do
     secret_scanner: %{"builtin" => Ontic.Secrets.Builtin, "cli" => Ontic.Secrets.CLI},
     terminal_runners: {:list, :string},
     default_seed_set: %{"home" => :home, "work" => :work, "starter" => :starter},
+    starter_run_free: {:list, :string},
     seed_project:
       {:record,
        project: {:record, slug: :string, name: :string, domain: @domains, handover_from: :string},

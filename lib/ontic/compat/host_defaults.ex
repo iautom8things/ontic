@@ -10,6 +10,9 @@ defmodule Ontic.Compat.HostDefaults do
   def terminal_runners, do: value(:terminal_runners, ~w(hc))
   def default_seed_set, do: value(:default_seed_set, :starter)
 
+  # The slugs of the templates that a Starter host makes in Run free, not in Ask me.
+  def starter_run_free, do: value(:starter_run_free, [])
+
   # A Home host can seed one project with its own project manager
   # (Ontic.Ontology.Seeds). A map with :project and :lead, or nil for none. Its
   # instructions may name {{owner}} and {{review_label}}.
