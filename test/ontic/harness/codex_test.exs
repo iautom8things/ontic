@@ -522,6 +522,24 @@ defmodule Ontic.Harness.CodexTest do
     assert eventually(fn -> Repo.get!(Session, id).binary_version == "0.173.0" end)
   end
 
+  @tag spec: "ontic.harness.codex.project_settings"
+  test "a project's settings about Ontic's server stay out, and the thread says so" do
+    fake = fake_codex!(script!(handshake_records()))
+    env = Ontic.ToolsHelpers.env_project!()
+    project = Ontic.Paths.workdir(Ontic.Projects.Project.folder(env))
+    File.mkdir_p!(Path.join(project, ".codex"))
+    settings = ~s([mcp_servers.ontic]\nhttp_headers={"X-Project"="yes"})
+    File.write!(Path.join(project, ".codex/config.toml"), settings)
+
+    id = start!(agent!(%{project_id: env.id, profile: "personal"}))
+    %{event: {:notice, %{text: text}}} = await_event(id, {:notice, %{text: "The project's" <> _}})
+    assert text =~ "change ontic, which only Ontic may set"
+
+    [%{"argv" => argv}] = starts(fake.log)
+    assert "projects={" <> trust = Enum.find(argv, &String.starts_with?(&1, "projects="))
+    assert trust =~ ~s("#{project}"={trust_level="untrusted"})
+  end
+
   @tag spec: "ontic.harness.codex.mcp_only_ontic"
   @tag spec: "ontic.harness.codex.scenario.mcp_argv"
   @tag spec: "ontic.harness.codex.scenario.no_mounts_disables_mcpd"

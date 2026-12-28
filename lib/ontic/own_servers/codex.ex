@@ -22,8 +22,7 @@ defmodule Ontic.OwnServers.Codex do
   """
   alias Ontic.Harness.Codex
   alias Ontic.Harness.Models.Refresh
-  alias Ontic.Ops.Disk
-  alias Ontic.Runtime.{ChildEnv, HookPlan, Launch}
+  alias Ontic.Runtime.{ChildEnv, CodexProject, HookPlan, Launch}
 
   # Codex looks up each remote server's login for its list.
   @list_wait to_timeout(second: 10)
@@ -44,11 +43,12 @@ defmodule Ontic.OwnServers.Codex do
   def prepare(%Launch{} = launch) do
     calls = if launch.native?, do: :every, else: :mcp
     env = if launch.native?, do: ChildEnv.native(launch.profile_home), else: launch.env
-    folders = folders(launch.cwd)
+    folders = CodexProject.folders(launch.cwd)
     apps = ["-c", "features.apps=false"]
 
     with :ok <- intact(),
-         {:ok, off, stopped?} <- hooks(launch, env, apps ++ trust(folders, "trusted"), calls),
+         {:ok, off, stopped?} <-
+           hooks(launch, env, apps ++ CodexProject.trust(folders, "trusted"), calls),
          flags = apps ++ HookPlan.own_argv(calls, off),
          {:ok, names, project, unsure} <- servers(launch, env, flags, folders) do
       note = note(stopped?, names(project), names(unsure))
@@ -133,7 +133,7 @@ defmodule Ontic.OwnServers.Codex do
   # The owner's servers to load, those of the project and those with an unsure name.
   defp servers(launch, env, flags, folders) do
     list = fn level ->
-      flags = flags ++ trust(folders, level)
+      flags = flags ++ CodexProject.trust(folders, level)
       HookPlan.servers(launch.executable, env, launch.cwd, flags, @list_wait)
     end
 
@@ -200,30 +200,6 @@ defmodule Ontic.OwnServers.Codex do
       if transport["type"] == "stdio", do: ~s(command="true"), else: ~s(url="http://127.0.0.1:1")
 
     ["-c", "mcp_servers.#{name}={#{how},enabled=false}"]
-  end
-
-  ## The project
-
-  # The folder and each one above it, as it was named and with every link resolved.
-  defp folders(cwd) do
-    path = Path.expand(cwd)
-
-    real =
-      case Disk.realpath(path) do
-        {:ok, real} -> real
-        _missing -> path
-      end
-
-    Enum.uniq(up(path) ++ up(real))
-  end
-
-  defp up("/"), do: ["/"]
-  defp up(path), do: [path | path |> Path.dirname() |> up()]
-
-  # Codex takes the nearest folder's own word before the repository's.
-  defp trust(folders, level) do
-    entries = Enum.map_join(folders, ",", &~s(#{Jason.encode!(&1)}={trust_level="#{level}"}))
-    ["-c", "projects={#{entries}}"]
   end
 
   defp note(stopped?, project, unsure) do
