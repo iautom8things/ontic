@@ -785,6 +785,16 @@ defmodule OnticWeb.WorkersLive do
     {:noreply, assign(socket, expanded_flows: next)}
   end
 
+  def handle_event("cancel_flow", %{"id" => run_id, "instance" => instance}, socket) do
+    case Remote.cancel_flow(instance, run_id) do
+      {:ok, _flow} ->
+        {:noreply, put_flash(socket, :info, "Flow cancelled on #{instance}.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, WorkerCards.peer_error(reason, instance))}
+    end
+  end
+
   def handle_event("cancel_flow", %{"id" => run_id}, socket) do
     case Flows.cancel_run(run_id, "Cancelled by owner") do
       {:ok, _run} ->

@@ -160,7 +160,7 @@ defmodule OnticWeb.FlowView do
       mode_label: mode_label(mode),
       status: status,
       active?: active?,
-      can_cancel?: active? and not remote?,
+      can_cancel?: active? and (not remote? or field(run, :can_cancel?) == true),
       domain: domain,
       project_id: non_empty(field(run, :project_id)),
       project_slug: project_slug,

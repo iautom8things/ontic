@@ -1735,7 +1735,7 @@ defmodule OnticWeb.Components.PrComponents do
           <.watcher_row
             :for={w <- @group.watchers}
             watcher={w}
-            on_edit_wake={if(@group[:remote?], do: nil, else: @on_edit_wake)}
+            on_edit_wake={if(!@group[:remote?] || w.can_edit_wake?, do: @on_edit_wake)}
             on_stop={if(@group[:down], do: nil, else: @on_stop)}
             id_prefix={@id_prefix}
           />

@@ -279,6 +279,12 @@ defmodule Ontic.Fleet.Remote do
 
   def handover_path(_instance, _no_project, _step), do: nil
 
+  # Whether the owner can edit wake triggers and cancel flows there from here.
+  defp owner_edits?(%{snapshot: %{"capabilities" => %{"owner_edits" => true}}} = peer),
+    do: not down?(peer)
+
+  defp owner_edits?(_peer), do: false
+
   defp home_actions?(%{snapshot: %{"capabilities" => %{"home_actions" => true}}}), do: true
   defp home_actions?(_peer), do: false
 
@@ -1161,6 +1167,7 @@ defmodule Ontic.Fleet.Remote do
         review_state: atom(item["review_state"], @pr_review_states),
         mergeable: atom(item["mergeable"], @pr_mergeables),
         wake_on: Enum.filter(List.wrap(item["wake_on"]), &is_binary/1),
+        can_edit_wake?: owner_edits?(peer),
         is_draft: item["is_draft"] == true,
         merge_state: merge_state,
         required_failed: non_neg(item["required_failed"]),
@@ -1356,6 +1363,7 @@ defmodule Ontic.Fleet.Remote do
         started_at: time(flow["started_at"]),
         inserted_at: time(flow["inserted_at"]),
         updated_at: time(flow["updated_at"]),
+        can_cancel?: owner_edits?(peer),
         down: down?(peer)
       }
     end
@@ -1890,14 +1898,14 @@ defmodule Ontic.Fleet.Remote do
     Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :worker_operate_ms, @worker_operate_ms)
   end
 
-  @pr_watch_actions %{check_now: "check_now", stop: "stop", watch: "watch"}
+  @pr_watch_actions %{check_now: "check_now", stop: "stop", watch: "watch", wake_on: "wake_on"}
 
   @doc """
   Runs an operator pull request watch action on peer `instance`: `:check_now`,
-  `:stop`, or `:watch`, as `POST /peer/v1/operator/pr_watches/<action>` within
+  `:stop`, `:watch` or `:wake_on`, as `POST /peer/v1/operator/pr_watches/<action>` within
   5 seconds and never retried.
   """
-  @spec operate_pr_watch(String.t(), :check_now | :stop | :watch, map()) ::
+  @spec operate_pr_watch(String.t(), :check_now | :stop | :watch | :wake_on, map()) ::
           {:ok, map()} | {:error, term()}
   def operate_pr_watch(instance, action, body \\ %{}) do
     path = "/peer/v1/operator/pr_watches/" <> Map.fetch!(@pr_watch_actions, action)
@@ -1906,6 +1914,23 @@ defmodule Ontic.Fleet.Remote do
     with {:ok, req} <- Peer.rpc(instance) do
       req
       |> Req.post(url: path, json: body, receive_timeout: @decide_ms)
+      |> answer()
+    end
+  end
+
+  @doc """
+  Cancels the flow `id` on peer `instance`, as `POST /peer/v1/operator/flows/cancel`
+  within 5 seconds and never retried.
+  """
+  @spec cancel_flow(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def cancel_flow(instance, id) do
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(
+        url: "/peer/v1/operator/flows/cancel",
+        json: %{"flow_id" => id},
+        receive_timeout: @decide_ms
+      )
       |> answer()
     end
   end

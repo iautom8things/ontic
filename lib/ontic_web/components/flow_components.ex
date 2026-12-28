@@ -362,6 +362,7 @@ defmodule OnticWeb.Components.FlowComponents do
           intent={:tertiary}
           phx-click={@on_cancel}
           phx-value-id={@view.run_id}
+          phx-value-instance={@view.instance}
         >
           Cancel flow
         </.button>
@@ -916,6 +917,7 @@ defmodule OnticWeb.Components.FlowComponents do
           intent={:tertiary}
           phx-click={@on_cancel}
           phx-value-id={@view.run_id}
+          phx-value-instance={@view.instance}
         >
           Cancel flow
         </.button>
@@ -1004,6 +1006,7 @@ defmodule OnticWeb.Components.FlowComponents do
           intent={:tertiary}
           phx-click={@on_cancel}
           phx-value-id={@view.run_id}
+          phx-value-instance={@view.instance}
         >
           Cancel flow
         </.button>

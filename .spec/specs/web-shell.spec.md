@@ -535,6 +535,9 @@ decisions:
 - id: ontic.web.shell.req.prs_federation
   priority: must
   statement: "Peer snapshots (`GET /peer/v1/snapshot`) include domain-filtered `pr_watches` containing only safe enums, counts, timestamps, and Ontic watcher metadata (never untrusted GitHub PR titles, branch names, check names, or raw error strings) and `capabilities.pr_watches: true`. `Ontic.Fleet.Remote.pr_watches/1` normalizes and groups peer PR watches with `instance`, `down`, and `domain`, and `Ontic.Fleet.Remote.operate_pr_watch/3` calls operator-only, domain-checked `POST /peer/v1/operator/pr_watches/{check_now,stop,watch}` endpoints. `/prs` (`OnticWeb.PrsLive` and `OnticWeb.PrWatchView`) federates peer PR watches with `<.instance_tag>`, an `Offline` lamp with disabled remote actions when a peer is down, a Machine `<.segmented>` filter (`All`, `Local`, and enabled peers), and live refresh on `:fleet_refreshed` from `OnticWeb.Live.Shell`. `OnticWeb.Components.WatchPrSheet` provides one reusable in-place Watch PR sheet shared across `/prs`, Thread Inspector Ledger, and Project Work without navigating away."
+- id: ontic.web.shell.req.linked_edits
+  priority: must
+  statement: "The owner edits the wake triggers of a pull request watch and cancels a flow of a linked machine from `/prs` and `/workers` here. `POST /peer/v1/operator/pr_watches/wake_on` and `POST /peer/v1/operator/flows/cancel` (`OnticWeb.Peer.EditController`) take the operator key only. A watch or a flow in a domain that key does not serve reads as one that is not there. A flow belongs to the domain of its project, and only without a project to its own. A flow that is over answers 409. The controls are drawn only while that machine is in reach and its snapshot says `capabilities.owner_edits: true`. A refusal stands in the sheet or in an error toast, never as a success."
 - id: ontic.web.shell.req.fleet_queue
   priority: must
   statement: "The Machines tab of `/instances` (`OnticWeb.InstancesLive` and `OnticWeb.InstancesComponents`) renders `#fleet-queue` with two sections: Peer outbox (showing queued, failed, and expired `Ontic.Fleet.Outbox` rows with `<.instance_tag>`, `<.domain_tag>`, `<.lamp>`, 24-hour `Ontic.Stamp` timestamps, Retry and Cancel actions for queued rows, and `<.failure>` with Diagnose for errored/failed/expired rows, live on `Ontic.Fleet.Outbox.topic/0`) and Remote worker watches (showing active `Ontic.Fleet.RemoteNotify` rows with `<.instance_tag>`, `<.lamp>`, and Cancel). `/peer/v1/snapshot` also includes domain-filtered `outbox_summary` counts (queued, parked, failed, expired, oldest_queued_at, never message bodies), summarized by `Ontic.Fleet.Remote.outbox_summaries/1` and displayed in the peer drawer."
@@ -1179,6 +1182,7 @@ decisions:
     - ontic.web.shell.req.memory_place
     - ontic.web.shell.req.prs_page
     - ontic.web.shell.req.prs_federation
+    - ontic.web.shell.req.linked_edits
     - ontic.web.shell.req.fleet_queue
     - ontic.web.shell.req.fleet_parity
     - ontic.web.shell.req.inbox_recency
