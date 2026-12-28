@@ -533,27 +533,35 @@ defmodule Ontic.Canary do
         Keyword.get(Ontic.Env.get(__MODULE__, []), :tick, to_timeout(minute: 5))
       )
 
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.HostCatalog.topic())
     send(self(), :tick)
     {:ok, %{tick: tick}}
   end
 
   @impl GenServer
   def handle_info(:tick, state) do
-    for harness <- harnesses() do
-      case refresh(harness, DateTime.utc_now()) do
-        %{status: :drift, differences: diffs} ->
-          Logger.warning(
-            "#{Ontic.Harness.label(harness)} protocol canary: " <> Enum.join(diffs, "; ")
-          )
-
-        _ ->
-          :ok
-      end
-    end
-
+    Enum.each(harnesses(), &check/1)
     Process.send_after(self(), :tick, state.tick)
     {:noreply, state}
   end
 
+  # A program that was just found or turned on gets its first probe and its models now.
+  def handle_info({:host_catalog, :updated}, state) do
+    for harness <- harnesses(), latest(harness) == nil do
+      check(harness)
+      Ontic.Harness.Models.Catalog.refresh(harness)
+    end
+
+    {:noreply, state}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp check(harness) do
+    with %{status: :drift, differences: diffs} <- refresh(harness, DateTime.utc_now()) do
+      Logger.warning(
+        "#{Ontic.Harness.label(harness)} protocol canary: " <> Enum.join(diffs, "; ")
+      )
+    end
+  end
 end

@@ -545,9 +545,11 @@ defmodule OnticWeb.ThreadLive.Thread do
     host = Ontic.HostCatalog.snapshot()
     here = for {harness, names} <- host.profiles, name <- names, do: {harness, name}
     known = used ++ Map.keys(snapshot.profiles) ++ here
+    on = Ontic.Instances.enabled_harnesses()
 
     {pairs, refused} =
       for %{key: harness} <- Grid.harnesses(),
+          harness in on,
           profile <- Grid.profiles(harness, known),
           not Domains.disabled?(snapshot, {harness, profile}),
           Ontic.HostCatalog.installed?(host, harness, profile) != false,

@@ -1331,6 +1331,8 @@ defmodule OnticWeb.AgentComponents do
         </span>
         <span class="text-caption text-graphite">
           <%= cond do %>
+            <% h.off? -> %>
+              Off in Settings
             <% not h.installed? -> %>
               {Grid.absent()}
             <% not h.allowed? -> %>

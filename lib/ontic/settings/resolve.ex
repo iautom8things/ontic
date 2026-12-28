@@ -40,6 +40,12 @@ defmodule Ontic.Settings.Resolve do
     :ok
   end
 
+  @doc """
+  Reads the committed choices now, for a caller that goes on with what it just saved: the
+  listener hears of it a moment later. A test's sandbox has its own write already.
+  """
+  def catch_up, do: if(sandbox_slot(), do: :ok, else: refresh())
+
   # Sandbox writes never reach the PostgreSQL listener. Each test owns one
   # cache entry and shares it only with processes inheriting its TestEnv.
   @doc false

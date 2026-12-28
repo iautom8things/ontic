@@ -31,6 +31,7 @@ defmodule Ontic.Settings.Schema do
     "domains" => ["personal"],
     "default_domain_focus" => "personal",
     "enabled_harnesses" => ~w(claude codex antigravity grok),
+    "harnesses" => %{},
     "tailnet_opt_in" => false
   }
 
@@ -49,7 +50,7 @@ defmodule Ontic.Settings.Schema do
 
   # Release 7074a0bac validates every public key but carries private metadata
   # through edits. It can still read and change helper_limit after rollback.
-  @new_limits Map.keys(@limits) -- ["helper_cap"]
+  @new_limits ["harnesses" | Map.keys(@limits) -- ["helper_cap"]]
 
   def decode(values) do
     limits = get_in(values, ["private", "limits"]) || %{}
@@ -103,6 +104,15 @@ defmodule Ontic.Settings.Schema do
   defp valid?("default_domain_focus", value), do: value in ~w(all personal work)
   defp valid?("domains", value), do: subset?(value, ~w(personal work))
   defp valid?("enabled_harnesses", value), do: subset?(value, @defaults["enabled_harnesses"])
+
+  # The owner's word on each program: `Ontic.Instances.Harnesses`.
+  defp valid?("harnesses", value) do
+    is_map(value) and
+      Enum.all?(value, fn {harness, word} ->
+        harness in @defaults["enabled_harnesses"] and word in ~w(on off)
+      end)
+  end
+
   defp valid?(key, value), do: limit?(key, value)
 
   defp subset?(values, allowed) do

@@ -23,6 +23,7 @@ defmodule Ontic.HostCatalog do
 
   A scan reads only these:
 
+    * which programs are installed (`Ontic.Runtime.Executables.program_installed?/1`);
     * the active profiles, through `Ontic.Runtime.Profiles.list/1` and
       `profileless?/0`;
     * the account each of them is signed in with, as its CLI says
@@ -42,6 +43,7 @@ defmodule Ontic.HostCatalog do
   use GenServer
 
   alias Ontic.HostCatalog.{Accounts, Mcp, Skills}
+  alias Ontic.Instances.Harnesses
   alias Ontic.Runtime.{Executables, Profiles}
 
   require Logger
@@ -51,11 +53,14 @@ defmodule Ontic.HostCatalog do
   @topic "host_catalog"
   @ttl to_timeout(minute: 5)
   @cooldown to_timeout(second: 5)
+  @look to_timeout(second: 30)
   @deadline 2_000
   @head 4_096
   @harnesses [:claude, :codex, :antigravity, :grok]
 
+  # Every program Ontic knows, true when it is installed. Nil before the first scan.
   @empty %{
+    installed: nil,
     readiness: nil,
     checked_at: nil,
     profileless?: false,
@@ -74,6 +79,7 @@ defmodule Ontic.HostCatalog do
   @type skill :: Skills.skill()
   @type mount :: Mcp.mount()
   @type snapshot :: %{
+          installed: %{atom() => boolean()} | nil,
           checked_at: DateTime.t() | nil,
           profileless?: boolean(),
           profiles: %{atom() => [String.t()]},
@@ -128,6 +134,28 @@ defmodule Ontic.HostCatalog do
   end
 
   @doc """
+  As `ensure_fresh/1` for a page or a picker that offers programs, which wants one that
+  was installed a moment ago: asks for a scan when the last one is over 30 s old.
+  """
+  @spec look(GenServer.server()) :: :ok
+  def look(server \\ __MODULE__) do
+    if isolated?(server), do: :ok, else: GenServer.cast(server, :look)
+  end
+
+  @doc """
+  Asks for a scan at once, since a program was turned on. While one runs, the next starts
+  right after it.
+  """
+  @spec switched_on(GenServer.server()) :: :ok
+  def switched_on(server \\ __MODULE__) do
+    if isolated?(server), do: :ok, else: GenServer.cast(server, :switched_on)
+  end
+
+  @doc "Tells the open pages and the canary that the owner turned a program on or off."
+  @spec changed() :: :ok
+  def changed, do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:host_catalog, :updated})
+
+  @doc """
   Asks for a scan at once, whatever the age of the last one: a login file changed
   since. The accounts that did not change keep their answers.
   """
@@ -173,6 +201,17 @@ defmodule Ontic.HostCatalog do
     do: match?(%{signed_in?: false}, account(snapshot, harness, profile))
 
   @doc """
+  Whether `profile` is known to have a working login here: its CLI named one, or the starter's
+  own check found it ready. An account nobody could ask about does not count.
+  """
+  @spec signed_in?(map(), atom(), String.t()) :: boolean()
+  def signed_in?(snapshot, harness, profile) do
+    match?(%{signed_in?: true}, account(snapshot, harness, profile)) or
+      get_in(snapshot, [Access.key(:readiness), Access.key(:harnesses, %{}), harness, :ready]) ==
+        true
+  end
+
+  @doc """
   Why no agent can run on this machine and how to fix it, as the `lamp` and
   the `line` Home shows (ontic.attention.no_agent). Nil while an enabled
   harness has a login to run on, and before the first scan has answered.
@@ -199,13 +238,15 @@ defmodule Ontic.HostCatalog do
         )
 
       Ontic.Instances.starter?() ->
-        all = Enum.map(rows, &elem(&1, 0))
-        no_agent_line("Install #{names(all)} on this machine and sign in.")
+        no_agent_line(install_line(Harnesses.wanted()))
 
       true ->
         no_agent_line("Add a profile under Profiles and models in Settings.")
     end
   end
+
+  defp install_line([]), do: "Turn a program on under Profiles and models in Settings."
+  defp install_line(all), do: "Install #{names(all)} on this machine and sign in."
 
   defp no_agent_line(line), do: %{lamp: "No agent can run here yet", line: line}
 
@@ -264,6 +305,12 @@ defmodule Ontic.HostCatalog do
   accounts the last scan found.
   """
   def discover(config, notify \\ fn _ -> :ok end, known \\ %{}) do
+    notify.({"the installed programs", to_timeout(second: 15)})
+    installed = Map.new(@harnesses, &{&1, Executables.program_installed?(&1)})
+    config |> discover_profiles(notify, known) |> Map.put(:installed, installed)
+  end
+
+  defp discover_profiles(config, notify, known) do
     if Profiles.native?() do
       matrix = Map.new(@harnesses, &{&1, Profiles.Native.probe(&1)})
       report = Map.put(matrix.codex, :harnesses, matrix)
@@ -277,7 +324,7 @@ defmodule Ontic.HostCatalog do
 
       if Ontic.Instances.starter?() do
         rows =
-          Map.new(Ontic.Instances.enabled_harnesses(), fn harness ->
+          Map.new(Harnesses.wanted(), fn harness ->
             notify.("registry readiness for #{harness}")
             {harness, registry_status(harness, snapshot)}
           end)
@@ -483,6 +530,7 @@ defmodule Ontic.HostCatalog do
       cooldown: Keyword.get(opts, :cooldown, @cooldown),
       deadline: Keyword.get(opts, :deadline, @deadline),
       task: nil,
+      again?: false,
       started_at: nil,
       scanned_at: nil,
       reading: nil,
@@ -503,6 +551,15 @@ defmodule Ontic.HostCatalog do
       do: {:noreply, start_scan(state)},
       else: {:noreply, state}
   end
+
+  def handle_cast(:look, state) do
+    if state.task == nil and stale?(state, @look) and not cooling?(state),
+      do: {:noreply, start_scan(state)},
+      else: {:noreply, state}
+  end
+
+  def handle_cast(:switched_on, %{task: nil} = state), do: {:noreply, start_scan(state)}
+  def handle_cast(:switched_on, state), do: {:noreply, %{state | again?: true}}
 
   def handle_cast(:login_changed, state) do
     if state.task == nil and not cooling?(state),
@@ -555,15 +612,18 @@ defmodule Ontic.HostCatalog do
   end
 
   def handle_info({:DOWN, ref, :process, _pid, :normal}, %{task: %Task{ref: ref}} = state),
-    do: {:noreply, %{state | task: nil}}
+    do: {:noreply, ended(state)}
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: %Task{ref: ref}} = state) do
     Logger.warning("Ontic.HostCatalog: a scan failed: #{why(reason)}")
     publish(state, %{current(state) | scanning?: false, stalled: nil})
-    {:noreply, %{state | task: nil, reading: nil, seq: state.seq + 1}}
+    {:noreply, ended(%{state | reading: nil, seq: state.seq + 1})}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp ended(%{again?: true} = state), do: start_scan(%{state | task: nil, again?: false})
+  defp ended(state), do: %{state | task: nil}
 
   # Only the error's kind: a stack's top frame can hold a file's bytes, and
   # mcpd's config holds credentials.
@@ -588,8 +648,9 @@ defmodule Ontic.HostCatalog do
     %{state | task: task, started_at: state.clock.()}
   end
 
-  defp stale?(%{scanned_at: nil}), do: true
-  defp stale?(state), do: state.clock.() - state.scanned_at >= state.ttl
+  defp stale?(state), do: stale?(state, state.ttl)
+  defp stale?(%{scanned_at: nil}, _age), do: true
+  defp stale?(state, age), do: state.clock.() - state.scanned_at >= age
 
   defp cooling?(%{started_at: nil}), do: false
   defp cooling?(state), do: state.clock.() - state.started_at < state.cooldown

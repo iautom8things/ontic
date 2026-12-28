@@ -825,7 +825,7 @@ defmodule Ontic.Flows do
     project = run.project_id && Repo.get(Project, run.project_id)
 
     with {:ok, template} <- helper_template(),
-         {:ok, harness} <- resolve_harness(step.harness, parent),
+         {:ok, harness} <- resolve_harness(step.harness, parent, project || run.domain),
          {:ok, profile} <- resolve_profile(parent, project, run.domain, harness),
          {:ok, model, effort} <- Models.check(harness, profile, nil, nil) do
       permission = if parent, do: Helpers.permission(parent), else: :run_free
@@ -875,12 +875,21 @@ defmodule Ontic.Flows do
     end
   end
 
-  defp resolve_harness(nil, %Session{harness: harness}) when not is_nil(harness),
+  defp resolve_harness(nil, %Session{harness: harness}, _target) when not is_nil(harness),
     do: {:ok, harness}
 
-  defp resolve_harness(nil, _parent), do: {:ok, :claude}
+  # A Claude that a scan found does not come before the program this machine used so far.
+  defp resolve_harness(nil, _parent, target) do
+    with true <- Ontic.Instances.Harnesses.found?(:claude),
+         {:ok, %{harness: harness}} <- Domains.default_runtime(target) do
+      {:ok, harness}
+    else
+      false -> {:ok, :claude}
+      {:error, _} -> {:error, "No login on this machine starts by itself. Name a harness."}
+    end
+  end
 
-  defp resolve_harness(name, _parent) when is_binary(name) do
+  defp resolve_harness(name, _parent, _target) when is_binary(name) do
     case Enum.find(Models.harnesses(), &(Atom.to_string(&1) == String.downcase(name))) do
       nil -> {:error, "Unknown harness #{name}."}
       harness -> {:ok, harness}
@@ -899,6 +908,7 @@ defmodule Ontic.Flows do
         profile = Domains.default_profile(harness, target)
 
         cond do
+          off = Ontic.Instances.Harnesses.refusal(harness) -> {:error, off}
           profile == nil -> {:error, "This machine has no #{Models.name(harness)} login."}
           reason = Domains.Crossing.login(parent, target, {harness, profile}) -> {:error, reason}
           true -> {:ok, profile}

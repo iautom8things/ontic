@@ -100,7 +100,7 @@ defmodule OnticWeb.AgentLive do
       Phoenix.PubSub.subscribe(Ontic.PubSub, HostCatalog.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Schedules.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Watches.topic())
-      HostCatalog.ensure_fresh()
+      HostCatalog.look()
     end
 
     {:ok,

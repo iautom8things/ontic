@@ -58,7 +58,8 @@ defmodule Ontic.Runtime.Profiles.Native do
       scanner: if(scanner, do: "Built-in patterns", else: "Unavailable")
     }
 
-    with true <- Ontic.Instances.harness_enabled?(harness),
+    # A program the owner turned off is not started, not even to ask its version.
+    with false <- Ontic.Instances.Harnesses.off?(harness),
          {:ok, exe, _stat} <- Executables.candidate(harness),
          env = ChildEnv.for_harness(harness, home(harness)),
          {:ok, {output, 0}} <- command(exe, ["--version"], env),

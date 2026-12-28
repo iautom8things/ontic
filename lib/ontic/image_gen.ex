@@ -70,7 +70,13 @@ defmodule Ontic.ImageGen do
         not Domains.disabled?(domains, {harness, profile}) do
       domain = Domains.mapped_domain(domains, {harness, profile}) || :work
 
-      %{harness: harness, profile: profile, domain: domain}
+      %{
+        harness: harness,
+        profile: profile,
+        domain: domain,
+        automatic?: Domains.automatic?(domains, {harness, profile}),
+        found?: Instances.Harnesses.found?(harness)
+      }
     end
   end
 
@@ -96,9 +102,9 @@ defmodule Ontic.ImageGen do
     domain = domain || host_domain()
 
     choices
-    |> Enum.filter(&Domains.serves?(domain, {&1.harness, &1.profile}))
+    |> Enum.filter(&(&1.automatic? and Domains.serves?(domain, {&1.harness, &1.profile})))
     |> Enum.sort_by(
-      &{Enum.find_index(@harnesses, fn h -> h == &1.harness end), &1.domain != domain}
+      &{&1.found?, Enum.find_index(@harnesses, fn h -> h == &1.harness end), &1.domain != domain}
     )
     |> case do
       [choice | _] -> %{harness: choice.harness, profile: choice.profile, model: nil}

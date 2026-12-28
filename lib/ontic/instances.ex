@@ -1,8 +1,8 @@
 defmodule Ontic.Instances do
   @moduledoc """
   Which Ontic instance this is, and which holds a project. This host's name,
-  domains, seed set and harnesses come from `Ontic.Instances.Config`
-  (ontic.platform.instance_config); its row in `instances` is the one
+  domains and seed set come from `Ontic.Instances.Config`
+  (ontic.platform.instance_config), its harnesses from `Ontic.Instances.Harnesses`; its row in `instances` is the one
   with `self` true. Every project lives on this instance today, so
   `locality/1` answers `:local`. Pages and tools ask here instead of
   assuming, so a second instance changes this module and not its callers.
@@ -113,9 +113,12 @@ defmodule Ontic.Instances do
   @spec starter?() :: boolean()
   def starter?, do: seed_set() == :starter
 
-  @doc "The harnesses this host runs."
+  @doc """
+  The harnesses this host runs: installed, and not turned off by the owner
+  (`Ontic.Instances.Harnesses`). Whatever offers, starts or probes a harness asks here.
+  """
   @spec enabled_harnesses() :: [Config.harness()]
-  def enabled_harnesses, do: Config.get(:enabled_harnesses)
+  def enabled_harnesses, do: Ontic.Instances.Harnesses.enabled()
 
   @doc "Whether `harness` runs on this host."
   @spec harness_enabled?(atom()) :: boolean()

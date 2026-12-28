@@ -709,14 +709,15 @@ decisions:
     missing or blank file, or one holding --, falls back to the short
     hostname) and the instance file under the config root, a JSON object with id (the
     UUID of the host's instances row), domains, seed_set (home, work or
-    starter), enabled_harnesses (default all four), tailnet_opt_in,
+    starter), enabled_harnesses (default all four, ontic.platform.enabled_harnesses
+    says what it still decides), tailnet_opt_in,
     pg_port (default 5432), browser_port (4848), agent_port (4849) and
     default_domain_focus (all; only older releases read it). In :prod
     config/runtime.exs reads both at boot and stops with a message naming
     the instance file when it is missing or wrong; :dev and :test read
     config :ontic, Ontic.Instances.Config over a home host's defaults.
     Ontic.Instances exposes name/0, local_domains/0, seed_set/0,
-    starter?/0, enabled_harnesses/0 and work_default?/0 from it.
+    starter?/0 and work_default?/0 from it.
     Ontic.Instances.setup_command/0 selects the owner recovery command by
     runtime mode. Public development checkouts and launcher installations
     use different commands even though both use starter seeds. Only a starter
@@ -1106,7 +1107,21 @@ decisions:
   stability: evolving
 - id: ontic.platform.enabled_harnesses
   statement: >-
-    Only the harnesses this host enables
+    A harness is on when its program is installed on this machine and the owner
+    did not turn it off (Ontic.Instances.Harnesses). The owner's word, on or
+    off, is in the workspace settings under harnesses, set by the switch of each
+    harness on /instances?tab=profiles and by no agent. What is installed comes
+    from Ontic.HostCatalog's last scan (installed), which a page that offers
+    harnesses asks for when it is over 30 seconds old. A shim that finds no
+    program behind it (exit 127) is not an installed program. The instance file's
+    enabled_harnesses answers only until the first scan has, and what it leaves
+    out is not off. A harness that is on only because it was found, with no
+    word from the owner, comes last wherever Ontic picks one by itself (the
+    default runtime, the first agents, Auto for images, a side chat), and only
+    with a login known to work and, on a host with both domains, a mark. Nothing
+    new starts on a harness that is off: the refusal says so and where to turn
+    it on, an agent's page shows it, and what runs goes on. Only the harnesses
+    this host enables
     (Ontic.Instances.enabled_harnesses/0) shall appear where Ontic offers or
     probes a harness: the Runs on grid on /agents/new and /agents/:slug and
     the /workers setup picker list them, plus any harness an existing

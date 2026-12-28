@@ -355,6 +355,7 @@ defmodule Ontic.Evals.Sweeps do
       Enum.map_join(needs, " and ", &Map.get(words, &1, "more")) <> "."
   end
 
+  def why({:off, words}), do: words
   def why({:asks, _lines}), do: "More lines would go than the part you marked."
   def why({:differs, _layers}), do: "The agent changed while the sweep was being set up."
 

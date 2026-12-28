@@ -1,8 +1,8 @@
 # Harnesses without a profile registry
 
 A starter install uses the account each CLI is signed in to, on macOS and Linux.
-Enable the harness in the instance file and sign in with its CLI as the user who
-runs Ontic. The profile is `default`. A named profile needs a profile registry.
+Install the CLI and sign in with it as the user who runs Ontic. Ontic uses every
+harness it finds. To stop using one, turn it off in Settings, Profiles and models. The profile is `default`. A named profile needs a profile registry.
 
 A background scan records the CLI version, the account check and the modes in
 `/healthz` under `readiness.harnesses`. An empty `modes` list means the CLI is not

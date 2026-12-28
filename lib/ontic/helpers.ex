@@ -247,6 +247,7 @@ defmodule Ontic.Helpers do
     name = Domains.default_profile(harness, project)
 
     cond do
+      off = Ontic.Instances.Harnesses.refusal(harness) -> {:error, off}
       name == nil -> {:error, "This machine has no #{Models.name(harness)} login."}
       reason = refusal(parent, project, {harness, name}) -> {:error, reason}
       true -> {:ok, name}

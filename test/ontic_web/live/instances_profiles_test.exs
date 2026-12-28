@@ -235,7 +235,7 @@ defmodule OnticWeb.InstancesProfilesTest do
     render_async(view)
 
     assert has_element?(view, "#profiles-work-only", "This Mac serves work only.")
-    refute has_element?(view, "#profiles-codex")
+    refute has_element?(view, "#profiles-codex [data-profile-row]")
     open_menu(view, profile_row(view, fresh))
     assert has_element?(view, "#profile-ctx-menu")
     view |> element("#profile-ctx-personal") |> render_click()

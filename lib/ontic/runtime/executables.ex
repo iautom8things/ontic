@@ -31,15 +31,15 @@ defmodule Ontic.Runtime.Executables do
   end
 
   defp disabled_on_starter?(harness) do
-    Ontic.Instances.starter?() and not Ontic.Instances.harness_enabled?(harness)
+    Ontic.Instances.starter?() and Ontic.Instances.Harnesses.off?(harness)
   end
 
   defp pin(harness), do: Ontic.Env.get(__MODULE__, [])[harness]
 
-  def candidate(harness \\ :codex) do
+  def candidate(harness \\ :codex, realpath \\ &Ontic.Ops.Disk.realpath/1) do
     case pin(harness) do
-      nil -> service_binary(harness, &Ontic.Ops.Disk.realpath/1)
-      path -> verify(path)
+      nil -> service_binary(harness, realpath)
+      path -> verify(path, realpath)
     end
   end
 
@@ -79,10 +79,6 @@ defmodule Ontic.Runtime.Executables do
 
   @doc "Check registry launch paths in the catalog's own task, without borrowing a gate reader."
   def catalog_installed?(harness) do
-    not disabled_on_starter?(harness) and registry_installed?(harness)
-  end
-
-  defp registry_installed?(harness) do
     case pin(harness) do
       nil ->
         with {:ok, path} <- registry_binary(harness, &Ontic.Ops.Disk.raw_realpath/1) do
@@ -93,6 +89,37 @@ defmodule Ontic.Runtime.Executables do
 
       path ->
         match?({:ok, _, _}, verify(path, &Ontic.Ops.Disk.raw_realpath/1))
+    end
+  end
+
+  @doc """
+  Whether the program itself is on this machine, for the catalog's own task. A shim stands
+  there without its program too, so it is asked, and says exit 127 when it finds none.
+  Any other answer, or none in time, proves nothing, so the file counts.
+  """
+  @spec program_installed?(Ontic.Harness.harness()) :: boolean()
+  def program_installed?(harness) do
+    here? =
+      if Profiles.native?(),
+        do: match?({:ok, _, _}, candidate(harness, &Ontic.Ops.Disk.raw_realpath/1)),
+        else: catalog_installed?(harness)
+
+    here? and not empty_shim?(pin(harness) || registry_shim(harness))
+  end
+
+  defp registry_shim(harness) do
+    with false <- Profiles.native?(), {:ok, path} <- legacy(harness), do: path, else: (_ -> nil)
+  end
+
+  # Only a file that says it answers this question is asked. The program itself would start.
+  defp empty_shim?(path) do
+    with "/" <> _ <- path,
+         {:ok, head} <- Ontic.HostCatalog.read_head(path, 65_536),
+         true <- String.starts_with?(head, "#!") and head =~ "AGENT_SHIM_RESOLVE" do
+      env = [{"AGENT_SHIM_RESOLVE", "1"}]
+      match?({:ok, {_, 127}}, Ontic.Ops.Cmd.run_group(path, [], env: env, timeout: 3_000))
+    else
+      _ -> false
     end
   end
 

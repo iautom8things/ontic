@@ -30,8 +30,14 @@ defmodule Ontic.Evals.Judge.Trials do
     end
   end
 
-  defp logins(project),
-    do: Enum.filter(House.choices(), &Domains.serves?(project, {&1.harness, &1.profile}))
+  defp logins(project) do
+    marks = Domains.snapshot(nil)
+
+    for %{harness: harness, profile: profile} = choice <- House.choices(),
+        login = {harness, profile},
+        Domains.automatic?(marks, login) and Domains.serves?(project, login),
+        do: choice
+  end
 
   @doc """
   Asks `judges` about the pair `today` and `changed`, and keeps every opinion,

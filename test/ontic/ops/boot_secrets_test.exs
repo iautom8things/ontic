@@ -174,9 +174,9 @@ defmodule Ontic.Ops.BootSecretsTest do
     assert work_ontic[Ontic.Instances.Config][:name] == "annex"
     assert work_ontic[Ontic.Instances.Config][:domains] == [:work]
 
-    assert work_ontic[Ontic.Ops.Health][:shims] == [
-             Path.join(home, ".local/bin/claude")
-           ]
+    # The file's list decides neither: what is installed and on is asked while Ontic runs.
+    assert work_ontic[Ontic.Ops.Health][:shims] == home_ontic[Ontic.Ops.Health][:shims]
+    assert work_ontic[Ontic.Runtime.Launch] == home_ontic[Ontic.Runtime.Launch]
 
     # Every board of the host file, in its own domain.
     assert work_ontic[Ontic.Bw][:boards] == [
@@ -185,7 +185,6 @@ defmodule Ontic.Ops.BootSecretsTest do
              {Path.join(home, "dev/work/cedar"), :work}
            ]
 
-    refute work_ontic[Ontic.Runtime.Launch][:grok]
     assert work_ontic[Ontic.Jobs.Backup][:port] == 5433
   end
 

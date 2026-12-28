@@ -1582,6 +1582,7 @@ defmodule OnticWeb.WorkersLive do
   defp selected_board(slug), do: Enum.find(Store.boards(), &(&1.slug == slug))
 
   defp open_setup(socket, params) do
+    Ontic.HostCatalog.look()
     template = Agents.current_version(Agents.get("worker"))
     ref = if is_binary(params["ticket"]), do: String.trim(params["ticket"]), else: ""
     slug = params["board"]
