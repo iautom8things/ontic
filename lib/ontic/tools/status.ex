@@ -499,7 +499,8 @@ defmodule Ontic.Tools.Status do
   def list_threads(args, %DateTime{} = now, opts) do
     scope = if opts[:work_only], do: {:agent, :work}, else: {:agent, :personal}
     link = opts[:link]
-    unseen = if link, do: OnticWeb.Peer.Scope.unseen(link), else: MapSet.new()
+    # A snoozed question still counts here, so it is weighed as well.
+    unseen = if link, do: OnticWeb.Peer.Scope.unseen(link, Hold.waiting()), else: MapSet.new()
     threads(args, %{owner(now) | scope: scope}, Shared.with_link(link), unseen)
   end
 

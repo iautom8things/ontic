@@ -179,9 +179,18 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     worker = worker!(c.opened, "Trim the hedge", :waiting)
     status = fn -> Map.new(threads(), &{&1["to"], &1["status"]}) end
 
-    ask!(c.pm.id, session.id, c.closed)
-    ask!(c.pm.id, worker.session_id, c.closed)
+    hidden = [
+      ask!(c.pm.id, session.id, c.closed),
+      ask!(c.pm.id, worker.session_id, c.closed)
+    ]
+
     assert %{"larkspur-pm" => "off"} = rows = status.()
+    assert {rows[plan.id], rows[worker.ticket_ref]} == {"working", "working"}
+
+    # Nor for one that the owner snoozed meanwhile.
+    later = DateTime.add(DateTime.utc_now(), 1800)
+    {:ok, 2} = Ontic.Holds.snooze(:owner, Enum.map(hidden, & &1.ref), later)
+    rows = status.()
     assert {rows[plan.id], rows[worker.ticket_ref]} == {"working", "working"}
 
     ask!(c.pm.id, session.id, c.opened)
