@@ -9,6 +9,9 @@ defmodule OnticWeb.ThreadQuotaTest do
   alias Ontic.{Agents, FakeHarness, Runtime, ToolsHelpers}
   alias OnticWeb.ThreadLive.Quota
 
+  # Longer than Ontic.Usage lets its program run, so a slow machine fails no test.
+  @read_ms to_timeout(second: 30)
+
   setup :register_and_log_in_owner
 
   setup do
@@ -382,7 +385,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     ])
 
     {:ok, view, _html} = live(conn, "/chat/#{agy_thread.id}")
-    render_async(view)
+    render_async(view, @read_ms)
 
     refute has_element?(view, "#usage-rings [data-level=used_up]")
     refute has_element?(view, "#composer-quota")
@@ -393,48 +396,23 @@ defmodule OnticWeb.ThreadQuotaTest do
     refute has_element?(view, "#thread-inspector", "Third-party")
     refute has_element?(view, "#thread-inspector", "Used up")
 
-    # An open thread schedules its own reset timer via schedule_quota_refresh/2 and clears Used up.
-    file =
-      Path.join(
-        Ontic.TestTmp.dir!("thread-quota-refresh"),
-        "out-#{System.unique_integer([:positive])}.json"
-      )
-
-    soon = DateTime.add(DateTime.utc_now(), 1_200, :millisecond) |> DateTime.to_iso8601()
-
-    File.write!(
-      file,
-      Jason.encode!([
-        row(:antigravity, "", "7d", 100, 99, soon) |> Map.put("state", "blocked")
-      ])
-    )
-
-    bin = Path.expand("../../support/bin", __DIR__)
-
-    Ontic.TestEnv.put(Ontic.Usage,
-      env: [{"PATH", bin <> ":" <> System.get_env("PATH", "")}, {"FAKE_AGENT_USAGE_OUT", file}]
-    )
-
+    # An open thread reads again half a second after the next reset, and clears Used up.
+    file = usage!([row(:antigravity, "", "7d", 100, 99, future) |> Map.put("state", "blocked")])
     {:ok, open_view, _html} = live(conn, "/chat/#{agy_thread.id}")
-    render_async(open_view)
+    render_async(open_view, @read_ms)
     assert has_element?(open_view, "#usage-rings [data-window='7d'][data-level=used_up]")
     assert has_element?(open_view, "#composer-quota[data-level=used_up]")
+    assert_in_delta quota_timer(open_view), to_timeout(hour: 1), to_timeout(minute: 5)
 
     File.write!(
       file,
-      Jason.encode!([
-        row(:antigravity, "", "7d", 0, nil, nil) |> Map.put("state", "inactive")
-      ])
+      Jason.encode!([row(:antigravity, "", "7d", 0, nil, nil) |> Map.put("state", "inactive")])
     )
 
-    assert eventually(
-             fn ->
-               has_element?(open_view, "#usage-rings [data-window='7d'][data-level=idle]") and
-                 not has_element?(open_view, "#usage-rings [data-level=used_up]") and
-                 not has_element?(open_view, "#composer-quota")
-             end,
-             5_000
-           )
+    quota_read(open_view)
+    assert has_element?(open_view, "#usage-rings [data-window='7d'][data-level=idle]")
+    refute has_element?(open_view, "#usage-rings [data-level=used_up]")
+    refute has_element?(open_view, "#composer-quota")
 
     # Opening Inspector Usage on stale quota (a past ends_at) triggers a refresh via maybe_refresh_quota/1.
     File.write!(
@@ -445,7 +423,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     )
 
     {:ok, stale_view, _html} = live(conn, "/chat/#{agy_thread.id}")
-    render_async(stale_view)
+    render_async(stale_view, @read_ms)
     assert has_element?(stale_view, "#usage-rings [data-window='7d'][data-level=near]")
 
     File.write!(
@@ -457,11 +435,68 @@ defmodule OnticWeb.ThreadQuotaTest do
 
     stale_view |> element("#inspector-toggle") |> render_click()
     stale_view |> element("#inspector-tabs-usage") |> render_click()
-    render_async(stale_view)
+    render_async(stale_view, @read_ms)
     assert has_element?(stale_view, "#usage-rings [data-window='7d'][data-level=room]")
     assert has_element?(stale_view, "#toolbar-rings [data-level=room]")
     assert has_element?(stale_view, "#more-rings [data-level=room]")
     refute has_element?(stale_view, "#usage-rings [data-level=near]")
+  end
+
+  @tag spec: "ontic.web.threads.req.composer_quota"
+  test "a read that fails after a reset is tried once more, and no third time", %{conn: conn} do
+    {:ok, thread} =
+      Ontic.Threads.create_standalone(%{harness: :antigravity, profile: "personal"}, by: :owner)
+
+    future = DateTime.add(DateTime.utc_now(), 3_600) |> DateTime.to_iso8601()
+    used_up = row(:antigravity, "", "7d", 100, 99, future) |> Map.put("state", "blocked")
+    file = usage!([used_up])
+    {:ok, view, _html} = live(conn, "/chat/#{thread.id}")
+    render_async(view, @read_ms)
+
+    # A failed read before any reset waits for the reset, as ever.
+    File.write!(file, "no numbers")
+    quota_read(view)
+    assert quota_timer(view) > to_timeout(minute: 5)
+
+    past_reset(view)
+    quota_read(view)
+    assert has_element?(view, "#composer-quota[data-level=used_up]")
+    assert quota_timer(view) in to_timeout(second: 30)..to_timeout(second: 65)
+
+    quota_read(view)
+    assert has_element?(view, "#composer-quota[data-level=used_up]")
+    refute quota_timer(view)
+
+    # Once a read works, the next reset has its own second try.
+    File.write!(file, Jason.encode!([used_up]))
+    quota_read(view)
+    assert quota_timer(view) > to_timeout(minute: 5)
+    File.write!(file, "no numbers")
+    past_reset(view)
+    quota_read(view)
+    assert quota_timer(view) in to_timeout(second: 30)..to_timeout(second: 65)
+  end
+
+  # As the timer does, without waiting for it.
+  defp quota_read(view) do
+    send(view.pid, :refresh_quota)
+    render_async(view, @read_ms)
+  end
+
+  defp quota_timer(view) do
+    ref = :sys.get_state(view.pid).socket.assigns[:quota_timer]
+    ref && Process.read_timer(ref)
+  end
+
+  # The limits the page holds reset a minute ago.
+  defp past_reset(view) do
+    ago = DateTime.add(DateTime.utc_now(), -60)
+
+    :sys.replace_state(view.pid, fn state ->
+      update_in(state.socket.private.shell_usage, fn profiles ->
+        for p <- profiles, do: %{p | windows: Enum.map(p.windows, &%{&1 | ends_at: ago})}
+      end)
+    end)
   end
 
   defp row(harness, profile, window, used, elapsed, ends_at) do
@@ -490,6 +525,8 @@ defmodule OnticWeb.ThreadQuotaTest do
     Ontic.TestEnv.put(Ontic.Usage,
       env: [{"PATH", bin <> ":" <> System.get_env("PATH", "")}, {"FAKE_AGENT_USAGE_OUT", file}]
     )
+
+    file
   end
 
   defp doc(view), do: view |> render() |> LazyHTML.from_fragment()

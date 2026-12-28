@@ -231,6 +231,8 @@ defmodule OnticWeb.ThreadLive do
   @default_coalesce_ms if Mix.env() == :test, do: 0, else: 150
   @stream_limit 120
   @max_private_cache 24
+  # Ontic.Usage answers from a failed read for a minute.
+  @quota_again_ms to_timeout(second: 65)
 
   # What a page holds about one thread's live session.
   defp reset(socket) do
@@ -925,7 +927,21 @@ defmodule OnticWeb.ThreadLive do
     assign(socket, visible_profiles: visible, quota: nil)
   end
 
-  defp schedule_quota_refresh(socket, profiles) do
+  # Whether a limit has reset since the last read, and this read has nothing on its profile.
+  defp reset_missed?(prior, result) do
+    loaded = if match?({:ok, _}, result), do: elem(result, 1), else: []
+    read = for %{error: nil} = p <- loaded, into: MapSet.new(), do: {p.harness, p.profile}
+    now = DateTime.utc_now()
+    Enum.any?(prior, &(reset?(&1, now) and {&1.harness, &1.profile} not in read))
+  end
+
+  defp reset?(profile, now) do
+    Enum.any?(Ontic.Usage.limits(profile), fn w ->
+      match?(%DateTime{}, w.ends_at) and not DateTime.after?(w.ends_at, now)
+    end)
+  end
+
+  defp schedule_quota_refresh(socket, profiles, again?) do
     socket = cancel_quota_timer(socket)
 
     if connected?(socket) do
@@ -938,16 +954,17 @@ defmodule OnticWeb.ThreadLive do
         |> Enum.filter(&(match?(%DateTime{}, &1) and DateTime.after?(&1, now)))
         |> Enum.min(DateTime, fn -> nil end)
 
-      max_delay = to_timeout(hour: 24)
+      max_delay = if again?, do: @quota_again_ms, else: to_timeout(hour: 24)
 
-      case earliest do
-        %DateTime{} ->
-          delay = min(DateTime.diff(earliest, now, :millisecond) + 500, max_delay)
-          assign(socket, quota_timer: Process.send_after(self(), :refresh_quota, delay))
+      delay =
+        if earliest, do: DateTime.diff(earliest, now, :millisecond) + 500, else: max_delay
 
-        nil ->
-          forget(socket, quota_timer: nil)
-      end
+      if earliest || again?,
+        do:
+          assign(socket,
+            quota_timer: Process.send_after(self(), :refresh_quota, min(delay, max_delay))
+          ),
+        else: forget(socket, quota_timer: nil)
     else
       forget(socket, quota_timer: nil)
     end
@@ -970,11 +987,7 @@ defmodule OnticWeb.ThreadLive do
 
   defp quota_stale?(%{shell_usage: profiles, usage_loaded_at: loaded_at}, now) do
     DateTime.diff(now, loaded_at, :second) >= 60 or
-      Enum.any?(profiles, fn p ->
-        Enum.any?(Ontic.Usage.limits(p), fn w ->
-          match?(%DateTime{}, w.ends_at) and not DateTime.after?(w.ends_at, now)
-        end)
-      end)
+      Enum.any?(profiles, &reset?(&1, now))
   end
 
   defp quota_stale?(_quota, _now), do: false
@@ -4737,6 +4750,10 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_async(:quota, result, socket) do
     prior = socket.private[:shell_usage] || []
+    missed? = reset_missed?(prior, result)
+    # One more read, never a loop. Any that works lets the next reset have its own.
+    again? = missed? and socket.private[:quota_missed?] != true
+    socket = put_private(socket, :quota_missed?, missed?)
 
     profiles =
       case result do
@@ -4756,7 +4773,7 @@ defmodule OnticWeb.ThreadLive do
     if socket.assigns[:remote] do
       {:noreply, socket}
     else
-      {:noreply, socket |> apply_usage() |> schedule_quota_refresh(profiles)}
+      {:noreply, socket |> apply_usage() |> schedule_quota_refresh(profiles, again?)}
     end
   end
 
