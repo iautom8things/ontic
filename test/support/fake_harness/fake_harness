@@ -18,7 +18,7 @@ sets one, else replies "ok", and ends:
   !usage IN OUT      a usage report
   !hang              the turn never ends on its own
   !ignore_cancel     cancel commands are ignored from now on
-  !slow_term MS      on SIGTERM, waits MS ms before it exits
+  !slow_term MS      on SIGTERM, waits MS ms, then logs the turn as saved and exits
   !exit S            exits with status S at once
   !quota RESET       turn_failed with reason quota and reset_at RESET
   !login_expired     turn_failed with reason login_expired
@@ -250,6 +250,7 @@ class Fake:
 
         def on_term(signum, frame):
             time.sleep(delay)
+            log({"saved": {"turn": self.turn, "script": self.script}})
             os._exit(0)
 
         signal.signal(signal.SIGTERM, on_term)

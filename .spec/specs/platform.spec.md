@@ -981,6 +981,19 @@ decisions:
     notice says how often Ontic restarted in the last hour, updates included.
   priority: must
   stability: evolving
+- id: ontic.platform.stop_in_seconds
+  statement: >-
+    A stop of Ontic shall end by itself in a few seconds, also with live
+    sessions and linked machines. Each session asks its agent program to end,
+    which then has three seconds to save its conversation. Once Ontic's own
+    processes are gone, Ontic.Ops.LastChildren waits until every outside
+    command has ended, at most 6 seconds, since erlexec's helper program
+    otherwise holds the stop up for ten. The wait is over as soon as the last
+    one is gone. Each web server first takes no new connection, then ends its
+    streams to linked machines in full, which read that as a restart, and
+    closes what is still open after 2 seconds.
+  priority: must
+  stability: evolving
 - id: ontic.platform.low_disk
   statement: >-
     Ontic.Ops.DiskWatch shall read once a minute the disks that hold Ontic's
@@ -1863,6 +1876,7 @@ decisions:
     - ontic.platform.fleet_transport
     - ontic.platform.fleet_peer
     - ontic.platform.restart_storm
+    - ontic.platform.stop_in_seconds
     - ontic.platform.low_disk
     - ontic.platform.fleet_reason
     - ontic.platform.open_line

@@ -73,10 +73,15 @@ config :ontic, :claude_code_mode, true
 # Req.Test, so an unstubbed request raises instead of opening a socket.
 config :ontic, :req_options, []
 
+# A stop waits this long for each server's open connections. A linked machine's
+# connection never ends by itself, and the default is 15 seconds.
+config :ontic, OnticWeb.AgentEndpoint, http: [thousand_island_options: [shutdown_timeout: 2_000]]
+
 # Configure the endpoint
 config :ontic, OnticWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,
+  http: [thousand_island_options: [shutdown_timeout: 2_000]],
   render_errors: [
     formats: [html: OnticWeb.ErrorHTML, json: OnticWeb.ErrorJSON],
     layout: false

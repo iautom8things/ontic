@@ -1275,6 +1275,13 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp stream(conn, timers) do
     receive do
+      # The web server stops and takes no new connection. The stream ends in full, and
+      # the reading machine connects again as after any restart. The connection's own
+      # process ends on the same message, once the response is out.
+      {:EXIT, _server, :shutdown} = stop ->
+        send(self(), stop)
+        conn
+
       # The snapshot this asks for carries the load too, so a load still
       # waiting its turn has nothing left to say.
       :peer_flush ->
