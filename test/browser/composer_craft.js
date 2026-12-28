@@ -33,13 +33,17 @@ async page => {
         const file = pdf ? new File(["%PDF-1.7\n%%EOF\n"], "Notes.pdf", {type: "application/pdf"}) :
           new File([Uint8Array.from(atob(canvas.toDataURL().split(",")[1]), c => c.charCodeAt(0))],
             "Lake.png", {type: "image/png"})
+        const preparing = () => document.querySelector("#composer[data-uploading=true] #composer-send:disabled")
         window.hook.addImages([file])
-        if (!pdf) {
-          window.hook.disconnected()
-          window.hook.reconnected()
-        }
-        if (!document.querySelector("#composer[data-uploading=true] #composer-send:disabled"))
-          throw Error("Send enabled during preparation")
+        if (!preparing()) throw Error("Send enabled during preparation")
+        if (pdf) return
+        // A drop cuts the picture off and says so. Added again, it attaches.
+        window.hook.disconnected()
+        window.hook.reconnected()
+        if (preparing() || !document.querySelector("#composer").innerText.includes("Add it again"))
+          throw Error("A drop kept a picture that was on its way")
+        window.hook.addImages([file])
+        if (!preparing()) throw Error("Send enabled during preparation")
       }, pdf)
       await tab.locator(pdf ? "[data-chip=file]" : "[data-draft-image]").waitFor()
       await tab.locator("#composer[data-uploading=false]").waitFor()
