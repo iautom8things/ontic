@@ -11797,6 +11797,7 @@ defmodule OnticWeb.ThreadLive do
             this.earlier = this.el.dataset.earlier
             this.historySeq = this.el.dataset.historySeq
             this.last = s.scrollTop
+            this.size = null
             this.colWidth = this.col?.offsetWidth || 0
             this.colGuardUntil = 0
             this.colAnchor = null
@@ -11851,6 +11852,14 @@ defmodule OnticWeb.ThreadLive do
               if (up && !this.restoring && this.mode === "free" && Date.now() >= this.restoreGuardUntil) {
                 this.userScrolledUp = true
               }
+              // The keyboard's focus scrolls too, with no wheel, touch or key of its own. A page
+              // as tall as before did not move by itself, so they went up.
+              const size = s.scrollHeight + " " + s.clientHeight
+              if (up && size === this.size && this.follows() && !this.gliding && !this.restoring && this.gap() > NEAR) {
+                this.userScrolledUp = true
+                this.release()
+              }
+              this.size = size
               const readerDown = down && !this.gliding && (this.dragging || this.down > Date.now())
               s.dispatchEvent(new CustomEvent("thread:scroll", {detail: {readerDown}}))
               if (this.gliding) {
@@ -12224,7 +12233,8 @@ defmodule OnticWeb.ThreadLive do
             }
             if (revision !== this.earlier) {
               this.readingEarlier = false
-              this.restore(this.earlierAnchor)
+              // Two pages can be on the way at once. The first one used the anchor up.
+              this.restore(this.earlierAnchor || this.preUpdate?.anchor)
               this.earlierAnchor = null
               this.earlier = revision
               this.drawPill()
