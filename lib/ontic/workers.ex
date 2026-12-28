@@ -674,8 +674,8 @@ defmodule Ontic.Workers do
   # agent answers to Domains.agent_refusal/3 for its pick.
   defp domain(caller, project, run) do
     reason =
-      login_refusal(caller, project, {run.harness, run.profile}) ||
-        Domains.link_refusal(link_domain(caller.actor), {run.harness, run.profile})
+      Domains.link_refusal(link_domain(caller.actor), {run.harness, run.profile}) ||
+        login_refusal(caller, project, {run.harness, run.profile})
 
     case reason do
       nil when is_struct(project, Project) ->
