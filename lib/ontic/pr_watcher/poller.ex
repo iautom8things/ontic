@@ -1053,8 +1053,8 @@ defmodule Ontic.PrWatcher.Poller do
 
   @doc """
   The transitions from `watch`'s stored state to `snap` that its `wake_on`
-  names. A merged or closed PR always notifies non-worker targets (PMs/threads)
-  even when `wake_on` is empty, and never wakes workers.
+  names. A merged or closed PR always notifies, even when `wake_on` is empty, save a
+  worker whose own PR it is (`Ontic.PrWatcher.own_pr?/2`).
   """
   @spec wakes(Watch.t(), GitHub.snapshot()) :: [String.t()]
   def wakes(%Watch{target_kind: kind}, %{state: :merged}) when kind in [:agent, :thread],
@@ -1063,7 +1063,16 @@ defmodule Ontic.PrWatcher.Poller do
   def wakes(%Watch{target_kind: kind}, %{state: :closed}) when kind in [:agent, :thread],
     do: ["closed"]
 
-  def wakes(_watch, %{state: state}) when state in [:merged, :closed], do: []
+  # The end of its own PR wakes no worker, so one that is done stays asleep.
+  def wakes(%Watch{target_ref: ref} = watch, %{state: state} = snap)
+      when state in [:merged, :closed] do
+    watch = %{watch | details: Map.get(snap, :details) || watch.details}
+
+    case ref && Workers.get(ref) do
+      nil -> []
+      worker -> if PrWatcher.own_pr?(worker, watch), do: [], else: [to_string(state)]
+    end
+  end
 
   def wakes(watch, snap) do
     new_head? = snap.head_sha != watch.head_sha

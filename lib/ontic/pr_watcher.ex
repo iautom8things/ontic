@@ -1313,8 +1313,20 @@ defmodule Ontic.PrWatcher do
   end
 
   @doc """
+  Whether the PR of `watch` is `worker`'s own: its repo, and its PR number, or its branch
+  while it has no number yet.
+  """
+  @spec own_pr?(Worker.t(), Watch.t()) :: boolean()
+  def own_pr?(%Worker{pr_number: own, ticket_ref: ref} = worker, %Watch{} = watch) do
+    mine? =
+      if own, do: own == watch.pr_number, else: get_in(watch.details || %{}, ["head_ref"]) == ref
+
+    mine? and watch.repo_slug in worker_own_repos(worker)
+  end
+
+  @doc """
   Moves worker `ref`'s track to Merged when watch `watch`'s PR is the
-  worker's own PR (its repo, and its PR number or its branch with none yet). The merge of any other PR it
+  worker's own PR (`own_pr?/2`). The merge of any other PR it
   watches says nothing about the worker. A
   thread bound to a worktree settles quietly when a watched PR in its
   project's repo merges and no hold waits on the owner there
@@ -1323,17 +1335,11 @@ defmodule Ontic.PrWatcher do
   """
   @spec merged!(Watch.t(), DateTime.t()) :: :ok
   def merged!(%Watch{target_kind: :worker, target_ref: ref, pr_number: n} = watch, now) do
-    slug = watch.repo_slug
-    head_ref = get_in(watch.details || %{}, ["head_ref"])
-
     {:ok, _} =
       Repo.transaction(fn ->
         case Repo.one(from w in Worker, where: w.ticket_ref == ^ref, lock: "FOR UPDATE") do
-          %Worker{pr_number: own} = worker ->
-            # With none on record, the PR of the worker's own branch is its own.
-            own? = own == n or (own == nil and head_ref == ref)
-
-            if own? and slug in worker_own_repos(worker),
+          %Worker{} = worker ->
+            if own_pr?(worker, watch),
               do: Workers.apply_moves(ref, [{:stage, :merged}, :merged, {:pr, n}], now)
 
           nil ->

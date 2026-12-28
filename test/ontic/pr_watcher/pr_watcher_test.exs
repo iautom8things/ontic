@@ -1200,6 +1200,34 @@ defmodule Ontic.PrWatcherTest do
            )
   end
 
+  @tag spec: "ontic.workers.pr_watch"
+  @tag spec: "ontic.workers.scenario.others_pr_ends"
+  test "a worker is woken once when somebody else's PR merges or closes, and never for its own" do
+    for {end_state, words} <- [
+          {"MERGED", "The pull request was merged."},
+          {"CLOSED", "closed without merging"}
+        ] do
+      ref = "bw-waits-" <> String.downcase(end_state)
+      session = worker!(ref)
+      own = opened!(ref)
+      call = &Ontic.Tools.call(Ontic.ToolsHelpers.ctx(session), &1, &2)
+
+      assert {:ok, %{message: said}} = call.("pr.watch", %{"number" => 900, "wake_on" => []})
+      assert said =~ "wakes you only when it merges or closes, unless it is your own PR."
+
+      github!(pr("SUCCESS", state: end_state))
+      now = DateTime.utc_now()
+      assert PrWatchPoll.run(@account, now) == %{checked: 2, woke: 1}
+      assert PrWatchPoll.run(@account, DateTime.add(now, 60)) == %{checked: 0, woke: 0}
+
+      assert [%{text: text}] = Inbox.waiting(session.id)
+      assert text =~ "#{@slug}#900"
+      assert text =~ words
+      assert text =~ "Ontic stopped watching this PR."
+      assert Repo.reload!(own).status == String.to_existing_atom(String.downcase(end_state))
+    end
+  end
+
   @tag spec: "ontic.workers.over_by_owner"
   test "a watched PR that merges moves no worker that has another PR or none" do
     for {ref, own} <- [{"bw-has-own", 2141}, {"bw-has-none", nil}] do

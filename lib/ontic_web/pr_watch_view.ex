@@ -2131,7 +2131,7 @@ defmodule OnticWeb.PrWatchView do
     case words do
       [] ->
         if target_kind == :worker,
-          do: "Checks only (no wakes)",
+          do: "Merge or close only, if not its own",
           else: "Merge or close only"
 
       list ->
@@ -2149,11 +2149,11 @@ defmodule OnticWeb.PrWatchView do
   """
   @spec terminal_wake_copy(atom() | nil, String.t() | nil, [String.t()]) :: String.t()
   def terminal_wake_copy(:worker, _name, []) do
-    "Ontic will keep checking without waking this worker."
+    "Only a merge or close will wake this worker, and not of its own PR."
   end
 
   def terminal_wake_copy(:worker, _name, _wake_on) do
-    "Workers don't wake when a pull request merges or closes."
+    "This worker also hears when this PR merges or closes, unless it is its own."
   end
 
   def terminal_wake_copy(_kind, name, []) do
