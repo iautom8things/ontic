@@ -19,4 +19,4 @@ Keep the facts in the node's props, written at the turn's end through the ledger
 
 ## Consequences
 
-Agents read the same facts through the ontology tools. An artifact whose file, page or session is gone keeps its row and says so on a pick. Each shown widget adds a node and its links. Work from before this reads its facts from its URL or path, with no migration.
+Agents read the same facts through the ontology tools. An artifact whose file, page or session is gone keeps its row and says so on a pick. Each shown widget adds a node and its links. Work from before this reads its facts from its URL or path. The library filters and sorts in the database, so a migration of 2026-12-28 stored the provider, content type and time that older nodes lacked, and every new artifact node starts with them.

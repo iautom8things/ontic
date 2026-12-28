@@ -2208,6 +2208,10 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   .o-sheet.o-wide-drawer {
     width: min(var(--o-layout-wide), 100%);
   }
+
+  .o-sheet.o-preview-drawer {
+    width: min(var(--o-layout-narrow), 100%);
+  }
 }
 
 @keyframes o-fade-in {

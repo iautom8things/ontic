@@ -141,6 +141,18 @@ overrides:
     code: change/uncovered_file
     severity: info
     reason: "A LiveView reached only through live/2 over the router; test/ontic_web/live/command_routine_live_test.exs mounts it in every state under its tagged ontic.command_routines and ontic.web.shell tests."
+  - file: lib/ontic_web/live/artifacts_live.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "A LiveView reached only through live/2 over the router; test/ontic_web/live/artifacts_live_test.exs mounts it and drives its filters, pages, preview and menu under its tagged ontic.artifacts tests."
+  - file: lib/ontic_web/live/artifacts_drawer.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "A live component its pages mount; test/ontic_web/live/artifacts_drawer_test.exs opens it on a thread, an agent and a project under its tagged ontic.artifacts tests."
+  - file: lib/ontic_web/components/artifact_components.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "Function components only the Artifacts pane and /artifacts draw; their tagged ontic.artifacts tests find every state of the preview and the row menu."
   - file: lib/ontic/tools/routines/saved.ex
     code: change/uncovered_file
     severity: info

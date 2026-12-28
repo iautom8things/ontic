@@ -16,10 +16,11 @@ defmodule OnticWeb.ArtifactsDrawer do
   they live. The list comes from `Ontic.Artifacts.list/1`, then the widgets
   older sessions showed join it (`past_parts/2`). A picked row previews
   beside the list on the desk and in its place on the phone, read off the
-  page (`Ontic.Artifacts.preview/2`): an HTML page or a widget in the one
-  sandboxed frame (`OnticWeb.PartComponents`), Markdown as prose, a raster
-  image inline, and a Claude or Codex page as its facts with Open and Copy,
-  since neither lets itself be framed.
+  page (`Ontic.Artifacts.preview/2`) and drawn by `OnticWeb.ArtifactComponents`:
+  an HTML page or a widget in the one sandboxed frame
+  (`OnticWeb.PartComponents`), Markdown as prose, a raster image inline, and a
+  Claude or Codex page as its facts with Open and Copy, since neither lets
+  itself be framed.
 
   On the phone the thread's header has no room, so Open artifacts sits in
   Session info. A page opened with `?artifacts=1` opens it at once
@@ -28,9 +29,12 @@ defmodule OnticWeb.ArtifactsDrawer do
   """
   use OnticWeb, :live_component
 
+  import OnticWeb.ArtifactComponents,
+    only: [copied: 1, drawn: 2, place: 1, provider: 1, row_menu: 1, turn_link: 1]
+
   alias Ontic.{Artifacts, Stamp}
   alias Ontic.Projects.Project
-  alias OnticWeb.{DrawerToggle, PartComponents}
+  alias OnticWeb.{ArtifactComponents, DrawerToggle}
   alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
   alias Phoenix.LiveView.AsyncResult
 
@@ -311,60 +315,12 @@ defmodule OnticWeb.ArtifactsDrawer do
         socket
         |> clear_preview()
         |> assign(picked: key, preview: AsyncResult.loading(), ctx: nil)
-        |> start_async(:preview, fn -> {key, preview(of, row)} end)
+        |> start_async(:preview, fn -> {key, drawn(row, read(of, row))} end)
     end
   end
 
   defp read({:linked, of}, row), do: RemoteArtifacts.preview(of, row)
   defp read(_of, row), do: Artifacts.preview(row, &Thread.stored_call/2)
-
-  defp preview(of, row) do
-    id = "artifact-" <> row.key
-
-    with {:ok, preview} <- read(of, row) do
-      drawn =
-        case preview do
-          %{kind: :part, entry: entry} ->
-            entry = Map.merge(entry, %{id: id, mode: "chart"})
-
-            %{
-              entry:
-                Map.put_new_lazy(entry, :validation, fn -> PartComponents.validate(entry) end)
-            }
-
-          %{kind: :html, source: html} ->
-            %{entry: PartComponents.page(id, row.name, html)}
-
-          %{kind: :markdown, source: text} ->
-            %{prose: OnticWeb.Markdown.to_html(text, id: id)}
-
-          %{kind: :image, src: src, width: width, height: height} ->
-            %{image: %{src: src, width: width, height: height, alt: row.name}}
-
-          %{kind: :none} ->
-            %{}
-        end
-
-      drawn =
-        if drawn[:entry] do
-          domain =
-            case row.thread do
-              nil ->
-                row.domain
-
-              thread ->
-                OnticWeb.WidgetController.domain(thread.slug, thread.project_id, row.domain)
-            end
-
-          context = %{scope: :artifact_preview, owner: row[:session_id], domain: domain}
-          put_in(drawn, [:entry, :widget_context], context)
-        else
-          drawn
-        end
-
-      {:ok, Map.merge(Map.take(preview, [:local?]), drawn)}
-    end
-  end
 
   # A result for a closed drawer, another scope or another row is dropped.
   @impl Phoenix.LiveComponent
@@ -463,27 +419,6 @@ defmodule OnticWeb.ArtifactsDrawer do
         />
         <.drawer {assigns} />
       </.sheet>
-      <script :type={Phoenix.LiveView.ColocatedHook} name=".ArtifactImage">
-        export default {
-          mounted() {
-            this.failedSrc = null
-            this.report = () => {
-              const src = this.el.getAttribute("src")
-              if (!src || this.failedSrc === src) return
-              this.failedSrc = src
-              this.pushEventTo(this.el, "image_error", {key: this.el.dataset.key, src})
-            }
-            this.el.addEventListener("error", this.report)
-            if (this.el.complete && this.el.naturalWidth === 0) this.report()
-          },
-          updated() {
-            if (this.el.complete && this.el.naturalWidth === 0) this.report()
-          },
-          destroyed() {
-            this.el.removeEventListener("error", this.report)
-          }
-        }
-      </script>
     </div>
     """
   end
@@ -626,7 +561,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           <:failed :let={words}>
             <.failure
               id="artifacts-failed"
-              failure={failure(@of, words)}
+              failure={ArtifactComponents.failure(records(@of), words)}
               linked={linked?(@of)}
               class="px-4 py-3"
             >
@@ -708,7 +643,9 @@ defmodule OnticWeb.ArtifactsDrawer do
       :if={@ctx && Enum.any?(@all, &(&1.key == @ctx.key))}
       ctx={@ctx}
       row={Enum.find(@all, &(&1.key == @ctx.key))}
-      myself={@myself}
+      opener={"artifact-row-" <> @ctx.key}
+      show={JS.push("pick", value: %{key: @ctx.key}, target: @myself)}
+      close={JS.push("ctx_close", target: @myself)}
     />
     """
   end
@@ -752,7 +689,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           row={@row}
           scope={@scope}
           here={@here}
-          myself={@myself}
+          close={JS.push("close", target: @myself)}
           class="mt-1 text-caption"
         />
       </div>
@@ -780,79 +717,6 @@ defmodule OnticWeb.ArtifactsDrawer do
     """
   end
 
-  attr :id, :string, required: true
-  attr :row, :map, required: true
-  attr :scope, :string, required: true
-  attr :here, :boolean, required: true
-  attr :myself, :any, required: true
-  attr :class, :any, default: nil
-
-  # The turn that made it, in its thread: in place from a thread's page.
-  defp turn_link(assigns) do
-    path = Artifacts.turn_path(assigns.row)
-    patch? = assigns.here and path != nil and not String.starts_with?(path, "/sessions/")
-    assigns = assign(assigns, path: path, patch?: patch?)
-
-    ~H"""
-    <.link
-      :if={@path}
-      id={@id}
-      patch={@patch? && @path}
-      navigate={!@patch? && @path}
-      phx-click={JS.push("close", target: @myself)}
-      class={[
-        "inline-flex max-w-full min-w-0 items-center font-medium text-ink-2 hover:text-ink hover:underline max-desk:min-h-(--o-hit)",
-        @class
-      ]}
-    >
-      <span class="truncate">{turn_words(@row, @scope)}</span>
-    </.link>
-    """
-  end
-
-  # In its own thread the turn says enough.
-  defp turn_words(%{turn_seq: seq}, "thread") when is_integer(seq), do: "Turn #{seq}"
-
-  defp turn_words(%{turn_seq: seq, thread: %{name: name}}, _scope) when is_integer(seq),
-    do: "Turn #{seq} in #{name}"
-
-  defp turn_words(%{thread: %{name: name}}, _scope), do: name
-
-  attr :row, :map, required: true
-
-  # Where it lives: its host's mark and its word, a harness's in its color.
-  defp provider(assigns) do
-    assigns = assign(assigns, harness: provider_harness(assigns.row.provider))
-
-    ~H"""
-    <span class={[
-      "inline-flex shrink-0 items-center gap-1 font-medium",
-      if(@harness, do: harness_color(@harness), else: "text-ink-2")
-    ]}>
-      <.harness_mark :if={@harness} harness={@harness} />
-      <.icon :if={!@harness} name={provider_icon(@row.provider)} class="size-3.5 shrink-0 text-icon" />
-      {Artifacts.label(@row.provider)}
-    </span>
-    """
-  end
-
-  defp provider_harness("claude_artifact"), do: :claude
-  defp provider_harness("codex_site"), do: :codex
-  defp provider_harness(_other), do: nil
-
-  # The kind filter's options, each with the harness whose mark it wears.
-  defp kinds do
-    harnesses = %{"claude" => :claude, "codex" => :codex}
-    for {value, label} <- Artifacts.filters(), do: {value, label, harnesses[value]}
-  end
-
-  defp provider_icon("exoterm"), do: "hero-globe-alt-mini"
-  defp provider_icon("widget"), do: "hero-cube-mini"
-  defp provider_icon("chart"), do: "hero-chart-bar-mini"
-  defp provider_icon("field_note"), do: "hero-pencil-square-mini"
-  defp provider_icon("link"), do: "hero-link-mini"
-  defp provider_icon(_file), do: "hero-document-text-mini"
-
   attr :row, :map, required: true
   attr :preview, AsyncResult, required: true
   attr :scope, :string, required: true
@@ -861,8 +725,6 @@ defmodule OnticWeb.ArtifactsDrawer do
   attr :myself, :any, required: true
 
   defp picked(assigns) do
-    assigns = assign(assigns, place: place(assigns.row))
-
     ~H"""
     <%!-- On the phone the picked artifact takes the list's place, so the
          sheet's head goes back to it and still closes. --%>
@@ -887,216 +749,23 @@ defmodule OnticWeb.ArtifactsDrawer do
         class="-mr-2"
       />
     </div>
-    <div class="grid min-w-0 gap-4 px-4 pt-4 pb-6 desk:px-6">
-      <div class="grid min-w-0 gap-1">
-        <h3
-          id="artifact-name"
-          class="text-body leading-body-sm font-semibold wrap-anywhere text-ink"
-        >
-          {@row.name}
-        </h3>
-        <p :if={@row[:summary]} class="line-clamp-2 text-body-sm text-ink-2">{@row.summary}</p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <.button
-          :if={@row[:url]}
-          id="artifact-open"
-          size="sm"
-          href={@row.url}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" /> Open in the browser
-        </.button>
-        <.button
-          :if={@place}
-          id="artifact-copy"
-          type="button"
-          size="sm"
-          intent={:tertiary}
-          data-copy-menu={elem(@place, 1)}
-          phx-click={copied(@place)}
-        >
-          <.icon name="hero-clipboard-document-mini" class="size-4" /> Copy {elem(@place, 0)}
-        </.button>
-      </div>
-      <dl id="artifact-facts" class="flex min-w-0 flex-wrap gap-x-5 gap-y-1.5 text-meta">
-        <.fact label="Kind"><.provider row={@row} /></.fact>
-        <.fact label={if(Artifacts.updated?(@row), do: "Updated", else: "Made")}>
-          <span id="artifact-at">{Stamp.stamp(@row.at)}</span>
-        </.fact>
-        <.fact :if={@row.thread} label="From">
-          <.turn_link
-            id="artifact-turn"
-            row={@row}
-            scope={@scope}
-            here={@here}
-            myself={@myself}
-            class="text-meta"
-          />
-        </.fact>
-        <.fact :if={@row[:path]} label="File">
-          <span class="font-mono text-caption wrap-anywhere">{Ontic.Paths.condense(@row.path)}</span>
-        </.fact>
-      </dl>
-      <.async_result :let={preview} assign={@preview}>
-        <:loading>
-          <p
-            id="artifact-loading"
-            role="status"
-            class="flex items-center gap-2 text-body-sm text-graphite"
-          >
-            <.spinner /> Opening it here
-          </p>
-        </:loading>
-        <:failed :let={words}>
-          <.failure id="artifact-failed" failure={failure(@row, words)} linked={@linked != nil}>
-            {words}
-            <:retry>
-              <.button
-                id="artifact-retry"
-                size="sm"
-                phx-click="pick"
-                phx-value-key={@row.key}
-                phx-target={@myself}
-              >
-                Try again
-              </.button>
-            </:retry>
-          </.failure>
-        </:failed>
-        <p :if={preview[:local?]} id="artifact-local" class="text-meta text-graphite">
-          This is the file on {@linked || "this machine"}. The published page may differ.
-        </p>
-        <p
-          :if={!preview[:entry] && !preview[:prose] && !preview[:image]}
-          id="artifact-elsewhere"
-          class="text-body-sm text-ink-2"
-        >
-          {elsewhere_words(@row)}
-        </p>
-        <%= case preview[:entry] do %>
-          <% nil -> %>
-          <% %{input: %{"kind" => "chart"}} = entry -> %>
-            <.live_component
-              module={OnticWeb.SessionLive.Chart}
-              id={"artifact-chart-" <> @row.key}
-              entry={entry}
-            />
-          <% entry -> %>
-            <PartComponents.part entry={entry} reader />
-        <% end %>
-        <figure
-          :if={preview[:image]}
-          id={"artifact-image-frame-" <> @row.key}
-          class="grid min-w-0 gap-2"
-        >
-          <div class="flex min-w-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-well p-2">
-            <img
-              id={"artifact-image-" <> @row.key}
-              src={preview.image.src}
-              alt={preview.image.alt}
-              width={preview.image.width}
-              height={preview.image.height}
-              decoding="async"
-              data-key={@row.key}
-              phx-hook=".ArtifactImage"
-              phx-target={@myself}
-              class="h-auto max-w-full rounded-md object-contain"
-            />
-          </div>
-          <figcaption
-            :if={preview.image.width && preview.image.height}
-            id={"artifact-image-size-" <> @row.key}
-            class="text-caption text-graphite tabular-nums"
-          >
-            {preview.image.width} × {preview.image.height} px
-          </figcaption>
-        </figure>
-        <div
-          :if={preview[:prose]}
-          id={"artifact-prose-" <> @row.key}
-          class="md-prose max-w-(--o-measure) text-body text-ink"
-        >
-          {Phoenix.HTML.raw(preview.prose)}
-        </div>
-      </.async_result>
-    </div>
+    <ArtifactComponents.preview
+      row={@row}
+      preview={@preview}
+      scope={@scope}
+      here={@here}
+      linked={@linked}
+      target={@myself}
+      close={JS.push("close", target: @myself)}
+    />
     """
   end
 
-  attr :label, :string, required: true
-  slot :inner_block, required: true
-
-  defp fact(assigns) do
-    ~H"""
-    <div class="flex min-w-0 items-center gap-1.5">
-      <dt class="shrink-0 text-graphite">{@label}</dt>
-      <dd class="min-w-0 text-ink">{render_slot(@inner_block)}</dd>
-    </div>
-    """
+  # The kind filter's options, each with the harness whose mark it wears.
+  defp kinds do
+    harnesses = %{"claude" => :claude, "codex" => :codex}
+    for {value, label} <- Artifacts.filters(), do: {value, label, harnesses[value]}
   end
-
-  attr :ctx, :map, required: true
-  attr :row, :map, required: true
-  attr :myself, :any, required: true
-
-  defp row_menu(assigns) do
-    assigns =
-      assign(assigns, place: place(assigns.row), turn: Artifacts.turn_path(assigns.row))
-
-    ~H"""
-    <.context_menu
-      id="artifacts-ctx-menu"
-      label="Artifact actions"
-      x={@ctx.x}
-      y={@ctx.y}
-      close={JS.push("ctx_close", target: @myself)}
-      opener={"artifact-row-" <> @row.key}
-    >
-      <:item
-        id="artifacts-ctx-show"
-        icon="hero-eye-mini"
-        on_pick={JS.push("pick", value: %{key: @row.key}, target: @myself)}
-      >
-        Show it here
-      </:item>
-      <:item
-        :if={@row[:url]}
-        id="artifacts-ctx-open"
-        icon="hero-arrow-top-right-on-square-mini"
-        href={@row.url}
-      >
-        Open in the browser
-      </:item>
-      <:item
-        :if={@turn}
-        id="artifacts-ctx-turn"
-        icon="hero-chat-bubble-left-mini"
-        navigate={@turn}
-      >
-        Go to its turn
-      </:item>
-      <:item
-        :if={@place}
-        id="artifacts-ctx-copy"
-        icon="hero-clipboard-document-mini"
-        copy={elem(@place, 1)}
-        on_pick={copied(@place)}
-      >
-        Copy {elem(@place, 0)}
-      </:item>
-    </.context_menu>
-    """
-  end
-
-  # What Copy puts on the clipboard, and what it is called.
-  defp place(%{url: "" <> url}), do: {"link", url}
-  defp place(%{path: "" <> path}), do: {"path", path}
-  defp place(_row), do: nil
-
-  # The sheet's own hook writes the text inside the click; the page says so.
-  defp copied({what, _text}), do: JS.push("shell_copied", value: %{what: what})
 
   defp empty_words([], "thread"),
     do: "Nothing made in this thread yet. Pages, charts and field notes show up here."
@@ -1106,34 +775,6 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp empty_words(_rows, _scope), do: "Nothing matches. Try other words, or All."
 
-  defp elsewhere_words(%{provider: "claude_artifact"}),
-    do: "Claude shows its artifacts only on its own site. Open it in the browser to see it."
-
-  defp elsewhere_words(%{provider: "codex_site", url: _}),
-    do: "This site runs on its own address. Open it in the browser to see it."
-
-  defp elsewhere_words(%{provider: "codex_site"}),
-    do: "This version is saved and has no address yet. It gets one once Codex deploys it."
-
-  defp elsewhere_words(%{url: _}), do: "Open it in the browser to see it."
-  defp elsewhere_words(_row), do: "There is no preview for this kind of file."
-
-  defp failure(subject, words) do
-    %{
-      what: "Reading an artifact",
-      error: words,
-      at: DateTime.utc_now(),
-      records: records(subject),
-      modules: ["Ontic.Artifacts", "Ontic.Artifacts.Exoterm", "OnticWeb.ArtifactsDrawer"]
-    }
-  end
-
   defp records({:thread, thread}), do: [{"thread", to_string(thread.slug)}]
   defp records({kind, %{slug: slug}}), do: [{Atom.to_string(kind), slug}]
-
-  defp records(row) do
-    for {name, key} <- [{"artifact", :external_id}, {"file", :path}, {"session", :session_id}],
-        value = row[key],
-        do: {name, to_string(value)}
-  end
 end

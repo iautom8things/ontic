@@ -15,8 +15,8 @@ defmodule Ontic.Turns do
       to the session's project (belongs_to), its agent (made_by) and its
       conversation (made_in), whether or not the agent called link_artifact.
       Its props hold what the Artifacts pane reads (`Ontic.Artifacts`): the
-      provider, where it lives, its version, and the thread, session and
-      turn that last made it. A file written or published again, or one the
+      provider, where it lives, its version, the thread, session and
+      turn that last made it, and the session and turn that first did. A file written or published again, or one the
       agent already linked, keeps its one node, found by its path, its URL,
       its id at its host or its part, and takes the new call's facts. An
       eval session links none: it runs read-only, and an answer leaves
@@ -260,7 +260,14 @@ defmodule Ontic.Turns do
             if(artifact[:path], do: Path.basename(artifact.path), else: artifact[:url]) ||
             artifact[:external_id] || artifact[:part_ref]
 
-        node(actor, "artifact", free_name(artifact, name, session), props(artifact), session)
+        # The turn that first made it, which no later turn moves.
+        made =
+          Map.merge(artifact, %{
+            created_session_id: artifact.session_id,
+            created_turn_seq: artifact.turn_seq
+          })
+
+        node(actor, "artifact", free_name(artifact, name, session), props(made), session)
     end
   end
 
@@ -312,8 +319,8 @@ defmodule Ontic.Turns do
   end
 
   # A later turn made it, where an earlier one already had. A node
-  # link_artifact made holds no time, so its first turn check is no update.
-  defp again?(%{last_published_at: was}, %{last_published_at: now}), do: was != now
+  # link_artifact made names no session, so its first turn check is no update.
+  defp again?(%{session_id: _, last_published_at: was}, %{last_published_at: now}), do: was != now
   defp again?(_was, _now), do: false
 
   defp props(artifact) do

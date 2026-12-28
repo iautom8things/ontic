@@ -645,8 +645,10 @@ decisions:
     both keep an artifact's path and its URL, whichever it has, and find its
     node by either one, so a publish with both a path and a URL, or a
     claude.ai Artifact publish known only by its URL, has one node. The node's
-    props keep what the artifact is and the turn that last made it
-    (ontic.artifacts.linked_facts). An Exoterm
+    props keep what the artifact is, the turn that last made it and the one that
+    first did (ontic.artifacts.linked_facts). create_node stores where a new
+    artifact lives, its content type and its time when the caller names none
+    (ontic.artifacts.backfill). An Exoterm
     publish answers with the artifact as JSON, its URL relative to Exoterm's
     host: the check reads that answer from the call's raw output, keeps the
     URL made absolute on Exoterm's host, and names the node by the artifact's
