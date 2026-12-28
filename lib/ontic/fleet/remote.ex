@@ -34,7 +34,7 @@ defmodule Ontic.Fleet.Remote do
 
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
-  alias Ontic.Fleet.{Peer, Store}
+  alias Ontic.Fleet.{Peer, Starters, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{LeadPin, Project, Repository}
@@ -672,6 +672,7 @@ defmodule Ontic.Fleet.Remote do
         repo_key: present(agent["repo"]),
         no_repo?: agent["no_repo"] == true,
         lead?: lead?(agent),
+        started_by_remote: worker && started_by_remote(worker["started_by_remote"]),
         waiting: length(waiting_ids),
         waiting_ids: waiting_ids,
         down: down?(peer),
@@ -682,6 +683,18 @@ defmodule Ontic.Fleet.Remote do
       |> Map.merge(tree(agent, get_in(snapshot, ["capabilities", "thread_tree"]) == true))
     end
   end
+
+  # Who started a worker from another machine, as the worker's machine says. An older Ontic
+  # does not say it.
+  defp started_by_remote(%{} = by) do
+    %{
+      machine: present(by["machine"]),
+      conversation: Starters.cast(by["conversation"]),
+      session: present(by["session"])
+    }
+  end
+
+  defp started_by_remote(_none), do: nil
 
   # What it does itself, which its ring says. An older Ontic sends one state for both.
   defp own_presence(:working, sent) when is_binary(sent), do: atom(sent, @presences) || :working

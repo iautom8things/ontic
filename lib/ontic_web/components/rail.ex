@@ -110,7 +110,7 @@ defmodule OnticWeb.Rail do
       token_size: 1
     ]
 
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Remote, Starters, Store}
   alias Ontic.Ops.HostLoad
   alias Ontic.ThreadGroups
 
@@ -820,13 +820,14 @@ defmodule OnticWeb.Rail do
   @doc """
   `agents` of linked machines, each worker with what this machine knows of it: its `handle`
   in a swarm (ontic.web.shell.req.swarm_rows) and its `starter`, the key of the row it stands
-  under (`Ontic.Fleet.Starters.of/1`). It reads nothing without a worker.
+  under: who started it here (`Ontic.Fleet.Starters.of/1`), else on another linked machine
+  (`Ontic.Fleet.Starters.among/1`). It reads nothing without a worker.
   """
   @spec put_started([map()]) :: [map()]
   def put_started(agents) do
     workers = for %{ref: ref} = a when is_binary(ref) <- agents, do: {a.instance, ref}
     handles = Ontic.Swarms.handles(workers)
-    starters = Ontic.Fleet.Starters.of(workers)
+    starters = agents |> Starters.among() |> Map.merge(Starters.of(workers))
 
     for a <- agents, worker = {a.instance, a[:ref]} do
       Map.merge(a, %{handle: handles[worker], starter: starters[worker]})
@@ -3229,6 +3230,8 @@ defmodule OnticWeb.Rail do
          moved_to: from_here(agent[:moved_to]),
          lead?: leads[{agent.instance, slug}] == peer_key(agent),
          by_agent?: agents?,
+         # That machine counts the workers it started elsewhere among what works below.
+         counted_by: starter_machine(agent[:starter]),
          leads: List.wrap(leads[{agent.instance, slug}]),
          home:
            if(agents? and slug != nil,
@@ -3237,6 +3240,10 @@ defmodule OnticWeb.Rail do
            )
        }}
     end
+  end
+
+  defp starter_machine(starter) do
+    if away(starter), do: starter |> String.split(":", parts: 2) |> hd()
   end
 
   defp peer_key(%{peer_key: key, instance: name}) when is_binary(key), do: name <> ":" <> key

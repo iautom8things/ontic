@@ -86,7 +86,11 @@ defmodule OnticWeb.Peer.AgentController do
       conn
       |> actor()
       |> Workers.remote_caller()
-      |> Map.merge(%{team: params["team"], run_free: params["run_free"] == true})
+      |> Map.merge(%{
+        team: params["team"],
+        run_free: params["run_free"] == true,
+        conversation: Ontic.Fleet.Starters.cast(params["conversation"])
+      })
 
     run = for key <- @run, do: {String.to_existing_atom(key), text(params[key])}
     run = [start_id: start_id(params), place: place, work: text(params["work"])] ++ run

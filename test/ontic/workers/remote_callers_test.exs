@@ -115,6 +115,125 @@ defmodule Ontic.Workers.RemoteCallersTest do
     assert stopped.stopped_by_agent_id == nil
   end
 
+  @tag spec: ["ontic.web.shell.req.linked_starters", "ontic.web.shell.req.rail_tree"]
+  test "a third machine puts a worker under the conversation on the first that started it", %{
+    t: t
+  } do
+    # This machine is the second: it runs the worker, and knows the first as annex, over a
+    # link for work alone.
+    repo!(t, "api", :work)
+    link!(%{"allowed_domains" => ["work"]})
+    lead = "thread:" <> Ecto.UUID.generate()
+
+    ref =
+      call("work-key", :post, "/peer/v1/agent/workers/start", %{
+        "prompt" => "Review the retry logic.",
+        "repo" => "octocat/api",
+        "name" => "Review retry",
+        "conversation" => lead
+      })
+      |> json_response(200)
+      |> Map.fetch!("ticket")
+
+    snapshot = fn serves ->
+      DateTime.utc_now()
+      |> OnticWeb.Peer.ReadController.build_snapshot(:all, serves)
+      |> Jason.encode!()
+      |> Jason.decode!()
+    end
+
+    by = fn serves ->
+      Enum.find(snapshot.(serves)["workers"], &(&1["ref"] == ref))["started_by_remote"]
+    end
+
+    assert by.(:work) == %{"machine" => "annex", "conversation" => lead, "session" => @session}
+    assert by.(:all) == by.(:work)
+
+    # The third machine calls the first cedar and the second birch.
+    now = DateTime.utc_now() |> DateTime.to_iso8601()
+    row = &%{"slug" => &1, "key" => &2, "name" => &1, "presence" => &3, "last_active_at" => now}
+
+    sees = fn worker, conversations ->
+      agents = [ref |> row.("worker:" <> ref, worker["state"]) |> Map.put("open", true)]
+      birch = %{"agents" => agents, "workers" => [Map.put(worker, "ref", ref)]}
+
+      # What works below the lead is counted there too, and counts once.
+      leads = for {slug, key} <- conversations, do: row.(slug, key, "idle")
+      leads = Enum.map(leads, &Map.merge(&1, %{"open" => true, "active_descendants" => 1}))
+
+      agents =
+        for {name, snapshot} <- [{"birch", birch}, {"cedar", %{"agents" => leads}}] do
+          peer = %{name: name, enabled: true, status: :online, allowed_domains: [:work]}
+          Map.put(peer, :snapshot, snapshot)
+        end
+        |> Ontic.Fleet.Remote.agents()
+        |> OnticWeb.Rail.put_started()
+
+      sections = for {key, _label} <- OnticWeb.Live.Shell.groups(), do: {key, []}
+
+      list =
+        OnticWeb.Rail.list(sections,
+          index: Ontic.ThreadGroups.empty(),
+          peers: OnticWeb.Rail.peer_rows(agents, [], :all)
+        )
+
+      rows = for %{entries: entries} <- [list.needs | list.days], {:row, row} <- entries, do: row
+      Map.new(rows, &{&1.there, {Enum.map(&1.under, fn u -> u.there end), &1.active}})
+    end
+
+    none = %{threads: 0, workers: 0, helpers: 0}
+    lead_row = [{"lead", lead}]
+
+    # The third reads the second over a link for work alone or for both domains.
+    for serves <- [:work, :all] do
+      worker = %{"state" => "running", "started_by_remote" => by.(serves)}
+      assert sees.(worker, lead_row) == %{"lead" => {[ref], %{none | workers: 1}}}
+    end
+
+    worker = fn state -> %{"state" => state, "started_by_remote" => by.(:work)} end
+
+    # One that needs the owner moves up and still counts there.
+    assert %{"lead" => {[], %{workers: 1}}, ^ref => {[], _}} = sees.(worker.("waiting"), lead_row)
+
+    # Without the conversation, or with an older Ontic there, it stands alone.
+    assert %{^ref => {[], ^none}, "other" => {[], _}} =
+             sees.(worker.("running"), [{"other", "thread:" <> Ecto.UUID.generate()}])
+
+    assert %{^ref => {[], ^none}, "lead" => {[], _}} = sees.(%{"state" => "running"}, lead_row)
+    assert %{^ref => {[], ^none}} = sees.(%{"state" => "idle", "started_by_remote" => 7}, [])
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_starters"
+  test "a link hears who started a worker only when it serves the starter's domain" do
+    named = fn by, serves ->
+      ref = "adhoc-#{System.unique_integer([:positive])}"
+      by = Map.merge(%{"peer" => "annex", "session_id" => @session}, by)
+
+      insert_worker!(%{
+        ticket_ref: ref,
+        mode: :prompt,
+        repo: "/tmp/x",
+        domain: :work,
+        status: :started,
+        started_by_remote: by
+      })
+
+      DateTime.utc_now()
+      |> OnticWeb.Peer.ReadController.build_snapshot(:all, serves)
+      |> Map.fetch!("workers")
+      |> Enum.find(&(&1["ref"] == ref))
+      |> is_map_key("started_by_remote")
+    end
+
+    chat = "chat:" <> Ecto.UUID.generate()
+    assert named.(%{"conversation" => chat, "domain" => "work"}, :work)
+    assert named.(%{"conversation" => chat, "domain" => "personal"}, :all)
+    refute named.(%{"conversation" => chat, "domain" => "personal"}, :work)
+    # Without a conversation nobody said in which domain the starter reads.
+    refute named.(%{"domain" => "work"}, :work)
+    assert named.(%{"domain" => "work"}, :all)
+  end
+
   @tag spec: "ontic.workers.remote_callers"
   test "a remote message reaches a live worker under a header naming its agent and machine", %{
     t: t,

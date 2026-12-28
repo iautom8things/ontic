@@ -99,6 +99,9 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start", body: body}}
     # annex was not heard from yet, so the id goes along and its answer says if it knows it.
     assert {<<_::binary-size(36)>>, body} = Map.pop(body, "start_id")
+    # Its conversation goes along, so a third machine finds the row it belongs under.
+    assert {"chat:" <> pm, body} = Map.pop(body, "conversation")
+    assert pm == s.pm.id
     assert body == %{"prompt" => "Fix the upload.", "repo" => "octocat/api", "run_free" => true}
 
     serve(fn conn, _request -> Plug.Conn.send_resp(conn, 403, "") end)
@@ -690,7 +693,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert {:error, why} = Tool.call("workers.start", @ticket, ctx)
     assert why =~ "The work may have started there, and an older Ontic there cannot say."
     assert_received {:peer_request, %{body: body}}
-    assert body == %{"ticket_ref" => "work-7", "run_free" => true}
+    assert Map.delete(body, "conversation") == %{"ticket_ref" => "work-7", "run_free" => true}
     assert Repo.all(RemoteNotify) == []
 
     # Right after a restart nothing is known of it. Then it turns out to be older.
