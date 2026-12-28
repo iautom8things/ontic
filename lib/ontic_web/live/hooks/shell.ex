@@ -1793,8 +1793,9 @@ defmodule OnticWeb.Live.Shell do
   `place` says where it stands in the tree `OnticWeb.Rail.list/2` draws, and
   owner_last_wrote_at, done and theirs? come from `Ontic.Threads.Tree`.
   last_active_at, created_at, unread?, finished_at, repo_project? and
-  rail_pinned? come from `Ontic.Agents.Presence.threads/1`, and a thread's row,
-  or an agent's own chat's, carries pinned? once the owner pinned it; `Ontic.Agents.Presence.fold/2`
+  rail_pinned? come from `Ontic.Agents.Presence.threads/1`, and any row
+  carries pinned? and pinned_at once the owner pinned it. `starter_name` is the last known
+  name of the agent that started a thread or a worker. `Ontic.Agents.Presence.fold/2`
   reads them to fold older project managers out of Quiet, `order/2` to
   put each group in attention order, and the rail's Keep threads in place
   sorts by created_at. A row whose session has used 100,000 tokens or
@@ -1807,6 +1808,8 @@ defmodule OnticWeb.Live.Shell do
           optional(:repo_project?) => boolean(),
           optional(:rail_pinned?) => boolean(),
           optional(:pinned?) => boolean(),
+          optional(:pinned_at) => DateTime.t(),
+          optional(:starter_name) => String.t(),
           optional(:project) => String.t(),
           optional(:tokens) => pos_integer(),
           optional(:finished_at) => DateTime.t() | nil,
@@ -1895,7 +1898,9 @@ defmodule OnticWeb.Live.Shell do
     key = Tree.key(thread.key)
     counts = Tree.counts(info, &(wall == :all or &1 in [nil, wall]))
 
-    Map.merge(row, %{
+    row
+    |> put_starter(thread.key, started)
+    |> Map.merge(%{
       place: %{
         key: key,
         up: Enum.filter([away(started.opener), info.moved, Tree.key(info.parent)], & &1),
@@ -1911,6 +1916,14 @@ defmodule OnticWeb.Live.Shell do
       away_workers: away_workers(thread)
     })
   end
+
+  # The last known name of the agent that started a thread or a worker. What the owner or a
+  # routine started has none.
+  defp put_starter(row, {kind, _id}, %{started_by: by, starter_name: name})
+       when is_binary(name) and (by == :agent or kind == :worker),
+       do: Map.put(row, :starter_name, name)
+
+  defp put_starter(row, _key, _started), do: row
 
   # The workers it waits for on other machines, by the key their row has there: that machine
   # does not know who started them.
@@ -1979,6 +1992,7 @@ defmodule OnticWeb.Live.Shell do
       rail_pinned?: thread.rail_pinned?
     }
     |> put_thread(thread)
+    |> put_pin(thread)
     |> put_project(thread)
     |> put_project_slug(thread)
     |> put_of_project(thread)
@@ -2050,14 +2064,18 @@ defmodule OnticWeb.Live.Shell do
   defp put_tokens(row, nil), do: row
   defp put_tokens(row, tokens), do: Map.put(row, :tokens, tokens)
 
-  # Only a project thread's row carries its id and its PM, and an agent's own
-  # chat says only that it is pinned, so the rows the rail keeps for agents
-  # and workers grow by nothing.
+  # Only a project thread's row carries its id and its PM, so the rows the rail keeps for
+  # agents and workers grow by nothing.
   defp put_thread(row, %{thread_id: id, agent: agent} = thread) when is_binary(id),
     do: Map.merge(row, %{thread_id: id, pm: agent.slug, pinned?: thread[:pinned?] == true})
 
-  defp put_thread(row, %{pinned?: true}), do: Map.put(row, :pinned?, true)
   defp put_thread(row, _thread), do: row
+
+  # Only a pinned row says so, and since when.
+  defp put_pin(row, %{pinned?: true, pinned_at: at}),
+    do: Map.merge(row, %{pinned?: true, pinned_at: at})
+
+  defp put_pin(row, _thread), do: row
 
   defp helper_rows(thread) do
     for helper <- Map.get(thread, :helpers, []) do

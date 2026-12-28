@@ -839,10 +839,12 @@ defmodule Ontic.Threads do
 
   @doc """
   Pins a thread (ontic.web.shell.req.thread_pins): its row leads its rail
-  section, Needs you, Quiet or Working, and never leaves it. Tells every rail.
+  section, Needs you, Quiet or Working, and never leaves it. Tells every rail. One already
+  pinned keeps its first time. `at` is the time an unpin took away, for its Undo.
   """
-  @spec pin(Thread.t()) :: {:ok, Thread.t()}
-  def pin(%Thread{} = thread), do: put_tuck(thread, pinned_at: DateTime.utc_now())
+  @spec pin(Thread.t(), DateTime.t() | nil) :: {:ok, Thread.t()}
+  def pin(%Thread{} = thread, at \\ nil),
+    do: put_tuck(thread, pinned_at: thread.pinned_at || at || DateTime.utc_now())
 
   @doc "Unpins a thread, so its row takes its place by attention again."
   @spec unpin(Thread.t()) :: {:ok, Thread.t()}

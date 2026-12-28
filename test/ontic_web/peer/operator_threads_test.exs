@@ -1,3 +1,5 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
 defmodule OnticWeb.Peer.OperatorThreadsTest do
   # The owner's threads opened from another of their machines (FC3c), on the
   # fake harness: only the operator key reads or acts, a page holds at
@@ -1120,8 +1122,76 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   end
 
   # Pin, unpin and Mark unread from another machine's sidebar.
-  defp row_act(slug, act),
-    do: call("operator-key", :post, "/peer/v1/operator/rows/#{slug}/#{act}")
+  defp row_act(slug, act, body \\ %{}),
+    do: call("operator-key", :post, "/peer/v1/operator/rows/#{slug}/#{act}", body)
+
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.thread_pins"]
+  test "a worker is pinned from another machine, and its pin stands in the snapshot once it ended" do
+    ref = "bw-pin#{System.unique_integer([:positive])}"
+    session = Ontic.WorkersHelpers.worker_session!(ref, %{domain: :work})
+
+    Ontic.WorkersHelpers.insert_worker!(%{
+      ticket_ref: ref,
+      title: "Nightly import",
+      repo: "/tmp/x",
+      domain: :work,
+      status: :started,
+      session_id: session.id
+    })
+
+    grant!([:personal, :work])
+
+    row = fn ->
+      snapshot = OnticWeb.Peer.ReadController.build_snapshot()
+      assert snapshot["capabilities"]["worker_pins"]
+      Enum.find(snapshot["agents"], &(&1["slug"] == ref))
+    end
+
+    refute row.()["pinned"]
+    assert json_response(row_act(ref, "pin"), 200)
+
+    session
+    |> Ecto.Changeset.change(
+      status: :ended,
+      end_reason: :finished,
+      ended_at: DateTime.utc_now()
+    )
+    |> Repo.update!()
+
+    assert %{"pinned" => true, "pinned_at" => at, "open" => true, "key" => "worker:" <> ^ref} =
+             row.()
+
+    # The peer that reads it lists it, with its time.
+    peer = %{
+      name: "here",
+      enabled: true,
+      status: :online,
+      last_seen_at: at,
+      snapshot: read_back()
+    }
+
+    assert %{pinned: true, pinned_at: ^at, open: true, ref: ^ref, pins?: true} = item(peer, ref)
+    # One that a full snapshot left without its worker is still a worker's row.
+    cut = put_in(peer, [:snapshot, "workers"], [])
+    assert %{pinned: true, open: true, ref: ^ref} = item(cut, ref)
+    # An older Ontic says no time and pins no worker.
+    older = update_in(peer, [:snapshot, "capabilities"], &Map.delete(&1, "worker_pins"))
+    assert %{pins?: false} = item(older, ref)
+
+    assert json_response(row_act(ref, "unpin"), 200)
+    refute row.()
+
+    assert json_response(row_act(ref, "pin", %{"at" => DateTime.to_iso8601(at)}), 200)
+    assert row.()["pinned_at"] == at
+    assert json_response(row_act(ref, "unread"), 404)
+    grant!([:personal])
+    assert json_response(row_act(ref, "unpin"), 403)
+  end
+
+  defp read_back,
+    do: OnticWeb.Peer.ReadController.build_snapshot() |> Jason.encode!() |> Jason.decode!()
+
+  defp item(peer, slug), do: Enum.find(Ontic.Fleet.Remote.agents([peer]), &(&1.slug == slug))
 
   @tag spec: "ontic.web.shell.req.linked_rows"
   test "a pin and an unread mark from another machine stand here and in the snapshot" do

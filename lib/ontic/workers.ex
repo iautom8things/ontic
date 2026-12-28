@@ -3123,6 +3123,45 @@ defmodule Ontic.Workers do
     do: %{ticket: ref, status: "dismissed", message: "#{ref} is marked stopped. #{why}"}
 
   @doc """
+  Pins `ticket_ref`'s row in the sidebar for the owner, also after its session ended
+  (ontic.web.shell.req.thread_pins). One already pinned keeps its first time and writes
+  nothing. `at` is the time an unpin took away, so an Undo gives the row its old place back.
+  """
+  @spec pin(String.t(), DateTime.t() | nil) :: {:ok, Worker.t()} | {:error, term()}
+  def pin(ticket_ref, at \\ nil),
+    do: put_pin(ticket_ref, "Pinned", &(&1 || at || DateTime.utc_now()))
+
+  @doc "Unpins `ticket_ref`'s row."
+  @spec unpin(String.t()) :: {:ok, Worker.t()} | {:error, term()}
+  def unpin(ticket_ref), do: put_pin(ticket_ref, "Unpinned", fn _at -> nil end)
+
+  defp put_pin(ref, verb, next) do
+    result =
+      locked(:owner, "#{verb} the worker on #{ref}", fn ->
+        case get(ref) do
+          nil ->
+            {:error, "No worker is called #{ref} here."}
+
+          %Worker{pinned_at: was} = worker ->
+            at = next.(was)
+            if at == was, do: {:error, {:same, worker}}, else: set!(worker, %{pinned_at: at})
+        end
+      end)
+
+    case result do
+      %Worker{} = worker ->
+        Presence.announce(%{kind: :worker, ticket_ref: ref, parent_session_id: nil})
+        {:ok, worker}
+
+      {:error, {:same, worker}} ->
+        {:ok, worker}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @doc """
   Clears the stop on a worker once `session` runs it again, as when a
   message resumes one the owner dismissed, so a later crash shows.
   `Ontic.Runtime` calls it for every worker session it starts. A stop made

@@ -266,6 +266,7 @@ defmodule OnticWeb.Peer.ReadController do
         "home_actions" => true,
         "snooze" => true,
         "row_acts" => true,
+        "worker_pins" => true,
         "thread_pictures" => true,
         "thread_tree" => true,
         "start_ids" => true,
@@ -463,7 +464,7 @@ defmodule OnticWeb.Peer.ReadController do
 
     json
     |> Map.take(
-      ~w(key domain slug name presence harness last_active_at mark open pinned created_at lead)
+      ~w(key domain slug name presence harness last_active_at mark open pinned pinned_at created_at lead)
     )
     |> Map.merge(%{
       "domain" => project.domain,
@@ -675,7 +676,8 @@ defmodule OnticWeb.Peer.ReadController do
     end)
   end
 
-  # An off row that something live stands under is cut no sooner than the live rows.
+  # An off row that something live stands under, or that is pinned, is cut no sooner than the
+  # live rows.
   defp parents_first(agents, tree) do
     above = fn key -> Stream.iterate(tree[key].parent, &(&1 && tree[&1].parent)) end
 
@@ -686,7 +688,7 @@ defmodule OnticWeb.Peer.ReadController do
           into: MapSet.new(),
           do: key
 
-    Enum.map(agents, &Map.put(&1, :needed?, &1.key in needed))
+    Enum.map(agents, &Map.put(&1, :needed?, &1[:pinned?] == true or &1.key in needed))
   end
 
   # A machine learns of no thread in a domain its key does not serve: not its slug, not the
@@ -719,6 +721,7 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   # Under the project's lead it can stand for want of its own, which may be one to hide.
+  defp started_from?(%{starter: key}, parent), do: key == parent
   defp started_from?(thread, {:thread, id}), do: thread.parent_id == id
   defp started_from?(thread, {:chat, id}), do: thread.opener == "chat:" <> id
   defp started_from?(thread, {:worker, ref}), do: thread.opener == "worker:" <> ref
@@ -772,6 +775,7 @@ defmodule OnticWeb.Peer.ReadController do
       "mark" => pick_json(agent.mark),
       "open" => agent.open?,
       "pinned" => agent.pinned?,
+      "pinned_at" => agent[:pinned_at],
       "created_at" => agent.created_at,
       "lead" => agent[:lead?] == true,
       "repo" =>

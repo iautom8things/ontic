@@ -581,12 +581,12 @@ defmodule Ontic.Agents do
   @doc """
   Pins the agent's canonical chat, as `Ontic.Threads.pin/1` does a thread, so
   its row leads its section. A chat already pinned keeps its first time and
-  writes nothing.
+  writes nothing. `at` is the time an unpin took away, for its Undo.
   """
-  @spec pin(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
-  def pin(%Agent{} = agent, actor \\ :owner) do
+  @spec pin(Agent.t(), Ledger.actor(), DateTime.t() | nil) :: {:ok, Agent.t()} | {:error, term()}
+  def pin(%Agent{} = agent, actor \\ :owner, at \\ nil) do
     tuck(actor, agent, "Pinned", fn current ->
-      if_tuckable(current, fn -> [pinned_at: current.pinned_at || DateTime.utc_now()] end)
+      if_tuckable(current, fn -> [pinned_at: current.pinned_at || at || DateTime.utc_now()] end)
     end)
   end
 

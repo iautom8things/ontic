@@ -1783,8 +1783,8 @@ defmodule Ontic.Attention do
   @doc """
   Home's Your agents rows from the same presence read as the rail, each
   with the fields `Ontic.Agents.Presence.fold/2` reads, so Home folds
-  older project managers away as Quiet does. A project thread shows only
-  while it is not off, and opens at /chat/<thread id>.
+  older project managers away as Quiet does. A project thread or a pinned worker shows only
+  while it is not off. A thread opens at /chat/<thread id>.
 
   With `open_threads: true`, what a snapshot asks for, the off threads that
   hold a message come too, and each row carries what another machine needs to
@@ -1795,7 +1795,9 @@ defmodule Ontic.Attention do
 
     threads
     |> Enum.reject(fn t ->
-      t[:thread_id] != nil and t.presence == :off and (not open? or t[:blank?] == true)
+      t.presence == :off and
+        ((t[:thread_id] != nil and (not open? or t[:blank?] == true)) or
+           (t.ref != nil and not open?))
     end)
     |> Enum.map(fn t ->
       %{
@@ -1832,12 +1834,15 @@ defmodule Ontic.Attention do
       end_reason: t.session && t.session.end_reason,
       unread?: t[:unread?] == true,
       thread_id: t[:thread_id],
-      open?: t.presence != :off or t[:thread_id] != nil or t[:finished_at] != nil,
+      open?:
+        t.presence != :off or t[:thread_id] != nil or t[:finished_at] != nil or
+          t[:pinned?] == true,
       project: t[:project],
       project_slug: t[:project_slug],
       of_project: t[:of_project],
       repository: t[:repository],
       pinned?: t[:pinned?] == true,
+      pinned_at: t[:pinned_at],
       created_at: t[:created_at],
       finished_at: t[:finished_at],
       lead?: t[:lead?] == true

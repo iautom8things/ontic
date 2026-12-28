@@ -41,6 +41,9 @@ defmodule Ontic.Workers.Worker do
   and `failed` could not start from the queue, with the command and exit
   status in `error`.
 
+  `pinned_at` is when the owner pinned its row in the sidebar
+  (`Ontic.Workers.pin/2`). Nothing an agent calls sets it.
+
   No column holds a tool call's input, output or summary, or a message's
   text. The Last action line of a live worker comes from its session's
   in-memory state (`Ontic.Workers.Server`).
@@ -73,7 +76,8 @@ defmodule Ontic.Workers.Worker do
       :domain,
       :notify_starter,
       :started_by_remote,
-      :stopped_by_remote
+      :stopped_by_remote,
+      :pinned_at
     ],
     topics: [:project, "workers"]
 
@@ -123,6 +127,7 @@ defmodule Ontic.Workers.Worker do
     field :notify_starter, :boolean, default: false
     field :started_by_remote, :map
     field :stopped_by_remote, :map
+    field :pinned_at, :utc_datetime_usec
     timestamps()
   end
 

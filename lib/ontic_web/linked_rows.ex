@@ -5,7 +5,8 @@ defmodule OnticWeb.LinkedRows do
 
   `run/4` moves the row at once, asks its machine and puts the row back with the reason when
   that machine refuses or does not answer. A worker's row keeps its own actions
-  (`OnticWeb.RailTriage`).
+  (`OnticWeb.RailTriage`) and takes Pin and Unpin where its machine does (`pins?` of
+  `Ontic.Fleet.Remote.agents/1`). Pin takes an `at`, the time an unpin took away.
   """
   alias Ontic.Fleet.{Reach, Remote}
   alias Ontic.Threads
@@ -34,7 +35,7 @@ defmodule OnticWeb.LinkedRows do
       tuck: %{
         settled_at: agent[:settled_at],
         snoozed_until: agent[:snoozed_until],
-        pinned_at: if(agent.pinned, do: DateTime.utc_now())
+        pinned_at: if(agent.pinned, do: agent[:pinned_at] || DateTime.utc_now())
       },
       record: if(thread?(agent), do: %{title: agent.name}),
       open?: open?,
@@ -154,8 +155,14 @@ defmodule OnticWeb.LinkedRows do
   defp there(_agent, act), do: act
 
   defp change("rename", %{"title" => title}), do: %{"name" => title}
-  defp change("pin", _body), do: %{"pinned" => true}
-  defp change("unpin", _body), do: %{"pinned" => false}
+
+  defp change("pin", body),
+    do: %{
+      "pinned" => true,
+      "pinned_at" => body["at"] || DateTime.to_iso8601(DateTime.utc_now())
+    }
+
+  defp change("unpin", _body), do: %{"pinned" => false, "pinned_at" => nil}
   defp change("read", _body), do: %{"unread_reply" => false}
   defp change("unread", _body), do: %{"unread_reply" => true}
   # What is stuck always shows, so it leaves only as one that is off.

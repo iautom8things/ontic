@@ -56,6 +56,7 @@ defmodule Ontic.Agents.Presence do
 
   @type thread :: %{
           optional(:pinned?) => boolean(),
+          optional(:pinned_at) => DateTime.t() | nil,
           optional(:blank?) => boolean(),
           optional(:project) => String.t() | nil,
           optional(:of_project) => project() | nil,
@@ -265,8 +266,10 @@ defmodule Ontic.Agents.Presence do
   never visited), so a turn they watched end reads as seen. A worker is
   never unread: its thread stamps no visit. A chat thread the owner marked
   unread (`Ontic.Sessions.mark_unread/3`) reads unread until their next
-  visit. A thread's row and a chat agent's carry `pinned?`, which
-  `OnticWeb.Live.Shell.order/2` puts first in its section. `created_at` is when the
+  visit. Every row carries `pinned?`, which
+  `OnticWeb.Live.Shell.order/2` puts first in its section, and `pinned_at`, when the owner
+  pinned it. A pinned worker keeps its row after its session ended, until the owner dismisses
+  it, and has it again once it runs again. `created_at` is when the
   thread, the agent or the worker was made, an order no turn moves.
   `project` names the project the thread belongs to (a lead's own, a
   project thread's, a worker's), nil with none, read in the same queries, and
@@ -362,6 +365,7 @@ defmodule Ontic.Agents.Presence do
           repo_project?: false,
           rail_pinned?: false
         })
+        |> Map.merge(pin(worker))
         |> Map.merge(%{active(session, session, activity) | unread?: false})
         |> with_helpers(Map.get(helpers, key, []))
         |> with_delegated(Map.get(delegated, key, []))
@@ -432,9 +436,9 @@ defmodule Ontic.Agents.Presence do
       repository: repository,
       lead?: lead?,
       repo_project?: repo?,
-      rail_pinned?: rail_pinned?,
-      pinned?: agent.pinned_at != nil
+      rail_pinned?: rail_pinned?
     })
+    |> Map.merge(pin(agent))
     |> Map.merge(active(newest, agent, counts.activity))
     |> with_helpers(Map.get(counts.helpers, key, []))
     |> with_delegated(Map.get(counts.delegated, key, []))
@@ -511,16 +515,19 @@ defmodule Ontic.Agents.Presence do
       created_at: thread.inserted_at,
       repo_project?: false,
       rail_pinned?: false,
-      pinned?: thread.pinned_at != nil,
       blank?:
         is_nil(newest) and is_nil(thread.title) and is_nil(thread.pinned_at) and
           is_nil(thread.worktree_state) and waiting == 0
     }
+    |> Map.merge(pin(thread))
     |> Map.merge(active(newest, thread, counts.activity))
     |> with_helpers(Map.get(counts.helpers, key, []))
     |> with_delegated(Map.get(counts.delegated, key, []))
     |> put_guard(Map.get(Map.get(counts, :guards, %{}), key, 0))
   end
+
+  defp pin(%{pinned_at: %DateTime{} = at}), do: %{pinned?: true, pinned_at: at}
+  defp pin(_record), do: %{pinned?: false, pinned_at: nil}
 
   # The plain chat agent has no chat of its own: only its threads show.
   defp canonical(%{slug: "plain"}, _chats, _leads, _counts), do: []
@@ -1154,17 +1161,21 @@ defmodule Ontic.Agents.Presence do
   end
 
   # Each worker's newest session, kept when it is live, stuck and not stopped
-  # nor over with its merge (`of_worker/3`), or its thread has a pending hold. Only
-  # candidate refs with a live, stuck or held session enter the newest-row
+  # nor over with its merge (`of_worker/3`), its thread has a pending hold, or the owner
+  # pinned it and has not dismissed it since it ended. Only
+  # candidate refs with a live, stuck, held or pinned session enter the newest-row
   # pass so historical finished workers are never scanned or transferred.
   defp worker_sessions(held) do
     held_refs = for {:worker, ref} <- Map.keys(held), do: ref
+
+    pinned = from w in Worker, where: not is_nil(w.pinned_at), select: w.ticket_ref
 
     candidate_refs =
       from s in Session,
         where:
           s.kind == :worker and not is_nil(s.ticket_ref) and
-            (s.status != :ended or s.end_reason in ^@stuck_ends or s.ticket_ref in ^held_refs),
+            (s.status != :ended or s.end_reason in ^@stuck_ends or s.ticket_ref in ^held_refs or
+               s.ticket_ref in subquery(pinned)),
         select: s.ticket_ref
 
     newest =
@@ -1180,6 +1191,8 @@ defmodule Ontic.Agents.Presence do
         on: w.ticket_ref == s.ticket_ref,
         where:
           s.status != :ended or s.ticket_ref in ^held_refs or
+            (not is_nil(w.pinned_at) and
+               (is_nil(w.stopped_at) or s.ended_at >= w.stopped_at)) or
             (s.end_reason in ^@stuck_ends and is_nil(w.stopped_at) and
                (is_nil(w.stage) or w.stage != :merged or
                   (s.ended_at > w.merged_at and s.ended_at > ^Worker.goes_on_since()))),
