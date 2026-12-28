@@ -931,7 +931,12 @@ defmodule OnticWeb.ThreadLive do
       focused |> Quota.visible(a.thread, pin) |> Ontic.Logins.one_reading_each({h, profile})
 
     quota = Quota.for_pair(focused, h, profile)
-    own = Enum.find(visible, &(&1.harness == h && &1.profile == profile))
+
+    own =
+      Enum.find(
+        visible,
+        &(&1.harness == h && Ontic.Runtime.Profiles.same_login?(h, &1.profile, profile))
+      )
 
     project = a.thread.project
     running_domain = a.thread.runs[:domain]
@@ -6460,9 +6465,13 @@ defmodule OnticWeb.ThreadLive do
         %{"profile" => profile},
         %{assigns: %{composer_picker: %{harness: harness} = picker, pairs: pairs}} = socket
       ) do
-    if Enum.any?(pairs, &(&1.harness == harness and &1.profile == profile)),
-      do: {:noreply, assign(socket, :composer_picker, %{picker | profile: profile})},
-      else: {:noreply, socket}
+    if Enum.any?(
+         pairs,
+         &(&1.harness == harness and
+             Ontic.Runtime.Profiles.same_login?(harness, &1.profile, profile))
+       ),
+       do: {:noreply, assign(socket, :composer_picker, %{picker | profile: profile})},
+       else: {:noreply, socket}
   end
 
   def handle_event(event, _params, socket)
@@ -7253,7 +7262,13 @@ defmodule OnticWeb.ThreadLive do
     profiles = for %{harness: ^harness, profile: profile} <- pairs, do: profile
 
     if harness in composer_harnesses(pairs) do
-      profile = if runs.profile in profiles, do: runs.profile, else: hd(profiles)
+      profile =
+        Enum.find(
+          profiles,
+          hd(profiles),
+          &Ontic.Runtime.Profiles.same_login?(harness, &1, runs.profile)
+        )
+
       socket = assign(socket, composer_picker: %{harness: harness, profile: profile})
 
       if harness == runs.harness or Map.has_key?(socket.assigns.composer_headroom, harness) do

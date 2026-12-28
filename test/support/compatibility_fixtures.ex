@@ -281,7 +281,7 @@ defmodule Ontic.CompatibilityFixtures do
       },
       domains: %{
         table: [
-          {:antigravity, "personal", :personal},
+          {:antigravity, "default", :personal},
           {:claude, "k3", :work},
           {:claude, "personal", :personal},
           {:claude, "work", :work},
@@ -376,7 +376,7 @@ defmodule Ontic.CompatibilityFixtures do
       },
       domains: %{
         table: [
-          {:antigravity, "personal", :personal},
+          {:antigravity, "default", :work},
           {:claude, "k3", :work},
           {:claude, "personal", :personal},
           {:claude, "work", :work},

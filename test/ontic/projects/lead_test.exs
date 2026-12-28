@@ -149,7 +149,7 @@ defmodule Ontic.Projects.LeadTest do
     File.write!(agy, "")
     put_env(Ontic.Ops.Health, shims: [agy])
 
-    assert {:ok, %{harness: :antigravity, profile: "personal", model: "gemini-4-neon"}} =
+    assert {:ok, %{harness: :antigravity, profile: "default", model: "gemini-4-neon"}} =
              Domains.default_runtime(:personal)
 
     # A configured default the host lacks falls back to the table.

@@ -434,10 +434,8 @@ defmodule Ontic.ExternalSessions do
 
   defp harness_roots(:antigravity, snapshot, domain_filter) do
     home = Path.expand(Antigravity.home())
-    profiles = Profiles.list(:antigravity)
-    profile_name = List.first(profiles) || "personal"
-    domain = mapped_domain(snapshot, :antigravity, profile_name) || :personal
-    root = %{name: profile_name, home: home, domain: domain}
+    domain = mapped_domain(snapshot, :antigravity, "default") || default_fallback_domain()
+    root = %{name: "default", home: home, domain: domain}
     if root_allowed?(root, domain_filter) and File.dir?(home), do: [root], else: []
   end
 
@@ -485,9 +483,6 @@ defmodule Ontic.ExternalSessions do
 
   defp root_allowed?(_root, nil), do: true
   defp root_allowed?(%{domain: domain}, filter), do: domain == filter
-
-  defp default_profile_for(:antigravity, _domain),
-    do: List.first(Profiles.list(:antigravity)) || "personal"
 
   defp default_profile_for(harness, domain_filter) do
     snapshot = Domains.snapshot(nil)

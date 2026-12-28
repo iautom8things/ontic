@@ -91,6 +91,7 @@ defmodule Ontic.Ontology.Seeds do
   defp steps! do
     Instances.reconcile!()
     seed_set = Instances.seed_set()
+    Domains.Antigravity.upgrade!()
     Domains.seed!(seed_set)
 
     insert_missing!(

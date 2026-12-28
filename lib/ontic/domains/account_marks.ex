@@ -113,9 +113,23 @@ defmodule Ontic.Domains.AccountMarks do
 
   defp of_harness(harness), do: Enum.filter(Domains.table(), &(elem(&1, 0) == harness))
 
+  @doc "Whether the owner or an agent gave `row` its mark, on the profile or on its account."
+  @spec by_hand?(ProfileDomain.t()) :: boolean()
+  def by_hand?(%ProfileDomain{account_key: key} = row) do
+    match?(%{kind: :agent}, last_mark(row)) or author(row).by_owner or
+      (key != nil and match?(%{^key => %{by_owner: true}}, stored([key])))
+  end
+
   # Who marked the profile last and when, from the ledger. The seeds and the login the
   # first agents start on are the system's.
-  defp author(%ProfileDomain{id: id, inserted_at: inserted_at}) do
+  defp author(%ProfileDomain{inserted_at: inserted_at} = row) do
+    case last_mark(row) do
+      nil -> %{by_owner: false, marked_at: inserted_at}
+      last -> %{by_owner: last.kind == :owner and not first_agents?(last), marked_at: last.at}
+    end
+  end
+
+  defp last_mark(%ProfileDomain{id: id} = row) do
     changes =
       Repo.all(
         from c in Change,
@@ -126,11 +140,16 @@ defmodule Ontic.Domains.AccountMarks do
           select: %{kind: c.actor_kind, at: c.at, op: r.op, reason: c.reason}
       )
 
-    case Enum.find(changes, &String.starts_with?(&1.reason || "", "Mapped ")) do
-      nil -> %{by_owner: false, marked_at: inserted_at}
-      last -> %{by_owner: last.kind == :owner and not first_agents?(last), marked_at: last.at}
-    end
+    Enum.find(changes, &String.starts_with?(&1.reason || "", "Mapped ")) || before(row)
   end
+
+  # Antigravity's login took its mark over from its old name, and who made it goes along.
+  defp before(%ProfileDomain{harness: :antigravity, profile: "default", domain: domain}) do
+    old = Repo.get_by(ProfileDomain, harness: :antigravity, profile: "personal", domain: domain)
+    old && last_mark(old)
+  end
+
+  defp before(_row), do: nil
 
   # Before 2026-12-27 the first agents' login was marked in the owner's name, right
   # before the plain chat agent was made.

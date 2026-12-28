@@ -119,7 +119,9 @@ defmodule Ontic.ImageGen do
   defp host_domain, do: if(Instances.work_default?(), do: :work, else: :personal)
 
   defp same?(choice, setting),
-    do: choice.harness == setting.harness and choice.profile == setting.profile
+    do:
+      choice.harness == setting.harness and
+        Ontic.Runtime.Profiles.same_login?(choice.harness, choice.profile, setting.profile)
 
   @doc """
   The setting's words on the card: "Auto (Codex · personal)", "Off", or

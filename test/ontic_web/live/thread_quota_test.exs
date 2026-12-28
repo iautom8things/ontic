@@ -460,7 +460,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     refute has_element?(view, "#composer-quota")
     assert has_element?(view, "#usage-rings [data-window='5h'][data-level=idle]")
 
-    view |> element("#usage-ring-antigravity-cGVyc29uYWw") |> render_click()
+    view |> element("#usage-ring-antigravity-ZGVmYXVsdA") |> render_click()
     assert has_element?(view, "#thread-inspector", "5h · Idle")
     refute has_element?(view, "#thread-inspector", "Third-party")
     refute has_element?(view, "#thread-inspector", "Used up")

@@ -1643,7 +1643,10 @@ defmodule OnticWeb.InstancesComponents do
             id={"house-runs-on-#{choice.harness}-#{choice.profile}"}
             name="house-runs-on"
             value={"#{choice.harness}:#{choice.profile}"}
-            checked={choice.harness == @editing.harness and choice.profile == @editing.profile}
+            checked={
+              choice.harness == @editing.harness and
+                Ontic.Runtime.Profiles.same_login?(choice.harness, choice.profile, @editing.profile)
+            }
             in_list
             phx-click={
               JS.push("house-profile", value: %{harness: choice.harness, profile: choice.profile})
@@ -1910,7 +1913,11 @@ defmodule OnticWeb.InstancesComponents do
     installed = Map.get(host.profiles, harness, [])
 
     mapped =
-      for {{^harness, name}, _domain} <- domains.profiles, name not in installed, do: name
+      for {{^harness, name}, _domain} <- domains.profiles,
+          not Enum.any?(installed, &Ontic.Runtime.Profiles.same_login?(harness, &1, name)),
+          do: name
+
+    mapped = if harness == :antigravity, do: Enum.take(Enum.sort(mapped), 1), else: mapped
 
     rows =
       for name <- installed ++ Enum.sort(mapped) do
@@ -1921,6 +1928,7 @@ defmodule OnticWeb.InstancesComponents do
           disabled: Domains.disabled?(domains, {harness, name}),
           note: get_in(domains, [:settings, {harness, name}, :note]),
           here?: name in installed,
+          kept?: harness == :antigravity and Domains.Antigravity.kept?(),
           account: Ontic.HostCatalog.account(host, harness, name)
         }
       end
@@ -2048,6 +2056,26 @@ defmodule OnticWeb.InstancesComponents do
           >
             {@week}% of the week left
           </.link>
+        </p>
+        <p
+          :if={@row.kept?}
+          id={@id <> "-kept"}
+          class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-graphite"
+        >
+          This machine still holds something personal, so this login is Personal.
+          <.button
+            id={@id <> "-make-work"}
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            phx-click="map-profile"
+            phx-value-harness={@row.harness}
+            phx-value-profile={@row.name}
+            phx-value-domain="work"
+            class="-ml-3"
+          >
+            Change to Work
+          </.button>
         </p>
         <p :if={@pins != []} id={@id <> "-pins"} class="text-meta text-graphite">
           Pinned by {Enum.join(@pins, ", ")}

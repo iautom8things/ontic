@@ -31,7 +31,7 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
       [only: [harness]]
       |> Logins.measure()
       |> Logins.here(Domains.snapshot(nil))
-      |> Enum.find(&(&1.harness == harness and &1.profile == name))
+      |> Enum.find(&(Logins.pair(&1) == Logins.pair({harness, name})))
 
     if login && visible?(login.domain, domains), do: Logins.login_json(login)
   end
@@ -50,12 +50,12 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
   """
   @spec profiles(map() | nil, map() | nil, String.t(), :all | :work | :personal) :: [map()]
   def profiles(sent, runs, instance, wall) do
-    pair = {runs[:harness], runs[:profile]}
+    pair = Logins.pair({runs[:harness], runs[:profile]})
     linked = Logins.linked()
 
     stream =
       with %{} = login <- Logins.from_json(sent, instance),
-           true <- pair(login) == pair,
+           true <- Logins.pair(login) == pair,
            do: login,
            else: (_other_login -> nil)
 
@@ -63,9 +63,9 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
 
     all
     |> Enum.filter(&(&1.machine == instance))
-    |> Enum.uniq_by(&pair/1)
-    |> Enum.filter(&(pair(&1) == pair or Quota.in_focus?(&1, wall)))
-    |> Enum.sort_by(&(pair(&1) != pair))
+    |> Enum.uniq_by(&Logins.pair/1)
+    |> Enum.filter(&(Logins.pair(&1) == pair or Quota.in_focus?(&1, wall)))
+    |> Enum.sort_by(&(Logins.pair(&1) != pair))
     |> Enum.map(fn login ->
       login.key
       |> Logins.newest(all)
@@ -81,7 +81,5 @@ defmodule OnticWeb.ThreadLive.RemoteUsage do
   @doc "The one of `profiles/4` that a thread `runs` on, as a list."
   @spec own([map()], map()) :: [map()]
   def own(profiles, runs),
-    do: Enum.filter(profiles, &(pair(&1) == {runs[:harness], runs[:profile]}))
-
-  defp pair(login), do: {login.harness, login.profile}
+    do: Enum.filter(profiles, &(Logins.pair(&1) == Logins.pair({runs[:harness], runs[:profile]})))
 end

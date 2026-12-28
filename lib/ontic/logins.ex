@@ -13,6 +13,7 @@ defmodule Ontic.Logins do
   alias Ontic.Domains.AccountMarks
   alias Ontic.Fleet.Store
   alias Ontic.HostCatalog.Accounts
+  alias Ontic.Runtime.Profiles
 
   @harnesses [:claude, :codex, :antigravity, :grok]
   @states [:ok, :inactive, :blocked, :error]
@@ -250,14 +251,20 @@ defmodule Ontic.Logins do
   def one_reading_each(readings, current \\ nil) do
     kept =
       readings
-      |> Enum.sort_by(&{pair(&1) != current, &1.profile == "default"})
+      |> Enum.sort_by(&{pair(&1) != pair(current), &1.profile == "default"})
       |> Enum.uniq_by(&if(key = &1[:key], do: {&1.harness, key}, else: pair(&1)))
-      |> MapSet.new(&pair/1)
+      |> Enum.uniq_by(&pair/1)
+      |> MapSet.new(&{&1.harness, &1.profile})
 
-    Enum.filter(readings, &(pair(&1) in kept))
+    Enum.filter(readings, &({&1.harness, &1.profile} in kept))
   end
 
-  defp pair(reading), do: {reading.harness, reading.profile}
+  @doc "The harness and profile of a reading or a pair, two names of one login as one."
+  @spec pair(map() | {atom() | nil, String.t() | nil} | nil) ::
+          {atom() | nil, String.t() | nil} | nil
+  def pair(nil), do: nil
+  def pair({harness, profile}), do: {harness, Profiles.current_name(harness, profile)}
+  def pair(%{harness: harness, profile: profile}), do: pair({harness, profile})
 
   @doc "Where `login`'s account is signed in, `login` first."
   @spec places(login(), [login()]) :: [%{machine: String.t(), profile: String.t()}]

@@ -507,7 +507,9 @@ defmodule Ontic.Sources do
 
   defp profile_domain(nil, profile) do
     domains =
-      for {{_h, p}, domain} <- Domains.snapshot(nil).profiles,
+      for {{h, p}, domain} <- Domains.snapshot(nil).profiles,
+          # Its one login is `default` whoever's it is, and says nothing of another tool's.
+          h != :antigravity,
           p == profile,
           do: domain
 

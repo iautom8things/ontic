@@ -39,7 +39,7 @@ defmodule Ontic.TestHostDefaults do
       {:codex, "team", :personal},
       {:codex, "personal", :personal},
       {:grok, "personal", :personal},
-      {:antigravity, "personal", :personal}
+      {:antigravity, "default", :personal}
     ]
   end
 

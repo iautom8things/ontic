@@ -71,7 +71,7 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, profile, "$12 left")
     refute has_element?(view, profile, ~r/sonnet|opus|oauth apps|cowork|omelette|on-demand/i)
 
-    idle = "#thread-inspector #profile-antigravity-cGVyc29uYWw"
+    idle = "#thread-inspector #profile-antigravity-ZGVmYXVsdA"
     assert has_element?(view, idle <> " > p", "Idle")
     refute has_element?(view, idle <> " [data-state]")
   end
@@ -2127,7 +2127,7 @@ defmodule OnticWeb.ThreadLiveTest do
       |> LazyHTML.query("#{object}-retry-form input[name=pair]")
       |> LazyHTML.attribute("value")
 
-    assert Enum.take(offered, 3) == ["claude:personal", "codex:team", "antigravity:personal"]
+    assert Enum.take(offered, 3) == ["claude:personal", "codex:team", "antigravity:default"]
 
     for pair <- ~w(claude:work claude:k3 codex:work), do: assert(pair in offered)
     assert text(view, "#{object}-retry-claude\\:personal") == "Claude personal 90% left"
@@ -2408,7 +2408,7 @@ defmodule OnticWeb.ThreadLiveTest do
 
     assert offered ==
              ~w(claude:work claude:k3 claude:personal codex:work codex:team codex:personal
-                antigravity:personal grok:personal)
+                antigravity:default grok:personal)
 
     assert offered ==
              Enum.map(Thread.pairs(Thread.load(env_slug())), &"#{&1.harness}:#{&1.profile}")

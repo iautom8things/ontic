@@ -39,7 +39,7 @@
     },
     {
       "harness": "antigravity",
-      "name": "personal",
+      "name": "default",
       "domain": "personal"
     }
   ],

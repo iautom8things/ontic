@@ -854,7 +854,8 @@ defmodule Ontic.Runtime.Inbox do
        )
        when kind in [:chat, :worker] and end_reason in @carry_after and old != new and
               (previous.domain == session.domain or
-                 (previous.harness == session.harness and previous.profile == session.profile)) do
+                 (previous.harness == session.harness and
+                    (previous.profile == session.profile or session.harness == :antigravity))) do
     {source, destination} = if direction == :forward, do: {old, new}, else: {new, old}
 
     if direction == :restore do

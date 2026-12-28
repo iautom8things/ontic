@@ -62,18 +62,39 @@ defmodule Ontic.Domains do
   @spec domain_of(profile()) :: domain()
   def domain_of(profile), do: mapping(profile).domain || :work
 
-  defp mapping({harness, name}) do
-    with {:ok, harness} <- harness(harness),
-         %{} = mapping <-
-           Repo.one(
-             from p in ProfileDomain,
-               where: p.harness == ^harness and p.profile == ^name,
-               select: %{domain: p.domain, disabled: p.disabled}
-           ) do
-      mapping
-    else
-      _ -> %{domain: nil, disabled: false}
+  defp mapping(profile) do
+    case row(profile) || row(login(profile)) do
+      nil -> %{domain: nil, disabled: false}
+      row -> Map.take(row, [:domain, :disabled])
     end
+  end
+
+  # Antigravity's one login by its name. An old name keeps a row with the same mark where
+  # something from before still reads it (`Ontic.Domains.Antigravity`).
+  defp login({"antigravity", name}), do: login({:antigravity, name})
+  defp login({harness, name}), do: {harness, Profiles.current_name(harness, name)}
+
+  @doc """
+  The name `profile` starts under: `default` for the old name of Antigravity's login, once
+  `Ontic.Domains.Antigravity` wrote its mark down.
+  """
+  @spec name_here({atom(), String.t()}) :: String.t()
+  def name_here({harness, name} = profile) do
+    {_, current} = login(profile)
+
+    if current != name and row(profile) != nil and row({harness, current}) == nil,
+      do: name,
+      else: current
+  end
+
+  @doc "The profile of a changeset with `harness` and `profile`, under the name it starts by here."
+  @spec put_name_here(Ecto.Changeset.t()) :: Ecto.Changeset.t()
+  def put_name_here(changeset) do
+    harness = Ecto.Changeset.get_field(changeset, :harness)
+
+    Ecto.Changeset.update_change(changeset, :profile, fn name ->
+      if is_binary(name), do: name_here({harness, name})
+    end)
   end
 
   @doc "Every explicitly mapped profile, as `{harness, profile}`, mapped by hand ones included."
@@ -118,7 +139,9 @@ defmodule Ontic.Domains do
 
   def disabled?(snapshot, {h, name}) do
     with {:ok, key} <- harness(h) do
-      get_in(snapshot, [:settings, {key, name}, :disabled]) == true
+      settings = snapshot.settings
+      row = settings[{key, name}] || settings[login({key, name})]
+      row != nil and row.disabled == true
     else
       _ -> false
     end
@@ -128,7 +151,7 @@ defmodule Ontic.Domains do
   @spec mapped_domain(snapshot(), profile()) :: domain() | nil
   def mapped_domain(%{profiles: profiles}, {harness, name}) do
     with {:ok, harness} <- harness(harness) do
-      Map.get(profiles, {harness, name})
+      profiles[{harness, name}] || profiles[login({harness, name})]
     else
       _ -> nil
     end
@@ -269,6 +292,7 @@ defmodule Ontic.Domains do
     mapped = for {^harness, name} <- mapped(), do: name
 
     (table ++ mapped ++ Profiles.list(harness))
+    |> Enum.map(&elem(login({harness, &1}), 1))
     |> Enum.uniq()
     |> Enum.filter(&Profiles.installed?(harness, &1))
   end
@@ -429,7 +453,9 @@ defmodule Ontic.Domains do
   def set_profile_domain(actor, profile, domain), do: mark(actor, profile, domain, "Mapped")
 
   # `did` starts the reason. AccountMarks reads who marked a profile by "Mapped".
-  defp mark(actor, {harness, name}, domain, did) when domain in [:work, :personal] do
+  defp mark(actor, profile, domain, did) when domain in [:work, :personal] do
+    {harness, name} = login(profile)
+
     with {:ok, harness} <- harness(harness) do
       if owner_or_system_actor?(actor) or agent?(actor) do
         in_transaction(fn ->
@@ -445,6 +471,8 @@ defmodule Ontic.Domains do
               actor
               |> Ledger.transact("#{did} #{label} to #{domain}", fn _change ->
                 with {:ok, mapping} <- save_mapping(current, harness, name, domain) do
+                  follow_name!(mapping, domain: domain, account_key: nil)
+
                   if agent?(actor) do
                     Pending.open!(actor, %{
                       kind: :report,
@@ -479,7 +507,9 @@ defmodule Ontic.Domains do
     set_option(actor, profile, :note, if(note != "", do: note))
   end
 
-  defp set_option(actor, {h, name}, field, value) do
+  defp set_option(actor, profile, field, value) do
+    {h, name} = login(profile)
+
     with true <- owner_or_system_actor?(actor) || {:error, {:unauthorized_actor, actor}},
          {:ok, h} <- harness(h) do
       in_transaction(fn ->
@@ -491,13 +521,28 @@ defmodule Ontic.Domains do
         else
           actor
           |> Ledger.transact("Changed #{label(h)} #{name} #{field}", fn _ ->
-            current |> Ecto.Changeset.change([{field, value}]) |> Repo.insert_or_update()
+            with {:ok, row} <-
+                   current |> Ecto.Changeset.change([{field, value}]) |> Repo.insert_or_update() do
+              follow_name!(row, [{field, value}])
+              {:ok, row}
+            end
           end)
           |> unwrap()
         end
       end)
     end
   end
+
+  # The row of an old name of the login goes along, so the two never have two marks.
+  defp follow_name!(%ProfileDomain{harness: :antigravity} = row, changes) do
+    for %{} = old <- [row({:antigravity, "personal"})],
+        old.id != row.id,
+        do: old |> Ecto.Changeset.change(changes) |> Repo.update!()
+
+    :ok
+  end
+
+  defp follow_name!(_row, _changes), do: :ok
 
   @doc false
   def lock_mapping!(harness, name), do: Repo.advisory_lock!("profile_domain:#{harness}:#{name}")
@@ -508,8 +553,11 @@ defmodule Ontic.Domains do
 
   # Held changes already locked the mapping before checking the requesting session.
   def apply_mapping!(harness, name, domain) do
+    {harness, name} = login({harness, name})
+    lock_mapping!(harness, name)
     current = row({harness, name})
     {:ok, mapping} = save_mapping(current, harness, name, domain)
+    follow_name!(mapping, domain: domain, account_key: nil)
     mapping
   end
 
@@ -539,9 +587,15 @@ defmodule Ontic.Domains do
           reason = "Gave #{label(harness)} #{name} the mark of its account, #{domain || "none"}"
 
           Ledger.transact({:system, :accounts}, reason, fn _change ->
-            (current || %ProfileDomain{harness: harness, profile: name})
-            |> Ecto.Changeset.change(domain: domain, account_key: key)
-            |> Repo.insert_or_update()
+            changes = [domain: domain, account_key: key]
+
+            with {:ok, row} <-
+                   (current || %ProfileDomain{harness: harness, profile: name})
+                   |> Ecto.Changeset.change(changes)
+                   |> Repo.insert_or_update() do
+              follow_name!(row, changes)
+              {:ok, row}
+            end
           end)
         else
           {:ok, :changed}
@@ -574,7 +628,8 @@ defmodule Ontic.Domains do
         {:error, {:unauthorized_actor, actor}}
 
       true ->
-        with {:ok, harness} <- harness(harness) do
+        with {harness, name} = login({harness, name}),
+             {:ok, harness} <- harness(harness) do
           in_transaction(fn ->
             do_ensure_profile_domain(actor, harness, name, domain)
           end)

@@ -24,7 +24,7 @@ defmodule Ontic.ImageGenTest do
           {{:codex, "acme"}, :work},
           {{:codex, "home"}, :personal},
           {{:grok, "home"}, :personal},
-          {{:antigravity, "personal"}, :personal}
+          {{:antigravity, "default"}, :personal}
         ] do
       {:ok, _row} = Domains.set_profile_domain(:owner, profile, domain)
     end

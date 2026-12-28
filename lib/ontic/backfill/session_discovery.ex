@@ -16,7 +16,7 @@ defmodule Ontic.Backfill.SessionDiscovery do
       `status: :domain_mismatch`. The domain is the catalog entry's, never
       a fresh classification of a path.
     * Profiles are this host's profiles of each harness
-      (`Ontic.Runtime.Profiles`; Antigravity's one `personal` home) with an
+      (`Ontic.Runtime.Profiles`; Antigravity's one `default` home) with an
       explicit row in `Ontic.Domains` (or `default` on a work-only host). A
       profile with no row is never scanned. A personal project scans
       personal profiles only. A work project scans work profiles, and lists

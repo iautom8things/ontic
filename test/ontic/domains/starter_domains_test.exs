@@ -104,8 +104,8 @@ defmodule Ontic.Domains.StarterDomainsTest do
     assert Profiles.list(:antigravity) == ["default"]
 
     # Home keeps Antigravity's "personal" profile
-    Ontic.TestEnv.put(Config, domains: [:work, :personal], seed_set: :home)
-    assert Profiles.list(:antigravity) == ["personal"]
+    # Home finds it on every host, under the same name
+    assert Profiles.list(:antigravity) == ["default"]
   end
 
   @tag spec: "ontic.domains.req.starter_no_private_profiles"

@@ -292,7 +292,8 @@ defmodule Ontic.ExternalSessions.Attach do
     do: Domains.default_profile(harness, project) || "default"
 
   defp resolve_domain(harness, profile, entry_domain, project) do
-    Domains.domain_of({harness, profile}) ||
+    # What the list said of a login with no mark holds here too.
+    if(Domains.mapped?({harness, profile}), do: Domains.domain_of({harness, profile})) ||
       entry_domain ||
       (project && project.domain) ||
       if(Instances.local_domains() == [:work], do: :work, else: :personal)

@@ -379,7 +379,7 @@ defmodule Ontic.HelpersTest do
     helper = Repo.get!(Session, id)
 
     assert {helper.harness, helper.profile, helper.project_id} ==
-             {:antigravity, "personal", env.id}
+             {:antigravity, "default", env.id}
 
     assert {helper.model, helper.effort} == {"gemini-4-neon", :xhigh}
 
@@ -425,7 +425,7 @@ defmodule Ontic.HelpersTest do
     assert {:error, "Claude has no profile nonexistent. It takes work, k3" <> _} =
              ask(pm, %{"brief" => "Check it.", "harness" => "claude", "profile" => "nonexistent"})
 
-    assert {:error, "Antigravity has no profile work. It takes personal."} =
+    assert {:error, "Antigravity has no profile work. It takes default."} =
              ask(pm, %{"brief" => "Check it.", "harness" => "antigravity", "profile" => "work"})
 
     assert helpers(pm) == [] and helpers(personal) == []

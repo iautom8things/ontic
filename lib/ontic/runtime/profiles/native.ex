@@ -22,6 +22,7 @@ defmodule Ontic.Runtime.Profiles.Native do
     {:ok, %{home: home, env_home: home, env: []}}
   end
 
+  def fetch(:antigravity, "personal"), do: fetch(:antigravity, "default")
   def fetch(harness, name), do: {:error, {:unknown_profile, harness, name}}
 
   def report(harness) do

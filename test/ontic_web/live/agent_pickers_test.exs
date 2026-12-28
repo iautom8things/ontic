@@ -17,7 +17,7 @@ defmodule OnticWeb.AgentPickersTest do
   @profiles %{
     claude: ["k3", "personal", "work"],
     codex: ["personal", "work", "team"],
-    antigravity: ["personal"],
+    antigravity: ["default"],
     grok: ["personal"]
   }
 
@@ -176,7 +176,7 @@ defmodule OnticWeb.AgentPickersTest do
 
     catalog!(%{
       profileless?: true,
-      profiles: %{claude: ["default"], codex: ["default"], antigravity: ["personal"], grok: []}
+      profiles: %{claude: ["default"], codex: ["default"], antigravity: ["default"], grok: []}
     })
 
     {:ok, view, _html} = live(conn, ~p"/agents/new")

@@ -262,7 +262,7 @@ defmodule Ontic.Watches.Deliver do
     case current_picks(target) do
       {:ok, picks} ->
         row.agent_id == picks.agent_id and row.harness == picks.harness and
-          row.profile == picks.profile
+          Ontic.Runtime.Profiles.same_login?(row.harness, row.profile, picks.profile)
 
       {:error, _} ->
         false

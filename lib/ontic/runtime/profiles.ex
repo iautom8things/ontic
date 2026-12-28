@@ -11,8 +11,11 @@ defmodule Ontic.Runtime.Profiles do
   is where the profile manager keeps the registries on the host. Tests point it
   at a tmp copy.
 
-  Antigravity has one home and no registry, so its profiles resolve to no
-  home and no env.
+  Antigravity has one home and no registry, so it has one login, named
+  `default` on every host, which resolves to no home and no env. Before
+  2026-12-28 that login was named `personal`. What still names it so runs on
+  the same login (`same_login?/3`), and `Ontic.Domains.Antigravity` keeps its
+  mark.
   """
 
   alias Ontic.Runtime.Profiles.{Native, Registry}
@@ -93,11 +96,9 @@ defmodule Ontic.Runtime.Profiles do
   end
 
   defp legacy_list(:antigravity) do
-    if Ontic.Instances.starter?() do
-      if installed_on_host?(:antigravity, "default"), do: ["default"], else: []
-    else
-      ["personal"]
-    end
+    if not Ontic.Instances.starter?() or installed_on_host?(:antigravity, "default"),
+      do: ["default"],
+      else: []
   end
 
   defp legacy_list(harness) do
@@ -107,6 +108,19 @@ defmodule Ontic.Runtime.Profiles do
       Registry.list(harness)
     end
   end
+
+  @doc """
+  The name `profile` of `harness` has now. Antigravity's one login was `personal` before it
+  was `default`, whatever account it was.
+  """
+  @spec current_name(atom(), String.t() | nil) :: String.t() | nil
+  def current_name(:antigravity, "personal"), do: "default"
+  def current_name(_harness, profile), do: profile
+
+  @doc "Whether two profile names of `harness` are one login."
+  @spec same_login?(atom(), String.t() | nil, String.t() | nil) :: boolean()
+  def same_login?(harness, one, other),
+    do: current_name(harness, one) == current_name(harness, other)
 
   @doc """
   Resolves a named profile to its history home, the home to set in the
@@ -137,7 +151,11 @@ defmodule Ontic.Runtime.Profiles do
   @spec installed?(Ontic.Harness.harness(), String.t()) :: boolean()
   def installed?(harness, profile) do
     if Keyword.get(config(), :check_installed, true),
-      do: if(native?(), do: profile in list(harness), else: installed_on_host?(harness, profile)),
+      do:
+        if(native?(),
+          do: Enum.any?(list(harness), &same_login?(harness, &1, profile)),
+          else: installed_on_host?(harness, profile)
+        ),
       else: true
   end
 

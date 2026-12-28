@@ -589,17 +589,17 @@ defmodule OnticWeb.ThreadLive.Thread do
     Repo.all(from v in Ontic.Agents.Version, distinct: true, select: {v.harness, v.profile})
   end
 
-  @doc ~s(How a pair reads: its account's name after the harness, "Claude, personal" when that is not known; Antigravity's one account reads "Antigravity".)
+  @doc ~s(How a pair reads: its account's name after the harness, "Claude, personal" when that is not known; Antigravity has one login, so without its account it reads "Antigravity".)
   @spec pair_label(atom(), String.t(), String.t() | nil) :: String.t()
   def pair_label(harness, profile, account \\ nil)
-  def pair_label(:antigravity, "personal", _account), do: "Antigravity"
+  def pair_label(:antigravity, _profile, nil), do: "Antigravity"
 
   def pair_label(harness, profile, account),
     do: "#{Marks.harness_text(harness)}, #{account || profile}"
 
-  @doc ~s(The profile tag beside a harness's name in the picker: "personal"; none for Antigravity's one account.)
+  @doc ~s(The profile tag beside a harness's name in the picker: "personal"; none for Antigravity's one login.)
   @spec pair_tag(atom(), String.t()) :: String.t() | nil
-  def pair_tag(:antigravity, "personal"), do: nil
+  def pair_tag(:antigravity, _profile), do: nil
   def pair_tag(_harness, profile), do: profile
 
   @doc """
@@ -850,7 +850,12 @@ defmodule OnticWeb.ThreadLive.Thread do
         &{Ontic.Domains.default?(t.project, {&1.harness, &1.profile}), &1.headroom || -1},
         :desc
       )
-      |> Enum.split_with(&(&1.harness == ended.harness and ended.profile in &1.names))
+      |> Enum.split_with(
+        &(&1.harness == ended.harness and
+            Enum.any?(&1.names, fn name ->
+              Ontic.Runtime.Profiles.same_login?(ended.harness, name, ended.profile)
+            end))
+      )
 
     # A restart says nothing against the login, so one button is enough.
     if ended.end_reason == :host_restarted and same != [],

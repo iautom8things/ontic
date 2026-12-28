@@ -17,7 +17,7 @@ Profile domains follow the owner's answers of 2026-12-04, which replace reading 
 | Codex | team | personal |
 | Codex | personal | personal |
 | Grok | personal | personal |
-| Antigravity | the one account | personal |
+| Antigravity | the one account, `default` | personal, and work on a host that serves work only |
 
 A profile added later and left unmarked works like any other, and counts as work where a session needs a domain to read in. The chief of staff has no project and reads both domains on any login. Jira reads and refreshes through `sources.read` and `sources.refresh` run on work profiles or the default work profile on hosts without named profiles.
 
@@ -36,6 +36,7 @@ surface:
   - "lib/ontic/domains.ex"
   - "lib/ontic/domains/account_marks.ex"
   - "lib/ontic/domains/account_mark.ex"
+  - "lib/ontic/domains/antigravity.ex"
   - "priv/repo/migrations/20261227010000_add_account_marks.exs"
   - "priv/sqlite/migrations/20261227010000_add_account_marks.exs"
   - "priv/repo/migrations/20261226230000_let_any_login_hear_personal_wakes.exs"
@@ -76,10 +77,13 @@ decisions:
   statement: "A thread sits in its project's domain, or with no project in its profile's, an unmapped profile counting as work (`Ontic.Threads.domain/1`), read as it is now. A work session's `status.sessions`, `status.workers` and uncited counts leave out every session whose thread now sits in personal outside the caller’s own project, even when the session itself ran on a work profile with no project: a plain thread started on a work profile and later filed under a personal project never shows its new title, or its old sessions, to a work session."
 - id: ontic.domains.req.profile_domains
   priority: must
-  statement: "`Domains.domain_of/1` returns work for Claude work, Claude k3 and Codex work, and personal for Claude personal, Codex team, Codex personal, Grok personal and the Antigravity account. An unmapped profile counts as work. Saving a note or toggling it leaves it unmapped for plain chat and starter activation. The owner may disable a profile and save an optional note without changing credentials or historical sessions. A disabled profile keeps its domain but is unavailable for launches, switches, automatic choices, helpers and active usage."
+  statement: "`Domains.domain_of/1` returns work for Claude work, Claude k3 and Codex work, and personal for Claude personal, Codex team, Codex personal, Grok personal and the Antigravity account of the owner's table. On a host that serves work only the table has that account as work. An unmapped profile counts as work. Saving a note or toggling it leaves it unmapped for plain chat and starter activation. The owner may disable a profile and save an optional note without changing credentials or historical sessions. A disabled profile keeps its domain but is unavailable for launches, switches, automatic choices, helpers and active usage."
 - id: ontic.domains.account_marks
   priority: must
   statement: "A Work or Personal mark belongs to the account a profile is signed in to (ontic.decision.account_is_the_login). `Ontic.Domains.AccountMarks.sync/0` keeps the mark of each account by its key in `account_marks`, with whether the owner made it and when, and writes it to every profile here that is signed in to the account, which is what the rest of Ontic reads. It picks the owner's mark before the system's, then the newest, from the account's last mark, the owner's marks in the linked machines' snapshots, and a mark made on a profile since. A machine linked for one domain only marks nothing as the other. A profile that signs in to another account takes that one's mark, or none. A login whose account is not known keeps the mark of its profile. It runs after a scan, a linked machine's snapshot and a change of a mark, and writes nothing when nothing changed."
+- id: ontic.domains.antigravity_login
+  priority: must
+  statement: "Antigravity has one login on a machine, and its name is `default` on every host. Its mark says whose it is, never its name. Until 2026-12-28 it was `personal` and counted as personal. `Ontic.Domains.Antigravity.upgrade!/0` runs once with the seeds, before them, on a machine that had it, and writes down what was true. A mark of the old name goes to `default` with its switch and note, and one the owner made stays the owner's. With no mark it becomes Personal where the machine has personal among its domains. On a machine that serves work only it becomes Work, and the Antigravity sessions stored as personal become Work with it. There it stays Personal, and so do its sessions, when the owner or an agent marked it Personal, or when the machine holds anything else personal: a project, worker, board, graph node, space, watch or routine, a session of another harness or another login marked Personal. Settings then says at the login that the machine still holds something personal and offers Work with one tap. Both names always have the one mark, since a second one would turn an old private thread into work as soon as it took the new name. The change records the old value of each row it wrote, the sessions' too, and the log says how many sessions changed. From then on a mark or a switch written to one name is written to both, and pickers, Settings and the usage rings show it once. The host file's table may still say `personal`. It is read as `default` and writes over no stored mark. A definition or a thread saved with the old name takes `default` where the old name has no row. `Ontic.Agents.ProfileMoves` moves agents and threads to `default`. A conversation resumes across the two names, one that was open when Ontic stopped in its own row."
 - id: ontic.domains.account_starts
   priority: must
   statement: "A thread or worker that starts here from another machine and names no profile takes the login here of the account it has there: the calling session's for `thread.open` and `workers.start`, and for New thread on that machine the login the same project's PM or the default chat runs on. The request carries only the account's key, and only to a machine that may see the login (`Ontic.Logins.key_for/2`). The harness has to be the same and the mark must not be the other domain's, else the default login applies. The answer names the account. The worker setup keeps the picked account when the owner changes the machine. A picker and Settings name a login by its account, or by its profile when the account is not known, and list each account once per machine."
@@ -378,6 +382,7 @@ decisions:
     - ontic.domains.req.repo_domain
     - ontic.domains.req.project_node_domains
     - ontic.domains.req.profile_domains
+    - ontic.domains.antigravity_login
     - ontic.domains.req.launch_refuses
     - ontic.domains.req.one_launch_path
     - ontic.domains.req.scoped_reads

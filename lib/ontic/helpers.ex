@@ -259,7 +259,13 @@ defmodule Ontic.Helpers do
 
   # A profile the harness can launch: one in its registry, or for
   # Antigravity, which has one home and no registry, one the owner mapped.
-  defp known?(:antigravity, name), do: name in Domains.names(:antigravity)
+  defp known?(:antigravity, name),
+    do:
+      Enum.any?(
+        Domains.names(:antigravity),
+        &Ontic.Runtime.Profiles.same_login?(:antigravity, &1, name)
+      )
+
   defp known?(harness, name), do: match?({:ok, _}, Profiles.fetch(harness, name))
 
   defp unknown_profile(harness, name) do

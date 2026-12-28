@@ -132,6 +132,13 @@ defmodule Ontic.LoginsTest do
     assert names.(nil) == [{:claude, "named"} | rest]
     assert names.({:claude, "default"}) == [{:claude, "default"} | rest]
     assert names.({:claude, "second"}) == [{:claude, "named"} | rest]
+
+    # Antigravity's one login under its old and its new name, with and without an account.
+    for key <- ["g", nil] do
+      two = [reading.(:antigravity, "personal", nil), reading.(:antigravity, "default", key)]
+      assert [_one] = Logins.one_reading_each(two)
+      assert [_one] = Logins.one_reading_each(two, {:antigravity, "personal"})
+    end
   end
 
   @tag spec: "ontic.web.shell.req.ring_machine"
