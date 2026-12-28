@@ -200,9 +200,13 @@ defmodule Ontic.Swarms do
 
   @doc """
   What each member's branch changed so far, read from its worktree. A file that two
-  members changed stands in both.
+  members changed stands in both. A member whose linked machine gives no answer stands there
+  with `unread`, the name of that machine.
   """
-  @spec changes(String.t()) :: [%{handle: String.t(), branch: String.t(), files: [Diff.entry()]}]
+  @spec changes(String.t()) :: [
+          %{handle: String.t(), branch: String.t(), files: [Diff.entry()]}
+          | %{handle: String.t(), unread: String.t()}
+        ]
   def changes(id) do
     # Each reads a worktree, or asks a linked machine.
     for {:ok, found} when found != nil <-

@@ -526,11 +526,19 @@ defmodule OnticWeb.SwarmComponents do
   defp artifacts(assigns) do
     ~H"""
     <p
-      :if={@found.changes == [] and @found.images == []}
+      :if={@found.changes == [] and @found.images == [] and @found.unread == []}
       id="swarm-artifacts-none"
       class="text-meta text-graphite"
     >
       No member changed a file or made a picture yet.
+    </p>
+    <p
+      :for={member <- @found.unread}
+      id={"swarm-unread-" <> member.handle}
+      class="min-w-0 break-words px-1 text-meta text-graphite"
+    >
+      The files of <span class="font-semibold">@{member.handle}</span>
+      are on {member.unread}, and {member.unread} does not answer now.
     </p>
     <section
       :for={change <- @found.changes}
