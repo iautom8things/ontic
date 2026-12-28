@@ -260,6 +260,7 @@ defmodule Ontic.Threads.Place do
         lead(thread, project)
         settle(moved)
         Threads.changed(moved.id)
+        if moved.project_id != thread.project_id, do: Threads.moved(moved)
         {:ok, moved}
       end
     else
