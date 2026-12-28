@@ -644,7 +644,12 @@ defmodule Ontic.Fleet.Outbox do
   """
   @spec pull(String.t(), Req.Request.t()) :: :ok | {:error, String.t()}
   def pull(name, req) do
-    if Ontic.Instances.may_write_here?(name), do: pull_all(name, req), else: :ok
+    cond do
+      not Ontic.Instances.may_write_here?(name) -> :ok
+      # A session that a message wakes now would not live (`Recovery.running?/0`).
+      Ontic.Runtime.Recovery.running?() -> {:error, "Ontic still starts here."}
+      true -> pull_all(name, req)
+    end
   end
 
   defp pull_all(name, req) do

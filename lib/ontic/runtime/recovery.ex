@@ -85,6 +85,7 @@ defmodule Ontic.Runtime.Recovery do
   end
 
   defp recover_boot(attempt \\ 1) do
+    :persistent_term.put({__MODULE__, :at_work}, self())
     boot()
     :persistent_term.put({__MODULE__, :ready}, Ontic.Application.boot_id())
   rescue
@@ -128,6 +129,27 @@ defmodule Ontic.Runtime.Recovery do
       _ -> :persistent_term.get({__MODULE__, :ready}, nil) == Ontic.Application.boot_id()
     end
   end
+
+  @doc """
+  Whether Recovery still works, or is about to, in a process other than this one. A session
+  that starts now can be taken for one the stopped app left, and then it is reaped with the
+  message that woke it. So news for a session waits. It is over as soon as Recovery exits,
+  also when it failed.
+  """
+  @spec running?() :: boolean()
+  def running? do
+    case Ontic.Env.get(__MODULE__, [])[:running] do
+      val when is_boolean(val) -> val
+      _ -> at_work?(:persistent_term.get({__MODULE__, :at_work}, nil))
+    end
+  end
+
+  defp at_work?(pid) when is_pid(pid), do: pid != self() and Process.alive?(pid)
+  defp at_work?(coming), do: coming == :coming
+
+  @doc "`Ontic.Application` says so before it starts what can bring news."
+  @spec coming() :: :ok
+  def coming, do: :persistent_term.put({__MODULE__, :at_work}, :coming)
 
   @doc "The continue line a resumed session gets in its inbox."
   @spec continue_line() :: String.t()

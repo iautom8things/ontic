@@ -6,7 +6,8 @@ defmodule Ontic.Holds.Notify do
   its logical target, then wakes a dormant session or starts/resumes the target
   (using a thread's current agent if pilots switched). Transient launch/delivery
   errors enqueue a retryable Oban job instead of burying the notice in an ended
-  session's inbox where no process will ever read it.
+  session's inbox where no process will ever read it. While Recovery works at a boot
+  nothing is delivered (`Ontic.Runtime.Recovery.running?/0`), and the job waits for it.
   """
   use Oban.Worker,
     queue: :watches,
@@ -70,6 +71,7 @@ defmodule Ontic.Holds.Notify do
     case attempt(session_id, text, via, message_id) do
       :ok -> :ok
       :permanent -> :ok
+      {:retry, :recovering} -> {:snooze, 5}
       # Its thread is on the way to another machine.
       {:retry, :moving} -> {:snooze, 60}
       {:retry, reason} -> {:error, reason}
@@ -78,6 +80,12 @@ defmodule Ontic.Holds.Notify do
 
   @doc false
   def attempt(session_id, text, via, message_id) do
+    if Runtime.Recovery.running?(),
+      do: {:retry, :recovering},
+      else: attempt_now(session_id, text, via, message_id)
+  end
+
+  defp attempt_now(session_id, text, via, message_id) do
     case Runtime.send_system(session_id, text, via, message_id) do
       :ok ->
         :ok

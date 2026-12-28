@@ -9,6 +9,9 @@ defmodule OnticWeb.Peer.AgentMay do
   A machine may always look after a worker it started itself: ask what became of it,
   read it and stop it. Else work would run on that nobody there can end.
 
+  While Recovery works at a boot only a question is answered, the rest gets 503 and the
+  other machine tries again (`Ontic.Runtime.Recovery.running?/0`).
+
   A refusal answers 422 with the sentence `Ontic.Instances.refusal/2` gives.
   """
   @behaviour Plug
@@ -24,14 +27,20 @@ defmodule OnticWeb.Peer.AgentMay do
   def call(%{assigns: %{peer_name: peer}} = conn, _opts) do
     act = act(conn.method, Enum.drop(conn.path_info, 3))
 
-    if may?(peer, act) or own?(conn, peer),
-      do: conn,
-      else:
+    cond do
+      not (may?(peer, act) or own?(conn, peer)) ->
+        refuse(conn, :unprocessable_entity, Instances.refusal(peer, act))
+
+      act != :ask and Ontic.Runtime.Recovery.running?() ->
+        refuse(conn, :service_unavailable, "#{Instances.name()} is still starting.")
+
+      true ->
         conn
-        |> put_status(:unprocessable_entity)
-        |> Phoenix.Controller.json(%{error: Instances.refusal(peer, act)})
-        |> halt()
+    end
   end
+
+  defp refuse(conn, status, why),
+    do: conn |> put_status(status) |> Phoenix.Controller.json(%{error: why}) |> halt()
 
   defp act("GET", _path), do: :ask
   defp act(_post, ["workers", "message"]), do: :write

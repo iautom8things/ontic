@@ -29,6 +29,7 @@ defmodule Ontic.Application do
     if problem = Ontic.Compat.HostFile.problem(), do: Logger.warning(problem)
     use_readable_certificates()
     :persistent_term.put(@boot_id_key, Ontic.Mcpd.Keys.nonce())
+    if background() in [true, :stage], do: Ontic.Runtime.Recovery.coming()
     Ontic.Mcpd.Keys.init()
 
     if Ontic.Secrets.impl() == Ontic.Secrets.Builtin do
@@ -53,8 +54,10 @@ defmodule Ontic.Application do
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
     opts = [strategy: :one_for_one, name: Ontic.Supervisor]
-    Supervisor.start_link(children(Application.get_env(:ontic, :start_background, true)), opts)
+    Supervisor.start_link(children(background()), opts)
   end
+
+  defp background, do: Application.get_env(:ontic, :start_background, true)
 
   # macOS answers for its keychain through a command. A slow one must not keep Ontic
   # from starting, so after five seconds the check goes on beside the boot.
