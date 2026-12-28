@@ -2798,6 +2798,7 @@ defmodule OnticWeb.Rail do
       <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} />
       <QuickAct.row_count row={@row} dom={@dom} />
       <RailTriage.actions row={@row} dom={@dom} target={@target} />
+      <.menu_dots :if={@target == nil and @selecting == nil} row={@row} dom={@dom} />
     </div>
     <.branch
       row={@row}
@@ -2814,6 +2815,20 @@ defmodule OnticWeb.Rail do
   # In Select mode the row's checkbox takes its place in the Tab order.
   defp row_link(link, path, nil), do: link.(path)
   defp row_link(link, path, _selecting), do: link.(path) ++ [tabindex: "-1"]
+
+  attr :row, :map, required: true
+  attr :dom, :string, required: true
+
+  # The tap that opens a row's menu on /threads, which has no rail to be the
+  # target. A row with a one-click action has no room for a third finger target,
+  # and Select mode has a checkbox in place of a menu.
+  defp menu_dots(assigns) do
+    ~H"""
+    <div :if={RailTriage.for_row(@row) == []} class="o-row-actions">
+      <.row_menu_button id={@dom <> "-menu"} row={@dom} />
+    </div>
+    """
+  end
 
   @typedoc "A section's entry: a thread's rows, or a group with its rows."
   @type entry :: {:row, map()} | {:group, map()}
@@ -3625,6 +3640,7 @@ defmodule OnticWeb.Rail do
         dom={@dom}
         target={@target}
       />
+      <.menu_dots :if={@target == nil and @selecting == nil} row={@row} dom={@dom} />
     </div>
     <.branch
       row={@row}

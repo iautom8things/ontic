@@ -24,6 +24,9 @@ defmodule OnticWeb.ThreadsLive do
   of Search, opens a standalone thread through the Shell hook
   (ontic.web.threads.req.new_thread), so the phone starts one in one tap.
 
+  Three dots on a row open its menu (`OnticWeb.RailMenu`,
+  ontic.web.threads.req.row_dots), the one a right click opens in the rail.
+
   Thread groups gather their rows under one heading, as in the rail
   (`OnticWeb.Rail.group_tree/1`, ontic.web.threads.req.thread_groups): the
   page reads the groups when it connects, the Shell hook reads them again
@@ -42,7 +45,7 @@ defmodule OnticWeb.ThreadsLive do
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
   alias Ontic.ThreadGroups
-  alias OnticWeb.{DomainFocus, MachineStrip, Rail, RailSelect, RailTriage, ShellCache}
+  alias OnticWeb.{DomainFocus, MachineStrip, Rail, RailMenu, RailSelect, RailTriage, ShellCache}
   alias OnticWeb.Live.Shell
 
   import OnticWeb.ShellComponents, only: [focus_note: 1, page_bar: 1, thread_row: 1]
@@ -78,6 +81,8 @@ defmodule OnticWeb.ThreadsLive do
         thread_groups: ThreadGroups.empty(),
         rename: nil,
         selecting: nil,
+        ctx_menu: nil,
+        ctx_sheet: nil,
         rail_mode: Shell.rail_mode(),
         peer_agents: [],
         peers: [],
@@ -187,6 +192,9 @@ defmodule OnticWeb.ThreadsLive do
     do: {:noreply, push_navigate(socket, to: ~p"/", replace: true)}
 
   def handle_event("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
+
+  def handle_event("ctx_" <> _ = event, params, socket),
+    do: {:noreply, RailMenu.handle(event, params, socket)}
 
   # The days are a stream, so what a row shows of the mode draws them again, each in its
   # place, so the checkbox they pressed keeps the keyboard.
@@ -418,87 +426,89 @@ defmodule OnticWeb.ThreadsLive do
           />
           <MachineStrip.folded id="threads-machines" machines={@machines} picked={@picked} />
         </div>
-        <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
-          <div class="o-triage-row">
-            <.thread_row
-              id="threads-home"
-              row={@home}
-              link={[navigate: ~p"/"]}
-            />
-            <OnticWeb.QuickAct.row_count row={@home} dom="threads-home" />
-          </div>
-          <div
-            :if={@loaded? and @threads_loading?}
-            id="threads-loading"
-            class="flex items-center gap-2 px-2.5 pt-6 text-body-sm text-graphite"
-          >
-            <.spinner size="sm" /> Loading
-          </div>
-          <p
-            :if={@loaded? and not @threads_loading? and @empty? and @hidden == 0}
-            id="threads-empty"
-            class="px-2.5 pt-6 text-body text-graphite"
-          >
-            No threads yet.
-          </p>
-          <%!-- No :key on nested thread groups/rows: LiveView 1.1 can drop
-             template statics when live presence updates reorder groups. --%>
-          <.section
-            :if={not @threads_loading? and @list.needs != nil}
-            section={@list.needs}
-            rename={@rename}
-            here={Rail.here_tag(@machines)}
-            unfolded={@unfolded}
-            selecting={@selecting}
-          />
-          <div
-            :if={not @threads_loading? and (@list.days != [] or @list.more > 0)}
-            id={"threads-" <> @list.key}
-          >
-            <%!-- Thread rows navigate straight to each chat; no row context menus here. --%>
-            <div id="threads-day-sections" phx-update="stream" data-no-menu>
-              <.section
-                :for={{dom_id, day} <- @streams.day_sections}
-                id={dom_id}
-                section={day}
-                rename={@rename}
-                here={Rail.here_tag(@machines)}
-                unfolded={@unfolded}
-                selecting={@selecting}
+        <.row_menus id="threads-menus" rows={RailMenu.rows()} data-tap-only>
+          <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
+            <div class="o-triage-row">
+              <.thread_row
+                id="threads-home"
+                row={@home}
+                link={[navigate: ~p"/"]}
               />
+              <OnticWeb.QuickAct.row_count row={@home} dom="threads-home" />
             </div>
-            <.button
-              :if={@threads_has_more?}
-              id="threads-page-more"
-              intent={:tertiary}
-              size="sm"
-              phx-click="load_more_threads"
-              class="mt-2 ml-1"
+            <div
+              :if={@loaded? and @threads_loading?}
+              id="threads-loading"
+              class="flex items-center gap-2 px-2.5 pt-6 text-body-sm text-graphite"
             >
-              Show {min(page_size(), @threads_remaining)} more
-            </.button>
-            <Rail.show_more id="threads-more" more={@list.more} all?={@more?} class="ml-1" />
+              <.spinner size="sm" /> Loading
+            </div>
+            <p
+              :if={@loaded? and not @threads_loading? and @empty? and @hidden == 0}
+              id="threads-empty"
+              class="px-2.5 pt-6 text-body text-graphite"
+            >
+              No threads yet.
+            </p>
+            <%!-- No :key on nested thread groups/rows: LiveView 1.1 can drop
+             template statics when live presence updates reorder groups. --%>
+            <.section
+              :if={not @threads_loading? and @list.needs != nil}
+              section={@list.needs}
+              rename={@rename}
+              here={Rail.here_tag(@machines)}
+              unfolded={@unfolded}
+              selecting={@selecting}
+            />
+            <div
+              :if={not @threads_loading? and (@list.days != [] or @list.more > 0)}
+              id={"threads-" <> @list.key}
+            >
+              <div id="threads-day-sections" phx-update="stream" data-rows>
+                <.section
+                  :for={{dom_id, day} <- @streams.day_sections}
+                  id={dom_id}
+                  section={day}
+                  rename={@rename}
+                  here={Rail.here_tag(@machines)}
+                  unfolded={@unfolded}
+                  selecting={@selecting}
+                />
+              </div>
+              <.button
+                :if={@threads_has_more?}
+                id="threads-page-more"
+                intent={:tertiary}
+                size="sm"
+                phx-click="load_more_threads"
+                class="mt-2 ml-1"
+              >
+                Show {min(page_size(), @threads_remaining)} more
+              </.button>
+              <Rail.show_more id="threads-more" more={@list.more} all?={@more?} class="ml-1" />
+            </div>
+            <Rail.machine_empty
+              :if={not @threads_loading? and @picked != nil and Rail.list_empty?(@list)}
+              id="threads-machine-empty"
+              machine={@picked}
+            />
+            <Rail.put_away
+              :if={not @threads_loading?}
+              prefix="threads"
+              aside={@list.aside}
+              settled={@settled}
+              counts={if(@picked in [nil, Ontic.Instances.name()], do: @tuck_counts)}
+              linked={Rail.shown_away(@linked_away, @picked)}
+              folds={@folds}
+              view={@view}
+              link={&[navigate: &1]}
+              rename={@rename}
+              unfolded={@unfolded}
+              selecting={@selecting}
+            />
           </div>
-          <Rail.machine_empty
-            :if={not @threads_loading? and @picked != nil and Rail.list_empty?(@list)}
-            id="threads-machine-empty"
-            machine={@picked}
-          />
-          <Rail.put_away
-            :if={not @threads_loading?}
-            prefix="threads"
-            aside={@list.aside}
-            settled={@settled}
-            counts={if(@picked in [nil, Ontic.Instances.name()], do: @tuck_counts)}
-            linked={Rail.shown_away(@linked_away, @picked)}
-            folds={@folds}
-            view={@view}
-            link={&[navigate: &1]}
-            rename={@rename}
-            unfolded={@unfolded}
-            selecting={@selecting}
-          />
-        </div>
+        </.row_menus>
+        <RailMenu.menu ctx={@ctx_menu} sheet={@ctx_sheet} />
         <Rail.tree_folds id="threads-trees" unfolded={@unfolded} epoch={@tree_epoch} />
       </div>
       <RailSelect.bar

@@ -608,6 +608,22 @@ defmodule OnticWeb.Components.Surfaces do
           if (quiet && e.target instanceof Node && !quiet.contains(e.target)) e.stopImmediatePropagation()
         }, true)
       }
+      // The tap that closes a context menu presses nothing under it. A drag or a
+      // hold sends no click, so the next touch lets go of it.
+      const swallow = () => {
+        const ends = ["pointercancel", "pointerdown"]
+        const done = () => {
+          window.removeEventListener("click", eat, true)
+          for (const type of ends) window.removeEventListener(type, done, true)
+        }
+        const eat = e => {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          done()
+        }
+        window.addEventListener("click", eat, true)
+        for (const type of ends) window.addEventListener(type, done, true)
+      }
       const quietly = (host, act) => {
         quiet = host
         try { act() } finally { quiet = null }
@@ -1173,6 +1189,7 @@ defmodule OnticWeb.Components.Surfaces do
           if (keep && t.closest(keep)) return
           // An inline panel is part of the page: Escape or its close shuts it.
           if (this.inline()) return
+          if ("x" in this.el.dataset && e.pointerType === "touch") swallow()
           this.close(t)
           if (document.activeElement?.id === "composer-input" && this.trigger()?.closest("#composer-switch") &&
               !t.closest("button, a, input, textarea")) e.preventDefault()
@@ -1888,7 +1905,8 @@ defmodule OnticWeb.Components.Surfaces do
   (`[data-band=top]`) and the dock (`[data-band=bottom]`), and runs it as
   `menu/1`'s list: focus on the first item, the arrows, Home and End, and
   Escape, Tab or a tap outside (never on a toast) run `close`, an event
-  or a JS command, and focus goes back to what they pressed.
+  or a JS command, and focus goes back to what they pressed. A finger's tap
+  outside only closes it, and presses nothing below.
 
   Each item is `menu/1`'s, with `on_pick` run before `close`, or alone
   with `stay`, for an item that opens another page of the menu in place,
@@ -2093,6 +2111,7 @@ defmodule OnticWeb.Components.Surfaces do
 
   @doc "Opens a row's right-click menu with a tap."
   attr :id, :string, required: true
+  attr :row, :any, default: true, doc: "the row's id, for a button beside its row"
   attr :class, :any, default: nil
 
   def row_menu_button(assigns) do
@@ -2104,7 +2123,7 @@ defmodule OnticWeb.Components.Surfaces do
       size="sm"
       aria-haspopup="menu"
       expanded={false}
-      data-row-menu
+      data-row-menu={@row}
       class={@class}
     />
     """
@@ -2135,7 +2154,8 @@ defmodule OnticWeb.Components.Surfaces do
   A button in a row marked `data-row-menu` opens the same menu under
   itself, so a phone, which has no right click, loses nothing. A button
   beside its row names the row's id in `data-row-menu`, and `data-menu-page`
-  opens one page of the menu.
+  opens one page of the menu. With `data-tap-only` that button is the one way a
+  finger opens it, and a long press opens no row's menu.
   """
   attr :id, :string, required: true
   attr :rows, :string, required: true, doc: "the CSS selector of the rows that open a menu"
@@ -2167,6 +2187,7 @@ defmodule OnticWeb.Components.Surfaces do
           }
           this.el.addEventListener("contextmenu", event => {
             if (event.defaultPrevented || (event.shiftKey && event.button === 2)) return
+            if (event.pointerType === "touch" && "tapOnly" in this.el.dataset) return
             open(event, event.clientX, event.clientY)
           })
           // Browsers on a Mac send no contextmenu for these keys.

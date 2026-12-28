@@ -150,6 +150,38 @@ defmodule OnticWeb.LinkedRowsTest do
     refute agent().open
   end
 
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.threads.req.row_dots"]
+  test "on the phone its dots open the same menu, and it says why when it offers nothing", %{
+    conn: conn
+  } do
+    annex!(@done)
+    {:ok, view, _html} = live(conn, "/threads")
+    render_async(view)
+    assert has_element?(view, "##{@row}-menu[data-row-menu='#{@row}']")
+
+    open = fn ->
+      view |> with_target("#threads-menus") |> render_hook("ctx_open", %{"row" => @row})
+    end
+
+    Store.update("annex", &%{&1 | status: :offline})
+    send(view.pid, :fleet_refreshed)
+    open.()
+    assert has_element?(view, "#rail-ctx-why", "annex is out of reach.")
+    refute has_element?(view, "#rail-ctx-settle")
+
+    Store.update("annex", &%{&1 | status: :online})
+    send(view.pid, :fleet_refreshed)
+    open.()
+    view |> element("#rail-ctx-settle") |> render_click()
+    render_async(view)
+    path = "/peer/v1/operator/threads/#{@id}/act/settle"
+    assert_received {:asked, ^path, _}
+    assert soon(fn -> not has_element?(view, "#" <> @row) end)
+    view |> element("#toast-info-undo") |> render_click()
+    undone = "/peer/v1/operator/threads/#{@id}/act/unsettle"
+    assert_receive {:asked, ^undone, _}
+  end
+
   @tag spec: "ontic.web.shell.req.linked_rows"
   test "an older machine and one out of reach say so and offer nothing", %{conn: conn} do
     annex!(@done, acts: false)
