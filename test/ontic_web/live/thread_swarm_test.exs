@@ -461,6 +461,10 @@ defmodule OnticWeb.ThreadSwarmTest do
     # Out of reach nobody knows what it does, and nothing says that it works.
     cedar!(swarm, :offline, "working")
     send(view.pid, :fleet_refreshed)
+    view |> element("#swarm-tabs button", "Artifacts") |> render_click()
+    render_async(view, 5_000)
+    assert view |> element("#swarm-unread-rates") |> render() =~ "cedar does not answer now"
+    refute has_element?(view, "#swarm-artifacts-none")
     view |> element("#swarm-tabs button", "Members") |> render_click()
     assert eventually(fn -> has_element?(view, member <> " a", "Off") end, 5_000)
 

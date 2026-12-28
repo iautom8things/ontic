@@ -199,7 +199,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
   end
 
   @doc "What the members changed in their worktrees and the pictures they made. It reads files."
-  @spec found(t()) :: %{changes: [map()], images: [{String.t(), [map()]}]}
+  @spec found(t()) :: %{changes: [map()], unread: [map()], images: [{String.t(), [map()]}]}
   def found(view) do
     shown =
       for %{from: from, shows: [_ | _] = shows} <- Swarms.posts(view.id, limit: @found_in),
@@ -215,7 +215,8 @@ defmodule OnticWeb.ThreadLive.Swarm do
           shown != [] or made != [],
           do: {handle, %{shown: shown, made: made}}
 
-    %{changes: Swarms.changes(view.id), images: images}
+    {unread, changes} = Enum.split_with(Swarms.changes(view.id), &is_map_key(&1, :unread))
+    %{changes: changes, unread: unread, images: images}
   end
 
   @doc "What `found/1` gives when it stopped: the failure that Diagnose takes."

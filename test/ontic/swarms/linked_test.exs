@@ -290,8 +290,14 @@ defmodule Ontic.Swarms.LinkedTest do
     body = start.body |> Jason.decode!() |> put_in(["work", "ticket_ref"], "bw-none")
     assert {:ok, _} = hand!(%{start | body: Jason.encode!(body)})
     assert [:ok] = work!()
+    # Nobody of the swarm is here, so no row says that it runs. Home still hears of it.
+    assert Swarms.get(id) == nil
     assert [:ok] = work!()
     assert [failed] = sent("failed")
+
+    over = %{"do" => "end", "status" => "stopped", "swarm" => id}
+    over = %{failed | message_id: "msg-over", body: Jason.encode!(over)}
+    assert {:ok, _} = hand!(over)
 
     clear!()
     home = asked!(pm)
@@ -302,6 +308,29 @@ defmodule Ontic.Swarms.LinkedTest do
     assert [%{from: :ontic, text: "@api did not start on annex: " <> _}] = Swarms.posts(home)
     assert [_wake] = all_enqueued(worker: SwarmWake)
     refute id == home
+  end
+
+  @tag spec: "ontic.swarms.linked"
+  test "a member that cannot start leaves the swarm to the others on its machine", %{pm: pm} do
+    id = asked!(pm)
+    [start] = sent("start")
+    what = Jason.decode!(start.body)
+    other = %{"id" => Ecto.UUID.generate(), "handle" => "web", "role" => "author"}
+
+    clear!()
+    assert {:ok, _} = hand!(start)
+
+    web =
+      %{what | "member" => other["id"], "roster" => [other | what["roster"]]}
+      |> put_in(["work", "ticket_ref"], "bw-none")
+
+    assert {:ok, _} = hand!(%{start | message_id: "msg-web", body: Jason.encode!(web)})
+    for _ <- 1..2, do: work!()
+    assert [%{body: body}] = sent("failed")
+    assert Jason.decode!(body)["member"] == other["id"]
+    assert %Swarm{status: :running} = Swarms.get(id)
+    assert Repo.get_by!(Member, swarm_id: id, handle: "api").target_id == "bw-9k1"
+    follow_idle!(worker!("bw-9k1").session_id)
   end
 
   @tag spec: "ontic.swarms.linked"
@@ -912,7 +941,7 @@ defmodule Ontic.Swarms.LinkedTest do
     clear!()
     id = asked!(pm)
     seat!(id)
-    assert Swarms.changes(id) == []
+    assert Swarms.changes(id) == [%{handle: "api", unread: "annex"}]
     link!(%{"enabled" => false, "they_connect" => true, "ssh_target" => nil})
     stream!(["swarm"], answers)
     assert Swarms.changes(id) == [mine]
@@ -927,6 +956,10 @@ defmodule Ontic.Swarms.LinkedTest do
 
     assert Swarms.change_lines(id, "api", "logo.png") == {:error, :binary}
     assert [%{files: []}] = Swarms.changes(id)
+
+    # One that answers and changed nothing is no machine out of reach.
+    stream!(["swarm"], %{"changes" => %{"change" => nil}})
+    assert Swarms.changes(id) == []
   end
 
   @tag spec: "ontic.swarms.quiet"

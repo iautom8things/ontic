@@ -84,15 +84,22 @@ defmodule Ontic.Swarms.There do
     end
   end
 
-  @doc "What the branch of a member on a linked machine changed, as `Ontic.Swarms.change/1` says it here."
+  @doc """
+  What the branch of a member on a linked machine changed, as `Ontic.Swarms.change/1` says it
+  here, or `unread` with the machine that gave no answer.
+  """
   @spec change(Member.t()) :: map() | nil
-  def change(member) do
-    with {:ok, %{"change" => %{"branch" => branch, "files" => files}}} when is_list(files) <-
-           ask(member, "changes"),
-         true <- is_binary(branch) do
-      %{handle: member.handle, branch: branch, files: Enum.flat_map(files, &file/1)}
-    else
-      _nothing -> nil
+  def change(%Member{peer: peer, handle: handle} = member) do
+    case ask(member, "changes") do
+      {:ok, %{"change" => %{"branch" => branch, "files" => files}}}
+      when is_binary(branch) and is_list(files) ->
+        %{handle: handle, branch: branch, files: Enum.flat_map(files, &file/1)}
+
+      {:ok, _no_change} ->
+        nil
+
+      _no_answer ->
+        %{handle: handle, unread: peer}
     end
   end
 

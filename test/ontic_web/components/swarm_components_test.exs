@@ -111,10 +111,14 @@ defmodule OnticWeb.SwarmComponentsTest do
 
     file = %{path: "lib/rates.ex", old: nil, status: :modified, added: 3, deleted: 1, hold: nil}
     change = %{handle: "rates", branch: "feat/daily-rates", files: [file]}
-    html = draw.(%{changes: [change], images: []})
+    html = draw.(%{changes: [change], unread: [], images: []})
     assert text(html, "#swarm-changes-rates") =~ "feat/daily-rates"
     assert text(html, "#swarm-changes-rates") =~ "lib/rates.ex"
     assert text(html, "#swarm-changes-rates") =~ "+3"
+
+    html = draw.(%{changes: [], unread: [%{handle: "api", unread: "cedar"}], images: []})
+    assert text(html, "#swarm-unread-api") =~ "cedar does not answer now"
+    assert text(html, "#swarm-artifacts-none") == ""
 
     html = draw.(OnticWeb.ThreadLive.Swarm.unread("s1", :killed))
     assert text(html, "#swarm-artifacts-failure") =~ "could not read what the members changed"

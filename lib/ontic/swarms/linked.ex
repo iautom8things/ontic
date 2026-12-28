@@ -576,7 +576,9 @@ defmodule Ontic.Swarms.Linked do
 
   defp take("end", peer, domain, id, %{"status" => status, "swarm" => swarm_id})
        when status in ["finished", "stopped"] do
-    with {:ok, _swarm} <- away(peer, domain, swarm_id) do
+    # Without a row nothing of it is left here to end.
+    with %Swarm{} <- Repo.get(Swarm, swarm_id) || :ok,
+         {:ok, _swarm} <- away(peer, domain, swarm_id) do
       status = String.to_existing_atom(status)
 
       # Stopped after it was finished counts, finished after a stop does not.
@@ -636,6 +638,8 @@ defmodule Ontic.Swarms.Linked do
 
     {:ok, taken} =
       Repo.transact(fn ->
+        # So `not_started!/3` takes no row away that a next member needs.
+        Repo.advisory_lock!("swarm:" <> swarm.id)
         Repo.insert!(swarm, on_conflict: :nothing)
 
         case Repo.get!(Swarm, swarm.id) do
@@ -747,8 +751,8 @@ defmodule Ontic.Swarms.Linked do
   ## Jobs
 
   @doc false
-  def perform(%{"tell" => peer, "swarm_id" => swarm_id, "id" => id, "what" => what}) do
-    swarm = Repo.get(Swarm, swarm_id)
+  def perform(%{"tell" => peer, "swarm_id" => swarm_id, "id" => id, "what" => what} = args) do
+    swarm = Repo.get(Swarm, swarm_id) || gone(args)
 
     case swarm && send_now(peer, swarm, id, what) do
       nil -> :ok
@@ -813,9 +817,15 @@ defmodule Ontic.Swarms.Linked do
   end
 
   def perform(%{"end" => swarm_id}) do
-    Swarms.let_go(Repo.get!(Swarm, swarm_id), Workers.owner())
+    if swarm = Repo.get(Swarm, swarm_id), do: Swarms.let_go(swarm, Workers.owner())
     :ok
   end
+
+  # What `not_started!/3` left of a swarm, enough to tell its home.
+  defp gone(%{"tell" => home, "swarm_id" => id, "domain" => domain}),
+    do: %Swarm{id: id, home: home, domain: String.to_existing_atom(domain)}
+
+  defp gone(_args), do: nil
 
   # The queue is full or the link is off for now. Without a link nobody is left to tell.
   defp later(peer, swarm, what, why) do
@@ -846,13 +856,31 @@ defmodule Ontic.Swarms.Linked do
   end
 
   defp started(swarm, member, %{error: why}) do
-    tell!(swarm.home, swarm, "msg-swarm-#{member.id}-failed", %{
-      "do" => "failed",
-      "member" => member.id,
-      "why" => why
-    })
-
+    {:ok, _} = Repo.transact(fn -> {:ok, not_started!(swarm, member, why)} end)
     :ok
+  end
+
+  # The small row of the swarm goes with its last member here, so nothing shows a swarm as
+  # running that has nobody here. The message to home needs the row no more.
+  defp not_started!(swarm, member, why) do
+    Repo.advisory_lock!("swarm:" <> swarm.id)
+
+    Oban.insert!(
+      SwarmLinked.new(%{
+        "id" => "msg-swarm-#{member.id}-failed",
+        "tell" => swarm.home,
+        "swarm_id" => swarm.id,
+        "domain" => swarm.domain,
+        "what" => %{"do" => "failed", "member" => member.id, "why" => why}
+      })
+    )
+
+    own = from m in Member, where: m.swarm_id == ^swarm.id and is_nil(m.peer)
+
+    unless Repo.exists?(own) do
+      Repo.delete_all(from s in Swarm, where: s.id == ^swarm.id and not is_nil(s.home))
+      Swarms.changed(swarm.id)
+    end
   end
 
   # The id of the message that asks for a member.
