@@ -23,8 +23,11 @@ defmodule OnticWeb.AgentRouter do
     plug :require_ops_key
   end
 
+  # Every operator route passes both. Scope refuses a link with one domain what it has no
+  # rule for.
   pipeline :peer_operator do
     plug :require_peer_operator
+    plug OnticWeb.Peer.Scope
   end
 
   pipeline :peer_agent do

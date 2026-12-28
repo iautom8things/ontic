@@ -1,0 +1,350 @@
+defmodule OnticWeb.Peer.ScopeTest.LaterRouter do
+  # A route that somebody adds and gives no rule.
+  use Phoenix.Router, helpers: false
+  get "/peer/v1/operator/later", OnticWeb.HealthController, :show
+end
+
+defmodule OnticWeb.Peer.ScopeTest do
+  # A link for one domain reaches only that domain, on every operator route. Both projects here
+  # run on the same work login, since a thing is its project's before it is its login's.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+  @moduletag spec: "ontic.access.req.one_domain_link"
+
+  import Ontic.ToolsHelpers, only: [put_env: 2, session!: 2]
+
+  alias Ontic.{Agents, Attachments, FleetStub, Ledger, Projects, Repo, Threads}
+  alias Ontic.Holds.Hold
+  alias Ontic.PrWatcher.Watch
+  alias Ontic.Workers.Worker
+  alias OnticWeb.AgentRouter
+  alias OnticWeb.Peer.Scope
+  alias OnticWeb.Peer.ScopeTest.LaterRouter
+
+  @looked_up [:thread, :worker, :session, :file, :approval, :start, :watch, :repository, :never]
+
+  setup do
+    FleetStub.use_stub!()
+    key = 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+    FleetStub.write_key!("annex", key)
+    Process.put(:link_key, key)
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    Ontic.ToolsHelpers.seed!()
+    {:ok, work: world!("Oakfield", :work), personal: world!("Quillfeather", :personal)}
+  end
+
+  # A project with one of everything, all of it on the work login.
+  defp world!(name, domain) do
+    slug = String.downcase(name)
+    repo = "owner/#{slug}"
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: name, slug: slug, domain: domain, repo_key: repo})
+
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: slug <> "-pm",
+        name: name <> " PM",
+        kind: :chat,
+        project_id: project.id,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    login = %{harness: :claude, profile: "work"}
+    {:ok, thread} = Threads.create(project, Map.put(login, :title, name <> " plan"), by: :owner)
+    thread = thread |> Ecto.Changeset.change(login) |> Repo.update!()
+
+    session = session!(agent, %{domain: :work})
+
+    helper =
+      session!(agent, %{
+        domain: :work,
+        kind: :helper,
+        parent_session_id: session.id,
+        project_id: nil
+      })
+
+    worker =
+      insert!(%Worker{
+        ticket_ref: slug <> "-7",
+        ticket_id: slug <> "-7",
+        title: name <> " work",
+        project_id: project.id,
+        domain: :work,
+        board: "/tmp/" <> slug,
+        repo: "/tmp/" <> slug,
+        queued_at: DateTime.utc_now(),
+        status: :started
+      })
+
+    n = System.unique_integer([:positive]) + 900_000
+
+    hold =
+      insert!(%Hold{
+        n: n,
+        ref: Hold.ref(n),
+        kind: :tool,
+        tool: "Bash",
+        target: "rm -rf #{slug}",
+        payload: %{"command" => "rm -rf #{slug}"},
+        status: :pending,
+        agent_id: agent.id,
+        session_id: session.id
+      })
+
+    %{
+      project: project,
+      agent: agent,
+      thread: thread,
+      session: session,
+      helper: helper,
+      worker: worker,
+      hold: hold
+    }
+  end
+
+  defp insert!(row) do
+    {:ok, {_change, row}} =
+      Ledger.transact({:system, :test}, "A fixture", fn _change -> {:ok, Repo.insert!(row)} end)
+
+    row
+  end
+
+  defp allow!(domains) do
+    path = Ontic.Instances.peers_path()
+    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+  end
+
+  defp call(method, path, params \\ %{}) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer " <> Process.get(:link_key))
+    |> dispatch(OnticWeb.AgentEndpoint, method, path, params)
+  end
+
+  # Every operator route of the router, as {method, path, controller, action}.
+  defp routes do
+    for %{verb: verb, path: "/peer/v1" <> rest = path, plug: plug, plug_opts: action} <-
+          Phoenix.Router.routes(AgentRouter),
+        not String.starts_with?(rest, "/agent/"),
+        do: {verb, path, plug, action}
+  end
+
+  # What a call of a route with `rule` names in `world`: its path's parts and its parameters.
+  defp named(:thread, w), do: {%{"slug" => w.thread.id, "id" => "c-1", "act" => "settle"}, %{}}
+  defp named(:worker, w), do: {%{}, %{"ticket_ref" => w.worker.ticket_ref}}
+  defp named(:session, w), do: {%{"id" => w.session.id}, %{}}
+  defp named(:file, w), do: {%{"id" => "work-#{w.thread.id}-one.png"}, %{}}
+
+  defp named(:approval, w),
+    do: {%{"kind" => "tool_hold", "id" => "hold-" <> w.hold.ref}, %{"decision" => "deny"}}
+
+  defp named(:start, w), do: {%{}, %{"prompt" => "Fix it", "project" => w.project.slug}}
+
+  defp named(:watch, w),
+    do:
+      {%{},
+       %{"target_kind" => "thread", "target_ref" => w.thread.id, "repo" => "a/b", "number" => 1}}
+
+  defp named(:repository, w), do: {%{}, %{"repo_key" => w.project.repo_key, "domain" => "work"}}
+  defp named(:never, _w), do: {%{}, %{"ask" => "check"}}
+
+  defp fill(path, parts), do: Regex.replace(~r/:(\w+)/, path, fn _all, part -> parts[part] end)
+
+  # The plug alone, so nothing that passes runs.
+  defp passes?(domains, method, path, params) do
+    conn =
+      method
+      |> build_conn(path, params)
+      |> Plug.Conn.assign(:peer_name, "annex")
+      |> Plug.Conn.assign(:peer_domains, domains)
+      |> Plug.Conn.put_private(:phoenix_router, AgentRouter)
+
+    %{path_params: parts} = Phoenix.Router.route_info(AgentRouter, conn.method, path, "")
+    params = conn |> Plug.Conn.fetch_query_params() |> Map.fetch!(:params) |> Map.merge(parts)
+    not Scope.call(%{conn | params: params}, []).halted
+  end
+
+  test "every operator route goes through the check and has a rule" do
+    assert length(routes()) > 40
+
+    for {verb, path, plug, action} <- routes() do
+      method = verb |> to_string() |> String.upcase()
+      %{pipe_through: pipes} = Phoenix.Router.route_info(AgentRouter, method, path, "")
+      assert :peer_operator in pipes, "#{path} is open"
+
+      assert Scope.rule(plug, action) in ([:open, :narrowed] ++ @looked_up),
+             "#{verb} #{path} has no rule in OnticWeb.Peer.Scope"
+    end
+  end
+
+  test "a route without a rule answers a link with one domain nothing" do
+    conn =
+      :get
+      |> build_conn("/peer/v1/operator/later")
+      |> Plug.Conn.put_private(:phoenix_router, LaterRouter)
+
+    ask = fn domains -> conn |> Plug.Conn.assign(:peer_domains, domains) |> Scope.call([]) end
+    assert %{halted: true, status: 403} = ask.([:work])
+    refute ask.([:work, :personal]).halted
+  end
+
+  test "each route that names a thing refuses the other domain's, and says nothing of it", c do
+    allow!(["work"])
+
+    for {verb, path, plug, action} <- routes(),
+        rule = Scope.rule(plug, action),
+        rule in @looked_up do
+      {parts, params} = named(rule, c.personal)
+      answer = call(verb, fill(path, parts), params)
+      assert answer.status in [403, 404, 410], "#{verb} #{path} answered #{answer.status}"
+      refute String.downcase(answer.resp_body) =~ "quillfeather"
+    end
+
+    assert Repo.get(Hold, c.personal.hold.id).status == :pending
+    assert Repo.get(Worker, c.personal.worker.id).status == :started
+  end
+
+  test "it passes its own domain's, and a link with both domains passes all", c do
+    for {verb, path, plug, action} <- routes(),
+        rule = Scope.rule(plug, action),
+        rule in (@looked_up -- [:start]) do
+      for {world, domains, passes?} <- [
+            {c.work, [:work], rule != :never},
+            {c.work, [:personal], false},
+            {c.personal, [:personal], rule != :never},
+            {c.personal, [:work, :personal], true}
+          ] do
+        {parts, params} = named(rule, world)
+
+        assert passes?(domains, verb, fill(path, parts), params) == passes?,
+               "#{verb} #{path} for #{inspect(domains)}"
+      end
+    end
+  end
+
+  test "a thread is read by its project, whoever it belongs to", c do
+    path = &"/peer/v1/operator/threads/#{&1}"
+
+    for {world, mine, other} <- [{c.work, :work, :personal}, {c.personal, :personal, :work}],
+        slug <- [world.agent.slug, world.thread.id, world.helper.id] do
+      assert passes?([mine], :get, path.(slug), %{})
+      refute passes?([other], :get, path.(slug), %{})
+    end
+
+    # Ontic's own agents have no domain.
+    refute passes?([:work], :get, path.("chief-of-staff"), %{})
+    assert passes?([:work, :personal], :get, path.("chief-of-staff"), %{})
+  end
+
+  test "a worker's file is found by its ticket", c do
+    file = fn world ->
+      {login, id} =
+        Attachments.scope(%{kind: :worker, domain: :work, ticket_ref: world.worker.ticket_ref})
+
+      "/peer/v1/operator/files/#{login}-#{id}-one.png"
+    end
+
+    assert passes?([:work], :get, file.(c.work), %{})
+    refute passes?([:work], :get, file.(c.personal), %{})
+  end
+
+  test "the snapshot names nothing of the other domain and nothing without one", c do
+    boards =
+      for {name, domain} <- [{"oakfield", :work}, {"quillfeather", :personal}] do
+        path = Path.join(Ontic.TestTmp.dir!("boards"), name)
+        Ontic.TestTmp.board!(path)
+        {path, domain}
+      end
+
+    put_env(Ontic.Bw, Keyword.put(Ontic.Env.get(Ontic.Bw, []), :boards, boards))
+
+    # A pull request of a work repository that wakes a personal thread.
+    insert!(%Watch{
+      repo_slug: "owner/shared",
+      pr_number: 7,
+      domain: :work,
+      target_kind: :thread,
+      target_ref: c.personal.thread.id,
+      expires_at: DateTime.add(DateTime.utc_now(), 7, :day)
+    })
+
+    allow!(["work"])
+    text = call(:get, "/peer/v1/snapshot").resp_body
+    refute String.downcase(text) =~ "quillfeather"
+    snapshot = Jason.decode!(text)
+
+    for list <- ~w(agents workers waiting leads) do
+      assert snapshot[list] != [], "no #{list}"
+      assert Enum.all?(snapshot[list], &(&1["domain"] == "work")), list
+    end
+
+    assert snapshot["pr_watches"] == []
+    assert Enum.map(snapshot["capabilities"]["boards"], &Path.basename/1) == ["oakfield"]
+
+    assert snapshot["truncated"] == %{
+             "workers" => 0,
+             "agents" => 0,
+             "pr_watches" => 0,
+             "flows" => 0
+           }
+
+    allow!(["work", "personal"])
+    snapshot = call(:get, "/peer/v1/snapshot") |> json_response(200)
+    assert length(snapshot["pr_watches"]) == 1
+    assert length(snapshot["capabilities"]["boards"]) == 2
+    assert "chief-of-staff" in Enum.map(snapshot["agents"], & &1["slug"])
+
+    for list <- ~w(agents workers waiting leads) do
+      assert String.downcase(Jason.encode!(snapshot[list])) =~ "quillfeather"
+    end
+  end
+
+  test "what was said is found by its project, with no count of the rest", c do
+    stamp = DateTime.to_iso8601(DateTime.utc_now())
+
+    for world <- [c.work, c.personal] do
+      said = Ontic.ClaudeTranscript.said("m-1", "The wombat in #{world.project.name}.", stamp)
+      {id, pointer} = Ontic.ClaudeTranscript.write!([said])
+      session!(world.agent, %{harness_session_id: id, pointer: pointer, domain: :work})
+    end
+
+    find = fn domains ->
+      allow!(domains)
+      call(:get, "/peer/v1/messages?q=wombat") |> json_response(200)
+    end
+
+    assert %{"hits" => [%{"domain" => "work", "snippet" => said}], "left" => 0} = find.(["work"])
+    assert inspect(said) =~ "Oakfield"
+    assert %{"hits" => [%{"domain" => "personal"}]} = find.(["personal"])
+    assert %{"hits" => [_, _]} = find.(["work", "personal"])
+  end
+
+  test "who leads a project of the other domain stays as it is", c do
+    allow!(["work"])
+    project = c.personal.project
+
+    for domain <- ["personal", "work"] do
+      asked = %{slug: project.slug, name: project.name, domain: domain, take: true}
+      assert call(:post, "/peer/v1/operator/projects/lead", asked).status == 422
+    end
+
+    assert Repo.reload!(project).lead_pin == nil
+  end
+
+  test "a file of links that cannot be read opens nothing" do
+    allow!(["work"])
+    assert call(:get, "/peer/v1/snapshot").status == 200
+
+    for broken <- ["[{", ~s({"name":"annex"}), ~s([{"name":"annex","allowed_domains":["all"]}])] do
+      File.write!(Ontic.Instances.peers_path(), broken)
+      assert call(:get, "/peer/v1/snapshot").status in [401, 503]
+    end
+  end
+end

@@ -10,7 +10,10 @@ defmodule OnticWeb.Peer.PeerAuth do
 
   A match binds `peer_name`, `peer_scope` and `peer_domains` (the
   allowed domains peers.json gives that machine, none when it lists it
-  not). A missing or wrong name or key, the ops key and the browser
+  not, which is logged once). While peers.json cannot be read, nobody passes. What a link
+  with one domain reaches is `OnticWeb.Peer.Scope`'s.
+
+  A missing or wrong name or key, the ops key and the browser
   cookie get 401; a key whose scope the route does not take gets 403.
   A machine this one calls but that never calls back
   (`Ontic.Instances.may_call_here?/1`) gets the wrong key's 401 for the operator
@@ -25,6 +28,8 @@ defmodule OnticWeb.Peer.PeerAuth do
   @behaviour Plug
 
   import Plug.Conn
+
+  require Logger
 
   alias Ontic.Fleet.Peer
 
@@ -44,9 +49,8 @@ defmodule OnticWeb.Peer.PeerAuth do
   defp check(conn, allow) do
     with {:ok, name} <- peer_name(conn),
          {:ok, presented} <- bearer(conn),
-         {:ok, scope} <- scope(name, presented) do
-      domains = domains(name)
-
+         {:ok, scope} <- scope(name, presented),
+         {:ok, domains} <- domains(name, scope) do
       cond do
         scope not in allow ->
           refuse(conn, 403, "this key may not read #{conn.request_path}")
@@ -62,6 +66,7 @@ defmodule OnticWeb.Peer.PeerAuth do
       end
     else
       {:error, reason} -> refuse(conn, 401, reason)
+      :unreadable -> refuse(conn, 503, "This machine cannot read which domains your link has")
     end
   end
 
@@ -127,18 +132,38 @@ defmodule OnticWeb.Peer.PeerAuth do
     end
   end
 
-  defp domains(name) do
-    case Ontic.Instances.read_peers() do
-      {:ok, %{peers: peers}} ->
-        case Enum.find(peers, &match?(%{name: ^name}, &1)) do
-          %{allowed_domains: domains} -> domains
-          nil -> []
-        end
+  # A file that broke after the key was checked must not read as a machine it does not list,
+  # which has no domains and is held to none.
+  defp domains(name, scope) do
+    with {:ok, %{peers: peers, refused: refused}} <- Ontic.Instances.read_peers(),
+         false <- List.keymember?(refused, name, 0) do
+      case Enum.find(peers, &match?(%{name: ^name}, &1)) do
+        %{allowed_domains: domains} ->
+          {:ok, domains}
 
-      {:error, _reason} ->
-        []
+        nil ->
+          warn_unlisted(name, scope)
+          {:ok, []}
+      end
+    else
+      _unreadable_or_refused -> :unreadable
     end
   end
+
+  # Once for each start of Ontic.
+  defp warn_unlisted(name, :operator) do
+    told = {__MODULE__, :unlisted, name}
+
+    unless :persistent_term.get(told, false) do
+      :persistent_term.put(told, true)
+
+      Logger.warning(
+        "#{name} calls with an operator key, but peers.json does not list it, so its link has no domains and is held to none"
+      )
+    end
+  end
+
+  defp warn_unlisted(_name, _agents), do: :ok
 
   defp refuse(conn, status, reason) do
     conn

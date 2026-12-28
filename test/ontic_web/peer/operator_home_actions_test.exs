@@ -171,10 +171,18 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
 
   @tag spec: "ontic.attention.remote_approvals"
   test "a Scribe note outside the link's domains keeps its text and takes no answer" do
-    allow!(["work"])
     {_project, item_id} = scribe!("Decision: Keep it here.")
     id = "item-" <> item_id
+
+    # A link with the other domain alone does not learn that a note waits.
+    allow!(["work"])
     snapshot = ReadController.build_snapshot(DateTime.utc_now(), :all, :work)
+    assert linked_row(item_id, snapshot) == nil
+    assert json_response(send_decision("proposal", id, body(id, "approve")), 410)
+
+    # A machine that the links do not list has no domain.
+    File.rm!(Ontic.Instances.peers_path())
+    snapshot = ReadController.build_snapshot(DateTime.utc_now(), :all, :none)
     row = linked_row(item_id, snapshot)
     refute Jason.encode!(snapshot) =~ "Keep it here"
     assert row.data.blind?

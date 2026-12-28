@@ -113,7 +113,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
-  alias OnticWeb.Peer.{ReadController, ScribeNote}
+  alias OnticWeb.Peer.{ReadController, Scope, ScribeNote}
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -176,7 +176,12 @@ defmodule OnticWeb.Peer.OperatorController do
 
     run =
       for(key <- @run, do: {String.to_existing_atom(key), text(params[key])}) ++
-        [anyway: params["anyway"] in [true, "true"], place: place, start_id: start_id(params)]
+        [
+          anyway: params["anyway"] in [true, "true"],
+          place: place,
+          start_id: start_id(params),
+          preview_board: conn.assigns[:ticket_board]
+        ]
 
     case {params["mode"], text(params["ticket_ref"]), text(params["prompt"])} do
       {mode, ref, nil} when mode in [nil, "ticket"] and is_binary(ref) ->
@@ -889,9 +894,15 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # The owner may move the thread to a project of another domain while a machine follows it.
+  # Its stream ends there, and a new one is refused.
   defp emit_thread(conn, s, thread, session) do
-    json = RemoteThread.thread_json(thread, session)
-    emit(conn, %{s | thread: thread, place: json["place"]}, "thread", json)
+    if Scope.one(conn) in [nil, Scope.thread_domain(thread)] do
+      json = RemoteThread.thread_json(thread, session)
+      emit(conn, %{s | thread: thread, place: json["place"]}, "thread", json)
+    else
+      conn
+    end
   end
 
   defp settle_ended(conn, %{ended: %{} = ended} = s, %Session{} = session),
@@ -1023,13 +1034,15 @@ defmodule OnticWeb.Peer.OperatorController do
 
   @doc "One attachment of a thread the other machine may see, or its thumbnail."
   def file(conn, %{"id" => id} = params) do
-    with true <- Enum.any?(conn.assigns.peer_domains, &String.starts_with?(id, "#{&1}-")),
+    with true <- Enum.any?([:work, :personal], &(named?(id, &1) and Scope.shared?(conn, &1))),
          {:ok, path, mime} <- Attachments.locate(id, params["thumb"] == "1") do
       conn |> put_resp_header("content-type", mime) |> send_file(200, path)
     else
       _none -> reply(conn, 404, %{error: "No such file."})
     end
   end
+
+  defp named?(id, domain), do: String.starts_with?(id, "#{domain}-")
 
   def thread_activity(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- allowed_thread(conn, slug),
@@ -1053,7 +1066,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # What a tool answered stays in the domains the other machine may see.
   defp allowed_thread(conn, slug) do
     with %Thread{} = thread <- load_thread(conn, slug) do
-      if Thread.domain(thread) in conn.assigns.peer_domains,
+      if Scope.shared?(conn, Thread.domain(thread)),
         do: thread,
         else: reply(conn, 403, %{error: "This thread is outside the allowed domains."})
     end
@@ -1084,14 +1097,14 @@ defmodule OnticWeb.Peer.OperatorController do
           reply(conn, 422, %{error: "Choose a queued message."})
 
         {%Session{domain: domain}, mid} ->
-          if domain in conn.assigns.peer_domains do
+          if Scope.shared?(conn, domain) do
             cancel_message(conn, thread, id, mid)
           else
             reply(conn, 403, %{error: "This session is outside the allowed domains."})
           end
 
         {nil, mid} ->
-          if get_in(thread.runs[:domain]) in conn.assigns.peer_domains,
+          if Scope.shared?(conn, thread.runs[:domain]),
             do: cancel_message(conn, thread, id, mid),
             else: json(conn, %{outcome: "gone"})
       end
@@ -1148,7 +1161,7 @@ defmodule OnticWeb.Peer.OperatorController do
   def thread_lead(conn, %{"slug" => slug}) do
     with %Thread{} = thread <- load_thread(conn, slug) do
       cond do
-        Thread.domain(thread) not in conn.assigns.peer_domains ->
+        not Scope.shared?(conn, Thread.domain(thread)) ->
           reply(conn, 403, %{error: "This thread is outside the allowed domains."})
 
         thread.record == nil or thread.record.project_id == nil ->

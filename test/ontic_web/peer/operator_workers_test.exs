@@ -94,6 +94,29 @@ defmodule OnticWeb.Peer.OperatorWorkersTest do
              start.(%{"ticket_ref" => "bw-ev4", "profile" => "work"}) |> json_response(200)
   end
 
+  @tag spec: ["ontic.workers.remote_operator", "ontic.access.req.one_domain_link"]
+  test "a link with one domain starts only a ticket of that domain's boards" do
+    boards!(%{
+      "triage" => [project: "triage", tickets: ~w(bw-5t1)],
+      "garden" => [domain: :personal, tickets: ~w(bw-5t1 bw-quill)]
+    })
+
+    entry = %{"name" => "homebox", "ssh_target" => "me@homebox", "allowed_domains" => ["work"]}
+    File.write!(Instances.peers_path(), Jason.encode!([entry]))
+    File.chmod!(Instances.peers_path(), 0o600)
+    cap!(0)
+
+    answer = post("operator-key", "start", %{"ticket_ref" => "bw-quill", "profile" => "work"})
+    assert %{"error" => why} = json_response(answer, 403)
+    refute why =~ "quill"
+    assert Workers.get("bw-quill") == nil
+
+    # The other board has a ticket of the same name, and the answer does not say so.
+    answer = post("operator-key", "start", %{"ticket_ref" => "bw-5t1", "profile" => "work"})
+    assert %{"ticket" => "bw-5t1", "status" => "queued"} = json_response(answer, 200)
+    assert Workers.get("bw-5t1").board =~ "triage"
+  end
+
   @tag spec: ["ontic.workers.remote_operator", "ontic.workers.start_runs_worker"]
   test "the operator key starts a ticket's worker through start_session/2 as the owner on that machine, and stops it",
        %{log: log} do
