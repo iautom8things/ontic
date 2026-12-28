@@ -16,6 +16,7 @@ env:
   MIX_ENV: test
   OTP_VERSION: "28.3.1"
   ELIXIR_VERSION: "1.19.5"
+  MIX_OS_CONCURRENCY_LOCK: "0"
 
 # A private copy of the repository pays for its minutes, so there it runs only by hand.
 jobs:
