@@ -257,7 +257,8 @@ defmodule Ontic.Tools.Logs do
   @doc false
   # Gives each stamped entry its day, walking back from `last_day`, the day
   # of the file's last write: a written date wins, and a clock more than an
-  # hour later than the entry after it means the day before.
+  # hour later than the entry after it means the day before. A written date
+  # that no calendar has leaves its entry undated.
   def date(entries, last_day) do
     entries
     |> Enum.reverse()
@@ -269,8 +270,10 @@ defmodule Ontic.Tools.Logs do
           {%{at: nil, text: text}, {day, next_clock}}
 
         e.day != "" ->
-          day = Date.from_iso8601!(e.day)
-          {%{at: NaiveDateTime.new!(day, e.clock), text: text}, {day, e.clock}}
+          case Date.from_iso8601(e.day) do
+            {:ok, day} -> {%{at: NaiveDateTime.new!(day, e.clock), text: text}, {day, e.clock}}
+            {:error, _} -> {%{at: nil, text: text}, {day, next_clock}}
+          end
 
         true ->
           day =

@@ -130,6 +130,25 @@ defmodule OnticWeb.ArchiveLiveTest do
     end
   end
 
+  @tag spec: "ontic.handover.archive_reader_unredacted"
+  test "a tool result whose text is no string shows as the file holds it, beside the others",
+       %{conn: conn, triage: triage} do
+    result = &[%{"type" => "tool_result", "content" => [%{"type" => "text", "text" => &1}]}]
+
+    archive!(triage, [
+      record(1, "Before it"),
+      record(2, result.(%{"odd" => "map"}), role: "user"),
+      record(3, result.([%{"odd" => "list"}]), role: "user"),
+      record(4, "After it")
+    ])
+
+    view = reader(conn)
+
+    assert record_ids(view) == Enum.map(1..4, &("r-" <> uuid(&1)))
+    assert has_element?(view, "#r-#{uuid(2)} pre", ~s({"odd":"map"}))
+    assert has_element?(view, "#r-#{uuid(3)} pre", ~s([{"odd":"list"}]))
+  end
+
   @tag spec: "ontic.platform.linux_host"
   test "expanding a cached record checks its bytes again", %{conn: conn, triage: triage} do
     Ontic.TestEnv.put(Ontic.Archive.Freeze, Ontic.Archive.Freeze.Verified)
