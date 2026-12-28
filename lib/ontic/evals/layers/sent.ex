@@ -60,11 +60,17 @@ defmodule Ontic.Evals.Layers.Sent do
   @spec save(String.t(), pos_integer(), [Layers.layer()]) :: :ok
   def save(_session_id, _turn, []), do: :ok
 
-  def save(session_id, turn, layers) do
+  def save(session_id, turn, layers),
+    do: if(Ontic.Env.get(:save_sent_layers, true), do: write(session_id, turn, layers), else: :ok)
+
+  defp write(session_id, turn, layers) do
     now = DateTime.utc_now()
 
+    # Sessions share texts. Saved in one order by all, two of them cannot wait on each other.
     texts =
-      for %{name: name} = layer <- layers, name != :context, uniq: true do
+      for %{name: name} = layer <- Enum.sort_by(layers, & &1.digest),
+          name != :context,
+          uniq: true do
         %{digest: layer.digest, text: layer.text, inserted_at: now}
       end
 
@@ -81,6 +87,7 @@ defmodule Ontic.Evals.Layers.Sent do
         })
       end
 
+    # Two statements and no transaction around them, so a text is locked only while it is written.
     Repo.insert_all(Text, texts, on_conflict: :nothing)
     Repo.insert_all(__MODULE__, rows, on_conflict: :nothing)
     :ok

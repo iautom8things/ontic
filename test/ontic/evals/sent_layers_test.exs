@@ -7,6 +7,39 @@ defmodule Ontic.Evals.SentLayersTest do
   alias Ontic.Evals.Layers
   alias Ontic.Evals.Layers.{Sent, Text}
 
+  setup do
+    Ontic.TestEnv.put(:save_sent_layers, true)
+  end
+
+  @tag spec: "ontic.evals.layers_saved"
+  test "two sessions with the same texts save them in one order" do
+    test = self()
+    layers = for text <- ~w(one two three four five), do: Layers.layer(:agent, text)
+    digests = Enum.map(layers, & &1.digest)
+
+    :ok =
+      :telemetry.attach(
+        "sent-layers-order",
+        [:ontic, :repo, :query],
+        fn _event, _measurements, %{source: source, params: params}, _config ->
+          if self() == test and source == "layer_texts",
+            do: send(test, {:saved, Enum.filter(params, &(&1 in digests))})
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach("sent-layers-order") end)
+
+    # No such sessions, so the rows are refused after the texts. That is logged and ends nothing.
+    ExUnit.CaptureLog.capture_log(fn ->
+      for order <- [layers, Enum.reverse(layers)], do: Sent.save(Ecto.UUID.generate(), 1, order)
+    end)
+
+    sorted = Enum.sort(digests)
+    assert_received {:saved, ^sorted}
+    assert_received {:saved, ^sorted}
+  end
+
   defp agent!(harness) do
     {:ok, %{agent: agent}} =
       Agents.create(:owner, %{

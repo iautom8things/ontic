@@ -169,6 +169,10 @@ config :phoenix,
 # with Ontic.TestEnv.put/2 (Ontic.Repo.after_commit/1).
 config :ontic, :change_listener, false
 
+# Every session saves the same house texts, and a test's transaction stays open until it ends, so
+# tests would wait on each other. A test about saved layers turns it on with Ontic.TestEnv.put/2.
+config :ontic, :save_sent_layers, false
+
 # A SQLite build's tests each get a file of their own there (Ontic.TestPool).
 if Ontic.MixProject.db() == :sqlite do
   config :ontic, Ontic.Repo,
