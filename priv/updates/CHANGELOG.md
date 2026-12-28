@@ -14,6 +14,7 @@
 
 - See in Artifacts what agents on your linked machines made, and pick one machine.
 - Read when an artifact was made as "4 hours ago" or "Sunday at 4 PM", and which agent made it.
+- See a picture of each page, chart and note in Artifacts right away, drawn before you open it.
 
 ### Threads
 

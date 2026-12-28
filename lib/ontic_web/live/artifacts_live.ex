@@ -14,7 +14,8 @@ defmodule OnticWeb.ArtifactsLive do
 
   A tile stands in words until its picture is there (ontic.artifacts.thumbs). The
   browser says which tiles are on screen and in which theme, `Ontic.Artifacts.Thumbs`
-  answers the ready ones, and each other one comes as a message when it is drawn.
+  answers the ready ones, and each other one comes as a message when it is drawn. Most
+  are drawn before anybody opens the page.
 
   Each linked machine is asked for its own page beside this one's, all at once and with a
   short limit (`OnticWeb.LinkedArtifacts`, ontic.artifacts.linked_library). The rows of this
@@ -84,7 +85,8 @@ defmodule OnticWeb.ArtifactsLive do
        now: DateTime.utc_now(),
        # Not `theme`: the root layout reads that name for the whole page.
        thumb_theme: "light",
-       thumbs: %{}
+       thumbs: %{},
+       words: %{}
      )
      |> put_private(:refreshing?, false)}
   end
@@ -353,8 +355,8 @@ defmodule OnticWeb.ArtifactsLive do
     {:noreply, assign(socket, preview: AsyncResult.failed(socket.assigns.preview, words))}
   end
 
-  def handle_async({:thumbs, theme, _keys}, {:ok, found}, socket),
-    do: {:noreply, pictured(socket, theme, found)}
+  def handle_async({:thumbs, theme, _keys}, {:ok, {found, words}}, socket),
+    do: {:noreply, socket |> update(:words, &Map.merge(&1, words)) |> pictured(theme, found)}
 
   # What came back for an artifact that is no longer open.
   def handle_async(_task, _stale, socket), do: {:noreply, socket}
@@ -389,7 +391,7 @@ defmodule OnticWeb.ArtifactsLive do
 
     socket =
       socket
-      |> assign(page: AsyncResult.loading(), linked: %{}, ctx: nil, thumbs: %{})
+      |> assign(page: AsyncResult.loading(), linked: %{}, ctx: nil, thumbs: %{}, words: %{})
       |> open(nil)
       |> load(@page_rows)
       |> load_linked()
@@ -405,6 +407,21 @@ defmodule OnticWeb.ArtifactsLive do
   # "2 minutes ago" goes on while the page is open.
   def handle_info(:minute, socket), do: {:noreply, assign(socket, now: DateTime.utc_now())}
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # The pictures of the tiles, and what one without says until it has one.
+  defp look(rows, theme) do
+    found = Thumbs.find(rows, theme, &Thread.stored_call/2)
+
+    words =
+      for row <- rows,
+          stamp = Thumbs.stamp(row),
+          not is_map_key(found, stamp) and is_nil(row[:summary]),
+          words = Thumbs.words(row),
+          into: %{},
+          do: {stamp, words}
+
+    {found, words}
+  end
 
   # A picture counts only for a row as it stands now. One read or drawn before the row
   # left, moved to the other domain or was published again is dropped.
@@ -463,8 +480,7 @@ defmodule OnticWeb.ArtifactsLive do
 
       rows ->
         task = {:thumbs, theme, Enum.map(rows, & &1.key)}
-        find = fn -> Thumbs.find(rows, theme, &Thread.stored_call/2) end
-        {:noreply, start_async(socket, task, find)}
+        {:noreply, start_async(socket, task, fn -> look(rows, theme) end)}
     end
   end
 
@@ -614,6 +630,7 @@ defmodule OnticWeb.ArtifactsLive do
                     grid?={@view == "grid"}
                     open?={@item == row.key}
                     src={src(row, @thumbs[{Thumbs.stamp(row), @thumb_theme}], @thumb_theme)}
+                    words={row[:summary] || @words[Thumbs.stamp(row)]}
                     path={address(assigns, %{"item" => row.key})}
                     now={@now}
                   />
@@ -886,6 +903,7 @@ defmodule OnticWeb.ArtifactsLive do
   attr :grid?, :boolean, required: true
   attr :open?, :boolean, required: true
   attr :src, :string, required: true
+  attr :words, :string, required: true
   attr :path, :string, required: true
   attr :now, :any, required: true
 
@@ -907,7 +925,7 @@ defmodule OnticWeb.ArtifactsLive do
         )
       ]}
     >
-      <.well row={@row} src={@src} grid?={@grid?} kind={@kind} icon={@icon} />
+      <.well row={@row} src={@src} words={@words} grid?={@grid?} kind={@kind} icon={@icon} />
       <div class="min-w-0 flex-1">
         <h3 class="min-w-0">
           <%!-- The whole tile opens it. --%>
@@ -945,6 +963,7 @@ defmodule OnticWeb.ArtifactsLive do
 
   attr :row, :map, required: true
   attr :src, :string, required: true, doc: "its picture, or nil while it has none"
+  attr :words, :string, required: true, doc: "its summary or first words, or nil"
   attr :grid?, :boolean, required: true
   attr :kind, :string, required: true
   attr :icon, :string, required: true
@@ -957,6 +976,8 @@ defmodule OnticWeb.ArtifactsLive do
         harness: provider_harness(assigns.row.provider),
         place: place(assigns.row),
         image?: Artifacts.kind(assigns.row) == "image",
+        # A link has its host, and what says nothing at all its name.
+        says: assigns.words || host(assigns.row) || assigns.row.name,
         stamp: Thumbs.stamp(assigns.row)
       )
 
@@ -969,8 +990,11 @@ defmodule OnticWeb.ArtifactsLive do
         @grid? && "desk:w-full"
       ]}
     >
-      <div class={["absolute inset-0 grid place-items-center", @grid? && "desk:hidden"]}>
-        <.icon name={@icon} class="size-6 text-icon" />
+      <div class={["absolute inset-0 grid place-items-center p-1.5", @grid? && "desk:hidden"]}>
+        <p :if={@words} class="line-clamp-3 self-start text-caption wrap-anywhere text-graphite">
+          {@words}
+        </p>
+        <.icon :if={!@words} name={@icon} class="size-6 text-icon" />
       </div>
       <div
         :if={@grid?}
@@ -983,11 +1007,8 @@ defmodule OnticWeb.ArtifactsLive do
           </span>
           <.harness_mark :if={@harness} harness={@harness} />
         </div>
-        <p :if={@row[:summary]} class="line-clamp-3 text-meta wrap-anywhere text-ink-2">
-          {@row.summary}
-        </p>
-        <.icon :if={!@row[:summary]} name={@icon} class="size-8 self-center text-icon" />
-        <p class="truncate text-caption text-graphite">{@place}</p>
+        <p class="line-clamp-4 flex-1 pt-1 text-meta wrap-anywhere text-ink-2">{@says}</p>
+        <p :if={@place != @says} class="truncate text-caption text-graphite">{@place}</p>
       </div>
       <img
         :if={@src}
@@ -1085,9 +1106,12 @@ defmodule OnticWeb.ArtifactsLive do
     do: ~p"/files/artifacts/#{id}/thumb?#{[theme: theme, v: version]}"
 
   # The host alone, since a link may hold a share token.
-  defp place(%{url: "" <> url}), do: URI.parse(url).host
+  defp place(%{url: "" <> _} = row), do: host(row)
   defp place(%{path: "" <> path}), do: Ontic.Paths.condense(path)
   defp place(_row), do: nil
+
+  defp host(%{url: "" <> url}), do: URI.parse(url).host
+  defp host(_row), do: nil
 
   defp by_day(rows, now) do
     days = Enum.group_by(rows, &Stamp.day(&1.at, now))
