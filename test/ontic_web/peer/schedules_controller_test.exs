@@ -1,0 +1,203 @@
+defmodule OnticWeb.Peer.SchedulesControllerTest do
+  # What a linked machine reads of the routines and watches here, and what its owner may do
+  # with them: only in the domains the link serves, and only what a row shows.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+  @moduletag spec: "ontic.web.shell.req.linked_schedules"
+
+  alias Ontic.{Agents, CommandRoutines, FleetStub, Instances, Projects, Repo, Schedules}
+  alias Ontic.{Threads, ToolsHelpers, Watches}
+  alias Ontic.CommandRoutines.Run
+
+  setup do
+    Ontic.TestEnv.put(Ontic.Watches, ready: true)
+    ToolsHelpers.clean_secrets(%{})
+    seeded = ToolsHelpers.seed!()
+    FleetStub.use_stub!()
+    for scope <- [:operator, :agent_work], do: FleetStub.write_key!("annex", "#{scope}", scope)
+    link!(["work"])
+    seeded
+  end
+
+  defp link!(domains) do
+    path = Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+  end
+
+  defp call(method, params \\ %{}, status \\ 200, key \\ "operator") do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer #{key}")
+    |> dispatch(OnticWeb.AgentEndpoint, method, "/peer/v1/operator/schedules", params)
+    |> json_response(status)
+  end
+
+  defp tap(kind, id, action, status \\ 200),
+    do: call(:post, %{"kind" => kind, "id" => id, "action" => action}, status)
+
+  defp routine!(agent) do
+    {:ok, schedule} =
+      Schedules.create(%{
+        "name" => "Morning brief",
+        "prompt" => "The words of the prompt.",
+        "agent_id" => agent.id,
+        "cron" => "30 8 * * 1-5"
+      })
+
+    schedule
+  end
+
+  defp command!(domain) do
+    {:ok, routine} =
+      CommandRoutines.create(%{
+        "name" => "Nightly #{domain}",
+        "script" => "make the-script",
+        "cron" => "47 4 * * *",
+        "domain" => domain
+      })
+
+    routine
+  end
+
+  defp watch!(agent, domain, fields \\ %{}) do
+    %Watches.Watch{
+      kind: :interval,
+      status: :active,
+      domain: domain,
+      target_type: :agent,
+      target_id: agent.id,
+      label: "Look at the deploy",
+      prompt: "The words of the prompt.",
+      interval_seconds: 3600,
+      next_run_at: DateTime.add(DateTime.utc_now(), 3600)
+    }
+    |> Map.merge(fields)
+    |> Repo.insert!()
+  end
+
+  test "it answers what a row shows, of the domains the link serves", %{pm: pm} do
+    schedule = routine!(pm)
+    work = command!("work")
+    command!("personal")
+    watch = watch!(pm, :work)
+    {_project, home} = lead!("Shedrow", :personal)
+    watch!(home, :work)
+
+    Repo.insert!(%Run{
+      routine_id: work.id,
+      trigger: "scheduled",
+      name: work.name,
+      script: work.script,
+      folder: "~",
+      time_limit_minutes: 10,
+      started_at: DateTime.utc_now(),
+      finished_at: DateTime.utc_now(),
+      outcome: "ok",
+      result: "All green\nand the rest"
+    })
+
+    answer = call(:get)
+    assert [%{"schedule" => %{"id" => id}, "agent" => agent}] = answer["routines"]
+    assert {id, agent} == {schedule.id, pm.name}
+    assert [%{"command" => %{"name" => "Nightly work"}, "run" => run}] = answer["commands"]
+    assert run["result"] == "All green"
+    assert [%{"watch" => %{"id" => id}, "name" => _name}] = answer["watches"]
+    assert id == watch.id
+
+    text = Jason.encode!(answer)
+    refute text =~ "The words of the prompt"
+    refute text =~ "the-script"
+  end
+
+  test "the owner there turns a routine off and on, runs it and stops a watch", %{pm: pm} do
+    schedule = routine!(pm)
+    assert tap("routine", schedule.id, "off") == %{"done" => true}
+    refute Schedules.get(schedule.id).enabled
+    tap("routine", schedule.id, "on")
+    assert Schedules.get(schedule.id).enabled
+    tap("routine", schedule.id, "run")
+
+    assert Enum.any?(
+             Repo.all(Oban.Job),
+             &match?(%{"trigger" => "manual", "schedule_id" => _}, &1.args)
+           )
+
+    command = command!("work")
+    tap("command", command.id, "off")
+    assert %{enabled: false, paused_by: "owner"} = CommandRoutines.get(command.id)
+
+    watch = watch!(pm, :work)
+    tap("watch", watch.id, "stop")
+    assert Repo.reload!(watch).status == :cancelled
+    assert %{"error" => "That is not there any more."} = tap("watch", watch.id, "stop", 422)
+    assert %{"error" => _why} = tap("routine", schedule.id, "delete", 422)
+  end
+
+  # Both projects run on the work login, whose domain the rows keep.
+  defp lead!(name, domain) do
+    slug = String.downcase(name)
+    attrs = %{name: name, slug: slug, domain: domain, repo_key: "owner/" <> slug}
+    {:ok, project} = Projects.create(:owner, attrs)
+
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: slug <> "-pm",
+        name: name <> " PM",
+        kind: :chat,
+        project_id: project.id,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    {project, agent}
+  end
+
+  test "the project counts before the login, and what has no domain is not shared" do
+    {project, home} = lead!("Shedrow", :personal)
+    {_project, work} = lead!("Millbrook", :work)
+    chief = Agents.get("chief-of-staff")
+
+    {:ok, thread} = Threads.create(project, %{title: "Shedrow plan"}, by: :owner)
+    hidden = watch!(home, :work)
+    in_thread = watch!(home, :work, %{target_type: :thread, target_id: thread.id})
+    own = watch!(chief, :work)
+    seen = watch!(work, :work)
+    routine = routine!(chief)
+    stale = home |> routine!() |> Ecto.Changeset.change(domain: :work) |> Repo.update!()
+
+    ids = fn answer -> for %{"watch" => %{"id" => id}} <- answer["watches"], do: id end
+    answer = call(:get)
+    assert ids.(answer) == [seen.id]
+    assert answer["routines"] == []
+    refute Jason.encode!(answer) =~ "Shedrow"
+
+    for watch <- [hidden, in_thread, own], do: tap("watch", watch.id, "stop", 422)
+    for schedule <- [routine, stale], do: tap("routine", schedule.id, "off", 422)
+    assert Repo.reload!(hidden).status == :active
+    assert Schedules.get(stale.id).enabled
+
+    # A link with both domains has them all, each under the domain it is in.
+    link!(["work", "personal"])
+    answer = call(:get)
+    assert Enum.sort(ids.(answer)) == Enum.sort([hidden.id, in_thread.id, own.id, seen.id])
+    assert %{"watch" => row} = Enum.find(answer["watches"], &(&1["watch"]["id"] == hidden.id))
+    assert row["domain"] == "personal"
+  end
+
+  test "a row of a domain the link does not serve is not there, and no agent may ask" do
+    command = command!("personal")
+    {_project, home} = lead!("Shedrow", :personal)
+    watch = watch!(home, :work)
+    assert %{"error" => "That is not there any more."} = tap("command", command.id, "off", 422)
+    assert CommandRoutines.get(command.id).enabled
+    tap("watch", watch.id, "stop", 422)
+    assert Repo.reload!(watch).status == :active
+    call(:get, %{}, 403, "agent_work")
+  end
+end

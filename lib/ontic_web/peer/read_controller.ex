@@ -201,6 +201,7 @@ defmodule OnticWeb.Peer.ReadController do
       "follower" => follower(),
       "updates" => Ontic.Updates.Machine.status(),
       "capabilities" => %{
+        "schedules" => true,
         "harnesses" => Instances.enabled_harnesses(),
         "profiles" => profiles,
         "skills" => if(scanned?(host, :skills_error), do: Enum.map(host.skills, & &1.name)),

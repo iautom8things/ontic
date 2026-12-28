@@ -1,0 +1,214 @@
+defmodule OnticWeb.LinkedSchedulesTest do
+  # /schedules with the routines and watches of a linked machine. annex is a stub.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+  @moduletag spec: "ontic.web.shell.req.linked_schedules"
+
+  import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 2]
+
+  alias Ontic.Fleet.Store
+  alias Ontic.{FleetStub, ToolsHelpers}
+
+  setup :register_and_log_in_owner
+
+  setup do
+    FleetStub.use_stub!()
+    ToolsHelpers.seed!()
+  end
+
+  @routine "0197a000-0000-7000-8000-000000000001"
+  @command "0197a000-0000-7000-8000-000000000002"
+  @run "0197a000-0000-7000-8000-000000000003"
+  @watch "0197a000-0000-7000-8000-000000000004"
+  @secret "0197a000-0000-7000-8000-000000000005"
+  @thread "0197a000-0000-7000-8000-000000000006"
+
+  defp rows do
+    at = DateTime.utc_now()
+    next = DateTime.add(at, 3600)
+
+    schedule = %{
+      id: @routine,
+      name: "Morning brief",
+      domain: :work,
+      cron: "30 8 * * 1-5",
+      delivery: :own_thread,
+      enabled: true,
+      next_run_at: next,
+      inserted_at: at
+    }
+
+    %{
+      routines: [
+        %{
+          schedule: schedule,
+          agent: "Garden PM",
+          mark: %{shape: 2, hue: 3},
+          last: %{id: @run, status: :sent, thread_id: @thread, started_at: at}
+        },
+        %{schedule: %{schedule | id: @secret, name: "Diary", domain: :personal}, agent: "Plain"}
+      ],
+      commands: [
+        %{
+          command: %{
+            id: @command,
+            name: "Nightly tests",
+            domain: :work,
+            cron: "47 4 * * *",
+            enabled: true,
+            next_run_at: next,
+            inserted_at: at
+          },
+          run: %{id: @run, pid: 7, started_at: at},
+          runs: [%{id: @run, pid: 7, started_at: at}],
+          line: "12 of 40"
+        }
+      ],
+      watches: [
+        %{
+          watch: %{
+            id: @watch,
+            kind: :interval,
+            status: :active,
+            domain: :work,
+            label: "Look at the deploy",
+            interval_seconds: 3600,
+            next_run_at: next
+          },
+          name: "Garden PM",
+          thread: "garden-pm"
+        }
+      ]
+    }
+  end
+
+  @pr %{
+    "id" => "pw-1",
+    "repo_slug" => "northwind/billing",
+    "pr_number" => 314,
+    "domain" => "work",
+    "target_kind" => "agent",
+    "target_ref" => "garden-pm",
+    "target_name" => "Garden PM",
+    "status" => "active"
+  }
+
+  defp annex!(capabilities, reply \\ {200, %{"done" => true}}) do
+    test = self()
+    snapshot = %{"capabilities" => capabilities, "pr_watches" => [@pr]}
+
+    FleetStub.online!("annex", snapshot, fn
+      %{method: "GET", request_path: "/peer/v1/operator/schedules"} = conn ->
+        Req.Test.json(conn, rows())
+
+      %{method: "POST"} = conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test, {:tapped, conn.request_path, Jason.decode!(body)})
+        {status, answer} = reply
+        conn |> Plug.Conn.put_status(status) |> Req.Test.json(answer)
+
+      conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end)
+  end
+
+  defp open(conn) do
+    {:ok, view, _html} = live(conn, "/schedules")
+    settle(view)
+  end
+
+  # The machine's answer reads the page once more.
+  defp settle(view) do
+    render_async(view)
+    render_async(view)
+    view
+  end
+
+  test "its rows stand in the same lists with its name, and only what works from here", %{
+    conn: conn
+  } do
+    annex!(%{"schedules" => true})
+    view = open(conn)
+
+    routine = "#routines-list #routine-annex--#{@routine}"
+    assert has_element?(view, routine <> " [data-instance=annex]")
+    assert has_element?(view, routine, "Morning brief")
+    assert has_element?(view, routine <> " a[href='/instances/annex/chat/#{@thread}']", "Sent")
+    refute has_element?(view, "#routine-edit-annex--#{@routine}")
+    refute has_element?(view, "#routine-history-annex--#{@routine}")
+    refute render(view) =~ "Diary"
+
+    command = "#routines-list #command-annex--#{@command}"
+    assert has_element?(view, command <> " [data-instance=annex]")
+    assert has_element?(view, command, "12 of 40")
+    refute has_element?(view, command <> " a")
+    assert has_element?(view, "#command-stop-annex--#{@command}", "Stop")
+
+    watch = "#agent-watches-list #watch-annex--#{@watch}"
+    assert has_element?(view, watch <> " [data-instance=annex]")
+
+    assert has_element?(
+             view,
+             "#watch-open-annex--#{@watch}[href='/instances/annex/chat/garden-pm']"
+           )
+
+    assert has_element?(view, "#pr-watches-list #pr-watch-annex--pw-1 [data-instance=annex]")
+
+    render_hook(view, "ctx_open", %{"row" => "routine-annex--" <> @routine})
+    assert has_element?(view, "#schedules-ctx-menu", "Run now")
+
+    for own <- ["Edit", "history", "Delete"],
+        do: refute(has_element?(view, "#schedules-ctx-menu [role=menuitem]", own))
+  end
+
+  test "a tap goes to its machine and the page says what happened", %{conn: conn} do
+    annex!(%{"schedules" => true})
+    view = open(conn)
+    path = "/peer/v1/operator/schedules"
+
+    view |> element("#routine-switch-annex--#{@routine}") |> render_click()
+    assert_receive {:tapped, ^path, %{"kind" => "routine", "id" => @routine, "action" => "off"}}
+
+    assert eventually(
+             fn -> has_element?(view, "#command-toast", "Paused Morning brief on annex.") end,
+             2_000
+           )
+
+    view |> element("#command-stop-annex--#{@command}") |> render_click()
+
+    assert_receive {:tapped, ^path,
+                    %{"kind" => "command", "id" => @command, "action" => "stop", "run" => @run}}
+
+    settle(view)
+
+    view |> element("#watch-stop-annex--#{@watch}") |> render_click()
+    assert_receive {:tapped, ^path, %{"kind" => "watch", "id" => @watch, "action" => "stop"}}
+    settle(view)
+
+    view |> element("#pr-watch-stop-annex--pw-1") |> render_click()
+    assert_receive {:tapped, "/peer/v1/operator/pr_watches/stop", %{"watch_id" => "pw-1"}}
+  end
+
+  test "a refusal there reads as one here", %{conn: conn} do
+    annex!(%{"schedules" => true}, {422, %{"error" => "That is not there any more."}})
+    view = open(conn)
+    view |> element("#routine-run-annex--#{@routine}") |> render_click()
+    assert eventually(fn -> has_element?(view, "#command-toast", "not there any more") end, 2_000)
+    refute has_element?(view, "#command-toast", "Started")
+  end
+
+  test "a machine on an older Ontic or out of reach says so in one line", %{conn: conn} do
+    annex!(%{})
+    view = open(conn)
+    assert has_element?(view, "#schedules-linked-annex", "annex runs an older Ontic")
+    refute has_element?(view, "#routine-annex--#{@routine}")
+    assert has_element?(view, "#pr-watch-annex--pw-1")
+
+    Store.update("annex", &%{&1 | status: :offline})
+    view = open(conn)
+    assert has_element?(view, "#schedules-linked-annex", "annex is out of reach")
+    refute has_element?(view, "#pr-watch-annex--pw-1")
+  end
+end
