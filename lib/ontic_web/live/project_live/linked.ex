@@ -6,7 +6,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   A project that this machine has too opens its own page, which shows the leads and threads of
   every machine, so no link needs to know which it is.
 
-  Overview has its threads and Work its workers. Its lead and threads come from what that
+  Overview has its threads, Work its workers and Board its tickets. Its lead and threads come from what that
   machine last sent, so they stand there at once and while it is out of reach. Its workers come from the same and from one read of the project
   (`Ontic.Fleet.Remote.get_project/2`), which also has the ones that ended long ago. The read
   runs again when that machine sends something new, at most once every few seconds.
@@ -27,7 +27,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Projects
   alias Ontic.Projects.Repository
-  alias OnticWeb.ProjectLive.Tabs
+  alias OnticWeb.ProjectLive.{LinkedBoard, Tabs}
   alias OnticWeb.WorkerCards
 
   @read_again_ms 3_000
@@ -50,6 +50,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        read: :loading,
        project: nil,
        tab: "overview",
+       board: LinkedBoard.new(),
        read_soon?: false,
        starting?: false,
        show_all_threads: false,
@@ -79,8 +80,13 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   defp same?(_project, :unknown, _entry), do: false
 
-  def pick_tab(socket, tab),
-    do: assign(socket, tab: if(tab == "work", do: "work", else: "overview"))
+  def pick_tab(socket, tab) do
+    tab = if tab in ~w(work tickets), do: tab, else: "overview"
+    socket |> assign(tab: tab) |> read_board()
+  end
+
+  defp read_board(%{assigns: %{tab: "tickets"}} = socket), do: LinkedBoard.read(socket)
+  defp read_board(socket), do: socket
 
   # One read at a time, off the page's process.
   defp read(%{assigns: %{instance: instance, slug: slug}} = socket) do
@@ -172,6 +178,9 @@ defmodule OnticWeb.ProjectLive.Linked do
      end)}
   end
 
+  def handle_event("more_linked_tickets", _params, socket),
+    do: {:noreply, LinkedBoard.more(socket)}
+
   def handle_event("show_all_threads", _params, socket),
     do: {:noreply, update(socket, :show_all_threads, &(!&1))}
 
@@ -186,7 +195,10 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
   def handle_async(:linked_project, {:ok, {:ok, %{} = project}}, socket),
-    do: {:noreply, socket |> assign(read: :ok, project: project) |> put()}
+    do: {:noreply, socket |> assign(read: :ok, project: project) |> put() |> read_board()}
+
+  def handle_async(:linked_board, answer, socket),
+    do: {:noreply, LinkedBoard.answered(socket, answer)}
 
   def handle_async(:linked_project, result, socket) do
     reason = with {:ok, {:error, reason}} <- result, do: reason
@@ -234,13 +246,17 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def page_body(assigns) do
     {active, ended} = assigns.workers
+    # An older Ontic does not say which boards the project has, so it gets no Board tab.
+    board? = is_list((assigns.project || %{})["boards"])
 
     assigns =
       assign(assigns,
+        board?: board?,
+        tab: if(assigns.tab == "tickets" and not board?, do: "overview", else: assigns.tab),
         active: active,
         ended: if(assigns.show_ended, do: ended, else: Enum.take(ended, @ended_shown)),
         more: length(ended) - @ended_shown,
-        tabs: tabs(assigns),
+        tabs: tabs(assigns, board?),
         nothing?: assigns.project == nil and assigns.threads == [] and assigns.workers == {[], []}
       )
 
@@ -305,6 +321,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       >
         No open threads in this project on {@instance}{if @lead, do: " beside its lead's"}.
       </.empty_state>
+      <LinkedBoard.tab :if={@tab == "tickets"} board={@board} instance={@instance} />
       <section
         :if={@tab == "work" and !@nothing?}
         id="remote-project-workers"
@@ -336,12 +353,16 @@ defmodule OnticWeb.ProjectLive.Linked do
     """
   end
 
-  defp tabs(%{instance: instance, slug: slug}) do
+  defp tabs(%{instance: instance, slug: slug}, board?) do
     base = Remote.project_path(instance, slug)
 
     [
       {"overview", "Overview", "hero-squares-2x2-mini", base},
       {"work", "Work", "hero-cpu-chip-mini", base <> "?tab=work"}
+      | if(board?,
+          do: [{"tickets", "Board", "hero-rectangle-stack-mini", base <> "?tab=tickets"}],
+          else: []
+        )
     ]
   end
 

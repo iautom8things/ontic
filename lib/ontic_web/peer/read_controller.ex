@@ -1146,12 +1146,20 @@ defmodule OnticWeb.Peer.ReadController do
         "name" => project.name,
         "kind" => project.kind,
         "domain" => project.domain,
+        "boards" => project_boards(project, conn.assigns.peer_domains),
         "workers" => project.id |> Workers.list() |> workers_json() |> newest_first()
       })
     else
       # A project of a domain the key does not serve reads as one that is not here.
       _missing_or_outside -> not_found(conn, "no project #{slug}")
     end
+  end
+
+  # Named only. Their tickets come from OnticWeb.Peer.TicketsController.
+  defp project_boards(project, domains) do
+    for %{domain: domain} = board <- Ontic.Projects.BoardLinks.for_project(project),
+        domain in domains,
+        do: %{"slug" => board.slug, "name" => board.name, "domain" => domain}
   end
 
   def messages(conn, params) do
