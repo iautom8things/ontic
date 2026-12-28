@@ -61,6 +61,7 @@ surface:
   - lib/ontic/evals/layers/text.ex
   - lib/ontic/evals/rehearsal_question.ex
   - lib/ontic/evals/room.ex
+  - lib/ontic/evals/room/fence.ex
   - lib/ontic/evals/rounds.ex
   - lib/ontic/evals/run.ex
   - lib/ontic/evals/runner.ex
@@ -102,6 +103,12 @@ decisions:
 - id: ontic.evals.layers_saved
   priority: must
   statement: "Ontic keeps what it sent a session, one `sent_layers` row for each layer of a turn with its name, digest and size. The instructions are saved with the first prompt of a process, and not when Codex, Antigravity or Grok resume a conversation, since they take none then. The tools are saved when the program asks for their list, and the context with the prompt that carries it. A text is saved once by its digest in `layer_texts`. A context keeps its digest and size and never its words, because it quotes conversations that stay in the program's storage. A layer is read through its session and has its domain. Texts are written in the order of their digests, outside any transaction, so two sessions that share texts never wait on each other in a circle. A failed save is logged without the text and stops no prompt."
+- id: ontic.evals.room_wall
+  priority: must
+  statement: "A trial in a clean room runs its whole program behind a wall of the system: bubblewrap on Linux, `sandbox-exec` on macOS. From inside, only the room can be written, and nothing else of the owner can be read: no home folder, no login file, no other project. The program gets an empty home, a cleared environment, Ontic's own names and at most the login that its profile holds as a variable. The network stays open. `Ontic.Evals.Room.Fence.find/1` tries the wall before a trial, with no turn: a read and a write outside must fail, a write in the room must arrive and the program must start. It answers `bwrap`, `sandbox_exec` or `none`. The macOS wall was never tried on a Mac."
+- id: ontic.evals.room_wall_only_for_trials
+  priority: must
+  statement: "Only a session of kind eval that was given a room runs behind a wall. A chat, a thread, a worker, a helper, a side chat and an extractor run their program as it is on all four harnesses, also when a room is passed (ontic.decision.friction_floor)."
 - id: ontic.evals.citations_served_only
   priority: must
   statement: "The grader receives every marker before receipt filtering, including unknown and unserved refs. Each answer writes one `eval_answers` row with its run, question, eval session and turn, and sorts the refs its `[[f-...]]` markers name into three lists: cited refs (refs served to that session in that turn, with those facts' source ids), unserved refs (refs of existing facts not served to that session in that turn) and unknown refs (refs that match no fact). Only cited refs count as citations. The row holds no answer text; the page reads it from harness storage by session and turn."
@@ -643,6 +650,8 @@ decisions:
     - ontic.evals.layers_kept_apart
     - ontic.evals.layers_compared
     - ontic.evals.layers_saved
+    - ontic.evals.room_wall
+    - ontic.evals.room_wall_only_for_trials
     - ontic.evals.citations_served_only
     - ontic.evals.grader_rule
     - ontic.evals.claude_graded_by_owner

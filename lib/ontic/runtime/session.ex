@@ -62,7 +62,7 @@ defmodule Ontic.Runtime.Session do
   alias Ontic.Evals.Layers.Sent, as: SentLayers
   alias Ontic.Mcpd.{Client, Policy, Poller, SessionTasks}
   alias Ontic.Ontology.Impact
-  alias Ontic.Runtime.{Asks, Gate, Inbox, Places, Reaper, Records}
+  alias Ontic.Runtime.{Asks, Gate, Inbox, Launch, Places, Reaper, Records}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Recovery.Background
   alias Ontic.Runtime.Session.Core
@@ -1893,7 +1893,7 @@ defmodule Ontic.Runtime.Session do
   ## The process
 
   defp exec(launch, module) do
-    argv = [launch.executable | module.argv(launch)]
+    argv = Launch.command(launch, module.argv(launch))
 
     opts = [
       :stdin,

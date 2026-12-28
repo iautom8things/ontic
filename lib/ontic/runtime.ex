@@ -125,7 +125,8 @@ defmodule Ontic.Runtime do
   with outcome running, and `:in_line` for a helper that waits for a place
   (`Ontic.Runtime.Places`): its row is written and no program starts. An eval takes `:instructions`,
   `:builtin_tools`, `:context` and `:folder` in place of the version's, the block and its own
-  folder, and `:stand_ins` for a trial of `Ontic.Evals`: a list of answers, empty for none.
+  folder, `:room` for a clean room behind a wall (`Ontic.Evals.Room.clean!/3`), which no other
+  kind takes, and `:stand_ins` for a trial of `Ontic.Evals`: a list of answers, empty for none.
   Every call of one of Ontic's tools then goes to a stand-in (`Ontic.Evals.StandIns`), and the
   session gets the lines and the tools of a chat. An archived thread answers `{:error, :archived}`
   and one that is not the agent's `{:error, :no_thread}`, having written
@@ -2216,7 +2217,8 @@ defmodule Ontic.Runtime do
       cwd:
         (plan.bound && plan.bound.worktree) || (plan.row && plan.row.cwd) || plan.folder ||
           resumed_cwd(plan, thread_id),
-      thread_id: thread_id
+      thread_id: thread_id,
+      room: opts[:room]
     }
 
     with {:ok, cwd} <- Launch.cwd(where, project),
@@ -2302,6 +2304,7 @@ defmodule Ontic.Runtime do
         token: token,
         worktree: worktree,
         cwd: cwd,
+        room: opts[:room],
         thread_id: thread_id,
         resume_id: plan.resume_id,
         effort: session.effort && Atom.to_string(session.effort),

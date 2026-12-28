@@ -31,7 +31,9 @@ defmodule Ontic.Runtime.Launch do
       or the ticket's worktree, never a caller's choice.
     * No legacy harness runs inside an OS write fence (ontic.decision.friction_floor):
       Codex runs with sandbox danger-full-access, Claude gets no sandbox
-      settings and agy gets no `--sandbox`.
+      settings and agy gets no `--sandbox`. The one exception is an eval that
+      was given a clean room (`:room`): its whole program runs behind the
+      room's wall (`command/2`, `Ontic.Evals.Room.Fence`).
     * Claude and Codex get the signed mcpd launch credential in
       `ONTIC_MCPD_SESSION_TOKEN` when they mount mcpd. Claude also gets
       `ONTIC_MCPD_TOKEN` for mcpd's client token. Antigravity and Grok pass
@@ -94,6 +96,7 @@ defmodule Ontic.Runtime.Launch do
   alias Ontic.Agents.{HouseLines, WritingRule}
   alias Ontic.Artifacts.Exoterm
   alias Ontic.Evals.Layers
+  alias Ontic.Evals.Room.Fence
   alias Ontic.Mcpd.Keys
   alias Ontic.Runtime.{Profiles, Executables, HookPlan, ChildEnv}
 
@@ -119,6 +122,7 @@ defmodule Ontic.Runtime.Launch do
     :mcpd,
     :codex_mcp_plan,
     :permission,
+    :room,
     layers: [],
     native?: false,
     mcpd_mounts: [],
@@ -148,12 +152,24 @@ defmodule Ontic.Runtime.Launch do
           mcpd: map() | nil,
           codex_mcp_plan: Ontic.Harness.Codex.mcp_plan() | nil,
           permission: :run_free | :ask | :gate_answered | nil,
+          room: Fence.room() | nil,
           mcpd_mounts: [String.t()],
           skills: [String.t()],
           autonomy: map()
         }
 
   @homes %{claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", grok: "GROK_HOME"}
+
+  # Where each program keeps its things in the empty home of a clean room.
+  @room_homes %{claude: ".claude", codex: ".codex", antigravity: ".gemini", grok: ".grok"}
+
+  # The variables that carry a login of each program.
+  @logins %{
+    claude: ~w(ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN),
+    codex: ~w(CODEX_API_KEY OPENAI_API_KEY),
+    antigravity: ~w(GEMINI_API_KEY GOOGLE_API_KEY),
+    grok: ~w(XAI_API_KEY)
+  }
 
   # The markers of an agent's tool shell (Claude's, Codex's, agy's). A BEAM
   # an agent started, such as make e2e in a stage session, holds them. An
@@ -191,6 +207,8 @@ defmodule Ontic.Runtime.Launch do
       lines = Ontic.Evals.StandIns.plays(Map.put(session, :kind, kind))
       autonomy = Ontic.Autonomy.effective(project, version)
       layers = layers(version, lines, project)
+      room = room(session)
+      home = room_home(room, harness)
 
       permission =
         if Profiles.native_policy?(harness),
@@ -205,13 +223,14 @@ defmodule Ontic.Runtime.Launch do
          kind: kind,
          executable: executable,
          argv: argv(harness, version, mcp_config) ++ effort_argv(harness, effort),
-         env: env(harness, version, session, profile),
+         env: harness |> env(version, session, profile) |> room_env(room, harness),
          cwd: cwd,
          model: model(harness, version.model, effort),
          effort: effort,
          service_tier: Map.get(session, :service_tier),
          profile: version.profile,
-         profile_home: profile.home,
+         profile_home: home || profile.home,
+         room: room,
          instructions: Enum.map_join(layers, & &1.text),
          layers: layers,
          resume_id: Map.get(session, :resume_id),
@@ -318,6 +337,41 @@ defmodule Ontic.Runtime.Launch do
   def executable(harness), do: Executables.resolve(harness)
 
   @doc """
+  The command line of `launch` with the harness's own `args`. An eval with a room runs behind
+  the room's wall. Any other session runs its program as it is (ontic.runtime.session.req.launch_cwd_and_fences).
+  """
+  @spec command(t(), [String.t()]) :: [String.t(), ...]
+  def command(%__MODULE__{kind: :eval, room: %{} = room} = launch, args) do
+    gate = if launch.native? and launch.harness == :codex, do: [HookPlan.path()], else: []
+    config = if launch.mcp_config, do: [launch.mcp_config.path], else: []
+    Fence.wrap(room, [launch.executable | args], config ++ gate)
+  end
+
+  def command(%__MODULE__{} = launch, args), do: [launch.executable | args]
+
+  defp room(%{kind: :eval, room: %{} = room}), do: room
+  defp room(_session), do: nil
+
+  defp room_home(nil, _harness), do: nil
+  defp room_home(room, harness), do: Path.join(room.home, Map.fetch!(@room_homes, harness))
+
+  # In a room the program gets Ontic's own names, and the one login its profile holds as a
+  # variable. The owner's login files stay outside.
+  defp room_env(env, nil, _harness), do: env
+
+  defp room_env(env, room, harness) do
+    names = Map.fetch!(@logins, harness)
+
+    kept =
+      for {name, value} <- List.delete(env, :clear),
+          is_binary(value) and (String.starts_with?(name, "ONTIC_") or name in names),
+          do: {name, value}
+
+    home = with name when name != nil <- @homes[harness], do: {name, room_home(room, harness)}
+    Fence.env(room, List.wrap(home) ++ kept)
+  end
+
+  @doc """
   The cwd of a session: a worker's git worktree, the project's workdir, or
   the chief of staff's chief/ workdir for an agent with no project. A helper
   gets its own sibling workdir (`Ontic.Paths.helper_workdir/2`, keyed by its
@@ -329,6 +383,8 @@ defmodule Ontic.Runtime.Launch do
   for a standalone thread.
   """
   @spec cwd(map(), Ontic.Projects.Project.t() | nil) :: {:ok, Path.t()} | {:error, :no_worktree}
+  def cwd(%{kind: :eval, room: %{folder: folder}}, _project), do: {:ok, folder}
+
   def cwd(%{kind: :worker} = session, _project) do
     case Map.get(session, :worktree) do
       "/" <> _ = worktree -> {:ok, worktree}
