@@ -607,12 +607,13 @@ defmodule OnticWeb.Peer.Scope do
 
   @doc """
   The threads, by their `Ontic.Agents.Presence.key/1`, that wait for the owner here with
-  nothing that a link for `only` lists, so they do not read Waiting on you there.
+  nothing that a link for `only` lists, so they do not read Waiting on you there. A list that
+  counts what the owner snoozed too passes `Ontic.Holds.Hold.waiting/0`.
   """
-  @spec unseen(domain()) :: MapSet.t(Presence.key())
-  def unseen(only) do
+  @spec unseen(domain(), Ecto.Query.dynamic_expr()) :: MapSet.t(Presence.key())
+  def unseen(only, which \\ Hold.asking()) do
     rows =
-      for {key, hold} <- Presence.pending_holds(:all),
+      for {key, hold} <- Presence.pending_holds(:all, which),
           do: {key, decided_row(hold.ref, %{hold: hold})}
 
     all = Enum.map(rows, &elem(&1, 1))
