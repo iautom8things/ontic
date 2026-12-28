@@ -188,7 +188,11 @@ defmodule OnticWeb.QuickAct do
         show() {
           const later = read()
           const next = this.lines().find(line => !later.includes(line.dataset.question))
-          for (const line of this.lines()) line.hidden = line !== next
+          for (const line of this.lines()) {
+            // Hidden and shown again by each patch, the line would move the thread off its end.
+            this.js().ignoreAttributes(line, ["hidden"])
+            line.hidden = line !== next
+          }
         },
       }
     </script>
