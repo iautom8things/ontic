@@ -57,6 +57,14 @@ defmodule Ontic.Application do
     Supervisor.start_link(children(background()), opts)
   end
 
+  # A stop calls this before any child ends. The web server ends after the sessions, which
+  # can take half a minute, and the database may be gone by then.
+  @impl Application
+  def prep_stop(state) do
+    OnticWeb.Restarting.stopping()
+    state
+  end
+
   defp background, do: Application.get_env(:ontic, :start_background, true)
 
   # macOS answers for its keychain through a command. A slow one must not keep Ontic

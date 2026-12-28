@@ -89,8 +89,10 @@ defmodule OnticWeb.Endpoint do
         missing -> Plug.Conn.send_resp(missing, 404, "Not found")
       end
     else
-      conn = ingress(conn)
-      if conn.halted, do: conn, else: super(conn, opts)
+      # Before the sockets too, so an open page waits instead of loading itself again.
+      with %{halted: false} = conn <- OnticWeb.Restarting.call(conn),
+           %{halted: false} = conn <- ingress(conn),
+           do: super(conn, opts)
     end
   end
 
