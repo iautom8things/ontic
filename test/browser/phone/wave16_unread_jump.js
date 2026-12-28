@@ -18,7 +18,7 @@ async page => {
     }
     const wheel = async dy => { await tab.mouse.wheel(0, dy); await tab.waitForTimeout(400) }
     const look = () => tab.evaluate(() => {
-      const box = el => { const r = el?.getBoundingClientRect(); return r && {top: Math.round(r.top), bottom: Math.round(r.bottom), right: Math.round(r.right)} }
+      const box = el => { const r = el?.getBoundingClientRect(); return r && {top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right)} }
       const s = document.querySelector("#main")
       const pill = document.querySelector("#thread-return"), sent = document.querySelector("#last-sent")
       const mine = [...document.querySelectorAll("#entries [data-entry=you]")].pop()
@@ -29,7 +29,10 @@ async page => {
         wide: document.documentElement.scrollWidth > innerWidth || s.scrollWidth > s.clientWidth,
         words: pill.inert ? null : pill.innerText.trim(),
         pill: box(pill), pillHigh: pill.offsetHeight,
-        sent: sent.inert ? null : box(sent), sentHigh: sent.offsetHeight,
+        sent: sent.inert ? null : box(sent), sentWords: sent.innerText.trim(),
+        field: Math.round(document.querySelector("#composer").getBoundingClientRect().top),
+        asked: box(document.querySelector("#question-line [data-question]:not([hidden])")),
+        later: box(document.querySelector("#question-line [data-question]:not([hidden]) [data-later]")),
         mark: box([...document.querySelectorAll("#entry-new:not([hidden]), #entries > [data-new]")][0]),
         rows: document.querySelectorAll("#entries > *").length,
         mine: mine && {text: mine.innerText, ...box(mine.querySelector("[data-bubble]"))}
@@ -45,10 +48,15 @@ async page => {
       await tab.waitForTimeout(1200)
       await tab.mouse.move(width / 2, 420)
     }
-    // The buttons float over the dock, never on it or on each other, a full tap tall.
+    // The count floats over the dock, never on it, a full tap tall. Last turn stands in the
+    // dock's own row, at its end, beside the question of another agent when one waits.
     const floats = (check, now) => {
       check(!now.wide && now.pill.bottom <= now.dock && now.pillHigh === 44, now)
-      if (now.sent) check(now.sentHigh === 44 && now.sent.bottom <= (now.words === null ? now.dock : now.pill.top), now)
+      if (!now.sent) return
+      const {sent, later} = now, high = sent.bottom - sent.top
+      check(sent.top >= now.dock && sent.bottom <= now.field && high >= (width === 390 ? 44 : 28), now)
+      check(!later || (later.right <= sent.left && later.left > now.asked.left), now)
+      check(now.sentWords === (later && width === 390 ? "" : "Last turn"), now)
     }
     const landed = async check => {
       await tab.waitForFunction(() => {
@@ -87,6 +95,25 @@ async page => {
           // The composer can be a row taller by then, which hides or shows one message.
           check(Math.abs(now.top - before.top) <= 2 && Math.abs(now.count - before.count) <= 1, {time, before, now})
         }
+      })
+      // Last turn comes and goes in a row the thread keeps free, so no line moves.
+      await step("the row stays", async check => {
+        const with_ = await look()
+        check(with_.sent && with_.later, with_)
+        const hide = hidden => tab.evaluate(hidden => { document.querySelector("#last-sent").inert = hidden }, hidden)
+        await hide(true)
+        const without = await look()
+        await hide(false)
+        check(without.dock === with_.dock && without.field === with_.field && without.gap === with_.gap, {with_, without})
+        await tab.locator("#question-line [data-question]:not([hidden]) [data-later]").click()
+        await tab.waitForTimeout(400)
+        const alone = await look()
+        check(!alone.asked && alone.sent && alone.sent.right === with_.sent.right, {with_, alone})
+        floats(check, alone)
+        await hide(true)
+        const empty = await look()
+        await hide(false)
+        check(empty.dock === alone.dock && empty.gap === alone.gap, {alone, empty})
       })
       await step("the count falls as they read", async check => {
         const before = parseInt((await look()).words)
@@ -151,7 +178,7 @@ async page => {
         await tab.locator("#turn-index-toggle").click()
         const first = tab.locator("#turn-index-rows button").first()
         await first.waitFor()
-        check((await first.innerText()).startsWith("My last message"), await first.innerText())
+        check((await first.innerText()).startsWith("Last turn"), await first.innerText())
         await tab.waitForTimeout(500)
         check(await first.evaluate(el => {
           const row = el.getBoundingClientRect(), list = el.closest("ol").getBoundingClientRect()
@@ -165,7 +192,7 @@ async page => {
         await tab.locator("#return-live").click()
         await tab.waitForTimeout(900)
         await tab.keyboard.press("ControlOrMeta+k")
-        await tab.locator("#palette-query").fill("my last message")
+        await tab.locator("#palette-query").fill("last turn")
         await tab.waitForTimeout(400)
         await tab.keyboard.press("Enter")
         await landed(check)

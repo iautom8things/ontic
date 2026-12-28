@@ -130,7 +130,7 @@ defmodule OnticWeb.QuickAct do
       id="question-line"
       phx-hook=".QuestionLine"
       role="status"
-      class="min-w-0 not-has-[[data-question]:not([hidden])]:hidden offline:hidden max-desk:-order-1"
+      class="pointer-events-auto min-w-0 flex-1 not-has-[[data-question]:not([hidden])]:hidden offline:hidden"
     >
       <div
         :for={question <- @questions}

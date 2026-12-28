@@ -1553,7 +1553,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#entry-msg-a-0")
     # The page that machine sent, not a kept one, is where the hook finds the last seen spot.
     assert has_element?(view, "#thread-body[data-history-seq='2']")
-    assert has_element?(view, "#palette-here button", "Jump to my last message")
+    assert has_element?(view, "#palette-here button", "Last turn")
     view |> element("#thread-body") |> render_hook("last_sent_missing", %{"why" => "none"})
     assert has_element?(view, "#toast-info", "You have not sent a message in this thread.")
 

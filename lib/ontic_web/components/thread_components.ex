@@ -8589,6 +8589,10 @@ defmodule OnticWeb.ThreadComponents do
     default: false,
     doc: "whether New just opened this thread, so what they typed on Home comes along"
 
+  attr :keep_row, :boolean,
+    default: true,
+    doc: "keeps the row for Last turn free above the field; false on a thread with no message yet"
+
   attr :hint, :boolean,
     default: true,
     doc:
@@ -8688,9 +8692,11 @@ defmodule OnticWeb.ThreadComponents do
         )
       ]}
     >
-      <%!-- The dock's band: the ask pill in the dock's own flow above the
-           composer, on the thread column, so it covers neither the field
-           nor an entry. The toasts stand above it from Layouts.app, on the
+      <%!-- The dock's band: one row in the dock's own flow above the
+           composer, on the thread column, so nothing in it covers the field
+           or an entry. It holds the ask pill, another agent's question and
+           Last turn at its end. A thread with messages keeps the row free, so
+           what comes and goes in it moves no line. The toasts stand above it from Layouts.app, on the
            top layer (Surfaces.toasts/1, dock :composer; docs/design/STYLE.md,
            Placement). --%>
       <%!-- The band also takes Quote from the selection's bar and opens a
@@ -8699,7 +8705,10 @@ defmodule OnticWeb.ThreadComponents do
         id="dock-band"
         phx-hook=".SelectionQuote"
         data-quote-author={@chips && @quote_author}
-        class="pointer-events-none mx-auto flex max-w-(--o-layout-column) flex-col items-center"
+        class={[
+          "group/band pointer-events-none mx-auto flex max-w-(--o-layout-column) flex-wrap items-center gap-2",
+          @in_thread && @keep_row && "mb-1.5 min-h-(--o-hit) desk:min-h-(--o-control)"
+        ]}
       >
         <div
           id="ask-pill"
@@ -8707,10 +8716,16 @@ defmodule OnticWeb.ThreadComponents do
           phx-update="ignore"
           data-waiting={@asks_open}
           data-open={@open_asks}
-          class="hidden w-full justify-center pb-2 has-[button]:flex"
+          class={[
+            "hidden min-w-0 flex-1 justify-center has-[button]:flex",
+            "group-has-[[data-question]:not([hidden])]/band:basis-full",
+            !@in_thread && "pb-2"
+          ]}
         >
           <template><.ask_pill /></template>
         </div>
+        {render_slot(@question)}
+        <.last_sent :if={@in_thread} />
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".AskPill">
         // While an object waiting on the owner (an ask, a hold, a sign-off) is
@@ -9064,7 +9079,6 @@ defmodule OnticWeb.ThreadComponents do
             </span>
           </div>
         </template>
-        {render_slot(@question)}
         <%!-- On the phone what stands above the card (the workers) leads the
              dock, so the attachments sit right on the card they go with. --%>
         <div :if={@above_card != []} id="composer-above" class="min-w-0 max-desk:-order-1">
@@ -10300,6 +10314,32 @@ defmodule OnticWeb.ThreadComponents do
       else: "Read after this turn"
   end
 
+  # Goes to their own last message while it is above the page. The .ThreadScroll hook of the
+  # page shows it. Beside a question the phone has room for the arrow alone.
+  defp last_sent(assigns) do
+    ~H"""
+    <div
+      id="last-sent"
+      phx-update="ignore"
+      inert
+      class="pointer-events-auto ml-auto grid shrink-0 self-stretch inert:hidden"
+    >
+      <.button
+        id="jump-last-sent"
+        type="button"
+        intent={:secondary}
+        size="sm"
+        aria-label="Last turn"
+        title="Last turn"
+        class="h-full min-w-(--o-hit) aria-busy:opacity-50"
+      >
+        <span class="max-desk:group-has-[[data-question]:not([hidden])]/band:hidden">Last turn</span>
+        <.icon name="hero-arrow-up-mini" class="size-4" />
+      </.button>
+    </div>
+    """
+  end
+
   defp image_size(bytes) when bytes < 1_000, do: "#{bytes} B"
   defp image_size(bytes) when bytes < 1_000_000, do: "#{Float.round(bytes / 1_000, 1)} KB"
   defp image_size(bytes), do: "#{Float.round(bytes / 1_000_000, 1)} MB"
@@ -10601,7 +10641,7 @@ defmodule OnticWeb.ThreadComponents do
   under it, since they act on it. It renders no rows: the `.ThreadRail` hook (`thread_rail/1`) fills
   `#turn-index-rows` from `#turn-index-proto` each time it opens, one row
   per prompt, switch divider and pending ask or hold in `#entries`, with
-  "My last message" first once they sent one and "Earlier messages" next while `#show-earlier` shows. The row for the
+  "Last turn" first once they sent one and "Earlier messages" next while `#show-earlier` shows. The row for the
   turn in view carries aria-current and the 2 px ink bar, and takes focus.
   A pick closes the sheet and reveals that entry (`#rail-reveal`).
   """
@@ -11006,7 +11046,7 @@ defmodule OnticWeb.ThreadComponents do
           const mine = this.marks.filter(m => m.kind === "you" && !m.el.querySelector("[data-from]")).pop()
           if (mine && this.body.dataset.hasNewer !== "true") {
             // It stays in view while the list scrolls to the turn they read.
-            const li = this.row({kind: "you", at: mine.at}, "last", "My last message")
+            const li = this.row({kind: "you", at: mine.at}, "last", "Last turn")
             li.classList.add("sticky", "top-0", "layer-sticky", "bg-raised")
             rows.push(li)
           }
