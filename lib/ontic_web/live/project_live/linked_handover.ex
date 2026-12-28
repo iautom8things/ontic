@@ -2,34 +2,77 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
   @moduledoc """
   The Handover tab of a project on a linked machine (ontic.web.project.req.linked_handover):
   the owner's questions, the archive from Downloads there and the list of sources, as on that
-  machine's own tab. The later steps stay there.
+  machine's own tab, then the acceptance runs and the owner's Right or Wrong for each answer.
+  The backfill and its review stay there.
 
   `Ontic.Fleet.Handover` reads them when the tab opens and does one step per click. What was
-  typed stays until that machine has saved it.
+  typed stays until that machine has saved it. While a run asks its questions the tab reads
+  again every few seconds.
   """
   use OnticWeb, :html
 
   import OnticWeb.HandoverComponents, only: [hs_lamp: 1, hs_step: 1, plural: 2, source_lines: 1]
+  import OnticWeb.ShellComponents, only: [lamp: 1]
   import OnticWeb.ProjectComponents, only: [day: 1, size: 1]
   import Phoenix.LiveView, only: [connected?: 1, put_flash: 3, start_async: 3]
 
+  alias Ontic.Evals.Run
   alias Ontic.Fleet
+  alias OnticWeb.ProjectLive.Acceptance
+  alias OnticWeb.ThreadComponents
+  alias OnticWeb.ThreadLive.Remote
 
-  def new, do: %{found: nil, failed: nil, busy: nil, drafts: %{}, picked: [], step: nil}
+  @again_ms 10_000
+
+  def new do
+    %{
+      found: nil,
+      failed: nil,
+      busy: nil,
+      drafts: %{},
+      picked: [],
+      step: nil,
+      toggled: %{},
+      again?: false
+    }
+  end
 
   @doc "Reads the steps there. Nothing is asked while a step runs."
   def read(%{assigns: %{handover: %{busy: nil}}} = socket) do
-    %{instance: instance, slug: slug} = socket.assigns
-
-    if connected?(socket),
-      do:
-        socket
-        |> change(busy: :read)
-        |> start_async(:linked_handover, fn -> Fleet.Handover.get(instance, slug) end),
-      else: socket
+    if connected?(socket), do: socket |> change(busy: :read) |> ask(), else: socket
   end
 
   def read(socket), do: socket
+
+  defp ask(%{assigns: %{instance: instance, slug: slug}} = socket),
+    do: start_async(socket, :linked_handover, fn -> Fleet.Handover.get(instance, slug) end)
+
+  @doc "Reads again in a while when a run there asks its questions, with one timer at most."
+  def watch(
+        %{assigns: %{handover: %{again?: false, found: %{"acceptance" => %{} = acceptance}}}} =
+          socket
+      ) do
+    if Enum.any?(acceptance["runs"], &(&1["state"] == "running")) do
+      Process.send_after(self(), :read_linked_handover, @again_ms)
+      change(socket, again?: true)
+    else
+      socket
+    end
+  end
+
+  def watch(socket), do: socket
+
+  @doc """
+  The read `watch/1` asked for. It holds no button back: a step taken meanwhile starts under the
+  same name, so LiveView drops this answer for the step's own.
+  """
+  def read_again(socket) do
+    socket = change(socket, again?: false)
+
+    if socket.assigns.tab == "handover" and socket.assigns.handover.busy == nil,
+      do: ask(socket),
+      else: socket
+  end
 
   @doc "The tab's clicks. The machine and the project are the page's own."
   def handle_event("questions-change", %{"questions" => %{} = texts}, socket),
@@ -51,6 +94,20 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
   def handle_event("hs-approve", %{"list" => id}, socket),
     do: step(socket, "sources", %{"list" => id})
 
+  def handle_event("acc-run", %{"harness" => harness}, socket) do
+    socket
+    |> change(toggled: Map.delete(socket.assigns.handover.toggled, harness))
+    |> step("run", %{"harness" => harness})
+  end
+
+  def handle_event("acc-mark", %{"answer" => id, "mark" => mark}, socket),
+    do: step(socket, "mark", %{"answer" => id, "mark" => mark})
+
+  def handle_event("acc-toggle", %{"harness" => harness, "open" => open}, socket) do
+    toggled = Map.put(socket.assigns.handover.toggled, harness, open == "true")
+    change(socket, toggled: toggled)
+  end
+
   defp picked(params) do
     for name <- List.wrap(get_in(params, ["import", "files"])), is_binary(name), do: name
   end
@@ -67,7 +124,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
   defp step(socket, _step, _params), do: socket
 
   def answered(%{assigns: %{handover: %{busy: did}}} = socket, {:ok, {:ok, found}}) do
-    socket = change(socket, busy: nil, failed: nil, found: found)
+    socket = socket |> change(busy: nil, failed: nil, found: found) |> watch()
 
     case did do
       "questions" ->
@@ -86,7 +143,10 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
       "sources" ->
         put_flash(socket, :info, "Approved the sources on #{socket.assigns.instance}.")
 
-      :read ->
+      "run" ->
+        put_flash(socket, :info, "Asking the questions on #{socket.assigns.instance}.")
+
+      _mark_or_read ->
         socket
     end
   end
@@ -100,6 +160,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
 
     case socket.assigns.handover do
       %{busy: :read} -> change(socket, busy: nil, failed: why)
+      %{busy: nil} -> watch(socket)
       _step -> socket |> change(busy: nil) |> put_flash(:error, why)
     end
   end
@@ -142,7 +203,9 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
         saved_at: time(found["saved_at"]),
         archive: found["archive"],
         list: found["list"],
-        approved_at: found["list"] && time(found["list"]["approved_at"])
+        approved_at: found["list"] && time(found["list"]["approved_at"]),
+        acceptance: found["acceptance"],
+        toggled: assigns.handover.toggled
       )
 
     ~H"""
@@ -157,7 +220,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
           target={@step == "questions"}
         >
           <:lamp>
-            <.hs_lamp id="hs-questions-lamp" lamp={lamp(@saved_at)} />
+            <.hs_lamp id="hs-questions-lamp" lamp={done_lamp(@saved_at)} />
           </:lamp>
           <:receipt :if={@saved_at}>Hidden from agents until the acceptance run.</:receipt>
           <p :if={!@saved_at} class="mb-3 text-body-sm text-graphite">
@@ -209,7 +272,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
           target={@step == "archive"}
         >
           <:lamp>
-            <.hs_lamp id="hs-archive-lamp" lamp={lamp(@archive && time(@archive["at"]))} />
+            <.hs_lamp id="hs-archive-lamp" lamp={done_lamp(@archive && time(@archive["at"]))} />
           </:lamp>
           <:receipt :if={@archive}>
             {length(@archive["files"])} {plural(length(@archive["files"]), "file")}.
@@ -242,7 +305,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
           <:lamp>
             <.hs_lamp
               id="hs-sources-lamp"
-              lamp={if(@list, do: lamp(@approved_at), else: {:quiet, "Not yet"})}
+              lamp={if(@list, do: done_lamp(@approved_at), else: {:quiet, "Not yet"})}
             />
           </:lamp>
           <:receipt :if={@approved_at}>
@@ -267,11 +330,218 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
             </.button>
           </:foot>
         </.hs_step>
+
+        <.acceptance
+          :if={is_map(@acceptance)}
+          acceptance={@acceptance}
+          toggled={@toggled}
+          busy={@busy}
+          target={@step == "acceptance"}
+        />
       </ol>
-      <p class="mt-3 text-meta text-graphite">
-        The backfill, its review and the acceptance run are on this project's page on {@instance}.
+      <p id="linked-handover-rest" class="mt-3 text-meta text-graphite">
+        {if(is_map(@acceptance),
+          do: "The backfill and its review are",
+          else: "The backfill, its review and the acceptance run are"
+        )} on this project's page on {@instance}.
       </p>
     </div>
+    """
+  end
+
+  attr :acceptance, :map, required: true
+  attr :toggled, :map, required: true
+  attr :busy, :any, required: true
+  attr :target, :boolean, required: true
+
+  defp acceptance(assigns) do
+    facts = Remote.cited_facts(assigns.acceptance["facts"])
+    assigns = assign(assigns, facts: facts, verdict: assigns.acceptance["verdict"])
+
+    ~H"""
+    <.hs_step
+      id="hs-acceptance"
+      n={6}
+      title="Acceptance"
+      state={step_state(@acceptance["state"])}
+      target={@target}
+    >
+      <:lamp>
+        <.step_lamp lamp={@acceptance["lamp"]} />
+      </:lamp>
+      <p :if={@acceptance["runs"] == []} id="acceptance-waits" class="text-body-sm text-graphite">
+        Save your questions first.
+      </p>
+      <p :if={@acceptance["runs"] != []} class="mb-3 max-w-prose text-body-sm text-ink-2">
+        You grade the Claude answers. Codex, Antigravity and Grok pass a question when they cite every source you accepted for it.
+      </p>
+      <div id="acceptance-runs" class="grid gap-3">
+        <.run_row
+          :for={run <- @acceptance["runs"]}
+          :if={harness(run)}
+          id={"run-" <> run["harness"]}
+          harness={harness(run)}
+          run={run}
+          open={open?(run, @toggled)}
+          facts={@facts}
+          busy={@busy}
+        />
+      </div>
+      <p
+        :if={@verdict}
+        id="acceptance-verdict"
+        class="mt-3 rounded-lg bg-well px-3 py-2.5 text-body-sm text-ink-2"
+      >
+        {@verdict}
+      </p>
+    </.hs_step>
+    """
+  end
+
+  attr :lamp, :list, required: true
+
+  defp step_lamp(%{lamp: [kind, word]} = assigns) do
+    kind = %{"live" => "live", "turn" => "turn", "passed" => "done"}[kind]
+    assigns = assign(assigns, kind: kind, word: word)
+
+    ~H"""
+    <.lamp :if={@kind} id="hs-acceptance-lamp" kind={@kind}>{@word}</.lamp>
+    <.hs_lamp :if={!@kind} id="hs-acceptance-lamp" lamp={{:quiet, @word}} />
+    """
+  end
+
+  defp step_state(state),
+    do: Enum.find([:call, :waiting], :active, &(Atom.to_string(&1) == state))
+
+  # A newer Ontic there may run a harness this one does not know.
+  defp harness(run), do: Enum.find(Run.harnesses(), &(Atom.to_string(&1) == run["harness"]))
+
+  # As on that machine's tab: open while it runs, and on Claude once it is done.
+  defp open?(run, toggled) do
+    Map.get_lazy(toggled, run["harness"], fn ->
+      run["state"] == "running" or (run["state"] == "done" and run["harness"] == "claude")
+    end)
+  end
+
+  attr :id, :string, required: true
+  attr :harness, :atom, required: true
+  attr :run, :map, required: true
+  attr :open, :boolean, required: true
+  attr :facts, :map, required: true
+  attr :busy, :any, required: true
+
+  defp run_row(assigns) do
+    ~H"""
+    <article id={@id} data-state={@run["state"]} class="rounded-lg border border-line bg-canvas">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
+        <span class="grid min-w-0 flex-1 gap-0.5">
+          <.harness_name harness={@harness} class="text-body-sm" />
+          <span id={@id <> "-line"} class="text-meta text-graphite">{@run["line"]}</span>
+        </span>
+        <span class="flex items-center gap-3 max-desk:basis-full max-desk:justify-between">
+          <.lamp id={@id <> "-lamp"} kind={@run["kind"]}>{@run["word"]}</.lamp>
+          <.button
+            :if={@run["start"]}
+            id={@id <> "-start"}
+            intent={if(@run["state"] == "done", do: :tertiary, else: :secondary)}
+            size="sm"
+            phx-click="acc-run"
+            phx-value-harness={@run["harness"]}
+            disabled={@run["refused"] or @busy != nil}
+          >
+            {@run["start"]}
+          </.button>
+        </span>
+      </div>
+      <button
+        :if={@run["answers"] != []}
+        id={@id <> "-toggle"}
+        type="button"
+        phx-click="acc-toggle"
+        phx-value-harness={@run["harness"]}
+        phx-value-open={to_string(not @open)}
+        aria-expanded={to_string(@open)}
+        aria-controls={@id <> "-answers"}
+        class="flex w-full cursor-pointer items-center gap-1.5 border-t border-line px-3 py-2 text-left text-meta font-semibold text-ink-2 hover:bg-hover hover:text-ink max-desk:min-h-(--o-hit)"
+      >
+        <.icon
+          name="hero-chevron-right-mini"
+          class={[
+            "size-4 text-icon transition-transform duration-(--o-dur-fast)",
+            @open && "rotate-90"
+          ]}
+        />
+        {if(@open,
+          do: "Hide the answers",
+          else: "Show #{length(@run["answers"])} #{plural(length(@run["answers"]), "answer")}"
+        )}
+      </button>
+      <ol :if={@open and @run["answers"] != []} id={@id <> "-answers"}>
+        <.answer
+          :for={answer <- @run["answers"]}
+          id={"#{@id}-answer-#{answer["position"]}"}
+          answer={answer}
+          facts={@facts}
+          busy={@busy}
+        />
+      </ol>
+    </article>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :answer, :map, required: true
+  attr :facts, :map, required: true
+  attr :busy, :any, required: true
+
+  # message_text needs a whitespace-pre-wrap parent with nothing else in it.
+  defp answer(assigns) do
+    ~H"""
+    <li id={@id} data-grade={@answer["mark"]} class="flex gap-3 border-t border-line p-3">
+      <span class="w-5 shrink-0 text-right text-meta font-semibold text-graphite tabular-nums">
+        {@answer["position"]}
+      </span>
+      <div class="flex min-w-0 flex-1 flex-wrap items-start gap-x-4 gap-y-2">
+        <p class="min-w-0 flex-1 text-body-sm font-semibold text-ink">{@answer["question"]}</p>
+        <.segmented
+          id={@id <> "-grade"}
+          label="Grade"
+          value={Enum.find([:right, :wrong], &(Atom.to_string(&1) == @answer["mark"]))}
+          options={Enum.map(Acceptance.grades(), &Map.put(&1, :disabled, @busy != nil))}
+          name="mark"
+          on_pick="acc-mark"
+          phx-value-answer={@answer["id"]}
+          class="shrink-0 max-desk:order-last max-desk:ml-auto"
+        />
+        <div class="basis-full text-body-sm text-ink-2 wrap-anywhere">
+          <span :if={@answer["text"]} class="whitespace-pre-wrap" phx-no-format><ThreadComponents.message_text id={@id <> "-text"} text={@answer["text"]} facts={@facts} /></span>
+          <span :if={!@answer["text"]} id={@id <> "-text"} class="text-graphite">
+            {@answer["no_text"]}
+          </span>
+        </div>
+        <p :if={@answer["cited"] != []} class="basis-full text-meta text-graphite">
+          Also cites {Enum.join(@answer["cited"], ", ")}.
+        </p>
+        <p
+          :if={@answer["not_looked_up"] != []}
+          id={@id <> "-unserved"}
+          class="basis-full text-meta text-stuck-ink"
+        >
+          Not looked up: {Enum.join(@answer["not_looked_up"], ", ")}.
+        </p>
+        <p :if={@answer["unknown"] != []} class="basis-full text-meta text-graphite">
+          Not known there: {Enum.join(@answer["unknown"], ", ")}.
+        </p>
+        <span :if={@answer["grader"]} class="flex basis-full flex-wrap items-center gap-1.5 text-meta">
+          <.lamp :if={@answer["grader"] == "pass"} kind="done">Grader: pass</.lamp>
+          <.lamp :if={@answer["grader"] == "fail"} kind="stuck">Grader: fail</.lamp>
+          <.lamp :if={@answer["grader"] not in ["pass", "fail"]} kind="quiet">Not graded</.lamp>
+          <span :if={@answer["missing"] != []} class="text-graphite">
+            Missing {Enum.join(@answer["missing"], ", ")}.
+          </span>
+        </span>
+      </div>
+    </li>
     """
   end
 
@@ -345,8 +615,8 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
     """
   end
 
-  defp lamp(nil), do: :your_call
-  defp lamp(at), do: {:done, day(at)}
+  defp done_lamp(nil), do: :your_call
+  defp done_lamp(at), do: {:done, day(at)}
 
   defp time(at) when is_binary(at) do
     case DateTime.from_iso8601(at) do

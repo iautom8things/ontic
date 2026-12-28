@@ -77,7 +77,7 @@ defmodule Ontic.Attention do
   @refresh_registry Ontic.Runtime.Registry
   @no_answer "It did not answer within 45 seconds."
   @actor :owner
-  @notes ~w(quota undelivered swarm restart_storm low_disk)
+  @notes ~w(quota undelivered swarm restart_storm low_disk database_started)
 
   defstruct rows: [], snoozed: [], agents: [], sources: %{}, count: 0, at: nil
 
@@ -1489,6 +1489,19 @@ defmodule Ontic.Attention do
               l.kind == :chat and l.agent_id == parent_as(:s).agent_id and
                 fragment("? IS NOT DISTINCT FROM ?", l.thread_id, parent_as(:s).thread_id) and
                 l.inserted_at > parent_as(:s).inserted_at
+        ),
+      # What the owner settled or dismissed after it ended is seen, here as in the sidebar.
+      where:
+        not exists(
+          from t in Threads.Thread,
+            where: t.id == parent_as(:s).thread_id and t.settled_at > parent_as(:s).ended_at
+        ),
+      where:
+        not exists(
+          from a in Agents.Agent,
+            where:
+              is_nil(parent_as(:s).thread_id) and a.id == parent_as(:s).agent_id and
+                a.settled_at > parent_as(:s).ended_at
         ),
       order_by: [asc_nulls_last: s.ended_at]
   end

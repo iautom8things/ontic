@@ -344,6 +344,34 @@ defmodule OnticWeb.ProjectLiveTest do
   end
 
   @tag spec: "ontic.web.project.req.set_up_there"
+  test "nothing is left to set up on a machine that has the project while this one leads it",
+       %{conn: conn} do
+    project = place_project!()
+    linked!("cedar")
+    there = %{slug: project.slug, name: project.name, lead: nil}
+
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    assert_receive {:asked, peer, "GET", _}
+    send(peer, {:answer, %{state: :there, project: there}})
+    render_async(view)
+    assert has_element?(view, "#project-place-cedar", "cedar has this project without a lead.")
+
+    view |> element("#set-up-cedar") |> render_click()
+    assert_receive {:asked, peer, "POST", _}
+    send(peer, {:answer, %{project: there}})
+    render_async(view)
+    assert has_element?(view, "#project-place-cedar", "cedar has this project now.")
+    refute has_element?(view, "#set-up-cedar")
+
+    {:ok, _project} = Projects.LeadPin.take(project)
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    assert_receive {:asked, peer, "GET", _}
+    send(peer, {:answer, %{state: :there, project: there}})
+    render_async(view)
+    refute has_element?(view, "#project-place-cedar")
+  end
+
+  @tag spec: "ontic.web.project.req.set_up_there"
   test "a linked machine that cannot take the project says why in one line", %{conn: conn} do
     project = place_project!()
     linked!("cedar")

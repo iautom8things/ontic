@@ -48,6 +48,7 @@ defmodule Ontic.Fleet.Store do
           optional(:refused_update) => {:build, String.t() | nil},
           optional(:error) => String.t() | nil,
           optional(:database_gone) => DateTime.t() | nil,
+          optional(:database_hand) => boolean(),
           optional(:failed_at) => DateTime.t() | nil
         }
 
@@ -55,7 +56,8 @@ defmodule Ontic.Fleet.Store do
   @type status :: :online | :offline | :auth_error | :degraded
 
   # What a peer's process learns while it runs. Reloading peers.json keeps it.
-  @live [:status, :snapshot, :error, :failed_at, :database_gone, :put_away, :refused_update]
+  @live [:status, :snapshot, :error, :failed_at, :database_gone, :database_hand] ++
+          [:put_away, :refused_update]
 
   @doc false
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)

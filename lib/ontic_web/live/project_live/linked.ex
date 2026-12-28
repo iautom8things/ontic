@@ -6,8 +6,8 @@ defmodule OnticWeb.ProjectLive.Linked do
   A project that this machine has too opens its own page, which shows the leads and threads of
   every machine, so no link needs to know which it is.
 
-  Overview has its threads, Work its workers, Board its tickets and Handover the first
-  steps of its handover. Its lead and threads come from what that
+  Overview has its threads, Work its workers, Board its tickets and Handover the
+  owner's steps of its handover. Its lead and threads come from what that
   machine last sent, so they stand there at once and while it is out of reach. Its workers come from the same and from one read of the project
   (`Ontic.Fleet.Remote.get_project/2`), which also has the ones that ended long ago. The read
   runs again when that machine sends something new, at most once every few seconds.
@@ -93,7 +93,11 @@ defmodule OnticWeb.ProjectLive.Linked do
   end
 
   defp read_handover(%{assigns: %{tab: "handover", project: %{"handover" => true}}} = socket),
-    do: if(socket.assigns.handover.found, do: socket, else: LinkedHandover.read(socket))
+    do:
+      if(socket.assigns.handover.found,
+        do: LinkedHandover.watch(socket),
+        else: LinkedHandover.read(socket)
+      )
 
   defp read_handover(socket), do: socket
 
@@ -191,7 +195,8 @@ defmodule OnticWeb.ProjectLive.Linked do
   end
 
   def handle_event(event, params, socket)
-      when event in ~w(questions-change save-questions pick-downloads refresh-downloads import hs-approve),
+      when event in ~w(questions-change save-questions pick-downloads refresh-downloads import hs-approve
+                  acc-run acc-mark acc-toggle),
       do: {:noreply, LinkedHandover.handle_event(event, params, socket)}
 
   def handle_event("more_linked_tickets", _params, socket),
@@ -248,6 +253,9 @@ defmodule OnticWeb.ProjectLive.Linked do
 
     {:noreply, socket |> assign(read_soon?: true) |> put()}
   end
+
+  def handle_info(:read_linked_handover, socket),
+    do: {:noreply, LinkedHandover.read_again(socket)}
 
   def handle_info(:read_linked_project, socket),
     do: {:noreply, socket |> assign(read_soon?: false) |> read()}

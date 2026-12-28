@@ -2,7 +2,8 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   @moduledoc """
   Edit agent on a thread of a linked machine (ontic.web.threads.req.linked_agent): the
   instructions, the login, the model, the effort and Run free, read from that machine as the
-  sheet opens and saved there as the agent's next version.
+  sheet opens and saved there as the agent's next version. Archive agent and Restore act at once,
+  as on the agent's own page there.
 
   `thread` is the slug there. Closing sends the page `:edit_agent_closed`. A close with an edit
   that is not saved asks first.
@@ -10,6 +11,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   use OnticWeb, :live_component
 
   import OnticWeb.Components.Marks, only: [instance_tag: 1]
+  import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.Harness.Models
   alias OnticWeb.ThreadLive.RemoteAgent
@@ -58,8 +60,20 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
      if(socket.assigns.dirty?, do: send_edit(socket, socket.assigns.form), else: socket)}
   end
 
+  def handle_event(
+        "undo",
+        _params,
+        %{assigns: %{busy: nil, receipt: %{archived?: true}}} = socket
+      ),
+      do: {:noreply, archive(socket, false)}
+
   def handle_event("undo", _params, %{assigns: %{busy: nil, receipt: %{undo?: true}}} = socket),
     do: {:noreply, send_edit(socket, %{"undo" => true})}
+
+  # An edit that is not saved is never lost to it.
+  def handle_event("archive", _params, %{assigns: %{busy: nil, dirty?: false}} = socket)
+      when is_boolean(socket.assigns.agent.archived?),
+      do: {:noreply, archive(socket, not socket.assigns.agent.archived?)}
 
   def handle_event("reload", _params, %{assigns: %{busy: nil}} = socket),
     do: {:noreply, load(socket)}
@@ -122,7 +136,18 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
     end)
   end
 
+  defp archive(%{assigns: %{instance: instance, thread: slug}} = socket, archive?) do
+    socket
+    |> assign(busy: :archive, error: nil)
+    |> start_async(:archive, fn ->
+      RemoteAgent.save(instance, slug, %{"archive" => archive?})
+    end)
+  end
+
   @impl Phoenix.LiveComponent
+  def handle_async(:archive, {:ok, {:ok, agent}}, socket),
+    do: {:noreply, socket |> show(agent) |> assign(receipt: %{archived?: agent.archived?})}
+
   def handle_async(:load, {:ok, {:ok, agent}}, socket),
     do: {:noreply, socket |> show(agent) |> assign(receipt: nil)}
 
@@ -143,6 +168,11 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
 
   defp show(socket, agent),
     do: assign(socket, agent: agent, form: saved(agent), dirty?: false, busy: nil, stale: nil)
+
+  defp receipt(%{archived?: true}, agent), do: "Archived #{agent.name}."
+  defp receipt(%{archived?: _back}, agent), do: "Restored #{agent.name}."
+  defp receipt(%{undo?: true, n: n}, _agent), do: "Saved as v#{n}."
+  defp receipt(%{n: n, was: was}, _agent), do: "Undone. v#{n} is v#{was - 1} again."
 
   attr :id, :string, required: true
   attr :instance, :string, required: true
@@ -181,6 +211,15 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
             <p class="flex min-w-0 items-center gap-1.5 text-meta text-graphite">
               <span :if={@agent} id="edit-agent-version" class="shrink-0">v{@agent.version} on</span>
               <.instance_tag name={@instance} class="min-w-0" />
+              <.lamp
+                :if={@agent && @agent.archived?}
+                id="edit-agent-archived"
+                kind="quiet"
+                variant={:text}
+                class="shrink-0"
+              >
+                Archived
+              </.lamp>
             </p>
           </div>
           <.icon_button
@@ -332,12 +371,10 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
                   </.button>
                 <% @receipt && !@dirty? -> %>
                   <p id="edit-agent-saved" role="status" class="mr-auto text-meta text-ink">
-                    {if @receipt.undo?,
-                      do: "Saved as v#{@receipt.n}.",
-                      else: "Undone. v#{@receipt.n} is v#{@receipt.was - 1} again."}
+                    {receipt(@receipt, @agent)}
                   </p>
                   <.button
-                    :if={@receipt.undo?}
+                    :if={@receipt[:undo?] || @receipt[:archived?]}
                     id="edit-agent-undo"
                     type="button"
                     intent={:tertiary}
@@ -357,6 +394,19 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
                     Done
                   </.button>
                 <% true -> %>
+                  <.button
+                    :if={@agent.archived? != nil and !@dirty?}
+                    id="edit-agent-archive"
+                    type="button"
+                    intent={if @agent.archived?, do: :recovery, else: :secondary}
+                    disabled={@busy != nil}
+                    class="mr-auto"
+                    phx-click="archive"
+                    phx-target={@myself}
+                  >
+                    <.icon :if={!@agent.archived?} name="hero-archive-box-mini" class="size-4" />
+                    {if @agent.archived?, do: "Restore", else: "Archive agent"}
+                  </.button>
                   <.button
                     id="edit-agent-save"
                     type="submit"

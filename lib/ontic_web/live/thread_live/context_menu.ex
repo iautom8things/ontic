@@ -442,6 +442,10 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
     end)
   end
 
+  @doc "The id of the row `target_list/1` draws for a thread's slug, after the list's `row`."
+  @spec target_id(String.t(), String.t()) :: String.t()
+  def target_id(row, slug), do: row <> String.replace(slug, ":", "-")
+
   # The whole message for the annotator, with where to read it.
   defp comment_quote(ctx, thread, reference) do
     where = thread && title(thread)
@@ -633,7 +637,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
       fill, so the agent's mark and the domain tag keep their floors. --%>
       <button
         :for={target <- @targets}
-        id={@row <> String.replace(target.slug, ":", "-")}
+        id={target_id(@row, target.slug)}
         type="button"
         role="option"
         disabled={target[:off] != nil}

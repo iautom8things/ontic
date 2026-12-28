@@ -6,7 +6,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   The machine that has the agent answers what a thread's owner changes most with `read_json/2`:
   the instructions, the login with its models and efforts, and Run free. `save_json/4` writes
   the next version there, or takes the last one back, and only while the agent is still at the
-  version the other machine read. It refuses what its own agent page refuses.
+  version the other machine read. It also archives the agent and brings it back. It refuses what
+  its own agent page refuses.
 
   The machine the owner looks from reads and sends with `load/2` and `save/3`, for
   `OnticWeb.Components.LinkedAgentSheet`.
@@ -41,7 +42,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           model: String.t(),
           effort: String.t(),
           permission: :run_free | :ask,
-          logins: [login()]
+          logins: [login()],
+          archived?: boolean() | nil
         }
 
   ## The machine that has the agent
@@ -72,6 +74,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       "model" => version.model,
       "effort" => version.effort,
       "permission" => version.permission,
+      # nil for one that is never archived, as from an Ontic that does not archive from there.
+      "archived" => if(not Agents.protected?(agent), do: agent.archived_at != nil),
       "logins" => Enum.map(logins, &Map.delete(&1, :pair))
     }
   end
@@ -79,10 +83,21 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   @doc """
   Saves what `params` change as the next version, or with `undo` the version before again, when
   the agent is still at their `version`. Answers `read_json/2` with the new version as `saved`, or
-  the version somebody else saved as `stale`.
+  the version somebody else saved as `stale`. With `archive` it archives the agent, or brings it
+  back on false, at whatever version it is.
   """
   @spec save_json(Agent.t(), map(), Scope.domain() | nil, Ontic.Ledger.actor()) ::
           {:ok, map()} | {:error, String.t()}
+  def save_json(agent, %{"archive" => archive?}, only, actor) when is_boolean(archive?) do
+    done = if archive?, do: Agents.archive(actor, agent), else: Agents.unarchive(actor, agent)
+
+    case done do
+      {:ok, agent} -> {:ok, read_json(agent, only)}
+      {:error, :protected} -> {:error, "Core system agents cannot be archived."}
+      {:error, _reason} -> {:error, "Ontic could not save that. Try again."}
+    end
+  end
+
   def save_json(agent, %{"version" => n} = params, only, actor) when is_integer(n) and n > 0 do
     before = Agents.current_version(agent)
 
@@ -230,7 +245,10 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   @spec load(String.t(), String.t()) :: {:ok, agent()} | {:error, String.t()}
   def load(instance, slug), do: instance |> Fleet.read_thread(slug, ["agent"]) |> read(instance)
 
-  @doc "Sends `body` (`save_json/4`) there: saved as a version, nothing to save, or changed there since."
+  @doc """
+  Sends `body` (`save_json/4`) there: saved as a version, changed there since, or the agent as it
+  is now, after an archive or when there was nothing to save.
+  """
   @spec save(String.t(), String.t(), map()) ::
           {:ok, agent()}
           | {:saved, pos_integer(), agent()}
@@ -274,7 +292,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
            model: model,
            effort: json["effort"] || "",
            permission: atom(json["permission"], @permissions) || :ask,
-           logins: logins
+           logins: logins,
+           archived?: if(is_boolean(json["archived"]), do: json["archived"])
          }},
       else: {:error, @unreadable}
   end

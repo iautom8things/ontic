@@ -156,7 +156,7 @@ defmodule Ontic.Fleet.LineTest do
 
     # A link for work reads nothing personal, whatever the question says.
     assert {422, body} = ask.("work")
-    assert body =~ "personal"
+    assert body =~ "No session has the id"
     refute body =~ "turns"
     assert {422, body} = ask.("personal")
     assert body =~ "homebox does not let annex see anything personal."

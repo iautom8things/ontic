@@ -41,7 +41,7 @@ defmodule OnticWeb.ProjectLive.Acceptance do
   alias Ontic.Sessions.Session
   alias OnticWeb.{FactComponents, SessionComponents, ThreadComponents}
   alias OnticWeb.ProjectLive.Facts
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{Remote, Thread}
 
   import Ecto.Query, only: [from: 2]
 
@@ -513,22 +513,33 @@ defmodule OnticWeb.ProjectLive.Acceptance do
       id="acceptance-verdict"
       class="mt-3 flex items-start gap-2 rounded-lg bg-well px-3 py-2.5 text-body-sm text-ink-2"
     >
-      <%= case @verdict do %>
-        <% {:pass, _} -> %>
-          <.icon name="hero-check-circle-mini" class="mt-0.5 size-4 shrink-0 text-live" />
-          <span :if={!@slide?}>
-            Acceptance passes. Every Claude answer is marked Right with a citation, and the other harnesses pass every question.
-          </span>
-          <span :if={@slide?}>
-            Acceptance passes. Every Claude answer is marked Right with a citation, and Codex and Antigravity pass every question. Grok has a recorded slide.
-          </span>
-        <% {:fail, failures} -> %>
-          <.icon name="hero-minus-circle-mini" class="mt-0.5 size-4 shrink-0 text-icon" />
-          <span>Not passing yet. {verdict_line(failures)}</span>
-      <% end %>
+      <.icon
+        name={
+          if(match?({:pass, _}, @verdict),
+            do: "hero-check-circle-mini",
+            else: "hero-minus-circle-mini"
+          )
+        }
+        class={[
+          "mt-0.5 size-4 shrink-0",
+          if(match?({:pass, _}, @verdict), do: "text-live", else: "text-icon")
+        ]}
+      />
+      <span>{verdict_words(@verdict, @slide?)}</span>
     </p>
     """
   end
+
+  defp verdict_words({:pass, _}, false),
+    do:
+      "Acceptance passes. Every Claude answer is marked Right with a citation, and the other harnesses pass every question."
+
+  defp verdict_words({:pass, _}, true),
+    do:
+      "Acceptance passes. Every Claude answer is marked Right with a citation, and Codex and Antigravity pass every question. Grok has a recorded slide."
+
+  defp verdict_words({:fail, failures}, _slide?),
+    do: "Not passing yet. #{verdict_line(failures)}"
 
   @doc """
   How the verdict's failures read, one sentence per harness: "Claude has no
@@ -741,12 +752,13 @@ defmodule OnticWeb.ProjectLive.Acceptance do
     }
   end
 
-  defp failed_line(run) do
+  defp failed_line(run, hint \\ nil) do
+    hint = hint || why_line(run.failure_reason)
     at = run.stopped_at || run.asking || 1
     reset = if run.reset_at, do: " Resets #{Stamp.at(run.reset_at)}.", else: ""
     kept = if at > 1, do: " Its earlier answers are kept.", else: ""
 
-    "#{reason_text(run.failure_reason)} at question #{at} of #{Run.total(run)}.#{why_line(run.failure_reason)}#{reset}#{kept}"
+    "#{reason_text(run.failure_reason)} at question #{at} of #{Run.total(run)}.#{hint}#{reset}#{kept}"
   end
 
   # An unlisted reason stays out of the line; Diagnose reads it.
@@ -958,17 +970,10 @@ defmodule OnticWeb.ProjectLive.Acceptance do
     <%= case @text do %>
       <% {:ok, text} -> %>
         <span class="whitespace-pre-wrap" phx-no-format><ThreadComponents.message_text id={@id} text={text} facts={@facts} /></span>
-      <% :loading -> %>
-        <span id={@id} class="text-graphite">Reading the answer from the harness.</span>
-      <% :none -> %>
-        <span id={@id} class="text-graphite">The answer holds no text.</span>
-      <% {:error, :gone} -> %>
-        <span id={@id} class="text-graphite">The harness no longer holds this answer.</span>
-      <% {:error, :no_reader} -> %>
-        <span id={@id} class="text-graphite">Ontic cannot read answers from this harness yet.</span>
-      <% {:error, _reason} -> %>
+      <% none -> %>
         <span id={@id} class="text-graphite">
-          Ontic could not read this answer from the harness. Reload the page to try again.
+          {no_text(none)}{if match?({:error, why} when why not in [:gone, :no_reader], none),
+            do: " Reload the page to try again."}
         </span>
     <% end %>
     """
@@ -1023,8 +1028,141 @@ defmodule OnticWeb.ProjectLive.Acceptance do
     """
   end
 
+  ## For a linked machine
+
+  # Each session's answers are read from harness storage beside the others, and one that takes
+  # longer is told as still being read.
+  @report_ms 4_000
+
+  @doc """
+  The acceptance runs of `project` as the Handover tab on a linked machine draws them
+  (ontic.web.project.req.linked_handover): plain data, each line worded as on the tab here.
+  Without the rehearsal.
+  """
+  @spec report(Ontic.Projects.Project.t()) :: map()
+  def report(project) do
+    questions = Evals.questions(project, :acceptance)
+    runs = reconciled(Evals.latest(project, :acceptance))
+    answers = Evals.answers(for {_harness, run} <- runs, do: run.id)
+    all = answers |> Map.values() |> List.flatten()
+    texts = report_texts(all)
+    readiness = readiness(project, questions, [])
+    ready? = readiness[{:acceptance, :claude}] == :ok
+
+    refs = Enum.flat_map(all, &(&1.cited_refs ++ &1.unserved_refs)) ++ text_refs(texts)
+    facts = Thread.project_facts(Enum.uniq(refs), project)
+
+    step =
+      step(%{
+        ready?: ready?,
+        acceptance: runs,
+        waiting: waiting(runs, answers),
+        verdict: if(ready?, do: Evals.verdict(project))
+      })
+
+    seen = %{
+      questions: Map.new(questions, &{&1.id, &1}),
+      texts: texts,
+      facts: facts,
+      sources: sources(Enum.flat_map(all, & &1.missing_source_ids), project)
+    }
+
+    %{
+      "state" => step.state,
+      "lamp" => Tuple.to_list(step.lamp),
+      "verdict" => if(ready?, do: verdict_words(Evals.verdict(project), Evals.slide?(project))),
+      "facts" => Map.new(facts, fn {ref, fact} -> {ref, Remote.fact_json(fact)} end),
+      "runs" =>
+        if(questions == [],
+          do: [],
+          else:
+            for harness <- Run.harnesses() do
+              run = runs[harness]
+              found = answers_of(answers, run)
+
+              harness
+              |> report_run(run, found, readiness[{:acceptance, harness}], length(questions))
+              |> Map.put("answers", Enum.map(found, &report_answer(&1, harness, seen)))
+            end
+        )
+    }
+  end
+
+  defp report_texts(answers) do
+    ids = answers |> Enum.map(& &1.session_id) |> Enum.uniq()
+
+    ids
+    |> Task.async_stream(&texts/1, timeout: @report_ms, on_timeout: :kill_task)
+    |> Enum.zip(ids)
+    |> Map.new(fn
+      {{:ok, {:ok, turns}}, id} -> {id, turns}
+      {{:ok, {:error, why}}, id} -> {id, {:error, why}}
+      {{:exit, _slow}, id} -> {id, {:reading, %{}}}
+    end)
+  end
+
+  defp report_run(harness, run, answers, readiness, total) do
+    count = count(harness, answers)
+
+    {line, kind, word, start} =
+      case state(run) do
+        :not_run ->
+          {not_run_line(readiness, total), "quiet", "Not run", "Run"}
+
+        :running ->
+          {"Question #{run.asking || 1} of #{Run.total(run)}.", "live", "Running", nil}
+
+        :failed ->
+          {failed_line(run, "") <> blocked_line(readiness), "stuck", "Failed", "Retry"}
+
+        :done ->
+          {done_line(harness, run, answers, count) <> blocked_line(readiness),
+           done_kind(harness, answers), done_word(harness, answers, count), "Run again"}
+      end
+
+    %{
+      "harness" => harness,
+      "state" => state(run),
+      "line" => line,
+      "kind" => kind,
+      "word" => word,
+      "start" => start,
+      "refused" => match?({:refused, _}, readiness)
+    }
+  end
+
+  defp report_answer(answer, harness, seen) do
+    text = text(seen.texts, answer)
+    label = &(ThreadComponents.prose_label(seen.facts[&1]) || &1)
+
+    %{
+      "id" => answer.id,
+      "position" => answer.position,
+      "question" => question_text(seen.questions, answer),
+      "text" => with({:ok, words} <- text, do: words, else: (_none -> nil)),
+      "no_text" => no_text(text),
+      "mark" => if(Answer.marked?(answer), do: answer.grade),
+      "cited" => Enum.map(answer.cited_refs -- inline_refs(text), label),
+      "not_looked_up" => Enum.map(answer.unserved_refs, label),
+      "unknown" => answer.unknown_refs -- inline_refs(text),
+      "grader" => if(harness != :claude, do: answer.grader_grade || "none"),
+      "missing" => Enum.map(answer.missing_source_ids, &(seen.sources[&1] || "a source"))
+    }
+  end
+
+  defp no_text({:ok, _text}), do: nil
+  defp no_text(:loading), do: "Reading the answer from the harness."
+  defp no_text(:none), do: "The answer holds no text."
+  defp no_text({:error, :gone}), do: "The harness no longer holds this answer."
+
+  defp no_text({:error, :no_reader}),
+    do: "Ontic cannot read answers from this harness yet."
+
+  defp no_text({:error, _reason}), do: "Ontic could not read this answer from the harness."
+
   # Wrong and Right, each with the icon that names it beside its color.
-  defp grades,
+  @doc false
+  def grades,
     do: [
       %{value: :wrong, label: "Wrong", tone: :wrong, icon: "hero-x-mark-mini"},
       %{value: :right, label: "Right", tone: :right, icon: "hero-check-mini"}

@@ -5192,10 +5192,11 @@ defmodule OnticWeb.ObjectComponents do
   defp remote_label(kind, "settle", _label) when kind in [:handover, :proposal], do: "Skip"
   defp remote_label(_kind, _decision, label), do: label
 
-  # The questions and the archive are done from here, on the page of the linked project.
+  # The questions, the archive and the grading are done from here, on the page of the linked
+  # project.
   defp handover_open(%Row{kind: :handover, group: group, data: data}, meta)
-       when group in [:write, :import] do
-    step = if group == :write, do: "questions", else: "archive"
+       when group in [:write, :import, :grade] do
+    step = %{write: "questions", import: "archive", grade: "acceptance"}[group]
 
     with to when is_binary(to) <- Remote.handover_path(data.instance, meta[:project_slug], step),
          do: %{label: step_words(group), to: to, external?: false}
@@ -5203,8 +5204,8 @@ defmodule OnticWeb.ObjectComponents do
 
   defp handover_open(_row, _meta), do: nil
 
-  # What a handover step still needs, and where, when it cannot be done from here: a run to
-  # grade, a machine out of reach and one with an older Ontic.
+  # What a handover step still needs, and where, when it cannot be done from here: a machine
+  # out of reach and one with an older Ontic.
   defp handover_place(%Row{kind: :handover, group: group, data: data}, decisions) do
     if "approve" not in decisions,
       do: "#{step_words(group)} on this project's Handover tab on #{data.instance}."

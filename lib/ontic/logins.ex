@@ -39,7 +39,8 @@ defmodule Ontic.Logins do
   @doc """
   `Ontic.Usage.windows/1` with each profile's numbers taken from the newest
   reading of its account, here or on a linked machine. A profile also carries
-  `account`, the account's name, and `signed_in`, the logins of that account.
+  `account` and `key`, the account's name and key, and `signed_in`, the logins of
+  that account.
   A login this machine could not measure joins when a linked one did.
   """
   @spec windows(keyword()) :: [map()]
@@ -153,7 +154,7 @@ defmodule Ontic.Logins do
 
     profile
     |> Map.merge(if(reading, do: Map.put(reading, :error, nil), else: %{}))
-    |> Map.merge(%{account: login.account, signed_in: places(login, all)})
+    |> Map.merge(%{account: login.account, key: login.key, signed_in: places(login, all)})
   end
 
   @doc "The newest reading of the account `key` among `logins`, or nil."
@@ -239,6 +240,24 @@ defmodule Ontic.Logins do
 
     Enum.filter(items, &(login.(&1) in kept))
   end
+
+  @doc """
+  `readings` of one machine with each account once, by the `key` a reading carries:
+  the login the open thread runs on (`current`) where its account has several, else a
+  named profile before the default one. A reading with no key stands alone.
+  """
+  @spec one_reading_each([map()], {atom(), String.t()} | nil) :: [map()]
+  def one_reading_each(readings, current \\ nil) do
+    kept =
+      readings
+      |> Enum.sort_by(&{pair(&1) != current, &1.profile == "default"})
+      |> Enum.uniq_by(&if(key = &1[:key], do: {&1.harness, key}, else: pair(&1)))
+      |> MapSet.new(&pair/1)
+
+    Enum.filter(readings, &(pair(&1) in kept))
+  end
+
+  defp pair(reading), do: {reading.harness, reading.profile}
 
   @doc "Where `login`'s account is signed in, `login` first."
   @spec places(login(), [login()]) :: [%{machine: String.t(), profile: String.t()}]

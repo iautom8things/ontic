@@ -115,9 +115,9 @@ defmodule OnticWeb.Peer.AgentController do
 
   def status(conn, %{"start_id" => _} = params) do
     id = start_id(params)
-    opts = [work_only: domain(conn) == :work]
+    only = Scope.one(conn)
 
-    case id && Workers.start_status(id, DateTime.utc_now(), opts) do
+    case id && Workers.start_status(id, DateTime.utc_now(), sees(conn)) do
       {start, worker, run} ->
         json(conn, %{
           start_id: id,
@@ -126,12 +126,12 @@ defmodule OnticWeb.Peer.AgentController do
           workers: [worker |> busy() |> shown(conn)]
         })
 
-      :hidden ->
+      :hidden when only != :personal ->
         conn
         |> put_status(:conflict)
         |> json(%{error: "That worker is in the personal domain.", domain: :personal})
 
-      nil ->
+      _none ->
         json(conn, %{start_id: id, start: "unknown", workers: []})
     end
   end
@@ -141,10 +141,9 @@ defmodule OnticWeb.Peer.AgentController do
     now = DateTime.utc_now()
 
     workers =
-      Workers.status(ref, now,
-        limit: Ontic.Tools.Schema.integer(params, "limit"),
-        work_only: domain(conn) == :work
-      )
+      Workers.status(ref, now, [
+        {:limit, Ontic.Tools.Schema.integer(params, "limit")} | sees(conn)
+      ])
 
     opened = Workers.opened(ref, Scope.one(conn), now)
     json(conn, %{workers: Enum.map(workers ++ opened, &(&1 |> busy() |> shown(conn)))})
@@ -223,17 +222,22 @@ defmodule OnticWeb.Peer.AgentController do
       OneDomain.reach_worker(ref, only) == :opened
   end
 
-  # A worker a work key cannot see reads as missing, as workers.status
-  # leaves it out.
+  # The workers a key sees: a work key those of work, a personal key all, and over a link for
+  # personal alone the personal ones.
+  defp sees(conn),
+    do: [work_only: domain(conn) == :work, personal_only: Scope.one(conn) == :personal]
+
+  # A worker this caller cannot see reads as missing, as workers.status leaves it out.
   defp visible(conn, params) do
     case text(params["ticket_ref"]) do
       nil ->
         reply(conn, {:error, "ticket_ref is required."})
 
       ref ->
-        if domain(conn) == :personal or worker_domain(ref) == :work,
-          do: {:ok, ref},
-          else: reply(conn, {:error, "#{ref} has no worker."})
+        if sees(conn) == [work_only: false, personal_only: false] or
+             Workers.status(ref, DateTime.utc_now(), [{:git, false} | sees(conn)]) != [],
+           do: {:ok, ref},
+           else: reply(conn, {:error, "#{ref} has no worker."})
     end
   end
 

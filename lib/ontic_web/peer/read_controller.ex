@@ -270,7 +270,9 @@ defmodule OnticWeb.Peer.ReadController do
         "start_places" => true,
         "tickets" => true,
         "ticket_changes" => true,
+        "ticket_dependencies" => true,
         "handover" => true,
+        "handover_grade" => true,
         "start_branch" => true,
         "start_effort" => true,
         "page_places" => true,
@@ -1382,8 +1384,10 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp database(nil), do: "event: database\ndata: {}\n\n"
 
-  defp database(since),
-    do: "event: database\ndata: #{Jason.encode!(%{gone_since: since})}\n\n"
+  defp database(since) do
+    data = Jason.encode!(%{gone_since: since, needs_hand: Watch.needs_hand?()})
+    "event: database\ndata: #{data}\n\n"
+  end
 
   defp queue_flush(%{flush: nil} = timers), do: %{timers | flush: schedule_flush()}
   defp queue_flush(timers), do: timers

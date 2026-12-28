@@ -526,6 +526,11 @@ defmodule OnticWeb.TicketComponents do
   attr :comment, :string, required: true
   attr :pick_links?, :boolean, required: true
   attr :dependency_query, :string, required: true
+
+  attr :dependencies_found, :any,
+    default: nil,
+    doc: "what a linked machine found: {:ok, tickets}, {:error, sentence}, or nil while it looks"
+
   attr :panel, :boolean, required: true
   slot :link_failure
   slot :inner_block, required: true
@@ -539,7 +544,8 @@ defmodule OnticWeb.TicketComponents do
         closed?: ticket["status"] == "closed",
         deferred?: ticket["status"] == "deferred" || ticket["defer_until"] not in [nil, ""],
         busy?: not is_nil(assigns.write),
-        linked?: is_map_key(assigns.detail.board, :machine),
+        links_word:
+          if(dependencies?(assigns.detail.board), do: "labels and dependencies", else: "labels"),
         link_write?: match?(%{kind: kind} when kind in [:label, :dependency], assigns.write),
         comment_form: to_form(%{"text" => assigns.comment}, as: :comment)
       )
@@ -620,7 +626,7 @@ defmodule OnticWeb.TicketComponents do
             aria-controls="ticket-links-sheet"
             disabled={@busy?}
           >
-            {if(@linked?, do: "Labels", else: "Labels and dependencies")}
+            {String.capitalize(@links_word)}
           </.button>
           <.sheet
             :if={@pick_links?}
@@ -633,20 +639,25 @@ defmodule OnticWeb.TicketComponents do
             follow={!@panel}
             pad={false}
             class="desk:max-w-full overflow-visible!"
-            aria-label={if(@linked?, do: "Labels", else: "Labels and dependencies")}
+            aria-label={String.capitalize(@links_word)}
           >
             <div class="flex items-center justify-between gap-2 border-b border-line px-3">
               <h3 class="text-body-sm font-semibold">
-                {if(@linked?, do: "Labels", else: "Labels and dependencies")}
+                {String.capitalize(@links_word)}
               </h3>
               <.icon_button
                 id="close-ticket-links"
                 icon="hero-x-mark"
-                label={if(@linked?, do: "Close labels", else: "Close labels and dependencies")}
+                label={"Close " <> @links_word}
                 phx-click="close-ticket-links"
               />
             </div>
-            <.ticket_link_editor detail={@detail} query={@dependency_query} busy={@busy?}>
+            <.ticket_link_editor
+              detail={@detail}
+              query={@dependency_query}
+              found={@dependencies_found}
+              busy={@busy?}
+            >
               <.ticket_update_pending :if={@link_write?} kind={@write.kind} />
               {render_slot(@link_failure)}
             </.ticket_link_editor>
@@ -928,8 +939,13 @@ defmodule OnticWeb.TicketComponents do
     """
   end
 
+  # A linked machine takes dependencies once its Ontic says so.
+  defp dependencies?(%{machine: _name} = board), do: board.dependencies?
+  defp dependencies?(_here), do: true
+
   attr :detail, :map, required: true
   attr :query, :string, required: true
+  attr :found, :any, required: true
   attr :busy, :boolean, required: true
   slot :inner_block, required: true
 
@@ -939,30 +955,19 @@ defmodule OnticWeb.TicketComponents do
     labels = assigns.detail[:labels] || Store.board(board.path).labels
     blockers = blocker_ids(ticket)
     blocked = ticket["blocks"] || []
-    query = String.downcase(String.trim(assigns.query))
 
     candidates =
-      if query == "" do
-        []
-      else
-        Store.list_tickets(board.path)
-        |> Enum.filter(fn row ->
-          row["id"] != ticket["id"] &&
-            (String.contains?(String.downcase(ticket_title(row)), query) ||
-               String.contains?(String.downcase(row["id"]), query))
-        end)
-        |> Enum.sort_by(&ticket_title/1)
-        |> Enum.take(30)
-      end
+      Enum.reject(candidates(board, assigns.query, assigns.found), &(&1["id"] == ticket["id"]))
 
     assigns =
       assign(assigns,
         added: Enum.sort(attached),
         available: Enum.sort(labels -- attached),
-        blocker_ids: blockers,
-        blocked_ids: blocked,
-        board_path: board[:path],
+        dependencies?: dependencies?(board),
+        blockers: Enum.map(blockers, &dependency_row(assigns.detail, &1)),
+        blocked: Enum.map(blocked, &dependency_row(assigns.detail, &1)),
         candidates: candidates,
+        searched: searched(board, assigns.query, assigns.found, candidates),
         search: to_form(%{"q" => assigns.query}, as: :dependency),
         label_form: to_form(%{}, as: :label)
       )
@@ -971,7 +976,7 @@ defmodule OnticWeb.TicketComponents do
     <section id="ticket-link-editor" class="grid min-w-0 gap-4 px-3 pt-3 pb-safe-sheet desk:pb-3">
       {render_slot(@inner_block)}
       <div class="grid gap-2">
-        <h3 :if={@board_path} class="font-semibold">Labels</h3>
+        <h3 :if={@dependencies?} class="font-semibold">Labels</h3>
         <.form for={@label_form} id="ticket-new-label" phx-submit="add-ticket-label">
           <.input field={@label_form[:name]} label="New label" disabled={@busy} required />
           <.button id="add-ticket-label-name" size="sm" type="submit" disabled={@busy}>
@@ -1003,7 +1008,7 @@ defmodule OnticWeb.TicketComponents do
           </.menu>
         </fieldset>
       </div>
-      <div :if={@board_path} class="grid gap-2">
+      <div :if={@dependencies?} class="grid gap-2">
         <h3 class="font-semibold">Dependencies</h3>
         <.form
           for={@search}
@@ -1019,18 +1024,17 @@ defmodule OnticWeb.TicketComponents do
             disabled={@busy}
           />
         </.form>
-        <p :if={@query != "" && @candidates == []} class="text-meta text-graphite">
-          No tickets match.
+        <p :if={@searched} id="ticket-dependency-searched" class="text-meta text-graphite">
+          {@searched}
         </p>
         <fieldset disabled={@busy} class="grid min-w-0 gap-2 sm:grid-cols-2">
           <.dependency_menu
             :for={
               {side, existing, add, remove} <- [
-                {"blocker", @blocker_ids, "Add blocker", "Remove blocker"},
-                {"blocked", @blocked_ids, "Add blocked ticket", "Remove blocked ticket"}
+                {"blocker", @blockers, "Add blocker", "Remove blocker"},
+                {"blocked", @blocked, "Add blocked ticket", "Remove blocked ticket"}
               ]
             }
-            board_path={@board_path}
             side={side}
             candidates={@candidates}
             existing={existing}
@@ -1043,7 +1047,37 @@ defmodule OnticWeb.TicketComponents do
     """
   end
 
-  attr :board_path, :string, required: true
+  # The tickets on a board here are at hand. A linked machine was asked for those on its own.
+  defp candidates(%{machine: _name}, _query, {:ok, found}), do: found
+  defp candidates(%{machine: _name}, _query, _none), do: []
+
+  defp candidates(%{path: path}, query, _found) do
+    query = String.downcase(String.trim(query))
+
+    if query == "" do
+      []
+    else
+      Store.list_tickets(path)
+      |> Enum.filter(fn row ->
+        String.contains?(String.downcase(ticket_title(row)), query) ||
+          String.contains?(String.downcase(row["id"]), query)
+      end)
+      |> Enum.sort_by(&ticket_title/1)
+      |> Enum.take(31)
+    end
+  end
+
+  defp searched(_board, "", _found, _candidates), do: nil
+  defp searched(%{machine: _name}, _query, {:error, why}, _candidates), do: why
+
+  defp searched(%{machine: name}, query, nil, _candidates),
+    do: if(String.trim(query) != "", do: "Searching on #{name}.")
+
+  defp searched(_board, _query, _found, []), do: "No tickets match."
+  defp searched(_board, _query, _found, _candidates), do: nil
+
+  defp dependency_row(detail, id), do: %{"id" => id, "title" => dependency_title(detail, id)}
+
   attr :side, :string, required: true
   attr :candidates, :list, required: true
   attr :existing, :list, required: true
@@ -1053,12 +1087,11 @@ defmodule OnticWeb.TicketComponents do
   defp dependency_menu(assigns) do
     assigns =
       assign(assigns,
-        add_rows: Enum.reject(assigns.candidates, &(&1["id"] in assigns.existing)),
-        remove_rows:
-          for(
-            id <- assigns.existing,
-            do: Store.get_summary(assigns.board_path, id) || %{"id" => id}
-          )
+        add_rows:
+          Enum.reject(assigns.candidates, fn row ->
+            Enum.any?(assigns.existing, &(&1["id"] == row["id"]))
+          end),
+        remove_rows: assigns.existing
       )
 
     ~H"""
