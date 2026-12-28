@@ -3264,6 +3264,7 @@ defmodule OnticWeb.Rail do
   defp peer_row(agent, places \\ %{}) do
     label = agent[:label] || agent.name
     presence = agent[:own_presence] || agent.presence
+    dismiss? = LinkedRows.dismiss?(agent)
 
     %{
       key: agent.key,
@@ -3278,8 +3279,9 @@ defmodule OnticWeb.Rail do
       path: Remote.thread_path(agent.instance, agent.slug),
       mark: agent.mark || if(agent[:ref], do: :template, else: :unknown),
       presence: presence,
-      why: agent[:why],
-      dismiss?: agent[:dismiss?] != false,
+      # Those that stopped for one reason stand under one Dismiss all, so only what it can take.
+      why: if(dismiss?, do: agent[:why]),
+      dismiss?: dismiss?,
       harness: agent.harness,
       count: agent[:waiting] || 0,
       domain: agent.domain,

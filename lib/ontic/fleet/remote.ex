@@ -716,7 +716,7 @@ defmodule Ontic.Fleet.Remote do
         label: (worker && worker["title"]) || name,
         ref: worker && slug,
         presence: presence,
-        why: if(presence == :stuck and failure != nil and failure.dismiss?, do: failure.why),
+        why: if(presence == :stuck, do: stuck_why(worker, failure, agent)),
         dismiss?: worker == nil or worker["state"] != "failed" or failure.dismiss?,
         own_presence: own_presence(presence, agent["own_presence"]),
         harness: atom(agent["harness"], @harnesses),
@@ -744,6 +744,14 @@ defmodule Ontic.Fleet.Remote do
       |> Map.merge(tree(agent, get_in(snapshot, ["capabilities", "thread_tree"]) == true))
     end
   end
+
+  # A worker says it by how it broke, a chat by how its last session ended. Nil for a worker
+  # that its machine will not dismiss, and for a chat on an older Ontic.
+  defp stuck_why(nil, _failure, agent),
+    do: agent["end_reason"] |> atom(Presence.stuck_ends()) |> Presence.why()
+
+  defp stuck_why(_worker, %{dismiss?: true, why: why}, _agent), do: why
+  defp stuck_why(_worker, _failure, _agent), do: nil
 
   # Who started a worker from another machine, as the worker's machine says. An older Ontic
   # does not say it.

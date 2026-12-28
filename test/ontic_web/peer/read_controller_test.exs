@@ -199,6 +199,23 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     refute Enum.any?(agents, &(&1["presence"] == :off and &1["open"] and &1["slug"] != off.id))
   end
 
+  @tag spec: "ontic.access.req.peer_read_api"
+  test "a stuck thread says why it stopped, and a clean end says nothing" do
+    s = Ontic.ToolsHelpers.seed!()
+
+    ended = fn reason ->
+      {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Ended as #{reason}"})
+      own = %{thread_id: thread.id, status: :ended, end_reason: reason}
+      Ontic.ToolsHelpers.session!(s.pm, Map.put(own, :ended_at, DateTime.utc_now()))
+      thread.id
+    end
+
+    [stuck, clean] = Enum.map([:quota, :idle], ended)
+    rows = Map.new(ReadController.build_snapshot()["agents"], &{&1["slug"], &1})
+    assert %{"presence" => :stuck, "end_reason" => :quota} = rows[stuck]
+    assert %{"presence" => :off, "end_reason" => nil} = rows[clean]
+  end
+
   @tag spec: ["ontic.web.project.req.threads", "ontic.access.req.peer_read_api"]
   test "a thread names its project's repository only to a key that serves its domain, never a folder" do
     u = System.unique_integer([:positive])

@@ -39,8 +39,10 @@ defmodule OnticWeb.RailTriage do
   def for_row(%{ref: ref, presence: :stuck} = row) when is_binary(ref),
     do: if(row[:dismiss?] == false, do: [:retry], else: [:dismiss, :retry])
 
-  # Another machine's chat takes neither from here.
-  def for_row(%{instance: name, ref: nil}) when is_binary(name), do: []
+  # Another machine's chat runs again only from its own page.
+  def for_row(%{instance: name, ref: nil, presence: :stuck} = row) when is_binary(name),
+    do: if(row[:dismiss?] == true, do: [:dismiss], else: [])
+
   def for_row(%{presence: :stuck}), do: [:dismiss, :retry]
   def for_row(_row), do: []
 
@@ -424,17 +426,14 @@ defmodule OnticWeb.RailTriage do
   @spec run(action(), String.t(), String.t() | nil, String.t() | nil) :: toast() | []
   def run(action, slug, instance \\ nil, session \\ nil)
 
-  def run(action, ref, instance, session)
-      when is_binary(instance) and action in [:dismiss, :retry] do
-    {:remote, action, instance, ref}
-    |> WorkerCards.outcome(
-      {:ok,
-       Ontic.Fleet.Remote.operate_worker(instance, action, %{
-         "ticket_ref" => ref,
-         "session_id" => session
-       })}
-    )
+  def run(:dismiss, slug, instance, session) when is_binary(instance) do
+    if LinkedRows.chat?(instance, slug),
+      do: LinkedRows.run(instance, slug, "dismiss"),
+      else: operate_worker(:dismiss, slug, instance, session)
   end
+
+  def run(:retry, ref, instance, session) when is_binary(instance),
+    do: operate_worker(:retry, ref, instance, session)
 
   def run(action, slug, instance, _session)
       when is_binary(instance) and action in [:settle, :unsettle, :wake],
@@ -454,6 +453,17 @@ defmodule OnticWeb.RailTriage do
       {:unsettle, record} -> undone(unsettle(record))
       {:wake, record} -> undone(wake(record))
     end
+  end
+
+  defp operate_worker(action, ref, instance, session) do
+    {:remote, action, instance, ref}
+    |> WorkerCards.outcome(
+      {:ok,
+       Ontic.Fleet.Remote.operate_worker(instance, action, %{
+         "ticket_ref" => ref,
+         "session_id" => session
+       })}
+    )
   end
 
   @doc "The project or standalone thread, or the chat agent, a row's slug names; nil for a worker."
