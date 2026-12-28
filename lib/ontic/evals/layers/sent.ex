@@ -20,6 +20,7 @@ defmodule Ontic.Evals.Layers.Sent do
   alias Ontic.Evals.Layers.Text
   alias Ontic.Repo
   alias Ontic.Runtime.Launch
+  alias Ontic.Sessions.Session
 
   require Logger
 
@@ -114,6 +115,31 @@ defmodule Ontic.Evals.Layers.Sent do
         select_merge: %{text: t.text}
     )
     |> Enum.sort_by(&{&1.turn, rank(&1.name), &1.position})
+  end
+
+  @doc """
+  The newest `count` starts of an agent that carried instructions, each with
+  its `session` and the `layers` it began with. A conversation that Codex,
+  Antigravity or Grok resumed began earlier, so it is none.
+  """
+  @spec starts(String.t(), pos_integer()) :: [%{session: Session.t(), layers: [t()]}]
+  def starts(agent_id, count) do
+    instructed =
+      from l in __MODULE__,
+        where: l.session_id == parent_as(:session).id and l.name == :house_lines
+
+    sessions =
+      Repo.all(
+        from s in Session,
+          as: :session,
+          where: s.agent_id == ^agent_id and exists(instructed),
+          order_by: [desc: s.started_at],
+          limit: ^count
+      )
+
+    for session <- sessions do
+      %{session: session, layers: session.id |> list() |> Enum.uniq_by(&{&1.name, &1.position})}
+    end
   end
 
   defp rank(:context), do: 2

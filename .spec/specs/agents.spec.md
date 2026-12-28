@@ -23,6 +23,7 @@ surface:
   - lib/ontic/agents/blueprints.ex
   - lib/ontic_web/live/agent_live/grid.ex
   - lib/ontic_web/live/agent_live/diff.ex
+  - lib/ontic_web/live/agent_live/sent.ex
   - lib/ontic/agents.ex
   - lib/ontic/projects/lead.ex
   - lib/ontic/projects/lead_pin.ex
@@ -71,6 +72,9 @@ decisions:
 - id: ontic.agents.restore_copies_old_version
   priority: must
   statement: "Restore of vK on an agent at vN, with K below N, writes vN+1 whose instructions, tools, skills, mcpd mounts, harness, model, profile and permission equal vK's. Versions vK through vN stay unchanged and listed. A restore passes the same checks as an update: the stale refusal, the login check and the agent-actor hold. Restore on an agent's change puts back the agent's name and project from before it too."
+- id: ontic.agents.sent_layers
+  priority: must
+  statement: "/agents/:slug shows what Ontic sent the agent's last session at its start, one row for each part with its size as an estimate of tokens: the instructions, the writing rule, Ontic's own lines, Ontic's tools and the context. A row opens to its text, and a part that differs from the session before says so and opens with the removed and added lines. The context shows its size alone. The card says that the program adds a prompt, files and skills Ontic cannot see. With nothing saved yet there is no card."
 - id: ontic.agents.version_diffs
   priority: must
   statement: "Version history names the agent whether the change recorded a slug or a UUID in either letter case. /agents/:slug lists versions newest first in pages of 20, with each version's number, time and author from its change record. Show 20 more reveals older versions. Show changes computes and opens the diff against the version before it, with removed lines first and added lines after, and unchanged lines in neither; the first version is a plain Created entry with no diff, since a diff against nothing would repeat the whole definition. The instructions field reads in the page's sans, not monospace, because they are prose. Every version except the current one carries Restore."
@@ -214,6 +218,7 @@ decisions:
     - "v4 has model opus and permission ask and otherwise equals v1, v1 to v3 are unchanged and listed, and the second restore writes nothing and shows \"Your change did not save. This agent became v4 while the page was open.\""
 - id: ontic.agents.scenario.diff_removed_then_added
   covers:
+    - ontic.agents.sent_layers
     - ontic.agents.version_diffs
   given:
     - "an agent whose v1 instructions are the lines \"Cite facts.\" and \"Report after.\" and whose v2 instructions are \"Cite facts.\" and \"Ask before deleting.\", saved by the owner"
@@ -395,6 +400,7 @@ decisions:
     - ontic.agents.versions_append_only
     - ontic.agents.stale_save_refused
     - ontic.agents.restore_copies_old_version
+    - ontic.agents.sent_layers
     - ontic.agents.version_diffs
     - ontic.agents.list_groups
     - ontic.agents.new_agent_page
