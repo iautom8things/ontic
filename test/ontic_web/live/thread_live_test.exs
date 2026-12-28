@@ -1151,7 +1151,8 @@ defmodule OnticWeb.ThreadLiveTest do
     # While the turn runs its calls stay off the page; the work row says
     # what the agent does now.
     refute has_element?(view, "#call-call-1")
-    assert has_element?(view, "#work-row-text", "Waiting on you")
+    # The page hears of the ask, its call and the wait in separate messages.
+    wait_for(view, "#work-row-text", "Waiting on you")
 
     assert has_element?(
              view,
@@ -3017,7 +3018,8 @@ defmodule OnticWeb.ThreadLiveTest do
 
     wait_for(view, "#entry-ask-#{hold.ref} #ask-#{hold.ref}")
     refute has_element?(view, "#entries [id^=entry-run-]")
-    assert has_element?(view, "#work-row-text", "Waiting on you")
+    # The hold was stored before, so its ask can stand here before the page hears of the wait.
+    wait_for(view, "#work-row-text", "Waiting on you")
     assert has_element?(view, "#ask-#{hold.ref}-tray", "Allow git push")
 
     assert has_element?(
