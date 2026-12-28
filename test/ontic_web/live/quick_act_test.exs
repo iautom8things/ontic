@@ -662,6 +662,26 @@ defmodule OnticWeb.QuickActTest do
     refute has_element?(view, "#shell-quick-act-open")
   end
 
+  test "a card of Home offers Open Home on every page but Home", %{conn: conn} do
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "Propose a kind", fn _change ->
+        attrs = %{
+          kind: :proposal,
+          summary: "New kind: supplier",
+          refs: %{"kind_key" => "supplier"}
+        }
+
+        {:ok, Ontic.Pending.open!({:system, :test}, attrs)}
+      end)
+
+    for {page, offered?} <- [{"/settings", true}, {"/", false}] do
+      {:ok, view, _html} = live(conn, page)
+      view |> element("#act-nav-home") |> render_click()
+      assert has_element?(view, @dialog, "New kind: supplier")
+      assert has_element?(view, "#shell-quick-act-open", "Open Home") == offered?
+    end
+  end
+
   defp snooze!(view, pick) do
     view |> element("#shell-snooze-#{pick}") |> render_click()
     holds_changed(view)

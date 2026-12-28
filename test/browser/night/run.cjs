@@ -568,6 +568,33 @@ const checks = [
     await page.locator("#rail-filter").getByText("All", {exact: true}).click()
     await until(() => row.count(), "It is not under All", 4000)
   }},
+  {name: "a thread that works on stays out of Needs you until its reply is there", async run({page, ask, other, go, threads}) {
+    const title = "Count the parcels"
+    for (const machine of [ask, other]) {
+      await machine({start: title})
+      await wait(700)
+      await machine({say: title, text: "How many are left?"})
+      await wait(1500)
+    }
+    await go("/")
+    const rows = threads.filter({hasText: title})
+    const up = page.locator("#rail-needs-you").locator(rows)
+    await until(async () => await up.count() === 2, "A finished reply is not in Needs you", 20000)
+    for (const machine of [ask, other]) await machine({say: title, text: "Count them until I say stop."})
+    await until(async () => await rows.and(page.locator("[data-presence=working]")).count() === 2, "The two do not work", 20000)
+    must(await up.count() === 0, "A working thread is in Needs you")
+    must(await rows.filter({hasText: "New reply"}).count() === 2, "A working thread lost the dot of its unread reply")
+    await page.screenshot({path: path.join(proof, "needs-you.png")})
+  }},
+  {name: "Skip on Home clears a linked machine's card for good", async run({page, go}) {
+    await go("/")
+    const card = page.locator("section[id^='object-peer-buildbox--item']").filter({hasText: "Write your 10 questions"})
+    await card.getByRole("button", {name: "Skip"}).click()
+    await until(async () => await card.count() === 0, "The skipped card stays on Home", 15000)
+    await go("/")
+    await page.locator("#act-nav-home").waitFor()
+    must(await card.count() === 0, "The skipped card is back after a reload")
+  }},
   {name: "Mark replies read reads both machines' replies, and Undo brings them back", async run({page, go}) {
     await go("/projects")
     const replies = page.locator("#rail-needs-you a[data-thread-row]:not([data-presence=waiting]):not([data-presence=stuck])")
