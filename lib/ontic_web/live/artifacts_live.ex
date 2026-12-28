@@ -23,7 +23,15 @@ defmodule OnticWeb.ArtifactsLive do
   use OnticWeb, :live_view
 
   import OnticWeb.ArtifactComponents,
-    only: [drawn: 2, failure: 2, provider: 1, provider_harness: 1, row_menu: 1, turn_link: 1]
+    only: [
+      drawn: 2,
+      failure: 2,
+      made_at: 1,
+      provider: 1,
+      provider_harness: 1,
+      row_menu: 1,
+      turn_link: 1
+    ]
 
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
 
@@ -35,6 +43,7 @@ defmodule OnticWeb.ArtifactsLive do
 
   @page_rows 48
   @coalesce_ms 500
+  @minute_ms 60_000
   @filters ~w(q kind source project agent machine)
   @days [today: "Today", yesterday: "Yesterday", earlier: "Earlier"]
   @kinds Artifacts.kinds()
@@ -55,6 +64,7 @@ defmodule OnticWeb.ArtifactsLive do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, "nodes:global")
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thumbs.topic())
+      :timer.send_interval(@minute_ms, :minute)
     end
 
     {:ok,
@@ -71,6 +81,7 @@ defmodule OnticWeb.ArtifactsLive do
        row: nil,
        preview: nil,
        ctx: nil,
+       now: DateTime.utc_now(),
        theme: "light",
        thumbs: %{}
      )
@@ -390,6 +401,8 @@ defmodule OnticWeb.ArtifactsLive do
   def handle_info({:artifact_thumb, %{stamp: stamp, theme: theme, shown: shown}}, socket),
     do: {:noreply, pictured(socket, theme, %{stamp => shown})}
 
+  # "2 minutes ago" goes on while the page is open.
+  def handle_info(:minute, socket), do: {:noreply, assign(socket, now: DateTime.utc_now())}
   def handle_info(_message, socket), do: {:noreply, socket}
 
   # A picture counts only for a row as it stands now. One read or drawn before the row
@@ -580,7 +593,7 @@ defmodule OnticWeb.ArtifactsLive do
               class="grid gap-6"
             >
               <section
-                :for={{day, label, rows} <- by_day(page.rows)}
+                :for={{day, label, rows} <- by_day(page.rows, @now)}
                 id={"library-" <> day}
                 aria-labelledby={"library-heading-" <> day}
                 class="grid min-w-0 gap-2"
@@ -601,6 +614,7 @@ defmodule OnticWeb.ArtifactsLive do
                     open?={@item == row.key}
                     src={src(row, @thumbs[{Thumbs.stamp(row), @theme}], @theme)}
                     path={address(assigns, %{"item" => row.key})}
+                    now={@now}
                   />
                 </ol>
               </section>
@@ -872,6 +886,7 @@ defmodule OnticWeb.ArtifactsLive do
   attr :open?, :boolean, required: true
   attr :src, :string, required: true
   attr :path, :string, required: true
+  attr :now, :any, required: true
 
   # A tile on the desk's grid, and a row in its list and on the phone.
   defp row(assigns) do
@@ -907,13 +922,19 @@ defmodule OnticWeb.ArtifactsLive do
         <p class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-caption text-graphite">
           <.provider row={@row} />
           <span aria-hidden="true">·</span>
-          <span>{Stamp.stamp(@row.at)}</span>
+          <%!-- Over the tile's link, so hovering says the exact time, and a tap still opens it. --%>
+          <.made_at
+            at={@row.at}
+            now={@now}
+            class="relative cursor-pointer"
+            phx-click={JS.patch(@path)}
+          />
           <.instance_tag :if={@row[:instance]} name={@row.instance} variant={:pill} />
         </p>
         <.turn_link
           id={"library-turn-" <> @row.key}
           row={@row}
-          honest
+          updated
           class="relative mt-0.5 text-caption"
         />
       </div>
@@ -1023,8 +1044,7 @@ defmodule OnticWeb.ArtifactsLive do
   defp place(%{path: "" <> path}), do: Ontic.Paths.condense(path)
   defp place(_row), do: nil
 
-  defp by_day(rows) do
-    now = DateTime.utc_now()
+  defp by_day(rows, now) do
     days = Enum.group_by(rows, &Stamp.day(&1.at, now))
     for {day, label} <- @days, rows = days[day], do: {Atom.to_string(day), label, rows}
   end

@@ -51,6 +51,38 @@ defmodule Ontic.StampTest do
              "Thu 23:10 to Fri 01:05"
   end
 
+  @tag spec: "ontic.web.shell.req.stamps"
+  test "a time as people say it goes from minutes to the day's name to the date" do
+    ago = fn date, time -> date |> local(time) |> Stamp.ago(now()) end
+
+    for {clock, four, half, late, exact} <- [
+          {"12", "4 PM", "8:30 AM", "11:30 PM", "Mon, Dec 7 2026, 8:10 AM"},
+          {"24", "16:00", "08:30", "23:30", "Mon, Dec 7 2026, 08:10"}
+        ] do
+      Stamp.configure(%{"clock" => clock})
+      assert Stamp.ago(DateTime.add(now(), -20), now()) == "just now"
+      # Another machine's clock may run a little ahead.
+      assert Stamp.ago(DateTime.add(now(), 90), now()) == "just now"
+      assert ago.(~D[2026-12-07], ~T[11:59:00]) == "1 minute ago"
+      assert ago.(~D[2026-12-07], ~T[11:40:00]) == "20 minutes ago"
+      assert ago.(~D[2026-12-07], ~T[11:00:00]) == "1 hour ago"
+      assert ago.(~D[2026-12-07], ~T[07:10:00]) == "4 hours ago"
+      assert ago.(~D[2026-12-06], ~T[15:50:00]) == "Yesterday at " <> four
+      assert ago.(~D[2026-12-05], ~T[08:20:00]) == "Saturday at " <> half
+      # Rounding never moves it to another day.
+      assert ago.(~D[2026-12-01], ~T[23:55:00]) == "Tuesday at " <> late
+      assert ago.(~D[2026-11-30], ~T[16:00:00]) == "Nov 30"
+      assert ago.(~D[2025-12-09], ~T[16:00:00]) == "Dec 9 2025"
+      assert Stamp.exact(local(~D[2026-12-07], ~T[08:10:00])) == exact
+    end
+
+    # Late in the evening is minutes ago just after midnight.
+    night = local(~D[2026-12-07], ~T[00:10:00])
+    assert Stamp.ago(local(~D[2026-12-06], ~T[23:50:00]), night) == "20 minutes ago"
+    assert Stamp.ago(nil) == ""
+    assert Stamp.exact(nil) == ""
+  end
+
   @tag spec: "ontic.attention.bw_local_dates"
   test "a calendar date keeps the printed day and bw history parses as UTC" do
     assert Stamp.date("2026-12-15", now()) == "Dec 15"

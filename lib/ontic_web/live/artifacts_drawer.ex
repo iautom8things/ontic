@@ -30,9 +30,9 @@ defmodule OnticWeb.ArtifactsDrawer do
   use OnticWeb, :live_component
 
   import OnticWeb.ArtifactComponents,
-    only: [copied: 1, drawn: 2, place: 1, provider: 1, row_menu: 1, turn_link: 1]
+    only: [copied: 1, drawn: 2, made_at: 1, place: 1, provider: 1, row_menu: 1, turn_link: 1]
 
-  alias Ontic.{Artifacts, Stamp}
+  alias Ontic.Artifacts
   alias Ontic.Projects.Project
   alias OnticWeb.{ArtifactComponents, DrawerToggle}
   alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
@@ -681,7 +681,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           <span class="flex min-w-0 flex-wrap items-center gap-x-1.5 text-caption text-graphite">
             <.provider row={@row} />
             <span aria-hidden="true">·</span>
-            <span>{Stamp.stamp(@row.at)}</span>
+            <.made_at at={@row.at} now={DateTime.utc_now()} />
           </span>
         </button>
         <.turn_link

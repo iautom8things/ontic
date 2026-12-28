@@ -13,6 +13,7 @@ defmodule OnticWeb.LinkedArtifacts do
   alias Ontic.{Artifacts, Instances}
   alias Ontic.Artifacts.Thumbs
   alias Ontic.Fleet.{Remote, Store}
+  alias OnticWeb.Components.Marks
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.Remote, as: Page
   alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
@@ -145,8 +146,17 @@ defmodule OnticWeb.LinkedArtifacts do
 
     row
     |> RemoteArtifacts.row_json(thread && thread.slug, thread && thread.project_id)
-    |> Map.put(:thread, thread && Map.take(thread, [:path, :name]))
+    |> Map.put(:thread, thread && thread_json(thread))
     |> Map.put(:pictured, Thumbs.stamp(row) != nil)
+  end
+
+  # The mark of its agent, so the tile there looks as the thread does in the sidebar.
+  defp thread_json(thread) do
+    pick = with %{shape: shape, hue: hue} <- thread.mark, do: %{shape: shape, hue: hue}
+
+    thread
+    |> Map.take([:path, :name, :harness])
+    |> Map.put(:mark, if(is_map(pick), do: pick))
   end
 
   ## The machine the owner looks from
@@ -266,10 +276,14 @@ defmodule OnticWeb.LinkedArtifacts do
   end
 
   # A linked thread opens at its end, so the row names no turn of it.
-  defp thread(%{"path" => "/" <> path, "name" => "" <> _ = title}, name) do
+  defp thread(%{"path" => "/" <> path, "name" => "" <> _ = title} = json, name) do
+    harness = Enum.find(Marks.harness_keys(), &(Atom.to_string(&1) == json["harness"]))
+    mark = Remote.mark_of(json["mark"]) || (harness && :harness)
+    thread = %{name: title, mark: mark, harness: harness}
+
     case String.split(path, "/") do
-      ["chat", slug] -> %{path: Remote.thread_path(name, slug), name: title}
-      ["sessions", id] -> %{path: Remote.session_path(name, id), name: title}
+      ["chat", slug] -> Map.put(thread, :path, Remote.thread_path(name, slug))
+      ["sessions", id] -> Map.put(thread, :path, Remote.session_path(name, id))
       _unknown -> nil
     end
   end
