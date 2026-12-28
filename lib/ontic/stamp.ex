@@ -153,6 +153,52 @@ defmodule Ontic.Stamp do
   def clock(at), do: at |> local() |> Calendar.strftime(format("%H:%M"))
 
   @doc ~S"""
+  A time as people say it, for things that were made: "just now", "20 minutes ago",
+  "4 hours ago" today, "Yesterday at 4 PM", "Sunday at 4 PM" within six days, to the half
+  hour, then "Dec 9", with its year when that is another one. The page keeps `exact/1`
+  within reach. Nil reads "".
+  """
+  @spec ago(time(), DateTime.t()) :: String.t()
+  def ago(at, now \\ DateTime.utc_now())
+  def ago(nil, _now), do: ""
+
+  def ago(at, now) do
+    local = local(at)
+    minutes = now |> DateTime.diff(utc(at)) |> div(60)
+
+    case days(local, now) do
+      _any when minutes in 0..59 -> minutes_ago(minutes)
+      0 when minutes > 0 -> count_ago(div(minutes, 60), "hour")
+      -1 -> "Yesterday at " <> half_hour(local)
+      d when d in -6..-2//1 -> Calendar.strftime(local, "%A at ") <> half_hour(local)
+      d when d < 0 -> local |> DateTime.to_date() |> date(now)
+      # A clock that runs ahead, or a time still to come.
+      _ahead -> if minutes > -5, do: "just now", else: stamp(at, now)
+    end
+  end
+
+  defp minutes_ago(0), do: "just now"
+  defp minutes_ago(n), do: count_ago(n, "minute")
+
+  defp count_ago(1, unit), do: "1 #{unit} ago"
+  defp count_ago(n, unit), do: "#{n} #{unit}s ago"
+
+  # Rounded within its day, so a late evening never reads as the next morning.
+  defp half_hour(local) do
+    half = min(round((local.hour * 60 + local.minute) / 30), 47)
+    time = Time.new!(div(half, 2), rem(half, 2) * 30, 0)
+    pattern = if preferences().twelve? and time.minute == 0, do: "%-I %p", else: format("%H:%M")
+    Calendar.strftime(time, pattern)
+  end
+
+  @doc ~S"""
+  A time in full, "Sun, Dec 28 2026, 16:12", beside one that `ago/2` rounds. Nil reads "".
+  """
+  @spec exact(time()) :: String.t()
+  def exact(nil), do: ""
+  def exact(at), do: at |> local() |> Calendar.strftime(format("%a, %b %-d %Y, %H:%M"))
+
+  @doc ~S"""
   A calendar date on its own: "Dec 15", or "Dec 15 2025" outside the
   reference year. A date-only field keeps the day it names in every zone.
   """

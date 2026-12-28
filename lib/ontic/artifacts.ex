@@ -26,7 +26,7 @@ defmodule Ontic.Artifacts do
 
   alias Ontic.{Activity, Attachments, Harness, Repo, Spaces}
   alias Ontic.Agents
-  alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Agents.{Agent, Icon, Version}
   alias Ontic.Artifacts.{Cache, Capture, Exoterm}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Ontology.Node
@@ -35,6 +35,7 @@ defmodule Ontic.Artifacts do
   alias Ontic.Projects.Project
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
+  alias Ontic.Workers.Worker
 
   @limit 2_000
   @library_page 48
@@ -663,6 +664,8 @@ defmodule Ontic.Artifacts do
           on: a.id == s.agent_id,
           left_join: t in Thread,
           on: t.id == s.thread_id,
+          left_join: w in Worker,
+          on: s.kind == :worker and w.ticket_ref == s.ticket_ref,
           where: s.id in ^ids and s.id in subquery(sessions_in(focus)),
           select:
             {s.id,
@@ -673,7 +676,10 @@ defmodule Ontic.Artifacts do
                slug: a.slug,
                project_id: s.project_id,
                agent: a.name,
-               title: t.title
+               title: t.title,
+               harness: s.harness,
+               icon: map(a, [:kind, :slug, :icon_shape, :icon_hue]),
+               worker: map(w, [:icon_shape, :icon_hue])
              }}
       )
       |> Map.new(fn {id, session} ->
@@ -682,7 +688,9 @@ defmodule Ontic.Artifacts do
            path: thread_path(id, session),
            name: thread_name(session),
            slug: session.slug,
-           project_id: session.project_id
+           project_id: session.project_id,
+           mark: thread_mark(session),
+           harness: session.harness
          }}
       end)
 
@@ -708,6 +716,10 @@ defmodule Ontic.Artifacts do
   defp thread_name(%{kind: :worker, ref: "" <> ref}), do: ref
   defp thread_name(%{title: "" <> title}), do: title
   defp thread_name(%{agent: agent}), do: agent
+
+  # The mark the sidebar draws for it.
+  defp thread_mark(%{kind: :worker, worker: worker}), do: Icon.stored(worker || %{}) || :template
+  defp thread_mark(%{icon: agent}), do: Icon.mark_for(agent)
 
   @doc "Where a row's turn opens in its thread, or nil when no thread made it."
   @spec turn_path(row() | map()) :: String.t() | nil

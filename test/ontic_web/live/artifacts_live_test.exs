@@ -86,7 +86,7 @@ defmodule OnticWeb.ArtifactsLiveTest do
 
   describe "the gallery" do
     @tag spec: "ontic.artifacts.library_page"
-    test "the first paint reads nothing, then rows come by day with their turn", ctx do
+    test "the first paint reads nothing, then rows come by day with their agent", ctx do
       now = published!(session!(ctx.pm, ctx.thread), 3, "ex-1", "Retry report")
       old = node!("Old page", %{"last_published_at" => "2026-01-02T10:00:00.000000Z"})
 
@@ -104,21 +104,30 @@ defmodule OnticWeb.ArtifactsLiveTest do
       assert has_element?(
                view,
                "#library-turn-#{now}[href^='/chat/#{ctx.thread.id}?turn=3']",
-               "Turn 3 in Poller retries"
+               "Poller retries"
              )
+
+      # The agent, with its mark, and no number of a turn.
+      assert has_element?(view, "#library-turn-#{now} [data-mark=pick]")
+      refute has_element?(view, "#library-turn-#{now}", "Turn")
+
+      # The time as people say it, with the exact one on hover and for a screen reader.
+      assert has_element?(view, "#library-row-#{now} time[title] [aria-hidden]", "just now")
+      send(view.pid, :minute)
+      assert has_element?(view, "#library-row-#{now} time[title]", "just now")
 
       refute has_element?(view, "#library-turn-#{old}")
     end
 
     @tag spec: "ontic.artifacts.library_page"
-    test "one made again says Updated in, and its preview leads back to its first turn", ctx do
+    test "one made again says updated, and its preview leads back to its first turn", ctx do
       {first, later} = {session!(ctx.pm, ctx.thread), session!(ctx.pm, ctx.thread)}
       key = published!(first, 1, "ex-1", "Retry report")
       published!(later, 6, "ex-1", "Retry report")
 
       view = open!(ctx.conn, "/artifacts?item=#{key}")
       render_async(view)
-      assert has_element?(view, "#library-turn-#{key}", "Updated in Turn 6, Poller retries")
+      assert has_element?(view, "#library-turn-#{key}", ~r/Poller retries\s*, updated/)
       assert has_element?(view, "#artifact-origin[href*='turn=1&session=#{first.id}']")
     end
 

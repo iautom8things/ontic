@@ -124,11 +124,13 @@ defmodule OnticWeb.ArtifactComponents do
       <dl id="artifact-facts" class="flex min-w-0 flex-wrap gap-x-5 gap-y-1.5 text-meta">
         <.fact label="Kind"><.provider row={@row} /></.fact>
         <.fact label={if(Artifacts.updated?(@row), do: "Updated", else: "Made")}>
-          <span id="artifact-at">{Stamp.stamp(@row.at)}</span>
+          <span id="artifact-at">{Stamp.exact(@row.at)}</span>
         </.fact>
         <.fact :if={@row.thread} label="From">
           <%!-- Go to turn opens it already. --%>
-          <span :if={@go_to_turn} id="artifact-turn">{turn_words(@row, "all")}</span>
+          <span :if={@go_to_turn} id="artifact-turn" class="inline-flex min-w-0 items-center gap-1.5">
+            <.maker thread={@row.thread} />
+          </span>
           <.turn_link
             :if={!@go_to_turn}
             id="artifact-turn"
@@ -279,9 +281,12 @@ defmodule OnticWeb.ArtifactComponents do
   attr :close, JS, default: nil, doc: "what a click on it closes first"
   attr :class, :any, default: nil
 
-  attr :honest, :boolean, default: false, doc: "says Updated in when a later turn made it again"
+  attr :updated, :boolean, default: false, doc: "says when a later turn made it again"
 
-  @doc "The turn that made a row, in its thread: in place from a thread's page."
+  @doc """
+  The agent that made a row, with its mark: a link to the turn, in place from a thread's page.
+  In its own thread (`scope`) it names the turn, since every row there is that agent's.
+  """
   def turn_link(assigns) do
     path = Artifacts.turn_path(assigns.row)
     patch? = assigns.here and path != nil and not String.starts_with?(path, "/sessions/")
@@ -299,27 +304,48 @@ defmodule OnticWeb.ArtifactComponents do
         @class
       ]}
     >
-      <span class="truncate">{if @honest, do: made_words(@row), else: turn_words(@row, @scope)}</span>
+      <%= if @scope == "thread" && @row[:turn_seq] do %>
+        <span class="truncate">Turn {@row.turn_seq}</span>
+      <% else %>
+        <.maker thread={@row.thread} updated={@updated && Artifacts.updated?(@row)} />
+      <% end %>
     </.link>
     """
   end
 
-  # In its own thread the turn says enough.
-  defp turn_words(%{turn_seq: seq}, "thread") when is_integer(seq), do: "Turn #{seq}"
+  attr :thread, :map, required: true
+  attr :updated, :boolean, default: false
 
-  defp turn_words(%{turn_seq: seq, thread: %{name: name}}, _scope) when is_integer(seq),
-    do: "Turn #{seq} in #{name}"
-
-  defp turn_words(%{thread: %{name: name}}, _scope), do: name
-
-  # A row names the turn that last made it, which is no origin once it was updated.
-  defp made_words(%{turn_seq: seq, thread: %{name: name}} = row) when is_integer(seq) do
-    if Artifacts.updated?(row),
-      do: "Updated in Turn #{seq}, #{name}",
-      else: "Turn #{seq} in #{name}"
+  # A thread goes by the name it has in the sidebar. An older Ontic sends no mark.
+  defp maker(assigns) do
+    ~H"""
+    <.agent_mark
+      :if={@thread[:mark]}
+      mark={@thread.mark}
+      harness={@thread[:harness]}
+      size={14}
+      badge={false}
+      class="mr-1.5"
+    />
+    <span class="truncate">{@thread.name}</span>
+    <span :if={@updated} class="shrink-0 whitespace-pre font-regular text-graphite">, updated</span>
+    """
   end
 
-  defp made_words(row), do: turn_words(row, "all")
+  attr :at, :any, required: true
+  attr :now, :any, required: true
+  attr :id, :string, default: nil
+  attr :rest, :global
+
+  @doc "When a row was made, as people say it, and the exact time on hover and for screen readers."
+  def made_at(assigns) do
+    ~H"""
+    <time id={@id} datetime={DateTime.to_iso8601(@at)} title={Stamp.exact(@at)} {@rest}>
+      <span aria-hidden="true">{Stamp.ago(@at, @now)}</span>
+      <span class="sr-only">{Stamp.exact(@at)}</span>
+    </time>
+    """
+  end
 
   attr :row, :map, required: true
 
@@ -404,6 +430,12 @@ defmodule OnticWeb.ArtifactComponents do
       >
         Copy {elem(@place, 0)}
       </:item>
+      <%!-- What hovering says on the desk, for a long press on the phone. --%>
+      <:note>
+        <p id="artifacts-ctx-at" class="px-1.5 text-meta text-graphite tabular-nums">
+          {if Artifacts.updated?(@row), do: "Updated", else: "Made"} {Stamp.exact(@row.at)}
+        </p>
+      </:note>
     </.context_menu>
     """
   end

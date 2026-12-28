@@ -201,7 +201,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       assert has_row?(view, mine)
       assert has_row?(view, theirs)
       refute has_row?(view, brief)
-      assert has_element?(view, "#artifact-turn-#{theirs}", "Turn 4 in Week two")
+      assert has_element?(view, "#artifact-turn-#{theirs}", "Week two")
 
       view |> element("#artifacts-scope-project") |> render_click()
       render_async(view)
