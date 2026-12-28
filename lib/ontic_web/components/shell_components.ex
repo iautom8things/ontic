@@ -540,7 +540,7 @@ defmodule OnticWeb.ShellComponents do
   one ended after its word, the kind of thing a waiting one asks (`[data-ask]`,
   what it asks on hover and for screen readers) in place of the word and the
   time, and a worker's PR (`[data-pr]`) and checks. A thread at rest with an unread reply reads
-  Replied and the time its last turn ended.
+  Replied and the time its last turn ended, or No answer when that turn gave none.
   """
   def row_meta(assigns) do
     row = assigns.row
@@ -553,6 +553,7 @@ defmodule OnticWeb.ShellComponents do
       assign(assigns,
         word:
           cond do
+            replied? and row[:no_answer?] == true -> "No answer"
             replied? -> "Replied"
             true -> row.sub
           end,

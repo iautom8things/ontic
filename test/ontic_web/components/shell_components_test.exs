@@ -245,6 +245,8 @@ defmodule OnticWeb.ShellComponentsTest do
     assigns = %{
       quiet: live_row(:idle, project: "Garden"),
       replied: live_row(:idle, unread?: true, finished_at: ended, project: "Garden"),
+      silent: live_row(:idle, unread?: true, finished_at: ended, no_answer?: true),
+      read: live_row(:idle, unread?: false, finished_at: ended, no_answer?: true),
       marked: live_row(:idle, unread?: true, finished_at: nil)
     }
 
@@ -252,6 +254,8 @@ defmodule OnticWeb.ShellComponentsTest do
       doc(~H"""
       <ShellComponents.thread_row id="quiet" row={@quiet} link={[navigate: "/chat/a"]} size={32} />
       <ShellComponents.thread_row id="replied" row={@replied} link={[navigate: "/chat/b"]} size={32} />
+      <ShellComponents.thread_row id="silent" row={@silent} link={[navigate: "/chat/d"]} size={32} />
+      <ShellComponents.thread_row id="read" row={@read} link={[navigate: "/chat/e"]} size={32} />
       <ShellComponents.thread_row id="marked" row={@marked} link={[navigate: "/chat/c"]} size={32} />
       """)
 
@@ -266,6 +270,11 @@ defmodule OnticWeb.ShellComponentsTest do
     refute "sr-only" in classes(html, "#replied [data-word]")
     assert text.("#replied [data-stamp]") == Ontic.Stamp.stamp(ended)
     assert has?(html, "#replied-unread")
+
+    # Its last turn gave no answer.
+    assert text.("#silent [data-word]") == "No answer"
+    assert text.("#silent [data-stamp]") == Ontic.Stamp.stamp(ended)
+    assert text.("#read [data-word]") == "Idle"
 
     # Marked unread with no turn ended: tall, and it keeps its own word.
     refute has?(html, "#marked[data-compact]")

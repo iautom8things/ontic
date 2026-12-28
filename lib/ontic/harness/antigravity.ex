@@ -533,7 +533,7 @@ defmodule Ontic.Harness.Antigravity do
 
   @doc """
   The error `agy acp` wrote to its own log in the turn that just ended, when
-  it answered `end_turn` with nothing. Only the log of the process that took
+  it answered `end_turn` with nothing said since its last call. Only the log of the process that took
   this prompt counts, and in it only the lines after the prompt. An error that
   names a usage limit or a quota is one, and any other is told as it is.
   """
