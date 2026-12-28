@@ -491,17 +491,21 @@ defmodule Ontic.Tools.Status do
   personal one, sees at `now`, filtered by `args` (string keys `q`,
   `status`, `project`, `agent`, `limit`) as the tool filters them. `link` is the one domain
   that the link to that machine serves, if it serves one. Then the threads and workers of the
-  projects that the owner opened to it are there too (`Ontic.Projects.Shared`).
+  projects that the owner opened to it are there too (`Ontic.Projects.Shared`), and a thread
+  that waits only for what the link may not see does not read as waiting
+  (`OnticWeb.Peer.Scope.unseen/1`).
   """
   @spec list_threads(map(), DateTime.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def list_threads(args, %DateTime{} = now, opts) do
     scope = if opts[:work_only], do: {:agent, :work}, else: {:agent, :personal}
-    threads(args, %{owner(now) | scope: scope}, Shared.with_link(opts[:link]))
+    link = opts[:link]
+    unseen = if link, do: OnticWeb.Peer.Scope.unseen(link), else: MapSet.new()
+    threads(args, %{owner(now) | scope: scope}, Shared.with_link(link), unseen)
   end
 
-  defp threads(args, ctx, shared \\ Shared.with_link(nil)) do
+  defp threads(args, ctx, shared \\ Shared.with_link(nil), unseen \\ MapSet.new()) do
     with {:ok, filter} <- filter(args, ctx, @thread_statuses, @threads_default, shared) do
-      {hidden, seen} = ctx |> thread_rows() |> Enum.split_with(&hidden?(&1, ctx))
+      {hidden, seen} = ctx |> thread_rows(unseen) |> Enum.split_with(&hidden?(&1, ctx))
 
       rows =
         (seen ++ opened(hidden, shared))
@@ -566,12 +570,13 @@ defmodule Ontic.Tools.Status do
   # Every thread the sidebar would hold at `ctx.now`, before the domain
   # rule: each chat agent's canonical chat, each open project or standalone
   # thread, and each worker whose newest session runs, is stuck or has a
-  # pending hold. Each row carries its domain for the rule.
-  defp thread_rows(ctx) do
+  # pending hold. Each row carries its domain for the rule. What waits in a thread of `unseen`
+  # stays untold, so such a thread reads as its turn alone does.
+  defp thread_rows(ctx, unseen) do
     now = ctx.now
-    held = held(now)
-    newest = newest_chats(now)
-    workers = workers(now, held)
+    held = now |> held() |> Map.drop(MapSet.to_list(unseen))
+    newest = now |> newest_chats() |> Map.new(fn {key, s} -> {key, unasked(s, unseen)} end)
+    workers = for {s, w, p, a} <- workers(now, held), do: {unasked(s, unseen), w, p, a}
 
     activity =
       activity(Enum.map(Map.values(newest) ++ Enum.map(workers, &elem(&1, 0)), & &1.id), now)
@@ -594,6 +599,11 @@ defmodule Ontic.Tools.Status do
       Enum.map(open_threads(now), &thread_row(&1, newest, base)) ++
       Enum.map(workers, &worker_row(&1, base))
   end
+
+  defp unasked(%{status: :waiting} = session, unseen),
+    do: if(Presence.key(session) in unseen, do: %{session | status: :running}, else: session)
+
+  defp unasked(session, _unseen), do: session
 
   defp chat_row({agent, project, domain}, newest, base) do
     session = newest[{agent.id, nil}]

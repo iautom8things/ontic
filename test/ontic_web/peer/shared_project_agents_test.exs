@@ -88,6 +88,27 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     })
   end
 
+  defp ask!(agent_id, session_id, project) do
+    {:ok, {_change, hold}} =
+      Ontic.Ledger.transact({:system, :test}, "A fixture", fn _change ->
+        n = System.unique_integer([:positive])
+
+        {:ok,
+         Repo.insert!(%Ontic.Holds.Hold{
+           n: n,
+           ref: "h-#{n}",
+           kind: :decision_ask,
+           agent_id: agent_id,
+           session_id: session_id,
+           project_id: project.id,
+           target: "The hedge",
+           payload: %{"question" => "Trim it?", "options" => [%{"label" => "Yes"}]}
+         })}
+      end)
+
+    hold
+  end
+
   defp call(method, path, params) do
     build_conn()
     |> put_req_header("x-ontic-peer", "annex")
@@ -149,6 +170,24 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
 
     {:ok, _} = Projects.update_autonomy(:owner, c.opened, %{"linked_messages" => false})
     refute Enum.any?(threads(), &(&1["project"] == "larkspur"))
+  end
+
+  test "a thread waits in status.threads only for a question that this link may see", c do
+    plan = thread!(c.opened, c.pm, "A plan")
+    asks = %{thread_id: plan.id, project_id: c.opened.id, status: :waiting}
+    session = session!(c.pm, asks)
+    worker = worker!(c.opened, "Trim the hedge", :waiting)
+    status = fn -> Map.new(threads(), &{&1["to"], &1["status"]}) end
+
+    ask!(c.pm.id, session.id, c.closed)
+    ask!(c.pm.id, worker.session_id, c.closed)
+    assert %{"larkspur-pm" => "off"} = rows = status.()
+    assert {rows[plan.id], rows[worker.ticket_ref]} == {"working", "working"}
+
+    ask!(c.pm.id, session.id, c.opened)
+    ask!(c.pm.id, worker.session_id, c.opened)
+    rows = status.()
+    assert {rows[plan.id], rows[worker.ticket_ref]} == {"waiting", "waiting"}
   end
 
   @tag leak: 17
