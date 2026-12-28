@@ -32,7 +32,9 @@ defmodule Ontic.Fleet.Outbox do
   alias Ontic.Fleet.AgentRpc
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.PeerOutboxDrain
+  alias Ontic.Messages.Relay
   alias Ontic.Runtime.Inbox
+  alias Ontic.Sessions.Session
 
   @type t :: %__MODULE__{}
 
@@ -64,6 +66,9 @@ defmodule Ontic.Fleet.Outbox do
     field :expires_at, :utc_datetime_usec
     field :delivered_at, :utc_datetime_usec
     field :last_error, :string
+    # Set on a message this machine passes on between two others (Ontic.Messages.Relay).
+    field :origin_instance, :string
+    field :origin_ref, :string
     timestamps()
   end
 
@@ -94,7 +99,7 @@ defmodule Ontic.Fleet.Outbox do
   @spec enqueue(map(), DateTime.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def enqueue(attrs, now \\ DateTime.utc_now(), opts \\ []) do
     instance = attrs.target_instance
-    expire!(now)
+    expire_and_notify!(now)
     parked? = Keyword.get(opts, :parked, false)
 
     if byte_size(attrs.body) > @max_body do
@@ -323,6 +328,10 @@ defmodule Ontic.Fleet.Outbox do
     end
   end
 
+  defp notify_sender_failure(%__MODULE__{origin_instance: "" <> _, via: via} = row, kind, why)
+       when via in @agent_vias,
+       do: Relay.refused(row, if(kind == :expired, do: "nobody took it within a day.", else: why))
+
   # Nobody asked for it, and the notice would follow the thread to the same machine.
   defp notify_sender_failure(%__MODULE__{via: via} = row, kind, why)
        when via not in @agent_vias do
@@ -527,7 +536,20 @@ defmodule Ontic.Fleet.Outbox do
       "sender_domain" => to_string(row.sender_domain)
     }
 
+    message = if ref = sender_ref(row), do: Map.put(message, "sender_ref", ref), else: message
+
     case row.sender_domain do
+      # Its sender has no session here, only the name the row holds.
+      domain when row.origin_instance != nil ->
+        message
+        |> Map.put("sender_name", row.sender_name)
+        |> then(
+          &if(domain == :personal,
+            do: Map.put(&1, "personal_sender_name", row.sender_name),
+            else: &1
+          )
+        )
+
       :personal ->
         # Older peers dispatch sender_name unchanged after a profile change.
         message
@@ -539,6 +561,25 @@ defmodule Ontic.Fleet.Outbox do
         Map.put(message, "sender_name", Inbox.name_of(row.sender_session_id, :work))
     end
   end
+
+  # The worker's name, by which a machine in the middle knows who started it. A personal
+  # worker's stays out of what goes under a work key.
+  defp sender_ref(%__MODULE__{origin_instance: nil} = row) do
+    with %Session{kind: :worker, ticket_ref: "" <> ref} = session <-
+           Repo.get(Session, row.sender_session_id),
+         true <- row.sender_domain == :personal or work?(session) do
+      ref
+    else
+      _none -> nil
+    end
+  end
+
+  defp sender_ref(_passed_on), do: nil
+
+  defp work?(session),
+    do:
+      Messages.session_domain(session) == :work and Messages.personal_project(session) == nil and
+        not Messages.personal_worker?(session)
 
   @doc """
   Pushes the rows due for the peer `name` with the agent key of each
@@ -756,7 +797,8 @@ defmodule Ontic.Fleet.Outbox do
           via: message["via"],
           sender_session_id: message["sender_session_id"],
           sender_name: message["sender_name"],
-          personal_sender_name: message["personal_sender_name"]
+          personal_sender_name: message["personal_sender_name"],
+          sender_ref: message["sender_ref"]
         })
       else
         {:error, takes_none(name, domain)}
@@ -805,7 +847,7 @@ defmodule Ontic.Fleet.Outbox do
   """
   @spec pending_for(String.t()) :: [map()]
   def pending_for(instance) do
-    expire!()
+    expire_and_notify!()
     {mode, allowed} = pull_policy(instance)
     if mode == :operator_only, do: hold_excluded(instance, allowed)
 

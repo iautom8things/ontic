@@ -206,7 +206,8 @@ defmodule OnticWeb.Peer.AgentController do
       via: params["via"],
       sender_session_id: params["sender_session_id"],
       sender_name: params["sender_name"],
-      personal_sender_name: params["personal_sender_name"]
+      personal_sender_name: params["personal_sender_name"],
+      sender_ref: params["sender_ref"]
     }
 
     refusal = if message.domain == :personal, do: Outbox.refuses_personal(message.instance)

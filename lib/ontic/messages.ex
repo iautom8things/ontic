@@ -49,6 +49,7 @@ defmodule Ontic.Messages do
   alias Ontic.Domains.{Crossing, ProfileDomain}
   alias Ontic.Fleet.Outbox
   alias Ontic.Holds.Hold
+  alias Ontic.Messages.Relay
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
@@ -598,12 +599,20 @@ defmodule Ontic.Messages do
         work_sender_name: if(domain == :work or is_binary(personal), do: message[:sender_name])
       }
 
+      sender = %{
+        instance: instance,
+        session_id: sid,
+        ref: text_or_nil(message[:sender_ref]),
+        via: from.via
+      }
+
       :global.trans(
         {{__MODULE__, :remote, instance, sid}, self()},
         fn ->
           case received(instance, sid, message_id, domain) do
             nil ->
-              receive_new(from, domain, to, text, message_id)
+              Relay.pass_on(sender, domain, to, text, message_id) ||
+                receive_new(from, domain, to, text, message_id)
 
             answer ->
               {:ok, answer}
@@ -614,6 +623,8 @@ defmodule Ontic.Messages do
       )
     end
   end
+
+  defp text_or_nil(text), do: if(is_binary(text) and text != "", do: text)
 
   defp receive_new(from, domain, to, text, message_id) do
     actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
@@ -773,16 +784,16 @@ defmodule Ontic.Messages do
     end
   end
 
-  # Its repo or project is personal, whatever login it ran on.
-  defp personal_worker?({at, worker}) when at in [:waits, :stopped],
+  @doc "Whether a message's target is a worker on a personal repo or project, whatever login it ran on."
+  def personal_worker?({at, worker}) when at in [:waits, :stopped],
     do: worker_domain(worker) == :personal
 
-  defp personal_worker?(%Session{kind: :worker, ticket_ref: ref}) when is_binary(ref) do
+  def personal_worker?(%Session{kind: :worker, ticket_ref: ref}) when is_binary(ref) do
     worker = Workers.get(ref)
     worker != nil and worker_domain(worker) == :personal
   end
 
-  defp personal_worker?(_target), do: false
+  def personal_worker?(_target), do: false
 
   # The row an earlier delivery of this message id wrote, a command's
   # included.
@@ -878,6 +889,11 @@ defmodule Ontic.Messages do
           :again | :failed
   def remote_cross_domain(row, domain, _target_name, allowed) do
     cond do
+      # It stays in the domain it came with (ontic.tools.passed_on).
+      row.origin_instance != nil ->
+        Outbox.failed!(row, "It is in the #{domain} domain there.", notify: true)
+        :failed
+
       domain not in allowed ->
         Outbox.failed!(
           row,

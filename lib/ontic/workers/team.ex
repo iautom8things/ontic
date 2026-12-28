@@ -23,6 +23,7 @@ defmodule Ontic.Workers.Team do
 
   @most 20
   @ref ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/
+  @machine ~r/\A[a-z0-9][a-z0-9-]*\z/
   @waiting [:queued, :starting]
 
   @doc """
@@ -55,17 +56,24 @@ defmodule Ontic.Workers.Team do
   end
 
   # What a worker on a linked machine is about is known from that machine's list.
-  defp linked(ids) do
+  # The key of a work start reaches only work. `states` are those of a round that is over
+  # in which one still counts. A start with no answer yet has no sure name, and it can be the
+  # one that asks.
+  defp linked(ids, states \\ []) do
     rows =
       Repo.all(
         from w in RemoteNotify,
-          where: w.starter_session_id in ^ids and w.status == :active,
+          where: w.starter_session_id in ^ids,
+          where: is_nil(w.start_id) or not is_nil(w.answered_at),
+          where: w.status == :active or (w.status == :notified and w.last_state in ^states),
           order_by: [asc: w.inserted_at],
-          select: {w.peer, w.ticket_ref}
+          select: {w.peer, w.ticket_ref, w.domain}
       )
 
-    for {peer, ref} <- Enum.uniq(rows),
-        do: %{name: "#{peer}/#{ref}", queued?: false, domain: there(peer, ref)}
+    for {peer, ref, key} <- Enum.uniq(rows) do
+      domain = there(peer, ref) || if(key == :work, do: :work)
+      %{name: "#{peer}/#{ref}", queued?: false, domain: domain}
+    end
   end
 
   defp there(peer, ref) do
@@ -82,7 +90,8 @@ defmodule Ontic.Workers.Team do
 
   @doc """
   The names that go with a start by `session` on a linked machine in `domain`: its
-  workers on this machine, as that one calls them.
+  workers on this machine and on other linked ones, as that one calls them. A name on a
+  third machine has this one in front, which passes a message on (ontic.tools.passed_on).
   """
   @spec names_for(Session.t(), :work | :personal) :: [String.t()]
   def names_for(%Session{id: id}, domain) do
@@ -93,6 +102,7 @@ defmodule Ontic.Workers.Team do
         where: w.started_by_session_id == ^id and w.status in [:queued, :starting, :started]
       )
       |> going(nil)
+      |> Kernel.++(linked([id], ["idle"]))
       |> Enum.filter(&(&1.domain == domain))
       |> Enum.map(&"#{here}/#{&1.name}")
 
@@ -109,14 +119,27 @@ defmodule Ontic.Workers.Team do
     kept =
       for name <- Enum.take(names, @most),
           is_binary(name),
-          [^peer, ref] <- [String.split(name, "/", parts: 2)],
-          Regex.match?(@ref, ref),
+          name = near(String.split(name, "/"), peer),
           do: name
 
     if kept == [], do: starter, else: Map.put(starter, "team", kept)
   end
 
   def with_names(starter, _names), do: starter
+
+  # The name of a worker as this machine reaches it, or nil for one that it lists itself.
+  defp near([peer, ref], peer), do: if(Regex.match?(@ref, ref), do: "#{peer}/#{ref}")
+
+  defp near([peer, machine, ref], peer) do
+    cond do
+      not (Regex.match?(@ref, ref) and Regex.match?(@machine, machine)) -> nil
+      machine == Ontic.Instances.name() -> nil
+      Ontic.Messages.linked?(machine) -> "#{machine}/#{ref}"
+      true -> "#{peer}/#{machine}/#{ref}"
+    end
+  end
+
+  defp near(_other, _peer), do: nil
 
   @doc """
   What a worker's first message says of its team, or "" for one that the owner
