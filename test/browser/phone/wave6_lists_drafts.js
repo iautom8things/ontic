@@ -35,6 +35,14 @@ async page => {
       await tab.goto(origin + path)
       await visible(".phx-connected")
     }
+    // A quiet chat may stand in the folded Older line.
+    const unfold = async row => {
+      for (let i = 0; i < 6 && !await find(row).count(); i++) {
+        const older = find("[id$=-older-toggle][aria-expanded=false]:visible")
+        if (await older.count()) await older.first().click()
+        await tab.waitForTimeout(700)
+      }
+    }
     const shot = async name => {
       check(await tab.evaluate(() => [document.documentElement, document.querySelector("#main")]
         .every(el => el.scrollWidth <= el.clientWidth)), name + " overflow")
@@ -44,6 +52,7 @@ async page => {
       }
     }
     const mark = async row => {
+      await unfold(row)
       await visible(row + " [data-draft]")
       check(await find(row + " [data-draft]").innerText() === "Draft", "Draft not painted")
     }
@@ -63,9 +72,12 @@ async page => {
       await tab.reload()
       await visible(".phx-connected")
       await mark(peer)
+      await unfold(a)
       if (phone) {
         const worker = "#threads-list a[id^=thread-row-bw-]"
-        check(await find("#threads-list a[id^=thread-row-]:not([id^=thread-row-bw-])").count() === 3, "Expected three chats")
+        for (const id of ["chief-of-staff", "triage-pm", "diagnose"]) {
+          check(await find("#threads-list #thread-row-" + id).count() === 1, "Expected one row for " + id)
+        }
         for (const presence of ["waiting", "stuck"]) await visible("#threads-needs-you a[id^=thread-row-bw-][data-presence=" + presence + "]")
         check(await find(worker).count() === 6, "Missing workers")
         check(await find("#threads-list a[id^=thread-row-bw-][data-presence=working]").count() === 4, "Missing running workers")

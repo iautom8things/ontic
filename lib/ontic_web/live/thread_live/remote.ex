@@ -956,7 +956,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         ref: nil,
         mark: :unknown,
         runs: %{},
-        permission: nil
+        permission: nil,
+        project: nil
       }
       |> page_fields(slug, nil)
 
@@ -969,6 +970,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         mark: agent.mark || :unknown,
         runs: %{harness: agent.harness},
         permission: nil,
+        project: nil,
         domain: agent.domain,
         shared?: agent.shared?
       }

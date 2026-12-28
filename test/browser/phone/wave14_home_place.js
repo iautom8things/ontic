@@ -212,6 +212,22 @@ async page => {
         })
       })
 
+      // The keyboard reaches the button with no scroll by hand. The page stays there.
+      await open("/chat/chief-of-staff")
+      await step("reach Show earlier by keyboard", async check => {
+        const {entries} = await look()
+        await tab.locator("#show-earlier").focus()
+        await tab.waitForTimeout(400)
+        const reading = await first("#entries > [id^=entry-]:not([id^=entry-day-])")
+        const before = await at(reading)
+        check(await gap() > 1000, "the page went back to its end")
+        await tab.keyboard.press("Enter")
+        await tab.waitForFunction(n => document.querySelectorAll("#entries > *").length > n, entries, {timeout: 8000})
+        await tab.waitForTimeout(400)
+        const after = await at(reading)
+        check(near(before, after), {reading, before, after})
+      })
+
       // A thread has nothing above its messages, so scrolling up still loads more.
       await open("/chat/chief-of-staff")
       await step("scroll up in a thread", async check => {

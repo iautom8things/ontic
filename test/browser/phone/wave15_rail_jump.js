@@ -3,9 +3,9 @@
 async page => {
   const check = (ok, why) => { if (!ok) throw Error(why) }
   await page.setViewportSize({width: 1440, height: 900})
-  const open = async () => {
-    await page.goto(new URL("/chat/bw-1a1", page.url()).href)
-    await page.waitForSelector(".phx-connected #rail-trees")
+  const open = async path => {
+    await page.goto(new URL(path, page.url()).href)
+    await page.waitForSelector(".phx-connected #rail-trees", {state: "attached"})
     await page.evaluate(() => document.activeElement?.blur())
   }
   const hold = async () => {
@@ -16,14 +16,18 @@ async page => {
     rows.forEach((row, i) => check(!row.hint || row.hint.endsWith(String(i + 1)), "Row " + (i + 1) + " reads " + row.hint))
     return rows
   }
+  // Any thread among the nine numbered rows will do. The groups above decide which those are.
+  await open("/chat/chief-of-staff")
+  const start = (await hold())[1].href
+  await page.keyboard.up("ControlOrMeta")
   for (const tree of ["folded", "unfolded"]) {
-    await open()
+    await open(start)
     if (tree === "unfolded") {
       const fold = page.locator("[id^=tree-fold-][aria-expanded=false]").first()
       if (await fold.count()) await fold.click()
     }
     const rows = await hold()
-    const current = rows.findIndex(row => row.href === "/chat/bw-1a1")
+    const current = rows.findIndex(row => row.href === start)
     check(current > 0 && rows[current].hint, "The open thread has no hint with its tree " + tree)
     const next = rows[current + 1]
     await page.keyboard.press(String(current + 2))
