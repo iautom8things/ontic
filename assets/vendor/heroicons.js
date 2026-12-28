@@ -17,6 +17,14 @@ module.exports = plugin(function({matchComponents, theme}) {
       values[name] = {name, fullPath: path.join(iconsDir, dir, file)}
     })
   })
+  // Heroicons has no thumbtack, so Ontic's own icons join its two small sets.
+  let ownDir = path.join(__dirname, "../icons")
+  fs.readdirSync(ownDir).filter(file => file.endsWith(".svg")).forEach(file => {
+    ["-mini", "-micro"].forEach(suffix => {
+      let name = path.basename(file, ".svg") + suffix
+      values[name] = {name, fullPath: path.join(ownDir, file)}
+    })
+  })
   matchComponents({
     "hero": ({name, fullPath}) => {
       let content = fs.readFileSync(fullPath).toString().replace(/\r?\n|\r/g, "")

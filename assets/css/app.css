@@ -3144,6 +3144,31 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* The link to the agent that started a pinned row lies over its name on the
+   state's line, which the row's own link draws (Rail.thread_block/1). It is as
+   tall as a finger needs on the phone. A browser that cannot anchor has the
+   words alone. */
+.o-row-by { display: none; }
+
+@supports (anchor-scope: --row-by) {
+  .o-triage-row [data-by-name] { anchor-name: --row-by; }
+  .o-triage-row:has(> a.o-row-by) { anchor-scope: --row-by, --row-room; }
+  .o-triage-row:has(> .o-row-by:hover) [data-by-name] { text-decoration: underline; }
+
+  .o-row-by {
+    display: block;
+    position: absolute;
+    position-anchor: --row-by;
+    inset-block: anchor(start) anchor(end);
+    inset-inline: anchor(start) anchor(end);
+    border-radius: var(--o-radius-sm);
+  }
+
+  @media (width < 47.5625rem) {
+    .o-row-by { margin-block: calc((var(--o-lh-meta) - var(--o-hit)) / 2); }
+  }
+}
+
 /* A thread group's rows (OnticWeb.Rail.group_tree/1) hang off one curved
    line on the line token that runs down from under the heading's fold
    control, with an elbow toward the middle of each thread row. The elbow

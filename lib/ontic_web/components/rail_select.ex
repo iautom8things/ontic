@@ -1,13 +1,13 @@
 defmodule OnticWeb.RailSelect do
   @moduledoc """
   Select mode in the rail and on /threads (ontic.web.shell.req.row_select): a checkbox on
-  each row that can be put away, and one bar with Settle, Snooze and Done.
+  each row that can be put away, and one bar with Settle, Snooze, Pin and Done.
 
   `selecting` is nil outside the mode. In it, `slugs` are the rows picked and `note` says why
   the row they last tapped cannot be. The checkbox stands where the row's mark is
   (`.o-row-pick` in app.css), so no row moves, and the whole row is its target.
 
-  Settle and Snooze go to the picked rows that are on the page and still can be put away,
+  Settle, Snooze and Pin go to the picked rows that are on the page and still can be put away,
   through `OnticWeb.RailTriage.tuck_all/2`. The mode stays on until Done or Escape.
   """
   use OnticWeb, :html
@@ -67,7 +67,8 @@ defmodule OnticWeb.RailSelect do
 
   def chosen(list, %{slugs: slugs}) do
     entries =
-      ((list.needs && list.needs.entries) || []) ++
+      list.pins.entries ++
+        ((list.needs && list.needs.entries) || []) ++
         Enum.flat_map(list.days, & &1.entries) ++ list.aside ++ list.elsewhere
 
     entries
@@ -159,10 +160,17 @@ defmodule OnticWeb.RailSelect do
 
   @doc "The one bar of the mode."
   def bar(assigns) do
+    ask = fn rows -> Enum.map(rows, &Map.put(RailTriage.ask(&1), :name, &1.label)) end
+    unpinned = Enum.reject(assigns.rows, &(&1[:pinned?] == true))
+    pinned? = assigns.rows != [] and unpinned == []
+
+    # Pin leaves out what is pinned already, so its Undo takes no older pin away.
     assigns =
       assign(assigns,
         count: length(assigns.rows),
-        ask: Enum.map(assigns.rows, &Map.put(RailTriage.ask(&1), :name, &1.label))
+        pinned?: pinned?,
+        pins: ask.(if(pinned?, do: assigns.rows, else: unpinned)),
+        ask: ask.(assigns.rows)
       )
 
     ~H"""
@@ -226,6 +234,15 @@ defmodule OnticWeb.RailSelect do
             Next Monday at {Ontic.Stamp.wall("09:00")}
           </:item>
         </.menu>
+        <.button
+          id={@id <> "-pin"}
+          type="button"
+          size="sm"
+          disabled={@count == 0}
+          phx-click={tuck(@pins, @target, %{do: if(@pinned?, do: "unpin", else: "pin")})}
+        >
+          {if(@pinned?, do: "Unpin", else: "Pin")}
+        </.button>
         <.button
           id={@id <> "-done"}
           type="button"

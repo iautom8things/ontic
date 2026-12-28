@@ -19,6 +19,7 @@ defmodule OnticWeb.RailTriage do
   alias Ontic.{Agents, Attention, Threads, Workers}
   alias Ontic.Agents.Agent
   alias Ontic.Threads.Thread
+  alias Ontic.Workers.Worker
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.Act
   alias OnticWeb.{LinkedRows, WorkerCards}
@@ -187,14 +188,14 @@ defmodule OnticWeb.RailTriage do
   def dismiss_all(_params, socket), do: socket
 
   @doc """
-  Settles or snoozes the rows a `select_tuck` event names (ontic.web.shell.req.row_select).
+  Settles, snoozes, pins or unpins the rows a `select_tuck` event names (ontic.web.shell.req.row_select).
   This machine's go at once with a toast. Another machine's go over the link, and once it
   answered, the toast counts them too and its one Undo is for all of them. A second one says
   what stayed and why.
   """
   @spec tuck_all(map(), Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def tuck_all(%{"rows" => rows, "do" => act} = params, socket)
-      when is_list(rows) and act in ~w(settle snooze) do
+      when is_list(rows) and act in ~w(settle snooze pin unpin) do
     rows =
       for %{"slug" => slug, "name" => name} = row when is_binary(slug) and is_binary(name) <- rows,
           do: row
@@ -229,6 +230,8 @@ defmodule OnticWeb.RailTriage do
       {_act, nil} -> {:error, "That thread is gone."}
       {"settle", record} -> settle(record)
       {"snooze", record} -> snooze(record, pick)
+      {"pin", record} -> pin(record)
+      {"unpin", record} -> unpin(record)
     end
   end
 
@@ -254,7 +257,11 @@ defmodule OnticWeb.RailTriage do
   defp tucked(answers, act) do
     done = for {_row, {:info, message}} <- answers, do: message
     failed = for {row, {:error, words}} <- answers, do: {row, words}
-    word = if act == "settle", do: "settled", else: "snoozed"
+
+    word =
+      %{"settle" => "settled", "snooze" => "snoozed", "pin" => "pinned", "unpin" => "unpinned"}[
+        act
+      ]
 
     info =
       case done do
@@ -528,6 +535,58 @@ defmodule OnticWeb.RailTriage do
   defp put_snoozed(%Thread{} = thread, until), do: Threads.snooze(thread, until)
   defp put_snoozed(%Agent{} = agent, until), do: Agents.snooze(agent, until)
 
+  @doc """
+  Pins a thread, an agent's own chat or a worker on top (ontic.web.shell.req.thread_pins),
+  with Undo.
+  """
+  @spec pin(Thread.t() | Agent.t() | Worker.t()) :: toast()
+  def pin(record) do
+    case put_pin(record) do
+      {:ok, record} -> undo("Pinned “#{name(record)}”.", "shell_unpin", record)
+      {:error, reason} -> unpinnable(reason, record)
+    end
+  end
+
+  @doc "Takes a pin away. Undo gives the row the place among the pins it had."
+  @spec unpin(Thread.t() | Agent.t() | Worker.t()) :: toast()
+  def unpin(record) do
+    case put_unpin(record) do
+      {:ok, _record} ->
+        {:info, flash} = undo("Unpinned “#{name(record)}”.", "shell_pin", record)
+        at = record.pinned_at && DateTime.to_iso8601(record.pinned_at)
+        {:info, put_in(flash, [:undo_value, :at], at)}
+
+      {:error, reason} ->
+        unpinnable(reason, record)
+    end
+  end
+
+  @doc "Pins `record`, with `at` as the time an unpin took away."
+  @spec put_pin(Thread.t() | Agent.t() | Worker.t(), DateTime.t() | nil) ::
+          {:ok, Thread.t() | Agent.t() | Worker.t()} | {:error, term()}
+  def put_pin(record, at \\ nil)
+  def put_pin(%Thread{} = thread, at), do: tell_page(Threads.pin(thread, at))
+  def put_pin(%Agent{} = agent, at), do: Agents.pin(agent, :owner, at)
+  def put_pin(%Worker{ticket_ref: ref}, at), do: Workers.pin(ref, at)
+
+  @doc "Unpins `record`."
+  @spec put_unpin(Thread.t() | Agent.t() | Worker.t()) ::
+          {:ok, Thread.t() | Agent.t() | Worker.t()} | {:error, term()}
+  def put_unpin(%Thread{} = thread), do: tell_page(Threads.unpin(thread))
+  def put_unpin(%Agent{} = agent), do: Agents.unpin(agent)
+  def put_unpin(%Worker{ticket_ref: ref}), do: Workers.unpin(ref)
+
+  # The thread's own menu says Pin or Unpin, so its open pages read it again.
+  defp tell_page({:ok, %Thread{} = thread} = done) do
+    Shell.moved(thread)
+    done
+  end
+
+  defp unpinnable(words, _record) when is_binary(words), do: {:error, words}
+
+  defp unpinnable(_reason, record),
+    do: {:error, "Ontic could not pin #{name(record)}. Try again."}
+
   @doc "Brings a settled thread or agent's chat back."
   @spec unsettle(Thread.t() | Agent.t()) :: {:ok, Thread.t() | Agent.t()} | {:error, term()}
   def unsettle(%Thread{} = thread), do: tell_home(Threads.unsettle(thread))
@@ -543,12 +602,16 @@ defmodule OnticWeb.RailTriage do
   defp undone({:error, _reason}),
     do: {:error, "Ontic could not bring this thread back. Try again."}
 
+  defp undo(text, event, %Worker{ticket_ref: ref}),
+    do: {:info, Shell.undo_flash(text, event, {:worker, ref})}
+
   defp undo(text, event, %Agent{id: id}), do: {:info, Shell.undo_flash(text, event, {:agent, id})}
   defp undo(text, event, %Thread{id: id}), do: {:info, Shell.undo_flash(text, event, id)}
 
   defp refused(record), do: {:error, "#{name(record)} always stays in the sidebar."}
 
   defp name(%Agent{name: name}), do: name
+  defp name(%Worker{title: title, ticket_ref: ref}), do: title || ref
   defp name(%Thread{title: title}) when title in [nil, ""], do: "this thread"
   defp name(%Thread{title: title}), do: Thread.display_title(title)
 

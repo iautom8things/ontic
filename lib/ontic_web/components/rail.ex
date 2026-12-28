@@ -213,6 +213,8 @@ defmodule OnticWeb.Rail do
   @usage_cache_table :ontic_shell_cache
   @usage_cache_ttl_ms 600_000
   @max_idle_nested 5
+  # How many pinned rows show before Show more.
+  @max_pins 5
 
   @doc """
   Caches the latest non-empty measured usage profiles in ETS (when
@@ -451,6 +453,8 @@ defmodule OnticWeb.Rail do
   def handle_event("toggle_fold", %{"fold" => fold}, socket),
     do: {:noreply, toggle_fold(socket, fold)}
 
+  def handle_event("go_to_pin", params, socket), do: {:noreply, go_to_pin(socket, params)}
+
   def handle_event("more_away", %{"machine" => machine}, socket),
     do: {:noreply, more_away(socket, machine)}
 
@@ -588,22 +592,25 @@ defmodule OnticWeb.Rail do
   @folds ~w(snoozed older)
 
   @doc """
-  Opens or folds the Snoozed or the Older line on a socket that keeps
+  Opens or folds the Snoozed or the Older line, or the pins past the fifth, on a socket that keeps
   `folds` and `settled`, as the rail and /threads do. The rows that were put
   away (ontic.web.threads.req.settle_snooze) are read only while one of the two
   is open.
   """
   @spec toggle_fold(Phoenix.LiveView.Socket.t(), String.t()) :: Phoenix.LiveView.Socket.t()
+  def toggle_fold(socket, "pins"), do: update(socket, :folds, &flip(&1, "pins"))
+
   def toggle_fold(socket, fold) when fold in @folds do
     socket
-    |> update(:folds, fn folds ->
-      if fold in folds, do: MapSet.delete(folds, fold), else: MapSet.put(folds, fold)
-    end)
+    |> update(:folds, &flip(&1, fold))
     |> put_settled()
     |> ask_away(true)
   end
 
   def toggle_fold(socket, _fold), do: socket
+
+  defp flip(folds, fold),
+    do: if(fold in folds, do: MapSet.delete(folds, fold), else: MapSet.put(folds, fold))
 
   defp put_settled(socket) do
     if not read_away?(socket) do
@@ -633,7 +640,7 @@ defmodule OnticWeb.Rail do
   # Whether the rows put away are read: while a line is open, and under a project filter,
   # since only the rows say which project they are of.
   defp read_away?(%{assigns: assigns}) do
-    MapSet.size(assigns[:folds] || MapSet.new()) > 0 or
+    Enum.any?(assigns[:folds] || [], &(&1 in @folds)) or
       (assigns[:project] != nil and assigns[:rows?] == true)
   end
 
@@ -1023,6 +1030,7 @@ defmodule OnticWeb.Rail do
         members: held_peers(members_shown, assigns, open),
         peers: held_peers(peers, assigns, open),
         known: if(assigns.rows?, do: known(assigns.threads, assigns.peer_agents), else: %{}),
+        pins?: "pins" in assigns.folds,
         focus: assigns.focus,
         open: open,
         all?: assigns.more?
@@ -1306,6 +1314,19 @@ defmodule OnticWeb.Rail do
             />
             <QuickAct.row_count row={@home} dom="nav-home" />
           </div>
+
+          <.pins
+            prefix="rail"
+            pins={@list.pins}
+            all?={"pins" in @folds}
+            link={&thread_row_link(@nav_active, &1)}
+            open={@open}
+            target={@myself}
+            here={@here}
+            size={32}
+            unfolded={@unfolded}
+            selecting={@selecting}
+          />
 
           <section :if={@list.needs} id="rail-needs-you" aria-label={@list.needs.label}>
             <div class="-mb-1 flex items-baseline">
@@ -1901,6 +1922,71 @@ defmodule OnticWeb.Rail do
     """
   end
 
+  attr :prefix, :string, required: true
+  attr :pins, :map, required: true, doc: "`list/2`'s"
+  attr :all?, :boolean, required: true
+  attr :link, :any, required: true
+  attr :open, :string, default: nil
+  attr :target, :any, default: nil
+  attr :here, :string, default: nil
+  attr :size, :integer, default: 40
+  attr :unfolded, :any, default: nil
+  attr :selecting, :any, default: nil
+
+  @doc """
+  The pinned rows right under Home (ontic.web.shell.req.thread_pins), with no heading: the
+  pin after each name says why they stand there. A hairline ends them.
+  """
+  def pins(assigns) do
+    ~H"""
+    <section
+      :if={@pins.entries != []}
+      id={@prefix <> "-pins"}
+      aria-label="Pinned"
+      class="mt-1 border-b border-line pb-2"
+    >
+      <.thread_block
+        :for={{:row, row} <- @pins.entries}
+        row={row}
+        link={@link}
+        open={@open}
+        target={@target}
+        here={@here}
+        size={@size}
+        unfolded={@unfolded}
+        selecting={@selecting}
+      />
+      <.button
+        :if={@pins.behind > 1}
+        id={@prefix <> "-pins-more"}
+        type="button"
+        intent={:tertiary}
+        size="xs"
+        phx-click="toggle_fold"
+        phx-value-fold="pins"
+        phx-target={@target}
+        aria-expanded={to_string(@all?)}
+        class="mt-1"
+      >
+        <.icon
+          name={if(@all?, do: "hero-chevron-up-micro", else: "hero-chevron-down-micro")}
+          class="size-3.5 text-icon"
+        />
+        {if(@all?, do: "Show fewer", else: "Show #{@pins.more} more")}
+      </.button>
+    </section>
+    """
+  end
+
+  @doc """
+  Goes to a pinned row from the mark it left in its tree: shows the pins past the fifth when
+  it is one of them, then the browser brings it in sight and lights it (app.js).
+  """
+  @spec go_to_pin(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def go_to_pin(socket, %{"dom" => dom}) do
+    socket |> update(:folds, &MapSet.put(&1, "pins")) |> push_event("rail-pin", %{id: dom})
+  end
+
   # The local machine's name for the rows that run here, once another machine
   # is online to tell it from.
   @doc "The name a row on this machine wears, or nil while the strip has no other machine online."
@@ -2072,7 +2158,7 @@ defmodule OnticWeb.Rail do
   @doc "Whether `list/2` drew nothing, the open thread of another machine aside."
   @spec list_empty?(map()) :: boolean()
   def list_empty?(list),
-    do: list.needs == nil and list.days == [] and list.more == 0
+    do: list.pins.entries == [] and list.needs == nil and list.days == [] and list.more == 0
 
   @doc """
   A fold of workers on one compact line (ontic.web.shell.req.thread_groups):
@@ -2495,8 +2581,8 @@ defmodule OnticWeb.Rail do
   its `branch`: the rows `shown` under it, the idle ones behind `more` and the
   ended ones in `finished`. What waits, is stuck or has a reply they have not
   read stands in Needs you at any depth, and says `from` whom. The rest stands
-  under Recent, pinned first, then by when the owner last wrote there, so no
-  agent's turn moves a row.
+  under Recent, by when the owner last wrote there, so no agent's turn moves a row.
+  `pins` holds the pinned rows, in no other section (ontic.web.shell.req.thread_pins).
 
   The inbox (`view`, the default) puts the rows `OnticWeb.RailDays.by_recency/2`
   calls older in `aside`. `view: :all` keeps every row, by day
@@ -2520,6 +2606,7 @@ defmodule OnticWeb.Rail do
   """
   @spec list([{String.t(), [map()]}], keyword()) :: %{
           key: String.t(),
+          pins: %{entries: [entry()], more: non_neg_integer()},
           needs: section() | nil,
           days: [RailDays.day()],
           more: non_neg_integer(),
@@ -2534,16 +2621,21 @@ defmodule OnticWeb.Rail do
     key = if fixed?, do: "threads", else: "quiet"
     peers = (opts[:peers] || []) ++ (opts[:members] || [])
 
-    {rows, others} =
-      sections |> placed(peers, opts[:focus]) |> Enum.split_with(&of?(&1, opts[:project]))
+    all = placed(sections, peers, opts[:focus])
+    {rows, others} = Enum.split_with(all, &of?(&1, opts[:project]))
 
     {rows, away} =
       Enum.split_with(rows, &(opts[:machine] == nil or machine(&1) == opts[:machine]))
 
     needs? = &needs?(&1, now)
 
-    {needs, rest} =
-      rows |> tree(opts, needs?) |> Enum.map(&arrange(&1, now, open)) |> Enum.split_with(needs?)
+    {pins, rows} =
+      rows
+      |> tree(opts, needs?)
+      |> Enum.map(&arrange(&1, now, open))
+      |> Enum.split_with(&(&1[:pinned?] == true))
+
+    {needs, rest} = Enum.split_with(rows, needs?)
 
     needs =
       needs
@@ -2578,6 +2670,7 @@ defmodule OnticWeb.Rail do
 
     %{
       key: key,
+      pins: pins(pins, all, needs?, open, opts[:pins?] == true),
       needs: needs_section(shown["needs-you"], Enum.filter(away, needs?), open),
       days: sorted_times(days),
       more: more,
@@ -2585,6 +2678,52 @@ defmodule OnticWeb.Rail do
       elsewhere: for(row <- away ++ others, RailTree.holds?(row, open), do: {:row, row})
     }
   end
+
+  # The pinned rows, the oldest pin first, so nothing but a pin moves one. Past the fifth
+  # they stay behind one line, but never the open thread or a row that needs the owner.
+  defp pins(rows, all, needs?, open, all?) do
+    by_key = Map.new(all, &{&1.key, &1})
+
+    {shown, behind} =
+      rows
+      |> Enum.sort_by(& &1.key)
+      |> Enum.sort_by(&(&1[:pinned_at] || ~U[1970-01-01 00:00:00Z]), DateTime)
+      |> Enum.map(&Map.merge(&1, %{needs?: needs?.(&1), by: started_by(&1, by_key), from: nil}))
+      |> Enum.with_index()
+      |> Enum.split_with(fn {row, i} ->
+        i < @max_pins or row.needs? or RailTree.holds?(row, open)
+      end)
+
+    # Show 1 more would take the line the row itself needs.
+    if all? or length(behind) < 2 do
+      rows = Enum.sort_by(shown ++ behind, &elem(&1, 1))
+      %{entries: for({row, _i} <- rows, do: {:row, row}), more: 0, behind: length(behind)}
+    else
+      entries = for {row, _i} <- shown, do: {:row, row}
+      %{entries: entries, more: length(behind), behind: length(behind)}
+    end
+  end
+
+  # Which agent started a pinned row, and its conversation when this list knows it. Its
+  # project's lead is no answer: that one may only stand above it.
+  defp started_by(row, by_key) do
+    key = row[:opened_by]
+    from = by_key[key]
+    name = row[:starter_name] || (from && from.label)
+
+    if name do
+      %{
+        name: name,
+        path: (from && from.path) || path_of(key),
+        instance: from && from[:instance] != row[:instance] && machine(from)
+      }
+    end
+  end
+
+  # One that was put away has no row, and still opens.
+  defp path_of("thread:" <> id), do: "/chat/" <> id
+  defp path_of("worker:" <> ref), do: "/chat/" <> ref
+  defp path_of(_key), do: nil
 
   # A row on top says the time it is sorted by, so the times run down the list.
   defp sorted_times(days) do
@@ -2679,10 +2818,10 @@ defmodule OnticWeb.Rail do
     rows
     |> Enum.sort_by(& &1.slug)
     |> Enum.sort_by(&RailDays.written_at/1, {:desc, DateTime})
-    |> Enum.sort_by(&(&1[:pinned?] != true))
     |> RailTree.build(
       known: opts[:known] || %{},
-      lifted: &(needs?.(&1) or &1[:pinned?] == true)
+      lifted: &(needs?.(&1) or &1[:pinned?] == true),
+      traced: &(&1[:pinned?] == true)
     )
   end
 
@@ -2736,9 +2875,10 @@ defmodule OnticWeb.Rail do
   end
 
   defp live?(row, open) do
-    row.presence in [:working, :waiting, :stuck] or RailTree.holds?(row, open) or
+    RailTree.mark?(row) or row.presence in [:working, :waiting, :stuck] or
+      RailTree.holds?(row, open) or
       row[:unread?] == true or (row[:guard_count] || 0) > 0 or RailTree.active_count(row) > 0 or
-      row.branch.shown != []
+      Enum.any?(row.branch.shown, &(not RailTree.mark?(&1)))
   end
 
   # Under a picked machine a question on another one still counts.
@@ -3025,6 +3165,14 @@ defmodule OnticWeb.Rail do
       <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} />
       <QuickAct.row_count row={@row} dom={@dom} />
       <RailTriage.actions row={@row} dom={@dom} target={@target} />
+      <.link
+        :if={@row[:by] && @row.by.path && @selecting == nil}
+        {@link.(@row.by.path) |> Keyword.delete(:"data-thread-row")}
+        id={@dom <> "-by"}
+        class="o-row-by"
+        aria-label={"Open " <> @row.by.name <> ", which started " <> @row.label}
+      >
+      </.link>
       <.menu_dots :if={@target == nil and @selecting == nil} row={@row} dom={@dom} />
     </div>
     <.branch
@@ -3436,6 +3584,7 @@ defmodule OnticWeb.Rail do
   # An older Ontic says nothing of it, and there each stands on its own.
   defp peer_places(agents) do
     by_slug = Map.new(agents, &{{&1.instance, &1.slug}, peer_key(&1)})
+    by_name = Map.new(agents, &{{&1.instance, &1.slug, &1[:label] || &1.name}, peer_key(&1)})
 
     leads =
       for %{lead?: true, project_slug: slug} = agent when is_binary(slug) <- agents,
@@ -3461,6 +3610,7 @@ defmodule OnticWeb.Rail do
          moved_to: from_here(agent[:moved_to]),
          lead?: leads[{agent.instance, slug}] == peer_key(agent),
          by_agent?: agents?,
+         opened_by: from_here(away(agent[:opener])) || agent[:starter] || named(by_name, agent),
          # That machine counts the workers it started elsewhere among what works below.
          counted_by: starter_machine(agent[:starter]),
          leads: List.wrap(leads[{agent.instance, slug}]),
@@ -3472,6 +3622,11 @@ defmodule OnticWeb.Rail do
        }}
     end
   end
+
+  # Its parent there may be no more than its project's lead, so only the name of who started
+  # it tells.
+  defp named(by_name, agent),
+    do: by_name[{agent.instance, agent[:parent_slug], agent[:starter_name]}]
 
   defp starter_machine(starter) do
     if away(starter), do: starter |> String.split(":", parts: 2) |> hd()
@@ -3516,6 +3671,8 @@ defmodule OnticWeb.Rail do
       project_slug: agent[:project_slug],
       of_project: agent[:of_project],
       pinned?: agent[:pinned] == true,
+      pinned_at: agent[:pinned_at],
+      starter_name: agent[:starter_name],
       acts?: LinkedRows.menu(agent, false)[:tuck] != nil,
       last_active_at: agent[:last_active_at],
       created_at: agent[:created_at],
@@ -3827,6 +3984,33 @@ defmodule OnticWeb.Rail do
   attr :unfolded, :any, default: nil
   attr :selecting, :any, default: nil
   attr :level, :integer, default: 1
+
+  # Where a pinned row would stand: a thin line that leads up to it.
+  defp nested_row(%{row: %{pin_of: _key}} = assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={"pin-of-" <> @row.dom}
+      data-pin-of={@row.dom}
+      phx-click={
+        JS.push(
+          "go_to_pin",
+          [value: %{dom: @row.dom}] ++ if(@target, do: [target: @target], else: [])
+        )
+      }
+      aria-label={"#{ShellComponents.row_name(@row)}, pinned above. Go to it."}
+      class={[
+        "flex h-7 w-full cursor-pointer items-center gap-3 rounded-lg pr-2.5 text-left text-caption leading-caption text-graphite hover:bg-hover max-desk:h-(--o-hit)",
+        indent(@level)
+      ]}
+    >
+      <span class="grid w-6 shrink-0 place-items-center" aria-hidden="true">
+        <.icon name="hero-pin-micro" class="size-3 text-icon" />
+      </span>
+      <span class="min-w-0 truncate">{ShellComponents.row_name(@row)}</span>
+    </button>
+    """
+  end
 
   defp nested_row(assigns) do
     assigns = assign(assigns, :dom, assigns.row[:id] || "thread-row-" <> assigns.row.slug)

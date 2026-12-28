@@ -222,6 +222,7 @@ defmodule OnticWeb.DiffDrawerTest do
         worktree: "/tmp/wt-demo",
         worktree_branch: "feat/demo",
         effort: nil,
+        pinned_at: nil,
         archived_at: nil
       },
       version: %{

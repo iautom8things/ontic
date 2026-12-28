@@ -19,6 +19,9 @@ defmodule OnticWeb.LinkedRows do
 
   @doc "The menu's facts of a linked row: what it offers, or `why` it offers nothing."
   @spec menu(Remote.item(), boolean()) :: map()
+  def menu(%{ref: ref, pins?: true, down: false} = agent, _open?) when is_binary(ref),
+    do: %{pin: pinned(agent)}
+
   def menu(%{ref: ref}, _open?) when is_binary(ref), do: %{}
 
   # The owner opened its project to this machine for reading and writing, and no more.
@@ -32,11 +35,8 @@ defmodule OnticWeb.LinkedRows do
 
   def menu(%{acts?: true} = agent, open?) do
     %{
-      tuck: %{
-        settled_at: agent[:settled_at],
-        snoozed_until: agent[:snoozed_until],
-        pinned_at: if(agent.pinned, do: agent[:pinned_at] || DateTime.utc_now())
-      },
+      tuck: %{settled_at: agent[:settled_at], snoozed_until: agent[:snoozed_until]},
+      pin: pinned(agent),
       record: if(thread?(agent), do: %{title: agent.name}),
       open?: open?,
       unread?: agent.unread_reply? == true and not open?,
@@ -47,6 +47,10 @@ defmodule OnticWeb.LinkedRows do
 
   def menu(%{instance: instance}, _open?),
     do: %{why: "#{instance} runs an older Ontic. Update it to change this thread from here."}
+
+  # An older Ontic does not say since when.
+  defp pinned(agent),
+    do: %{pinned_at: if(agent.pinned, do: agent[:pinned_at] || DateTime.utc_now())}
 
   @doc "Whether a stuck linked row can be dismissed from here: a worker as its machine says, a chat that takes Settle."
   @spec dismiss?(Remote.item()) :: boolean()
@@ -173,6 +177,13 @@ defmodule OnticWeb.LinkedRows do
   defp said("dismiss", agent, _body), do: undo("Dismissed “#{agent.label}”.", "unsettle", agent)
   defp said("archive", agent, _body), do: undo("Archived this thread.", "unarchive", agent)
 
+  defp said("pin", agent, _body), do: undo("Pinned “#{agent.label}”.", "unpin", agent)
+
+  defp said("unpin", agent, _body) do
+    at = if agent[:pinned_at], do: %{at: DateTime.to_iso8601(agent.pinned_at)}, else: %{}
+    undo("Unpinned “#{agent.label}”.", "pin", agent, at)
+  end
+
   defp said(back, agent, _body) when back in ~w(unsettle wake),
     do: {:info, "Brought back “#{agent.label}”."}
 
@@ -183,8 +194,10 @@ defmodule OnticWeb.LinkedRows do
 
   defp said(_act, _agent, _body), do: []
 
-  defp undo(text, act, agent),
-    do: {:info, Shell.linked_undo_flash(text, there(agent, act), {agent.instance, agent.slug})}
+  defp undo(text, act, agent, values \\ %{}) do
+    at = {agent.instance, agent.slug}
+    {:info, Shell.linked_undo_flash(text, there(agent, act), at, values)}
+  end
 
   defp refusal({:refused, words}, _instance), do: words
 

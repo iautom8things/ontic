@@ -117,15 +117,16 @@ defmodule OnticWeb.RailInboxTest do
       assert Enum.sort(Enum.take(rest, 2)) == ~w(crashed stale)
       assert Enum.drop(rest, 2) == ~w(unread)
       assert [%{key: "recent", label: "Recent"} = recent] = list.days
-      assert ["pinned" | rest] = slugs(recent)
-      assert Enum.sort(rest) == ~w(builds fresh open rests runs)
+      assert slugs(list.pins) == ["pinned"]
+      assert Enum.sort(slugs(recent)) == ~w(builds fresh open rests runs)
       assert slugs(list.aside) == ~w(old)
 
       # All puts every row back in the list, by day.
       all = list(sections, open: "open", view: :all)
       assert all.aside == []
       assert "stale" in slugs(all.needs)
-      assert Enum.map(all.days, & &1.key) == ~w(pinned today)
+      assert slugs(all.pins) == ["pinned"]
+      assert Enum.map(all.days, & &1.key) == ["today"]
     end
 
     @tag spec: ["ontic.web.shell.req.inbox", "ontic.web.shell.req.thread_groups"]
@@ -254,14 +255,81 @@ defmodule OnticWeb.RailInboxTest do
 
       for opts <- [[], [view: :all], [mode: "fixed"]] do
         list = list(rows, opts)
-        entries = Enum.flat_map(list.days, & &1.entries)
-        assert [{:row, %{slug: "pm"} = first} | rest] = entries
+        rest = Enum.flat_map(list.days, & &1.entries)
+        assert [{:row, %{slug: "pm"} = first}] = list.pins.entries
         assert Enum.map(first.branch.shown, & &1.slug) == ["opened"]
         refute Enum.any?(rest, &(elem(&1, 1).slug in ["pm", "opened"]))
         assert list.aside == []
       end
+    end
 
-      assert [%{key: "pinned"} | _] = list(rows, view: :all).days
+    @tag spec: "ontic.web.shell.req.thread_pins"
+    test "pins stand in the order they were made, five and then the rest behind one line" do
+      pin = fn slug, hours, presence, attrs ->
+        row(slug, presence, [pinned?: true, pinned_at: ago(hours)] ++ attrs)
+      end
+
+      pins =
+        for {slug, hours} <- [{"d", 4}, {"a", 7}, {"c", 5}, {"b", 6}, {"e", 3}],
+            do: pin.(slug, hours, :working, [])
+
+      more = [
+        pin.("f", 2, :off, []),
+        pin.("open", 2, :off, []),
+        pin.("g", 1, :off, [])
+      ]
+
+      asks = pin.("asks", 0, :waiting, count: 1)
+      sections = %{"needs-you" => [asks], "quiet" => pins ++ more ++ [row("mine", :idle)]}
+
+      for opts <- [[], [view: :all], [mode: "fixed"]] do
+        list = list(sections, [open: "open"] ++ opts)
+        assert slugs(list.pins) == ~w(a b c d e open asks)
+        assert list.pins.more == 2
+        assert Enum.flat_map(list.days, &slugs/1) == ["mine"]
+        # What asks for them counts on top, and stands nowhere twice.
+        assert list.needs == nil
+      end
+
+      all = list(sections, open: "open", pins?: true)
+      assert Enum.sort(slugs(all.pins)) == ~w(a asks b c d e f g open)
+      assert all.pins.more == 0
+      # One more takes no line of its own.
+      assert %{more: 0, entries: six} = list(%{"quiet" => pins ++ [hd(more)]}).pins
+      assert length(six) == 6
+    end
+
+    @tag spec: ["ontic.web.shell.req.thread_pins", "ontic.web.shell.req.rail_tree"]
+    test "a pinned row leaves a thin line where it stood and says who started it" do
+      juniper = row("juniper", :idle, label: "Juniper", place: %{key: "thread:juniper"})
+
+      checks =
+        "checks"
+        |> child("thread:juniper", presence: :working, pinned?: true, pinned_at: ago(1))
+        |> Map.put(:starter_name, "Juniper")
+
+      checks = Map.update!(checks, :place, &Map.put(&1, :opened_by, "thread:juniper"))
+      list = list(%{"quiet" => [juniper, checks]})
+
+      assert [{:row, %{slug: "checks", by: by}}] = list.pins.entries
+      assert by.name == "Juniper"
+      assert by.path == "/chat/juniper"
+
+      assert [{:row, juniper}] = Enum.flat_map(list.days, & &1.entries)
+      # The parent counts it once, and keeps its fold.
+      assert juniper.active.threads == 1
+      doc = block(juniper, unfolded: MapSet.new(["thread:juniper"]))
+      assert ids(doc, "[data-pin-of='thread-row-checks']") == ["pin-of-thread-row-checks"]
+      assert ids(doc, "a[data-thread-row]") == ["thread-row-juniper"]
+
+      # Its starter is gone: the last name as text. Under a lead by default: no name.
+      gone = put_in(checks, [:place, :opened_by], nil)
+
+      assert [{:row, %{by: %{name: "Juniper", path: nil}}}] =
+               list(%{"quiet" => [gone]}).pins.entries
+
+      plain = Map.delete(gone, :starter_name)
+      assert [{:row, %{by: nil}}] = list(%{"quiet" => [juniper, plain]}).pins.entries
     end
 
     @tag spec: "ontic.web.shell.req.rail_tree"
@@ -427,7 +495,8 @@ defmodule OnticWeb.RailInboxTest do
       sections = %{"quiet" => rows, "needs-you" => [row("asks", :waiting, [count: 1] ++ old)]}
 
       list = list(sections, open: "open")
-      assert Enum.sort(slugs(list.needs)) == ~w(asks fresh lives pinned)
+      assert Enum.sort(slugs(list.needs)) == ~w(asks fresh lives)
+      assert slugs(list.pins) == ["pinned"]
       assert [{:row, %{slug: "ended", unread?: true}}] = list.aside
       # Opened, it stands in Recent.
       assert Enum.flat_map(list.days, &slugs/1) == ["open"]
@@ -569,14 +638,14 @@ defmodule OnticWeb.RailInboxTest do
       quiet = [
         row("a", :working, owner_last_wrote_at: ago(72), last_active_at: ago(0)),
         row("b", :off, owner_last_wrote_at: ago(26), last_active_at: ago(20)),
-        row("c", :off, owner_last_wrote_at: ago(30), last_active_at: ago(1), pinned?: true)
+        row("c", :off, owner_last_wrote_at: ago(30), last_active_at: ago(1))
       ]
 
       assert [%{key: "recent"} = recent] = list(%{"quiet" => quiet}).days
-      assert slugs(recent) == ~w(c b a)
+      assert slugs(recent) == ~w(b c a)
       # Each says the time it is sorted by, not when an agent last did something.
       assert Enum.map(recent.entries, fn {:row, row} -> row.shown_at end) ==
-               Enum.map(["c", "b", "a"], fn slug ->
+               Enum.map(["b", "c", "a"], fn slug ->
                  Enum.find(quiet, &(&1.slug == slug)).owner_last_wrote_at
                end)
 

@@ -115,8 +115,8 @@ defmodule OnticWeb.ShellComponents do
   A chat thread with a reply the owner has not read (`unread?`) draws an ink
   dot, `#<id>-unread`, after its name in semibold, except while it is the
   open row (`active`) (ontic.web.shell.req.attention_flow). A thread
-  the owner pinned (`pinned?`) draws a bookmark, `[data-pinned]`, before it
-  (ontic.web.shell.req.thread_pins).
+  the owner pinned (`pinned?`) draws a pin, `[data-pinned]`, right after its name, and one
+  an agent started (`by`) says which after its state (ontic.web.shell.req.thread_pins).
   A row that shows the count
   drops the orange ring; a stuck row shows the red ring alone. A working
   row's second line holds still: the machine's tag and a worker's
@@ -140,7 +140,7 @@ defmodule OnticWeb.ShellComponents do
 
   A row whose session has used 100,000 tokens or more (`tokens`) draws its
   size, "142k" (`Ontic.Tokens.short/1`), at the right end of the name line
-  before the pin and the unread dot, `[data-tokens]`, except while the
+  before the unread dot, `[data-tokens]`, except while the
   orange count shows (ontic.web.shell.req.rail_tokens).
   """
   attr :row, :map, required: true, doc: "slug, label, sub, mark; ref, presence, harness, count"
@@ -179,7 +179,8 @@ defmodule OnticWeb.ShellComponents do
         tokens: if(count == 0, do: row[:tokens]),
         done: if(row[:count] in [nil, 0], do: done_words(row)),
         heard?: assigns.offline and waited?(row),
-        beside?: row[:from] != nil or done_words(row) != nil,
+        beside?: row[:from] != nil or row[:by] != nil or done_words(row) != nil,
+        under?: row[:finished_at] != nil or row[:by] != nil or done_words(row) != nil,
         # On a live row the name keeps the width: the bolt, the token size and
         # the watch mark wait for a wider rail.
         tight: if(row[:presence] in [:working, :waiting], do: "@max-sm:hidden")
@@ -213,6 +214,7 @@ defmodule OnticWeb.ShellComponents do
           ]}>
             {row_name(@row)}
           </span>
+          <.pin_mark :if={@pin?} />
           <span
             :if={@ref}
             class="min-w-0 shrink truncate font-mono text-caption text-graphite @max-sm:hidden"
@@ -224,19 +226,15 @@ defmodule OnticWeb.ShellComponents do
              keeps its width. --%>
         <.machine_line :if={@instance} row={@row} instance={@instance} />
         <%!-- The time stands under the name, so the name has the row. --%>
-        <.row_meta
-          :if={!@instance and (@row[:finished_at] != nil or done_words(@row) != nil)}
-          row={@row}
-          quiet?={true}
-          brief
-          class="text-caption leading-caption"
-        />
+        <span :if={!@instance and @under?} class="flex min-w-0 items-baseline gap-x-3 overflow-x-clip">
+          <.row_meta row={@row} quiet?={true} brief class="text-caption leading-caption" />
+          <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
+        </span>
       </span>
       <.token_size :if={@tokens} tokens={@tokens} />
       <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />
-      <.pin_mark :if={@pin?} />
       <.row_meta
-        :if={!@instance and is_nil(@row[:finished_at]) and is_nil(done_words(@row))}
+        :if={!@instance and !@under?}
         row={@row}
         quiet?={true}
         brief
@@ -279,11 +277,15 @@ defmodule OnticWeb.ShellComponents do
           class="o-row-name flex min-w-0 flex-wrap items-baseline gap-x-1.5 overflow-hidden text-body-sm leading-meta [&:has([data-draft])]:flex-nowrap"
           data-name
         >
-          <span
-            class="max-w-full min-w-0 line-clamp-2 text-body-sm leading-meta font-semibold"
-            title={@hint}
-          >
-            {row_name(@row)}
+          <%!-- The pin keeps to the name: neither wraps away from the other. --%>
+          <span class={if(@pin?, do: "flex max-w-full min-w-0 gap-x-1", else: "contents")}>
+            <span
+              class="max-w-full min-w-0 line-clamp-2 text-body-sm leading-meta font-semibold"
+              title={@hint}
+            >
+              {row_name(@row)}
+            </span>
+            <.pin_mark :if={@pin?} />
           </span>
           <span :if={@ref && !@working?} class="shrink-0 font-mono text-caption text-graphite">
             {@ref}
@@ -294,11 +296,12 @@ defmodule OnticWeb.ShellComponents do
              then what it does now. A row that needs the owner takes a second
              line before it cuts either, and says whose it is. --%>
         <span
-          :if={@instance || @row[:from] || @done || (@ref && @working?)}
+          :if={@instance || @row[:from] || @row[:by] || @done || (@ref && @working?)}
           class={[
             "flex min-w-0 items-center",
             if(@beside?, do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5"),
-            (@done || @heard? || needs_you?(@row)) && "flex-wrap gap-y-0.5"
+            (@done || @heard? || (needs_you?(@row) && (@instance || !@row[:by]))) &&
+              "flex-wrap gap-y-0.5"
           ]}
         >
           <.instance_tag
@@ -323,11 +326,11 @@ defmodule OnticWeb.ShellComponents do
           <.row_meta
             :if={!@heard?}
             row={Map.delete(@row, :done)}
-            quiet?={@working? or @quiet?}
+            quiet?={(@working? and !@row[:by]) or @quiet?}
             bare={@working?}
             beside={
               cond do
-                @working? -> nil
+                @working? or @row[:by] != nil -> nil
                 @row[:from] || @done -> :alone
                 @instance -> beside(@row)
                 true -> nil
@@ -342,6 +345,7 @@ defmodule OnticWeb.ShellComponents do
           >
             <span class="min-w-0 truncate">under {@row.from}</span>
           </span>
+          <.started_by :if={@row[:by]} by={@row.by} class="text-meta" />
           <span
             :if={@done}
             class="o-row-dot shrink-0 text-meta text-graphite tabular-nums"
@@ -351,7 +355,7 @@ defmodule OnticWeb.ShellComponents do
           </span>
         </span>
         <.row_meta
-          :if={!@instance and !@row[:from] and !@done and !(@ref && @working?)}
+          :if={!@instance and !@row[:from] and !@row[:by] and !@done and !(@ref && @working?)}
           row={@row}
           quiet?={@working? or @quiet?}
           bare={@working?}
@@ -367,7 +371,6 @@ defmodule OnticWeb.ShellComponents do
         <.token_size tokens={@tokens} />
       </span>
       <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} class={@tight} />
-      <.pin_mark :if={@pin?} />
       <.unread_dot :if={@unread?} id={@id <> "-unread"} />
       <.badge :if={@count > 0} id={@id <> "-count"}>{@count}</.badge>
       <.active_slot row={@row} />
@@ -496,9 +499,10 @@ defmodule OnticWeb.ShellComponents do
         row={@row}
         quiet?={@row[:presence] in [:idle, :off]}
         bare={@row[:presence] == :working}
-        beside={beside(@row)}
+        beside={if(is_nil(@row[:by]), do: beside(@row))}
         class="text-caption leading-caption"
       />
+      <.started_by :if={@row[:by]} by={@row.by} class="ml-1.5 text-caption leading-caption" />
     </span>
     """
   end
@@ -564,7 +568,10 @@ defmodule OnticWeb.ShellComponents do
           ),
         why: if(!replied?, do: row[:why]),
         done: if(is_nil(ask), do: done_words(row)),
-        project: if(!assigns.bare and is_nil(ask) and is_nil(row[:from]), do: row[:project]),
+        project:
+          if(!assigns.bare and is_nil(ask) and is_nil(row[:from]) and is_nil(row[:by]),
+            do: row[:project]
+          ),
         pr: if(!assigns.brief, do: row[:pr]),
         tight: if(assigns.brief || row[:why], do: "@max-sm:hidden max-desk:hidden")
       )
@@ -662,13 +669,29 @@ defmodule OnticWeb.ShellComponents do
   defp guard_label(1), do: "Guarded by 1 watch"
   defp guard_label(n), do: "Guarded by #{n} watches"
 
-  # A thread the owner pinned (ontic.web.shell.req.thread_pins): the bookmark
-  # its menu's Pin wears, in icon gray after the name, and a word for
-  # screen readers.
+  attr :by, :map, required: true, doc: "name, path and instance, `Rail.list/2`'s"
+  attr :class, :any, default: nil
+
+  # Which agent started a pinned row (ontic.web.shell.req.thread_pins). It gives way before
+  # the state does. `Rail` lays its link over the name (`.o-row-by`), since a link holds none.
+  defp started_by(assigns) do
+    ~H"""
+    <span
+      class={["o-row-dot flex min-w-12 shrink-99 items-center gap-x-1.5 text-graphite", @class]}
+      data-by
+    >
+      <span class="min-w-0 truncate" data-by-name>by {@by.name}</span>
+      <.instance_tag :if={@by.instance} name={@by.instance} variant={:pill} />
+    </span>
+    """
+  end
+
+  # A thread the owner pinned (ontic.web.shell.req.thread_pins): the pin its menu's Pin
+  # wears, in icon gray right after the name, and a word for screen readers.
   defp pin_mark(assigns) do
     ~H"""
-    <span class="flex shrink-0 items-center" data-pinned>
-      <.icon name="hero-bookmark-mini" class="size-3.5 text-icon" />
+    <span class="flex h-(--o-lh-meta) shrink-0 items-center self-start" data-pinned>
+      <.icon name="hero-pin-mini" class="size-3.5 text-icon" />
       <span class="sr-only">Pinned</span>
     </span>
     """

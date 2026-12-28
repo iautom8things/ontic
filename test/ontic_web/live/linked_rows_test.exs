@@ -140,15 +140,18 @@ defmodule OnticWeb.LinkedRowsTest do
 
     annex!(@done, agent: worker)
     assert %{pinned: false, pins?: false} = row.()
-    assert OnticWeb.LinkedRows.run("annex", "bw-far", "pin") == []
+    assert {:info, toast} = OnticWeb.LinkedRows.run("annex", "bw-far", "pin")
+    assert %{undo: "shell_linked_undo", undo_value: %{act: "unpin", slug: "bw-far"}} = toast
     assert_received {:asked, ^pin, _}
     assert %{ref: "bw-far", pinned: true, pinned_at: %DateTime{}} = row.()
 
     at = ago(90)
     body = %{"at" => at}
-    assert OnticWeb.LinkedRows.run("annex", "bw-far", "unpin") == []
+    was = DateTime.to_iso8601(row.().pinned_at)
+    assert {:info, toast} = OnticWeb.LinkedRows.run("annex", "bw-far", "unpin")
+    assert %{act: "pin", at: ^was} = toast.undo_value
     assert %{pinned: false, pinned_at: nil} = row.()
-    assert OnticWeb.LinkedRows.run("annex", "bw-far", "pin", body) == []
+    assert {:info, _toast} = OnticWeb.LinkedRows.run("annex", "bw-far", "pin", body)
     assert_received {:asked, ^pin, sent}
     assert Jason.decode!(sent) == body
     assert DateTime.to_iso8601(row.().pinned_at) == at

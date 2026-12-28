@@ -1,6 +1,6 @@
 defmodule OnticWeb.RailDays do
   @moduledoc """
-  The quiet threads by day (ontic.web.shell.req.rail_days): Pinned, then
+  The quiet threads by day (ontic.web.shell.req.rail_days):
   Today, Yesterday and Earlier by when the owner last wrote in each, with the
   first 8 shown and the rest behind one Show more. The rail and /threads
   split their entries (`OnticWeb.Rail.grouped/4`) with `split/2`, so the
@@ -8,7 +8,7 @@ defmodule OnticWeb.RailDays do
 
   What needs the owner never hides behind Show more: a row that waits, is
   stuck or works, one with something at work below it, one with a reply they have
-  not read, a pinned one and the open thread's own row always show.
+  not read and the open thread's own row always show.
   """
 
   alias Ontic.Agents.Presence
@@ -17,7 +17,7 @@ defmodule OnticWeb.RailDays do
 
   @shown 8
   @max_visible 24
-  @labels [pinned: "Pinned", today: "Today", yesterday: "Yesterday", earlier: "Earlier"]
+  @labels [today: "Today", yesterday: "Yesterday", earlier: "Earlier"]
 
   @type day :: %{
           key: String.t(),
@@ -110,7 +110,7 @@ defmodule OnticWeb.RailDays do
   # Strictly caps default visible entries to `max_visible` (plus the currently
   # open thread, which never hides) while keeping at most `@shown` quiet rows.
   # Priority order when trimming overflow: open > urgent (waiting/stuck/working/
-  # helpers) > pinned > unread > quiet (not in `older`). Original order is
+  # helpers) > unread > quiet (not in `older`). Original order is
   # preserved among kept entries.
   defp keep(ordered, open, older, max_visible) do
     indexed = Enum.with_index(ordered)
@@ -127,19 +127,16 @@ defmodule OnticWeb.RailDays do
     budget = max(max_visible - MapSet.size(open_set), 0)
 
     # First keep up to `@shown` quiet/always slots in natural order, then ensure
-    # high-priority items (urgent, pinned, unread) win over overflow quiet rows
+    # high-priority items (urgent, unread) win over overflow quiet rows
     # when total exceeds `max_visible`.
     {urgent, after_urgent} =
       Enum.split_with(rest, fn {{_day, entry}, _i} -> urgent_entry?(entry) end)
 
-    {pinned, after_pinned} =
-      Enum.split_with(after_urgent, fn {{_day, entry}, _i} -> pinned_entry?(entry) end)
-
     {unread, quiet} =
-      Enum.split_with(after_pinned, fn {{_day, entry}, _i} -> unread_entry?(entry) end)
+      Enum.split_with(after_urgent, fn {{_day, entry}, _i} -> unread_entry?(entry) end)
 
     {selected_always, remaining} =
-      take_budget([urgent, pinned, unread], budget)
+      take_budget([urgent, unread], budget)
 
     quiet_slots = min(@shown, remaining)
 
@@ -177,14 +174,10 @@ defmodule OnticWeb.RailDays do
   defp older?({:row, row}, older), do: MapSet.member?(older, row.slug)
   defp older?({:group, _group}, _older), do: false
 
-  # A group is pinned when its first row is, and as recent as its newest.
-  defp day({:group, %{members: [first | _] = members}}, at, now) do
-    if first[:pinned?] == true,
-      do: :pinned,
-      else: members |> Enum.map(at) |> newest(now)
-  end
+  # A group is as recent as its newest.
+  defp day({:group, %{members: members}}, at, now),
+    do: members |> Enum.map(at) |> newest(now)
 
-  defp day({:row, %{pinned?: true}}, _at, _now), do: :pinned
   defp day({:row, row}, at, now), do: newest([at.(row)], now)
 
   @doc """
@@ -215,11 +208,6 @@ defmodule OnticWeb.RailDays do
       row[:presence] in [:waiting, :stuck, :working] or
       (row[:helpers] || []) != [] or RailTree.active_count(row) > 0
   end
-
-  defp pinned_entry?({:group, %{members: members}}),
-    do: Enum.any?(members, &(&1[:pinned?] == true))
-
-  defp pinned_entry?({:row, row}), do: row[:pinned?] == true
 
   defp unread_entry?({:group, %{members: members}}),
     do: Enum.any?(members, &(&1[:unread?] == true))

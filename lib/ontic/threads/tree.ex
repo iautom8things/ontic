@@ -321,13 +321,25 @@ defmodule Ontic.Threads.Tree do
   defp domain({:worker, ref}, tree), do: tree.workers[ref] && tree.workers[ref].domain
   defp domain(_chat, _tree), do: nil
 
-  defp thread_of({:thread, id}, tree), do: tree.threads[id] || @unstarted
+  # What an agent's thread or a worker really came from, never the lead it falls to.
+  defp thread_of({:thread, id}, tree) do
+    case tree.threads[id] do
+      nil -> @unstarted
+      thread -> Map.put(thread, :source, key(source(thread, tree)))
+    end
+  end
+
   defp thread_of({:chat, id}, tree), do: %{@unstarted | owner_last_wrote_at: tree.wrote[id]}
 
   defp thread_of({:worker, ref}, tree) do
     case tree.workers[ref] do
-      nil -> @unstarted
-      worker -> Map.merge(@unstarted, Map.take(worker, [:starter, :starter_name]))
+      nil ->
+        @unstarted
+
+      worker ->
+        @unstarted
+        |> Map.merge(Map.take(worker, [:starter, :starter_name]))
+        |> Map.put(:source, key(worker.starter))
     end
   end
 

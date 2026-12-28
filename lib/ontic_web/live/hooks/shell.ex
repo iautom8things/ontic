@@ -127,10 +127,10 @@ defmodule OnticWeb.Live.Shell do
   @new_thread "start_new_thread"
 
   # The events a toast's Undo sends, which this hook handles on every page.
-  @undos ~w(shell_unarchive shell_unsettle shell_wake)
+  @undos ~w(shell_unarchive shell_unsettle shell_wake shell_pin shell_unpin)
 
   # The acts Undo runs on another machine's thread (OnticWeb.ThreadLive.Act).
-  @linked_undos ~w(unsettle wake chat_unsettle chat_wake unarchive restore_name)
+  @linked_undos ~w(unsettle wake chat_unsettle chat_wake unarchive restore_name pin unpin)
 
   # The undos of a settle and a snooze, which take an open thread off its page.
   @tucks ~w(shell_unsettle shell_wake)
@@ -579,7 +579,7 @@ defmodule OnticWeb.Live.Shell do
         nil -> %{"agent" => thread.agent.id}
       end
 
-    if Enum.any?(Jason.decode!(all), &(&1["value"] == open)),
+    if Enum.any?(Jason.decode!(all), &(&1["undo"] in @tucks and &1["value"] == open)),
       do: {:halt, socket |> put_flash(:info, message) |> push_patch(to: "/")},
       else: {:halt, put_flash(socket, :info, message)}
   end
@@ -1007,7 +1007,9 @@ defmodule OnticWeb.Live.Shell do
   # the thread's page carries its path in `to`, and Undo goes back there
   # (ontic.web.threads.req.settle_inbox_zero).
   defp handle_event(event, params, socket)
-       when event in @undos and (is_map_key(params, "id") or is_map_key(params, "agent")) do
+       when event in @undos and
+              (is_map_key(params, "id") or is_map_key(params, "agent") or
+                 is_map_key(params, "worker")) do
     undo_here(event, params)
     socket = clear_flash(socket, :info)
 
@@ -1022,11 +1024,10 @@ defmodule OnticWeb.Live.Shell do
   defp handle_event("shell_linked_undo", %{"instance" => instance, "act" => act} = params, socket)
        when act in @linked_undos do
     page = self()
-    body = Map.take(params, ["title", "source"])
 
     {:ok, _task} =
       Task.start(fn ->
-        answer = Remote.thread_act(instance, params["slug"], act, body)
+        answer = undo_there(instance, params["slug"], act, params)
         send(page, {:shell_linked_undone, params, answer})
       end)
 
@@ -1050,7 +1051,7 @@ defmodule OnticWeb.Live.Shell do
         Task.start(fn ->
           there
           |> Task.async_stream(
-            &{&1, Remote.thread_act(&1["instance"], &1["slug"], &1["act"], %{})},
+            &{&1, undo_there(&1["instance"], &1["slug"], &1["act"], &1)},
             timeout: :infinity
           )
           |> Enum.each(fn {:ok, {value, answer}} ->
@@ -1155,22 +1156,48 @@ defmodule OnticWeb.Live.Shell do
     "Ontic could not open a new thread. Ontic's log on this machine has the reason."
   end
 
-  defp undo_here(event, %{"agent" => id}) do
-    if agent = Agents.get(id), do: undo(event, agent)
+  # A pin goes the way of the linked row's menu, which moves the row at once.
+  defp undo_there(instance, slug, act, params) when act in ~w(pin unpin) do
+    case OnticWeb.LinkedRows.run(instance, slug, act, Map.take(params, ["at"])) do
+      {:error, words} -> {:error, {:refused, words}}
+      _done -> {:ok, nil}
+    end
   end
 
-  defp undo_here(event, %{"id" => id}) do
+  defp undo_there(instance, slug, act, params),
+    do: Remote.thread_act(instance, slug, act, Map.take(params, ["title", "source"]))
+
+  defp undo_here(event, %{"worker" => ref} = params) do
+    if worker = Ontic.Workers.get(ref), do: undo(event, worker, params)
+  end
+
+  defp undo_here(event, %{"agent" => id} = params) do
+    if agent = Agents.get(id), do: undo(event, agent, params)
+  end
+
+  defp undo_here(event, %{"id" => id} = params) do
     if thread = Ontic.Threads.get(id) do
-      {:ok, thread} = undo(event, thread)
+      {:ok, thread} = undo(event, thread, params)
       moved(thread)
     end
   end
 
   defp undo_here(_event, _params), do: nil
 
-  defp undo("shell_unarchive", thread), do: Ontic.Threads.unarchive(thread)
-  defp undo("shell_unsettle", record), do: OnticWeb.RailTriage.unsettle(record)
-  defp undo("shell_wake", record), do: OnticWeb.RailTriage.wake(record)
+  defp undo("shell_unarchive", thread, _params), do: Ontic.Threads.unarchive(thread)
+  defp undo("shell_unsettle", record, _params), do: OnticWeb.RailTriage.unsettle(record)
+  defp undo("shell_wake", record, _params), do: OnticWeb.RailTriage.wake(record)
+  defp undo("shell_unpin", record, _params), do: OnticWeb.RailTriage.put_unpin(record)
+
+  defp undo("shell_pin", record, params) do
+    at =
+      with at when is_binary(at) <- params["at"],
+           {:ok, at, _offset} <- DateTime.from_iso8601(at),
+           do: at,
+           else: (_none -> nil)
+
+    OnticWeb.RailTriage.put_pin(record, at)
+  end
 
   @doc """
   Tells every page a thread moved: its open pages read it again and every
@@ -1193,13 +1220,17 @@ defmodule OnticWeb.Live.Shell do
 
   @doc """
   An info toast with Undo, which `Surfaces.toasts/1` draws: `undo` is one
-  of the Shell's undo events, `shell_unarchive`, `shell_unsettle` or
-  `shell_wake`, and it reverses the action on thread `id`, or on the own
-  chat of `{:agent, id}`, from any page. With `to`, the thread's own path,
+  of the Shell's undo events, `shell_unarchive`, `shell_unsettle`,
+  `shell_wake`, `shell_pin` or `shell_unpin`, and it reverses the action on thread `id`,
+  on the own chat of `{:agent, id}` or on `{:worker, ref}`, from any page. With `to`, the thread's own path,
   Undo also goes back to it.
   """
-  @spec undo_flash(String.t(), String.t(), String.t() | {:agent, String.t()}, String.t() | nil) ::
-          map()
+  @spec undo_flash(
+          String.t(),
+          String.t(),
+          String.t() | {:agent | :worker, String.t()},
+          String.t() | nil
+        ) :: map()
   def undo_flash(text, undo, id, to \\ nil)
 
   def undo_flash(text, undo, id, nil) when undo in @undos,
@@ -1241,6 +1272,7 @@ defmodule OnticWeb.Live.Shell do
     do: "#{instance} did not answer. Try again once it is back."
 
   defp undo_value({:agent, id}), do: %{agent: id}
+  defp undo_value({:worker, ref}), do: %{worker: ref}
   defp undo_value(id), do: %{id: id}
 
   @doc """
@@ -1907,6 +1939,7 @@ defmodule OnticWeb.Live.Shell do
         moved_to: Tree.moved_to(started.away),
         lead?: info.lead == thread.key,
         by_agent?: agents?,
+        opened_by: if(agents? or thread.ref, do: away(started.opener) || started[:source]),
         leads: List.wrap(Tree.key(info.lead)),
         home: if(agents?, do: project_row(thread[:project], thread[:project_slug]))
       },

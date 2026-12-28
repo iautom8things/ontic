@@ -75,7 +75,7 @@ defmodule OnticWeb.ThreadTuckAwayTest do
     right_click(view)
 
     assert ids(view, "#page-ctx-menu [role=menuitem]") ==
-             ~w(page-ctx-settle page-ctx-hour page-ctx-tomorrow page-ctx-monday page-ctx-custom
+             ~w(page-ctx-pin page-ctx-settle page-ctx-hour page-ctx-tomorrow page-ctx-monday page-ctx-custom
                 page-ctx-archive page-ctx-annotate page-ctx-part)
 
     assert has_element?(view, "#page-ctx-archive + [role=separator] + #page-ctx-annotate")
@@ -84,10 +84,20 @@ defmodule OnticWeb.ThreadTuckAwayTest do
     assert has_element?(view, "#thread-section + #thread-more-annotate")
 
     assert ids(view, "#thread-section button, #thread-section [role=menuitem]") ==
-             ~w(thread-snooze-settle thread-snooze-button thread-snooze-hour
+             ~w(thread-snooze-pin thread-snooze-settle thread-snooze-button thread-snooze-hour
                 thread-snooze-tomorrow thread-snooze-monday thread-snooze-custom
                 thread-snooze-archive)
 
+    # Pin leaves the thread open, and Undo after an unpin keeps its first time.
+    view |> element("#page-ctx-pin", "Pin to top") |> render_click()
+    assert %{pinned_at: %DateTime{} = at} = Repo.get!(Thread, thread.id)
+    right_click(view)
+    view |> element("#page-ctx-unpin", "Unpin") |> render_click()
+    refute Repo.get!(Thread, thread.id).pinned_at
+    view |> element("#toast-info-undo") |> render_click()
+    assert Repo.get!(Thread, thread.id).pinned_at == at
+
+    right_click(view)
     view |> element("#page-ctx-settle") |> render_click()
     assert_patch(view, "/")
     assert Repo.get!(Thread, thread.id).settled_at
