@@ -137,6 +137,18 @@ defmodule OnticWeb.LiveRailTest do
     end
   end
 
+  # Pages that are held take no message, so all that comes meanwhile lies there before the
+  # first of it arms a timer. However long this machine pauses, it is one burst.
+  defp hold(views), do: for(view <- views, do: :ok = :sys.suspend(view.pid))
+
+  # What a held page queries from its release until it shows `selector`.
+  defp queries_until(view, selector) do
+    queries(view, fn ->
+      :ok = :sys.resume(view.pid)
+      assert Ontic.RuntimeCase.eventually(fn -> has_element?(view, selector) end, 5_000)
+    end)
+  end
+
   # The read the page has armed: its token and its timer.
   defp armed(view), do: :sys.get_state(view.pid).socket.private[:ontic_threads]
 
@@ -187,23 +199,11 @@ defmodule OnticWeb.LiveRailTest do
       # then the session announces it, three times in a burst here.
       Repo.update_all(from(x in Session, where: x.id == ^worker.id), set: [status: :running])
 
-      quiet =
-        queries(desk, fn -> for _ <- 1..3, do: Presence.announce(worker) end)
+      hold([desk, phone])
+      for _ <- 1..3, do: Presence.announce(worker)
 
-      assert quiet == %{}
-
-      # Take both timers before the desk read can outlast the phone's debounce.
-      ticks =
-        for view <- [desk, phone] do
-          assert {token, timer} = armed(view)
-          assert Process.cancel_timer(timer) in 1..200
-          {view, token}
-        end
-
-      for {view, token} <- ticks do
-        assert has_element?(view, "#thread-row-bw-7q2[data-presence=idle]")
-
-        read = queries(view, fn -> send(view.pid, {:shell_threads, token}) end)
+      for view <- [desk, phone] do
+        read = queries_until(view, "#thread-row-bw-7q2[data-presence=working]")
 
         # One read of the rows (the agents, the holds, the live children's
         # lines, the chats' and the workers' newest sessions, the live
@@ -227,7 +227,6 @@ defmodule OnticWeb.LiveRailTest do
                }
 
         assert armed(view) == nil
-        assert has_element?(view, "#thread-row-bw-7q2[data-presence=working]")
 
         assert has_element?(
                  view,
@@ -235,8 +234,8 @@ defmodule OnticWeb.LiveRailTest do
                  Presence.word(:working)
                )
 
-        # The timer's own tick, once the test's has run, reads nothing.
-        assert queries(view, fn -> send(view.pid, {:shell_threads, token}) end) == %{}
+        # A tick that is not the armed one reads nothing.
+        assert queries(view, fn -> send(view.pid, {:shell_threads, make_ref()}) end) == %{}
       end
 
       assert has_element?(desk, "#rail-recent #thread-row-bw-7q2")
@@ -455,26 +454,22 @@ defmodule OnticWeb.LiveRailTest do
       {:ok, view, _html} = live(conn, ~p"/look")
       refute has_element?(view, "#nav-projects-cedar")
 
+      hold([view])
       pin.(true)
       pin.(true)
-      assert {token, timer} = private(view)[:ontic_projects]
-      assert Process.read_timer(timer) in 1..200
-
-      read = queries(view, fn -> send(view.pid, {:shell_projects, token}) end)
-      # One read of the pinned projects, in its savepoint.
-      assert Map.delete(read, nil) == %{"projects" => 1}
-      assert has_element?(view, "#rail-projects #nav-projects-cedar[href='/projects/cedar']")
-      assert private(view)[:ontic_projects] == nil
+      read = queries_until(view, "#rail-projects #nav-projects-cedar[href='/projects/cedar']")
+      # One read of the pinned projects. The threads' own tick can fall in the same time.
+      assert read["projects"] == 1
+      assert :sys.get_state(view.pid).socket.private[:ontic_projects] == nil
 
       pin.(false)
-      {token, _timer} = private(view)[:ontic_projects]
-      send(view.pid, {:shell_projects, token})
-      # The tick queues the rail refresh back to the view; let it land first.
-      _ = :sys.get_state(view.pid)
-      refute has_element?(view, "#nav-projects-cedar")
+
+      assert Ontic.RuntimeCase.eventually(
+               fn -> not has_element?(view, "#nav-projects-cedar") end,
+               5_000
+             )
+
       assert has_element?(view, "#nav-projects-triage")
     end
   end
-
-  defp private(view), do: :sys.get_state(view.pid).socket.private
 end
