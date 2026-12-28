@@ -213,7 +213,13 @@ defmodule OnticWeb.LinkedTabsTest do
     annex!(fn _name -> Agent.get(answers, & &1) end)
     {:ok, view, _html} = live(c.conn, @path)
     tab!(view, "ledger")
-    assert has_element?(view, "#remote-tab-state", "It answered 503.")
+
+    assert has_element?(
+             view,
+             "#remote-tab-state",
+             "annex did not answer. Try again once it is back."
+           )
+
     refute has_element?(view, "#inspector-ledger")
     refute has_element?(view, "#toast-info, #toast-error")
 
@@ -224,7 +230,13 @@ defmodule OnticWeb.LinkedTabsTest do
 
     Agent.update(answers, fn _ -> 503 end)
     tab!(view, "ledger")
-    assert has_element?(view, "#remote-tab-state", "It answered 503.")
+
+    assert has_element?(
+             view,
+             "#remote-tab-state",
+             "annex did not answer. Try again once it is back."
+           )
+
     assert has_element?(view, "#ledger-watch-#{c.watch.id}")
   end
 

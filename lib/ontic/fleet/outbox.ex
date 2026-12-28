@@ -29,7 +29,7 @@ defmodule Ontic.Fleet.Outbox do
   require Logger
 
   alias Ontic.{Messages, Repo}
-  alias Ontic.Fleet.AgentRpc
+  alias Ontic.Fleet.{AgentRpc, Answer}
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.PeerOutboxDrain
   alias Ontic.Messages.{Files, OneDomain, Relay}
@@ -821,8 +821,8 @@ defmodule Ontic.Fleet.Outbox do
           _other -> {:error, "It sent waiting messages Ontic could not read."}
         end
 
-      {:ok, %Req.Response{status: status}} ->
-        {:error, "It answered #{status} when Ontic asked for waiting messages."}
+      {:ok, response} ->
+        {:error, Answer.words(response)}
 
       {:error, exception} ->
         {:error, Exception.message(exception)}
@@ -836,7 +836,7 @@ defmodule Ontic.Fleet.Outbox do
   def ack(req, results) do
     case Req.post(req, url: "/peer/v1/outbox/ack", json: %{"results" => results}) do
       {:ok, %Req.Response{status: 200}} -> :ok
-      {:ok, %Req.Response{status: status}} -> {:error, "It answered #{status} to the receipts."}
+      {:ok, response} -> {:error, Answer.words(response)}
       {:error, exception} -> {:error, Exception.message(exception)}
     end
   end
@@ -1062,7 +1062,7 @@ defmodule Ontic.Fleet.Outbox do
 
   defp apply_receipt(%{files_wait: true} = row, %{"status" => "files_failed", "error" => why})
        when is_binary(why),
-       do: failed!(row, String.slice(why, 0, 500), notify: refusal(row.target_instance))
+       do: refused_there!(row, why)
 
   # A push brought the files meanwhile, so the message goes on its way.
   defp apply_receipt(_row, %{"status" => "files" <> _}), do: :ok
@@ -1080,9 +1080,12 @@ defmodule Ontic.Fleet.Outbox do
   end
 
   defp apply_receipt(row, %{"status" => "failed", "error" => why}) when is_binary(why),
-    do: failed!(row, String.slice(why, 0, 500), notify: refusal(row.target_instance))
+    do: refused_there!(row, why)
 
   defp apply_receipt(row, %{"error" => why}) when is_binary(why), do: retry!(row, @not_taken)
 
   defp apply_receipt(_row, _result), do: :ok
+
+  defp refused_there!(%{target_instance: name} = row, why),
+    do: failed!(row, why |> Answer.named(name) |> String.slice(0, 500), notify: refusal(name))
 end

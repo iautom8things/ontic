@@ -15,7 +15,7 @@ defmodule OnticWeb.LinkedSchedules do
 
   alias Ontic.{Agents, CommandRoutines, Instances, Repo, Schedules, Threads, Watches}
   alias Ontic.CommandRoutines.{Routine, Run}
-  alias Ontic.Fleet.{Peer, Remote, Store}
+  alias Ontic.Fleet.{Answer, Peer, Remote, Store}
   alias Ontic.Projects.Project
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
@@ -277,11 +277,19 @@ defmodule OnticWeb.LinkedSchedules do
     end
   end
 
-  defp reply({:ok, %Req.Response{status: status, body: body}}) do
+  defp reply({:ok, %Req.Response{status: status, body: body} = response}) do
     case {status, decoded(body)} do
-      {200, %{} = body} -> {:ok, body}
-      {_refused, %{"error" => why}} when is_binary(why) -> {:error, why}
-      _other -> {:error, "It answered in a way Ontic could not read."}
+      {200, %{} = body} ->
+        {:ok, body}
+
+      {_refused, %{"error" => why}} when is_binary(why) ->
+        {:error, Answer.named(why, elem(Answer.from(response), 0))}
+
+      {status, _none} when status >= 500 ->
+        {:error, Answer.words(response)}
+
+      _other ->
+        {:error, "It answered in a way Ontic could not read."}
     end
   end
 

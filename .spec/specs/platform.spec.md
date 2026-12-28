@@ -897,6 +897,23 @@ decisions:
     session (ontic.tools.remote_conversations).
   priority: must
   stability: evolving
+- id: ontic.platform.peer_answers
+  statement: >-
+    Ontic.Fleet.Answer shall say what an answer of a linked machine means,
+    for every client of a peer. 502 and 503 mean that it restarts or is
+    away, and no connection means the same. 504 means that no answer came in
+    time, so the request may have arrived. What an owner sends to a thread
+    there then waits and goes out by itself under the same message id, which
+    that machine takes once (ontic.web.threads.req.kept_messages). Any other
+    5xx is a fault over there. An annotation or a message of the owner is
+    then not sent again by itself, and the words say that it is not known
+    whether it arrived. No status is shown as a bare number. A 503 with words
+    of its own answers a read with those words. The words
+    of a refusal or an error name that machine as this one knows it, also when it
+    wrote its host name, which its snapshot's instance tells. What an agent or
+    a person wrote stays as it is.
+  priority: must
+  stability: evolving
 - id: ontic.platform.fleet_transport
   statement: >-
     Ontic.Fleet.Transport shall be the behaviour every channel to a peer
@@ -1827,6 +1844,7 @@ decisions:
     - ontic.platform.local_mcp_servers
     - ontic.platform.peer_registry
     - ontic.platform.fleet_store
+    - ontic.platform.peer_answers
     - ontic.platform.fleet_transport
     - ontic.platform.fleet_peer
     - ontic.platform.restart_storm

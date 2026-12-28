@@ -44,7 +44,7 @@ defmodule Ontic.Fleet.Peer do
 
   require Logger
 
-  alias Ontic.Fleet.{Line, Outbox, Remote, Store, Transport}
+  alias Ontic.Fleet.{Answer, Line, Outbox, Remote, Store, Transport}
   alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
 
@@ -558,8 +558,8 @@ defmodule Ontic.Fleet.Peer do
       {:ok, %Req.Response{status: status}} when status in [401, 403] ->
         {:error, :auth_error, :refused}
 
-      {:ok, %Req.Response{status: status}} ->
-        {:error, :degraded, "It answered #{status} when Ontic asked what it is doing."}
+      {:ok, response} ->
+        {:error, :degraded, Answer.words(response)}
 
       {:error, exception} ->
         {:error, :down, Exception.message(exception)}
@@ -750,6 +750,7 @@ defmodule Ontic.Fleet.Peer do
     |> Keyword.merge(Ontic.Env.get(:req_options, []))
     |> Req.new()
     |> Req.Request.put_private(:ontic_fleet, {self(), state.gen})
+    |> Answer.to(state.name)
   end
 
   defp keep_tail(text) when byte_size(text) > @stderr_max,

@@ -322,6 +322,41 @@ defmodule OnticWeb.PageSnapTest do
       assert %{"error" => "This machine is no longer linked."} =
                send_to(conn, "peer:nowhere/triage-pm", %{"send" => "true"}, 422)
     end
+
+    @tag spec: "ontic.platform.peer_answers"
+    test "a linked machine that restarts gets it once it is back, under the same id", %{
+      conn: conn
+    } do
+      test = self()
+      Ontic.TestEnv.put(Ontic.Fleet, transport: FleetStub)
+      {:ok, status} = Agent.start_link(fn -> 503 end)
+
+      FleetStub.online!("annex", %{}, fn conn ->
+        send(test, {:peer, Jason.decode!(Req.Test.raw_body(conn))["message_id"]})
+        conn |> Plug.Conn.put_status(Agent.get(status, & &1)) |> Req.Test.json(%{})
+      end)
+
+      place = {"annex", "triage-pm"}
+      params = %{"send" => "true", "id" => "mfx3k2abcd"}
+
+      assert %{"sent" => "annex once it is back"} =
+               send_to(conn, "peer:annex/triage-pm", params)
+
+      assert_receive {:peer, "drawing-mfx3k2abcd"}
+      assert [%{kept: "Sending to annex"}] = OnticWeb.ThreadLive.Kept.entries(place)
+
+      Agent.update(status, fn _ -> 200 end)
+      Oban.drain_queue(queue: :delivery, with_scheduled: true)
+      assert_receive {:peer, "drawing-mfx3k2abcd"}
+      assert OnticWeb.ThreadLive.Kept.entries(place) == []
+
+      Agent.update(status, fn _ -> 500 end)
+
+      assert %{"error" => "annex had an error, so it is not known whether this arrived there."} =
+               send_to(conn, "peer:annex/triage-pm", %{params | "id" => "mfx3k2abce"}, 422)
+
+      assert OnticWeb.ThreadLive.Kept.entries(place) == []
+    end
   end
 
   describe "a comment on words they selected" do

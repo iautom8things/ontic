@@ -32,7 +32,7 @@ defmodule Ontic.Fleet.SessionPull do
   its fetch reads as before, and the whole file is checked and cut here.
   """
   alias Ontic.Backfill.{SessionDiscovery, Tail}
-  alias Ontic.Fleet.{Peer, Store}
+  alias Ontic.Fleet.{Answer, Peer, Store}
   alias Ontic.Projects.Project
 
   @type host :: %{
@@ -137,7 +137,7 @@ defmodule Ontic.Fleet.SessionPull do
         row(name, :busy, nil)
 
       {:ok, %Req.Response{status: status, body: body}} ->
-        row(name, :error, error_text(status, body))
+        row(name, :error, error_text(name, status, body))
 
       {:error, %{reason: :timeout}} ->
         row(name, :error, "It took too long to answer.")
@@ -314,22 +314,28 @@ defmodule Ontic.Fleet.SessionPull do
     case Jason.decode((resp.private[:pull] || %{error: ""}).error) do
       {:ok, %{"reason" => "changed"}} -> {:error, :changed}
       {:ok, %{"reason" => "nothing_new"}} -> {:error, :nothing_new}
-      _ -> {:error, "#{host}: " <> error_text(409, (resp.private[:pull] || %{error: ""}).error)}
+      _ -> {:error, refusal(resp, host)}
     end
   end
 
-  defp check({:ok, %Req.Response{status: status} = resp}, host),
-    do: {:error, "#{host}: " <> error_text(status, (resp.private[:pull] || %{error: ""}).error)}
+  defp check({:ok, %Req.Response{} = resp}, host), do: {:error, refusal(resp, host)}
 
   defp check({:error, %{reason: :timeout}}, host),
     do: {:error, "#{host} took too long to send the file."}
 
   defp check({:error, _why}, host), do: {:error, "#{host} went offline during the transfer."}
 
-  defp error_text(status, body) do
+  defp refusal(resp, host) do
+    body = (resp.private[:pull] || %{error: ""}).error
+    text = error_text(host, resp.status, body)
+    if String.starts_with?(text, host), do: text, else: "#{host}: #{text}"
+  end
+
+  # Both calls only read there.
+  defp error_text(host, status, body) do
     case Jason.decode(body || "") do
-      {:ok, %{"error" => text}} when is_binary(text) -> text
-      _ -> "It answered #{status}."
+      {:ok, %{"error" => text}} when is_binary(text) -> Answer.named(text, host)
+      _ -> Answer.words(status, host, false)
     end
   end
 end
