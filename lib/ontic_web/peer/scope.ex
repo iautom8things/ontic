@@ -28,6 +28,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.{Agents, Attachments, Attention, Domains, Holds, Pending, Repo, Threads, Workers}
   alias Ontic.Attention.Row
   alias Ontic.Projects.Project
+  alias Ontic.PrWatcher.Watch
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Tickets, Worker}
   alias OnticWeb.DomainFocus
@@ -271,6 +272,10 @@ defmodule OnticWeb.Peer.Scope do
 
   defp own_domain(%Session{domain: domain}), do: domain
 
+  @doc "Whether the link of `conn` may know of the session `id`."
+  @spec session?(Plug.Conn.t(), String.t()) :: boolean()
+  def session?(conn, id), do: one(conn) in [nil, id |> session() |> session_domain()]
+
   @doc "The domain of a chat agent: its project's or the one it leads, else its login's."
   @spec agent_domain(Agents.Agent.t() | nil) :: domain() | nil
   def agent_domain(nil), do: nil
@@ -305,6 +310,14 @@ defmodule OnticWeb.Peer.Scope do
     do: ref |> Workers.get() |> worker_domain()
 
   def target_domain(_agent_or_thread, ref), do: ref |> Thread.load() |> thread_domain()
+
+  @doc """
+  Whether the link of `conn` may know of a pull request watch. A repository of one domain can
+  wake a thread of the other.
+  """
+  @spec watch?(Plug.Conn.t(), Watch.t()) :: boolean()
+  def watch?(conn, watch),
+    do: one(conn) in [nil, target_domain(watch.target_kind, watch.target_ref)]
 
   defp project_domain(id), do: Repo.one(from p in Project, where: p.id == ^id, select: p.domain)
 

@@ -23,7 +23,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Commitment, Proposal, Server}
   alias OnticWeb.{DomainFocus, ThreadGuard, ThreadLive}
-  alias OnticWeb.Peer.ReadController
+  alias OnticWeb.Peer.{ReadController, Scope}
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
   @names ~w(ledger context)
@@ -146,7 +146,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
       "facts" => facts_json(snapshot.facts.all, focus),
       "facts_kept" => if(focus == :all, do: snapshot.facts.kept_count),
       "commitments" => rows_json(snapshot.commitments, @carried, focus),
-      "pr_watches" => rows_json(snapshot.pr_watches, @carried_pr, focus),
+      "pr_watches" => snapshot.pr_watches |> own_watches(focus) |> rows_json(@carried_pr, focus),
       "watches" => rows_json(snapshot.watches, @carried_watch, focus),
       "workers" => rows_json(snapshot.workers, @worker, focus)
     }
@@ -164,7 +164,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
     |> Map.take([:next_run_at | @counts])
     |> Map.merge(%{
       watches: rows_json(guard.watches, @watch, focus),
-      pr_watches_list: rows_json(guard.pr_watches_list, @pr_watch, focus),
+      pr_watches_list: guard.pr_watches_list |> own_watches(focus) |> rows_json(@pr_watch, focus),
       routines_list:
         for %{schedule: schedule, run: run} <- guard.routines_list,
             seen?(schedule.domain, focus) do
@@ -241,6 +241,21 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
           focus
         ),
         do: Map.take(row, fields)
+  end
+
+  # A pull request of one domain's repository can wake a thread of the other.
+  defp own_watches(rows, :all), do: rows
+
+  defp own_watches(rows, focus) do
+    ids = Enum.map(rows, & &1.id)
+
+    seen =
+      for watch <- Repo.all(from w in PrWatcher.Watch, where: w.id in ^ids),
+          Scope.target_domain(watch.target_kind, watch.target_ref) == focus,
+          into: MapSet.new(),
+          do: watch.id
+
+    Enum.filter(rows, &(&1.id in seen))
   end
 
   defp record_domain(%{record: %{domain: domain}}), do: domain

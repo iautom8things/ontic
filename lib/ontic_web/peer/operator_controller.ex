@@ -384,7 +384,8 @@ defmodule OnticWeb.Peer.OperatorController do
   defp fetch_peer_pr_watch(conn, watch_id) do
     with {:ok, uuid} <- Ecto.UUID.cast(watch_id),
          %PrWatch{} = watch <- Repo.get(PrWatch, uuid),
-         :ok <- check_peer_domain(conn, watch.domain) do
+         :ok <- check_peer_domain(conn, watch.domain),
+         true <- Scope.watch?(conn, watch) do
       {:ok, watch}
     else
       %Plug.Conn{} = halted -> halted
