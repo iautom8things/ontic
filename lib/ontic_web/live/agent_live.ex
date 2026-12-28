@@ -454,15 +454,8 @@ defmodule OnticWeb.AgentLive do
 
   defp assign_profile(socket, draft) do
     choices = local_choices(socket.assigns.rows, draft)
-    tools = prune_local(draft.tools, choices)
+    tools = Ontic.Mcp.Mounts.keep(draft.tools, choices)
     assign(socket, local_choices: choices, draft: %{draft | tools: tools})
-  end
-
-  defp prune_local(tools, choices) do
-    Enum.reject(tools, fn
-      "local." <> _ = grant -> not Enum.any?(choices, &(&1.grant == grant))
-      _ -> false
-    end)
   end
 
   defp local_choices(rows, definition) do
@@ -595,7 +588,7 @@ defmodule OnticWeb.AgentLive do
     attrs =
       if {target.harness, target.profile} != {agent_version.harness, agent_version.profile} do
         choices = local_choices(socket.assigns.rows, target)
-        Map.put(attrs, :tools, prune_local(target.tools, choices))
+        Map.put(attrs, :tools, Ontic.Mcp.Mounts.keep(target.tools, choices))
       else
         attrs
       end

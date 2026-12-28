@@ -137,6 +137,15 @@ defmodule Ontic.Mcp.Mounts do
     |> Enum.sort_by(& &1.grant)
   end
 
+  @doc "The grants `tools` without the local reads that are not among `choices`."
+  @spec keep([String.t()], [map()]) :: [String.t()]
+  def keep(tools, choices) do
+    Enum.reject(tools, fn
+      "local." <> _ = grant -> not Enum.any?(choices, &(&1.grant == grant))
+      _ -> false
+    end)
+  end
+
   defp approved(domain) when domain in [:personal, :work] do
     for {{^domain, server}, %{transport: transport, reads: reads} = mount} <-
           mounts() || %{},

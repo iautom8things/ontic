@@ -2151,7 +2151,8 @@ defmodule Ontic.Fleet.Remote do
     permission: "permission",
     switch: "switch",
     lead: "lead",
-    end: "end"
+    end: "end",
+    agent: "agent"
   }
 
   @threads "/peer/v1/operator/threads"
@@ -2287,13 +2288,14 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   Sends one of the owner's thread actions to the peer `instance`: `:send`
   (`text`, `message_id`), `:cancel` (`message_id`), `:stop`, `:permission` (`permission`, run_free
-  or ask), `:switch` (`pick`, harness:profile:model, or `effort`), `:lead` (Make this the project's lead) or `:end`, as `POST /peer/v1/operator/threads/:slug/<action>`,
+  or ask), `:switch` (`pick`, harness:profile:model, or `effort`), `:lead` (Make this the project's lead), `:end` or
+  `:agent` (`OnticWeb.ThreadLive.RemoteAgent`), as `POST /peer/v1/operator/threads/:slug/<action>`,
   within 5 seconds, or 30 with a picture, and never retried.
   """
   @spec thread_action(
           String.t(),
           String.t(),
-          :send | :cancel | :stop | :permission | :switch | :lead | :end,
+          :send | :cancel | :stop | :permission | :switch | :lead | :end | :agent,
           map()
         ) ::
           {:ok, map()} | {:error, term()}

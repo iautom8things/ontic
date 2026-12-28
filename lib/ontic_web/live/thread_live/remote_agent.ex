@@ -1,0 +1,302 @@
+defmodule OnticWeb.ThreadLive.RemoteAgent do
+  @moduledoc """
+  Edit agent on a thread of another of the owner's machines, both ends of it
+  (ontic.web.threads.req.linked_agent).
+
+  The machine that has the agent answers what a thread's owner changes most with `read_json/2`:
+  the instructions, the login with its models and efforts, and Run free. `save_json/4` writes
+  the next version there, or takes the last one back, and only while the agent is still at the
+  version the other machine read. It refuses what its own agent page refuses.
+
+  The machine the owner looks from reads and sends with `load/2` and `save/3`, for
+  `OnticWeb.Components.LinkedAgentSheet`.
+  """
+
+  alias Ontic.{Agents, Domains, Runtime}
+  alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Fleet.Remote, as: Fleet
+  alias Ontic.Harness.Models
+  alias Ontic.Mcp.Mounts
+  alias OnticWeb.Peer.Scope
+  alias OnticWeb.ThreadLive.{Remote, Thread}
+
+  @harnesses [:claude, :codex, :antigravity, :grok]
+  @permissions [:run_free, :ask]
+  # The agent's login while the link may not hear its name.
+  @kept "kept"
+  @unreadable "Ontic could not read what it sent."
+
+  @type login :: %{
+          value: String.t(),
+          harness: atom(),
+          label: String.t(),
+          models: [%{id: String.t(), label: String.t()}],
+          efforts: [String.t()]
+        }
+  @type agent :: %{
+          name: String.t(),
+          version: pos_integer(),
+          instructions: String.t(),
+          login: String.t(),
+          model: String.t(),
+          effort: String.t(),
+          permission: :run_free | :ask,
+          logins: [login()]
+        }
+
+  ## The machine that has the agent
+
+  @doc """
+  The agent that Edit agent on `thread` opens for a link that serves `only` one domain, or nil:
+  the one a thread of this machine links to, unless the other domain has a share in it.
+  """
+  @spec agent(Thread.t(), Scope.domain() | nil) :: Agent.t() | nil
+  def agent(%Thread{kind: :chat, agent: %Agent{} = agent} = thread, only) do
+    if (thread.record == nil or agent.slug != "plain") and Scope.edits?(only, agent), do: agent
+  end
+
+  def agent(_thread, _only), do: nil
+
+  @doc "What the sheet shows of `agent`, with the logins of this machine a link for `only` may name."
+  @spec read_json(Agent.t(), Scope.domain() | nil) :: map()
+  def read_json(agent, only) do
+    version = Agents.current_version(agent)
+    logins = logins(agent, version, only)
+    [current | _others] = Enum.filter(logins, &(&1.pair == pair(version)))
+
+    %{
+      "name" => agent.name,
+      "version" => version.n,
+      "instructions" => version.instructions,
+      "login" => current.value,
+      "model" => version.model,
+      "effort" => version.effort,
+      "permission" => version.permission,
+      "logins" => Enum.map(logins, &Map.delete(&1, :pair))
+    }
+  end
+
+  @doc """
+  Saves what `params` change as the next version, or with `undo` the version before again, when
+  the agent is still at their `version`. Answers `read_json/2` with the new version as `saved`, or
+  the version somebody else saved as `stale`.
+  """
+  @spec save_json(Agent.t(), map(), Scope.domain() | nil, Ontic.Ledger.actor()) ::
+          {:ok, map()} | {:error, String.t()}
+  def save_json(agent, %{"version" => n} = params, only, actor) when is_integer(n) and n > 0 do
+    before = Agents.current_version(agent)
+
+    case write(agent, before, params, only, actor) do
+      {:ok, %{agent: agent, version: version}} ->
+        live_permission(agent, before, version)
+        {:ok, agent |> read_json(only) |> Map.put("saved", version.n)}
+
+      {:error, :no_change} ->
+        {:ok, read_json(agent, only)}
+
+      {:error, {:stale, n}} ->
+        {:ok, %{"stale" => n}}
+
+      {:error, {kind, words}} when kind in [:refused, :domain_rule] ->
+        {:error, words}
+
+      {:error, words} when is_binary(words) ->
+        {:error, words}
+
+      {:error, _reason} ->
+        {:error, "Nothing saved. Check the instructions, the login, the model and the effort."}
+    end
+  end
+
+  def save_json(_agent, _params, _only, _actor), do: {:error, "Name the version you changed."}
+
+  defp write(agent, %{n: n} = _before, %{"undo" => true, "version" => n}, only, actor)
+       when n > 1 do
+    last = Enum.find(Agents.versions(agent), &(&1.n == n - 1))
+
+    if Domains.shown?(only, pair(last)),
+      do: Agents.restore_version(actor, agent, n - 1, n),
+      else: {:error, "Undo that on #{Ontic.Instances.name()}."}
+  end
+
+  defp write(_agent, %{n: n}, %{"undo" => true}, _only, _actor), do: {:error, {:stale, n}}
+
+  defp write(agent, before, %{"version" => n} = params, only, actor) do
+    with :ok <- Agents.check_version(%{agent | version: before.n}, n, nil),
+         {:ok, attrs} <- attrs(agent, before, params, only),
+         do: Agents.update(actor, agent, attrs, n)
+  end
+
+  defp attrs(agent, before, params, only) do
+    login = Enum.find(logins(agent, before, only), &(&1.value == params["login"]))
+    permission = atom(params["permission"], @permissions)
+
+    cond do
+      not is_binary(params["instructions"]) ->
+        {:error, "Nothing saved. The instructions did not arrive."}
+
+      login == nil ->
+        {:error, "That login is not offered there any more. Pick another."}
+
+      not Enum.any?(login.models, &(&1.id == params["model"])) ->
+        {:error, "Pick a model that login offers."}
+
+      params["effort"] not in ["", nil | login.efforts] ->
+        {:error, "Pick an effort that model takes."}
+
+      permission == nil ->
+        {:error, "Pick Run free or Ask me."}
+
+      true ->
+        {harness, profile} = login.pair
+
+        {:ok,
+         %{
+           instructions: params["instructions"],
+           harness: harness,
+           profile: profile,
+           model: params["model"],
+           effort: if(params["effort"] != "", do: params["effort"]),
+           permission: permission
+         }
+         |> Map.merge(tools(before, login.pair))}
+    end
+  end
+
+  # A login of the other domain has other local reads, as on the agent's own page.
+  defp tools(before, login) do
+    if login == pair(before),
+      do: %{},
+      else: %{tools: Mounts.keep(before.tools, Mounts.choices(Domains.domain_of(login)))}
+  end
+
+  # The logins that work there now, and the agent's own also when it does not or has no name here.
+  defp logins(agent, version, only) do
+    {pairs, _refused, _domains} = agent.slug |> Thread.load() |> Thread.choices()
+    own = pair(version)
+
+    offered =
+      for %{label: label} = login <- pairs,
+          Domains.shown?(only, pair(login)),
+          do: login(pair(login), value(pair(login)), label, version)
+
+    cond do
+      Enum.any?(offered, &(&1.pair == own)) ->
+        offered
+
+      Domains.shown?(only, own) ->
+        [login(own, value(own), Thread.pair_label(version.harness, version.profile), version)] ++
+          offered
+
+      true ->
+        [login(own, @kept, Models.name(version.harness), version) | offered]
+    end
+  end
+
+  defp login({harness, profile} = pair, value, label, version) do
+    entries = Models.entries(harness, profile)
+    own? = pair == pair(version) and not Enum.any?(entries, &(&1.id == version.model))
+    own = if own?, do: [%{id: version.model, label: Models.label(version.model)}], else: []
+
+    %{
+      pair: pair,
+      value: value,
+      harness: harness,
+      label: label,
+      models: for(entry <- own ++ entries, do: %{id: entry.id, label: entry.label}),
+      efforts: Models.efforts(harness)
+    }
+  end
+
+  defp pair(%{harness: harness, profile: profile}), do: {harness, profile}
+  defp value({harness, profile}), do: "#{harness}:#{profile}"
+
+  # The agent's own chat takes a new permission at once, as from its page there. A project
+  # thread keeps its own.
+  defp live_permission(_agent, %{permission: same}, %{permission: same}), do: :ok
+
+  defp live_permission(%{kind: :chat, id: id}, _before, %Version{permission: permission}) do
+    with session when is_binary(session) <- Runtime.lookup({:chat, id}),
+         do: Runtime.Session.set_permission(session, permission)
+
+    :ok
+  end
+
+  defp live_permission(_agent, _before, _version), do: :ok
+
+  ## The machine the owner looks from
+
+  @doc "The agent of the thread `slug` on `instance`, or why it cannot be read."
+  @spec load(String.t(), String.t()) :: {:ok, agent()} | {:error, String.t()}
+  def load(instance, slug), do: instance |> Fleet.read_thread(slug, ["agent"]) |> read(instance)
+
+  @doc "Sends `body` (`save_json/4`) there: saved as a version, nothing to save, or changed there since."
+  @spec save(String.t(), String.t(), map()) ::
+          {:ok, agent()}
+          | {:saved, pos_integer(), agent()}
+          | {:stale, pos_integer()}
+          | {:error, String.t()}
+  def save(instance, slug, body) do
+    answer = Fleet.thread_action(instance, slug, :agent, body)
+
+    case {answer, read(answer, instance)} do
+      {{:ok, %{"stale" => n}}, _unread} when is_integer(n) -> {:stale, n}
+      {{:ok, %{"saved" => n}}, {:ok, agent}} when is_integer(n) -> {:saved, n, agent}
+      {_answer, read} -> read
+    end
+  end
+
+  defp read({:error, reason}, instance), do: {:error, Remote.act_words(reason, instance)}
+
+  defp read(
+         {:ok,
+          %{
+            "name" => "" <> _ = name,
+            "version" => version,
+            "instructions" => "" <> _ = instructions,
+            "login" => login,
+            "model" => model,
+            "logins" => logins
+          } = json},
+         _instance
+       )
+       when is_integer(version) and is_list(logins) do
+    logins = Enum.flat_map(logins, &read_login/1)
+
+    if Enum.any?(logins, &(&1.value == login)),
+      do:
+        {:ok,
+         %{
+           name: name,
+           version: version,
+           instructions: instructions,
+           login: login,
+           model: model,
+           effort: json["effort"] || "",
+           permission: atom(json["permission"], @permissions) || :ask,
+           logins: logins
+         }},
+      else: {:error, @unreadable}
+  end
+
+  defp read(_other, _instance), do: {:error, @unreadable}
+
+  defp read_login(
+         %{"value" => "" <> _ = value, "label" => "" <> _ = label, "models" => models} = json
+       )
+       when is_list(models) do
+    [
+      %{
+        value: value,
+        harness: atom(json["harness"], @harnesses),
+        label: label,
+        models: for(%{"id" => id, "label" => label} <- models, do: %{id: id, label: label}),
+        efforts: for("" <> _ = level <- List.wrap(json["efforts"]), do: level)
+      }
+    ]
+  end
+
+  defp read_login(_unreadable), do: []
+
+  defp atom(value, allowed), do: Enum.find(allowed, &(to_string(&1) == value))
+end

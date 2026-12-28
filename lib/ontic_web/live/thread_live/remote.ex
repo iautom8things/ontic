@@ -54,6 +54,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       folder: 1,
       folder_row: 1,
       permission_toggle: 1,
+      edit_agent: 1,
       evidence_drawer: 1,
       remote_switch: 1,
       work_row: 1,
@@ -107,7 +108,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   alias OnticWeb.ThreadLive
   alias OnticWeb.Live.Shell
-  alias OnticWeb.Components.{SideChatComponents, WatchPrSheet}
+  alias OnticWeb.Components.{LinkedAgentSheet, SideChatComponents, WatchPrSheet}
 
   alias OnticWeb.ThreadLive.{
     Act,
@@ -115,6 +116,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     Kept,
     Quota,
     RemoteActivity,
+    RemoteAgent,
     RemoteTabs,
     RemoteUsage,
     Thread
@@ -333,6 +335,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "domain" => if(named? and runs[:domain] != nil, do: to_string(runs[:domain])),
       "permission" => permission,
       "cwd" => Thread.cwd(thread, session),
+      # The agent that Edit agent opens from there, by name, or nil (req.linked_agent).
+      "agent" => with(%{name: name} <- RemoteAgent.agent(thread, only), do: name),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
         ["files", "activity", "work", "place" | RemoteTabs.names()] ++ files(thread, session),
@@ -820,9 +824,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       info: false,
       usage: false,
       activity: nil,
-      # Ledger, Context or Artifacts while it is open, and whether Watch PR is.
+      # Ledger, Context or Artifacts while it is open, and whether Watch PR or Edit agent is.
       tab: nil,
       watching: false,
+      editing: false,
       limits: nil,
       logins: [],
       profiles: [],
@@ -1226,6 +1231,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_info({:inspect_artifacts, false}, socket), do: {:noreply, put(socket, tab: nil)}
 
   def handle_info(:watch_pr_closed, socket), do: {:noreply, put(socket, watching: false)}
+  def handle_info(:edit_agent_closed, socket), do: {:noreply, put(socket, editing: false)}
 
   def handle_info({:watch_pr_started, watch, _renewed?}, socket) do
     {:noreply,
@@ -1564,6 +1570,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       switching: json["switching"],
       takes: List.wrap(json["takes"]),
       watch: watch_target(json["watch"]),
+      # nil from a machine whose Ontic cannot edit it from here yet.
+      agent_name: with("" <> _ = name <- json["agent"], do: name, else: (_none -> nil)),
       new: json["new"] == true,
       may_lead: json["may_lead"] == true,
       project: project(json["project"]),
@@ -2130,6 +2138,13 @@ defmodule OnticWeb.ThreadLive.Remote do
         %{assigns: %{remote: %{thread: %{watch: "" <> _}}}} = socket
       ),
       do: {:noreply, put(socket, watching: true)}
+
+  def handle_event(
+        "edit_agent",
+        _params,
+        %{assigns: %{remote: %{thread: %{agent_name: "" <> _}}}} = socket
+      ),
+      do: {:noreply, put(socket, editing: true)}
 
   def handle_event(event, %{"id" => id}, socket) when is_map_key(@tab_acts, event),
     do: {:noreply, act(socket, "inspector", %{"do" => @tab_acts[event], "id" => id})}
@@ -3010,6 +3025,14 @@ defmodule OnticWeb.ThreadLive.Remote do
           desk={:dialog}
           linked={watched(@remote)}
         />
+        <.live_component
+          :if={@remote.editing}
+          module={LinkedAgentSheet}
+          id="linked-agent"
+          instance={@remote.instance}
+          thread={@remote.slug}
+          own_picks={@remote.thread.record != nil}
+        />
         <.remote_info
           :if={@remote.info}
           profiles={@remote.profiles}
@@ -3381,6 +3404,11 @@ defmodule OnticWeb.ThreadLive.Remote do
           class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold max-desk:basis-full"
         >
           <span id="thread-title" class="truncate">{@remote.thread.name}</span>
+          <.edit_agent
+            :if={@remote.thread[:agent_name] && !@remote.thread.record}
+            linked
+            icon="hero-pencil-mini"
+          />
           <.icon_button
             :if={@remote.thread.record}
             id="thread-rename"
@@ -3417,6 +3445,15 @@ defmodule OnticWeb.ThreadLive.Remote do
             class={["shrink-0 font-semibold", presence_ink(@presence)]}
           >
             {Presence.word(@presence)}
+          </span>
+          <span
+            :if={@remote.thread[:agent_name] && @remote.thread.record}
+            class="flex min-w-0 items-center gap-0.5 max-desk:hidden"
+          >
+            <span id="thread-agent" class="truncate font-semibold text-ink-2">
+              {@remote.thread.agent_name}
+            </span>
+            <.edit_agent linked />
           </span>
           <.link
             :if={

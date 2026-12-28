@@ -237,7 +237,10 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert has?(held, "section#p[data-stacked]")
     refute has?(held, "section#i[data-stacked]")
     assert overlay =~ ~s|this.detent = under.detent|
-    assert overlay =~ ~s|const choices = !this.menu() && this.el.querySelector("[data-choices]")|
+    assert overlay =~ ~s|const list = !this.menu() && this.el.querySelector("[data-choices]")|
+
+    # A sheet around a picker leaves the arrows, Home and End to its text fields.
+    assert overlay =~ ~s|list.closest(".o-sheet") === this.el|
   end
 
   @tag spec: "ontic.web.shell.req.sheets_and_menus"
