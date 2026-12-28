@@ -72,6 +72,7 @@ defmodule OnticWeb.ThreadsLive do
         tuck_counts: %{settled_count: 0, snoozed_count: 0},
         folds: MapSet.new(),
         settled: nil,
+        linked_away: [],
         unfolded: MapSet.new(),
         tree_epoch: Rail.tree_epoch(),
         thread_groups: ThreadGroups.empty(),
@@ -145,6 +146,9 @@ defmodule OnticWeb.ThreadsLive do
      |> sync_view_state()}
   end
 
+  def handle_async({:put_away, instance}, _result, socket),
+    do: {:noreply, Rail.asked_away(socket, instance)}
+
   def handle_async({:triage, row}, result, socket),
     do: {:noreply, RailTriage.finished(socket, row, result)}
 
@@ -192,6 +196,9 @@ defmodule OnticWeb.ThreadsLive do
 
   def handle_event("mark_replies", params, socket),
     do: {:noreply, RailTriage.mark_replies(params, socket)}
+
+  def handle_event("more_away", %{"machine" => machine}, socket),
+    do: {:noreply, Rail.more_away(socket, machine)}
 
   def handle_event("toggle_fold", %{"fold" => fold}, socket),
     do: {:noreply, Rail.toggle_fold(socket, fold)}
@@ -260,7 +267,7 @@ defmodule OnticWeb.ThreadsLive do
     {paged_days, remaining} = paginate_days(list.days, assigns[:threads_limit] || @page_size)
 
     empty? =
-      Rail.list_empty?(list) and list.aside == [] and
+      Rail.list_empty?(list) and list.aside == [] and assigns.linked_away == [] and
         assigns.tuck_counts.settled_count + assigns.tuck_counts.snoozed_count == 0
 
     socket
@@ -328,6 +335,7 @@ defmodule OnticWeb.ThreadsLive do
 
     socket
     |> assign(peer_agents: Remote.agents(peers), peers: states)
+    |> Rail.ask_away()
     |> update(:machine, &MachineStrip.keep(&1, states))
   end
 
@@ -469,6 +477,7 @@ defmodule OnticWeb.ThreadsLive do
             aside={@list.aside}
             settled={@settled}
             counts={if(@picked in [nil, Ontic.Instances.name()], do: @tuck_counts)}
+            linked={Rail.shown_away(@linked_away, @picked)}
             folds={@folds}
             view={@view}
             link={&[navigate: &1]}

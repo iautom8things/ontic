@@ -1,0 +1,77 @@
+defmodule OnticWeb.Peer.PutAway do
+  @moduledoc """
+  The settled and snoozed threads of this machine as another machine's sidebar lists them
+  (ontic.web.shell.req.linked_put_away). The snapshot says only how many there are
+  (`counts/1`). `OnticWeb.Peer.RowController` answers the rows (`page/2`) when that machine
+  asks.
+
+  A link that serves one domain gets that domain's rows and counts. A thread's domain is its
+  project's, else its login's. Ontic's own agents have none, so only a link with both gets
+  their chats (`OnticWeb.Peer.Scope`).
+  """
+  alias Ontic.Agents.Presence
+  alias Ontic.Threads.Thread
+  alias OnticWeb.DomainFocus
+
+  @doc "How many are settled and how many snoozed, for a link that serves `focus`."
+  @spec counts(DomainFocus.focus() | :none) :: %{String.t() => non_neg_integer()}
+  def counts(:all) do
+    counts = Presence.tucked_counts()
+    %{"settled" => counts.settled_count, "snoozed" => counts.snoozed_count}
+  end
+
+  def counts(focus), do: focus |> served() |> count()
+
+  @doc "The `most` put away last, and how many there are."
+  @spec page(DomainFocus.focus() | :none, pos_integer()) :: map()
+  def page(focus, most) do
+    rows = served(focus)
+    %{"rows" => rows |> Enum.take(most) |> Enum.map(&json/1), "counts" => count(rows)}
+  end
+
+  defp count(rows) do
+    counts = Enum.frequencies_by(rows, fn {row, _domain} -> row.tuck end)
+    %{"settled" => counts[:settled] || 0, "snoozed" => counts[:snoozed] || 0}
+  end
+
+  defp served(:none), do: []
+
+  defp served(focus) do
+    lookup = DomainFocus.lookup()
+
+    for row <- Presence.tucked(),
+        domain = domain(row.record, lookup),
+        focus in [:all, domain],
+        do: {row, domain}
+  end
+
+  defp domain(%Thread{project_id: nil} = thread, lookup),
+    do: Map.get(lookup.profiles, {thread.harness, thread.profile}, :work)
+
+  defp domain(%Thread{project_id: id}, lookup), do: lookup.projects[id]
+
+  defp domain(agent, lookup),
+    do: if(not MapSet.member?(lookup.own, agent.id), do: lookup.agents[agent.id])
+
+  defp json({row, domain}) do
+    {kind, id} = row.key
+
+    %{
+      "key" => "#{kind}:#{id}",
+      "slug" => row.slug,
+      "name" => row.name,
+      "domain" => domain,
+      # They have seen how it ended, so it rests.
+      "presence" => if(row.presence == :stuck, do: :off, else: row.presence),
+      "harness" => row.harness,
+      "mark" => with(%{shape: shape, hue: hue} <- row.mark, do: %{shape: shape, hue: hue}),
+      "open" => false,
+      "pinned" => row.pinned?,
+      "created_at" => row.created_at,
+      "last_active_at" => row.last_active_at,
+      "settled_at" => row.settled_at,
+      "snoozed_until" => row.snoozed_until,
+      "tuck" => row.tuck
+    }
+  end
+end

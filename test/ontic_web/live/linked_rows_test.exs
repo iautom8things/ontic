@@ -188,4 +188,105 @@ defmodule OnticWeb.LinkedRowsTest do
     undone = "/peer/v1/operator/threads/#{@id}/act/chat_unsettle"
     assert_receive {:asked, ^undone, _}
   end
+
+  # What annex has put away: `rows` as `OnticWeb.Peer.PutAway` answers them.
+  defp away!(rows, counts, answer \\ :rows) do
+    test = self()
+
+    snapshot = %{
+      "waiting" => [],
+      "workers" => [],
+      "projects" => [],
+      "agents" => [],
+      "put_away" => counts,
+      "capabilities" => %{"row_acts" => true, "thread_tree" => true}
+    }
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      conn = Plug.Conn.fetch_query_params(conn)
+      send(test, {:asked, conn.request_path, conn.query_params["count"]})
+
+      if conn.method == "GET" and answer == :rows,
+        do: Req.Test.json(conn, %{"rows" => rows, "counts" => counts}),
+        else: conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{error: "It is busy."})
+    end)
+  end
+
+  defp away(slug, name, tuck) do
+    %{
+      "key" => "thread:" <> slug,
+      "slug" => slug,
+      "name" => name,
+      "domain" => "work",
+      "presence" => "off",
+      "harness" => "claude",
+      "open" => false,
+      "last_active_at" => ago(300),
+      "settled_at" => if(tuck == "settled", do: ago(200)),
+      "snoozed_until" => if(tuck == "snoozed", do: ago(-60)),
+      "tuck" => tuck
+    }
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_put_away"
+  test "what is put away there stands in the folds, read only once one is open", %{conn: conn} do
+    other = String.replace(@id, "a001", "a009")
+    rows = [away(@id, "Fix the tunnel", "settled"), away(other, "Order the cable", "snoozed")]
+    away!(rows, %{"settled" => 3, "snoozed" => 1})
+    view = open!(conn)
+
+    assert soon(fn -> has_element?(view, "#rail-older-count", "3") end)
+    assert has_element?(view, "#rail-snoozed-count", "1")
+    refute_received {:asked, "/peer/v1/operator/rows", _}
+
+    view |> element("#rail-older-toggle") |> render_click()
+    assert_receive {:asked, "/peer/v1/operator/rows", "50"}, 2_000
+    assert soon(fn -> has_element?(view, "#rail-older-rows ##{@row}", "Fix the tunnel") end)
+    assert has_element?(view, "#rail-older-rows ##{@row}", "annex")
+    refute has_element?(view, "#rail-older-rows", "Order the cable")
+
+    view |> element("#rail-older-annex-more") |> render_click()
+    assert_receive {:asked, "/peer/v1/operator/rows", "100"}, 2_000
+
+    # It is not back on that machine, so it stays, with the reason.
+    view |> menu() |> element("#rail-ctx-unsettle") |> render_click()
+    render_async(view)
+    path = "/peer/v1/operator/threads/#{@id}/act/unsettle"
+    assert_received {:asked, ^path, _}
+    assert has_element?(view, "#toast-error", "It is busy.")
+    assert soon(fn -> has_element?(view, "#rail-older-rows ##{@row}") end)
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_put_away"
+  test "a machine that does not answer or is out of reach says so in the fold", %{conn: conn} do
+    away!([], %{"settled" => 2, "snoozed" => 0}, :busy)
+    view = open!(conn)
+    assert soon(fn -> has_element?(view, "#rail-older-toggle") end)
+    view |> element("#rail-older-toggle") |> render_click()
+    assert soon(fn -> has_element?(view, "#rail-older-annex-words", "annex did not answer.") end)
+    refute has_element?(view, "#rail-older-annex-more")
+
+    Store.update("annex", &%{&1 | status: :offline})
+    view = open!(conn)
+    assert soon(fn -> has_element?(view, "#rail-older-toggle") end)
+    view |> element("#rail-older-toggle") |> render_click()
+    assert has_element?(view, "#rail-older-annex-words", "annex is out of reach.")
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_put_away"
+  test "Bring back takes the row out of the fold before that machine answered" do
+    rows = [away(@id, "Fix the tunnel", "settled")]
+    away!(rows, %{"settled" => 1, "snoozed" => 0})
+    Remote.ask_put_away("annex")
+    assert [%{rows: [%{tuck: :settled, label: "Fix the tunnel"}]}] = Remote.put_away()
+
+    was = Remote.move_put_away("annex", @id, nil)
+    assert [%{rows: []}] = Remote.put_away()
+    Remote.keep_put_away("annex", was)
+    assert [%{rows: [_back]}] = Remote.put_away()
+
+    # Once it is back, the snapshot lists it and the fold does not.
+    Store.update("annex", &put_in(&1.snapshot["agents"], [%{"slug" => @id, "open" => true}]))
+    assert [%{rows: []}] = Remote.put_away()
+  end
 end

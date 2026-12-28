@@ -5,14 +5,33 @@ defmodule OnticWeb.Peer.RowController do
   operator key (`OnticWeb.Peer.PeerAuth`): `POST /peer/v1/operator/rows/:slug/:act`, where
   `act` is `pin`, `unpin` or `unread`.
 
+  `GET /peer/v1/operator/rows?count=50` answers the settled and snoozed threads, the `count`
+  put away last (`OnticWeb.Peer.PutAway`).
+
   A thread outside the calling machine's domains answers 403, and an act it does not know 404.
   """
   use OnticWeb, :controller
 
   alias Ontic.{Agents, Sessions, Threads}
   alias Ontic.Agents.Presence
-  alias OnticWeb.Peer.Scope
+  alias OnticWeb.Peer.{PutAway, ReadController, Scope}
   alias OnticWeb.ThreadLive.Thread
+
+  @most 500
+
+  def index(conn, params) do
+    focus = ReadController.key_focus(conn.assigns[:peer_domains])
+    json(conn, PutAway.page(focus, count(params["count"])))
+  end
+
+  defp count(text) when is_binary(text) do
+    case Integer.parse(text) do
+      {n, ""} when n > 0 -> min(n, @most)
+      _other -> 50
+    end
+  end
+
+  defp count(_none), do: 50
 
   def act(conn, %{"slug" => slug, "act" => act}) do
     case Thread.load(slug) do

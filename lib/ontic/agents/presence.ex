@@ -650,7 +650,8 @@ defmodule Ontic.Agents.Presence do
   (`Ontic.Threads.tucked?/3`) and chat agents' canonical chats
   (`Ontic.Agents.tucked?/3`), settled or snoozed until a time still ahead,
   the latest change first. Each is a row as `threads/1` builds it, with its
-  `settled_at`, its `snoozed_until` and `tuck`, which of the two holds it.
+  `settled_at`, its `snoozed_until`, `tuck`, which of the two holds it, and `record`, the
+  thread or agent itself.
   The rail reads them only when the owner opens Snoozed or Older & settled, so no page
   pays for them on mount.
   """
@@ -670,7 +671,8 @@ defmodule Ontic.Agents.Presence do
       Map.merge(row, %{
         settled_at: record.settled_at,
         snoozed_until: record.snoozed_until,
-        tuck: tuck(record, now)
+        tuck: tuck(record, now),
+        record: record
       })
     end
   end
