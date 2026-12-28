@@ -351,6 +351,130 @@ defmodule OnticWeb.ThreadSwarmTest do
     assert has_element?(view, "#swarm-room", "rate_on(currency)")
   end
 
+  # A worker of the swarm on the linked machine cedar, as cedar's list has it.
+  defp cedar!(swarm, status, presence) do
+    unless Repo.get_by(Member, swarm_id: swarm.id, handle: "rates") do
+      Repo.insert!(%Member{
+        swarm_id: swarm.id,
+        handle: "rates",
+        role: :author,
+        target_type: :worker,
+        target_id: "far-1",
+        peer: "cedar"
+      })
+    end
+
+    state = if presence == "working", do: "running", else: "ended"
+
+    snapshot =
+      Map.merge(Ontic.FleetStub.snapshot(), %{
+        "agents" => [
+          %{
+            "slug" => "far-1",
+            "name" => "far-1",
+            "presence" => presence,
+            "open" => true,
+            "harness" => "codex"
+          }
+        ],
+        "workers" => [
+          %{
+            "ref" => "far-1",
+            "title" => "Fetch the rates",
+            "state" => state,
+            "harness" => "codex"
+          }
+        ]
+      })
+
+    Ontic.FleetStub.peer!("cedar", %{status: status, snapshot: snapshot})
+  end
+
+  @tag spec: [
+         "ontic.web.threads.req.swarm_card",
+         "ontic.web.threads.req.swarm_board",
+         "ontic.web.shell.req.swarm_rows"
+       ]
+  test "a member on a linked machine shows its machine, its state there and its pictures",
+       %{conn: conn, swarm: swarm} = context do
+    Ontic.FleetStub.use_stub!()
+    member!(context, "review", :idle)
+    cedar!(swarm, :online, "working")
+    rates = Repo.get_by!(Member, swarm_id: swarm.id, handle: "rates")
+
+    Repo.insert!(%Post{
+      swarm_id: swarm.id,
+      n: 1,
+      by: :member,
+      member_id: rates.id,
+      text: "In francs.",
+      shows: %{
+        "items" => [
+          %{
+            "kind" => "image",
+            "id" => "a/b.png",
+            "name" => "picture.png",
+            "mime" => "image/png",
+            "width" => 40,
+            "height" => 30,
+            "machine" => "cedar"
+          }
+        ]
+      }
+    })
+
+    there = "/instances/cedar/chat/far-1"
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm?swarm=#{swarm.id}&part=members")
+    render_async(view, 5_000)
+    member = "#swarm-member-rates"
+    assert has_element?(view, member <> " a[href='#{there}']", "Fetch the rates")
+    assert has_element?(view, member <> " a", "Working")
+    assert has_element?(view, member <> " [data-instance=cedar]")
+    refute has_element?(view, "#swarm-peek-rates")
+    assert has_element?(view, "#swarm-peek-review")
+    refute has_element?(view, "#swarm-member-review [data-instance]")
+
+    assert has_element?(view, "#swarm-tabs button", "Board")
+    view |> element("#swarm-tabs button", "Board") |> render_click()
+    assert view |> element("#swarm-post-1-images") |> render() =~ "/instances/cedar/files/a/"
+
+    # Its row stands under its coordinator too, by its handle, and counts there. No other
+    # record here says who started it.
+    {:ok, threads, _html} = live(conn, ~p"/threads")
+    render_async(threads, 5_000)
+    row = "#tree-rows-thread-row-triage-pm #peer-thread-cedar--far-1"
+    refute has_element?(threads, "#peer-thread-cedar--far-1")
+    threads |> element("#tree-fold-thread-row-triage-pm") |> render_click()
+    assert has_element?(threads, row, "@rates Fetch the rates")
+    assert has_element?(threads, row <> " [data-instance=cedar]")
+    assert has_element?(threads, row <> " [data-mark=template]")
+    assert has_element?(threads, "[data-active='1'] #tree-count-thread-row-triage-pm")
+
+    # Out of reach nobody knows what it does, and nothing says that it works.
+    cedar!(swarm, :offline, "working")
+    send(view.pid, :fleet_refreshed)
+    view |> element("#swarm-tabs button", "Members") |> render_click()
+    assert eventually(fn -> has_element?(view, member <> " a", "Off") end, 5_000)
+
+    # A machine that only connects to this one sends no list.
+    Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: nil})
+    send(view.pid, :fleet_refreshed)
+    assert eventually(fn -> has_element?(view, member <> " a", "No state") end, 5_000)
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
+  test "a swarm whose board is on another machine says where, and shows no empty board",
+       %{conn: conn, swarm: swarm} = context do
+    member!(context, "review", :idle)
+    swarm |> Ecto.Changeset.change(home: "cedar") |> Repo.update!()
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm?swarm=#{swarm.id}")
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-home", "The board is on cedar.")
+    refute has_element?(view, "#swarm-home-open")
+    assert has_element?(view, "#swarm-member-review")
+    for gone <- ~w(#swarm-form #swarm-tabs #swarm-empty), do: refute(has_element?(view, gone))
+  end
+
   @tag spec: "ontic.web.threads.req.swarm_board"
   test "the owner's post wakes whom they picked, never a name in the text, and a refusal keeps it",
        %{conn: conn, swarm: swarm} = context do

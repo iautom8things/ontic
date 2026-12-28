@@ -8190,6 +8190,13 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_info({:thread_changed, _key}, socket), do: {:noreply, socket}
 
+  # What a member on a linked machine does comes with that machine's list.
+  def handle_info(:fleet_refreshed, %{assigns: %{swarms: swarms}} = socket)
+      when map_size(swarms) > 0 do
+    linked? = Enum.any?(swarms, fn {_id, swarm} -> Enum.any?(swarm.members, & &1.machine) end)
+    {:noreply, if(linked?, do: coalesce_thread_info(socket, :swarm, true), else: socket)}
+  end
+
   def handle_info({:swarm_changed, id}, socket) do
     if is_map_key(ThreadSwarm.known(socket), id),
       do: {:noreply, coalesce_thread_info(socket, :swarm, true)},

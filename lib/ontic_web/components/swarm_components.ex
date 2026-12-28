@@ -15,7 +15,7 @@ defmodule OnticWeb.SwarmComponents do
   alias OnticWeb.{DiffComponents, Markdown, ShellComponents, ThreadComponents}
 
   @shown 5
-  @order [:waiting, :stuck, :working, :idle, :off]
+  @order [:waiting, :stuck, :working, :idle, :off, :unknown]
 
   attr :swarm, :map, required: true
   attr :all?, :boolean, default: false, doc: "whether the members past the fifth show"
@@ -50,7 +50,7 @@ defmodule OnticWeb.SwarmComponents do
         </h3>
         <ShellComponents.lamp kind={@kind} variant={:text}>{@word}</ShellComponents.lamp>
       </header>
-      <ul phx-no-format><li :for={m <- @shown} id={@dom <> "-" <> m.handle}><.link navigate={m.path || "/workers"} class="o-council-row"><.harness_mark harness={m.harness} /><span><b>@{m.handle}</b><i>{m.title}</i></span><.member_state member={m} /><span class="hero-chevron-right-micro"></span></.link></li></ul>
+      <ul phx-no-format><li :for={m <- @shown} id={@dom <> "-" <> m.handle}><.link navigate={m.path || "/workers"} class="o-council-row"><.harness_mark harness={m.harness} /><span><b>@{m.handle}</b><i>{m.title}</i></span><.instance_tag :if={m.machine} name={m.machine} variant={:pill} /><.member_state member={m} /><span class="hero-chevron-right-micro"></span></.link></li></ul>
       <div :if={@more > 0} class="px-1 pb-1">
         <.button
           id={@dom <> "-more"}
@@ -139,7 +139,8 @@ defmodule OnticWeb.SwarmComponents do
           phx-click={JS.patch(@close)}
         />
       </header>
-      <div class="flex min-h-0 flex-1 flex-col">
+      <.elsewhere :if={@swarm.home} home={@swarm.home} members={@swarm.members} />
+      <div :if={!@swarm.home} class="flex min-h-0 flex-1 flex-col">
         <.segmented
           id="swarm-tabs"
           label="Swarm"
@@ -190,11 +191,33 @@ defmodule OnticWeb.SwarmComponents do
         </script>
       </div>
       <.write
-        :if={@board.tab == "board" and not @over?}
+        :if={@board.tab == "board" and not @over? and !@swarm.home}
         members={@swarm.members}
         say={@board.say}
       />
     </.sheet>
+    """
+  end
+
+  attr :home, :map, required: true
+  attr :members, :list, required: true
+
+  # The one copy of the board stays on the machine where the swarm began.
+  defp elsewhere(assigns) do
+    ~H"""
+    <div class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-3">
+      <div class="mx-auto grid w-full max-w-(--o-layout-column) min-w-0 grid-cols-1 content-start gap-5">
+        <div id="swarm-home" class="flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm">
+          <p class="min-w-0 grow basis-56 text-pretty wrap-anywhere">
+            The board is on {@home.machine}. Read it, write on it and end the swarm there.
+          </p>
+          <.button :if={@home.path} id="swarm-home-open" size="sm" navigate={@home.path}>
+            Open thread on {@home.machine}
+          </.button>
+        </div>
+        <.members members={@members} />
+      </div>
+    </div>
     """
   end
 
@@ -424,7 +447,7 @@ defmodule OnticWeb.SwarmComponents do
             state <- @order,
             found = Enum.filter(assigns.members, &(&1.presence == state)),
             found != [],
-            do: {Presence.word(state), found}
+            do: {word(state), found}
           )
       )
 
@@ -449,15 +472,15 @@ defmodule OnticWeb.SwarmComponents do
               <span class="truncate font-medium text-ink">@{m.handle} {m.title}</span>
               <span class="truncate text-caption text-graphite">
                 <span class={m.presence == :waiting && "text-turn-ink"}>
-                  {Presence.word(m.presence)}
+                  {word(m.presence)}
                 </span>
-                <span :if={m.role == :reviewer}> · Reads only</span>
               </span>
             </span>
+            <.instance_tag :if={m.machine} name={m.machine} variant={:pill} />
             <.harness_slot harness={m.harness} />
           </.link>
           <.icon_button
-            :if={m.ref}
+            :if={m.ref && !m.machine}
             id={"swarm-peek-" <> m.handle}
             icon="hero-eye-micro"
             label={"Peek at " <> m.title}
@@ -558,10 +581,14 @@ defmodule OnticWeb.SwarmComponents do
   defp member_state(assigns) do
     ~H"""
     <ShellComponents.lamp kind={lamp_kind(@member.presence)} variant={:text}>
-      {Presence.word(@member.presence)}
+      {word(@member.presence)}
     </ShellComponents.lamp>
     """
   end
+
+  # A machine that only connects to this one does not list what its workers do.
+  defp word(:unknown), do: "No state"
+  defp word(presence), do: Presence.word(presence)
 
   @doc "How many members do what, as one line."
   @spec counts([map()]) :: String.t()
@@ -571,7 +598,8 @@ defmodule OnticWeb.SwarmComponents do
       waiting: "waiting on you",
       stuck: "stuck",
       idle: "idle",
-      off: "off"
+      off: "off",
+      unknown: "with no state"
     ]
 
     found = Enum.frequencies_by(members, & &1.presence)
@@ -588,7 +616,7 @@ defmodule OnticWeb.SwarmComponents do
   defp rollup(%{members: members}) do
     here = Enum.map(members, & &1.presence)
     presence = Enum.find(@order, :idle, &(&1 in here))
-    {lamp_kind(presence), Presence.word(presence)}
+    {lamp_kind(presence), word(presence)}
   end
 
   defp lamp_kind(:waiting), do: "turn"

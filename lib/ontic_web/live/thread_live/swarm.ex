@@ -10,6 +10,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
   import Phoenix.LiveView, only: [connected?: 1, put_private: 3]
 
   alias Ontic.{Artifacts, Swarms, Workers}
+  alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Agents.Icon
   alias Ontic.Workers.Worker
   alias Ontic.Worktrees.Diff
@@ -22,8 +23,9 @@ defmodule OnticWeb.ThreadLive.Swarm do
           harness: atom() | nil,
           role: :author | :reviewer,
           ref: String.t() | nil,
+          machine: String.t() | nil,
           mark: term(),
-          presence: Ontic.Agents.Presence.t()
+          presence: Ontic.Agents.Presence.t() | :unknown
         }
 
   @type t :: %{
@@ -31,7 +33,8 @@ defmodule OnticWeb.ThreadLive.Swarm do
           goal: String.t(),
           status: Swarms.Swarm.status(),
           members: [member()],
-          newest: Swarms.post() | nil
+          newest: Swarms.post() | nil,
+          home: %{machine: String.t(), path: String.t() | nil} | nil
         }
 
   @doc "The swarm `id` as its card draws it, or nil."
@@ -49,18 +52,57 @@ defmodule OnticWeb.ThreadLive.Swarm do
   end
 
   defp read(swarm) do
-    members = for m <- Swarms.members(swarm.id), m.role != :coordinator, do: m
-    views = ThreadGuard.worker_views_by_refs(for %{ref: ref} when ref != nil <- members, do: ref)
-    views = Map.new(views, &{&1.worker.ticket_ref, &1})
+    {leads, members} = swarm.id |> Swarms.members() |> Enum.split_with(&(&1.role == :coordinator))
+    here = for %{ref: ref, machine: nil} when ref != nil <- members, do: ref
+    views = Map.new(ThreadGuard.worker_views_by_refs(here), &{&1.worker.ticket_ref, &1})
+    there = if Enum.any?(members, & &1.machine), do: linked(), else: %{}
 
     %{
       id: swarm.id,
       goal: swarm.goal,
       status: swarm.status,
-      members: Enum.map(members, &member(&1, views[&1.ref])),
-      newest: List.first(Swarms.posts(swarm.id, limit: 1))
+      members:
+        for m <- members do
+          if m.machine,
+            do: linked_member(m, there[{m.machine, m.ref}]),
+            else: member(m, views[m.ref])
+        end,
+      newest: List.first(Swarms.posts(swarm.id, limit: 1)),
+      home: swarm.home && home(swarm.home, List.first(leads))
     }
   end
+
+  # The board is on another machine, and so is the thread the swarm began in. A chat agent that
+  # coordinates has no thread to open there.
+  defp home(machine, %{machine: machine, thread_id: id}) when is_binary(id),
+    do: %{machine: machine, path: Remote.thread_path(machine, id)}
+
+  defp home(machine, _lead), do: %{machine: machine, path: nil}
+
+  # What the linked machines last said of their workers. Nothing goes over the network.
+  defp linked, do: Map.new(Remote.agents(), &{{&1.instance, &1.slug}, &1})
+
+  defp linked_member(member, row) do
+    %{
+      handle: member.handle,
+      title: member.title || member.ref || "Starting",
+      path: member.ref && Remote.thread_path(member.machine, member.ref),
+      harness: (row && row.harness) || member.harness,
+      role: member.role,
+      ref: member.ref,
+      machine: member.machine,
+      mark: (row && row.mark) || Icon.mark_for(%Worker{}),
+      presence: linked_presence(member, row)
+    }
+  end
+
+  defp linked_presence(%{ref: nil}, _row), do: :idle
+  defp linked_presence(_member, %{down: true}), do: :off
+  defp linked_presence(_member, %{} = row), do: row.own_presence || row.presence
+
+  # A machine that only connects to this one sends no list of its workers.
+  defp linked_presence(%{machine: machine}, nil),
+    do: if(match?(%{snapshot: %{}}, Store.get(machine)), do: :off, else: :unknown)
 
   # A member whose worker is being started has no worker yet.
   defp member(member, view) do
@@ -73,6 +115,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
       harness: (session && session.harness) || member.harness,
       role: member.role,
       ref: member.ref,
+      machine: nil,
       mark: Icon.mark_for((view && view.worker) || %Worker{}),
       presence: if(view, do: ThreadGuard.view_presence(view), else: :idle)
     }
@@ -161,14 +204,14 @@ defmodule OnticWeb.ThreadLive.Swarm do
     shown =
       for %{from: from, shows: [_ | _] = shows} <- Swarms.posts(view.id, limit: @found_in),
           %{kind: :image} = image <- shows,
-          do: {from, image}
+          do: {from, image(image)}
 
     shown = shown |> Enum.uniq() |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
     images =
-      for %{ref: ref, handle: handle} when ref != nil <- view.members,
+      for %{ref: ref, handle: handle, machine: machine} when ref != nil <- view.members,
           shown = Map.get(shown, handle, []),
-          made = made(ref, shown),
+          made = if(machine, do: [], else: made(ref, shown)),
           shown != [] or made != [],
           do: {handle, %{shown: shown, made: made}}
 
@@ -207,9 +250,13 @@ defmodule OnticWeb.ThreadLive.Swarm do
       |> Enum.reject(&(is_binary(&1) and String.trim(&1) == ""))
 
     {images, changes} = Enum.split_with(post.shows, &(&1.kind == :image))
+    images = Enum.map(images, &image/1)
     changes = for change <- changes, do: Map.merge(%{old: nil, hold: nil}, change)
     Map.merge(post, %{parts: parts, images: images, changes: changes})
   end
+
+  # A picture of a member on a linked machine opens through that machine.
+  defp image(image), do: Map.put(image, :instance, image[:machine])
 
   defp part("```" <> _ = fence) do
     text = fence |> String.split("\n") |> Enum.slice(1..-2//1) |> Enum.join("\n")

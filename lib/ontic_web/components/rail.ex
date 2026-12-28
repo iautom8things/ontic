@@ -804,7 +804,7 @@ defmodule OnticWeb.Rail do
       assign(socket,
         local_build: local_build,
         peers: Enum.map(peers, &peer_state(&1, local_build)),
-        peer_agents: Remote.agents(peers),
+        peer_agents: put_started(Remote.agents(peers)),
         peer_projects: Remote.projects(peers)
       )
     else
@@ -814,6 +814,22 @@ defmodule OnticWeb.Rail do
         peer_agents: [],
         peer_projects: []
       )
+    end
+  end
+
+  @doc """
+  `agents` of linked machines, each worker with what this machine knows of it: its `handle`
+  in a swarm (ontic.web.shell.req.swarm_rows) and its `starter`, the key of the row it stands
+  under (`Ontic.Fleet.Starters.of/1`). It reads nothing without a worker.
+  """
+  @spec put_started([map()]) :: [map()]
+  def put_started(agents) do
+    workers = for %{ref: ref} = a when is_binary(ref) <- agents, do: {a.instance, ref}
+    handles = Ontic.Swarms.handles(workers)
+    starters = Ontic.Fleet.Starters.of(workers)
+
+    for a <- agents, worker = {a.instance, a[:ref]} do
+      Map.merge(a, %{handle: handles[worker], starter: starters[worker]})
     end
   end
 
@@ -3205,6 +3221,7 @@ defmodule OnticWeb.Rail do
            Enum.filter(
              [
                from_here(away(agent[:opener])),
+               agent[:starter],
                by_slug[{agent.instance, agent[:parent_slug]}]
              ],
              & &1
@@ -3245,9 +3262,10 @@ defmodule OnticWeb.Rail do
       instance: agent.instance,
       label: label,
       ref: agent[:ref],
+      handle: agent[:handle],
       sub: Presence.word(presence),
       path: Remote.thread_path(agent.instance, agent.slug),
-      mark: agent.mark || :unknown,
+      mark: agent.mark || if(agent[:ref], do: :template, else: :unknown),
       presence: presence,
       why: agent[:why],
       dismiss?: agent[:dismiss?] != false,
