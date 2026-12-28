@@ -465,7 +465,7 @@ defmodule OnticWeb.Peer.OperatorController do
     do: LeadPin.learn(project, pin, conn.assigns.peer_name, operator(conn).actor)
 
   defp lead_pinned(_conn, _project, _params),
-    do: {:error, "Send the pin, or ask to take the lead."}
+    do: {:error, "Send the pin, or ask to run the PM."}
 
   defp project_json(conn, project) do
     lead = Lead.chat_for(project, conn.assigns.peer_domains)
@@ -1286,12 +1286,12 @@ defmodule OnticWeb.Peer.OperatorController do
           reply(conn, 403, %{error: "This thread is outside the allowed domains."})
 
         thread.record == nil or thread.record.project_id == nil ->
-          reply(conn, 422, %{error: "Only a project's thread can lead it."})
+          reply(conn, 422, %{error: "Only a project's thread can be its PM."})
 
         true ->
           case Lead.lead_with(thread.record) do
             :ok -> json(conn, %{"outcome" => "leads"})
-            {:error, _reason} -> reply(conn, 409, %{error: "The lead could not start there."})
+            {:error, _reason} -> reply(conn, 409, %{error: "The PM could not start there."})
           end
       end
     end

@@ -156,10 +156,10 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
 
     cond do
       Place.leads?(record) and is_binary(name) ->
-        "This thread leads #{led(record)}. After the move it leads #{name} there, unless that has a lead."
+        "This thread is the PM of #{led(record)}. After the move it is the PM of #{name} there, unless that has one."
 
       Place.leads?(record) ->
-        "This thread leads #{led(record)}. With no project there it leads none."
+        "This thread is the PM of #{led(record)}. With no project there it is the PM of none."
 
       is_binary(name) and domain != nil and login != nil and domain != login ->
         "#{name} is #{domain_word(domain)}, but this login is #{domain_word(login)}."
@@ -200,10 +200,10 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
   defp caution(record, target) do
     case Place.lead_there(record, target) do
       :leads ->
-        "This thread leads #{led(record)}. After the move it leads #{target.name}."
+        "This thread is the PM of #{led(record)}. After the move it is the PM of #{target.name}."
 
       :has_lead ->
-        "#{target.name} has its own lead, so this thread stops leading #{led(record)}."
+        "#{target.name} has its own PM, so this thread is no longer the PM of #{led(record)}."
 
       nil ->
         login = {record.harness, record.profile}

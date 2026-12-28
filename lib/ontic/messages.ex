@@ -1261,7 +1261,7 @@ defmodule Ontic.Messages do
       to: chat.slug,
       words: with_agent(agent.name, project),
       # What a link with one domain hears, which may not know the agent.
-      place: "leads #{project.slug}",
+      place: "PM of #{project.slug}",
       project: project,
       domain: project.domain
     }
@@ -1513,7 +1513,7 @@ defmodule Ontic.Messages do
 
   defp stopped(ref) do
     {:error,
-     "#{ref} was stopped, so your message does not start it again. Ask the agent that started it or the lead of its project."}
+     "#{ref} was stopped, so your message does not start it again. Ask the agent that started it or the PM (lead) of its project."}
   end
 
   # A stop holds against other agents (ontic.workers.stop_holds). Who started the

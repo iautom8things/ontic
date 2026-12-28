@@ -86,20 +86,20 @@ defmodule OnticWeb.ProjectLive.Leading do
   defp elsewhere?(pin), do: not pin.here? or pin.tied != nil
 
   defp says(nil, [], _gone), do: []
-  defp says(nil, _knows, _gone), do: ["Each machine keeps its own lead until you pick one."]
+  defp says(nil, _knows, _gone), do: ["Each machine keeps its own PM until you pick one."]
 
   defp says(%{tied: tied} = pin, _knows, _gone) when tied != nil do
     names = [pin.machine, tied] |> Enum.sort_by(&(&1 != Instances.name())) |> Enum.map(&named/1)
 
     [
-      "#{Enum.join(names, " and ")} were both made the lead while they could not reach each other.",
-      "Pick the one that leads."
+      "#{Enum.join(names, " and ")} were both picked to run the PM while they could not reach each other.",
+      "Pick the one that runs it."
     ]
   end
 
   defp says(pin, _knows, gone) do
     since = if pin.at, do: " since #{Stamp.stamp(pin.at)}"
-    ["#{named(pin.machine)} has led this project#{since}." | gone(gone, pin.machine)]
+    ["#{named(pin.machine)} has run the PM#{since}." | gone(gone, pin.machine)]
   end
 
   defp gone(gone, machine) do
@@ -144,7 +144,7 @@ defmodule OnticWeb.ProjectLive.Leading do
   end
 
   defp failed({:refused, why}, _machine), do: why
-  defp failed(:updating, machine), do: "Update Ontic on #{machine} to make it the lead."
+  defp failed(:updating, machine), do: "Update Ontic on #{machine} to run the PM there."
 
   defp failed(:timeout, machine),
     do: "#{machine} did not answer in time. It may have worked. A second click is safe."

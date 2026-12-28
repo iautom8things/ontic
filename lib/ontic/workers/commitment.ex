@@ -914,7 +914,7 @@ defmodule Ontic.Workers.Commitment do
         "On hold. No new worker can start for #{target}."
 
       "resume" when not row.approved ->
-        "Hold lifted for #{target}. Start it yourself, or accept it so its lead can."
+        "Hold lifted for #{target}. Start it yourself, or accept it so its PM can."
 
       "resume" ->
         "#{target} is no longer on hold."

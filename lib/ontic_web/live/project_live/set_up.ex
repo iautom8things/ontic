@@ -199,7 +199,7 @@ defmodule OnticWeb.ProjectLive.SetUp do
     end
   end
 
-  defp there(%{lead: nil}, name), do: offer("#{name} has this project without a lead.")
+  defp there(%{lead: nil}, name), do: offer("#{name} has this project without a PM.")
   defp there(there, _name), do: %{@quiet | lead: there}
 
   defp offer(say), do: %{@quiet | button?: true, say: say}

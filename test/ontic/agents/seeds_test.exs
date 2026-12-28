@@ -96,7 +96,7 @@ defmodule Ontic.Agents.SeedsTest do
   @tag spec: "ontic.agents.seed_project_manager_template"
   test "project-manager: seeded template holds the generic charter and refuses unknown placeholders" do
     {agent, version} = current("project-manager")
-    assert %{kind: :worker_template, name: "Project manager", project_id: nil} = agent
+    assert %{kind: :worker_template, name: "PM", project_id: nil} = agent
     assert agent.icon_shape == nil
     assert version.permission == :run_free
     assert version.tools == Ontic.Projects.Lead.tools()

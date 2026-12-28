@@ -64,7 +64,7 @@ defmodule OnticWeb.ProjectLive.Form do
 
   @doc "The Lead agent option that makes a new project manager, offered on create only."
   @spec new_pm_option() :: {String.t(), String.t()}
-  def new_pm_option, do: {"Create a new project manager", @new_pm}
+  def new_pm_option, do: {"Make a new PM", @new_pm}
 
   @doc "Whether the save makes a new project manager to lead the project."
   @spec create_pm?(Ecto.Changeset.t()) :: boolean()

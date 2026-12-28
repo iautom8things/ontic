@@ -36,7 +36,7 @@ defmodule Ontic.Tools.Projects do
     [
       tool(
         "projects.list",
-        "List the projects you can see, each with its description, repo, working folder and lead agent. With include_unopened_repos, also list local repos no project tracks yet, as materialized false.",
+        "List the projects you can see, each with its description, repo, working folder and PM (lead agent). With include_unopened_repos, also list local repos no project tracks yet, as materialized false.",
         %{
           "query" => str("Words to find in a project's name, slug, repo or folder."),
           "include_unopened_repos" =>
@@ -55,7 +55,7 @@ defmodule Ontic.Tools.Projects do
         "Change a project. Changes apply at once, and #{Ontic.Identity.display_name()} sees them with Restore.",
         Map.merge(fields_text(), %{
           "project" => str("The project's slug or id."),
-          "lead_agent" => str("The slug of the agent that leads it.")
+          "lead_agent" => str("The slug of the agent that is its PM.")
         }),
         ["project"]
       )

@@ -78,7 +78,7 @@ defmodule Ontic.Lint.CopyLintTest do
       end
 
       defp brief(project) do
-        # copy: agent. The lead agent reads this.
+        # copy: agent. The PM reads this.
         "Search it with archive.search for #{project.name}."
       end
     end
@@ -138,7 +138,7 @@ defmodule Ontic.Lint.CopyLintTest do
       end
 
       def brief(project) do
-        # copy: agent. The lead agent reads this.
+        # copy: agent. The PM reads this.
         task = "Search it with archive.search."
         put_flash(project, :info, "Undo it with look.set_tokens.")
       end
@@ -163,7 +163,7 @@ defmodule Ontic.Lint.CopyLintTest do
       end
 
       def brief(project) do
-        # copy: agent. The lead agent reads this.
+        # copy: agent. The PM reads this.
         text =
           "Search #{project.name} with archive.search and report through ontology.report."
 

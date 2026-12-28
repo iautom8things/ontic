@@ -113,7 +113,7 @@ defmodule Ontic.Workers.Proposal do
         {:ok, project}
 
       _ ->
-        {:error, "Only the project's lead PM can propose work for this project."}
+        {:error, "Only the project's PM can propose work for this project."}
     end
   end
 

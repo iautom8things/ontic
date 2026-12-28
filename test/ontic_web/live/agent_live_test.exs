@@ -251,7 +251,7 @@ defmodule OnticWeb.AgentLiveTest do
       {:ok, view, _html} = live(conn, ~p"/agents/project-manager")
       render_async(view)
 
-      assert crumbs(view) == "Agents / Project manager"
+      assert crumbs(view) == "Agents / PM"
       assert has_element?(view, "#instructions", "{{project}}")
       assert has_element?(view, "#instructions", "{{owner}}")
       assert has_element?(view, "#instructions", "{{review_label}}")
@@ -399,7 +399,7 @@ defmodule OnticWeb.AgentLiveTest do
       assert has_element?(
                page,
                "#toast-info",
-               "Created Vendor desk with Vendor lead as its lead."
+               "Created Vendor desk with Vendor lead as its PM."
              )
     end
 

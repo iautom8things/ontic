@@ -404,7 +404,7 @@ defmodule OnticWeb.ProjectLive.Acceptance do
                 <%= if @lead_name do %>
                   Each run asks {@lead_name} your questions in a new read-only session, so your chat with {@lead_name} stays as it is.
                 <% else %>
-                  Each run asks the lead agent your questions in a new read-only session.
+                  Each run asks the PM your questions in a new read-only session.
                 <% end %>
                 You grade the Claude answers. Codex, Antigravity and Grok pass a question when they cite every source you accepted for it.
               </p>

@@ -1694,7 +1694,7 @@ defmodule OnticWeb.ProjectLive do
   # The name Ontic.Projects.Lead gives the manager it makes.
   defp new_pm_name(name) do
     case String.trim(name || "") do
-      "" -> "a project manager"
+      "" -> "a PM"
       name -> String.slice(name, 0, 57) <> " PM"
     end
   end
@@ -3448,7 +3448,8 @@ defmodule OnticWeb.ProjectLive do
   defp repo_message({:error, {:domain_rule, reason}}), do: reason
 
   defp repo_message({:error, {:led_elsewhere, machine}}),
-    do: "#{machine} leads this project. Chat with its lead there, or take the lead on its page."
+    do:
+      "The PM of this project runs on #{machine}. Chat with it there, or pick Run the PM here on the project page."
 
   defp repo_message(_error), do: message(:failed)
 
@@ -3531,7 +3532,7 @@ defmodule OnticWeb.ProjectLive do
   defp new_pm_flash(socket, _project, :none), do: socket
 
   defp new_pm_flash(socket, project, {:ok, pm}),
-    do: put_flash(socket, :info, "Created #{project.name} with #{pm.name} as its lead.")
+    do: put_flash(socket, :info, "Created #{project.name} with #{pm.name} as its PM.")
 
   defp new_pm_flash(socket, project, {:error, reason}) do
     Logger.warning("project form: no PM for #{project.slug}: #{inspect(reason)}")
@@ -3548,7 +3549,7 @@ defmodule OnticWeb.ProjectLive do
     put_flash(
       socket,
       :error,
-      "Created #{project.name}, but not its project manager. #{why}"
+      "Created #{project.name}, but not its PM. #{why}"
     )
   end
 
@@ -4055,8 +4056,8 @@ defmodule OnticWeb.ProjectLive do
           <.picker
             field={@form[:lead_agent_id]}
             id="project-lead"
-            label="Lead agent"
-            prompt="No lead agent"
+            label="PM"
+            prompt="No PM"
             value={if(@new_pm, do: elem(Form.new_pm_option(), 1), else: @form[:lead_agent_id].value)}
             options={lead_options(@project, @agents)}
           />
@@ -4850,7 +4851,7 @@ defmodule OnticWeb.ProjectLive do
               <span class="min-w-0 flex-1 text-body-sm text-ink">
                 {label || Autonomy.link_label(@other)}
                 <span :if={key == "linked_messages"} class="block text-meta text-graphite">
-                  A linked machine that is only for {@other} then shows this project, its lead, its threads and its workers.
+                  A linked machine that is only for {@other} then shows this project, its PM, its threads and its workers.
                   People and agents there read these threads and write to them.
                   You can answer its questions and approvals there.
                   Pictures and files you attach to a message can be opened on both machines.

@@ -228,10 +228,10 @@ defmodule Ontic.Projects.Setup do
         nil
 
       {:error, {:no_allowed_profile, domain}} ->
-        "It has no lead yet, because #{Instances.name()} has no login for #{domain} projects."
+        "It has no PM yet, because #{Instances.name()} has no login for #{domain} projects."
 
       {:error, _reason} ->
-        "Its lead could not be made on #{Instances.name()}."
+        "Its PM could not be made on #{Instances.name()}."
     end
   end
 

@@ -88,9 +88,9 @@ defmodule OnticWeb.ProjectComponents do
           </span>
           <span class="truncate text-meta text-graphite">
             {about(@project)}{cond do
-              @there -> ", led on #{@there.machine}."
-              @lead -> ", led by #{@lead.name}."
-              true -> ", no lead agent yet."
+              @there -> ", PM on #{@there.machine}."
+              @lead -> ". PM: #{@lead.name}."
+              true -> ", no PM yet."
             end}
           </span>
         </span>
@@ -165,7 +165,7 @@ defmodule OnticWeb.ProjectComponents do
         <span class="flex min-w-0 flex-1 flex-col gap-0.5">
           <span class="truncate text-body font-semibold text-ink">{@entry.display_name}</span>
           <span class="truncate text-meta text-graphite">
-            {domain_label(@entry.domain)} repo, no lead agent yet.
+            {domain_label(@entry.domain)} repo, no PM yet.
           </span>
         </span>
         <.icon
@@ -566,19 +566,19 @@ defmodule OnticWeb.ProjectComponents do
           >
             {about(@project)}{cond do
               @there ->
-                ", led on #{@there.machine}."
+                ", PM on #{@there.machine}."
 
               @chat ->
-                ", led by #{@chat.name}."
+                ". PM: #{@chat.name}."
 
               @lead ->
                 "."
 
               @project.repo_key ->
-                ", no lead agent yet."
+                ", no PM yet."
 
               true ->
-                " with no lead agent."
+                ", no PM yet."
             end}
             <span :if={@project.handover_from}>Takes over from {@project.handover_from}.</span>
           </p>
@@ -863,10 +863,10 @@ defmodule OnticWeb.ProjectComponents do
         if(@pick?, do: folded(@others), else: "max-desk:hidden")
       ]}>
         <p :if={@others != [] and !@there} class="max-desk:hidden">
-          <b class="font-semibold text-ink">{machines(@others)} a lead for this project too.</b>
+          <b class="font-semibold text-ink">{machines(@others)} a PM for this project too.</b>
         </p>
         <p :if={@pick?} id="lead-pick">
-          No thread leads it here yet. Open the one that should, then More, and pick Make this the project's lead.
+          It has no PM here yet. Open the thread that should be it, then More, and pick Make this thread the PM.
         </p>
       </div>
       <div
@@ -885,7 +885,7 @@ defmodule OnticWeb.ProjectComponents do
           disabled={@leading.busy?}
           class="desk:ml-auto"
         >
-          Take lead here
+          Run the PM here
         </.button>
       </div>
       <ul :if={@others != []} class={["grid gap-2", folded(@others)]}>
@@ -937,7 +937,7 @@ defmodule OnticWeb.ProjectComponents do
             phx-value-instance={lead.instance}
             disabled={@leading.busy?}
           >
-            Make {lead.instance} the lead
+            Run the PM on {lead.instance}
           </.button>
           <.button
             :if={!@there or @there.path != lead.path}
@@ -952,7 +952,7 @@ defmodule OnticWeb.ProjectComponents do
             id={"lead-older-" <> lead.key}
             class="basis-full text-pretty wrap-anywhere text-graphite"
           >
-            {lead.instance} has an older Ontic. It keeps its own lead until it is updated.
+            {lead.instance} has an older Ontic. It keeps its own PM until it is updated.
           </p>
         </li>
       </ul>
@@ -1013,7 +1013,7 @@ defmodule OnticWeb.ProjectComponents do
         }
         class="group flex min-h-(--o-hit) min-w-0 cursor-pointer items-center gap-1.5 text-left font-semibold text-ink"
       >
-        <span class="min-w-0 truncate">{machines(@others)} a lead{if !@there, do: " too"}</span>
+        <span class="min-w-0 truncate">{machines(@others)} a PM{if !@there, do: " too"}</span>
         <span
           :if={Enum.any?(@others, & &1.unread_reply?)}
           class="flex shrink-0 items-center group-aria-expanded:hidden"
@@ -1059,7 +1059,7 @@ defmodule OnticWeb.ProjectComponents do
       class="mt-2 grid gap-2 text-body-sm text-graphite"
     >
       <li :for={lead <- @leads} id={"new-project-lead-" <> lead.instance}>
-        {machines([lead])} a lead for this project too.
+        {machines([lead])} a PM for this project too.
       </li>
       <li :for={place <- @places} id={"new-project-place-" <> place.instance}>
         <p class="text-pretty wrap-anywhere">{place.say}</p>

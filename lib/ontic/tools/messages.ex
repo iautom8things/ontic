@@ -13,11 +13,11 @@ defmodule Ontic.Tools.Messages do
     [
       tool(
         "messages.send",
-        "Send another agent a message: by agent name, session id, bw ticket, thread id or an open thread's exact title. A project's slug reaches its lead. Call status.threads to find a thread and its handle. It wakes an idle session, waits behind a running turn, and resumes an ended one. A message that starts with a /command runs as that command. For an agent on another of #{Ontic.Identity.display_name()}'s machines, put the machine first: laptop/project-pm. The message waits up to 24 hours for that machine; a bare name always means this machine.",
+        "Send another agent a message: by agent name, session id, bw ticket, thread id or an open thread's exact title. A project's slug reaches its PM (lead). Call status.threads to find a thread and its handle. It wakes an idle session, waits behind a running turn, and resumes an ended one. A message that starts with a /command runs as that command. For an agent on another of #{Ontic.Identity.display_name()}'s machines, put the machine first: laptop/project-pm. The message waits up to 24 hours for that machine; a bare name always means this machine.",
         %{
           "to" =>
             str(
-              "Agent name, project slug for its lead, session id, bw ticket, thread id or thread title, or <machine>/<one of those>. There only a lead goes by its title."
+              "Agent name, project slug for its PM, session id, bw ticket, thread id or thread title, or <machine>/<one of those>. There only a PM goes by its title."
             ),
           "text" => str("Your message."),
           "files" =>

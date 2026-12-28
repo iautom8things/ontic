@@ -261,7 +261,7 @@ defmodule Ontic.Evals do
     end
   end
 
-  defp no_lead, do: "This project has no lead agent. Pick one in Edit project, then run."
+  defp no_lead, do: "This project has no PM. Pick one in Edit project, then run."
 
   defp no_profile(project, label),
     do: "No #{label} profile is signed in here to run #{project.name}. Sign in to one first."

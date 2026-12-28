@@ -287,7 +287,7 @@ defmodule Ontic.Projects.Lead do
   defp create(actor, project) do
     with {:ok, runtime} <- Domains.default_runtime(project) do
       actor
-      |> Ledger.transact("Made a project manager for #{project.name}", fn change ->
+      |> Ledger.transact("Made a PM for #{project.name}", fn change ->
         Repo.advisory_lock!("project_lead:" <> project.id)
         project = reload(project)
 
@@ -678,7 +678,7 @@ defmodule Ontic.Projects.Lead do
   defp step_aside(chat, project) do
     if Deliver.newest(chat.target) do
       text =
-        "#{project.name} is led in the thread \"#{chat(project).name}\" from now on, not in " <>
+        "The PM (lead) of #{project.name} is the thread \"#{chat(project).name}\" from now on, not " <>
           "this conversation. Stop planning: start no work on your own, and let running workers " <>
           "finish. Cancel your watches and routines for it."
 

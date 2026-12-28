@@ -357,7 +357,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         id="remote-project-no-threads"
         icon="hero-chat-bubble-left-right"
       >
-        No open threads in this project on {@instance}{if @lead, do: " beside its lead's"}.
+        No open threads in this project on {@instance}{if @lead, do: " beside its PM's"}.
       </.empty_state>
       <LinkedHandover.tab :if={@tab == "handover"} handover={@handover} instance={@instance} />
       <LinkedBoard.tab :if={@tab == "tickets"} board={@board} instance={@instance} />
@@ -404,10 +404,10 @@ defmodule OnticWeb.ProjectLive.Linked do
     |> Enum.filter(fn {tab, _label, _icon, _path} -> Map.get(shown?, tab, true) end)
   end
 
-  # As a project here reads: "Work unit, led by Harbour PM."
+  # As a project here reads: "Work unit. PM: Harbour PM."
   defp about(%{"kind" => kind}, domain, lead)
        when kind in ~w(unit initiative program) and domain != nil,
-       do: "#{domain_label(domain)} #{kind}#{if lead, do: ", led by #{lead.name}"}."
+       do: "#{domain_label(domain)} #{kind}#{if lead, do: ". PM: #{lead.name}"}."
 
   defp about(_unknown, _domain, _lead), do: nil
 end
