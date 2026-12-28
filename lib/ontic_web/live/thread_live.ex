@@ -2341,6 +2341,7 @@ defmodule OnticWeb.ThreadLive do
       end
 
     {socket, entries, opts} = history_entries(socket, entries, load.prepared)
+    entries = Enum.map(entries, &same_bubble(socket, &1))
     socket = put_hold_index(socket, load.hold_entries)
 
     socket =
@@ -10652,6 +10653,15 @@ defmodule OnticWeb.ThreadLive do
 
     if keys == [], do: links, else: Entities.resolve(links, keys)
   end
+
+  # A message this page drew when it was said keeps that bubble when the history has it too,
+  # or the old one would stay beside it with the note of its wait.
+  defp same_bubble(socket, %{type: :you, id: "you-s-" <> mid} = entry) do
+    id = "you-" <> mid
+    if shown?(socket, id), do: %{entry | id: id}, else: entry
+  end
+
+  defp same_bubble(_socket, entry), do: entry
 
   defp history_entries(socket, entries, %{focus: focus, links: links, receipts: receipts})
        when focus == socket.assigns.domain_focus do

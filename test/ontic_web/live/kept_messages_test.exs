@@ -36,6 +36,19 @@ defmodule OnticWeb.KeptMessagesTest do
   defp update_starts!, do: File.write!(Ontic.Ops.Quiet.drain_file(), "draining")
   defp update_ends!, do: File.rm!(Ontic.Ops.Quiet.drain_file())
 
+  defp no_answer! do
+    config = Ontic.Env.get(FakeHarness, [])
+    FakeHarness.put_env(FakeHarness, Keyword.put(config, :answers, false))
+  end
+
+  defp running?(thread) do
+    id = Runtime.lookup({:thread, thread.id})
+    match?(%{current_turn: %{seq: 1}}, id && Runtime.info(id))
+  end
+
+  defp bubbles(view, text),
+    do: length(String.split(view |> element("#entries") |> render(), text)) - 1
+
   # Each job once, newest first, so only the job itself can keep the order.
   defp run_jobs do
     for job <- Enum.sort_by(all_enqueued(worker: Kept), & &1.id, :desc) do
@@ -82,6 +95,28 @@ defmodule OnticWeb.KeptMessagesTest do
     view |> element("#composer") |> render_hook("send", again("Then tell me.", "m-2"))
     render_async(view)
     assert length(FakeHarness.prompts(log)) == 2
+  end
+
+  test "a message its agent has, but has not answered, stands once and waits for no update", %{
+    conn: conn,
+    thread: thread
+  } do
+    no_answer!()
+    update_starts!()
+    {:ok, view, _html} = live(conn, ~p"/chat/#{thread.id}")
+    render_async(view)
+    say(view, "Check the backups.\n!hang", "m-1")
+    assert has_element?(view, "#entry-you-m-1", "Sends after the update")
+
+    # The page hears of the session, and reads it only once the message runs there.
+    :sys.suspend(view.pid)
+    update_ends!()
+    run_jobs()
+    assert eventually(fn -> running?(thread) end, 5_000)
+    :sys.resume(view.pid)
+
+    assert eventually(fn -> not (render_async(view) =~ "Sends after the update") end, 5_000)
+    assert bubbles(view, "Check the backups.") == 1
   end
 
   test "Cancel takes a kept message back into the composer", %{conn: conn, thread: thread} do
