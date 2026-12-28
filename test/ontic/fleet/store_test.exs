@@ -55,6 +55,25 @@ defmodule Ontic.Fleet.StoreTest do
   end
 
   @tag spec: "ontic.platform.fleet_store"
+  test "a change made while another is worked out is kept, and a peer that went stays gone" do
+    :ok = Store.put(peer("annex"))
+
+    meanwhile = fn other ->
+      Store.update("annex", fn peer ->
+        # Only the first time, as a second process would.
+        if Process.put(other, true) == nil, do: other.()
+        Map.put(peer, :status, :online)
+      end)
+    end
+
+    :ok = meanwhile.(fn -> Store.update("annex", &Map.put(&1, :error, "away")) end)
+    assert %{status: :online, error: "away"} = Store.get("annex")
+
+    :ok = meanwhile.(fn -> Store.replace([]) end)
+    assert Store.get("annex") == nil
+  end
+
+  @tag spec: "ontic.platform.fleet_store"
   test "put, get, list, replace, test isolation, and 10-minute idempotency TTL" do
     assert Store.list() == []
     assert Store.get("annex") == nil

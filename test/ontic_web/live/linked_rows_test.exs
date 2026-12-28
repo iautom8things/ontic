@@ -373,6 +373,20 @@ defmodule OnticWeb.LinkedRowsTest do
   end
 
   @tag spec: "ontic.web.shell.req.linked_put_away"
+  test "rows brought back at the same moment all leave the fold" do
+    slugs = for n <- 1..60, do: "row-#{n}"
+    rows = for slug <- slugs, do: away(slug, "Fix the tunnel", "settled")
+    away!(rows, %{"settled" => 60, "snoozed" => 0})
+    Remote.ask_put_away("annex")
+
+    slugs
+    |> Enum.map(&Task.async(fn -> Remote.move_put_away("annex", &1, nil) end))
+    |> Task.await_many()
+
+    assert [%{rows: []}] = Remote.put_away()
+  end
+
+  @tag spec: "ontic.web.shell.req.linked_put_away"
   test "Bring back takes the row out of the fold before that machine answered" do
     rows = [away(@id, "Fix the tunnel", "settled")]
     away!(rows, %{"settled" => 1, "snoozed" => 0})
