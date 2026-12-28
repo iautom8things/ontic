@@ -304,9 +304,12 @@ defmodule OnticWeb.ThreadsLive do
     {threads, _hidden} = focus(assigns.threads, assigns.domain_focus)
     rows = for {key, _label} <- Shell.groups(), row <- Map.get(threads, key, []), do: row
     agents = Enum.filter(assigns.peer_agents, &Remote.shown?(&1, assigns.domain_focus))
-    machines = MachineStrip.machines(rows, agents, assigns.peers, assigns.load)
+    wall = DomainFocus.wall(assigns.domain_focus)
+    machines = MachineStrip.machines(rows, agents, assigns.peers, assigns.load, wall)
+    picked = MachineStrip.picked(assigns.machine, machines)
 
-    assign(socket, machines: machines, picked: MachineStrip.picked(assigns.machine, machines))
+    # A pick whose machine left the strip stays gone when it comes back.
+    assign(socket, machines: machines, picked: picked, machine: picked)
   end
 
   defp paginate_days(days, limit) do
@@ -353,7 +356,6 @@ defmodule OnticWeb.ThreadsLive do
     socket
     |> assign(peer_agents: Rail.put_started(Remote.agents(peers)), peers: states)
     |> Rail.ask_away()
-    |> update(:machine, &MachineStrip.keep(&1, states))
   end
 
   defp peer_members(assigns) do

@@ -675,12 +675,12 @@ defmodule Ontic.Fleet.Remote do
   The agents each peer's snapshot lists, for Home's Your agents, the rail
   and /threads: `%{key, peer_key, instance, slug, name, label, ref,
   presence, why, dismiss?, own_presence, harness, mark, session_id, last_active_at, created_at, waiting,
-  down, open, pinned, acts?, shared?, project, project_slug, repo_key, no_repo?, lead?, domain,
+  down, open, pinned, acts?, shared?, project, project_slug, of_project, repo_key, no_repo?, lead?, domain,
   started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
   finished_at, active_descendants, completed_24h, completed_7d}`, where `acts?` says that its
   machine takes the sidebar's actions (`row_act/4`), `shared?` that its project is of a domain
   the link does not serve and the owner opened it to this machine
-  (ontic.access.req.shared_project), `peer_key` is
+  (ontic.access.req.shared_project), `of_project` is its project's slug, a worker's too, `peer_key` is
   the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
   or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
   too old to say so sends no off thread, so there an agent that is not off is
@@ -732,6 +732,7 @@ defmodule Ontic.Fleet.Remote do
         shared?: agent["shared"] == true,
         project: present(agent["project_name"]),
         project_slug: present(agent["project_slug"]),
+        of_project: present(agent["project_slug"]) || (worker && present(worker["project"])),
         repo_key: present(agent["repo"]),
         no_repo?: agent["no_repo"] == true,
         lead?: lead?(agent),

@@ -20,13 +20,18 @@ defmodule OnticWeb.MachineStrip do
   machine alike, so two bars compare at a glance. Load is the run queue against
   the cores, never a CPU percentage, so it can pass 1.
 
-  `machines/4` works the lines out from what the list already read, so the
+  Under a domain focus a machine that serves only the other domain leaves the
+  strip, unless it needs a look: one out of reach, without its database, or with an
+  agent that waits or is stuck shows under every focus.
+
+  `machines/5` works the lines out from what the list already read, so the
   strip and the rows under it always agree and drawing it reads nothing.
   """
   use OnticWeb, :html
 
   alias Ontic.Fleet.Remote
   alias Ontic.Ops.HostLoad
+  alias OnticWeb.DomainFocus
 
   @type machine :: %{
           name: String.t(),
@@ -48,10 +53,12 @@ defmodule OnticWeb.MachineStrip do
   machine's, after the domain focus) and `agents` (`Ontic.Fleet.Remote.agents/1`,
   after the focus too), and the peers out of reach with when each was last heard. `peers` are
   `OnticWeb.Rail.peer_state/2`'s and `load` is `Ontic.Ops.HostLoad.current/0`'s.
-  Each row counts, however deep it stands in the tree.
+  Each row counts, however deep it stands in the tree. `wall` is the domain the focus keeps
+  (`OnticWeb.DomainFocus.wall/1`): a machine online that serves only the other one is
+  left out while nothing on it needs the owner.
   """
-  @spec machines([map()], [map()], [map()], HostLoad.t() | nil) :: t()
-  def machines(rows, agents, peers, load) do
+  @spec machines([map()], [map()], [map()], HostLoad.t() | nil, :all | :work | :personal) :: t()
+  def machines(rows, agents, peers, load, wall \\ :all) do
     {online, away} =
       peers |> Enum.filter(&(&1[:enabled] != false)) |> Enum.split_with(&(not Remote.down?(&1)))
 
@@ -59,14 +66,25 @@ defmodule OnticWeb.MachineStrip do
     local = machine(Ontic.Instances.name(), true, load, rows)
     by_name = Enum.group_by(agents, & &1.instance)
 
+    linked =
+      for p <- online,
+          do: {machine(p.name, false, p[:host_load], by_name[p.name] || []), p[:allowed_domains]}
+
+    shown =
+      for {machine, domains} <- [{local, Ontic.Instances.local_domains()} | linked],
+          serves?(domains, wall) or machine.blocked + machine.stuck > 0,
+          do: machine
+
     %{
-      online: [
-        local | for(p <- online, do: machine(p.name, false, p[:host_load], by_name[p.name] || []))
-      ],
+      online: shown,
       offline: Enum.map(away, &{&1.name, &1[:heard_at]}),
       database: Enum.map(gone, & &1.name)
     }
   end
+
+  # A peer that names no domain may serve either.
+  defp serves?(domains, wall),
+    do: domains == nil or Enum.any?(domains, &DomainFocus.matches?(&1, wall))
 
   defp machine(name, local?, load, rows) do
     count = fn presence -> Enum.count(rows, &((&1[:own_presence] || &1.presence) == presence)) end
@@ -82,17 +100,13 @@ defmodule OnticWeb.MachineStrip do
   end
 
   @doc """
-  The machine picked, or nil once it is no longer online or is the only one
-  online, so a filter never hides the way out of it.
+  The machine picked, or nil once it left the strip or is the only one
+  online there, so a filter never hides the way out of it.
   """
   @spec picked(String.t() | nil, t()) :: String.t() | nil
   def picked(nil, _machines), do: nil
   def picked(_name, %{online: [_only]}), do: nil
   def picked(name, %{online: online}), do: if(Enum.any?(online, &(&1.name == name)), do: name)
-
-  @doc "`picked/2` against the peers alone, for a page to forget a pick when its machine leaves."
-  @spec keep(String.t() | nil, [map()]) :: String.t() | nil
-  def keep(name, peers), do: picked(name, machines([], [], peers, nil))
 
   @doc """
   The id of one `part` of the machine `name`'s line in the strip `id`. A name
@@ -107,14 +121,20 @@ defmodule OnticWeb.MachineStrip do
   end
 
   attr :id, :string, required: true
-  attr :machines, :map, required: true, doc: "machines/4's"
+  attr :machines, :map, required: true, doc: "machines/5's"
   attr :picked, :string, default: nil
   attr :target, :any, default: nil
   attr :class, :any, default: nil
 
   def strip(assigns) do
     ~H"""
-    <div id={@id} role="group" aria-label="Machines" class={["grid", @class]}>
+    <div
+      :if={@machines != %{online: [], offline: [], database: []}}
+      id={@id}
+      role="group"
+      aria-label="Machines"
+      class={["grid", @class]}
+    >
       <div :for={m <- @machines.online} class="flex min-w-0" data-machine={m.name}>
         <div
           :if={length(@machines.online) == 1}
@@ -174,7 +194,7 @@ defmodule OnticWeb.MachineStrip do
   end
 
   attr :id, :string, required: true, doc: "the strip's"
-  attr :machines, :map, required: true, doc: "machines/4's"
+  attr :machines, :map, required: true, doc: "machines/5's"
   attr :picked, :string, default: nil
 
   @doc """
@@ -184,8 +204,9 @@ defmodule OnticWeb.MachineStrip do
   picked machine's line stays in sight (`.o-fold-current` in app.css), so a
   filter always shows with its way out. A lone machine is one line already.
   """
-  def folded(%{machines: %{online: [_only], offline: [], database: []}} = assigns),
-    do: strip(assigns)
+  def folded(%{machines: %{online: online, offline: [], database: []}} = assigns)
+      when length(online) < 2,
+      do: strip(assigns)
 
   def folded(assigns) do
     %{online: online, offline: offline, database: database} = assigns.machines
@@ -376,7 +397,7 @@ defmodule OnticWeb.MachineStrip do
   end
 
   attr :id, :string, required: true, doc: "the strip's"
-  attr :machines, :map, required: true, doc: "machines/4's"
+  attr :machines, :map, required: true, doc: "machines/5's"
 
   @doc """
   The sheet each gauge opens, held by the browser so it shows on the tap. It

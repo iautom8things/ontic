@@ -3,7 +3,7 @@ defmodule OnticWeb.Peer.PutAway do
   The settled and snoozed threads of this machine as another machine's sidebar lists them
   (ontic.web.shell.req.linked_put_away). The snapshot says only how many there are
   (`counts/1`). `OnticWeb.Peer.RowController` answers the rows (`page/2`) when that machine
-  asks.
+  asks. Each row names its project's slug, which that sidebar filters by.
 
   A link that serves one domain gets that domain's rows and counts. A thread's domain is its
   project's, else its login's. Ontic's own agents have none, so only a link with both gets
@@ -60,6 +60,7 @@ defmodule OnticWeb.Peer.PutAway do
       "key" => "#{kind}:#{id}",
       "slug" => row.slug,
       "name" => row.name,
+      "project_slug" => row.of_project,
       "domain" => domain,
       # They have seen how it ended, so it rests.
       "presence" => if(row.presence == :stuck, do: :off, else: row.presence),
