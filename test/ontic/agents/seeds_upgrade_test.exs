@@ -128,6 +128,38 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
              ~w(ontology.search ontology.get ontology.facts conversations.read bw.list bw.show archive.search thread.* shared.list)
   end
 
+  @tag spec: "ontic.agents.helpers_granted"
+  test "a helper template on an earlier text may write files from the next boot on, and an edited one keeps its text" do
+    Ontology.Seeds.run!()
+    today = helper_text()
+    assert today =~ "Write the files it asks for."
+    seeded = Enum.find(Agents.Seeds.definitions(nil), &(&1.slug == "helper"))
+
+    for {earlier, after_boot} <- [
+          {"Answer the brief. Do not edit files. End your turn with the answer.\n", today},
+          {"Answer the brief. Do not edit files; code work on a ticket goes to\nworkers.start. End your turn with the answer.\n",
+           today},
+          {"Answer the brief. Do not edit files. Be short.\n",
+           "Answer the brief. Do not edit files. Be short.\n"}
+        ] do
+      helper = Agents.get("helper")
+      # Its slug is free again for a template as an earlier release made it.
+      {:ok, _} =
+        Ledger.transact({:system, :test}, "Make room", fn _change ->
+          {:ok, helper |> Ecto.Changeset.change(slug: helper.id) |> Repo.update!()}
+        end)
+
+      {:ok, _} = Agents.create({:system, :seeds}, %{seeded | instructions: earlier})
+      Ontology.Seeds.run!()
+      assert helper_text() == after_boot
+      version = Agents.get("helper").version
+      Ontology.Seeds.run!()
+      assert Agents.get("helper").version == version
+    end
+  end
+
+  defp helper_text, do: Agents.current_version(Agents.get("helper")).instructions
+
   @tag spec: "ontic.agents.message_grants"
   test "the messaging grant reaches existing definitions once" do
     seed_old_pm!(["messages.*"])

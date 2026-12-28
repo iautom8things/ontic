@@ -137,8 +137,14 @@ defmodule Ontic.Agents.Seeds do
     """
 
   @helper """
-  Answer the brief. Do not edit files. End your turn with the answer.
+  Answer the brief. Write the files it asks for. Leave a repo's own files alone unless the brief tells you to change them. End your turn with the answer.
   """
+
+  # What earlier releases seeded, which kept a helper from writing the file its brief asked for.
+  @earlier_helpers [
+    "Answer the brief. Do not edit files. End your turn with the answer.",
+    "Answer the brief. Do not edit files; code work on a ticket goes to\nworkers.start. End your turn with the answer."
+  ]
 
   @extractor """
   You read a project's archive, an old agent's conversation or the Claude
@@ -182,10 +188,6 @@ defmodule Ontic.Agents.Seeds do
          in your worktree, then end with what you did, what you verified and what
          is left. When you need #{owner}, say what you need.
        """
-
-  @starter_helper """
-  Answer the brief. Do not edit files. End your turn with the answer.
-  """
 
   defp starter_diagnose_copy,
     do: """
@@ -615,7 +617,7 @@ defmodule Ontic.Agents.Seeds do
         name: "Helper",
         kind: :worker_template,
         project_id: nil,
-        instructions: @starter_helper,
+        instructions: @helper,
         tools: [
           "ontology.search",
           "ontology.get",
@@ -900,7 +902,7 @@ defmodule Ontic.Agents.Seeds do
   Diagnose starts running free (ontic.web.shell.req.diagnose_run_free). A chief
   of staff whose every version still holds a seeded text takes today's charter
   once (`Ontic.Agents.ChiefCharter`), on Home and on Starter, and so do the Project
-  manager template and the project leads still on an earlier default charter.
+  manager template, the project leads and the helper template still on an earlier default text.
 
   After Starter activation, boot adds only the missing Project manager
   template using the chief's runtime, and gives the plain agent `messages.*`
@@ -927,6 +929,7 @@ defmodule Ontic.Agents.Seeds do
 
     add_later_grants!([{"plain", "messages.*"}])
     charter_project_managers!()
+    charter_helper!()
     charter_chief!(:starter)
   end
 
@@ -941,6 +944,7 @@ defmodule Ontic.Agents.Seeds do
     upgrade_plain!()
     upgrade_project_leads!()
     charter_project_managers!()
+    charter_helper!()
     add_later_grants!()
     if seed_set == :home, do: charter_chief!(:home)
     add_project_lead_grants!()
@@ -1137,6 +1141,14 @@ defmodule Ontic.Agents.Seeds do
       seeded? = &(Lead.earlier_instructions?(&1) or Lead.unedited_v1?(&1, project.name))
       recharter!(agent, seeded?, charter)
     end
+
+    :ok
+  end
+
+  # A helper template still on an earlier text takes today's once, by the same rule.
+  defp charter_helper! do
+    with %Agent{kind: :worker_template, project_id: nil} = helper <- Agents.get("helper"),
+         do: recharter!(helper, &(String.trim_trailing(&1) in @earlier_helpers), @helper)
 
     :ok
   end
