@@ -167,6 +167,7 @@ defmodule OnticWeb.ThreadLive do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Schedules.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Workers.Commitment.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Flows.topic())
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Threads.moves_topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, "workers")
     end
 
@@ -8190,6 +8191,10 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_info({:thread_changed, _key}, socket), do: {:noreply, socket}
 
+  # A sender's or a recipient's new project decides what a sent message may show.
+  def handle_info({:thread_moved, _id}, socket),
+    do: {:noreply, coalesce_thread_info(socket, :ledger, MapSet.new(["threads"]))}
+
   # What a member on a linked machine does comes with that machine's list.
   def handle_info(:fleet_refreshed, %{assigns: %{swarms: swarms}} = socket)
       when map_size(swarms) > 0 do
@@ -8507,15 +8512,36 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  # Only the words and links of the messages. A run the page no longer draws keeps out of
+  # the pull request receipts, which prepare_entries/3 would give it again.
+  defp relink_messages(socket) do
+    runs = for {_, run} <- socket.assigns.runs, run[:message_sender], do: run
+
+    runs
+    |> link_message_entries(socket.assigns.domain_focus)
+    |> Enum.zip(runs)
+    |> Enum.reduce(socket, fn
+      {run, run}, socket ->
+        socket
+
+      {%{id: id, calls: calls} = run, _before}, socket ->
+        tracked = socket.private[:pr_receipts] || %{}
+
+        tracked =
+          if is_map_key(tracked, id), do: put_in(tracked[id].calls, calls), else: tracked
+
+        socket
+        |> put_private(:pr_receipts, tracked)
+        |> update(:runs, &Map.put(&1, id, run))
+        |> insert(run, update_only: true)
+    end)
+  end
+
   defp apply_ledger_tables(socket, tables) do
     socket =
-      if Enum.any?(tables, &(&1 in ~w(projects threads profile_domains spaces))) do
-        runs = for {_, run} <- socket.assigns.runs, run[:message_sender], do: run
-        {entries, socket} = prepare_entries(socket, runs, [])
-        Enum.reduce(entries, socket, &insert(&2, &1, update_only: true))
-      else
-        socket
-      end
+      if Enum.any?(tables, &(&1 in ~w(projects threads profile_domains spaces))),
+        do: relink_messages(socket),
+        else: socket
 
     socket =
       if "profile_domains" in tables and is_nil(socket.assigns[:remote]) do

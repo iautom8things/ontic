@@ -11,6 +11,7 @@ defmodule OnticWeb.MessagesLiveTest do
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Sessions.Session
   alias Ontic.Tools.Context
+  alias OnticWeb.ThreadCost
   alias OnticWeb.ThreadLive.Entries
 
   setup :register_and_log_in_owner
@@ -609,6 +610,72 @@ defmodule OnticWeb.MessagesLiveTest do
     assert eventually(fn -> not has_element?(view, "#sent-notes button") end)
     refute has_element?(view, "#entries", "Read the notebook")
     refute has_element?(view, "#entries", "Private notes")
+  end
+
+  @tag spec: "ontic.web.threads.req.agent_message_link"
+  test "an open message closes when its recipient's thread moves to a work project", %{
+    conn: conn,
+    seeded: s
+  } do
+    %{agent: agent, project: home} = Ontic.RuntimeCase.env_pm!()
+
+    {:ok, thread} =
+      Ontic.Threads.create_standalone(%{agent: s.chief, title: "Private notes"}, by: :owner)
+
+    sender =
+      ToolsHelpers.session!(agent,
+        status: :ended,
+        end_reason: :finished,
+        pointer: %{"id" => "personal-history"},
+        project_id: home.id
+      )
+
+    recipient = ToolsHelpers.session!(s.chief, thread_id: thread.id)
+
+    Repo.insert!(%Ontic.Runtime.Inbox.Row{
+      sender_session_id: sender.id,
+      session_id: recipient.id,
+      by: :peer,
+      via: "messages.send",
+      message_id: "msg-moved",
+      text: ""
+    })
+
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        %{
+          role: :assistant,
+          message_id: "personal",
+          text: "Sent",
+          at: DateTime.to_iso8601(DateTime.utc_now()),
+          tools: [
+            %{
+              call_id: "moved",
+              name: "mcp__ontic__messages_send",
+              input: %{"text" => "Read the notebook", "to" => recipient.id},
+              output: Jason.encode!(%{message_id: "msg-moved"})
+            }
+          ]
+        }
+      ]
+    )
+
+    OnticWeb.DomainFocus.set(:personal)
+    {:ok, view, _} = live(conn, ~p"/chat/#{agent.slug}")
+    render_async(view, 5_000)
+    view |> element("#sent-moved button", "Private notes") |> render_click()
+    assert has_element?(view, "#sent-moved", "Read the notebook")
+
+    # A change that touches none of its messages draws nothing again.
+    ThreadCost.attach()
+    send(view.pid, {:ledger_changed, %{tables: ["projects"]}})
+    _ = :sys.get_state(view.pid)
+    assert ThreadCost.take(view.pid).inserts == %{}
+
+    {:ok, _} = Ontic.Threads.attach_project(thread, s.triage)
+    assert eventually(fn -> not has_element?(view, "#sent-moved button") end)
+    refute has_element?(view, "#sent-moved", "Private notes")
+    refute has_element?(view, "#sent-moved", "Read the notebook")
   end
 
   test "personal sessions keep their sends visible across personal projects", %{seeded: s} do

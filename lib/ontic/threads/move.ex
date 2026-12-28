@@ -160,6 +160,7 @@ defmodule Ontic.Threads.Move do
 
         with {:ok, thread} <- result do
           end_live(thread)
+          Threads.moved(thread)
           {:ok, thread}
         end
     end

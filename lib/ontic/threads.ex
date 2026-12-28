@@ -507,6 +507,7 @@ defmodule Ontic.Threads do
            )
            |> Repo.update() do
       if agent_id != thread.agent_id, do: restart_live(moved)
+      moved(moved)
       {:ok, moved}
     else
       {:error, _} = error -> error
@@ -970,6 +971,15 @@ defmodule Ontic.Threads do
 
     tucked(id)
   end
+
+  @doc "The topic where a thread that got another project goes out as `{:thread_moved, id}`."
+  @spec moves_topic() :: String.t()
+  def moves_topic, do: Ontic.Env.test_topic("threads:moves")
+
+  @doc "Tells every open thread page that `thread` has another project now."
+  @spec moved(Thread.t()) :: :ok | {:error, term()}
+  def moved(%Thread{id: id}),
+    do: Phoenix.PubSub.broadcast(Ontic.PubSub, moves_topic(), {:thread_moved, id})
 
   defp tucked(id) do
     Phoenix.PubSub.broadcast(Ontic.PubSub, topic(id), {:thread_tucked, id})
