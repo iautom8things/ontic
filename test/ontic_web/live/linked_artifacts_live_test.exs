@@ -1,0 +1,186 @@
+defmodule OnticWeb.LinkedArtifactsLiveTest do
+  # /artifacts with the artifacts of a linked machine. annex is a stub.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+  @moduletag spec: "ontic.artifacts.linked_library"
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{FleetStub, Instances, Ontology, ToolsHelpers}
+
+  setup :register_and_log_in_owner
+
+  setup do
+    FleetStub.use_stub!()
+    ToolsHelpers.seed!()
+    :ok
+  end
+
+  @id "0197a000-0000-7000-8000-000000000001"
+  @key "annex--n-" <> @id
+
+  defp own!(name, minutes) do
+    at = DateTime.utc_now() |> DateTime.add(-minutes, :minute) |> DateTime.to_iso8601()
+    props = %{"path" => "/gone/#{name}.md", "last_published_at" => at}
+
+    {:ok, node} =
+      Ontology.create_node(:owner, %{kind: "artifact", name: name, props: props, domain: :work})
+
+    "n-" <> node.id
+  end
+
+  defp sent(name, minutes, fields \\ %{}) do
+    Map.merge(
+      %{
+        key: "n-" <> @id,
+        name: name,
+        at: DateTime.add(DateTime.utc_now(), -minutes, :minute),
+        provider: "field_note",
+        content_type: "markdown",
+        domain: :work,
+        thread: %{path: "/chat/garden-pm", name: "Garden PM"}
+      },
+      fields
+    )
+  end
+
+  # `pages` answers a list by its cursor.
+  defp annex!(pages, capabilities \\ %{"artifacts" => true}) do
+    test = self()
+    item = "/peer/v1/artifacts/n-" <> @id
+
+    FleetStub.online!("annex", %{"capabilities" => capabilities}, fn conn ->
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      case conn.request_path do
+        "/peer/v1/artifacts" ->
+          send(test, {:asked, conn.query_params})
+
+          case pages.(conn.query_params["cursor"]) do
+            :late -> Req.Test.transport_error(conn, :timeout)
+            page -> Req.Test.json(conn, page)
+          end
+
+        ^item ->
+          Req.Test.json(conn, %{
+            row: sent("Garden plan", 5),
+            preview: %{kind: "markdown", source: "# Beds for spring"}
+          })
+
+        _other ->
+          Plug.Conn.send_resp(conn, 404, "")
+      end
+    end)
+  end
+
+  defp open!(conn, path \\ "/artifacts") do
+    {:ok, view, _html} = live(conn, path)
+    settle(view)
+  end
+
+  defp settle(view) do
+    render_async(view)
+    render_async(view)
+    view
+  end
+
+  defp order(view) do
+    ~r/id="library-open-([^"]+)"/
+    |> Regex.scan(render(view), capture: :all_but_first)
+    |> List.flatten()
+  end
+
+  test "its rows join the ones here by time, with its name and a link to its thread", %{
+    conn: conn
+  } do
+    [new, old] = [own!("Newest", 1), own!("Oldest", 9)]
+
+    annex!(fn nil ->
+      %{
+        rows: [sent("Garden plan", 5, %{pictured: true}), sent("Diary", 2, %{domain: :personal})],
+        next: nil
+      }
+    end)
+
+    view = open!(conn)
+
+    assert order(view) == [new, @key, old]
+    row = "#library-row-" <> @key
+    assert has_element?(view, row <> " [data-instance=annex]")
+    refute has_element?(view, "#library-row-#{new} [data-instance]")
+    thumb = "/instances/annex/files/artifacts/n-#{@id}/thumb?theme=light"
+    assert has_element?(view, row <> " img[src^='#{thumb}']")
+    assert has_element?(view, "#library-turn-#{@key}[href='/instances/annex/chat/garden-pm']")
+    refute render(view) =~ "Diary"
+    assert has_element?(view, "#library-count", "2 artifacts on this machine, and those of annex")
+    refute has_element?(view, "#library-linked")
+
+    view |> element("#library-open-" <> @key) |> render_click()
+    settle(view)
+    assert_patched(view, "/artifacts?item=" <> @key)
+    assert has_element?(view, "#artifact-prose-" <> @key, "Beds for spring")
+    assert has_element?(view, "#artifact-facts [data-instance=annex]")
+    assert has_element?(view, "#artifact-go-to-turn", "Open thread")
+  end
+
+  test "an address opens one of its artifacts, and one that is gone says so", %{conn: conn} do
+    annex!(fn nil -> %{rows: [], next: nil} end)
+    view = open!(conn, "/artifacts?item=" <> @key)
+    assert has_element?(view, "#artifact-name", "Garden plan")
+    assert has_element?(view, "#artifact-prose-" <> @key, "Beds for spring")
+
+    view = open!(conn, "/artifacts?item=annex--n-" <> Ecto.UUID.generate())
+    refute has_element?(view, "#artifact-name")
+    assert has_element?(view, "#library-item-gone")
+  end
+
+  test "Machine shows one machine alone, and the filters go to it", %{conn: conn} do
+    own = own!("Newest", 1)
+    annex!(fn nil -> %{rows: [sent("Garden plan", 5)], next: nil} end)
+
+    view = open!(conn, "/artifacts?machine=annex&kind=note")
+    assert order(view) == [@key]
+    refute has_element?(view, "#library-count")
+    assert_received {:asked, %{"kind" => "note", "domain" => "work"}}
+
+    view = open!(conn, "/artifacts?machine=" <> Instances.name())
+    assert order(view) == [own]
+    refute_received {:asked, _params}
+  end
+
+  test "older rows wait for a machine that has more, and Show more asks it", %{conn: conn} do
+    [new, old] = [own!("Newest", 1), own!("Oldest", 9)]
+
+    annex!(fn
+      nil -> %{rows: [sent("Garden plan", 5)], next: "more"}
+      "more" -> %{rows: [sent("Seed list", 7, %{key: "n-2"})], next: nil}
+    end)
+
+    view = open!(conn)
+    assert order(view) == [new, @key]
+    view |> element("#library-more") |> render_click()
+    settle(view)
+    assert order(view) == [new, @key, "annex--n-2", old]
+    refute has_element?(view, "#library-more")
+  end
+
+  test "a late machine and an older one each say so in one line, beside the rows here", %{
+    conn: conn
+  } do
+    own = own!("Newest", 1)
+    annex!(fn nil -> :late end)
+    view = open!(conn)
+    assert order(view) == [own]
+    assert has_element?(view, "#library-linked-annex", "annex did not answer in time")
+  end
+
+  test "an older Ontic is not asked", %{conn: conn} do
+    own = own!("Newest", 1)
+    annex!(fn nil -> %{rows: [], next: nil} end, %{})
+    view = open!(conn)
+    assert order(view) == [own]
+    assert has_element?(view, "#library-linked-annex", "annex runs an older Ontic")
+    refute_received {:asked, _params}
+  end
+end

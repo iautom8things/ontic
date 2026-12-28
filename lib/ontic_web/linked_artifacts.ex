@@ -1,0 +1,278 @@
+defmodule OnticWeb.LinkedArtifacts do
+  @moduledoc """
+  The artifacts of linked machines on /artifacts, both ends of them
+  (ontic.artifacts.linked_library).
+
+  The machine that has them answers a page (`page_json/2`), one of them with what it shows
+  (`item_json/3`) and an image's bytes (`image/2`), always out of what `seen/1` leaves for the
+  domains the link serves. The machine the owner looks from asks (`read/3`, `open/2`) and gets
+  rows and previews as `Ontic.Artifacts` answers them for its own, with the machine's name as
+  `instance` and in the key.
+  """
+
+  alias Ontic.{Artifacts, Instances}
+  alias Ontic.Artifacts.Thumbs
+  alias Ontic.Fleet.{Remote, Store}
+  alias OnticWeb.Peer.Scope
+  alias OnticWeb.ThreadLive.Remote, as: Page
+  alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
+
+  @page_rows 48
+  @wait_ms 2_500
+  @filters ~w(q kind source project agent)a
+
+  @type domain :: :work | :personal
+  @type page :: %{rows: [Artifacts.row()], next_cursor: String.t() | nil}
+
+  ## The machine that answers
+
+  @doc "A page of what agents made here, as a link for `domains` may see it, with no count of the rest."
+  @spec page_json(map(), [domain()]) :: map()
+  def page_json(params, domains) do
+    filters = for key <- @filters, "" <> _ = text <- [params[to_string(key)]], do: {key, text}
+    opts = [limit: limit(params["limit"]), cursor: cursor(params["cursor"])] ++ filters
+
+    case seen(asked(params, domains)) do
+      nil ->
+        %{"rows" => [], "next" => nil}
+
+      seen ->
+        page = Artifacts.library(opts ++ seen)
+        %{"rows" => Enum.map(page.rows, &row_json/1), "next" => sent_cursor(page.next_cursor)}
+    end
+  end
+
+  @doc "The artifact `key` and what it shows, or nil when the link may not see it or it is gone."
+  @spec item_json(String.t(), map(), [domain()]) :: map() | nil
+  def item_json(key, params, domains) do
+    if row = item(key, asked(params, domains)) do
+      shows =
+        case RemoteArtifacts.preview_json(row) do
+          {:ok, preview} -> %{"preview" => preview}
+          {:error, words} -> %{"failed" => words}
+        end
+
+      Map.put(shows, "row", row_json(row))
+    end
+  end
+
+  @doc "The image the artifact `key` is, for a link that may see it."
+  @spec image(String.t(), [domain()]) :: {:ok, map()} | {:error, :not_found}
+  def image(key, domains) do
+    with "n-" <> id <- key, %{} <- item(key, domains) do
+      Artifacts.read_image(id)
+    else
+      _none -> {:error, :not_found}
+    end
+  end
+
+  @doc """
+  The picture of an artifact's tile, for a link that may see it: its file, or the image itself
+  when it is small. One that is not drawn yet is queued and not found.
+  """
+  @spec thumb(String.t(), Thumbs.theme(), [domain()]) ::
+          {:ok, Path.t() | map()} | {:error, :not_found}
+  def thumb(key, theme, domains) do
+    with "n-" <> id <- key, %{} = row <- item(key, domains) do
+      case Thumbs.find([row], theme, &Thread.stored_call/2)[Thumbs.stamp(row)] do
+        nil -> {:error, :not_found}
+        :original -> Artifacts.read_image(id)
+        version -> Thumbs.locate(id, theme, version)
+      end
+    else
+      _none -> {:error, :not_found}
+    end
+  end
+
+  # `Ontic.Artifacts.get/2` reads whatever the focus hides, so it is never asked here.
+  defp item("n-" <> id, domains) do
+    if seen = seen(domains) do
+      [id: id, limit: 1]
+      |> Kernel.++(seen)
+      |> Artifacts.library()
+      |> Map.fetch!(:rows)
+      |> List.first()
+    end
+  end
+
+  defp item(_key, _domains), do: nil
+
+  # What `Ontic.Artifacts.library/1` may answer for the domains a link serves. One domain asks
+  # `Scope` for each artifact. A machine with none known sees nothing.
+  defp seen(domains) do
+    case Enum.uniq(domains) do
+      [] -> nil
+      [domain] -> [focus: {:domain, domain}, keep: &Scope.artifacts(&1, domain)]
+      _both -> [focus: :all, keep: & &1]
+    end
+  end
+
+  # The other machine may ask for less than its link serves.
+  defp asked(params, domains) do
+    case params["domain"] do
+      nil -> domains
+      domain -> Enum.filter(domains, &(to_string(&1) == domain))
+    end
+  end
+
+  defp limit(text) do
+    case is_binary(text) && Integer.parse(text) do
+      {n, ""} when n in 1..@page_rows -> n
+      _other -> @page_rows
+    end
+  end
+
+  defp sent_cursor(nil), do: nil
+
+  defp sent_cursor({at, name, domain}),
+    do: [at, name, domain] |> Jason.encode!() |> Base.url_encode64(padding: false)
+
+  defp cursor(text) when is_binary(text) do
+    with {:ok, json} <- Base.url_decode64(text, padding: false),
+         {:ok, [at, name, domain]} when is_binary(at) and is_binary(name) <- Jason.decode(json),
+         %{^domain => known} <- %{"work" => :work, "personal" => :personal} do
+      {at, name, known}
+    else
+      _unreadable -> nil
+    end
+  end
+
+  defp cursor(_none), do: nil
+
+  # A thread that `Ontic.Artifacts` may not name is left out of the row there.
+  defp row_json(row) do
+    thread = row.thread
+
+    row
+    |> RemoteArtifacts.row_json(thread && thread.slug, thread && thread.project_id)
+    |> Map.put(:thread, thread && Map.take(thread, [:path, :name]))
+    |> Map.put(:pictured, Thumbs.stamp(row) != nil)
+  end
+
+  ## The machine the owner looks from
+
+  @doc """
+  The linked machines whose artifacts belong on the page under `focus`, each with nil when it can
+  be asked now, else why its artifacts are not here.
+  """
+  @spec machines(Artifacts.focus()) :: [{String.t(), String.t() | nil}]
+  def machines(focus) do
+    for peer <- Store.list(),
+        peer.enabled or Instances.connects?(peer),
+        shows?(peer.allowed_domains, focus),
+        do: {peer.name, silent(peer)}
+  end
+
+  # A space is this machine's own.
+  defp shows?(domains, :all), do: domains != []
+  defp shows?(domains, {:domain, domain}), do: domain in domains
+  defp shows?(_domains, {:space, _id}), do: false
+
+  defp silent(%{enabled: false, name: name}),
+    do: "This machine cannot connect to #{name}, so its artifacts are not shown."
+
+  defp silent(%{status: :online} = peer) do
+    if get_in(peer, [:snapshot, "capabilities", "artifacts"]) != true, do: older(peer.name)
+  end
+
+  defp silent(%{name: name}), do: away(name)
+
+  defp older(name), do: "#{name} runs an older Ontic, so its artifacts are not shown."
+  defp away(name), do: "#{name} is out of reach, so its artifacts are not shown."
+
+  @doc "A page of what agents on the machine `name` made, or why there is none."
+  @spec read(String.t(), Artifacts.focus(), keyword()) :: {:ok, page()} | {:error, String.t()}
+  def read(name, focus, opts) do
+    params =
+      opts |> Keyword.take([:cursor | @filters]) |> Enum.reject(&(elem(&1, 1) in [nil, ""]))
+
+    with %{allowed_domains: allowed} <- Store.get(name),
+         domains = narrowed(allowed, focus),
+         {:ok, %{"rows" => rows} = json} when is_list(rows) <-
+           Remote.list_library(name, params ++ domain_param(domains), @wait_ms) do
+      rows = Enum.flat_map(rows, &List.wrap(row(&1, name, domains)))
+      next = json["next"]
+      {:ok, %{rows: rows, next_cursor: if(is_binary(next) and rows != [], do: next)}}
+    else
+      {:ok, _unreadable} ->
+        {:error, "#{name} answered in a way Ontic could not read."}
+
+      {:error, :timeout} ->
+        {:error, "#{name} did not answer in time, so its artifacts are not shown."}
+
+      {:error, :updating} ->
+        {:error, older(name)}
+
+      {:error, {:refused, words}} ->
+        {:error, "#{name}: #{words}"}
+
+      _offline ->
+        {:error, away(name)}
+    end
+  end
+
+  @doc "Reads one artifact by the key `read/3` gave its row: the row and what it shows."
+  @spec open(String.t()) ::
+          {:ok, Artifacts.row(), {:ok, map()} | {:error, String.t()}} | {:error, String.t()} | nil
+  def open(key) do
+    with {name, sent} <- split(key), %{allowed_domains: domains} <- Store.get(name) do
+      with {:ok, json} <- Remote.read_library(name, sent, domain_param(domains)),
+           %{} = row <- row(json["row"], name, domains) do
+        {:ok, row, shown(json, row)}
+      else
+        {:error, :not_found} -> nil
+        {:error, reason} -> {:error, Page.act_words(reason, name)}
+        nil -> nil
+      end
+    else
+      _none -> nil
+    end
+  end
+
+  defp shown(%{"failed" => words}, _row) when is_binary(words), do: {:error, words}
+
+  defp shown(json, row) do
+    {name, sent} = split(row.key)
+    segment = &URI.encode(&1, fn char -> URI.char_unreserved?(char) end)
+    path = "/instances/#{segment.(name)}/files/artifacts/#{segment.(sent)}"
+    RemoteArtifacts.drawn(json["preview"], row, path)
+  end
+
+  @doc "The machine and that machine's own key of a linked row's `key`, or nil for a row of this one."
+  @spec split(String.t()) :: {String.t(), String.t()} | nil
+  def split(key) do
+    case String.split(key, "--", parts: 2) do
+      [name, sent] -> {name, sent}
+      _own -> nil
+    end
+  end
+
+  defp narrowed(allowed, {:domain, domain}), do: Enum.filter(allowed, &(&1 == domain))
+  defp narrowed(allowed, _all), do: allowed
+
+  # Asking for the one domain leaves out a personal project's work on a work login.
+  defp domain_param([domain]), do: [domain: domain]
+  defp domain_param(_both), do: []
+
+  # One without a domain is of Ontic's own agents, which a machine sends only over a link for both.
+  defp row(json, name, domains) do
+    row = RemoteArtifacts.row(json)
+
+    if row && (row.domain in domains or (row.domain == nil and length(domains) > 1)) do
+      %{row | key: Remote.key(name, row.key), thread: thread(json["thread"], name)}
+      |> Map.merge(%{instance: name, pictured: json["pictured"] == true})
+      |> Map.put(:session_id, name)
+    end
+  end
+
+  # A linked thread opens at its end, so the row names no turn of it.
+  defp thread(%{"path" => "/" <> path, "name" => "" <> _ = title}, name) do
+    case String.split(path, "/") do
+      ["chat", slug] -> %{path: Remote.thread_path(name, slug), name: title}
+      ["sessions", id] -> %{path: Remote.session_path(name, id), name: title}
+      _unknown -> nil
+    end
+  end
+
+  defp thread(_none, _name), do: nil
+end

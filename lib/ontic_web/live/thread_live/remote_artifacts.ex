@@ -10,6 +10,8 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
 
   The machine the owner looks from turns the answers into the rows and previews
   `OnticWeb.ArtifactsDrawer` draws for a thread of its own.
+
+  /artifacts sends its rows and previews in the same words (`OnticWeb.LinkedArtifacts`).
   """
 
   alias Ontic.Artifacts
@@ -27,21 +29,24 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   @doc "The rows of `thread` in `domains`."
   @spec list_json(Thread.t(), [atom()]) :: map()
   def list_json(thread, domains),
-    do: %{"rows" => thread |> rows(domains) |> Enum.map(&row_json(&1, thread))}
+    do: %{"rows" => thread |> rows(domains) |> Enum.map(&thread_row_json(&1, thread))}
 
   @doc "The widgets older sessions of `thread` showed, which take a few seconds to find."
   @spec older_json(Thread.t(), [atom()]) :: map()
   def older_json(thread, domains),
-    do: %{"rows" => thread |> older(domains) |> Enum.map(&row_json(&1, thread))}
+    do: %{"rows" => thread |> older(domains) |> Enum.map(&thread_row_json(&1, thread))}
 
   @doc "What the row `key` of `thread` shows, the words when it cannot, or nil when it has no such row."
   @spec preview_json(Thread.t(), String.t(), [atom()]) ::
           {:ok, map()} | {:error, String.t()} | nil
   def preview_json(thread, key, domains) do
-    with %{} = row <- row(thread, key, domains),
-         {:ok, preview} <- Artifacts.preview(row, &Thread.stored_call/2) do
-      shown(preview)
-    end
+    with %{} = row <- row(thread, key, domains), do: preview_json(row)
+  end
+
+  @doc "What `row`, one of this machine's, shows, or the words when it cannot."
+  @spec preview_json(Artifacts.row()) :: {:ok, map()} | {:error, String.t()}
+  def preview_json(row) do
+    with {:ok, preview} <- Artifacts.preview(row, &Thread.stored_call/2), do: shown(preview)
   end
 
   @doc "The image the row `key` of `thread` is, checked again as it is read."
@@ -74,13 +79,17 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
 
   defp row(thread, key, domains), do: thread |> rows(domains) |> Enum.find(&(&1.key == key))
 
-  defp row_json(row, thread) do
+  defp thread_row_json(row, thread),
+    do: row_json(row, thread.slug, thread.project && thread.project.id)
+
+  @doc "A row as it crosses. `slug` and `project_id` are those of the thread it was made in."
+  @spec row_json(Artifacts.row(), String.t() | nil, String.t() | nil) :: map()
+  def row_json(row, slug, project_id) do
     row
     |> Map.take([:key, :name, :at | @texts])
     |> Map.merge(%{
       updated: Artifacts.updated?(row),
-      domain:
-        WidgetController.domain(thread.slug, thread.project && thread.project.id, row.domain)
+      domain: WidgetController.domain(slug, project_id, row.domain)
     })
   end
 
@@ -137,38 +146,43 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
 
   defp read_rows(of, params) do
     case Fleet.read_thread(of.instance, of.slug, ["artifacts"], params) do
-      {:ok, %{"rows" => rows}} when is_list(rows) -> Enum.flat_map(rows, &row(&1, of))
-      {:ok, _other} -> {:error, @unreadable}
-      {:error, reason} -> {:error, Remote.act_words(reason, of.instance)}
+      {:ok, %{"rows" => rows}} when is_list(rows) ->
+        for json <- rows, row = row(json), do: %{row | session_id: of.instance <> "/" <> of.slug}
+
+      {:ok, _other} ->
+        {:error, @unreadable}
+
+      {:error, reason} ->
+        {:error, Remote.act_words(reason, of.instance)}
     end
   end
 
-  defp row(%{"key" => "" <> _ = key, "name" => "" <> _ = name, "at" => "" <> _ = at} = json, of) do
+  @doc "The row `row_json/3` sent, or nil for one that cannot be read."
+  @spec row(term()) :: Artifacts.row() | nil
+  def row(%{"key" => "" <> _ = key, "name" => "" <> _ = name, "at" => "" <> _ = at} = json) do
     texts = for field <- @texts, "" <> _ = text <- [json[to_string(field)]], do: {field, text}
 
     case DateTime.from_iso8601(at) do
       {:ok, at, _offset} ->
-        [
-          %{provider: "file", content_type: "file"}
-          |> Map.merge(Map.new(texts))
-          |> web_link()
-          |> Map.merge(%{
-            key: key,
-            name: name,
-            at: at,
-            updated: json["updated"] == true,
-            domain: Enum.find([:work, :personal], &(to_string(&1) == json["domain"])),
-            session_id: of.instance <> "/" <> of.slug,
-            thread: nil
-          })
-        ]
+        %{provider: "file", content_type: "file"}
+        |> Map.merge(Map.new(texts))
+        |> web_link()
+        |> Map.merge(%{
+          key: key,
+          name: name,
+          at: at,
+          updated: json["updated"] == true,
+          domain: Enum.find([:work, :personal], &(to_string(&1) == json["domain"])),
+          session_id: nil,
+          thread: nil
+        })
 
       _error ->
-        []
+        nil
     end
   end
 
-  defp row(_unreadable, _of), do: []
+  def row(_unreadable), do: nil
 
   # A link of any other kind is never drawn as one.
   defp web_link(%{url: url} = row) do
@@ -184,26 +198,32 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   @spec preview(of(), Artifacts.row()) :: {:ok, map()} | {:error, String.t()}
   def preview(of, row) do
     case Fleet.read_thread(of.instance, of.slug, ["artifacts", row.key]) do
-      {:ok, json} -> drawn(json, of, row)
+      {:ok, json} -> drawn(json, row, image_path(of, row.key))
       {:error, :not_found} -> {:error, "This is no longer in the thread."}
       {:error, reason} -> {:error, Remote.act_words(reason, of.instance)}
     end
   end
 
-  defp drawn(%{"kind" => kind, "source" => "" <> _ = source} = json, _of, _row)
-       when kind in ["html", "markdown"] do
+  defp image_path(of, key) do
+    path = Enum.map_join([of.instance, "files", "artifacts", of.slug, key], "/", &segment/1)
+    "/instances/" <> path
+  end
+
+  @doc "The preview `preview_json/1` sent for `row`, whose image this machine serves at `path`."
+  @spec drawn(term(), Artifacts.row(), String.t()) :: {:ok, map()} | {:error, String.t()}
+  def drawn(%{"kind" => kind, "source" => "" <> _ = source} = json, _row, _path)
+      when kind in ["html", "markdown"] do
     kind = if kind == "html", do: :html, else: :markdown
     {:ok, %{kind: kind, source: source, local?: json["local"] == true}}
   end
 
-  defp drawn(%{"kind" => "image", "width" => width, "height" => height} = json, of, row)
-       when is_integer(width) and is_integer(height) do
-    path = Enum.map_join([of.instance, "files", "artifacts", of.slug, row.key], "/", &segment/1)
+  def drawn(%{"kind" => "image", "width" => width, "height" => height} = json, _row, path)
+      when is_integer(width) and is_integer(height) do
     version = if is_binary(json["version"]), do: "?" <> URI.encode(json["version"]), else: ""
-    {:ok, %{kind: :image, src: "/instances/" <> path <> version, width: width, height: height}}
+    {:ok, %{kind: :image, src: path <> version, width: width, height: height}}
   end
 
-  defp drawn(%{"kind" => "widget", "title" => "" <> _, "html" => "" <> _} = json, _of, row) do
+  def drawn(%{"kind" => "widget", "title" => "" <> _, "html" => "" <> _} = json, row, _path) do
     part(json, row, %{
       kind: :html,
       title: json["title"],
@@ -214,8 +234,8 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
     })
   end
 
-  defp drawn(%{"kind" => "chart", "mark" => mark, "title" => "" <> _ = title} = json, _of, row)
-       when mark in ["bar", "line"] do
+  def drawn(%{"kind" => "chart", "mark" => mark, "title" => "" <> _ = title} = json, row, _path)
+      when mark in ["bar", "line"] do
     with %{"x" => "" <> _ = x, "y" => "" <> _ = y} = encoding <- json["encoding"],
          [_ | _] = sent <- json["points"],
          [_ | _] = points <- points(sent) do
@@ -232,8 +252,8 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
     end
   end
 
-  defp drawn(%{"kind" => "none"}, _of, _row), do: {:ok, %{kind: :none}}
-  defp drawn(_newer, _of, _row), do: {:error, @unreadable}
+  def drawn(%{"kind" => "none"}, _row, _path), do: {:ok, %{kind: :none}}
+  def drawn(_newer, _row, _path), do: {:error, @unreadable}
 
   defp points(sent) do
     for [x, y, series] <- sent, is_number(y), not is_list(x), not is_map(x) do

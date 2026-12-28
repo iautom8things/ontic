@@ -142,6 +142,9 @@ defmodule OnticWeb.ArtifactComponents do
         <.fact :if={@go_to_turn && @row[:origin]} label="First made in">
           <.turn_link id="artifact-origin" row={@row.origin} class="text-meta" />
         </.fact>
+        <.fact :if={@row[:instance]} label="On">
+          <.instance_tag name={@row.instance} variant={:pill} />
+        </.fact>
         <.fact :if={@row[:path]} label="File">
           <span class="font-mono text-caption wrap-anywhere">{Ontic.Paths.condense(@row.path)}</span>
         </.fact>

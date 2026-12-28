@@ -10,6 +10,10 @@
 - See in Settings, Instances which build each machine runs, what waits and why, and update, pause, resume or go back there.
 - Approve a build that changes how Ontic is built or installed, and hear about a failed update, on Home.
 
+### Artifacts
+
+- See in Artifacts what agents on your linked machines made, and pick one machine.
+
 ### Threads
 
 - Open cited facts and their sources from Evidence.

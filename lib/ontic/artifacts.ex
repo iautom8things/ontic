@@ -293,6 +293,10 @@ defmodule Ontic.Artifacts do
       name of a thread that made it
     * `:kind`, `:source` - a value of `kinds/0` or `sources/0`
     * `:project`, `:agent` - a slug or id, as the `{:project, _}` and `{:agent, _}` scopes
+    * `:id` - the one node of that id
+    * `:keep` - a function that gets nodes and answers those to show, for a rule the
+      database cannot ask. A page is filled up from the nodes after those it left out,
+      the cursor names a node it kept, and `total` stays nil, so nothing tells of the rest.
     * `:limit`, `:cursor`
   """
   @spec library(keyword()) :: %{
@@ -303,6 +307,7 @@ defmodule Ontic.Artifacts do
   def library(opts \\ []) do
     limit = Keyword.get(opts, :limit, @library_page)
     cursor = opts[:cursor]
+    keep = opts[:keep]
     focus = Keyword.get(opts, :focus, :all)
 
     query =
@@ -312,22 +317,33 @@ defmodule Ontic.Artifacts do
       |> of_kind(opts[:kind])
       |> of_source(opts[:source])
       |> of_project(opts[:project])
-      |> of_agent(opts[:agent])
+      |> of_agent(opts[:agent], focus)
+      |> of_id(opts[:id])
 
-    found =
-      Repo.all(
-        from [node: n] in after_cursor(query, cursor),
-          order_by: [desc: published(n.props), asc: n.name_key, asc: n.domain],
-          limit: ^(limit + 1)
-      )
-
+    found = read_library(query, cursor, limit + 1, keep || (& &1))
     nodes = Enum.take(found, limit)
 
     %{
       rows: rows(nodes, focus),
       next_cursor: if(length(found) > limit, do: cursor(List.last(nodes))),
-      total: if(cursor == nil, do: Repo.aggregate(query, :count))
+      total: if(cursor == nil and keep == nil, do: Repo.aggregate(query, :count))
     }
+  end
+
+  # At least `count` nodes, or all there are.
+  defp read_library(query, cursor, count, keep) do
+    nodes =
+      Repo.all(
+        from [node: n] in after_cursor(query, cursor),
+          order_by: [desc: published(n.props), asc: n.name_key, asc: n.domain],
+          limit: ^max(count, @library_page)
+      )
+
+    kept = keep.(nodes)
+
+    if length(nodes) < max(count, @library_page) or length(kept) >= count,
+      do: kept,
+      else: kept ++ read_library(query, cursor(List.last(nodes)), count - length(kept), keep)
   end
 
   # No two standing artifacts of a domain share a name_key (nodes_unscoped_name_key).
@@ -538,8 +554,23 @@ defmodule Ontic.Artifacts do
   defp of_project(query, ref),
     do: made_by(query, :project, Projects.get_by_id_or_slug(ref, as: :owner))
 
-  defp of_agent(query, none) when none in [nil, ""], do: query
-  defp of_agent(query, ref), do: made_by(query, :agent, Agents.get(ref))
+  # An agent the focus hides finds nothing, as one that is not here.
+  defp of_agent(query, none, _focus) when none in [nil, ""], do: query
+
+  defp of_agent(query, ref, focus) do
+    agent = Agents.get(ref)
+    seen? = agent && Repo.exists?(from a in agents_in(focus), where: a.id == ^agent.id)
+    made_by(query, :agent, if(seen?, do: agent))
+  end
+
+  defp of_id(query, nil), do: query
+
+  defp of_id(query, id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> where(query, [node: n], n.id == ^id)
+      :error -> where(query, false)
+    end
+  end
 
   defp made_by(query, _kind, nil), do: where(query, false)
   defp made_by(query, kind, maker), do: where(query, ^member({kind, maker}))
