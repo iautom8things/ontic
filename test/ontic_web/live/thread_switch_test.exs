@@ -196,8 +196,9 @@ defmodule OnticWeb.ThreadSwitchTest do
     await_status(id, :ended)
     assert Repo.get!(Session, id).end_reason == :harness_switched
 
-    assert eventually(fn -> has_element?(view, high) end, 5_000)
-    assert eventually(fn -> has_element?(other, high) end, 5_000)
+    # It has no time until the next message makes it happen.
+    assert eventually(fn -> has_element?(view, high <> ":not([data-stamp])") end, 5_000)
+    assert eventually(fn -> has_element?(other, high <> ":not([data-stamp])") end, 5_000)
 
     view
     |> element("#composer")
@@ -217,6 +218,9 @@ defmodule OnticWeb.ThreadSwitchTest do
              end,
              5_000
            )
+
+    assert has_element?(view, high <> "[data-stamp]")
+    assert eventually(fn -> has_element?(other, high <> "[data-stamp]") end, 5_000)
 
     # Idle harness switches save immediately, update effort options, and collapse pending dividers.
     pick_model(view, "codex:personal:gpt-6.3-astra")
@@ -238,6 +242,8 @@ defmodule OnticWeb.ThreadSwitchTest do
     end
 
     assert dividers.(view) == ["Claude Opus · High", "Grok 4.7"]
+    grok = "#entries [data-entry=switch-divider][data-harness=grok]"
+    assert has_element?(view, grok <> ":not([data-stamp])")
     assert eventually(fn -> dividers.(other) == ["Claude Opus · High", "Grok 4.7"] end, 5_000)
 
     pick_model(view, "claude:personal:opus")

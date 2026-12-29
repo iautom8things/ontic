@@ -7579,7 +7579,8 @@ defmodule OnticWeb.ThreadLive do
 
   # Switching models, efforts or harnesses back and forth before sending a
   # message replaces the single pending divider in place, and returning to the
-  # starting pick removes it instead of piling up dividers in history.
+  # starting pick removes it instead of piling up dividers in history. It has no
+  # time (`at` nil) until the next message comes, as put_entries/3 sees.
   defp put_switch(socket, before, picked, at) do
     run =
       picked
@@ -7589,8 +7590,11 @@ defmodule OnticWeb.ThreadLive do
     case Map.get(socket.assigns, :pending_switch) do
       %{id: id, from: from} ->
         if Threads.switched?(from, picked) do
-          key = String.replace_prefix(id, "switch-", "")
-          put_entries(socket, [Entries.switch(run, key)])
+          entry = Entries.switch(run, String.replace_prefix(id, "switch-", ""))
+
+          socket
+          |> put_entries([entry])
+          |> assign(pending_switch: %{id: id, from: from, entry: entry})
         else
           drop_pending_switch(socket, id)
         end
@@ -7601,7 +7605,7 @@ defmodule OnticWeb.ThreadLive do
 
         socket
         |> put_entries([entry])
-        |> assign(pending_switch: %{id: entry.id, from: before})
+        |> assign(pending_switch: %{id: entry.id, from: before, entry: entry})
     end
   end
 
@@ -7648,9 +7652,9 @@ defmodule OnticWeb.ThreadLive do
     ended? = live? and not match?(%{status: s} when s in [:running, :waiting], Runtime.info(id))
 
     cond do
-      ended? -> socket |> switch_line(id, now) |> put_switch(before, picked, now)
+      ended? -> socket |> switch_line(id, now) |> put_switch(before, picked, nil)
       live? or MapSet.size(socket.assigns.seen) == 0 -> socket
-      true -> put_switch(socket, before, picked, now)
+      true -> put_switch(socket, before, picked, nil)
     end
   end
 
@@ -9114,7 +9118,7 @@ defmodule OnticWeb.ThreadLive do
 
         if Threads.switched?(before, after_switch) and not socket.assigns.switching and
              (had_session? or MapSet.size(socket.assigns.seen) > 0),
-           do: put_switch(socket, before, after_switch, DateTime.utc_now()),
+           do: put_switch(socket, before, after_switch, nil),
            else: socket
 
       _gone ->
@@ -9603,7 +9607,7 @@ defmodule OnticWeb.ThreadLive do
         now = current_runs(socket.assigns.thread)
 
         if Threads.switched?(session, now),
-          do: put_switch(socket, session, now, session.ended_at),
+          do: put_switch(socket, session, now, nil),
           else: socket
 
       :idle ->
@@ -9997,7 +10001,8 @@ defmodule OnticWeb.ThreadLive do
     socket =
       if Map.get(socket.assigns, :pending_switch) != nil and
            Enum.any?(entries, &(&1.type not in [:switch, :system])),
-         do: assign(socket, pending_switch: nil),
+         do:
+           socket |> happened(socket.assigns.pending_switch.entry) |> assign(pending_switch: nil),
          else: socket
 
     Enum.reduce(entries, socket, fn entry, socket ->
@@ -10014,6 +10019,12 @@ defmodule OnticWeb.ThreadLive do
     end)
     |> drop_empty_since()
   end
+
+  # The switch that was to come happens with this message.
+  defp happened(socket, %{at: nil} = entry),
+    do: insert(socket, %{entry | at: DateTime.utc_now()}, update_only: true)
+
+  defp happened(socket, _entry), do: socket
 
   # A stream update keeps the existing row in place. Remove the undated
   # placeholder first so a new day's divider precedes the finished receipt.

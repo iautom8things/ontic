@@ -3091,18 +3091,27 @@ defmodule OnticWeb.ThreadComponents do
   # Where the thread moved to another harness, model or effort
   # (ontic.web.threads.req.switch_dividers): soft hairlines in the new
   # harness's color fade in toward its mark, the model and effort, and the
-  # time it took over, as quiet history rather than a control.
-  def entry(%{entry: %{type: :switch}} = assigns) do
-    assigns = assign(assigns, :label, switch_label(assigns.entry))
+  # time it took over, as quiet history rather than a control. One that is
+  # still to come has no time.
+  def entry(%{entry: %{type: :switch} = entry} = assigns) do
+    label = switch_label(entry)
+    said = ["Switched to #{harness_text(entry.harness)}", label, entry.at && Stamp.at(entry.at)]
+
+    assigns =
+      assign(assigns,
+        label: label,
+        said: said |> Enum.filter(& &1) |> Enum.join(", "),
+        stamp: entry.at && Stamp.stamp(entry.at)
+      )
 
     ~H"""
     <div
       data-entry="switch-divider"
       data-harness={@entry.harness}
       data-label={@label}
-      data-stamp={Stamp.stamp(@entry.at)}
+      data-stamp={@stamp}
       role="separator"
-      aria-label={"Switched to #{harness_text(@entry.harness)}, #{@label}, #{Stamp.at(@entry.at)}"}
+      aria-label={@said}
       class={["flex items-center gap-2", harness_color(@entry.harness)]}
     >
       <span aria-hidden="true" class="o-switch-line h-px min-w-4 flex-1"></span>
@@ -3114,8 +3123,8 @@ defmodule OnticWeb.ThreadComponents do
           profile={@entry.profile}
           class="shrink-0"
         />
-        <span aria-hidden="true" class="text-graphite">·</span>
-        <span class="shrink-0 text-graphite tabular-nums">{Stamp.stamp(@entry.at)}</span>
+        <span :if={@stamp} aria-hidden="true" class="text-graphite">·</span>
+        <span :if={@stamp} class="shrink-0 text-graphite tabular-nums">{@stamp}</span>
       </span>
       <span aria-hidden="true" class="o-switch-line h-px min-w-4 flex-1 -scale-x-100"></span>
     </div>

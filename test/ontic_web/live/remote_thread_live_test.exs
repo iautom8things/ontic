@@ -1432,6 +1432,74 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "the line of a switch to come has no time and no day, and gets its time once it happens",
+       %{conn: conn} do
+    ended = %{"session_id" => "s-1", "status" => "ended"}
+    pick = next_switch(%{"harness" => "codex"})
+    annex!(page(Map.put(ended, "thread", picked_thread(nil))))
+    {view, stream} = open!(conn)
+
+    line = fn ->
+      doc = view |> render() |> LazyHTML.from_fragment()
+      line = LazyHTML.query(doc, "#entries [data-entry=switch-divider]")
+
+      %{
+        stamp: LazyHTML.attribute(line, "data-stamp"),
+        said: LazyHTML.attribute(line, "aria-label"),
+        days: doc |> LazyHTML.query("#entries > div[id*=day]") |> LazyHTML.attribute("id")
+      }
+    end
+
+    days = line.().days
+
+    # Also when that machine sends a time.
+    for json <- [pick, Map.put(pick, "at", "2026-12-11T09:01:00Z")] do
+      emit(stream, "thread", picked_thread(json))
+      assert line.() == %{stamp: [], said: ["Switched to Codex, Claude Opus"], days: days}
+    end
+
+    # The session that slept wakes on the pick.
+    emit(stream, "status", %{"session_id" => "s-1", "status" => "running"})
+    assert %{stamp: [_time], days: ^days} = line.()
+
+    # Or the next one takes over.
+    emit(stream, "page", page(Map.put(ended, "thread", picked_thread(pick))))
+    assert %{stamp: []} = line.()
+    emit(stream, "entries", %{"entries" => [switch_json("s-2", %{"harness" => "codex"})]})
+    {:ok, at, _} = DateTime.from_iso8601("2026-12-09T09:01:00Z")
+    assert line.().stamp == [Ontic.Stamp.stamp(at)]
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a session wakes under a pick after a rename, and after the pick went away", %{conn: conn} do
+    annex_thread!(fn "rename" -> %{"title" => "Tunnel is back"} end)
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+
+    record = %{"id" => @thread_id, "title" => "Fix the tunnel"}
+    fields = %{"slug" => @thread_id, "name" => "Fix the tunnel", "record" => record}
+    thread = fn next -> next |> picked_thread() |> Map.merge(fields) end
+    ended = %{"session_id" => "s-1", "status" => "ended"}
+    picked = page(Map.put(ended, "thread", thread.(next_switch(%{"harness" => "codex"}))))
+    wakes = %{"session_id" => "s-1", "status" => "running"}
+
+    emit(stream, "page", picked)
+    assert [line] = dividers(view)
+    view |> form("#thread-title-form", %{title: "Tunnel is back"}) |> render_submit()
+    render_async(view)
+    refute has_element?(view, "##{line} [data-stamp]")
+    emit(stream, "status", wakes)
+    assert dividers(view) == [line]
+    assert has_element?(view, "##{line} [data-stamp]")
+
+    emit(stream, "page", picked)
+    assert [_line] = dividers(view)
+    emit(stream, "thread", thread.(nil))
+    assert dividers(view) == []
+    emit(stream, "status", wakes)
+    assert dividers(view) == []
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
   test "a message sent on the pick stands under its divider before annex says it back",
        %{conn: conn} do
     next = next_switch(%{"harness" => "codex"})

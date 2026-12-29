@@ -1641,18 +1641,18 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # The saved pick no session runs on yet stands as one divider at the end, once nothing runs
   # and the thread holds a message (ontic.web.threads.req.switch_dividers). That machine says
-  # which pick it is, or none, and an older one says nothing.
+  # which pick it is, or none, and an older one says nothing. It has no time, since it has not
+  # happened yet.
   defp put_switch(%{assigns: %{remote: %{pending_switch: was} = remote}} = socket) do
     json =
       if remote.status in [nil, :ended] and remote.said != %{}, do: remote.thread[:next_switch]
 
     key = if was, do: was.key, else: "live-#{System.unique_integer([:positive])}"
-    at = if was && was.json == json, do: was.at, else: DateTime.utc_now()
-    divider = json && switch(json, at, key)
+    divider = json && switch(json, nil, key)
 
     cond do
       divider != nil ->
-        socket = socket |> put(pending_switch: %{key: key, at: at, json: json}) |> add(divider)
+        socket = socket |> put(pending_switch: %{key: key, entry: divider}) |> add(divider)
         # A message sent before that machine named the pick goes under it.
         if was,
           do: socket,
@@ -1695,10 +1695,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp ran(%{assigns: %{remote: remote}} = socket),
     do: put(socket, thread: Map.put(remote.thread, :next_switch, nil))
 
-  # A session that slept wakes on the pick, and the line this page drew for it stays.
-  defp woke(%{assigns: %{remote: %{pending_switch: %{}, status: status}}} = socket)
-       when status not in [nil, :ended],
-       do: socket |> put(pending_switch: nil) |> ran()
+  # A session that slept wakes on the pick, and the line this page drew for it stays, with
+  # the time it woke.
+  defp woke(%{assigns: %{remote: %{pending_switch: %{entry: entry}, status: status}}} = socket)
+       when status not in [nil, :ended] do
+    socket
+    |> stream_insert(:entries, %{entry | at: DateTime.utc_now()})
+    |> put(pending_switch: nil)
+    |> ran()
+  end
 
   defp woke(socket), do: socket
 
@@ -2050,8 +2055,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp decode("system", json, _instance),
     do: %{id: json["id"], type: :system, text: json["text"] || "", at: time(json["at"])}
 
-  defp decode("switch", %{"id" => "switch-" <> key} = json, _instance),
-    do: switch(json, time(json["at"]), key)
+  defp decode("switch", %{"id" => "switch-" <> key} = json, _instance) do
+    at = time(json["at"])
+    at && switch(json, at, key)
+  end
 
   defp decode("run", json, _instance),
     do: %{
@@ -2069,7 +2076,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     harness = atom(json["harness"], [:claude, :codex, :antigravity, :grok])
     text = &if(is_binary(json[&1]), do: json[&1])
 
-    if harness && at do
+    if harness do
       Entries.switch(
         %{
           harness: harness,
