@@ -4874,7 +4874,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     assigns = assign(assigns, entry: blank_part(entry, chart))
 
     ~H"""
-    <OnticWeb.PartComponents.part entry={@entry} />
+    <OnticWeb.PartComponents.part entry={@entry} reader />
     """
   end
 

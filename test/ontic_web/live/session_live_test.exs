@@ -526,6 +526,7 @@ defmodule OnticWeb.SessionLiveTest do
     assert has_element?(view, "#t-1 #call-toolu_show")
     assert has_element?(view, "#t-1 #images-toolu_image-images img[loading=lazy]")
     assert has_element?(view, "#t-1 figure figcaption", "Preview of the result")
+    refute has_element?(view, ".o-side")
   end
 
   @tag spec: [

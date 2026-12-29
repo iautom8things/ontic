@@ -27,6 +27,7 @@ defmodule OnticWeb.PartComponents do
 
   alias Ontic.Parts
   alias Ontic.Parts.Chart
+  alias Phoenix.LiveView.JS
 
   # A whole page is taller than a widget before its frame reports.
   @page_height 640
@@ -151,16 +152,30 @@ defmodule OnticWeb.PartComponents do
     Parts.validate(entry.input, path: source && source.path, sha256: source && source.sha256)
   end
 
-  defp chart(assigns) do
+  defp chart(%{reader: false} = assigns) do
+    ~H"""
+    <.side_panel id={@entry.id} title={@chart.title}>
+      <.chart_figure {assigns} />
+    </.side_panel>
+    """
+  end
+
+  defp chart(assigns), do: chart_figure(assigns)
+
+  defp chart_figure(assigns) do
     ~H"""
     <figure
       id={@entry.id}
+      phx-mounted={!@reader && JS.ignore_attributes(["popover"])}
       data-part-ref={@entry.ref.id}
       class="o-chart"
       style={"contain-intrinsic-size: auto #{@height}px"}
     >
-      <div class="o-chart-head">
-        <figcaption id={@entry.id <> "-title"}>{label(@chart.title, 88)}</figcaption>
+      <.side_grip :if={!@reader} for={@entry.id} />
+      <div data-side-head={!@reader} class={["o-chart-head", !@reader && "cursor-pointer"]}>
+        <figcaption id={@entry.id <> "-title"} class="min-w-0 flex-1">
+          {label(@chart.title, 88)}
+        </figcaption>
         <.segmented
           id={@entry.id <> "-view"}
           label="View"
@@ -171,11 +186,32 @@ defmodule OnticWeb.PartComponents do
           phx-target={@target}
           phx-value-part={@entry.id}
         />
+        <.icon_button
+          :if={!@reader}
+          id={@entry.id <> "-expand-open"}
+          icon="hero-arrows-pointing-out"
+          label="Expand this chart"
+          size="sm"
+          data-side-open="full"
+        />
+        <.icon_button
+          :if={!@reader}
+          id={@entry.id <> "-side-close"}
+          icon="hero-x-mark"
+          label="Close"
+          size="sm"
+          data-side-act="close"
+        />
       </div>
       <.lamp :if={@changed?} variant={:text}>
         <span class="whitespace-normal">Data changed since this reply. Showing current values.</span>
       </.lamp>
-      <div :if={@entry.mode == "chart"} data-chart-view="chart">
+      <div
+        :if={@entry.mode == "chart"}
+        data-chart-view="chart"
+        data-side-tap={!@reader}
+        class={!@reader && "cursor-pointer"}
+      >
         <.bars :if={@chart.mark == "bar"} chart={@chart} entry={@entry} target={@target} />
         <.lines :if={@chart.mark == "line"} chart={@chart} labelledby={@entry.id <> "-title"} />
       </div>
