@@ -1449,7 +1449,8 @@ defmodule Ontic.Runtime.Session do
   # turn of a session with its own servers, Ontic looks whether the hook still stands. If not,
   # they are off from this turn on and the hook is back under a new name
   # (ontic.runtime.own_servers.antigravity_hook). With no hook, or with a server in the place
-  # of Ontic's, the turn does not start.
+  # of Ontic's, the turn does not start. agy also reads its hooks when a timer or a finished
+  # background command wakes it within a prompt, and Ontic does not look then.
   defp guard(%{launch: %{harness: :antigravity, own_servers: own} = launch} = s) do
     case OwnServers.Antigravity.taken(launch) do
       [] -> if match?(%{on?: true}, own), do: guard_hook(s), else: {:ok, s}

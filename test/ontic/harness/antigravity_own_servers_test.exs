@@ -264,7 +264,9 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     assert replies(ctx.log) == []
 
     assert {:error, {:refused, why}} = Runtime.start_session(agent, kind: :chat)
-    assert why =~ "So this session did not start."
+    path = Path.join(cwd, ".agents/mcp_config.json")
+    assert why =~ "#{path} has a server called ontic"
+    assert why =~ "Rename that server in this file. This session did not start."
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_names"

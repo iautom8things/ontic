@@ -71,7 +71,9 @@ defmodule Ontic.OwnServers.Antigravity do
         {:ok, launch}
 
       "ontic" in names ->
-        {:error, {:refused, taken_text(taken) <> " So this session did not start."}}
+        {:error,
+         {:refused,
+          taken_text(taken) <> " This session did not start. Start it again after that."}}
 
       true ->
         rest = if match?(%{on?: true}, own), do: " Your own MCP servers stay off too.", else: ""
@@ -103,7 +105,7 @@ defmodule Ontic.OwnServers.Antigravity do
   def taken_text(taken) do
     Enum.map_join(taken, " ", fn %{name: name, path: path} ->
       "#{path} has a server called #{name}, and Antigravity would call it in place of the one " <>
-        "Ontic brings. Give it another name."
+        "Ontic brings. Rename that server in this file."
     end)
   end
 
