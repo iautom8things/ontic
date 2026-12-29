@@ -31,7 +31,7 @@ defmodule OnticWeb.WorkersLive do
   `#worker-<instance>--<ref>` with the machine's `<.instance_tag>`, its live
   Last action, its track stage and that machine's slot count, and "N more
   on <machine>" when its snapshot left some out. A Machine filter
-  (`<.segmented>`: All, this machine, then up to three peers) narrows the
+  (`<.segmented>`: All, this machine, then every enabled peer) narrows the
   page to one machine and keeps its pick in `?instance=<name>`.
 
   A peer's card carries Stop, Start now anyway (Retry on one that did
@@ -50,7 +50,7 @@ defmodule OnticWeb.WorkersLive do
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.ShellComponents, only: [focus_note: 1, page: 1, page_head: 1]
+  import OnticWeb.ShellComponents, only: [badge: 1, focus_note: 1, page: 1, page_head: 1]
   import OnticWeb.WorkerComponents
 
   import Ecto.Query, only: [from: 2]
@@ -76,6 +76,7 @@ defmodule OnticWeb.WorkersLive do
     ThreadGuard
   }
 
+  alias OnticWeb.Components.FlowComponents
   alias OnticWeb.Live.FlowTick
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.WorkersLive.Auto
@@ -118,7 +119,8 @@ defmodule OnticWeb.WorkersLive do
        local_flows: [],
        flow_activity: %{},
        remote_flows: [],
-       shown_flows: [],
+       active_flows: [],
+       finished_flows: [],
        expanded_flows: MapSet.new(),
        hidden: 0,
        clock_targets: [],
@@ -205,10 +207,10 @@ defmodule OnticWeb.WorkersLive do
   defp up_machines(socket),
     do: for(%{value: name} = m <- socket.assigns.machines, !m[:disabled], do: name)
 
-  # The Machine filter's options: All, this machine, then up to three peers.
+  # The Machine filter's options: All, this machine, then every enabled peer.
   defp instance_options(local, peers) do
     [%{value: "all", label: "All"}, %{value: local, label: local}] ++
-      Enum.map(Enum.take(peers, 3), &%{value: &1, label: &1})
+      Enum.map(peers, &%{value: &1, label: &1})
   end
 
   defp local?(instance, local), do: instance in [nil, local]
@@ -231,6 +233,9 @@ defmodule OnticWeb.WorkersLive do
 
   defp more_text(1, name), do: "1 more worker on #{name} isn't shown here."
   defp more_text(n, name), do: "#{n} more workers on #{name} aren't shown here."
+
+  defp finished_flow_text(1), do: "1 finished flow"
+  defp finished_flow_text(n), do: "#{n} finished flows"
 
   defp lead(%{lead_agent_id: id}) when is_binary(id) do
     case Agents.get(id) do
@@ -473,21 +478,24 @@ defmodule OnticWeb.WorkersLive do
           Remote.in_focus?(flow.domain, assigns.domain_focus)
       end)
 
-    shown =
+    {active, finished} =
       (local_part ++ remote_part)
       |> Enum.sort_by(fn f ->
-        rank = if f.active?, do: 0, else: 1
-
         ts =
           case f.inserted_at || f.started_at do
             %DateTime{} = dt -> -DateTime.to_unix(dt, :microsecond)
             _ -> 0
           end
 
-        {rank, ts, f.title}
+        {ts, f.title}
       end)
+      |> Enum.split_with(& &1.active?)
 
-    assign(socket, shown_flows: shown)
+    assign(socket,
+      active_flows: active,
+      finished_flows: finished,
+      failed_flow_count: Enum.count(finished, &(&1.status == :failed))
+    )
   end
 
   defp project_id(socket), do: socket.assigns.project && socket.assigns.project.id
@@ -2158,9 +2166,7 @@ defmodule OnticWeb.WorkersLive do
           </:bar>
         </.page_head>
 
-        <%!-- On the phone the filters share one row (docs/design/STYLE.md,
-             Phone rows). --%>
-        <div class="o-edge-fade max-desk:mb-4 max-desk:flex max-desk:items-center max-desk:gap-2 max-desk:overflow-x-auto max-desk:overscroll-contain max-desk:*:mb-0 max-desk:*:shrink-0">
+        <div class="max-desk:mb-4 max-desk:flex max-desk:flex-wrap max-desk:items-center max-desk:gap-2 max-desk:*:mb-0">
           <.segmented
             :if={@peers != []}
             id="workers-instance"
@@ -2169,6 +2175,7 @@ defmodule OnticWeb.WorkersLive do
             value={@instance || "all"}
             on_pick="pick_instance"
             options={instance_options(@local, @peers)}
+            wrap
             class="mb-4 w-fit max-w-full"
           />
           <.stats
@@ -2193,8 +2200,23 @@ defmodule OnticWeb.WorkersLive do
           class="mb-4"
         />
 
+        <a
+          :if={@finished_flows != []}
+          id="workers-finished-flows-jump"
+          href="#workers-finished-flows"
+          class="mb-3 inline-flex items-center gap-1.5 rounded-md text-meta font-medium text-ink-2 hover:text-ink hover:underline max-desk:min-h-(--o-hit)"
+        >
+          <span>
+            {finished_flow_text(length(@finished_flows))}<span
+              :if={@failed_flow_count > 0}
+              class="text-stuck-ink"
+            >, {@failed_flow_count} failed</span>
+          </span>
+          <.icon name="hero-arrow-down-mini" class="size-3.5 text-icon" />
+        </a>
+
         <.flows_section
-          flows={@shown_flows}
+          flows={@active_flows}
           expanded={@expanded_flows}
           show_domain={@domain_focus == :all}
         />
@@ -2379,6 +2401,37 @@ defmodule OnticWeb.WorkersLive do
         >
           Show 20 more
         </.button>
+
+        <section
+          :if={@finished_flows != []}
+          id="workers-finished-flows"
+          tabindex="-1"
+          aria-labelledby="workers-finished-flows-title"
+          class="mt-6 grid min-w-0 scroll-mt-16 grid-cols-1 gap-3"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2
+              id="workers-finished-flows-title"
+              class="flex items-center gap-2 text-body font-semibold text-ink"
+            >
+              Finished flows
+              <.badge tone={:quiet}>{length(@finished_flows)}</.badge>
+            </h2>
+            <span :if={@active_flows != []} class="text-caption text-graphite tabular-nums">
+              {length(@active_flows) + length(@finished_flows)} flows in total
+            </span>
+          </div>
+          <FlowComponents.flow_card
+            :for={flow <- @finished_flows}
+            id={"workers-flow-" <> flow.id}
+            flow={flow}
+            expanded={
+              MapSet.member?(@expanded_flows, flow.run_id) or MapSet.member?(@expanded_flows, flow.id)
+            }
+            show_domain={@domain_focus == :all}
+            on_toggle="toggle_flow"
+          />
+        </section>
       </.page>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WorkerDraft">
         import {pushAside} from "@/js/push_aside.js"
