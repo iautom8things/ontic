@@ -28,15 +28,25 @@ defmodule OnticWeb.ProjectLive.Machines do
           older?: boolean()
         }
 
+  @typedoc "A login of this machine that a new thread can start with."
+  @type login :: %{
+          harness: atom(),
+          profile: String.t(),
+          account: String.t() | nil,
+          domain: Ontic.Domains.domain()
+        }
+
   @typedoc """
   What New thread does: its first half starts on `main`, or opens the list when that is nil,
-  with `why` when the host cannot take one. `others` are the machines of the list, and
-  `tag` names the machine when there is more than one to choose or the PM is not here.
+  with `why` when the host cannot take one. `others` are the machines of the list, `logins` those
+  of this machine when more than one fits the project's domain, and `tag` names the machine
+  when there is more than one to choose or the PM is not here.
   """
   @type new_thread :: %{
           main: machine() | nil,
           tag: String.t() | nil,
           others: [machine()],
+          logins: [login()],
           why: String.t() | nil
         }
 
@@ -82,7 +92,7 @@ defmodule OnticWeb.ProjectLive.Machines do
       machines: if(places == [] and match?([_only], machines), do: [], else: machines),
       places: places,
       notice: if(!archived?, do: notice(machines, known, chat)),
-      new_thread: new_thread(machines),
+      new_thread: new_thread(machines, logins(assigns)),
       busy?: leading != nil and leading.busy?,
       starting: Enum.to_list(assigns.starting)
     }
@@ -241,7 +251,7 @@ defmodule OnticWeb.ProjectLive.Machines do
 
   ## New thread
 
-  defp new_thread(machines) do
+  defp new_thread(machines, logins) do
     host = Enum.find(machines, & &1.host?)
     here = List.last(machines)
     # With no host picked, the PM here is the one that Chat opens.
@@ -254,9 +264,21 @@ defmodule OnticWeb.ProjectLive.Machines do
         main: main,
         tag: if(first && (others != [] or not first.here?), do: first.name),
         others: others,
+        logins: if(here.thread?, do: logins, else: []),
         why: if(is_nil(main) and first, do: cannot(first))
       }
     end
+  end
+
+  # Every login of this machine, those of the project's domain first. With one of those there is
+  # nothing to choose. The thread's own menu still switches to any other.
+  defp logins(%{project: %{domain: domain}, logins: {pairs, domains}}) do
+    {fit, apart} =
+      pairs
+      |> Enum.map(&Map.put(&1, :domain, Map.get(domains, {&1.harness, &1.profile}, :work)))
+      |> Enum.split_with(&(&1.domain == domain))
+
+    if match?([_, _ | _], fit), do: fit ++ apart, else: []
   end
 
   defp cannot(%{down?: true, name: name}),

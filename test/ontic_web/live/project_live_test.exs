@@ -339,11 +339,9 @@ defmodule OnticWeb.ProjectLiveTest do
     page = ~p"/projects/#{project.slug}"
     here = Ontic.Instances.name()
 
-    # With one machine there is nothing to choose.
     {:ok, view, _} = live(conn, page)
     assert has_element?(view, "#new-thread", "New thread")
     refute has_element?(view, "#new-thread", here)
-    refute has_element?(view, "#new-thread-on")
 
     snapshot = leading(project, %{"lead_pin" => nil})
     linked!("cedar", snapshot)
@@ -369,7 +367,33 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#new-thread-on-button", "New thread")
     assert has_element?(view, "#new-thread-on-menu", "cedar is out of reach. Start it on another")
     view |> element("#new-thread-on-here") |> render_click()
-    assert has_element?(view, "#new-thread-sheet")
+    assert {"/chat/" <> id, _flash} = assert_redirect(view)
+    assert Ontic.Threads.get(id).project_id == project.id
+  end
+
+  @tag spec: "ontic.web.project.req.machine_strip"
+  test "New thread takes the PM's login at once, and lists the logins when there are more",
+       %{conn: conn} do
+    project = place_project!()
+    {:ok, pm} = Projects.Lead.ensure(:owner, project)
+    %{harness: harness, profile: profile} = Agents.current_version(pm)
+    page = ~p"/projects/#{project.slug}"
+
+    {:ok, view, _} = live(conn, page)
+    assert has_element?(view, "#new-thread-on-menu #new-thread-codex-work")
+    # The phone's bar has no plus of its own beside a button with a choice.
+    refute has_element?(view, "#new-thread-bar")
+    view |> element("#new-thread") |> render_click()
+    assert {"/chat/" <> id, _flash} = assert_redirect(view)
+    assert %{harness: ^harness, profile: ^profile} = Ontic.Threads.get(id)
+
+    # One login of the project's domain leaves nothing to choose.
+    Ontic.TestEnv.put(Ontic.Instances.Config, enabled_harnesses: [:claude])
+    {:ok, _} = Domains.set_profile_disabled(:owner, {:claude, "k3"}, true)
+    {:ok, view, _} = live(conn, page)
+    refute has_element?(view, "#new-thread-on")
+    view |> element("#new-thread-bar") |> render_click()
+    assert {"/chat/" <> _id, _flash} = assert_redirect(view)
   end
 
   @tag spec: "ontic.web.project.req.machine_strip"

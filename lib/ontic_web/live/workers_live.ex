@@ -2228,6 +2228,7 @@ defmodule OnticWeb.WorkersLive do
           <:actions>
             <.button
               id="start-worker"
+              intent={if @setup, do: :secondary, else: :primary}
               phx-click="open_setup"
               aria-expanded={to_string(@setup != nil)}
               aria-controls="worker-setup-sheet"
