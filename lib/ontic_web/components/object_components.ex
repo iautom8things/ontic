@@ -2112,6 +2112,16 @@ defmodule OnticWeb.ObjectComponents do
       >
         {opt.label}
       </.button>
+      <%!-- In the thread itself the card has no name of it. --%>
+      <.button
+        :if={!@pinned and @remote != nil and @thread[:name] != nil}
+        id={@id <> "-open"}
+        navigate={@thread.path}
+        intent={:tertiary}
+        class="max-desk:w-full"
+      >
+        Open thread
+      </.button>
     </div>
     <div
       :if={@pinned}
@@ -4029,6 +4039,17 @@ defmodule OnticWeb.ObjectComponents do
         </ul>
         <.own_words id={@id} hold={@data.hold} />
       </:body>
+      <:actions
+        id={@id <> "-dismiss"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_deny"
+        phx-value-row={@row.id}
+        disabled={@down}
+        class="max-desk:order-last desk:mr-auto desk:-ml-2.5"
+      >
+        Dismiss
+      </:actions>
       <:actions
         id={@id <> "-send"}
         type="button"
