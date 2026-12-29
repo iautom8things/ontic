@@ -3344,6 +3344,31 @@ defmodule OnticWeb.ThreadLiveTest do
     end
   end
 
+  @tag spec: "ontic.web.threads.req.message_menu"
+  test "several empty lines of a prompt show as one, and Copy keeps them all", %{conn: conn, s: s} do
+    start!(s.pm)
+    view = page(conn, ~p"/chat/triage-pm")
+    text = "Stop the filter.\n\n\n \n\n\n  Then ship it.\n\nThanks."
+    say(view, text, "spoken")
+
+    [bubble] =
+      view
+      |> element("#entry-you-spoken [data-bubble]")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> Enum.map(&LazyHTML.text/1)
+
+    assert bubble == "Stop the filter.\n\n  Then ship it.\n\nThanks."
+    render_hook(view, "msg_ctx_open", %{"kind" => "you", "id" => "you-spoken", "text" => bubble})
+
+    assert [^text] =
+             view
+             |> render()
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("#msg-ctx-copy")
+             |> LazyHTML.attribute("data-copy-menu")
+  end
+
   @tag spec: "ontic.web.threads.req.image_attachments"
   @tag spec: "ontic.runtime.session.req.image_messages"
   test "the composer removes an image, sends another, and draws its thumbnail", %{

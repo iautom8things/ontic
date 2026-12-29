@@ -565,10 +565,11 @@ defmodule OnticWeb.ThreadsLive do
       />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Wide">
         // Wider than 760 px the rail lists the threads, so the page moves on to /.
+        import {pushAside} from "@/js/push_aside.js"
         export default {
           mounted() {
             this.query = window.matchMedia("(min-width: 761px)")
-            this.check = () => { if (this.query.matches) this.pushEvent("wide", {}) }
+            this.check = () => { if (this.query.matches) pushAside("wide") }
             this.query.addEventListener("change", this.check)
             this.check()
           },
