@@ -12696,6 +12696,8 @@ defmodule OnticWeb.ThreadLive do
         // long after their last move up, so a page they do not scroll reads nothing.
         const EARLIER_PX = 4200
         const UPWARD_MS = 1000
+        // They still scroll this long after the last scroll event, since a busy page sends them late.
+        const MOVING_MS = 300
         const UP = ["ArrowUp", "PageUp", "Home"]
         const DOWN = ["ArrowDown", "PageDown", "End", " "]
         const FIELD = "input, textarea, select, [contenteditable]"
@@ -12774,6 +12776,7 @@ defmodule OnticWeb.ThreadLive do
               if (parent) this.mo.observe(parent, {childList: true})
             }
             const scroll = () => {
+              this.scrolledAt = Date.now()
               const down = s.scrollTop > this.last
               const up = s.scrollTop < this.last
               this.drawPill()
@@ -12867,7 +12870,7 @@ defmodule OnticWeb.ThreadLive do
             const patch = e => {
               if (!e.detail?.contains(this.el)) return
               this.holdAbove()
-              this.preUpdate = this.measure()
+              this.preUpdate = {...this.measure(), movingDown: this.movingDown()}
             }
             const touched = () => { this.placed = false; this.stopHunt(); if (this.seeking) this.stopSeek() }
             const toggleDiff = () => pushAside("toggle_diff", {})
@@ -13248,7 +13251,7 @@ defmodule OnticWeb.ThreadLive do
                 if (widthChanged) this.toEnd(false)
                 // A reply that grew glides, as it does for the observer.
                 else if (this.gap() > 1) this.queueFollow()
-              } else if (!landed) {
+              } else if (!landed && !(prev.movingDown && !widthChanged && this.slight(prev.anchor))) {
                 const held = this.restore(prev.anchor)
                 if (held && widthChanged) this.colAnchor = held
               }
@@ -13523,6 +13526,16 @@ defmodule OnticWeb.ThreadLive do
             this.scroller.scrollTop += moved
             this.last = this.scroller.scrollTop
           },
+          // While they scroll down, a position set here takes back the way the browser went
+          // meanwhile, and in WebKit the rest of it too.
+          movingDown() {
+            return this.down > Date.now() && Date.now() - (this.scrolledAt || 0) < MOVING_MS
+          },
+          // A change above that nobody sees in a page that moves.
+          slight(anchor) {
+            if (!anchor?.row.isConnected) return false
+            return Math.abs(anchor.row.getBoundingClientRect().top - anchor.top) < this.readingHeight() / 4
+          },
           readingHeight() {
             return this.scroller.clientHeight - (this.dock?.offsetHeight || 0)
           },
@@ -13556,9 +13569,13 @@ defmodule OnticWeb.ThreadLive do
                 this.queueFollow(lost !== 0 || outside)
               }
             // The ask pill joins the dock after a place is restored, and that is no growth under them.
-            } else if (lost && !this.placed && this.held <= Date.now() && !(this.el.dataset.top === "true" && this.last === 0)) {
-              this.scroller.scrollTop = this.last + lost
-              this.last = this.scroller.scrollTop
+            // A dock that shrinks while they scroll down only shows more, so nothing moves back.
+            } else if (lost && !(lost < 0 && this.movingDown()) && !this.placed && this.held <= Date.now() && !(this.el.dataset.top === "true" && this.last === 0)) {
+              const s = this.scroller
+              // At the end the browser itself pulls a page that got shorter back in.
+              const from = this.gap() < 1 ? Math.max(this.last, s.scrollTop) : s.scrollTop
+              s.scrollTop = from + lost
+              this.last = s.scrollTop
             }
             this.drawPill()
           },
