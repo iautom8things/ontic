@@ -11,6 +11,8 @@ defmodule OnticWeb.RailMenu do
   """
   use OnticWeb, :html
 
+  import Phoenix.LiveView, only: [push_event: 3]
+
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote
   alias Ontic.ThreadGroups
@@ -31,7 +33,22 @@ defmodule OnticWeb.RailMenu do
   @spec handle(String.t(), map(), Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def handle("ctx_open", %{"row" => dom} = params, socket) do
     ctx = ctx_row(dom, {int(params["x"]), int(params["y"])}, socket.assigns)
-    assign(socket, ctx_menu: ctx, ctx_sheet: nil)
+    assign(socket, ctx_menu: at_page(ctx, params), ctx_sheet: nil)
+  end
+
+  # A row's own button (`OnticWeb.RailTriage.quick/1`). Archive asks first.
+  def handle("ctx_row", %{"row" => dom, "do" => act}, socket)
+      when act in ~w(pin unpin archive) do
+    case ctx_row(dom, {0, 0}, socket.assigns) do
+      %{record: %{}} = ctx when act == "archive" ->
+        assign(socket, ctx_menu: nil, ctx_sheet: %{kind: :archive, ctx: ctx})
+
+      %{pin: %{}} = ctx when act != "archive" ->
+        ctx_pick(act, %{}, ctx, show_pin(socket, act, ctx))
+
+      _gone ->
+        socket
+    end
   end
 
   # Pin or Unpin for the open thread, from the palette or the p key.
@@ -53,7 +70,10 @@ defmodule OnticWeb.RailMenu do
         %{"do" => action} = params,
         %{assigns: %{ctx_menu: %{} = ctx}} = socket
       ),
-      do: ctx_pick(action, params, ctx, socket)
+      do: ctx_pick(action, params, ctx, show_pin(socket, action, ctx))
+
+  def handle("ctx_archive", _params, %{assigns: %{ctx_sheet: %{} = sheet}} = socket),
+    do: ctx_pick("archive", %{}, sheet.ctx, assign(socket, :ctx_sheet, nil))
 
   def handle("ctx_rename", %{"title" => title}, %{assigns: %{ctx_sheet: %{} = sheet}} = socket),
     do: ctx_rename(title, sheet.ctx, socket)
@@ -105,6 +125,16 @@ defmodule OnticWeb.RailMenu do
     <.row_sheet :if={@sheet} sheet={@sheet} target={@target} />
     """
   end
+
+  # The browser lights the row once it stands among the pins.
+  defp show_pin(socket, "pin", %{dom: dom}), do: push_event(socket, "rail-pinned", %{id: dom})
+  defp show_pin(socket, _act, _ctx), do: socket
+
+  # The Snooze button opens that page alone, under itself.
+  defp at_page(%{tuck: %{}} = ctx, %{"page" => "snooze"} = params),
+    do: Map.merge(ctx, %{page: :snooze, opener: params["opener"], up: int(params["up"])})
+
+  defp at_page(ctx, _params), do: ctx
 
   defp int(value) when is_integer(value), do: value
   defp int(value) when is_float(value), do: round(value)
@@ -541,6 +571,24 @@ defmodule OnticWeb.RailMenu do
     """
   end
 
+  defp row_menu(%{ctx: %{page: :snooze}} = assigns) do
+    assigns = assign(assigns, :close, JS.push("ctx_close", target: assigns.target))
+
+    ~H"""
+    <.context_menu
+      id="rail-ctx-menu"
+      label="Snooze until"
+      x={@ctx.x}
+      y={@ctx.y}
+      up={@ctx.up}
+      close={@close}
+      opener={@ctx.opener}
+      items={snoozes(@target)}
+      annotate={false}
+    />
+    """
+  end
+
   defp row_menu(%{ctx: %{page: :main}} = assigns) do
     ctx = assigns.ctx
     record = ctx[:record]
@@ -558,7 +606,8 @@ defmodule OnticWeb.RailMenu do
           tuck != nil and tuck.snoozed_until != nil and
             DateTime.compare(tuck.snoozed_until, DateTime.utc_now()) == :gt,
         groupable?: local? and ctx[:target] != nil,
-        chat?: ctx.kind in [:thread, :chat] or (ctx.kind == :peer and tuck != nil)
+        chat?: ctx.kind in [:thread, :chat] or (ctx.kind == :peer and tuck != nil),
+        snoozes: if(tuck, do: snoozes(assigns.target), else: [])
       )
 
     ~H"""
@@ -570,6 +619,7 @@ defmodule OnticWeb.RailMenu do
       key={"#{@ctx.page}"}
       close={@close}
       opener={@ctx.dom}
+      items={@snoozes}
     >
       <:item
         id="rail-ctx-copy-id"
@@ -703,39 +753,6 @@ defmodule OnticWeb.RailMenu do
         Wake thread now
       </:item>
       <:item
-        :if={@tuck}
-        id="rail-ctx-hour"
-        icon="hero-clock-mini"
-        heading="Snooze until"
-        on_pick={pick("snooze", @target, %{pick: "hour"})}
-      >
-        In 1 hour
-      </:item>
-      <:item
-        :if={@tuck}
-        id="rail-ctx-tomorrow"
-        icon="hero-sun-mini"
-        on_pick={pick("snooze", @target, %{pick: "tomorrow"})}
-      >
-        Tomorrow at {Ontic.Stamp.wall("09:00")}
-      </:item>
-      <:item
-        :if={@tuck}
-        id="rail-ctx-monday"
-        icon="hero-calendar-mini"
-        on_pick={pick("snooze", @target, %{pick: "monday"})}
-      >
-        Next Monday at {Ontic.Stamp.wall("09:00")}
-      </:item>
-      <:item
-        :if={@tuck}
-        id="rail-ctx-snooze-at"
-        icon="hero-calendar-days-mini"
-        on_pick={pick("snooze_at", @target)}
-      >
-        Pick a time
-      </:item>
-      <:item
         :if={@record}
         id="rail-ctx-archive"
         group={:danger}
@@ -858,16 +875,57 @@ defmodule OnticWeb.RailMenu do
     """
   end
 
+  defp snoozes(target) do
+    at = Ontic.Stamp.wall("09:00")
+
+    [
+      %{
+        id: "rail-ctx-hour",
+        icon: "hero-clock-mini",
+        heading: "Snooze until",
+        label: "In 1 hour",
+        on_pick: pick("snooze", target, %{pick: "hour"})
+      },
+      %{
+        id: "rail-ctx-tomorrow",
+        icon: "hero-sun-mini",
+        label: "Tomorrow at #{at}",
+        on_pick: pick("snooze", target, %{pick: "tomorrow"})
+      },
+      %{
+        id: "rail-ctx-monday",
+        icon: "hero-calendar-mini",
+        label: "Next Monday at #{at}",
+        on_pick: pick("snooze", target, %{pick: "monday"})
+      },
+      %{
+        id: "rail-ctx-snooze-at",
+        icon: "hero-calendar-days-mini",
+        label: "Pick a time",
+        on_pick: pick("snooze_at", target)
+      }
+    ]
+  end
+
   defp pick(action, target, values \\ %{}),
     do: JS.push("ctx_pick", value: Map.put(values, :do, action), target: target)
 
   attr :sheet, :map, required: true
   attr :target, :any, required: true
 
-  # Rename and Pick a time open a sheet under the row: one at a time, only
-  # while open.
+  # Rename, Pick a time and a row's Archive button open a sheet under the row:
+  # one at a time, only while open.
   defp row_sheet(assigns) do
-    assigns = assign(assigns, :close, JS.push("ctx_sheet_close", target: assigns.target))
+    assigns =
+      assign(assigns,
+        close: JS.push("ctx_sheet_close", target: assigns.target),
+        name:
+          case assigns.sheet.kind do
+            :rename -> "Rename thread"
+            :snooze -> "Snooze until a time"
+            :archive -> "Archive thread"
+          end
+      )
 
     ~H"""
     <div class="relative">
@@ -877,10 +935,10 @@ defmodule OnticWeb.RailMenu do
         anchor={"#" <> @sheet.ctx.dom}
         follow
         align={:start}
-        focus="#rail-ctx-field"
+        focus={if(@sheet.kind == :archive, do: "#rail-ctx-cancel", else: "#rail-ctx-field")}
         class="desk:max-w-full"
         role="dialog"
-        aria-label={if(@sheet.kind == :rename, do: "Rename thread", else: "Snooze until a time")}
+        aria-label={@name}
       >
         <.form
           :if={@sheet.kind == :rename}
@@ -912,6 +970,20 @@ defmodule OnticWeb.RailMenu do
             The thread leaves your lists until then, or sooner if something waits on you.
           </p>
           <.sheet_actions close={@close} verb="Snooze thread" />
+        </.form>
+        <.form
+          :if={@sheet.kind == :archive}
+          for={%{}}
+          id="rail-ctx-archive-form"
+          phx-submit="ctx_archive"
+          phx-target={@target}
+          class="grid gap-3"
+        >
+          <p class="font-semibold wrap-anywhere">Archive “{@sheet.ctx.label}”?</p>
+          <p class="text-caption text-graphite">
+            Its session and its watches end, and it leaves your lists.
+          </p>
+          <.sheet_actions close={@close} verb="Archive thread" />
         </.form>
       </.sheet>
     </div>

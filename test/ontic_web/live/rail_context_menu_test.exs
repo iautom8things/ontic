@@ -17,6 +17,7 @@ defmodule OnticWeb.RailContextMenuTest do
   alias Ontic.Agents.Presence
   alias Ontic.Sessions.Turn
   alias OnticWeb.Live.Shell
+  alias OnticWeb.{RailMenu, RailTriage}
 
   setup :register_and_log_in_owner
 
@@ -87,6 +88,90 @@ defmodule OnticWeb.RailContextMenuTest do
     open_menu(view, row)
     view |> with_target("#rail") |> render_hook("ctx_close", %{})
     refute has_element?(view, "#rail-ctx-menu")
+  end
+
+  @tag spec: ["ontic.web.shell.req.row_quick", "ontic.web.shell.req.thread_pins"]
+  test "a row's own buttons pin, snooze and archive it, and archive asks first",
+       %{conn: conn, s: s, thread: thread} do
+    view = page(conn, "/projects")
+    row = "thread-row-" <> thread.id
+    quick = &"##{row} ~ .o-row-quick ##{row}-quick-#{&1}"
+
+    view |> element(quick.("pin")) |> render_click()
+    assert_push_event(view, "rail-pinned", %{id: ^row})
+    assert %{pinned_at: %DateTime{} = at} = Repo.reload!(thread)
+    tick(view)
+    assert has_element?(view, "#rail-pins " <> quick.("unpin"))
+
+    # Snooze opens its own page of the row's menu, under the button.
+    assert has_element?(
+             view,
+             quick.("snooze") <> "[data-row-menu='#{row}'][data-menu-page=snooze]"
+           )
+
+    from = %{"row" => row, "page" => "snooze", "opener" => row <> "-quick-snooze", "up" => 90}
+    view |> with_target("#rail") |> render_hook("ctx_open", from)
+    assert has_element?(view, "#rail-ctx-menu[data-opener='#{row}-quick-snooze'][data-up='90']")
+    refute has_element?(view, "#rail-ctx-settle")
+    view |> element("#rail-ctx-hour", "In 1 hour") |> render_click()
+    assert %{snoozed_until: %DateTime{}, pinned_at: ^at} = Repo.reload!(thread)
+    view |> element("#toast-info-undo") |> render_click()
+    assert %{snoozed_until: nil, pinned_at: ^at} = Repo.reload!(thread)
+    tick(view)
+
+    view |> element(quick.("archive")) |> render_click()
+    assert has_element?(view, "#rail-ctx-archive-form", thread.title)
+    refute Repo.reload!(thread).archived_at
+    view |> element("#rail-ctx-cancel") |> render_click()
+    refute has_element?(view, "#rail-ctx-sheet")
+
+    view |> element(quick.("archive")) |> render_click()
+    view |> element("#rail-ctx-archive-form") |> render_submit()
+    assert Repo.reload!(thread).archived_at
+    refute has_element?(view, "#rail-ctx-sheet")
+    view |> element("#toast-info-undo") |> render_click()
+    refute Repo.reload!(thread).archived_at
+
+    # An agent's own chat has no archive, Select mode has its checkbox, and /threads its dots.
+    assert has_element?(view, "#thread-row-#{s.pm.slug}-quick-snooze")
+    refute has_element?(view, "#thread-row-#{s.pm.slug}-quick-archive")
+    view |> element("#rail-select") |> render_click()
+    refute has_element?(view, ".o-row-quick")
+    refute conn |> page("/threads") |> has_element?(".o-row-quick")
+  end
+
+  @tag spec: "ontic.web.shell.req.row_quick"
+  test "a button of a row that is gone does nothing" do
+    assigns = %{__changed__: %{}, threads: %{}, settled: nil, nav_active: nil, ctx_menu: nil}
+    socket = %Phoenix.LiveView.Socket{assigns: assigns}
+
+    for act <- ~w(pin unpin archive) do
+      gone = %{"row" => "thread-row-#{Ecto.UUID.generate()}", "do" => act}
+      assert RailMenu.handle("ctx_row", gone, socket) == socket
+    end
+  end
+
+  @tag spec: "ontic.web.shell.req.row_quick"
+  test "a row offers only what it can do now" do
+    rest = %{slug: "a", key: "thread:a", presence: :idle, works_below?: false}
+    offers = &RailTriage.quick_for(Map.merge(rest, &1))
+
+    assert offers.(%{}) == [:pin, :snooze, :archive]
+    assert offers.(%{pinned?: true, key: "chat:a"}) == [:unpin, :snooze]
+    assert offers.(%{presence: :working}) == [:pin]
+    assert offers.(%{presence: :waiting}) == [:pin]
+    assert offers.(%{works_below?: true}) == [:pin]
+    assert offers.(%{ref: "bw-1", key: "worker:bw-1"}) == [:pin]
+    # These have buttons of their own, or nothing to pin.
+    assert offers.(%{presence: :stuck}) == []
+    assert offers.(%{tuck: :snoozed}) == []
+    assert offers.(%{slug: "plain", key: "chat:p"}) == []
+
+    there = %{instance: "annex", key: "annex:thread:a", pins?: true, acts?: true, thread?: true}
+    assert offers.(there) == [:pin, :snooze, :archive]
+    assert offers.(%{there | thread?: false}) == [:pin, :snooze]
+    assert offers.(%{there | pins?: false}) == []
+    assert offers.(Map.put(there, :offline, true)) == []
   end
 
   @tag spec: "ontic.web.threads.req.row_dots"

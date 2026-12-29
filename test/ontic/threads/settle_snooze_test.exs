@@ -151,6 +151,25 @@ defmodule Ontic.Threads.SettleSnoozeTest do
     assert Repo.get!(Thread, thread.id).snoozed_until == nil
   end
 
+  @tag spec: "ontic.web.shell.req.thread_pins"
+  test "a pin keeps its first time through a snooze, a wake and the wake job", %{thread: thread} do
+    row = fn -> Enum.find(Presence.threads(Agents.list()), &(&1.key == {:thread, thread.id})) end
+    {:ok, %{pinned_at: at} = pinned} = Threads.pin(thread)
+
+    {:ok, snoozed} = Threads.snooze(pinned, DateTime.add(DateTime.utc_now(), 3600))
+    refute listed?(thread)
+    assert Repo.reload!(thread).pinned_at == at
+    {:ok, awake} = Threads.wake(snoozed)
+    assert %{pinned?: true, pinned_at: ^at} = row.()
+
+    {:ok, snoozed} = Threads.snooze(awake, DateTime.add(DateTime.utc_now(), 3600))
+    past = DateTime.add(DateTime.utc_now(), -60)
+    Repo.update!(Ecto.Changeset.change(snoozed, snoozed_until: past))
+    assert :ok = perform_job(SnoozeWake, %{thread_id: thread.id})
+    assert %{snoozed_until: nil, pinned_at: ^at} = Repo.reload!(thread)
+    assert %{pinned?: true, pinned_at: ^at} = row.()
+  end
+
   @tag spec: "ontic.runtime.session.req.thread_settle_snooze"
   test "a worktree thread settles when its watched PR merges and nothing waits on the owner",
        %{seeded: s} do
