@@ -1212,13 +1212,13 @@ const checks = [
       }
       look()
     })
-    const card = page.locator("#thread-rail [data-peek] [data-slot=title]")
-    const press = async part => {
-      // At rest the strip is as tall as its marks, and under the pointer as the page.
+    const card = page.locator("#thread-rail [data-roll] [data-middle] [data-slot=title]")
+    const press = async notches => {
       const track = await page.locator("#thread-rail [data-track]").boundingBox()
-      await page.mouse.move(track.x + 15, track.y + track.height * part)
+      await page.mouse.move(track.x + 15, track.y + track.height / 2)
       await card.waitFor()
-      await wait(150)
+      for (let k = 0; k < Math.abs(notches); k++) { await page.mouse.wheel(0, Math.sign(notches) * 60); await wait(150) }
+      await wait(500)
       const turn = +(await card.innerText()).match(/Question (\d+)/)[1]
       await page.mouse.down()
       await page.mouse.up()
@@ -1226,7 +1226,7 @@ const checks = [
     }
     const top = turn => page.locator("#entries > *", {hasText: "Question " + turn + " about"}).evaluate(el =>
       Math.round(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom))
-    for (const parts of [[0.85], [0.35], [0.8, 0.4, 0.6]]) {
+    for (const parts of [[-8], [5], [-6, 4, -2]]) {
       const start = await page.evaluate(() => window.turnsSeen.splice(0, window.turnsSeen.length - 1) && window.turnsSeen[0])
       const asked = []
       for (const part of parts) asked.push(await press(part))
@@ -1323,19 +1323,19 @@ const checks = [
       await open(title)
       const mine = await page.locator("#entries [data-entry=you]").count()
       must(mine < 2, title + " opens with " + mine + " prompts, so this shows nothing")
-      const marks = page.locator("#thread-rail [data-marks] > i")
+      const marks = page.locator("#thread-rail [data-marks] > i[data-kind]")
       await until(async () => await marks.count() === 7, title + " has no mark for each of its 7 turns")
       const drawn = await marks.evaluateAll(all => { all.forEach((el, i) => { el.night = i }); return all.length })
 
       // A mark of a turn that is not here goes there all the same, and the strip stands still.
       const track = await page.locator("#thread-rail [data-track]").boundingBox()
-      const card = page.locator("#thread-rail [data-peek] [data-slot=title]")
+      const card = page.locator("#thread-rail [data-roll] [data-middle] [data-slot=title]")
       await page.mouse.move(track.x + 15, track.y + track.height / 2)
       await card.waitFor()
-      await page.mouse.move(track.x + 15, track.y + track.height / 2 - 24, {steps: 4})
-      await wait(200)
-      const turn = +(await card.innerText()).match(/^Turn (\d+)$/)?.[1]
-      must(turn > 1 && turn < 7, "The card names no turn")
+      for (let k = 0; k < 3; k++) { await page.mouse.wheel(0, -60); await wait(150) }
+      await until(async () => /Question \d+/.test(await card.innerText()), "The card has no words of a turn that is not here")
+      const turn = +(await card.innerText()).match(/Question (\d+)/)[1]
+      must(turn > 1 && turn < 7, "The card names turn " + turn)
       await page.mouse.down()
       await page.mouse.up()
       await page.mouse.move(900, 450)
@@ -1357,35 +1357,26 @@ const checks = [
     await page.locator("#thread-rail [data-rail-wait]").waitFor()
     must(await page.locator("#thread-rail [data-rail]").isHidden(), "Two strips at once")
   }},
-  {name: "a mark far up says how far one click read, and the next one goes on", async run({page, open}) {
+  {name: "a click far up goes to that turn, however long the thread", async run({page, open}) {
     await open("Read the harbour logs")
     const box = await page.locator("#thread-rail [data-track]").boundingBox()
-    const title = page.locator("#thread-rail [data-peek] [data-slot=title]"), text = page.locator("#thread-rail [data-peek] [data-slot=text]")
-    const x = box.x + 15
-    let y = box.y + box.height / 2
-    await page.mouse.move(x, y)
-    while ((await title.innerText()) !== "Turn 1" && y > 100) {
-      await page.mouse.move(x, y -= 4)
-      await wait(120)
-    }
-    must(await title.innerText() === "Turn 1", "The strip does not reach turn 1")
-    await page.mouse.down()
-    await page.mouse.up()
-    await until(async () => /^Read back to turn \d+ so far\. Click again to go on\.$/.test(await text.innerText()), "It says nothing", 30000)
-    must(await title.innerText() === "Turn 1", "It speaks of " + await title.innerText())
-    // The words stand beside the mark they chose, and it opens the same turn.
-    const card = await page.locator("#thread-rail [data-peek]").boundingBox()
-    await page.mouse.move(x, card.y + card.height / 2)
-    await wait(200)
-    while ((await title.innerText()) !== "Turn 1" && y > 80) {
-      await page.mouse.move(x, y -= 4)
-      await wait(120)
-    }
-    must(/^Read back/.test(await text.innerText()), "The words are gone: " + await text.innerText())
-    await page.mouse.down()
-    await page.mouse.up()
+    const title = page.locator("#thread-rail [data-roll] [data-middle] [data-slot=title]")
+    await page.mouse.move(box.x + 15, box.y + box.height / 2)
+    await title.waitFor()
     const first = page.locator("#entries > *", {hasText: "Question 1 about"})
-    await first.waitFor({timeout: 25000})
+    // Notches in quick order turn ever more turns.
+    await until(async () => {
+      await page.mouse.wheel(0, -400)
+      return /Question 1 about/.test(await title.innerText())
+    }, "The strip does not reach turn 1", 30000)
+    // Where that machine has to read back page by page, a second click goes on.
+    for (let k = 0; k < 4 && !await first.count(); k++) {
+      await page.mouse.move(box.x + 15, box.y + box.height / 2 + k)
+      for (let up = 0; up < 60 && !/Question 1 about/.test(await title.innerText()); up++) { await page.mouse.wheel(0, -400); await wait(60) }
+      await page.mouse.down()
+      await page.mouse.up()
+      await first.waitFor({timeout: 25000}).catch(() => {})
+    }
     await until(() => first.evaluate(el =>
       Math.abs(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom) < 120), "Question 1 is not in view")
   }},

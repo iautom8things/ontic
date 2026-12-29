@@ -120,6 +120,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     Act,
     Entries,
     Kept,
+    Marks,
     NewChild,
     Quota,
     RemoteActivity,
@@ -231,7 +232,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp earlier_turns(read, _cursor, cut) do
-    Thread.earlier_turns(read.chain, read.before, []) +
+    Thread.earlier_turns(read.store, read.before, []) +
       Enum.count(cut, &(&1["type"] == "you" and &1["from"] == nil))
   end
 
@@ -253,7 +254,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           {:entry, String.t()} | {:session, String.t()} | nil
   def turn_entry(%Thread{} = thread, seq, session_id) do
     id = Runtime.lookup(thread.key)
-    chain = thread |> session(id) |> Thread.resume_chain()
+    chain = thread |> session(id) |> Thread.store_chain()
     session_id = session_id || List.first(chain)
     row = session_id && Repo.get_by(Turn, session_id: session_id, seq: seq)
 
@@ -322,15 +323,17 @@ defmodule OnticWeb.ThreadLive.Remote do
         _cursor -> Thread.window(session, window, nil)
       end
 
-    chain = Thread.resume_chain(session)
-    before = ThreadLive.window_offset(session, page, chain)
+    sessions = Thread.resume_sessions(session)
+    chain = Enum.map(sessions, & &1.id)
+    store = Thread.store_chain(sessions)
+    before = ThreadLive.window_offset(session, page, store)
 
     history =
       ThreadLive.prompt_senders(page.messages, chain) ++
         ThreadLive.unstored_prompt(session, info)
 
     ring = if live?, do: info.ring, else: []
-    running = ThreadLive.running_prompt(session, info, chain)
+    running = ThreadLive.running_prompt(session, info, store)
 
     holds = if session, do: Thread.holds(chain, page.messages, ring, thread: thread), else: []
 
@@ -378,7 +381,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       entries: entries ++ queued ++ if(window == nil, do: kept(thread, only), else: []),
       session: session,
       cursor: page.cursor,
-      chain: chain,
+      store: store,
       before: before,
       state: if(live?, do: %{state | seq: max(state.seq, info.seq)}, else: state),
       status: if(live?, do: info.status, else: session && session.status == :ended && :ended),
@@ -2836,6 +2839,21 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, if(is_binary(cursor), do: earlier(socket, @limit), else: socket)}
   end
 
+  # The history strip asks for the owner's turns that the page lacks, as on a thread here.
+  def handle_event("turn_marks", params, %{assigns: %{remote: remote}} = socket) do
+    %{key: key, instance: instance, slug: slug} = remote
+    from = if is_integer(params["from"]), do: params["from"]
+
+    {:noreply,
+     start_async(socket, {:remote, :marks, {key, from, params["path"]}}, fn ->
+       Fleet.get_marks(instance, slug, from)
+     end)}
+  end
+
+  # It reads back to the turn page by page.
+  def handle_event("go_to_turn", params, socket),
+    do: {:noreply, push_event(socket, "turn-elsewhere", %{n: params["n"]})}
+
   def handle_event("last_sent_missing", %{"why" => why}, socket),
     do: {:noreply, put_flash(socket, :info, ThreadLive.last_sent_missing(why))}
 
@@ -3300,6 +3318,16 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket}
     end
   end
+
+  # An older release has no such page, and the strip then shows what this page holds.
+  def handle_async({:remote, :marks, {key, _from, path}}, {:ok, {:ok, page}}, socket) do
+    case socket.assigns.remote do
+      %{key: ^key} -> {:noreply, push_event(socket, "turn-marks", Marks.told(page, path))}
+      _left -> {:noreply, socket}
+    end
+  end
+
+  def handle_async({:remote, :marks, _asked}, _failed, socket), do: {:noreply, socket}
 
   def handle_async({:remote, :turn, {key, seq}}, result, socket) do
     case socket.assigns.remote do

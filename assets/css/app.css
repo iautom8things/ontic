@@ -3543,7 +3543,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
    a pending ask or hold an outlined turn-ink diamond, as its text lamp draws
    it. The turn in view is the longest mark in ink (a diamond fills), so it
    never reads by color alone. The hook places each mark with a transform and
-   an opacity, which ease on dur-quick, and reduced motion zeroes that. */
+   an opacity, a frame at a time, and at once under reduced motion. */
 .o-rail {
   position: relative;
   inset-block-start: var(--o-sp-4);
@@ -3566,14 +3566,24 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* The drum stands still in height. Its marks turn inside it. */
 .o-rail-track {
   inset-block-start: 50%;
+  height: 12.25rem;
   max-height: 100%;
   translate: 0 -50%;
   cursor: pointer;
-}
+  touch-action: none;
 
-.o-rail [data-peek], .o-rail [data-marks] { pointer-events: none; }
+  .o-rail[data-open] & { background-color: var(--o-shelf); }
+}
+.o-rail-roll {
+  max-height: 100%;
+  translate: 0 -50%;
+
+  &[hidden], & [hidden] { display: none; }
+}
+.o-rail [data-marks] { pointer-events: none; }
 
 .o-rail [data-marks] > i {
   position: absolute;
@@ -3583,11 +3593,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   border-radius: var(--o-radius-full);
   background-color: var(--o-icon);
   transform-origin: left center;
-  transition: transform var(--o-dur-quick) var(--o-ease-out),
-    opacity var(--o-dur-quick) var(--o-ease-out),
-    background-color var(--o-dur-quick) var(--o-ease-out);
-
-  @starting-style { opacity: 0; }
+  transition: background-color var(--o-dur-quick) var(--o-ease-out);
 
   &[data-harness=claude] { background-color: var(--o-harness-claude); }
   &[data-harness=codex] { background-color: var(--o-harness-codex); }
@@ -3607,6 +3613,19 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     transform-origin: center;
   }
   &[data-kind=hold]:is([data-current], [data-hot]) { background-color: var(--o-turn-ink); }
+
+  /* A turn that made an artifact is a square, one that asked them something a diamond. */
+  &:is([data-artifact], [data-asked]) {
+    inset-block-start: calc(var(--o-sp-1) * -1);
+    inline-size: var(--o-sp-2);
+    block-size: var(--o-sp-2);
+    margin-inline-start: 1.5px;
+    border: 1.5px solid var(--o-icon);
+    border-radius: var(--o-radius-2xs);
+    background-color: transparent;
+    transform-origin: center;
+  }
+  &:is([data-artifact], [data-asked]):is([data-current], [data-hot]) { border-color: var(--o-ink); background-color: var(--o-ink); }
 }
 
 .o-rail [data-earlier-turns] {
@@ -3616,7 +3635,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   font-size: var(--o-fs-caption);
   font-weight: var(--o-weight-regular);
   line-height: 1.2;
-  transition: transform var(--o-dur-quick) var(--o-ease-out);
+  translate: 0 calc(-100% - 6.75rem);
 
   &:hover, &:focus-visible { color: var(--o-ink); }
 }
@@ -3624,7 +3643,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 /* Hover has no meaning on a touch screen: the card shows only where a
    pointer hovers. */
 @media (hover: none) {
-  .o-rail [data-peek] { display: none; }
+  .o-rail-roll { display: none; }
 }
 
 /* The turn index's rows scroll inside the desk popover, above the dock,

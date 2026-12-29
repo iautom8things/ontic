@@ -3175,6 +3175,15 @@ defmodule Ontic.Fleet.Remote do
     )
   end
 
+  @doc "Reads a page of the owner's turns in a peer's thread, from number `from` on or the newest."
+  @spec get_marks(String.t(), String.t(), integer() | nil) :: {:ok, map()} | {:error, term()}
+  def get_marks(instance, slug, from) do
+    get(instance, thread_url(slug) <> "/marks",
+      params: if(from, do: [from: from], else: []),
+      receive_timeout: @update_ms
+    )
+  end
+
   @doc "Reads the Inspector tab `name`, `ledger` or `context`, of a peer's thread."
   @spec get_tab(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_tab(instance, slug, name) when name in ["ledger", "context"],

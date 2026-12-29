@@ -1,8 +1,8 @@
 // Run with playwright-cli run-code at 1440 px in a local thread that has a
 // prompt of the owner and a reply. A reload restores the original entries.
 async page => {
-  const rail = page.locator("#thread-rail"), marks = rail.locator("[data-marks] > i")
-  const track = rail.locator("[data-track]"), card = rail.locator("[data-peek]"), number = rail.locator("[data-earlier-turns]")
+  const rail = page.locator("#thread-rail"), marks = rail.locator("[data-marks] > i[data-kind]")
+  const track = rail.locator("[data-track]"), roll = rail.locator("[data-roll]"), middle = roll.locator("[data-middle]"), number = rail.locator("[data-earlier-turns]")
   const same = (what, is, want) => { if (is !== want) throw new Error(`${what}: ${is}, not ${want}`) }
   // n turns, a switch in the middle, a card that waits at the end, and deliveries that get no mark.
   const fill = (n, before) => page.evaluate(([n, before]) => {
@@ -46,27 +46,44 @@ async page => {
         if (!/^Show \d+ earlier turns$/.test(name) || parseInt(name.slice(5)) < before) throw new Error("Wrong number: " + name)
       } else same("a number over 5 turns", await number.isVisible(), false)
 
-      // What the card names is what a click opens, near and far.
-      for (const from of [-30, 20]) {
-        const {x, y, height} = await track.boundingBox(), at = y + height / 2 + from
-        await page.mouse.move(x + 14, at - 3)
-        await page.mouse.move(x + 14, at, {steps: 3})
-        await page.waitForTimeout(250)
-        const title = (await card.locator("[data-slot=title]").innerText()).trim()
-        same("marks under the pointer", await rail.locator("[data-hot]").count(), 1)
-        if (title.startsWith("Question")) same("the answer", (await card.locator("[data-slot=text]").innerText()).trim(), title.replace("Question", "Answer"))
-        await page.mouse.down()
-        await page.mouse.up()
-        await page.waitForFunction(title => document.activeElement?.textContent.includes(title), title)
+      // A pointer that crosses the strip opens nothing.
+      await page.mouse.move(box.x + 120, box.y + box.height / 2)
+      await page.mouse.move(box.x - 60, box.y + box.height / 2, {steps: 12})
+      await page.waitForTimeout(300)
+      same("the roll after a pointer crossed", await roll.isVisible(), false)
+
+      // The wheel turns the roll and not the thread, its middle is what a click opens, and it
+      // closes once the pointer leaves.
+      for (const notches of [-3, 2]) {
+        const {x, y, height} = await track.boundingBox(), top = () => page.evaluate(() => document.getElementById("main").scrollTop)
+        await page.mouse.move(x + 14, y + height / 2)
+        await roll.waitFor()
+        // A click on the last round can still be landing.
+        for (let was = -1; was !== await top(); await page.waitForTimeout(250)) was = await top()
+        const before = await top()
+        for (let k = 0; k < Math.abs(notches); k++) { await page.mouse.wheel(0, Math.sign(notches) * 60); await page.waitForTimeout(150) }
+        await page.waitForTimeout(500)
+        if (Math.abs(await top() - before) > 2) throw new Error(`${n} turns, ${notches} notches: the wheel moved the thread from ` + before + " to " + await top())
+        same("marks in the middle", await rail.locator("[data-hot]").count(), 1)
+        const title = (await middle.locator("[data-slot=title]").innerText()).trim()
+        if (title.startsWith("Question")) {
+          await page.mouse.down()
+          await page.mouse.up()
+          await page.waitForFunction(title => document.activeElement?.textContent.includes(title), title)
+        }
         await page.mouse.move(1400, 450)
-        await card.waitFor({state: "hidden"})
+        await roll.waitFor({state: "hidden"})
       }
     }
 
     // The first rows leave a long page, and the turns that stay keep their numbers.
-    await scroll(1)
-    await page.waitForTimeout(300)
-    const last = await number.getAttribute("aria-label")
+    let last
+    for (let was = ""; was !== last || !last; ) {
+      was = last
+      await scroll(1)
+      await page.waitForTimeout(300)
+      last = await number.getAttribute("aria-label")
+    }
     await page.evaluate(() => { for (const el of [...document.getElementById("entries").children].slice(0, 30)) el.remove() })
     await page.waitForTimeout(300)
     same("the number after rows left", await number.getAttribute("aria-label"), last)
