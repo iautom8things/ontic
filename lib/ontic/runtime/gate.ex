@@ -99,7 +99,7 @@ defmodule Ontic.Runtime.Gate do
   alias Ontic.Mcpd.Policy
   alias Ontic.OwnServers
   alias Ontic.Runtime.Asks
-  alias Ontic.Runtime.Gate.{Call, Normalize, Rows}
+  alias Ontic.Runtime.Gate.{Call, Normalize, Reads, Rows}
 
   @sql_delete ~r/\b(delete|truncate|drop)\b/i
   @outbox "Use outbox.draft so your draft survives and lists its cited facts."
@@ -1480,9 +1480,9 @@ defmodule Ontic.Runtime.Gate do
   end
 
   @doc """
-  An ask-first permission request (`Ontic.Harness.Claude` in ask mode). A call a
-  session allowance covers, and that `classify/2` still allows, answers
-  `:allow` at once with no hold. Otherwise it opens one ask hold whose
+  An ask-first permission request (`Ontic.Harness.Claude` in ask mode). A command that
+  only reads (`Ontic.Runtime.Gate.Reads`), or a call a session allowance covers, answers
+  `:allow` at once with no hold when `classify/2` allows it. Otherwise it opens one ask hold whose
   pending item offers Deny, Allow once and Allow for this session when
   `classify/2` allows the call, and exactly Allow once and Deny when it holds
   or denies it, and answers `{:ask, hold}`. A hold that cannot open (a
@@ -1503,7 +1503,8 @@ defmodule Ontic.Runtime.Gate do
         verdict = classify(normalized, row)
         key = Call.session_key(normalized)
 
-        if verdict == :allow and Rows.session_allowed?(row.session_id, key) do
+        if verdict == :allow and
+             (Rows.session_allowed?(row.session_id, key) or Reads.plain?(normalized, row)) do
           Rows.checked!(row.session_id, normalized.tool_use_id, :allow)
           :allow
         else
