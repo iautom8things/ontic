@@ -28,6 +28,9 @@ defmodule Ontic.Watches.Reconcile do
     "Ontic.Jobs.HelperDeliver",
     "Ontic.Jobs.WorkerNotify",
     "Ontic.Jobs.FlowAdvance",
+    "Ontic.Jobs.SwarmWake",
+    "Ontic.Jobs.SwarmQuiet",
+    "Ontic.Jobs.SwarmLinked",
     "Ontic.Holds.Notify"
   ]
 
@@ -106,7 +109,7 @@ defmodule Ontic.Watches.Reconcile do
   end
 
   @doc """
-  Makes every watch tick, answer, worker notice and flow job left executing
+  Makes every watch tick, answer, worker notice, swarm and flow job left executing
   since before `before` available now, one attempt lower. Oban itself would
   free them only after 90 minutes.
   """

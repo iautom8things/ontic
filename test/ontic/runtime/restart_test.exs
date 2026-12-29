@@ -69,8 +69,33 @@ defmodule Ontic.Runtime.RestartTest do
     assert status["notes"] == 0
   end
 
+  for {name, env} <- [
+        {"in the same sessions", []},
+        {"in new sessions", [{"RESTART_RESUMABLE", "false"}]},
+        {"in new sessions, with a wake that had just gone out",
+         [{"RESTART_RESUMABLE", "false"}, {"RESTART_HANDED", "true"}]}
+      ] do
+    @env env
+    @tag spec: "ontic.swarms.wakes"
+    @tag spec: "ontic.swarms.rounds"
+    test "a swarm killed in the middle goes on #{name}: each wake comes once and the rounds count on" do
+      dir = Ontic.TestTmp.dir!("restart")
+      work(dir, stage: "swarm", env: @env)
+      status = again(dir, stage: "swarm_again", env: @env)
+
+      assert [
+               %{"to" => "ada", "depth" => 1, "state" => "woken", "got" => 1},
+               %{"to" => "bob", "depth" => 2, "state" => "woken", "got" => 1},
+               %{"to" => "ada", "text" => "!reply Third.", "state" => "woken", "got" => 1},
+               %{"to" => "ada", "text" => "!reply Fourth.", "depth" => 3, "got" => 1}
+             ] = status["mentions"]
+
+      assert status["settled"]
+    end
+  end
+
   defp work(dir, opts) do
-    port = machine(dir, opts[:stage] || "work", [])
+    port = machine(dir, opts[:stage] || "work", opts[:env] || [])
     read(port, "WORKING")
 
     if opts[:mark] do

@@ -24,6 +24,7 @@ defmodule Ontic.Watches.Deliver do
 
   alias Ontic.{Agents, Repo, Runtime, Watches}
   alias Ontic.Ontology.Impact
+  alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.Session
   alias Ontic.Threads.{Onward, Thread}
   alias Ontic.Watches.Watch
@@ -173,6 +174,16 @@ defmodule Ontic.Watches.Deliver do
       Repo.one(
         from s in rows(target), order_by: [desc: s.inserted_at, desc: s.updated_at], limit: 1
       )
+
+  @doc "Whether any session of `target` has read the message `message_id`."
+  @spec read?(Watches.target(), String.t()) :: boolean()
+  def read?(target, message_id) do
+    Repo.exists?(
+      from r in Row,
+        where: r.session_id in subquery(from s in rows(target), select: s.id),
+        where: r.message_id == ^message_id and not is_nil(r.delivered_at)
+    )
+  end
 
   defp rows({:agent, id}),
     do: from(s in Session, where: s.kind == :chat and s.agent_id == ^id and is_nil(s.thread_id))

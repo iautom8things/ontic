@@ -9,6 +9,7 @@ defmodule Ontic.Swarms.Board do
   alias Ontic.{Ledger, Pending, Repo, Swarms}
   alias Ontic.Jobs.{SwarmQuiet, SwarmWake}
   alias Ontic.Runtime.{Inbox, Records}
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Swarms.{Member, Mention, Post, Shows, Swarm, There}
   alias Ontic.Workers.Worker
 
@@ -31,27 +32,50 @@ defmodule Ontic.Swarms.Board do
 
   @doc """
   The deepest round among the mentions that session `id` read in its turn. A turn
-  that read none, such as one the owner started, has 0.
+  that read none, such as one the owner started, has 0. A turn that goes on after a
+  restart of Ontic reads on from the one that was cut, also in the session that took over.
   """
   @spec depth(String.t()) :: non_neg_integer()
   def depth(id) do
     case Records.open_turn(id) || Records.last_turn(id) do
+      nil -> 0
+      turn -> turn |> read_in() |> deepest()
+    end
+  end
+
+  defp read_in(turn) do
+    ids =
+      Repo.all(
+        from r in Inbox.Row,
+          where: r.session_id == ^turn.session_id and r.via == "swarm",
+          where: r.delivered_at >= ^turn.started_at,
+          select: r.message_id
+      )
+
+    case before(turn) do
+      %Turn{stop_reason: "host_restarted"} = cut -> ids ++ read_in(cut)
+      _whole -> ids
+    end
+  end
+
+  defp before(%Turn{seq: seq, session_id: id}) do
+    earlier = from t in Turn, where: t.session_id == ^id and t.seq < ^seq
+
+    case Repo.one(from t in earlier, order_by: [desc: t.seq], limit: 1) do
       nil ->
-        0
+        session = Repo.get(Session, id)
+        old = session && (session.handoff_from_id || session.parent_session_id)
+        old && Records.last_turn(old)
 
       turn ->
-        ids =
-          Repo.all(
-            from r in Inbox.Row,
-              where: r.session_id == ^id and r.via == "swarm",
-              where: r.delivered_at >= ^turn.started_at,
-              select: r.message_id
-          )
-
-        posts = for "swarm:" <> <<post::binary-size(36), ":", _handle::binary>> <- ids, do: post
-        here = Repo.one(from t in Mention, where: t.post_id in ^posts, select: max(t.depth)) || 0
-        Enum.max([here | Enum.map(ids, &linked_depth/1)])
+        turn
     end
+  end
+
+  defp deepest(ids) do
+    posts = for "swarm:" <> <<post::binary-size(36), ":", _handle::binary>> <- ids, do: post
+    here = Repo.one(from t in Mention, where: t.post_id in ^posts, select: max(t.depth)) || 0
+    Enum.max([here | Enum.map(ids, &linked_depth/1)])
   end
 
   # A wake from the board's machine carries its round in its id (`Ontic.Swarms.Linked.wake/5`).
