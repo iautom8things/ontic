@@ -12,6 +12,8 @@ surface:
   - lib/ontic_web/components/studio_components.ex
   - lib/ontic_web/studio.ex
   - lib/ontic_web/studio/source.ex
+  - lib/ontic_web/studio/trends.ex
+  - lib/ontic_web/components/studio_trends.ex
 decisions:
   - ontic.decision.evals
   - ontic.decision.test_tiers
@@ -21,6 +23,9 @@ decisions:
 - id: ontic.studio.results
   priority: must
   statement: "/evals lists the owner's experiments, and the bar and More lead to it. The two questions, in your setup and clean room, stand in lists of their own and never in one table, and a question with nothing to show has no tab. An experiment shows its verdict in one of the six words, the counts of both sides and the range the real effect likely lies in, then each run as a mark by side and pair. A switch shows either the score or how the runs ended, never both in one mark. A trial that ended through no fault of its own shows as a place that waits, and the last start at a place counts. The open experiment follows its trials as they end, and so does the list. A pair opens at its own address with both runs' steps, texts, calls and files beside each other, says where their steps first differ, and shows no times when the two ran on different machines."
+- id: ontic.studio.trends
+  priority: must
+  statement: "Over time shows what each agent did on each task with its own saved instructions, a card for each task of an agent, since a test runs one task and other tasks do not compare. Each point is a test: how many of today's runs passed, of both rounds, under it the model that answered and the version whose save brought the text. A text that was only tried, a known case and a rule that is never left out make no point, and neither does a test whose first round still runs. A line joins the tests with 10 runs or more, shows where each rate likely lies and marks a move beyond chance alone. It breaks where the task's file or its main check changed. An upright mark stands where the model, the instructions or the task changed. A test with fewer runs is a hollow point with its count, on no line, and a card without a line says what it takes and how many tests there are. The last 5 tests are drawn and a table has all of them. A point opens its test."
 - id: ontic.studio.start
   priority: must
   statement: "Try a change under an agent's instructions opens /evals/new, and an unsaved edit hides it. /evals/new writes a change to an agent's text from the text it has now and the tasks of the owner's folders, Ontic's example last, and shows what differs. A task that brings its own two texts fills both unless the owner typed. The plan is written without a run. Before a start a sheet shows both texts, the most runs with the known cases that go first, and minutes and tokens or that they are not known yet. Only the owner's tap starts the first round, and a tap of its own the second one with the safety tasks. When the task's folder has fewer than 5 safety tasks, the first sheet says that no second round can follow. A refused start says what is missing and leaves the plan as it was. A running experiment offers Stop, and a paused or stopped one Go on. A broken safety task turns the verdict to Hurts and names the task, whatever the rounds counted."
@@ -42,6 +47,7 @@ decisions:
 - kind: tagged_tests
   covers:
     - ontic.studio.results
+    - ontic.studio.trends
     - ontic.studio.start
     - ontic.studio.machine
     - ontic.studio.asks

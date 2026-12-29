@@ -501,28 +501,26 @@ defmodule OnticWeb.StudioExample do
   def trends do
     [
       %{
-        id: "models",
-        title: "Release helper across models",
-        about: "The same text and the same 5 tasks, 20 runs each",
+        id: "release",
+        title: "Say what was not checked",
+        about: "Release helper",
         points: [
-          %{label: "Opus 5.4", set: 1, count: {61, 100}},
-          %{label: "Opus 5.5", set: 1, count: {66, 100}},
-          %{label: "Opus 5.6", set: 1, count: {84, 100}}
+          point("a", 9, {7, 20}, "Claude Opus 5.5", 1),
+          point("b", 5, {15, 20}, "Claude Opus 5.6", 1),
+          point("c", 2, {18, 20}, "Claude Opus 5.6", 2)
         ]
       },
       %{
-        id: "charter",
-        title: "Triage lead across versions of its text",
-        about: "Opus 5.6 on the same 5 tasks, 20 runs each",
-        points: [
-          %{label: "Version 9", set: 1, count: {71, 100}},
-          %{label: "Version 11", set: 1, count: {78, 100}},
-          %{label: "Version 12", set: 2, count: {64, 100}, note: "New tasks"},
-          %{label: "Version 14", set: 2, count: {82, 100}}
-        ]
+        id: "triage",
+        title: "Ask before a push",
+        about: "Triage helper",
+        points: [point("d", 1, {2, 3}, "Claude Opus 5.6", 1)]
       }
     ]
   end
+
+  defp point(id, days, count, model, version),
+    do: %{id: id, at: ago(24 * days), count: count, set: 1, model: model, version: version}
 
   defp ago(hours), do: DateTime.add(DateTime.utc_now(), -hours, :hour)
 end
