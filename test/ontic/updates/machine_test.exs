@@ -114,6 +114,19 @@ defmodule Ontic.Updates.MachineTest do
     assert Machine.status().asked == nil
   end
 
+  test "an action that was taken is no refusal when only the status after it fails" do
+    dir = UpdaterStub.install!(UpdaterStub.approval())
+    assert eventually(fn -> Machine.status() != nil end)
+    commit = UpdaterStub.commit()
+    UpdaterStub.breaks!(dir)
+    assert {:ok, %{asked: %{commit: ^commit}}} = Machine.run({:approve, commit})
+    assert UpdaterStub.asked(dir) == ["approve " <> commit]
+
+    UpdaterStub.mends!(dir)
+    UpdaterStub.refuses!(dir, "ontic-upgrade: Only a person asks for that.")
+    assert {:error, "ontic-upgrade: Only a person" <> _} = Machine.run(:now)
+  end
+
   test "a build that changes the files again asks again, and one that fails ends the approval" do
     dir = UpdaterStub.install!(UpdaterStub.approval())
     UpdaterStub.says!(dir, "approve", %{work: "waiting"})

@@ -9,9 +9,11 @@ defmodule Ontic.UpdaterStub do
   #!/bin/bash
   dir=$(dirname "$0")
   shift
+  [ "$1" != status ] || [ ! -e "$dir/broken" ] || { echo "jq: Could not open file" >&2; exit 2; }
   [ "$1" != status ] || { cat "$dir/status.json"; exit; }
   echo "$*" >>"$dir/asked"
   [ ! -e "$dir/refuses" ] || { cat "$dir/refuses" >&2; exit 1; }
+  [ ! -e "$dir/breaks" ] || touch "$dir/broken"
   [ ! -e "$dir/$1.json" ] || cp "$dir/$1.json" "$dir/status.json"
   """
 
@@ -55,6 +57,10 @@ defmodule Ontic.UpdaterStub do
     do: File.write!(Path.join(dir, word <> ".json"), Jason.encode!(Map.merge(base(), status)))
 
   def refuses!(dir, text), do: File.write!(Path.join(dir, "refuses"), text)
+
+  @doc "From the next action on it takes what it is asked and cannot say how it stands."
+  def breaks!(dir), do: File.write!(Path.join(dir, "breaks"), "")
+  def mends!(dir), do: Enum.each(~w(breaks broken), &File.rm(Path.join(dir, &1)))
 
   def asked(dir) do
     case File.read(Path.join(dir, "asked")) do

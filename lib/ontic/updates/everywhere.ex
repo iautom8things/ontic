@@ -537,9 +537,9 @@ defmodule Ontic.Updates.Everywhere do
   defp answered(state, {_name, action}, _error) when action in [:check, :restart, :news],
     do: state
 
-  defp answered(%{wish: %{machines: machines} = wish} = state, {name, _action}, {:error, reason})
+  defp answered(%{wish: %{machines: machines} = wish} = state, {name, action}, {:error, reason})
        when is_map_key(machines, name) do
-    entry = refused(machines[name], name, reason)
+    entry = refused(machines[name], name, action, reason)
 
     {:ok, wish} =
       Wish.update({:system, :updates}, wish, %{machines: Map.put(machines, name, entry)})
@@ -550,23 +550,26 @@ defmodule Ontic.Updates.Everywhere do
   defp answered(state, _task, _error), do: state
 
   # Out of reach, it is asked again once it is back.
-  defp refused(entry, _name, :offline), do: Map.drop(entry, ["did", "at"])
-  defp refused(entry, _name, :timeout), do: entry
+  defp refused(entry, _name, _action, :offline), do: Map.drop(entry, ["did", "at"])
+  defp refused(entry, _name, _action, :timeout), do: entry
 
-  defp refused(entry, name, :not_from_here),
+  defp refused(entry, name, _action, :not_from_here),
     do: Wish.stage(entry, "by_hand", FleetPicture.by_hand(name))
 
-  defp refused(entry, name, {:refused, text}), do: refused(entry, name, text)
+  defp refused(entry, name, action, {:refused, text}), do: refused(entry, name, action, text)
 
-  defp refused(entry, _name, text) when is_binary(text) do
+  defp refused(entry, _name, action, text) when is_binary(text) do
+    text = String.slice(text, 0, 500)
+
     cond do
-      text =~ "already" -> entry
       text =~ "Approve updates on" -> Wish.stage(entry, "by_hand", text)
-      true -> Wish.stage(entry, "failed", String.slice(text, 0, 500))
+      action == :update -> Wish.stage(entry, "failed", text)
+      true -> Wish.said(entry, text)
     end
   end
 
-  defp refused(entry, _name, _reason), do: Wish.stage(entry, "failed", "It did not begin.")
+  defp refused(entry, _name, _action, _reason),
+    do: Wish.stage(entry, "failed", "It did not begin.")
 
   # A wish ends a minute after the last machine took it. One of another machine ends here once
   # that one no longer has a machine on its way.

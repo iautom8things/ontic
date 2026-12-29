@@ -27,7 +27,7 @@ defmodule Ontic.Updates.Wish do
 
   @typedoc """
   Where one machine stands, as it is kept in JSON: its `stage` and `why`, what it was asked last
-  (`did`) and when (`at`), when it began (`since`), what its updater's last switch was before
+  (`did`) and when (`at`), what it `said` when it refused, when it began (`since`), what its updater's last switch was before
   (`last`), and the builds approved there. `first` is this machine, asked by another one that
   waits for it. `theirs` is a machine that another one asked.
   """
@@ -158,6 +158,9 @@ defmodule Ontic.Updates.Wish do
       entry["did"] == nil ->
         act(entry, :now, now)
 
+      entry["said"] != nil and age(entry["at"], now) > @taken ->
+        {stage(entry, "failed", entry["said"]), nil}
+
       age(entry["at"], now) < @begins ->
         {entry, nil}
 
@@ -196,6 +199,9 @@ defmodule Ontic.Updates.Wish do
       age(entry["at"], now) < @taken ->
         {entry, nil}
 
+      entry["said"] != nil ->
+        {stage(entry, "failed", entry["said"]), nil}
+
       true ->
         {stage(entry, "asks", "Its release files changed after your tap."), nil}
     end
@@ -214,8 +220,17 @@ defmodule Ontic.Updates.Wish do
 
   defp act(entry, action, now) do
     did = if is_tuple(action), do: "approve", else: Atom.to_string(action)
-    {entry |> stage("updating") |> Map.merge(%{"did" => did, "at" => stamp(now)}), action}
+    entry = entry |> Map.delete("said") |> stage("updating")
+    {Map.merge(entry, %{"did" => did, "at" => stamp(now)}), action}
   end
+
+  @doc """
+  The entry of a machine that answered an action with `text`. An older Ontic says so also when
+  its updater took the action and only could not say how it stands. So what the updater does
+  counts, and the words count when it did not begin within a minute.
+  """
+  @spec said(entry(), String.t()) :: entry()
+  def said(entry, text), do: Map.put(entry, "said", text)
 
   @doc "The entry at `stage`, with the reason a person reads."
   @spec stage(entry(), String.t(), String.t() | nil) :: entry()
