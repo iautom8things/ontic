@@ -292,6 +292,23 @@ defmodule OnticWeb.LiveRailTest do
       refute has_element?(desk, "#thread-row-#{one.id}[aria-current]")
     end
 
+    @tag spec: "ontic.web.shell.req.live_rail"
+    test "Home sends its list again only when something in it changed", %{conn: conn} do
+      ToolsHelpers.seed!()
+      {:ok, home, _html} = live(conn, ~p"/")
+      render_async(home)
+      settle(home)
+      assert has_element?(home, "#waiting-index > [id^=waiting-row-]")
+
+      for message <- [:home_agents_changed, :fleet_refreshed] do
+        quiet = sent(home, fn -> send(home.pid, message) end)
+        refute quiet =~ "waiting-row-"
+      end
+
+      tapped = sent(home, fn -> render_click(home, "att_group_by", %{"by" => "project"}) end)
+      assert tapped =~ "waiting-row-"
+    end
+
     @tag spec: "ontic.web.shell.req.row_select"
     test "a tick in Select mode sends only its own row", %{conn: conn} do
       ToolsHelpers.seed!()
