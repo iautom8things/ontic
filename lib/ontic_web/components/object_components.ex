@@ -947,6 +947,7 @@ defmodule OnticWeb.ObjectComponents do
        when kind in [:draft, :decision_ask, :routine_proposal],
        do: "Withdrawn"
 
+  defp decided_word(%Hold{kind: :tool, result: "Run free let it run."}), do: "Run free"
   defp decided_word(%Hold{status: :approved}), do: "Approved"
   defp decided_word(%Hold{status: :denied}), do: "Denied"
   defp decided_word(%Hold{status: :withdrawn}), do: "Turn ended"
@@ -1033,6 +1034,13 @@ defmodule OnticWeb.ObjectComponents do
 
   def receipt_text(%Hold{kind: :tool, result: "Allowed in this thread."} = hold),
     do: "Allowed in this thread #{Stamp.at(hold.updated_at)}."
+
+  def receipt_text(%Hold{kind: :tool, result: "Run free let it run."} = hold),
+    do: "Run free let it run #{Stamp.at(hold.updated_at)}."
+
+  # An Allow once that ended before a call used it (`Ontic.Holds.end_allowances/2`).
+  def receipt_text(%Hold{kind: :tool, result: "Approved, but it did not run." <> _ = ended}),
+    do: ended
 
   def receipt_text(%Hold{kind: :tool, status: :approved, used_at: %DateTime{} = used} = hold),
     do: "Approved #{Stamp.at(hold.updated_at)}. It ran #{Stamp.at(used)}."

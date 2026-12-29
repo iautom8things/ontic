@@ -2,22 +2,30 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
   # Allow in this thread: what the owner's tap lets through, how they take it back and
   # when it ends. A live session's gate row stands in for a program with own servers.
   use Ontic.RuntimeCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :runtime
 
-  alias Ontic.{Holds, OwnServers, Repo, Runtime}
+  alias Ontic.{Agents, Holds, OwnServers, Repo, Runtime, Threads}
   alias Ontic.Holds.Hold
   alias Ontic.Ledger.Change
   alias Ontic.Runtime.Gate
   alias Ontic.Runtime.Gate.Rows
+  alias OnticWeb.ObjectComponents
 
-  @sources %{"mail" => "user", "notes" => "local", "calendar" => "claudeai", "odd" => nil}
+  @sources %{
+    "mail" => "user",
+    "notes" => "local",
+    "slack" => "user",
+    "calendar" => "claudeai",
+    "odd" => nil
+  }
 
   setup do
-    %{agent: agent} = env_pm!()
+    %{agent: agent, project: project} = env_pm!()
     id = start!(agent)
     own!(id)
-    %{agent: agent, id: id}
+    %{agent: agent, project: project, id: id}
   end
 
   defp own!(id) do
@@ -48,6 +56,21 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
 
   defp hold(id),
     do: Repo.one!(from h in Hold, where: h.session_id == ^id, order_by: [desc: h.n], limit: 1)
+
+  defp held!(id, server, input \\ %{"to" => "ada@example.test"}) do
+    assert call(id, server, input) == :hold
+    hold(id)
+  end
+
+  defp once!(id, server) do
+    {:ok, hold} = Holds.approve(:owner, held!(id, server))
+    hold
+  end
+
+  defp run_free!(id) do
+    {:ok, mode} = Runtime.Session.set_permission(id, :run_free)
+    assert Gate.run_free?(%{mode: mode})
+  end
 
   defp allow!(id, server) do
     assert call(id, server) == :hold
@@ -158,6 +181,121 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
     assert OwnServers.allowed(id) == []
     assert call(id, "mail") == :hold
     assert call(id, "notes") == :hold
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  @tag spec: "ontic.runtime.own_servers.thread_allow"
+  test "a server the owner allowed stays allowed and listed through Run free and back", %{id: id} do
+    allow!(id, "mail")
+    run_free!(id)
+    assert call(id, "mail") == :allow
+    assert call(id, "notes") == :allow
+
+    {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
+    assert OwnServers.allowed(id) == ["mail"]
+    assert call(id, "mail") == :allow
+    assert call(id, "notes") == :hold
+
+    assert OwnServers.ask_again(:owner, id, "mail") == :ok
+    assert call(id, "mail") == :hold
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  test "Run free settles what waits for a local server and tells the agent, and no other hold",
+       %{id: id} do
+    local = for server <- ["mail", "notes"], do: held!(id, server)
+    strict = for server <- ["calendar", "odd", "slack"], do: held!(id, server)
+
+    run_free!(id)
+
+    for hold <- local do
+      settled = Repo.reload!(hold)
+      assert %{status: :approved, result: "Run free let it run."} = settled
+      assert ObjectComponents.receipt_text(settled) =~ ~r/\ARun free let it run /
+
+      assert [job] =
+               Enum.filter(
+                 all_enqueued(worker: Holds.Notify),
+                 &(&1.args["message_id"] == "hold-decision:" <> hold.id)
+               )
+
+      assert job.args["session_id"] == id
+      assert job.args["text"] =~ "Hold #{hold.ref} no longer waits"
+      refute job.args["text"] =~ "approved"
+    end
+
+    for hold <- strict, do: assert(Repo.reload!(hold).status == :pending)
+    assert length(all_enqueued(worker: Holds.Notify)) == 2
+
+    # It left nothing to spend later.
+    {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
+    assert call(id, "mail") == :hold
+  end
+
+  @tag spec: "ontic.runtime.own_servers.asks"
+  test "an Allow once is used up when its call runs under Run free", %{id: id} do
+    once = once!(id, "mail")
+    run_free!(id)
+    assert call(id, "mail") == :allow
+    assert Repo.reload!(once).used_at
+
+    {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
+    assert call(id, "mail") == :hold
+  end
+
+  @tag spec: "ontic.runtime.own_servers.asks"
+  test "an Allow once that never ran ends on the way back to Ask me, another tool's stays",
+       %{id: id} do
+    once = once!(id, "mail")
+    others = [once!(id, "calendar"), once!(id, "slack")]
+    run_free!(id)
+    {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
+
+    assert ObjectComponents.receipt_text(Repo.reload!(once)) ==
+             "Approved, but it did not run. It asks again now."
+
+    assert call(id, "mail") == :hold
+    for hold <- others, do: assert(Repo.reload!(hold).used_at == nil)
+    assert call(id, "calendar") == :allow
+    assert call(id, "slack") == :allow
+  end
+
+  @tag spec: "ontic.runtime.own_servers.asks"
+  @tag spec: "ontic.runtime.own_servers.thread_allow"
+  test "Ask again leaves no Allow once behind for that server, and keeps another server's",
+       %{id: id, project: project} do
+    first = held!(id, "mail")
+    second = held!(id, "mail", %{"to" => "eve@example.test"})
+    notes = once!(id, "notes")
+
+    {:ok, thread} = Threads.create(project, %{}, by: :owner)
+    neighbour = start!(Agents.get(thread.agent_id), thread_id: thread.id)
+    assert neighbour != id
+    {:ok, :ask} = Runtime.Session.set_permission(neighbour, :ask)
+    own!(neighbour)
+    theirs = once!(neighbour, "mail")
+
+    {:ok, _} = Holds.approve(:owner, first)
+    {:ok, _} = Holds.approve(:owner, second, scope: :session)
+    assert OwnServers.ask_again(:owner, id, "mail") == :ok
+
+    assert call(id, "mail") == :hold
+    assert call(id, "mail", %{"to" => "eve@example.test"}) == :hold
+    assert Repo.reload!(notes).used_at == nil
+    assert Repo.reload!(theirs).used_at == nil
+    assert call(id, "notes") == :allow
+  end
+
+  @tag spec: "ontic.runtime.own_servers.asks"
+  test "an Allow once is used up when its call runs by Allow in this thread", %{id: id} do
+    once = once!(id, "mail")
+
+    {:ok, _} =
+      Holds.approve(:owner, held!(id, "mail", %{"to" => "eve@example.test"}), scope: :session)
+
+    assert call(id, "mail") == :allow
+    assert %{used_at: %DateTime{}, result: result} = Repo.reload!(once)
+    refute result == "Approved, but it did not run. It asks again now."
   end
 
   @tag spec: "ontic.runtime.own_servers.evidence"

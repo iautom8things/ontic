@@ -289,13 +289,18 @@ defmodule OnticWeb.Peer.Scope do
   end
 
   # What another machine reads as decided elsewhere, so its card goes.
-  defp check(:approval, %{"id" => id}, domain, _conn) do
+  # In an opened thread the owner answers one call from there. To let a whole server run for
+  # the rest of the thread they go to this machine (ontic.runtime.own_servers.linked).
+  defp check(:approval, %{"id" => id} = params, domain, _conn) do
     row = Attention.row(Attention.state(fleet: false), id) || decided(id)
 
-    if row != nil and
-         (row_domain(row) == domain or opened_rows([row], Shared.with_link(domain)) != []),
-       do: :ok,
-       else: {410, "gone"}
+    cond do
+      row == nil -> {410, "gone"}
+      row_domain(row) == domain -> :ok
+      opened_rows([row], Shared.with_link(domain)) == [] -> {410, "gone"}
+      whole_server?(row, params) -> {403, "Do that on #{Instances.name()}."}
+      true -> :opened
+    end
   end
 
   defp check(:watch, %{"target_kind" => kind, "target_ref" => ref}, domain, _conn),
@@ -339,6 +344,11 @@ defmodule OnticWeb.Peer.Scope do
 
   # No rule, or a request that names nothing.
   defp check(_rule, _params, _domain, _conn), do: false
+
+  defp whole_server?(%Row{data: %{hold: %Hold{kind: :tool}}}, params),
+    do: params["decision"] == "allow_session"
+
+  defp whole_server?(_row, _params), do: false
 
   defp opens?(conn, params) do
     case route(conn) do

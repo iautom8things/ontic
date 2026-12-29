@@ -98,6 +98,7 @@ defmodule Ontic.Runtime.Gate do
   alias Ontic.Harness.Antigravity
   alias Ontic.Mcpd.Policy
   alias Ontic.OwnServers
+  alias Ontic.Runtime.Asks
   alias Ontic.Runtime.Gate.{Call, Normalize, Rows}
 
   @sql_delete ~r/\b(delete|truncate|drop)\b/i
@@ -238,10 +239,8 @@ defmodule Ontic.Runtime.Gate do
   # (ontic.runtime.own_servers.asks). Only a local server runs without a question: in
   # Run free, or once the owner allowed it in this thread.
   defp own(call, context) do
-    reads = context |> Map.get(:own_reads, %{}) |> Map.get(call.server, [])
-
     cond do
-      call.mcp_tool in reads -> :allow
+      own_read?(call, context) -> :allow
       not local?(call, context) -> {:hold, nil}
       run_free?(context) -> :allow
       call.server in Map.get(context, :own_allowed, []) -> :allow
@@ -262,6 +261,19 @@ defmodule Ontic.Runtime.Gate do
   end
 
   def local?(_call, _context), do: false
+
+  defp own_read?(call, context),
+    do: call.mcp_tool in (context |> Map.get(:own_reads, %{}) |> Map.get(call.server, []))
+
+  @doc """
+  Whether `classify/2` would now let a write to the own server `server` run, for a hold
+  that kept its name. The hold kept it only since the call named a local source.
+  """
+  @spec allows_server?(String.t(), map()) :: boolean()
+  def allows_server?(server, context) do
+    source = context |> Map.get(:own_sources, %{}) |> Map.get(server)
+    classify(%Call{own?: true, server: server, source: source}, context) == :allow
+  end
 
   # Run free keeps the mount boundary, the outbox and the domain wall, and
   # lets every other mounted tool run.
@@ -1174,6 +1186,7 @@ defmodule Ontic.Runtime.Gate do
       case classify(call, row) do
         :allow ->
           if autonomous_mcp_write?(call, row), do: log_autonomous_mcp(row, call)
+          if call.own? and not own_read?(call, row), do: spend(row, call)
           {:allow, schedule_hint(tool) || typing_note(call.command)}
 
         {:deny, reason} ->
@@ -1186,6 +1199,19 @@ defmodule Ontic.Runtime.Gate do
 
     Rows.checked!(row.session_id, call.tool_use_id, elem(answer, 0))
     answer
+  end
+
+  # Allow once was for one call. When that call runs without a question instead, it is
+  # used up all the same, or the next one like it would run on it unasked. Claude asks
+  # about a call twice, under one id.
+  defp spend(row, %Call{tool_use_id: id} = call) do
+    digest = Call.digest(call)
+    key = id && {id, "spent:" <> digest}
+
+    if is_nil(key) or Rows.verdict(row.session_id, key) == nil do
+      Holds.use_allowance(row, digest)
+      Rows.checked!(row.session_id, key, :allow)
+    end
   end
 
   defp own_allowed(row, %Call{server: server}),
@@ -1349,15 +1375,23 @@ defmodule Ontic.Runtime.Gate do
 
   defp hold(row, call, class) do
     digest = Call.digest(call)
+    local? = local?(call, row)
 
     case Holds.use_allowance(row, digest) do
       {:ok, _hold} ->
         {:allow, nil}
 
       :none ->
-        case Holds.open_tool(row, call, class, digest, local?(call, row)) do
-          {:ok, hold} -> {:hold, Holds.held_text(hold)}
-          {:error, reason} -> {:deny, unheld(reason)}
+        case Holds.open_tool(row, call, class, digest, local?) do
+          {:ok, hold} ->
+            # Run free may have come while it opened, and settled the holds before it.
+            if local? and run_free?(Rows.get(row.session_id) || %{}),
+              do: Asks.run_free(row.session_id)
+
+            {:hold, Holds.held_text(hold)}
+
+          {:error, reason} ->
+            {:deny, unheld(reason)}
         end
     end
   end

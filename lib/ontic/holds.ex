@@ -48,7 +48,7 @@ defmodule Ontic.Holds do
   decided, and then write nothing.
   """
   import Ecto.Query, only: [from: 2, dynamic: 2]
-  import Ontic.Repo.Dialect, only: [clock_now: 0]
+  import Ontic.Repo.Dialect, only: [clock_now: 0, json_text: 2]
   require Logger
 
   alias Ontic.{
@@ -84,6 +84,9 @@ defmodule Ontic.Holds do
 
   @turn_receipt "The turn ended before you answered; nothing ran."
   @in_thread "Allowed in this thread."
+  @ended "Approved, but it did not run. It asks again now."
+  # The receipt of a hold that Run free let run (`Ontic.Runtime.Asks.run_free/1`).
+  @let_run "Run free let it run."
 
   @doc "The deny text the gate answers a held call with."
   @spec held_text(Hold.t()) :: String.t()
@@ -732,6 +735,36 @@ defmodule Ontic.Holds do
         where: ^spender(allowance_scope(row))
 
     spend_one(unspent, row.session_id)
+  end
+
+  @doc """
+  Ends the one-time allowances of session `session_id` for the local own server `server`,
+  or for all of them, that no call used yet. Those of any other tool stay.
+  """
+  @spec end_allowances(String.t(), String.t() | :all) :: :ok
+  def end_allowances(session_id, server \\ :all) do
+    whose =
+      if server == :all,
+        do: dynamic([h], not is_nil(json_text(h.payload, "own_server"))),
+        else: dynamic([h], json_text(h.payload, "own_server") == ^server)
+
+    unused =
+      from h in Hold,
+        where:
+          h.session_id == ^session_id and h.kind == :tool and h.status == :approved and
+            is_nil(h.used_at),
+        where: ^whose
+
+    if Repo.exists?(unused) do
+      now = DateTime.utc_now()
+
+      {:ok, _} =
+        Ledger.transact({:system, :gate}, "Ended one-time allowances nobody used", fn _change ->
+          {:ok, Repo.update_all(unused, set: [used_at: now, result: @ended, updated_at: now])}
+        end)
+    end
+
+    :ok
   end
 
   defp spend_one(unspent, session_id) do
@@ -1911,6 +1944,16 @@ defmodule Ontic.Holds do
     ```
 
     Calls to #{thread_server(hold)} run without asking until this session ends or the owner takes that back.\
+    """
+  end
+
+  def message(%Hold{result: @let_run} = hold, :approved, _note) do
+    """
+    Hold #{hold.ref} no longer waits, since this session runs free now. Run it now.
+
+    ```
+    #{hold.payload["command"]}
+    ```\
     """
   end
 

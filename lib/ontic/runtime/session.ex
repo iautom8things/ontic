@@ -1619,9 +1619,14 @@ defmodule Ontic.Runtime.Session do
 
   # The gate reads the mode from the row, so a live pick or a drop changes
   # its answers from the next call (ontic.runtime.floor.run_free_no_floor).
+  # On Ask me no Allow once from before counts for a local own server, and on Run free no
+  # hold of one is left to wait (ontic.runtime.own_servers.run_free).
   defp effect({:record, {:mode, mode}} = record, s) do
+    free? = Gate.run_free?(%{mode: mode})
+    if not free?, do: Ontic.Holds.end_allowances(s.session.id)
     Rows.update(s.session.id, &Map.put(&1, :mode, mode))
     Records.apply!(s.session, elem(record, 1))
+    if free?, do: Asks.run_free(s.session.id)
     s
   end
 

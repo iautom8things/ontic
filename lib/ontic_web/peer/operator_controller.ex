@@ -149,7 +149,7 @@ defmodule OnticWeb.Peer.OperatorController do
       nil ->
         {status, body} =
           ScribeNote.refusal(id, conn.assigns[:peer_domains] || []) ||
-            decide(peer, kind, id, params)
+            decide(peer, kind, id, params, opened?(conn))
 
         if params["idempotency_key"] && status == 200, do: Store.idem_put(idem, {status, body})
         reply(conn, status, body)
@@ -1437,7 +1437,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # The build in the id is the one they read, and the updater compares its files
   # with those of the build that waits now. So no digest can be out of date.
-  defp decide(_peer, "update_approval", "update-" <> commit, %{"decision" => "approve"}) do
+  defp decide(_peer, "update_approval", "update-" <> commit, %{"decision" => "approve"}, _) do
     with {:approve, _commit} = action <- Updater.action(%{"ask" => "approve", "commit" => commit}),
          {:ok, _status} <- Machine.run(action) do
       {200, %{outcome: "decided"}}
@@ -1447,7 +1447,7 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  defp decide(peer, kind, id, %{"decision" => decision} = params)
+  defp decide(peer, kind, id, %{"decision" => decision} = params, _opened?)
        when decision in ~w(snooze unsnooze) do
     actor = {:owner, "peer:" <> peer}
 
@@ -1465,7 +1465,7 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   # The owner takes back an answer that this machine still holds.
-  defp decide(peer, "decision_ask", "decision-" <> ref = id, %{"decision" => "undo"}) do
+  defp decide(peer, "decision_ask", "decision-" <> ref = id, %{"decision" => "undo"}, _) do
     answered = Attention.state(fleet: false).answered
 
     if Enum.any?(answered, &(&1.id == id)),
@@ -1473,7 +1473,7 @@ defmodule OnticWeb.Peer.OperatorController do
       else: outcome({:error, :decided})
   end
 
-  defp decide(peer, kind, id, params) do
+  defp decide(peer, kind, id, params, opened?) do
     actor = {:owner, "peer:" <> peer}
     decision = params["decision"]
 
@@ -1481,7 +1481,7 @@ defmodule OnticWeb.Peer.OperatorController do
          true <- to_string(row.kind) == kind || {:error, :wrong_kind},
          true <- decision in Remote.decisions(row.kind) || {:error, :wrong_decision},
          :ok <- named(row, decision, params),
-         :ok <- seen(row, decision, params),
+         :ok <- seen(row, decision, params, opened?),
          :ok <- mcpd_ready(row, decision) do
       row
       |> run(decision, actor, peer, params)
@@ -1574,10 +1574,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # Deny is safe on any rendering; every other decision needs the digest of
   # the detail they saw to match this row's now.
-  defp seen(_row, decision, _params) when decision in ["deny", "dismiss"], do: :ok
+  defp seen(_row, decision, _params, _) when decision in ["deny", "dismiss"], do: :ok
 
-  defp seen(row, _decision, params) do
-    if params["digest"] == Remote.digest(detail(row)), do: :ok, else: {:error, :changed}
+  defp seen(row, _decision, params, opened?) do
+    seen = if opened?, do: opened_detail(row), else: detail(row)
+    if params["digest"] == Remote.digest(seen), do: :ok, else: {:error, :changed}
   end
 
   @doc """
@@ -1691,6 +1692,22 @@ defmodule OnticWeb.Peer.OperatorController do
   def detail(%Row{data: %{hold: %Hold{} = hold}}), do: %{"hold" => hold_json(hold)}
 
   def detail(_row), do: nil
+
+  @doc """
+  `detail/1` for a row of a project the owner opened to a link with one domain. A tool hold
+  names no server there, so its card offers no Allow in this thread
+  (ontic.runtime.own_servers.linked).
+  """
+  @spec opened_detail(Row.t()) :: map() | nil
+  def opened_detail(row) do
+    case detail(row) do
+      %{"hold" => %{"payload" => %{"own_server" => _}}} = detail ->
+        update_in(detail, ["hold", "payload"], &Map.delete(&1, "own_server"))
+
+      detail ->
+        detail
+    end
+  end
 
   defp sources_json(%{kind: :handover_step, id: id, refs: %{"step" => "sources"}}) do
     with %{^id => list} <- Sources.lists_for_items([id]),

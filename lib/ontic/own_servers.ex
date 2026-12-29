@@ -21,7 +21,7 @@ defmodule Ontic.OwnServers do
   """
   import Ecto.Query
 
-  alias Ontic.{Ledger, Repo, Runtime, Workers}
+  alias Ontic.{Holds, Ledger, Repo, Runtime, Workers}
   alias Ontic.OwnServers.{Claude, Codex, Pick}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Launch
@@ -56,8 +56,8 @@ defmodule Ontic.OwnServers do
       "what you can, Allow and Approve too."
   end
 
-  # Claude's names for the owner's own config: ~/.claude.json for all folders, the same
-  # file for one folder, and a project's .mcp.json, which loads only once the owner
+  # Claude's names for the owner's own config: their own config file for all folders, the
+  # same file for one folder, and a project's .mcp.json, which loads only once the owner
   # approved it. Codex servers from the owner's config.toml count as "user".
   @local ~w(user local project)
 
@@ -165,11 +165,15 @@ defmodule Ontic.OwnServers do
     with :ok <- Rows.allow_server(session_id, server), do: tell(session_id)
   end
 
-  @doc "The owner takes back Allow in this thread for `server`. Its next call asks again."
+  @doc """
+  The owner takes back Allow in this thread for `server`. Its next call asks again, also
+  one they allowed once that did not run yet.
+  """
   @spec ask_again(Ledger.actor(), String.t(), String.t()) :: :ok | {:error, term()}
   def ask_again(actor, session_id, server) do
     if owner?(actor) do
       :ok = Rows.ask_again!(session_id, server)
+      :ok = Holds.end_allowances(session_id, server)
       :ok = tell(session_id)
 
       with {:ok, _} <-
