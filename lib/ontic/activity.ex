@@ -61,6 +61,41 @@ defmodule Ontic.Activity do
     "wait" => {"waited", "waiting"}
   }
 
+  # The past forms the lines below start with, back to their base form.
+  @bases Map.new(@verbs, fn {base, {past, _ing}} -> {past, base} end)
+         |> Map.merge(%{
+           "asked" => "ask",
+           "cancelled" => "cancel",
+           "changed" => "change",
+           "closed" => "close",
+           "commented" => "comment",
+           "delegated" => "delegate",
+           "drafted" => "draft",
+           "edited" => "edit",
+           "filed" => "file",
+           "labeled" => "label",
+           "linked" => "link",
+           "marked" => "mark",
+           "messaged" => "message",
+           "paused" => "pause",
+           "proposed" => "propose",
+           "recorded" => "record",
+           "refreshed" => "refresh",
+           "reopened" => "reopen",
+           "replaced" => "replace",
+           "reported" => "report",
+           "restored" => "restore",
+           "resumed" => "resume",
+           "sent" => "send",
+           "set" => "set",
+           "traced" => "trace",
+           "tracked" => "track",
+           "used" => "use",
+           "watched" => "watch",
+           "withdrew" => "withdraw",
+           "wrote" => "write"
+         })
+
   # Foreign MCP verbs: the past form a line reads, and whether it only reads.
   @service_verbs %{
     "get" => {"Read", "Reading", :read},
@@ -2340,14 +2375,33 @@ defmodule Ontic.Activity do
   A done run's line from its folded calls: two clauses, then "and N more
   steps" for the calls left out, joined with ", " and capitalized. A
   failed call counts on the line's meta, not in its clauses, unless only
-  failed calls ran. A Code Mode script that ran calls leaves the line to
+  failed calls ran. A call that waits, is held or was denied did not run, so
+  it is no clause either. A Code Mode script that ran calls leaves the line to
   them, whether they failed or not (`named/1`).
   """
   @spec run_text([map()]) :: String.t()
   def run_text(calls) do
     calls = named(calls)
-    ok = Enum.reject(calls, &(&1[:status] == :failed))
-    calls = if ok == [], do: calls, else: ok
+    {ran, not_run} = Enum.split_with(calls, &ran?/1)
+    ok = Enum.reject(ran, &(&1[:status] == :failed))
+
+    cond do
+      ok != [] -> clauses_text(ok)
+      ran != [] -> clauses_text(ran)
+      true -> not_run_text(not_run)
+    end
+  end
+
+  defp not_run_text([]), do: ""
+  defp not_run_text([call]), do: words(call)
+
+  defp not_run_text(calls) do
+    if Enum.all?(calls, &(&1[:status] in [:waiting, :held])),
+      do: "#{length(calls)} steps wait on you",
+      else: "#{length(calls)} steps did not run"
+  end
+
+  defp clauses_text(calls) do
     clauses = clauses(calls)
     {shown, rest} = Enum.split(clauses, 2)
     more = rest |> Enum.map(&elem(&1, 1)) |> Enum.sum()
@@ -2382,14 +2436,50 @@ defmodule Ontic.Activity do
     end
   end
 
+  @doc """
+  Whether a call has run. One that waits on the owner, is held, was denied or
+  was called off before they answered has not, unless the call itself made what they decide on (`made?`), as a
+  draft or a proposal does.
+  """
+  @spec ran?(map()) :: boolean()
+  def ran?(%{made?: true}), do: true
+  def ran?(%{called_off?: true}), do: false
+  def ran?(call), do: call[:status] not in [:waiting, :held, :denied]
+
+  @doc """
+  A call's verb as its state has it: "Sent", "Sending" while it runs, "Wants to
+  send" while it waits on the owner, and "Did not send" once they denied it.
+  """
+  @spec verb(map()) :: String.t()
+  def verb(%{status: :running} = call), do: call.running
+
+  def verb(call) do
+    waits? = call[:status] in [:waiting, :held]
+
+    cond do
+      ran?(call) -> call.verb
+      waits? -> "Wants to " <> lower_first(call[:said] || to_come(call.verb))
+      call[:said] -> "Did not run: " <> call.said
+      true -> "Did not " <> to_come(call.verb)
+    end
+  end
+
+  # "Sent" to "send", "Searched the web" to "search the web".
+  defp to_come(verb) do
+    Regex.replace(~r/^\w+/u, verb, fn first ->
+      base = String.downcase(first)
+      Map.get(@bases, base, base)
+    end)
+  end
+
   @doc "A call's words with its target: \"Searched Datadog logs for service:...\"."
   @spec words(map(), :done | :running | :said) :: String.t()
   def words(call, form \\ :done) do
     lead =
       case form do
         :running -> call.running
-        :said -> call[:said] || call.verb
-        :done -> call.verb
+        :said -> call[:said] || verb(call)
+        :done -> verb(call)
       end
 
     target = if form == :said and call[:said], do: nil, else: call[:target]

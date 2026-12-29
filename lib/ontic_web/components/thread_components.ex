@@ -4694,7 +4694,7 @@ defmodule OnticWeb.ThreadComponents do
           </ShellComponents.lamp>
         <% else %>
           <%= if @last do %>
-            Last · {Activity.words(@last)}<span :if={@last.status != :completed}> ({@last.status})</span>
+            Last · {Activity.words(@last)}<span :if={@last.status not in [:completed, :denied]}> ({@last.status})</span>
           <% else %>
             {@live.text}<span
               :if={@live.call && @live.call[:target]}
@@ -6376,16 +6376,22 @@ defmodule OnticWeb.ThreadComponents do
     assigns =
       assign(assigns,
         failed: Enum.count(named, &(&1.status == :failed)),
-        stopped: Enum.count(named, &(&1.status == :stopped)),
-        took: run_duration(calls)
+        rest:
+          [{count_status(named, :denied), "denied"}, {count_status(named, :stopped), "stopped"}]
+          |> Enum.filter(fn {n, _word} -> n > 0 end)
+          |> Enum.map(fn {n, word} -> "#{n} #{word}" end)
+          |> Enum.concat(List.wrap(run_duration(calls)))
+          |> Enum.join(" · ")
       )
 
     ~H"""
     <b :if={@failed > 0} class="font-semibold text-stuck-ink">{@failed} failed</b><span :if={
-      @failed > 0 and (@stopped > 0 or @took)
-    }> · </span><span :if={@stopped > 0}>{@stopped} stopped</span><span :if={@stopped > 0 and @took}> · </span>{@took}
+      @failed > 0 and @rest != ""
+    }> · </span>{@rest}
     """
   end
+
+  defp count_status(calls, status), do: Enum.count(calls, &(&1.status == status))
 
   @doc ~s(A run's time: from its first call's start to its last call's end, or nil when an end is unknown.)
   @spec run_duration([map()]) :: String.t() | nil
@@ -6533,9 +6539,8 @@ defmodule OnticWeb.ThreadComponents do
         id: (assigns.pinned && "pinned-" <> call.call_id) || "call-" <> call.call_id,
         verb:
           cond do
-            said? -> call.said
-            call.status == :running -> call.running
-            true -> call.verb
+            said? and Activity.ran?(call) -> call.said
+            true -> Activity.verb(call)
           end,
         target: if(said? or head != nil, do: nil, else: call[:target]),
         head: head,
@@ -6664,7 +6669,7 @@ defmodule OnticWeb.ThreadComponents do
 
   defp call_meta(%{call: %{status: :held}} = assigns) do
     ~H"""
-    <b class="font-semibold text-ink-2">{@call[:hint] || "Held"}</b>
+    <b class="font-semibold text-ink-2">{(Activity.ran?(@call) && @call[:hint]) || "Held"}</b>
     """
   end
 
@@ -7320,7 +7325,7 @@ defmodule OnticWeb.ThreadComponents do
               {@pane.earlier} earlier {if @pane.earlier == 1, do: "step", else: "steps"}
             </p>
             <p :for={call <- @pane.calls} class="text-meta text-graphite">
-              {Activity.words(call, if(call.status == :running, do: :running, else: :done))}
+              {Activity.words(call)}
             </p>
             <p :if={@pane.draft} class="mt-2 whitespace-pre-wrap text-body text-ink">
               {@pane.draft.text}
@@ -7769,10 +7774,10 @@ defmodule OnticWeb.ThreadComponents do
   defp detail_title(words, :loading), do: Activity.words(words)
 
   defp detail_title(words, _state) do
-    case words[:hint] do
-      nil -> Activity.words(words)
-      hint -> "#{Activity.words(words)}: #{hint}"
-    end
+    # A call that did not run has only its refusal to count.
+    if words[:hint] && Activity.ran?(words),
+      do: "#{Activity.words(words)}: #{words.hint}",
+      else: Activity.words(words)
   end
 
   defp detail_caption(raw, words, state) do
