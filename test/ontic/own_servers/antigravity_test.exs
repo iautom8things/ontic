@@ -353,6 +353,76 @@ defmodule Ontic.OwnServers.AntigravityTest do
     end
   end
 
+  # Other spellings of "mcpServers". The last two have U+017F for an s.
+  @spellings ["MCPservers", "mcpservers", "MCPSERVERS", "mcp\u017fervers", "mcpServer\u017f"]
+
+  # A file with one server under each key of `pairs`, in their order.
+  defp spelled(pairs) do
+    Jason.encode!(
+      Jason.OrderedObject.new(
+        for {key, name} <- pairs, do: {key, %{name => %{"command" => "true"}}}
+      )
+    )
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_names"
+  test "a taken name is found under each spelling of mcpServers", ctx do
+    files = [
+      {ctx.home, "config/mcp_config.json", "a_b"},
+      {ctx.home, "config/plugins/a/mcp_config.json", "b"},
+      {ctx.repo, ".agents/mcp_config.json", "a_b"},
+      {ctx.cwd, "_agent/plugins/a/mcp.json", "b"}
+    ]
+
+    launch = launch(ctx, mcpd_mounts: ["a_b", "jira"])
+
+    for {folder, file, name} <- files, key <- ["mcpServers" | @spellings] do
+      # Alone, and before or after another "mcpServers" in the same file.
+      for pairs <- [
+            [{key, name}],
+            [{key, name}, {"mcpServers", "other"}],
+            [{"mcpServers", "other"}, {key, name}]
+          ] do
+        path = put!(folder, file, spelled(pairs))
+        assert {pairs, Antigravity.taken(launch)} == {pairs, [%{name: "a_b", path: path}]}
+        File.rm!(path)
+      end
+    end
+
+    put!(ctx.repo, ".agents/mcp_config.json", spelled([{"mcp_servers", "a_b"}]))
+    assert Antigravity.taken(launch) == []
+
+    put!(ctx.repo, ".agents/mcp_config.json", spelled([{"MCPservers", "ontic"}]))
+    assert {:error, {:refused, _why}} = Antigravity.prepare(launch)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "a server of the project stays out under each spelling of mcpServers", ctx do
+    put!(ctx.home, "config/mcp_config.json", servers(["screen"]))
+    keys = ["mcpServers" | @spellings]
+    pairs = Enum.with_index(keys, &{&1, "s#{&2}"})
+    put!(ctx.repo, ".agents/mcp_config.json", spelled(pairs))
+    put!(ctx.cwd, "_agent/plugins/kit/mcp.json", spelled(pairs))
+
+    plan = Antigravity.plan(ctx.home, ctx.cwd)
+    assert source(plan) == %{"screen" => "user"}
+    names = Enum.map(pairs, &elem(&1, 1))
+    assert Enum.sort(plan.project) == Enum.sort(names ++ Enum.map(names, &"kit_#{&1}"))
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "the owner's servers stay off while their file spells mcpServers another way", ctx do
+    for file <- ["config/mcp_config.json", "config/plugins/kit/mcp_config.json"],
+        key <- @spellings,
+        pairs <- [[{key, "screen"}], [{"mcpServers", "screen"}, {key, "other"}]] do
+      path = put!(ctx.home, file, spelled(pairs))
+      assert %{on?: false, servers: [], note: note} = Antigravity.plan(ctx.home, ctx.cwd)
+      assert note =~ "Ontic could not read #{path}"
+      assert Antigravity.digests(launch(ctx, [])) == %{}
+      File.rm!(path)
+    end
+  end
+
   @tag spec: "ontic.runtime.own_servers.antigravity_start"
   test "settings nobody can read keep them off, and an empty file has none", ctx do
     put!(ctx.home, "config/mcp_config.json", "")
