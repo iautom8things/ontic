@@ -195,7 +195,7 @@ defmodule OnticWeb.SwarmComponents do
         members={@swarm.members}
         say={@board.say}
       />
-      <.delete :if={@over? and !@swarm.home} swarm={@swarm} board={@board} />
+      <.foot :if={!@swarm.home} swarm={@swarm} board={@board} />
     </.sheet>
     """
   end
@@ -203,23 +203,37 @@ defmodule OnticWeb.SwarmComponents do
   attr :swarm, :map, required: true
   attr :board, :map, required: true
 
-  # It asks once and says what goes. Nothing brings a board back.
-  defp delete(assigns) do
+  # A swarm that runs can be stopped here, and one that is over can lose its board. Each asks
+  # once and says what happens. A question about the other one is gone when the swarm ends.
+  defp foot(assigns) do
+    does = if assigns.swarm.status == :running, do: :stop, else: :delete
+
+    assigns =
+      assign(assigns,
+        does: does,
+        asks?: assigns.board.asks == does,
+        label: if(does == :stop, do: "Stop swarm", else: "Delete board")
+      )
+
     ~H"""
     <footer id="swarm-foot" class="shrink-0 border-t border-line px-4 py-3 pb-safe-sheet">
-      <.refusal :if={@board.say} id="swarm-say" class="mb-2">{@board.say}</.refusal>
+      <.refusal :if={@board.refused} id="swarm-refused" class="mb-2">{@board.refused}</.refusal>
       <.button
-        :if={!@board.deleting?}
-        id="swarm-delete"
+        :if={!@asks?}
+        id={"swarm-#{@does}"}
         type="button"
         intent={:tertiary}
         class="-ml-2.5"
-        phx-click="swarm_delete"
+        phx-click="swarm_ask"
+        phx-value-to={@does}
       >
-        Delete board
+        {@label}
       </.button>
-      <div :if={@board.deleting?} id="swarm-deletes" class="grid gap-3">
-        <p class="text-pretty text-body-sm text-ink">
+      <div :if={@asks?} id="swarm-asks" class="grid gap-3">
+        <p :if={@does == :stop} class="text-pretty text-body-sm text-ink">
+          Stop this swarm? {stops(@swarm.members)} Their threads, branches and worktrees stay, and so does the board.
+        </p>
+        <p :if={@does == :delete} class="text-pretty text-body-sm text-ink">
           Delete this board for good? {goes(@swarm.newest)} The members' threads, branches and worktrees stay.
         </p>
         <div class="flex flex-wrap justify-end gap-2">
@@ -233,18 +247,36 @@ defmodule OnticWeb.SwarmComponents do
             Cancel
           </.button>
           <.button
-            id="swarm-delete-now"
+            id={"swarm-#{@does}-now"}
             type="button"
             intent={:irreversible}
-            phx-click="swarm_delete_now"
-            phx-disable-with="Deleting"
+            phx-click={"swarm_#{@does}_now"}
+            phx-disable-with={if @does == :stop, do: "Stopping", else: "Deleting"}
           >
-            Delete board
+            {@label}
           </.button>
         </div>
       </div>
     </footer>
     """
+  end
+
+  defp stops([]), do: "It has no members yet."
+
+  defp stops(members) do
+    now =
+      if match?([_], members),
+        do: "Its one member ends",
+        else: "Its #{length(members)} members end"
+
+    there = members |> Enum.map(& &1.machine) |> Enum.filter(& &1) |> Enum.uniq()
+
+    now <>
+      " work at once." <>
+      if(there == [],
+        do: "",
+        else: " On #{Enum.join(there, ", ")} that waits until the machine is awake."
+      )
   end
 
   defp goes(nil), do: "Its list of members goes."
@@ -261,7 +293,7 @@ defmodule OnticWeb.SwarmComponents do
       <div class="mx-auto grid w-full max-w-(--o-layout-column) min-w-0 grid-cols-1 content-start gap-5">
         <div id="swarm-home" class="flex flex-wrap items-center gap-x-3 gap-y-2 text-body-sm">
           <p class="min-w-0 grow basis-56 text-pretty wrap-anywhere">
-            The board is on {@home.machine}. Read it, write on it and end the swarm there.
+            The board is on {@home.machine}. Read it, write on it and stop the swarm there.
           </p>
           <.button :if={@home.path} id="swarm-home-open" size="sm" navigate={@home.path}>
             Open thread on {@home.machine}
