@@ -1364,17 +1364,18 @@ defmodule OnticWeb.ProjectLiveTest do
 
     @tag spec: "ontic.ontology.req.projects_have_nodes"
     test "creating Cedar from its Triage node shows the facts already filed there", ctx do
-      {:ok, cedar_node} = node(ctx.triage, :project, "Cedar")
+      slug = "cedar-#{System.unique_integer([:positive])}"
+      {:ok, cedar_node} = node(ctx.triage, :project, slug)
       fact = note!(ctx, cedar_node, "Cedar has a release checklist")
       {:ok, view, _} = live(ctx.conn, ~p"/projects/new")
 
       {:ok, cedar, _} =
         view
         |> form("#project-form",
-          project: %{name: "Cedar", slug: "cedar", kind: "unit", domain: "work"}
+          project: %{name: slug, slug: slug, kind: "unit", domain: "work"}
         )
         |> render_submit()
-        |> follow_redirect(ctx.conn, ~p"/projects/cedar")
+        |> follow_redirect(ctx.conn, ~p"/projects/#{slug}")
 
       render_async(cedar)
       assert has_element?(cedar, "#fact-row-#{fact.ref}", "Cedar has a release checklist")

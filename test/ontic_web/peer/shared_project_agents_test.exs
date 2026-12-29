@@ -174,8 +174,11 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
 
   @tag spec: "ontic.access.req.one_domain_link"
   test "status.threads names a group only when all in it is of the link's domain", c do
-    {:ok, work} = Projects.create(:owner, %{name: "Oakfield", slug: "oakfield", domain: :work})
-    pm = agent!("oakfield-pm", work)
+    # A name of its own. Other files make Oakfield before Quillfeather, this one after it, and
+    # two tests that take the same names in different orders deadlock in Postgres.
+    slug = "oakfield-#{System.unique_integer([:positive])}"
+    {:ok, work} = Projects.create(:owner, %{name: slug, slug: slug, domain: :work})
+    pm = agent!(slug <> "-pm", work)
 
     [plan, past] =
       for title <- ["A plan", "A past"] do
@@ -190,7 +193,7 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     both = [{:thread, past.id}, {:thread, hidden.id}]
     {:ok, _} = Ontic.ThreadGroups.create("Quillfeather move", both)
 
-    rows = Map.new(threads(%{"project" => "oakfield"}), &{&1["to"], &1["group"]})
+    rows = Map.new(threads(%{"project" => slug}), &{&1["to"], &1["group"]})
     assert {rows[plan.id], rows[past.id]} == {"Harvest", nil}
     assert is_map_key(rows, past.id)
   end

@@ -302,9 +302,9 @@ defmodule Ontic.Artifacts.LibraryTest do
     @tag spec: "ontic.artifacts.library"
     test "a domain never shows the other's rows, names or makers", %{seeded: s} do
       {:ok, home} = Projects.create(:owner, %{name: "Home reports", domain: :personal})
-      published!(session!(s.pm), 1, "Work report")
       private = session!(s.chief, %{project_id: home.id, domain: :personal})
       published!(private, 1, "Private report")
+      published!(session!(s.pm), 1, "Work report")
       node!("Loose work", %{})
       node!("Loose private", %{}, %{domain: :personal})
       # A work node that came to name a personal project belongs to neither.

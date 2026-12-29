@@ -439,6 +439,7 @@ defmodule OnticWeb.ArtifactsLiveTest do
     test "a tile counts its versions, and its preview opens each older one", ctx do
       session = session!(ctx.pm, ctx.thread)
       dir = Ontic.TestTmp.dir!("versions")
+      node!("dark.html", %{"path" => Path.join(dir, "dark.html"), "session_id" => session.id})
 
       [old, new] =
         for {title, hour} <- [{"The review", 1}, {"The review (corrected)", 2}] do
@@ -454,8 +455,6 @@ defmodule OnticWeb.ArtifactsLiveTest do
             "last_published_at" => "2026-12-02T1#{hour}:00:00.000000Z"
           })
         end
-
-      node!("dark.html", %{"path" => Path.join(dir, "dark.html"), "session_id" => session.id})
 
       view = open!(ctx.conn)
       assert has_element?(view, "#library-count", "1 artifact")

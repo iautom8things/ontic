@@ -61,8 +61,8 @@ defmodule OnticWeb.HomeFocusAgentsTest do
   @tag spec: ["ontic.attention.domain_focus", "ontic.attention.live_operations_strip"]
   test "a worker of a personal project counts as personal in every place, whatever login it runs on",
        %{conn: conn} do
-    {:ok, garden} = Projects.create(:owner, %{name: "Garden", domain: :personal})
     {:ok, harbor} = Projects.create(:owner, %{name: "Harbor", domain: :work})
+    {:ok, garden} = Projects.create(:owner, %{name: "Garden", domain: :personal})
 
     worker!("plant-beds", garden, %{domain: :work})
     worker!("water-timer", garden, %{domain: :personal})
