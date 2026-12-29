@@ -71,6 +71,18 @@ defmodule OnticWeb.MachineUpdatesTest do
     assert render(view) =~ "An update is already under way."
   end
 
+  test "GitHub's limit reads as what it is, also while the updater keeps the request", %{
+    conn: conn
+  } do
+    raw = "ontic-fetch: HTTPError: HTTP Error 403: rate limit exceeded"
+    {_dir, view} = machines(conn, %{work: "waiting", waiting: %{why: "other", text: raw}})
+    assert has_element?(view, "#machine-update-lamp", "Waiting for GitHub")
+    assert has_element?(view, "#machine-update-waiting", "It tries again within the hour.")
+    refute render(view) =~ "HTTP Error"
+    # Nothing waits for quiet, so there is nothing to restart into.
+    refute has_element?(view, "#machine-update-restart")
+  end
+
   test "a build that waits for quiet can go in at once", %{conn: conn} do
     waiting = %{why: "quiet", text: "0.2.51 waits until Ontic is quiet: 2 sessions still busy."}
     {dir, view} = machines(conn, %{})

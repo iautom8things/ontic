@@ -23,7 +23,10 @@ defmodule Ontic.Updates.WishTest do
     do: %Wish{version: "0.2.51", changes: [%{"commit" => @seen, "files" => ["bin/a", "bin/b"]}]}
 
   defp step(entry, status, seconds \\ 0),
-    do: Wish.step(entry, status, wish(), DateTime.add(@now, seconds))
+    do: Wish.step(entry, status, wish(), DateTime.add(@now, seconds), "Intel Macs")
+
+  defp says(why, text, more \\ %{}),
+    do: status(Map.put(more, "waiting", %{"why" => why, "text" => text}))
 
   test "a newer build with the same files needs no second approval" do
     # The approval names the build the owner saw, and the updater compares the contents.
@@ -79,11 +82,54 @@ defmodule Ontic.Updates.WishTest do
              step(entry, status(%{"work" => "installing"}), 3_000)
   end
 
-  test "a build that GitHub still makes for one machine is waited for" do
-    building = status(%{"waiting" => %{"why" => "building", "text" => "0.2.51 is built."}})
+  test "a build that is not out for one machine is named, asked for again and never a failure" do
+    building = says("building", "GitHub is still building aaaaaaa.")
     assert {entry, :now} = step(%{}, building)
-    assert {%{"why" => "Its build is not ready yet."} = entry, nil} = step(entry, building, 300)
-    assert {_entry, :now} = step(entry, building, 700)
+    assert {%{"stage" => "updating", "why" => why} = entry, nil} = step(entry, building, 200)
+
+    assert why ==
+             "0.2.51 is not out for Intel Macs yet. It takes the next build as soon as there is one."
+
+    # It says the same while it asks again, and once its own look found nothing newer.
+    assert {%{"why" => ^why} = entry, :now} = step(entry, building, 400)
+    assert {%{"why" => ^why} = entry, nil} = step(entry, status(%{}), 650)
+
+    assert {%{"why" => ^why} = entry, :now} =
+             step(entry, says("tests_failed", "No build."), 9_000)
+
+    # Then the next build comes, and the update has its whole time.
+    assert {%{"stage" => "updating", "why" => nil} = entry, nil} =
+             step(entry, status(%{"work" => "installing"}), 9_300)
+
+    assert {%{"why" => "It did not finish."}, nil} =
+             step(entry, status(%{"work" => "installing"}), 12_100)
+  end
+
+  test "GitHub's hourly limit is no failure, and nothing asks GitHub more often for it" do
+    text = "ontic-fetch: HTTPError: HTTP Error 403: rate limit exceeded"
+    {entry, :now} = step(%{}, status(%{}))
+
+    # One updater keeps the request and looks again by itself, the other one ends.
+    keeps = says("other", text, %{"work" => "waiting"})
+    assert {%{"stage" => "updating", "why" => why} = entry, nil} = step(entry, keeps, 70)
+    assert why =~ "GitHub's hourly limit for this network is used up."
+    assert {%{"why" => ^why} = entry, nil} = step(entry, keeps, 3_000)
+    assert {%{"why" => ^why}, :now} = step(entry, says("other", text), 3_000)
+  end
+
+  test "a wait for quiet is ended soon, and an updater that says nothing of one is asked rarely" do
+    {entry, :now} = step(%{}, status(%{}))
+    {entry, :restart} = step(entry, status(%{"work" => "waiting"}), 5)
+    assert {_entry, nil} = step(entry, says("other", "No answer.", %{"work" => "waiting"}), 200)
+    quiet = says("quiet", "0.2.51 waits until Ontic is quiet.", %{"work" => "waiting"})
+    assert {_entry, :restart} = step(entry, quiet, 70)
+  end
+
+  test "each system has a name a person knows" do
+    assert Updater.machines("x86_64-apple-darwin24.6.0") == "Intel Macs"
+    assert Updater.machines("aarch64-apple-darwin25.1.0") == "Apple silicon Macs"
+    assert Updater.machines("aarch64-unknown-linux-gnu") == "Linux on ARM"
+    assert Updater.machines("x86_64-pc-linux-gnu") == "Linux on Intel and AMD"
   end
 
   test "a request names a version and full commits with their files, and nothing else passes" do

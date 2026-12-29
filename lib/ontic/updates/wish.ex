@@ -28,8 +28,9 @@ defmodule Ontic.Updates.Wish do
   @typedoc """
   Where one machine stands, as it is kept in JSON: its `stage` and `why`, what it was asked last
   (`did`) and when (`at`), what it `said` when it refused, when it began (`since`), what its updater's last switch was before
-  (`last`), and the builds approved there. `first` is this machine, asked by another one that
-  waits for it. `theirs` is a machine that another one asked.
+  (`last`), and the builds approved there. `held` is what it waits for that nobody here can
+  hurry: a `build` for its system, or the end of GitHub's `limit`. `first` is this machine,
+  asked by another one that waits for it. `theirs` is a machine that another one asked.
   """
   @type entry :: %{optional(String.t()) => term()}
 
@@ -38,7 +39,9 @@ defmodule Ontic.Updates.Wish do
   @begins 180
   @taken 60
   @ends 45 * 60
-  @again 10 * 60
+  # GitHub answers 60 questions an hour to all machines behind one address, and each ask costs
+  # one or more.
+  @again %{"build" => 5 * 60, "limit" => 15 * 60}
 
   schema "update_wishes" do
     field :version, :string
@@ -123,11 +126,14 @@ defmodule Ontic.Updates.Wish do
 
   @doc """
   What comes next for one machine: its entry, and the action its updater is to take now. The
-  wait for quiet ends at once, since agents go on after the restart.
+  wait for quiet ends at once, since agents go on after the restart. `machines` are those that
+  take the same builds, as `Ontic.Updates.Updater.machines/1` calls them, or nil when unknown.
   """
-  @spec step(entry(), Updater.status(), t(), DateTime.t()) :: {entry(), Updater.action() | nil}
-  def step(entry, status, wish, now) do
-    entry = begun(entry, status, now)
+  @spec step(entry(), Updater.status(), t(), DateTime.t(), String.t() | nil) ::
+          {entry(), Updater.action() | nil}
+  def step(entry, status, wish, now, machines \\ nil) do
+    held = held(entry, status)
+    entry = entry |> begun(status, now) |> let_go(held, now)
     waiting = status.waiting
 
     cond do
@@ -137,11 +143,17 @@ defmodule Ontic.Updates.Wish do
       failed_since?(status, entry) ->
         {stage(entry, "failed", status.last.text || "The old build runs again."), nil}
 
+      held != nil ->
+        hold(entry, held, status, held_words(held, wish.version, machines), now)
+
       age(entry["since"], now) > @ends ->
         {stage(entry, "failed", "It did not finish."), nil}
 
       status.work == :waiting ->
-        if entry["did"] == "restart" and age(entry["at"], now) < @taken,
+        # Only a wait for quiet is worth asking again soon. Each other ask can cost a question to GitHub.
+        pace = if match?(%{why: :quiet}, waiting), do: @taken, else: @again["build"]
+
+        if entry["did"] == "restart" and age(entry["at"], now) < pace,
           do: {entry, nil},
           else: act(entry, :restart, now)
 
@@ -150,10 +162,6 @@ defmodule Ontic.Updates.Wish do
 
       match?(%{why: :approval}, waiting) ->
         approve(entry, waiting, wish, now)
-
-      match?(%{why: :building}, waiting) and entry["did"] != nil ->
-        entry = stage(entry, "updating", "Its build is not ready yet.")
-        if age(entry["at"], now) > @again, do: act(entry, :now, now), else: {entry, nil}
 
       entry["did"] == nil ->
         act(entry, :now, now)
@@ -167,6 +175,42 @@ defmodule Ontic.Updates.Wish do
       true ->
         {stage(entry, "failed", why(waiting)), nil}
     end
+  end
+
+  # Nothing of a machine that was not asked yet counts, since what it says can be old. An updater
+  # that looks by itself says only that nothing is newer, so what was held stays held.
+  defp held(%{"did" => _} = entry, %{work: work, waiting: waiting}) when work != :installing do
+    case waiting do
+      %{why: :limit} -> "limit"
+      %{why: why} when why in [:building, :tests_failed] and work == nil -> "build"
+      %{why: why} when why in [:building, :tests_failed] -> entry["held"]
+      nil -> if entry["held"], do: "build"
+      _other -> nil
+    end
+  end
+
+  defp held(_entry, _status), do: nil
+
+  # The time it was held is none of the update's own.
+  defp let_go(%{"held" => _} = entry, nil, now),
+    do: entry |> Map.drop(["held", "said"]) |> Map.put("since", stamp(now))
+
+  defp let_go(entry, _held, _now), do: entry
+
+  defp hold(entry, held, status, words, now) do
+    {entry, action} =
+      if status.work == nil and age(entry["at"], now) > @again[held],
+        do: act(entry, :now, now),
+        else: {entry, nil}
+
+    {entry |> stage("updating", words) |> Map.put("held", held), action}
+  end
+
+  defp held_words("limit", _version, _machines), do: Updater.limit()
+
+  defp held_words("build", version, machines) do
+    "#{version} is not out for #{machines || "this machine's system"} yet. " <>
+      "It takes the next build as soon as there is one."
   end
 
   # The words of a wait for quiet count the agents, which not every linked machine may read.
