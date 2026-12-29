@@ -92,6 +92,111 @@ defmodule OnticWeb.SettingsLiveTest do
     |> LazyHTML.attribute("id")
   end
 
+  @tag spec: "ontic.web.shell.req.settings_page"
+  test "narrow windows lead with every other settings page and Log out", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/settings")
+
+    assert ids(view, "#settings-list a") ==
+             for(
+               page <- Nav.settings(),
+               page.key != :preferences,
+               do: "settings-list-#{page.key}"
+             )
+
+    assert ids(view, "#settings-list, #settings-list-logout, #settings-page h2") ==
+             ~w(settings-list settings-list-logout preferences-h limits-h servers-h)
+
+    assert has_element?(view, ~s(#settings-list[class~="panel:hidden"]))
+    assert has_element?(view, ~s(#settings-nav.hidden[class~="panel:grid"]))
+    assert has_element?(view, "#settings-list-logout[href='/logout']", "Log out")
+    assert has_element?(view, ~s(#limits[class~="@container"] [class~="@sm:grid-cols-2"]))
+    assert has_element?(view, "#limits-concurrency", "Council members count as helpers")
+    assert has_element?(view, "#limits-automation", "Ontic logs extra watches")
+    assert has_element?(view, "#limits-automation", "They check again within five minutes")
+  end
+
+  @tag spec: "ontic.web.shell.req.preferences"
+  test "only the gear shortens help and it still explains a disabled switch", %{conn: conn} do
+    Ontic.TestEnv.put(Ontic.Host.Editors, available: [])
+    {:ok, view, _} = live(conn, ~p"/settings")
+    view |> element("#rail-settings") |> render_click()
+    view |> element("#tab-more") |> render_click()
+
+    for group <- ~w(rail more settings) do
+      for label <- ["Theme", "Activity", "12-hour clock", "Keep threads in place", "Alert me"] do
+        assert has_element?(view, "##{group}-preferences p.font-semibold.text-ink", label)
+      end
+
+      refute has_element?(view, "##{group}-preferences [id$=editor-menu]")
+    end
+
+    for help <- [
+          "Quiet folds",
+          "Rows hold their place while agents work. Off brings what needs you to the top.",
+          "Your browser asks once"
+        ] do
+      assert has_element?(view, "#settings-preferences .text-graphite", help)
+      assert has_element?(view, "#more-preferences .text-graphite", help)
+      refute has_element?(view, "#rail-preferences", help)
+    end
+
+    view |> element("#alerts") |> render_hook("alerts_permission", %{"permission" => "denied"})
+    assert has_element?(view, "#rail-preferences #alerts-switch[disabled]")
+    assert has_element?(view, "#rail-preferences", "Notifications are blocked")
+  end
+
+  @tag spec: "ontic.web.shell.req.preferences"
+  test "the editor menu keeps the selected name between the icon and chevron", %{conn: conn} do
+    Ontic.TestEnv.put(Ontic.Host.Editors,
+      available: [%{id: "zed"}, %{id: "code"}],
+      preferred: "code",
+      on_set_preferred: fn _ -> :ok end
+    )
+
+    {:ok, view, _} = live(conn, ~p"/settings")
+    view |> element("#rail-settings") |> render_click()
+    view |> element("#tab-more") |> render_click()
+
+    for prefix <- ["", "more-", "settings-"] do
+      button = "##{prefix}editor-menu-button.border-edge"
+
+      assert has_element?(
+               view,
+               "#{button} .hero-code-bracket-micro + .min-w-0.truncate",
+               "VS Code"
+             )
+
+      assert has_element?(view, "#{button} .truncate + .hero-chevron-down-micro.shrink-0")
+      assert has_element?(view, "##{prefix}editor-code[aria-checked=true]")
+    end
+
+    help = "Opens folders and diffs on this machine."
+    assert has_element?(view, "#settings-preferences", help)
+    assert has_element?(view, "#more-preferences", help)
+    refute has_element?(view, "#rail-preferences", help)
+
+    view |> element("#editor-zed") |> render_click()
+    assert has_element?(view, "#settings-editor-zed[aria-checked=true]")
+    assert has_element?(view, "#more-editor-menu-button", "Zed")
+  end
+
+  @tag spec: "ontic.look.req.look_page"
+  test "Look replaces the loading message with theme choices and recovery", %{conn: conn} do
+    conn = get(conn, ~p"/look")
+    html = html_response(conn, 200) |> LazyHTML.from_document()
+    loading = LazyHTML.query(html, "#look-page [role=status]")
+    assert LazyHTML.text(loading) =~ "Loading themes"
+    assert Enum.any?(LazyHTML.query(loading, "[data-spinner]"))
+
+    {:ok, view, _} = live(conn)
+    refute has_element?(view, "#look-page [role=status]", "Loading themes")
+    assert has_element?(view, "#look-day-colors [role=radio][aria-checked=true]")
+    assert has_element?(view, "#look-night #night-cards [role=radio][aria-checked=true]")
+    assert has_element?(view, "#look-default-link[href='/look?look=default']")
+    assert has_element?(view, "#look-specimen")
+    assert has_element?(view, "#look-history #version-1")
+  end
+
   @tag spec: [
          "ontic.web.shell.req.settings_page",
          "ontic.web.shell.req.more_sheet",

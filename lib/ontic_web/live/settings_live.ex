@@ -1,11 +1,10 @@
 defmodule OnticWeb.SettingsLive do
   @moduledoc """
   /settings (ontic.web.shell.req.settings_page): the page every setting is
-  reached from. It opens on Preferences, the same group the rail's popover
-  and the phone's More sheet hold (`OnticWeb.Preferences`), beside the side
-  nav that gathers the other settings pages
-  (`OnticWeb.ShellComponents.settings_page/1`). Where the nav has no room,
-  the pages follow Preferences as a list.
+  reached from. The other settings pages sit beside Preferences in the
+  side nav (`OnticWeb.ShellComponents.settings_page/1`) or above it as a
+  list on narrow screens. The rail's popover and the phone's More sheet
+  share the same controls (`OnticWeb.Preferences`).
   """
   use OnticWeb, :live_view
 
@@ -18,10 +17,10 @@ defmodule OnticWeb.SettingsLive do
   @groups [
     {"concurrency", "Concurrency",
      [
-       {:helper_cap, "Helpers per session before a note in the log"},
-       {:helper_max, "Most helpers per session"},
-       {:council_max, "Most members in a council"},
-       {:thread_open_cap, "Threads opened per session"},
+       {:helper_cap, "Helpers per session before logging"},
+       {:helper_max, "Maximum helpers per session"},
+       {:council_max, "Maximum members per council"},
+       {:thread_open_cap, "Threads opened per session before logging"},
        {:worker_cap, "Workers running at once"}
      ]},
     {"automation", "Automation",
@@ -30,7 +29,7 @@ defmodule OnticWeb.SettingsLive do
        {:watch_daily_cap, "Watch wakes a day per chat, thread or worker"},
        {:house_daily_cap, "House model runs per day"}
      ]},
-    {"storage", "Sessions & Storage",
+    {"storage", "Sessions and storage",
      [
        {:session_idle_minutes, "End idle sessions after (minutes)"},
        {:session_hang_minutes, "Stop unresponsive turns after (minutes)"},
@@ -139,26 +138,22 @@ defmodule OnticWeb.SettingsLive do
       <.settings_page id="settings-page" active={@nav_active}>
         <.page_head title="Settings" />
         <div class="grid max-w-(--o-layout-object) gap-5">
-          <%!-- On the phone the groups sit on the canvas under their
-               headings, over a hairline, not in cards (docs/design/STYLE.md,
-               Phone rows). --%>
-          <section
-            aria-labelledby="preferences-h"
-            class="grid gap-5 rounded-xl border border-line bg-raised p-4 desk:p-5 max-desk:rounded-none max-desk:border-x-0 max-desk:border-t-0 max-desk:bg-transparent max-desk:px-0 max-desk:pt-0 max-desk:pb-6"
-          >
-            <div class="grid gap-0.5">
-              <h2 id="preferences-h" class="text-body font-semibold text-ink">Preferences</h2>
-              <p class="text-meta text-graphite">
-                The look shows on every device. The rest stay on this one.
-              </p>
-            </div>
+          <.settings_list />
+          <.settings_section id="preferences-h" title="Preferences">
+            <:help>The look shows on every device. The rest stay on this one.</:help>
             <.live_component
               module={OnticWeb.Preferences}
               id="settings-preferences"
               prefix="settings-"
               look_version={@look.version}
             />
-            <.form id="display-zone" for={@zone_form} phx-submit="set_zone" phx-hook=".DisplayZone">
+            <.form
+              id="display-zone"
+              for={@zone_form}
+              phx-submit="set_zone"
+              phx-hook=".DisplayZone"
+              class="[&_label>span]:text-ink"
+            >
               <.input
                 field={@zone_form[:zone]}
                 label="Display time zone"
@@ -192,22 +187,25 @@ defmodule OnticWeb.SettingsLive do
                 }
               }
             </script>
-          </section>
-          <section class="grid gap-2 rounded-xl border border-line bg-raised p-4 desk:p-5 max-desk:rounded-none max-desk:border-x-0 max-desk:border-t-0 max-desk:bg-transparent max-desk:px-0 max-desk:pt-0 max-desk:pb-6">
-            <h2 class="text-body font-semibold text-ink">Limits</h2>
-            <p class="text-meta text-graphite">
-              Past its opened threads or watches, a session goes on and Ontic notes it in the log.
-              An agent can't start more than the most helpers or council members, and
-              council members count as helpers. Extra workers wait in the queue.
-            </p>
-            <.form id="limits" for={@limit_form} phx-submit="set_limits" class="grid gap-4">
+          </.settings_section>
+          <.settings_section id="limits-h" title="Limits">
+            <.form id="limits" for={@limit_form} phx-submit="set_limits" class="@container grid gap-4">
               <fieldset
                 :for={{id, title, fields} <- @groups}
                 id={"limits-#{id}"}
                 class="min-w-0 border-t border-line"
               >
-                <legend class="py-3 pr-2 text-meta font-semibold text-ink">{title}</legend>
-                <div class="grid gap-3 sm:grid-cols-2">
+                <legend class="pr-2 text-meta font-semibold text-graphite">{title}</legend>
+                <p :if={id == "concurrency"} class="mt-1 text-meta text-graphite">
+                  Ontic logs extra helpers and threads without stopping the session.
+                  Agents can't exceed the helper or council maximum. Council members count as helpers.
+                  Extra workers wait in the queue.
+                </p>
+                <p :if={id == "automation"} class="mt-1 text-meta text-graphite">
+                  Ontic logs extra watches. Repeating watches pause at the daily wake limit.
+                  They check again within five minutes. The count resets at local midnight.
+                </p>
+                <div class="mt-3 grid items-end gap-3 @sm:grid-cols-2">
                   <%= for {key, label} <- fields do %>
                     <% range = Map.fetch!(Schema.limits(), Atom.to_string(key)) %>
                     <div class="min-w-0">
@@ -244,12 +242,11 @@ defmodule OnticWeb.SettingsLive do
                 Save limits
               </.button>
             </.form>
-          </section>
-          <section class="grid gap-2 rounded-xl border border-line bg-raised p-4 desk:p-5 max-desk:rounded-none max-desk:border-x-0 max-desk:border-t-0 max-desk:bg-transparent max-desk:px-0 max-desk:pt-0 max-desk:pb-6">
-            <h2 class="text-body font-semibold text-ink">Local MCP servers</h2>
-            <p class="text-meta text-graphite">
+          </.settings_section>
+          <.settings_section id="servers-h" title="Local MCP servers">
+            <:help>
               Check approved servers by domain, then choose which reads an agent can use.
-            </p>
+            </:help>
             <div class="flex flex-wrap gap-2">
               <.button id="settings-servers" navigate={~p"/domains"} intent={:secondary} size="sm">
                 View domains
@@ -258,8 +255,7 @@ defmodule OnticWeb.SettingsLive do
                 Edit agents
               </.button>
             </div>
-          </section>
-          <.settings_list />
+          </.settings_section>
           <.link
             navigate={~p"/updates"}
             id="settings-version"
@@ -271,6 +267,26 @@ defmodule OnticWeb.SettingsLive do
         </div>
       </.settings_page>
     </Layouts.app>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  slot :help
+  slot :inner_block, required: true
+
+  defp settings_section(assigns) do
+    ~H"""
+    <section
+      aria-labelledby={@id}
+      class="grid min-w-0 gap-4 border-line max-desk:border-b max-desk:pb-6 desk:rounded-xl desk:border desk:bg-raised desk:p-5"
+    >
+      <div class="grid gap-1">
+        <h2 id={@id} class="text-lead font-semibold text-ink">{@title}</h2>
+        <p :if={@help != []} class="text-meta text-graphite">{render_slot(@help)}</p>
+      </div>
+      {render_slot(@inner_block)}
+    </section>
     """
   end
 end

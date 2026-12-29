@@ -11,7 +11,8 @@ defmodule OnticWeb.Preferences do
   (assets/js/app.js and the .ActivitySegment hook), and the server hands
   each mount a new mode, night look or alerts state with `refresh/1`.
 
-  With `lazy` it renders an empty box until its `show` event, which More
+  The rail uses compact rows with less help text. With `lazy` the group
+  renders an empty box until its `show` event, which More
   sends as it opens, so a page carries none of its markup at rest.
 
   Keep threads in place writes the rail_mode cookie
@@ -123,6 +124,8 @@ defmodule OnticWeb.Preferences do
   def render(assigns) do
     assigns =
       assign(assigns,
+        compact: assigns.id == "rail-preferences",
+        editor: selected_editor(assigns.editors, assigns.preferred_editor),
         clock: Ontic.Stamp.preferences(),
         fixed?: assigns.mode == "fixed",
         blocked?: assigns.alerts.permission in ~w(denied unsupported),
@@ -134,14 +137,21 @@ defmodule OnticWeb.Preferences do
       )
 
     ~H"""
-    <div id={@id} phx-hook=".Preferences" class="grid gap-4">
+    <div
+      id={@id}
+      phx-hook=".Preferences"
+      class={[
+        "grid min-w-0 [&_[id$=night-look-label]]:text-ink",
+        if(@compact, do: "gap-2.5", else: "gap-4")
+      ]}
+    >
       <div class="grid gap-1.5">
-        <p class="text-meta font-semibold text-graphite">Theme</p>
+        <p class="text-meta font-semibold text-ink">Theme</p>
         <.theme_segment id={@prefix <> "theme-segment"} />
       </div>
       <LookComponents.night_swatches id={@prefix <> "night-look"} active={@preset} />
       <div class="grid gap-1.5">
-        <p class="text-meta font-semibold text-graphite">Activity</p>
+        <p class="text-meta font-semibold text-ink">Activity</p>
         <.segmented
           id={@prefix <> "activity-segment"}
           label="Activity"
@@ -150,7 +160,7 @@ defmodule OnticWeb.Preferences do
           size="sm"
           class={activity_lit()}
         />
-        <p class="text-caption text-graphite">
+        <p :if={!@compact} class="text-caption text-graphite">
           Quiet folds routine reads and searches. Zen hides each turn's work.
         </p>
       </div>
@@ -166,7 +176,9 @@ defmodule OnticWeb.Preferences do
         />
       </.preference>
       <.preference label="Keep threads in place">
-        <:help>Rows hold their place while agents work. Off brings what needs you to the top.</:help>
+        <:help :if={!@compact}>
+          Rows hold their place while agents work. Off brings what needs you to the top.
+        </:help>
         <.switch
           id={@prefix <> "rail-mode-toggle"}
           on={@fixed?}
@@ -182,7 +194,9 @@ defmodule OnticWeb.Preferences do
       </.preference>
       <div class="grid justify-items-start gap-1">
         <.preference label="Alert me on this device" class="w-full">
-          <:help>{OnticWeb.AlertsComponents.help(@alerts.permission)}</:help>
+          <:help :if={!@compact or @blocked?}>
+            {OnticWeb.AlertsComponents.help(@alerts.permission)}
+          </:help>
           <.switch
             id={@prefix <> "alerts-switch"}
             on={@alerts.on?}
@@ -210,21 +224,16 @@ defmodule OnticWeb.Preferences do
           Choose alerts and quiet hours
         </.button>
       </div>
-      <div :if={(@editors || []) != []} class="grid gap-1.5">
-        <p class="text-meta font-semibold text-graphite">Open in editor</p>
-        <.menu id={@prefix <> "editor-menu"} label="Preferred editor">
+      <div :if={@editor} class="grid min-w-0 gap-1.5">
+        <p class="text-meta font-semibold text-ink">Open in editor</p>
+        <.menu id={@prefix <> "editor-menu"} label="Preferred editor" class="min-w-0">
           <:trigger
-            label="Preferred editor"
+            label={"Preferred editor, " <> @editor.label}
             chevron="hero-chevron-down-micro"
-            class="flex min-h-(--o-control-sm) w-full items-center gap-2 rounded-md border border-edge bg-raised px-3 text-meta text-ink hover:bg-hover max-desk:min-h-(--o-hit)"
+            class="flex min-h-(--o-control-sm) w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-raised px-3 text-left text-meta text-ink hover:bg-hover max-desk:min-h-12 max-desk:text-body"
           >
-            <.icon
-              name={editor_icon(selected_editor(@editors, @preferred_editor))}
-              class="size-4 text-icon"
-            />
-            <span class="min-w-0 truncate">
-              {editor_label(selected_editor(@editors, @preferred_editor))}
-            </span>
+            <.icon name={editor_icon(@editor)} class="size-4 shrink-0 text-icon" />
+            <span class="min-w-0 flex-1 truncate">{@editor.label}</span>
           </:trigger>
           <:item
             :for={editor <- @editors}
@@ -236,8 +245,8 @@ defmodule OnticWeb.Preferences do
             {editor.label}
           </:item>
         </.menu>
-        <p class="text-caption text-graphite">
-          Used when opening folders and diff files on this machine.
+        <p :if={!@compact} class="text-caption text-graphite">
+          Opens folders and diffs on this machine.
         </p>
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Preferences">
@@ -296,7 +305,7 @@ defmodule OnticWeb.Preferences do
 
   attr :label, :string, required: true
   attr :class, :any, default: nil
-  slot :help, required: true
+  slot :help
   slot :inner_block, required: true
 
   # A switch with its name and one line on what it does.
@@ -304,8 +313,8 @@ defmodule OnticWeb.Preferences do
     ~H"""
     <div class={["flex items-center justify-between gap-3", @class]}>
       <div class="grid min-w-0 gap-0.5">
-        <p class="text-meta font-semibold text-graphite">{@label}</p>
-        <p class="text-caption text-graphite">{render_slot(@help)}</p>
+        <p class="text-meta font-semibold text-ink">{@label}</p>
+        <p :if={@help != []} class="text-caption text-graphite">{render_slot(@help)}</p>
       </div>
       {render_slot(@inner_block)}
     </div>
@@ -315,9 +324,6 @@ defmodule OnticWeb.Preferences do
   defp selected_editor(editors, id) do
     Enum.find(editors, &(&1.id == id)) || List.first(editors)
   end
-
-  defp editor_label(%{label: label}), do: label
-  defp editor_label(_), do: "Editor"
 
   defp editor_icon(%{kind: :terminal}), do: "hero-command-line-micro"
   defp editor_icon(%{kind: :finder}), do: "hero-folder-open-micro"
