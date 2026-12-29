@@ -115,6 +115,82 @@ defmodule Ontic.Runtime.Reaper do
     end
   end
 
+  @doc """
+  The names of the programs that session `session_id` started after `since` and that still
+  run: processes below its harness, whose pid is `os_pid`, or with its `ONTIC_SESSION`.
+  What the harness keeps for itself, an MCP server for one, started before. `:error` when
+  the processes cannot be read. It names programs and never their arguments.
+  """
+  @spec working(String.t(), pos_integer() | nil, DateTime.t(), atom()) ::
+          {:ok, [String.t()]} | :error
+  def working(session_id, os_pid, since, harness \\ nil) do
+    with {:ok, procs, envs} <- aged() do
+      young = DateTime.diff(DateTime.utc_now(), since, :millisecond) / 1_000
+      procs = Map.reject(procs, fn {pid, _} -> envs[pid] not in [nil, session_id] end)
+      own = for {pid, ^session_id} <- envs, into: MapSet.new([os_pid]), do: pid
+
+      names =
+        for pid <- descendants(own, procs),
+            pid != os_pid,
+            %{age: age, zombie?: false} = proc <- [procs[pid]],
+            age < young,
+            not code_mode_host?(proc, os_pid, harness),
+            not erlang_port?(proc, os_pid),
+            do: Path.basename(proc.command)
+
+      {:ok, names |> Enum.uniq() |> Enum.sort() |> Enum.take(5)}
+    end
+  end
+
+  # The processes, each with its age in seconds, and the sessions they name.
+  defp aged do
+    root = Ontic.Env.get(__MODULE__, [])[:proc_root]
+
+    if root || :os.type() == {:unix, :linux},
+      do: Proc.aged(root || "/proc"),
+      else: ps_aged()
+  end
+
+  defp ps_aged do
+    with {:ok, out} <- run_output(ps_bin(), ["-A", "-o", "pid=,ppid=,stat=,etime=,comm="]) do
+      procs =
+        for line <- String.split(out, "\n", trim: true),
+            [pid, ppid, stat, etime, command] <- [
+              String.split(String.trim(line), ~r/\s+/, parts: 5)
+            ],
+            into: %{} do
+          {String.to_integer(pid),
+           %{
+             ppid: String.to_integer(ppid),
+             zombie?: String.starts_with?(stat, "Z"),
+             # ps leaves out the part of a second.
+             age: elapsed(etime) + 1,
+             command: command
+           }}
+        end
+
+      # macOS hides many environments, and the walk below the harness needs none.
+      envs = with({:ok, envs} <- session_envs(), do: envs, else: (:error -> %{}))
+      {:ok, procs, envs}
+    end
+  end
+
+  @doc false
+  # ps prints how long a process runs as [[days-]hours:]minutes:seconds.
+  @spec elapsed(String.t()) :: non_neg_integer()
+  def elapsed(etime) do
+    {days, time} =
+      case String.split(etime, "-") do
+        [days, time] -> {String.to_integer(days), time}
+        [time] -> {0, time}
+      end
+
+    time
+    |> String.split(":")
+    |> Enum.reduce(0, &(&2 * 60 + String.to_integer(&1)))
+    |> Kernel.+(days * 86_400)
+  end
+
   defp snapshot(include_cwds?) do
     if :os.type() == {:unix, :linux},
       do: Proc.snapshot("/proc", include_cwds?),

@@ -82,6 +82,7 @@ defmodule Ontic.Runtime.Session do
   @close_timeout to_timeout(second: 2)
   @mcp_refresh_every to_timeout(second: 10)
   @mcp_refresh_wait to_timeout(second: 2)
+  @hang_look_ms to_timeout(second: 3)
   @setpgid_eperm "Cannot set effective group to 0: Operation not permitted"
 
   # The state holds the core (prompts, context, the ring), the harness state
@@ -604,6 +605,24 @@ defmodule Ontic.Runtime.Session do
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{idle_check: {token, %{ref: ref}}} = s) do
     finish_idle_check(s, token, true)
   end
+
+  # A silent turn may wait for a command. The look at the processes runs beside the session,
+  # and one that takes too long counts as one that failed.
+  def handle_info({:timer, :hang, token}, %{core: %{turn: %{started_at: since}}} = s) do
+    %{session: %{id: id, harness: harness}, os_pid: os_pid} = s
+    session = self()
+
+    Task.Supervisor.start_child(Ontic.Ops.Health.Tasks, fn ->
+      send(session, {:hang_look, token, Reaper.working(id, os_pid, since, harness)})
+    end)
+
+    Process.send_after(self(), {:hang_look, token, :error}, @hang_look_ms)
+    noreply(%{s | timers: Map.delete(s.timers, :hang)})
+  end
+
+  # The core drops the second of the two, and one from before an event came.
+  def handle_info({:hang_look, token, found}, s),
+    do: s |> input({:timer, :hang, token, DateTime.utc_now(), found}) |> noreply()
 
   def handle_info({:timer, name, token}, s) do
     s = %{s | timers: Map.delete(s.timers, name)}
