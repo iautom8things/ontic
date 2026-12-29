@@ -11340,9 +11340,13 @@ defmodule OnticWeb.ThreadLive do
   defp room?(_assigns), do: false
 
   @impl Phoenix.LiveView
-  def render(%{remote: %{}} = assigns), do: Remote.render(assigns)
+  # One root for both pages. With a root of its own each way between them, LiveView would
+  # build the sidebar and everything else around the page again.
+  def render(assigns), do: ~H"{thread_page(assigns)}"
 
-  def render(assigns) do
+  defp thread_page(%{remote: %{}} = assigns), do: Remote.render(assigns)
+
+  defp thread_page(assigns) do
     # Keep optional drawers and receipts off idle sockets.
     assigns =
       assigns

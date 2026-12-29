@@ -327,23 +327,25 @@ defmodule Ontic.Agents.Presence do
     in_threads = for s <- newest, s.thread_id, into: %{}, do: {s.thread_id, s}
 
     workers = held |> worker_sessions() |> Enum.sort_by(& &1.inserted_at, DateTime)
+    waiting = Map.merge(held, asks, fn _key, a, b -> a + b end)
+    now = DateTime.utc_now()
+    drawn = drawn(newest, chat_agents, open, waiting, now)
 
     {{rows, local_delegated}, turns, remote_delegated} =
       Repo.read_many([
         fn -> worker_rows(workers, held) end,
-        fn -> activity(Enum.map(newest ++ workers, & &1.id)) end,
+        fn -> activity(Enum.map(drawn ++ workers, & &1.id)) end,
         &remote_delegated_workers/0
       ])
 
-    activity = put_replies(turns, newest)
+    activity = put_replies(turns, drawn)
 
     delegated_map = Enum.group_by(local_delegated ++ remote_delegated, &elem(&1, 0), &elem(&1, 1))
 
-    held = Map.merge(held, asks, fn _key, a, b -> a + b end)
-    delegated = decorate_delegated(delegated_map, held)
+    delegated = decorate_delegated(delegated_map, waiting)
 
     counts = %{
-      held: held,
+      held: waiting,
       children: children,
       helpers: helpers,
       delegated: delegated,
@@ -351,8 +353,6 @@ defmodule Ontic.Agents.Presence do
       guards: guards,
       homes: homes
     }
-
-    now = DateTime.utc_now()
 
     chat_rows =
       for agent <- chat_agents,
@@ -368,7 +368,7 @@ defmodule Ontic.Agents.Presence do
         worker = row && row.worker
 
         session
-        |> thread(worker, Map.get(held, key, 0))
+        |> thread(worker, Map.get(waiting, key, 0))
         |> Map.merge(%{
           children: Map.get(children, key, 0),
           created_at: (worker && worker.inserted_at) || session.inserted_at,
@@ -464,6 +464,20 @@ defmodule Ontic.Agents.Presence do
     |> with_helpers(Map.get(counts.helpers, key, []))
     |> with_delegated(Map.get(counts.delegated, key, []))
     |> put_guard(Map.get(Map.get(counts, :guards, %{}), key, 0))
+  end
+
+  # The newest sessions of the chats and threads that get a row. An old install holds many
+  # more settled threads, and their turns are not read for rows nobody sees.
+  defp drawn(newest, agents, open, waiting, now) do
+    threads = for {_agent, rows} <- open, {%Thread{} = thread, _, _, _} <- rows, do: thread
+    records = Map.new(agents ++ threads, &{record_key(&1), &1})
+
+    for session <- newest,
+        record = records[key(session)],
+        presence =
+          session |> of(Map.get(waiting, key(session), 0)) |> unseen(record, session),
+        not put_away?(record, presence, now),
+        do: session
   end
 
   # A settled thread, or one snoozed until a time still ahead, leaves the
@@ -676,18 +690,21 @@ defmodule Ontic.Agents.Presence do
       |> Map.new(fn {newest, ids} -> {newest, Enum.take(ids, @sessions_back)} end)
 
     newest = for {newest, ids} <- threads, id <- ids, into: %{}, do: {id, newest}
-    counts = newest |> Map.keys() |> newest_seqs()
+    counts = newest |> Map.keys() |> in_chunks(&newest_seqs/1) |> Map.new()
 
     {long, short} =
       threads
       |> Enum.flat_map(fn {_newest, ids} -> newest_turns(ids, counts, @look_back) end)
       |> Enum.split_with(fn {_id, from} -> from > 1 end)
 
-    [{Enum.map(short, &elem(&1, 0)), nil} | Enum.map(long, fn {id, from} -> {[id], from} end)]
-    |> Enum.flat_map(fn {ids, from} -> replies_in(ids, from) end)
+    (in_chunks(Enum.map(short, &elem(&1, 0)), &replies_in(&1, nil)) ++
+       Enum.flat_map(long, fn {id, from} -> replies_in([id], from) end))
     |> Enum.group_by(fn {id, _at} -> newest[id] end, fn {_id, at} -> at end)
     |> Map.new(fn {id, ats} -> {id, Enum.max(ats, DateTime)} end)
   end
+
+  # SQLite refuses a statement with more than 32,766 values.
+  defp in_chunks(ids, read), do: ids |> Enum.chunk_every(1_000) |> Enum.flat_map(read)
 
   defp newest_seqs(ids) do
     newest = from t in Turn, where: t.session_id == parent_as(:session).id, select: max(t.seq)
@@ -695,7 +712,6 @@ defmodule Ontic.Agents.Presence do
     Repo.all(
       from s in Session, as: :session, where: s.id in ^ids, select: {s.id, subquery(newest)}
     )
-    |> Map.new()
   end
 
   # The sessions of a thread that hold its newest `left` turns, each with the first turn to read.
