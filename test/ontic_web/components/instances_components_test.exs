@@ -88,7 +88,7 @@ defmodule OnticWeb.InstancesComponentsTest do
         }
       })
 
-    assert text(doc, "#canary-codex-drift-message") =~ "Could not check Codex on this Mac."
+    assert text(doc, "#canary-codex-drift-message") =~ "Could not check Codex on this machine."
     refute text(doc, "#canary-codex-drift-message") =~ "initialize lacks models"
     assert has?(doc, "#canary-codex-drift-diagnose")
 

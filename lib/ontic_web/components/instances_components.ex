@@ -1147,7 +1147,7 @@ defmodule OnticWeb.InstancesComponents do
   # What changed stays in the failure Diagnose carries. No version means
   # the check never got a working reply.
   defp canary_words(%{version: nil}, harness),
-    do: "Could not check #{harness_text(harness)} on this Mac."
+    do: "Could not check #{harness_text(harness)} on this machine."
 
   defp canary_words(_result, harness), do: "Could not read #{harness_text(harness)}'s reply."
 
@@ -1201,7 +1201,7 @@ defmodule OnticWeb.InstancesComponents do
   from `limits` (`Ontic.Usage.windows/1`), its sign-in state and weekly
   headroom, and opens a menu (`ctx`) with Use for work or Use for
   personal. The profiles only the domain table maps close the card on one
-  Not on this Mac line. Either use applies at once. Add a profile opens
+  Not on this machine line. Either use applies at once. Add a profile opens
   `adding`'s sheet with the profile manager commands that make one.
   """
   attr :host, :map, required: true
@@ -1257,7 +1257,7 @@ defmodule OnticWeb.InstancesComponents do
     <div id="profiles-tab" class="relative grid grid-cols-1 gap-4">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-1">
         <p id="profiles-work-only" class="min-w-0 flex-1 text-meta text-graphite">
-          <span :if={@work_only}>This Mac serves work only.</span>
+          <span :if={@work_only}>This machine serves work only.</span>
         </p>
         <.button
           :if={@add_harnesses != []}
@@ -1313,7 +1313,7 @@ defmodule OnticWeb.InstancesComponents do
           id={"profiles-" <> Atom.to_string(card.harness) <> "-empty"}
           class="border-t border-line px-4 py-3 text-body-sm text-graphite"
         >
-          No profiles on this Mac yet.
+          No profiles on this machine yet.
         </p>
         <.row_menus
           :if={card.on? and card.rows != []}
@@ -1543,7 +1543,7 @@ defmodule OnticWeb.InstancesComponents do
             account={Ontic.Logins.name({@pick.harness, @pick.profile})}
             domain={@domain}
           />
-          <span :if={!@pick.profile} class="text-graphite">No profile on this Mac yet</span>
+          <span :if={!@pick.profile} class="text-graphite">No profile on this machine yet</span>
           <.lamp :if={!@pick.saved?} id="house-default" kind="quiet" variant={:text}>Default</.lamp>
         </p>
         <p id="house-caption" class="text-meta text-pretty text-graphite">
@@ -1745,7 +1745,7 @@ defmodule OnticWeb.InstancesComponents do
               <span class="font-semibold text-ink">Off</span>
             <% @shown == nil -> %>
               <span class="font-semibold text-ink">Auto</span>
-              <span class="text-graphite">No profile on this Mac can make images yet</span>
+              <span class="text-graphite">No profile on this machine can make images yet</span>
             <% true -> %>
               <.harness_name harness={@shown.harness} mark="size-4" />
               <.profile_tag
@@ -1833,7 +1833,7 @@ defmodule OnticWeb.InstancesComponents do
             id="image-gen-auto-choice"
             name="image-gen-runs-on"
             value="auto"
-            description={if(@auto == nil, do: "No profile on this Mac can make images yet.")}
+            description={if(@auto == nil, do: "No profile on this machine can make images yet.")}
             checked={@editing == :auto}
             in_list
             phx-click={JS.push("image-gen-pick", value: %{mode: "auto"})}
@@ -2161,7 +2161,7 @@ defmodule OnticWeb.InstancesComponents do
       id={"profiles-#{@harness}-missing"}
       class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-meta text-graphite"
     >
-      <span>Not on this Mac:</span>
+      <span>Not on this machine:</span>
       <button
         :for={row <- @rows}
         id={profile_id(@harness, row.name)}
@@ -2346,13 +2346,13 @@ defmodule OnticWeb.InstancesComponents do
           Grok has one profile, personal.
         </p>
         <div class="grid grid-cols-1 gap-1.5">
-          <p class="text-meta text-graphite">Run these in a terminal on this Mac.</p>
+          <p class="text-meta text-graphite">Run these in a terminal on this machine.</p>
           <.commands id="add-profile-commands" commands={@commands} />
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p id="add-profile-checked" class="text-meta text-graphite">
             <%= if @host.scanning? do %>
-              Checking this Mac.
+              Checking this machine.
             <% else %>
               New profiles show here after a check.
             <% end %>

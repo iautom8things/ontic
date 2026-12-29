@@ -26,7 +26,9 @@ defmodule OnticWeb.Components.ScheduleComponents do
   @spec schedule_phrase(String.t() | nil) :: String.t()
   defdelegate schedule_phrase(cron), to: CadenceForm, as: :phrase
 
-  @missed "Missed while this Mac was off"
+  @missed "Missed while this machine was off"
+  # What earlier releases wrote, here or on a linked machine.
+  @missed_before "Missed while this Mac was off"
 
   ## Sections
 
@@ -440,6 +442,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   defp thread_path(instance, id), do: Remote.thread_path(instance, id)
 
   defp skip_words(nil, _instance), do: ""
+  defp skip_words(@missed_before, instance), do: skip_words(@missed, instance)
   defp skip_words(@missed, nil), do: @missed <> "."
   defp skip_words(@missed, instance), do: "Missed while #{instance} was off."
   defp skip_words(rule, nil), do: rule <> " Edit the routine to pick another agent."

@@ -276,7 +276,7 @@ defmodule Ontic.SchedulesTest do
     assert [%{scheduled_at: at}] = ticks(recent)
     assert DateTime.diff(now, at) in 3599..3601
 
-    assert [%Run{status: :skipped, error: "Missed while this Mac was off"}] =
+    assert [%Run{status: :skipped, error: "Missed while this machine was off"}] =
              Schedules.runs(old.id)
 
     old = Repo.reload!(old)

@@ -913,7 +913,7 @@ defmodule Ontic.Archive do
     do: "#{name} has the same bytes as another file you picked. Nothing changed."
 
   def message({:not_local, path}),
-    do: "#{path} is not a file on this Mac. Import takes files from Downloads."
+    do: "#{path} is not a file on this machine. Import takes files from Downloads."
 
   def message({:not_jsonl, path}), do: "#{Path.basename(path)} is not a .jsonl file."
 

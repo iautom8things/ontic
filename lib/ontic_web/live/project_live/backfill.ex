@@ -5,7 +5,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   step with its anchor:
 
     1. Sessions (#bf-sessions): Scan sessions finds the repo's Claude,
-       Codex, Antigravity and Grok sessions on this Mac and on the owner's
+       Codex, Antigravity and Grok sessions on this machine and on the owner's
        other machines (`Ontic.Fleet.SessionPull.scan/1`) off the page,
        with one summary per machine and its notes; each row wears its
        harness's mark, a filter shows one harness at a time, and the list
@@ -948,12 +948,12 @@ defmodule OnticWeb.ProjectLive.Backfill do
         <p id="bf-sessions-lead" class="text-body-sm text-ink-2">
           Find the <.harness_name harness={:claude} />, <.harness_name harness={:codex} />,
           <.harness_name harness={:antigravity} /> and <.harness_name harness={:grok} />
-          sessions that ran in this repo on this Mac and your other machines, then import the ones to read.
+          sessions that ran in this repo on this machine and your other machines, then import the ones to read.
         </p>
         <%= case @scan do %>
           <% :scanning -> %>
             <p id="bf-scanning" class="mt-3 flex items-center gap-2 text-body-sm text-graphite">
-              <.spinner size="sm" /> Scanning this Mac and your other machines
+              <.spinner size="sm" /> Scanning this machine and your other machines
             </p>
           <% {:error, why} -> %>
             <p id="bf-scan-error" class="mt-3 text-body-sm text-stuck-ink">{why}</p>
@@ -1465,7 +1465,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   defp placeholder("slack"), do: "#channel, its id or its link"
   defp placeholder("bw"), do: "The board's folder, as an absolute path"
   defp placeholder("jira"), do: "Filter id or JQL"
-  defp placeholder(_kind), do: "An absolute path on this Mac"
+  defp placeholder(_kind), do: "An absolute path on this machine"
 
   attr :project, :map, required: true
   attr :run, :map, required: true

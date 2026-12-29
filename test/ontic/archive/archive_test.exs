@@ -136,7 +136,7 @@ defmodule Ontic.ArchiveTest do
              "Could not read s1.jsonl: permission denied. macOS may be keeping Ontic out of that folder"
 
     assert {:error, {:not_local, ^gone} = missing} = Archive.import(ctx.triage, [gone])
-    assert Archive.message(missing) =~ "is not a file on this Mac"
+    assert Archive.message(missing) =~ "is not a file on this machine"
     assert archives() == before
   end
 

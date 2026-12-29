@@ -109,7 +109,7 @@ defmodule Ontic.Attention.CommandRowsTest do
     test "reads that it has not run once three slots were missed" do
       routine = failing!(failed_runs: 1, missed_runs: 3)
       failed!(routine)
-      run!(routine, outcome: "missed", reason: "Missed while this Mac was off")
+      run!(routine, outcome: "missed", reason: "Missed while this machine was off")
 
       assert [%{title: "Nightly tests has not run", data: %{run: nil}}] = rows()
 

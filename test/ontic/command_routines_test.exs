@@ -517,7 +517,10 @@ defmodule Ontic.CommandRoutinesTest do
     late = put!(routine, next_run_at: DateTime.add(now, -3 * @day))
 
     assert {:missed, run} = Slots.claim(late.id, late.next_run_at, now)
-    assert %{outcome: "missed", reason: "Missed while this Mac was off", started_at: nil} = run
+
+    assert %{outcome: "missed", reason: "Missed while this machine was off", started_at: nil} =
+             run
+
     assert run.scheduled_for == late.next_run_at
     assert DateTime.after?(Repo.reload!(late).next_run_at, now)
     assert [_run] = CommandRoutines.runs(late.id)

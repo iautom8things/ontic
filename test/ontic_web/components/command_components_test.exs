@@ -93,10 +93,10 @@ defmodule OnticWeb.Components.CommandComponentsTest do
           {ended("stopped", stopped_by: "owner"), "Stopped by you at 05:20", "quiet"},
           {ended("stopped", stopped_by: "triage-pm", reason: "Stopped by Triage PM."),
            "Stopped by Triage PM at 05:20", "quiet"},
-          {ended("interrupted", reason: "This Mac restarted while it ran."),
-           "Interrupted at 05:20. This Mac restarted while it ran", "quiet"},
-          {ended("missed", started_at: nil, reason: "Missed while this Mac was off"),
-           "Skipped. Missed while this Mac was off", "quiet"},
+          {ended("interrupted", reason: "This machine restarted while it ran."),
+           "Interrupted at 05:20. This machine restarted while it ran", "quiet"},
+          {ended("missed", started_at: nil, reason: "Missed while this machine was off"),
+           "Skipped. Missed while this machine was off", "quiet"},
           {ended("a word of a later release"), "Ended at 05:20", "quiet"}
         ] do
       assert line(run) == {words, lamp}

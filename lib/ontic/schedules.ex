@@ -426,7 +426,7 @@ defmodule Ontic.Schedules do
   ]
 
   @doc """
-  Ontic's own scheduled work on this Mac, read from the running crontab:
+  Ontic's own scheduled work on this machine, read from the running crontab:
   each entry's key, name, cron line, and its last result where
   Ontic keeps one (`:done` or `:stuck`, when, the reason in words and,
   for Diagnose, its `:detail`). `[]` where

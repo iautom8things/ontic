@@ -15,7 +15,7 @@ defmodule Ontic.Jobs.ScheduleTick do
   run that names the rule and sends nothing. A slot more than two hours
   late, whose tick waited in the database while the Mac was off or
   asleep, records the same skipped run as boot does ("Missed while this
-  Mac was off"). Ticks wait for Recovery, as watch ticks do.
+  machine was off"). Ticks wait for Recovery, as watch ticks do.
 
   Delivery runs after that transaction, outside any row lock: the prompt
   goes to the routine's own thread or the agent's main chat

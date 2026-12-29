@@ -231,12 +231,12 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
          :ok <- settled(mtime) do
       case Tail.stage(path, offset, sha, dest) do
         {:error, why} when why in [:changed, :nothing_new] -> {:error, why}
-        {:error, _posix} -> {:error, "This Mac no longer has that session."}
+        {:error, _posix} -> {:error, "This machine no longer has that session."}
         staged -> staged
       end
     else
       {:error, :live} -> {:error, "It changed in the last 10 minutes. Import it once it settles."}
-      _ -> {:error, "This Mac no longer has that session."}
+      _ -> {:error, "This machine no longer has that session."}
     end
   end
 
@@ -259,7 +259,7 @@ defmodule Ontic.Jobs.Backfill.ImportSessions do
       {:ok, path, sha}
     else
       {:error, :live} -> {:error, "It changed in the last 10 minutes. Import it once it settles."}
-      _ -> {:error, "This Mac no longer has that session."}
+      _ -> {:error, "This machine no longer has that session."}
     end
   end
 

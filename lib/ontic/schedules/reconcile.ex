@@ -8,7 +8,7 @@ defmodule Ontic.Schedules.Reconcile do
       with its attempt given back;
     * for each enabled routine with no tick waiting, a slot missed by up to
       two hours runs once, as it would have; a slot missed by more records
-      one skipped run, "Missed while this Mac was off", and the routine
+      one skipped run, "Missed while this machine was off", and the routine
       waits for its next slot. It never runs more than one catch-up.
 
   A tick that did wait in the database through the outage is held to the
@@ -24,7 +24,7 @@ defmodule Ontic.Schedules.Reconcile do
   @incomplete ~w(available scheduled executing retryable)
   @catch_up_seconds 2 * 3600
   @prune_seconds 86_400
-  @missed "Missed while this Mac was off"
+  @missed "Missed while this machine was off"
 
   @doc "Why a run late past the catch-up window was skipped."
   @spec missed() :: String.t()

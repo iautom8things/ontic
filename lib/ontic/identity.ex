@@ -83,9 +83,9 @@ defmodule Ontic.Identity do
 
   def archive_guidance(from) do
     if starter?() do
-      "Copy #{from}'s session files (.jsonl) into Downloads on this Mac, for example by AirDrop. Ontic reads only the local copies."
+      "Copy #{from}'s session files (.jsonl) into Downloads on this machine, for example by AirDrop. Ontic reads only the local copies."
     else
-      "Copy #{from}'s session files (.jsonl) from #{Ontic.Compat.HostDefaults.remote()} into Downloads on this Mac, for example by AirDrop. Ontic does not connect to #{Ontic.Compat.HostDefaults.remote()}."
+      "Copy #{from}'s session files (.jsonl) from #{Ontic.Compat.HostDefaults.remote()} into Downloads on this machine, for example by AirDrop. Ontic does not connect to #{Ontic.Compat.HostDefaults.remote()}."
     end
   end
 
