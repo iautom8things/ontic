@@ -476,6 +476,7 @@ defmodule OnticWeb.PrWatchView do
         checks_state: w.checks_state,
         review_state: w.review_state,
         mergeable: w.mergeable,
+        head_sha: w.head_sha,
         wake_on: w.wake_on,
         events: w.events,
         details: w.details,
@@ -503,6 +504,7 @@ defmodule OnticWeb.PrWatchView do
         checks_state: w.checks_state,
         review_state: w.review_state,
         mergeable: w.mergeable,
+        head_sha: w.head_sha,
         wake_on: w.wake_on,
         events: w.events,
         details: type(json_drop(coalesce(w.details, type(^%{}, :map)), "checks"), :map),
@@ -1992,6 +1994,62 @@ defmodule OnticWeb.PrWatchView do
   @spec pr_href(map()) :: String.t()
   def pr_href(watch), do: "https://github.com/#{watch.repo_slug}/pull/#{watch.pr_number}"
 
+  @doc "What `OnticWeb.AskSheet` asks the owner of the pull request about."
+  @spec ask_subject(map()) :: map()
+  def ask_subject(group) do
+    owner = group.primary_watcher
+
+    %{
+      about: "pull request " <> group.ref,
+      title: if(group.has_title?, do: group.title),
+      link: group.href,
+      hint: ask_hint(group.lamp.code),
+      facts: ask_facts(group),
+      to: %{name: owner.name, slug: owner.slug, instance: owner[:instance]},
+      project: group.project_slug,
+      domain: group.domain
+    }
+  end
+
+  defp ask_hint(code) when code in [:changes_requested, :unresolved],
+    do: "What does the review ask for?"
+
+  defp ask_hint(code) when code in [:running, :waiting, :deferred, :draft, :watching],
+    do: "How is this going?"
+
+  defp ask_hint(code) when code in [:ready, :passing, :review_required],
+    do: "Is this ready to merge?"
+
+  defp ask_hint(:conflict), do: "Can you solve the merge conflict?"
+  defp ask_hint(:merged), do: "What did this change?"
+  defp ask_hint(:closed), do: "Why was this closed?"
+  defp ask_hint(_stuck), do: "What is holding this up?"
+
+  defp ask_facts(%{checks: checks} = group) do
+    commit = Map.get(group.snapshot, :head_sha)
+
+    counts =
+      for {count, word} <- [
+            {checks.failed_count, "failed"},
+            {checks.running_count, "running"},
+            {checks.passed_count, "passed"}
+          ],
+          count > 0,
+          do: "#{count} #{word}"
+
+    [
+      "State: " <> group.lamp.words,
+      if(commit, do: "Commit: " <> String.slice(commit, 0, 12)),
+      if(counts != [], do: "Checks: " <> Enum.join(counts, ", ")),
+      if(group.review.label, do: "Review: " <> group.review.label),
+      # GitHub works it out again after each push, and never for one that ended.
+      if(group.merge.label && group.band != :ended && group.snapshot.mergeable != :unknown,
+        do: "Merge: " <> group.merge.label
+      )
+    ]
+    |> Enum.reject(&is_nil/1)
+  end
+
   @doc "Returns `url` only when it is a safe `https://github.com/...` URL, else `nil`."
   @spec safe_github_url(term()) :: String.t() | nil
   def safe_github_url(url) when is_binary(url) do
@@ -2511,11 +2569,13 @@ defmodule OnticWeb.PrWatchView do
           target_name: w.target_name,
           target_mark: w.target_mark,
           target_path: w.target_path,
+          target_slug: w.target_slug,
           project: w.project,
           status: w.status,
           checks_state: w.checks_state,
           review_state: w.review_state,
           mergeable: w.mergeable,
+          head_sha: w.head_sha,
           wake_on: w.wake_on,
           can_edit_wake?: w.can_edit_wake?,
           error: if(w.has_error, do: "Remote watch reported an error.", else: nil),
@@ -2563,6 +2623,7 @@ defmodule OnticWeb.PrWatchView do
           ref: if(w.target_kind == :worker, do: w.target_ref),
           mark: w.target_mark,
           path: w.target_path,
+          slug: w.target_slug,
           available?: not remote.down,
           project_slug: w.project,
           wake_on: w.wake_on || [],
@@ -2672,6 +2733,7 @@ defmodule OnticWeb.PrWatchView do
       ref: target[:ref],
       mark: target.mark,
       path: target.path,
+      slug: target.slug,
       available?: target.available?,
       project_slug: target[:project_slug],
       wake_on: watch.wake_on || [],
@@ -2694,6 +2756,7 @@ defmodule OnticWeb.PrWatchView do
           name: agent.name,
           mark: Icon.mark_for(agent),
           path: "/chat/" <> agent.slug,
+          slug: agent.slug,
           available?: true,
           project_slug: proj && proj.slug
         }
@@ -2714,6 +2777,7 @@ defmodule OnticWeb.PrWatchView do
           name: name,
           mark: if(agent, do: Icon.mark_for(agent), else: :harness),
           path: "/chat/" <> thread.id,
+          slug: thread.id,
           available?: is_nil(thread.archived_at),
           project_slug: proj && proj.slug
         }
@@ -2734,6 +2798,7 @@ defmodule OnticWeb.PrWatchView do
           ref: ref,
           mark: Icon.mark_for(worker),
           path: "/chat/" <> ref,
+          slug: ref,
           available?: available?,
           project_slug: proj && proj.slug
         }
@@ -2744,7 +2809,7 @@ defmodule OnticWeb.PrWatchView do
   end
 
   defp gone(kind, ref),
-    do: %{name: PrWatcher.gone(kind, ref), mark: nil, path: nil, available?: false}
+    do: %{name: PrWatcher.gone(kind, ref), mark: nil, path: nil, slug: nil, available?: false}
 
   # A worker whose change merged can still watch while its session is live.
   defp live_workers do

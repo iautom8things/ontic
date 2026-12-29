@@ -16,6 +16,7 @@ defmodule OnticWeb.Components.PrComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.AskSheet, only: [ask_button: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
 
   alias Ontic.Stamp
@@ -1124,13 +1125,15 @@ defmodule OnticWeb.Components.PrComponents do
     assigns =
       assign(assigns,
         primary: primary,
+        ask: PrWatchView.ask_subject(assigns.group),
+        row: assigns.id || "#{assigns.id_prefix}-#{assigns.group.id}",
         hard_failures: hard_failures,
         watcher_pad: watcher_axis_pad(lane_count, :panel)
       )
 
     ~H"""
     <li
-      id={@id || "#{@id_prefix}-#{@group.id}"}
+      id={@row}
       data-pr-row
       data-pr-key={"#{@group.repo_slug}##{@group.pr_number}"}
       aria-current={@selected && "true"}
@@ -1161,10 +1164,10 @@ defmodule OnticWeb.Components.PrComponents do
             >
               {@group.title}
             </a>
-            <.row_menu_button
-              id={"pr-menu-phone-" <> @group.id}
-              class="-mt-1 -mr-1.5 shrink-0 panel:hidden"
-            />
+            <div class="-mt-1 -mr-1.5 flex shrink-0 items-center panel:hidden">
+              <.ask_button id={"pr-ask-phone-" <> @group.id} subject={@ask} beside={@row} />
+              <.row_menu_button id={"pr-menu-phone-" <> @group.id} />
+            </div>
           </div>
 
           <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-graphite">
@@ -1214,6 +1217,7 @@ defmodule OnticWeb.Components.PrComponents do
 
         <%!-- Desktop row menu button --%>
         <div class="hidden shrink-0 panel:flex panel:items-center panel:pt-0.5">
+          <.ask_button id={"pr-ask-" <> @group.id} subject={@ask} beside={@row} />
           <.row_menu_button id={"pr-menu-" <> @group.id} />
         </div>
       </div>

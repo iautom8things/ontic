@@ -1346,6 +1346,7 @@ defmodule Ontic.Fleet.Remote do
         checks_state: atom(item["checks_state"], @pr_checks_states),
         review_state: atom(item["review_state"], @pr_review_states),
         mergeable: atom(item["mergeable"], @pr_mergeables),
+        head_sha: commit(item["head_sha"]),
         wake_on: Enum.filter(List.wrap(item["wake_on"]), &is_binary/1),
         can_edit_wake?: owner_edits?(peer),
         is_draft: item["is_draft"] == true,
@@ -1383,7 +1384,7 @@ defmodule Ontic.Fleet.Remote do
 
     if item["target_gone"] == true do
       gone = PrWatcher.gone(kind, owner.target_ref)
-      Map.merge(owner, %{target_name: gone, target_mark: nil, target_path: nil})
+      Map.merge(owner, %{target_name: gone, target_mark: nil, target_path: nil, target_slug: nil})
     else
       row = agents["#{if(kind == :agent, do: :chat, else: kind)}:#{ref}"] || %{}
       slug = present(item["target_slug"]) || present(row["slug"]) || if(kind != :agent, do: ref)
@@ -1392,10 +1393,14 @@ defmodule Ontic.Fleet.Remote do
       Map.merge(owner, %{
         target_name: name,
         target_mark: mark(item["target_mark"]) || mark(row["mark"]) || pr_owner_tile(kind),
-        target_path: if(slug, do: thread_path(peer.name, slug), else: thread_path(peer.name))
+        target_path: if(slug, do: thread_path(peer.name, slug), else: thread_path(peer.name)),
+        # That machine finds a thread by its agent's id too.
+        target_slug: slug || ref
       })
     end
   end
+
+  defp commit(sha), do: if(is_binary(sha) and sha =~ ~r/\A[0-9a-f]{7,64}\z/, do: sha)
 
   defp pr_owner_tile(:thread), do: :harness
   defp pr_owner_tile(:worker), do: :template
