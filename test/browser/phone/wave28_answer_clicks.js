@@ -1,5 +1,5 @@
 // What stands in a finished answer takes its click: a link, a ticket, the evidence and Copy reply,
-// in a thread here and in one of a linked machine.
+// in a thread here and in one of a linked machine. The newest Copy reply shows.
 async page => {
   const storageState = await page.context().storageState(), origin = new URL(page.url()).origin
   const proof = page.evaluate(() => window.__onticProofDir || ".")
@@ -35,6 +35,36 @@ async page => {
     await step("Copy reply", async () => {
       await press(answer.getByRole("button", {name: "Copy reply"}))
       await tab.waitForFunction(() => window.copied?.includes("follows the"))
+    })
+    // The newest reply's Copy always shows, also with a tool's row below it. On a desk that hovers
+    // the older ones wait for the pointer. The marks are back after a patch that drops them.
+    await step("Copy reply stays under the newest reply", async () => {
+      const seen = () => tab.evaluate(() => {
+        const rows = [...document.querySelectorAll("#entries > [data-copy-row]")]
+        const shows = row => getComputedStyle(row.querySelector(".o-copy-row")).opacity === "1"
+        return {newest: shows(rows.at(-1)), older: rows.slice(0, -1).some(shows),
+          last: document.getElementById("entries").dataset.lastRow}
+      })
+      const must = async (when, last) => {
+        await tab.mouse.move(1, 1)
+        await tab.waitForTimeout(400)
+        const now = await seen()
+        if (!now.newest || (!phone && now.older) || now.last !== last) throw Error(when + " " + JSON.stringify(now))
+      }
+      const last = await tab.evaluate(() => document.getElementById("entries").lastElementChild.dataset.row)
+      await must("as it opens", last)
+      await tab.evaluate(() => {
+        const row = document.createElement("div")
+        row.dataset.row = "other"
+        row.textContent = "A tool ran"
+        document.getElementById("entries").append(row)
+      })
+      await must("with a row below", "other")
+      await tab.evaluate(() => {
+        delete document.getElementById("entries").dataset.lastRow
+        document.querySelector("[data-newest-copy]").removeAttribute("data-newest-copy")
+      })
+      await must("after a patch", "other")
     })
     await step("a web link", async () => {
       const opened = context.waitForEvent("page", {timeout: 10000})

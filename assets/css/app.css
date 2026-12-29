@@ -1798,12 +1798,12 @@ a:has(> .md-url-icon):focus-visible::before {
   margin-top: var(--o-gap-block);
 }
 
-#entries:has(> *) + #thread-pending:not(:empty),
+#entries[data-last-row] + #thread-pending:not(:empty),
 #entries > * + [data-row=you] {
   margin-top: var(--o-gap-turn);
 }
 
-#entries:has(> [data-row=you]:last-child) + #thread-pending:not(:empty),
+#entries[data-last-row=you] + #thread-pending:not(:empty),
 #thread-pending > * + *,
 #entries > [data-row=you] + [data-row=you],
 #entries > [data-row|=agent] + [data-row=agent] {
@@ -1816,7 +1816,7 @@ a:has(> .md-url-icon):focus-visible::before {
   margin-top: var(--o-gap-turn);
 }
 
-#entries:has(> :is([data-row=divider], [data-row=switch-divider]):last-child) + #thread-pending:not(:empty),
+#entries:is([data-last-row=divider], [data-last-row=switch-divider]) + #thread-pending:not(:empty),
 #entries > [data-row=divider] + [data-row],
 #entries > [data-row=switch-divider] + [data-row] {
   margin-top: var(--o-gap-block);
@@ -1827,12 +1827,12 @@ a:has(> .md-url-icon):focus-visible::before {
     margin-top: var(--o-gap-block-phone);
   }
 
-  #entries:has(> *) + #thread-pending:not(:empty),
+  #entries[data-last-row] + #thread-pending:not(:empty),
   #entries > * + [data-row=you] {
     margin-top: var(--o-gap-turn-phone);
   }
 
-  #entries:has(> [data-row=you]:last-child) + #thread-pending:not(:empty),
+  #entries[data-last-row=you] + #thread-pending:not(:empty),
   #thread-pending > * + *,
   #entries > [data-row=you] + [data-row=you],
   #entries > [data-row|=agent] + [data-row=agent] {
@@ -1843,7 +1843,7 @@ a:has(> .md-url-icon):focus-visible::before {
     margin-top: var(--o-gap-turn-phone);
   }
 
-  #entries:has(> :is([data-row=divider], [data-row=switch-divider]):last-child) + #thread-pending:not(:empty),
+  #entries:is([data-last-row=divider], [data-last-row=switch-divider]) + #thread-pending:not(:empty),
   #entries > [data-row=divider] + [data-row],
   #entries > [data-row=switch-divider] + [data-row] {
     margin-top: var(--o-gap-block-phone);
@@ -1856,15 +1856,20 @@ a:has(> .md-url-icon):focus-visible::before {
 
    Copy reply is a quiet icon. On a desk that hovers, an older turn's
    shows while its reply or its row is hovered or holds focus; the latest
-   turn's always shows, and so does every one on a touch screen. */
+   turn's always shows, and so does every one on a touch screen.
+
+   .ThreadScroll says which row is the last (data-last-row) and which holds the
+   newest reply (data-newest-copy). A rule that looks for them itself, with
+   :nth-last-child() or :has(), makes Safari go over all rows for each new one.
+   Until the script has run, every Copy reply shows. */
 @media (hover: hover) and (pointer: fine) {
-  #entries > [data-copy-row]:not(:nth-last-child(1 of [data-copy-row])) .o-copy-row {
+  #entries[data-last-row] > [data-copy-row]:not([data-newest-copy]) .o-copy-row {
     opacity: 0;
     transition: opacity var(--o-dur-fast) var(--o-ease-out);
   }
 
-  #entries > [data-copy-row]:not(:nth-last-child(1 of [data-copy-row])):is(:hover, :focus-within) .o-copy-row,
-  #entries > :hover + [data-copy-row]:not(:nth-last-child(1 of [data-copy-row])) .o-copy-row {
+  #entries[data-last-row] > [data-copy-row]:not([data-newest-copy]):is(:hover, :focus-within) .o-copy-row,
+  #entries[data-last-row] > :hover + [data-copy-row]:not([data-newest-copy]) .o-copy-row {
     opacity: 1;
   }
 }

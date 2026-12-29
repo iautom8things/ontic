@@ -492,7 +492,7 @@ decisions:
   stability: evolving
 - id: ontic.web.threads.req.copy_reply
   priority: must
-  statement: "The last agent message of each finished turn puts a quiet Copy reply icon and More actions in its header beside its name and time. Copy asks the thread for the saved reply and writes it to the clipboard. More opens that reply's message menu. The latest controls stay visible. On a desk that hovers, older controls appear on hover or focus, and touch keeps them available. The reply keeps its article and prose on a live update. No actions sit below the evidence row."
+  statement: "The last agent message of each finished turn puts a quiet Copy reply icon and More actions in its header beside its name and time. Copy asks the thread for the saved reply and writes it to the clipboard. More opens that reply's message menu. The latest controls stay visible, also with a tool's row below the reply: the .ThreadScroll hook marks the row (data-newest-copy), and without the mark every Copy reply shows. On a desk that hovers, older controls appear on hover or focus, and touch keeps them available. The reply keeps its article and prose on a live update. No actions sit below the evidence row."
 - id: ontic.web.threads.req.header_presence
   priority: must
   statement: "The thread header's presence word (#thread-state) and its mark's ring read one value. Home has no thread, so its header shows neither. A project or standalone thread with no session yet leaves the word and its dot out, so the line under its title starts with the agent's name; once a session has run, the word comes back."

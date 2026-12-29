@@ -2667,7 +2667,13 @@ defmodule OnticWeb.ThreadLiveTest do
     scroll = HookSource.read!("lib/ontic_web/live/thread_live.ex", ".ThreadScroll")
     assert scroll =~ "new ResizeObserver(entries => this.changed(entries))"
     assert scroll =~ "this.mo.observe(this.el, {childList: true})"
-    refute scroll =~ "subtree"
+
+    # The one look below its own children wakes for four named attributes, never for a streamed word.
+    assert ["{\n" <> _ = marks] =
+             Regex.scan(~r/\{[^{}]*subtree[^{}]*\}/, scroll) |> List.flatten()
+
+    assert marks =~ "attributeFilter: ["
+    refute marks =~ ~r/childList|characterData/
 
     for event <- ~w(wheel touchmove pointerdown keydown selectionchange ontic:reveal),
         do: assert(scroll =~ ~s("#{event}"), event)

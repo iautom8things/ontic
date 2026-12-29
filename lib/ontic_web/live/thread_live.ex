@@ -12819,11 +12819,18 @@ defmodule OnticWeb.ThreadLive do
                 ids, thread: this.el.dataset.thread, history: Number(this.el.dataset.historySeq)
               })
               this.sent = undefined
+              this.markRows()
               this.watch()
               this.watchEarlier()
               this.drawPill()
             })
             this.mo.observe(this.el.querySelector("#entries"), {childList: true})
+            // A patch of the server drops the marks. They are back before the page is painted.
+            this.marks = new MutationObserver(() => this.markRows())
+            this.marks.observe(this.el.querySelector("#entries"), {
+              subtree: true, attributeFilter: ["data-row", "data-copy-row", "data-last-row", "data-newest-copy"]
+            })
+            this.markRows()
             this.mo.observe(this.el, {childList: true})
             this.mo.observe(document.getElementById("thread-earlier"), {childList: true})
             for (const parent of [this.el.closest("#thread"), s]) {
@@ -13328,8 +13335,25 @@ defmodule OnticWeb.ThreadLive do
             this.ro.disconnect()
             this.rowSizes.disconnect()
             this.mo.disconnect()
+            this.marks.disconnect()
             this.earlierIO?.disconnect()
             for (const [target, type, fun] of this.listeners) target.removeEventListener(type, fun)
+          },
+          // What app.css reads of #entries: the kind of its last row, and which row holds the
+          // newest reply, whose Copy reply always shows.
+          markRows() {
+            const rows = this.el.querySelector("#entries")
+            if (!rows) return
+            const last = rows.lastElementChild?.dataset.row
+            if (rows.dataset.lastRow !== last) {
+              if (last) rows.dataset.lastRow = last
+              else delete rows.dataset.lastRow
+            }
+            let reply = rows.lastElementChild
+            while (reply && !("copyRow" in reply.dataset)) reply = reply.previousElementSibling
+            if (this.reply !== reply) this.reply?.removeAttribute("data-newest-copy")
+            this.reply = reply
+            if (reply && !("newestCopy" in reply.dataset)) reply.dataset.newestCopy = ""
           },
           open(stay = false) {
             const back = this.returning ? this.preUpdate?.anchor || this.rejoinAnchor : null
