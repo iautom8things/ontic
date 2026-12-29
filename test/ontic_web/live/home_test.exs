@@ -594,6 +594,32 @@ defmodule OnticWeb.HomeTest do
     assert row(:failed_routine)
   end
 
+  @tag spec: "ontic.attention.every_card_clears"
+  test "Stop watching clears a pull request watch that ran into an error or paused", %{conn: conn} do
+    mcpd!(fn -> [] end)
+    %{agent: agent} = env_pm!()
+
+    for {status, number} <- [errored: 7, paused: 8] do
+      watch =
+        Repo.insert!(%Ontic.PrWatcher.Watch{
+          target_kind: :agent,
+          target_ref: agent.slug,
+          repo_slug: "acme/pay",
+          pr_number: number,
+          domain: :work,
+          status: status,
+          expires_at: DateTime.add(DateTime.utc_now(), 3600),
+          error: "GitHub refused this account access to the PR."
+        })
+
+      row = row(:errored_pr_watch)
+      view = home(conn) |> open_row(row.id)
+      view |> element("#object-#{row.id}-stop") |> render_click()
+      assert Repo.reload!(watch).status == :stopped
+      assert row(:errored_pr_watch) == nil
+    end
+  end
+
   @tag spec: "ontic.web.shell.req.quick_act"
   test "the dialog behind Home's count clears a failed routine, a proposal and a quota turn",
        %{conn: conn, s: s} do
