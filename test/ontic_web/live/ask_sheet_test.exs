@@ -1,9 +1,12 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
 defmodule OnticWeb.AskSheetTest do
   # The small window that asks the agent behind a row about it, opened from /prs.
   use OnticWeb.ConnCase, async: true
 
   @moduletag :web_pages
 
+  import Ontic.WorkersHelpers, only: [insert_worker!: 1, worker_session!: 2]
   import Phoenix.LiveViewTest
 
   alias Ontic.{Agents, FakeHarness, FleetStub, Ledger, Projects, Repo, ToolsHelpers}
@@ -154,6 +157,36 @@ defmodule OnticWeb.AskSheetTest do
     view |> element("#shell-ask-close") |> render_click()
     refute has_element?(view, "#shell-ask-sheet")
     refute Enum.any?(FakeHarness.entries(log, "cancel"))
+  end
+
+  test "a worker with a thread is asked about itself, one with none yet is not", %{conn: conn} do
+    session = worker_session!("bw-ask", %{status: :ended, end_reason: :finished})
+    base = %{status: :started, repo: "/tmp/repo", board: "/tmp/board", domain: :work}
+
+    insert_worker!(
+      Map.merge(base, %{ticket_ref: "bw-ask", title: "Fix the total", session_id: session.id})
+    )
+
+    insert_worker!(Map.merge(base, %{ticket_ref: "bw-new", title: "Queue it"}))
+
+    {:ok, view, _html} = live(conn, ~p"/workers?filter=all")
+    render_async(view)
+    view |> element("#worker-bw-ask-ask") |> render_click()
+    assert has_element?(view, "#shell-ask-title", "Ask Fix the total")
+    assert has_element?(view, "#shell-ask-sheet", "About worker bw-ask")
+    refute has_element?(view, "#worker-bw-new-ask")
+  end
+
+  test "the page of a thread names its receiver, and any other page none" do
+    assert AskSheet.receiver("Triage PM", "/chat/triage-pm?turn=3") ==
+             %{name: "Triage PM", slug: "triage-pm"}
+
+    assert AskSheet.receiver("PM", "/instances/annex%20two/chat/pm") ==
+             %{name: "PM", slug: "pm", instance: "annex two"}
+
+    assert AskSheet.receiver("PM", "/instances/annex/sessions/1") == nil
+    assert AskSheet.receiver("PM", "/instances?tab=machines&item=annex") == nil
+    assert AskSheet.receiver("PM", nil) == nil
   end
 
   test "with no agent left the message starts one new thread in the project", %{

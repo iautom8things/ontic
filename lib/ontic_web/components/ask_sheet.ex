@@ -40,14 +40,18 @@ defmodule OnticWeb.AskSheet do
     default: nil,
     doc: "the DOM id of its row, which the window leaves in sight"
 
+  attr :size, :string, default: "md"
   attr :class, :any, default: nil
 
   def ask_button(assigns) do
+    assigns = update(assigns, :subject, &said_only/1)
+
     ~H"""
     <.icon_button
       id={@id}
       icon="hero-chat-bubble-left-ellipsis"
       label={"Ask about " <> @subject.about}
+      size={@size}
       aria-haspopup="dialog"
       phx-click={
         JS.push("open",
@@ -61,6 +65,30 @@ defmodule OnticWeb.AskSheet do
   end
 
   defp shell_id, do: @id
+
+  # A list draws one of these for each row, so what is not there is not sent either.
+  defp said_only(subject) do
+    subject |> Map.update!(:to, &present/1) |> present()
+  end
+
+  defp present(map), do: Map.reject(map, fn {_key, value} -> value == nil end)
+
+  @doc """
+  The receiver behind `path`, the page of a thread here or on a linked machine, or nil for a
+  page that takes no message.
+  """
+  @spec receiver(String.t(), String.t() | nil) :: map() | nil
+  def receiver(name, "/chat/" <> slug), do: %{name: name, slug: slug(slug)}
+
+  def receiver(name, "/instances/" <> rest) do
+    with [instance, "chat", slug] <- String.split(rest, "/"),
+         do: %{name: name, slug: slug(slug), instance: URI.decode(instance)},
+         else: (_other -> nil)
+  end
+
+  def receiver(_name, _path), do: nil
+
+  defp slug(text), do: text |> String.split("?") |> hd() |> URI.decode()
 
   ## The window
 

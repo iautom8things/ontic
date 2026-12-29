@@ -38,11 +38,12 @@ defmodule OnticWeb.ArtifactsLive do
       version_count: 1
     ]
 
+  import OnticWeb.AskSheet, only: [ask_button: 1]
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
 
   alias Ontic.{Artifacts, Instances, Spaces, Stamp}
   alias Ontic.Artifacts.Thumbs
-  alias OnticWeb.{ArtifactComponents, LinkedArtifacts, WidgetController}
+  alias OnticWeb.{ArtifactComponents, AskSheet, LinkedArtifacts, WidgetController}
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
 
@@ -1029,7 +1030,7 @@ defmodule OnticWeb.ArtifactsLive do
   # A tile on the desk's grid, and a row in its list and on the phone.
   defp row(assigns) do
     {kind, icon} = Map.fetch!(@kind_words, Artifacts.kind(assigns.row))
-    assigns = assign(assigns, kind: kind, icon: icon)
+    assigns = assign(assigns, kind: kind, icon: icon, ask: ask(assigns.row, kind))
 
     ~H"""
     <li
@@ -1070,15 +1071,38 @@ defmodule OnticWeb.ArtifactsLive do
           <.version_count row={@row} />
           <.instance_tag :if={@row[:instance]} name={@row.instance} variant={:pill} />
         </p>
-        <.turn_link
-          id={"library-turn-" <> @row.key}
-          row={@row}
-          updated
-          class="relative mt-0.5 text-caption"
-        />
+        <div class="mt-0.5 flex min-w-0 items-center justify-between gap-2">
+          <.turn_link
+            id={"library-turn-" <> @row.key}
+            row={@row}
+            updated
+            class="relative text-caption"
+          />
+          <.ask_button
+            :if={@ask}
+            id={"library-ask-" <> @row.key}
+            subject={@ask}
+            beside={"library-row-" <> @row.key}
+            size="sm"
+            class="relative -my-1 -mr-1.5 shrink-0"
+          />
+        </div>
       </div>
     </li>
     """
+  end
+
+  # What the ask window sends the thread that made it. One whose thread is hidden or gone has none.
+  defp ask(row, kind) do
+    if to = row[:thread] && AskSheet.receiver(row.thread.name, row.thread.path) do
+      %{
+        about: "artifact #{row.name}",
+        link: row[:url] || row[:path],
+        hint: "What is this for?",
+        facts: ["Kind: " <> kind, "Made: " <> Stamp.exact(row.at)],
+        to: to
+      }
+    end
   end
 
   attr :row, :map, required: true

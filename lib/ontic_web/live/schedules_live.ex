@@ -423,6 +423,13 @@ defmodule OnticWeb.SchedulesLive do
       runs: runs,
       line: if(run && Run.open?(run), do: Log.last_line(run)),
       tells: r.agent_id && name_of(agents, id: r.agent_id),
+      # Who can say more about it, by the thread it tells or the agent.
+      asks:
+        with(
+          %{name: name, slug: slug} <- Enum.find(agents, &(&1.id == r.agent_id)),
+          do: %{name: name, slug: r.thread_id || slug},
+          else: (_nobody -> nil)
+        ),
       paused_by: if(r.paused_by not in [nil, "owner"], do: name_of(agents, slug: r.paused_by)),
       domain: if(r.project_id || !r.agent_id, do: r.domain)
     }
