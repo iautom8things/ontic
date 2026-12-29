@@ -412,11 +412,11 @@ defmodule OnticWeb.UsageLive do
       aria-current={@current && "true"}
       class={[
         current_bar(:row),
-        "grid gap-x-4 gap-y-3 px-4 py-3 @md:grid-cols-2 @2xl:grid-cols-11"
+        "grid gap-x-4 gap-y-3 px-4 py-3 @xl:grid-cols-2 @3xl:grid-cols-11"
       ]}
     >
       <.reveal :if={@current} id="usage-reveal" target={@id} key={@id} />
-      <div class="flex flex-wrap content-start items-center gap-x-2 gap-y-1 @md:col-span-2 @2xl:col-span-3">
+      <div class="flex flex-wrap content-start items-center gap-x-2 gap-y-1 @xl:col-span-2 @3xl:col-span-3">
         <.harness_name harness={@profile.harness} />
         <.profile_tag profile={@profile.profile} domain={@profile.domain} />
         <.row_menu_button id={@id <> "-more"} class="ml-auto desk:hidden" />
@@ -432,10 +432,10 @@ defmodule OnticWeb.UsageLive do
         id={window_id(@id, window)}
         data-state={window.state}
         class={[
-          "grid content-start gap-1.5 @2xl:col-span-4",
+          "grid content-start gap-1.5 @3xl:col-span-4",
           if(window.window == "5h",
-            do: "@md:col-start-1 @2xl:col-start-4",
-            else: "@md:col-start-2 @2xl:col-start-8"
+            do: "@xl:col-start-1 @3xl:col-start-4",
+            else: "@xl:col-start-2 @3xl:col-start-8"
           )
         ]}
       >
@@ -469,7 +469,7 @@ defmodule OnticWeb.UsageLive do
   end
 
   # Under both columns of windows.
-  defp limits_width, do: "@md:col-span-2 @2xl:col-span-8 @2xl:col-start-4"
+  defp limits_width, do: "@xl:col-span-2 @3xl:col-span-8 @3xl:col-start-4"
 
   attr :profiles, :list, required: true
 
@@ -546,7 +546,7 @@ defmodule OnticWeb.UsageLive do
         Could not add up {range_label(@range)}.
         <:retry>
           <.button id="usage-activity-retry" size="sm" phx-click="range" phx-value-range={@range}>
-            Try again
+            Retry
           </.button>
         </:retry>
       </.failure>
@@ -927,9 +927,12 @@ defmodule OnticWeb.UsageLive do
 
   defp cost(_row), do: "Not reported"
 
-  # A total that leaves some rows out says so.
-  defp cost_label(%{totals: %{cost_usd: cost}, by_profile: rows}) do
-    if cost && Enum.any?(rows, &is_nil(&1.cost_usd)), do: "Reported cost", else: "Cost"
+  # A total that leaves some rows out says so. A profile's own sum hides a project
+  # that reported no cost, so both lists count.
+  defp cost_label(%{totals: %{cost_usd: cost}, by_profile: profiles, by_project: projects}) do
+    if cost && Enum.any?(profiles ++ projects, &is_nil(&1.cost_usd)),
+      do: "Reported cost",
+      else: "Cost"
   end
 
   defp dom_id(profile), do: InstancesComponents.usage_anchor(profile.harness, profile.profile)

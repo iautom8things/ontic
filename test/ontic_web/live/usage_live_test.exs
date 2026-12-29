@@ -316,6 +316,30 @@ defmodule OnticWeb.UsageLiveTest do
     refute has_element?(view, "#usage-refresh-failed")
   end
 
+  @tag spec: "ontic.web.shell.req.usage_page"
+  test "a cost total says it leaves a project out, also when its login reports a cost elsewhere",
+       %{conn: conn, pm: pm, triage: triage} do
+    {:ok, other} =
+      Ontic.Projects.create(:owner, %{slug: "usage-no-cost", name: "No cost", domain: :work})
+
+    for {project, usage} <- [
+          {triage, %{"input" => 100, "cost_usd" => 1.5}},
+          {other, %{"input" => 100}}
+        ] do
+      pm
+      |> ToolsHelpers.session!(%{turn: 0, project_id: project.id, domain: :work})
+      |> turn!(1, usage)
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+    render_async(view)
+
+    assert has_element?(view, "#usage-by-profile > li [data-cost]", "$1.50")
+    refute has_element?(view, "#usage-by-profile [data-cost]", "Not reported")
+    assert has_element?(view, "#usage-by-project-usage-no-cost [data-cost]", "Not reported")
+    assert has_element?(view, "#usage-total-cost dt", ~r/^Reported cost$/)
+  end
+
   @tag spec: ["ontic.web.shell.req.places_dock", "ontic.web.shell.req.usage_pace"]
   test "the toolbar's rings keep one order, and only the open thread's login leaves its place" do
     login = fn harness, profile, key ->
