@@ -35,6 +35,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ecto.Changeset
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
+  alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.{Answer, Contents, Peer, Starters, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Mcpd.Cards
@@ -58,7 +59,9 @@ defmodule Ontic.Fleet.Remote do
   @kinds ~w(draft tool_hold ask question decision_ask routine_proposal field_change
             cross_domain card report digest
             conflict proposal agent_changed note handover bw quota
-            update_approval update_failed stuck_session failed_routine paused_watch)a
+            update_approval update_failed stuck_session failed_routine paused_watch
+            failed_command command_result errored_pr_watch failed_commitment pm_proposal
+            eval_change)a
   # What a thread itself waits on, the holds this machine's own rows count. The rest stands
   # on Home alone.
   @thread_kinds Enum.map(Presence.hold_kinds(), &if(&1 == :tool, do: :tool_hold, else: &1))
@@ -83,7 +86,9 @@ defmodule Ontic.Fleet.Remote do
   # The kinds whose object draws the peer's detail; without it their
   # decisions stay off.
   @detailed ~w(ask cross_domain tool_hold field_change draft card question decision_ask
-               routine_proposal update_approval stuck_session failed_routine paused_watch other)a
+               routine_proposal update_approval stuck_session failed_routine paused_watch
+               failed_command command_result errored_pr_watch failed_commitment pm_proposal
+               eval_change other)a
 
   # The decisions a peer takes for each kind of row.
   @decisions %{
@@ -109,13 +114,23 @@ defmodule Ontic.Fleet.Remote do
     update_failed: ~w(mark_handled),
     stuck_session: ~w(mark_handled),
     failed_routine: ~w(run dismiss),
-    paused_watch: ~w(keep_watch stop_watch)
+    paused_watch: ~w(keep_watch stop_watch),
+    failed_command: ~w(run send_again dismiss),
+    command_result: ~w(send_again dismiss),
+    errored_pr_watch: ~w(stop_watch),
+    failed_commitment: ~w(retry dismiss),
+    pm_proposal: ~w(approve dismiss),
+    eval_change: ~w(save skip)
   }
 
   # What the card of a paused watch says of it.
   @watch_fields ~w(kind status stop_condition next_run_at interval_seconds backoff
                    max_interval_seconds runs_count max_runs quiet_streak held budget_until
                    budget_count)a
+
+  # What the cards of a command routine say of it and of a run.
+  @routine_fields ~w(name failed_runs missed_runs failing_since last_success_at)a
+  @run_fields ~w(started_at finished_at outcome reason last_line result tell tell_note)a
 
   # The kinds Home settles or opens rather than decides, whose detail says
   # where each opens on its machine.
@@ -185,6 +200,10 @@ defmodule Ontic.Fleet.Remote do
   @spec watch_fields() :: [atom()]
   def watch_fields, do: @watch_fields
 
+  @doc "The fields of a command routine and of its run that a snapshot sends for their cards."
+  @spec command_fields() :: {[atom()], [atom()]}
+  def command_fields, do: {@routine_fields, @run_fields}
+
   @doc "The decisions the owner can send for a row of `kind`."
   @spec decisions(atom()) :: [String.t()]
   def decisions(kind), do: Map.get(@decisions, kind, [])
@@ -212,6 +231,8 @@ defmodule Ontic.Fleet.Remote do
         decision not in @home_decisions or data.home_actions?,
         decision != "restore" or data.meta[:restore?] == true,
         decision != "keep_watch" or data.watch.status == :paused,
+        decision != "send_again" or match?(%{tell: "failed"}, data.said),
+        decision != "save" or not data.waiting.changed?,
         kind != :handover or offers_step?(decision, data.meta),
         kind != :conflict or offers_side?(decision, data.meta[:conflict]),
         kind != :proposal or decision != "settle" or is_binary(data[:note]) or
@@ -438,7 +459,7 @@ defmodule Ontic.Fleet.Remote do
        when is_binary(id) do
     with kind when kind != nil <- row_kind(item),
          group when group != nil <- atom(group, @groups) || if(kind == :other, do: :decide) do
-      action = atom(item["action"], [:approve, :thumbs_up, :retry])
+      action = atom(item["action"], [:approve, :thumbs_up, :retry, :dismiss])
 
       detail =
         kind
@@ -576,8 +597,35 @@ defmodule Ontic.Fleet.Remote do
     do: %{note: note}
 
   # What stopped, and why.
-  defp detail(kind, %{"error" => error}) when kind in [:stuck_session, :failed_routine],
-    do: %{error: present(error)}
+  defp detail(kind, %{"error" => error} = detail)
+       when kind in [:stuck_session, :failed_routine, :failed_commitment, :errored_pr_watch],
+       do: %{error: present(error), link: url(detail["link"])}
+
+  # A failure carries the run whose text waits too. A result is that run.
+  defp detail(:failed_command, %{"routine" => %{} = routine} = detail),
+    do: %{routine: routine(routine), run: run(detail["run"]), said: run(detail["said"])}
+
+  defp detail(:command_result, %{"routine" => %{} = routine, "said" => %{} = said}),
+    do: %{routine: routine(routine), run: nil, said: run(said)}
+
+  defp detail(:pm_proposal, %{"title" => title, "outcome" => outcome}),
+    do: %{proposal: %{title: present(title), outcome: present(outcome)}}
+
+  defp detail(:eval_change, %{"part" => part, "version" => n, "tasks" => tasks} = detail)
+       when is_binary(part) and is_integer(n) and is_list(tasks) do
+    read =
+      for %{"name" => name, "counts" => [a, b, c, d], "safe" => safe} = task <- tasks,
+          is_binary(name) and Enum.all?([a, b, c, d, safe], &is_integer/1) do
+        counts = %{today_passed: a, today_runs: b, changed_passed: c, changed_runs: d}
+        hides = if is_integer(task["could_hide"]), do: task["could_hide"]
+        %{name: name, verdict: Map.put(counts, :could_hide, hides), safe_runs: safe}
+      end
+
+    # They save only on counts they see whole.
+    if length(read) == length(tasks),
+      do: %{waiting: %{part: part, version: n, changed?: detail["changed"] == true, tasks: read}},
+      else: %{}
+  end
 
   defp detail(:paused_watch, %{"watch" => %{} = watch}) do
     watch = %Watch{} |> Changeset.cast(watch, @watch_fields) |> Changeset.apply_changes()
@@ -585,6 +633,14 @@ defmodule Ontic.Fleet.Remote do
   end
 
   defp detail(_kind, _detail), do: %{}
+
+  defp routine(json),
+    do: %Routine{} |> Changeset.cast(json, @routine_fields) |> Changeset.apply_changes()
+
+  defp run(%{} = json),
+    do: %Run{} |> Changeset.cast(json, @run_fields) |> Changeset.apply_changes()
+
+  defp run(_none), do: nil
 
   # Where a row Home settles opens on its machine, from its detail: a
   # ticket's ref, board and link and its project, a chat
@@ -724,7 +780,9 @@ defmodule Ontic.Fleet.Remote do
   defp action_decision(_kind, :approve), do: "approve"
   defp action_decision(_kind, :thumbs_up), do: "thumbs_up"
   defp action_decision(:stuck_session, :retry), do: "mark_handled"
+  defp action_decision(:failed_commitment, :retry), do: "retry"
   defp action_decision(_kind, :retry), do: "run"
+  defp action_decision(_kind, :dismiss), do: "dismiss"
 
   # An item names its agent; a row from an older release, or one whose
   # agent the peer sent no pick for, takes the pick the snapshot's agents

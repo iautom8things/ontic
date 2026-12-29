@@ -98,6 +98,29 @@ defmodule Ontic.CommandRoutines.Run do
   def path(%__MODULE__{routine_id: routine_id, id: id}),
     do: "/schedules/commands/#{routine_id}?run=#{id}"
 
+  @doc """
+  The run as another machine may read it: its words name no folder and no agent, which can
+  be of a domain that the link does not serve. `Ontic.CommandRoutines.Log` names the run's
+  folder under a cut text, `Exec` a folder it could not use, and `stop/2` the agent that
+  stopped it.
+  """
+  @spec unnamed(t()) :: t()
+  def unnamed(%__MODULE__{result: result, reason: reason} = run) do
+    result = result && String.replace(result, ~r/(\n\nCut at \d+ KB\.) [^\n]*\z/, "\\1")
+    %{run | result: result, reason: reason && unnamed_reason(reason)}
+  end
+
+  defp unnamed_reason("Stopped by the owner." = reason), do: reason
+  defp unnamed_reason("Stopped by " <> _name), do: "Stopped by an agent."
+
+  defp unnamed_reason(reason) do
+    cond do
+      reason =~ ~r/\AThe folder .* does not exist\.\z/s -> "Its folder does not exist."
+      reason =~ ~r/ is not a folder\.\z/ -> "Its folder is not a folder."
+      true -> reason
+    end
+  end
+
   @doc "The message id the run's end is told under, so a repeated delivery adds nothing."
   @spec message_id(t()) :: String.t()
   def message_id(%__MODULE__{id: id}), do: "cmd-" <> id

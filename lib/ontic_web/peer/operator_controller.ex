@@ -110,6 +110,9 @@ defmodule OnticWeb.Peer.OperatorController do
   }
 
   alias Ontic.Attention.Row
+  alias Ontic.CommandRoutines
+  alias Ontic.CommandRoutines.Run
+  alias Ontic.Evals.Sweeps
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.{About, Hold, Words}
   alias Ontic.Jobs.WatchReaper
@@ -118,7 +121,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.PrWatcher
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Sessions.{Session, Turn}
-  alias Ontic.Workers.{Admission, Tickets}
+  alias Ontic.Workers.{Admission, Commitment, Proposal, Tickets}
   alias Ontic.Agents
   alias Ontic.Agents.Presence
   alias Ontic.Runtime
@@ -1613,10 +1616,10 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # Deny is safe on any rendering; every other decision needs the digest of
   # the detail they saw to match this row's now.
-  # Dismiss on a failed routine clears one run, so it must be the one they saw.
+  # Dismiss on what failed clears one failure, so it must be the one they saw.
   defp seen(%Row{kind: kind}, decision, _params, _)
        when decision in ["deny", "stop_watch"] or
-              (decision == "dismiss" and kind != :failed_routine),
+              (decision == "dismiss" and kind in [:question, :decision_ask]),
        do: :ok
 
   defp seen(row, _decision, params, opened?) do
@@ -1710,10 +1713,55 @@ defmodule OnticWeb.Peer.OperatorController do
   def detail(%Row{kind: :failed_routine, data: %{run: run}}),
     do: %{"error" => String.slice(run.error || "", 0, @error), "run" => run.id}
 
+  def detail(%Row{kind: :errored_pr_watch, data: %{pr_watch: watch, error: error} = data}) do
+    compact(%{
+      "error" => error,
+      "link" => "https://github.com/#{watch.repo_slug}/pull/#{watch.pr_number}",
+      "chat_slug" => chat_of(data[:path])
+    })
+  end
+
+  def detail(%Row{kind: :failed_commitment, data: %{error: error} = data}),
+    do: compact(%{"error" => error || "", "chat_slug" => chat_of(data[:path])})
+
+  def detail(%Row{kind: :pm_proposal, data: %{proposal: proposal}}) do
+    %{
+      "title" => proposal.title,
+      "outcome" => proposal.outcome,
+      "revision" => proposal.revision
+    }
+  end
+
+  def detail(%Row{kind: :failed_command, data: data}),
+    do: command_json(data.routine, %{"run" => data.run, "said" => data.said})
+
+  def detail(%Row{kind: :command_result, data: data}),
+    do: command_json(data.routine, %{"said" => data.run})
+
+  def detail(%Row{kind: :eval_change, data: %{waiting: waiting}}) do
+    %{
+      "part" => waiting.part,
+      "version" => waiting.version,
+      "changed" => waiting.changed?,
+      "tasks" =>
+        for %{verdict: v} = task <- waiting.tasks do
+          counts = [v.today_passed, v.today_runs, v.changed_passed, v.changed_runs]
+          hides = if v.verdict == :no_difference_seen, do: v.could_hide
+
+          %{
+            "name" => task.name,
+            "counts" => counts,
+            "safe" => task.safe_runs,
+            "could_hide" => hides
+          }
+        end
+    }
+  end
+
   def detail(%Row{kind: :paused_watch, data: %{watch: watch, path: path}}) do
     compact(%{
       "watch" => watch |> Map.take(Remote.watch_fields()) |> Jason.encode!() |> Jason.decode!(),
-      "chat_slug" => with("/chat/" <> slug <- path, do: slug, else: (_none -> nil))
+      "chat_slug" => chat_of(path)
     })
   end
 
@@ -1812,6 +1860,24 @@ defmodule OnticWeb.Peer.OperatorController do
       %{archived_at: nil, slug: slug} -> slug
       _gone -> nil
     end
+  end
+
+  defp chat_of("/chat/" <> slug), do: slug
+  defp chat_of(_path), do: nil
+
+  # No script, no folder, and no name of an agent, which can be of the other domain.
+  defp command_json(routine, runs) do
+    {routine_fields, run_fields} = Remote.command_fields()
+
+    runs =
+      Map.new(runs, fn {key, run} ->
+        {key, run && run |> Run.unnamed() |> Map.take(run_fields)}
+      end)
+
+    runs
+    |> Map.put("routine", Map.take(routine, routine_fields))
+    |> Jason.encode!()
+    |> Jason.decode!()
   end
 
   defp compact(map), do: Map.reject(map, fn {_key, value} -> value in [nil, false] end)
@@ -1962,6 +2028,82 @@ defmodule OnticWeb.Peer.OperatorController do
   defp run(%Row{kind: :paused_watch, data: %{watch: watch}}, "stop_watch", _actor, _peer, _) do
     with {:error, :not_active} <- Watches.cancel_by_owner(watch.id), do: {:error, :settled}
   end
+
+  defp run(%Row{kind: :errored_pr_watch, data: %{pr_watch: watch}}, "stop_watch", _, _, _) do
+    with {:error, :not_active} <- PrWatcher.stop(watch.id), do: {:error, :settled}
+  end
+
+  defp run(%Row{kind: :failed_command, data: %{routine: %{id: id}}}, "run", _, _, _) do
+    with %{deleted_at: nil} = routine <- CommandRoutines.get(id),
+         {:error, {:running, _run}} <- CommandRoutines.run_now(routine, :owner) do
+      {:error, {:refused, "It is running now."}}
+    else
+      {_ok_or_error, _what} = answer -> answer
+      _deleted -> {:error, :settled}
+    end
+  end
+
+  # A failure carries the text that waits, so putting it away takes both.
+  defp run(%Row{kind: :failed_command, data: data} = row, "dismiss", _, _, _) do
+    :ok = CommandRoutines.dismiss_failure(data.routine.id)
+    if data.said, do: :ok = CommandRoutines.dismiss_result(data.said.id)
+    {:ok, row}
+  end
+
+  defp run(%Row{kind: :command_result, data: %{run: run}} = row, "dismiss", _, _, _) do
+    :ok = CommandRoutines.dismiss_result(run.id)
+    {:ok, row}
+  end
+
+  defp run(%Row{kind: :failed_command, data: %{said: %{id: id}}}, "send_again", _, _, _),
+    do: CommandRoutines.send_again(id)
+
+  defp run(%Row{kind: :command_result, data: %{run: run}}, "send_again", _, _, _),
+    do: CommandRoutines.send_again(run.id)
+
+  defp run(%Row{kind: :failed_commitment, data: %{commitment: %{id: id}}}, "retry", _, _, _) do
+    with {:error, :not_found} <- Commitment.retry_commitment(id), do: {:error, :gone}
+  end
+
+  defp run(
+         %Row{kind: :failed_commitment, data: %{commitment: %{id: id}}} = row,
+         "dismiss",
+         _,
+         _,
+         _
+       ) do
+    with :ok <- Commitment.dismiss(id), do: {:ok, row}
+  end
+
+  defp run(
+         %Row{kind: :pm_proposal, data: %{project: %Project{} = project} = data},
+         decision,
+         _,
+         _,
+         _
+       )
+       when decision in ["approve", "dismiss"] do
+    what = if decision == "approve", do: :accept, else: :dismiss
+
+    case Proposal.decide(project, data.proposal.id, what) do
+      {:error, why} when is_binary(why) ->
+        {:error, {:refused, why}}
+
+      answer ->
+        if what == :accept, do: Workers.Server.reconcile(project.id)
+        answer
+    end
+  end
+
+  defp run(%Row{kind: :eval_change, data: %{waiting: %{change: change}}}, "save", _, _, _) do
+    with {:error, :text_changed} <- Sweeps.save(change) do
+      {:error,
+       {:refused, "The instructions changed since this was tested, so it can't be saved."}}
+    end
+  end
+
+  defp run(%Row{kind: :eval_change, data: %{waiting: %{change: change}}}, "skip", _, _, _),
+    do: Sweeps.skip(change)
 
   defp run(%Row{kind: :handover, data: %{item: item}}, "approve", actor, _peer, _params) do
     if item.kind == :handover_step and item.refs["step"] == "sources",
