@@ -4258,7 +4258,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     fit beside the four buttons. --%>
     <header
       id="thread-header"
-      class="flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-1 py-2 backdrop-blur-lg desk:gap-3 desk:pr-6 desk:pl-14 phone-side:pl-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
+      class="@container flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-1 py-2 backdrop-blur-lg desk:gap-2 desk:pr-4 desk:pl-14 phone-side:pl-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
     >
       <.link
         navigate="/threads"
@@ -4412,6 +4412,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         thread={%{version: %{permission: @remote.thread.permission}}}
         mode={@remote.mode}
         class="max-desk:hidden"
+        tight
       />
       <.icon_button
         :if={@diff?}
@@ -4437,7 +4438,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         }
       >
         <.icon name="hero-view-columns" class="size-5" />
-        <span class="max-desk:sr-only">Activity</span>
+        <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
       </.button>
       <.icon_button
         id="thread-info"

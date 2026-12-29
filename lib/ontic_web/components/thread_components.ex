@@ -2588,18 +2588,22 @@ defmodule OnticWeb.ThreadComponents do
   attr :thread, :map, required: true
   attr :mode, :atom, default: nil
   attr :help, :boolean, default: false
+  attr :tight, :boolean, default: false, doc: "in a narrow header the switch stands alone"
   attr :class, :any, default: nil
 
   def permission_toggle(assigns) do
     assigns = assign(assigns, :on, run_free?(assigns.thread, assigns.mode))
 
     ~H"""
-    <div class={[
-      "flex items-center",
-      if(@help, do: "justify-between gap-4", else: "shrink-0 gap-2"),
-      @class
-    ]}>
-      <div class="min-w-0">
+    <div
+      class={[
+        "flex items-center",
+        if(@help, do: "justify-between gap-4", else: "shrink-0 gap-2"),
+        @class
+      ]}
+      title={@tight && "Run free"}
+    >
+      <div class={["min-w-0", @tight && "@max-2xl:sr-only"]}>
         <label
           for={@id}
           class={[
