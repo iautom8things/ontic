@@ -50,6 +50,27 @@ defmodule OnticWeb.DiffComponentsTest do
     assert shown(row(%{path: "vendor/lib/"}), "[data-file-name]") == "lib/|"
   end
 
+  test "a name never breaks before its extension or after the _ or dot it starts with" do
+    name = &shown(row(&1), "[data-file-name]")
+
+    assert name.(%{path: "lib/__init__.py"}) == "__init__.py|"
+    assert name.(%{path: "a/my__long_.py"}) == "my__|long_.py|"
+    assert name.(%{path: ".formatter.exs"}) == ".formatter.exs|"
+    assert name.(%{path: ".credo.local.exs"}) == ".credo.|local.exs|"
+
+    renamed = %{old: "lib/package_exports.py", path: "lib/__init__.py", status: :renamed}
+    assert name.(renamed) == "package_|exports.py| → __init__.py|"
+  end
+
+  test "the counts stand in one group that never wraps" do
+    counts = LazyHTML.query(row(%{added: 12_480, deleted: 9_731}), "[data-file-counts]")
+
+    assert words(counts) == "+12480 -9731"
+    assert [class] = LazyHTML.attribute(counts, "class")
+    assert class =~ "whitespace-nowrap" and class =~ "shrink-0"
+    assert Enum.empty?(LazyHTML.query(row(%{hold: :binary}), "[data-file-counts]"))
+  end
+
   test "a rename names only what changed, old then new" do
     renamed = row(%{old: "lib/a.ex", path: "lib/b.ex", status: :renamed})
     assert shown(renamed, "[data-file-name]") == "a.ex| → b.ex|"

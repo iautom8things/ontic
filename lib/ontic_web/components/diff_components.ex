@@ -126,11 +126,13 @@ defmodule OnticWeb.DiffComponents do
             {status_word(@file.status)}
           </span>
           <span :if={@file.hold} data-hold-words>{hold_words(@file.hold)}</span>
-          <span :if={is_nil(@file.hold) && @file.added} class="font-mono text-diff-add-ink">
-            +{@file.added}
-          </span>
-          <span :if={is_nil(@file.hold) && @file.deleted} class="font-mono text-diff-del-ink">
-            -{@file.deleted}
+          <span
+            :if={is_nil(@file.hold) && (@file.added || @file.deleted)}
+            data-file-counts
+            class="flex shrink-0 gap-x-2 font-mono whitespace-nowrap"
+          >
+            <span :if={@file.added} class="text-diff-add-ink">+{@file.added}</span>
+            <span :if={@file.deleted} class="text-diff-del-ink">-{@file.deleted}</span>
           </span>
         </span>
       </span>
@@ -159,10 +161,16 @@ defmodule OnticWeb.DiffComponents do
   defp here(""), do: "./"
   defp here(dir), do: dir
 
-  # A name breaks after _, after a dot and between the words of CamelCase, but
-  # never right before its extension.
-  defp name_parts(name),
-    do: String.split(name, ~r{(?<=_)|(?<=\.)(?=.*\.)|(?<=[a-z0-9])(?=[A-Z])}, trim: true)
+  # A name breaks after _, after a dot and between the words of CamelCase. It
+  # never breaks right before its extension (__init__.py), nor after the _ or the
+  # dot it starts with (.formatter.exs).
+  defp name_parts(name) do
+    String.split(
+      name,
+      ~r{(?<=[^_.]_|[^_.]__)(?=[^_.])|(?<=[^.]\.)(?=[^.].*\.)|(?<=[a-z0-9])(?=[A-Z])},
+      trim: true
+    )
+  end
 
   defp dir_parts(dir), do: String.split(dir, ~r{(?<=/)}, trim: true)
 
