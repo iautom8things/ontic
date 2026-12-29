@@ -522,7 +522,7 @@ defmodule OnticWeb.ThreadLive.Home do
           {:ok, reply} ->
             # A third machine's copy must not take the place of the one they cleared.
             if decision == "mark_handled" and match?({:ok, _}, reply), do: Shared.settle(row)
-            decision_reply(socket, id, instance, decision, reply)
+            decision_reply(socket, row, decision, reply)
 
           {:exit, _} ->
             decision_state(socket, id, "#{instance} did not answer. Try again.")
@@ -2327,7 +2327,12 @@ defmodule OnticWeb.ThreadLive.Home do
     end)
   end
 
-  defp decision_reply(socket, id, instance, decision, reply) do
+  defp decision_reply(
+         socket,
+         %Row{id: id, kind: kind, data: %{instance: instance}},
+         decision,
+         reply
+       ) do
     case reply do
       {:ok, "already"} ->
         socket
@@ -2338,7 +2343,7 @@ defmodule OnticWeb.ThreadLive.Home do
         socket |> decision_state(id, nil) |> put_kept(id, answer)
 
       {:ok, outcome} ->
-        text = remote_text(outcome, decision, instance)
+        text = remote_text(outcome, decision, kind, instance)
 
         socket
         |> update(:home_names, &Map.delete(&1, id))
@@ -2405,12 +2410,30 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  @doc "What a decision sent to the machine `instance` did, by its `outcome` there."
-  @spec remote_text(String.t(), String.t(), String.t()) :: String.t()
-  def remote_text(outcome, _decision, instance) when outcome in @older,
+  @doc """
+  What a decision on a row of `kind` did on the machine `instance`, by its `outcome` there:
+  in the words of the button that sent it, as this machine's own rows say it.
+  """
+  @spec remote_text(String.t(), String.t(), atom(), String.t()) :: String.t()
+  def remote_text(outcome, _decision, _kind, instance) when outcome in @older,
     do: remote_text(outcome, instance)
 
-  def remote_text(_outcome, decision, instance), do: remote_text(decision, instance)
+  def remote_text(_outcome, "deny", :routine_proposal, instance),
+    do: remote_text("dismiss", instance)
+
+  def remote_text(_outcome, "settle", kind, instance) when kind in [:handover, :proposal],
+    do: "Skipped on #{instance}."
+
+  def remote_text(_outcome, "settle", :agent_changed, instance),
+    do: "Kept the change on #{instance}."
+
+  def remote_text(_outcome, "allow_session", :tool_hold, instance),
+    do: "Allowed in this thread on #{instance}."
+
+  def remote_text(_outcome, "allow_session", _kind, instance),
+    do: "Allowed for this session on #{instance}."
+
+  def remote_text(_outcome, decision, _kind, instance), do: remote_text(decision, instance)
 
   @doc "What a decision sent to the machine `instance` did."
   @spec remote_text(String.t(), String.t()) :: String.t()
@@ -2426,7 +2449,6 @@ defmodule OnticWeb.ThreadLive.Home do
 
   def remote_text("deny", instance), do: "Denied on #{instance}."
   def remote_text("allow_once", instance), do: "Allowed once on #{instance}."
-  def remote_text("allow_session", instance), do: "Allowed on #{instance}."
   def remote_text("thumbs_up", instance), do: "Thumbs up on #{instance}."
   def remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
   def remote_text("settle", instance), do: "Settled on #{instance}."

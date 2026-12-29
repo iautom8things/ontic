@@ -2319,6 +2319,7 @@ defmodule OnticWeb.ObjectComponents do
           row={@remote}
           remote={@remote}
           thread={@thread}
+          path={if @remote && @thread[:name], do: @thread.path}
           down={@down}
           events_to={@events_to}
         />
@@ -2369,6 +2370,16 @@ defmodule OnticWeb.ObjectComponents do
             class="max-desk:w-full"
           >
             Approve routine
+          </.button>
+          <%!-- In the thread itself the card has no name of it. --%>
+          <.button
+            :if={@remote != nil and @thread[:name] != nil}
+            id={@id <> "-open"}
+            navigate={@thread.path}
+            intent={:tertiary}
+            class="max-desk:w-full"
+          >
+            Open thread
           </.button>
         </div>
       </div>
@@ -4162,6 +4173,7 @@ defmodule OnticWeb.ObjectComponents do
         phx-click="att_deny"
         phx-value-row={@row.id}
         disabled={@down}
+        class="max-desk:order-last"
       >
         Dismiss
       </:actions>

@@ -12,6 +12,7 @@ defmodule OnticWeb.LinkedQuestionsTest do
 
   alias Ontic.{FleetStub, ToolsHelpers}
   alias Ontic.Fleet.{Remote, Store}
+  alias OnticWeb.ThreadLive.Home
 
   @slug "0193a0a0-0000-7000-8000-0000000000c3"
   @path "/instances/annex/chat/" <> @slug
@@ -261,6 +262,33 @@ defmodule OnticWeb.LinkedQuestionsTest do
                     %{"note" => "Only on weekdays."}}
 
     refute_received {:posted, "/peer/v1/operator/threads/" <> _, _}
+  end
+
+  @tag spec: "ontic.attention.own_words"
+  test "a routine has Open thread on Home, and says Dismissed as its button does", %{conn: conn} do
+    card = "#object-peer-annex--routine-proposal-h-33"
+    annex!([item("routine_proposal")])
+
+    {:ok, view, _html} = live(conn, @path)
+    refute has_element?(view, card <> "-open")
+
+    {:ok, view, _html} = live(conn, "/")
+    assert has_element?(view, card <> "-open[href='#{@path}']", "Open thread")
+    view |> element(card <> "-dismiss", "Dismiss") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#toast-info-text", "Dismissed on annex.")
+  end
+
+  test "a linked machine's receipt says what the button said" do
+    for {decision, kind, text} <- [
+          {"settle", :handover, "Skipped on annex."},
+          {"settle", :proposal, "Skipped on annex."},
+          {"settle", :agent_changed, "Kept the change on annex."},
+          {"allow_session", :ask, "Allowed for this session on annex."},
+          {"allow_session", :tool_hold, "Allowed in this thread on annex."},
+          {"deny", :ask, "Denied on annex."}
+        ],
+        do: assert(Home.remote_text("decided", decision, kind, "annex") == text)
   end
 
   test "an answer the other machine did not take stays on the page and says why", %{conn: conn} do
