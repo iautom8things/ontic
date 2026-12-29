@@ -191,6 +191,24 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
     assert row["domain"] == "personal"
   end
 
+  test "a watch names its agent, but not one whose own project the link may not see", %{pm: pm} do
+    {project, _work} = lead!("Millbrook", :work)
+    {_project, home} = lead!("Shedrow", :personal)
+    {:ok, thread} = Threads.create(project, %{title: "Fence plan"}, by: :owner)
+
+    watch!(pm, :work)
+    strange = %{target_type: :thread, target_id: thread.id}
+    watch!(home, :work, strange)
+    thread |> Ecto.Changeset.change(agent_id: home.id) |> Repo.update!()
+
+    agents = fn -> for row <- call(:get)["watches"], do: row["agent"] end
+    named = %{"slug" => pm.slug, "name" => pm.name}
+    assert Enum.sort(agents.()) == Enum.sort([nil, named])
+
+    link!(["work", "personal"])
+    assert %{"slug" => home.slug, "name" => home.name} in agents.()
+  end
+
   test "a row of a domain the link does not serve is not there, and no agent may ask" do
     command = command!("personal")
     {_project, home} = lead!("Shedrow", :personal)

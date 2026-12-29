@@ -1429,6 +1429,7 @@ defmodule Ontic.Fleet.Remote do
         target_slug: slug || ref
       })
     end
+    |> Map.put(:target_agent, item["target_agent"])
   end
 
   defp commit(sha), do: if(is_binary(sha) and sha =~ ~r/\A[0-9a-f]{7,64}\z/, do: sha)

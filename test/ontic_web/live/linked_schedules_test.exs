@@ -46,6 +46,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
         %{
           schedule: schedule,
           agent: "Garden PM",
+          agent_slug: "garden-pm",
           project: %{slug: "garden", name: "Garden"},
           mark: %{shape: 2, hue: 3},
           last: %{id: @run, status: :sent, thread_id: @thread, started_at: at}
@@ -66,7 +67,8 @@ defmodule OnticWeb.LinkedSchedulesTest do
           project: nil,
           run: %{id: @run, pid: 7, started_at: at},
           runs: [%{id: @run, pid: 7, started_at: at}],
-          line: "12 of 40"
+          line: "12 of 40",
+          agent: %{slug: "plain", name: "Plain"}
         }
       ],
       watches: [
@@ -96,6 +98,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
     "target_ref" => "garden-pm",
     "target_name" => "Garden PM",
     "target_slug" => "garden-pm",
+    "target_agent" => %{"slug" => "garden-pm", "name" => "Garden PM"},
     "status" => "active",
     "checks_count" => 41,
     "checks_since" => "2026-12-09T08:00:00.000000Z"
@@ -242,12 +245,63 @@ defmodule OnticWeb.LinkedSchedulesTest do
     view = open(conn)
 
     assert has_element?(view, "#routine-annex--#{@routine} [data-origin]", "Our garden")
-    refute has_element?(view, "#schedules-filters", "(annex)")
+    refute has_element?(view, "#schedules-filters", "Garden (annex)")
 
     view |> element("#schedules-filters") |> render_change(%{"project" => "garden"})
     settle(view)
     assert has_element?(view, "#routine-#{here.id}")
     assert has_element?(view, "#routine-annex--#{@routine}")
+    refute has_element?(view, "#command-annex--#{@command}")
+  end
+
+  defp pick_agent(view, id) do
+    view |> element("#schedules-filters") |> render_change(%{"agent" => id})
+    settle(view)
+  end
+
+  test "an agent of both machines shows the rows of both, and one only there is a choice", %{
+    conn: conn
+  } do
+    annex!(%{"schedules" => true})
+    view = open(conn)
+    assert has_element?(view, "#schedules-filters", "Garden PM (annex)")
+    refute has_element?(view, "#schedules-filters", "Plain (annex)")
+
+    pick_agent(view, Ontic.Agents.get("plain").id)
+    assert has_element?(view, "#command-annex--#{@command}")
+    refute has_element?(view, "#routine-annex--#{@routine}")
+
+    pick_agent(view, "annex--garden-pm")
+    assert has_element?(view, "#routine-annex--#{@routine}")
+    assert has_element?(view, "#pr-watch-annex--pw-1")
+    refute has_element?(view, "#command-annex--#{@command}")
+    # An older Ontic does not say whose watch it is.
+    refute has_element?(view, "#watch-annex--#{@watch}")
+  end
+
+  test "the PM of a project of both machines is one agent, whatever its address", %{
+    conn: conn,
+    pm: pm
+  } do
+    {:ok, own} =
+      Ontic.Projects.create(:owner, %{name: "Our garden", slug: "garden", domain: :work})
+
+    {:ok, _own} = Ontic.Projects.update(:owner, own, %{lead_agent_id: pm.id})
+
+    lead = %{
+      "slug" => "garden",
+      "domain" => "work",
+      "no_repo" => true,
+      "lead" => %{"slug" => "garden-pm", "name" => "Garden PM"}
+    }
+
+    annex!(%{"schedules" => true}, {200, %{"done" => true}}, [lead])
+    view = open(conn)
+    refute has_element?(view, "#schedules-filters", "Garden PM (annex)")
+
+    pick_agent(view, pm.id)
+    assert has_element?(view, "#routine-annex--#{@routine}")
+    assert has_element?(view, "#pr-watch-annex--pw-1")
     refute has_element?(view, "#command-annex--#{@command}")
   end
 

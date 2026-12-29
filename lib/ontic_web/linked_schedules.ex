@@ -16,7 +16,7 @@ defmodule OnticWeb.LinkedSchedules do
   alias Ontic.{Agents, CommandRoutines, Instances, Repo, Schedules, Threads, Watches}
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.{Answer, Peer, Remote, Store}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Project, Shared}
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
   alias Ontic.Workers.Worker
@@ -54,11 +54,13 @@ defmodule OnticWeb.LinkedSchedules do
     rows = routines ++ watches
     domain = rows |> Enum.map(&thing/1) |> shared_domains(domains)
     rows = for row <- rows, shared = domain[thing(row).id], do: put_domain(row, shared)
+    one = if match?([_one], Enum.uniq(domains)), do: hd(domains)
+    unnamed = Shared.unnamed(one, for(%{by: %{key: id}} <- rows, do: id))
 
     %{
       "routines" => for(%{schedule: _} = row <- rows, do: routine_json(row)),
-      "commands" => for(%{command: _} = row <- rows, do: command_json(row)),
-      "watches" => for(%{watch: _} = row <- rows, do: watch_json(row))
+      "commands" => for(%{command: _} = row <- rows, do: command_json(row, unnamed)),
+      "watches" => for(%{watch: _} = row <- rows, do: watch_json(row, unnamed))
     }
   end
 
@@ -146,7 +148,7 @@ defmodule OnticWeb.LinkedSchedules do
     }
   end
 
-  defp command_json(%{command: command} = row) do
+  defp command_json(%{command: command} = row, unnamed) do
     %{
       "command" => Map.take(command, @command),
       "project" => project_json(row),
@@ -155,6 +157,7 @@ defmodule OnticWeb.LinkedSchedules do
       "line" => row.line && String.slice(row.line, 0, @said),
       "tells" => row.tells,
       "asks" => row.asks,
+      "agent" => agent_json(row.by, unnamed),
       "paused_by" => row.paused_by
     }
   end
@@ -165,11 +168,12 @@ defmodule OnticWeb.LinkedSchedules do
     %{Map.take(run, @run) | result: said && String.slice(said, 0, @said)}
   end
 
-  defp watch_json(%{watch: watch} = row) do
+  defp watch_json(%{watch: watch} = row, unnamed) do
     %{
       "watch" => Map.take(watch, @watch),
       "project" => project_json(row),
       "name" => row.name,
+      "agent" => agent_json(row.by, unnamed),
       "mark" => pick(row.mark),
       "thread" => row.path && String.replace_prefix(row.path, "/chat/", "")
     }
@@ -178,6 +182,12 @@ defmodule OnticWeb.LinkedSchedules do
   # Its place is one the link shares, or the row would not be here.
   defp project_json(%{project: %{slug: slug, name: name}}), do: %{"slug" => slug, "name" => name}
   defp project_json(_none), do: nil
+
+  # Whose row it is, unless the link may not see that agent's own project.
+  defp agent_json(%{key: id, slug: slug, name: name}, unnamed),
+    do: if(id not in unnamed, do: %{"slug" => slug, "name" => name})
+
+  defp agent_json(nil, _unnamed), do: nil
 
   defp pick(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
   defp pick(_mark), do: nil
@@ -331,6 +341,7 @@ defmodule OnticWeb.LinkedSchedules do
             slug: slug(row["agent_slug"]),
             mark: Remote.mark_of(row["mark"]) || :unknown
           },
+          by: by(%{"slug" => row["agent_slug"], "name" => row["agent"]}),
           last: row["last"] && struct_of(%Schedules.Run{}, row["last"], @sent),
           project: project(name, row),
           domain: schedule.domain
@@ -350,6 +361,7 @@ defmodule OnticWeb.LinkedSchedules do
           line: row["line"],
           tells: row["tells"],
           asks: asks(row["asks"]),
+          by: by(row["agent"]),
           paused_by: row["paused_by"],
           project: project(name, row),
           domain: command.domain
@@ -364,7 +376,7 @@ defmodule OnticWeb.LinkedSchedules do
           instance: name,
           remote_id: id,
           watch: %{watch | id: Remote.key(name, id)},
-          agent_id: nil,
+          by: by(row["agent"]),
           project: project(name, row),
           name: text(row["name"]),
           title: text(row["name"]),
@@ -390,6 +402,13 @@ defmodule OnticWeb.LinkedSchedules do
   defp asks(%{"name" => "" <> _ = name, "slug" => "" <> _ = slug}), do: %{name: name, slug: slug}
   defp asks(_nobody), do: nil
 
+  # Whose row it is, for the Agent filter. An older Ontic does not say it.
+  defp by(%{"slug" => slug, "name" => name})
+       when is_binary(slug) and slug != "" and is_binary(name),
+       do: %{slug: slug, name: name}
+
+  defp by(_older), do: nil
+
   defp slug("" <> _ = slug) when slug != "", do: slug
   defp slug(_none), do: nil
 
@@ -405,7 +424,7 @@ defmodule OnticWeb.LinkedSchedules do
       %{
         instance: name,
         remote_id: w.remote_id,
-        agent_id: nil,
+        by: by(w.target_agent),
         project:
           if(w.project,
             do: project(name, %{"project" => %{"slug" => w.project, "name" => w.project}}),

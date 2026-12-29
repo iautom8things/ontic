@@ -34,7 +34,7 @@ defmodule OnticWeb.SchedulesLive do
   alias Ontic.{Agents, CommandRoutines, Domains, PrWatcher, Repo, Schedules, Watches, Workers}
   alias Ontic.Agents.Icon
   alias Ontic.CommandRoutines.{Log, Routine, Run}
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Remote, Store}
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Projects.Project
   alias Ontic.Schedules.Schedule
@@ -284,7 +284,6 @@ defmodule OnticWeb.SchedulesLive do
   def read(focus, watch_page \\ 1, filters \\ %{}, pr_page \\ 1, linked \\ @no_rows) do
     filters = Map.merge(@no_filters, filters)
     projects = projects_read()
-    linked = one_project(linked, projects)
 
     {watches, {chat_agents, agents}, schedules, commands, prs, maintenance} =
       Repo.read_many([
@@ -295,6 +294,8 @@ defmodule OnticWeb.SchedulesLive do
         fn -> pr_items(projects) end,
         &Schedules.maintenance/0
       ])
+
+    linked = as_here(linked, agents, projects)
 
     # What the focus and the domain leave names the projects to pick from.
     [routines, watches, prs] =
@@ -324,6 +325,7 @@ defmodule OnticWeb.SchedulesLive do
       routines_count: length(routines),
       projects: sections |> Enum.concat() |> project_choices(),
       agents: agents,
+      agent_choices: agents |> Enum.map(&{&1.name, &1.id}) |> Kernel.++(only_there(sections)),
       default_agent: chat_agents |> Schedules.default_agent() |> then(&(&1 && &1.id)),
       watches: watches,
       watch_total: total,
@@ -373,27 +375,48 @@ defmodule OnticWeb.SchedulesLive do
 
   defp project_view(%{slug: slug, name: name}), do: %{key: slug, slug: slug, name: name}
 
-  # A linked machine's row of a project that this machine has too, by the rule of the sidebar,
-  # takes the name and the filter of the one here, so one pick shows both machines.
-  defp one_project(linked, projects) do
+  # A linked machine's row of a project or an agent that this machine has too takes the name and
+  # the filter of the one here, so one pick shows both machines. A project is the same by the
+  # rule of the sidebar.
+  defp as_here(%{routines: [], watches: [], prs: []} = linked, _agents, _projects), do: linked
+
+  defp as_here(linked, agents, projects) do
     rows = Enum.concat([linked.routines, linked.watches, linked.prs])
+    pms = pms_there(rows)
+    of_rows = for %{project: %{instance: at, slug: slug}} <- rows, do: {at, slug}
+    of_pms = for {{at, _agent}, slug} <- pms, do: {at, slug}
 
-    here =
-      Linked.here(for %{project: %{instance: at, slug: slug}} <- rows, uniq: true, do: {at, slug})
+    own = %{
+      projects: Linked.here(Enum.uniq(of_rows ++ of_pms)),
+      names: Map.new(projects, &{&1.slug, &1.name}),
+      leads: Map.new(projects, &{&1.slug, &1.lead_agent_id}),
+      agents: Map.new(agents, &{&1.slug, {&1.id, project_of(projects, [&1.project_id], &1.id)}}),
+      pms: pms
+    }
 
-    names = Map.new(projects, &{&1.slug, &1.name})
-
-    if here == %{} do
-      linked
-    else
-      Map.new(linked, fn {kind, rows} -> {kind, Enum.map(rows, &as_here(&1, here, names))} end)
-    end
+    Map.new(linked, fn {kind, rows} ->
+      {kind, Enum.map(rows, &(&1 |> project_here(own) |> agent_here(own)))}
+    end)
   end
 
-  defp as_here(%{project: %{instance: at, slug: slug} = project} = row, here, names) do
-    case here do
-      %{{^at, ^slug} => own} ->
-        project = project |> Map.delete(:instance) |> Map.merge(%{key: own, name: names[own]})
+  # The project that an agent of these rows is the PM of on its machine.
+  defp pms_there(rows) do
+    agents = for %{instance: at, by: %{slug: slug}} <- rows, uniq: true, do: {at, slug}
+
+    for at <- agents |> Enum.map(&elem(&1, 0)) |> Enum.uniq(),
+        %{snapshot: %{"leads" => leads}} <- [Store.get(at)],
+        %{"slug" => project, "lead" => %{"slug" => slug}} <- List.wrap(leads),
+        {at, slug} in agents,
+        into: %{},
+        do: {{at, slug}, project}
+  end
+
+  defp project_here(%{project: %{instance: at, slug: slug} = project} = row, own) do
+    case own.projects do
+      %{{^at, ^slug} => here} ->
+        project =
+          project |> Map.delete(:instance) |> Map.merge(%{key: here, name: own.names[here]})
+
         %{row | project: project}
 
       _only_there ->
@@ -401,7 +424,41 @@ defmodule OnticWeb.SchedulesLive do
     end
   end
 
-  defp as_here(row, _here, _names), do: row
+  defp project_here(row, _own), do: row
+
+  defp agent_here(%{by: %{slug: slug} = by, instance: at} = row, own) do
+    if id = agent_id_here(row, own),
+      do: %{row | by: %{key: id}},
+      else: %{row | by: %{key: Remote.key(at, slug), only_there: "#{by.name} (#{at})"}}
+  end
+
+  defp agent_here(row, _own), do: row
+
+  # The PM of a project is one agent on every machine that has the project. Any other agent is the
+  # one with its address here, when that belongs to no project or to the row's.
+  defp agent_id_here(%{by: %{slug: slug}, instance: at} = row, own) do
+    case own.pms do
+      %{{^at, ^slug} => project} ->
+        own.leads[own.projects[{at, project}]]
+
+      _no_pm ->
+        with {id, project} <- own.agents[slug],
+             true <- project == nil or project.key == project_key(row.project),
+             do: id,
+             else: (_another -> nil)
+    end
+  end
+
+  # The agents of these rows that only a linked machine has, with that machine's name.
+  defp only_there(sections) do
+    choices =
+      for rows <- sections,
+          %{by: %{only_there: name, key: key}} <- rows,
+          uniq: true,
+          do: {name, key}
+
+    Enum.sort_by(choices, fn {name, _key} -> String.downcase(name) end)
+  end
 
   defp agents_read do
     chat_agents = Schedules.agents()
@@ -456,6 +513,7 @@ defmodule OnticWeb.SchedulesLive do
       runs: runs,
       line: if(run && Run.open?(run), do: Log.last_line(run)),
       tells: r.agent_id && name_of(agents, id: r.agent_id),
+      by: whose(Enum.find(agents, &(&1.id == r.agent_id))),
       # Who can say more about it, by the thread it tells or the agent.
       asks:
         with(
@@ -467,6 +525,10 @@ defmodule OnticWeb.SchedulesLive do
       domain: if(r.project_id || !r.agent_id, do: r.domain)
     }
   end
+
+  # Whose row it is, for the filter.
+  defp whose(nil), do: nil
+  defp whose(agent), do: %{key: agent.id, slug: agent.slug, name: agent.name}
 
   defp name_of(agents, [{key, value}]) do
     case Enum.find(agents, &(&1[key] == value)) do
@@ -601,7 +663,7 @@ defmodule OnticWeb.SchedulesLive do
       (state == "" or state_ok?(row, state))
   end
 
-  defp row_agent(%{watch: _watch, agent_id: id}), do: id
+  defp row_agent(%{by: by}), do: by && by.key
   defp row_agent(row), do: routine(row).agent_id
 
   defp project_key(%{key: key}), do: key
@@ -643,10 +705,12 @@ defmodule OnticWeb.SchedulesLive do
   defp targets(keys) do
     ids = fn kind -> for {^kind, id} <- keys, uniq: true, do: id end
     threads = by(ids.(:thread), &Repo.all(from t in Thread, where: t.id in ^&1), & &1.id)
-    agents = Agents.by_ids(ids.(:agent) ++ Enum.map(Map.values(threads), & &1.agent_id))
 
     workers =
       by(ids.(:worker), &Repo.all(from w in Worker, where: w.ticket_ref in ^&1), & &1.ticket_ref)
+
+    asked = for %{started_by_agent_id: "" <> _ = id} <- Map.values(workers), do: id
+    agents = Agents.by_ids(ids.(:agent) ++ Enum.map(Map.values(threads), & &1.agent_id) ++ asked)
 
     Map.new(keys, &{&1, target_view(&1, agents, threads, workers)})
   end
@@ -655,7 +719,7 @@ defmodule OnticWeb.SchedulesLive do
   defp by(ids, read, key), do: Map.new(read.(ids), &{key.(&1), &1})
 
   @unknown_target %{
-    agent_id: nil,
+    by: nil,
     project_id: nil,
     name: "Unknown agent",
     mark: :unknown,
@@ -666,7 +730,7 @@ defmodule OnticWeb.SchedulesLive do
     case agents[id] do
       %{} = agent ->
         %{
-          agent_id: agent.id,
+          by: whose(agent),
           project_id: agent.project_id,
           lead_id: agent.id,
           name: agent.name,
@@ -687,7 +751,7 @@ defmodule OnticWeb.SchedulesLive do
         name = (agent && agent.name) || "Unknown agent"
 
         %{
-          agent_id: thread.agent_id,
+          by: whose(agent),
           project_id: thread.project_id || (agent && agent.project_id),
           lead_id: thread.agent_id,
           name: name,
@@ -701,11 +765,11 @@ defmodule OnticWeb.SchedulesLive do
     end
   end
 
-  defp target_view({:worker, ref}, _agents, _threads, workers) do
+  defp target_view({:worker, ref}, agents, _threads, workers) do
     worker = workers[ref]
 
     %{
-      agent_id: worker && worker.started_by_agent_id,
+      by: whose(worker && agents[worker.started_by_agent_id]),
       project_id: worker && worker.project_id,
       name: Workers.subject(ref),
       title: (worker && worker.title) || Workers.subject(ref),
@@ -729,6 +793,7 @@ defmodule OnticWeb.SchedulesLive do
       routines_count: data.routines_count,
       projects: data.projects,
       agents: data.agents,
+      agent_choices: data.agent_choices,
       default_agent: data.default_agent,
       watch_total: data.watch_total,
       watch_page: data.watch_page,
@@ -1509,8 +1574,7 @@ defmodule OnticWeb.SchedulesLive do
     do: %{label: label, icon: icon, group: group, on_pick: JS.push(event, value: %{id: id})}
 
   defp agent_options(page, selected) do
-    agents = if page.ok?, do: page.result.agents, else: []
-    options = Enum.map(agents, &{&1.name, &1.id})
+    options = if page.ok?, do: page.result.agent_choices, else: []
 
     if selected != "" and not List.keymember?(options, selected, 1),
       do: [{"Selected agent", selected} | options],

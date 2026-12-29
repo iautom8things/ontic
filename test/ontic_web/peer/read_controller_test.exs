@@ -757,7 +757,8 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       repo: "/tmp/bw-owner",
       status: :started,
       icon_shape: "cloud",
-      icon_hue: "teal"
+      icon_hue: "teal",
+      started_by_agent_id: pm.id
     })
 
     gone = Ecto.UUID.generate()
@@ -788,6 +789,15 @@ defmodule OnticWeb.Peer.ReadControllerTest do
              owner.("bw-owner")
 
     assert %{"target_slug" => nil, "target_gone" => true} = owner.(gone)
+
+    # Whose it is, for the Agent filter of the Schedules page there.
+    named = %{"slug" => pm.slug, "name" => pm.name}
+
+    assert for(ref <- [pm.id, "bw-owner", gone], do: owner.(ref)["target_agent"]) == [
+             named,
+             named,
+             nil
+           ]
   end
 
   @tag spec: ["ontic.access.req.peer_read_api", "ontic.access.req.peer_build_and_flows"]
