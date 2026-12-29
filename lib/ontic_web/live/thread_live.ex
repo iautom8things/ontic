@@ -12776,7 +12776,8 @@ defmodule OnticWeb.ThreadLive do
               if (parent) this.mo.observe(parent, {childList: true})
             }
             const scroll = () => {
-              this.scrolledAt = Date.now()
+              // The page's own moves leave `last` at the new place.
+              if (s.scrollTop !== this.last) this.scrolledAt = Date.now()
               const down = s.scrollTop > this.last
               const up = s.scrollTop < this.last
               this.drawPill()
