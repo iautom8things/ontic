@@ -9,6 +9,7 @@ defmodule Ontic.HouseTest do
   @moduletag :runtime
 
   import Ecto.Query, only: [from: 2]
+  import ExUnit.CaptureLog, only: [capture_log: 1]
 
   alias Ontic.{Agents, ClaudeTranscript, House, Projects, Repo, Threads}
   alias Ontic.House.Run
@@ -212,6 +213,79 @@ defmodule Ontic.HouseTest do
                {"Planning a family trip.", :ontic}
 
       assert [%Run{task: "name_thread", error: nil}] = runs(thread.id)
+    end
+
+    @tag spec: "ontic.house.req.jobs"
+    test "a first message is enough for a title, however much stands before and after it" do
+      Ontic.TestEnv.put(Ontic.House, enabled: true, runner: runner(%{title: "Lisbon in March"}))
+      ask = "Plan the Lisbon trip in March with the kids"
+      facts = for n <- 1..240, do: "- Fact #{n}: " <> String.duplicate("harbor ", 12)
+      at = "2026-12-11T10:00:00Z"
+
+      calls =
+        for n <- 1..10,
+            record <- [
+              ClaudeTranscript.thinks_and_calls("m#{n}", "Look.", "c#{n}", "Bash", %{}, at),
+              ClaudeTranscript.result("c#{n}", String.duplicate("tide ", 400), at)
+            ],
+            do: record
+
+      prompt = Ontic.Context.wrap([["# harbor" | facts]]) <> "\n\n" <> ask
+
+      {id, pointer} =
+        ClaudeTranscript.write!([ClaudeTranscript.prompt(prompt, at) | calls], "house")
+
+      thread = thread!()
+      session = session!(thread, [])
+      Repo.update!(Ecto.Changeset.change(session, harness_session_id: id, pointer: pointer))
+
+      :ok = Threads.name_from_session(session.id, ask)
+      :ok = House.message_sent(session.id, ask)
+      [job] = all_enqueued(worker: HouseJob, args: %{task: "name_thread"})
+      refute inspect(job.args) =~ "Lisbon"
+
+      assert :ok = perform_job(HouseJob, job.args)
+      assert_received {:ran, _pick, "Owner: " <> ^ask}
+      assert %{title: "Lisbon in March", title_source: :ontic} = Repo.reload!(thread)
+    end
+
+    @tag spec: ["ontic.house.req.jobs", "ontic.house.req.daily_cap"]
+    test "a name that waited for midnight still comes, and the log says why it waited" do
+      ask = "Plan the Lisbon trip in March with the kids"
+      thread = thread!()
+      session = session!(thread, [])
+      :ok = House.message_sent(session.id, ask)
+      [job] = all_enqueued(worker: HouseJob, args: %{task: "name_thread"})
+      Repo.insert!(%Run{task: "name_thread", harness: :claude, model: "haiku", profile: "p"})
+      Ontic.TestEnv.put(Ontic.House, enabled: true, daily_cap: 1)
+      Logger.put_module_level(House, :info)
+      on_exit(fn -> Logger.delete_module_level(House) end)
+
+      log = capture_log(fn -> assert {:snooze, _} = perform_job(HouseJob, job.args) end)
+      assert log =~ "name_thread of #{thread.id}: today's runs reached the limit"
+      refute log =~ "Lisbon"
+
+      for _turn <- 2..5, do: :ok = House.message_sent(session.id, ask)
+      Ontic.TestEnv.put(Ontic.House, enabled: true, runner: runner(%{title: "Lisbon in March"}))
+      assert :ok = perform_job(HouseJob, job.args)
+      assert Repo.reload!(thread).title == "Lisbon in March"
+    end
+
+    @tag spec: "ontic.house.req.sources"
+    test "a title the owner gives while the model thinks stays" do
+      thread = thread!()
+      session = session!(thread, [])
+      :ok = House.message_sent(session.id, "Plan the Lisbon trip in March with the kids")
+      [job] = all_enqueued(worker: HouseJob, args: %{task: "name_thread"})
+
+      rename = fn _pick, _system, _prompt ->
+        {:ok, _} = Threads.update(Repo.reload!(thread), %{title: "Mine"}, by: :owner)
+        {:ok, %{text: ~s({"title": "Other"}), usage: %{}}}
+      end
+
+      Ontic.TestEnv.put(Ontic.House, enabled: true, runner: rename)
+      assert :ok = perform_job(HouseJob, job.args)
+      assert %{title: "Mine", title_source: :manual} = Repo.reload!(thread)
     end
 
     @tag spec: "ontic.house.req.jobs"
