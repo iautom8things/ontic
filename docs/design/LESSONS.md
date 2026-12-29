@@ -196,7 +196,7 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 - What went wrong: `.ThreadRail` unhid `#thread-rail` solely from horizontal room, so a short single-turn thread with no scroll drew a lone tick floating in the middle of the empty margin.
 - Rule: the turn spine shows only when horizontal room fits, `#main` actually scrolls (`scrollHeight - clientHeight > 2`), and at least one landmark exists (Threads and prose; Placement).
 - Component: `OnticWeb.ThreadComponents.thread_rail/1` (`.ThreadRail` hook `measure/1` height tracking and `sync/0` scrollability gate).
-- Check: test/ontic_web/live/thread_rail_test.exs verifies `.ThreadRail` gates visibility on `this.room && scrollable && this.marks.length > 0`, keeps layout reads restricted to `mark`, `measure`, `peek`, and `sync`, and queues `sync()` when container heights change.
+- Check: test/ontic_web/live/thread_rail_test.exs keeps layout reads restricted to `mark`, `measure`, `peek`, `point` and `sync`, and queues `sync()` when container heights change.
 
 ### 2026-12-10. Right click did nothing, and a folded Settled leaked a row
 
@@ -582,3 +582,10 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 - Rule: what they tap to filter a list never stands below that list in the same scroll. Give it a pane whose height comes from the whole rail (Placement).
 - Component: `Rail`'s `projects_pane/1`, `<.resize_handle axis={:y}>` in Surfaces, the `.KeepScroll` hook, assets/js/boot.js and app.css's `#rail-projects`.
 - Check: test/browser/phone/wave19_rail_split.js reads the top of Projects in every frame through the filter, a page change and a reload.
+
+### 2026-12-28. The strip beside a long thread was a wall of ticks
+
+- What went wrong: the turn spine drew a tick for every message of an agent, a worker and a watch too, up to 80, over the whole height. In a PM's thread nearly all are such messages, so 80 equal ticks said nothing.
+- Rule: a map beside the text shows what the owner did, near the place they read, and gets coarser with distance. It has one small size for every length, says in a number how much more there is, and opens under the pointer (Threads and prose).
+- Component: `ThreadComponents.thread_rail/1` with the `.ThreadRail` hook (`ruler()`, `place()`, `draw()`), app.css's `.o-rail` and `OnticWeb.ThreadLive.Thread.earlier_turns/3`.
+- Check: test/ontic_web/live/thread_rail_test.exs holds what the server sends and what the hook may read; test/ontic_web/live/thread_rail.browser.js counts the marks of 5, 80 and 500 turns, opens turns by the pointer and reads that the thread keeps its place.

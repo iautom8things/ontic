@@ -10831,21 +10831,31 @@ defmodule OnticWeb.ThreadComponents do
       id="thread-rail"
       phx-hook=".ThreadRail"
       phx-update="ignore"
-      aria-hidden="true"
       class="pointer-events-none sticky top-(--o-row-lg) layer-sticky h-0"
     >
       <div data-rail hidden class="o-rail">
         <div
           data-track
-          class="o-rail-track pointer-events-auto absolute top-(--o-sp-4) left-1 flex w-7 flex-col justify-center"
+          aria-hidden="true"
+          class="o-rail-track pointer-events-auto absolute w-10"
         >
         </div>
-        <%!-- Sized to its words up to 18rem; a switch's model and effort
+        <div data-marks aria-hidden="true" class="absolute top-1/2"></div>
+        <.button
+          data-earlier-turns
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          class="pointer-events-auto absolute top-1/2 px-1 font-regular tabular-nums"
+        >
+        </.button>
+        <%!-- Sized to its words up to 20rem; a switch's model and effort
              never wrap, and an empty slot takes no room. --%>
         <div
           data-peek
           hidden
-          class="absolute left-10 layer-menu w-max max-w-72 rounded-lg border border-line bg-raised px-3 py-2 shadow-raise"
+          aria-hidden="true"
+          class="absolute top-1/2 layer-menu w-max max-w-80 rounded-lg border border-line bg-raised px-3 py-2 shadow-raise"
         >
           <p class="flex min-w-0 items-start gap-1.5 text-meta">
             <span
@@ -10858,12 +10868,15 @@ defmodule OnticWeb.ThreadComponents do
               class="line-clamp-2 min-w-0 flex-1 font-semibold text-ink wrap-anywhere data-[kind=hold]:text-turn-ink data-[kind=switch]:whitespace-nowrap"
             >
             </b>
-            <span data-slot="at" class="ml-auto shrink-0 text-caption text-graphite tabular-nums">
+            <span
+              data-slot="at"
+              class="ml-2 shrink-0 text-caption leading-meta text-graphite tabular-nums"
+            >
             </span>
           </p>
           <p
             data-slot="text"
-            class="mt-1 line-clamp-2 text-meta text-ink-2 wrap-anywhere empty:hidden"
+            class="mt-1 line-clamp-3 text-meta text-ink-2 wrap-anywhere empty:hidden"
           >
           </p>
         </div>
@@ -10872,21 +10885,30 @@ defmodule OnticWeb.ThreadComponents do
     <.reveal id="rail-reveal" on="rail:reveal" />
     <script :type={Phoenix.LiveView.ColocatedHook} name=".ThreadRail">
       // The turn spine and the turn index (ThreadComponents.thread_rail/1,
-      // turn_index/1). Landmarks are prompts, helper and council outcomes,
-      // switch dividers and pending asks and holds in #entries. Ticks
-      // rebuild one frame after #entries or #thread-body gain or lose a
-      // child, so .ThreadScroll has restored the reader's place after Show
-      // earlier first, and when a pending object's data-status changes. No
-      // observer watches a subtree, so a streamed delta rebuilds nothing.
-      // The turn in view is the last landmark whose top sits above a line a
-      // quarter down the band under the header, or the last one on screen
-      // at the thread's end. It is found on a scroll frame from the last
-      // one's neighbors, else by binary search. A tick or a row closes the
-      // index, lets .ThreadScroll go (ontic:reveal) and hands the entry to
-      // the one Reveal hook (#rail-reveal), which lands, focuses and
+      // turn_index/1). Landmarks are the owner's prompts, switch dividers and
+      // pending asks and holds in #entries. They are read again one frame after
+      // #entries or #thread-body gain or lose a child, so .ThreadScroll has
+      // restored the reader's place after Show earlier first, and when a pending
+      // object's data-status changes. No observer watches a subtree, so a
+      // streamed delta reads nothing. The turn in view is the last landmark
+      // whose top sits above a line a quarter down the band under the header,
+      // or the last one on screen at the thread's end. It is found on a scroll
+      // frame from the last one's neighbors, else by binary search. A mark or a
+      // row closes the index, lets .ThreadScroll go (ontic:reveal) and hands the
+      // entry to the one Reveal hook (#rail-reveal), which lands, focuses and
       // flashes it.
-      const MAX = 80
-      const LANDMARK = ":scope > [data-entry=you], :scope > [data-entry=sent], :scope > [data-entry=system][data-helper], :scope > [data-entry=switch-divider], section[data-pill][data-status=pending]"
+      //
+      // The strip is a ruler with a lens. Around its anchor NEAR landmarks a side
+      // stand one step apart. Beyond them the distance grows with the logarithm,
+      // so a step there spans ever more landmarks and only every 2nd, 4th, 8th
+      // is drawn, by its place in the whole thread, so none changes as they read
+      // on. At rest the anchor is the turn in view and the ruler ends FAR steps
+      // later. Under the pointer it reaches every landmark: what stands under it
+      // is what a click opens, and where it rests the lens opens.
+      const NEAR = 5, FAR = 4, STEP = 8, OPEN_STEP = 12, REST_MS = 90
+      const LANDMARK = ":scope > [data-entry=you], :scope > [data-entry=switch-divider], section[data-pill][data-status=pending]"
+      const away = (x, step) => step * (x <= NEAR ? x : NEAR + Math.log(1 + x - NEAR))
+      const back = (y, step) => y <= step * NEAR ? y / step : NEAR + Math.expm1(y / step - NEAR)
       const words = el => (el?.textContent || "").replace(/\s+/g, " ").trim()
       export default {
         mounted() {
@@ -10899,10 +10921,14 @@ defmodule OnticWeb.ThreadComponents do
           this.protos = document.getElementById("turn-index-proto")?.content
           this.rail = this.el.querySelector("[data-rail]")
           this.track = this.el.querySelector("[data-track]")
+          this.layer = this.el.querySelector("[data-marks]")
+          this.count = this.el.querySelector("[data-earlier-turns]")
           this.peekCard = this.el.querySelector("[data-peek]")
           if (!this.main || !this.body || !this.entries || !this.protos) return
           this.marks = []
-          this.tickOf = []
+          this.ticks = new Map()
+          this.lens = null
+          this.places = new Map()
           this.current = -1
           this.room = false
           this.shown = false
@@ -10915,12 +10941,10 @@ defmodule OnticWeb.ThreadComponents do
           for (const el of [this.main, this.body, this.top]) if (el) this.ro.observe(el)
           this.mo = new MutationObserver(this.rebuild)
           this.mo.observe(this.entries, {childList: true})
-          this.mo.observe(this.body, {childList: true})
+          this.mo.observe(this.body, {childList: true, attributes: true, attributeFilter: ["data-earlier-turns"]})
           this.held = new MutationObserver(this.rebuild)
           this.state = new MutationObserver(() => this.index())
           if (this.sheet) this.state.observe(this.sheet, {attributes: true, attributeFilter: ["data-state"]})
-          const over = e => { const row = e.target.closest?.("[data-i]"); row ? this.peek(row) : this.unpeek() }
-          const pick = e => { const row = e.target.closest?.("[data-i]"); if (row) this.jump(+row.dataset.i) }
           const choose = e => {
             const row = e.target.closest?.("[data-i]")
             if (!row) return
@@ -10928,8 +10952,10 @@ defmodule OnticWeb.ThreadComponents do
             i === "earlier" ? this.earlier() : i === "last" ? this.lastSent() : this.jump(+i)
           }
           this.listeners = [
-            [this.main, "scroll", this.queue], [this.track, "pointermove", over],
-            [this.track, "pointerleave", () => this.unpeek()], [this.track, "click", pick],
+            [this.main, "scroll", this.queue], [this.track, "pointermove", e => this.point(e)],
+            [this.rail, "pointerleave", () => this.unpeek()],
+            [this.track, "click", e => { const i = this.under(e); if (i !== null) this.jump(i) }],
+            [this.count, "click", () => this.first()],
             [this.rows, "click", choose],
           ]
           for (const [target, type, fun] of this.listeners) target?.addEventListener(type, fun, {passive: true})
@@ -10943,6 +10969,7 @@ defmodule OnticWeb.ThreadComponents do
           for (const [target, type, fun] of this.listeners || []) target?.removeEventListener(type, fun)
           if (this.frame) cancelAnimationFrame(this.frame)
           if (this.dirty) cancelAnimationFrame(this.dirty)
+          clearTimeout(this.resting)
         },
         // The spine shows only when the lane's text edge leaves the 24 px
         // hanging mark (36 px left of it) 32 px clear of #main's left edge
@@ -10969,7 +10996,9 @@ defmodule OnticWeb.ThreadComponents do
           // reads as the thread's own map; its card follows it. The track
           // is 28 px wide (w-7), read as a constant since it may be hidden.
           const x = Math.max(4, Math.round(edge - this.el.getBoundingClientRect().left - 36 - 12 - 28))
-          this.track.style.left = x + "px"
+          this.track.style.left = x - 4 + "px"
+          this.layer.style.left = x + "px"
+          this.count.style.left = x - 4 + "px"
           this.peekCard.style.left = x + 36 + "px"
           this.room = edge - m.left - 36 >= 32
           this.queue()
@@ -10978,7 +11007,7 @@ defmodule OnticWeb.ThreadComponents do
           if (on === this.shown) return
           this.shown = on
           this.rail.hidden = !on
-          if (!on) this.unpeek()
+          on ? this.draw() : this.unpeek()
         },
         landmarks() {
           const marks = []
@@ -10986,12 +11015,9 @@ defmodule OnticWeb.ThreadComponents do
             for (const el of row.querySelectorAll(LANDMARK)) {
               const entry = el.dataset.entry
               if (entry === "you") {
-                marks.push({el: row, kind: "you", text: words(el.querySelector("[data-bubble]")), at: el.dataset.stamp || ""})
-              } else if (entry === "sent" || el.hasAttribute("data-helper")) {
-                const mark = el.querySelector("[data-who] [data-mark]")
-                const author = el.dataset.author?.trim() || "Ontic"
-                const text = (el.dataset.preview || words(el.querySelector("[data-sent-body]"))).slice(0, 180)
-                marks.push({el: row, kind: "sent", author, mark, text, at: el.dataset.stamp || ""})
+                // What an agent sent in their place is not their turn.
+                if (!el.querySelector("[data-from]"))
+                  marks.push({el: row, kind: "you", text: words(el.querySelector("[data-bubble]")), at: el.dataset.stamp || ""})
               } else if (entry === "switch-divider") {
                 const mark = el.querySelector("svg[data-harness]")
                 marks.push({el: row, kind: "switch", harness: el.dataset.harness, mark, text: el.dataset.label || "", at: el.dataset.stamp || ""})
@@ -11007,40 +11033,104 @@ defmodule OnticWeb.ThreadComponents do
           const marks = this.marks
           this.held.disconnect()
           for (const m of marks) if (m.kind === "hold") this.held.observe(m.el, {attributes: true, attributeFilter: ["data-status"]})
-          // Reserve switches and holds, then human prompts. Spread the
-          // remaining places across deliveries, including the latest one.
-          const keep = new Set(marks.filter(m => m.kind === "switch" || m.kind === "hold"))
-          for (const kind of ["you", "sent"]) {
-            const group = marks.filter(m => m.kind === kind)
-            const slots = Math.min(group.length, MAX - keep.size)
-            for (let i = 0; i < slots; i++) {
-              const fraction = slots === 1 ? 1 : i / (slots - 1)
-              keep.add(group[Math.round(fraction * (group.length - 1))])
-            }
-          }
-          const ticks = []
-          let last = 0
-          this.tickOf = marks.map((m, i) => {
-            if (keep.has(m)) {
-              const row = document.createElement("span")
-              row.className = "o-rail-row group/tick"
-              row.dataset.i = i
-              const tick = document.createElement("i")
-              tick.dataset.kind = m.kind
-              if (m.kind === "sent") tick.className = "origin-left scale-x-50 group-data-current/tick:scale-x-100"
-              if (m.harness) tick.dataset.harness = m.harness
-              row.append(tick)
-              ticks.push(row)
-              last = ticks.length - 1
-            }
-            return last
-          })
-          this.ticks = ticks
-          this.track.replaceChildren(...ticks)
+          // How many of their turns come before the ones on the page. The server counts them
+          // when it reads a page. When the first rows leave a long page it says nothing, and
+          // the turns that stay keep their place.
+          const told = this.body.dataset.earlierTurns, yours = marks.filter(m => m.kind === "you")
+          const kept = told === this.told ? yours.findIndex(m => this.places.has(m.el.id)) : -1
+          this.unloaded = Math.max(0, kept < 0 ? +told || 0 : this.places.get(yours[kept].el.id) - kept)
+          this.told = told
+          this.unsure = told === undefined && !!document.getElementById("show-earlier")
+          let turns = this.unloaded
+          for (const m of marks) { m.before = turns; if (m.kind === "you") turns++ }
+          this.places = new Map(yours.map(m => [m.el.id, m.before]))
           this.current = -1
           this.unpeek()
           if (this.open()) this.fill()
           this.queue()
+        },
+        // Where the ruler stands: at rest around the turn in view, centered as a whole,
+        // and under the pointer around the lens.
+        ruler() {
+          const last = this.marks.length - 1
+          if (this.lens) {
+            const {at, y, half} = this.lens
+            // A side with little room draws its far part closer.
+            const side = (n, room) => {
+              const full = away(n, OPEN_STEP), near = away(Math.min(n, NEAR), OPEN_STEP)
+              return full <= room || full === near ? 1 : Math.max(0.2, (room - near) / (full - near))
+            }
+            return {at, y, step: OPEN_STEP, up: side(at, half + y), down: side(last - at, half - y), end: Infinity}
+          }
+          const at = Math.max(this.current, 0), end = STEP * (NEAR + FAR)
+          const y = (Math.min(end, away(at, STEP)) - Math.min(end, away(last - at, STEP))) / 2
+          return {at, y, step: STEP, up: 1, down: 1, end}
+        },
+        // Where landmark i stands on it, from the strip's middle.
+        place(r, i) {
+          const x = Math.abs(i - r.at), near = r.step * NEAR, side = i < r.at ? r.up : r.down
+          const d = away(x, r.step)
+          return {x, d, y: r.y + (i < r.at ? -1 : 1) * (d <= near ? d : near + (d - near) * side)}
+        },
+        // Draws the marks. It writes transforms and opacity alone and reads no layout.
+        draw() {
+          const marks = this.marks, r = this.ruler(), hot = this.lens?.hot ?? -1
+          const near = r.step * NEAR, seen = new Set(), fixed = []
+          let top = 0, bottom = 0
+          const put = (i, y, width, alpha) => {
+            const m = marks[i]
+            let tick = this.ticks.get(m.el)
+            if (!tick) {
+              tick = document.createElement("i")
+              tick.dataset.kind = m.kind
+              if (m.harness) tick.dataset.harness = m.harness
+              this.ticks.set(m.el, tick)
+              this.layer.append(tick)
+            }
+            seen.add(m.el)
+            top = Math.min(top, y)
+            bottom = Math.max(bottom, y)
+            tick.toggleAttribute("data-current", i === this.current)
+            tick.toggleAttribute("data-hot", i === hot)
+            tick.style.opacity = alpha.toFixed(2)
+            tick.style.transform = `translateY(${(Math.round(y * 2) / 2)}px) ` + (m.kind === "hold" ? "rotate(45deg)" : `scaleX(${(width / 20).toFixed(3)})`)
+          }
+          marks.forEach((m, i) => {
+            if (m.kind === "you") return
+            const p = this.place(r, i)
+            if (p.d <= r.end) fixed.push(p.y)
+            else if (m.kind === "hold") fixed.push(r.y + (i < r.at ? -r.end : r.end))
+          })
+          for (const way of [-1, 1]) {
+            for (let i = r.at + (way > 0 ? 0 : -1); i >= 0 && i < marks.length; i += way) {
+              const p = this.place(r, i), kind = marks[i].kind
+              const past = p.d > r.end
+              if (past && kind !== "hold") continue
+              const span = Math.max(1, 1 + p.x - NEAR), n = marks[i].before
+              const level = kind !== "you" || n === 0 ? Infinity : n & -n
+              const shown = Math.min(1, Math.max(0, 2 * Math.log2(level / span) + 1))
+              if (i !== this.current && i !== hot) {
+                // Far out a prompt leaves the room to a switch or to what waits.
+                if (!shown || (kind !== "hold" && p.d > near && fixed.some(y => y !== p.y && Math.abs(y - p.y) < STEP))) continue
+              }
+              const far = p.d <= near ? 0 : Math.min(1, (p.d - near) / (STEP * FAR))
+              const more = way < 0 ? this.unloaded || this.unsure || away(r.at, r.step) > r.end : away(marks.length - 1 - r.at, r.step) > r.end
+              const rest = kind === "switch" ? 14 - 5 * far : 10 - 5 * far
+              const lens = this.lens ? 10 * Math.exp(-(((i - hot) / 2) ** 2)) : 0
+              const width = i === this.current ? Math.max(18, rest + lens) : rest + lens
+              const alpha = kind === "hold" || i === this.current || i === hot ? 1 : shown * (1 - far * (more ? 0.8 : 0.5))
+              put(i, past ? r.y + way * r.end : p.y, width, alpha)
+            }
+          }
+          for (const [el, tick] of this.ticks) if (!seen.has(el)) { tick.remove(); this.ticks.delete(el) }
+          if (!this.lens) this.track.style.height = bottom - top + 32 + "px"
+          // The number stands where not every earlier turn has a mark of its own.
+          const before = marks[Math.max(this.current, 0)]?.before ?? 0
+          this.count.hidden = !(this.unloaded || this.unsure || this.current > NEAR)
+          this.count.textContent = "↑ " + before + (this.unsure ? "+" : "")
+          const name = before + (this.unsure ? " or more" : "") + " earlier turn" + (before === 1 ? "" : "s")
+          if (this.count.title !== name) { this.count.title = name; this.count.setAttribute("aria-label", name) }
+          this.count.style.transform = `translateY(${Math.round(top) - 28}px)`
         },
         open() { return this.sheet?.dataset.state === "open" },
         // The landmark in view: the last whose top is above the reading
@@ -11074,27 +11164,74 @@ defmodule OnticWeb.ThreadComponents do
         },
         light(i) {
           if (i === this.current) return
-          const was = this.ticks[this.tickOf[this.current]]
           this.current = i
-          const now = this.ticks[this.tickOf[i]]
-          if (was && was !== now) delete was.dataset.current
-          if (now) now.dataset.current = ""
+          if (this.shown) this.draw()
           if (this.open()) this.mark()
         },
-        // The card beside a hovered tick: who or what, its time and its first words.
-        peek(row) {
-          if (!this.hovers.matches) return
-          const m = this.marks[+row.dataset.i]
-          if (!m) return
-          const card = this.peekCard
-          const title = m.author || (m.kind === "you" ? "You" : m.kind === "switch" ? m.text : words(this.proto("hold")))
-          this.put(card, m, title, m.kind === "switch" ? "" : m.text)
-          card.hidden = false
-          const room = this.track.offsetTop + this.track.offsetHeight - card.offsetHeight
-          const y = this.track.offsetTop + row.offsetTop + row.offsetHeight / 2 - card.offsetHeight / 2
-          card.style.top = Math.round(Math.max(this.track.offsetTop, Math.min(room, y))) + "px"
+        // The landmark under the pointer, by what is drawn there.
+        under(e) {
+          if (!this.marks.length || !this.middle) return null
+          const r = this.ruler(), d = e.clientY - this.middle - r.y, up = d < 0, near = r.step * NEAR
+          let y = Math.abs(d)
+          if (y > near) y = near + (y - near) / (up ? r.up : r.down)
+          const i = Math.round(r.at + (up ? -1 : 1) * Math.min(back(y, r.step), this.marks.length))
+          return Math.max(0, Math.min(this.marks.length - 1, i))
         },
-        unpeek() { if (this.peekCard) this.peekCard.hidden = true },
+        // The lens opens on the mark under the pointer and keeps it there. Farther out it
+        // follows once the pointer rests, so a move across the strip crosses the thread.
+        point(e) {
+          if (!this.hovers.matches) return
+          const box = this.track.getBoundingClientRect()
+          this.middle = box.top + box.height / 2
+          const hot = this.under(e)
+          if (hot === null) return
+          const y = e.clientY - this.middle
+          const open = () => { this.lens = {at: hot, y, half: this.rail.clientHeight / 2 - 24, hot}; this.draw() }
+          clearTimeout(this.resting)
+          if (!this.lens) {
+            open()
+            this.track.style.height = "100%"
+          } else {
+            if (Math.abs(hot - this.lens.at) > NEAR) this.resting = setTimeout(open, REST_MS)
+            if (hot !== this.lens.hot) { this.lens.hot = hot; this.draw() }
+          }
+          this.peek(hot, y)
+        },
+        // The card beside it: their words, the first lines of the answer and the time.
+        peek(i, y) {
+          const m = this.marks[i], card = this.peekCard
+          if (card.hidden || this.peeked !== m) {
+            this.peeked = m
+            if (m.kind === "you") this.put(card, m, m.text || "You", m.answer ??= this.answer(m))
+            else this.put(card, m, m.kind === "switch" ? m.text : words(this.proto("hold")), m.kind === "switch" ? "" : m.text)
+            card.hidden = false
+          }
+          const half = card.offsetHeight / 2, room = this.rail.clientHeight / 2
+          const at = this.place(this.ruler(), i).y
+          card.style.transform = `translateY(${Math.round(Math.max(-room, Math.min(room - 2 * half, at - half)))}px)`
+        },
+        unpeek() {
+          clearTimeout(this.resting)
+          if (this.peekCard) this.peekCard.hidden = true
+          if (!this.lens) return
+          this.lens = null
+          this.draw()
+        },
+        // The last reply before anybody writes again.
+        answer(m) {
+          let reply = null
+          for (let row = m.el.nextElementSibling; row; row = row.nextElementSibling) {
+            if (row.querySelector(":scope > :is([data-entry=you], [data-entry=sent])")) break
+            reply = row.querySelector(":scope > [data-entry=agent] .md-prose") || reply
+          }
+          return words(reply).slice(0, 240)
+        },
+        // Their first turn on the page, and the ones before it when there are more.
+        first() {
+          const i = this.marks.findIndex(m => m.kind === "you")
+          if (i >= 0) this.jump(i)
+          this.earlier()
+        },
         proto(name) { return this.protos.querySelector(`[data-proto="${name}"]`)?.cloneNode(true) },
         put(el, m, title, text) {
           const mark = el.querySelector("[data-slot=mark]")
@@ -11118,7 +11255,7 @@ defmodule OnticWeb.ThreadComponents do
         fill() {
           if (!this.rows) return
           const rows = []
-          const mine = this.marks.filter(m => m.kind === "you" && !m.el.querySelector("[data-from]")).pop()
+          const mine = this.marks.filter(m => m.kind === "you").pop()
           if (mine && this.body.dataset.hasNewer !== "true") {
             // It stays in view while the list scrolls to the turn they read.
             const li = this.row({kind: "you", at: mine.at}, "last", "Last turn")
@@ -11127,8 +11264,7 @@ defmodule OnticWeb.ThreadComponents do
           }
           if (document.getElementById("show-earlier")) rows.push(this.row({kind: "earlier", at: ""}, "earlier", "Earlier messages"))
           this.marks.forEach((m, i) => {
-            const text = m.author ? [m.author, m.text].filter(Boolean).join(" · ") : m.text
-            rows.push(this.row(m, i, m.kind === "switch" ? "Switched to " + m.text : text || "You"))
+            rows.push(this.row(m, i, m.kind === "switch" ? "Switched to " + m.text : m.text || "You"))
           })
           if (!this.marks.length) rows.push(this.proto("empty"))
           this.rows.replaceChildren(...rows)

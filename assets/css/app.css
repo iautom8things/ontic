@@ -3228,68 +3228,69 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
 .o-group-member:not(:last-child)::after { inset-block-end: 0; }
 
-/* The turn spine (ThreadComponents.thread_rail/1): a strip of ticks in the
-   margin left of the thread's lane, from under the header to above the
-   dock. A prompt is a short icon tick, a switch a longer one in its
-   harness's color, a pending ask or hold an outlined turn-ink diamond, as
-   its text lamp draws it. The turn in view grows to the longest tick in
-   ink (a diamond fills with ink), so it never reads by color alone. Ticks share the strip's height
-   and shrink their pitch as a thread grows. Widths ease on dur-quick,
-   which reduced motion zeroes. */
-.o-rail-track {
+/* The turn spine (ThreadComponents.thread_rail/1): a few quiet marks in the
+   margin left of the thread's lane, centered between the header and the dock.
+   A prompt is a short icon mark, a switch a longer one in its harness's color,
+   a pending ask or hold an outlined turn-ink diamond, as its text lamp draws
+   it. The turn in view is the longest mark in ink (a diamond fills), so it
+   never reads by color alone. The hook places each mark with a transform and
+   an opacity, which ease on dur-quick, and reduced motion zeroes that. */
+.o-rail {
+  position: relative;
+  inset-block-start: var(--o-sp-4);
   height: calc(100dvh - var(--o-row-lg) - var(--o-dock-h, 0px) - var(--o-sp-8));
 }
 
-.o-rail-row {
-  display: flex;
-  flex: 0 1 var(--o-sp-3);
-  min-height: 0;
-  align-items: center;
-  padding-inline-start: var(--o-sp-1);
-  border-radius: var(--o-radius-full);
+.o-rail-track {
+  inset-block-start: 50%;
+  max-height: 100%;
+  translate: 0 -50%;
   cursor: pointer;
 }
 
-.o-rail-row > i {
-  display: block;
-  inline-size: var(--o-sp-2);
+.o-rail [data-peek], .o-rail [data-marks] { pointer-events: none; }
+
+.o-rail [data-marks] > i {
+  position: absolute;
+  inset-block-start: -1px;
+  inline-size: var(--o-sp-5);
   block-size: 2px;
   border-radius: var(--o-radius-full);
   background-color: var(--o-icon);
-  transition: inline-size var(--o-dur-quick) var(--o-ease-out),
-    background-color var(--o-dur-quick) var(--o-ease-out),
-    border-color var(--o-dur-quick) var(--o-ease-out);
+  transform-origin: left center;
+  transition: transform var(--o-dur-quick) var(--o-ease-out),
+    opacity var(--o-dur-quick) var(--o-ease-out),
+    background-color var(--o-dur-quick) var(--o-ease-out);
+
+  @starting-style { opacity: 0; }
+
+  &[data-harness=claude] { background-color: var(--o-harness-claude); }
+  &[data-harness=codex] { background-color: var(--o-harness-codex); }
+  &[data-harness=antigravity] { background-color: var(--o-harness-antigravity); }
+  &[data-harness=grok] { background-color: var(--o-harness-grok); }
+  &[data-current], &[data-hot] { background-color: var(--o-ink); }
+
+  /* What waits keeps its turn ink in view: the diamond fills. */
+  &[data-kind=hold] {
+    inset-block-start: calc(var(--o-sp-1) * -1);
+    inline-size: var(--o-sp-2);
+    block-size: var(--o-sp-2);
+    margin-inline-start: 1.5px;
+    border: 1.5px solid var(--o-turn-ink);
+    border-radius: var(--o-radius-2xs);
+    background-color: transparent;
+    transform-origin: center;
+  }
+  &[data-kind=hold]:is([data-current], [data-hot]) { background-color: var(--o-turn-ink); }
 }
 
-/* The hovered tick, the one its card speaks for, sits on a hover pill and
-   grows a step, still short of the current tick's ink. */
-.o-rail-row:hover { background-color: var(--o-hover); }
-.o-rail-row:not([data-current]):hover > i[data-kind=you] { inline-size: var(--o-sp-3); }
-.o-rail-row:not([data-current]):hover > i[data-kind=switch] { inline-size: calc(var(--o-sp-3) + 2px); }
+.o-rail [data-earlier-turns] {
+  color: var(--o-graphite);
+  font-size: var(--o-fs-caption);
+  font-weight: var(--o-weight-regular);
+  transition: transform var(--o-dur-quick) var(--o-ease-out);
 
-.o-rail-row > i[data-kind=switch] { inline-size: var(--o-sp-3); }
-.o-rail-row > i[data-harness=claude] { background-color: var(--o-harness-claude); }
-.o-rail-row > i[data-harness=codex] { background-color: var(--o-harness-codex); }
-.o-rail-row > i[data-harness=antigravity] { background-color: var(--o-harness-antigravity); }
-.o-rail-row > i[data-harness=grok] { background-color: var(--o-harness-grok); }
-
-.o-rail-row > i[data-kind=hold] {
-  inline-size: var(--o-sp-2);
-  block-size: var(--o-sp-2);
-  margin-inline-start: 1.5px;
-  border: 1.5px solid var(--o-turn-ink);
-  border-radius: var(--o-radius-2xs);
-  background-color: transparent;
-  rotate: 45deg;
-}
-
-.o-rail-row[data-current] > i { inline-size: var(--o-sp-4); background-color: var(--o-ink); }
-/* What waits keeps its turn ink in view: the diamond fills, so it still
-   reads as current without turning into a prompt's ink. */
-.o-rail-row[data-current] > i[data-kind=hold] {
-  inline-size: var(--o-sp-2);
-  border-color: var(--o-turn-ink);
-  background-color: var(--o-turn-ink);
+  &:hover, &:focus-visible { color: var(--o-ink); }
 }
 
 /* Hover has no meaning on a touch screen: the card shows only where a
