@@ -135,6 +135,61 @@ defmodule OnticWeb.MessageReferenceTest do
         do: assert(ask.(seq, params).status == 404)
   end
 
+  @tag spec: "ontic.web.threads.req.turn_end_lines"
+  test "each failed turn says so once, under its answer, on whatever page shows it",
+       %{conn: conn, agent: agent} do
+    session = stored!(agent, 30)
+    failed = [4, 10, 11, 20, 21, 30]
+    for seq <- failed, do: failed!(session, seq, if(seq != 4, do: "Turn #{seq} broke."))
+    line = &"sys-failed-#{session.id}-#{&1}"
+
+    under = fn ids, seq -> Enum.at(ids, Enum.find_index(ids, &(&1 =~ ~r/msg-m-#{seq}$/)) + 1) end
+
+    # A linked machine, page by page.
+    ids = sent_ids(Thread.load(env_slug()), nil)
+    assert Enum.filter(ids, &(&1 =~ "sys-failed")) == Enum.map(failed, line)
+    for seq <- failed, do: assert(under.(ids, seq) == line.(seq))
+
+    # This machine, back from the end and on from turn 4.
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}")
+
+    assert eventually(
+             fn -> has_element?(view, "#entry-" <> line.(30), "Turn 30 broke.") end,
+             5_000
+           )
+
+    all!(view, "#show-earlier")
+    shown = Enum.filter(rows(view), &(&1 =~ "sys-failed"))
+    assert shown == Enum.map(failed, &("entry-" <> line.(&1)))
+
+    # One from before Ontic kept the words gives no reason.
+    assert has_element?(view, "#entry-" <> line.(4), "Claude ended the turn with an error")
+
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}?turn=4&session=#{session.id}")
+    assert eventually(fn -> has_element?(view, "#entry-" <> line.(4)) end, 5_000)
+    refute has_element?(view, "#entry-" <> line.(30))
+    all!(view, "#show-newer")
+    shown = Enum.filter(rows(view), &(&1 =~ "sys-failed"))
+    assert shown == Enum.map(failed, &("entry-" <> line.(&1)))
+  end
+
+  defp failed!(session, seq, words) do
+    {:ok, at, 0} = DateTime.from_iso8601("2026-12-09T07:#{pad(seq)}:30.000000Z")
+
+    Repo.get_by!(Turn, session_id: session.id, seq: seq)
+    |> Ecto.Changeset.change(ended_at: at, stop_reason: "turn_error", stop_detail: words)
+    |> Repo.update!()
+  end
+
+  defp all!(view, button) do
+    render_async(view)
+
+    if has_element?(view, button) do
+      view |> element(button) |> render_click()
+      all!(view, button)
+    end
+  end
+
   # The entries of every page, as a linked machine reads them.
   defp sent_ids(thread, before) do
     {page, _state, _id} = Remote.page(thread, limit: 7, before: before)

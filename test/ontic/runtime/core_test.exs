@@ -1186,6 +1186,45 @@ defmodule Ontic.Runtime.Session.CoreTest do
     assert for({:record, {:turn_ended, t}} <- effects, do: t.stop_reason) == ["turn_error"]
   end
 
+  @tag spec: "ontic.runtime.session.req.failed_turn_words"
+  test "a turn that failed is recorded with its last error's words, any other with none" do
+    words = "Codex ended the turn with an error: no such model."
+
+    ended = fn stop ->
+      {s, _} =
+        run(running(), [
+          {:event, {:notice, %{text: "An earlier error", severity: :error}}, at(1)},
+          {:event, {:notice, %{text: words}}, at(2)},
+          {:event, {:notice, %{text: "FYI"}}, at(3)}
+        ])
+
+      {_s, effects} = Core.handle(s, {:event, {:turn_done, %{stop: stop}}, at(4)})
+      [turn] = for {:record, {:turn_ended, turn}} <- effects, do: turn
+      {turn.stop_reason, turn.stop_detail}
+    end
+
+    assert ended.(:turn_error) == {"turn_error", words}
+    assert ended.(:context_exhausted) == {"context_exhausted", words}
+    assert ended.(:cancelled) == {"cancelled", nil}
+  end
+
+  @tag spec: "ontic.runtime.session.req.failed_turn_words"
+  test "a failed turn with no words of its own takes none from the turn before it" do
+    failed = {:event, {:turn_done, %{stop: :turn_error}}}
+    error = {:notice, %{text: "Codex ended the turn with an error: no such model."}}
+
+    {s, _} =
+      run(running(), [
+        {:event, error, at(1)},
+        Tuple.insert_at(failed, 2, at(2)),
+        {:event, error, at(3)},
+        {:message, msg("m-next"), at(4)}
+      ])
+
+    {_s, effects} = Core.handle(s, Tuple.insert_at(failed, 2, at(5)))
+    assert [%{stop_detail: nil}] = for({:record, {:turn_ended, turn}} <- effects, do: turn)
+  end
+
   describe "a turn that ends without an answer" do
     defp stop_of(message, events, stop \\ :end_turn) do
       {s, _} = run(started(), [{:message, message, at(0)} | events])

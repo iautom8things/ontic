@@ -23,6 +23,9 @@ defmodule Ontic.Runtime.Records do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Tools.Tokens
 
+  # As many characters as a turn's error keeps.
+  @stop_detail 500
+
   @doc "Locks a live session and its open chat thread until the request or watch commits."
   def lock_live_session(id) do
     case Repo.one(from s in Session, where: s.id == ^id and s.status != :ended, lock: "FOR SHARE") do
@@ -99,6 +102,7 @@ defmodule Ontic.Runtime.Records do
         set: [
           ended_at: turn.ended_at,
           stop_reason: turn.stop_reason,
+          stop_detail: stop_detail(turn),
           usage: usage,
           updated_at: DateTime.utc_now()
         ]
@@ -164,6 +168,26 @@ defmodule Ontic.Runtime.Records do
 
   def apply!(session, {:foreign_servers, foreign}),
     do: update!(session.id, foreign_servers: foreign)
+
+  # Screened first, then cut, so no cut leaves half a secret the scan cannot see. Words it
+  # could not scan are not kept.
+  defp stop_detail(%{stop_detail: text}) when is_binary(text) do
+    # Postgres takes no null byte.
+    text = String.replace(text, <<0>>, "")
+
+    case Ontic.Secrets.screen(text) do
+      :clean ->
+        String.slice(text, 0, @stop_detail)
+
+      {:found, findings} ->
+        text |> Ontic.Secrets.redact(findings) |> String.slice(0, @stop_detail)
+
+      {:error, _reason} ->
+        nil
+    end
+  end
+
+  defp stop_detail(_turn), do: nil
 
   @doc "The tools in flight in `session_id`'s last turn, as its last events showed them."
   @spec tools_in_flight(String.t()) :: %{turn_seq: pos_integer(), tools: [String.t()]} | nil

@@ -4,7 +4,12 @@ defmodule Ontic.Sessions.Turn do
   machine, that machine and the agent's name too), when it started and
   ended, why it stopped and the usage the harness reported, and, from
   `Ontic.Turns`, the fact refs its answer cited and whether it was served
-  refs and cited none (uncited). No text.
+  refs and cited none (uncited). No text of the conversation.
+
+  `stop_detail` holds the words a turn that failed ended with, as the thread
+  showed them, screened for secrets and then cut (`Ontic.Runtime.Records`).
+  It is the thread's to show, under the rule its messages have: no list, count
+  or log line reads it.
 
   Beside its numbers, `usage` names what answered. A session's usage adds up
   the numbers alone, and turns from before these keys have none of them:
@@ -37,6 +42,7 @@ defmodule Ontic.Sessions.Turn do
     field :started_at, :utc_datetime_usec
     field :ended_at, :utc_datetime_usec
     field :stop_reason, Ontic.Compat.LegacyOwner, current: "ended_by_owner"
+    field :stop_detail, :string
     field :usage, :map, default: %{}
     field :cited_refs, {:array, :string}, default: []
     field :uncited, :boolean, default: false

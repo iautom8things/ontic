@@ -93,6 +93,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   alias Ontic.Harness.{Subagent, Workflow}
   alias Ontic.Runtime.Inbox
   alias Ontic.Threads.Said
+  alias OnticWeb.Components.Marks
   alias OnticWeb.Markdown
 
   @marker ~r/\[\[(f-\w+)\]\]/
@@ -288,13 +289,57 @@ defmodule OnticWeb.ThreadLive.Entries do
 
     entries = Enum.reject(entries, &covered_deploy?(&1, receipt_ids))
 
-    placed =
-      Enum.reduce(here, entries, fn line, acc ->
-        {before, rest} = Enum.split_while(acc, &(not after?(&1[:at], line.at)))
-        before ++ [line | rest]
-      end)
+    {place(entries, here), earlier, live}
+  end
 
-    {placed, earlier, live}
+  @doc """
+  Puts the line each failed turn left (`OnticWeb.ThreadLive.Thread.failed_turns/1`) in its
+  place among a page's `entries`: the words the open page showed, or for a turn from before
+  Ontic kept them only that it failed. A page starts and ends between two turns, so a turn
+  is on the one that holds its time. `top?` is the first page of the transcript, `end?`
+  its last.
+  """
+  @spec place_failed([map()], [map()], boolean(), boolean()) :: [map()]
+  def place_failed(entries, [], _top?, _end?), do: entries
+
+  def place_failed(entries, turns, top?, end?) do
+    first = Enum.find_value(entries, & &1[:at])
+    last = entries |> Enum.reverse() |> Enum.find_value(& &1[:at])
+
+    lines =
+      for turn <- turns,
+          top? or after?(turn.ended_at, first),
+          end? or begun_by?(turn, last),
+          do: failed_line(turn)
+
+    place(entries, lines)
+  end
+
+  # A harness can write its times in whole seconds.
+  defp begun_by?(%{started_at: at}, %DateTime{} = last),
+    do: DateTime.compare(at, DateTime.add(last, 1)) == :lt
+
+  defp begun_by?(_turn, _last), do: false
+
+  defp failed_line(turn) do
+    %{
+      id: failed_id("#{turn.session_id}-#{turn.seq}"),
+      type: :system,
+      text:
+        turn.stop_detail ||
+          "#{Marks.harness_text(turn.harness)} ended the turn with an error #{Ontic.Stamp.at(turn.ended_at)}.",
+      at: turn.ended_at,
+      failed?: true
+    }
+  end
+
+  defp failed_id(turn), do: "sys-failed-" <> turn
+
+  defp place(entries, lines) do
+    Enum.reduce(lines, entries, fn line, acc ->
+      {before, rest} = Enum.split_while(acc, &(not after?(&1[:at], line.at)))
+      before ++ [line | rest]
+    end)
   end
 
   @doc "Only hide the inbox delivery whose own deploy already has a system line."
@@ -1746,6 +1791,9 @@ defmodule OnticWeb.ThreadLive.Entries do
       do: update_call(state, id, &%{&1 | status: :denied, ended_at: at}),
       else: update_call(state, id, &%{&1 | status: :running})
   end
+
+  defp on(state, {:notice, %{text: text, failed: turn}}, at),
+    do: {state, [%{id: failed_id(turn), type: :system, text: text, at: at}]}
 
   defp on(state, {:notice, %{text: text}}, at),
     do: {state, [%{id: "sys-n#{state.seq}", type: :system, text: text, at: at}]}

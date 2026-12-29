@@ -329,7 +329,10 @@ defmodule OnticWeb.ThreadLive.Remote do
           not opened? and (only == nil or domain in [nil, only]),
           do: move
 
-    entries = Entries.place_switches(entries, moves, top?)
+    entries =
+      entries
+      |> Entries.place_failed(Thread.failed_turns(session), top?, window == nil)
+      |> Entries.place_switches(moves, top?)
 
     working = live? and info.status in [:running, :waiting]
 
