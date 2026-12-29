@@ -72,6 +72,13 @@ defmodule OnticWeb.LinkedSchedules do
   defp put_domain(%{command: r} = row, domain), do: %{row | command: %{r | domain: domain}}
   defp put_domain(%{watch: w} = row, domain), do: %{row | watch: %{w | domain: domain}}
 
+  @doc """
+  The domain a routine or a watch is shared under on a link for one domain, or nil when it
+  is not. Home's row of it follows the same rule (`OnticWeb.Peer.Scope.row_domain/2`).
+  """
+  @spec domain(Schedule.t() | Watch.t()) :: :work | :personal | nil
+  def domain(thing), do: domain_of(thing, read_places([thing]), true)
+
   # The domain of each thing a link for `domains` shares, by its id. A thing keeps the domain of
   # a login, but its project counts first, as it is now: its own, that of the thread or worker it
   # wakes and that of its agent. Where those differ, and for Ontic's own agents, it has none. A

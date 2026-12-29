@@ -1883,6 +1883,9 @@ defmodule OnticWeb.ThreadLive.Home do
   defp act("att_deny", %Row{source: :peer} = row, params, socket),
     do: remote(socket, row, "deny", ObjectComponents.own_words_opts(row, params))
 
+  defp act("att_retry", %Row{source: :peer, kind: :failed_routine} = row, _params, socket),
+    do: remote(socket, row, "run")
+
   defp act("att_thumbs", %Row{source: :peer} = row, _params, socket),
     do: remote(socket, row, "thumbs_up")
 
@@ -2485,6 +2488,9 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text("decide", instance), do: "Decision recorded on #{instance}."
   def remote_text("answer", instance), do: "Answers sent to #{instance}."
   def remote_text("dismiss", instance), do: "Dismissed on #{instance}."
+  def remote_text("run", instance), do: "Running it now on #{instance}."
+  def remote_text("keep_watch", instance), do: "Watch resumed on #{instance}."
+  def remote_text("stop_watch", instance), do: "Watch stopped on #{instance}."
 
   def remote_text(resolve, instance) when resolve in ~w(keep combine),
     do: "Conflict resolved on #{instance}."
@@ -4025,12 +4031,14 @@ defmodule OnticWeb.ThreadLive.Home do
     """
   end
 
-  defp row_action(%{row: %Row{kind: :stuck_session, action: :retry}} = assigns) do
+  defp row_action(%{row: %Row{kind: :stuck_session, action: :retry, data: data}} = assigns) do
+    assigns = assign(assigns, path: data[:path] || (data[:thread] && data.thread.path))
+
     ~H"""
     <.button
-      :if={@row.data[:path]}
+      :if={@path}
       id={"waiting-row-" <> @row.id <> "-retry"}
-      navigate={@row.data.path}
+      navigate={@path}
       size="sm"
       class={@class}
     >

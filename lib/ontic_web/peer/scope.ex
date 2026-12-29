@@ -39,9 +39,10 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.PrWatcher.Watch
   alias Ontic.Runtime.Inbox
   alias Ontic.Runtime.Profiles
+  alias Ontic.Schedules.Schedule
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Tickets, Worker}
-  alias OnticWeb.DomainFocus
+  alias OnticWeb.{DomainFocus, LinkedSchedules}
   alias OnticWeb.Peer.{AnswerController, ArtifactsController, BackfillController}
   alias OnticWeb.Peer.{ChildController, EditController, HandoverController}
   alias OnticWeb.Peer.{MoveController, OperatorController, OutboxController, ReadController}
@@ -879,6 +880,12 @@ defmodule OnticWeb.Peer.Scope do
   the boards): what its project and its session agree on. Nil when they do not, or when it has none.
   """
   @spec row_domain(Row.t(), map()) :: domain() | nil
+  def row_domain(%Row{data: %{schedule: %Schedule{} = schedule}}, _lookup),
+    do: LinkedSchedules.domain(schedule)
+
+  def row_domain(%Row{data: %{watch: %Ontic.Watches.Watch{} = watch}}, _lookup),
+    do: LinkedSchedules.domain(watch)
+
   def row_domain(%Row{} = row, lookup) do
     sessions =
       for "" <> _ = id <- DomainFocus.row_sessions([row]), do: session_domain(session(id))

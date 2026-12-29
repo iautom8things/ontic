@@ -95,10 +95,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Attachments, Attention, Holds, Pending, Repo, Sources, Workers}
+  alias Ontic.{Attachments, Attention, Holds, Pending, Repo, Schedules, Sources, Watches, Workers}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.{About, Hold, Words}
+  alias Ontic.Jobs.WatchReaper
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
   alias Ontic.PrWatcher
@@ -161,6 +162,8 @@ defmodule OnticWeb.Peer.OperatorController do
   ## Workers
 
   @run ~w(harness model profile effort target board board_key)
+  # How much of a failed routine's error a snapshot carries.
+  @error 1_000
   @brief ~w(repo project title name)
 
   def start_worker(conn, params) do
@@ -1539,6 +1542,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp settled("quota-" <> id),
     do: acked(Repo.get_by(Ontic.Attention.QuotaAck, key: Ontic.Attention.QuotaAck.turn_key(id)))
 
+  defp settled("stuck-" <> id), do: settled("quota-" <> id)
   defp settled(_id), do: {:error, :gone}
 
   # A newer list of sources took the place of the one they saw.
@@ -1571,7 +1575,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # Deny is safe on any rendering; every other decision needs the digest of
   # the detail they saw to match this row's now.
-  defp seen(_row, decision, _params, _) when decision in ["deny", "dismiss"], do: :ok
+  # Dismiss on a failed routine clears one run, so it must be the one they saw.
+  defp seen(%Row{kind: kind}, decision, _params, _)
+       when decision in ["deny", "stop_watch"] or
+              (decision == "dismiss" and kind != :failed_routine),
+       do: :ok
 
   defp seen(row, _decision, params, opened?) do
     seen = if opened?, do: opened_detail(row), else: detail(row)
@@ -1652,6 +1660,24 @@ defmodule OnticWeb.Peer.OperatorController do
 
   def detail(%Row{kind: :quota, data: %{session: session, agent: agent}}),
     do: %{"chat_slug" => session.thread_id || agent.slug}
+
+  # A linked machine shows why it stopped, and takes the buttons from this.
+  def detail(%Row{kind: :stuck_session, data: %{session: session, agent: agent}}) do
+    compact(%{
+      "error" => Presence.why(session.end_reason) || "stopped unexpectedly",
+      "chat_slug" => session.thread_id || agent.slug
+    })
+  end
+
+  def detail(%Row{kind: :failed_routine, data: %{run: run}}),
+    do: %{"error" => String.slice(run.error || "", 0, @error), "run" => run.id}
+
+  def detail(%Row{kind: :paused_watch, data: %{watch: watch, path: path}}) do
+    compact(%{
+      "watch" => watch |> Map.take(Remote.watch_fields()) |> Jason.encode!() |> Jason.decode!(),
+      "chat_slug" => with("/chat/" <> slug <- path, do: slug, else: (_none -> nil))
+    })
+  end
 
   def detail(%Row{kind: kind, data: %{item: item}})
       when kind in [:conflict, :agent_changed, :note, :handover] do
@@ -1879,8 +1905,25 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp run(%Row{kind: kind} = row, "mark_handled", actor, _peer, _params)
-       when kind in [:bw, :quota, :update_failed],
+       when kind in [:bw, :quota, :update_failed, :stuck_session],
        do: Attention.ack(row, actor: actor)
+
+  defp run(%Row{kind: :failed_routine} = row, "dismiss", actor, _peer, _params),
+    do: Attention.ack(row, actor: actor)
+
+  defp run(%Row{kind: :failed_routine, data: %{schedule: schedule}}, "run", _actor, _peer, _),
+    do: Schedules.run_now(schedule)
+
+  # A watch that ended or runs again since is settled.
+  defp run(%Row{kind: :paused_watch, data: %{watch: watch}}, "keep_watch", _actor, _peer, _) do
+    with {:error, _why} <- WatchReaper.keep(watch.id),
+         do: {:error, :settled},
+         else: (:ok -> {:ok, watch})
+  end
+
+  defp run(%Row{kind: :paused_watch, data: %{watch: watch}}, "stop_watch", _actor, _peer, _) do
+    with {:error, :not_active} <- Watches.cancel_by_owner(watch.id), do: {:error, :settled}
+  end
 
   defp run(%Row{kind: :handover, data: %{item: item}}, "approve", actor, _peer, _params) do
     if item.kind == :handover_step and item.refs["step"] == "sources",
