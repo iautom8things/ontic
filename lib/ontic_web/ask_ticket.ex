@@ -1,17 +1,20 @@
 defmodule OnticWeb.AskTicket do
   @moduledoc """
-  What `OnticWeb.AskSheet` asks about a ticket, and who answers: the agent that works or
+  What `OnticWeb.AskSheet` asks about a ticket, and who answers: the worker that works or
   worked on it, else the PM of its board's project, else the Operator, on the machine that
-  has the board.
+  has the board. While the worker runs, the Operator answers for it.
 
   A list draws many tickets, so a row says only which ticket it is. `receiver/1` finds the
   agent when the window opens.
   """
-  alias Ontic.{Bw, Operator}
+  alias Ontic.{Bw, Repo}
   alias Ontic.Bw.{Store, TicketKey}
   alias Ontic.Fleet.{Remote, Tickets}
+  alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
-  alias OnticWeb.TicketComponents
+  alias OnticWeb.{AskOperator, TicketComponents}
+
+  @running ~w(starting running)
 
   @doc "The subject for `ticket` on `board`, with `blockers`, the ids it waits for."
   @spec subject(map(), map(), [String.t()]) :: map()
@@ -50,13 +53,14 @@ defmodule OnticWeb.AskTicket do
 
   defp here(board, id) do
     case TicketKey.worker(board.path, id) do
-      %Worker{session_id: "" <> _} = worker ->
-        to(worker.title || id, worker.ticket_ref)
+      %Worker{session_id: "" <> _ = session, ticket_ref: ref} = worker ->
+        worker = to(worker.title || id, ref)
+        if running?(session), do: AskOperator.for_worker(%{"ref" => ref}) || worker, else: worker
 
       _not_here ->
         if worker = Remote.live_worker(id, board: board.path),
-          do: to(worker.title, worker.ref, worker.instance),
-          else: Bw.Linked.lead(board) || operator()
+          do: there(worker),
+          else: Bw.Linked.lead(board) || AskOperator.receiver() || %{}
     end
   end
 
@@ -68,28 +72,25 @@ defmodule OnticWeb.AskTicket do
       )
 
     case {worker, lead} do
-      {%{title: title, ref: ref}, _lead} -> to(title, ref, machine)
+      {%{}, _lead} -> there(worker)
       {nil, %{"name" => name, "slug" => slug}} -> to(name, slug, machine)
-      {nil, _none} -> operator(machine)
+      {nil, _none} -> AskOperator.receiver(machine) || %{}
     end
   end
 
-  defp operator do
-    case Operator.agent() do
-      %{name: name, slug: slug} -> to(name, slug)
-      nil -> %{}
-    end
+  defp there(%{ref: ref, instance: machine} = worker) do
+    asked =
+      worker.state in @running && AskOperator.for_worker(%{"ref" => ref, "instance" => machine})
+
+    asked || to(worker.title, ref, machine)
   end
 
-  # Its snapshot does not say which agent is its Operator. One that has both slugs kept the
-  # new one for an agent of the owner's, and the Operator is at the old one (`Ontic.Operator`).
-  defp operator(machine) do
-    agents = for agent <- Remote.agents(), agent.instance == machine, do: agent
-
-    Enum.find_value(Enum.reverse(Operator.slugs()), %{}, fn slug ->
-      with %{name: name} <- Enum.find(agents, &(&1.slug == slug)), do: to(name, slug, machine)
-    end)
-  end
+  defp running?(session),
+    do:
+      match?(
+        %Session{status: status} when status in [:starting, :running],
+        Repo.get(Session, session)
+      )
 
   defp to(name, slug), do: %{"name" => name, "slug" => slug}
   defp to(name, slug, machine), do: Map.put(to(name, slug), "instance", machine)

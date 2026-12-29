@@ -195,6 +195,8 @@ defmodule Ontic.Application do
         # detached, so stopping these never touches it (Ontic.CommandRoutines).
         {Registry, keys: :unique, name: Ontic.CommandRoutines.Registry},
         {DynamicSupervisor, name: Ontic.CommandRoutines.Keepers, strategy: :one_for_one},
+        # Each minds the Operator's session of one open ask window.
+        {Task.Supervisor, name: OnticWeb.AskOperator.Tasks},
         OnticWeb.Endpoint,
         OnticWeb.AgentEndpoint,
         # Live sessions, one key each, under the only supervisor that runs

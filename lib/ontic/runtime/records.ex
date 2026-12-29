@@ -116,6 +116,10 @@ defmodule Ontic.Runtime.Records do
     end
   end
 
+  # A session that nobody used has no conversation to go on with.
+  def apply!(session, {:pointer, nil}),
+    do: update!(session.id, harness_session_id: nil, pointer: nil)
+
   def apply!(session, {:pointer, info}) do
     pointer =
       %{

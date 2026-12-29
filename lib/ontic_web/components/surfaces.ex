@@ -418,6 +418,10 @@ defmodule OnticWeb.Components.Surfaces do
     default: false,
     doc: "a desk popover opens right under anchor, or above it when the room is short"
 
+  attr :whole, :boolean,
+    default: false,
+    doc: "a following popover covers its anchor when neither side has room for all of it"
+
   attr :top_boundary, :string,
     default: nil,
     doc: "a selector for another element a following popover stays below"
@@ -492,6 +496,7 @@ defmodule OnticWeb.Components.Surfaces do
       data-anchor={@anchor}
       data-align={@align}
       data-follow={@follow}
+      data-whole={@whole}
       data-top-boundary={@top_boundary}
       data-detents={@detents != [] && Enum.join(@detents, " ")}
       data-key={@key}
@@ -1295,7 +1300,9 @@ defmodule OnticWeb.Components.Surfaces do
           const lo = Math.max(0, ...tops) + GAP, hi = (over ? window.innerHeight : dock) - GAP
           const below = hi - (a.bottom + GAP), above = a.top - GAP - lo
           const up = tall > below && above > below
-          const room = Math.max(6 * GAP, Math.floor(up ? above : below))
+          // With data-whole it covers its anchor before it hides a part of itself.
+          const cover = "whole" in this.el.dataset && tall > Math.max(above, below)
+          const room = Math.max(6 * GAP, Math.floor(cover ? hi - lo : up ? above : below))
           const height = Math.min(tall, room)
           const viewMax = window.innerWidth - 2 * GAP - w - h.left
           const boxMax = h.width - w - GAP
@@ -1312,7 +1319,7 @@ defmodule OnticWeb.Components.Surfaces do
           const css = {
             left: Math.round(left) + "px",
             right: "auto",
-            top: Math.round(up ? Math.max(lo - h.top, a.top - h.top - GAP - height) : a.bottom - h.top + GAP) + "px",
+            top: Math.round(cover ? (up ? lo : hi - height) - h.top : up ? Math.max(lo - h.top, a.top - h.top - GAP - height) : a.bottom - h.top + GAP) + "px",
             "margin-top": "0"
           }
           if (tall > room) {

@@ -1485,7 +1485,8 @@ defmodule OnticWeb.WorkerComponents do
       about: "worker " <> ref,
       title: worker.title,
       link: view[:pr] && PrWatchView.pr_href(view.pr),
-      to: %{name: worker.title || Ontic.Workers.subject(ref), slug: ref}
+      to: %{name: worker.title || Ontic.Workers.subject(ref), slug: ref},
+      running: running(state, ref, nil)
     })
   end
 
@@ -1493,9 +1494,16 @@ defmodule OnticWeb.WorkerComponents do
     ask_worker(state, words, %{
       about: "worker " <> worker.ref,
       title: worker.title,
-      to: %{name: worker.title, slug: worker.ref, instance: worker.instance}
+      to: %{name: worker.title, slug: worker.ref, instance: worker.instance},
+      running: running(state, worker.ref, worker.instance)
     })
   end
+
+  # One that hangs in a step cannot answer, so while it runs the Operator does.
+  defp running(state, ref, instance) when state in [:starting, :running],
+    do: %{ref: ref, instance: instance}
+
+  defp running(_state, _ref, _instance), do: nil
 
   defp ask_worker(state, words, subject),
     do: Map.merge(subject, %{hint: ask_hint(state), facts: ["State: " <> words]})

@@ -278,6 +278,7 @@ defmodule Ontic.Runtime.Session.Core do
           | {:own_servers, {boolean(), boolean()}}
           | :ensure_idle
           | {:end, atom()}
+          | :end_unused
   @type input ::
           {:started, DateTime.t()}
           | {:patch_access, message(), boolean(), DateTime.t()}
@@ -297,7 +298,7 @@ defmodule Ontic.Runtime.Session.Core do
           {:status, status(), map()}
           | {:turn_started, map()}
           | {:turn_ended, map()}
-          | {:pointer, map()}
+          | {:pointer, map() | nil}
           | {:tools, map()}
           | {:last_seq, non_neg_integer()}
           | {:mode, :run_free | :ask | :gate_answered}
@@ -1087,6 +1088,11 @@ defmodule Ontic.Runtime.Session.Core do
   defp on_command(acc, :close, now), do: end_session(acc, :finished, now)
   defp on_command(acc, :switch_harness, now), do: end_session(acc, :harness_switched, now)
   defp on_command(acc, {:end, reason}, now), do: end_session(acc, reason, now)
+
+  defp on_command({%{turn: nil, turn_seq: 0, queue: []}, _} = acc, :end_unused, now),
+    do: acc |> record({:pointer, nil}) |> end_session(:idle, now)
+
+  defp on_command(acc, :end_unused, _now), do: acc
 
   ## Timers
 
