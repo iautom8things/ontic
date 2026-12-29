@@ -107,7 +107,7 @@ defmodule OnticWeb.UsageLiveTest do
     render_async(view)
 
     for id <- ["#usage-claude-706572736f6e616c-5h", "#usage-closest-claude-706572736f6e616c-5h"] do
-      assert has_element?(view, id, "99%")
+      assert has_element?(view, id, ~r/99%\s*used/)
       assert has_element?(view, id, "Near limit")
       refute has_element?(view, id, "100%")
       assert has_element?(view, id <> "-meter[data-tone=ink][aria-valuenow='99']")
@@ -155,7 +155,13 @@ defmodule OnticWeb.UsageLiveTest do
              "k3"
            )
 
-    assert has_element?(view, "#usage-claude-776f726b-7d p", ~r/^34% gone · resets /)
+    assert has_element?(
+             view,
+             "#usage-claude-776f726b-7d p",
+             ~r/^34% of the week gone · resets\x{A0}/u
+           )
+
+    assert has_element?(view, "#usage-claude-776f726b-7d", "46% used")
     assert has_element?(view, "#usage-claude-776f726b > p", "$79.85/$2,000.00")
 
     assert has_element?(view, "#usage-range-week[aria-checked=true]")

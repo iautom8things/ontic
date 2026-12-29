@@ -351,7 +351,7 @@ defmodule OnticWeb.UsageLive do
             <span class="ml-auto flex items-baseline gap-2">
               <.state_word window={window} />
               <span class="text-title font-semibold text-ink tabular-nums">
-                {Pace.percent(window)}%
+                {Pace.percent(window)}%<span class="ml-1 text-meta font-regular text-ink-2">used</span>
               </span>
             </span>
           </div>
@@ -857,6 +857,10 @@ defmodule OnticWeb.UsageLive do
   defp window_name("7d"), do: "7 days"
   defp window_name(other), do: sentence(other)
 
+  defp span_name("5h"), do: "the 5 hours"
+  defp span_name("7d"), do: "the week"
+  defp span_name(_other), do: "the time"
+
   defp closest_row_id(profile, window),
     do:
       "usage-closest-" <>
@@ -868,13 +872,13 @@ defmodule OnticWeb.UsageLive do
   defp used_words(window) do
     case Pace.percent(window) do
       nil -> "Not reported"
-      percent -> "#{percent}%"
+      percent -> "#{percent}% used"
     end
   end
 
   # Under a window's meter: how much of it has gone and when it resets,
-  # "21% gone · resets Thu 9:00 AM". The percent used and the window's
-  # name sit once, above the meter.
+  # "21% of the week gone · resets Thu 9:00 AM". The percent used sits once,
+  # above the meter. Where the line is short it breaks before "resets".
   defp window_line(%{state: :inactive}), do: "Starts with the next turn"
 
   defp window_line(window) do
@@ -885,9 +889,14 @@ defmodule OnticWeb.UsageLive do
   end
 
   defp gone_and_reset(window) do
-    gone = if is_number(window.elapsed), do: "#{round(window.elapsed)}% gone"
+    gone =
+      if is_number(window.elapsed),
+        do: "#{round(window.elapsed)}% of #{span_name(window.window)} gone"
 
-    reset = with %DateTime{} = at <- window.ends_at, do: "resets " <> Stamp.stamp(at)
+    reset =
+      with %DateTime{} = at <- window.ends_at,
+           do: String.replace("resets " <> Stamp.stamp(at), " ", "\u00A0")
+
     Enum.reject([gone, reset], &is_nil/1)
   end
 
