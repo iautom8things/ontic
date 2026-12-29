@@ -1191,6 +1191,32 @@ defmodule Ontic.Artifacts do
   def preview(_row, _stored_call), do: {:ok, %{kind: :none}}
 
   @doc """
+  The widget or chart the thread of `session` showed as `ref`: its input and the options
+  `Ontic.Parts.validate/2` takes, or why there is none, in words. One shown in the turn that
+  still runs is read from the program's own record.
+  """
+  @spec shown_part(map(), String.t()) :: {:ok, map(), keyword()} | {:error, String.t()}
+  def shown_part(session, ref) do
+    scope = {:thread, thread_key(session)}
+    named = &Enum.find(&1, fn row -> row[:part_ref] == ref end)
+    rows = list(scope)
+
+    with %{} = row <- named.(rows) || named.(past_parts(scope, rows)),
+         {:ok, %{kind: :part, entry: %{ref: %{source: source}, input: input}}} <-
+           preview(row, &OnticWeb.ThreadLive.Thread.stored_call/2) do
+      {:ok, input, [path: source && source.path, sha256: source && source.sha256]}
+    else
+      nil -> {:error, "this thread showed no such part."}
+      {:error, words} -> {:error, words}
+    end
+  end
+
+  defp thread_key(%{thread_id: "" <> id}), do: {:thread, id}
+  defp thread_key(%{kind: :worker, ticket_ref: "" <> ref}), do: {:worker, ref}
+  defp thread_key(%{kind: :chat, agent_id: "" <> id}), do: {:chat, id}
+  defp thread_key(%{id: id}), do: {:session, id}
+
+  @doc """
   The validated raster image bytes and MIME type for an active, non-held
   artifact node id (`GET /files/artifacts/:id`). Any unknown, retired,
   held, non-artifact, missing, secret, invalid or oversized file returns

@@ -228,7 +228,7 @@ defmodule OnticWeb.SnapController do
 
         case Holds.answer_decision(hold.id, answer, note) do
           {:ok, answered} ->
-            for key <- key, do: settled(key, answered)
+            for key <- key, do: Thread.tell_hold(key, answered)
             {:ok, hold.payload["topic"] || "the decision"}
 
           {:error, :decided} ->
@@ -239,12 +239,6 @@ defmodule OnticWeb.SnapController do
         end
       end
     end
-  end
-
-  # The thread's pages draw the decision settled.
-  defp settled(key, hold) do
-    topic = Thread.topic(%Thread{key: key})
-    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:hold, hold}})
   end
 
   defp store(_scope, nil), do: {:ok, []}

@@ -63,7 +63,7 @@ defmodule Ontic.Holds do
     Schedules
   }
 
-  alias Ontic.Holds.{Hold, Words}
+  alias Ontic.Holds.{About, Hold, Words}
   alias Ontic.Ontology.{DecisionAsk, Impact}
   alias Ontic.OwnServers.Allowances
   alias Ontic.Projects.Project
@@ -394,15 +394,32 @@ defmodule Ontic.Holds do
       digest: nil,
       # Update triggers retain the old target and summary, but exclude the payload.
       target: "A question",
-      payload: %{
-        "request_id" => request_id,
-        "tool_use_id" => call[:tool_use_id],
-        "questions" => call.questions
-      },
+      payload:
+        %{
+          "request_id" => request_id,
+          "tool_use_id" => call[:tool_use_id],
+          "questions" => call.questions
+        }
+        |> put_about(row, call.questions),
       summary: "#{Pending.who(actor)} has a question.",
       offers: ~w(answer dismiss),
       row: row
     })
+  end
+
+  # The session of the program waits meanwhile, for paths that are only guessed from the words.
+  @about_ms to_timeout(second: 2)
+
+  # A path in a question that leads nowhere is only a word of it.
+  defp put_about(payload, row, questions) do
+    with [_ | _] = named <- About.named(questions),
+         %Session{} = session <- Repo.get(Session, row.session_id),
+         {about, _missing} = About.attach(session, named, @about_ms),
+         [_ | _] = about <- Enum.reject(about, &About.gone?/1) do
+      Map.put(payload, "about", about)
+    else
+      _none -> payload
+    end
   end
 
   @doc "A question hold's questions, in the order the agent asked them."
@@ -441,6 +458,7 @@ defmodule Ontic.Holds do
         "options" => options,
         "recommendation" => recommendation,
         "impact" => impact,
+        "about" => if(attrs[:about] not in [nil, []], do: attrs.about),
         "project_id" => project_id,
         "project_slug" => project_slug,
         "turn" => turn

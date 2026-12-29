@@ -499,7 +499,8 @@ defmodule Ontic.Tools.Thread do
 
   # The folder a relative path starts from: the session's cwd, else its
   # worktree.
-  defp workdir(session), do: absolute(session.cwd) || absolute(session.worktree)
+  @doc false
+  def workdir(session), do: absolute(session.cwd) || absolute(session.worktree)
 
   defp absolute("/" <> _ = path), do: path
   defp absolute(_path), do: nil

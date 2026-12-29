@@ -791,7 +791,13 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       row = waiting!(c.pm, thread, c.opened)
       helper = %{kind: :helper, parent_session_id: row.session_id, project_id: c.opened.id}
       helper = session!(c.pm, helper)
-      decision = "decision-" <> decision!(row).ref
+
+      about = [
+        %{"kind" => "image", "id" => "personal-1.png", "name" => "hedge.png"},
+        %{"kind" => "link", "url" => "https://example.com/hedge", "name" => "example.com/hedge"}
+      ]
+
+      decision = "decision-" <> decision!(row, %{about: about}).ref
       tool = "hold-" <> tool!(%{row | session_id: helper.id}).ref
       draft = "hold-" <> draft!(row, []).ref
 
@@ -799,6 +805,12 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert Enum.sort(for w <- listed, do: w["id"]) == Enum.sort([decision, tool, draft])
       assert Enum.all?(listed, &(&1["domain"] == "personal" and &1["thread"] == thread.id))
       assert presence(thread.id) == "waiting"
+
+      # Its files stay on this machine, so a question about them names them alone.
+      asked = Enum.find(listed, &(&1["id"] == decision))
+      why = "it stays on its own machine"
+      gone = %{"kind" => "gone", "name" => "hedge.png", "why" => why}
+      assert asked["detail"]["hold"]["payload"]["about"] == [gone, List.last(about)]
       # A reader that does not know shared projects hears nothing of it.
       assert asks(%{}) == []
 
