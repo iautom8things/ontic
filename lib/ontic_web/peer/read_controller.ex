@@ -348,16 +348,28 @@ defmodule OnticWeb.Peer.ReadController do
 
   # How many agents work here counts those of the other domain too, and so do the updater's
   # own words while it waits for them. A link that may update has no other domain here.
+  @doc "What a linked machine reads of the updates here, over a link for `one` domain or nil."
+  @spec updates_json(Scope.domain() | nil) :: map() | nil
+  def updates_json(one), do: updates(one && not Scope.updates?(one))
+
   defp updates(uncounted?) do
     status = Ontic.Updates.Machine.status()
 
-    if uncounted? && status do
-      last = status.last && %{status.last | agents: nil}
-      %{status | agents: nil, last: last, waiting: uncounted(status.waiting)}
-    else
-      status
+    cond do
+      status == nil ->
+        nil
+
+      uncounted? ->
+        last = status.last && %{status.last | agents: nil}
+
+        everywhere(%{status | agents: nil, last: last, waiting: uncounted(status.waiting)})
+
+      true ->
+        everywhere(status)
     end
   end
+
+  defp everywhere(status), do: Map.put(status, :everywhere, Ontic.Updates.Everywhere.here())
 
   defp uncounted(%{why: :quiet} = waiting), do: %{waiting | text: nil}
   defp uncounted(waiting), do: waiting
@@ -1459,6 +1471,7 @@ defmodule OnticWeb.Peer.ReadController do
   defp local_change?({:flow_changed, _}), do: true
   defp local_change?({:flows, _}), do: true
   defp local_change?({:machine_update, _}), do: true
+  defp local_change?({:update_here, _}), do: true
   defp local_change?(_other), do: false
 
   defp schedule_flush do

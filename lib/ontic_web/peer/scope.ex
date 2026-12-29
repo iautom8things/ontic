@@ -16,7 +16,7 @@ defmodule OnticWeb.Peer.Scope do
     * `:narrowed` answers by `peer_domains` in its own controller, as a list does.
     * `:open` carries nothing of a domain, or only what is meant for that machine.
     * `:update` restarts the whole machine, so it is for a link that serves all this one holds
-      (`updates?/1`).
+      (`updates?/1`). The owner's one update of all machines passes over every link.
 
   A refusal reads the same for a thing of the other domain and for one that is not here, and
   names nothing.
@@ -329,6 +329,10 @@ defmodule OnticWeb.Peer.Scope do
       _elsewhere_or_none -> false
     end
   end
+
+  # The owner's one tap for all machines names a build and the release files they read. The
+  # updater here still finds and proves the build, so this link opens nothing else.
+  defp check(:update, %{"ask" => "update"}, _domain, _conn), do: :ok
 
   defp check(:update, _params, domain, _conn),
     do: if(updates?(domain), do: :ok, else: {403, "Approve updates on #{Instances.name()}."})
