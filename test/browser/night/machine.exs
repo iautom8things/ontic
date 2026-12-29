@@ -478,6 +478,13 @@ talk = fn count ->
          "Batch #{n} is done. " <> String.duplicate("Every row matches the bank file. ", 6)}
 end
 
+# Answers so long that the page a thread opens with holds one of their prompts, or none.
+wordy =
+  for n <- 1..7,
+      do:
+        {"Question #{n} about the books?",
+         for(k <- 1..70, do: "Page #{k} of book #{n} is right.")}
+
 payments = Seed.project!("Payments API", "payments-api")
 garden = Seed.garden!(name, root)
 
@@ -497,6 +504,7 @@ if name == "laptop" do
 
   {:ok, _} = Ontic.Threads.pin(invoices)
   Seed.past!(payments, "Refund report off by one cent", 1, talk.(3), root)
+  Seed.past!(payments, "Read the old books", 3, wordy, root)
   for n <- 1..22, do: Seed.past!(nil, "Question #{n}", 1, talk.(2), root)
 
   tree = Path.join(root, "tree")
@@ -574,6 +582,7 @@ else
     end
 
   Seed.past!(payments, "Move to the new bank", 5, long, root, step: 420)
+  Seed.past!(payments, "Read the bank's books", 3, wordy, root)
   Seed.past!(payments, "Backup policy", 6, List.insert_at(talk.(60), 4, keep), root)
   # The same traps on the other side of the link.
   # Its folder has a file that is not committed, for the diff seen from the other machine.

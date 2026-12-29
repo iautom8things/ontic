@@ -1172,6 +1172,45 @@ const checks = [
     must(await rows() === had, "The break left " + await rows() + " of " + had + " rows")
     must(await place() === before, "It moved from " + before + " to " + await place())
   }},
+  {name: "the history strip shows every turn, also when the page holds none", async run({page, open}) {
+    for (const title of ["Read the old books", "Read the bank's books"]) {
+      await open(title)
+      const mine = await page.locator("#entries [data-entry=you]").count()
+      must(mine < 2, title + " opens with " + mine + " prompts, so this shows nothing")
+      const marks = page.locator("#thread-rail [data-marks] > i")
+      await until(async () => await marks.count() === 7, title + " has no mark for each of its 7 turns")
+      const drawn = await marks.evaluateAll(all => { all.forEach((el, i) => { el.night = i }); return all.length })
+
+      // A mark of a turn that is not here goes there all the same, and the strip stands still.
+      const track = await page.locator("#thread-rail [data-track]").boundingBox()
+      const card = page.locator("#thread-rail [data-peek] [data-slot=title]")
+      await page.mouse.move(track.x + 15, track.y + track.height / 2)
+      await card.waitFor()
+      await page.mouse.move(track.x + 15, track.y + track.height / 2 - 24, {steps: 4})
+      await wait(200)
+      const turn = +(await card.innerText()).match(/^Turn (\d+)$/)?.[1]
+      must(turn > 1 && turn < 7, "The card names no turn")
+      await page.mouse.down()
+      await page.mouse.up()
+      await page.mouse.move(900, 450)
+      const asked = page.locator("#entries > *", {hasText: "Question " + turn + " about"})
+      await asked.waitFor({timeout: 20000})
+      await until(() => asked.evaluate(el =>
+        Math.abs(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom) < 60), "Question " + turn + " is not under the header")
+      await wait(500)
+      const kept = await marks.evaluateAll(all => all.filter(el => el.night !== undefined).length)
+      must(kept === drawn && await marks.count() === drawn, "Of " + drawn + " marks " + kept + " stayed")
+    }
+    // Before the first messages are here, quiet marks hold the place.
+    await page.evaluate(() => {
+      const body = document.querySelector("#thread-body")
+      delete body.dataset.earlierTurns
+      body.dataset.loading = "true"
+      document.querySelector("#entries").replaceChildren()
+    })
+    await page.locator("#thread-rail [data-rail-wait]").waitFor()
+    must(await page.locator("#thread-rail [data-rail]").isHidden(), "Two strips at once")
+  }},
   {name: "an old message names its day", async run({page, open, palette, go, rows, inView}) {
     const day = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun|[A-Z][a-z]{2} \d+,) \d+:\d+/
     await go("/")

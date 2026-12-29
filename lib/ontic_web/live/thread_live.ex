@@ -338,6 +338,7 @@ defmodule OnticWeb.ThreadLive do
     |> put_private(:pr_owners, %{})
     |> put_private(:swarm_entries, %{})
     |> put_private(:shown, [])
+    |> put_private(:owners, MapSet.new())
     |> put_private(:stream_limit, @stream_limit)
   end
 
@@ -2344,6 +2345,7 @@ defmodule OnticWeb.ThreadLive do
           has_newer?: Map.get(load, :has_newer?, false),
           before: load.before,
           earlier_turns: load.earlier_turns,
+          cut: MapSet.new(),
           prompts: Map.get(load, :prompts, 0),
           first_at: Enum.find_value(load.entries, & &1[:at]),
           earlier_deploys: load.earlier_deploys,
@@ -4685,6 +4687,7 @@ defmodule OnticWeb.ThreadLive do
          | cursor: page.cursor,
            before: page.before,
            earlier_turns: page.earlier_turns,
+           cut: if(cursor == :end, do: MapSet.new(), else: current.cut),
            first_at: Enum.find_value(entries, current.first_at, & &1[:at]),
            earlier_deploys: page.earlier_deploys
        },
@@ -10476,6 +10479,11 @@ defmodule OnticWeb.ThreadLive do
         limit -> Keyword.put(opts, :limit, if(opts[:at] == 0, do: limit, else: -limit))
       end
 
+    socket =
+      if entry.type == :you and is_nil(entry[:from]),
+        do: put_private(socket, :owners, MapSet.put(socket.private.owners, entry.id)),
+        else: socket
+
     socket |> show(entry.id, opts) |> stream_insert(:entries, entry, opts)
   end
 
@@ -10498,18 +10506,20 @@ defmodule OnticWeb.ThreadLive do
 
       true ->
         ids = ids ++ [id]
-        kept = if limit = opts[:limit], do: Enum.take(ids, limit), else: ids
+        {gone, kept} = if limit = opts[:limit], do: Enum.split(ids, limit), else: {[], ids}
         socket = put_private(socket, :shown, kept)
-        if length(kept) < length(ids), do: first_rows_gone(socket), else: socket
+        if gone == [], do: socket, else: first_rows_gone(socket, gone)
     end
   end
 
-  # No stored place says where the page begins now (`from_the_end/1`).
-  defp first_rows_gone(%{assigns: %{history_page: %{cursor: cursor} = page}} = socket)
-       when cursor != :end,
-       do: assign(socket, history_page: %{page | cursor: :end})
+  # No stored place says where the page begins now (`from_the_end/1`). The strip beside it
+  # still counts the owner's turns among the rows that went.
+  defp first_rows_gone(%{assigns: %{history_page: %{} = page}} = socket, gone) do
+    cut = gone |> Enum.filter(&(&1 in socket.private.owners)) |> Enum.into(page.cut)
+    assign(socket, history_page: %{page | cursor: :end, cut: cut})
+  end
 
-  defp first_rows_gone(socket), do: socket
+  defp first_rows_gone(socket, _gone), do: socket
 
   defp delete_row(socket, id) do
     socket
@@ -11717,7 +11727,9 @@ defmodule OnticWeb.ThreadLive do
                 )
               }
               data-has-newer={@history_page && @history_page[:has_newer?] && "true"}
-              data-earlier-turns={@history_page && @history_page[:earlier_turns]}
+              data-earlier-turns={
+                @history_page && @history_page.earlier_turns + MapSet.size(@history_page.cut)
+              }
               data-rejoining={to_string(@rejoining?)}
               data-top={@live_action == :home && "true"}
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"

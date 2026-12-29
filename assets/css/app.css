@@ -3375,6 +3375,22 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   height: calc(100dvh - var(--o-row-lg) - var(--o-dock-h, 0px) - var(--o-sp-8));
 }
 
+/* The spine's place while the thread loads: as many quiet marks as stand beside a turn. */
+.o-rail-wait {
+  inset-block-start: calc((100dvh - var(--o-row-lg) - var(--o-dock-h, 0px)) / 2);
+  display: grid;
+  gap: calc(var(--o-sp-2) - 2px);
+
+  &[hidden] { display: none; }
+
+  & > i {
+    inline-size: calc(var(--o-sp-5) / 2);
+    block-size: 2px;
+    border-radius: var(--o-radius-full);
+    background-color: var(--o-line-strong);
+  }
+}
+
 .o-rail-track {
   inset-block-start: 50%;
   max-height: 100%;

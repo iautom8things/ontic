@@ -154,6 +154,33 @@ defmodule OnticWeb.ShowEarlierTest do
     assert said(view) == texts
   end
 
+  @tag spec: "ontic.web.threads.req.turn_spine"
+  test "the turns that long answers push off the page count as earlier ones", ctx do
+    Agent.update(ctx.stored, fn _ -> turns(9) end)
+    id = start!(ctx.s.pm)
+    view = page(ctx.conn)
+
+    counted = fn ->
+      [count] =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#thread-body")
+        |> LazyHTML.attribute("data-earlier-turns")
+
+      String.to_integer(count) + Enum.count(said(view), &(&1 =~ "row 0."))
+    end
+
+    assert counted.() == 9
+    old = turns(9) ++ live!(id, view, 1, 130)
+    refute Enum.any?(said(view), &(&1 =~ "row 0."))
+    assert counted.() == 10
+
+    Agent.update(ctx.stored, fn _ -> old end)
+    earlier(view)
+    assert counted.() == 10
+  end
+
   @tag spec: "ontic.web.threads.req.earlier_history"
   test "a thread that writes while they read back skips and repeats nothing", ctx do
     old = turns(12)
