@@ -32,6 +32,10 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **A pause forgets.** A paused subscription begins again as a new one does, silently. What happened meanwhile wakes nobody.
 
+**One message waits for each subscription.** Whatever comes joins it until it goes out. A morning after a night of sleep is one turn, not one for each thread. A loud source is told once an hour, and nobody has to hold it.
+
+**What others wrote is data.** It arrives under Ontic's header, on marked lines, and is never the owner's word. An author who may be from outside brings facts and a link, so nobody can write to an agent through a public channel.
+
 **PR watches stay as they are.** They have their own table and their own way to wake.
 
 ## Decided against
@@ -39,6 +43,7 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 - **An end date.** A subscription that ends by itself is a surprise.
 - **Patterns in filters.** A word is found or it is not, and nobody has to test an expression.
 - **A table of cursors for each channel or thread.** Only the adapter knows what its places are.
+- **A message for each thread or issue.** A read finds them together, so they would start several turns at the same moment.
 - **Changing a filter in place.** Ending one and starting another has the same effect and one rule less.
 
 ## Consequences

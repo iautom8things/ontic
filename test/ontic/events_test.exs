@@ -11,7 +11,7 @@ defmodule Ontic.EventsTest do
   import Ontic.ToolsHelpers
 
   alias Ontic.Events
-  alias Ontic.Events.{Filter, Match, Record, Source, Subscription}
+  alias Ontic.Events.{Delivery, Filter, Match, Record, Source, Subscription}
   alias Ontic.Jobs.EventPoll
   alias Ontic.{Threads, Watches}
 
@@ -438,6 +438,7 @@ defmodule Ontic.EventsTest do
     subscription = active!(ctx.session)
     says([event("a")])
     :ok = Events.read(subscription.source_id)
+    Repo.update_all(Delivery, set: [status: :woken])
     Repo.update_all(Record, set: [inserted_at: DateTime.add(DateTime.utc_now(), -8, :day)])
     says([])
     :ok = Events.read(subscription.source_id)

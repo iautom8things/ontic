@@ -15,7 +15,11 @@ surface:
   - lib/ontic/events/subscription.ex
   - lib/ontic/events/record.ex
   - lib/ontic/events/match.ex
+  - lib/ontic/events/delivery.ex
+  - lib/ontic/events/deliveries.ex
+  - lib/ontic/events/message.ex
   - lib/ontic/jobs/event_poll.ex
+  - lib/ontic/jobs/event_wake.ex
 decisions:
   - ontic.decision.event_subscriptions
   - ontic.decision.test_tiers
@@ -39,7 +43,7 @@ decisions:
   statement: "A filter is a map of field to a list of texts: kinds, resources, subjects, actors and text_any. An event matches when every field that is set holds one of its values, and an empty filter matches all. text_any looks for its texts anywhere in the event's text, in any letter case, with no patterns. A field the source does not know, a value that is no list of texts and an empty one are refused with a sentence."
 - id: ontic.events.records
   priority: must
-  statement: "An event has a key that is the same each time it is read. One that no subscription wanted keeps its key and time alone. One that matched keeps what its reader gets: names of at most 200 bytes, a text of at most 1,500 and whether its author is from outside, which holds unless the adapter knows better, with secrets taken out before anything is cut. A text that could not be screened and a name that is not clean are left out. Events are deleted after 7 days, with their matches, at the end of each read of any source. When the last subscription of a source ends or pauses, all its events go, its cursor starts anew, and a read that still runs saves nothing."
+  statement: "An event has a key that is the same each time it is read. One that no subscription wanted keeps its key and time alone. One that matched keeps what its reader gets: names of at most 200 bytes, a text of at most 1,500 and whether its author is from outside, which holds unless the adapter knows better, with secrets taken out before anything is cut. A text that could not be screened and a name that is not clean are left out. Events are deleted after 7 days, with their matches, at the end of each read of any source, but never one that waits to be told. It is told late, with its own time. When the last subscription of a source ends or pauses, all its events go, its cursor starts anew, and a read that still runs saves nothing."
 - id: ontic.events.once
   priority: must
   statement: "An event matches a subscription once. It is kept once for its source and key, only an event that is new is matched, and a match stands once for its subscription and event, held by the database."
@@ -52,6 +56,18 @@ decisions:
 - id: ontic.events.off
   priority: must
   statement: "One `Ontic.Jobs.EventPoll` follows a source while it has a subscription, every 60 seconds, and waits until Recovery is done. The end of the last subscription takes the waiting job away, and a job that runs then puts none after it. With no subscription there is no process, timer, query or job. A job that a stop of Ontic cut goes on at the next start (`Ontic.Watches.Reconcile`)."
+- id: ontic.events.group
+  priority: must
+  statement: "A subscription has at most one message waiting, and each new match joins it. It goes out 15 seconds after the last one joined, at most 60 seconds after the first, so what gathered while the machine slept is one turn. A match points to its message, which keeps its kind, its state (waiting, sending, woken, failed or dropped), the reason and the turn that read it."
+- id: ontic.events.digest
+  priority: must
+  statement: "After 12 wakes of a subscription in the last hour, its next message is a digest that waits an hour. It lists the facts and links without the texts. No subscription is held or paused for being loud."
+- id: ontic.events.wake
+  priority: must
+  statement: "One event wakes a place once. The message and its `Ontic.Jobs.EventWake` are saved with the page that brought the event. It is closed before it goes out, so nothing joins what is being sent, and goes through `Ontic.Watches.Deliver` under one message id at each try. One that a session of the place has read is not sent again, also after a restart or in a new session. The subscription, the place and its domain are read again right before. A pause and an end drop what waits. An error is tried 10 times, then the message is failed with the reason. So is one whose job is gone, or that waited for 14 days, at the next read of any source."
+- id: ontic.events.outside_text
+  priority: must
+  statement: "Words from a service are data. They reach a session as a peer's message without a sender, never as the owner's, so they count for no approval and no agreement. Ontic's header names the service, says that it is data only and stands also over a text that starts with a slash. Every line with a word from the service, names too, starts with `> `, without control characters and those that turn or hide text. An author who may be from outside brings the facts and the link alone. One message holds at most 1,500 bytes from the service. Texts that do not all fit get an equal share and end in three dots. Below 80 bytes each, all go without their text, and it says how many events did not fit. A place on another machine gets none: a thread that moved there ends its subscriptions."
 ```
 
 ```spec-verification
@@ -67,4 +83,8 @@ decisions:
     - ontic.events.one_read
     - ontic.events.ends
     - ontic.events.off
+    - ontic.events.group
+    - ontic.events.digest
+    - ontic.events.wake
+    - ontic.events.outside_text
 ```

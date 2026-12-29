@@ -10,9 +10,10 @@ defmodule Ontic.Events do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Repo, Secrets, ThreadGroups, Threads, Watches}
-  alias Ontic.Events.{Filter, Match, Record, Source, Subscription}
+  alias Ontic.Events.{Deliveries, Filter, Match, Record, Source, Subscription}
   alias Ontic.Jobs.EventPoll
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Onward
 
   @heard [:starting, :active]
   @open [:paused | @heard]
@@ -52,7 +53,7 @@ defmodule Ontic.Events do
 
   defp reachable(target) do
     if reason = gone(target),
-      do: {:error, "No event can get there: #{Watches.why(reason)}."},
+      do: {:error, "No event can get there: #{why(reason)}."},
       else: :ok
   end
 
@@ -130,6 +131,8 @@ defmodule Ontic.Events do
   @spec pause(Watches.target(), String.t()) :: {:ok, Subscription.t()} | {:error, String.t()}
   def pause(target, id) do
     change(target, id, @heard, :paused, fn subscription ->
+      Deliveries.drop([subscription.id], "paused")
+
       if wanted?(subscription.source_id),
         do: turn(subscription.source_id),
         else: forget(subscription.source_id)
@@ -150,7 +153,7 @@ defmodule Ontic.Events do
       reason ->
         {:ok, subscription} = own(target, id)
         finish([subscription], reason)
-        {:error, "This subscription ended: #{reason}."}
+        {:error, "This subscription ended: #{why(reason)}."}
     end
   end
 
@@ -214,6 +217,8 @@ defmodule Ontic.Events do
           set: [status: :ended, end_reason: to_string(reason), ended_at: now, updated_at: now]
         )
 
+        Deliveries.drop(ids, to_string(reason))
+
         for id <- subscriptions |> Enum.map(& &1.source_id) |> Enum.uniq(),
             not wanted?(id),
             do: forget(id)
@@ -263,6 +268,8 @@ defmodule Ontic.Events do
 
   # Those that start now have heard nothing until the last page of this read is saved.
   defp read_locked(source) do
+    # Before the new events, so that none of them joins a message that nobody sends.
+    :ok = Deliveries.give_up_lost()
     starting = for s <- fit(source), s.status == :starting, do: s.id
     answer = if waits?(source), do: :ok, else: pages(source, starting)
     prune()
@@ -274,7 +281,13 @@ defmodule Ontic.Events do
 
   defp prune do
     old = DateTime.add(DateTime.utc_now(), -@keep_days, :day)
-    Repo.delete_all(from r in Record, where: r.inserted_at < ^old)
+    untold = Deliveries.untold()
+
+    Repo.delete_all(
+      from r in Record, where: r.inserted_at < ^old and r.id not in subquery(untold)
+    )
+
+    Deliveries.prune(old)
   end
 
   defp pages(source, starting) do
@@ -308,17 +321,20 @@ defmodule Ontic.Events do
   # The subscriptions that still may hear this source. A thread can move to a project of the
   # other domain, and a target can be gone: both end here, with the reason.
   defp fit(source) do
-    Enum.filter(Repo.all(heard(source.id)), fn subscription ->
-      case misfit({subscription.target_type, subscription.target_id}, source) do
-        nil ->
-          true
-
-        reason ->
-          finish([subscription], reason)
-          false
-      end
-    end)
+    Enum.reject(Repo.all(heard(source.id)), &unfit(%{&1 | source: source}))
   end
+
+  @doc "Why the place of `subscription` may not hear its source any more, which ends it, or nil."
+  @spec unfit(Subscription.t()) :: atom() | nil
+  def unfit(%Subscription{} = subscription) do
+    reason = misfit({subscription.target_type, subscription.target_id}, subscription.source)
+    if reason, do: finish([subscription], reason)
+    reason
+  end
+
+  @doc "Keeps the groups and the state of subscriptions still until the transaction ends."
+  @spec lock!() :: term()
+  def lock!, do: Repo.advisory_lock!(@lock)
 
   defp misfit(target, source),
     do: gone(target) || if(domain(target) != source.domain, do: :domain_changed)
@@ -387,7 +403,13 @@ defmodule Ontic.Events do
 
     matches =
       for {record, readers} <- found, reader <- still_active(readers) do
-        %{id: id(), subscription_id: reader, record_id: record.id, inserted_at: now}
+        %{
+          id: id(),
+          subscription_id: reader,
+          record_id: record.id,
+          delivery_id: Deliveries.join!(reader, now),
+          inserted_at: now
+        }
       end
 
     Repo.insert_all(Match, matches)
@@ -444,7 +466,15 @@ defmodule Ontic.Events do
   defp heard(source_id),
     do: from(s in Subscription, where: s.source_id == ^source_id and s.status in ^@heard)
 
-  defp gone({type, id}), do: Watches.gone(%Watches.Watch{target_type: type, target_id: id})
+  # Text from outside goes to a place on this machine only, which knows how to mark it.
+  defp gone({type, id} = target) do
+    Watches.gone(%Watches.Watch{target_type: type, target_id: id}) ||
+      if(match?({:gone, _machine, _id}, Onward.where(target)), do: :moved_away)
+  end
+
+  defp why(:moved_away), do: "this thread moved to another machine"
+  defp why(:domain_changed), do: "this place moved to the other domain"
+  defp why(reason), do: Watches.why(reason)
 
   # Where the target belongs now: its project's domain, and a thread's without one its login's.
   defp domain({:thread, id}), do: id |> Threads.get() |> Threads.domain()
