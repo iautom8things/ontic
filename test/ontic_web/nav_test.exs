@@ -188,6 +188,7 @@ defmodule OnticWeb.NavTest do
                "/tickets/new",
                "/updates",
                "/usage",
+               "/watches",
                "/workers"
              ]
 
@@ -198,6 +199,26 @@ defmodule OnticWeb.NavTest do
 
     {:ok, tickets_view, _html} = live(conn, "/tickets")
     assert has_element?(tickets_view, "#palette-actions a[href='/tickets/new']", "New ticket")
+  end
+
+  @tag spec: ["ontic.web.shell.req.nav_registry", "ontic.web.shell.req.watches_page"]
+  test "Schedules becomes Watches with the first source, and not before" do
+    assert %{label: "Schedules", path: "/schedules", icon: "hero-calendar-days"} =
+             Nav.place(:schedules)
+
+    Ontic.Repo.insert!(%Ontic.Events.Source{
+      provider: "harbor",
+      workspace: "northstar",
+      login: "robin",
+      domain: :work
+    })
+
+    :ok = Ontic.Events.warm()
+    assert %{label: "Watches", path: "/watches", icon: "hero-eye"} = Nav.place(:schedules)
+    assert Nav.uncovered() == []
+
+    assert [%{label: "Watches", path: "/schedules"} | _] =
+             Nav.crumbs(CommandRoutineLive, :show, %{"id" => "gone"})
   end
 
   @tag spec: "ontic.web.shell.req.chords_and_shortcuts"
@@ -218,7 +239,7 @@ defmodule OnticWeb.NavTest do
          conn: conn
        } do
     for place <- Nav.places() do
-      assert (Map.keys(place) -- [:remember, :add, :tag]) |> Enum.sort() ==
+      assert (Map.keys(place) -- [:remember, :add, :tag, :tabs]) |> Enum.sort() ==
                ~w(children chord count icon key label path phone via)a
 
       assert place.phone in [:tab, :more, :hidden]

@@ -36,6 +36,13 @@ defmodule Ontic.Events.Provider do
   @callback fields() :: [String.t()]
 
   @doc """
+  What a person reads for an event's `kind`, such as "new message" for "message.created". Without
+  it, or for a kind it answers nil, the kind stands as it is.
+  """
+  @callback kind_words(kind :: String.t()) :: String.t() | nil
+  @optional_callbacks kind_words: 1
+
+  @doc """
   One page of what happened since `cursor` that a filter of `wanted` may match. The cursor is
   the adapter's own map, `%{}` before the first read and after everybody left. `more?` asks for
   the next page at once. `:wait` is for a service that wants no request for so many seconds:

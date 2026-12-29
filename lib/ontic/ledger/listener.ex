@@ -52,6 +52,7 @@ defmodule Ontic.Ledger.Listener do
     Look.Cache.warm()
     Ontic.Spaces.warm()
     Ontic.Settings.Resolve.warm()
+    Ontic.Events.warm()
     if Process.whereis(Ontic.Runtime.Registry), do: Ontic.Ontology.Impact.dispatch()
     {:ok, %{}}
   end

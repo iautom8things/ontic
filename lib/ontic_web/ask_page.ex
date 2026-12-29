@@ -18,7 +18,10 @@ defmodule OnticWeb.AskPage do
 
   attr :id, :string, required: true
 
-  @doc "The button in the head of a page. The page answers `ask_page` with `open/2`."
+  @doc """
+  The button in the head of a page. The page answers `ask_page` with `open/2`. A page with one
+  button on the desk and one in the phone's bar gets its id in `from`.
+  """
   def page_ask_button(assigns) do
     ~H"""
     <.icon_button
@@ -26,7 +29,7 @@ defmodule OnticWeb.AskPage do
       icon="hero-chat-bubble-left-ellipsis"
       label="Ask about this page"
       aria-haspopup="dialog"
-      phx-click="ask_page"
+      phx-click={JS.push("ask_page", value: %{from: @id})}
     />
     """
   end

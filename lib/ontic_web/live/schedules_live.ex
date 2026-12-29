@@ -1,7 +1,8 @@
 defmodule OnticWeb.SchedulesLive do
   @moduledoc """
-  /schedules (ontic.web.shell.req.schedules_page): everything that runs on
-  a clock, under the domain focus. Routines are the owner's own prompts on a
+  /schedules (ontic.web.shell.req.schedules_page): everything that runs on a clock,
+  under the domain focus. Once an agent subscribed to something it is one of two tabs
+  (`OnticWeb.WatchesLive` is the other). Routines are the owner's own prompts on a
   cadence (`Ontic.Schedules`) and the commands Ontic runs with no agent
   (`Ontic.CommandRoutines`), what fails first; agent watches and PR watches
   are what their agents asked Ontic to check back on; Maintenance is Ontic's
@@ -29,19 +30,28 @@ defmodule OnticWeb.SchedulesLive do
 
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
   import OnticWeb.AskPage, only: [page_ask_button: 1]
+  import OnticWeb.Components.EventComponents, only: [watches_tabs: 1]
   import OnticWeb.Components.ScheduleComponents
 
-  alias Ontic.{Agents, CommandRoutines, Domains, PrWatcher, Repo, Schedules, Watches, Workers}
+  alias Ontic.{Agents, CommandRoutines, Domains, Events, PrWatcher, Repo, Schedules, Watches}
   alias Ontic.Agents.Icon
   alias Ontic.CommandRoutines.{Log, Routine, Run}
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Projects.Project
   alias Ontic.Schedules.Schedule
-  alias Ontic.Threads.Thread
   alias Ontic.Watches.Watch
-  alias Ontic.Workers.Worker
-  alias OnticWeb.{AskPage, CadenceForm, CommandSheet, DomainFocus, LinkedSchedules}
+
+  alias OnticWeb.{
+    AskPage,
+    CadenceForm,
+    CommandSheet,
+    DomainFocus,
+    LinkedSchedules,
+    Nav,
+    WakePlaces
+  }
+
   alias OnticWeb.Components.{CommandComponents, ScheduleComponents}
   alias OnticWeb.ProjectLive.Linked
   alias Phoenix.LiveView.AsyncResult
@@ -114,7 +124,8 @@ defmodule OnticWeb.SchedulesLive do
             Schedules.topic(),
             CommandRoutines.topic(),
             Watches.topic(),
-            PrWatcher.topic()
+            PrWatcher.topic(),
+            Events.topic()
           ],
           do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
 
@@ -285,14 +296,15 @@ defmodule OnticWeb.SchedulesLive do
     filters = Map.merge(@no_filters, filters)
     projects = projects_read()
 
-    {watches, {chat_agents, agents}, schedules, commands, prs, maintenance} =
+    {watches, {chat_agents, agents}, schedules, commands, prs, maintenance, subscriptions} =
       Repo.read_many([
         fn -> watch_items(Watches.list(include_paused: true), projects) end,
         &agents_read/0,
         &schedules_read/0,
         &commands_read/0,
         fn -> pr_items(projects) end,
-        &Schedules.maintenance/0
+        &Schedules.maintenance/0,
+        fn -> if Events.used?(), do: Events.open_domains() end
       ])
 
     linked = as_here(linked, agents, projects)
@@ -321,6 +333,7 @@ defmodule OnticWeb.SchedulesLive do
       prs |> Enum.filter(&matches?(&1, filters)) |> page_of(pr_page, @pr_page_size)
 
     %{
+      subscriptions: subscriptions && Enum.count(subscriptions, &DomainFocus.matches?(&1, focus)),
       routines: routines,
       routines_count: length(routines),
       projects: sections |> Enum.concat() |> project_choices(),
@@ -513,7 +526,7 @@ defmodule OnticWeb.SchedulesLive do
       runs: runs,
       line: if(run && Run.open?(run), do: Log.last_line(run)),
       tells: r.agent_id && name_of(agents, id: r.agent_id),
-      by: whose(Enum.find(agents, &(&1.id == r.agent_id))),
+      by: WakePlaces.whose(Enum.find(agents, &(&1.id == r.agent_id))),
       # Who can say more about it, by the thread it tells or the agent.
       asks:
         with(
@@ -525,10 +538,6 @@ defmodule OnticWeb.SchedulesLive do
       domain: if(r.project_id || !r.agent_id, do: r.domain)
     }
   end
-
-  # Whose row it is, for the filter.
-  defp whose(nil), do: nil
-  defp whose(agent), do: %{key: agent.id, slug: agent.slug, name: agent.name}
 
   defp name_of(agents, [{key, value}]) do
     case Enum.find(agents, &(&1[key] == value)) do
@@ -581,7 +590,7 @@ defmodule OnticWeb.SchedulesLive do
   end
 
   defp watch_items(watches, projects) do
-    targets = targets(Enum.map(watches, &{&1.target_type, &1.target_id}))
+    targets = WakePlaces.read(Enum.map(watches, &{&1.target_type, &1.target_id}))
 
     for w <- watches do
       target = targets[{w.target_type, w.target_id}]
@@ -626,7 +635,7 @@ defmodule OnticWeb.SchedulesLive do
           into: %{},
           do: {repo |> String.trim() |> String.downcase(), project_view(p)}
 
-    targets = targets(Enum.map(watches, &{&1.target_kind, &1.target_ref}))
+    targets = WakePlaces.read(Enum.map(watches, &{&1.target_kind, &1.target_ref}))
 
     for w <- watches do
       target = targets[{w.target_kind, w.target_ref}]
@@ -700,84 +709,6 @@ defmodule OnticWeb.SchedulesLive do
       else: choices
   end
 
-  # Each watch target's name, mark, title and the page that opens it, in
-  # three statements whatever the number of watches.
-  defp targets(keys) do
-    ids = fn kind -> for {^kind, id} <- keys, uniq: true, do: id end
-    threads = by(ids.(:thread), &Repo.all(from t in Thread, where: t.id in ^&1), & &1.id)
-
-    workers =
-      by(ids.(:worker), &Repo.all(from w in Worker, where: w.ticket_ref in ^&1), & &1.ticket_ref)
-
-    asked = for %{started_by_agent_id: "" <> _ = id} <- Map.values(workers), do: id
-    agents = Agents.by_ids(ids.(:agent) ++ Enum.map(Map.values(threads), & &1.agent_id) ++ asked)
-
-    Map.new(keys, &{&1, target_view(&1, agents, threads, workers)})
-  end
-
-  defp by([], _read, _key), do: %{}
-  defp by(ids, read, key), do: Map.new(read.(ids), &{key.(&1), &1})
-
-  @unknown_target %{
-    by: nil,
-    project_id: nil,
-    name: "Unknown agent",
-    mark: :unknown,
-    path: nil
-  }
-
-  defp target_view({:agent, id}, agents, _threads, _workers) do
-    case agents[id] do
-      %{} = agent ->
-        %{
-          by: whose(agent),
-          project_id: agent.project_id,
-          lead_id: agent.id,
-          name: agent.name,
-          title: agent.name,
-          mark: Icon.mark_for(agent),
-          path: "/chat/" <> agent.slug
-        }
-
-      nil ->
-        Map.put(@unknown_target, :title, "Unknown agent")
-    end
-  end
-
-  defp target_view({:thread, id}, agents, threads, _workers) do
-    case threads[id] do
-      %Thread{} = thread ->
-        agent = agents[thread.agent_id]
-        name = (agent && agent.name) || "Unknown agent"
-
-        %{
-          by: whose(agent),
-          project_id: thread.project_id || (agent && agent.project_id),
-          lead_id: thread.agent_id,
-          name: name,
-          title: Thread.display_title(thread.title) || name,
-          mark: (agent && Icon.mark_for(agent)) || :unknown,
-          path: "/chat/" <> thread.id
-        }
-
-      nil ->
-        Map.put(@unknown_target, :title, "A thread")
-    end
-  end
-
-  defp target_view({:worker, ref}, agents, _threads, workers) do
-    worker = workers[ref]
-
-    %{
-      by: whose(worker && agents[worker.started_by_agent_id]),
-      project_id: worker && worker.project_id,
-      name: Workers.subject(ref),
-      title: (worker && worker.title) || Workers.subject(ref),
-      mark: if(worker, do: Icon.mark_for(worker), else: :template),
-      path: "/chat/" <> ref
-    }
-  end
-
   ## Async callbacks
 
   @impl Phoenix.LiveView
@@ -799,6 +730,7 @@ defmodule OnticWeb.SchedulesLive do
       watch_page: data.watch_page,
       watch_pages: data.watch_pages,
       watches_count: length(data.watches),
+      subscriptions: data.subscriptions,
       pr_total: data.pr_total,
       pr_page: data.pr_page,
       pr_pages: data.pr_pages,
@@ -1155,6 +1087,9 @@ defmodule OnticWeb.SchedulesLive do
       {:noreply, coalesce_refresh(socket)}
     end
   end
+
+  # The tab beside this one has a count.
+  def handle_info({:events_changed, _source_id}, socket), do: {:noreply, coalesce_refresh(socket)}
 
   def handle_info(:flush_schedules_refresh, socket) do
     case socket.private[:schedules_refresh_timer] do
@@ -1625,7 +1560,7 @@ defmodule OnticWeb.SchedulesLive do
       waiting={@waiting}
     >
       <.page id="schedules-page">
-        <.page_head crumbs={@crumbs} title="Schedules">
+        <.page_head crumbs={@crumbs} title={Nav.place(:schedules).label}>
           <:actions>
             <.page_ask_button id="schedules-ask" />
             <.button id="open-prs" intent={:tertiary} navigate="/prs">
@@ -1640,6 +1575,11 @@ defmodule OnticWeb.SchedulesLive do
             </.button>
           </:actions>
         </.page_head>
+        <.watches_tabs
+          :if={Events.used?()}
+          tab={:schedules}
+          count={@page.ok? && @page.result.subscriptions}
+        />
 
         <.filter_bar
           id="schedules-filters"

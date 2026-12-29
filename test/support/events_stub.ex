@@ -37,6 +37,10 @@ defmodule Ontic.EventsStub do
   def accounts(domain), do: @accounts[domain]
 
   @impl true
+  def kind_words("message.created"), do: "new message"
+  def kind_words(_kind), do: nil
+
+  @impl true
   def fields, do: ~w(kinds resources subjects actors text_any)
 
   @impl true

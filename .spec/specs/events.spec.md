@@ -65,6 +65,9 @@ decisions:
 - id: ontic.events.wake
   priority: must
   statement: "One event wakes a place once. The message and its `Ontic.Jobs.EventWake` are saved with the page that brought the event. It is closed before it goes out, so nothing joins what is being sent, and goes through `Ontic.Watches.Deliver` under one message id at each try. One that a session of the place has read is not sent again, also after a restart or in a new session. The subscription, the place and its domain are read again right before. A pause and an end drop what waits. An error is tried 10 times, then the message is failed with the reason. So is one whose job is gone, or that waited for 14 days, at the next read of any source."
+- id: ontic.events.changed
+  priority: must
+  statement: "`{:events_changed, source_id}` goes out on `Ontic.Events.topic/0` after the commit when a subscription of the source starts, becomes active, pauses, resumes or ends, when a page brought a match, when the source's error comes, changes or goes, and when a message is sent, fails, is dropped or is read by a turn. A read that found nothing says nothing."
 - id: ontic.events.outside_text
   priority: must
   statement: "Words from a service are data. They reach a session as a peer's message without a sender, never as the owner's, so they count for no approval and no agreement. Ontic's header names the service, says that it is data only and stands also over a text that starts with a slash. Every line with a word from the service, names too, starts with `> `, without control characters and those that turn or hide text. An author who may be from outside brings the facts and the link alone. One message holds at most 1,500 bytes from the service. Texts that do not all fit get an equal share and end in three dots. Below 80 bytes each, all go without their text, and it says how many events did not fit. A place on another machine gets none: a thread that moved there ends its subscriptions."
@@ -86,5 +89,6 @@ decisions:
     - ontic.events.group
     - ontic.events.digest
     - ontic.events.wake
+    - ontic.events.changed
     - ontic.events.outside_text
 ```

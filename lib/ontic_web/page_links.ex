@@ -14,6 +14,7 @@ defmodule OnticWeb.PageLinks do
     "/prs" => ~w(q project state watcher target instance item),
     "/tickets" => ["board", "ticket" | Ontic.Bw.Listing.filters()],
     "/workers" => ~w(project instance status),
+    "/watches" => [],
     "/schedules" => [],
     "/threads" => [],
     "/projects" => [],

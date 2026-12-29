@@ -10,9 +10,9 @@ defmodule Ontic.Events do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Repo, Secrets, ThreadGroups, Threads, Watches}
-  alias Ontic.Events.{Deliveries, Filter, Match, Record, Source, Subscription}
+  alias Ontic.Events.{Deliveries, Delivery, Filter, Match, Record, Source, Subscription}
   alias Ontic.Jobs.EventPoll
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Onward
 
   @heard [:starting, :active]
@@ -21,6 +21,142 @@ defmodule Ontic.Events do
   @keep_days 7
   @text_bytes 1_500
   @name_bytes 200
+
+  @topic "events"
+  @listed_matches 50
+
+  ## Listing
+
+  @doc "Where `{:events_changed, source_id}` says that something of that source changed."
+  @spec topic() :: String.t()
+  def topic, do: Ontic.Env.test_topic(@topic)
+
+  @doc "Says on `topic/0` that something of source `id` changed, once it is saved."
+  @spec changed(String.t()) :: :ok
+  def changed(id) do
+    topic = topic()
+
+    Repo.after_commit(fn ->
+      Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:events_changed, id})
+    end)
+  end
+
+  @doc """
+  Whether anything was ever subscribed to here. The sidebar of every page asks, so the answer is
+  in memory: `warm/0` reads it as Ontic starts, and the first source sets it.
+  """
+  @spec used?() :: boolean()
+  def used?, do: :persistent_term.get(used_key(), false)
+
+  @doc "Reads what `used?/0` answers."
+  @spec warm() :: :ok
+  def warm, do: if(Repo.exists?(Source), do: used!(), else: :ok)
+
+  defp used!, do: if(used?(), do: :ok, else: :persistent_term.put(used_key(), true))
+  defp used_key, do: {__MODULE__, :used, Ontic.Env.async_owner()}
+
+  @doc "What a person reads for `kind`, in the words of the service's adapter, else `kind` itself."
+  @spec kind_words(String.t(), String.t()) :: String.t()
+  def kind_words(provider, kind) do
+    with %{^provider => module} <- providers(),
+         true <- Code.ensure_loaded?(module) and function_exported?(module, :kind_words, 1),
+         "" <> _ = words <- module.kind_words(kind),
+         do: words,
+         else: (_none -> kind)
+  end
+
+  @doc "Every open subscription with its source, then those that ended in the last week, newest first."
+  @spec list() :: [Subscription.t()]
+  def list do
+    week = DateTime.add(DateTime.utc_now(), -@keep_days, :day)
+
+    from(s in Subscription,
+      where: s.status in ^@open or s.ended_at > ^week,
+      order_by: [desc: s.inserted_at],
+      preload: :source
+    )
+    |> Repo.all()
+    |> Enum.sort_by(&(&1.status == :ended))
+  end
+
+  @doc "The domain of each open subscription, for their number."
+  @spec open_domains() :: [:work | :personal]
+  def open_domains do
+    Repo.all(
+      from s in Subscription,
+        join: source in assoc(s, :source),
+        where: s.status in ^@open,
+        select: source.domain
+    )
+  end
+
+  @doc """
+  What each of the subscriptions `ids` heard: when the last match came, how many came since
+  `since`, and its last delivery.
+  """
+  @spec heard_of([String.t()], DateTime.t()) :: %{
+          String.t() => %{
+            last: DateTime.t() | nil,
+            since: integer(),
+            delivery: Delivery.t() | nil
+          }
+        }
+  def heard_of(ids, since) do
+    matches =
+      from(m in Match,
+        where: m.subscription_id in ^ids,
+        group_by: m.subscription_id,
+        select:
+          {m.subscription_id, type(max(m.inserted_at), :utc_datetime_usec),
+           filter(count(m.id), m.inserted_at >= ^since)}
+      )
+      |> Repo.all()
+      |> Map.new(fn {id, last, count} -> {id, {last, count}} end)
+
+    newest =
+      from d in Delivery,
+        where: d.subscription_id in ^ids,
+        group_by: d.subscription_id,
+        select: %{subscription_id: d.subscription_id, at: max(d.inserted_at)}
+
+    deliveries =
+      from(d in Delivery,
+        join: n in subquery(newest),
+        on: n.subscription_id == d.subscription_id and n.at == d.inserted_at
+      )
+      |> Repo.all()
+      |> Map.new(&{&1.subscription_id, &1})
+
+    Map.new(ids, fn id ->
+      {last, count} = matches[id] || {nil, 0}
+      {id, %{last: last, since: count, delivery: deliveries[id]}}
+    end)
+  end
+
+  @doc """
+  The newest events that subscription `id` matched, each with what became of it and the turn that
+  read it, when there is one.
+  """
+  @spec matches(String.t()) :: [
+          %{match: Match.t(), turn: %{session_id: String.t(), seq: pos_integer()} | nil}
+        ]
+  def matches(id) do
+    from(m in Match,
+      join: r in assoc(m, :record),
+      left_join: d in assoc(m, :delivery),
+      left_join: t in Turn,
+      on: t.id == d.turn_id,
+      where: m.subscription_id == ^id,
+      order_by: [desc: r.at, desc: r.key],
+      limit: @listed_matches,
+      preload: [record: r, delivery: d],
+      select: {m, t.session_id, t.seq}
+    )
+    |> Repo.all()
+    |> Enum.map(fn {match, session_id, seq} ->
+      %{match: match, turn: session_id && %{session_id: session_id, seq: seq}}
+    end)
+  end
 
   ## Subscribe
 
@@ -142,7 +278,11 @@ defmodule Ontic.Events do
 
   defp source!(name, account, domain) do
     key = [provider: name, workspace: account.workspace, login: account.login, domain: domain]
-    Repo.get_by(Source, key) || Repo.insert!(struct!(Source, key))
+
+    with nil <- Repo.get_by(Source, key) do
+      Repo.after_commit(&used!/0)
+      Repo.insert!(struct!(Source, key))
+    end
   end
 
   defp same(source, {type, id}, filter) do
@@ -166,6 +306,7 @@ defmodule Ontic.Events do
       })
 
     :ok = EventPoll.now(source.id)
+    :ok = changed(source.id)
     subscription
   end
 
@@ -208,7 +349,12 @@ defmodule Ontic.Events do
         Repo.advisory_lock!(@lock)
         set = [status: status, updated_at: DateTime.utc_now()]
         change = from s in Subscription, where: s.id == ^id and s.status in ^from
-        if Repo.update_all(change, set: set) == {1, nil}, do: then.(subscription)
+
+        if Repo.update_all(change, set: set) == {1, nil} do
+          then.(subscription)
+          changed(subscription.source_id)
+        end
+
         now = Repo.reload!(subscription)
         if now.status == :ended, do: Repo.rollback("This subscription has ended."), else: now
       end)
@@ -263,9 +409,10 @@ defmodule Ontic.Events do
 
         Deliveries.drop(ids, to_string(reason))
 
-        for id <- subscriptions |> Enum.map(& &1.source_id) |> Enum.uniq(),
-            not wanted?(id),
-            do: forget(id)
+        for id <- subscriptions |> Enum.map(& &1.source_id) |> Enum.uniq() do
+          if not wanted?(id), do: forget(id)
+          changed(id)
+        end
 
         :ok
       end)
@@ -359,6 +506,8 @@ defmodule Ontic.Events do
       set: [error: reason, wait_until: wait_until]
     )
 
+    if reason != source.error, do: changed(source.id)
+
     {:error, reason}
   end
 
@@ -384,7 +533,7 @@ defmodule Ontic.Events do
     do: gone(target) || if(domain(target) != source.domain, do: :domain_changed)
 
   # The screening runs a program, so it comes before the transaction.
-  defp save(source, page, started) do
+  defp save(%{error: error} = source, page, started) do
     active = for s <- fit(source), s.status == :active, do: s
 
     found =
@@ -401,6 +550,10 @@ defmodule Ontic.Events do
       Repo.update_all(from(s in Subscription, where: s.id in ^started and s.status == :starting),
         set: [status: :active, updated_at: DateTime.utc_now()]
       )
+
+      if started != [] or error != nil or
+           Enum.any?(found, fn {_record, readers} -> readers != [] end),
+         do: changed(source.id)
 
       source
     end)
