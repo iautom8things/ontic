@@ -62,7 +62,7 @@ export function partsOf(row) {
   const lines = [], said = new Set()
   for (const el of row.querySelectorAll("*")) {
     if (lines.length === 40) break
-    if (el.closest("button, [role=button], [role=menu], [aria-hidden=true]") || !shown(el)) continue
+    if (el.closest("button, summary, .o-button, [role=button], [role=menu], [aria-hidden=true]") || !shown(el)) continue
     if (![...el.childNodes].some(n => n.nodeType === 3 && words(n.data).length > 2)) continue
     const text = words(el.textContent).slice(0, 160)
     if (said.has(text)) continue
@@ -197,7 +197,7 @@ function room(ring, w, h, row, full) {
 // ---- Marks
 
 const marks = new Map()
-let tick = 0, fades = 0, frames = 0
+let tick = 0, fades = 0, tries = 0, frames = 0
 
 // The ink of the page stands inside #main, so it scrolls with its row and the page's header
 // covers it.
@@ -235,9 +235,9 @@ class Mark {
   write(box, wait, still) {
     this.label?.remove()
     this.label = null
-    // The page says it already.
-    const said = bare(this.part.el.textContent)
-    if (bare(this.text).every(word => said.includes(word))) return
+    // The page says it already, or the label only says the marked words again.
+    const said = bare(this.part.el.textContent), says = bare(this.text)
+    if (says.every(word => said.includes(word)) || said.every(word => says.includes(word))) return
     this.label = document.createElement("p")
     this.label.textContent = this.text
     this.label.style.backgroundColor = this.ground
@@ -346,17 +346,23 @@ const INK = "[data-ink-answer] [class^=ontic-ink-]"
 const nameOf = el => el.className.replace("ontic-ink-", "")
 let drawn = new Set()
 
-// It arrives in patches, and each writes its words again, so what was drawn is kept here.
-function answered() {
+// It arrives in patches, and each writes its words again, so what was drawn is kept here. An
+// asked worker runs while it answers, and its row says "Idle" again only after that, so a part
+// that is not there now is tried a few times more.
+function answered(more = 8) {
+  clearTimeout(tries)
   const answer = document.querySelector("[data-ink-answer]")
   if (!answer) { if (drawn.size) { drawn = new Set(); clear(200) } return }
-  let wait = 0
+  let wait = 0, missing = false
   for (const el of answer.querySelectorAll("[class^=ontic-ink-]")) {
     const name = nameOf(el)
     if (drawn.has(name) || drawn.size >= MOST) continue
-    drawn.add(name)
-    wait += mark(name, el.textContent, wait)
+    const ms = mark(name, el.textContent, wait)
+    if (ms) drawn.add(name)
+    else missing = true
+    wait += ms
   }
+  if (missing && more) tries = setTimeout(answered, 500, more - 1)
   clearTimeout(fades)
   // The agent can look something up in the middle of its answer.
   if (!["working", "waiting"].includes(answer.closest("[data-state]")?.dataset.state)) fades = setTimeout(fade, STAYS)
@@ -364,11 +370,11 @@ function answered() {
 
 export const Ink = {
   mounted() {
-    this.seen = new MutationObserver(answered)
+    this.seen = new MutationObserver(() => answered())
     this.seen.observe(this.el, {childList: true, subtree: true, characterData: true, attributeFilter: ["data-state"]})
     // A hover or a tap on the words draws it again.
     this.again = e => {
-      if (e.type === "click" && e.target.closest?.("[data-ink-clear]")) return clear(150)
+      if (e.type === "click" && e.target.closest?.("[data-ink-clear]")) return clearTimeout(tries), clear(150)
       const el = e.target.closest?.(INK)
       if (!el || (e.type === "pointerover" && e.pointerType !== "mouse")) return
       mark(nameOf(el), el.textContent)
@@ -377,5 +383,5 @@ export const Ink = {
     }
     for (const type of ["pointerover", "click"]) this.el.addEventListener(type, this.again)
   },
-  destroyed() { this.seen.disconnect(); clearTimeout(fades); clear(0); drawn = new Set(); beyond() },
+  destroyed() { this.seen.disconnect(); clearTimeout(fades); clearTimeout(tries); clear(0); drawn = new Set(); beyond() },
 }
