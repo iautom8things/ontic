@@ -186,7 +186,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   most `:limit` entries (50 unless given, never over 200) before the
   `:before` cursor, newest last. Its first page leads on to the conversation before, as Show
   earlier on this machine does. `:only` is the one domain the asking link serves: nothing
-  of the other domain is named to it. Answers the JSON map (`thread`,
+  of the other domain is named to it. `:turn` asks for the page around that turn of the owner,
+  by its number in `OnticWeb.ThreadLive.Marks`, and `:after` for the one that a `newer`
+  cursor names. Both answer `newer`, the cursor of the page after it or nil at the end of what
+  is stored, and `:turn` answers the entry that opens it as `turn`. One that the link does not
+  reach gets the newest page with neither, as from an older Ontic. Answers the JSON map (`thread`,
   `entries`, `cursor`, the opaque cursor of the page before it or nil,
   `status` and `mode`), the `Entries` state its live events go on from,
   and the live session's id.
@@ -194,12 +198,15 @@ defmodule OnticWeb.ThreadLive.Remote do
   @spec page(Thread.t(), keyword()) :: {map(), Entries.t(), String.t() | nil}
   def page(%Thread{} = thread, opts \\ []) do
     limit = opts |> Keyword.get(:limit, @limit) |> max(1) |> min(@limit_max)
-    {window, upto} = decode_cursor(opts[:before])
     id = Runtime.lookup(thread.key)
     only = opts[:only]
-    {window, read, entries} = drawn(thread, id, window, only, opts[:opened] == true)
+    opened? = opts[:opened] == true
+    {window, upto} = decode_cursor(opts[:after] || opts[:before])
+    window = around(thread, id, opts[:turn], only, opened?) || window
+    {window, read, entries} = drawn(thread, id, window, only, opened?)
     upto = min(upto || length(entries), length(entries))
-    from = max(upto - limit, 0)
+    # What a page around a turn or after one holds is all of it, for no cursor names the rest.
+    from = if forward?(window), do: 0, else: max(upto - limit, 0)
 
     cursor =
       cond do
@@ -225,17 +232,49 @@ defmodule OnticWeb.ThreadLive.Remote do
           Thread.cut?(read.session.id)
     }
 
-    {json, read.state, id}
+    {Map.merge(json, onward(window, read, opts[:turn])), read.state, id}
   end
 
-  # The window with what it draws, or the first one before it that draws something: a session
+  # Where the page goes on below, and the entry that opens the turn it was asked for.
+  defp onward(window, read, turn) do
+    newer = %{"newer" => read.newer && encode_cursor({read.newer, nil})}
+
+    case place(window) do
+      {:turn, place} when turn != nil -> Map.put(newer, "turn", opening(read.entries, place))
+      nil -> %{}
+      _after -> newer
+    end
+  end
+
+  # The window around the owner's turn `n`, counted as the marks count for this link. An opened
+  # thread sends no marks, so there no number names a turn.
+  defp around(thread, id, n, only, false) when is_integer(n) and n >= 0 do
+    newest = session(thread, id)
+
+    case Marks.page(thread, newest, n, 1, if(only, do: [only], else: :all)) do
+      %{marks: [%{current?: true, place: place}]} -> {:turn, place}
+      %{marks: [%{conversation: id, place: place}]} -> {:session, id, {:turn, place}}
+      _none -> nil
+    end
+  end
+
+  defp around(_thread, _id, _n, _only, _opened?), do: nil
+
+  defp place({:session, _id, at}), do: place(at)
+  defp place({way, _at} = place) when way in [:turn, :after], do: place
+  defp place(_before), do: nil
+
+  defp forward?(window), do: place(window) != nil
+
+  # The window with what it draws, or the first one on its way that draws something: a session
   # can end before it stores a turn.
   defp drawn(thread, id, window, only, opened?) do
     read = read(thread, id, window, only, opened?)
     entries = read.entries |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)
+    next = if forward?(window), do: read.newer, else: read.cursor
 
-    if window != nil and entries == [] and read.cursor != nil,
-      do: drawn(thread, id, read.cursor, only, opened?),
+    if window != nil and entries == [] and next != nil,
+      do: drawn(thread, id, next, only, opened?),
       else: {window, read, entries}
   end
 
@@ -380,8 +419,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp read(thread, id, window, only \\ nil, opened? \\ false) do
     newest = session(thread, id)
     sessions = Thread.resume_sessions(newest)
-    {earlier, all?} = earlier(thread, sessions, newest, only, opened?)
-    {session, at, earlier} = conversation(newest, window, earlier)
+    {told, all?} = earlier(thread, sessions, newest, only, opened?)
+    {session, at, earlier} = conversation(newest, window, told)
     sessions = Enum.drop_while(sessions, &(session == nil or &1.id != session.id))
 
     info =
@@ -398,6 +437,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     page =
       case at do
         {:turn, _place} -> Thread.window_around(session, at, @limit)
+        {:after, cursor} -> Thread.window_after(session, cursor, count: 10)
         _cursor -> Thread.window(session, at, nil)
       end
 
@@ -424,6 +464,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       Entries.reattach(history, ring, running && running - before, holds, before, work)
 
     top? = page.cursor == nil
+    newer = if forward?(window), do: newer(session, page, newest, told)
+    end? = at == nil or (forward?(window) and not page.has_newer?)
 
     # The thread may have been in a project of the other domain before. The folder of a move
     # with no project can name one too, so an opened thread shows none.
@@ -434,7 +476,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     entries =
       entries
-      |> Entries.place_failed(Thread.failed_turns(session), top?, at == nil)
+      |> Entries.place_failed(Thread.failed_turns(session), top?, end?)
       |> Entries.place_switches(dividers, top?)
 
     working = live? and info.status in [:running, :waiting]
@@ -459,6 +501,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       entries: entries ++ queued ++ if(window == nil, do: kept(thread, only), else: []),
       session: newest,
       cursor: further(window, page.cursor, earlier),
+      newer: newer,
       store: store,
       earlier: earlier,
       all?: all?,
@@ -480,6 +523,21 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp conversation(newest, window, earlier), do: {newest, window, earlier}
+
+  # The window after this one: in the same store, else the start of the conversation after, of
+  # those the link may read.
+  defp newer(nil, _page, _newest, _told), do: nil
+
+  defp newer(session, %{has_newer?: true, newer_cursor: cursor}, newest, _told),
+    do: at(session.id, {:after, cursor}, newest)
+
+  defp newer(session, _page, newest, told) do
+    later = Enum.take_while([newest.id | Enum.map(told, &hd/1)], &(&1 != session.id))
+    if later != [], do: at(List.last(later), {:turn, 1}, newest)
+  end
+
+  defp at(id, at, %{id: id}), do: at
+  defp at(id, at, _newest), do: {:session, id, at}
 
   # The window before this one: in the same store, else the end of the conversation before.
   defp further(_window, nil, [[id | _] | _]), do: {:session, id, nil}
@@ -1085,6 +1143,16 @@ defmodule OnticWeb.ThreadLive.Remote do
       # Whether it ever did. The page then finds the reader's place again, once.
       landed: false,
       earlier: false,
+      # Where the page shows an older part of the thread: the cursor of the page after it, or
+      # `:end` once it holds all that is stored and waits for the newest page. Nil at the end.
+      newer: nil,
+      newer_loading: false,
+      # The turn they picked last on the strip.
+      asked_turn: nil,
+      # How often the page went to another part of the thread, for its place on the screen.
+      jumps: 0,
+      # Whether it went to the thread's end and waits for the newest page.
+      returning: false,
       find: nil,
       # The item `?item=` names, and whether it was looked for: on its way, landed or missing.
       item: nil,
@@ -1177,9 +1245,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket = put(socket, find: %{query: String.trim(query), pages: @find_pages})
 
     # An open thread starts again from its newest page.
-    if connected?(socket) and socket.assigns.remote.fresh,
-      do: stop_and_connect(socket),
-      else: socket
+    cond do
+      apart?(socket) -> to_the_end(socket)
+      connected?(socket) and socket.assigns.remote.fresh -> stop_and_connect(socket)
+      true -> socket
+    end
   end
 
   def find(socket, _none), do: socket
@@ -1267,8 +1337,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp reveal(socket, id, query),
     do: push_event(socket, "thread-find:reveal", %{id: id, query: query})
 
-  defp look_back(socket, id, query),
-    do: socket |> put(find: %{id: id, query: query, pages: @find_pages}) |> look([])
+  # What an older part lacks can be below it, so from there it starts at the thread's end.
+  defp look_back(socket, id, query) do
+    find = %{id: id, query: query, pages: @find_pages}
+
+    if apart?(socket) do
+      socket = to_the_end(socket)
+
+      if is_map_key(socket.assigns.remote.said, id),
+        do: reveal(socket, id, query),
+        else: put(socket, find: find)
+    else
+      socket |> put(find: find) |> look([])
+    end
+  end
 
   defp look(%{assigns: %{remote: %{find: nil}}} = socket, _entries), do: socket
 
@@ -1402,6 +1484,58 @@ defmodule OnticWeb.ThreadLive.Remote do
     if is_map_key(said, "entry-" <> entry.id),
       do: stream_insert(socket, :entries, entry),
       else: socket
+  end
+
+  # Whether the page shows an older part of the thread. What happens at the thread's end then
+  # changes the rows that are here and adds none.
+  defp apart?(%{assigns: %{remote: %{newer: newer}}}), do: newer != nil
+
+  defp on_page?(socket, entry), do: is_map_key(socket.assigns.remote.said, "entry-" <> entry.id)
+
+  defp put_row(socket, entry) do
+    if apart?(socket) and not on_page?(socket, entry),
+      do: socket,
+      else: stream_insert(socket, :entries, entry)
+  end
+
+  # The part of the thread around a turn, in place of what the page shows.
+  defp draw_part(socket, page, turn) do
+    entries = page |> Map.get("entries", []) |> decode_entries(socket)
+    {lined, first, last} = with_days(entries)
+
+    socket
+    |> put(rows: [], said: %{}, first_day: first, last_day: last)
+    |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
+    |> put(newer: page["newer"] || :end, newer_loading: false, find: nil)
+    |> put(jumps: socket.assigns.remote.jumps + 1)
+    |> drew(entries)
+    |> stream(:entries, lined, reset: true)
+    |> push_event("thread-turn:reveal", %{
+      id: "entry-" <> turn,
+      ring: "p[data-bubble], details[data-brief]",
+      top: true
+    })
+    |> catch_up()
+  end
+
+  # The page holds all that is stored there. What else happened comes with the newest page,
+  # which adds only what is not here yet.
+  defp catch_up(%{assigns: %{remote: %{newer: :end}}} = socket),
+    do: socket |> cancel_retry() |> stop_and_connect()
+
+  defp catch_up(socket), do: socket
+
+  # From an older part to the thread's end, as last read, until its stream answers.
+  defp to_the_end(%{assigns: %{remote: %{newer: nil}}} = socket), do: socket
+
+  defp to_the_end(%{assigns: %{remote: remote}} = socket) do
+    socket
+    |> put(rows: [], said: %{}, newer: nil, newer_loading: false, earlier: false)
+    |> put(jumps: remote.jumps + 1, returning: true)
+    |> draw_kept(Store.page(remote.instance, remote.slug))
+    |> put_kept()
+    |> cancel_retry()
+    |> stop_and_connect()
   end
 
   # What the thread said when it was last read, until its stream answers.
@@ -1660,6 +1794,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply,
      socket
      |> put(ref: nil, pid: nil, closed: true, loaded: true, cursor: nil, search: nil, side: nil)
+     |> put(newer: nil, newer_loading: false)
      |> put(status: nil, presence: :off, live: nil, work: [], ended: nil, info: false)
      |> assign(msg_ctx: nil, forward_msg: nil)
      |> stream(:entries, [], reset: true)
@@ -1786,6 +1921,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     {side, page} = Map.pop(page, "side")
     told = page |> Map.get("entries", []) |> decode_entries(socket)
     page = Store.put_page(instance, slug, page)
+    # What they sent as the page went to the thread's end can be on its way there still.
+    said = for %{message_id: mid} <- told, do: mid
+    %{returning: returning?, sending: sending} = socket.assigns.remote
+    sending = if returning?, do: Map.drop(sending, said), else: %{}
 
     socket
     |> put(
@@ -1796,7 +1935,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       offline: false,
       attempt: 0,
       error: nil,
-      sending: %{}
+      returning: false,
+      sending: sending
     )
     |> put(side: side && SideChatLive.from_json(side))
     |> put_slash()
@@ -1807,6 +1947,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> draw_page(page, told)
     |> put_ended(ended)
     |> put_switch()
+    |> then(&Enum.reduce(unsaid(sending), &1, fn entry, socket -> add(socket, entry) end))
     |> put_kept()
     |> look(told)
     |> land_item()
@@ -1824,6 +1965,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     {socket, entries} = take_over(socket, decode_entries(entries, socket))
     said = for %{type: :you, message_id: mid} <- entries, do: mid
     socket = put(socket, sending: Map.drop(socket.assigns.remote.sending, said))
+    entries = if apart?(socket), do: Enum.filter(entries, &on_page?(socket, &1)), else: entries
     entries |> Enum.reduce(drew(socket, entries), &add(&2, &1)) |> follow_turn()
   end
 
@@ -1938,7 +2080,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp woke(%{assigns: %{remote: %{pending_switch: %{entry: entry}, status: status}}} = socket)
        when status not in [nil, :ended] do
     socket
-    |> stream_insert(:entries, %{entry | at: DateTime.utc_now()})
+    |> put_row(%{entry | at: DateTime.utc_now()})
     |> put(pending_switch: nil)
     |> ran()
   end
@@ -1968,7 +2110,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       pick: nil
     }
 
-    socket = socket |> put(ended: ended) |> stream_insert(:entries, ended)
+    socket = socket |> put(ended: ended) |> put_row(ended)
     if ended.retryable?, do: act(socket, "retry_list"), else: socket
   end
 
@@ -1976,7 +2118,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp change_ended(%{assigns: %{remote: %{ended: %{} = ended}}} = socket, fields) do
     ended = Map.merge(ended, fields)
-    socket |> put(ended: ended) |> stream_insert(:entries, ended)
+    socket |> put(ended: ended) |> put_row(ended)
   end
 
   defp change_ended(socket, _fields), do: socket
@@ -2051,31 +2193,27 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # Draws the newest page that machine `told`, `page` with what is kept above it. Where it meets
   # the rows drawn already, those above it stay, also when they read further back than what is
-  # kept: a stream that comes back takes no row from under them.
-  defp draw_page(%{assigns: %{remote: %{rows: rows, said: said} = remote}} = socket, page, told) do
-    first = with [entry | _] <- told, do: "entry-" <> entry.id
+  # kept: a stream that comes back takes no row from under them. An older part of the thread
+  # changes the rows it has, and one that reached the end takes what comes after them.
+  defp draw_page(%{assigns: %{remote: %{newer: newer}}} = socket, _page, told)
+       when is_binary(newer) do
+    told = Enum.filter(told, &on_page?(socket, &1))
+    told |> Enum.reduce(socket, &add(&2, &1)) |> drew(told)
+  end
 
-    case Enum.split_while(rows, &(&1 != first)) do
-      {[_ | _] = above, [_ | _] = below} ->
-        ids = Enum.map(told, &("entry-" <> &1.id))
-        gone = below -- ids
-        ended = for %{id: id} <- [remote.ended], do: "entry-" <> id
+  defp draw_page(%{assigns: %{remote: %{newer: :end}}} = socket, _page, told) do
+    socket = put(socket, newer: nil)
 
-        socket =
-          Enum.reduce(
-            gone ++ ended,
-            socket,
-            &Phoenix.LiveView.stream_delete_by_dom_id(&2, :entries, &1)
-          )
+    case Enum.drop_while(told, &(not on_page?(socket, &1))) do
+      [] -> told |> Enum.reduce(socket, &add(&2, &1)) |> drew(told)
+      met -> meet_page(socket, above_and_below(socket, met), met)
+    end
+  end
 
-        told
-        |> Enum.reduce(socket, fn entry, socket ->
-          if is_map_key(said, "entry-" <> entry.id),
-            do: stream_insert(socket, :entries, entry),
-            else: add(socket, entry)
-        end)
-        |> put(rows: above ++ (below -- gone), said: Map.drop(said, gone))
-        |> drew(told)
+  defp draw_page(socket, page, told) do
+    case above_and_below(socket, told) do
+      {[_ | _], [_ | _]} = rows ->
+        meet_page(socket, rows, told)
 
       _apart ->
         entries = page |> Map.get("entries", []) |> decode_entries(socket)
@@ -2089,8 +2227,39 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # The rows drawn already, from where the page `told` meets them on.
+  defp above_and_below(%{assigns: %{remote: %{rows: rows}}}, told) do
+    first = with [entry | _] <- told, do: "entry-" <> entry.id
+    Enum.split_while(rows, &(&1 != first))
+  end
+
+  defp meet_page(%{assigns: %{remote: %{said: said} = remote}} = socket, {above, below}, told) do
+    gone = below -- Enum.map(told, &("entry-" <> &1.id))
+    ended = for %{id: id} <- [remote.ended], do: "entry-" <> id
+
+    socket =
+      Enum.reduce(
+        gone ++ ended,
+        socket,
+        &Phoenix.LiveView.stream_delete_by_dom_id(&2, :entries, &1)
+      )
+
+    told
+    |> Enum.reduce(socket, fn entry, socket ->
+      if is_map_key(said, "entry-" <> entry.id),
+        do: stream_insert(socket, :entries, entry),
+        else: add(socket, entry)
+    end)
+    |> put(rows: above ++ (below -- gone), said: Map.drop(said, gone))
+    |> drew(told)
+  end
+
   # An entry that is new or changed. The first of a later day brings its line.
-  defp add(%{assigns: %{remote: remote}} = socket, entry) do
+  defp add(socket, entry) do
+    if apart?(socket), do: put_row(socket, entry), else: append(socket, entry)
+  end
+
+  defp append(%{assigns: %{remote: remote}} = socket, entry) do
     day = entry[:at] && Stamp.local_date(entry.at)
 
     cond do
@@ -2549,7 +2718,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       # Files take their time, so they go as a message this machine keeps until that
       # one has it all.
       refs != [] or remote.offline or Kept.waiting?({remote.instance, remote.slug}) ->
-        keep(socket, mid, text, refs)
+        socket |> to_the_end() |> keep(mid, text, refs)
 
       true ->
         entry = %{
@@ -2565,6 +2734,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         {instance, slug} = {remote.instance, remote.slug}
 
         socket
+        |> to_the_end()
         |> put(error: nil, sending: Map.put(remote.sending, mid, entry))
         |> add(entry)
         |> start_async({:remote, :send, mid}, fn ->
@@ -2949,9 +3119,34 @@ defmodule OnticWeb.ThreadLive.Remote do
      end)}
   end
 
-  # It reads back to the turn page by page.
-  def handle_event("go_to_turn", params, socket),
-    do: {:noreply, push_event(socket, "turn-elsewhere", %{n: params["n"]})}
+  def handle_event("go_to_turn", %{"n" => n}, %{assigns: %{remote: remote}} = socket)
+      when is_integer(n) and n >= 0 do
+    %{key: key, instance: instance, slug: slug} = remote
+
+    {:noreply,
+     socket
+     |> put(asked_turn: n)
+     |> start_async({:remote, :around, {key, n}}, fn ->
+       Fleet.get_thread(instance, slug, turn: n)
+     end)}
+  end
+
+  def handle_event("go_to_turn", _unreadable, socket), do: {:noreply, socket}
+
+  def handle_event("show_newer", _params, %{assigns: %{remote: remote}} = socket) do
+    case remote do
+      %{newer: "" <> _ = newer, newer_loading: false, instance: instance, slug: slug} ->
+        {:noreply,
+         socket
+         |> put(newer_loading: true)
+         |> start_async({:remote, :newer, newer}, fn ->
+           Fleet.get_thread(instance, slug, after: newer)
+         end)}
+
+      _none ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_event("last_sent_missing", %{"why" => why}, socket),
     do: {:noreply, put_flash(socket, :info, ThreadLive.last_sent_missing(why))}
@@ -3521,6 +3716,50 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # An older Ontic answers with its newest page and names no turn. Then the page reads back to
+  # the turn page by page. Of two quick clicks the later one counts, whichever is answered first.
+  def handle_async(
+        {:remote, :around, {key, n}},
+        result,
+        %{assigns: %{remote: %{key: key, asked_turn: n}}} = socket
+      ) do
+    case result do
+      {:ok, {:ok, %{"turn" => "" <> _ = turn} = page}} ->
+        {:noreply, draw_part(socket, page, turn)}
+
+      _not_there ->
+        {:noreply, push_event(socket, "turn-elsewhere", %{n: n})}
+    end
+  end
+
+  def handle_async({:remote, :around, _left}, _result, socket), do: {:noreply, socket}
+
+  def handle_async(
+        {:remote, :newer, newer},
+        {:ok, {:ok, page}},
+        %{assigns: %{remote: %{newer: newer}}} = socket
+      ) do
+    entries = page |> Map.get("entries", []) |> decode_entries(socket)
+
+    {:noreply,
+     entries
+     |> Enum.reduce(socket, &append(&2, &1))
+     |> drew(entries)
+     |> put(newer: page["newer"] || :end, newer_loading: false)
+     |> catch_up()}
+  end
+
+  def handle_async({:remote, :newer, newer}, result, socket) do
+    case socket.assigns.remote do
+      %{newer: ^newer, instance: instance} ->
+        {:noreply,
+         socket |> put(newer_loading: false) |> put_flash(:error, refused(result, instance))}
+
+      _left ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_async({:remote, :cancel, {key, _}}, _, socket)
       when socket.assigns.remote == nil or socket.assigns.remote.key != key,
       do: {:noreply, socket}
@@ -4082,13 +4321,14 @@ defmodule OnticWeb.ThreadLive.Remote do
               data-earlier={@remote.earlier_revision}
               data-history-seq={
                 cond do
-                  @remote.landed -> "2"
+                  @remote.landed -> 2 + @remote.jumps
                   @remote.loaded -> "1"
                   true -> "0"
                 end
               }
               data-loading={to_string(!@remote.loaded && !@remote.offline)}
-              data-centered={to_string(@remote.landing != nil)}
+              data-centered={to_string(@remote.landing != nil or @remote.newer != nil)}
+              data-has-newer={is_binary(@remote.newer) && "true"}
               data-rejoining="false"
               data-earlier-turns={@remote.earlier_turns}
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"
@@ -4159,6 +4399,18 @@ defmodule OnticWeb.ThreadLive.Remote do
                     next_step={@remote.thread[:next_step] == true}
                   />
                 </div>
+              </div>
+              <div :if={is_binary(@remote.newer)} class="flex justify-center pt-3">
+                <.button
+                  id="show-newer"
+                  type="button"
+                  intent={:secondary}
+                  phx-click="show_newer"
+                  disabled={@remote.newer_loading}
+                  aria-busy={to_string(@remote.newer_loading)}
+                >
+                  <.spinner :if={@remote.newer_loading} size="sm" /> Show newer
+                </.button>
               </div>
               <div id="thread-pending" phx-update="ignore"></div>
               <.decision_receipt
@@ -4291,6 +4543,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       </div>
       <.find_keys open={@remote.search != nil} />
       <.reveal id="thread-find-reveal" on="thread-find:reveal" />
+      <.reveal id="thread-turn-reveal" on="thread-turn:reveal" />
       <.reveal id="thread-item-reveal" on="thread-item:reveal" />
     </Layouts.app>
     """

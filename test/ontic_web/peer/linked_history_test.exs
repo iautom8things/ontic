@@ -16,6 +16,21 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
   @key "over-there"
   @start ~U[2026-12-18 10:00:00.000000Z]
 
+  @shows "mcp__ontic__thread_show_part"
+  @shown Jason.encode!(%{part_ref: "p-aaaaaaaaaaaaaaaa"})
+  @chart %{
+    "kind" => "chart",
+    "spec" => %{
+      "mark" => "bar",
+      "title" => "Berths by day",
+      "data" => %{"values" => [%{"day" => "Mon", "n" => 3}, %{"day" => "Tue", "n" => 5}]},
+      "encoding" => %{
+        "x" => %{"field" => "day", "type" => "nominal"},
+        "y" => %{"field" => "n", "type" => "quantitative"}
+      }
+    }
+  }
+
   setup do
     ToolsHelpers.clean_secrets(%{})
     FleetStub.use_stub!(heartbeat_ms: 50)
@@ -43,7 +58,7 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
   end
 
   # The hour's session of the thread, which stores one prompt of the owner for each of `words`
-  # and a call for it. The first `:resumed` of them ran in the session it resumed.
+  # and a call for it, which shows a chart where they ask for one. The first `:resumed` of them ran in the session it resumed.
   defp session!(c, hour, words, attrs \\ %{}) do
     at = DateTime.add(@start, hour, :hour)
 
@@ -54,8 +69,12 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
 
         [
           prompt(text, time),
-          thinks_and_calls("t-" <> call, "Look.", call, "Bash", %{"command" => "echo"}, time),
-          result(call, "ran #{text}", time),
+          if(text =~ "chart",
+            do: thinks_and_calls("t-" <> call, "Look.", call, @shows, @chart, time),
+            else:
+              thinks_and_calls("t-" <> call, "Look.", call, "Bash", %{"command" => "echo"}, time)
+          ),
+          result(call, if(text =~ "chart", do: @shown, else: "ran #{text}"), time),
           said("a-" <> call, "Done.", time)
         ]
       end
@@ -189,6 +208,104 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
     assert Enum.map(pages(c, 50), & &1["earlier_turns"]) == [2, 0]
   end
 
+  @tag spec: "ontic.web.threads.req.linked_part"
+  test "the page around a turn leads up to the first turn and down to the last", c do
+    one = session!(c, 0, for(n <- 1..30, do: "Turn #{n}"))
+    session!(c, 1, [])
+    two = session!(c, 2, for(n <- 31..55, do: "Turn #{n}"), %{handoff_from_id: one.id})
+    session!(c, 3, for(n <- 56..58, do: "Turn #{n}"), %{handoff_from_id: two.id})
+
+    # Turns of the oldest conversation, of the one between and of the newest.
+    for n <- [1, 12, 30, 31, 44, 56, 58] do
+      page = ask(c, "", limit: 50, turn: n - 1)
+      assert Enum.find(page["entries"], &(&1["id"] == page["turn"]))["text"] == "Turn #{n}"
+      assert length(page["entries"]) <= 50
+
+      down = walk(c, page, "newer", :after)
+      up = c |> walk(page, "cursor", :before) |> Enum.reverse()
+      all = up ++ [page | down]
+      # Every turn once and in order, with no page of the session that stored nothing.
+      assert Enum.flat_map(all, &turns/1) == for(n <- 1..58, do: "Turn #{n}")
+      ids = for page <- all, entry <- page["entries"], do: entry["id"]
+      assert ids == Enum.uniq(ids)
+
+      assert page["earlier_turns"] ==
+               up |> Enum.flat_map(&turns/1) |> length()
+    end
+
+    # The newest page and the pages before it say nothing of a turn or of one after.
+    for page <- pages(c, 50), do: refute(is_map_key(page, "newer") or is_map_key(page, "turn"))
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_part"
+  test "a page around a turn and one after it open only what the link may read", c do
+    one = session!(c, 0, ["One"])
+    two = session!(c, 1, ["Two"], %{project_id: c.home.id, handoff_from_id: one.id})
+    three = session!(c, 2, ["Three"], %{handoff_from_id: two.id})
+    session!(c, 3, ["Four"], %{handoff_from_id: three.id})
+
+    # The number counts among the turns that the link reaches.
+    page = ask(c, "", turn: 0)
+    assert turns(page) == ["Three"]
+    assert [%{"newer" => nil} = last] = walk(c, page, "newer", :after)
+    assert turns(last) == ["Four"]
+    assert page["cursor"] == nil and page["earlier_turns"] == nil
+
+    # One that is not there gets the newest page, and none says a turn.
+    for turn <- [2, 99, -1, "x"] do
+      newest = ask(c, "", turn: turn)
+      assert turns(newest) == ["Four"]
+      refute is_map_key(newest, "turn") or is_map_key(newest, "newer")
+    end
+
+    # A cursor made up over there opens nothing, either way.
+    for id <- [one.id, two.id, Ecto.UUID.generate()],
+        at <- [{:turn, 1}, {:after, 0}, nil],
+        way <- [:after, :before] do
+      made_up = {{:session, id, at}, nil} |> :erlang.term_to_binary() |> Base.url_encode64()
+      page = ask(c, "", [{way, made_up}])
+      assert page["entries"] == [] and page["cursor"] == nil and page["newer"] == nil
+    end
+
+    link!(["work", "personal"])
+    page = ask(c, "", turn: 0)
+    assert turns(page) == ["One"]
+    assert c |> walk(page, "newer", :after) |> Enum.flat_map(&turns/1) == ~w(Two Three Four)
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_part"
+  test "an opened thread names no turn, and a page after one stays in the opened project", c do
+    one = session!(c, 0, ["One"], %{project_id: nil})
+    two = session!(c, 1, ["Two"], %{handoff_from_id: one.id})
+    session!(c, 2, ["Three"], %{handoff_from_id: two.id})
+    thread = Thread.load(c.thread.id)
+    read = &(thread |> Remote.page([only: :personal, opened: true] ++ &1) |> elem(0))
+
+    assert %{"entries" => _} = newest = read.(turn: 0)
+    assert turns(newest) == ["Three"]
+    refute is_map_key(newest, "turn")
+
+    made_up =
+      &({{:session, &1, {:turn, 1}}, nil} |> :erlang.term_to_binary() |> Base.url_encode64())
+
+    assert read.(after: made_up.(one.id))["entries"] == []
+    assert turns(read.(after: made_up.(two.id))) == ["Two"]
+  end
+
+  # The pages from `page` on that its `key` cursors name, each asked for as `way`.
+  defp walk(c, page, key, way) do
+    case page[key] do
+      nil ->
+        []
+
+      cursor ->
+        next = ask(c, "", [{:limit, 50}, {way, cursor}])
+        [next | walk(c, next, key, way)]
+    end
+  end
+
+  defp turns(page), do: for(%{"type" => "you", "text" => text} <- page["entries"], do: text)
+
   test "an opened thread reads back only what ran in the opened project", c do
     one = session!(c, 0, ["One"], %{project_id: nil})
     two = session!(c, 1, ["Two"], %{handoff_from_id: one.id})
@@ -214,10 +331,10 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
       hour = n * 10
       {:ok, thread} = Threads.create(c.work, %{title: "Berths #{n}"}, by: :owner)
       c = %{c | thread: thread}
-      oldest = session!(c, hour, ["Oldest"], there)
+      oldest = session!(c, hour, ["Oldest chart"], there)
       empty = session!(c, hour + 1, [], there)
-      before = session!(c, hour + 2, ["Before"], there)
-      newest = session!(c, hour + 3, ["Newest"], %{handoff_from_id: before.id})
+      before = session!(c, hour + 2, ["Before chart"], there)
+      newest = session!(c, hour + 3, ["Newest chart"], %{handoff_from_id: before.id})
       assert Thread.resume_chain(newest) == [newest.id, before.id, empty.id, oldest.id]
 
       routes = [
@@ -253,8 +370,16 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
       refute all =~ "Before"
       for %{id: id} <- [oldest, empty, before], do: refute(all =~ id)
 
+      # So does a chart they showed, asked for by the id of its call.
+      chart = fn session, at -> raw(c, "/shown/part-c-#{at}-0?session=#{session.id}").status end
+      assert chart.(newest, hour + 3) == 200
+      assert chart.(before, hour + 2) == 404
+      assert chart.(oldest, hour) == 404
+      assert raw(c, "/shown/part-c-#{hour}-0").status == 404
+
       # The link for both domains names who they asked.
       link!(["work", "personal"])
+      assert chart.(oldest, hour) == 200
       assert raw(c, "/activity").resp_body =~ "Quillfeather helper 1"
       link!(["work"])
     end
