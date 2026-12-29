@@ -358,6 +358,40 @@ defmodule OnticWeb.ShellComponentsTest do
     assert text.("#held [data-pr]") == "PR #358"
   end
 
+  @tag spec: ["ontic.web.shell.req.rail_tokens", "ontic.web.shell.req.row_meta"]
+  test "a narrow row keeps the same time and token count on hover" do
+    shown = ~U[2026-12-14 03:45:00Z]
+    finished = ~U[2026-12-15 08:35:00Z]
+
+    for {presence, attrs, time} <- [
+          {:idle, [], shown},
+          {:working, [say_working?: true], shown},
+          {:idle, [unread?: true, finished_at: finished], finished}
+        ] do
+      row = live_row(presence, [shown_at: shown, tokens: 108_600_000] ++ attrs)
+
+      html =
+        render_component(&ShellComponents.thread_row/1,
+          row: row,
+          link: [navigate: row.path],
+          size: 32
+        )
+        |> LazyHTML.from_fragment()
+
+      [title] = html |> LazyHTML.query("a[data-thread-row]") |> LazyHTML.attribute("title")
+      assert title =~ row.label
+      assert title =~ "108.6M tokens"
+      assert title =~ Ontic.Stamp.stamp(time)
+      assert has?(html, "[data-stamp]", Ontic.Stamp.stamp(time))
+      assert has?(html, "[data-tokens]", "108.6M")
+
+      refute Enum.any?(
+               classes(html, "a[data-thread-row]"),
+               &String.starts_with?(&1, ["focus:", "ring-"])
+             )
+    end
+  end
+
   @tag spec: ["ontic.web.shell.req.harness_column", "ontic.web.shell.req.worker_count"]
   test "a row keeps its model and effort on the harness mark and room for what works below it" do
     assigns = %{
