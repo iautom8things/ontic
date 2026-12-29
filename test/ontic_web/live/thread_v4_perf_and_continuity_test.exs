@@ -230,6 +230,15 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
     refute html =~ "wrap-anywhere"
   end
 
+  @tag spec: "ontic.web.threads.req.quiet_answers"
+  test "a change that no part of the page shows sends the browser nothing", %{conn: conn} do
+    for path <- [~p"/", ~p"/chat/triage-pm"] do
+      {:ok, view, _html} = live(conn, path)
+      render_async(view)
+      assert OnticWeb.QuietView.answers(view) == []
+    end
+  end
+
   test "PM thread -> Home preserves data-top=\"true\" and ThreadScroll never auto-snaps Home to bottom or arms earlierIO on restore",
        %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")

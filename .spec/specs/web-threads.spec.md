@@ -173,6 +173,9 @@ decisions:
 - id: ontic.web.threads.req.home_place
   priority: must
   statement: "No patch moves the reader on Home, which opens at its top with anything waiting or nothing. The `.ThreadScroll` hook holds the Home row they read first. At the top it holds `#home` itself, so rows that come, go or grow leave them there. At the end of the list a refresh leaves them at the end. When they settle the row they read, the next one takes its place, under the header if the settled row began above it, and after the page's last row that is the one pulled in from beyond it. The first item to wait arrives above them and moves nothing. The hook measures on `ontic:patch`, which app.js sends from LiveView's onPatchStart, because the reset of the waiting stream has emptied the list by beforeUpdate. Home and each thread remember their own scroll place, and a patch from one to the other opens the new one as a thread switch does. Every thread, a linked machine's included, reopens in the same tab at the message they were reading. When that message sits above the newest page, the hook loads as many older pages as they had loaded, or up to five, for at most 3 s, and shows the messages once they are in place. After a lost connection Home comes back at the row they read, or at the one that took its place when that row was answered meanwhile. Only a new visit opens Home at its top."
+- id: ontic.web.threads.req.quiet_answers
+  priority: must
+  statement: "Home, a thread and a linked machine's thread send the browser nothing when a value changes that no part of the page reads. What a render works out itself counts as changed only when what it is worked out from did (`ThreadLive.derive/3`), since the browser goes over the whole page for each answer, however short."
 - id: ontic.web.threads.req.one_socket
   priority: must
   statement: "A chat opens by agent slug or hyphenated UUID. A 16-byte slug opens the same chat from its URL and from a message link. `ThreadLive :home` at / and `:show` at /chat/:slug share one LiveView process with zero-flash navigation, long-history continuity (`Ontic.Harness.History.OffsetIndex.pread/3`, `prompts/2`, `Ontic.Harness.History.Search.centered_window/3`, `window_after/3`, `window_until/2`, `OnticWeb.ThreadLive.Thread.window_offset/2`), external CLI session import (`OnticWeb.Components.ExternalSessionSheet`), and streamed `/threads` pagination (`OnticWeb.ThreadsLive`). Moving between / and a /chat/:slug thread, or between two /chat/:slug threads, through a thread row, the back link or a deep link, keeps the same process and does not remount it. A thread of another machine (/instances/:instance/chat/:slug) draws inside the same root, so a move between it and / or a local thread sends no sidebar again. After the move the page shows only the new thread's entries, and an event broadcast on the thread it left adds nothing to the page."
@@ -1685,6 +1688,7 @@ decisions:
     - ontic.web.threads.req.stop_what_it_started
     - ontic.web.threads.req.home_placeholder
     - ontic.web.threads.req.one_socket
+    - ontic.web.threads.req.quiet_answers
     - ontic.web.threads.req.entries_and_chips
     - ontic.web.threads.req.one_line_tool_rows
     - ontic.web.threads.req.rendered_markdown

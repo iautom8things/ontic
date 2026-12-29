@@ -11819,6 +11819,18 @@ defmodule OnticWeb.ThreadLive do
 
   defp room?(_assigns), do: false
 
+  @doc """
+  Adds values that a render works out from the assigns `from`. They count as changed only
+  when one of those did. assign/2 in a render would mark them on every one, and the page
+  would send what reads them again.
+  """
+  @spec derive(map(), [atom()], Enumerable.t()) :: map()
+  def derive(assigns, from, values) do
+    if Enum.any?(from, &changed?(assigns, &1)),
+      do: assign(assigns, values),
+      else: Enum.into(values, assigns)
+  end
+
   @impl Phoenix.LiveView
   # One root for both pages. With a root of its own each way between them, LiveView would
   # build the sidebar and everything else around the page again.
@@ -11827,36 +11839,41 @@ defmodule OnticWeb.ThreadLive do
   defp thread_page(%{remote: %{}} = assigns), do: Remote.render(assigns)
 
   defp thread_page(assigns) do
-    # Keep optional drawers and receipts off idle sockets.
+    # Keep optional drawers and receipts off idle sockets. Not assign_new/3: here it marks its
+    # key as changed on every render, so each answer would send every part that reads it.
     assigns =
       assigns
       |> Map.put_new(:progress, nil)
       |> Map.put_new(:councils, %{})
       |> Map.put_new(:swarms, %{})
       |> Map.put_new(:swarm_board, nil)
-      |> assign_new(:watches, fn -> [] end)
-      |> assign_new(:guard, fn -> nil end)
-      |> assign_new(:delegated_workers, fn -> [] end)
-      |> assign_new(:linked_workers, fn -> [] end)
-      |> assign_new(:delegations_collapsed, fn -> true end)
-      |> assign_new(:selected_worker, fn -> nil end)
-      |> assign_new(:thread_flows, fn -> [] end)
-      |> assign_new(:active_flows, fn -> [] end)
-      |> assign_new(:flow_activity, fn -> %{} end)
-      |> assign_new(:worker_peek, fn -> nil end)
-      |> assign_new(:thread_ledger, fn -> nil end)
-      |> assign_new(:whole_usage, fn -> nil end)
-      |> assign_new(:worker_card, fn -> nil end)
+      |> Map.put_new(:watches, [])
+      |> Map.put_new(:guard, nil)
+      |> Map.put_new(:delegated_workers, [])
+      |> Map.put_new(:linked_workers, [])
+      |> Map.put_new(:delegations_collapsed, true)
+      |> Map.put_new(:selected_worker, nil)
+      |> Map.put_new(:thread_flows, [])
+      |> Map.put_new(:active_flows, [])
+      |> Map.put_new(:flow_activity, %{})
+      |> Map.put_new(:worker_peek, nil)
+      |> Map.put_new(:thread_ledger, nil)
+      |> Map.put_new(:whole_usage, nil)
+      |> Map.put_new(:worker_card, nil)
       |> Map.put_new(:inspector, nil)
       |> Map.put_new(:inspector_pr_id, nil)
       |> Map.put_new(:usage_pin, "auto")
       |> Map.put_new(:visible_profiles, [])
       |> Map.put_new(:selected_profile, nil)
       |> Map.put_new(:usage_reveal, 0)
-      |> assign_new(:council, fn -> nil end)
-      |> assign_new(:decision_receipt, fn -> nil end)
-      |> assign_new(:memory_receipt, fn -> nil end)
-      |> then(&assign(&1, :room?, room?(&1)))
+      |> Map.put_new(:council, nil)
+      |> Map.put_new(:decision_receipt, nil)
+      |> Map.put_new(:memory_receipt, nil)
+      |> then(
+        &derive(&1, ~w(swarm_board swarms council detail evidence runs progress)a,
+          room?: room?(&1)
+        )
+      )
 
     ~H"""
     <Layouts.app

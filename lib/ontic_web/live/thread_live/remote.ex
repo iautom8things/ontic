@@ -4158,7 +4158,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     # A pending hold wins, as on every page: the thread waits on the owner.
     assigns =
-      assign(assigns,
+      ThreadLive.derive(assigns, [:attention, :remote],
         holds: holds,
         voice: voice(remote.thread),
         # Not `presence`: the page holds that for a thread of this machine, and a value
