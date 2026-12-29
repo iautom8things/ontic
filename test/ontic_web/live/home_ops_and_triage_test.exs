@@ -296,7 +296,13 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
 
       assert has_element?(view, "#home-live-ops[data-quiet=false]")
       assert has_element?(view, "#live-ops-counters .o-live-dot")
-      assert has_element?(view, ~s(#live-ops-pms[href="/threads"] [data-tone="quiet"]), "1")
+      # As many as Your agents and the sidebar say, and the link leads to them.
+      working = view |> render() |> LazyHTML.from_fragment()
+      count = &(working |> LazyHTML.query(&1) |> LazyHTML.text() |> String.trim())
+      assert count.(~s(#live-ops-agents[href="#your-agents"] [data-tone="quiet"])) == "1"
+      assert count.("#your-agents header") =~ "1 working"
+      assert count.("#rail-machines [data-running]") =~ ~r/\A1\s+working\z/
+      assert has_element?(view, "#your-agents li:first-child[data-presence=working]")
       assert has_element?(view, ~s(#live-ops-flows[href="/workers"] [data-tone="quiet"]), "1")
       assert has_element?(view, ~s(#live-ops-workers[href="/workers"] [data-tone="quiet"]), "2")
       assert has_element?(view, ~s(#live-ops-prs[href="/prs"] [data-tone="quiet"]), "1")
@@ -656,7 +662,6 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
       now = DateTime.utc_now()
 
       active_ops = %{
-        working_pms: %{count: 1, local: 1, remote: 0},
         active_flows: %{count: 2, running: 1, queued: 1, local: 2, remote: 0},
         running_workers: %{count: 3, local: 1, remote: 2},
         watched_prs: %{count: 2, local: 2, remote: 0, failing: 1},
@@ -688,7 +693,11 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
       }
 
       strip =
-        render_component(&HomeOpsComponents.live_ops_strip/1, ops: active_ops, now: now)
+        render_component(&HomeOpsComponents.live_ops_strip/1,
+          ops: active_ops,
+          working: 1,
+          now: now
+        )
         |> LazyHTML.from_fragment()
 
       assert LazyHTML.query(strip, "#home-live-ops[data-quiet=false]") |> Enum.count() == 1
@@ -726,13 +735,13 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
       idle_ops = put_in(active_ops, [:active_flows, :count], 0)
 
       idle =
-        render_component(&HomeOpsComponents.live_ops_strip/1, ops: idle_ops, now: now)
+        render_component(&HomeOpsComponents.live_ops_strip/1, ops: idle_ops, working: 1, now: now)
         |> LazyHTML.from_fragment()
 
       [flows_class] = idle |> LazyHTML.query("#live-ops-flows") |> LazyHTML.attribute("class")
-      [pms_class] = idle |> LazyHTML.query("#live-ops-pms") |> LazyHTML.attribute("class")
+      [agents_class] = idle |> LazyHTML.query("#live-ops-agents") |> LazyHTML.attribute("class")
       assert flows_class =~ "max-desk:hidden"
-      refute pms_class =~ "max-desk:hidden"
+      refute agents_class =~ "max-desk:hidden"
 
       controls =
         render_component(&HomeOpsComponents.batch_triage_controls/1,

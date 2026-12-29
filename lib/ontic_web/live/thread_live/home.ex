@@ -2725,6 +2725,7 @@ defmodule OnticWeb.ThreadLive.Home do
       <div :if={@lead && @lead[:live_ops]} class="flex min-w-0 items-start gap-3">
         <HomeOpsComponents.live_ops_strip
           ops={@lead.live_ops}
+          working={Enum.count(@agents, &(&1.presence == :working))}
           now={@now}
           class="min-w-0 flex-1"
         />
@@ -3892,6 +3893,8 @@ defmodule OnticWeb.ThreadLive.Home do
   # opens the full list on /agents.
   defp your_agents(assigns) do
     {agents, older} = Presence.fold(assigns.agents)
+    # What works now first, where Working agents in the strip above leads.
+    agents = Enum.sort_by(agents, &(&1.presence != :working))
 
     assigns =
       assign(assigns,
@@ -3903,7 +3906,7 @@ defmodule OnticWeb.ThreadLive.Home do
     ~H"""
     <section
       id="your-agents"
-      class="max-w-(--o-layout-object) overflow-hidden rounded-obj border border-line bg-raised"
+      class="scroll-mt-24 max-w-(--o-layout-object) overflow-hidden rounded-obj border border-line bg-raised"
     >
       <header class="flex items-center gap-2 border-b border-line bg-tray px-4 py-2.5">
         <.icon name="hero-user-group-micro" class="size-4 text-icon" />
