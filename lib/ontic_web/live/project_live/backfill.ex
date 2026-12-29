@@ -360,7 +360,8 @@ defmodule OnticWeb.ProjectLive.Backfill do
   end
 
   def handle_event("bf-ask-pm", _params, %{assigns: %{project: project}} = socket) do
-    name = (socket.assigns[:lead] && socket.assigns.lead.name) || "The PM"
+    lead = socket.assigns[:lead_chat] || socket.assigns[:lead]
+    name = (lead && lead.name) || "The PM"
 
     case tell_lead(project, propose_task(project)) do
       :ok ->

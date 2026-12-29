@@ -192,6 +192,37 @@ defmodule OnticWeb.ProjectLiveTest do
     refute has_element?(view, "#chat-lead-there")
   end
 
+  @tag spec: "ontic.agents.lead_chat"
+  test "a PM goes by the title of its leading thread on every page", %{conn: conn} do
+    project = place_project!()
+    {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+    project = Projects.get(project.id, as: :owner)
+    {:ok, lead} = Ontic.Threads.create(project, %{title: "Orchard lead"})
+    {:ok, other} = Ontic.Threads.create(project, %{title: "Water the tree"})
+
+    {:ok, index, _} = live(conn, ~p"/projects")
+    assert has_element?(index, "#project-row-#{project.slug}", "PM: #{project.name} PM.")
+    :ok = Projects.Lead.lead_with(lead)
+
+    {:ok, index, _} = live(conn, ~p"/projects")
+    assert has_element?(index, "#project-row-#{project.slug}", "PM: Orchard lead.")
+    {:ok, page, _} = live(conn, ~p"/projects/#{project.slug}")
+    render_async(page)
+    assert has_element?(page, "#chat-lead", "Chat with Orchard lead")
+    assert has_element?(page, "#overview-empty", "ask Orchard lead to add")
+    {:ok, form, _} = live(conn, ~p"/projects/#{project.slug}/edit")
+    assert has_element?(form, "#project-lead-button", "Orchard lead")
+
+    {:ok, chat, _} = live(conn, ~p"/chat/#{lead.id}")
+    assert has_element?(chat, "[placeholder='Message Orchard lead']")
+    refute has_element?(chat, "#thread-agent")
+    settings = "Open #{project.name} PM's settings"
+    assert has_element?(chat, "#thread-definition[aria-label=\"#{settings}\"][title]")
+    assert OnticWeb.ThreadLive.Thread.load(lead.id).name == "Orchard lead"
+    # Another thread of the PM is no lead, so the PM speaks in it by its own name.
+    assert OnticWeb.ThreadLive.Thread.load(other.id).name == project.name <> " PM"
+  end
+
   @tag spec: "ontic.web.project.req.lead_pick"
   test "while another machine leads, nothing opens or asks the lead that stands down here",
        %{conn: conn} do

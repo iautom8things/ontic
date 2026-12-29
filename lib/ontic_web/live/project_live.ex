@@ -138,6 +138,7 @@ defmodule OnticWeb.ProjectLive do
          archived_projects: [],
          shown_archived: [],
          leads: %{},
+         pms: %{},
          led: %{},
          catalog: [],
          catalog_status: nil,
@@ -425,6 +426,7 @@ defmodule OnticWeb.ProjectLive do
 
         socket
         |> assign(projects: active, archived_projects: archived, leads: leads, error: nil)
+        |> assign(pms: Lead.names(all_projects, leads))
         |> put_led()
         |> load_catalog()
 
@@ -434,6 +436,7 @@ defmodule OnticWeb.ProjectLive do
           projects: [],
           archived_projects: [],
           leads: %{},
+          pms: %{},
           led: %{},
           error: "Could not read the projects."
         )
@@ -1698,7 +1701,7 @@ defmodule OnticWeb.ProjectLive do
   ## Form
 
   defp form(socket, project) do
-    agents = for a <- Agents.list(), a.kind == :chat, do: a
+    agents = for a <- Agents.list(), a.kind == :chat, do: lead_named(a, project)
 
     others =
       for p <- Projects.list(as: :owner),
@@ -1710,6 +1713,12 @@ defmodule OnticWeb.ProjectLive do
     |> assign(form_error: nil)
     |> put_form(Form.changeset(project, %{}, follow: is_nil(project)))
   end
+
+  # The one that leads the project goes by its leading thread, as on the project's page.
+  defp lead_named(%{id: id} = agent, %{lead_agent_id: id} = project),
+    do: %{agent | name: Lead.names([project], %{id => agent})[project.id]}
+
+  defp lead_named(agent, _project), do: agent
 
   # Create starts on a new PM, ahead of the chat agents. A project without one gets it from
   # Chat with its PM on its page.
@@ -4010,7 +4019,7 @@ defmodule OnticWeb.ProjectLive do
             <.project_row
               :for={project <- @shown_projects}
               project={project}
-              lead={project.lead_agent_id && @leads[project.lead_agent_id]}
+              pm={@pms[project.id]}
               there={@led[project.id]}
             />
           </ul>
@@ -4027,7 +4036,7 @@ defmodule OnticWeb.ProjectLive do
                 <% {:project, project} -> %>
                   <.project_row
                     project={project}
-                    lead={project.lead_agent_id && @leads[project.lead_agent_id]}
+                    pm={@pms[project.id]}
                     there={@led[project.id]}
                     chat
                   />
@@ -4074,7 +4083,7 @@ defmodule OnticWeb.ProjectLive do
             <.project_row
               :for={project <- @shown_archived}
               project={project}
-              lead={project.lead_agent_id && @leads[project.lead_agent_id]}
+              pm={@pms[project.id]}
               archived
             />
           </ul>
@@ -4469,7 +4478,7 @@ defmodule OnticWeb.ProjectLive do
           <% @tab == "backfill" -> %>
             <BackfillTab.tab
               project={@project}
-              lead={if(!@led_there, do: @lead)}
+              lead={if(!@led_there, do: @lead_chat || @lead)}
               stats={@stats}
               scan={@bf_scan}
               selected={@bf_selected}
@@ -4495,7 +4504,7 @@ defmodule OnticWeb.ProjectLive do
           <% @tab == "handover" -> %>
             <HandoverTab.tab
               project={@project}
-              lead={@lead}
+              lead={@lead_chat || @lead}
               elsewhere?={@led_there != nil}
               stats={@stats}
               questions={@questions}
@@ -4554,7 +4563,7 @@ defmodule OnticWeb.ProjectLive do
                 <% true -> %>
                   <.overview
                     project={@project}
-                    lead={@lead}
+                    lead={@lead_chat || @lead}
                     board={@board}
                     misaligned={@misaligned?}
                     ticket_boards={@ticket_boards}

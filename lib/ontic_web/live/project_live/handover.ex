@@ -572,7 +572,7 @@ defmodule OnticWeb.ProjectLive.Handover do
                  )}
 
               {:error, reason} ->
-                {:noreply, put_flash(socket, :error, not_told(socket.assigns[:lead], reason))}
+                {:noreply, put_flash(socket, :error, not_told(told(socket), reason))}
             end
 
           {:error, reason} ->
@@ -787,9 +787,13 @@ defmodule OnticWeb.ProjectLive.Handover do
     end
   end
 
-  # The lead agent by name, as a flash names who took the task.
-  defp lead_name(%{assigns: %{lead: %{name: name}}}), do: name
-  defp lead_name(_socket), do: "The PM"
+  # The lead by name, as a flash names who took the task.
+  defp lead_name(socket) do
+    lead = told(socket)
+    (lead && lead.name) || "The PM"
+  end
+
+  defp told(%{assigns: assigns}), do: assigns[:lead_chat] || assigns[:lead]
 
   # Why the missed question reached no agent, naming the lead when there is one.
   defp not_told(nil, _reason),
