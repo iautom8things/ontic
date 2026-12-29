@@ -682,7 +682,8 @@ defmodule Ontic.Messages do
                text = Files.with_paths(text, files),
                {:ok, answer} <-
                  deliver(from, requested, text, message_id, domain, caller, may_reach) do
-            check_remote_loop(answer.to, from)
+            # One that waits for a session has no pair yet.
+            if answer.to.session, do: check_remote_loop(answer.to, from)
 
             {:ok,
              %{
@@ -1158,7 +1159,10 @@ defmodule Ontic.Messages do
       :infinity
     )
   rescue
-    _error -> Logger.warning("Could not open the agent message loop item")
+    error ->
+      Logger.warning(
+        "Could not open the agent message loop item: " <> Exception.format_banner(:error, error)
+      )
   end
 
   # A session id, then a project thread's id, then a worker's ticket, then
@@ -1761,7 +1765,10 @@ defmodule Ontic.Messages do
       :infinity
     )
   rescue
-    _error -> Logger.warning("Could not open the agent message loop item")
+    error ->
+      Logger.warning(
+        "Could not open the agent message loop item: " <> Exception.format_banner(:error, error)
+      )
   end
 
   @doc """
