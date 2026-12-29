@@ -1376,7 +1376,7 @@ defmodule OnticWeb.HomeTest do
     mcpd!(fn -> [] end)
     [first, second] = for n <- 1..2, do: item!(:report, "Report #{n}", %{}).id
     view = home(conn)
-    held = &render_hook(element(view, "#waiting-index"), "home_held", %{"on" => &1})
+    held = &render_hook(element(view, "#waiting-hold"), "hold_still", %{"on" => &1})
     held.(true)
 
     {:ok, pm} = Runtime.start_session(s.pm, kind: :chat)

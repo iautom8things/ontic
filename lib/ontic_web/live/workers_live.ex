@@ -70,6 +70,7 @@ defmodule OnticWeb.WorkersLive do
     AgentLive.Grid,
     DomainFocus,
     FlowView,
+    HoldStill,
     PrWatchView,
     ThreadComponents,
     ThreadGuard
@@ -109,6 +110,8 @@ defmodule OnticWeb.WorkersLive do
        early: [],
        stuck: [],
        stuck_all?: false,
+       new: [],
+       held: nil,
        local_flows: [],
        remote_flows: [],
        shown_flows: [],
@@ -125,6 +128,7 @@ defmodule OnticWeb.WorkersLive do
        pr_detail_group: nil
      )
      |> put_remote()
+     |> attach_hook(:acted_on, :handle_event, &acted_on/3)
      |> put_private(:flow_refresh_timer, nil)
      |> stream_configure(:workers, dom_id: &("worker-" <> &1.id))
      |> stream(:workers, [])}
@@ -143,6 +147,7 @@ defmodule OnticWeb.WorkersLive do
      |> assign(:instance, instance_param(params["instance"], socket))
      |> assign(:status, OnticWeb.WorkerComponents.status_key(params["status"]))
      |> reset_index(project)
+     |> hold_again()
      |> scope_remote()
      |> then(&if(connected?(&1), do: load_async(&1), else: &1))}
   end
@@ -309,9 +314,12 @@ defmodule OnticWeb.WorkersLive do
 
     {stats, hidden} = counts(raw_counts, domain, status)
 
+    ended = early
+    {early, stuck, cards, new} = in_place(socket, early, stuck, cards)
+
     socket =
-      Enum.reduce(early, socket, fn view, socket ->
-        if Map.has_key?(socket.assigns.retries, view.id),
+      Enum.reduce(early ++ new, socket, fn view, socket ->
+        if view.state != :ended_early or Map.has_key?(socket.assigns.retries, view.id),
           do: socket,
           else: retry_list(socket, view)
       end)
@@ -324,15 +332,77 @@ defmodule OnticWeb.WorkersLive do
       clock_targets: Enum.flat_map(cards, &clock_targets/1),
       early: early,
       stuck: stuck,
+      new: new,
       finished_cursor: cursor || finished_cursor(List.last(finished)),
       finished_count: length(finished),
       more_finished: stats.finished - length(finished),
       reload?: false,
       local_flows: local_flows
     )
-    |> put_cards(cards)
+    |> put_cards(cards, ended)
     |> scope_flows()
+    |> then(&if(&1.assigns.held == :next, do: hold(&1), else: &1))
   end
+
+  # The owner began to use the lists: each worker keeps the place it has now
+  # (ontic.web.shell.req.hold_still). `own` holds the ones they acted on since.
+  defp hold(socket) do
+    drawn = arrange(assign(socket.assigns, :held, nil))
+
+    assign(socket, :held, %{
+      shown: MapSet.new(drawn.shown_early ++ drawn.shown_stuck, & &1.id),
+      behind: drawn.more_stuck,
+      remote_stuck: Enum.map(drawn.remote_stuck, & &1.key),
+      remote: Enum.map(drawn.remote_rest, & &1.key),
+      known: MapSet.new(drawn.filtered_remote, & &1.key),
+      own: MapSet.new()
+    })
+  end
+
+  defp hold_now(%{assigns: %{held: %{}}} = socket), do: hold(socket)
+  defp hold_now(socket), do: socket
+
+  defp acted_on(event, %{"ticket" => ref}, %{assigns: %{held: %{own: own} = held}} = socket)
+       when event in ~w(stop dismiss retry start_now ctx_retry),
+       do: {:cont, assign(socket, :held, %{held | own: MapSet.put(own, ref)})}
+
+  defp acted_on(_event, _params, socket), do: {:cont, socket}
+
+  # What the owner picks takes its place at once, and is then held.
+  defp hold_again(%{assigns: %{held: nil}} = socket), do: socket
+  defp hold_again(socket), do: assign(socket, held: :next, new: [])
+
+  # This machine's workers in the places they were drawn in, and the new ones. One whose
+  # turn ended early gets another card, so it changes only once the owner is done. One they
+  # acted on takes its place at once.
+  defp in_place(%{assigns: %{held: %{own: own}} = assigns}, early, stuck, cards) do
+    views = Map.new(early ++ stuck ++ cards, &{&1.id, &1})
+    early? = &(&1.state == :ended_early)
+
+    drawn =
+      Map.keys(assigns.cards)
+      |> Enum.concat(Enum.map(assigns.early ++ assigns.stuck, & &1.id))
+      |> MapSet.new()
+
+    keep = fn before, now ->
+      kept =
+        for old <- before, view = views[old.id], old.id not in own do
+          if early?.(view) == early?.(old), do: view, else: old
+        end
+
+      kept ++ Enum.filter(now, &(&1.id in own and &1.id in drawn))
+    end
+
+    here =
+      for view <- stuck ++ cards,
+          if(view.id in own, do: view in cards, else: is_map_key(assigns.cards, view.id)),
+          do: view
+
+    {keep.(assigns.early, early), keep.(assigns.stuck, stuck), here,
+     Enum.reject(early ++ stuck ++ cards, &(&1.id in drawn))}
+  end
+
+  defp in_place(_socket, early, stuck, cards), do: {early, stuck, cards, []}
 
   defp fetch_local_flows(project_id, domain) do
     runs = Flows.list_runs(project_id: project_id, domain: domain, limit: 20)
@@ -542,9 +612,14 @@ defmodule OnticWeb.WorkersLive do
 
   defp order(view), do: {need(view), view.id}
 
-  defp put_cards(socket, cards) do
-    previous = socket.assigns.cards
-    ranks = Map.new(cards, &{&1.id, order(&1)})
+  # While the owner holds the list a card keeps its rank, and one whose turn ended early stays.
+  defp put_cards(%{assigns: %{cards: previous, held: held}} = socket, cards, early) do
+    own = if is_map(held), do: held.own, else: MapSet.new(Map.keys(previous))
+    held? = &(is_map_key(previous, &1) and &1 not in own)
+    rank = &if(held?.(&1.id), do: elem(previous[&1.id], 0), else: order(&1))
+    ranks = Map.new(cards, &{&1.id, rank.(&1)})
+    waiting = for %{id: id} <- early, held?.(id), into: %{}, do: {id, previous[id]}
+    ranks = Map.merge(ranks, Map.new(waiting, fn {id, key} -> {id, elem(key, 0)} end))
 
     socket =
       Enum.reduce(previous, socket, fn {id, {rank, _fingerprint, _ticket}}, socket ->
@@ -557,7 +632,7 @@ defmodule OnticWeb.WorkersLive do
       cards
       |> Enum.with_index()
       |> Enum.map_reduce(socket, fn {card, index}, socket ->
-        key = card_key(card)
+        key = put_elem(card_key(card), 0, ranks[card.id])
 
         socket =
           if previous[card.id] == key,
@@ -567,7 +642,7 @@ defmodule OnticWeb.WorkersLive do
         {{card.id, key}, socket}
       end)
 
-    assign(socket, :cards, Map.new(cards))
+    assign(socket, :cards, Map.merge(waiting, Map.new(cards)))
   end
 
   defp card_key(view) do
@@ -663,6 +738,12 @@ defmodule OnticWeb.WorkersLive do
   ## Events
 
   @impl Phoenix.LiveView
+  # The lists keep their places while the owner uses them, but for a worker they act on.
+  def handle_event("hold_still", %{"on" => true}, socket), do: {:noreply, hold(socket)}
+
+  def handle_event("hold_still", _off, socket),
+    do: {:noreply, socket |> assign(held: nil, new: []) |> load()}
+
   # A worker card's context menu (ontic.web.shell.req.row_menus): the
   # stream keeps no card in the assigns, so the menu reads the worker
   # again when it opens, and only then.
@@ -959,7 +1040,7 @@ defmodule OnticWeb.WorkersLive do
     do: {:noreply, dismiss_setup(socket)}
 
   def handle_event("show_stuck", _params, socket),
-    do: {:noreply, assign(socket, :stuck_all?, true)}
+    do: {:noreply, socket |> assign(:stuck_all?, true) |> hold_now()}
 
   def handle_event("show_workers", _params, %{assigns: %{more_finished: count}} = socket)
       when count <= 0,
@@ -1948,7 +2029,26 @@ defmodule OnticWeb.WorkersLive do
   # The stuck workers on the page: the newest three of all machines, so old ones never
   # push the others off the first screen, and all of them behind Show more or the Stuck
   # button.
-  defp newest_stuck(assigns) do
+  #
+  # While the owner holds the lists the same ones stay, and new workers of all machines stand
+  # last.
+  defp arrange(%{held: %{} = held} = assigns) do
+    here? = local?(assigns.instance, assigns.local)
+    shown = &(here? and (&1.id in held.shown or assigns.stuck_all?))
+    by_key = &elem(HoldStill.split(assigns.filtered_remote, &1, fn worker -> worker.key end), 0)
+
+    assign(assigns,
+      shown_early: Enum.filter(assigns.early, shown),
+      shown_stuck: Enum.filter(assigns.stuck, shown),
+      remote_stuck: by_key.(held.remote_stuck),
+      remote_rest: by_key.(held.remote),
+      new_here: if(here?, do: assigns.new, else: []),
+      new_remote: Enum.reject(assigns.filtered_remote, &(&1.key in held.known)),
+      more_stuck: held.behind
+    )
+  end
+
+  defp arrange(assigns) do
     here =
       if local?(assigns.instance, assigns.local), do: assigns.early ++ assigns.stuck, else: []
 
@@ -1968,13 +2068,16 @@ defmodule OnticWeb.WorkersLive do
       shown_early: Enum.filter(assigns.early, here?),
       shown_stuck: Enum.filter(assigns.stuck, here?),
       remote_stuck: Enum.filter(there, &MapSet.member?(shown, &1.key)),
+      remote_rest: Enum.reject(assigns.filtered_remote, &stuck?/1),
+      new_here: [],
+      new_remote: [],
       more_stuck: length(keys) - MapSet.size(shown)
     )
   end
 
   @impl Phoenix.LiveView
   def render(assigns) do
-    assigns = newest_stuck(assigns)
+    assigns = arrange(assigns)
 
     ~H"""
     <Layouts.app
@@ -2113,89 +2216,118 @@ defmodule OnticWeb.WorkersLive do
           No matching workers here. Tap the selected status to clear it.
         </.empty_state>
 
-        <%!-- Stuck workers stand first, whatever machine they are on: the turns that
+        <HoldStill.watch id="workers-hold" list="workers-lists" />
+        <div id="workers-lists" class="contents">
+          <%!-- Stuck workers stand first, whatever machine they are on: the turns that
              ended early, the other machines', then this machine's. --%>
-        <section
-          :if={@shown_early != []}
-          id="workers-early"
-          class="mb-6 max-desk:mb-3"
-          aria-labelledby="workers-early-title"
-        >
-          <h2 id="workers-early-title" class="mb-3 text-title font-bold tracking-tight">
-            Turns that ended early
-          </h2>
-          <div class="grid gap-3.5">
-            <.quota_object
-              :for={view <- @shown_early}
-              view={view}
-              retry={@retries[view.id]}
-              pick={@picks[view.id]}
-            />
-          </div>
-        </section>
-
-        <.remote_workers
-          id="workers-remote-stuck"
-          label="Stuck workers on other machines"
-          workers={@remote_stuck}
-          class="mb-3.5 max-desk:mb-0"
-        />
-
-        <ThreadComponents.clock id="workers-clocks" targets={@clock_targets} />
-
-        <.row_menus
-          id="workers-menus"
-          rows="#workers > [id^=worker-], #workers-stuck > [id^=worker-]"
-        >
-          <div
-            :if={@shown_stuck != []}
-            id="workers-stuck"
-            data-rows
-            class="mb-3.5 grid gap-3.5 max-desk:mb-0 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline"
+          <section
+            :if={@shown_early != []}
+            id="workers-early"
+            class="mb-6 max-desk:mb-3"
+            aria-labelledby="workers-early-title"
           >
-            <.worker_object
-              :for={view <- @shown_stuck}
-              view={view}
-              cap={@cap}
-              machine={if(@peers != [], do: @local)}
-            />
-          </div>
-          <.button
-            :if={@more_stuck > 0}
-            id="workers-more-stuck"
-            intent={:secondary}
-            phx-click="show_stuck"
-            class="mb-3.5 w-full max-desk:my-3 desk:w-auto"
-          >
-            Show {@more_stuck} more stuck
-          </.button>
-          <div
-            id="workers"
-            phx-update="stream"
-            data-rows
-            class={[
-              "grid gap-3.5 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline",
-              !local?(@instance, @local) && "hidden"
-            ]}
-          >
-            <.worker_object
-              :for={{_id, view} <- @streams.workers}
-              view={view}
-              cap={@cap}
-              machine={if(@peers != [], do: @local)}
-            />
-          </div>
-        </.row_menus>
-        <.worker_menu :if={@ctx} ctx={@ctx} />
+            <h2 id="workers-early-title" class="mb-3 text-title font-bold tracking-tight">
+              Turns that ended early
+            </h2>
+            <div class="grid gap-3.5">
+              <.quota_object
+                :for={view <- @shown_early}
+                view={view}
+                retry={@retries[view.id]}
+                pick={@picks[view.id]}
+              />
+            </div>
+          </section>
 
-        <.remote_workers
-          id="workers-remote"
-          label="Workers on other machines"
-          workers={Enum.reject(@filtered_remote, &stuck?/1)}
-          truncated={@truncated}
-          instance={@instance}
-          class="mt-3.5 max-desk:mt-0"
-        />
+          <.remote_workers
+            id="workers-remote-stuck"
+            label="Stuck workers on other machines"
+            workers={@remote_stuck}
+            class="mb-3.5 max-desk:mb-0"
+          />
+
+          <ThreadComponents.clock id="workers-clocks" targets={@clock_targets} />
+
+          <.row_menus
+            id="workers-menus"
+            rows="#workers > [id^=worker-], #workers-stuck > [id^=worker-], #workers-new-rows > [id^=worker-]"
+          >
+            <div
+              :if={@shown_stuck != []}
+              id="workers-stuck"
+              data-rows
+              class="mb-3.5 grid gap-3.5 max-desk:mb-0 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline"
+            >
+              <.worker_object
+                :for={view <- @shown_stuck}
+                view={view}
+                cap={@cap}
+                machine={if(@peers != [], do: @local)}
+              />
+            </div>
+            <.button
+              :if={@more_stuck > 0}
+              id="workers-more-stuck"
+              intent={:secondary}
+              phx-click="show_stuck"
+              class="mb-3.5 w-full max-desk:my-3 desk:w-auto"
+            >
+              Show {@more_stuck} more stuck
+            </.button>
+            <div
+              id="workers"
+              phx-update="stream"
+              data-rows
+              class={[
+                "grid gap-3.5 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline",
+                !local?(@instance, @local) && "hidden"
+              ]}
+            >
+              <.worker_object
+                :for={{_id, view} <- @streams.workers}
+                view={view}
+                cap={@cap}
+                machine={if(@peers != [], do: @local)}
+              />
+            </div>
+
+            <.remote_workers
+              id="workers-remote"
+              label="Workers on other machines"
+              workers={@remote_rest}
+              truncated={@truncated}
+              instance={@instance}
+              class="mt-3.5 max-desk:mt-0"
+            />
+
+            <section
+              :if={@new_here != [] or @new_remote != []}
+              id="workers-new"
+              class="mt-6 max-desk:mt-3"
+              aria-labelledby="workers-new-title"
+            >
+              <h2 id="workers-new-title" class="mb-3 text-title font-bold tracking-tight">New</h2>
+              <div id="workers-new-rows" data-rows class="grid gap-3.5">
+                <%= for view <- @new_here do %>
+                  <.quota_object
+                    :if={view.state == :ended_early}
+                    view={view}
+                    retry={@retries[view.id]}
+                    pick={@picks[view.id]}
+                  />
+                  <.worker_object
+                    :if={view.state != :ended_early}
+                    view={view}
+                    cap={@cap}
+                    machine={if(@peers != [], do: @local)}
+                  />
+                <% end %>
+                <.remote_worker_object :for={worker <- @new_remote} worker={worker} />
+              </div>
+            </section>
+          </.row_menus>
+          <.worker_menu :if={@ctx} ctx={@ctx} />
+        </div>
 
         <.button
           :if={@status in [nil, :over] && @more_finished > 0 && local?(@instance, @local)}
