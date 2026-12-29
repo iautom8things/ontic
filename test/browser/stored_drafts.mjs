@@ -5,7 +5,7 @@ import {test} from "node:test"
 
 const source = readFileSync(new URL("../../assets/js/stored_drafts.js", import.meta.url), "utf8")
 const names = [...source.matchAll(/^export const (\w+)/gm)].map(match => match[1])
-const load = Function("localStorage", "sessionStorage", "window", "setTimeout", "clearTimeout",
+const load = Function("localStorage", "sessionStorage", "window", "document", "setTimeout", "clearTimeout",
   source.replaceAll("export const", "const") + "\nreturn {" + names + "}")
 
 // One browser: `lose` drops each localStorage write 1.5 seconds later and throws nothing, as
@@ -26,7 +26,7 @@ function browser() {
     }
     now = end
   }
-  const disk = new Map(), seen = new Map(), pages = []
+  const disk = new Map(), seen = new Map(), pages = [], writes = []
   const change = (key, value) => {
     if (world.refuse) throw Error("QuotaExceededError")
     if (value === null) seen.delete(key)
@@ -36,7 +36,7 @@ function browser() {
   }
   const localStorage = {
     getItem: key => seen.get(key) ?? null,
-    setItem: (key, value) => change(key, value),
+    setItem: (key, value) => { writes.push(key); change(key, value) },
     removeItem: key => change(key, null),
   }
   const tab = () => {
@@ -50,20 +50,26 @@ function browser() {
     }
     const page = () => {
       const heard = {}, lines = {count: 0}
+      const addEventListener = (name, run) => (heard[name] ||= []).push(run)
+      const document = {addEventListener, visibilityState: "visible"}
       const window = {
-        addEventListener: (name, run) => (heard[name] ||= []).push(run),
+        addEventListener,
         dispatchEvent: event => { if (event.type === "ontic:drafts-failing") lines.count++ },
       }
       const hear = (name, event) => heard[name].forEach(run => run(event))
       const page = {
-        ...load(localStorage, sessionStorage, window, later, cancel), lines,
+        ...load(localStorage, sessionStorage, window, document, later, cancel), lines,
         leave: () => hear("pagehide"),
+        show: state => { document.visibilityState = state; hear("visibilitychange") },
         hear,
         // As localStorage.clear() in this page: the others hear of it, this one does not.
-        empty: () => {
+        // `tell` can keep their event for later.
+        empty: (tell = run => run()) => {
           disk.clear()
           seen.clear()
-          for (const other of pages) if (other !== page) other.hear("storage", {key: null, newValue: null, storageArea: localStorage})
+          tell(() => {
+            for (const other of pages) if (other !== page) other.hear("storage", {key: null, newValue: null, storageArea: localStorage})
+          })
         },
       }
       pages.push(page)
@@ -71,7 +77,8 @@ function browser() {
     }
     return {page, sessionStorage}
   }
-  return {world, tab, pass, localStorage, keys: () => [...seen.keys()]}
+  const written = key => writes.filter(name => name === key).length
+  return {world, tab, pass, localStorage, written, keys: () => [...seen.keys()]}
 }
 
 const DRAFT = "ontic:draft:harbor", HELD = DRAFT + ":held", STASH = "ontic:stash:harbor", CHIPS = "ontic:chips:harbor"
@@ -267,4 +274,211 @@ test("no false alarm: another tab, a send within 2 seconds, or a page left meanw
   pass(5000)
   assert.equal(page.lines.count + other.lines.count, 0)
   assert.equal(keys().filter(key => key.startsWith("ontic:check:")).length, 0)
+})
+
+const type = (page, text) => page.typeDraft(DRAFT, {id: "m-" + text.length, text})
+
+test("typing keeps each letter in the tab at once, and shares them with one write at the pause", () => {
+  const {tab, pass, written} = browser()
+  const here = tab(), page = here.page(), other = tab().page()
+  for (let n = 1; n <= 10; n++) {
+    type(page, "Move ferry".slice(0, n))
+    assert.equal(JSON.parse(here.sessionStorage.getItem(DRAFT)).value.text, "Move ferry".slice(0, n))
+    assert.equal(page.readDraft(DRAFT).text, "Move ferry".slice(0, n))
+    pass(100)
+  }
+  assert.equal(written(DRAFT) + written("ontic:at:" + DRAFT), 0)
+  assert.equal(other.readDraft(DRAFT), null)
+  pass(5000)
+  assert.equal(written(DRAFT), 1)
+  assert.equal(written("ontic:at:" + DRAFT), 1)
+  assert.equal(other.readDraft(DRAFT).text, "Move ferry")
+  assert.equal(page.lines.count, 0)
+})
+
+for (const [why, leave] of Object.entries({
+  "a blur or another thread": page => page.flushDrafts(),
+  "a hidden page": page => page.show("hidden"),
+  "a page they leave": page => page.leave(),
+  "a page about to unload": page => page.hear("beforeunload"),
+})) {
+  test(why + " shares what was typed at once, and only once", () => {
+    const {tab, pass, written, localStorage, keys} = browser()
+    const page = tab().page()
+    type(page, "Pier")
+    page.show("visible")
+    assert.equal(written(DRAFT), 0)
+    leave(page)
+    assert.equal(JSON.parse(localStorage.getItem(DRAFT)).text, "Pier")
+    assert.equal(written(DRAFT), 1)
+    // A page that is gone runs no timer, so it leaves no check behind.
+    if (why === "a page they leave") assert.equal(keys().filter(key => key.startsWith("ontic:check:")).length, 0)
+    page.leave()
+    pass(5000)
+    assert.equal(written(DRAFT), 1)
+    assert.equal(page.lines.count, 0)
+  })
+}
+
+for (const [what, end] of Object.entries({
+  "sent": page => { page.keepDraft(DRAFT, {id: "m-4", text: "Pier", submitted: true}); page.dropDraft(DRAFT) },
+  "accepted on another page": page => page.dropSent({thread: "harbor", message_id: "m-4"}),
+  "cleared": page => page.dropDraft(DRAFT),
+})) {
+  test("a draft " + what + " while its shared copy waits never comes back", () => {
+    const {tab, pass, localStorage} = browser()
+    const here = tab(), page = here.page()
+    type(page, "Pier")
+    pass(399)
+    end(page)
+    for (const ms of [0, 1, 500, 5000]) {
+      pass(ms)
+      page.flushDrafts()
+      assert.equal(localStorage.getItem(DRAFT), null)
+      assert.equal(page.readDraft(DRAFT), null)
+    }
+    assert.equal(here.page().readDraft(DRAFT), null)
+    assert.equal(tab().page().readDraft(DRAFT), null)
+  })
+}
+
+test("a clear in another tab takes nothing that was typed here and still waits", () => {
+  // Whether this tab hears of the clear before or after the pause.
+  for (const heard of [true, false]) {
+    const {tab, pass, written} = browser()
+    const one = tab().page(), two = tab(), page = two.page(), mine = {id: "m-3", text: "Plan Tuesday", from: ["m-1"]}
+    one.keepDraft(DRAFT, {id: "m-1", text: "Plan"})
+    pass(1000)
+    page.typeDraft(DRAFT, mine)
+    pass(100)
+    one.keepDraft(DRAFT, {id: "m-4", text: "Plan Friday", from: ["m-1"], submitted: true})
+    one.dropDraft(DRAFT)
+    assert.equal(page.readDraft(DRAFT), null)
+    // As the composer's storage listener does with what was changed here.
+    if (heard) page.keepDraft(DRAFT, mine)
+    pass(5000)
+    assert.equal(written(DRAFT), 3)
+    for (const reader of [page, two.page(), one, tab().page()]) assert.deepEqual(reader.readDraft(DRAFT), mine)
+  }
+})
+
+test("a write of the stash, the chips or a held message leaves a waiting draft alone", () => {
+  const {tab, pass, written} = browser()
+  const page = tab().page()
+  type(page, "Pier")
+  for (const key of [HELD, STASH, CHIPS]) {
+    page.keepDraft(key, kept[key])
+    assert.equal(written(key), 1)
+  }
+  assert.equal(written(DRAFT), 0)
+  pass(400)
+  assert.equal(written(DRAFT), 1)
+})
+
+test("a waiting draft does not come back after another tab empties localStorage", () => {
+  const {tab, pass, localStorage} = browser()
+  const page = tab().page(), other = tab().page()
+  type(page, "Pier")
+  other.empty()
+  pass(5000)
+  page.leave()
+  assert.equal(localStorage.getItem(DRAFT), null)
+  assert.equal(page.readDraft(DRAFT), null)
+})
+
+test("a tab that can keep no copy of its own shares each letter at once", () => {
+  const {tab, written} = browser()
+  const here = tab(), page = here.page()
+  here.sessionStorage.setItem = () => { throw Error("QuotaExceededError") }
+  assert.equal(type(page, "Pi"), true)
+  type(page, "Pier")
+  assert.equal(written(DRAFT), 2)
+  assert.equal(page.readDraft(DRAFT).text, "Pier")
+})
+
+test("typing in a browser that loses writes says so after the pause and its check", () => {
+  const {world, tab, pass} = browser()
+  const here = tab(), page = here.page()
+  world.lose = true
+  type(page, "Pier")
+  pass(2300)
+  assert.equal(page.lines.count, 0)
+  pass(400)
+  assert.equal(page.lines.count, 1)
+  assert.equal(here.page().readDraft(DRAFT).text, "Pier")
+})
+
+const leaves = {
+  "the pause": (page, pass) => pass(5000),
+  "a blur": page => page.flushDrafts(),
+  "a page they leave": page => { page.hear("beforeunload"); page.leave() },
+}
+for (const [why, leave] of Object.entries(leaves)) {
+  test("what another tab restores stays when an older draft waits here until " + why, () => {
+    const {tab, pass, localStorage} = browser()
+    const page = tab().page(), two = tab(), restored = {id: "m-9", text: "Fuel the tug"}
+    pass(100)
+    type(page, "Pier")
+    pass(100)
+    // As the composer's Restore does.
+    const other = two.page()
+    other.typeDraft(DRAFT, restored)
+    other.flushDrafts()
+    leave(page, pass)
+    pass(5000)
+    assert.deepEqual(JSON.parse(localStorage.getItem(DRAFT)), restored)
+    for (const reader of [two.page(), page, tab().page()]) assert.deepEqual(reader.readDraft(DRAFT), restored)
+    type(page, "Pier 4")
+    pass(400)
+    assert.equal(other.readDraft(DRAFT).text, "Pier 4")
+  })
+
+  test("an emptied localStorage stays empty when this tab hears of it only after " + why, () => {
+    for (const before of [true, false]) {
+      const {tab, pass, localStorage, keys} = browser()
+      const here = tab(), page = here.page(), other = tab().page()
+      if (before) { page.keepDraft(DRAFT, {id: "m-1", text: "Pi"}); pass(3000) }
+      type(page, "Pier")
+      pass(100)
+      let hear
+      other.empty(run => { hear = run })
+      leave(page, pass)
+      // A page that is gone hears nothing, so it shares nothing after a store that had the draft.
+      if (before && why === "a page they leave") assert.deepEqual(keys(), [])
+      hear()
+      pass(5000)
+      assert.equal(localStorage.getItem(DRAFT), null)
+      assert.equal(localStorage.getItem("ontic:at:" + DRAFT), null)
+      assert.equal(here.page().readDraft(DRAFT), null)
+      assert.equal(tab().page().readDraft(DRAFT), null)
+      assert.equal(page.lines.count, 0)
+    }
+  })
+}
+
+test("late word of an emptied localStorage leaves what another tab wrote after it", () => {
+  const {tab, pass} = browser()
+  const page = tab().page(), other = tab().page(), later = {id: "m-9", text: "Fuel the tug"}
+  type(page, "Pier")
+  let hear
+  other.empty(run => { hear = run })
+  page.flushDrafts()
+  other.keepDraft(DRAFT, later)
+  hear()
+  pass(5000)
+  assert.deepEqual(tab().page().readDraft(DRAFT), later)
+})
+
+test("a waiting draft whose shared copy the browser lost is kept, and shared one pause later", () => {
+  const {tab, pass, localStorage} = browser()
+  const here = tab(), page = here.page()
+  page.keepDraft(DRAFT, {id: "m-1", text: "Pi"})
+  type(page, "Pier")
+  // As a loss: no tab hears of it.
+  localStorage.removeItem(DRAFT)
+  localStorage.removeItem("ontic:at:" + DRAFT)
+  page.flushDrafts()
+  assert.equal(here.page().readDraft(DRAFT).text, "Pier")
+  pass(800)
+  assert.equal(tab().page().readDraft(DRAFT).text, "Pier")
 })
