@@ -1866,7 +1866,7 @@ defmodule OnticWeb.MemoryLive do
           <:actions>
             <.button
               id="memory-add-decision"
-              intent={:secondary}
+              intent={:tertiary}
               phx-click="open-author"
               phx-value-mode="decision"
             >

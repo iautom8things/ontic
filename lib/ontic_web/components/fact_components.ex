@@ -684,6 +684,7 @@ defmodule OnticWeb.FactComponents do
         <%= if @correcting do %>
           <.button
             id="correct-cancel"
+            intent={:tertiary}
             type="button"
             phx-click="cancel-correct"
           >
@@ -708,6 +709,7 @@ defmodule OnticWeb.FactComponents do
           <.button
             :if={@correct?}
             id="fact-correct"
+            intent={:tertiary}
             phx-click="correct"
             phx-value-ref={@fact.ref}
           >
@@ -718,6 +720,7 @@ defmodule OnticWeb.FactComponents do
           <.button
             :if={@override?}
             id="fact-override"
+            intent={:tertiary}
             phx-click="override"
             phx-value-ref={@fact.ref}
           >

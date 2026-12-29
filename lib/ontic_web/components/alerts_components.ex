@@ -250,12 +250,13 @@ defmodule OnticWeb.AlertsComponents do
         <div class="grid justify-items-start gap-2 border-t border-line pt-3">
           <.button
             id="alerts-test"
+            aria-label="Send a test alert"
             type="button"
             intent={:secondary}
             disabled={not @on?}
             class="max-desk:w-full"
           >
-            Send a test alert
+            Test alert
           </.button>
           <%!-- On the desk the sheet grows upwards: above the button, the line never moves it. --%>
           <p

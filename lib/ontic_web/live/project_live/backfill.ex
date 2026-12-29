@@ -1446,9 +1446,15 @@ defmodule OnticWeb.ProjectLive.Backfill do
         Reads the newest 1,000 messages per channel.
       </p>
       <:foot :if={@lead != nil}>
-        <.button id="bf-ask-pm" intent={:tertiary} phx-click="bf-ask-pm" class="max-w-full text-left">
+        <.button
+          id="bf-ask-pm"
+          aria-label={"Ask PM for sources, #{@lead.name}"}
+          intent={:tertiary}
+          phx-click="bf-ask-pm"
+          class="max-w-full text-left"
+        >
           <.icon name="hero-chat-bubble-left-ellipsis-mini" class="size-4 shrink-0" />
-          <span class="whitespace-normal">Ask {@lead.name} to propose sources</span>
+          <span class="whitespace-normal">Ask PM for sources</span>
         </.button>
       </:foot>
     </.hs_step>
@@ -1549,6 +1555,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
         <.button
           :if={not @fresh and @refresh != []}
           id="bf-check-sources"
+          aria-label={"Check #{length(@refresh)} #{plural(length(@refresh), "source")} for updates"}
           intent={:secondary}
           size="sm"
           phx-click="bf-continue"
@@ -1556,7 +1563,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           class="mt-2"
         >
           <.icon name="hero-arrow-path-mini" class="size-4" />
-          Check {length(@refresh)} {plural(length(@refresh), "source")} for updates
+          Check {length(@refresh)} {plural(length(@refresh), "source")}
         </.button>
       </:receipt>
       <%= cond do %>
@@ -1766,17 +1773,24 @@ defmodule OnticWeb.ProjectLive.Backfill do
         <p class="text-body-sm text-graphite">The digest shows here when the backfill is done.</p>
       <% end %>
       <:foot :if={@open?}>
-        <.button :if={@lead} id="ask-pm-digest" intent={:tertiary} navigate={"/chat/" <> @lead.slug}>
-          Ask {@lead.name} about the digest
+        <.button
+          :if={@lead}
+          id="ask-pm-digest"
+          aria-label={"Ask #{@lead.name} about the digest"}
+          intent={:tertiary}
+          navigate={"/chat/" <> @lead.slug}
+        >
+          Ask {@lead.name}
         </.button>
         <.button
           id="digest-thumbs-up"
+          aria-label="Thumbs up on the digest"
           intent={:irreversible}
           phx-click="hs-thumbs-up"
           phx-value-item={@digest.item.id}
           class="ml-auto"
         >
-          <.icon name="hero-hand-thumb-up-mini" class="size-4" /> Thumbs up on the digest
+          <.icon name="hero-hand-thumb-up-mini" class="size-4" /> Thumbs up
         </.button>
       </:foot>
     </.hs_step>

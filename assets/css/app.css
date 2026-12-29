@@ -118,6 +118,9 @@
   --color-ink-press: color-mix(in srgb, var(--o-ink) var(--o-mix-press), var(--o-canvas));
   --color-track: color-mix(in srgb, var(--o-ink) var(--o-mix-track), transparent);
   --color-glass: color-mix(in srgb, var(--o-canvas) var(--o-mix-glass), transparent);
+  /* A quiet button's thin outline, and the fill of a pressed button. */
+  --color-control-edge: color-mix(in srgb, var(--o-edge) 58%, transparent);
+  --color-control-on: color-mix(in srgb, var(--o-ink) 20%, transparent);
 
   --spacing: var(--o-spacing);
 

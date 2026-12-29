@@ -596,7 +596,7 @@ defmodule OnticWeb.StudioLive do
               phx-value-id={folder.id}
               title="Your files stay where they are"
             >
-              Take off the list
+              Remove from list
             </.button>
           </li>
         </ul>
@@ -604,11 +604,12 @@ defmodule OnticWeb.StudioLive do
       <.button
         :if={!@folder}
         id="studio-folder-open"
+        aria-label="Add a folder of tasks"
         intent={:tertiary}
         phx-click="open_folder"
         class="-ml-3.5 justify-self-start"
       >
-        Add a folder of tasks
+        Add a folder
       </.button>
       <form :if={@folder} id="studio-folder-form" phx-submit="add_folder" class="grid gap-3">
         <div>
@@ -633,7 +634,14 @@ defmodule OnticWeb.StudioLive do
           <span class="wrap-anywhere">{@folder.refusal}</span>
         </.refusal>
         <div class="flex justify-end gap-2">
-          <.button id="studio-folder-close" type="button" phx-click="close_folder">Cancel</.button>
+          <.button
+            id="studio-folder-close"
+            type="button"
+            intent={:tertiary}
+            phx-click="close_folder"
+          >
+            Cancel
+          </.button>
           <.button id="studio-folder-add" type="submit" intent={:primary}>Add</.button>
         </div>
       </form>

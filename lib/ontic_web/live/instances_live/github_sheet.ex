@@ -180,7 +180,7 @@ defmodule OnticWeb.InstancesLive.GithubSheet do
               <.button
                 id="github-check"
                 type="button"
-                intent={:secondary}
+                intent={:tertiary}
                 size="sm"
                 phx-click="check"
                 phx-target={@myself}

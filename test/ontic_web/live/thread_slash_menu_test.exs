@@ -101,7 +101,7 @@ defmodule OnticWeb.ThreadSlashMenuTest do
 
     assert has_element?(
              view,
-             "#composer-slash[aria-controls=slash-menu-list][aria-expanded=false].aria-expanded\\:bg-ink"
+             "#composer-slash[aria-controls=slash-menu-list][aria-expanded=false].aria-expanded\\:bg-hover"
            )
 
     assert_push_event(view, "slash:catalog", %{hash: idle_hash, options: options}, 1_000)

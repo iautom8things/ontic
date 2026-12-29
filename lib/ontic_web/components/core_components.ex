@@ -35,12 +35,13 @@ defmodule OnticWeb.CoreComponents do
       the seed-only --o-safe-turn tokens, so no look can hide it.
     * `:primary` - filled ink, at most one per page: a form's submit or the
       main way forward
-    * `:secondary` (the default) and `:reversible` - bordered with `edge`,
-      for every other action, reversible approvals included
-    * `:tertiary` - text only: Show, Cancel, Ask, Open
+    * `:secondary` (the default) and `:reversible` - a thin outline and
+      no fill, for an action that stands alone, reversible approvals included
+    * `:tertiary` - text only: Show, Cancel, Ask, Open, and in a row of
+      several every action but the one that leads
     * `:recovery` - Undo and Restore, on the seed-only --o-safe-* tokens
 
-  `safe` draws a bordered or primary intent on the --o-safe-* tokens too, for
+  `safe` draws a quiet (then bordered) or primary intent on the --o-safe-* tokens too, for
   the decision controls beside an irreversible call, such as Deny. On a delete
   Deny is the `:primary` one and the approval is bordered.
 
@@ -49,7 +50,8 @@ defmodule OnticWeb.CoreComponents do
   waiting on dims it with a wait cursor (app.css's .phx-click-loading).
   Every size is the 44 px hit target tall on the phone unless `dense`.
   `pressed` makes it a toggle with aria-pressed: `false` draws the
-  intent and `true` fills it ink. One choice among a few options is
+  intent and `true` gives it a stronger fill and an ink outline, so on and
+  off differ without color. One choice among a few options is
   `segmented/1` in Controls.
 
   The element carries `data-kind` (turn, ink, quiet, ghost or safe: how
@@ -71,6 +73,7 @@ defmodule OnticWeb.CoreComponents do
   attr :pressed, :any, default: nil, values: [nil, false, true]
   attr :safe, :boolean, default: false
   attr :dense, :boolean, default: false, doc: "keeps the drawn height on the phone too"
+  attr :floating, :boolean, default: false, doc: "an opaque fill, for a quiet button over content"
   attr :as, :string, default: "button", values: ~w(button label)
   attr :class, :any, default: nil
 
@@ -88,7 +91,10 @@ defmodule OnticWeb.CoreComponents do
           button_base(),
           button_size(assigns.size),
           !assigns.dense && "max-desk:min-h-(--o-hit)",
-          button_look(assigns.intent, assigns.pressed, assigns.safe),
+          if(assigns.floating,
+            do: floating_look(),
+            else: button_look(assigns.intent, assigns.pressed, assigns.safe)
+          ),
           assigns.class
         ]
       )
@@ -130,7 +136,7 @@ defmodule OnticWeb.CoreComponents do
   defp kind(_bordered), do: "quiet"
 
   defp button_base do
-    "o-button border font-semibold " <>
+    "o-button border " <>
       "transition duration-(--o-dur-fast) ease-out " <>
       "not-disabled:active:scale-98 disabled:cursor-not-allowed disabled:opacity-50"
   end
@@ -149,29 +155,40 @@ defmodule OnticWeb.CoreComponents do
 
   # Hover is only for a button that can act: not-disabled:hover: keeps a
   # disabled one still (the hover_without_enabled rule of the controls lint).
-  defp button_look(_intent, true, _safe), do: "border-ink bg-ink text-canvas"
+  defp button_look(_intent, true, _safe),
+    do: "border-ink bg-control-on font-medium text-ink"
 
   defp button_look(:irreversible, _pressed, _safe),
-    do: "border-transparent bg-safe-turn text-safe-on-turn not-disabled:hover:opacity-90"
+    do:
+      "border-transparent bg-safe-turn font-semibold text-safe-on-turn not-disabled:hover:opacity-90"
 
   defp button_look(:primary, _pressed, true),
-    do: "border-transparent bg-safe-ink text-safe-canvas not-disabled:hover:opacity-90"
+    do:
+      "border-transparent bg-safe-ink font-semibold text-safe-canvas not-disabled:hover:opacity-90"
 
   defp button_look(:primary, _pressed, _safe),
-    do: "border-transparent bg-ink text-canvas not-disabled:hover:bg-ink-press"
+    do: "border-transparent bg-ink font-semibold text-canvas not-disabled:hover:bg-ink-press"
 
   defp button_look(:tertiary, _pressed, _safe),
-    do: "border-transparent text-ink-2 not-disabled:hover:bg-hover not-disabled:hover:text-ink"
+    do:
+      "border-transparent font-medium text-ink-2 not-disabled:hover:bg-hover not-disabled:hover:text-ink"
 
   defp button_look(:recovery, _pressed, _safe),
     do:
-      "border-safe-ink bg-safe-canvas text-safe-ink not-disabled:hover:bg-safe-ink not-disabled:hover:text-safe-canvas"
+      "border-safe-ink bg-safe-canvas font-semibold text-safe-ink not-disabled:hover:bg-safe-ink not-disabled:hover:text-safe-canvas"
 
   defp button_look(_bordered, _pressed, true),
-    do: "border-safe-ink bg-safe-canvas text-safe-ink not-disabled:hover:opacity-80"
+    do: "border-safe-ink bg-safe-canvas font-semibold text-safe-ink not-disabled:hover:opacity-80"
 
-  defp button_look(_bordered, _pressed, false),
-    do: "border-edge bg-raised text-ink not-disabled:hover:border-ink-2"
+  # The outline is thin and the words carry the button. The full edge comes
+  # back for who asks for more contrast.
+  defp button_look(_quiet, _pressed, false),
+    do:
+      "border-control-edge contrast-more:border-edge font-medium text-ink-2 not-disabled:hover:border-edge not-disabled:hover:bg-hover not-disabled:hover:text-ink aria-expanded:bg-hover aria-expanded:text-ink"
+
+  # Text would show through a button with no fill, so what floats is opaque and outlined.
+  defp floating_look,
+    do: "border-edge bg-raised font-medium text-ink not-disabled:hover:border-ink-2"
 
   @doc """
   The one text field, textarea, select and checkbox

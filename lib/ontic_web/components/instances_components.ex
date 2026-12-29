@@ -2931,11 +2931,12 @@ defmodule OnticWeb.InstancesComponents do
         <.button
           :if={is_tuple(@daemon)}
           id="mcp-daemon-why"
+          aria-label="See why on Instances"
           patch={tab_path("machines")}
           intent={:tertiary}
           size="xs"
         >
-          See why on Instances
+          See why
         </.button>
       </div>
       <.failure

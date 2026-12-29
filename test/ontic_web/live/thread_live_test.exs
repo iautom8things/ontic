@@ -3713,7 +3713,13 @@ defmodule OnticWeb.ThreadLiveTest do
     await_event(id, {:session_started, _})
     view = page(conn, ~p"/chat/#{env_slug()}")
     view |> element("#thread-info") |> render_click()
-    assert has_element?(view, "#session-rotate", "Fresh session (keep memory)")
+
+    assert has_element?(
+             view,
+             "#session-rotate[aria-label='Fresh session (keep memory)']",
+             "Fresh session"
+           )
+
     refute has_element?(view, "#restart-session")
     refute has_element?(view, "#session-version-notice")
     view |> element("#thread-info") |> render_click()

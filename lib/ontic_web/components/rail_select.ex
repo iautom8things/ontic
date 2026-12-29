@@ -196,7 +196,14 @@ defmodule OnticWeb.RailSelect do
         >
           Settle{if @count > 0, do: " #{@count}"}
         </.button>
-        <.button :if={@count == 0} id={@id <> "-no-snooze"} type="button" size="sm" disabled>
+        <.button
+          :if={@count == 0}
+          intent={:tertiary}
+          id={@id <> "-no-snooze"}
+          type="button"
+          size="sm"
+          disabled
+        >
           Snooze
         </.button>
         <.menu
@@ -209,7 +216,7 @@ defmodule OnticWeb.RailSelect do
           <:trigger
             label="Snooze"
             hide_chevron
-            class="o-button min-h-(--o-control-sm) rounded-md border border-edge bg-raised px-3 text-meta font-semibold text-ink hover:border-ink-2 max-desk:min-h-(--o-hit)"
+            class="o-button min-h-(--o-control-sm) rounded-md border border-transparent px-3 text-meta font-medium text-ink-2 hover:bg-hover hover:text-ink max-desk:min-h-(--o-hit)"
           >
             Snooze
           </:trigger>
@@ -237,6 +244,7 @@ defmodule OnticWeb.RailSelect do
         </.menu>
         <.button
           id={@id <> "-pin"}
+          intent={:tertiary}
           type="button"
           size="sm"
           disabled={@count == 0}

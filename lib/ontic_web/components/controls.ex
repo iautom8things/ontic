@@ -145,7 +145,12 @@ defmodule OnticWeb.Components.Controls do
       </div>
       <div class="flex shrink-0 flex-wrap items-center gap-2">
         {render_slot(@retry)}
-        <.diagnose :if={!@linked} id={@id <> "-diagnose"} failure={@failure} />
+        <.diagnose
+          :if={!@linked}
+          id={@id <> "-diagnose"}
+          failure={@failure}
+          intent={if(@retry == [], do: :secondary, else: :tertiary)}
+        />
       </div>
     </div>
     """
@@ -160,6 +165,7 @@ defmodule OnticWeb.Components.Controls do
   """
   attr :id, :string, required: true
   attr :failure, :map, required: true
+  attr :intent, :atom, default: :secondary, doc: ":tertiary beside a Retry, which leads"
   attr :class, :any, default: nil
 
   def diagnose(assigns) do
@@ -170,6 +176,7 @@ defmodule OnticWeb.Components.Controls do
       id={@id}
       type="button"
       size="sm"
+      intent={@intent}
       phx-click="diagnose"
       phx-value-failure={@token}
       class={@class}
@@ -220,11 +227,11 @@ defmodule OnticWeb.Components.Controls do
   inside a chip or a toast row) and is the 44 px hit target on the phone:
   md and sm grow to it, and xs keeps its drawn size with an invisible
   44 px ring around it. `tone` is `:quiet` (icon color, a hover tint),
-  `:primary` (filled ink, as the composer's Send), `:secondary` (bordered
-  with edge) or `:on_safe` (canvas on a safe-ink toast); `round` draws
-  it as a circle. `pressed` true lights it with an ink fill and sets
+  `:primary` (filled ink, as the composer's Send), `:secondary` (a thin
+  outline) or `:on_safe` (canvas on a safe-ink toast); `round` draws
+  it as a circle. `pressed` true gives it a stronger fill with an ink ring and sets
   aria-pressed; false sets the attribute and leaves it unlit. `expanded`
-  sets aria-expanded, and the ink fill follows the attribute, so a menu
+  sets aria-expanded, and a soft fill follows the attribute, so a menu
   the browser opens lights its trigger with no round trip. Keyboard
   focus rings it, a disabled one dims, and a click LiveView is waiting on
   dims it with a wait cursor (app.css's .phx-click-loading). With `href`,
@@ -288,22 +295,22 @@ defmodule OnticWeb.Components.Controls do
   # a menu or sheet the browser opens (Surfaces.menu/1) lights its trigger
   # with no round trip.
   defp icon_button_look(%{pressed: true}),
-    do: "bg-ink text-canvas not-disabled:hover:bg-ink-press"
+    do: "bg-control-on text-ink ring-1 ring-ink ring-inset"
 
-  # Unpressed, the ink fill follows aria-pressed, so a toggle the browser
+  # Unpressed, the lit look follows aria-pressed, so a toggle the browser
   # flips lights with no round trip.
   defp icon_button_look(%{pressed: false, tone: :quiet}),
     do:
-      "aria-pressed:bg-ink aria-pressed:text-canvas aria-pressed:not-disabled:hover:bg-ink-press " <>
+      "aria-pressed:bg-control-on aria-pressed:text-ink aria-pressed:ring-1 aria-pressed:ring-ink aria-pressed:ring-inset " <>
         "not-aria-pressed:text-icon not-aria-pressed:not-disabled:hover:bg-hover not-aria-pressed:not-disabled:hover:text-ink"
 
   defp icon_button_look(%{expanded: expanded, tone: :quiet}) when expanded != nil,
     do:
-      "aria-expanded:bg-ink aria-expanded:text-canvas aria-expanded:not-disabled:hover:bg-ink-press " <>
+      "aria-expanded:bg-hover aria-expanded:text-ink " <>
         "not-aria-expanded:text-icon not-aria-expanded:not-disabled:hover:bg-hover not-aria-expanded:not-disabled:hover:text-ink"
 
-  defp icon_button_look(%{expanded: true}),
-    do: "bg-ink text-canvas not-disabled:hover:bg-ink-press"
+  defp icon_button_look(%{expanded: true, tone: :secondary}),
+    do: "border border-edge bg-hover text-ink"
 
   defp icon_button_look(%{tone: tone}), do: tone(tone)
 
@@ -326,7 +333,8 @@ defmodule OnticWeb.Components.Controls do
   defp tone(:primary), do: "bg-ink text-canvas not-disabled:hover:bg-ink-press"
 
   defp tone(:secondary),
-    do: "border border-edge bg-raised text-ink not-disabled:hover:border-ink-2"
+    do:
+      "border border-control-edge contrast-more:border-edge text-ink-2 not-disabled:hover:border-edge not-disabled:hover:bg-hover not-disabled:hover:text-ink"
 
   defp tone(:on_safe),
     do:
@@ -1193,7 +1201,7 @@ defmodule OnticWeb.Components.Controls do
         if(@chip.set?,
           do:
             "border-ink bg-ink text-canvas transition-colors duration-(--o-dur-fast) hover:bg-ink-press",
-          else: "border-edge bg-raised text-ink"
+          else: "border-control-edge contrast-more:border-edge text-ink-2 hover:text-ink"
         )
       ]}
     >
@@ -1212,11 +1220,11 @@ defmodule OnticWeb.Components.Controls do
           label={@chip.label <> ": " <> @chip.current.label}
           chevron="hero-chevron-down-micro"
           class={[
-            "flex h-full w-full min-w-0 items-center gap-1 rounded-md pr-1.5 pl-2.5 text-left text-meta font-semibold",
+            "flex h-full w-full min-w-0 items-center gap-1 rounded-md pr-1.5 pl-2.5 text-left text-meta",
             "transition-colors duration-(--o-dur-fast)",
             if(@chip.set?,
-              do: "rounded-r-none *:last:text-canvas!",
-              else: "hover:bg-hover aria-expanded:bg-hover"
+              do: "rounded-r-none font-semibold *:last:text-canvas!",
+              else: "font-medium hover:bg-hover aria-expanded:bg-hover"
             )
           ]}
         >

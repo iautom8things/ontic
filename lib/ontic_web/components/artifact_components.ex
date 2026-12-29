@@ -108,7 +108,7 @@ defmodule OnticWeb.ArtifactComponents do
           target="_blank"
           rel="noopener noreferrer"
         >
-          <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" /> Open in the browser
+          <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" /> Open in browser
         </.button>
         <.button
           :if={@place}

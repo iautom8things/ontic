@@ -293,7 +293,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         type="button"
         disabled={@ack_count == 0}
         size="sm"
-        intent={:secondary}
+        intent={:tertiary}
         phx-click="att_batch_ack"
       >
         <.icon name="hero-check-mini" class="size-4" /> Mark {@ack_count} handled
@@ -304,7 +304,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         type="button"
         disabled={@stale_count == 0}
         size="sm"
-        intent={:secondary}
+        intent={:tertiary}
         phx-click="att_batch_stale"
       >
         Clear {@stale_count} stale
