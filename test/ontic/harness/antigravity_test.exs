@@ -19,6 +19,7 @@ defmodule Ontic.Harness.AntigravityTest do
   alias Ontic.Runtime.{Gate, Launch}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Sessions.{Session, Turn}
+  alias OnticWeb.ThreadLive.{Remote, Thread}
 
   @endpoint OnticWeb.Endpoint
 
@@ -785,6 +786,58 @@ defmodule Ontic.Harness.AntigravityTest do
     assert Antigravity.history(pointer) == {:error, :gone}
     refute Antigravity.resumable?(pointer)
     assert {:error, {:bad_pointer, _}} = Antigravity.history(%{"id" => @spike_id})
+  end
+
+  @tag spec: "ontic.web.threads.req.reattach_once"
+  @tag spec: "ontic.web.threads.scenario.reattach_while_agy_writes"
+  test "a page opened again while agy writes shows each message once, here and on a linked machine",
+       ctx do
+    fake_agy!(ctx, [{"FAKE_AGY_SESSION", @spike_id}])
+    agent = agent!(ctx, [])
+    id = start!(agent)
+    turn!(id, "m-1", "!reply The backup ran.")
+    before = DateTime.utc_now()
+    say!(id, "m-2", "!reply The copy is whole.\n!hang")
+    await_event(id, {:text_delta, %{text: "The copy is whole."}})
+
+    # agy stores each step at once, under names its stream does not have.
+    steps = [
+      {"USER_INPUT", "Did the backup run?", before},
+      {"PLANNER_RESPONSE", "The backup ran.", before},
+      {"USER_INPUT", "Compare the copy.", DateTime.utc_now()},
+      {"PLANNER_RESPONSE", "The copy is whole.", DateTime.utc_now()}
+    ]
+
+    lines =
+      for {{type, text, at}, n} <- Enum.with_index(steps) do
+        [Jason.encode!(%{type: type, step_index: n, content: text, created_at: at}), "\n"]
+      end
+
+    path =
+      Path.join([ctx.agy_home, "antigravity-cli", "brain", @spike_id, "transcript_full.jsonl"])
+
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, lines)
+
+    texts = ["Did the backup run?", "The backup ran.", "Compare the copy.", "The copy is whole."]
+    {page, _state, ^id} = agent.slug |> Thread.load() |> Remote.page()
+
+    assert for(
+             %{"type" => type, "text" => text} when type in ["you", "sent", "agent"] <-
+               page["entries"],
+             do: text
+           ) == texts
+
+    %{conn: conn} = OnticWeb.ConnCase.register_and_log_in_owner(%{conn: build_conn()})
+    {:ok, view, _html} = live(conn, "/chat/#{agent.slug}")
+    html = render_async(view)
+    assert length(String.split(html, "The backup ran.")) == 2
+
+    assert view
+           |> element("#entries")
+           |> render()
+           |> String.split("The copy is whole.")
+           |> length() == 2
   end
 
   @tag spec: "ontic.web.threads.req.session_reader"

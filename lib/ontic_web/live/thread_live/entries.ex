@@ -543,9 +543,16 @@ defmodule OnticWeb.ThreadLive.Entries do
   defp list(item), do: if(agents?(item), do: :subagents, else: :jobs)
 
   @doc "What a session (`Ontic.Runtime.info/1`) knows of its program's own work, for `reattach/6`."
-  @spec work_snapshot(map()) :: %{live: [map()], finished: [map()]}
+  @spec work_snapshot(map()) :: %{
+          live: [map()],
+          finished: [map()],
+          began: DateTime.t() | nil
+        }
   def work_snapshot(info) do
+    turn = Map.get(info, :current_turn) || %{}
+
     %{
+      began: turn[:started_at],
       live: Map.get(info, :work, []) ++ Map.get(info, :jobs, []),
       finished: Map.get(info, :finished_work, []) ++ Map.get(info, :finished_jobs, [])
     }
@@ -709,7 +716,9 @@ defmodule OnticWeb.ThreadLive.Entries do
   session's subagents (`live` and `finished`, as `Ontic.Runtime.info/1`
   gives them): a stored turn's subagents take their latest state from it,
   and the live ones seed the strip, each settling into its turn's run
-  when it finishes.
+  when it finishes. Its `began` is when the running turn did: where storage
+  names no message as the ring does (agy numbers its steps), an answer
+  stored since then is the ring's own.
   """
   @spec reattach([map()], [map()], pos_integer() | nil, [map()]) :: {[entry()], t()}
   @spec reattach([map()], [map()], pos_integer() | nil, [map()], non_neg_integer()) ::
@@ -733,6 +742,8 @@ defmodule OnticWeb.ThreadLive.Entries do
             do: id
       )
 
+    began = work_snapshot[:began]
+
     # The last stored turn stays open only once storage holds the running
     # turn's prompt; before then every stored turn is finished.
     {stored, running?} =
@@ -743,9 +754,15 @@ defmodule OnticWeb.ThreadLive.Entries do
         MapSet.size(ids) == 0 ->
           through_prompt(messages, running)
 
+        Enum.any?(messages, &MapSet.member?(ids, &1.message_id)) ->
+          {Enum.reject(messages, &MapSet.member?(ids, &1.message_id)), true}
+
+        began ->
+          {Enum.reject(messages, &(&1.role == :assistant and since?(&1, began))),
+           Enum.any?(messages, &(starts_turn?(&1) and since?(&1, began)))}
+
         true ->
-          {Enum.reject(messages, &MapSet.member?(ids, &1.message_id)),
-           Enum.any?(messages, &MapSet.member?(ids, &1.message_id))}
+          {messages, false}
       end
 
     {from_storage, open} = stored_entries(stored, calls, index(holds), running?, true, before)
@@ -792,6 +809,11 @@ defmodule OnticWeb.ThreadLive.Entries do
     if length(prompts) >= n,
       do: {Enum.take(messages, List.last(prompts) + 1), true},
       else: {messages, false}
+  end
+
+  defp since?(message, began) do
+    at = at(message)
+    at != nil and within_turn?(%{started_at: began, next_at: nil}, at)
   end
 
   # A message read during a turn belongs to that turn.
