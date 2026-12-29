@@ -236,6 +236,11 @@ defmodule Ontic.Fleet.Remote do
   def pictures?(%{snapshot: %{"capabilities" => %{"thread_pictures" => true}}}), do: true
   def pictures?(_peer), do: false
 
+  @doc "Whether a card of the peer takes the owner's own words as its answer, and a note after it."
+  @spec own_words?(map() | nil) :: boolean()
+  def own_words?(%{snapshot: %{"capabilities" => %{"own_words" => true}}}), do: true
+  def own_words?(_peer), do: false
+
   @doc """
   Whether a thread of the peer takes files into its message field here. No snapshot says it of
   a thread the peer does not share, but each Ontic that sends the thread tree does.
@@ -450,6 +455,7 @@ defmodule Ontic.Fleet.Remote do
             domain: domain(peer, item),
             mcpd?: mcpd_cards?(peer),
             home_actions?: home_actions?(peer),
+            own_words?: own_words?(peer),
             snoozes?: match?(%{"capabilities" => %{"snooze" => true}}, peer.snapshot),
             meta: meta(kind, item["detail"]),
             high?: kind == :card and action == nil,
@@ -2068,6 +2074,10 @@ defmodule Ontic.Fleet.Remote do
   `:domain` (a board proposal's), `:answers` (a question's), `:choice` (a
   decision ask's), `:run_now` (a proposed command's) and `:until` (a snooze's).
 
+  A decision answered in the owner's own words has a blank `:choice`, and a dismissed question
+  may carry a `:note`. A peer on an older release knows neither, so it gets the words in the
+  way it does take: with a Dismiss, or as the answer to the question. That answers `"older"`.
+
   Answers `{:ok, outcome}` (`"decided"`, or `"already"` when the peer had
   settled it), or `{:error, reason}`: `:offline`, `:timeout`, `:updating`
   when the peer has no such route yet, `:gone`, `:short_name`,
@@ -2076,13 +2086,35 @@ defmodule Ontic.Fleet.Remote do
   """
   @spec decide_approval(String.t(), {atom(), String.t()}, keyword()) ::
           {:ok, String.t()} | {:error, term()}
-  def decide_approval(instance, {kind, remote_id}, opts) do
+  def decide_approval(instance, {kind, _id} = target, opts) do
+    older = older_words(kind, opts, opts[:note])
+
+    if older == nil or own_words?(Store.get(instance)),
+      do: post_decision(instance, target, opts),
+      else: with({:ok, "decided"} <- post_decision(instance, target, older), do: {:ok, "older"})
+  end
+
+  # How an older release takes the owner's own words, or nil where they need no other way.
+  defp older_words(:decision_ask, opts, note) when is_binary(note) and note != "" do
+    if opts[:decision] == "decide" and opts[:choice] in [nil, ""],
+      do: opts |> Keyword.delete(:choice) |> Keyword.put(:decision, "dismiss")
+  end
+
+  defp older_words(:question, opts, note) when is_binary(note) and note != "" do
+    if opts[:decision] == "dismiss" and is_map(opts[:own_answers]),
+      do: Keyword.merge(opts, decision: "answer", answers: opts[:own_answers])
+  end
+
+  defp older_words(_kind, _opts, _note), do: nil
+
+  defp post_decision(instance, {kind, remote_id}, opts) do
     body =
       %{
         "idempotency_key" => Ecto.UUID.generate(),
         "decision" => Keyword.fetch!(opts, :decision),
         "scope" => opts[:scope],
         "note" => opts[:note],
+        "done" => opts[:done],
         "confirm" => opts[:confirm],
         "confirm_run_free" => if(opts[:decision] == "restore", do: true),
         "digest" => opts[:digest],

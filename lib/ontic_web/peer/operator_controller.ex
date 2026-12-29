@@ -1463,6 +1463,15 @@ defmodule OnticWeb.Peer.OperatorController do
       else: outcome({:error, :decided})
   end
 
+  # They add words to an answer they gave.
+  defp decide(peer, "decision_ask", "decision-" <> ref, %{"decision" => "words"} = params, _) do
+    note = text(params["note"]) || ""
+
+    {:owner, "peer:" <> peer}
+    |> Holds.add_words(ref, note, done?: params["done"] == true)
+    |> outcome()
+  end
+
   defp decide(peer, kind, id, params, opened?) do
     actor = {:owner, "peer:" <> peer}
     decision = params["decision"]
@@ -1796,7 +1805,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp run(%Row{kind: :question, data: %{hold: hold}}, decision, actor, _peer, params) do
     case decision do
       "dismiss" ->
-        Holds.dismiss_question(actor, hold.ref)
+        Holds.dismiss_question(actor, hold.ref, note: params["note"])
 
       "answer" ->
         case params["answers"] do
@@ -1809,7 +1818,8 @@ defmodule OnticWeb.Peer.OperatorController do
   defp run(%Row{kind: :decision_ask, data: %{hold: hold}}, "decide", actor, _peer, params) do
     options = ThreadTrustComponents.normalize_decision_options(hold.payload["options"])
 
-    if Enum.any?(options, &(&1.label == params["choice"])),
+    # No choice, and the note is the answer.
+    if params["choice"] in ["", nil] or Enum.any?(options, &(&1.label == params["choice"])),
       do: Holds.answer_decision(hold.ref, params["choice"], params["note"], actor: actor),
       else: {:error, :wrong_decision}
   end

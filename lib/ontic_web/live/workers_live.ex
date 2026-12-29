@@ -919,8 +919,8 @@ defmodule OnticWeb.WorkersLive do
     end
   end
 
-  def handle_event("deny_hold", %{"id" => id}, socket) do
-    case Holds.deny(:owner, id) do
+  def handle_event("deny_hold", %{"id" => id} = params, socket) do
+    case Holds.deny(:owner, id, Ontic.Holds.Words.clean(params["note"])) do
       {:ok, hold} ->
         flash =
           if hold.kind in [:tool, :ask, :cross_domain, :field_change],
@@ -944,8 +944,9 @@ defmodule OnticWeb.WorkersLive do
 
   def handle_event("answer_decision_ask", %{"id" => id, "choice" => choice} = params, socket) do
     case ThreadGuard.answer_decision(id, choice, params["note"]) do
-      {:ok, _} ->
-        {:noreply, socket |> load() |> put_flash(:info, "Decision recorded: #{choice}.")}
+      {:ok, hold} ->
+        text = OnticWeb.ObjectComponents.chose(hold.answer)
+        {:noreply, socket |> load() |> put_flash(:info, text)}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not save that decision. Try again.")}

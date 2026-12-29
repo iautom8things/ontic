@@ -24,7 +24,7 @@ defmodule Ontic.Tools.Decisions do
     [
       tool(
         "decisions.ask",
-        "Ask #{Ontic.Identity.display_name()} for a structured decision without blocking your turn. Opens a durable decision card on Home and in thread chrome, and returns immediately so you can keep independent work moving. When #{Ontic.Identity.display_name()} answers, Ontic records a confirmed decision agreement in the ontology and wakes you with its [[f-...]] ref. Never bury owner decisions in chat prose.",
+        "Ask #{Ontic.Identity.display_name()} for a structured decision without blocking your turn. Opens a durable decision card on Home and in thread chrome, and returns immediately so you can keep independent work moving. When #{Ontic.Identity.display_name()} answers, Ontic records a confirmed decision agreement in the ontology and wakes you with its [[f-...]] ref. They can always answer in their own words or add a note to a choice, so offer no \"Something else\" option. Never bury owner decisions in chat prose.",
         %{
           "topic" =>
             str(

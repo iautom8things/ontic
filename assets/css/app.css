@@ -2761,6 +2761,16 @@ a:has(> .md-url-icon):focus-visible::before {
   display: none;
 }
 
+/* While they write on a card, the thread's message field leaves its room to the card. */
+:root[data-keyboard-open]:has(.o-own-words textarea:focus) #composer-dock {
+  display: none;
+}
+
+/* Send as my answer shows once there are words of their own, or a file. */
+[data-own-words]:not(:has(.o-own-words :is(textarea:not(:placeholder-shown), li))) [data-send-words] {
+  display: none;
+}
+
 /* While offline nothing on the page is live and no tap reaches the server:
    live dots stop breathing and lose their glow, and a shared control that
    sends an event dims and takes no tap. <.button> carries data-intent; the

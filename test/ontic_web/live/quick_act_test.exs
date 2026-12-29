@@ -111,13 +111,15 @@ defmodule OnticWeb.QuickActTest do
              "Open thread"
            )
 
-    view |> element("#shell-quick-act-note-form") |> render_change(%{"note" => "After lunch"})
-    view |> element("#act-decision-ask-#{hold.ref}-opt-1") |> render_click()
+    # The browser puts the words on the button they press.
+    view
+    |> element("#act-decision-ask-#{hold.ref}-opt-1")
+    |> render_click(%{"note" => "After lunch"})
 
     assert %{status: :pending, answer: answer} = Repo.get!(Hold, hold.id)
     assert %{"choice" => "Ship now", "note" => "After lunch"} = answer
     refute has_element?(view, @dialog)
-    assert has_element?(view, "#toast-info-text", "You chose Ship now.")
+    assert has_element?(view, "#toast-info-text", "You chose Ship now, with your note.")
 
     # The ledger's notice of the change takes the count off the row.
     changed = fn ->
@@ -131,7 +133,7 @@ defmodule OnticWeb.QuickActTest do
     # Undo opens the card again with the note, and the count is back.
     view |> element("#toast-info-undo") |> render_click()
     assert has_element?(view, card, "Ship the parser now or wait?")
-    assert view |> element("#shell-quick-act-note") |> render() =~ "After lunch"
+    assert has_element?(view, "#act-decision-ask-#{hold.ref}-words[data-kept='After lunch']")
     refute has_element?(view, "#toast-info")
     assert Hold.asking?(Repo.get!(Hold, hold.id))
     changed.()
@@ -163,9 +165,8 @@ defmodule OnticWeb.QuickActTest do
       refute has_element?(view, "#shell-quick-act-body ##{id}-#{choice}")
     end
 
-    assert has_element?(view, "label[for=shell-quick-act-note]", "Add a note")
     # A long note shows all of its words before the tap that sends it.
-    assert has_element?(view, "textarea#shell-quick-act-note.autosize")
+    assert has_element?(view, "#shell-quick-act-choices textarea##{id}-own.autosize")
     assert has_element?(view, "##{id}-impact-more[aria-expanded=false]", "More")
 
     # The thread draws the same decision whole, with its choices in the card.
@@ -227,12 +228,12 @@ defmodule OnticWeb.QuickActTest do
 
     view = open!(conn, at)
     form = "#act-question-#{question.ref}-form"
-    assert has_element?(view, form <> " input[name='answers[0][other]']")
+    assert has_element?(view, form <> " textarea[name='words']")
 
     # Its session is gone, so Ontic withdraws it and the draft is next.
     view
     |> element(form)
-    |> render_submit(%{"hold" => question.id, "answers" => %{"0" => %{"other" => "Teal"}}})
+    |> render_submit(%{"hold" => question.id, "note" => "Teal"})
 
     assert status(question) == :withdrawn
     refute has_element?(view, form)

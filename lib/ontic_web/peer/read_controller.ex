@@ -273,6 +273,8 @@ defmodule OnticWeb.Peer.ReadController do
         "row_acts" => true,
         "worker_pins" => true,
         "thread_pictures" => true,
+        # A card here takes the owner's own words as the answer, and a note after it.
+        "own_words" => true,
         "thread_tree" => true,
         "start_ids" => true,
         "swarms" => true,
@@ -652,7 +654,9 @@ defmodule OnticWeb.Peer.ReadController do
   defp snoozed_until(_row), do: nil
 
   # The choice and the note, or the note alone of an answer that was taken back.
-  defp answer(%{data: %{hold: %{answer: %{} = answer}}}), do: Map.take(answer, ~w(choice note))
+  defp answer(%{data: %{hold: %{answer: %{} = answer}}}),
+    do: Map.take(answer, ~w(choice note own))
+
   defp answer(_row), do: nil
 
   defp answer_at(%{data: %{hold: %{answer_at: at}}}), do: at

@@ -65,11 +65,11 @@ async page => {
     await place.filter({hasText: "1 of " + left}).waitFor()
 
     if (width > 760) {
-      await page.locator("#shell-quick-act-note").fill("After the last import")
+      await sheet.locator("textarea").fill("After the last import")
       await sheet.locator("[id$='-opt-0']").click()
       left--
       await place.filter({hasText: "1 of " + left}).waitFor()
-      await page.locator("#toast-info-text", {hasText: "You chose Ship tonight."}).waitFor()
+      await page.locator("#toast-info-text", {hasText: "You chose Ship tonight, with your note."}).waitFor()
       await count.filter({hasText: String(left)}).waitFor()
       await shot("answered-dark")
       check(new URL(page.url()).pathname === path, at("Left the page after an answer"))

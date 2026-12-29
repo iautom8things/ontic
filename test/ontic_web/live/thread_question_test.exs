@@ -85,6 +85,24 @@ defmodule OnticWeb.ThreadQuestionTest do
     {view, hold, card}
   end
 
+  @tag spec: "ontic.attention.own_words"
+  test "their own words go along with a pick, and answer what they picked nothing for",
+       %{conn: conn, s: s, log: log} do
+    {view, hold, card} = asked!(conn, s)
+
+    view
+    |> element(card <> "-form")
+    |> render_submit(%{
+      "hold" => hold.id,
+      "answers" => %{"1" => %{"password" => "s3cr3t"}},
+      "note" => "A dark one"
+    })
+
+    answers = %{"Which color should the button be?" => ["A dark one"], "token" => ["s3cr3t"]}
+    wait(fn -> FakeHarness.entries(log, "approval") |> Enum.any?(&(&1["answers"] == answers)) end)
+    wait_for(view, card <> "-receipt-row-0", "A dark one")
+  end
+
   @tag spec: "ontic.web.threads.req.question_card"
   test "the card asks each question, waits for every answer, sends them and keeps no secret",
        %{conn: conn, s: s, log: log} do

@@ -2065,6 +2065,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       class="w-full max-w-full min-w-0"
       data-pill={"Decide #{@topic}"}
       data-status="pending"
+      data-own-words
     >
       <:title>
         <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
@@ -2081,7 +2082,21 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         <p :if={@recommendation} class="text-meta text-graphite wrap-anywhere">
           Recommended choice · {@recommendation}
         </p>
+        <OnticWeb.Components.OwnWords.own_words
+          id={"ledger-dec-" <> @hold.id}
+          hold={@hold}
+        />
         <div :if={@options != []} class="mt-1 flex flex-wrap gap-2">
+          <.button
+            id={"ledger-dec-send-" <> @hold.id}
+            size="sm"
+            phx-click="answer_decision_ask"
+            phx-value-id={@hold.id}
+            phx-value-choice=""
+            data-send-words
+          >
+            Send as my answer
+          </.button>
           <.button
             :for={{opt, idx} <- Enum.with_index(@options)}
             id={"ledger-dec-opt-#{@hold.id}-#{idx}"}

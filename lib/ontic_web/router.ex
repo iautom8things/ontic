@@ -150,6 +150,10 @@ defmodule OnticWeb.Router do
     # its way to another thread (ontic.web.shell.req.page_snap_capture).
     post "/snaps/page", SnapController, :page
     post "/snaps", SnapController, :create
+
+    # A picture or a file for the owner's own words on a card (ontic.attention.own_words).
+    post "/holds/:hold/files", AnswerFileController, :create
+    post "/instances/:instance/chat/:slug/files", AnswerFileController, :linked
   end
 
   # Other scopes may use custom stacks.
