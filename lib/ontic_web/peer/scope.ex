@@ -860,6 +860,20 @@ defmodule OnticWeb.Peer.Scope do
     |> MapSet.new(&elem(&1, 0))
   end
 
+  @doc "The ids of those of these holds and pending items that a link for `only` lists."
+  @spec waiting([Hold.t() | Pending.Item.t()], domain()) :: MapSet.t(String.t())
+  def waiting(things, only) do
+    rows =
+      for thing <- things,
+          do: decided_row(thing.id, waiting_data(thing))
+
+    lookup = DomainFocus.lookup(sessions: DomainFocus.row_sessions(rows), boards: false)
+    for row <- rows, row_domain(row, lookup) == only, into: MapSet.new(), do: row.id
+  end
+
+  defp waiting_data(%Hold{} = hold), do: %{hold: hold}
+  defp waiting_data(item), do: %{item: item}
+
   @doc """
   The domain of a waiting row under `lookup` (`DomainFocus.lookup/1`, with the rows' sessions and
   the boards): what its project and its session agree on. Nil when they do not, or when it has none.

@@ -76,6 +76,7 @@ defmodule Ontic.Tools.Render do
   def path(:agent, slug) when is_binary(slug), do: "/agents/" <> slug
   def path(:chat, {instance, to}), do: "/instances/" <> instance <> "/chat/" <> to
   def path(:chat, to) when is_binary(to), do: "/chat/" <> to
+  def path(:session, {instance, id}), do: "/instances/" <> instance <> "/sessions/" <> id
   def path(:session, id) when is_binary(id), do: "/sessions/" <> id
 
   @doc "A project."

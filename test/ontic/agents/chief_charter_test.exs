@@ -27,6 +27,13 @@ defmodule Ontic.Agents.ChiefCharterTest do
     do:
       "You are the chief of staff. You keep #{name} ahead of what waits on them:\nstatus, projects and agents. You change the look when they ask. Cite ontology\nfacts with their [[f-...]] markers.\n"
 
+  # The fourth charter, whose tools for what waits, runs and is used up knew one machine only,
+  # by what the fifth one changed.
+  @fifth [
+    {"`status_waiting`, `status_workers`, `status_sessions` and `status_usage` take `instance` too. ",
+     ""}
+  ]
+
   # The third charter, which knew no pull requests, by what the fourth one changed.
   @fourth [
     {~r/^- `pr_status` is the Pull requests page.*\n/m, ""},
@@ -55,14 +62,15 @@ defmodule Ontic.Agents.ChiefCharterTest do
      "so take them from the project's lead and say so."}
   ]
 
-  defp third_charter(set, name) do
+  defp fourth_charter(set, name) do
     was = Ontic.Env.get(Ontic.Identity, [])
     Ontic.TestEnv.put(Ontic.Identity, if(name, do: [display_name: name], else: []))
-    text = before(ChiefCharter.text(set), @fourth)
+    text = before(ChiefCharter.text(set), @fifth)
     Ontic.TestEnv.put(Ontic.Identity, was)
     text
   end
 
+  defp third_charter(set, name), do: set |> fourth_charter(name) |> before(@fourth)
   defp second_charter(set, name), do: set |> third_charter(name) |> before(@third)
 
   defp before(text, changes) do
@@ -248,6 +256,24 @@ defmodule Ontic.Agents.ChiefCharterTest do
     end
 
     assert ChiefCharter.seeded?(third_charter(:starter, nil))
+  end
+
+  @tag spec: "ontic.agents.seed_chief_of_staff"
+  test "a chief on the fourth charter hears once that four tools read other machines too" do
+    seed_old!(fourth_charter(:home, "Al"))
+    seed!()
+    assert version().instructions == ChiefCharter.text(:home)
+    # The tools it names are there and take the machine.
+    named = ~w(status.sessions status.usage status.waiting status.workers)
+
+    takes =
+      for t <- Tools.granted(version()), t.input_schema["properties"]["instance"], do: t.name
+
+    assert named -- takes == []
+    before = {chief().version, changes()}
+    seed!()
+    assert {chief().version, changes()} == before
+    assert ChiefCharter.seeded?(fourth_charter(:starter, nil))
   end
 
   @tag spec: "ontic.agents.seed_chief_of_staff"

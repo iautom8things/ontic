@@ -27,6 +27,9 @@ defmodule Ontic.Tools.Status do
   20 (ontic.tools.waiting_counts_own_items), and the uncited turns of the
   last 7 days per harness, naming only the harnesses with one (ontic.tools.waiting_names_uncited_harnesses).
   Home calls it through `waiting/1` as the owner, who reads both domains.
+
+  With `instance`, waiting, workers, sessions and usage answer from another of the owner's
+  machines (`Ontic.Tools.Status.Elsewhere`), which reads them through `for_link/4`.
   """
   @behaviour Ontic.Tools
 
@@ -34,10 +37,9 @@ defmodule Ontic.Tools.Status do
   import Ontic.Repo.Dialect, only: [json_each: 1, json_items: 1, uuid?: 1]
   import Ontic.Tools.Schema
 
-  alias Ontic.{Agents, Holds, Instances, Projects, Repo, ThreadGroups, Threads}
+  alias Ontic.{Agents, Domains, Holds, Instances, Projects, Repo, ThreadGroups, Threads}
   alias Ontic.Agents.{Agent, Presence, Version}
   alias Ontic.Domains.ProfileDomain
-  alias Ontic.Fleet.AgentRpc
   alias Ontic.Holds.Hold
   alias Ontic.Ledger.Change
   alias Ontic.Ontology.{Conflict, FactSource, Node}
@@ -46,6 +48,7 @@ defmodule Ontic.Tools.Status do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Tools.{Context, Render, Visible}
+  alias Ontic.Tools.Status.{Elsewhere, GoOn, Limits}
   alias Ontic.Workers.Worker
 
   @list_cap 50
@@ -53,6 +56,7 @@ defmodule Ontic.Tools.Status do
   @thread_statuses ~w(active settled all)
   @session_statuses ~w(all live ended)
   @remote_params ~w(q status project agent limit)
+  @elsewhere " Name instance to read another of the owner's machines. Then read_at says when it answered."
   @old_after_days 3
   @backlog_over 20
   @uncited_days 7
@@ -62,8 +66,9 @@ defmodule Ontic.Tools.Status do
     [
       tool(
         "status.waiting",
-        "What waits on #{Ontic.Identity.display_name()} in Ontic: open pending items and holds, oldest first, with counts by kind and each item's age in days. A hold and its own item count once. Also how many are older than 3 days, by kind, with backlog set above 20, and the uncited turns per harness of the last #{@uncited_days} days, as uncited_days says.",
-        %{}
+        "What waits on #{Ontic.Identity.display_name()} in Ontic: open pending items and holds, oldest first, with counts by kind and each item's age in days. A hold and its own item count once. Also how many are older than 3 days, by kind, with backlog set above 20, and the uncited turns per harness of the last #{@uncited_days} days, as uncited_days says." <>
+          @elsewhere,
+        %{"instance" => str("The machine to read, by its peers.json name, when not this one.")}
       ),
       tool(
         "status.agents",
@@ -72,13 +77,16 @@ defmodule Ontic.Tools.Status do
       ),
       tool(
         "status.workers",
-        "Worker sessions that have not ended: ticket, harness, status and when each started.",
-        %{}
+        "Worker sessions that have not ended: ticket, harness, status and when each started." <>
+          @elsewhere,
+        %{"instance" => str("The machine to read, by its peers.json name, when not this one.")}
       ),
       tool(
         "status.sessions",
-        "Sessions running now, and those that ended in the last 24 hours with why they ended, the newest ended first. Each names its agent, project, thread and title where it has one. limit caps only the ended list; total_live, total_ended and truncated say how many there are.",
+        "Sessions running now, and those that ended in the last 24 hours with why they ended, the newest ended first. Each names its agent, project, thread and title where it has one. limit caps only the ended list; total_live, total_ended and truncated say how many there are. can_go_on says for an ended one: resume (a message starts it again), sign in (its login ran out), after the limit resets (at limit_resets_at), waits for the owner, went on already (in a newer session), or no." <>
+          @elsewhere,
         %{
+          "instance" => str("The machine to read, by its peers.json name, when not this one."),
           "q" => str("Text to find in a session's title, agent, project or ticket, in any case."),
           "status" =>
             enum(@session_statuses, "all (the default), live, or ended in the last 24 hours."),
@@ -88,8 +96,14 @@ defmodule Ontic.Tools.Status do
         }
       ),
       tool(
+        "status.usage",
+        "How full each login's limits are: used_percent and resets_at of each window, and checked_at, when that was measured. A work session sees only work logins. not_read names the programs whose limits could not be read. only_marked means that the other machine names only logins its owner marked with that domain, so an empty list does not mean that it has none." <>
+          @elsewhere,
+        %{"instance" => str("The machine to read, by its peers.json name, when not this one.")}
+      ),
+      tool(
         "status.threads",
-        "Search the threads in #{Ontic.Identity.display_name()}'s sidebar: canonical agent chats, project and standalone threads, and workers that run, are stuck or wait on them. Each row has its title, its description when it has one, its handle (to, which messages.send takes), its agent, project, presence and last activity, and lead true when it is the PM of its project. Waiting, working and stuck threads come first, then the most recently active. A work session sees only work threads. Name instance to list the threads on another of #{Ontic.Identity.display_name()}'s machines.",
+        "Search the threads in #{Ontic.Identity.display_name()}'s sidebar: canonical agent chats, project and standalone threads, and workers that run, are stuck or wait on them. Each row has its title, its description when it has one, its handle (to, which messages.send takes), its agent, project, presence and last activity, and lead true when it is the PM of its project. Waiting, working and stuck threads come first, then the most recently active. A work session sees only work threads. Name instance to list the threads on another of #{Ontic.Identity.display_name()}'s machines. Then read_at says when it answered.",
         %{
           "q" =>
             str(
@@ -126,7 +140,15 @@ defmodule Ontic.Tools.Status do
   end
 
   @impl Ontic.Tools
-  def call("status.waiting", _args, ctx), do: {:ok, waiting(ctx)}
+  def call("status.waiting", args, ctx) do
+    here_or_there(args, ctx, "/waiting", "waiting items", fn -> {:ok, waiting(ctx)} end)
+  end
+
+  def call("status.usage", args, ctx) do
+    here_or_there(args, ctx, "/usage", "logins", fn ->
+      {:ok, Limits.read(Context.work?(ctx))}
+    end)
+  end
 
   def call("status.agents", _args, ctx) do
     agents =
@@ -161,47 +183,12 @@ defmodule Ontic.Tools.Status do
      }}
   end
 
-  def call("status.workers", _args, ctx) do
-    workers =
-      from(s in Session,
-        where: s.kind == :worker and s.status != :ended and s.inserted_at <= ^ctx.now
-      )
-      |> session_scope(ctx)
-      |> order(:started_at)
-      |> Repo.all()
-
-    {:ok, %{workers: Enum.map(workers, &session/1)}}
+  def call("status.workers", args, ctx) do
+    here_or_there(args, ctx, "/worker-sessions", "workers", fn -> {:ok, worker_sessions(ctx)} end)
   end
 
   def call("status.sessions", args, ctx) do
-    with {:ok, filter} <- filter(args, ctx, @session_statuses, @list_cap) do
-      day_ago = DateTime.add(ctx.now, -1, :day)
-
-      rows =
-        from(s in Session,
-          where: s.inserted_at <= ^ctx.now and (s.status != :ended or s.ended_at >= ^day_ago)
-        )
-        |> session_scope(ctx)
-        |> owned_by(filter)
-        |> enriched()
-        |> Repo.all()
-        |> Enum.map(&session_row/1)
-        |> Enum.filter(&matches?(&1, filter.q))
-
-      {live, ended} = Enum.split_with(rows, fn {s, _row} -> s.status != :ended end)
-      live = if filter.status == "ended", do: [], else: live
-      ended = if filter.status == "live", do: [], else: Enum.sort(ended, &newer_end?/2)
-      shown = Enum.take(ended, filter.limit)
-
-      {:ok,
-       %{
-         live: Enum.map(live, &elem(&1, 1)),
-         ended: Enum.map(shown, &elem(&1, 1)),
-         total_live: length(live),
-         total_ended: length(ended),
-         truncated: length(ended) > length(shown)
-       }}
-    end
+    here_or_there(args, ctx, "/sessions", "sessions", fn -> sessions(args, ctx) end)
   end
 
   def call("status.threads", args, ctx) do
@@ -384,8 +371,8 @@ defmodule Ontic.Tools.Status do
   per harness (`uncited`), naming only harnesses with one. mcpd cards, Slack
   and bw never count. Home's lead line calls it with `owner/1`'s context.
   """
-  @spec waiting(Context.t()) :: map()
-  def waiting(%Context{} = ctx) do
+  @spec waiting(Context.t(), :work | :personal | nil) :: map()
+  def waiting(%Context{} = ctx, link \\ nil) do
     {items, facts} =
       from(i in Item, where: i.status == :open and i.inserted_at <= ^ctx.now)
       |> items(ctx)
@@ -399,6 +386,8 @@ defmodule Ontic.Tools.Status do
       |> order(:inserted_at)
       |> Repo.all()
       |> Enum.split_with(&MapSet.member?(held, &1.id))
+
+    {items, holds} = waiting_for(items, holds, backed, link)
 
     questions =
       for %Hold{kind: :question} = h <- backed, into: %{}, do: {h.id, Holds.target_preview(h)}
@@ -416,7 +405,7 @@ defmodule Ontic.Tools.Status do
       older_than_3_days: length(old),
       old_by_kind: Enum.frequencies(old),
       backlog: length(old) > @backlog_over,
-      uncited: uncited(ctx),
+      uncited: if(link, do: %{}, else: uncited(ctx)),
       uncited_days: @uncited_days,
       items:
         items
@@ -441,6 +430,18 @@ defmodule Ontic.Tools.Status do
           }
         end)
     }
+  end
+
+  # What a link for one domain lists, by the rule of Home over that link. An item of a hold goes
+  # by its hold, which knows both sides of a message between the domains.
+  defp waiting_for(items, holds, _backed, nil), do: {items, holds}
+
+  defp waiting_for(items, holds, backed, link) do
+    backed = Map.new(backed, &{&1.id, &1})
+    goes = OnticWeb.Peer.Scope.waiting(items ++ Map.values(backed) ++ holds, link)
+
+    {Enum.filter(items, &((backed[&1.refs["hold_id"]] || &1).id in goes)),
+     Enum.filter(holds, &(&1.id in goes))}
   end
 
   @doc "The owner's context for the status tools as of `now`: no session, both domains."
@@ -859,37 +860,50 @@ defmodule Ontic.Tools.Status do
   defp last_active(nil, owner, _activity), do: owner.inserted_at
   defp last_active(session, _owner, activity), do: activity[session.id] || session.inserted_at
 
-  # The same list on another of the owner's machines, through its agent
-  # endpoint with the caller's domain key. Every handle comes back named
+  # The answer of this machine, or of the one that `instance` names, as it came but for the paths,
+  # which lead there from here.
+  defp here_or_there(args, ctx, path, what, here) do
+    case optional(args, "instance") do
+      instance when instance in [nil, ""] ->
+        here.()
+
+      instance ->
+        if instance == Instances.name() do
+          here.()
+        else
+          with {:ok, answer} <- Elsewhere.ask(instance, path, remote_params(args), ctx, what),
+               do: {:ok, Map.new(answer, &there(&1, instance))}
+        end
+    end
+  end
+
+  defp remote_params(args),
+    do: for(key <- @remote_params, args[key] not in [nil, ""], into: %{}, do: {key, args[key]})
+
+  defp there({key, rows}, instance) when key in ["live", "ended", "workers"] and is_list(rows),
+    do: {key, Enum.map(rows, &session_there(&1, instance))}
+
+  defp there(pair, _instance), do: pair
+
+  defp session_there(%{"id" => "" <> _ = id} = row, instance),
+    do: Map.put(row, "path", Render.path(:session, {instance, id}))
+
+  defp session_there(row, _instance), do: row
+
+  # The same list on another of the owner's machines. Every handle comes back named
   # `<instance>/<to>`, so messages.send reaches it there.
   defp remote_threads(instance, args, ctx) do
-    if instance == Ontic.Instances.name() do
+    if instance == Instances.name() do
       threads(args, ctx)
     else
-      domain = if Context.work?(ctx), do: :work, else: :personal
-      from = %{agent: ctx.agent.slug || ctx.agent.id, session_id: ctx.session.id}
+      with {:ok, answer} <-
+             Elsewhere.ask(instance, "/threads", remote_params(args), ctx, "threads") do
+        case answer do
+          %{"threads" => rows} when is_list(rows) ->
+            {:ok, %{answer | "threads" => Enum.map(rows, &prefixed(&1, instance))}}
 
-      params =
-        for key <- @remote_params, args[key] not in [nil, ""], into: %{}, do: {key, args[key]}
-
-      with {:ok, peer} <- AgentRpc.peer(instance),
-           {:ok, key} <- key_domain(domain, peer) do
-        case AgentRpc.request(peer, key, :get, "/threads", params, from) do
-          {:ok, %{"threads" => rows} = answer} when is_list(rows) ->
-            {:ok,
-             Map.merge(answer, %{
-               "instance" => instance,
-               "threads" => Enum.map(rows, &prefixed(&1, instance))
-             })}
-
-          {:ok, _answer} ->
+          _none ->
             {:error, "#{instance} answered with no list of threads."}
-
-          {:cross_domain, other} ->
-            {:error, "The threads on #{instance} are in the #{other} domain."}
-
-          {:error, why} ->
-            {:error, why}
         end
       end
     end
@@ -904,20 +918,118 @@ defmodule Ontic.Tools.Status do
 
   defp prefixed(row, _instance), do: row
 
-  defp key_domain(domain, peer) do
-    cond do
-      domain in peer.allowed_domains ->
-        {:ok, domain}
+  ## What another machine reads here
 
-      domain == :work ->
-        {:error, "#{peer.name} holds only personal threads, which a work session cannot list."}
+  @doc """
+  What `tool` (waiting, workers, sessions or usage) answers here for a caller on another machine
+  (`/peer/v1/agent`): what a `work_only` caller, or a personal one, sees at `now`. `link` is the
+  one domain that the link to that machine serves, if it serves one. Then nothing goes out that
+  is not known to be of that domain, and no name of an agent or a login that is not.
+  """
+  @spec for_link(:waiting | :workers | :sessions | :usage, map(), DateTime.t(), keyword()) ::
+          {:ok, map()} | {:error, String.t()}
+  def for_link(tool, args, %DateTime{} = now, opts) do
+    scope = if opts[:work_only], do: {:agent, :work}, else: {:agent, :personal}
+    ctx = %{owner(now) | scope: scope}
 
-      true ->
-        {:ok, hd(peer.allowed_domains)}
+    case tool do
+      :waiting -> {:ok, waiting(ctx, opts[:link])}
+      :workers -> {:ok, worker_sessions(ctx, opts[:link])}
+      :sessions -> sessions(args, ctx, opts[:link])
+      :usage -> {:ok, Limits.read_for(opts[:link] || if(opts[:work_only], do: :work))}
     end
   end
 
+  ## status.workers
+
+  defp worker_sessions(ctx, link \\ nil) do
+    workers =
+      from(s in Session,
+        where: s.kind == :worker and s.status != :ended and s.inserted_at <= ^ctx.now
+      )
+      |> session_scope(ctx)
+      |> order(:started_at)
+      |> Repo.all()
+      |> of_link(link)
+
+    logins = link && Domains.snapshot(nil)
+    %{workers: Enum.map(workers, &(&1 |> session() |> login_for(&1, link, logins)))}
+  end
+
+  defp of_link(sessions, nil), do: sessions
+  defp of_link(sessions, link), do: OnticWeb.Peer.Scope.of_domain(sessions, link)
+
+  # A link for one domain names no login of the other, also not that of a session it shares.
+  defp login_for(row, _session, nil, _logins), do: row
+
+  defp login_for(row, session, link, logins) do
+    if Domains.mapped_domain(logins, {session.harness, session.profile}) == link,
+      do: row,
+      else: Map.delete(row, :profile)
+  end
+
+  # How many holds wait per thread, as far as the link may see what waits there.
+  defp held_for(now, nil), do: held(now)
+
+  defp held_for(now, link) do
+    unseen = OnticWeb.Peer.Scope.unseen(link, Hold.waiting())
+    now |> held() |> Map.drop(MapSet.to_list(unseen))
+  end
+
   ## status.sessions
+
+  defp sessions(args, ctx, link \\ nil) do
+    with {:ok, filter} <- filter(args, ctx, @session_statuses, @list_cap, link) do
+      day_ago = DateTime.add(ctx.now, -1, :day)
+
+      found =
+        from(s in Session,
+          where: s.inserted_at <= ^ctx.now and (s.status != :ended or s.ended_at >= ^day_ago)
+        )
+        |> session_scope(ctx)
+        |> owned_by(filter)
+        |> enriched()
+        |> Repo.all()
+        |> shared_rows(link)
+
+      weighed = GoOn.weigh(Enum.map(found, &elem(&1, 0)), held_for(ctx.now, link), ctx.now)
+
+      logins = link && Domains.snapshot(nil)
+
+      {live, ended} =
+        found
+        |> Enum.map(fn {s, row} -> {s, login_for(row, s, link, logins)} end)
+        |> Enum.filter(&matches?(&1, filter.q))
+        |> Enum.split_with(fn {s, _row} -> s.status != :ended end)
+
+      live = if filter.status == "ended", do: [], else: live
+      ended = if filter.status == "live", do: [], else: Enum.sort(ended, &newer_end?/2)
+      shown = Enum.take(ended, filter.limit)
+
+      {:ok,
+       %{
+         live: Enum.map(live, &elem(&1, 1)),
+         ended: for({s, row} <- shown, do: Map.put(row, :can_go_on, GoOn.words(s, weighed))),
+         total_live: length(live),
+         total_ended: length(ended),
+         truncated: length(ended) > length(shown)
+       }}
+    end
+  end
+
+  # Over a link for one domain an agent whose own project it may not see goes without a name.
+  defp shared_rows(found, nil), do: Enum.map(found, &session_row/1)
+
+  defp shared_rows(found, link) do
+    of_link = found |> Enum.map(&elem(&1, 0)) |> of_link(link) |> MapSet.new(& &1.id)
+    found = Enum.filter(found, fn row -> elem(row, 0).id in of_link end)
+    closed = Shared.unnamed(link, for({_s, %Agent{id: id}, _p, _t, _w} <- found, do: id))
+
+    for {s, agent, project, thread, worker} <- found do
+      agent = if agent && agent.id not in closed, do: agent
+      session_row({s, agent, project, thread, worker})
+    end
+  end
 
   # Narrows to one project's or agent's sessions.
   defp owned_by(query, %{project: project, agent: agent}) do
@@ -986,7 +1098,7 @@ defmodule Ontic.Tools.Status do
   # (one of `statuses`, the first by default for sessions, active for
   # threads), `project` and `agent` the caller can see, and `limit` within
   # 1..50.
-  defp filter(args, ctx, statuses, limit, link \\ nil, shared \\ Shared.with_link(nil)) do
+  defp filter(args, ctx, statuses, limit, link, shared \\ Shared.with_link(nil)) do
     default = if statuses == @thread_statuses, do: "active", else: hd(statuses)
     status = optional(args, "status") || default
     q = optional(args, "q")
@@ -1218,7 +1330,8 @@ defmodule Ontic.Tools.Status do
       project_id: s.project_id,
       started_at: s.started_at,
       ended_at: s.ended_at,
-      end_reason: s.end_reason
+      end_reason: s.end_reason,
+      limit_resets_at: if(s.end_reason == :quota, do: s.reset_at)
     }
     |> Map.reject(fn {_k, v} -> is_nil(v) end)
   end

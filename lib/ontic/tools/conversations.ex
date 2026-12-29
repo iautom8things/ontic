@@ -109,7 +109,7 @@ defmodule Ontic.Tools.Conversations do
            {:ok, key} <- key_domain(domain, peer) do
         case AgentRpc.request(peer, key, :get, "/sessions/" <> URI.encode(id), %{}, from) do
           {:ok, answer} ->
-            {:ok, Map.put(answer, "instance", instance)}
+            {:ok, Map.merge(answer, %{"instance" => instance, "read_at" => DateTime.utc_now()})}
 
           {:cross_domain, other} ->
             {:error, "That session on #{instance} is in the #{other} domain."}

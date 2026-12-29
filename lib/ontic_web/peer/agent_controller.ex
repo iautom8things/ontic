@@ -329,6 +329,17 @@ defmodule OnticWeb.Peer.AgentController do
     )
   end
 
+  def waiting(conn, params), do: status(conn, :waiting, params)
+  def worker_sessions(conn, params), do: status(conn, :workers, params)
+  def sessions(conn, params), do: status(conn, :sessions, params)
+  def usage(conn, params), do: status(conn, :usage, params)
+
+  defp status(conn, tool, params) do
+    args = Map.take(params, ~w(q status project agent limit))
+    opts = [work_only: domain(conn) == :work, link: Scope.one(conn)]
+    reply(conn, Ontic.Tools.Status.for_link(tool, args, DateTime.utc_now(), opts))
+  end
+
   def open_thread(
         %{assigns: %{peer_scope: :agent_personal}} = conn,
         %{"domain_only" => true} = params

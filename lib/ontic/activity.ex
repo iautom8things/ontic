@@ -253,7 +253,7 @@ defmodule Ontic.Activity do
   @ontic ~w(ontology.search ontology.get ontology.neighbors ontology.facts ontology.explain
             ontology.accounts ontology.assert ontology.replace ontology.link_artifact ontology.propose_kind
             ontology.propose_link_kind ontology.report outbox.draft outbox.withdraw
-            status.waiting status.agents status.workers status.sessions status.since status.project status.instances
+            status.waiting status.agents status.workers status.sessions status.usage status.since status.project status.instances
             workers.status workers.start workers.stop workers.message workers.propose bw.list bw.show bw.create
             bw.update bw.label bw.comment bw.close bw.reopen bw.dep bw.history conversations.read archive.search archive.read_chunk sources.read
             sources.search sources.refresh sources.propose_list projects.create projects.update agents.create
