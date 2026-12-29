@@ -107,6 +107,43 @@ async (page) => {
       await tab.waitForTimeout(500)
       const both = await tab.inputValue("#composer-input")
       if (both !== text + "\nAnd until when?") misses.push(name + " the field holds " + JSON.stringify(both) + " with a draft")
+
+      // A message was sent and the page loaded again before Ontic confirmed it. Then they type.
+      const mine = await tab.evaluate(() => {
+        const body = [...document.querySelectorAll("#entries > :not([data-provisional]) > [data-entry=you] p[data-bubble]")].pop()
+        return {id: body.closest("#entries > *").id.replace(/^entry-you-(s-)?/, ""), text: body.textContent.trim()}
+      })
+      const lost = {id: "wave24-lost", text: "Close the north gate.", prior: []}
+      for (const [what, sent, arrived] of [
+        ["that arrived", {...mine, prior: []}, true],
+        ["that arrived under another id", {id: "wave24-other", text: mine.text, prior: []}, true],
+        ["that did not arrive", lost, false]
+      ]) {
+        tab.free = false
+        tab.sent = []
+        await tab.evaluate(sent => {
+          sessionStorage.removeItem("ontic:draft:triage-pm:restore")
+          localStorage.setItem("ontic:draft:triage-pm", JSON.stringify({...sent, submitted: true}))
+        }, sent)
+        await tab.reload()
+        await tab.fill("#composer-input", "And the south gate?")
+        tab.free = true
+        await connected(tab)
+        await tab.waitForSelector("#loading-history", {state: "detached"})
+        await tab.waitForTimeout(700)
+        const now = await tab.evaluate(() => ({
+          field: document.getElementById("composer-input").value,
+          offered: document.getElementById("composer-recovery").checkVisibility(),
+          kept: JSON.parse(sessionStorage.getItem("ontic:draft:triage-pm:restore") || "[]").map(item => item.text)
+        }))
+        const want = {field: "And the south gate?", offered: !arrived, kept: arrived ? [] : [sent.text]}
+        if (JSON.stringify(now) !== JSON.stringify(want)) misses.push(name + " a message " + what + ": " + JSON.stringify(now))
+        nothing(tab, name + " a message " + what)
+      }
+      await shot("not-sent")
+      await tab.click("#composer-restore")
+      const back = await tab.inputValue("#composer-input")
+      if (!back.includes(lost.text) || !back.includes("And the south gate?")) misses.push(name + " Restore left " + JSON.stringify(back))
       await tab.fill("#composer-input", "")
       await tab.close()
 
