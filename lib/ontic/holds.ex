@@ -53,6 +53,7 @@ defmodule Ontic.Holds do
 
   alias Ontic.{
     Agents,
+    Attachments,
     CommandRoutines,
     Ledger,
     Messages,
@@ -70,6 +71,7 @@ defmodule Ontic.Holds do
   alias Ontic.Runtime.Gate.{Normalize, Rows}
   alias Ontic.Runtime.{Asks, Inbox}
   alias Ontic.Sessions.{Session, Turn}
+  alias OnticWeb.ThreadLive.{Delivery, Thread}
 
   @classes %{
     delete: "a delete outside its working folders",
@@ -898,6 +900,9 @@ defmodule Ontic.Holds do
   it once in the proposer's name, so the proposer hears how that run ended. A
   routine that can't be saved any more answers with its changeset or
   `{:refused, text}` and keeps the hold pending.
+
+  A `:note` in `opts` reaches the agent (`tell_note/2`). No program takes words with an
+  allow, so for a call that runs now it is the owner's own message right after.
   """
   @spec approve(Ledger.actor(), Hold.t() | String.t(), keyword()) ::
           {:ok, Hold.t()}
@@ -910,12 +915,60 @@ defmodule Ontic.Holds do
              | :not_offered
              | :not_live
              | :draining}
-  def approve(actor, hold, opts \\ []), do: decide(actor, hold, :approved, nil, opts)
+  def approve(actor, hold, opts \\ []) do
+    {note, opts} = Keyword.pop(opts, :note)
+    decide(actor, hold, :approved, Words.clean(note), opts)
+  end
 
   @doc "The owner denies a hold, with an optional note the agent reads."
   @spec deny(Ledger.actor(), Hold.t() | String.t(), String.t() | nil, keyword()) ::
           {:ok, Hold.t()} | {:error, :owner_only | :not_found | :decided | :not_live | :draining}
-  def deny(actor, hold, note \\ nil, opts \\ []), do: decide(actor, hold, :denied, note, opts)
+  def deny(actor, hold, note \\ nil, opts \\ []),
+    do: decide(actor, hold, :denied, Words.clean(note), opts)
+
+  @doc """
+  Sends the agent of `hold` the `note` the owner wrote with their yes, as their own message:
+  a running turn takes it at its next step. An agent that is not live gets it as a notice.
+  """
+  @spec tell_note(Hold.t(), String.t() | nil) :: :ok
+  def tell_note(%Hold{session_id: "" <> sid} = hold, "" <> _ = note) do
+    session = Repo.get!(Session, sid)
+    said = Words.said(note)
+    about = "(My note with my yes to #{asked(hold)}, #{hold.ref}.)"
+    text = Enum.map_join(Enum.reject([said, about], &is_nil/1), "\n\n", & &1)
+    id = "hold-note:" <> hold.id
+    files = Attachments.taken(Words.refs(note), Attachments.scope(session))
+
+    with %Thread{} = thread <- Thread.load(thread_slug(session)),
+         {:ok, _outcome, _session} <- Delivery.send(thread, id, text, files) do
+      :ok
+    else
+      _no_thread ->
+        words = "#{Ontic.Identity.display_name()} writes: #{Words.for_agent(note)}\n\n#{about}"
+        Ontic.Holds.Notify.deliver_or_enqueue(sid, words, "hold decision", id)
+    end
+  end
+
+  def tell_note(_hold, _none), do: :ok
+
+  defp thread_slug(%Session{kind: :helper, id: id}), do: id
+  defp thread_slug(%Session{thread_id: "" <> id}), do: id
+  defp thread_slug(%Session{kind: :worker, ticket_ref: "" <> ticket}), do: ticket
+
+  defp thread_slug(%Session{agent_id: id}),
+    do: with(%{slug: slug} <- Agents.get(id), do: slug)
+
+  # It stands in the owner's own message, so it holds only what Ontic knows by itself: no word of
+  # the command, the change or the target, which the agent wrote.
+  defp asked(%Hold{kind: :draft}), do: "your draft"
+  defp asked(%Hold{kind: :field_change}), do: "the settings change"
+  defp asked(%Hold{kind: :cross_domain}), do: "your message to the other domain"
+
+  defp asked(%Hold{tool: tool}) do
+    if is_binary(tool) and tool =~ ~r/\A[\w.:-]{1,80}\z/,
+      do: "your #{tool} call",
+      else: "your call"
+  end
 
   @doc """
   The owner answers a question hold: `answers` maps each question's id to
@@ -1332,11 +1385,18 @@ defmodule Ontic.Holds do
          persist = fn ->
            Ledger.transact(actor, reason(hold, status), &write(&1, hold, status, note, opts))
          end,
-         {:ok, {_change, hold}} <- reach_harness(hold, status, note, opts, persist) do
-      after_decision(hold, status, note, opts)
+         {:ok, {_change, hold}} <-
+           reach_harness(hold, status, Words.for_agent(note), opts, persist) do
+      after_decision(hold, status, Words.for_agent(note), opts)
+      if status == :approved and not in_notice?(hold), do: tell_note(hold, note)
       {:ok, hold}
     end
   end
+
+  # Whose decision reaches the agent as a message anyway, which then holds the note.
+  defp in_notice?(%Hold{kind: kind}) when kind in [:tool, :routine_proposal], do: true
+  defp in_notice?(%Hold{payload: %{"soft_limit" => _}}), do: true
+  defp in_notice?(_hold), do: false
 
   ## Snooze (ontic.attention.req.snooze)
 
@@ -1460,9 +1520,9 @@ defmodule Ontic.Holds do
   # allowed for a call nothing was told to run. A request whose turn ended
   # was withdrawn then; one whose session is gone settles now.
   defp reach_harness(%Hold{kind: :ask} = hold, status, note, opts, persist) do
-    decision = if status == :approved, do: :allow, else: :deny
+    {decision, words} = if status == :approved, do: {:allow, nil}, else: {:deny, note}
 
-    answer_waiting(hold, decision, note, fn ->
+    answer_waiting(hold, decision, words, fn ->
       with {:ok, _} = result <- persist.() do
         if status == :approved and opts[:scope] == :session,
           do: Rows.allow_session!(hold.session_id, hold.payload["session_key"])
@@ -1478,7 +1538,7 @@ defmodule Ontic.Holds do
     do: answer_waiting(hold, {:answers, opts[:answers]}, nil, persist)
 
   defp reach_harness(%Hold{kind: :question} = hold, :denied, note, _opts, persist) do
-    words = if note, do: " They wrote: #{Words.for_agent(note)}", else: ""
+    words = if note, do: " They wrote: #{note}", else: ""
     answer_waiting(hold, :deny, dismissed_text() <> words, persist)
   end
 
@@ -1651,7 +1711,9 @@ defmodule Ontic.Holds do
                  decided_via: Keyword.get(opts, :via, :ontic),
                  result: summary,
                  updated_at: now
-               ] ++ kept_answers(hold, opts) ++ spent(hold, status, opts, now) ++ extra_sets
+               ] ++
+                 kept_answers(hold, opts) ++
+                 kept_note(status, note) ++ spent(hold, status, opts, now) ++ extra_sets
            ) do
         {1, [decided]} ->
           if status == :approved and decided.kind == :field_change,
@@ -1741,6 +1803,10 @@ defmodule Ontic.Holds do
 
   defp kept_answers(_hold, _opts), do: []
 
+  # The receipt shows what they wrote with their yes. A No has it in its result.
+  defp kept_note(:approved, "" <> _ = note), do: [answer: %{"note" => note}]
+  defp kept_note(_status, _note), do: []
+
   # Allow in this thread lets the call run by itself. A one-time allowance beside it
   # would still count after the owner took that back.
   defp spent(%Hold{kind: :tool}, :approved, opts, now),
@@ -1776,7 +1842,9 @@ defmodule Ontic.Holds do
 
   defp result(_hold, :approved, _note, _opts), do: "Approved."
   defp result(_hold, :denied, nil, _opts), do: "Denied."
-  defp result(_hold, :denied, note, _opts), do: "Denied (#{String.trim_trailing(note, ".")})."
+
+  defp result(_hold, :denied, note, _opts),
+    do: "Denied (#{note |> Words.shown() |> String.trim_trailing(".")})."
 
   # The held field change, applied in the decision's ledger change.
   defp apply_change!(
@@ -1817,7 +1885,10 @@ defmodule Ontic.Holds do
     text =
       if status == :approved,
         do:
-          "Approved #{hold.tool} (#{hold.ref}). Retry once with the same arguments and approval set to #{hold.ref}.",
+          with_note(
+            "Approved #{hold.tool} (#{hold.ref}). Retry once with the same arguments and approval set to #{hold.ref}.",
+            note
+          ),
         else: message(hold, :denied, note)
 
     id = "helper-limit:" <> hold.id
@@ -1939,7 +2010,7 @@ defmodule Ontic.Holds do
        ) do
     with %Session{harness: harness} when harness != :claude <- Repo.get(Session, sid) do
       owner = Ontic.Identity.display_name()
-      deliver(hold, "#{owner} dismissed your question (#{hold.ref}): #{Words.for_agent(note)}")
+      deliver(hold, "#{owner} dismissed your question (#{hold.ref}): #{note}")
     end
   end
 
@@ -1950,7 +2021,7 @@ defmodule Ontic.Holds do
 
     because =
       if is_binary(note) and String.trim(note) != "",
-        do: ": #{note |> String.trim() |> String.trim_trailing(".") |> Words.for_agent()}.",
+        do: ": #{note |> String.trim() |> String.trim_trailing(".")}.",
         else: "."
 
     text = "Decision ask #{hold.ref} (\"#{topic}\") was dismissed by #{owner}#{because}"
@@ -1966,7 +2037,7 @@ defmodule Ontic.Holds do
   defp after_decision(
          %Hold{kind: :routine_proposal, session_id: sid, payload: payload} = hold,
          :approved,
-         _note,
+         note,
          opts
        )
        when is_binary(sid) do
@@ -1982,6 +2053,8 @@ defmodule Ontic.Holds do
     text =
       "Routine proposal #{hold.ref} (\"#{name}\", #{cadence}) was approved by #{owner}#{id_clause}.#{next_clause}" <>
         first_run(hold, opts[:run_now])
+
+    text = with_note(text, note)
 
     Ontic.Holds.Notify.deliver_or_enqueue(
       sid,
@@ -2063,6 +2136,9 @@ defmodule Ontic.Holds do
   "Hold h-31 denied: <note>."
   """
   @spec message(Hold.t(), :approved | :denied, String.t() | nil) :: String.t()
+  def message(hold, :approved, "" <> _ = note),
+    do: hold |> message(:approved, nil) |> with_note(note)
+
   def message(%Hold{result: @in_thread} = hold, :approved, _note) do
     """
     Hold #{hold.ref} approved. Run it now.
@@ -2101,6 +2177,11 @@ defmodule Ontic.Holds do
     do: "Hold #{hold.ref} denied: #{String.trim_trailing(String.trim(note), ".")}."
 
   def message(hold, :denied, _note), do: "Hold #{hold.ref} denied."
+
+  defp with_note(text, nil), do: text
+
+  defp with_note(text, note),
+    do: "#{text}\n\n#{Ontic.Identity.display_name()} adds: #{note}"
 
   # A live session takes the message into its inbox and sends it at its next
   # turn boundary. An ended chat or worker session resumes by id, or starts

@@ -214,6 +214,38 @@ defmodule OnticWeb.LinkedQuestionsTest do
     refute has_element?(view, "#shell-quick-act-sheet")
   end
 
+  @tag spec: "ontic.attention.own_words"
+  test "a note with a yes goes along, and to an older machine as a message", %{conn: conn} do
+    annex!([item("routine_proposal")])
+    {:ok, view, _html} = live(conn, @path)
+    card = "#object-peer-annex--routine-proposal-h-33"
+    assert has_element?(view, card <> "-own")
+
+    view |> element(card <> "-approve") |> render_click(%{"note" => "Only on weekdays."})
+    render_async(view)
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/routine_proposal/routine-prop-h-33",
+                    %{"decision" => "approve"} = body}
+
+    refute body["note"]
+
+    assert_receive {:posted, "/peer/v1/operator/threads/" <> _,
+                    %{"text" => "Only on weekdays.", "message_id" => _}}
+
+    Store.update("annex", fn peer ->
+      put_in(peer, [Access.key(:snapshot), "capabilities"], %{"approval_notes" => true})
+    end)
+
+    opts = [decision: "approve", note: "Only on weekdays.", slug: @slug]
+    target = {:routine_proposal, "routine-prop-h-33"}
+    assert {:ok, "decided"} = Remote.decide_approval("annex", target, opts)
+
+    assert_receive {:posted, "/peer/v1/operator/approvals/" <> _,
+                    %{"note" => "Only on weekdays."}}
+
+    refute_received {:posted, "/peer/v1/operator/threads/" <> _, _}
+  end
+
   test "an answer the other machine did not take stays on the page and says why", %{conn: conn} do
     annex!([item("decision_ask")], &Req.Test.transport_error(&1, :timeout))
     {:ok, view, _html} = live(conn, @path)

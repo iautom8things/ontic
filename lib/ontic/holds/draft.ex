@@ -61,7 +61,7 @@ defmodule Ontic.Holds.Draft do
 
   alias Ontic.{Autonomy, Ledger, Pending, Repo, Secrets}
   alias Ontic.Agents.Agent
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Hold, Words}
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Project
   alias Ontic.Tools.{Context, Visible}
@@ -611,7 +611,7 @@ defmodule Ontic.Holds.Draft do
   def denied!(%Hold{kind: :draft} = hold, via, note, actor \\ :owner, opts \\ []) do
     told? = opts[:card] != :live
     rest = if told?, do: "Nothing was sent.", else: "mcpd closes its card once it is back."
-    text = message(hold, note)
+    text = message(hold, Words.for_agent(note))
 
     decide(actor, "Denied #{hold.ref}", fn change ->
       with {:ok, denied} <-
@@ -620,7 +620,10 @@ defmodule Ontic.Holds.Draft do
                card_state: if(told?, do: ended(hold.card_state), else: :live),
                decided_via: via,
                result:
-                 if(note, do: "Denied (#{String.trim_trailing(note, ".")}).", else: "Denied.")
+                 if(note,
+                   do: "Denied (#{note |> Words.shown() |> String.trim_trailing(".")}).",
+                   else: "Denied."
+                 )
              ) do
         settle_items!(change, hold, "Denied#{where(via)}. #{rest}")
         {:ok, denied}

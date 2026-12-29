@@ -297,6 +297,7 @@ defmodule OnticWeb.ObjectComponents do
     <section
       id={@id}
       data-status={hold_status(@hold)}
+      data-own-words={@pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Allow " <> @words}
       class={[
@@ -408,6 +409,7 @@ defmodule OnticWeb.ObjectComponents do
           </div>
         </dl>
         <.remote_note id={@id <> "-note"} note={@note} />
+        <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
         <div
           id={@id <> "-controls"}
           data-scope="safe"
@@ -999,7 +1001,8 @@ defmodule OnticWeb.ObjectComponents do
       assign(assigns,
         target: receipt_target(assigns.hold),
         rows: receipt_rows(assigns.hold),
-        sent: edited_text(assigns.hold)
+        sent: edited_text(assigns.hold),
+        said: approved_note(assigns.hold)
       )
 
     ~H"""
@@ -1021,6 +1024,12 @@ defmodule OnticWeb.ObjectComponents do
           {@target}
         </span>
         <span
+          :if={@said}
+          id={@id <> "-said"}
+          class="block whitespace-pre-line text-ink wrap-anywhere"
+          phx-no-format
+        >Your note: {@said}</span>
+        <span
           :for={{{key, value, _mono?}, i} <- Enum.with_index(@rows)}
           id={"#{@id}-row-#{i}"}
           class="block truncate text-meta text-graphite"
@@ -1031,6 +1040,10 @@ defmodule OnticWeb.ObjectComponents do
     </p>
     """
   end
+
+  # A No has the note in its words already.
+  defp approved_note(%Hold{status: :approved, answer: %{"note" => note}}), do: Words.shown(note)
+  defp approved_note(_hold), do: nil
 
   # What a receipt names under its words: a shell call's command whole, or
   # the target a hold names (a draft's recipient). An ask for any other call
@@ -1198,6 +1211,7 @@ defmodule OnticWeb.ObjectComponents do
     <section
       id={@id}
       data-status={hold_status(@hold)}
+      data-own-words={@pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Allow message to " <> @target}
       class={[
@@ -1263,6 +1277,7 @@ defmodule OnticWeb.ObjectComponents do
           </div>
         </dl>
         <.remote_note id={@id <> "-note"} note={@note} />
+        <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
         <div
           id={@id <> "-controls"}
           data-scope="safe"
@@ -1552,6 +1567,7 @@ defmodule OnticWeb.ObjectComponents do
     <section
       id={@id}
       data-status={hold_status(@hold)}
+      data-own-words={@pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={hold_pill(@hold, @what)}
       class={[
@@ -1614,6 +1630,7 @@ defmodule OnticWeb.ObjectComponents do
           run without asking until you take it back in Session info.
         </p>
         <.remote_note id={@id <> "-note"} note={@note} />
+        <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
         <div
           id={@id <> "-controls"}
           data-scope="safe"
@@ -2135,14 +2152,15 @@ defmodule OnticWeb.ObjectComponents do
 
   @doc """
   What the owner's words add to `decision` on a peer's `row`: the note, and for a question
-  dismissed with one the answers an older machine takes instead.
+  dismissed with one the answers an older machine takes instead. `:slug` is the thread that gets
+  the note as a message where an older machine would drop it.
   """
   @spec own_words_opts(Row.t(), map()) :: keyword()
   def own_words_opts(%Row{kind: kind, data: data}, params) do
     case {Words.clean(params["note"]), kind} do
       {nil, _kind} -> []
       {note, :question} -> [note: note, own_answers: question_answers(data.hold, %{}, note)]
-      {note, _kind} -> [note: note]
+      {note, _kind} -> [note: note, slug: get_in(data, [:thread, :slug])]
     end
   end
 
@@ -2258,6 +2276,7 @@ defmodule OnticWeb.ObjectComponents do
     <section
       id={@id}
       data-status={hold_status(@hold)}
+      data-own-words={@pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Approve " <> @name}
       class={[
@@ -2288,6 +2307,8 @@ defmodule OnticWeb.ObjectComponents do
           hold={@hold}
           who={@who}
           row={@remote}
+          remote={@remote}
+          thread={@thread}
           down={@down}
           events_to={@events_to}
         />
@@ -2312,6 +2333,7 @@ defmodule OnticWeb.ObjectComponents do
           {@prompt}
         </p>
         <.remote_note id={@id <> "-note"} note={@note} />
+        <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
         <div
           id={@id <> "-controls"}
           class="grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:justify-end"
@@ -2357,6 +2379,8 @@ defmodule OnticWeb.ObjectComponents do
   attr :size, :string, default: "sm"
   attr :row, :string, default: nil
   attr :path, :string, default: nil, doc: "the thread it was proposed in"
+  attr :remote, :string, default: nil, doc: "the row id of a peer's hold"
+  attr :thread, :map, default: nil, doc: "the thread of a peer's hold"
   attr :down, :boolean, default: false
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
 
@@ -2376,67 +2400,79 @@ defmodule OnticWeb.ObjectComponents do
       at={@hold.inserted_at}
     >
       <:actions>
-        <div class="flex w-full flex-wrap items-center justify-end gap-2">
-          <.button
-            :if={@path}
-            id={@id <> "-open"}
-            size={@size}
-            intent={:tertiary}
-            navigate={@path}
-            class={grow()}
-          >
-            Open thread
-          </.button>
-          <.button
-            id={@id <> "-dismiss"}
-            type="button"
-            size={@size}
-            intent={:tertiary}
-            phx-click={@deny}
-            phx-target={@events_to}
-            disabled={@down}
-            class={grow()}
-            {@target}
-          >
-            Dismiss
-          </.button>
-          <.button
-            id={@id <> "-approve"}
-            type="button"
-            size={@size}
-            intent={:secondary}
-            phx-click={@approve}
-            phx-target={@events_to}
-            disabled={@down}
-            class={grow()}
-            {@target}
-          >
-            Approve
-          </.button>
-          <.button
-            id={@id <> "-run"}
-            type="button"
-            size={@size}
-            intent={:tertiary}
-            phx-click={@approve}
-            phx-target={@events_to}
-            phx-value-run="now"
-            disabled={@down}
-            class={grow()}
-            {@target}
-          >
-            Approve and run now
-          </.button>
+        <div data-own-words class="grid w-full gap-3">
+          <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
+          <div class="flex w-full flex-wrap items-center justify-end gap-2">
+            <.button
+              :if={@path}
+              id={@id <> "-open"}
+              size={@size}
+              intent={:tertiary}
+              navigate={@path}
+              class={grow()}
+            >
+              Open thread
+            </.button>
+            <.button
+              id={@id <> "-dismiss"}
+              type="button"
+              size={@size}
+              intent={:tertiary}
+              phx-click={@deny}
+              phx-target={@events_to}
+              disabled={@down}
+              class={grow()}
+              {@target}
+            >
+              Dismiss
+            </.button>
+            <.button
+              id={@id <> "-approve"}
+              type="button"
+              size={@size}
+              intent={:secondary}
+              phx-click={@approve}
+              phx-target={@events_to}
+              disabled={@down}
+              class={grow()}
+              {@target}
+            >
+              Approve
+            </.button>
+            <.button
+              id={@id <> "-run"}
+              type="button"
+              size={@size}
+              intent={:tertiary}
+              phx-click={@approve}
+              phx-target={@events_to}
+              phx-value-run="now"
+              disabled={@down}
+              class={grow()}
+              {@target}
+            >
+              Approve and run now
+            </.button>
+          </div>
         </div>
       </:actions>
     </CommandComponents.command_proposal>
     """
   end
 
-  @doc "`Ontic.Holds.approve/3`'s options for a tap on Approve or Approve and run now."
+  @doc "`Ontic.Holds.approve/3`'s options for a tap on Approve or Approve and run now, with a note."
   @spec approval_opts(map()) :: keyword()
-  def approval_opts(%{"run" => "now"}), do: [run_now: true]
-  def approval_opts(_params), do: []
+  def approval_opts(params) do
+    note = Words.clean(params["note"])
+
+    if(params["run"] == "now", do: [run_now: true], else: []) ++
+      if(note, do: [note: note], else: [])
+  end
+
+  @doc "The same for a peer's `row` (`own_words_opts/2`)."
+  @spec peer_approval_opts(Row.t(), map()) :: keyword()
+  def peer_approval_opts(row, params),
+    do: params |> approval_opts() |> Keyword.merge(own_words_opts(row, params))
 
   @doc "What the page says after that tap."
   @spec approval_done(map()) :: String.t()
@@ -2713,6 +2749,7 @@ defmodule OnticWeb.ObjectComponents do
       data-kind="signoff"
       aria-busy={@preparing}
       data-status={hold_status(@hold)}
+      data-own-words={@view.pending?}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Review the " <> draft_pill(@hold, :lower)}
       class={[
@@ -2779,6 +2816,14 @@ defmodule OnticWeb.ObjectComponents do
           <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" /> {@view.line}
         </p>
         <.remote_note id={@id <> "-note"} note={@note} />
+        <.own_words
+          :if={@view.pending?}
+          id={@id}
+          hold={@hold}
+          remote={@remote}
+          thread={@thread}
+          note_only?
+        />
       </div>
       <div
         :if={@view.pending?}
@@ -4023,7 +4068,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns = assign(assigns, id: "object-" <> assigns.row.id, data: assigns.row.data)
 
     ~H"""
-    <.object_card id={@id} raised data-kind={@row.kind}>
+    <.object_card id={@id} raised data-kind={@row.kind} data-own-words>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} ref={@data.hold.ref} /></:title>
       <:lamp>
@@ -4060,7 +4105,7 @@ defmodule OnticWeb.ObjectComponents do
     assigns = assign(assigns, id: "object-" <> assigns.row.id, data: data, cadence: cadence)
 
     ~H"""
-    <.object_card id={@id} raised data-kind={@row.kind}>
+    <.object_card id={@id} raised data-kind={@row.kind} data-own-words>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} ref={@data.hold.ref} /></:title>
       <:lamp>
@@ -4077,6 +4122,7 @@ defmodule OnticWeb.ObjectComponents do
         <p :if={@data[:prompt]} class="line-clamp-3 text-body-sm text-graphite wrap-anywhere">
           {@data.prompt}
         </p>
+        <.own_words id={@id} hold={@data.hold} note_only? />
       </:body>
       <:actions
         id={@id <> "-approve"}

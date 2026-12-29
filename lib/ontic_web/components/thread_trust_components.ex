@@ -2155,6 +2155,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       class="w-full max-w-full min-w-0"
       data-pill={"Approve #{@name}"}
       data-status="pending"
+      data-own-words
     >
       <:title>
         <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
@@ -2175,6 +2176,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         />
         <p :if={@cadence && !@command?} class="text-meta text-graphite">{@cadence}</p>
         <p :if={@prompt} class="line-clamp-3 text-body-sm text-ink-2 wrap-anywhere">{@prompt}</p>
+        <OnticWeb.Components.OwnWords.own_words
+          :if={!@command?}
+          id={"ledger-rp-" <> @hold.id}
+          hold={@hold}
+          note_only?
+        />
       </:body>
       <:actions
         :if={!@command?}
@@ -2229,6 +2236,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       raised
       class="w-full max-w-full min-w-0"
       data-status={Map.get(@hold, :status, :pending)}
+      data-own-words
     >
       <:title>
         <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
@@ -2239,7 +2247,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <:lamp>
         <.lamp kind="turn" variant={:text}>Your call</.lamp>
       </:lamp>
-      <:body :if={@worker || @meta || @detail}>
+      <:body :if={@worker || @meta || @detail || @direct_approve? || @question_dismiss?}>
         <.hold_worker_attribution worker={@worker} />
         <p :if={@meta} class="text-meta text-graphite wrap-anywhere">{@meta}</p>
         <p
@@ -2254,6 +2262,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           command={elem(@detail, 1)}
           clamp={3}
           full_max_h="max-h-48"
+        />
+        <OnticWeb.Components.OwnWords.own_words
+          :if={@direct_approve? or @question_dismiss?}
+          id={"ledger-hold-" <> @hold.id}
+          hold={@hold}
+          note_only?
         />
       </:body>
       <:actions

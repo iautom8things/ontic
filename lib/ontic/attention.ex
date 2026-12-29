@@ -2873,16 +2873,22 @@ defmodule Ontic.Attention do
   Approve on a draft's sign-off object: D1's decide by hold key, with the
   rendering they saw. It takes one tap, whatever its risk. Sending it
   confirms the cited facts that were unreviewed
-  (ontic.attention.signoff_lists_facts).
+  (ontic.attention.signoff_lists_facts). A `note` goes to the agent that wrote it.
   """
-  @spec approve_draft(String.t(), String.t(), map() | nil) ::
+  @spec approve_draft(String.t(), String.t(), map() | nil, String.t() | nil) ::
           {:ok, :decided | :submitted} | {:error, term()}
-  def approve_draft(ref, actor, card \\ nil),
-    do: Sender.approve(ref, actor, if(card, do: [card: card], else: []))
+  def approve_draft(ref, actor, card \\ nil, note \\ nil) do
+    with {:ok, _} = approved <-
+           Sender.approve(ref, actor, if(card, do: [card: card], else: [])) do
+      if note, do: Holds.tell_note(Holds.get(ref), note)
+      approved
+    end
+  end
 
-  @doc "Deny on a draft's sign-off object."
-  @spec deny_draft(String.t(), String.t()) :: {:ok, Hold.t()} | {:error, term()}
-  def deny_draft(ref, actor), do: Sender.deny(ref, actor, nil)
+  @doc "Deny on a draft's sign-off object, with the note its agent reads."
+  @spec deny_draft(String.t(), String.t(), String.t() | nil) ::
+          {:ok, Hold.t()} | {:error, term()}
+  def deny_draft(ref, actor, note \\ nil), do: Sender.deny(ref, actor, note)
 
   defp confirm_opt(name) when is_binary(name) and name != "", do: [confirm: name]
   defp confirm_opt(_name), do: []

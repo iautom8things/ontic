@@ -275,6 +275,7 @@ defmodule OnticWeb.Peer.ReadController do
         "thread_pictures" => true,
         # A card here takes the owner's own words as the answer, and a note after it.
         "own_words" => true,
+        "approval_notes" => true,
         "thread_tree" => true,
         "start_ids" => true,
         "swarms" => true,
