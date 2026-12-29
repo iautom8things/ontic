@@ -185,6 +185,8 @@ async page => {
         await wheel(20000)
       })
       await step("go to my last message", async check => {
+        // Their scrolls up have read the older messages ahead. A thread just opened has not.
+        await open("/chat/import-log-" + width)
         const before = await look()
         check(!before.mine, before)
         await tab.locator("#jump-last-sent").click()

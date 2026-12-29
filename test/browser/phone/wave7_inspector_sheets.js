@@ -299,6 +299,10 @@ async page => {
     await page.goto(thread)
     await turns.last().waitFor()
     await frame()
+    // The way up reads older messages ahead, which would come in the middle of what follows.
+    await page.mouse.move(width / 2, 400)
+    await page.mouse.wheel(0, -600)
+    await el("#show-earlier").waitFor({state: "detached"})
     await toEnd()
     await page.evaluate(() => {
       const main = document.querySelector("#main")

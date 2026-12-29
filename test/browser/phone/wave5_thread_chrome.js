@@ -123,6 +123,10 @@ async page => {
       await shot("code")
       await code.locator("[data-copy-code]").click()
       await code.getByText("Copied", {exact: true}).waitFor()
+      // The way up reads older messages ahead, which would come in the middle of what follows.
+      await tab.locator("#main").evaluate(s => s.dispatchEvent(new WheelEvent("wheel", {deltaY: -50})))
+      await tab.locator("#show-earlier").waitFor({state: "detached"})
+      await frames()
       const anchor = () => code.evaluate(el => el.closest("#entries > *").getBoundingClientRect().top)
       const top = await anchor()
       await code.locator("[data-collapse-code]").click()
