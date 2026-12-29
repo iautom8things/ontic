@@ -538,13 +538,17 @@ defmodule OnticWeb.ThreadComponents do
             this.listeners = new AbortController()
             const on = (target, name, act) => target.addEventListener(name, act, {signal: this.listeners.signal, passive: true})
             on(document, "pointermove", e => this.move(e))
+            // Safari shows a focus that comes back after a click as one of the keyboard's, so the
+            // last press says which it is. The capture hears it before a sheet stops it.
+            window.addEventListener("keydown", () => { this.keys = true }, {signal: this.listeners.signal, capture: true})
             on(document, "pointerdown", e => {
+              this.keys = false
               this.calm()
               this.over = this.cover()
               if (this.out && !this.el.contains(e.target)) this.closeSoon()
             })
             on(root, "pointerleave", () => { this.calm(); this.closeSoon() })
-            on(this.el, "focusin", () => { if (this.el.querySelector(":focus-visible")) this.show(true) })
+            on(this.el, "focusin", () => { if (this.keyed()) this.show(true) })
             on(this.el, "focusout", () => this.closeSoon())
             on(this.grip, "click", () => { this.show(true); this.strip.querySelector("button").focus() })
             this.strip.addEventListener("click", e => this.uncover(e), {signal: this.listeners.signal, capture: true})
@@ -613,6 +617,7 @@ defmodule OnticWeb.ThreadComponents do
               if (this.out && !this.leaving) this.closeSoon()
             }
           },
+          keyed() { return !!this.keys && this.el.contains(document.activeElement) },
           calm() {
             clearTimeout(this.resting)
             this.resting = null
@@ -621,7 +626,7 @@ defmodule OnticWeb.ThreadComponents do
             clearTimeout(this.leaving)
             this.leaving = setTimeout(() => {
               this.leaving = null
-              if (!this.held && !this.el.querySelector(":focus-visible") && !this.strip.matches(":hover")) this.show(false)
+              if (!this.held && !this.keyed() && !this.strip.matches(":hover")) this.show(false)
             }, LEAVE_MS)
           },
           show(out) {
