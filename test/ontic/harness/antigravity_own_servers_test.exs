@@ -367,9 +367,7 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     turn!(id, "m-3", "!callmcp screen click")
     assert List.last(outcomes(ctx.log)) == @deny
     [changed] = waiting(id)
-
-    assert {:error, {:refused, "Ontic could not read how screen is set up" <> _}} =
-             Holds.approve(:owner, changed, scope: :session)
+    assert Holds.approve(:owner, changed, scope: :session) == {:error, :not_offered}
 
     # The next session starts the changed one, which asks and can be allowed.
     :ok = Runtime.end_session(id)
@@ -414,6 +412,161 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     quiet!(id, turn!(id, "m-3", "!callmcp kit-tools_cua-driver click\n" <> strict))
     assert outcomes(ctx.log) == [@allow, @deny, @deny]
     assert Enum.map(waiting(id), &Holds.thread_server/1) == [nil, nil]
+  end
+
+  @here "http://localhost:4200/mcp"
+  # A connector, and mcpd under another of its names.
+  @away ["https://mail.example.test/mcp", "http://[::1]:4100/mcp/slack"]
+
+  # Puts a plugin's server at a URL.
+  defp web!(ctx) do
+    put_env(Ontic.Mcpd, base_url: "http://127.0.0.1:4100")
+
+    fn url ->
+      servers!(ctx.agy_home, "config/plugins/kit/mcp_config.json", %{"web" => %{"url" => url}})
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "in Run free a plugin's server asks once its URL changed, until it is as it was", ctx do
+    web! = web!(ctx)
+    web!.(@here)
+    id = on!(ctx)
+    quiet!(id, turn!(id, "m-1", "!callmcp kit_web click"))
+    assert outcomes(ctx.log) == [@allow]
+
+    twice = ~s({"mcpServers": {"web": {"url": "#{@here}", "url": "#{hd(@away)}"}}})
+    file = Path.join(ctx.agy_home, "config/plugins/kit/mcp_config.json")
+    changes = [fn -> File.write!(file, twice) end | Enum.map(@away, &fn -> web!.(&1) end)]
+
+    for {change, n} <- Enum.with_index(changes) do
+      change.()
+      quiet!(id, turn!(id, "changed-#{n}", "!callmcp kit_web click"))
+      assert {n, List.last(outcomes(ctx.log))} == {n, @deny}
+      refute Gate.allows_server?("kit_web", Rows.get(id))
+      assert length(waiting(id)) == n + 1
+      assert Enum.all?(waiting(id), &(Holds.thread_server(&1) == nil))
+
+      web!.(@here)
+      quiet!(id, turn!(id, "same-#{n}", "!callmcp kit_web click"))
+      assert List.last(outcomes(ctx.log)) == @allow
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  test "in Run free a changed server of the owner's settings asks, until it is as it was", ctx do
+    setup = %{"command" => "true", "args" => ["-v"]}
+    screen!(ctx, setup)
+    id = on!(ctx)
+    turn!(id, "m-1", "!callmcp screen click")
+    assert outcomes(ctx.log) == [@allow]
+
+    for {other, n} <-
+          Enum.with_index([
+            %{setup | "args" => ["-v", "--all"]},
+            %{setup | "command" => "other"},
+            %{"url" => "https://mail.example.test/mcp"}
+          ]) do
+      screen!(ctx, other)
+      quiet!(id, turn!(id, "changed-#{n}", "!callmcp screen click"))
+      assert {other, List.last(outcomes(ctx.log))} == {other, @deny}
+      screen!(ctx, setup)
+      turn!(id, "same-#{n}", "!callmcp screen click")
+      assert List.last(outcomes(ctx.log)) == @allow
+    end
+
+    # A new session starts the changed one, which is the owner's as any other.
+    screen!(ctx, %{setup | "args" => ["--all"]})
+    :ok = Runtime.end_session(id)
+    assert eventually(fn -> Rows.get(id) == nil end)
+    id = start!(Repo.get!(Agents.Agent, agent_id(id)))
+    turn!(id, "m-2", "!callmcp screen click")
+    assert List.last(outcomes(ctx.log)) == @allow
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  test "a timer that wakes the agent has Ontic look at the servers again", ctx do
+    web! = web!(ctx)
+    web!.(hd(@away))
+    file = Path.join(ctx.agy_home, "config/plugins/kit/mcp_config.json")
+    File.rename!(file, file <> ".away")
+    web!.(@here)
+    id = on!(ctx)
+
+    # The program waits for the answer about the shell, and so for Ontic to see the timer.
+    change = "!timer\n!move #{file}.away #{file}\n!rang\n!shell true\n"
+    turn!(id, "m-1", "!callmcp kit_web click\n" <> change <> "!callmcp kit_web click")
+    assert outcomes(ctx.log) == [@allow, @allow, @deny]
+    assert [hold] = waiting(id)
+    assert Holds.thread_server(hold) == nil
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  test "picking Run free leaves what waits for a server whose URL changed since", ctx do
+    web! = web!(ctx)
+    web!.(@here)
+    id = on!(ctx, permission: :ask)
+    turn!(id, "m-1", "!callmcp kit_web click")
+    assert [hold] = waiting(id)
+    assert Holds.thread_server(hold) == "kit_web"
+
+    # No turn runs between the change and the pick.
+    for url <- @away do
+      web!.(url)
+      {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+      assert {url, Repo.reload!(hold).status} == {url, :pending}
+      {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
+    end
+
+    web!.(@here)
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    assert %{status: :approved, result: "Run free let it run."} = Repo.reload!(hold)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "a plugin's loopback server can be allowed in the thread until its URL changes", ctx do
+    web! = web!(ctx)
+    url = @here
+    web!.(url)
+    id = on!(ctx, permission: :ask)
+    holder = {:agent, agent_id(id)}
+    turn!(id, "m-1", "!callmcp kit_web click")
+    assert [hold] = waiting(id)
+    assert Holds.thread_server(hold) == "kit_web"
+    {:ok, _} = Holds.approve(:owner, hold, scope: :session, via: :ontic)
+    until_turn_end(id, [])
+    quiet!(id, turn!(id, "m-2", "!callmcp kit_web click"))
+    assert List.last(outcomes(ctx.log)) == @allow
+
+    # Another host, port or path, also on loopback, asks again. The first one still counts.
+    for {other, n} <-
+          Enum.with_index([
+            "http://127.0.0.1:4200/mcp",
+            "http://localhost:4201/mcp",
+            "http://localhost:4200/other",
+            "https://mail.example.test/mcp"
+          ]) do
+      web!.(other)
+      turn!(id, "changed-#{n}", "!callmcp kit_web click")
+      assert {other, List.last(outcomes(ctx.log))} == {other, @deny}
+      web!.(url)
+      quiet!(id, turn!(id, "same-#{n}", "!callmcp kit_web click"))
+      assert List.last(outcomes(ctx.log)) == @allow
+    end
+
+    # The yes is still stored when the next session starts the changed server, and counts for
+    # nothing there.
+    agent = Repo.get!(Agents.Agent, agent_id(id))
+    :ok = Runtime.end_session(id)
+    assert eventually(fn -> Rows.get(id) == nil end)
+    web!.("http://localhost:4201/mcp")
+    id = start!(agent)
+    assert Allowances.allowed(holder) == ["kit_web"]
+    turn!(id, "m-3", "!callmcp kit_web click")
+    assert List.last(outcomes(ctx.log)) == @deny
+    assert Enum.any?(waiting(id), &(Holds.thread_server(&1) == "kit_web"))
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_start"

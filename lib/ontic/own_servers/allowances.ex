@@ -56,6 +56,9 @@ defmodule Ontic.OwnServers.Allowances do
   One that changed since the session opened counts for nothing until a new session opens.
   `reported` goes into the gate's row in the same write, so no call meets a new source with
   what was allowed for the old one.
+
+  Antigravity never says where a server is from. Ontic reads that from the same files, so one
+  that changed has no source either, and asks in Run free too.
   """
   @spec checked(String.t(), Launch.t(), map()) :: :ok
   def checked(session_id, launch, reported \\ %{}) do
@@ -63,9 +66,17 @@ defmodule Ontic.OwnServers.Allowances do
 
     Rows.update(session_id, fn row ->
       same = Map.filter(row[:own_digests] || %{}, fn {key, digest} -> now[key] == digest end)
-      row |> Map.merge(reported) |> Map.put(:own_same, same)
+      row |> Map.merge(reported) |> Map.put(:own_same, same) |> placed(launch)
     end)
   end
+
+  # Only a local server has a digest, so those in `own_same` are the ones still local.
+  defp placed(%{own_sources: sources, own_same: same} = row, %{harness: :antigravity}) do
+    local = same |> Map.keys() |> Map.new()
+    %{row | own_sources: Map.new(sources, fn {server, _was} -> {server, local[server]} end)}
+  end
+
+  defp placed(row, _launch), do: row
 
   @doc "Puts what the owner allowed for the live session `session_id` where the gate reads it."
   @spec load(String.t()) :: :ok

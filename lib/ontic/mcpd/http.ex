@@ -335,7 +335,10 @@ defmodule Ontic.Mcpd.HTTP do
 
   defp config(opts), do: Keyword.merge(Ontic.Env.get(Ontic.Mcpd, []), opts)
 
-  defp base_url(opts), do: Keyword.get(opts, :base_url, "http://127.0.0.1:#{@live_port}")
+  @doc "Where mcpd answers: `:base_url` of `opts` or of the config, unchecked, or the default."
+  @spec base_url(keyword()) :: term()
+  def base_url(opts \\ []),
+    do: opts |> config() |> Keyword.get(:base_url, "http://127.0.0.1:#{@live_port}")
 
   defp version do
     case :application.get_key(:ontic, :vsn) do
