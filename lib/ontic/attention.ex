@@ -681,8 +681,9 @@ defmodule Ontic.Attention do
 
   defp asking_thread(%Row{kind: kind, data: data}) when kind in @asks, do: data[:asked_in][:path]
 
-  defp asking_thread(%Row{data: %{item: %Item{kind: :thread_move, refs: refs}}}),
-    do: "/chat/" <> refs["thread_id"]
+  defp asking_thread(%Row{data: %{item: %Item{kind: :thread_move, refs: %{"thread_id" => id}}}})
+       when is_binary(id),
+       do: "/chat/" <> id
 
   defp asking_thread(_row), do: nil
 
