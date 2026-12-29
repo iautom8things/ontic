@@ -82,6 +82,18 @@ defmodule OnticWeb.RailSelectTest do
     view
   end
 
+  # The ids of the sections with a heading, in their order, and of those that hold Select.
+  defp headings(view), do: sections(view, "#rail-scroll section:has(h2)")
+  defp selects(view), do: sections(view, "#rail-scroll section:has(#rail-select)")
+
+  defp sections(view, selector),
+    do:
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(selector)
+      |> LazyHTML.attribute("id")
+
   defp click(view, id), do: view |> element(id) |> render_click()
   defp settled?(thread), do: Repo.reload!(thread).settled_at != nil
 
@@ -102,6 +114,37 @@ defmodule OnticWeb.RailSelectTest do
     view |> element("#toast-info-undo") |> render_click()
     assert_receive {:asked, "unpin", _there}
     assert Repo.reload!(login).pinned_at == nil
+  end
+
+  @tag spec: "ontic.web.shell.req.row_select"
+  test "Select stands on the first heading below the pins, and right below them without one",
+       %{conn: conn, s: s, login: login} do
+    {:ok, _} = Threads.pin(login)
+    view = open!(conn, "/projects")
+    [first | _] = headed = headings(view)
+    assert headed == Enum.uniq(headed)
+    assert selects(view) == [first]
+    refute has_element?(view, "#rail-head #rail-select")
+
+    # A question brings Needs you to the top, and Select goes there.
+    {:ok, asks} = Threads.create(s.triage, %{title: "Which bank?"}, by: :owner)
+    ToolsHelpers.session!(s.pm, %{thread_id: asks.id, status: :waiting})
+    view = open!(conn, "/projects")
+    assert selects(view) == ["rail-needs-you"]
+
+    # A project with one pinned thread has no heading. The pinned row can still be picked.
+    {:ok, cedar} = Ontic.Projects.create(:owner, %{name: "Cedar", slug: "cedar", domain: :work})
+    {:ok, pinned} = Threads.create(cedar, %{title: "Plant the hedge"}, by: :owner)
+    ToolsHelpers.session!(s.pm, ended(pinned))
+    {:ok, _} = Threads.pin(pinned)
+    view = open!(conn, "/projects/cedar")
+    click(view, "#filter-nav-projects-cedar")
+    assert headings(view) == []
+    assert has_element?(view, "#rail-pins + div > #rail-select")
+    click(view, "#rail-select")
+    click(view, "#rail-pins #thread-row-#{pinned.id}-pick")
+    assert has_element?(view, "#rail-select-bar-count", "1 picked")
+    assert has_element?(view, "#rail-select[aria-pressed=true]")
   end
 
   @tag spec: ["ontic.web.shell.req.row_select", "ontic.web.shell.req.thread_pins"]
