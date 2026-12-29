@@ -30,6 +30,7 @@ defmodule Ontic.UpdaterStub do
     Ontic.TestEnv.put(:updater, program)
     Ontic.TestEnv.put(:updates_asked_file, Path.join(dir, "asked.json"))
     Ontic.TestEnv.put(:nightlies_file, Path.join(dir, "nightlies.json"))
+    Ontic.TestEnv.put(:update_dismissed_file, Path.join(dir, "dismissed"))
 
     server =
       ExUnit.Callbacks.start_supervised!(

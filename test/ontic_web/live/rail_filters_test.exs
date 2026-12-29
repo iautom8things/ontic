@@ -100,7 +100,7 @@ defmodule OnticWeb.RailFiltersTest do
       assert has_element?(view, "#rail-sessions > #rail-head")
       assert has_element?(view, "#rail-projects-list #nav-projects-" <> cedar.slug)
       # The box that opens a row's menu holds both panes.
-      assert has_element?(view, "#rail-menus > #rail-sessions + #rail-projects")
+      assert has_element?(view, "#rail-menus > #rail-sessions ~ #rail-projects")
 
       assert has_element?(
                view,

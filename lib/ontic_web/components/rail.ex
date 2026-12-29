@@ -1485,6 +1485,13 @@ defmodule OnticWeb.Rail do
           />
         </div>
 
+        <%!-- It takes its room from the end of the threads, so no row and no part of Projects moves. --%>
+        <.live_component
+          module={OnticWeb.UpdateButton}
+          id={OnticWeb.UpdateButton.id(:rail)}
+          place={:rail}
+        />
+
         <.projects_pane
           projects={@projects}
           empty?={@projects.children == [] and @shown_peer_projects == [] and connected?(@socket)}

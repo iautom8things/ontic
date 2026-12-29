@@ -3,7 +3,6 @@
 // the page is connected, if the button still offers what they saw. After that, or when the page
 // was hidden, the tap is gone and the button says so. boot.js starts it, since the button is
 // there before app.js is.
-import {placeUpdateButton} from "./update_place.js"
 
 const HOLD = 5000
 const root = document.documentElement
@@ -36,17 +35,9 @@ function tick() {
   if (tap && Date.now() < tap.until && button?.dataset.drawn === tap.drawn) button.click()
 }
 
-// Its hook places the button once the page is connected.
-const place = () => {
-  if (connected()) return
-  placeUpdateButton((button, style) => button.setAttribute("style", style))
-  setTimeout(place, 100)
-}
-
 export function keepEarlyTaps() {
-  place()
   document.addEventListener("click", event => {
-    const button = event.target.closest?.("#update-all, #update-retry")
+    const button = event.target.closest?.("[data-early-tap]")
     if (!button) return
     timer ||= setInterval(tick, 100)
     if (connected()) {

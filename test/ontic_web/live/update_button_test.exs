@@ -11,6 +11,7 @@ defmodule OnticWeb.UpdateButtonTest do
 
   alias Ontic.UpdaterStub
   alias Ontic.Updates.{Everywhere, Machine}
+  alias OnticWeb.UpdateButton
 
   setup :register_and_log_in_owner
 
@@ -65,6 +66,30 @@ defmodule OnticWeb.UpdateButtonTest do
 
     say(view, state(nil, []))
     refute has_element?(view, "#update-button")
+  end
+
+  test "it stands in the sidebar over Projects, and on the phone's tab bar", %{conn: conn} do
+    view = page(conn, state(:offer, [machine("homebox", :behind)]))
+    assert has_element?(view, "#rail ##{UpdateButton.id(:rail)} + #rail-projects")
+    assert has_element?(view, "#rail #update-button", "Update to 0.2.517")
+    assert has_element?(view, "##{UpdateButton.id(:phone)} + #tabbar")
+    assert has_element?(view, "#phone-update-button", "Update to 0.2.517")
+  end
+
+  test "All on <version> goes by itself, and a failed machine stays until Dismiss", %{conn: conn} do
+    Ontic.TestEnv.put(:update_said_ms, 20)
+    view = page(conn, state(:done, [machine("homebox", :done)]))
+    assert eventually(fn -> not has_element?(view, "#update-button") end)
+    assert eventually(fn -> not has_element?(view, "#phone-update-button") end)
+
+    failed = state(:stopped, [machine("homebox", :done), machine("annex", :failed)])
+    say(view, failed)
+    refute has_element?(view, "#update-all")
+    view |> element("#update-dismiss") |> render_click()
+    refute has_element?(view, "#update-button")
+
+    say(view, state(:offer, [machine("homebox", :behind)]))
+    refute has_element?(view, "#update-dismiss")
   end
 
   test "a tap without a connection counts for the version and the machines it was drawn for", %{

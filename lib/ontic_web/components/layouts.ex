@@ -91,6 +91,13 @@ defmodule OnticWeb.Layouts do
       </div>
     </div>
     <div id="page-overlays" class="contents">{render_slot(@overlays)}</div>
+    <%!-- A thread has no tab bar, so on the phone it has no Update button either. --%>
+    <.live_component
+      :if={not thread?(@nav_active)}
+      module={OnticWeb.UpdateButton}
+      id={OnticWeb.UpdateButton.id(:phone)}
+      place={:phone}
+    />
     <.tabbar nav_active={@nav_active} waiting={@waiting} />
     <.more_sheet
       nav_active={@nav_active}
@@ -103,7 +110,6 @@ defmodule OnticWeb.Layouts do
     <.live_component module={OnticWeb.AskSheet} id="shell-ask" />
     <.live_component module={OnticWeb.SnoozeMenu} id="shell-snooze" />
     <.live_component module={OnticWeb.PageSnap} id="page-snap-host" thread={@thread} />
-    <.live_component module={OnticWeb.UpdateButton} id="shell-update" />
     <.toasts flash={@flash} look_toast={@look.toast} dock={@dock}>
       {render_slot(@toast)}
     </.toasts>
