@@ -207,6 +207,14 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     end)
   end
 
+  @tag spec: "ontic.web.threads.req.quiet_answers"
+  test "a change that no part of a thread on annex shows sends the browser nothing", %{conn: conn} do
+    annex!()
+    {view, _stream} = open!(conn)
+    assert render(view) =~ "It ships tonight on annex."
+    assert OnticWeb.QuietView.answers(view) == []
+  end
+
   @tag spec: ["ontic.web.threads.req.one_socket", "ontic.web.shell.req.live_rail"]
   test "Home after a thread on annex keeps the sidebar that stands there", %{conn: conn} do
     annex!()
