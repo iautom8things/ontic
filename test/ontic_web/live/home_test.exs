@@ -1467,6 +1467,22 @@ defmodule OnticWeb.HomeTest do
     refute has_element?(one, card)
   end
 
+  @tag spec: "ontic.attention.own_words"
+  test "a decision's card can be dismissed with a note, and opens its thread", %{conn: conn, s: s} do
+    session = Ontic.ToolsHelpers.session!(s.pm)
+    row = %{agent_id: s.pm.id, session_id: session.id, project_id: s.triage.id, turn: 1}
+    ask = %{topic: "The bridge", question: "Merge it now?", options: ["Yes", "Later"]}
+    {:ok, hold} = Ontic.Holds.open_decision_ask(row, ask)
+    view = home(conn)
+    card = "#object-decision-#{hold.ref}"
+
+    assert has_element?(view, card <> "-open", "Open thread")
+    view |> element(card <> "-dismiss", "Dismiss") |> render_click(%{"note" => "Not this week"})
+
+    assert %{status: :denied, result: "Denied (Not this week)."} = Ontic.Holds.get(hold.id)
+    refute has_element?(view, card)
+  end
+
   defp waiting_items(view) do
     for "waiting-row-item-" <> id <-
           view

@@ -2088,6 +2088,13 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
+  defp act("att_deny", %Row{kind: :decision_ask, data: %{hold: hold}}, params, socket) do
+    case Holds.deny(:owner, hold, params["note"]) do
+      {:ok, _} -> socket |> settled() |> put_flash(:info, "Dismissed.")
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
   defp act("att_deny", %Row{kind: :routine_proposal, data: %{hold: hold}}, params, socket) do
     case Holds.deny(:owner, hold, params["note"]) do
       {:ok, _} -> socket |> settled() |> put_flash(:info, "Routine dismissed.")

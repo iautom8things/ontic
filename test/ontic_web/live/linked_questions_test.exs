@@ -141,6 +141,23 @@ defmodule OnticWeb.LinkedQuestionsTest do
     end
   end
 
+  @tag spec: "ontic.attention.own_words"
+  test "a decision has Dismiss and Open thread on Home, and no link to its own thread", %{
+    conn: conn
+  } do
+    card = "#object-peer-annex--decision-ask-h-31"
+    annex!([item("decision_ask")])
+
+    {:ok, view, _html} = live(conn, @path)
+    assert has_element?(view, card <> "-dismiss", "Dismiss")
+    refute has_element?(view, card <> "-open")
+
+    {:ok, view, _html} = live(conn, "/")
+    assert has_element?(view, card <> "-dismiss", "Dismiss")
+    view |> element(card <> "-open", "Open thread") |> render_click()
+    assert_redirect(view, @path)
+  end
+
   @tag spec: "ontic.attention.decision_undo"
   test "a machine that keeps an answer offers Undo, here and on every page", %{conn: conn} do
     card = "#object-peer-annex--decision-ask-h-31"
