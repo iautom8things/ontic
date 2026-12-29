@@ -7,7 +7,8 @@
 # then takes one JSON command per line: {"hold": TITLE, "command": TEXT},
 # {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
 # {"withdraw": TITLE, "hold": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
-# {"say": TITLE, "text": TEXT} or {"stuck": TITLE}, a new thread whose session crashed, and answers each with a JSON line. {"link": DOMAINS} makes the link
+# {"say": TITLE, "text": TEXT} or {"stuck": TITLE}, a new thread whose session crashed, or
+# {"end": TITLE}, whose session ends, and answers each with a JSON line. {"link": DOMAINS} makes the link
 # serve these alone, and with "host" this machine too. {"private": true} adds the personal projects
 # Larkspur and Quillfeather, and {"share": true} opens the first one to the link.
 [dir, name, port, agent_port, other, other_port] = System.argv()
@@ -351,6 +352,11 @@ defmodule Ontic.Night.Seed do
     if !Repo.get_by(Threads.Thread, title: title),
       do: crash!(past!(project, title, 0, [{"Start.", "Started."}], root))
 
+    %{}
+  end
+
+  def run(%{"end" => title}) do
+    :ok = Runtime.end_session(asker(title).session_id)
     %{}
   end
 

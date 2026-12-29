@@ -1,9 +1,133 @@
-// The copies the browser keeps of a thread's draft. A page that shows no field for that
-// thread, such as Home, still hears what became of a message sent from it.
+// What they typed and Ontic does not have yet: a thread's draft, its chips, the stash and
+// the messages that wait for the connection. Each is kept twice. localStorage shares it
+// between tabs and outlives the window. sessionStorage is this tab's own copy, because
+// WebKit can lose every localStorage write a second later and throw nothing.
+//
+// Each write leaves its time beside the shared copy, a clear too. So a read knows which
+// copy is right: when the shared one has a write at least as late as this tab's, it is,
+// and what another tab sent or cleared is gone here as well. When it has not, it lost what
+// this tab wrote, and the tab's copy counts, an empty one included.
+const TIME = "ontic:at:"
+const TOLD = "ontic:drafts-told"
+const TAB = "ontic:tab"
+const OURS = /^ontic:(draft|stash|chips):(?!.*:restore$)/
+const CHECK_AFTER = 2000
+
+const own = key => {
+  try { return JSON.parse(sessionStorage.getItem(key) || "null") } catch { return null }
+}
+const sharedAt = key => {
+  try { return Number(localStorage.getItem(TIME + key)) || 0 } catch { return 0 }
+}
+const shared = key => {
+  try { return JSON.parse(localStorage.getItem(key) || "null") } catch { return null }
+}
+
+export const readDraft = key => {
+  const copy = own(key)
+  return copy?.at > sharedAt(key) ? copy.value : shared(key)
+}
+
+// Whether the browser took it anywhere. It never throws, so a full store breaks no typing.
+export const keepDraft = (key, value) => {
+  const at = Math.max(Date.now(), sharedAt(key) + 1, (own(key)?.at || 0) + 1)
+  let kept = false
+  try {
+    sessionStorage.setItem(key, JSON.stringify({at, value}))
+    kept = true
+  } catch {
+    try { sessionStorage.removeItem(key) } catch { /* storage blocked */ }
+  }
+  try {
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, JSON.stringify(value))
+    localStorage.setItem(TIME + key, at)
+    kept = true
+    checkWrites()
+  } catch { fail() }
+  return kept
+}
+
+export const dropDraft = key => {
+  if (own(key)?.value || shared(key)) keepDraft(key, null)
+}
+
+// This tab's name, which its reloads keep and an app that starts again does not.
+export const thisTab = () => {
+  try {
+    if (!sessionStorage.getItem(TAB)) sessionStorage.setItem(TAB, Math.random().toString(36).slice(2))
+    return sessionStorage.getItem(TAB)
+  } catch { return null }
+}
+
+// Whether localStorage still has a write 2 seconds later. The key is this page's alone, so
+// nothing another tab writes and no draft that was sent can look like a loss.
+let state = "fine", checking = null
+try { if (sessionStorage.getItem(TOLD)) state = "told" } catch { /* storage blocked */ }
+
+const fail = () => {
+  if (state !== "fine") return
+  state = "failing"
+  window.dispatchEvent(new CustomEvent("ontic:drafts-failing"))
+}
+
+const endCheck = () => {
+  if (!checking) return
+  clearTimeout(checking.timer)
+  try { localStorage.removeItem(checking.key) } catch { /* storage blocked */ }
+  checking = null
+}
+
+const checkWrites = () => {
+  if (state !== "fine") return
+  // A write under way in a check gets one of its own after it.
+  if (checking) { checking.again = true; return }
+  const mark = Date.now() + "-" + Math.random().toString(36).slice(2)
+  const key = "ontic:check:" + mark
+  localStorage.setItem(key, mark)
+  const timer = setTimeout(() => {
+    let back = null
+    try { back = localStorage.getItem(key) } catch { /* storage blocked */ }
+    // Another tab may just have emptied the store, and says so in a moment.
+    if (back !== mark) {
+      checking.timer = setTimeout(() => { endCheck(); fail() }, 200)
+      return
+    }
+    const {again} = checking
+    endCheck()
+    try { if (again) checkWrites() } catch { fail() }
+  }, CHECK_AFTER)
+  checking = {key, timer}
+}
+window.addEventListener("pagehide", endCheck)
+
+// Another tab emptied localStorage, which is no loss: WebKit tells of none. This tab's copies
+// go too, or they would bring back what was emptied, and a check under way starts over.
+window.addEventListener("storage", event => {
+  if (event.key !== null || event.storageArea !== localStorage) return
+  try {
+    const keys = Array.from({length: sessionStorage.length}, (_, n) => sessionStorage.key(n))
+    for (const key of keys) if (OURS.test(key)) sessionStorage.removeItem(key)
+  } catch { /* storage blocked */ }
+  if (!checking) return
+  endCheck()
+  try { checkWrites() } catch { fail() }
+})
+
+export const draftsFailing = () => state === "failing"
+
+// They read it, so this tab does not say it again.
+export const draftsTold = () => {
+  state = "told"
+  try { sessionStorage.setItem(TOLD, "1") } catch { /* storage blocked */ }
+}
+
+// A page that shows no field for a thread, such as Home, still hears what became of a
+// message sent from it.
 export const dropSent = ({thread, message_id}) => {
   const key = "ontic:draft:" + thread
+  if (readDraft(key)?.id === message_id) dropDraft(key)
   try {
-    if (JSON.parse(localStorage.getItem(key) || "null")?.id === message_id) localStorage.removeItem(key)
     const saved = JSON.parse(sessionStorage.getItem(key + ":restore") || "null")
     if (!Array.isArray(saved)) return
     const remaining = saved.filter(item => item.id !== message_id)
@@ -14,6 +138,6 @@ export const dropSent = ({thread, message_id}) => {
 
 export const keepChips = ({thread, chips}) => {
   const key = "ontic:chips:" + thread
-  if (chips.length) localStorage.setItem(key, JSON.stringify(chips))
-  else localStorage.removeItem(key)
+  if (chips.length) keepDraft(key, chips)
+  else dropDraft(key)
 }

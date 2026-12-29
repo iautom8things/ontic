@@ -41,8 +41,9 @@ defmodule OnticWeb.Components.Surfaces do
   @doc """
   The toast stack, #toasts: the flash as an info or error toast with no
   Undo, or with Undo when the flash is a map naming its event
-  (`OnticWeb.Live.Shell.undo_flash/3`), the look toast with Undo, and a
-  page's own toasts (the inner block), all on the safe tokens
+  (`OnticWeb.Live.Shell.undo_flash/3`), the look toast with Undo, a
+  page's own toasts (the inner block), and the one that says the browser
+  loses drafts (assets/js/stored_drafts.js), all on the safe tokens
   (ontic.web.shell.req.toast_undo).
 
   Layouts.app renders the one stack on every page, fixed on layer-toast
@@ -96,7 +97,29 @@ defmodule OnticWeb.Components.Surfaces do
         <b class="font-semibold">{@look_toast.who}</b> {@look_toast.what}
       </.toast>
       {render_slot(@inner_block)}
+      <div id="drafts-failing" phx-hook=".DraftsFailing" phx-update="ignore" hidden>
+        <.toast
+          id="drafts-failing-toast"
+          icon="hero-exclamation-circle-mini"
+          dismiss={JS.dispatch("ontic:drafts-told")}
+        >
+          This app cannot save drafts right now. Copy unsent text, then quit and reopen it.
+        </.toast>
+      </div>
     </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".DraftsFailing">
+      // Stays from page to page until Dismiss, and never comes a second time in this tab.
+      import {draftsFailing, draftsTold} from "@/js/stored_drafts.js"
+      export default {
+        mounted() {
+          this.show = () => { this.el.hidden = !draftsFailing() }
+          window.addEventListener("ontic:drafts-failing", this.show)
+          this.el.addEventListener("ontic:drafts-told", () => { draftsTold(); this.show() })
+          this.show()
+        },
+        destroyed() { window.removeEventListener("ontic:drafts-failing", this.show) }
+      }
+    </script>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".DockStack">
       // On the phone the stack stands GAP px under the page's sticky top
       // ([data-band=top]), away from the buttons under the thumb, or at the
