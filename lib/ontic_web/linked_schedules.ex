@@ -56,12 +56,45 @@ defmodule OnticWeb.LinkedSchedules do
     rows = for row <- rows, shared = domain[thing(row).id], do: put_domain(row, shared)
     one = if match?([_one], Enum.uniq(domains)), do: hd(domains)
     unnamed = Shared.unnamed(one, for(%{by: %{key: id}} <- rows, do: id))
+    strange = strange(one, rows)
 
     %{
       "routines" => for(%{schedule: _} = row <- rows, do: routine_json(row)),
-      "commands" => for(%{command: _} = row <- rows, do: command_json(row, unnamed)),
+      "commands" =>
+        for(%{command: _} = row <- rows, do: row |> without(strange) |> command_json(unnamed)),
       "watches" => for(%{watch: _} = row <- rows, do: watch_json(row, unnamed))
     }
+  end
+
+  # The slugs of the agents that stopped a run or paused a command, whose own project the link
+  # may not see.
+  defp strange(one, rows) do
+    slugs =
+      for %{command: command, runs: runs, run: run} <- rows,
+          slug <- [command.paused_by | Enum.map(List.wrap(run) ++ runs, & &1.stopped_by)],
+          slug not in [nil, "owner"],
+          uniq: true,
+          do: slug
+
+    agents =
+      if one && slugs != [],
+        do:
+          Repo.all(from a in Agents.Agent, where: a.slug in ^slugs, select: map(a, [:id, :slug])),
+        else: []
+
+    unnamed = Shared.unnamed(one, Enum.map(agents, & &1.id))
+    for agent <- agents, agent.id in unnamed, into: MapSet.new(), do: agent.slug
+  end
+
+  defp without(%{command: command, run: run, runs: runs} = row, strange) do
+    nameless = fn run ->
+      if run && run.stopped_by in strange,
+        do: %{run | stopped_by: "agent", reason: "Stopped by an agent."},
+        else: run
+    end
+
+    paused = if command.paused_by in strange, do: "another agent", else: row.paused_by
+    %{row | run: nameless.(run), runs: Enum.map(runs, nameless), paused_by: paused}
   end
 
   defp thing(%{schedule: schedule}), do: schedule
