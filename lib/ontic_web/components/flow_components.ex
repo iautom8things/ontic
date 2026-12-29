@@ -669,7 +669,7 @@ defmodule OnticWeb.Components.FlowComponents do
         step_box_classes(@step.status)
       ]}>
         <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption">
-          <.step_status_icon status={@step.status} />
+          <.step_status_icon status={@step[:icon] || @step.status} />
           <span class="min-w-0 truncate text-body-sm font-semibold text-ink">{@step.name}</span>
           <span :if={@step.role} class="truncate text-graphite">· {@step.role}</span>
           <.harness_mark :if={@step.harness} harness={@step.harness} class="size-3.5 shrink-0" />
@@ -888,9 +888,19 @@ defmodule OnticWeb.Components.FlowComponents do
             <h3 class="line-clamp-2 min-w-0 flex-1 text-body font-semibold text-ink wrap-anywhere">
               {@view.title}
             </h3>
-            <.lamp kind={@view.lamp.kind} variant={:text} class="shrink-0">
-              {@view.lamp.words}
-            </.lamp>
+            <span class="grid shrink-0 justify-items-end">
+              <.lamp kind={@view.lamp.kind} variant={:text} class="col-start-1 row-start-1">
+                {@view.lamp.words}
+              </.lamp>
+              <%!-- The word it was drawn with keeps its room, so the title wraps as it did --%>
+              <span
+                :if={@view[:drawn]}
+                aria-hidden="true"
+                class="invisible col-start-1 row-start-1"
+              >
+                <.lamp kind={@view.drawn.lamp.kind} variant={:text}>{@view.drawn.lamp.words}</.lamp>
+              </span>
+            </span>
           </div>
 
           <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-caption text-graphite tabular-nums">
@@ -1009,11 +1019,12 @@ defmodule OnticWeb.Components.FlowComponents do
           Inspect stages
         </.button>
         <.button
-          :if={@view.can_cancel? && @on_cancel}
+          :if={(@view.can_cancel? || @view[:drawn][:can_cancel?]) && @on_cancel}
           id={"#{@id}-cancel"}
           type="button"
           size="xs"
           intent={:tertiary}
+          disabled={!@view.can_cancel?}
           phx-click={@on_cancel}
           phx-value-id={@view.run_id}
           phx-value-instance={@view.instance}

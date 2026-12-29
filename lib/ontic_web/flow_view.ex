@@ -219,6 +219,40 @@ defmodule OnticWeb.FlowView do
   def put_activity(view, _activity), do: view
 
   @doc """
+  The card `drawn` of a flow that has ended since, as `ended` says, while the owner uses the
+  list (ontic.web.shell.req.hold_still). It says how the flow stands, its clocks are still and
+  it cannot be cancelled, but no line comes or goes, so it keeps its height.
+  """
+  @spec ended_in_place(map(), map()) :: map()
+  def ended_in_place(%{drawn: _} = card, _ended), do: card
+
+  def ended_in_place(drawn, ended) do
+    took =
+      if drawn.elapsed_since && ended.finished_at,
+        do: Activity.duration(DateTime.diff(ended.finished_at, drawn.elapsed_since, :millisecond))
+
+    now = Map.new(ended.steps, &{&1.id, &1})
+    steps = &Enum.map(&1, fn step -> step_in_place(step, now[step.id]) end)
+
+    drawn
+    |> Map.merge(Map.take(ended, [:status, :active?, :can_cancel?, :lamp, :mini, :stage_summary]))
+    |> Map.merge(%{
+      elapsed_since: nil,
+      duration_words: took,
+      steps: steps.(drawn.steps),
+      stages: Enum.map(drawn.stages, &%{&1 | steps: steps.(&1.steps)}),
+      drawn: Map.take(drawn, [:lamp, :can_cancel?])
+    })
+  end
+
+  defp step_in_place(step, nil), do: step
+
+  defp step_in_place(step, now) do
+    said = Map.take(now, [:duration_words, :lamp_kind, :lamp_words, :elapsed_since])
+    step |> Map.merge(said) |> Map.put(:icon, now.status)
+  end
+
+  @doc """
   Computes pure SVG geometry for the compact branching mini-flowchart
   (`FlowComponents.flow_mini_svg/1`): origin anchor (`●`) fanning via Bezier
   curves into parallel stage step pills, converging into join stages, and

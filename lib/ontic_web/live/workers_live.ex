@@ -381,16 +381,20 @@ defmodule OnticWeb.WorkersLive do
        when event in ~w(stop dismiss retry start_now ctx_retry),
        do: {:cont, assign(socket, :held, %{held | own: MapSet.put(own, ref)})}
 
-  defp acted_on("cancel_flow", %{"id" => id} = params, %{assigns: %{held: %{own: own}}} = socket) do
+  defp acted_on(_event, _params, socket), do: {:cont, socket}
+
+  # A flow they cancelled. One that ended by itself just before keeps its place.
+  defp cancelled(%{assigns: %{held: %{own: own}}} = socket, run_id, instance) do
     ids =
-      for flow <- socket.assigns.active_flows,
-          flow.run_id == id and params["instance"] in [nil, flow.instance],
+      for flow <- socket.assigns.active_flows ++ socket.assigns.finished_flows,
+          flow.run_id == run_id and flow.instance == instance,
+          into: own,
           do: flow.id
 
-    {:cont, update(socket, :held, &%{&1 | own: MapSet.union(own, MapSet.new(ids))})}
+    update(socket, :held, &%{&1 | own: ids})
   end
 
-  defp acted_on(_event, _params, socket), do: {:cont, socket}
+  defp cancelled(socket, _run_id, _instance), do: socket
 
   # What the owner picks takes its place at once, and is then held.
   defp hold_again(%{assigns: %{held: nil}} = socket), do: socket
@@ -506,19 +510,29 @@ defmodule OnticWeb.WorkersLive do
       end)
       |> Enum.split_with(& &1.active?)
 
-    assign(socket, active_flows: active, finished_flows: finished)
+    socket
+    |> assign(active_flows: active, finished_flows: finished)
+    |> update(:held, &hold_running(&1, active))
   end
 
-  # The flows where the page draws them. While the owner uses the lists, one that changed its
-  # state keeps its card, since both its place and its height would move what is below it. One
-  # they cancelled moves at once, and new ones wait last.
+  # A flow that runs is held as it was drawn last.
+  defp hold_running(%{flows: flows} = held, active) do
+    now = Map.new(active, &{&1.id, &1})
+    %{held | flows: %{flows | active: Enum.map(flows.active, &Map.get(now, &1.id, &1))}}
+  end
+
+  defp hold_running(held, _active), do: held
+
+  # The flows where the page draws them. While the owner uses the lists, one that ended keeps
+  # its place and its height, so nothing below it moves, and says how it ended. One they
+  # cancelled moves at once, and new ones wait last.
   defp flows_in_place(%{held: %{flows: flows, own: own}} = assigns) do
     %{active_flows: active, finished_flows: finished} = assigns
     now = Map.new(active ++ finished, &{&1.id, &1})
 
     kept =
       for old <- flows.active, flow = now[old.id], flow.active? or old.id not in own do
-        if flow.status == old.status or old.id in own, do: flow, else: old
+        if flow.active?, do: flow, else: FlowView.ended_in_place(old, flow)
       end
 
     done = Enum.filter(finished, &(&1.id in flows.finished or &1.id in own))
@@ -957,7 +971,10 @@ defmodule OnticWeb.WorkersLive do
   def handle_event("cancel_flow", %{"id" => run_id, "instance" => instance}, socket) do
     case Remote.cancel_flow(instance, run_id) do
       {:ok, _flow} ->
-        {:noreply, put_flash(socket, :info, "Flow cancelled on #{instance}.")}
+        {:noreply,
+         socket
+         |> cancelled(run_id, instance)
+         |> put_flash(:info, "Flow cancelled on #{instance}.")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, WorkerCards.peer_error(reason, instance))}
@@ -967,7 +984,8 @@ defmodule OnticWeb.WorkersLive do
   def handle_event("cancel_flow", %{"id" => run_id}, socket) do
     case Flows.cancel_run(run_id, "Cancelled by owner") do
       {:ok, _run} ->
-        {:noreply, socket |> load_flows() |> put_flash(:info, "Flow cancelled.")}
+        {:noreply,
+         socket |> cancelled(run_id, nil) |> load_flows() |> put_flash(:info, "Flow cancelled.")}
 
       {:error, {:already_finished, _status}} ->
         {:noreply, socket |> load_flows() |> put_flash(:error, "That flow already finished.")}
