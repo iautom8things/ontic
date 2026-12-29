@@ -3491,6 +3491,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           <OnticWeb.Inspector.usage
             now={@usage_now}
             profiles={@remote.logins}
+            active={{@remote.thread.runs[:harness], @remote.thread.runs[:profile]}}
             selected={@remote.selected_profile}
             reveal={@remote.usage_reveal}
           />
