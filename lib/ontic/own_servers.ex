@@ -132,6 +132,8 @@ defmodule Ontic.OwnServers do
   def set(actor, thing, pick) when is_boolean(pick) or is_nil(pick) do
     if owner?(actor) do
       write = fn _change ->
+        Allowances.lock!()
+
         with {:ok, _pick} <- save(thing, pick), do: {:ok, Allowances.drop_off(thing)}
       end
 

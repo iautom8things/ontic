@@ -5,16 +5,18 @@ defmodule Ontic.OwnServers.Allowances do
 
   One belongs to one thread, agent's own chat, worker or helper (`holder/1`). It counts
   while the server is set up as it was when the owner allowed it
-  (ontic.runtime.own_servers.same_setup). Ontic compares that when a session opens and each
-  time its program reports its servers.
+  (ontic.runtime.own_servers.same_setup).
 
-  The gate reads `Ontic.Runtime.Gate.Rows` alone. `load/1` writes there what counts for a
-  live session, and it runs after every change here.
+  The gate reads `Ontic.Runtime.Gate.Rows` alone and compares the two there at each call.
+  `opened/2` and `checked/3` write how each server is set up, when a session opens and each
+  time its program reports. `load/1` writes what was allowed, after every change here.
   """
   import Ecto.Query
 
   alias Ontic.{Holds, Ledger, OwnServers, Repo, Runtime}
+  alias Ontic.Holds.Hold
   alias Ontic.OwnServers.{Allowance, Antigravity, Claude, Codex}
+  alias Ontic.Runtime.Gate.Call
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Launch
   alias Ontic.Sessions.Session
@@ -52,48 +54,35 @@ defmodule Ontic.OwnServers.Allowances do
   @doc """
   Looks again at how each server is set up, when the program reported them or before a turn.
   One that changed since the session opened counts for nothing until a new session opens.
+  `reported` goes into the gate's row in the same write, so no call meets a new source with
+  what was allowed for the old one.
   """
-  @spec checked(String.t(), Launch.t()) :: :ok
-  def checked(session_id, launch) do
+  @spec checked(String.t(), Launch.t(), map()) :: :ok
+  def checked(session_id, launch, reported \\ %{}) do
     now = digests(launch)
 
     Rows.update(session_id, fn row ->
       same = Map.filter(row[:own_digests] || %{}, fn {key, digest} -> now[key] == digest end)
-      Map.put(row, :own_same, same)
+      row |> Map.merge(reported) |> Map.put(:own_same, same)
     end)
-
-    load(session_id)
   end
 
-  @doc "Puts what counts now for the live session `session_id` where the gate reads it."
+  @doc "Puts what the owner allowed for the live session `session_id` where the gate reads it."
   @spec load(String.t()) :: :ok
   def load(session_id) do
-    counts = counting(session_id)
+    grants = grants(session_id)
 
     # A change here between the two reads would leave the gate with the older answer.
-    if Rows.allow_servers(session_id, counts) == :ok and counting(session_id) != counts,
+    if Rows.allow_servers(session_id, grants) == :ok and grants(session_id) != grants,
       do: load(session_id),
       else: :ok
   end
 
-  defp counting(session_id) do
-    with %{own_holder: {_kind, _id} = holder} = row <- Rows.get(session_id) do
-      for %{server: server, digest: digest} <- stored(holder),
-          digest in setups(row, server),
-          do: server
-    else
-      _none -> []
+  defp grants(session_id) do
+    case Rows.get(session_id) do
+      %{own_holder: {_kind, _id} = holder} -> Map.new(stored(holder), &{&1.server, &1.digest})
+      _none -> %{}
     end
-  end
-
-  # Before the first report nobody knows which source a name has. The gate lets no call to a
-  # server run until its program reported it.
-  defp setups(row, server) do
-    source = Map.fetch(row[:own_sources] || %{}, server)
-
-    for {{^server, from}, digest} <- row[:own_same] || %{},
-        source in [:error, {:ok, from}],
-        do: digest
   end
 
   defp digests(%Launch{own_servers: %{on?: true}, harness: :claude} = launch),
@@ -110,44 +99,66 @@ defmodule Ontic.OwnServers.Allowances do
   ## What the owner decides
 
   @doc """
-  Whether the live session `session_id` runs `server` as it is set up now, so the owner can
-  allow it in the thread.
+  What a hold of `call` keeps of its server, for a later Allow in this thread: where it is
+  from and how it is set up, as the gate's `row` knew both when it held the call.
   """
-  @spec allowable?(String.t(), String.t()) :: boolean()
-  def allowable?(session_id, server), do: setup(session_id, server) != nil
-
-  defp setup(session_id, server) do
-    with %{own_holder: {_kind, _id}, own_sources: %{^server => _source}} = row <-
-           Rows.get(session_id),
-         [digest] <- setups(row, server),
-         do: digest,
-         else: (_unknown -> nil)
-  end
+  @spec bound(map(), Call.t()) :: map()
+  def bound(row, %Call{server: server, source: source}),
+    do: %{"own_source" => source, "own_setup" => (row[:own_same] || %{})[{server, source}]}
 
   @doc """
-  Lets `server` run without asking in what the live session `session_id` belongs to. Only
-  `Ontic.Holds.approve/3` calls it, for the owner's Allow in this thread.
+  Lets the server of `hold` run without asking in what its session belongs to. Only
+  `Ontic.Holds.approve/3` calls it, in the transaction of the owner's Allow in this thread.
+  It refuses one whose source or setup is not the one the hold was opened for, and one whose
+  switch is off by now.
   """
-  @spec allow(Ledger.actor(), String.t(), String.t()) :: :ok | {:error, term()}
-  def allow(actor, session_id, server) do
-    with true <- OwnServers.owner?(actor) || {:error, :owner_only},
-         digest when is_binary(digest) <- setup(session_id, server) || {:error, :not_live},
-         %{own_holder: holder} <- Rows.get(session_id) || {:error, :not_live},
-         {:ok, _} <-
-           Ledger.transact(actor, "Allowed #{server} in this thread", fn _change ->
-             save(holder, server, digest)
-           end) do
-      load(session_id)
-      tell(session_id)
+  @spec grant(Hold.t()) :: :ok | {:error, {:refused, String.t()}}
+  def grant(%Hold{payload: %{"own_server" => server} = payload} = hold) do
+    lock!()
+    row = Rows.get(hold.session_id) || %{}
+    source = payload["own_source"]
+    now = {(row[:own_sources] || %{})[server], (row[:own_same] || %{})[{server, source}]}
+
+    cond do
+      payload["own_setup"] == nil or now != {source, payload["own_setup"]} ->
+        {:error, {:refused, changed_text(server)}}
+
+      not on?(row[:own_holder]) ->
+        {:error, {:refused, "Your MCP servers are off here now. Choose Allow once instead."}}
+
+      true ->
+        save(row.own_holder, server, payload["own_setup"])
     end
   end
 
+  defp on?({_kind, _id} = holder), do: OwnServers.state(chain(holder)).on?
+  defp on?(nil), do: false
+
+  defp changed_text(server),
+    do:
+      "Ontic could not read how #{server} is set up, or that changed since it asked. " <>
+        "Choose Allow once, or start the session again."
+
   defp save({kind, id}, server, digest) do
-    Repo.insert(%Allowance{kind: kind, thing_id: id, server: server, digest: digest},
+    Repo.insert!(%Allowance{kind: kind, thing_id: id, server: server, digest: digest},
       on_conflict: {:replace, [:digest, :updated_at]},
       conflict_target: [:kind, :thing_id, :server]
     )
+
+    :ok
   end
+
+  @doc "Tells the gate and the pages of `grant/1`, once its transaction stands."
+  @spec granted(Hold.t()) :: :ok
+  def granted(%Hold{session_id: id}), do: reload([id])
+
+  @doc """
+  Holds the picks and what is allowed still until the transaction ends. `grant/1` and
+  `Ontic.OwnServers.set/3` take it, so a switch turned off never misses a grant, and a grant
+  never misses the switch.
+  """
+  @spec lock!() :: term()
+  def lock!, do: Repo.advisory_lock!("own_servers")
 
   @doc """
   The owner takes back Allow in this thread for `server`, also with no session live. Its next
@@ -175,10 +186,13 @@ defmodule Ontic.OwnServers.Allowances do
   @doc "Drops all of `holder`, as when its thread is archived or its worker stopped."
   @spec forget(holder()) :: :ok
   def forget(holder) do
-    case Repo.delete_all(of(holder)) do
-      {0, _} -> :ok
-      _some -> holder |> sessions() |> reload()
-    end
+    {:ok, {dropped, _}} =
+      Repo.transaction(fn ->
+        lock!()
+        Repo.delete_all(of(holder))
+      end)
+
+    if dropped > 0, do: holder |> sessions() |> reload(), else: :ok
   end
 
   @doc """

@@ -76,6 +76,7 @@ defmodule OnticWeb.OwnServersSwitchTest do
     owner = self()
     FakeHarness.setup()
     on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+    :ok = OwnServers.set(:owner, :all, true)
     {:ok, id} = Ontic.Runtime.start_session(agent, [])
     sources = %{"mail" => "user", "calendar" => "claudeai"}
     setup = %{{"mail", "user"} => "as-mail"}

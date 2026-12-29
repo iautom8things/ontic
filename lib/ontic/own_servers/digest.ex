@@ -3,13 +3,16 @@ defmodule Ontic.OwnServers.Digest do
   A digest of how a program's own server is set up, so a yes for it holds only while that
   stays the same (ontic.runtime.own_servers.same_setup).
 
-  It covers where the server is from, its command, every argument, its address, and the
-  names of its environment variables and headers. Their values are often secrets, so they
-  never go in.
+  It covers where the server is from, its command, every argument, the folder it starts in,
+  its address, the command that gives its headers, and the names of its environment
+  variables and headers, with the variable that holds its bearer token. The values of
+  those are often secrets, so they never go in, and neither does what the command says.
   """
 
   @urls ~w(url serverUrl httpUrl)
   @headers ~w(headers http_headers env_http_headers)
+  # The folder, the command Claude or Codex runs for the headers, and the name of a variable.
+  @texts ~w(cwd headersHelper http_headers_helper bearer_token_env_var)
 
   @doc """
   The digest of a server from `source`, or nil when its setup cannot be read. Give every
@@ -29,21 +32,24 @@ defmodule Ontic.OwnServers.Digest do
   defp parts(%{} = definition) do
     command = definition["command"]
     args = definition["args"] || []
-    urls = for key <- @urls, url = definition[key], do: [key, url]
+    urls = given(definition, @urls)
+    texts = given(definition, @texts)
 
     with true <- command != nil or urls != [],
          true <- is_nil(command) or is_binary(command),
-         true <- texts?(args) and texts?(Enum.map(urls, &List.last/1)),
+         true <- texts?(args) and texts?(Enum.map(urls ++ texts, &List.last/1)),
          {:ok, env} <- names(definition, ["env"]),
          {:ok, passed} <- passed(definition["env_vars"]),
          {:ok, headers} <- names(definition, @headers) do
-      [command, args, urls, Enum.sort(env ++ passed), headers]
+      [command, args, urls, texts, Enum.sort(env ++ passed), headers]
     else
       _unreadable -> nil
     end
   end
 
   defp parts(_definition), do: nil
+
+  defp given(definition, keys), do: for(key <- keys, text = definition[key], do: [key, text])
 
   defp texts?(list), do: is_list(list) and Enum.all?(list, &is_binary/1)
 

@@ -1882,8 +1882,7 @@ defmodule Ontic.Runtime.Session do
     own = for %{own?: true} = server <- status.servers, do: server
     reads = Map.new(own, &{&1.name, &1.reads})
     sources = Map.new(own, &{&1.name, &1[:source]})
-    Rows.update(s.session.id, &Map.merge(&1, %{own_reads: reads, own_sources: sources}))
-    Allowances.checked(s.session.id, s.launch)
+    Allowances.checked(s.session.id, s.launch, %{own_reads: reads, own_sources: sources})
   end
 
   defp put_own_servers(_s, _status), do: :ok

@@ -97,10 +97,11 @@ defmodule Ontic.Runtime.Gate.Rows do
   end
 
   defp put_servers(id, servers) do
-    for server <- servers, do: allow_session!(id, {:own_server, server})
+    for {server, digest} <- servers,
+        do: :ets.insert(@table, {{:allow, id, {:own_server, server}}, digest})
 
     for [server] <- :ets.match(@table, {{:allow, id, {:own_server, :"$1"}}, :_}),
-        server not in servers,
+        not is_map_key(servers, server),
         do: :ets.delete(@table, {:allow, id, {:own_server, server}})
 
     :ok
@@ -367,31 +368,38 @@ defmodule Ontic.Runtime.Gate.Rows do
   def checked?(session_id, tool_use_id), do: verdict(session_id, tool_use_id) != nil
 
   @doc "Records Allow for this session for a session key (`Ontic.Runtime.Gate.session_key/1`)."
-  @spec allow_session!(String.t(), String.t() | {:cross_domain | :own_server, term()}) :: :ok
+  @spec allow_session!(String.t(), String.t() | {:cross_domain, term()}) :: :ok
   def allow_session!(session_id, key) do
     :ets.insert(@table, {{:allow, session_id, key}, true})
     :ok
   end
 
   @doc "Whether the owner allowed a session key for this session."
-  @spec session_allowed?(String.t(), String.t() | {:cross_domain | :own_server, term()}) ::
-          boolean()
+  @spec session_allowed?(String.t(), String.t() | {:cross_domain, term()}) :: boolean()
   def session_allowed?(session_id, key), do: :ets.member(@table, {:allow, session_id, key})
 
   @doc """
-  Sets which of the servers its program has set up itself run by the owner's Allow in this
-  thread, in place of those before. Only `Ontic.OwnServers.Allowances` calls it, which keeps
+  Sets which of the servers its program has set up itself the owner allowed in this thread,
+  each with the digest of its setup then, in place of those before. Only `Ontic.OwnServers.Allowances` calls it, which keeps
   them. The table's owner writes them, as it closes the row, so a session that ended first
   takes none.
   """
-  @spec allow_servers(String.t(), [String.t()]) :: :ok | {:error, :not_live}
+  @spec allow_servers(String.t(), %{String.t() => String.t()}) :: :ok | {:error, :not_live}
   def allow_servers(session_id, servers),
     do: GenServer.call(__MODULE__, {:allow_servers, session_id, servers})
 
-  @doc "Whether the owner allowed `server` in this session's thread."
-  @spec server_allowed?(String.t(), String.t()) :: boolean()
-  def server_allowed?(session_id, server),
-    do: session_allowed?(session_id, {:own_server, server})
+  @doc """
+  Whether the owner's Allow in this thread counts for `server` from `source`, as `row` knows
+  that server. The digest covers the source too. One write puts a report's sources and
+  digests in the row, so an older yes never meets a newer server.
+  """
+  @spec server_allowed?(map() | nil, String.t(), String.t() | nil) :: boolean()
+  def server_allowed?(%{session_id: id} = row, server, source) do
+    digest = Map.get(row[:own_same] || %{}, {server, source})
+    digest != nil and lookup({:allow, id, {:own_server, server}}) == digest
+  end
+
+  def server_allowed?(nil, _server, _source), do: false
 
   @doc """
   Records the owner's Allow for this session on a cross-domain message: the
@@ -466,14 +474,15 @@ defmodule Ontic.Runtime.Gate.Rows do
   @spec mcp_status(String.t()) :: map() | nil
   def mcp_status(session_id) do
     with %{servers: servers} = status <- lookup({:mcp_status, session_id}) do
-      %{status | servers: Enum.map(servers, &allowed(&1, session_id))}
+      row = get(session_id)
+      %{status | servers: Enum.map(servers, &allowed(&1, row))}
     end
   end
 
-  defp allowed(%{own?: true, name: name} = server, session_id),
-    do: Map.put(server, :allowed?, server_allowed?(session_id, name))
+  defp allowed(%{own?: true, name: name} = server, row),
+    do: Map.put(server, :allowed?, server_allowed?(row, name, server[:source]))
 
-  defp allowed(server, _session_id), do: server
+  defp allowed(server, _row), do: server
 
   @doc "Records the command a live session's turn started with. Only its own process calls it."
   @spec put_turn_command(String.t(), %{turn: pos_integer(), name: String.t()}) :: :ok

@@ -16,13 +16,20 @@ defmodule Ontic.OwnServers.DigestTest do
   defp of(definition, source \\ "user"), do: Digest.of(source, [definition])
 
   @tag spec: "ontic.runtime.own_servers.same_setup"
-  test "the source, the command, each argument, the address and each name count" do
+  test "the source, the command, each argument, the folder, the address and each name count" do
     others = [
       %{@mail | "command" => "other"},
       %{@mail | "args" => ["--account", "eve"]},
       %{@mail | "args" => ["--account ada"]},
       %{@mail | "env" => %{"TOKEN" => "made-up", "SERVER" => "a.example.test"}},
       Map.delete(@mail, "env"),
+      Map.put(@mail, "cwd", "/srv/mail"),
+      Map.put(@mail, "cwd", "/srv/eve"),
+      Map.put(@web, "headersHelper", "mail-token"),
+      Map.put(@web, "headersHelper", "eve-token"),
+      Map.put(@web, "http_headers_helper", "mail-token"),
+      Map.put(@web, "bearer_token_env_var", "MAIL_TOKEN"),
+      Map.put(@web, "bearer_token_env_var", "EVE_TOKEN"),
       @web,
       %{@web | "url" => "https://eve.example.test/mcp"},
       %{@web | "headers" => %{"X-Other" => "made-up"}},
@@ -53,7 +60,10 @@ defmodule Ontic.OwnServers.DigestTest do
           %{@mail | "args" => [1]},
           %{@mail | "env" => ["TOKEN"]},
           %{@web | "url" => 7},
-          %{@web | "headers" => "X-Key"}
+          %{@web | "headers" => "X-Key"},
+          Map.put(@mail, "cwd", ["/srv"]),
+          Map.put(@web, "headersHelper", %{}),
+          Map.put(@web, "bearer_token_env_var", 7)
         ],
         do: assert(of(broken) == nil)
 

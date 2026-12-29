@@ -58,8 +58,7 @@ defmodule Ontic.OwnServers.AllowancesTest do
   end
 
   defp report!(ctx, id, sources \\ %{"mail" => "user"}) do
-    Rows.update(id, &Map.put(&1, :own_sources, sources))
-    Allowances.checked(id, launch(ctx))
+    Allowances.checked(id, launch(ctx), %{own_sources: sources})
   end
 
   defp close!(id) do
@@ -82,9 +81,23 @@ defmodule Ontic.OwnServers.AllowancesTest do
 
   defp allow!(id, server \\ "mail") do
     assert call(id, server) == :hold
-    held = from h in Hold, where: h.session_id == ^id, order_by: [desc: h.n], limit: 1
-    {:ok, _} = Holds.approve(:owner, Repo.one!(held), scope: :session)
+    assert {:ok, _} = in_thread(id, server)
     assert call(id, server) == :allow
+  end
+
+  # The owner's Allow in this thread on the newest hold.
+  defp in_thread(id, server) do
+    hold = held(id)
+    assert Holds.thread_server(hold) == server
+    Holds.approve(:owner, hold, scope: :session)
+  end
+
+  defp held(id),
+    do: Repo.one!(from h in Hold, where: h.session_id == ^id, order_by: [desc: h.n], limit: 1)
+
+  defp counts?(id, server) do
+    row = Rows.get(id)
+    Rows.server_allowed?(row, server, row && row.own_sources[server])
   end
 
   defp stored(kind, id),
@@ -95,19 +108,22 @@ defmodule Ontic.OwnServers.AllowancesTest do
     id = open!(ctx)
     allow!(id)
     close!(id)
-    refute Rows.server_allowed?(id, "mail")
+    refute counts?(id, "mail")
     assert Allowances.allowed({:agent, ctx.agent.id}) == ["mail"]
     assert ctx |> open!() |> call() == :allow
   end
 
   @tag spec: "ontic.runtime.own_servers.same_setup"
-  test "another argument or another variable asks again, another value of one does not", ctx do
+  test "another argument, folder, helper or variable asks again, another value of one does not",
+       ctx do
     id = open!(ctx)
     allow!(id)
     close!(id)
 
     for {definition, answer} <- [
           {%{@mail | "args" => ["-v", "--all"]}, :hold},
+          {Map.put(@mail, "cwd", "/srv/mail"), :hold},
+          {Map.put(@mail, "headersHelper", "mail-token"), :hold},
           {%{@mail | "env" => %{"KEY" => "made-up-secret"}}, :hold},
           {%{@mail | "env" => %{"TOKEN" => "rotated"}}, :allow}
         ] do
@@ -126,7 +142,7 @@ defmodule Ontic.OwnServers.AllowancesTest do
     mail!(ctx, %{@mail | "command" => "other"})
     report!(ctx, id)
     assert call(id) == :hold
-    refute Allowances.allowable?(id, "mail")
+    assert {:error, {:refused, "Ontic could not read how mail" <> _}} = in_thread(id, "mail")
 
     # The program still runs the one the owner allowed.
     mail!(ctx, @mail)
@@ -145,7 +161,7 @@ defmodule Ontic.OwnServers.AllowancesTest do
     close!(id)
     id = open!(ctx)
     assert call(id) == :hold
-    refute Allowances.allowable?(id, "mail")
+    assert {:error, {:refused, "Ontic could not read how mail" <> _}} = in_thread(id, "mail")
     close!(id)
 
     put!(ctx, %{})
@@ -196,7 +212,7 @@ defmodule Ontic.OwnServers.AllowancesTest do
     sources = Map.new(~w(slack jira mcpd-questions), &{&1, "user"})
     close!(id)
     id = open!(ctx, [], sources)
-    assert Rows.server_allowed?(id, "slack")
+    assert counts?(id, "slack")
     for name <- Map.keys(sources), do: assert(call(id, name) == :hold)
   end
 
@@ -247,11 +263,11 @@ defmodule Ontic.OwnServers.AllowancesTest do
     approve!(ctx, [])
     report!(ctx, id, sources)
     assert call(id, "build") == :hold
-    refute Allowances.allowable?(id, "build")
+    assert {:error, {:refused, _changed}} = in_thread(id, "build")
     close!(id)
     id = open!(ctx, [], sources)
     assert [%{server: "build"}] = stored(:agent, ctx.agent.id)
-    refute Rows.server_allowed?(id, "build")
+    refute counts?(id, "build")
     assert call(id, "build") == :hold
   end
 
@@ -295,6 +311,104 @@ defmodule Ontic.OwnServers.AllowancesTest do
     assert Allowances.holder(chat) == {:agent, "a"}
     assert Allowances.holder(%{chat | thread_id: "t"}) == {:thread, "t"}
     assert Allowances.holder(%{kind: :eval, id: "e"}) == nil
+  end
+
+  @tag spec: "ontic.runtime.own_servers.asks"
+  test "an Allow once nobody used does not carry into a new session", ctx do
+    for {source, name} <- [{"user", "mail"}, {"claudeai", "calendar"}] do
+      sources = %{name => source}
+      id = open!(ctx, [], sources)
+      assert call(id, name) == :hold
+      {:ok, once} = Holds.approve(:owner, held(id))
+      close!(id)
+
+      id = open!(ctx, [], sources)
+      assert call(id, name) == :hold
+      assert Repo.reload!(once).used_at == nil
+
+      # In the session that asked, it counts once.
+      {:ok, _} = Holds.approve(:owner, held(id))
+      assert call(id, name) == :allow
+      assert call(id, name) == :hold
+      close!(id)
+    end
+  end
+
+  # The owner's "mail" and a project's with the same setup, both approved.
+  defp both!(ctx) do
+    approve!(ctx, ["mail"])
+    ctx = project!(ctx, @mail)
+    json = Jason.encode!(%{"mcpServers" => %{"mail" => @mail}})
+    File.write!(Path.join(ctx.cwd, ".mcp.json"), json)
+    ctx
+  end
+
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "no call meets a new source with the yes for the old one", ctx do
+    ctx = both!(ctx)
+    id = open!(ctx)
+    allow!(id)
+
+    reader =
+      Task.async(fn ->
+        Stream.repeatedly(fn ->
+          row = Rows.get(id)
+          {row.own_sources["mail"], Rows.server_allowed?(row, "mail", row.own_sources["mail"])}
+        end)
+        |> Enum.take(20_000)
+        |> Enum.uniq()
+      end)
+
+    for _ <- 1..50, source <- ["project", "user"], do: report!(ctx, id, %{"mail" => source})
+    assert Task.await(reader, 30_000) -- [{"user", true}, {"project", false}] == []
+
+    report!(ctx, id, %{"mail" => "project"})
+    assert call(id) == :hold
+  end
+
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "a hold for the owner's server allows no project's one of that name", ctx do
+    ctx = both!(ctx)
+    id = open!(ctx)
+    assert call(id) == :hold
+    older = held(id)
+
+    report!(ctx, id, %{"mail" => "project"})
+    assert {:error, {:refused, _changed}} = Holds.approve(:owner, older, scope: :session)
+    assert Repo.reload!(older).status == :pending
+    assert stored(:agent, ctx.agent.id) == []
+    assert call(id) == :hold
+
+    # The project's own hold can be allowed, and then only that one is.
+    assert {:ok, _} = in_thread(id, "mail")
+    assert call(id) == :allow
+    report!(ctx, id)
+    assert call(id) == :hold
+  end
+
+  @tag spec: "ontic.runtime.own_servers.allowance_ends"
+  test "a hold from before the switch went off allows nothing after it", ctx do
+    for thing <- [:all, {:agent, ctx.agent.id}] do
+      id = open!(ctx)
+      assert call(id) == :hold
+      older = held(id)
+      # The turn that asked still runs, so its program does too.
+      Rows.update(id, &Map.put(&1, :own_servers?, false))
+      :ok = OwnServers.set(:owner, thing, false)
+      assert Rows.get(id) != nil
+
+      assert {:error, {:refused, "Your MCP servers are off here now." <> _}} =
+               Holds.approve(:owner, older, scope: :session)
+
+      assert Repo.reload!(older).status == :pending
+      assert stored(:agent, ctx.agent.id) == []
+
+      :ok = OwnServers.set(:owner, thing, true)
+      if Rows.get(id), do: close!(id)
+      id = open!(ctx)
+      assert call(id) == :hold
+      close!(id)
+    end
   end
 
   @tag spec: "ontic.runtime.own_servers.allowance_ends"
@@ -353,7 +467,7 @@ defmodule Ontic.OwnServers.AllowancesTest do
     :ok = OwnServers.set(:owner, own, false)
     assert both.() == {[], ["mail"]}
     assert Rows.get(id) != nil
-    refute Rows.server_allowed?(id, "mail")
+    refute counts?(id, "mail")
     Rows.update(id, &Map.put(&1, :own_servers?, true))
 
     # The agent's, for its chat and a thread that follows it.

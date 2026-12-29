@@ -6,7 +6,7 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
 
   @moduletag :runtime
 
-  alias Ontic.{Agents, Holds, Repo, Runtime, Threads}
+  alias Ontic.{Agents, Holds, OwnServers, Repo, Runtime, Threads}
   alias Ontic.Holds.Hold
   alias Ontic.Ledger.Change
   alias Ontic.OwnServers.Allowances
@@ -25,6 +25,7 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
 
   setup do
     %{agent: agent, project: project} = env_pm!()
+    :ok = OwnServers.set(:owner, :all, true)
     id = start!(agent)
     own!(id)
     %{agent: agent, project: project, id: id}
@@ -139,7 +140,6 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
           {:remote_agent, "laptop", "pm", id, :work}
         ] do
       assert Holds.approve(actor, hold(id), scope: :session) == {:error, :owner_only}
-      assert Allowances.allow(actor, id, "mail") == {:error, :owner_only}
       assert Allowances.ask_again(actor, {:agent, agent.id}, "mail") == {:error, :owner_only}
     end
 
@@ -158,7 +158,7 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
           do: assert(Holds.approve(:owner, hold, opts) == {:error, :not_offered})
 
       # Not even with the server's name on the list.
-      :ok = Rows.allow_servers(id, [server])
+      :ok = Rows.allow_servers(id, %{server => "as-" <> server})
       assert call(id, server) == :hold
     end
   end
@@ -173,13 +173,13 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
     Runtime.end_session(id)
     await_status(id, :ended)
     assert eventually(fn -> Rows.get(id) == nil end)
-    refute Rows.server_allowed?(id, "mail")
+    refute Rows.server_allowed?(Rows.get(id), "mail", "user")
 
     assert {:error, {:refused, "Its session has ended." <> _}} =
              Holds.approve(:owner, late, scope: :session)
 
     assert Repo.get!(Hold, late.id).status == :pending
-    assert Rows.allow_servers(id, ["mail"]) == {:error, :not_live}
+    assert Rows.allow_servers(id, %{"mail" => "as-mail"}) == {:error, :not_live}
 
     next = start!(agent)
     own!(next)
