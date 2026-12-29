@@ -619,6 +619,16 @@ defmodule OnticWeb.Studio.Source do
     end
   end
 
+  @doc "The machine that Auto picks for a planned experiment now, and why. It places nothing."
+  @spec auto(String.t()) :: {:ok, Ontic.Evals.Auto.pick()} | {:error, String.t()}
+  def auto(id) do
+    case Experiments.get(id) do
+      %{status: :planned} = experiment -> {:ok, Ontic.Evals.Auto.pick(experiment)}
+      %{status: status} -> {:error, refused({:status, status})}
+      nil -> {:error, "This experiment is gone."}
+    end
+  end
+
   # What to ask before a start that takes a line away, with what it takes after a yes.
   defp asks(%{status: :planned} = experiment) do
     case Experiments.taken_away(experiment) do

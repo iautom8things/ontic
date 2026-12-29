@@ -45,16 +45,41 @@ defmodule Ontic.Evals.Guests do
     end
   end
 
+  @doc """
+  Whether this machine would take the runs that `params` describe although nobody named it, for
+  `Ontic.Evals.Auto` over there. The answer reads as for `start/2`, and nothing starts. As for a
+  worker, the owner turns such work on here for each link (`Ontic.Workers.Admission`).
+  """
+  @spec room(from(), map()) :: {:ok, map()} | {:error, String.t()}
+  def room({peer, domain}, params) do
+    with {:ok, start} <- cast(params) do
+      with :ok <- Admission.allowed({:owner, "peer:" <> peer}, "spread"),
+           {:ok, _path, _profile} <- fits(start, domain) do
+        busy =
+          if(busy?(), do: no_place()) || Admission.busy([place: "spread"], false)
+
+        {:ok, if(busy, do: %{admission: "busy", message: busy}, else: %{admission: "accepted"})}
+      else
+        {:error, why} -> {:ok, %{admission: "ineligible", message: why}}
+      end
+    end
+  end
+
+  defp fits(start, domain) do
+    with :ok <- walled(start.harness),
+         {:ok, path} <- copy(start.task),
+         {:ok, profile} <- login(start, domain),
+         :ok <- alike(start, profile),
+         do: {:ok, path, profile}
+  end
+
   defp existing({peer, domain}, %Guest{peer: peer, domain: domain, state: state}),
     do: {:ok, %{admission: "existing", state: state}}
 
   defp existing(_from, _another), do: {:error, "This run is not known here."}
 
   defp admit({peer, domain} = from, start) do
-    with :ok <- walled(start.harness),
-         {:ok, path} <- copy(start.task),
-         {:ok, profile} <- login(start, domain),
-         :ok <- alike(start, profile) do
+    with {:ok, path, profile} <- fits(start, domain) do
       locked(fn ->
         case Repo.get(Guest, start.id) do
           nil -> take(peer, domain, start, path, profile)
@@ -68,7 +93,7 @@ defmodule Ontic.Evals.Guests do
 
   defp take(peer, domain, start, path, profile) do
     if busy?() do
-      {:ok, %{admission: "busy", message: "#{Instances.name()} has no free place for a run."}}
+      {:ok, %{admission: "busy", message: no_place()}}
     else
       folder = folder(start.id)
       File.mkdir_p!(folder)
@@ -88,15 +113,20 @@ defmodule Ontic.Evals.Guests do
     end
   end
 
-  # Runs of this machine and of the others share the places of the queue.
-  defp busy? do
+  defp no_place, do: "#{Instances.name()} has no free place for a run."
+
+  defp busy?, do: Ops.Quiet.draining?() or free_places() <= 0
+
+  @doc "How many more runs start here at once. Those of this machine and of the others share the places."
+  @spec free_places() :: integer()
+  def free_places do
     name = Instances.name()
     guests = Repo.aggregate(from(g in Guest, where: g.state in [:accepted, :running]), :count)
 
     own =
       Repo.aggregate(from(t in Trial, where: t.status == :running and t.machine == ^name), :count)
 
-    Ops.Quiet.draining?() or guests + own >= Experiments.at_once()
+    Experiments.at_once() - guests - own
   end
 
   defp cast(params) do

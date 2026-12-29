@@ -10,7 +10,7 @@ defmodule Ontic.Evals.ElsewhereTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias Ontic.{FleetStub, Instances, Repo}
-  alias Ontic.Evals.{Carried, Elsewhere, Experiments, Guest, Guests, Room, TrialRunner}
+  alias Ontic.Evals.{Auto, Carried, Elsewhere, Experiments, Guest, Guests, Room, TrialRunner}
   alias Ontic.Jobs.EvalStop
 
   @moduletag :evals
@@ -334,10 +334,7 @@ defmodule Ontic.Evals.ElsewhereTest do
     assert {:error, _} = Guests.start(@from, %{params | "tools" => nil})
   end
 
-  test "a full machine says busy, and the run waits here", c do
-    task!(c.folder)
-    {experiment, trial} = started!(c)
-
+  defp fill!(experiment) do
     for _ <- 1..Experiments.at_once() do
       Repo.insert!(%Guest{
         id: Ecto.UUID.generate(),
@@ -347,6 +344,82 @@ defmodule Ontic.Evals.ElsewhereTest do
         state: :running
       })
     end
+  end
+
+  # A strong machine whose owner lets work come by itself.
+  defp roomy!(capabilities \\ %{"eval_room" => true}) do
+    link!(["personal"], %{spillover_here: true})
+    capacity = %{"cores" => 16, "cpu_free" => 0.9, "free_cores" => 14.4, "speed" => 100.0}
+    capabilities = Map.merge(%{"eval_runs" => 2}, capabilities)
+    online!(%{snapshot: %{"capabilities" => capabilities, "capacity" => capacity}})
+  end
+
+  @tag spec: "ontic.evals.auto_machine"
+  test "Auto names the machine with the most to give and starts nothing", c do
+    task!(c.folder)
+    roomy!()
+    planned = experiment!(c, %{machine: Instances.name()})
+    pick = Auto.pick(planned)
+
+    assert %{machine: "annex", room?: true, refused: [], why: why} = pick
+    assert why == "annex has the most free capacity now."
+    assert_received {:sent, "POST", "/peer/v1/agent/evals/room", _body}
+    assert Repo.aggregate(Guest, :count) == 0
+    assert %{status: :planned, machine: here} = Experiments.get(planned.id)
+    assert here == Instances.name()
+  end
+
+  @tag spec: "ontic.evals.auto_machine"
+  test "a machine that takes no work by itself, or is too old to say, leaves the runs here", c do
+    task!(c.folder)
+    planned = experiment!(c)
+    here = Instances.name()
+
+    roomy!()
+    link!(["personal"])
+    assert %{machine: ^here, room?: true, refused: [why]} = Auto.pick(planned)
+    assert why =~ "takes no work from annex by itself"
+
+    roomy!(%{})
+    flush = fn flush -> receive(do: ({:sent, _, _, _} -> flush.(flush)), after: (0 -> :ok)) end
+    flush.(flush)
+    assert %{machine: ^here, refused: ["annex runs an older Ontic" <> _]} = Auto.pick(planned)
+    refute_received {:sent, _, _, _}
+
+    roomy!()
+    carry!(fn _path, _conn -> :lost end)
+    assert %{machine: ^here, refused: [_no_answer]} = Auto.pick(planned)
+  end
+
+  @tag spec: "ontic.evals.auto_machine"
+  test "with every place taken Auto says that no machine has room", c do
+    task!(c.folder)
+    roomy!()
+    planned = experiment!(c)
+    fill!(planned)
+    here = Instances.name()
+
+    assert %{machine: ^here, room?: false, why: why, refused: [busy]} = Auto.pick(planned)
+    assert why == "The runs wait on #{here} until a place is free."
+    assert busy =~ "no free place"
+  end
+
+  @tag spec: "ontic.evals.auto_machine"
+  test "short runs stay, since a result waits over there until this machine looks", c do
+    task!(c.folder)
+    roomy!()
+    started!(c)
+    drain()
+    here = Instances.name()
+
+    assert %{machine: ^here, room?: true, why: "These runs are short" <> _} =
+             Auto.pick(experiment!(c))
+  end
+
+  test "a full machine says busy, and the run waits here", c do
+    task!(c.folder)
+    {experiment, trial} = started!(c)
+    fill!(experiment)
 
     assert {:snooze, _} = TrialRunner.perform(trial.id)
     assert Repo.get(Guest, trial.id) == nil

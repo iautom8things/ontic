@@ -28,6 +28,7 @@ defmodule Ontic.Evals.Elsewhere do
   @look_s 10
   @busy_s 30
   @away_s 60
+  @room_ms to_timeout(second: 10)
 
   @doc "Whether the trials of `experiment` run on another machine."
   @spec runs?(Experiment.t()) :: boolean()
@@ -210,6 +211,40 @@ defmodule Ontic.Evals.Elsewhere do
     waiting = from t in Trial, where: t.id == ^trial.id and t.status == :waiting
     {marked, _} = Repo.update_all(waiting, set: [machine: experiment.machine])
     marked == 1
+  end
+
+  @doc """
+  Asks the machine of `experiment` whether it would take the runs now, without the owner having
+  named it. Nothing starts there and no row is written.
+  """
+  @spec room(Experiment.t()) :: :ok | {:no, String.t()}
+  def room(%Experiment{machine: machine} = experiment) do
+    experiment = Repo.preload(experiment, [:task, :sides])
+    side = Enum.find(experiment.sides, &(&1.name == :changed))
+    trial = %Trial{id: experiment.id, experiment: experiment, task: experiment.task, side: side}
+
+    with {:ok, text, context} <- Sides.frozen(trial),
+         {:ok, peer} <- AgentRpc.peer(machine),
+         body = wire(trial, text, context, peer),
+         {:ok, %{"admission" => "accepted"}} <-
+           soon(fn -> post(peer, domain(experiment), "/evals/room", body, experiment.id) end) do
+      :ok
+    else
+      {:ok, %{"message" => why}} when is_binary(why) -> {:no, why}
+      {word, why} when word in [:error, :unsure] and is_binary(why) -> {:no, why}
+      :changed -> {:no, "The agent changed since this was planned."}
+      _no_answer -> {:no, "#{machine} did not answer."}
+    end
+  end
+
+  # The owner waits for this answer, and nothing runs there whether it comes or not.
+  defp soon(ask) do
+    task = Task.async(ask)
+
+    case Task.yield(task, @room_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, answer} -> answer
+      _late -> :late
+    end
   end
 
   # The task goes by its digest alone. Its checks can be commands, and none crosses the link.

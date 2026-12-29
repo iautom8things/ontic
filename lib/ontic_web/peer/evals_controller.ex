@@ -7,6 +7,8 @@ defmodule OnticWeb.Peer.EvalsController do
     * `POST /peer/v1/agent/evals/runs` - runs one trial (`Ontic.Evals.Guests.start/2`). The
       answer's `admission` is accepted, existing, busy or ineligible with a `message`. The same
       `id` again starts nothing.
+    * `POST /peer/v1/agent/evals/room` - whether it would take such a run now when nobody named
+      this machine (`Ontic.Evals.Guests.room/2`). The same answers, and nothing starts.
     * `GET /peer/v1/agent/evals/runs/:id` - its `state`, and once it ended its `result` and what
       it left as `carried`.
     * `POST /peer/v1/agent/evals/runs/:id/taken` - the result is over there, so it goes here.
@@ -18,8 +20,11 @@ defmodule OnticWeb.Peer.EvalsController do
 
   @most_ids 500
 
-  def start(conn, params) do
-    case Guests.start(from(conn), params) do
+  def start(conn, params), do: answer(conn, Guests.start(from(conn), params))
+  def room(conn, params), do: answer(conn, Guests.room(from(conn), params))
+
+  defp answer(conn, answer) do
+    case answer do
       {:ok, answer} -> json(conn, answer)
       {:error, why} -> conn |> put_status(:unprocessable_entity) |> json(%{error: why})
     end

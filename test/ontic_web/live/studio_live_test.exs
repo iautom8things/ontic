@@ -18,6 +18,22 @@ defmodule OnticWeb.StudioLiveTest do
     def trends, do: []
   end
 
+  # The example with an Auto whose answer the test sets.
+  defmodule Asked do
+    defdelegate experiment(id), to: StudioExample
+    def place(_id, _name), do: :ok
+
+    def auto(_id) do
+      send(Application.get_env(:ontic, :studio_test), {:asked, self()})
+      receive(do: ({:pick, answer} -> answer))
+    end
+
+    def step(id, step, _protected) do
+      send(Application.get_env(:ontic, :studio_test), {:started, id, step})
+      :ok
+    end
+  end
+
   setup do
     Ontic.TestEnv.put(:studio_source, StudioExample)
     :ok
@@ -210,6 +226,62 @@ defmodule OnticWeb.StudioLiveTest do
     {:ok, view, _html} = live(conn, ~p"/evals/asks-first/first/2?view=files")
     assert has_element?(view, "#files-new-left-out", "Stayed on buildbox")
     refute has_element?(view, "#files-today-left-out")
+  end
+
+  defp says(view, answer) do
+    assert_receive {:asked, asking}
+    send(asking, {:pick, answer})
+    render_async(view)
+  end
+
+  @tag spec: "ontic.studio.auto"
+  test "Auto names the machine and why, and only that one starts", %{conn: conn} do
+    Ontic.TestEnv.put(:studio_source, Asked)
+    Ontic.TestEnv.put(:studio_test, self())
+    why = "buildbox has the most free capacity now."
+    pick = %{machine: "buildbox", why: why, room?: true, refused: ["annex did not answer."]}
+
+    {:ok, view, _html} = live(conn, ~p"/evals/elsewhere?start=1")
+    refute has_element?(view, "#studio-auto")
+    view |> form("#studio-machines", machine: "Auto") |> render_change()
+    assert has_element?(view, "#studio-start-go[disabled]")
+    says(view, {:ok, pick})
+    assert has_element?(view, "#studio-machine-auto input[checked]")
+    refute has_element?(view, "#studio-machine-buildbox input[checked]")
+    assert has_element?(view, "#studio-auto", "Auto picked buildbox")
+    assert has_element?(view, "#studio-auto", why)
+    assert has_element?(view, "#studio-auto", "annex did not answer.")
+
+    # It filled up before the tap, so the page says so and waits for another one.
+    wait = "The runs wait on laptop until a place is free."
+    full = {:ok, %{machine: "laptop", why: wait, room?: false, refused: []}}
+    view |> element("#studio-start-go") |> render_click()
+    says(view, full)
+    refute_received {:started, _, _}
+    assert has_element?(view, "#studio-refusal", "Nothing started")
+    assert has_element?(view, "#studio-auto", "No machine has room now")
+    assert has_element?(view, "#studio-auto", wait)
+
+    view |> element("#studio-start-go") |> render_click()
+    says(view, full)
+    assert_received {:started, "elsewhere", :start}
+  end
+
+  @tag spec: "ontic.studio.auto"
+  test "a machine picked by its name ends Auto, and no answer says so", %{conn: conn} do
+    Ontic.TestEnv.put(:studio_source, Asked)
+    Ontic.TestEnv.put(:studio_test, self())
+    {:ok, view, _html} = live(conn, ~p"/evals/elsewhere?start=1")
+    view |> form("#studio-machines", machine: "Auto") |> render_change()
+    says(view, {:error, "It is running already."})
+    assert has_element?(view, "#studio-refusal", "It is running already.")
+    refute has_element?(view, "#studio-auto")
+
+    view |> form("#studio-machines", machine: "Auto") |> render_change()
+    view |> form("#studio-machines", machine: "laptop") |> render_change()
+    says(view, {:error, "Too late."})
+    refute has_element?(view, "#studio-auto")
+    refute has_element?(view, "#studio-refusal")
   end
 
   @tag spec: "ontic.studio.judges"

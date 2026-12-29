@@ -184,6 +184,7 @@ defmodule OnticWeb.AgentRouter do
 
     # The runs of an eval that go to this machine (ontic.evals.runs_elsewhere).
     post "/evals/runs", EvalsController, :start, log: false
+    post "/evals/room", EvalsController, :room, log: false
     get "/evals/runs/:id", EvalsController, :show, log: false
     post "/evals/runs/:id/taken", EvalsController, :taken, log: false
     post "/evals/stop", EvalsController, :stop, log: false

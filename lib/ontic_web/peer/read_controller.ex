@@ -265,6 +265,8 @@ defmodule OnticWeb.Peer.ReadController do
         "worker_cap" => Workers.cap(),
         # The runs of an eval it takes at once from a linked machine.
         "eval_runs" => Ontic.Evals.Experiments.at_once(),
+        # Whether it says if it would take them, so Auto over there can ask.
+        "eval_room" => true,
         "backfill_sessions" => true,
         "backfill_harnesses" => Enum.map(Ontic.Archive.harnesses(), &Atom.to_string/1),
         "backfill_tail" => true,

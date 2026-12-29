@@ -264,7 +264,6 @@ defmodule Ontic.Evals.Experiments do
     safe? = length(Rounds.safety(experiment)) >= Rounds.safety_tasks()
 
     {ms, tokens, rough?} = usual(experiment)
-    ms = ms && number(ms)
     ms = if ms && Elsewhere.runs?(experiment), do: Elsewhere.until_fetched(ms), else: ms
 
     %{
@@ -281,6 +280,11 @@ defmodule Ontic.Evals.Experiments do
 
   defp most_first, do: 2 * elem(Count.looks(), 1)
 
+  @doc "How long a run of `experiment` usually takes, or nil when no earlier one tells."
+  @spec usual_ms(Experiment.t()) :: number() | nil
+  def usual_ms(%Experiment{} = experiment),
+    do: experiment |> Repo.preload(:task) |> usual() |> elem(0)
+
   # What a finished trial of this task took, or else one of any task, on the same program and model.
   defp usual(experiment) do
     trials =
@@ -296,9 +300,9 @@ defmodule Ontic.Evals.Experiments do
     same_task = from [_t, k] in trials, where: k.digest == ^experiment.task.digest
 
     with {nil, _} <- Repo.one(same_task), {ms, tokens} <- Repo.one(trials) do
-      {ms, tokens, ms != nil}
+      {ms && number(ms), tokens, ms != nil}
     else
-      {ms, tokens} -> {ms, tokens, false}
+      {ms, tokens} -> {ms && number(ms), tokens, false}
     end
   end
 

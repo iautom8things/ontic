@@ -32,6 +32,9 @@ decisions:
 - id: ontic.studio.machine
   priority: must
   statement: "While a machine is linked, the sheet before the first start offers this machine and each linked one that can take the runs, by name. Below them it says why each other one cannot. A pick moves the whole plan there, the known cases too, and the numbers follow. It starts nothing. Once an experiment started its machine stays. The page names the other machine while it runs and with the result, and a pair names the files that stayed there and why."
+- id: ontic.studio.auto
+  priority: must
+  statement: "While a machine is linked, Where it runs starts with Auto (ontic.evals.auto_machine), and this machine stays picked by default. Auto asks while the page goes on, and Start waits for the answer. Then the sheet names the machine and why, with the reason of each one that was asked and did not take the runs, or says that no machine has room now and where the runs wait. The numbers follow. A tap on Start asks once more. When the answer names another machine, or room came or went, nothing starts, and the sheet shows the new answer and waits for another tap. A machine picked by its name ends Auto."
 - id: ontic.studio.asks
   priority: must
   statement: "When the new text lacks a line of today's text, the sheet before the start shows the lines that go and the rules that are never left out, and asks once whether one of them is such a rule. Nothing is picked before, there is no start button until the owner answered, and a start without an answer is refused. Yes shows the numbers for today's text alone and starts only that. A change that only adds lines asks nothing."
@@ -50,6 +53,7 @@ decisions:
     - ontic.studio.trends
     - ontic.studio.start
     - ontic.studio.machine
+    - ontic.studio.auto
     - ontic.studio.asks
     - ontic.studio.folders
     - ontic.studio.judges

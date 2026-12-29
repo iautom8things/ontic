@@ -18,7 +18,7 @@ defmodule OnticWeb.StudioLive do
 
   alias Ontic.Evals.Experiments
   alias Ontic.{Paths, Stamp}
-  alias OnticWeb.Studio
+  alias OnticWeb.{MachineLoad, Studio}
 
   @questions [
     %{value: "setup", label: "In your setup"},
@@ -36,6 +36,9 @@ defmodule OnticWeb.StudioLive do
 
   # Runs end several times a second, and the list reads every experiment again.
   @list_ms 500
+
+  @moved "Nothing started, because this changed since you looked. Check where it runs, then start again."
+  @no_pick "Ontic could not compare the machines. Pick one by its name."
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket),
@@ -91,6 +94,8 @@ defmodule OnticWeb.StudioLive do
           experiment: experiment,
           starting: params["start"] == "1" and sheet?(experiment),
           protected: nil,
+          auto: nil,
+          looking: nil,
           refusal: nil
         )
     end
@@ -228,22 +233,19 @@ defmodule OnticWeb.StudioLive do
     do: {:noreply, assign(socket, protected: answer == "yes", refusal: nil)}
 
   def handle_event("machine", %{"machine" => name}, socket) do
-    %{id: id} = socket.assigns.experiment
-
-    refusal =
-      with(:ok <- source().place(id, name), do: nil, else: ({:error, words} -> words))
-
-    {:noreply, assign(socket, experiment: source().experiment(id), refusal: refusal)}
+    if name == MachineLoad.auto(),
+      do: {:noreply, socket |> assign(:auto, nil) |> look(:pick)},
+      else: {:noreply, socket |> assign(auto: nil, looking: nil) |> place(name)}
   end
 
-  def handle_event("step", _params, socket) do
-    %{id: id, next: {step, _takes}} = socket.assigns.experiment
+  def handle_event("step", _params, %{assigns: %{looking: nil, auto: nil}} = socket),
+    do: {:noreply, step(socket)}
 
-    case source().step(id, step, socket.assigns.protected) do
-      :ok -> {:noreply, push_patch(socket, to: ~p"/evals/#{id}")}
-      {:error, words} -> {:noreply, assign(socket, :refusal, words)}
-    end
-  end
+  # The machine that was named may have filled up since, so it is looked at once more.
+  def handle_event("step", _params, %{assigns: %{looking: nil}} = socket),
+    do: {:noreply, look(socket, :start)}
+
+  def handle_event("step", _params, socket), do: {:noreply, socket}
 
   def handle_event("close_start", _params, socket),
     do: {:noreply, push_patch(socket, to: ~p"/evals/#{socket.assigns.experiment.id}")}
@@ -278,11 +280,67 @@ defmodule OnticWeb.StudioLive do
     {:noreply, assign(socket, :open, toggled)}
   end
 
+  defp step(socket) do
+    %{id: id, next: {step, _takes}} = socket.assigns.experiment
+
+    case source().step(id, step, socket.assigns.protected) do
+      :ok -> push_patch(socket, to: ~p"/evals/#{id}")
+      {:error, words} -> assign(socket, :refusal, words)
+    end
+  end
+
+  defp place(socket, name) do
+    %{id: id} = socket.assigns.experiment
+
+    refusal =
+      with(:ok <- source().place(id, name), do: nil, else: ({:error, words} -> words))
+
+    assign(socket, experiment: source().experiment(id), refusal: refusal)
+  end
+
+  # Auto asks the linked machines, so the page goes on meanwhile. `why` is :pick or :start.
+  defp look(socket, why) do
+    %{id: id} = socket.assigns.experiment
+    source = source()
+
+    socket
+    |> assign(looking: why, refusal: nil)
+    |> start_async(:auto, fn -> source.auto(id) end)
+  end
+
+  # Nothing starts on a machine that the page did not name before the tap.
+  defp picked(%{assigns: %{looking: :start, auto: %{machine: name, room?: room?}}} = socket, %{
+         machine: name,
+         room?: room?
+       }),
+       do: socket |> assign(:looking, nil) |> step()
+
+  defp picked(%{assigns: %{looking: looking}} = socket, pick) do
+    socket = socket |> assign(auto: pick, looking: nil) |> place(pick.machine)
+
+    case socket.assigns do
+      %{refusal: "" <> _} -> assign(socket, :auto, nil)
+      _placed when looking == :start -> assign(socket, :refusal, @moved)
+      _placed -> socket
+    end
+  end
+
   # Judges are models and take their time, so the page goes on meanwhile.
   defp judge(socket, who, fun),
     do: socket |> assign(asking: who, refusal: nil) |> start_async(:judges, fun)
 
   @impl Phoenix.LiveView
+  # They picked a machine by its name or left the sheet in the meantime.
+  def handle_async(:auto, _result, %{assigns: %{looking: nil}} = socket), do: {:noreply, socket}
+
+  def handle_async(:auto, {:ok, {:ok, pick}}, socket), do: {:noreply, picked(socket, pick)}
+
+  def handle_async(:auto, result, socket) do
+    words = with {:ok, {:error, words}} <- result, do: words
+    words = if is_binary(words), do: words, else: @no_pick
+    {:noreply, assign(socket, auto: nil, looking: nil, refusal: words)}
+  end
+
   def handle_async(:judges, result, socket) do
     refusal =
       case result do
@@ -701,7 +759,10 @@ defmodule OnticWeb.StudioLive do
     {step, start} = assigns.experiment.next
     asks = assigns.experiment[:asks]
     start = if asks && assigns.protected, do: asks.takes, else: start
-    assigns = assign(assigns, step: step, start: start, layer: layer, asks: asks)
+    auto? = assigns.auto != nil or assigns.looking != nil
+
+    assigns =
+      assign(assigns, step: step, start: start, layer: layer, asks: asks, auto?: auto?)
 
     ~H"""
     <.sheet
@@ -783,6 +844,15 @@ defmodule OnticWeb.StudioLive do
         >
           <.radio_list id="studio-machine" legend="Where it runs">
             <.radio_card
+              id="studio-machine-auto"
+              name="machine"
+              value={MachineLoad.auto()}
+              label={MachineLoad.auto()}
+              description="Ontic picks the machine with the most room"
+              checked={@auto?}
+              in_list
+            />
+            <.radio_card
               :for={machine <- @experiment.machines}
               :if={machine.picked or !machine.why}
               id={"studio-machine-#{machine.name}"}
@@ -790,10 +860,29 @@ defmodule OnticWeb.StudioLive do
               value={machine.name}
               label={machine.name}
               description={machine.here && "This machine"}
-              checked={machine.picked}
+              checked={!@auto? and machine.picked}
               in_list
             />
           </.radio_list>
+          <div
+            :if={@auto?}
+            id="studio-auto"
+            role="status"
+            class="mt-2 grid gap-1 border-l-2 border-edge pl-2.5 text-body-sm text-ink-2 wrap-anywhere"
+          >
+            <p :if={@looking} class="flex items-center gap-2">
+              <.spinner size="md" /> Asking your machines
+            </p>
+            <%= if @auto && !@looking do %>
+              <p class="font-semibold text-ink">
+                {if @auto.room?,
+                  do: "Auto picked #{@auto.machine}",
+                  else: "No machine has room now"}
+              </p>
+              <p>{@auto.why}</p>
+              <p :for={why <- @auto.refused} class="text-meta text-graphite">{why}</p>
+            <% end %>
+          </div>
           <ul
             :if={off(@experiment.machines) != []}
             id="studio-machines-off"
@@ -861,6 +950,7 @@ defmodule OnticWeb.StudioLive do
           id="studio-start-go"
           intent={:primary}
           phx-click="step"
+          disabled={@looking != nil}
           class="w-full"
         >
           Start up to {@start.known_cases + @start.runs} runs
@@ -914,6 +1004,8 @@ defmodule OnticWeb.StudioLive do
         :if={@starting}
         experiment={@experiment}
         protected={@protected}
+        auto={@auto}
+        looking={@looking}
         refusal={@refusal}
       />
 
