@@ -11514,7 +11514,8 @@ defmodule OnticWeb.ThreadComponents do
           for (const [key, tick] of this.ticks) if (!seen.has(key)) { tick.remove(); this.ticks.delete(key) }
           if (!this.lens) this.track.style.height = bottom - top + 32 + "px"
           // The number stands where not every earlier turn has a mark of its own.
-          const before = marks[Math.max(this.current, 0)]?.before ?? 0
+          // A switch or a hold stands in the turn above it.
+          const at = marks[Math.max(this.current, 0)], before = Math.max(0, (at?.before ?? 0) - (at?.kind === "you" ? 0 : 1))
           this.count.hidden = !(this.unloaded || this.unsure || this.current > NEAR)
           this.count.setAttribute("aria-busy", String(!!this.fetching))
           const turns = " earlier turn" + (before === 1 ? "" : "s")

@@ -667,12 +667,19 @@ defmodule OnticWeb.Peer.Scope do
   def target_domain(_agent_or_thread, ref), do: ref |> Thread.load() |> thread_domain()
 
   @doc """
-  Whether the link of `conn` may know of a pull request watch. A repository of one domain can
-  wake a thread of the other.
+  The domain of a pull request watch: that of what it wakes, since a repository of one domain can
+  wake a thread of the other. Once that is gone it is the watch's own, its repository's.
   """
+  @spec watch_domain(Watch.t()) :: domain() | nil
+  def watch_domain(%{target_kind: :worker, target_ref: ref, domain: domain}),
+    do: if(worker = Workers.get(ref), do: worker_domain(worker), else: domain)
+
+  def watch_domain(%{target_ref: ref, domain: domain}),
+    do: if(thread = Thread.load(ref), do: thread_domain(thread), else: domain)
+
+  @doc "Whether the link of `conn` may know of a pull request watch."
   @spec watch?(Plug.Conn.t(), Watch.t()) :: boolean()
-  def watch?(conn, watch),
-    do: one(conn) in [nil, target_domain(watch.target_kind, watch.target_ref)]
+  def watch?(conn, watch), do: one(conn) in [nil, watch_domain(watch)]
 
   defp project_domain(id), do: Repo.one(from p in Project, where: p.id == ^id, select: p.domain)
 
