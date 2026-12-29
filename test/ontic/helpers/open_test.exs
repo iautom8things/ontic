@@ -82,6 +82,27 @@ defmodule Ontic.Helpers.OpenTest do
   end
 
   @tag spec: "ontic.helpers.final_answer"
+  test "a helper closes after its answer, also when work it started ends a moment later", %{
+    seeded: s,
+    log: log
+  } do
+    pm = start!(s.pm)
+    child = ask!(pm, "!approval Bash\n!reply Both checks hold.")
+    waits!(child)
+    # The agent it asked hands over its answer first and is off the list after that.
+    asked = %{work_id: "session:asked", kind: :helper}
+    :ok = Runtime.work(child, {:work_started, asked})
+
+    go!(child)
+    assert soon(fn -> heard?(log, pm, "answered:\n\nBoth checks hold.") end)
+    assert soon(fn -> Watcher.stop(child) == :none end)
+    assert %{status: :idle} = Runtime.info(child)
+
+    :ok = Runtime.work(child, {:work_done, Map.put(asked, :status, :completed)})
+    assert soon(fn -> Repo.get!(Session, child).status == :ended end)
+  end
+
+  @tag spec: "ontic.helpers.final_answer"
   test "a seat on a council answers after the agent it asked", %{seeded: s, log: log} do
     pm = start!(s.pm)
 

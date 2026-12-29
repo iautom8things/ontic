@@ -85,6 +85,7 @@ defmodule Ontic.Runtime.Session do
   @mcp_refresh_every to_timeout(second: 10)
   @mcp_refresh_wait to_timeout(second: 2)
   @hang_look_ms to_timeout(second: 3)
+  @close_again [to_timeout(second: 1), to_timeout(second: 5), to_timeout(second: 30)]
   @hook_changed "Something changed or switched off the hook that makes Antigravity ask Ontic before each call."
   @setpgid_eperm "Cannot set effective group to 0: Operation not permitted"
 
@@ -486,19 +487,8 @@ defmodule Ontic.Runtime.Session do
   end
 
   @impl GenServer
-  # Delivery can race a follow-up. Check for a new turn inside the session.
-  def handle_cast(
-        :helper_answered,
-        %{core: %{kind: :helper, status: :idle, turn: nil, queue: []}} = s
-      ) do
-    if Core.idle_hold?(s.core) or still_busy?(s) do
-      noreply(s)
-    else
-      s |> input({:command, :close, DateTime.utc_now()}) |> noreply()
-    end
-  end
-
-  def handle_cast(:helper_answered, s), do: noreply(s)
+  def handle_cast(:helper_answered, s),
+    do: noreply(close_answered(s, s.core.turn_seq, @close_again))
 
   def handle_cast(:archive, %{session: %{kind: :chat}} = s), do: noreply(finish_archive(s))
 
@@ -634,6 +624,8 @@ defmodule Ontic.Runtime.Session do
     s |> input({:timer, name, token, DateTime.utc_now()}) |> noreply()
   end
 
+  def handle_info({:close_answered, seq, again}, s), do: noreply(close_answered(s, seq, again))
+
   def handle_info({:mcp_refresh_timeout, ref}, %{mcp_refresh: ref} = s) do
     status = Rows.mcp_status(s.session.id) || %{servers: []}
     noreply(publish_status(%{s | mcp_refresh: nil}, Map.put(status, :refresh, :timed_out)))
@@ -725,6 +717,30 @@ defmodule Ontic.Runtime.Session do
     Task.shutdown(task, :brutal_kill)
     %{s | idle_check: nil}
   end
+
+  # Delivery can race a follow-up, so this looks for a new turn inside the session. An agent
+  # that a helper asked hands over its answer before it ends itself, and a quick helper answers
+  # in between. So one that still has work looks again, and then leaves it to the idle wait.
+  defp close_answered(
+         %{core: %{kind: :helper, status: :idle, turn: nil, queue: [], turn_seq: seq}} = s,
+         seq,
+         again
+       ) do
+    cond do
+      not Core.idle_hold?(s.core) and not still_busy?(s) ->
+        input(s, {:command, :close, DateTime.utc_now()})
+
+      again == [] ->
+        s
+
+      true ->
+        [ms | again] = again
+        Process.send_after(self(), {:close_answered, seq, again}, ms)
+        s
+    end
+  end
+
+  defp close_answered(s, _seq, _again), do: s
 
   @doc "Whether this session still has live children or leftover processes."
   def still_busy?(%__MODULE__{} = s) do
