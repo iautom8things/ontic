@@ -47,11 +47,11 @@ async page => {
         const mine = [...document.querySelectorAll("#entries [data-entry=you] [data-bubble]")].find(b => b.innerText.includes(words))
         const r = mine?.getBoundingClientRect(), sheet = document.querySelector("#turn-index").getBoundingClientRect()
         return {
-          top: r?.top, bottom: r?.bottom, header: document.querySelector("#thread-top").getBoundingClientRect().bottom,
+          top: r?.top, bottom: r?.bottom, covered: innerWidth >= 1280 && r?.right > sheet.left, header: document.querySelector("#thread-top").getBoundingClientRect().bottom,
           under: innerWidth < 761 && sheet.height ? sheet.top : document.querySelector("#composer-dock").getBoundingClientRect().top
         }
       }, words)
-      check(now.top >= now.header - 1 && now.top < now.under - 20, {words, ...now})
+      check(!now.covered && now.top >= now.header - 1 && now.top < now.under - 20, {words, ...now})
     }
     const pick = async (check, n) => {
       const row = index.locator("#turn-index-rows li:not(.sticky) button:not([data-i=earlier])").nth(n)
@@ -102,6 +102,23 @@ async page => {
         await tab.keyboard.press("Escape")
         await index.waitFor({state: "hidden", timeout: 3000})
         check(!(await look()).open, "open")
+      })
+      if (!phone) await step("a press outside lands", async check => {
+        await open()
+        const copy = await tab.evaluateHandle(() => [...document.querySelectorAll("#entries button")].filter(b => {
+          const r = b.getBoundingClientRect()
+          return b.checkVisibility() && r.top > 100 && r.bottom < innerHeight - 200
+        }).pop())
+        await copy.evaluate(b => { b.addEventListener("click", () => { window.landed = true }, {once: true}) })
+        const {x, y, width, height} = await copy.boundingBox()
+        await tab.mouse.move(x + width / 2, y + height / 2)
+        await tab.mouse.down()
+        await tab.waitForTimeout(150)
+        await tab.mouse.up()
+        await tab.waitForTimeout(300)
+        const now = await tab.evaluate(() => ({landed: window.landed, room: "turnIndex" in document.documentElement.dataset}))
+        check(now.landed && !now.room, now)
+        await tab.keyboard.press("Escape")
       })
       await step("a tap outside closes", async check => {
         await open()
