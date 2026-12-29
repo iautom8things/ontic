@@ -7,7 +7,7 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 2]
 
-  alias Ontic.{Flows, Projects}
+  alias Ontic.{FleetStub, Flows, Projects}
   alias OnticWeb.WorkerComponents
 
   setup :register_and_log_in_owner
@@ -115,8 +115,57 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
     # 1-click Cancel updates DB and UI cleanly.
     view |> element("#workers-flow-#{run.id}-cancel") |> render_click()
     assert Flows.get_run(run.id).status == :cancelled
-    assert has_element?(view, "#workers-flow-#{run.id}[data-flow-status=cancelled]")
+
+    assert has_element?(
+             view,
+             "#workers-finished-flows #workers-flow-#{run.id}[data-flow-status=cancelled]"
+           )
+
+    assert has_element?(view, "#workers-flow-#{run.id}-dag")
+    refute has_element?(view, "#workers-flows")
     refute has_element?(view, "#workers-flows-active")
+  end
+
+  @tag spec: ["ontic.workers.federated_list", "ontic.workers.req.flows_pubsub_and_ui"]
+  test "the fourth enabled peer can be picked and its live work precedes finished flows",
+       %{conn: conn} do
+    FleetStub.use_stub!()
+    FleetStub.peer!("birch", %{enabled: false})
+    for name <- ~w(cedar harborbox linden), do: FleetStub.peer!(name)
+
+    flows =
+      for status <- ~w(completed failed cancelled queued running) do
+        %{"id" => status, "title" => "Check #{status}", "status" => status}
+      end
+
+    worker = %{"ref" => "berths", "title" => "Sort the berth list", "state" => "running"}
+    snapshot = %{"workers" => [worker], "flows" => flows}
+    FleetStub.peer!("willow", %{status: :online, snapshot: snapshot})
+
+    {:ok, view, _} = live(conn, ~p"/workers")
+    render_async(view)
+    refute has_element?(view, "#workers-instance-birch")
+
+    for name <- ~w(cedar harborbox linden willow) do
+      assert has_element?(view, "#workers-instance-#{name}")
+    end
+
+    view |> element("#workers-instance-willow") |> render_click()
+    assert_patch(view, "/workers?instance=willow")
+    render_async(view)
+    assert has_element?(view, "#workers-instance-willow[aria-checked=true]")
+    assert has_element?(view, "#workers-flows-active", "2 active")
+
+    assert has_element?(view, "#workers-flows ~ #workers-lists #worker-willow--berths")
+    assert has_element?(view, "#workers-lists ~ #workers-finished-flows", "Finished flows")
+    assert has_element?(view, "#workers-finished-flows", "5 flows in total")
+
+    for status <- ~w(completed failed cancelled) do
+      assert has_element?(
+               view,
+               "#workers-finished-flows [data-flow-card][data-flow-status=#{status}]"
+             )
+    end
   end
 
   @tag spec: "ontic.workers.req.flows_pubsub_and_ui"
