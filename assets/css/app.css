@@ -3397,6 +3397,41 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* A mark and a name on one line of a tight row (Marks.runs_on/1, cut). What has no
+   room wraps to a line that is cut off, so a screen reader still has the name: first
+   the name, when three letters and an ellipsis do not fit, then the whole tag. */
+.o-cut-tags,
+.o-cut-name {
+  flex-wrap: wrap;
+  height: 1lh;
+  overflow: hidden;
+}
+
+.o-cut-tags {
+  column-gap: 0;
+}
+
+.o-cut-tags::before {
+  content: "";
+  height: 1lh;
+}
+
+.o-cut-name {
+  flex: 1 1 calc(var(--spacing) * 6);
+  max-width: max-content;
+  justify-content: center;
+  column-gap: var(--o-sp-1);
+}
+
+.o-cut-name > svg {
+  height: 1lh;
+}
+
+.o-cut-name > span {
+  flex: 1 1 3.2em;
+  max-width: max-content;
+}
+
 /* Search arrives through a portal, sometimes after the usage reading. */
 @media (width < 47.5625rem) {
   #thread-header > :is(#usage-rings, #inspector-toggle, #ledger-attention, #thread-more-toggle, #page-search) {

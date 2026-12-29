@@ -51,6 +51,13 @@ defmodule OnticWeb.SchedulesLiveTest do
     refute has_element?(open(conn), "#schedules-zones")
 
     host = Ontic.Ops.LocalZone.name()
+
+    # The same clock under another name.
+    if other = %{"Etc/UTC" => "UTC", "America/New_York" => "US/Eastern"}[host] do
+      view = conn |> put_connect_params(%{"browser_zone" => other}) |> open()
+      refute has_element?(view, "#schedules-zones")
+    end
+
     reader = if host == "Asia/Tokyo", do: "Europe/Paris", else: "Asia/Tokyo"
     view = conn |> put_connect_params(%{"browser_zone" => reader}) |> open()
 

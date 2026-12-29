@@ -32,6 +32,27 @@ defmodule Ontic.Stamp do
 
   def zone(_), do: nil
 
+  @doc """
+  Whether clocks in two zones read the same through the coming year. Two zones can agree
+  today and differ after a clock change, and one zone can have two names ("UTC", "Etc/UTC").
+  """
+  @spec same_clock?(String.t(), String.t(), DateTime.t()) :: boolean()
+  def same_clock?(a, b, now \\ DateTime.utc_now())
+  def same_clock?(zone, zone, _now), do: true
+
+  def same_clock?(a, b, now) do
+    Enum.all?(0..52, fn week ->
+      at = DateTime.add(now, week * 7, :day)
+      wall_at(at, a) == wall_at(at, b)
+    end)
+  end
+
+  # The host's zone can be one that the zone data does not know ("localtime").
+  defp wall_at(at, name) do
+    database = if zone(name), do: Tz.TimeZoneDatabase, else: LocalZone
+    at |> DateTime.shift_zone!(name, database) |> DateTime.to_naive()
+  end
+
   def wall(<<hour::binary-size(2), ":", minute::binary-size(2)>> = value) do
     with true <- preferences().twelve?,
          {:ok, time} <- Time.from_iso8601(hour <> ":" <> minute <> ":00") do

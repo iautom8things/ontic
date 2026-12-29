@@ -382,7 +382,8 @@ defmodule OnticWeb.Components.Marks do
 
   attr :cut, :boolean,
     default: false,
-    doc: "tags in a row with no room to wrap: the harness's name ends in an ellipsis"
+    doc:
+      "tags in a row with no room to wrap: the harness's name ends in an ellipsis, or leaves its mark alone (`.o-cut-name`)"
 
   attr :model, :string, default: nil
   attr :effort, :string, default: nil
@@ -401,11 +402,19 @@ defmodule OnticWeb.Components.Marks do
       id={@id}
       aria-label="Runs on"
       data-runs-on="tags"
-      class={["flex min-w-0 items-center gap-1.5", !@cut && "flex-wrap", @class]}
+      class={[
+        "flex min-w-0 items-center gap-1.5",
+        if(@cut, do: "o-cut-tags", else: "flex-wrap"),
+        @class
+      ]}
     >
-      <li :if={@harness} class={[tag_class(), @cut && "min-w-0 shrink!"]} data-slot="harness">
+      <li
+        :if={@harness}
+        class={[tag_class(), @cut && "o-cut-name"]}
+        data-slot="harness"
+      >
         <.harness_name :if={!@cut} harness={@harness} mark="size-3" class="gap-1" />
-        <.harness_mark :if={@cut} harness={@harness} class="mr-1 size-3 shrink-0" />
+        <.harness_mark :if={@cut} harness={@harness} class="size-3 shrink-0 self-center" />
         <span :if={@cut} class={["truncate", harness_color(@harness)]}>
           {Harness.label(@harness)}
         </span>
