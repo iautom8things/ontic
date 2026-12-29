@@ -221,6 +221,8 @@ async page => {
         await shot("index")
         await first.click()
         await landed(check)
+        await tab.keyboard.press("Escape")
+        await tab.locator("#turn-index").waitFor({state: "hidden"})
       })
       await step("the palette goes there too", async check => {
         await tab.locator("#return-live").click()

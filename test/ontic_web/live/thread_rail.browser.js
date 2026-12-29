@@ -74,8 +74,9 @@ async page => {
     // The jump menu holds the same turns.
     await page.locator("#thread-more-toggle").click()
     await page.locator("#turn-index-toggle").click()
-    const rows = page.locator("#turn-index-rows button[data-i]:not([data-i=earlier]):not([data-i=last])")
+    const rows = page.locator("#turn-index-rows button[data-i]:not([data-i=earlier])")
     await rows.first().waitFor()
+    same("rows for the last turn", await page.locator("#turn-index-rows [data-last]").count(), 1)
     same("rows for deliveries", await rows.filter({hasText: "A worker is done"}).count(), 0)
   } finally {
     await page.reload()

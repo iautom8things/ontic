@@ -10953,9 +10953,10 @@ defmodule OnticWeb.ThreadComponents do
   under it, since they act on it. It renders no rows: the `.ThreadRail` hook (`thread_rail/1`) fills
   `#turn-index-rows` from `#turn-index-proto` each time it opens, one row
   per prompt, switch divider and pending ask or hold in `#entries`, with
-  "Last turn" first once they sent one and "Earlier messages" next while `#show-earlier` shows. The row for the
-  turn in view carries aria-current and the 2 px ink bar, and takes focus.
-  A pick closes the sheet and reveals that entry (`#rail-reveal`).
+  "Last turn" first, which is their newest prompt and has no second row, and "Earlier messages" next while
+  `#show-earlier` shows. The row for the turn in view carries aria-current and the 2 px ink bar, and takes focus.
+  A pick reveals that entry (`#rail-reveal`) and leaves the sheet open for the next one: Escape,
+  a tap outside or another page closes it.
   """
   def turn_index(assigns) do
     ~H"""
@@ -10970,6 +10971,8 @@ defmodule OnticWeb.ThreadComponents do
       role="dialog"
       aria-labelledby="turn-index-title"
     >
+      <%!-- What a pick shows on the phone lands above the sheet, not under it. --%>
+      <span data-band="bottom" class="h-px shrink-0 desk:hidden" aria-hidden="true"></span>
       <%!-- The title stays put over an opaque fill and a hairline, so no
            scrolled row shows behind it. --%>
       <p
@@ -11135,9 +11138,9 @@ defmodule OnticWeb.ThreadComponents do
       // whose top sits above a line a quarter down the band under the header,
       // or the last one on screen at the thread's end. It is found on a scroll
       // frame from the last one's neighbors, else by binary search. A mark or a
-      // row closes the index, lets .ThreadScroll go (ontic:reveal) and hands the
-      // entry to the one Reveal hook (#rail-reveal), which lands, focuses and
-      // flashes it.
+      // row lets .ThreadScroll go (ontic:reveal) and hands the entry to the one
+      // Reveal hook (#rail-reveal), which lands, focuses and flashes it. From a
+      // row the focus stays in the index, which stays open for the next pick.
       //
       // The strip is a ruler with a lens. Around its anchor NEAR landmarks a side
       // stand one step apart. Beyond them the distance grows with the logarithm,
@@ -11193,15 +11196,25 @@ defmodule OnticWeb.ThreadComponents do
             const row = e.target.closest?.("[data-i]")
             if (!row) return
             const i = row.dataset.i
-            i === "earlier" ? this.earlier() : i === "last" ? this.lastSent() : this.jump(+i)
+            if (i !== "earlier") {
+              this.picked = this.marks[+i]?.el.id
+              this.queue()
+            }
+            i === "earlier" ? this.earlier() : "last" in row.dataset ? this.lastSent() : this.jump(+i)
+          }
+          // The picked row stays the current one until they scroll the page or close the index.
+          const moved = e => {
+            this.stop()
+            if (!this.sheet?.contains(e.target)) this.picked = null
           }
           this.listeners = [
+            ...["wheel", "touchstart"].map(type => [window, type, moved]),
             [this.main, "scroll", this.queue], [this.track, "pointermove", e => this.point(e)],
             [this.rail, "pointerleave", () => this.unpeek()],
             [this.track, "click", e => { const i = this.under(e); if (i !== null) this.jump(i) }],
             [this.count, "click", () => this.first()],
             [this.rows, "click", choose],
-            ...["wheel", "touchstart"].map(type => [window, type, () => this.stop()]),
+            [window, "phx:page-loading-start", e => { if (["patch", "redirect"].includes(e.detail?.kind)) this.close() }],
           ]
           for (const [target, type, fun] of this.listeners) target?.addEventListener(type, fun, {passive: true})
           this.build()
@@ -11396,6 +11409,8 @@ defmodule OnticWeb.ThreadComponents do
           const marks = this.marks, n = marks.length, first = this.unloaded
           if (first === n) return this.light(n - 1)
           if (!marks[first].el.isConnected) return this.rebuild()
+          const picked = this.picked ? marks.findIndex(m => m.el?.id === this.picked) : -1
+          if (picked >= 0) return this.light(picked)
           const end = s.scrollHeight - s.clientHeight - s.scrollTop < 2
           const line = end ? window.innerHeight : this.band + (window.innerHeight - this.band) / 4
           const top = i => marks[i].el.getBoundingClientRect().top
@@ -11503,46 +11518,66 @@ defmodule OnticWeb.ThreadComponents do
         },
         // The index opens: fill its rows and light the turn in view.
         index() {
-          if (!this.open()) return
+          if (!this.open()) return void (this.picked = null)
           this.sync()
           this.fill()
+          this.showCurrent()
         },
+        // The rows, the newest prompt first. While it is open the list and the focus stay
+        // on the rows they were on, whatever comes or goes around them.
         fill() {
           if (!this.rows) return
-          const rows = []
-          const mine = this.marks.filter(m => m.kind === "you" && m.el).pop()
-          if (mine && this.body.dataset.hasNewer !== "true") {
-            // It stays in view while the list scrolls to the turn they read.
-            const li = this.row({kind: "you", at: mine.at}, "last", "Last turn")
+          const list = this.rows, rows = []
+          const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null
+          const seen = [...list.querySelectorAll("li:not(.sticky) > [data-key]:not([data-i=earlier])")]
+            .find(b => b.getBoundingClientRect().bottom > list.getBoundingClientRect().top)
+          const top = seen?.getBoundingClientRect().top
+          const last = this.body.dataset.hasNewer === "true" ? -1 : this.marks.findLastIndex(m => m.kind === "you" && m.el)
+          if (last >= 0) {
+            // It stays in view while the list scrolls.
+            const li = this.row(this.marks[last], last, this.marks[last].text)
+            const name = document.createElement("b")
+            name.className = "mr-0.5 font-semibold"
+            name.textContent = "Last turn"
+            const text = li.querySelector("[data-slot=text]")
+            text.prepend(name, " ")
+            text.hidden = false
+            li.querySelector("button").dataset.last = ""
             li.classList.add("sticky", "top-0", "layer-sticky", "bg-raised")
             rows.push(li)
           }
           if (document.getElementById("show-earlier")) rows.push(this.row({kind: "earlier", at: ""}, "earlier", "Earlier messages"))
           this.marks.forEach((m, i) => {
-            if (m.el) rows.push(this.row(m, i, m.kind === "switch" ? "Switched to " + m.text : m.text || "You"))
+            if (m.el && i !== last) rows.push(this.row(m, i, m.kind === "switch" ? "Switched to " + m.text : m.text || "You"))
           })
           if (!this.marks.length) rows.push(this.proto("empty"))
-          this.rows.replaceChildren(...rows)
+          list.replaceChildren(...rows)
           this.mark()
+          const keyed = key => key && [...list.querySelectorAll("[data-key]")].find(b => b.dataset.key === key)
+          const back = keyed(seen?.dataset.key)
+          if (back) list.scrollTop += back.getBoundingClientRect().top - top
+          if (focused) (keyed(focused) || back || list.querySelector("button"))?.focus({preventScroll: true})
         },
         row(m, i, text) {
           // A pending object's row wraps its action and puts its lamp under it.
           const li = this.proto(m.kind === "hold" ? "hold-row" : "row")
           const button = li.querySelector("button")
           button.dataset.i = i
+          button.dataset.key = m.el?.id || i
+          button.dataset.preserveFocus = "rail-reveal"
           this.put(button, m, "", text)
           return li
         },
-        // The row of the turn in view carries aria-current, its ink bar,
-        // and sits in view inside the list.
+        // The row of the turn in view carries aria-current and its ink bar.
         mark() {
           for (const b of this.rows.querySelectorAll("[aria-current]")) b.removeAttribute("aria-current")
-          const now = this.rows.querySelector(`[data-i="${this.current}"]`)
-          if (!now) return
-          now.setAttribute("aria-current", "true")
-          const list = this.rows, li = now.parentElement
-          if (li.offsetTop < list.scrollTop || li.offsetTop + li.offsetHeight > list.scrollTop + list.clientHeight)
-            list.scrollTop = li.offsetTop - list.clientHeight / 2
+          this.rows.querySelector(`[data-i="${this.current}"]`)?.setAttribute("aria-current", "true")
+        },
+        // The list opens at the turn in view. The last one leads the list, and what they
+        // sent right before it stands at the end.
+        showCurrent() {
+          const list = this.rows, li = list.querySelector("[aria-current]")?.parentElement
+          if (li) list.scrollTop = li.matches(".sticky") ? list.scrollHeight : li.offsetTop - list.clientHeight / 2
         },
         close() { if (this.open()) this.js().setAttribute(this.sheet, "data-state", "closed") },
         jump(i) {
@@ -11555,7 +11590,6 @@ defmodule OnticWeb.ThreadComponents do
             return this.fetch()
           }
           if (!m?.el.isConnected || !m.el.id) return
-          this.close()
           this.unpeek()
           window.dispatchEvent(new CustomEvent("ontic:reveal"))
           window.dispatchEvent(new CustomEvent("phx:rail:reveal", {detail: {id: m.el.id}}))
@@ -11582,11 +11616,9 @@ defmodule OnticWeb.ThreadComponents do
         },
         // .ThreadScroll finds it, as its own button does.
         lastSent() {
-          this.close()
           window.dispatchEvent(new CustomEvent("ontic:last-sent"))
         },
         earlier() {
-          this.close()
           const button = document.getElementById("show-earlier")
           if (button && !button.disabled) button.click()
         },
