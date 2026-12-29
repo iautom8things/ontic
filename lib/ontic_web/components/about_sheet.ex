@@ -1,0 +1,401 @@
+defmodule OnticWeb.AboutSheet do
+  @moduledoc """
+  What a question is about, large, over whatever page the owner answers it on
+  (ontic.attention.question_shows).
+
+  The tiles on a question's card (`OnticWeb.ObjectComponents`) open it. It is on every page as
+  `#shell-about`, so a picture or a widget opens the same on Home, in the thread and on the
+  phone. A decision's answer buttons stand under it, and an answer there does what it does on
+  the card. A question with fields of its own is answered on its card, one tap away.
+
+  It reads the copies the hold keeps (`Ontic.Holds.About`), never the thread or the file. Those
+  of a linked machine's question come over the link once it opens, and its answer goes back
+  there.
+  """
+  use OnticWeb, :live_component
+
+  import OnticWeb.ObjectComponents,
+    only: [approval_failed: 1, chose: 1, own_words_opts: 2, pinned_choices: 1]
+
+  alias Ontic.{Attachments, Holds}
+  alias Ontic.Agents.Presence
+  alias Ontic.Attention.Row
+  alias Ontic.Fleet.Remote
+  alias Ontic.Holds.{About, Hold, Words}
+  alias OnticWeb.Live.Shell
+  alias OnticWeb.{PartComponents, WidgetController}
+  alias OnticWeb.ThreadLive.{Home, Thread}
+
+  @id "shell-about"
+
+  @doc """
+  The JS that opens item `n` of a question from the control `from`. `id` is the hold's, or the
+  row's of a linked machine's hold.
+  """
+  @spec open(String.t(), non_neg_integer(), String.t()) :: JS.t()
+  def open(id, n, from),
+    do: JS.push("open", target: "#" <> @id, value: %{hold: id, n: n, from: from})
+
+  @impl Phoenix.LiveComponent
+  def mount(socket), do: {:ok, assign(socket, hold: nil, row: nil, sent: nil)}
+
+  @impl Phoenix.LiveComponent
+  def handle_event("open", %{"hold" => id, "n" => n, "from" => from}, socket)
+      when is_binary(id) and is_integer(n) and is_binary(from) do
+    case find(id) do
+      {%Hold{} = hold, row} ->
+        {:noreply, socket |> assign(hold: hold, row: row, sent: nil, from: from) |> show(n)}
+
+      nil ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("show", %{"n" => n}, %{assigns: %{hold: %Hold{}}} = socket),
+    do: {:noreply, show(socket, String.to_integer(n))}
+
+  def handle_event("retry", _params, %{assigns: %{hold: %Hold{}, n: n}} = socket),
+    do: {:noreply, show(socket, n)}
+
+  def handle_event("close", _params, socket), do: {:noreply, close(socket)}
+
+  def handle_event("att_decide", %{"choice" => choice} = params, socket) do
+    answer = [choice: choice, note: Words.clean(params["note"])]
+    {:noreply, send_peer(socket, "decide", answer)}
+  end
+
+  def handle_event("att_remote", %{"decision" => "dismiss"} = params, socket) do
+    row = socket.assigns.row
+    {:noreply, send_peer(socket, "dismiss", if(row, do: own_words_opts(row, params), else: []))}
+  end
+
+  def handle_event(
+        "answer_decision_ask",
+        %{"choice" => choice} = params,
+        %{assigns: %{hold: %Hold{id: id}}} = socket
+      ) do
+    note = Words.clean(params["note"])
+    done = Shell.decision_flash(Words.kept(choice, note), %{id: id})
+    {:noreply, decide(socket, fn -> Holds.answer_decision(id, choice, note) end, done)}
+  end
+
+  def handle_event("deny_hold", params, %{assigns: %{hold: %Hold{id: id}}} = socket) do
+    note = Words.clean(params["note"])
+    {:noreply, decide(socket, fn -> Holds.deny(:owner, id, note) end, "Dismissed.")}
+  end
+
+  def handle_event(_late, _params, socket), do: {:noreply, socket}
+
+  @impl Phoenix.LiveComponent
+  def handle_async({:load, ref, n}, result, %{assigns: %{hold: %Hold{ref: ref}, n: n}} = socket) do
+    loaded =
+      case result do
+        {:ok, loaded} -> loaded
+        {:exit, _reason} -> {:error, "This could not be loaded."}
+      end
+
+    {:noreply, assign(socket, :shown, shown(socket.assigns, loaded))}
+  end
+
+  def handle_async({:decide, ref, name, decision, answer}, result, socket) do
+    gone = "Already settled on #{name}. Nothing changed."
+
+    case result do
+      {:ok, {:ok, "already"}} -> {:noreply, done(socket, ref, gone)}
+      {:ok, {:error, why}} when why in [:gone, :not_found] -> {:noreply, done(socket, ref, gone)}
+      {:ok, {:ok, "kept"}} -> {:noreply, done(socket, ref, kept(socket, ref, answer))}
+      {:ok, {:ok, "older"}} -> {:noreply, done(socket, ref, Home.remote_text("older", name))}
+      {:ok, {:ok, _done}} -> {:noreply, done(socket, ref, Home.remote_text(decision, name))}
+      {:ok, {:error, why}} -> {:noreply, refused(socket, ref, why, decision, name)}
+      {:exit, _reason} -> {:noreply, refused(socket, ref, :timeout, decision, name)}
+    end
+  end
+
+  # They moved on to another question meanwhile.
+  def handle_async(_late, _result, socket), do: {:noreply, socket}
+
+  defp find(id) do
+    case Enum.find(Remote.rows() ++ Remote.snoozed() ++ Remote.answered(), &(&1.id == id)) do
+      %Row{data: %{hold: %Hold{} = hold}} = row ->
+        {hold, row}
+
+      nil ->
+        with {:ok, _uuid} <- Ecto.UUID.cast(id),
+             %Hold{} = hold <- Holds.get(id),
+             do: {hold, nil},
+             else: (_none -> nil)
+    end
+  end
+
+  defp send_peer(
+         %{assigns: %{row: %Row{kind: kind, data: data} = row, sent: sent}} = socket,
+         decision,
+         answer
+       )
+       when sent != :sending do
+    if data.down or decision not in Remote.offered(row) do
+      socket
+    else
+      opts = [decision: decision, digest: data.digest] ++ answer
+      kept = Words.kept(answer[:choice], answer[:note])
+      key = {:decide, socket.assigns.hold.ref, data.instance, decision, kept}
+
+      socket
+      |> assign(:sent, :sending)
+      |> start_async(key, fn ->
+        Remote.decide_approval(data.instance, {kind, data.remote_id}, opts)
+      end)
+    end
+  end
+
+  defp send_peer(socket, _decision, _answer), do: socket
+
+  defp kept(%{assigns: %{row: %Row{id: id}, hold: %Hold{ref: ref}}}, ref, answer),
+    do: Shell.decision_flash(answer, %{row: id})
+
+  defp kept(_socket, _ref, answer), do: chose(answer)
+
+  defp done(socket, ref, words) do
+    Shell.flash(:info, words)
+    if match?(%Hold{ref: ^ref}, socket.assigns.hold), do: close(socket), else: socket
+  end
+
+  defp refused(socket, ref, why, decision, name) do
+    words = Home.remote_refusal(why, decision, name)
+
+    if match?(%Hold{ref: ^ref}, socket.assigns.hold) do
+      assign(socket, :sent, words)
+    else
+      Shell.flash(:error, words)
+      socket
+    end
+  end
+
+  # Its thread is found while it waits, and draws the card again once it is answered.
+  defp decide(%{assigns: %{hold: %Hold{id: id}}} = socket, answer, done) do
+    keys = for {key, %{id: ^id}} <- Presence.pending_holds(:all), do: key
+    result = answer.()
+    with {:ok, hold} <- result, do: Enum.each(keys, &Thread.tell_hold(&1, hold))
+    decided(socket, result, done)
+  end
+
+  defp decided(socket, {:ok, _hold}, done) do
+    Shell.flash(:info, done)
+    close(socket)
+  end
+
+  defp decided(socket, {:error, :decided}, _done) do
+    Shell.flash(:error, "Already decided elsewhere. Nothing changed.")
+    close(socket)
+  end
+
+  defp decided(socket, {:error, reason}, _done) do
+    Shell.flash(:error, approval_failed(reason))
+    socket
+  end
+
+  defp close(socket) do
+    WidgetController.prune(:about)
+    assign(socket, hold: nil, row: nil, item: nil, shown: nil)
+  end
+
+  # A link stands on the card alone, as what is missing does, so the arrows pass them by.
+  defp show(%{assigns: %{hold: hold}} = socket, n) do
+    items = About.items(hold)
+
+    case Enum.at(items, n) do
+      %{"id" => _} = item ->
+        places = for {%{"id" => _}, i} <- Enum.with_index(items), do: i
+        at = Enum.find_index(places, &(&1 == n))
+
+        assign(socket,
+          n: n,
+          item: item,
+          count: length(places),
+          place: at + 1,
+          before: if(at > 0, do: Enum.at(places, at - 1)),
+          next: Enum.at(places, at + 1)
+        )
+        |> load()
+
+      _none ->
+        close(socket)
+    end
+  end
+
+  defp load(%{assigns: %{row: nil} = now} = socket),
+    do: assign(socket, :shown, shown(now, About.load(now.item, nil)))
+
+  defp load(%{assigns: %{row: row, hold: hold, n: n, item: item}} = socket) do
+    socket
+    |> assign(:shown, :loading)
+    |> start_async({:load, hold.ref, n}, fn -> About.load(item, row.data.instance) end)
+  end
+
+  defp shown(_now, {:error, words}), do: {:error, words}
+  defp shown(_now, {:ok, nil}), do: :image
+
+  defp shown(%{hold: hold, n: n, item: item}, {:ok, part}) do
+    id = "about-part-#{hold.ref}-#{n}"
+
+    {:part,
+     %{
+       id: id,
+       ref: %{id: id, source: nil},
+       input: %{"kind" => item["kind"]},
+       mode: "chart",
+       validation: {:ok, part},
+       widget_context: %{scope: :about, owner: hold.id || hold.ref, domain: nil}
+     }}
+  end
+
+  @impl Phoenix.LiveComponent
+  def render(%{hold: nil} = assigns) do
+    ~H"""
+    <div id={@id} class="contents"></div>
+    """
+  end
+
+  def render(assigns) do
+    ~H"""
+    <div id={@id} class="contents">
+      <.sheet
+        id="about-sheet"
+        desk={:drawer}
+        detents={[:large]}
+        pad={false}
+        search={false}
+        role="dialog"
+        aria-labelledby="about-name"
+        trigger={~s([id="#{@from}"])}
+        close={JS.push("close", target: @myself)}
+        class="o-wide-drawer"
+      >
+        <header class="flex shrink-0 items-center gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+          <h2
+            id="about-name"
+            class="min-w-0 flex-1 truncate text-body leading-body-sm font-semibold text-ink"
+          >
+            {@item["name"]}
+          </h2>
+          <.button id="about-sheet-reset" type="button" size="sm" intent={:tertiary} hidden>
+            Reset
+          </.button>
+          <div :if={@count > 1} class="flex shrink-0 items-center gap-1">
+            <.icon_button
+              id="about-before"
+              icon="hero-chevron-left-mini"
+              label="Previous"
+              size="sm"
+              disabled={@before == nil}
+              phx-click="show"
+              phx-value-n={@before}
+              phx-target={@myself}
+            />
+            <span class="text-meta text-graphite tabular-nums">{@place} of {@count}</span>
+            <.icon_button
+              id="about-next"
+              icon="hero-chevron-right-mini"
+              label="Next"
+              size="sm"
+              disabled={@next == nil}
+              phx-click="show"
+              phx-value-n={@next}
+              phx-target={@myself}
+            />
+          </div>
+          <.icon_button
+            id="about-close"
+            icon="hero-x-mark"
+            label="Close"
+            phx-click="close"
+            phx-target={@myself}
+            class="-mr-2"
+          />
+        </header>
+        <div id="about-body" class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-4">
+          <%= case @shown do %>
+            <% :loading -> %>
+              <p id="about-loading" role="status" class="text-body-sm text-ink-2">
+                Loading from {@row.data.instance}
+              </p>
+            <% {:error, words} -> %>
+              <div id="about-gone" class="flex flex-wrap items-center gap-3">
+                <p class="text-body-sm text-ink-2">{words}</p>
+                <.button
+                  :if={@row}
+                  id="about-retry"
+                  type="button"
+                  size="sm"
+                  phx-click="retry"
+                  phx-target={@myself}
+                >
+                  Retry
+                </.button>
+              </div>
+            <% :image -> %>
+              <div
+                id={"about-pan-#{@hold.ref}-#{@n}"}
+                phx-hook="OnticWeb.ThreadComponents.ImageZoom"
+                class="mx-auto w-fit max-w-full touch-manipulation overflow-auto overscroll-contain"
+              >
+                <img
+                  id={"about-image-#{@hold.ref}-#{@n}"}
+                  src={
+                    Attachments.href(%{
+                      id: @item["id"],
+                      mime: "image/",
+                      instance: @row && @row.data.instance
+                    })
+                  }
+                  alt={@item["name"]}
+                  width={@item["width"]}
+                  height={@item["height"]}
+                  draggable="false"
+                  class="o-viewer-image block h-auto max-w-full cursor-zoom-in"
+                />
+              </div>
+            <% {:part, %{input: %{"kind" => "chart"}} = entry} -> %>
+              <.live_component
+                module={OnticWeb.SessionLive.Chart}
+                id={"about-chart-#{@hold.ref}-#{@n}"}
+                entry={entry}
+              />
+            <% {:part, entry} -> %>
+              <PartComponents.part entry={entry} reader />
+          <% end %>
+        </div>
+        <footer
+          :if={Hold.asking?(@hold)}
+          id="about-answer"
+          data-own-words
+          class="grid max-h-sheet-foot overflow-y-auto overscroll-contain shrink-0 gap-2 border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-4"
+        >
+          <%= if @hold.kind == :decision_ask do %>
+            <p class="line-clamp-2 text-body-sm text-ink wrap-anywhere">
+              {About.words(@hold.payload["question"], @hold)}
+            </p>
+            <.pinned_choices
+              :if={@row}
+              row={@row}
+              decision={@sent}
+              down={@row.data.down}
+              within="about-"
+              events_to={@myself}
+            />
+            <.pinned_choices
+              :if={!@row}
+              entry={%{hold: @hold, prefix: "about-"}}
+              events_to={@myself}
+            />
+          <% else %>
+            <.button id="about-back" type="button" phx-click="close" phx-target={@myself}>
+              Back to the question
+            </.button>
+          <% end %>
+        </footer>
+      </.sheet>
+    </div>
+    """
+  end
+end

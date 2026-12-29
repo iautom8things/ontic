@@ -1,0 +1,174 @@
+defmodule Ontic.Holds.AboutTest do
+  use Ontic.DataCase, async: true
+
+  @moduletag :runtime
+
+  alias Ontic.{Attachments, Holds, Tools}
+  alias Ontic.Holds.About
+  alias Ontic.ToolsHelpers
+
+  @png Base.decode64!(
+         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+       )
+
+  defmodule Stored do
+    # What the program wrote down about a widget and a chart it showed.
+    def history(%{"id" => "slow"}) do
+      receive do
+        :never -> {:ok, []}
+      end
+    end
+
+    def history(_pointer) do
+      chart = %{
+        "mark" => "bar",
+        "title" => "Orders by day",
+        "data" => %{"values" => [%{"day" => "Mon", "n" => 3}, %{"day" => "Tue", "n" => 5}]},
+        "encoding" => %{
+          "x" => %{"field" => "day", "type" => "nominal"},
+          "y" => %{"field" => "n", "type" => "quantitative"}
+        }
+      }
+
+      widget = %{"title" => "Queue layout", "html" => "<p>queue</p>", "inherit_theme" => true}
+
+      tools = [
+        tool("c-1", %{"kind" => "html", "spec" => widget}, "p-aaaaaaaaaaaaaaaa"),
+        tool("c-2", %{"kind" => "chart", "spec" => chart}, "p-bbbbbbbbbbbbbbbb")
+      ]
+
+      at = DateTime.to_iso8601(DateTime.utc_now())
+      {:ok, [%{role: :assistant, message_id: "m-1", text: "", at: at, tools: tools}]}
+    end
+
+    defp tool(id, input, ref),
+      do: %{
+        call_id: id,
+        name: "mcp__ontic__thread_show_part",
+        input: input,
+        output: Jason.encode!(%{part_ref: ref})
+      }
+  end
+
+  setup do
+    ToolsHelpers.clean_secrets(%{})
+    Ontic.TestEnv.put(Ontic.Harness, modules: %{claude: Stored})
+    %{pm: pm} = ToolsHelpers.seed!()
+    cwd = Ontic.TestTmp.dir!("about")
+    File.write!(Path.join(cwd, "home.png"), @png)
+    File.write!(Path.join(cwd, "plan.html"), "<h1>The plan</h1>")
+
+    session =
+      ToolsHelpers.session!(pm, %{harness: :claude, cwd: cwd, pointer: %{"id" => "s-1"}})
+
+    %{pm: pm, cwd: cwd, session: session, ctx: Tools.Context.for_session(session)}
+  end
+
+  defp ask(ctx, about) do
+    {:ok, answer} =
+      Tools.call(ctx, "decisions.ask", %{
+        "topic" => "The new Home",
+        "question" => "Should it go in?",
+        "options" => [%{"label" => "Yes"}, %{"label" => "No"}],
+        "about" => about
+      })
+
+    {answer, About.items(Holds.get(answer.hold_id))}
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "a decision keeps its own copy of the pictures, pages and links it is about",
+       %{ctx: ctx, cwd: cwd} do
+    url = "https://github.com/acme/ledger/pull/41"
+    {answer, items} = ask(ctx, ["home.png", Path.join(cwd, "plan.html"), url])
+    File.rm_rf!(cwd)
+
+    refute Map.has_key?(answer, :not_attached)
+    assert [%{"kind" => "image", "name" => "home.png"} = image, page, link] = items
+    assert {:ok, @png, "image/png"} = Attachments.read(image["id"], false)
+    assert %{"kind" => "html", "name" => "plan.html"} = page
+    assert {:ok, %{kind: :html, html: "<h1>The plan</h1>"}} = About.part(page)
+    assert link == %{"kind" => "link", "url" => url, "name" => "acme/ledger #41"}
+
+    # The id of a picture shown before names it too.
+    assert {_answer, [%{"kind" => "image"} = again]} = ask(ctx, [image["id"]])
+    assert again["id"] == image["id"]
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "a widget and a chart shown before are kept by their part_ref", %{ctx: ctx} do
+    {_answer, [widget, chart]} = ask(ctx, ["p-aaaaaaaaaaaaaaaa", "p-bbbbbbbbbbbbbbbb"])
+
+    assert {:ok, %{kind: :html, html: "<p>queue</p>", title: "Queue layout", inherit_theme: true}} =
+             About.part(widget)
+
+    assert {:ok, %{kind: :chart, title: "Orders by day", points: points}} = About.part(chart)
+    assert Enum.map(points, &{&1.x, &1.y}) == [{"Mon", 3}, {"Tue", 5}]
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "what cannot be attached is named and the question opens without it", %{ctx: ctx} do
+    given = ["gone.png", "p-cccccccccccccccc", %{"path" => "home.png"}, 7]
+    {answer, items} = ask(ctx, given)
+
+    assert [gone, earlier, %{"name" => "home.png"}, _seven] = items
+    assert %{"name" => "gone.png", "why" => "the file is no longer there"} = gone
+
+    assert %{"name" => "Something it showed earlier", "why" => "this thread did not show it"} =
+             earlier
+
+    assert ["gone.png: " <> _, "p-cccccccccccccccc: " <> _, "7: " <> _] = answer.not_attached
+
+    {answer, items} = ask(ctx, for(n <- 1..8, do: "https://example.com/#{n}"))
+    assert length(items) == About.max()
+    assert length(answer.not_attached) == 2
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "a harness's own question shows what its words name", %{session: session} do
+    questions = [
+      %{
+        "id" => "q",
+        "question" =>
+          "Does home.png look right, or p-aaaaaaaaaaaaaaaa? See https://example.com/a.",
+        "options" => [%{"label" => "The picture", "description" => "As in (missing/other.png)."}]
+      }
+    ]
+
+    assert About.named(questions) ==
+             ["https://example.com/a", "home.png", "p-aaaaaaaaaaaaaaaa", "missing/other.png"]
+
+    assert About.named([%{"question" => "Which color, v1.2 or e.g. blue?"}]) == []
+
+    row = %{agent_id: session.agent_id, session_id: session.id, project_id: nil}
+    call = %{tool: "AskUserQuestion", tool_use_id: "t-1", questions: questions}
+    {:ok, hold} = Holds.open_question(row, call, "req-1")
+    assert ["link", "image", "html"] = hold |> About.items() |> Enum.map(& &1["kind"])
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "the card says why a file is missing, and names its files without their folders",
+       %{ctx: ctx, cwd: cwd} do
+    [home, big, page] = for name <- ["home.png", "big.png", "none.html"], do: Path.join(cwd, name)
+    File.write!(big, :binary.copy("x", Attachments.max_bytes() + 1))
+    {answer, [_home | missing]} = ask(ctx, [home, big, page])
+
+    assert Enum.map(missing, &{&1["name"], &1["why"]}) == [
+             {"big.png", "it is too big"},
+             {"none.html", "the file is no longer there"}
+           ]
+
+    hold = Holds.get(answer.hold_id)
+    text = "Should #{home} replace #{big}, or #{cwd}/other.png?"
+    assert About.words(text, hold) == "Should home.png replace big.png, or #{cwd}/other.png?"
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "what is not read in time is left out, and the rest shows", %{pm: pm, cwd: cwd} do
+    slow = %{harness: :claude, cwd: cwd, pointer: %{"id" => "slow"}}
+    session = ToolsHelpers.session!(pm, slow)
+
+    assert {[%{"kind" => "image"}, %{"kind" => "gone"}], ["p-aaaaaaaaaaaaaaaa: " <> _]} =
+             About.attach(session, ["home.png", "p-aaaaaaaaaaaaaaaa"], 500)
+  end
+end

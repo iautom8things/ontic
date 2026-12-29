@@ -16,6 +16,7 @@ defmodule Ontic.Tools.Decisions do
   import Ontic.Tools.Schema
 
   alias Ontic.{Holds, Projects}
+  alias Ontic.Holds.About
   alias Ontic.Ontology.DecisionAsk
   alias Ontic.Tools.Context
 
@@ -24,7 +25,7 @@ defmodule Ontic.Tools.Decisions do
     [
       tool(
         "decisions.ask",
-        "Ask #{Ontic.Identity.display_name()} for a structured decision without blocking your turn. Opens a durable decision card on Home and in thread chrome, and returns immediately so you can keep independent work moving. When #{Ontic.Identity.display_name()} answers, Ontic records a confirmed decision agreement in the ontology and wakes you with its [[f-...]] ref. They can always answer in their own words or add a note to a choice, so offer no \"Something else\" option. Never bury owner decisions in chat prose.",
+        "Ask #{Ontic.Identity.display_name()} for a structured decision without blocking your turn. Opens a durable decision card on Home and in thread chrome, and returns immediately so you can keep independent work moving. When #{Ontic.Identity.display_name()} answers, Ontic records a confirmed decision agreement in the ontology and wakes you with its [[f-...]] ref. Attach in `about` every picture, page, widget, chart or pull request the question speaks of: they may answer on Home, on the phone or on another machine, where your thread is not in sight, so never write \"the pictures above\". They can always answer in their own words or add a note to a choice, so offer no \"Something else\" option. Never bury owner decisions in chat prose.",
         %{
           "topic" =>
             str(
@@ -42,6 +43,10 @@ defmodule Ontic.Tools.Decisions do
             ),
           "recommendation" =>
             str("Optional: the option label you recommend and one short sentence on why."),
+          "about" =>
+            strs(
+              "What the question is about, shown on its card, up to #{About.max()}: the path of a picture or an HTML file, the part_ref of a widget or chart you showed, the id of an image you showed, or a link such as a pull request. A copy is kept with the question."
+            ),
           "project_slug" =>
             str(
               "Optional: project slug this decision belongs to. Defaults to your session's project."
@@ -66,6 +71,7 @@ defmodule Ontic.Tools.Decisions do
          {:ok, question} <- required(args, "question"),
          {:ok, options} <- DecisionAsk.normalize_options(args["options"]),
          {:ok, project} <- resolve_project(args, ctx),
+         {about, missing} = About.attach(ctx.session, args["about"]),
          {:ok, hold} <-
            Holds.open_decision_ask(ctx, %{
              topic: topic,
@@ -73,6 +79,7 @@ defmodule Ontic.Tools.Decisions do
              options: options,
              recommendation: optional(args, "recommendation"),
              impact: optional(args, "impact"),
+             about: about,
              project: project
            }) do
       {:ok,
@@ -86,7 +93,8 @@ defmodule Ontic.Tools.Decisions do
            "Opened decision ask #{hold.ref} for #{Ontic.Identity.display_name()} on \"#{topic}\". " <>
              "Keep independent work moving; Ontic will wake you with the confirmed [[f-...]] agreement when they decide. " <>
              "If you no longer need the answer, take it back with decisions_withdraw."
-       }}
+       }
+       |> then(&if(missing == [], do: &1, else: Map.put(&1, :not_attached, missing)))}
     else
       {:error, {:screen_unfinished, _fields, _why}} ->
         {:error, "Ontic could not screen that decision ask for secrets. Try again."}

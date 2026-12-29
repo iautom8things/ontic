@@ -1,0 +1,423 @@
+defmodule Ontic.Holds.About do
+  @moduledoc """
+  What a question to the owner is about (ontic.attention.question_shows):
+  the pictures, pages, widgets, charts and links an agent names with a
+  decision (`decisions.ask`) or in a question of its own harness.
+
+  `attach/2` keeps a copy of each as an attachment of the asking thread, so
+  the question still shows it when the file changed or the thread moved on.
+  The hold's payload holds the copies under `"about"`, in the order given:
+
+    * `%{"kind" => "image", "id", "name", "mime", "width", "height"}`
+    * `%{"kind" => "html", "id", "name", "inherit_theme", "height", "viewport"}`
+    * `%{"kind" => "chart", "id", "name"}`
+    * `%{"kind" => "link", "url", "name"}`
+    * `%{"kind" => "gone", "name", "why"}`, which could not be copied
+
+  One named by a path has it too, as `"path"`.
+
+  Nothing here stops a question. What cannot be attached also comes back in words. A linked
+  machine gets this list with the question, and reads a copy once somebody looks at it
+  (`load/2`).
+  """
+
+  alias Ontic.{Artifacts, Attachments, Parts}
+  alias Ontic.Fleet.{Contents, Remote}
+  alias Ontic.Holds.Hold
+  alias Ontic.Ops.Disk
+  alias Ontic.Tools.Thread
+
+  @max 6
+  # A question waits no longer than this for its copies.
+  @wait_ms to_timeout(second: 8)
+
+  @part ~r/\Ap-[0-9a-f]{16}\z/
+  @image ~r/\A(?:work|personal)-[a-f0-9-]{36}-[a-f0-9]{64}\.(?:png|jpg|gif|webp|svg)\z/
+
+  @url ~r{https?://[^\s<>"'`)\]]+}
+  @named ~r"(?<![\w/-])(?:p-(?:[0-9a-f]{16})(?![\w-])|[~\w./@+-]*[\w-]\.(?:png|jpe?g|gif|webp|svg|html?)(?!\w))"i
+
+  @type item :: %{required(String.t()) => term()}
+
+  @doc "How many things one question shows."
+  @spec max() :: pos_integer()
+  def max, do: @max
+
+  @doc """
+  Copies what `given` names for the thread of `session`: a path, the `part_ref` of a
+  widget or chart shown before, the id of an image shown before, or a link. Answers the
+  items and, for each one that could not be copied, its name and why.
+  """
+  @spec attach(map(), term(), timeout()) :: {[item()], [String.t()]}
+  def attach(session, given, wait_ms \\ @wait_ms) do
+    {names, over} = given |> List.wrap() |> Enum.map(&name/1) |> Enum.uniq() |> Enum.split(@max)
+
+    results =
+      Ontic.Holds.AboutTasks
+      |> Task.Supervisor.async_stream_nolink(names, &copy(session, &1),
+        max_concurrency: @max,
+        timeout: wait_ms,
+        on_timeout: :kill_task
+      )
+      |> Enum.zip(names)
+
+    items =
+      for {result, name} <- results do
+        case result do
+          {:ok, {:ok, item}} -> item
+          {:ok, {:error, why}} -> gone(name, reason(why))
+          {:exit, _reason} -> gone(name, "it took too long to read")
+        end
+        |> with_path(name)
+      end
+
+    missing =
+      Enum.flat_map(results, fn
+        {{:ok, {:ok, _item}}, _name} -> []
+        {{:ok, {:error, why}}, name} -> ["#{name}: #{why}"]
+        {{:exit, _reason}, name} -> ["#{name}: it could not be read."]
+      end)
+
+    {items, missing ++ Enum.map(over, &"#{&1}: a question shows at most #{@max} things.")}
+  end
+
+  @doc """
+  What a harness's own questions name: links, the paths of pictures and HTML files, and the
+  references of what the thread showed. Those that lead nowhere are left out later.
+  """
+  @spec named([map()]) :: [String.t()]
+  def named(questions) do
+    text =
+      questions
+      |> Enum.flat_map(fn q ->
+        [
+          q["question"]
+          | Enum.flat_map(List.wrap(q["options"]), &[&1["label"], &1["description"]])
+        ]
+      end)
+      |> Enum.filter(&is_binary/1)
+      |> Enum.join("\n")
+
+    links = for [url] <- Regex.scan(@url, text), do: String.trim_trailing(url, ".")
+    rest = Regex.replace(@url, text, " ")
+    Enum.uniq(links ++ List.flatten(Regex.scan(@named, rest)))
+  end
+
+  @doc "What a hold's question shows, without what this version cannot draw."
+  @spec items(Hold.t()) :: [item()]
+  def items(%{payload: %{"about" => about}}) when is_list(about),
+    do: Enum.filter(about, &known?/1)
+
+  def items(_hold), do: []
+
+  defp known?(%{"kind" => "gone", "name" => name}), do: is_binary(name)
+
+  defp known?(%{"kind" => "link", "url" => url, "name" => name}) when is_binary(url),
+    do: is_binary(name) and url =~ ~r{\Ahttps?://}
+
+  defp known?(%{"kind" => kind, "id" => id, "name" => name}) when kind in ~w(image html chart),
+    do: is_binary(id) and is_binary(name)
+
+  defp known?(_item), do: false
+
+  @doc "Whether an item stands for something that could not be copied."
+  @spec gone?(item()) :: boolean()
+  def gone?(item), do: item["kind"] == "gone"
+
+  @doc """
+  The items a link may read of a project it sees only in part: its files stay on this machine
+  (ontic.access.req.shared_project), so only their names go, and the web links.
+  """
+  @spec names([item()]) :: [item()]
+  def names(items) do
+    for item <- items do
+      if item["kind"] in ["link", "gone"],
+        do: item,
+        else: away(item, "it stays on its own machine")
+    end
+  end
+
+  @doc "`text` of a question with the name of each file it shows in place of its whole path."
+  @spec words(String.t() | nil, Hold.t()) :: String.t() | nil
+  def words(text, hold) when is_binary(text) do
+    hold
+    |> items()
+    |> Enum.filter(&is_binary(&1["path"]))
+    |> Enum.sort_by(&(-byte_size(&1["path"])))
+    |> Enum.reduce(text, &String.replace(&2, &1["path"], Path.basename(&1["path"])))
+  end
+
+  def words(text, _hold), do: text
+
+  @doc """
+  Has the copy of an item here, ready to draw: `{:ok, nil}` for a picture, `{:ok, part}` for
+  a widget or chart, or why not, in words. One of the linked machine `instance` is read from
+  it once and then kept (`Ontic.Fleet.Contents`).
+  """
+  @spec load(item(), String.t() | nil) :: {:ok, map() | nil} | {:error, String.t()}
+  def load(item, nil) do
+    result =
+      if item["kind"] == "image", do: Attachments.locate(item["id"], false), else: part(item)
+
+    case result do
+      {:ok, _path, _mime} -> {:ok, nil}
+      {:ok, part} -> {:ok, part}
+      _gone -> {:error, "The copy of this is no longer on this machine."}
+    end
+  end
+
+  def load(item, instance) do
+    with {:ok, path} <- fetch(item, instance),
+         {:ok, part} <- fetched(item, path) do
+      {:ok, part}
+    else
+      {:error, reason} when reason in [:not_found, :changed] ->
+        {:error, "The copy of this is no longer on #{instance}."}
+
+      _unread ->
+        {:error, "#{instance} does not answer."}
+    end
+  end
+
+  defp fetch(%{"kind" => "image", "id" => id}, instance) do
+    # A picture is kept elsewhere, so nothing is written to the path.
+    with {:ok, path, _type} <- Remote.get_file(instance, id, false, unused(id)), do: {:ok, path}
+  end
+
+  defp fetch(%{"id" => id}, instance) do
+    case Regex.run(~r/-([0-9a-f]{64})\.(html|json)\z/, id) do
+      [_, hash, ext] ->
+        Contents.keep(
+          hash,
+          fn path ->
+            with {:ok, _path, _type} <- Remote.get_file(instance, id, false, path), do: {:ok, ext}
+          end,
+          check: true
+        )
+
+      nil ->
+        {:error, :not_found}
+    end
+  end
+
+  defp unused(id), do: Path.join(System.tmp_dir!(), "ontic-about-" <> id)
+
+  defp fetched(%{"kind" => "image"}, _path), do: {:ok, nil}
+
+  defp fetched(item, path) do
+    with {:ok, bytes} <- File.read(path),
+         {:ok, part} <- parse(item, bytes) do
+      {:ok, part}
+    else
+      _unreadable -> {:error, :not_found}
+    end
+  end
+
+  @doc "The widget or chart of an item, checked and ready to draw."
+  @spec part(item()) :: {:ok, map()} | :error
+  def part(%{"kind" => kind, "id" => id} = item) when kind in ~w(html chart) do
+    with {:ok, bytes, _mime} <- Attachments.read(id, false),
+         {:ok, part} <- parse(item, bytes) do
+      {:ok, part}
+    else
+      _gone -> :error
+    end
+  end
+
+  def part(_item), do: :error
+
+  defp parse(%{"kind" => "html"} = item, html) do
+    spec =
+      item
+      |> Map.take(~w(inherit_theme height viewport))
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
+      |> Map.merge(%{"title" => item["name"], "html" => html})
+
+    Parts.validate(%{"kind" => "html", "spec" => spec})
+  end
+
+  defp parse(%{"kind" => "chart"}, json) do
+    with {:ok, spec} <- Jason.decode(json),
+         do: Parts.validate(%{"kind" => "chart", "spec" => spec})
+  end
+
+  ## Copies
+
+  # A map is what an agent makes of "a path, a reference or a link" now and then.
+  defp name(%{} = map), do: map |> Map.values() |> Enum.find("", &is_binary/1) |> name()
+  defp name(text) when is_binary(text), do: String.trim(text)
+  defp name(other), do: inspect(other)
+
+  # The question's own words may hold the whole path (`words/2`).
+  defp with_path(item, name),
+    do: if(name =~ "/" and item["kind"] != "link", do: Map.put(item, "path", name), else: item)
+
+  # The agent reads all of why. The owner reads what they can use.
+  defp reason(why) do
+    cond do
+      why =~ ~r/no such file/i -> "the file is no longer there"
+      why =~ ~r/\bMB\b|too (?:big|large)|over \d/ -> "it is too big"
+      why =~ ~r/secrets|credentials/ -> "it can hold secrets"
+      why =~ "showed no such" -> "this thread did not show it"
+      true -> nil
+    end
+  end
+
+  defp gone(name, why) do
+    said =
+      if name =~ @part or name =~ @image or Path.basename(name) == "",
+        do: "Something it showed earlier",
+        else: Path.basename(name)
+
+    away(%{"name" => clip(said)}, why)
+  end
+
+  defp away(item, why) do
+    item = item |> Map.take(~w(name path)) |> Map.put("kind", "gone")
+    if why, do: Map.put(item, "why", why), else: item
+  end
+
+  defp copy(_session, "http" <> _ = url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: scheme, host: "" <> _} = uri} when scheme in ["http", "https"] ->
+        {:ok, %{"kind" => "link", "url" => url, "name" => link_name(uri)}}
+
+      _none ->
+        {:error, "it is no link."}
+    end
+  end
+
+  defp copy(session, name) do
+    cond do
+      name =~ @part -> shown_part(session, name)
+      name =~ @image -> shown_image(session, name)
+      Path.extname(String.downcase(name)) in [".html", ".htm"] -> page(session, name)
+      true -> with {:ok, ref} <- Thread.image(session, name), do: {:ok, image(ref)}
+    end
+  end
+
+  defp link_name(%URI{host: "github.com", path: "/" <> path} = uri) do
+    case String.split(path, "/") do
+      [owner, repo, kind, number | _rest] when kind in ["pull", "issues"] ->
+        "#{owner}/#{repo} ##{number}"
+
+      _other ->
+        plain_name(uri)
+    end
+  end
+
+  defp link_name(uri), do: plain_name(uri)
+
+  defp plain_name(uri), do: clip(uri.host <> String.trim_trailing(uri.path || "", "/"))
+
+  defp shown_image(session, id) do
+    with true <- Attachments.in_scope?(%{id: id}, Attachments.scope(session)),
+         {:ok, bytes, mime} <- Attachments.read(id, false) do
+      {width, height} =
+        case Attachments.inspect_image(bytes) do
+          {:ok, _ext, width, height} -> {width, height}
+          _unmeasured -> {nil, nil}
+        end
+
+      {:ok, image(%{id: id, name: "Picture", mime: mime, width: width, height: height})}
+    else
+      _none -> {:error, "this thread showed no such picture."}
+    end
+  end
+
+  defp image(ref) do
+    %{
+      "kind" => "image",
+      "id" => ref.id,
+      "name" => clip(ref.name),
+      "mime" => ref.mime,
+      "width" => ref.width,
+      "height" => ref.height
+    }
+  end
+
+  defp page(session, path) do
+    spec = %{"title" => Path.basename(path), "path" => path}
+    input = %{"kind" => "html", "spec" => spec}
+
+    workdir = Thread.workdir(session)
+
+    with :ok <- there(Thread.resolve(path, workdir)),
+         {:ok, part} <- checked(input, workdir: workdir),
+         do: keep(session, part)
+  end
+
+  defp there(path) do
+    if is_binary(path) and Disk.stat(path) == {:error, :enoent},
+      do: {:error, "no such file."},
+      else: :ok
+  end
+
+  defp shown_part(session, ref) do
+    with {:ok, input, opts} <- Artifacts.shown_part(session, ref),
+         {:ok, part} <- checked(input, opts),
+         do: keep(session, part)
+  end
+
+  defp checked(input, opts) do
+    with {:error, %{message: why}} <- Parts.validate(input, opts), do: {:error, why}
+  end
+
+  defp keep(session, %{kind: :html} = part) do
+    with {:ok, id} <- store(session, part.html, "page.html") do
+      {:ok,
+       %{
+         "kind" => "html",
+         "id" => id,
+         "name" => clip(part.title),
+         "inherit_theme" => part.inherit_theme,
+         "height" => part.height,
+         "viewport" => part.viewport
+       }}
+    end
+  end
+
+  defp keep(session, %{kind: :chart} = part) do
+    with {:ok, id} <- store(session, Jason.encode!(chart_spec(part)), "chart.json"),
+         do: {:ok, %{"kind" => "chart", "id" => id, "name" => clip(part.title)}}
+  end
+
+  # The chart with its rows in it, since its data file can change.
+  defp chart_spec(%{encoding: %{x: x, y: y, color: color}} = chart) do
+    axes = %{
+      "x" => %{"field" => x, "type" => "nominal"},
+      "y" => %{"field" => y, "type" => "quantitative"}
+    }
+
+    rows =
+      for point <- chart.points do
+        row = %{x => point.x, y => point.y}
+        if color, do: Map.put(row, color, point.series), else: row
+      end
+
+    %{
+      "mark" => chart.mark,
+      "title" => chart.title,
+      "data" => %{"values" => rows},
+      "encoding" => if(color, do: Map.put(axes, "color", %{"field" => color}), else: axes)
+    }
+  end
+
+  defp store(session, text, name) do
+    path = Path.join(System.tmp_dir!(), "ontic-about-" <> Ecto.UUID.generate())
+
+    try do
+      with :ok <- File.write(path, text),
+           {:ok, ref} <- Attachments.put_file(Attachments.scope(session), path, name) do
+        {:ok, ref.id}
+      else
+        {:error, reason} -> {:error, Attachments.file_message(reason)}
+      end
+    after
+      File.rm(path)
+    end
+  end
+
+  defp clip(text),
+    do: if(String.length(text) > 80, do: String.slice(text, 0, 79) <> "…", else: text)
+end

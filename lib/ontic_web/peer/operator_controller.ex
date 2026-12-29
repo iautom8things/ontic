@@ -98,7 +98,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.{Attachments, Attention, Holds, Pending, Repo, Sources, Workers}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Remote, Store}
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{About, Hold}
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
   alias Ontic.PrWatcher
@@ -128,9 +128,9 @@ defmodule OnticWeb.Peer.OperatorController do
   # offers, a held command and where it runs, a cross-domain message, a
   # field change, a question's prompts, and a draft's text.
   @payload_keys ~w(offers own_server soft_limit crosses_project command input cwd sender target owner_target sender_domain target_domain text
-                   field to table body kind questions)
+                   field to table body kind questions about)
 
-  @decision_keys ~w(topic question options recommendation impact project_slug)
+  @decision_keys ~w(topic question options recommendation impact about project_slug)
   @routine_keys ~w(runs name reason prompt cron cadence delivery agent_id agent_name script folder
                    environment instruction time_limit_minutes retries retry_minutes)
 
@@ -1686,13 +1686,16 @@ defmodule OnticWeb.Peer.OperatorController do
   @doc """
   `detail/1` for a row of a project the owner opened to a link with one domain. A tool hold
   names no server there, so its card offers no Allow in this thread
-  (ontic.runtime.own_servers.linked).
+  (ontic.runtime.own_servers.linked), and a question names its files alone.
   """
   @spec opened_detail(Row.t()) :: map() | nil
   def opened_detail(row) do
     case detail(row) do
       %{"hold" => %{"payload" => %{"own_server" => _}}} = detail ->
         update_in(detail, ["hold", "payload"], &Map.delete(&1, "own_server"))
+
+      %{"hold" => %{"payload" => %{"about" => [_ | _]}}} = detail ->
+        update_in(detail, ["hold", "payload", "about"], &About.names/1)
 
       detail ->
         detail

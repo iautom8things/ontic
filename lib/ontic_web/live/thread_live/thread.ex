@@ -307,6 +307,13 @@ defmodule OnticWeb.ThreadLive.Thread do
   @spec topic(t()) :: String.t()
   def topic(%__MODULE__{key: key}), do: Ontic.Env.test_topic(topic_name(key))
 
+  @doc "Has every open page of the thread `key` draw `hold` as it is now."
+  @spec tell_hold(term(), Ontic.Holds.Hold.t()) :: :ok | {:error, term()}
+  def tell_hold(key, hold) do
+    topic = topic(%__MODULE__{key: key})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:hold, hold}})
+  end
+
   @doc "Takes back the owner's message that waits for the turn's end or for an update."
   @spec cancel_queued(t(), String.t() | nil, String.t()) ::
           {:ok, String.t()} | :gone | {:error, :not_live} | nil

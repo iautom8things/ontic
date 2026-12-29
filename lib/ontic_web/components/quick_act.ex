@@ -30,7 +30,7 @@ defmodule OnticWeb.QuickAct do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote
-  alias Ontic.Holds.{Hold, Sender, Words}
+  alias Ontic.Holds.{About, Hold, Sender, Words}
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.{ObjectComponents, SnoozeMenu}
   alias OnticWeb.Live.Shell
@@ -229,7 +229,10 @@ defmodule OnticWeb.QuickAct do
   defp questions(_assigns), do: []
 
   defp question(%Row{} = row, id, thread) do
-    text = with %{hold: %Hold{payload: %{"question" => text}}} <- row.data, do: text
+    text =
+      with %{hold: %Hold{payload: payload} = hold} <- row.data,
+           text when is_binary(text) <- payload["question"] || first_question(hold),
+           do: About.words(text, hold)
 
     %{
       id: id,
@@ -238,6 +241,9 @@ defmodule OnticWeb.QuickAct do
       text: if(is_binary(text), do: text, else: row.title)
     }
   end
+
+  defp first_question(hold),
+    do: with([%{"question" => text} | _] <- Holds.questions(hold), do: text)
 
   @doc "Opens the dialog on what waits in the thread `key`, whose page has `slug`."
   @spec open_thread(Presence.key(), String.t()) :: JS.t()
@@ -666,10 +672,8 @@ defmodule OnticWeb.QuickAct do
   defp tell_thread(socket, %{hold: %Hold{} = hold}), do: tell_thread(socket, hold)
 
   defp tell_thread(socket, %Hold{id: id} = hold) do
-    with %{key: key} <- Enum.find(socket.assigns.items, &(&1.id == id)) do
-      topic = Thread.topic(%Thread{key: key})
-      Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:hold, hold}})
-    end
+    with %{key: key} <- Enum.find(socket.assigns.items, &(&1.id == id)),
+         do: Thread.tell_hold(key, hold)
   end
 
   defp said(socket, kind, text) do

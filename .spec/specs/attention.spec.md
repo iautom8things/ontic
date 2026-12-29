@@ -194,6 +194,9 @@ decisions:
 - id: ontic.attention.own_words
   priority: must
   statement: "A card that asks a decision or a question takes the owner's own words. One field stands open in it, one line high until they type: Add a note, or your own answer (`OnticWeb.Components.OwnWords`), in the thread, on Home, in the dialog of ontic.web.shell.req.quick_act, in the ledger and for a card of a linked machine. What is in it goes along with whichever button they press, Dismiss too. With words in it one more button shows, Send as my answer, which Cmd+Enter presses: the words are the answer, with no choice. The agent reads them as the answer, and the decision and its receipt show the choice and the words together. On a question of a program (AskUserQuestion, requestUserInput) the words answer each question that has no answer, never a secret one, and else go along with the last. Codex takes no words with a dismissal, so there they reach the agent as a message right after. Pictures and files pasted or dropped on the card go to the machine of the card at once and stand as chips under the field, and the agent reads their paths; a tap waits for one that is on its way. The words stay in the browser, one draft for each card, until they went, through a reload, a card drawn again and a lost connection. After the answer to a decision the card takes a note without Undo: it is saved as they type, the answer waits 30 seconds after the last word, or the seconds of Undo after Cmd+Enter, and what they add after it went out reaches the agent as one message, once they pause as long. Undo gives the words back to the field. A linked machine on an older Ontic knows no answer in own words, so it gets the words with a Dismiss, or as the answer to a question, and the card says so. The description of decisions.ask tells agents to offer no Something else."
+- id: ontic.attention.question_shows
+  priority: must
+  statement: "A question to the owner carries what it is about. decisions.ask takes about, up to six of: the path of a picture or an HTML file, the part_ref of a widget or chart the thread showed, the id of an image it showed, or a link. A question of a harness's own (AskUserQuestion, requestUserInput) carries what its words and options name in the same way, as far as it can be copied within 2 seconds, since the program's session waits meanwhile. Ontic.Holds.About copies each into the asking thread's attachments and the hold's payload names the copies, so they still show when the file changed or the thread moved on. The card shows a tile with a small picture and the name for each, and a link as a button, in the thread, on Home, in the dialog of ontic.web.shell.req.quick_act and on the phone. One tap opens it large in OnticWeb.AboutSheet, over the page they are on, with the choices and Dismiss at its foot, or Back to the question where the card has fields. What cannot be copied never stops the question: it opens, its card says that this one cannot be shown here and, when it is known, why, and the answer to decisions.ask names it and why. A linked machine gets the list with the question. Its card asks for a small picture as it comes near the screen, and for a widget, a chart or a whole picture only when the owner opens it. What came is kept there (Ontic.Fleet.Contents). While the other machine is away, a tile without its picture and the sheet say so, the sheet with Retry, and the words of the question stay. Where they hold the path of a file it shows, the card and the line above the message field read its name alone. Over a link that sees only an opened project (ontic.access.req.shared_project) the files stay behind and the card names them. The tool's description tells agents to attach what they ask about and never to point at pictures above."
 - id: ontic.attention.held_up_first
   priority: must
   statement: "What an agent waits for now stands first on Home, oldest first, under Agent waits, before every group (By project: first in its project). An ask and a question always do, since they stop a turn. A decision, a held call, a request from the other domain and a change of a setting do once their agent stopped for them: no turn of that conversation began after it, none runs, and its session did not break. One older than three days goes back to its group, so a forgotten one does not stand above everything. A draft never does. The counts do not change. Needs you lists its threads in this order (ontic.web.shell.req.attention_flow). A linked machine says it of each row in its snapshot (holds_up), and the row of an older release keeps its place. While the owner uses the list, no row changes its place and what is new waits at its end under New: while the mouse is on it, a field in it has the caret, a finger touched it in the last 30 seconds, an answered card still stands, or a card they opened is open. Then it takes its place."
@@ -688,6 +691,16 @@ decisions:
   then:
     - "the card says You answered: A, but with the menu of B. with Undo and a field for a note"
     - "the agent reads the words as the answer, and the decision holds the question and the words"
+- id: ontic.attention.scn.question_shows
+  covers:
+    - ontic.attention.question_shows
+  given:
+    - "a decision about home.png, plan.html, a pull request and a file that is gone"
+  when:
+    - "the files are deleted, and the owner taps the tile of home.png on the card and then Yes under it"
+  then:
+    - "the agent read which file is missing, and the question opened"
+    - "the picture shows from its copy, and the card says You chose Yes. with Undo"
 - id: ontic.attention.scn.decision_undo
   covers:
     - ontic.attention.decision_undo
@@ -849,6 +862,7 @@ decisions:
     - ontic.attention.undo_rule
     - ontic.attention.answered_stays
     - ontic.attention.own_words
+    - ontic.attention.question_shows
     - ontic.attention.held_up_first
     - ontic.attention.decision_undo
     - ontic.attention.quota_retry

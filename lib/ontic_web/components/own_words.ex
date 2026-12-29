@@ -83,15 +83,16 @@ defmodule OnticWeb.Components.OwnWords do
             this.list = this.el.querySelector("[data-files-list]")
             this.uploads = new Set()
             const lines = (kept || "").split("\n")
-            const saved = readDraft(draft) || {
+            this.fill(readDraft(draft) || {
               text: lines.filter(line => !ATTACHED.test(line)).join("\n").trim(),
               files: lines.filter(line => ATTACHED.test(line)),
-            }
-            this.field.value = saved.text
-            for (const line of saved.files || []) this.chip(line.match(ATTACHED)[1]).dataset.line = line
-            this.compose()
+            })
 
             this.off = new AbortController()
+            // The same question can stand on its card and under what it is about.
+            window.addEventListener("ontic:own-words", ({detail}) => {
+              if (detail.from !== this.el && detail.draft === this.el.dataset.draft) this.fill(detail.value)
+            }, {signal: this.off.signal})
             const on = (type, run, capture = false) =>
               this.card.addEventListener(type, run, {capture, signal: this.off.signal})
             this.field.addEventListener("input", () => this.changed())
@@ -141,6 +142,12 @@ defmodule OnticWeb.Components.OwnWords do
             }
             this.sent = true
           },
+          fill({text, files}) {
+            this.field.value = text
+            this.list.replaceChildren()
+            for (const line of files || []) this.chip(line.match(ATTACHED)[1]).dataset.line = line
+            this.compose()
+          },
           compose() {
             const lines = [...this.list.children].map(chip => chip.dataset.line).filter(Boolean)
             this.note = [this.field.value.trim(), lines.join("\n")].filter(Boolean).join("\n\n")
@@ -152,6 +159,7 @@ defmodule OnticWeb.Components.OwnWords do
             const value = this.compose()
             if (this.note) typeDraft(this.el.dataset.draft, value)
             else dropDraft(this.el.dataset.draft)
+            window.dispatchEvent(new CustomEvent("ontic:own-words", {detail: {from: this.el, draft: this.el.dataset.draft, value}}))
             // A new line, a file or the button that came moved the others down.
             if (this.height !== this.card.offsetHeight) this.inReach()
             this.height = this.card.offsetHeight

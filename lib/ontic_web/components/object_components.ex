@@ -26,13 +26,13 @@ defmodule OnticWeb.ObjectComponents do
   import OnticWeb.Components.OwnWords, only: [own_words: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
 
-  alias Ontic.{Attention, Holds, Stamp}
+  alias Ontic.{Attachments, Attention, Holds, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Bw.Store
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.Remote
   alias Ontic.Attention.{Commands, Row}
-  alias Ontic.Holds.{Hold, Words}
+  alias Ontic.Holds.{About, Hold, Words}
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias OnticWeb.Components.{CommandComponents, ThreadTrustComponents}
@@ -567,8 +567,9 @@ defmodule OnticWeb.ObjectComponents do
               id={"#{@id}-q-#{i}"}
               class="text-body font-semibold text-ink wrap-anywhere"
             >
-              {q["question"]}
+              {About.words(q["question"], @hold)}
             </p>
+            <.about_tiles id={@id} hold={@hold} remote={@remote} instance={@instance} down={@down} />
             <div class="flex justify-end">
               <.button id={@id <> "-answer"} navigate={@link} size="sm">Answer in the thread</.button>
             </div>
@@ -587,6 +588,7 @@ defmodule OnticWeb.ObjectComponents do
             <input :if={!@remote} type="hidden" name="hold" value={@hold.id} />
             <input :if={@remote} type="hidden" name="row" value={@remote} />
             <.question_asked id={@id} who={@who} hold={@hold} />
+            <.about_tiles id={@id} hold={@hold} remote={@remote} instance={@instance} down={@down} />
             <%!-- What they typed stays while the page around it changes. --%>
             <div id={@id <> "-fields"} phx-update="ignore" class="grid min-w-0 grid-cols-1 gap-3">
               <fieldset
@@ -599,7 +601,9 @@ defmodule OnticWeb.ObjectComponents do
                 <legend :if={q["header"] not in [nil, ""]} class="contents">
                   <span class="text-caption font-semibold text-graphite">{q["header"]}</span>
                 </legend>
-                <p class="text-body font-semibold text-ink wrap-anywhere">{q["question"]}</p>
+                <p class="text-body font-semibold text-ink wrap-anywhere">
+                  {About.words(q["question"], @hold)}
+                </p>
                 <p :if={q["multiple"] == true} class="text-meta text-graphite">Pick any</p>
                 <.choice_list
                   :if={q["options"] not in [nil, []]}
@@ -616,8 +620,8 @@ defmodule OnticWeb.ObjectComponents do
                       )
                     }
                     value={option["label"]}
-                    label={option["label"]}
-                    description={option["description"]}
+                    label={About.words(option["label"], @hold)}
+                    description={About.words(option["description"], @hold)}
                     multiple={q["multiple"] == true}
                     in_list
                   />
@@ -627,7 +631,7 @@ defmodule OnticWeb.ObjectComponents do
                     }
                     id={"#{@id}-q-#{i}-other"}
                     name={"answers[#{i}][other]"}
-                    label={"Your own answer to: " <> q["question"]}
+                    label={"Your own answer to: " <> About.words(q["question"], @hold)}
                   />
                 </.choice_list>
                 <.input
@@ -641,7 +645,7 @@ defmodule OnticWeb.ObjectComponents do
                   bare
                   autocomplete="off"
                   data-other
-                  aria-label={"Your own answer to: " <> q["question"]}
+                  aria-label={"Your own answer to: " <> About.words(q["question"], @hold)}
                   placeholder="Your answer"
                 />
                 <%= if q["secret"] == true do %>
@@ -654,7 +658,7 @@ defmodule OnticWeb.ObjectComponents do
                     bare
                     autocomplete="off"
                     data-other
-                    aria-label={"Your answer to: " <> q["question"]}
+                    aria-label={"Your answer to: " <> About.words(q["question"], @hold)}
                     aria-describedby={"#{@id}-q-#{i}-secret-note"}
                   />
                   <p id={"#{@id}-q-#{i}-secret-note"} class="text-meta text-graphite">
@@ -1684,6 +1688,131 @@ defmodule OnticWeb.ObjectComponents do
   defp hold_pill(%Hold{kind: :field_change}, what), do: Holds.sentence(what)
   defp hold_pill(_hold, what), do: "Approve " <> what
 
+  @doc """
+  What a question is about, on its card: each picture, page, widget and chart as a tile that
+  opens it large (`OnticWeb.AboutSheet`), and each link as a button.
+  """
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+  attr :remote, :string, default: nil, doc: "the row id of a peer's hold"
+
+  attr :instance, :string,
+    default: nil,
+    doc: "the machine that keeps the copies, on a peer's hold"
+
+  attr :down, :boolean, default: false, doc: "its buttons are off, as while its machine is away"
+
+  def about_tiles(assigns) do
+    # The tiles first, then the links, then what is missing.
+    items =
+      assigns.hold
+      |> About.items()
+      |> Enum.with_index()
+      |> Enum.sort_by(fn {%{"kind" => kind}, _n} ->
+        Enum.find_index(["link", "gone"], &(&1 == kind)) || -1
+      end)
+
+    # A small picture that is kept here shows while its machine is away.
+    away? = assigns.down and assigns.instance != nil
+
+    assigns = assign(assigns, items: items, away?: away?)
+
+    ~H"""
+    <ul :if={@items != []} id={@id <> "-about"} aria-label="About" class="flex flex-wrap gap-2">
+      <li
+        :for={{item, n} <- @items}
+        class={["min-w-0 max-w-full", About.gone?(item) && "basis-full"]}
+      >
+        <.about_tile
+          id={"#{@id}-about-#{n}"}
+          hold={@hold}
+          item={item}
+          n={n}
+          remote={@remote}
+          away={@away? && not Remote.small_kept?(item["id"] || "") && @instance}
+          file={%{id: item["id"], name: item["name"], mime: item["mime"] || "", instance: @instance}}
+        />
+      </li>
+    </ul>
+    """
+  end
+
+  defp about_tile(%{item: %{"kind" => "link"}} = assigns) do
+    ~H"""
+    <.button
+      id={@id}
+      href={@item["url"]}
+      target="_blank"
+      rel="noopener noreferrer"
+      size="sm"
+      class="min-w-0 max-w-full"
+    >
+      <.icon name="hero-arrow-top-right-on-square-mini" class="size-4 shrink-0" />
+      <span class="truncate">{@item["name"]}</span>
+    </.button>
+    """
+  end
+
+  defp about_tile(%{item: %{"kind" => "gone"}} = assigns) do
+    ~H"""
+    <p id={@id} class="py-1 text-meta text-graphite wrap-anywhere">
+      {@item["name"]} cannot be shown here{@item["why"] && ": " <> @item["why"]}.
+    </p>
+    """
+  end
+
+  # As in a thread, an SVG never draws on the page.
+  defp about_tile(%{item: %{"mime" => "image/svg+xml"}} = assigns) do
+    ~H"""
+    <.button
+      id={@id}
+      href={Attachments.href(@file)}
+      download={@item["name"]}
+      size="sm"
+      class="min-w-0 max-w-full"
+    >
+      <.icon name="hero-arrow-down-tray-mini" class="size-4 shrink-0" />
+      <span class="truncate">{@item["name"]}</span>
+    </.button>
+    """
+  end
+
+  defp about_tile(assigns) do
+    ~H"""
+    <.button
+      id={@id}
+      type="button"
+      aria-haspopup="dialog"
+      aria-label={"Open " <> @item["name"]}
+      phx-click={OnticWeb.AboutSheet.open(@remote || @hold.id, @n, @id)}
+      class="h-auto! w-36 flex-col items-stretch gap-0 overflow-hidden p-0 px-0!"
+    >
+      <img
+        :if={@item["kind"] == "image" and !@away}
+        src={Attachments.href(@file) <> "?thumb=1"}
+        loading="lazy"
+        alt=""
+        class="h-20 w-full bg-well object-cover object-top"
+      />
+      <span
+        :if={@item["kind"] == "image" and @away}
+        class="grid h-20 place-items-center bg-well px-2 text-center text-meta text-graphite whitespace-normal wrap-anywhere"
+      >
+        {@away} is away
+      </span>
+      <span :if={@item["kind"] != "image"} class="grid h-20 place-items-center bg-well">
+        <.icon
+          name={if @item["kind"] == "chart", do: "hero-chart-bar", else: "hero-window"}
+          class="size-6 text-icon"
+        />
+      </span>
+      <span class="border-t border-line px-2 py-1.5 text-left text-meta whitespace-normal">
+        <span class="line-clamp-2 wrap-anywhere">{@item["name"]}</span>
+      </span>
+    </.button>
+    """
+  end
+
   ## Inline decision asks and routine proposals
 
   @doc """
@@ -1773,14 +1902,15 @@ defmodule OnticWeb.ObjectComponents do
           Asked {Stamp.at(@hold.inserted_at)}.
         </p>
         <p :if={@question} id={@id <> "-question"} class="text-body-sm text-ink wrap-anywhere">
-          {@question}
+          {About.words(@question, @hold)}
         </p>
+        <.about_tiles id={@id} hold={@hold} remote={@remote} instance={@instance} down={@down} />
         <div :if={@impact}>
           <p
             id={@id <> "-impact"}
             class={["text-meta text-ink-2 wrap-anywhere", @folds? && "max-desk:line-clamp-3"]}
           >
-            {@impact}
+            {About.words(@impact, @hold)}
           </p>
           <.button
             :if={@folds?}
@@ -3829,8 +3959,13 @@ defmodule OnticWeb.ObjectComponents do
         <.card_tools id={@id} hold={@data.hold} />
       </:lamp>
       <:body>
-        <p :if={@data[:question]} class="text-body-sm text-ink wrap-anywhere">{@data.question}</p>
-        <p :if={@data[:impact]} class="text-meta text-ink-2 wrap-anywhere">{@data.impact}</p>
+        <p :if={@data[:question]} class="text-body-sm text-ink wrap-anywhere">
+          {About.words(@data.question, @data.hold)}
+        </p>
+        <.about_tiles id={@id} hold={@data.hold} />
+        <p :if={@data[:impact]} class="text-meta text-ink-2 wrap-anywhere">
+          {if @data[:hold], do: About.words(@data.impact, @data.hold), else: @data.impact}
+        </p>
         <p :if={@data[:recommendation]} class="text-meta text-graphite wrap-anywhere">
           Recommended choice · {@data.recommendation}
         </p>

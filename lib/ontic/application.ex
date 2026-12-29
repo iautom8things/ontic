@@ -109,6 +109,7 @@ defmodule Ontic.Application do
         {Registry, keys: :duplicate, name: Ontic.Ops.Quiet},
         {Registry, keys: :unique, name: Ontic.Runtime.Registry},
         {Task.Supervisor, name: Ontic.Mcpd.SessionTasks},
+        {Task.Supervisor, name: Ontic.Holds.AboutTasks},
         # The gate's in-memory row per live session, which POST /gate answers
         # from; it outlives the agent endpoint and every session.
         Ontic.Runtime.Gate.Rows,

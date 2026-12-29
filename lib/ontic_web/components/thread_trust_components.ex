@@ -23,7 +23,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   alias Ontic.{Diagnose, Holds, Paths, Stamp}
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Fleet.Remote
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{About, Hold}
   alias OnticWeb.{FlowView, PrWatchView, ThreadComponents, ThreadGuard, WorkerComponents}
   alias OnticWeb.Components.{FlowComponents, PrComponents, ScheduleComponents, WatchPrSheet}
 
@@ -270,7 +270,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
     assigns =
       assign(assigns,
-        question: non_empty(payload["question"] || payload[:question]),
+        question: About.words(non_empty(payload["question"] || payload[:question]), hold),
         recommendation: non_empty(payload["recommendation"] || payload[:recommendation])
       )
 
@@ -2053,7 +2053,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             non_empty(Map.get(hold, :ref)) ||
             "Decision needed",
         ref: non_empty(Map.get(hold, :ref)),
-        question: non_empty(payload["question"] || payload[:question]),
+        question: About.words(non_empty(payload["question"] || payload[:question]), hold),
         recommendation: non_empty(payload["recommendation"] || payload[:recommendation]),
         options: options
       )
@@ -2079,6 +2079,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <:body>
         <.hold_worker_attribution worker={@worker} />
         <p :if={@question} class="text-body-sm text-ink wrap-anywhere">{@question}</p>
+        <OnticWeb.ObjectComponents.about_tiles id={"ledger-decision-ask-" <> @hold.id} hold={@hold} />
         <p :if={@recommendation} class="text-meta text-graphite wrap-anywhere">
           Recommended choice · {@recommendation}
         </p>
