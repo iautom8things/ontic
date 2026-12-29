@@ -186,7 +186,7 @@ async page => {
       await tab.evaluate(() => localStorage.setItem("ontic:running", "open"))
       await tab.reload()
       await find(peer + " [data-draft]").waitFor()
-      check(await find(peer + " [data-instance] .truncate").evaluate(el => el.scrollWidth <= el.clientWidth), "Machine clipped")
+      check(await find(peer + " [data-instance] > span:last-child").evaluate(el => el.scrollWidth <= el.clientWidth), "Machine clipped")
       check(await find("[data-meta] [data-word]").evaluateAll(fields =>
         fields.every(el => {
           return el.clientWidth <= 1 || el.scrollWidth <= el.clientWidth || getComputedStyle(el).textOverflow === "ellipsis"
