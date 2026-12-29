@@ -203,6 +203,54 @@ defmodule Ontic.ActivityTest do
   end
 
   @tag spec: "ontic.web.threads.req.activity_copy"
+  test "a call that has not run never reads as done, whatever the tool" do
+    post = %{"channel" => "#general"}
+    push = %{"command" => "git push origin main", "description" => "Push the branch"}
+
+    for {tool, input, waits, denied} <- [
+          {"mcp__annex__slack_post_message", post, "Wants to send Slack", "Did not send Slack"},
+          {"Bash", push, "Wants to push the branch", "Did not run: Push the branch"},
+          {"Bash", Map.delete(push, "description"), "Wants to run git push origin",
+           "Did not run git push origin"},
+          {"Read", %{"file_path" => "/app/notes.md"}, "Wants to read", "Did not read"},
+          {"Write", %{"file_path" => "/app/notes.md", "content" => "x"}, "Wants to write",
+           "Did not write"},
+          {"WebSearch", %{"query" => "elixir"}, "Wants to search the web",
+           "Did not search the web"}
+        ] do
+      call = Activity.call(tool, input)
+
+      for status <- [:held, :waiting],
+          do: assert(Activity.verb(Map.put(call, :status, status)) =~ waits)
+
+      assert Activity.verb(Map.put(call, :status, :denied)) =~ denied
+      assert Activity.verb(Map.put(call, :status, :completed)) == call.verb
+    end
+
+    # Every tool's past form is known, so none reads "Wants to sent".
+    builtins =
+      ~w(Bash Read Write Edit MultiEdit Grep Glob LS WebSearch WebFetch Task TodoWrite sleep Other)
+
+    ontic = for %{name: name} <- Ontic.Tools.all(), do: "mcp__ontic__" <> name
+
+    for tool <- builtins ++ ontic do
+      call = tool |> Activity.call(%{}) |> Map.put(:status, :denied)
+      done = call.verb |> String.split() |> hd() |> String.downcase()
+
+      now =
+        call |> Activity.verb() |> String.replace_prefix("Did not ", "") |> String.split() |> hd()
+
+      assert now != done or done in ~w(read set), "#{tool} reads #{Activity.verb(call)}"
+    end
+
+    # A step that did not run is no clause of a run's line.
+    read = "Read" |> Activity.call(%{"file_path" => "/app/a.md"}) |> Map.put(:status, :completed)
+    denied = "mcp__annex__slack_post_message" |> Activity.call(post) |> Map.put(:status, :denied)
+    assert Activity.run_text([read, denied]) == Activity.run_text([read])
+    assert Activity.run_text([denied, denied]) == "2 steps did not run"
+  end
+
+  @tag spec: "ontic.web.threads.req.activity_copy"
   test "a duration reads in hours from an hour on" do
     minute = 60_000
 

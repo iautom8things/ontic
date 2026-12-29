@@ -9,7 +9,7 @@ defmodule OnticWeb.ThreadLive.EntriesTest do
   import Phoenix.LiveViewTest
 
   alias OnticWeb.ThreadComponents
-  alias OnticWeb.ThreadLive.Entries
+  alias OnticWeb.ThreadLive.{Entries, RemoteActivity}
 
   @at ~U[2026-12-07 09:00:00Z]
 
@@ -375,6 +375,56 @@ defmodule OnticWeb.ThreadLive.EntriesTest do
     quiet = line.([{shell.("git status"), "24 tests, 0 failures"}], :approved)
     refute quiet =~ "tests"
     refute quiet =~ "Edited"
+  end
+
+  @tag spec: "ontic.web.threads.req.activity_copy"
+  test "a held, denied or withdrawn call says that it has not run, and a held draft was written" do
+    line = fn name, input, output, hold ->
+      tool = %{call_id: "t-0", name: name, input: input, output: output}
+      message = %{message_id: "m-1", role: :assistant, text: "Done.", at: @at, tools: [tool]}
+      [run] = [message] |> Entries.stored() |> runs()
+
+      hold =
+        struct(%Ontic.Holds.Hold{id: "h", ref: "h-7", n: 7, payload: %{}, inserted_at: @at}, hold)
+
+      %{calls: [call]} = Entries.attach_holds(run, [hold])
+
+      # A linked machine sends the same call as JSON.
+      json = %{id: "r1", type: :run, at: nil, calls: [call]} |> RemoteActivity.run_json()
+      %{calls: [linked]} = json |> Jason.encode!() |> Jason.decode!() |> RemoteActivity.run()
+      words = Ontic.Activity.words(call)
+      assert Ontic.Activity.words(linked) == words
+
+      (&ThreadComponents.call_line/1)
+      |> render_component(call: linked)
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.text()
+      |> String.split()
+      |> Enum.join(" ")
+    end
+
+    post = fn status ->
+      line.("mcp__annex__slack_post_message", %{}, "Held as hold h-7.", %{
+        kind: :tool,
+        status: status,
+        payload: %{"tool_use_id" => "t-0"}
+      })
+    end
+
+    assert post.(:pending) =~ "Wants to send"
+    assert post.(:pending) =~ ~r/Held$/
+    assert post.(:denied) =~ "Did not send"
+    assert post.(:withdrawn) =~ "Did not send"
+    assert post.(:approved) =~ "Sent"
+
+    draft =
+      &line.("mcp__ontic__outbox_draft", %{"to" => "Ada"}, ~s({"hold":"h-7"}), %{
+        kind: :draft,
+        status: &1
+      })
+
+    assert draft.(:pending) =~ "Drafted"
+    assert draft.(:denied) =~ "Drafted"
   end
 
   defp render_entries(entries) do

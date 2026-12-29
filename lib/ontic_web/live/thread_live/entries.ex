@@ -2318,8 +2318,26 @@ defmodule OnticWeb.ThreadLive.Entries do
   # the hold, so once settled it reads what it did.
   defp owned(call, hold) do
     own = Map.get(call, :own, call.status)
-    Map.merge(call, %{own: own, status: hold_status(own, hold), owner?: true, hold_ref: hold.ref})
+
+    Map.merge(call, %{
+      own: own,
+      status: hold_status(own, hold),
+      owner?: true,
+      hold_ref: hold.ref,
+      made?: made?(own, hold),
+      called_off?: called_off?(hold)
+    })
   end
+
+  # An ask or a tool hold stands in front of its call, so taken back it never ran.
+  defp called_off?(%{kind: kind, status: status}),
+    do: status == :withdrawn and kind in [:ask, :tool]
+
+  # The call itself ran and made what the owner decides on.
+  defp made?(_own, %{kind: :question}), do: true
+
+  defp made?(own, %{kind: kind}),
+    do: own == :completed and kind in [:draft, :decision_ask, :routine_proposal]
 
   defp hold_status(_own, %{kind: kind, status: :pending}) when kind in [:ask, :question],
     do: :waiting

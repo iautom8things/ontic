@@ -30,7 +30,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   @texts ~w(call_id name tool verb running clause many icon target prep said head hint error
             script_id service file)a
   @numbers ~w(files adds dels)a
-  @flags ~w(shell? script? write? mono? created? plumbing?)a
+  @flags ~w(shell? script? write? mono? created? plumbing? made? called_off?)a
   @statuses ~w(queued running completed failed denied stopped waiting held)a
 
   @work_texts ~w(work_id name agent_type call_id summary command every last_action model effort)a
