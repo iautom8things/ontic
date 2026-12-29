@@ -17,6 +17,21 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
        )
 
+  defmodule Stored do
+    # The call's id is the session's, so a row tells which session showed it.
+    def history(%{"id" => id}) do
+      tool = %{
+        call_id: id,
+        name: "mcp__ontic__thread_show_part",
+        input: %{"kind" => "html", "spec" => %{"title" => id, "html" => "<p>#{id}</p>"}},
+        output: Jason.encode!(%{part_ref: "p-" <> String.pad_trailing(id, 16, "a")})
+      }
+
+      at = DateTime.to_iso8601(DateTime.utc_now())
+      {:ok, [%{role: :assistant, message_id: "m-1", text: "", at: at, tools: [tool]}]}
+    end
+  end
+
   setup do
     ToolsHelpers.clean_secrets(%{})
     ToolsHelpers.seed!()
@@ -82,8 +97,8 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     |> dispatch(OnticWeb.AgentEndpoint, :get, under <> path, params)
   end
 
-  defp of_thread(slug, rest \\ ""),
-    do: call("/operator/threads/#{slug}/artifacts#{rest}", %{}, "operator", "/peer/v1")
+  defp of_thread(slug, rest \\ "", params \\ %{}),
+    do: call("/operator/threads/#{slug}/artifacts#{rest}", params, "operator", "/peer/v1")
 
   defp list(params \\ %{}), do: call("", params) |> json_response(200)
   defp names(params \\ %{}), do: for(%{"name" => name} <- list(params)["rows"], do: name)
@@ -189,6 +204,31 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     assert rows.(c.personal.thread.id) == ["Diary"]
     assert Enum.sort(rows.(c.work.thread.id)) == ["Diary", "Work report"]
     for slug <- ["loose", "plain"], do: assert(rows.(slug) == ["Diary"])
+  end
+
+  @tag spec: "ontic.artifacts.scopes"
+  test "a work link sees no widget an older session showed in a personal project", c do
+    Ontic.TestEnv.put(Ontic.Harness, modules: %{claude: Stored})
+    plan = %{domain: :work, thread_id: c.work.thread.id}
+
+    for {title, project} <- [{"report", c.work.project.id}, {"diary", c.personal.project.id}],
+        do:
+          session!(
+            c.work.agent,
+            Map.merge(plan, %{project_id: project, pointer: %{"id" => title}})
+          )
+
+    older = fn ->
+      rows = json_response(of_thread(c.work.thread.id, "", %{"older" => "1"}), 200)["rows"]
+      rows |> Enum.map(& &1["name"]) |> Enum.sort()
+    end
+
+    assert older.() == ["report"]
+    assert of_thread(c.work.thread.id, "/p-report").status == 200
+    assert of_thread(c.work.thread.id, "/p-diary").status == 404
+
+    link!(["work", "personal"])
+    assert older.() == ["diary", "report"]
   end
 
   test "the rule itself: one maker of the other domain is enough to leave an artifact out", c do
