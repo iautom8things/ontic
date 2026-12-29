@@ -207,6 +207,40 @@ defmodule OnticWeb.ThreadComposerChipsTest do
     end
   end
 
+  @tag spec: ["ontic.web.threads.req.file_attachments"]
+  test "a file that is attached does not upload again when more are added", %{conn: conn, s: s} do
+    start!(s.pm)
+    view = page(conn, ~p"/chat/triage-pm")
+    view |> element("#composer") |> render_hook("allow_files", %{})
+
+    for {kind, name, chip} <- [
+          {:files, "app.log", "[data-uploading-file]"},
+          {:images, "dot.txt", "[data-uploading-image]"}
+        ] do
+      upload =
+        file_input(view, "#composer-image-upload", kind, [
+          %{name: name, content: "line\n", type: "text/plain"}
+        ])
+
+      render_upload(upload, name)
+      wait_for(view, "#composer-chips [data-chip=file]")
+
+      # The browser named it once more before it heard that the file is attached.
+      view |> form("#composer-image-upload") |> render_change(upload)
+      refute has_element?(view, chip)
+    end
+
+    # The same file is a new one when they add it again.
+    log = "#composer-chips button[aria-label='Remove app.log']"
+    view |> element(log) |> render_click()
+    refute has_element?(view, log)
+    upload!(view, "app.log", "line\n")
+    wait_for(view, log)
+
+    say(view, "Read them", "m-again")
+    assert MapSet.size(:sys.get_state(view.pid).socket.assigns.uploaded) == 0
+  end
+
   @tag spec: [
          "ontic.web.threads.req.file_attachments",
          "ontic.web.threads.req.paste_fold",

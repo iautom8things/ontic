@@ -220,6 +220,7 @@ defmodule OnticWeb.ThreadLive do
        launching: MapSet.new(),
        pending: %{},
        image_drafts: %{},
+       uploaded: MapSet.new(),
        image_error: nil,
        ledger_seen: nil,
        slash_hash: nil
@@ -1181,6 +1182,7 @@ defmodule OnticWeb.ThreadLive do
         reduce: socket do
       socket -> cancel_upload(socket, name, entry.ref)
     end
+    |> assign(uploaded: MapSet.new())
   end
 
   # Stamps the owner's visit to a chat agent's thread as of `at`, which is
@@ -5362,7 +5364,7 @@ defmodule OnticWeb.ThreadLive do
       {:noreply,
        assign(socket, image_error: "Wait for your attachments to finish uploading, then send.")}
     else
-      send_linked(socket, typed, mid, chips, refs, images)
+      socket |> forget_uploaded() |> send_linked(typed, mid, chips, refs, images)
     end
   end
 
@@ -5501,7 +5503,7 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, assign(socket, hidden: false, seen_at: DateTime.utc_now())}
 
   def handle_event("validate_images", _params, socket) do
-    {:noreply, assign(socket, image_error: nil)}
+    {:noreply, socket |> drop_uploaded() |> assign(image_error: nil)}
   end
 
   def handle_event("remove_image", %{"id" => id}, socket) do
@@ -7840,7 +7842,27 @@ defmodule OnticWeb.ThreadLive do
   defp file_scope(%{assigns: %{thread: thread, session_id: session_id}}),
     do: Thread.image_scope(thread, session_id)
 
+  # Adding files names every file the browser still holds, by a reference it gives each file
+  # it is handed. One that is attached by then would count as new, and nothing would ever
+  # upload it again. One that is done still is the first one, which goes by itself.
+  defp drop_uploaded(%{assigns: %{uploads: uploads, uploaded: uploaded}} = socket) do
+    for name <- [:images, :files],
+        upload = uploads[name],
+        entry <- upload.entries,
+        entry.ref in uploaded and not entry.done?,
+        reduce: socket do
+      socket -> cancel_upload(socket, name, entry.ref)
+    end
+  end
+
+  defp uploaded(socket, entry), do: update(socket, :uploaded, &MapSet.put(&1, entry.ref))
+
+  # The browser sends only once it knows that nothing uploads, so it names none of them again.
+  defp forget_uploaded(socket),
+    do: if(uploading?(socket), do: socket, else: assign(socket, uploaded: MapSet.new()))
+
   defp image_progress(:images, %{done?: true} = entry, socket) do
+    socket = uploaded(socket, entry)
     slug = draft_slug(socket)
     drafts = draft_images(socket)
     scope = file_scope(socket)
@@ -7937,7 +7959,7 @@ defmodule OnticWeb.ThreadLive do
     images = draft_images(socket)
     refs = Enum.map(images, &Map.delete(&1, :bytes)) ++ file_refs(chips)
     text = Composer.compose(chips, typed)
-    socket = assign(socket, stop_offer: nil)
+    socket = socket |> forget_uploaded() |> assign(stop_offer: nil)
     socket = if chips == [], do: socket, else: track_chips(socket, mid, chips)
 
     cond do
@@ -8062,6 +8084,7 @@ defmodule OnticWeb.ThreadLive do
   defp restore_chip(_saved, _scope), do: []
 
   defp file_progress(:files, %{done?: true} = entry, socket) do
+    socket = uploaded(socket, entry)
     scope = file_scope(socket)
 
     result =
