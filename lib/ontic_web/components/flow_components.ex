@@ -293,9 +293,10 @@ defmodule OnticWeb.Components.FlowComponents do
   Expanded vertical stage DAG with responsive left fan-out / right fan-in SVG
   rails and a zero-drift 3-piece converge bridge between stages. Each step
   displays its name, role, `<.harness_mark>`, attempt count, elapsed clock or
-  duration, `<.lamp variant={:text}>`, click-to-expand secret-screened output
-  (or `<.failure>` with Diagnose on error), helper thread link, and 1-click
-  `Cancel flow` on active runs.
+  duration, `<.lamp variant={:text}>`, what it is for, what it does now or
+  what it found in one or two lines, click-to-expand secret-screened output,
+  helper thread link, and 1-click `Cancel flow` on active runs. A failed step
+  says why first, in a `<.failure>` with Diagnose.
   """
   attr :id, :string, required: true
   attr :flow, :any, required: true
@@ -367,6 +368,14 @@ defmodule OnticWeb.Components.FlowComponents do
           Cancel flow
         </.button>
       </div>
+
+      <p
+        :if={@show_header && @view.goal}
+        data-flow-goal
+        class="line-clamp-2 min-w-0 pt-2 text-meta text-graphite wrap-anywhere"
+      >
+        {@view.goal}
+      </p>
 
       <%!-- Stages with responsive fan-out/fan-in SVG rails --%>
       <div class="grid min-w-0 grid-cols-1 pt-2">
@@ -512,11 +521,21 @@ defmodule OnticWeb.Components.FlowComponents do
             />
             <.gate_glyph state={@view.mini.gate_state} cx={12} cy={16} />
           </svg>
-          <div class="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-2 pt-1 pl-0.5 text-caption">
-            <span class="font-semibold text-ink">{gate_heading(@view.status)}</span>
-            <span class="text-graphite tabular-nums">
-              {@view.counts.completed}/{@view.counts.total} steps done
-            </span>
+          <div class="grid min-w-0 flex-1 grid-cols-1 gap-0.5 pt-1 pl-0.5">
+            <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-2 text-caption">
+              <span class="font-semibold text-ink">{gate_heading(@view.status)}</span>
+              <span class="text-graphite tabular-nums">
+                {@view.counts.completed}/{@view.counts.total} steps done
+              </span>
+            </div>
+            <%!-- A failed step says why in its own box --%>
+            <p
+              :if={@view.outcome && @view.status != :failed}
+              data-flow-outcome
+              class="line-clamp-2 min-w-0 text-body-sm text-ink wrap-anywhere"
+            >
+              {@view.outcome}
+            </p>
           </div>
         </div>
       </div>
@@ -550,7 +569,16 @@ defmodule OnticWeb.Components.FlowComponents do
 
   defp pipeline_step_row(assigns) do
     output_id = assigns.id <> "-output"
-    assigns = assign(assigns, output_id: output_id)
+    %{output: output, error: error, reason: reason} = assigns.step
+
+    {what, full} =
+      cond do
+        output -> {"output", output}
+        reason && String.length(error) > String.length(reason) -> {"error", error}
+        true -> {nil, nil}
+      end
+
+    assigns = assign(assigns, output_id: output_id, what: what, full: full)
 
     ~H"""
     <div
@@ -642,7 +670,7 @@ defmodule OnticWeb.Components.FlowComponents do
       ]}>
         <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption">
           <.step_status_icon status={@step.status} />
-          <span class="min-w-0 truncate font-semibold text-ink">{@step.name}</span>
+          <span class="min-w-0 truncate text-body-sm font-semibold text-ink">{@step.name}</span>
           <span :if={@step.role} class="truncate text-graphite">· {@step.role}</span>
           <.harness_mark :if={@step.harness} harness={@step.harness} class="size-3.5 shrink-0" />
           <span
@@ -667,18 +695,50 @@ defmodule OnticWeb.Components.FlowComponents do
           </span>
         </div>
 
+        <.failure
+          :if={@step.status == :failed && @step.error}
+          id={"#{@id}-failure"}
+          failure={FlowView.step_failure(@flow, @step, @page)}
+        >
+          <span data-flow-reason>{@step.reason}</span>
+        </.failure>
+
+        <p
+          :if={@step.goal}
+          data-flow-goal
+          class="line-clamp-2 min-w-0 text-meta text-graphite wrap-anywhere"
+        >
+          {@step.goal}
+        </p>
+
+        <%!-- One line from pending to running, so a tick never moves the card --%>
+        <p
+          :if={line = step_line(@step)}
+          data-flow-activity
+          class={["min-w-0 truncate text-body-sm tabular-nums", step_line_ink(@step.status)]}
+        >
+          {line}
+        </p>
+
+        <p
+          :if={@step.takeaway}
+          data-flow-takeaway
+          class="line-clamp-2 min-w-0 text-body-sm text-ink wrap-anywhere"
+        >
+          {@step.takeaway}
+        </p>
+
         <div
-          :if={@step.output || @step.helper_path}
-          class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+          :if={@full || @step.helper_path}
+          class="-ml-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
         >
           <.disclosure_button
-            :if={@step.output}
+            :if={@full}
             id={"#{@id}-output-toggle"}
             controls={@output_id}
-            show="Show output"
-            hide="Hide output"
+            show={"Show full #{@what}"}
+            hide={"Hide #{@what}"}
             display="block"
-            class="-ml-2"
           />
           <.button
             :if={@step.helper_path}
@@ -692,23 +752,23 @@ defmodule OnticWeb.Components.FlowComponents do
         </div>
 
         <div
-          :if={@step.output}
+          :if={@full}
           id={@output_id}
           class="hidden max-h-56 min-w-0 overflow-y-auto rounded-md bg-well px-2.5 py-2 text-body-sm whitespace-pre-wrap break-words text-ink"
           phx-no-format
-        >{@step.output}</div>
-
-        <.failure
-          :if={@step.status == :failed && @step.error}
-          id={"#{@id}-failure"}
-          failure={FlowView.step_failure(@flow, @step, @page)}
-        >
-          {@step.error}
-        </.failure>
+        >{@full}</div>
       </div>
     </div>
     """
   end
+
+  defp step_line(%{status: :running, activity: activity}), do: activity
+  defp step_line(%{status: :pending, stage_index: 0}), do: "Not started yet"
+  defp step_line(%{status: :pending, stage_index: n}), do: "Waits for stage #{n}"
+  defp step_line(_step), do: nil
+
+  defp step_line_ink(:running), do: "text-ink"
+  defp step_line_ink(_pending), do: "text-graphite"
 
   attr :status, :atom, required: true
 
@@ -772,7 +832,8 @@ defmodule OnticWeb.Components.FlowComponents do
 
   @doc """
   Full flow orchestration card showing title, project/machine/domain tags,
-  status lamp, elapsed clock, interactive `flow_mini_svg/1` trigger, 1-click
+  status lamp, elapsed clock, what the flow is for, what it does now or how it
+  ended while folded, interactive `flow_mini_svg/1` trigger, 1-click
   `Cancel flow`, and expandable inline `flow_stage_pipeline/1`.
   """
   attr :id, :string, required: true
@@ -864,6 +925,44 @@ defmodule OnticWeb.Components.FlowComponents do
               {Stamp.stamp(@view.finished_at, @view.now)}
             </span>
           </div>
+
+          <p
+            :if={@view.status == :failed && @view.outcome && !@expanded}
+            id={"#{@id}-outcome"}
+            data-flow-outcome
+            class="line-clamp-2 min-w-0 text-body-sm text-stuck-ink wrap-anywhere"
+          >
+            {@view.outcome}
+          </p>
+          <p
+            :if={@view.goal}
+            id={"#{@id}-goal"}
+            data-flow-goal
+            class="line-clamp-2 min-w-0 text-meta text-graphite wrap-anywhere"
+          >
+            {@view.goal}
+          </p>
+          <%!-- One line for as long as the flow runs, so a tick never moves the card --%>
+          <p
+            :if={@view.now_line && !@expanded}
+            id={"#{@id}-now"}
+            data-flow-now
+            class="flex min-w-0 gap-1.5 text-body-sm text-ink tabular-nums"
+          >
+            <%!-- A narrow screen cuts the step's name, never what it does --%>
+            <span :if={@view.now_line.step} class="min-w-0 truncate font-semibold">
+              {@view.now_line.step}
+            </span>
+            <span class="max-w-3/4 shrink-0 truncate">{@view.now_line.doing}</span>
+          </p>
+          <p
+            :if={@view.status != :failed && @view.outcome && !@expanded}
+            id={"#{@id}-outcome"}
+            data-flow-outcome
+            class="line-clamp-2 min-w-0 text-body-sm text-ink wrap-anywhere"
+          >
+            {@view.outcome}
+          </p>
         </div>
 
         <%!-- Clickable branching mini-SVG pipeline --%>

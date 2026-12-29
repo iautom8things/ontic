@@ -13,6 +13,13 @@ defmodule Ontic.Flows.Reducer do
 
   alias Ontic.Flows.{Run, Step}
 
+  # copy: agent
+  @answer "How to answer: open with one plain sentence that says what you found or did. " <>
+            "The owner sees only that sentence on the flow's card, so name the verdict, the " <>
+            "number or the file, such as \"Two of 14 login tests never run, both in " <>
+            "session_test.exs.\" Put no heading or greeting before it. Details come after it. " <>
+            "If the task asks for an exact format, such as JSON, answer in that format alone."
+
   defmodule Plan do
     @moduledoc "Pure transition plan computed by `Ontic.Flows.Reducer`."
 
@@ -199,8 +206,9 @@ defmodule Ontic.Flows.Reducer do
 
   @doc """
   Renders `step`'s dispatch prompt by substituting explicit `{{steps.<name>.output}}`
-  and `{{stage.<n>}}` placeholders and appending structured handoff outputs from
-  `prior_steps`.
+  and `{{stage.<n>}}` placeholders, appending structured handoff outputs from
+  `prior_steps`, and asking for an answer whose first sentence stands alone. A
+  flow's card shows that sentence (`Ontic.Flows.Gist.takeaway/1`).
   """
   @spec render_prompt(Step.t(), [Step.t()], map()) :: String.t()
   def render_prompt(%Step{} = step, prior_steps, context) do
@@ -214,14 +222,17 @@ defmodule Ontic.Flows.Reducer do
         base
       end
 
-    case prior_steps do
-      [] ->
-        framed
+    handed =
+      case prior_steps do
+        [] ->
+          framed
 
-      completed ->
-        sections = Enum.map_join(completed, "\n\n", &format_prior_step/1)
-        framed <> "\n\n---\nPrior stage results:\n\n" <> sections
-    end
+        completed ->
+          sections = Enum.map_join(completed, "\n\n", &format_prior_step/1)
+          framed <> "\n\n---\nPrior stage results:\n\n" <> sections
+      end
+
+    handed <> "\n\n---\n" <> @answer
   end
 
   # -- Private mode reducers --

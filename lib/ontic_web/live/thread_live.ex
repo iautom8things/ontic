@@ -106,7 +106,7 @@ defmodule OnticWeb.ThreadLive do
   }
 
   alias OnticWeb.Components.SideChatComponents
-  alias OnticWeb.Live.Shell
+  alias OnticWeb.Live.{FlowTick, Shell}
 
   alias OnticWeb.ThreadLive.{
     ContextMenu,
@@ -169,6 +169,7 @@ defmodule OnticWeb.ThreadLive do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Schedules.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Workers.Commitment.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Flows.topic())
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Flows.live_topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Threads.moves_topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, "workers")
     end
@@ -322,6 +323,7 @@ defmodule OnticWeb.ThreadLive do
       context_autonomy: %{},
       thread_flows: [],
       active_flows: [],
+      flow_activity: %{},
       worker_peek: nil,
       continuity_stats: %{},
       pending_end_notices: []
@@ -1511,6 +1513,7 @@ defmodule OnticWeb.ThreadLive do
         thread_flows: flows,
         active_flows: active_flows
       )
+      |> tick_flows()
       |> refresh_pr_receipts()
       |> refresh_worker_peek()
 
@@ -1536,7 +1539,15 @@ defmodule OnticWeb.ThreadLive do
     socket
     |> clear_inspector_loading(["work", "ledger"])
     |> assign(thread_flows: flows, active_flows: active_flows)
+    |> tick_flows()
   end
+
+  # New flows show with the last tick's activity, and the next tick brings theirs.
+  defp tick_flows(%{assigns: %{active_flows: []}} = socket), do: socket
+  defp tick_flows(socket), do: FlowTick.activity(socket, &put_flow_activity/1)
+
+  defp put_flow_activity(socket),
+    do: assign(socket, flow_activity: Ontic.Flows.activity(socket.assigns.active_flows))
 
   defp clear_inspector_loading(socket, tabs) do
     case socket.assigns[:inspector_loading] do
@@ -4781,6 +4792,7 @@ defmodule OnticWeb.ThreadLive do
           thread_flows: flows,
           active_flows: active_flows
         )
+        |> tick_flows()
         |> then(fn s ->
           if guard == :keep, do: s, else: s |> assign(guard: guard) |> refresh_pr_receipts()
         end)
@@ -4812,7 +4824,8 @@ defmodule OnticWeb.ThreadLive do
          delegated_workers: workers,
          thread_flows: flows,
          active_flows: active_flows
-       )}
+       )
+       |> tick_flows()}
     else
       {:noreply, socket}
     end
@@ -4836,6 +4849,7 @@ defmodule OnticWeb.ThreadLive do
          thread_flows: flows,
          active_flows: active_flows
        )
+       |> tick_flows()
        |> refresh_pr_receipts()
        |> refresh_worker_peek()}
     else
@@ -8421,6 +8435,15 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:flow_changed, _run_id}, socket),
     do: {:noreply, coalesce_thread_info(socket, :flows, true)}
 
+  def handle_info({:flow_activity, run_id}, socket) do
+    if Enum.any?(socket.assigns[:active_flows] || [], &(&1.id == run_id)),
+      do: {:noreply, tick_flows(socket)},
+      else: {:noreply, socket}
+  end
+
+  def handle_info(:flow_tick, socket),
+    do: {:noreply, FlowTick.tick(socket, &put_flow_activity/1)}
+
   def handle_info(message, %{assigns: %{remote: %{}}} = socket) do
     {:noreply, socket} = Remote.handle_info(message, socket)
     {:noreply, take_linked_snap(socket)}
@@ -11252,6 +11275,7 @@ defmodule OnticWeb.ThreadLive do
       |> assign_new(:selected_worker, fn -> nil end)
       |> assign_new(:thread_flows, fn -> [] end)
       |> assign_new(:active_flows, fn -> [] end)
+      |> assign_new(:flow_activity, fn -> %{} end)
       |> assign_new(:worker_peek, fn -> nil end)
       |> assign_new(:thread_ledger, fn -> nil end)
       |> assign_new(:whole_usage, fn -> nil end)
@@ -11405,6 +11429,7 @@ defmodule OnticWeb.ThreadLive do
           <ThreadTrustComponents.inspector_work
             :if={@inspector in ["work", "evidence"]}
             flows={@thread_flows}
+            flow_activity={@flow_activity}
             selected_worker={@selected_worker}
             workers={@delegated_workers}
             linked_workers={@linked_workers}

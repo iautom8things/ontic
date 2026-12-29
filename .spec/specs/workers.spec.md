@@ -74,6 +74,8 @@ surface:
   - lib/ontic/flows/run.ex
   - lib/ontic/flows/step.ex
   - lib/ontic/flows/reducer.ex
+  - lib/ontic/flows/gist.ex
+  - lib/ontic_web/live/flow_tick.ex
   - lib/ontic/jobs/flow_advance.ex
 decisions:
   - ontic.decision.one_launch_path
@@ -253,6 +255,9 @@ decisions:
 - id: ontic.workers.reliability_and_read
   priority: must
   statement: "Worktree commands whitelist safe host env vars (Docker, AWS, asdf/mise, 1Password, XDG, CA certs) without leaking secrets, and log a bounded, secret-screened tail when they fail. `Ontic.Workers` reserves the `:starting` worker row before `Worktrees.ensure_detailed/3`, cancels `:starting` gracefully via `:cancel`/`:shutdown`, notifies starters asynchronously on both `:ok` (started) and `{:error, ...}` (failed) after the sync wait, excludes `:idle` workers from `active_count/0` so finished workers never starve the cap while remaining wakeable, surfaces specific actionable `launch_error` messages, and enriches turn-1 kickoffs with ticket title, description excerpt, and any problem the worktree's setup named. `Ontic.Tools.Workers.tools/0` declares `pm_revision` on `workers.start` (defaulting `notify: true`), adds `workers.read` (companion-granted with `workers.status`) returning domain-scoped live in-memory events, tool calls, prose tail, secret-screened live/persisted `stderr_tail`, and `setup_log`, and enriches `workers.status` with `session_id`, `end_reason`, `setup_log` tail, `stderr_tail`, and distinct `ended_early`/`crashed` states. `Ontic.Workers.Commitment.authorize/3` admits unarchived project-thread PM sessions for owner-accepted revisions; `Ontic.Workers.Tickets` succeeds with a warning when a ticket is uniquely found on a healthy board while an unrelated board fails; and `Ontic.Tools.Patch.call/3` surfaces distinct actionable error messages for each patch failure reason."
+- id: ontic.workers.req.flow_lines
+  priority: must
+  statement: "A flow's card says in plain lines what the flow is for, what it does and what it found. `flows.start` takes an optional `goal` of at most 140 characters for the flow and for each step, screened through `Ontic.Secrets` as every step name is, and kept in `flow_runs.definition`. Without one a step shows its prompt's first sentence and a flow shows its step names. `Reducer.render_prompt/3` asks every step to open its answer with one sentence that stands alone. `Ontic.Flows.Gist` takes that sentence out of the answer with no model call, and the card cuts it at two lines. One sentence, never a second, is what shows. The takeaway of the last stage is the flow's outcome, on the folded card and at the completion gate. A failed step says why in the first line of its box, and the folded card of a failed flow names the step and the reason. While a step runs, its `StepWatcher` keeps the bare name of its latest tool and its tool count in the `Ontic.Flows.Live` registry (`Flows.activity/1`), never a tool's input, and says `{:flow_activity, run_id}` on `Flows.live_topic/0` at most once a second. `/workers` and Inspector Work read it at most once a second (`OnticWeb.Live.FlowTick`) with no database read, and any other redraw shows the last read. The line keeps its height from pending to running, so a tick never moves the card. A linked machine sends the same lines under the flow's own domain rule, and an older one's flow draws without them."
 - id: ontic.workers.req.flows_pubsub_and_ui
   priority: must
   statement: "`Ontic.Flows.topic/0` returns `Ontic.Env.test_topic(\"flows\")`, and `Flows.start_run/2`, `Flows.advance/2`, `Flows.record_step_result/3`, and `Flows.cancel_run/2` broadcast `{:flow_changed, run.id}` on `Ontic.PubSub` after transaction commit whenever flow state changes. `Flows.for_thread/2` returns active and recent runs for a thread (ordered active-first then newest-first with ordered steps preloaded), and `Flows.active_counts/1` returns active queued/running totals grouped by project and thread. `/workers` subscribes to `Flows.topic/0` and renders active and recent local and remote peer flows in `#workers-flows` at the top of the page (scoped by `?project=`, `?instance=`, and domain focus) with `FlowComponents.flow_mini_svg/1`, an expandable vertical `FlowComponents.flow_stage_pipeline/1` DAG, and one-click `Cancel flow` for active local runs."
@@ -817,4 +822,5 @@ decisions:
     - ontic.workers.setup_auto
     - ontic.workers.reliability_and_read
     - ontic.workers.req.flows_pubsub_and_ui
+    - ontic.workers.req.flow_lines
 ```

@@ -1529,7 +1529,7 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   The active orchestration flows each peer's snapshot lists, normalized with
   `instance`, `down`, and `domain`. Returns `[]` for older peers whose
-  snapshots omit `"flows"`.
+  snapshots omit `"flows"`. Each step carries the lines its card shows.
   """
   @spec flows([map()] | map()) :: [item()]
   def flows(peers \\ Store.list())
@@ -1544,6 +1544,9 @@ defmodule Ontic.Fleet.Remote do
         key: key(peer.name, id),
         instance: peer.name,
         title: present(flow["title"]) || "Flow",
+        goal: present(flow["goal"]),
+        # Read by `OnticWeb.FlowView`, which takes any shape. An older peer sends none.
+        steps: for(%{} = step <- List.wrap(flow["steps"]), do: step),
         mode: atom(flow["mode"], @flow_modes) || :sequential,
         status: atom(flow["status"], @flow_statuses) || :running,
         current_stage: non_neg(flow["current_stage"]),

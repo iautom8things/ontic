@@ -1195,6 +1195,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   ## 7. Inspector: Work Tab (Active & Recent Flows, Delegated Workers, Helpers, Councils, Plan, Evidence link)
 
   attr :flows, :list, default: []
+
+  attr :flow_activity, :map,
+    default: %{},
+    doc: "`Ontic.Flows.activity/1` as the page last read it, at most once a second"
+
   attr :workers, :list, default: []
 
   attr :linked_workers, :list,
@@ -1213,7 +1218,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   def inspector_work(assigns) do
     selected = Enum.find(assigns.workers, &(&1.worker.ticket_ref == assigns.selected_worker))
-    flow_views = Enum.map(assigns.flows || [], &FlowView.ensure/1)
+    flows = assigns.flows || []
+    flow_views = Enum.map(flows, &FlowView.ensure(&1, activity: assigns.flow_activity))
 
     {active_workers, idle_workers} =
       Enum.split_with(assigns.workers, &ThreadGuard.active_worker?/1)

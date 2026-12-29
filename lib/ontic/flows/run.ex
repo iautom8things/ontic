@@ -61,6 +61,24 @@ defmodule Ontic.Flows.Run do
   def terminal?(%__MODULE__{status: status}), do: status in @terminal_statuses
   def terminal?(status) when is_atom(status), do: status in @terminal_statuses
 
+  @doc "What the run is for, as its starter said, or nil."
+  @spec goal(t()) :: String.t() | nil
+  def goal(%__MODULE__{definition: %{"goal" => goal}}), do: goal
+  def goal(%__MODULE__{}), do: nil
+
+  @doc "What each step is for, by step name, for the steps that say so."
+  @spec step_goals(t()) :: %{String.t() => String.t()}
+  def step_goals(%__MODULE__{definition: %{"steps" => steps}}) when is_list(steps),
+    do:
+      for(
+        %{"name" => name, "goal" => goal} <- steps,
+        is_binary(goal),
+        into: %{},
+        do: {name, goal}
+      )
+
+  def step_goals(%__MODULE__{}), do: %{}
+
   @doc "Changeset for creating or updating a flow run."
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = run, attrs) do

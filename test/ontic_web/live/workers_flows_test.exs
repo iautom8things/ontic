@@ -3,6 +3,7 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
 
   @moduletag :workers
 
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 2]
 
@@ -92,6 +93,24 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
     assert has_element?(view, "#workers-flow-#{run.id}-toggle[aria-expanded=true]")
     assert has_element?(view, "#workers-flow-#{run.id}-dag", "Stage 1 · Fan-out (2)")
     assert has_element?(view, "#workers-flow-#{run.id}-dag", "Stage 2 · Join")
+
+    # A step's tool shows on the page as it runs, with no change in the database.
+    [step | _] = run.steps
+    session_id = Ecto.UUID.generate()
+
+    Ontic.Repo.update_all(
+      from(s in Flows.Step, where: s.id == ^step.id),
+      set: [status: :running, session_id: session_id]
+    )
+
+    {:ok, _} = Registry.register(Ontic.Flows.Live, session_id, %{tool: "Bash", tools: 2})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Flows.topic(), {:flow_changed, run.id})
+    row = "#workers-flow-#{run.id} [data-flow-step='#{step.name}'] [data-flow-activity]"
+    assert eventually(fn -> has_element?(view, row, "Running a command · 2 tools") end, 5_000)
+
+    Registry.update_value(Ontic.Flows.Live, session_id, &%{&1 | tools: 3})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Flows.live_topic(), {:flow_activity, run.id})
+    assert eventually(fn -> has_element?(view, row, "3 tools") end, 5_000)
 
     # 1-click Cancel updates DB and UI cleanly.
     view |> element("#workers-flow-#{run.id}-cancel") |> render_click()

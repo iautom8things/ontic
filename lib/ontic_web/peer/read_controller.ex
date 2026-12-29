@@ -53,7 +53,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers}
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Fleet.{Line, Outbox, Peer, Remote, Store}
-  alias Ontic.Flows.{Run, Step}
+  alias Ontic.Flows.{Gist, Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad}
   alias Ontic.Projects.{Lead, LeadPin, Project, Repository, Shared}
@@ -62,7 +62,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Threads.{Thread, Tree}
   alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
-  alias OnticWeb.DomainFocus
+  alias OnticWeb.{DomainFocus, FlowView}
   alias OnticWeb.Peer.{OperatorController, PutAway, Scope, ScribeNote}
 
   @coalesce_ms 200
@@ -226,7 +226,7 @@ defmodule OnticWeb.Peer.ReadController do
               else: %{watch | "project" => nil}
             )
 
-    flows = flows_json() |> Enum.filter(pr_keep)
+    flows = one |> flows_json() |> Enum.filter(pr_keep)
     outbox_summary = outbox_summary_json(pr_filter)
 
     %{
@@ -517,7 +517,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   @doc """
   Fits `snapshot` under `max` bytes of JSON. Waiting items always stay.
-  Finished workers go first, oldest first, then the other workers, then
+  The steps of flows go first, then finished workers, oldest first, then the other workers, then
   agents, each counted under `truncated`. If that is not enough, the largest
   details of waiting items go, and those items are decided here.
   """
@@ -527,12 +527,23 @@ defmodule OnticWeb.Peer.ReadController do
 
     snapshot
     |> Map.put("workers", active ++ finished)
+    |> bare_flows(max)
     |> shrink("workers", max)
     |> shrink("pr_watches", max)
     |> shrink("flows", max)
     |> shrink("agents", max)
     |> drop_details(max)
   end
+
+  # The steps of a flow go before any row does. Its card then shows the counts.
+  defp bare_flows(%{"flows" => [_ | _]} = snapshot, max) do
+    if byte_size(Jason.encode!(snapshot)) <= max,
+      do: snapshot,
+      else:
+        Map.update!(snapshot, "flows", fn flows -> Enum.map(flows, &Map.delete(&1, "steps")) end)
+  end
+
+  defp bare_flows(snapshot, _max), do: snapshot
 
   defp drop_details(snapshot, max) do
     largest = Enum.max_by(snapshot["waiting"], &detail_size/1, fn -> nil end)
@@ -1147,15 +1158,21 @@ defmodule OnticWeb.Peer.ReadController do
     %{"sha" => current[:sha] || "unknown", "version" => current[:version]}
   end
 
-  # Domain-filtered active orchestration flows for peer snapshots: safe metadata
-  # and step counts only (never definition, context, prompts, outputs, or raw error text).
-  defp flows_json do
+  # Domain-filtered active orchestration flows for peer snapshots: safe metadata,
+  # step counts and the lines a card shows (what each step is for, what it does and
+  # its takeaway, each cut to one line). A link for `one` domain gets those that
+  # `Scope.flow?/2` lets it know of, and no text is read of the others. Never the definition, context, whole
+  # prompts, whole outputs, a tool's input or raw error text.
+  defp flows_json(one) do
+    # A run's context holds every answer again.
     runs =
       Repo.all(
         from r in Run,
           where: r.status in [:queued, :running],
-          order_by: [desc: r.inserted_at]
+          order_by: [desc: r.inserted_at],
+          select: struct(r, ^(Run.__schema__(:fields) -- [:context]))
       )
+      |> Enum.filter(&Scope.flow?(one, &1))
 
     if runs == [] do
       []
@@ -1166,10 +1183,11 @@ defmodule OnticWeb.Peer.ReadController do
         Repo.all(
           from s in Step,
             where: s.flow_run_id in ^run_ids,
-            select: %{
-              flow_run_id: s.flow_run_id,
-              stage_index: s.stage_index,
-              status: s.status
+            order_by: [asc: s.stage_index, asc: s.inserted_at, asc: s.name],
+            select: struct(s, ^(Step.__schema__(:fields) -- [:prompt, :output, :error])),
+            select_merge: %{
+              prompt: fragment("substr(?, 1, ?)", s.prompt, ^Gist.scan()),
+              output: fragment("substr(?, 1, ?)", s.output, ^Gist.scan())
             }
         )
         |> Enum.group_by(& &1.flow_run_id)
@@ -1192,8 +1210,12 @@ defmodule OnticWeb.Peer.ReadController do
           |> Map.new()
         end
 
+      runs = Enum.map(runs, &%{&1 | steps: Map.get(steps_by_run, &1.id, [])})
+      activity = Ontic.Flows.activity(runs)
+
       Enum.map(runs, fn run ->
-        steps = Map.get(steps_by_run, run.id, [])
+        steps = run.steps
+        view = FlowView.present(run, activity: activity)
         proj = run.project_id && projects[run.project_id]
         domain = (proj && proj.domain) || run.domain
 
@@ -1207,6 +1229,8 @@ defmodule OnticWeb.Peer.ReadController do
           "id" => run.id,
           "key" => "flow:" <> run.id,
           "title" => run.title,
+          "goal" => view.goal,
+          "steps" => Enum.map(view.steps, &flow_step_json/1),
           "domain" => domain && Atom.to_string(domain),
           "project" => proj && proj.slug,
           "mode" => run.mode && Atom.to_string(run.mode),
@@ -1223,6 +1247,25 @@ defmodule OnticWeb.Peer.ReadController do
         }
       end)
     end
+  end
+
+  defp flow_step_json(step) do
+    %{
+      "id" => step.id,
+      "name" => step.name,
+      "stage_index" => step.stage_index,
+      "role" => step.role,
+      "harness" => step.harness,
+      "status" => step.status,
+      "attempt" => step.attempt,
+      "max_attempts" => step.max_attempts,
+      "goal" => step.goal,
+      "activity" => step.activity,
+      "takeaway" => step.takeaway,
+      "started_at" => step.started_at,
+      "finished_at" => step.finished_at,
+      "inserted_at" => step.inserted_at
+    }
   end
 
   defp outbox_summary_json(:none) do
@@ -1356,7 +1399,8 @@ defmodule OnticWeb.Peer.ReadController do
       HostLoad.topic(),
       Ontic.Updates.topic(),
       "profiles",
-      Ontic.Env.test_topic("flows")
+      Ontic.Env.test_topic("flows"),
+      Ontic.Flows.live_topic()
     ]
 
   defp stream(conn, timers) do
@@ -1408,6 +1452,11 @@ defmodule OnticWeb.Peer.ReadController do
         stream(conn, queue_flush(%{timers | band: band}))
 
       {:host_load_changed, _snapshot} ->
+        load = timers.load || Process.send_after(self(), :peer_load, @load_ms)
+        stream(conn, %{timers | load: load})
+
+      # A step's next tool waits as the load does. Whatever else changes brings it along.
+      {:flow_activity, _run_id} ->
         load = timers.load || Process.send_after(self(), :peer_load, @load_ms)
         stream(conn, %{timers | load: load})
 

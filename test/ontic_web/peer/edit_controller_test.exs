@@ -90,7 +90,13 @@ defmodule OnticWeb.Peer.EditControllerTest do
 
     in_personal = flow!(:work) |> Ecto.Changeset.change(project_id: project.id) |> Repo.update!()
 
-    for hidden <- [flow!(:personal), flow!(nil), in_personal] do
+    # Work by its own word, and started by an agent that no link for one domain sees.
+    chief = Ontic.ToolsHelpers.session!(Agents.get("chief-of-staff"), %{domain: :work})
+
+    from_chief =
+      flow!(:work) |> Ecto.Changeset.change(parent_session_id: chief.id) |> Repo.update!()
+
+    for hidden <- [flow!(:personal), flow!(nil), in_personal, from_chief] do
       assert json_response(send_edit("flows/cancel", %{"flow_id" => hidden.id}), 409) ==
                %{"error" => "That flow is gone."}
 

@@ -4909,7 +4909,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :item, :map, required: true
 
   defp subagent_row_parts(assigns) do
-    action = assigns.item.last_action && doing(assigns.item.last_action)
+    action = assigns.item.last_action && Activity.doing(assigns.item.last_action)
 
     assigns =
       assign(assigns,
@@ -4957,20 +4957,6 @@ defmodule OnticWeb.ThreadComponents do
       />
     </span>
     """
-  end
-
-  # What a subagent does now, from the bare name of its latest tool, with
-  # no input to name a target: the words that stand alone without one. A
-  # tool Ontic does not know shows nothing, never its wire name.
-  defp doing(tool) do
-    case Activity.call(tool, %{}) do
-      %{plumbing?: true} -> nil
-      %{family: :other} -> nil
-      %{shell?: true} -> "Running a command"
-      %{family: :code} -> "Searching the code"
-      %{family: :agent} -> "Delegating"
-      %{running: running} -> String.trim(running)
-    end
   end
 
   attr :entry, :map, required: true
