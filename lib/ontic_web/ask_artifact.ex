@@ -15,13 +15,13 @@ defmodule OnticWeb.AskArtifact do
 
   @inside "artifact-inside"
 
-  @doc "The DOM id of what an open artifact shows, when the page draws it itself."
+  @doc "The DOM id of what an open artifact shows, when it has text that can be named."
   @spec inside() :: String.t()
   def inside, do: @inside
 
   @doc """
   The subject for `row`, or nil when no thread and no project is left to ask. For an open one
-  `shows` is `:text` when the page draws it, so that the parts in view go along, else `:closed`.
+  `shows` is `:text` when it has text that can be named, so that the parts in view go along, else `:closed`.
   """
   @spec subject(Artifacts.row(), :text | :closed | nil) :: map() | nil
   def subject(row, shows \\ nil) do

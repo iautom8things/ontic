@@ -450,6 +450,8 @@ defmodule OnticWeb.PartComponents do
         }
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WidgetFrame">
+        import {heard, joined, left} from "@/js/framed_ink.js"
+
         const MIN = 96, MAX = 1600
         // The height each widget last had at a width, so the next visit draws it as tall at once.
         const HEIGHTS = "ontic:widget-heights", KEPT = 200
@@ -530,7 +532,10 @@ defmodule OnticWeb.PartComponents do
                 typed: () => { this.frame.dataset.typed = "" },
                 search: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:search")) },
                 snap: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:snap")) },
+                parts: d => heard(this.frame, d),
+                boxes: d => heard(this.frame, d),
               })
+              joined(this.frame, m => this.post(m))
             })
             this.handleEvent("widget:focus", ({wall}) => this.focusWidget(wall))
             this.focusWidget(this.el.dataset.wall)
@@ -566,6 +571,7 @@ defmodule OnticWeb.PartComponents do
           },
           disconnectFrame() {
             clearTimeout(this.timer)
+            left(this.frame)
             this.line?.close()
             this.line = null
           },

@@ -4,6 +4,8 @@
 // failing](#a22), which OnticWeb.Markdown writes as span.ontic-ink-a22. The ink lives as
 // long as the answer does. It holds on to the part and not to a place on the screen, takes
 // no click, and goes when its row goes.
+import {boxIn, partsIn, rest} from "./framed_ink.js"
+
 const NS = "http://www.w3.org/2000/svg", TAU = Math.PI * 2
 const MOST = 3, WORDS = 4, STAYS = 5000, WIDE = 220, STROKE = 280
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -63,6 +65,28 @@ class Part {
     const top = Math.min(...rects.map(r => r.top)), bottom = Math.max(...rects.map(r => r.bottom))
     return {left, top, right, bottom, width: right - left, height: bottom - top}
   }
+}
+
+// A part of a page in a frame, which says itself what it reads and where it stands.
+class FramedPart {
+  constructor(frame, n, text, row) {
+    Object.assign(this, {el: frame, frame, n, text, row, framed: true})
+    this.sheet = row.closest("[data-ink-field]")?.querySelector(".ink")
+  }
+  box() { return this.sheet && !this.sheet.isConnected ? null : shown(this.frame) ? boxIn(this.frame, this.n) : null }
+}
+
+// What goes along with a question about the row: its parts, or a promise of those of the page
+// in its frame.
+export function partsWith(row) {
+  const frame = row.querySelector("iframe")
+  if (!frame) return partsOf(row)
+  const view = scroller(row).getBoundingClientRect(), at = frame.getBoundingClientRect()
+  return partsIn(frame, Math.max(view.top, 0) - at.top, Math.min(view.bottom, innerHeight) - at.top).then(items => items.map(([n, text]) => {
+    const name = "a" + ++count
+    parts.set(name, new FramedPart(frame, n, text, row))
+    return name + " " + text
+  }).join("\n"))
 }
 
 // Each piece of text in the row under a name, one line each. What acts is left out: a button
@@ -267,6 +291,8 @@ class Mark {
   write(box, wait, still) {
     this.label?.remove()
     this.label = null
+    // What else stands in a frame is not known here, so no label can cover it.
+    if (this.part.framed) return
     // The row says it already, or the label only says the marked words again.
     const said = bare(this.part.el.textContent), says = bare(this.text), whole = bare(this.part.row.textContent)
     if (says.every(word => whole.includes(word)) || said.every(word => says.includes(word))) return
@@ -328,6 +354,22 @@ function follow() {
   for (const mark of marks.values()) if (!mark.follow()) mark.end(150)
   if (frames++ % 6 === 0 || !marks.size) beyond()
   if (marks.size) tick = requestAnimationFrame(follow)
+  else quiet()
+}
+
+// The phone's window covers the end of a short panel, so the panel gets room to scroll there
+// for as long as the window is open.
+let stretched = null
+function stretch(by) {
+  const lack = field?.isConnected ? by - (main().scrollHeight - main().clientHeight - main().scrollTop) : 0
+  if (lack <= 0) return
+  stretched = field
+  held(field, ["style"])
+  field.style.paddingBottom = parseFloat(getComputedStyle(field).paddingBottom) + lack + "px"
+}
+function relax() {
+  stretched?.style.removeProperty("padding-bottom")
+  stretched = null
 }
 
 // Ink out of sight says where it is. Only the owner scrolls. The window and the drawers
@@ -344,7 +386,10 @@ function beyond() {
         const at = next?.places()[0]
         clearTimeout(fades)
         fades = setTimeout(fade, STAYS)
-        if (at) main().scrollBy({top: (at.top + at.bottom - ceiling() - floor()) / 2, behavior: calm() ? "auto" : "smooth"})
+        if (!at) return
+        const by = (at.top + at.bottom - ceiling() - floor()) / 2
+        stretch(by)
+        main().scrollBy({top: by, behavior: calm() ? "auto" : "smooth"})
       })
       document.body.append(more)
     }
@@ -385,7 +430,8 @@ function mark(name, text, wait = 0) {
   return ms + 90
 }
 
-const clear = ms => { for (const one of [...marks.values()]) one.end(ms); dim([]) }
+const quiet = () => { for (const part of parts.values()) if (part.framed) rest(part.frame) }
+const clear = ms => { for (const one of [...marks.values()]) one.end(ms); dim([]); quiet() }
 
 // The rows an answer about the page leaves out step back while its ink stands. A style sheet
 // does it, since a patch writes the classes of a row again.
@@ -418,6 +464,7 @@ let drawn = new Set()
 function answered(more = 8) {
   clearTimeout(tries)
   const answer = document.querySelector("[data-ink-answer]")
+  if (!answer) relax()
   if (!answer) { if (drawn.size) { drawn = new Set(); clear(200) } return }
   let wait = 0, missing = false
   for (const el of answer.querySelectorAll("[class^=ontic-ink-]")) {
@@ -431,7 +478,8 @@ function answered(more = 8) {
   // They move while the answer grows, and then the window can cover one.
   if (marks.size) aside(answer.closest(".o-sheet"))
   if (marks.size) low(answer.closest(".o-sheet"))
-  if (missing && more) tries = setTimeout(answered, 500, more - 1)
+  // A page in a frame tells where its part stands only once it is asked.
+  if (missing && more) tries = setTimeout(answered, more === 8 ? 120 : 500, more - 1)
   clearTimeout(fades)
   // The agent can look something up in the middle of its answer.
   if (["working", "waiting"].includes(answer.closest("[data-state]")?.dataset.state)) return
@@ -449,7 +497,8 @@ export const Ink = {
       if (e.type === "click" && e.target.closest?.("[data-ink-clear]")) return clearTimeout(tries), clear(150)
       const el = e.target.closest?.(INK)
       if (!el || (e.type === "pointerover" && e.pointerType !== "mouse")) return
-      mark(nameOf(el), el.textContent)
+      const again = () => mark(nameOf(el), el.textContent)
+      if (!again() && parts.get(nameOf(el))?.framed) setTimeout(again, 120)
       clearTimeout(fades)
       fades = setTimeout(fade, STAYS)
     }
@@ -458,7 +507,7 @@ export const Ink = {
     host = this.el
     held(host, ["data-marks"])
   },
-  destroyed() { this.seen.disconnect(); clearTimeout(fades); clearTimeout(tries); clear(0); drawn = new Set(); beyond() },
+  destroyed() { this.seen.disconnect(); clearTimeout(fades); clearTimeout(tries); clear(0); drawn = new Set(); beyond(); relax() },
 }
 
 // With marks on several rows the window can stand over one. Then it steps aside, and only

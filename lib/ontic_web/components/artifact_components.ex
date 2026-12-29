@@ -279,7 +279,9 @@ defmodule OnticWeb.ArtifactComponents do
               />
             </div>
           <% entry -> %>
-            <PartComponents.part entry={entry} reader />
+            <div id={@inside} data-ink-view class="min-w-0">
+              <PartComponents.part entry={entry} reader />
+            </div>
         <% end %>
         <figure
           :if={preview[:image]}
@@ -365,9 +367,10 @@ defmodule OnticWeb.ArtifactComponents do
 
   def framed?(_preview), do: false
 
-  # What the page draws itself. A frame and a picture have no text that it can name.
+  # What has text that can be named: what the page draws itself, and a page in a frame, which
+  # names its own (assets/js/framed_ink.js). A picture has none.
   defp shows(%{prose: _prose}), do: :text
-  defp shows(%{entry: %{input: %{"kind" => "chart"}}}), do: :text
+  defp shows(%{entry: %{}}), do: :text
   defp shows(_other), do: :closed
 
   attr :label, :string, required: true
