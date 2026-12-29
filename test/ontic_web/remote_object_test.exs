@@ -139,6 +139,41 @@ defmodule OnticWeb.RemoteObjectTest do
   defp detail(:stuck_session), do: %{"error" => "crashed", "chat_slug" => "triage-pm"}
   defp detail(:failed_routine), do: %{"error" => "Profile rate limited", "run" => "r-1"}
 
+  defp detail(:failed_commitment),
+    do: %{"error" => "The PM did not get it", "chat_slug" => "triage-pm"}
+
+  defp detail(:errored_pr_watch) do
+    %{
+      "error" => "GitHub did not answer.",
+      "link" => "https://github.com/acme/pay/pull/7",
+      "chat_slug" => "triage-pm"
+    }
+  end
+
+  defp detail(:pm_proposal),
+    do: %{"title" => "Repair the retry", "outcome" => "It ships", "revision" => 0}
+
+  defp detail(:failed_command) do
+    run = %{"outcome" => "failed", "reason" => "Exit code 1", "last_line" => "disk full"}
+    %{"routine" => %{"name" => "Nightly copy", "failed_runs" => 1}, "run" => run, "said" => nil}
+  end
+
+  defp detail(:command_result) do
+    said = %{
+      "outcome" => "ok",
+      "finished_at" => "2026-12-11T09:00:00Z",
+      "result" => "All copied\n\nFive of five.",
+      "tell" => "home"
+    }
+
+    %{"routine" => %{"name" => "Nightly copy"}, "said" => said}
+  end
+
+  defp detail(:eval_change) do
+    task = %{"name" => "Greet", "counts" => [3, 10, 10, 10], "safe" => 100, "could_hide" => nil}
+    %{"part" => "Mumble slowly.", "version" => 2, "changed" => false, "tasks" => [task]}
+  end
+
   defp detail(:paused_watch) do
     %{
       "chat_slug" => "triage-pm",
@@ -222,7 +257,8 @@ defmodule OnticWeb.RemoteObjectTest do
       # says why instead; anything else still waits on them.
       off? = Enum.any?(LazyHTML.query(html, "button[disabled]"))
 
-      assert off? or LazyHTML.text(html) =~ ~r/Your call|Conflict|Stuck|Paused/,
+      assert off? or
+               LazyHTML.text(html) =~ ~r/Your call|Conflict|Stuck|Paused|Failing|Result|Proposal/,
              shape <> " reads as handled"
     end
   end
@@ -364,8 +400,26 @@ defmodule OnticWeb.RemoteObjectTest do
     held = render(row(:paused_watch, put_in(held, ["watch", "held"], "budget")))
     assert buttons.(held) == ["Stop watch", "Open thread"]
 
+    for {kind, words, names} <- [
+          {:failed_command, "disk full", ["Run now", "Dismiss", "Open schedules"]},
+          {:command_result, "Five of five.", ["Dismiss", "Open schedules"]},
+          {:errored_pr_watch, "GitHub did not answer.",
+           ["Open in Pull requests", "Open thread", "Open pull request", "Stop watching"]},
+          {:failed_commitment, "The PM did not get it", ["Retry", "Dismiss", "Open thread"]},
+          {:pm_proposal, "It ships", ["Accept", "Dismiss"]},
+          {:eval_change, "Mumble slowly.", ["Save as v3", "Skip"]}
+        ] do
+      html = render(row(kind, true))
+      assert LazyHTML.text(html) =~ words, "#{kind}"
+      assert buttons.(html) == names, "#{kind}"
+    end
+
+    changed = render(row(:eval_change, %{detail(:eval_change) | "changed" => true}))
+    assert buttons.(changed) == ["Skip"]
+
     # An older release sends the row bare and takes none of these.
-    for kind <- ~w(stuck_session failed_routine paused_watch)a do
+    for kind <- ~w(stuck_session failed_routine paused_watch failed_command command_result
+                   errored_pr_watch failed_commitment pm_proposal eval_change)a do
       bare = render(row(kind, false))
       assert LazyHTML.text(bare) =~ "Decide this on annex."
       assert Enum.empty?(LazyHTML.query(bare, "button[phx-value-decision]"))
@@ -375,7 +429,7 @@ defmodule OnticWeb.RemoteObjectTest do
   # What takes a card off Home: an answer, or putting it away.
   @clears ~w(deny dismiss_question att_ack att_approve att_decide att_deny att_keep att_settle
              att_stop_pr_watch att_stop_watch att_thumbs)
-  @clears_there ~w(approve deny dismiss mark_handled settle stop_watch thumbs_up)
+  @clears_there ~w(approve deny dismiss mark_handled settle skip stop_watch thumbs_up)
 
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.every_card_clears"]
   test "every kind of card has a control that clears it, from this machine and from a linked one" do

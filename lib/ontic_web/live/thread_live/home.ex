@@ -862,12 +862,22 @@ defmodule OnticWeb.ThreadLive.Home do
           do: Map.take(peer, [:name, :status, :error, :database_gone, :last_seen_at])
 
     open = previous && previous[:peer_sheet]
+    digests = for %Row{source: :peer} = row <- rows, into: %{}, do: {row.id, row.data.digest}
+    before = (previous && previous[:digests]) || %{}
+
+    # A settled card that its machine sends with something new, such as the next failure of
+    # a routine that ran again, waits again.
+    news? = fn {id, state} -> state == :settled and before[id] not in [nil, digests[id]] end
 
     Map.merge(lead, %{
       peers_down: down,
       host: HostCatalog.snapshot(),
       peer_sheet: if(Enum.any?(down, &(&1.name == open)), do: open),
-      decisions: Map.take((previous && previous[:decisions]) || %{}, Enum.map(rows, & &1.id)),
+      decisions:
+        ((previous && previous[:decisions]) || %{})
+        |> Map.take(Enum.map(rows, & &1.id))
+        |> Map.reject(news?),
+      digests: digests,
       remote_agents: Attention.remote_agents()
     })
   end
@@ -1934,11 +1944,15 @@ defmodule OnticWeb.ThreadLive.Home do
     remote(socket, row, "answer", answers: answers)
   end
 
+  defp act("att_deny", %Row{source: :peer, kind: :command_result} = row, _params, socket),
+    do: remote(socket, row, "dismiss")
+
   defp act("att_deny", %Row{source: :peer} = row, params, socket),
     do: remote(socket, row, "deny", ObjectComponents.own_words_opts(row, params))
 
-  defp act("att_retry", %Row{source: :peer, kind: :failed_routine} = row, _params, socket),
-    do: remote(socket, row, "run")
+  defp act("att_retry", %Row{source: :peer, kind: kind} = row, _params, socket)
+       when kind in [:failed_routine, :failed_command, :failed_commitment],
+       do: remote(socket, row, if(kind == :failed_commitment, do: "retry", else: "run"))
 
   defp act("att_thumbs", %Row{source: :peer} = row, _params, socket),
     do: remote(socket, row, "thumbs_up")
@@ -2521,6 +2535,8 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text(_outcome, "settle", kind, instance) when kind in [:handover, :proposal],
     do: "Skipped on #{instance}."
 
+  def remote_text(_outcome, "approve", :pm_proposal, instance), do: "Accepted on #{instance}."
+
   def remote_text(_outcome, "settle", :agent_changed, instance),
     do: "Kept the change on #{instance}."
 
@@ -2553,6 +2569,10 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text("decide", instance), do: "Decision recorded on #{instance}."
   def remote_text("answer", instance), do: "Answers sent to #{instance}."
   def remote_text("dismiss", instance), do: "Dismissed on #{instance}."
+  def remote_text("retry", instance), do: "Retrying it on #{instance}."
+  def remote_text("send_again", instance), do: "Sending it again on #{instance}."
+  def remote_text("save", instance), do: "Saved on #{instance}."
+  def remote_text("skip", instance), do: "Skipped on #{instance}."
   def remote_text("run", instance), do: "Running it now on #{instance}."
   def remote_text("keep_watch", instance), do: "Watch resumed on #{instance}."
   def remote_text("stop_watch", instance), do: "Watch stopped on #{instance}."

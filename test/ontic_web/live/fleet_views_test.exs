@@ -240,6 +240,45 @@ defmodule OnticWeb.FleetViewsTest do
     assert has_element?(view, settle <> ":not([disabled])")
   end
 
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a routine that ran again and failed again can be answered again", %{conn: conn} do
+    snapshot = fn error, run ->
+      detail = %{"error" => error, "run" => run}
+
+      item = %{
+        "id" => "routine-fail-1",
+        "group" => "retry",
+        "kind" => "failed_routine",
+        "source" => "ontic",
+        "action" => "retry",
+        "title" => "Routine Night import failed",
+        "at" => "2026-12-09T09:05:00Z",
+        "detail" => detail,
+        "digest" => Ontic.Fleet.Remote.digest(detail)
+      }
+
+      Map.put(FleetStub.snapshot(), "waiting", [item])
+    end
+
+    FleetStub.online!("annex", snapshot.("The login ran out.", "r-1"), fn conn ->
+      Req.Test.json(conn, %{"outcome" => "decided"})
+    end)
+
+    {:ok, view, _} = live(conn, "/")
+    id = "peer-annex--routine-fail-1"
+    view |> element("#waiting-row-#{id}-retry", "Run now") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#toast-info", "Running it now on annex.")
+    assert has_element?(view, "#object-#{id}-run[disabled]")
+
+    snapshot = snapshot.("The folder is gone.", "r-2")
+    Ontic.Fleet.Store.update("annex", &Map.put(&1, :snapshot, snapshot))
+    :ok = Ontic.Attention.broadcast()
+    gone? = fn -> has_element?(view, "#object-#{id}-error", "The folder is gone.") end
+    assert Ontic.RuntimeCase.eventually(gone?)
+    assert has_element?(view, "#object-#{id}-run:not([disabled])")
+  end
+
   @tag spec: "ontic.attention.shared_once"
   @tag spec: "ontic.attention.scn.unread_slack_stays_in_slack"
   test "a ticket two peers see counts once, their Slack rows count nowhere, and clearing it brings no copy up",

@@ -4208,10 +4208,7 @@ defmodule OnticWeb.ObjectComponents do
         <.lamp kind="turn">Proposal</.lamp>
       </:lamp>
       <:body>
-        <p :if={@prop && @prop.title} class="text-body-sm text-ink wrap-anywhere">{@prop.title}</p>
-        <p :if={@prop && @prop.outcome} class="text-body-sm text-ink-2 wrap-anywhere">
-          {@prop.outcome}
-        </p>
+        <.proposal_lines :if={@prop} proposal={@prop} />
       </:body>
       <:actions
         id={@id <> "-accept"}
@@ -4441,12 +4438,7 @@ defmodule OnticWeb.ObjectComponents do
         <.failure id={@id <> "-failure"} failure={command_failure(@routine, @run)}>
           {failing_words(@routine, @run)}
         </.failure>
-        <code
-          :if={@run && @run.last_line}
-          id={@id <> "-line"}
-          class="min-w-0 rounded-md bg-well px-3 py-2 font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere"
-          phx-no-format
-        >{@run.last_line}</code>
+        <.last_line :if={@run && @run.last_line} id={@id <> "-line"} text={@run.last_line} />
         <.command_text :if={@said && @said.result} id={@id <> "-text"} text={@said.result} />
         <p :if={@told} id={@id <> "-told"} class="text-meta text-graphite wrap-anywhere">{@told}</p>
       </:body>
@@ -4515,14 +4507,7 @@ defmodule OnticWeb.ObjectComponents do
         <.lamp kind="turn">Result</.lamp>
       </:lamp>
       <:body>
-        <p id={@id <> "-from"} class="text-meta text-graphite wrap-anywhere">
-          {if @headline, do: @routine.name <> " · "}{Stamp.stamp(@run.finished_at)}
-        </p>
-        <p :if={!@headline && @run.reason} class="text-body-sm text-ink wrap-anywhere">
-          {ended_words(@run)}
-        </p>
-        <p :if={@run.tell_note} class="text-body-sm text-ink wrap-anywhere">{@run.tell_note}</p>
-        <.command_text :if={@text != ""} id={@id <> "-text"} text={@text} />
+        <.result_lines id={@id} name={@routine.name} run={@run} headline={@headline} text={@text} />
         <p :if={@told} id={@id <> "-told"} class="text-meta text-graphite wrap-anywhere">{@told}</p>
       </:body>
       <:actions
@@ -5032,15 +5017,9 @@ defmodule OnticWeb.ObjectComponents do
     {"mark_handled", "Mark handled", :secondary}
   ]
 
-  # What stopped and waits, and its buttons in the order its card on that machine has them.
-  @stopped ~w(stuck_session failed_routine paused_watch)a
-  @stopped_buttons [
-    {"run", "Run now", :secondary},
-    {"dismiss", "Dismiss", :tertiary},
-    {"keep_watch", "Keep watch", :secondary},
-    {"stop_watch", "Stop watch", :tertiary},
-    {"mark_handled", "Mark handled", :tertiary}
-  ]
+  # What stopped or waits there with no hold: its card here is the one its machine draws.
+  @stopped ~w(stuck_session failed_routine paused_watch failed_command command_result
+              errored_pr_watch failed_commitment pm_proposal eval_change)a
 
   @doc """
   A waiting item from another of the owner's machines
@@ -5336,7 +5315,8 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  # A stuck session, a failed routine or a paused watch, as its own machine draws it.
+  # A card with no hold, as its own machine draws it. Ask Operator is not on it, since the
+  # Operator here cannot read the records there.
   def remote_object(%{row: %Row{kind: kind}} = assigns) when kind in @stopped do
     %{row: row} = assigns
     decisions = Remote.offered(row)
@@ -5346,77 +5326,34 @@ defmodule OnticWeb.ObjectComponents do
       assign(assigns,
         id: assigns.within <> "object-" <> row.id,
         thread: row.data[:thread],
-        watch: row.data[:watch],
         blind?: row.data.blind?,
+        lamp: stopped_lamp(row),
         note: assigns.note || if(row.data.blind?, do: blind_note(row)),
-        buttons: Enum.filter(@stopped_buttons, &(elem(&1, 0) in decisions))
+        raised?: decisions != [] and not assigns.off?,
+        buttons:
+          for({key, _, _, to} = b <- stopped_buttons(row), to != nil or key in decisions, do: b)
       )
 
     ~H"""
-    <.object_card id={@id} raised={@buttons != [] and not @off?} data-kind={@row.kind}>
+    <.object_card id={@id} raised={@raised?} data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
       <:lamp>
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.peer_place id={@id} instance={@instance} thread={@thread} />
-        <.lamp :if={@row.kind != :paused_watch} kind="stuck">{Presence.word(:stuck)}</.lamp>
-        <.lamp :if={@row.kind == :paused_watch} kind="turn">
-          {if @watch && @watch.held == :budget, do: "Held", else: "Paused"}
-        </.lamp>
+        <.lamp kind={elem(@lamp, 0)}>{elem(@lamp, 1)}</.lamp>
       </:lamp>
       <:body>
-        <p
-          :if={@row.kind != :paused_watch and not @blind?}
-          id={@id <> "-error"}
-          class="flex items-start gap-1.5 text-body-sm text-stuck-ink"
-        >
-          <.icon name="hero-exclamation-circle-mini" class="mt-0.5 size-4 shrink-0" />
-          <span class="min-w-0 wrap-anywhere">{@row.data[:error] || "It gave no reason."}</span>
-        </p>
-        <p :if={@watch} class="text-body-sm text-ink-2">
-          {OnticWeb.Components.ScheduleComponents.watch_when(@watch)}
-        </p>
-        <p :if={@watch && @watch.stop_condition} class="text-meta text-graphite wrap-anywhere">
-          Until {@watch.stop_condition}.
-        </p>
+        <.stopped_body :if={not @blind?} id={@id} kind={@row.kind} data={@row.data} />
         <.remote_note id={@id <> "-note"} note={@note} />
       </:body>
       <:actions
-        :if={@thread && @row.kind == :stuck_session}
-        id={@id <> "-open"}
-        intent={:secondary}
-        navigate={@thread.path}
-      >
-        Open thread
-      </:actions>
-      <:actions
-        :for={{decision, label, intent} <- @buttons}
-        id={@id <> "-" <> decision}
-        type="button"
+        :for={{key, label, intent, to} <- @buttons}
+        id={@id <> "-" <> key}
         intent={intent}
-        phx-click="att_remote"
-        phx-target={@events_to}
-        phx-value-row={@row.id}
-        phx-value-decision={decision}
-        disabled={@off?}
+        {stopped_tap(key, to, @row.id, @events_to, @off?)}
       >
         {label}
-      </:actions>
-      <:actions
-        :if={@thread && @row.kind == :paused_watch}
-        id={@id <> "-open"}
-        intent={:tertiary}
-        navigate={@thread.path}
-      >
-        Open thread
-      </:actions>
-      <:actions
-        :if={@row.kind == :failed_routine}
-        id={@id <> "-schedules"}
-        intent={:tertiary}
-        navigate="/schedules"
-      >
-        Open schedules
       </:actions>
     </.object_card>
     """
@@ -5532,6 +5469,210 @@ defmodule OnticWeb.ObjectComponents do
         {label}
       </:actions>
     </.object_card>
+    """
+  end
+
+  defp stopped_lamp(%Row{kind: :paused_watch, data: %{watch: %{held: :budget}}}),
+    do: {"turn", "Held"}
+
+  defp stopped_lamp(%Row{kind: :paused_watch}), do: {"turn", "Paused"}
+  defp stopped_lamp(%Row{kind: :failed_command}), do: {"stuck", "Failing"}
+  defp stopped_lamp(%Row{kind: :command_result}), do: {"turn", "Result"}
+  defp stopped_lamp(%Row{kind: :pm_proposal}), do: {"turn", "Proposal"}
+  defp stopped_lamp(%Row{kind: :eval_change}), do: {"turn", "Your call"}
+  defp stopped_lamp(_row), do: {"stuck", Presence.word(:stuck)}
+
+  # Its buttons in the order its machine has them: a decision, or a link with where it goes.
+  defp stopped_buttons(%Row{kind: kind, data: data}) do
+    thread = data[:thread] && data.thread.path
+    schedules = {"schedules", "Open schedules", :tertiary, "/schedules"}
+
+    case kind do
+      :stuck_session ->
+        [
+          {"open", "Open thread", :secondary, thread},
+          {"mark_handled", "Mark handled", :tertiary, nil}
+        ]
+
+      :failed_routine ->
+        [{"run", "Run now", :secondary, nil}, {"dismiss", "Dismiss", :tertiary, nil}, schedules]
+
+      :paused_watch ->
+        [
+          {"keep_watch", "Keep watch", :secondary, nil},
+          {"stop_watch", "Stop watch", :tertiary, nil},
+          {"open", "Open thread", :tertiary, thread}
+        ]
+
+      :failed_command ->
+        [
+          {"run", "Run now", :secondary, nil},
+          {"send_again", "Send again", :tertiary, nil},
+          {"dismiss", "Dismiss", :tertiary, nil},
+          schedules
+        ]
+
+      :command_result ->
+        [
+          {"send_again", "Send again", :secondary, nil},
+          {"dismiss", "Dismiss", :tertiary, nil},
+          schedules
+        ]
+
+      :errored_pr_watch ->
+        [
+          {"prs", "Open in Pull requests", :secondary, "/prs?instance=" <> data.instance},
+          {"open", "Open thread", :tertiary, thread},
+          {"pr", "Open pull request", :tertiary, data[:link]},
+          {"stop_watch", "Stop watching", :tertiary, nil}
+        ]
+
+      :failed_commitment ->
+        [
+          {"retry", "Retry", :secondary, nil},
+          {"dismiss", "Dismiss", :tertiary, nil},
+          {"open", "Open thread", :tertiary, thread}
+        ]
+
+      :pm_proposal ->
+        [{"approve", "Accept", :secondary, nil}, {"dismiss", "Dismiss", :tertiary, nil}]
+
+      :eval_change ->
+        next = if data[:waiting], do: data.waiting.version + 1
+        [{"save", "Save as v#{next}", :primary, nil}, {"skip", "Skip", :secondary, nil}]
+    end
+  end
+
+  defp stopped_tap(_key, "https://" <> _ = to, _row, _events_to, _off?),
+    do: %{href: to, target: "_blank", rel: "noopener noreferrer"}
+
+  defp stopped_tap(_key, "/" <> _ = to, _row, _events_to, _off?), do: %{navigate: to}
+
+  defp stopped_tap(decision, nil, row, events_to, off?) do
+    %{
+      "type" => "button",
+      "phx-click" => "att_remote",
+      "phx-target" => events_to,
+      "phx-value-row" => row,
+      "phx-value-decision" => decision,
+      "disabled" => off?
+    }
+  end
+
+  attr :id, :string, required: true
+  attr :kind, :atom, required: true
+  attr :data, :map, required: true
+
+  defp stopped_body(%{kind: :paused_watch} = assigns) do
+    ~H"""
+    <p class="text-body-sm text-ink-2">
+      {OnticWeb.Components.ScheduleComponents.watch_when(@data.watch)}
+    </p>
+    <p :if={@data.watch.stop_condition} class="text-meta text-graphite wrap-anywhere">
+      Until {@data.watch.stop_condition}.
+    </p>
+    """
+  end
+
+  defp stopped_body(%{kind: :failed_command} = assigns) do
+    ~H"""
+    <.linked_error id={@id <> "-error"} text={failing_words(@data.routine, @data.run)} />
+    <.last_line :if={@data.run && @data.run.last_line} id={@id <> "-line"} text={@data.run.last_line} />
+    <.command_text :if={@data.said && @data.said.result} id={@id <> "-text"} text={@data.said.result} />
+    <.not_told id={@id} run={@data.said} />
+    """
+  end
+
+  defp stopped_body(%{kind: :command_result} = assigns) do
+    {headline, text} = Commands.split(assigns.data.said.result)
+    assigns = assign(assigns, headline: headline, text: text, run: assigns.data.said)
+
+    ~H"""
+    <.result_lines id={@id} name={@data.routine.name} run={@run} headline={@headline} text={@text} />
+    <.not_told id={@id} run={@run} />
+    """
+  end
+
+  defp stopped_body(%{kind: :pm_proposal} = assigns) do
+    ~H"""
+    <.proposal_lines proposal={@data.proposal} />
+    """
+  end
+
+  defp stopped_body(%{kind: :eval_change} = assigns) do
+    ~H"""
+    <OnticWeb.SweepComponents.counts id={@id} w={@data.waiting} />
+    """
+  end
+
+  defp stopped_body(assigns) do
+    ~H"""
+    <.linked_error id={@id <> "-error"} text={@data[:error] || "It gave no reason."} />
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :text, :string, required: true
+
+  defp linked_error(assigns) do
+    ~H"""
+    <p id={@id} class="flex items-start gap-1.5 text-body-sm text-stuck-ink">
+      <.icon name="hero-exclamation-circle-mini" class="mt-0.5 size-4 shrink-0" />
+      <span class="min-w-0 wrap-anywhere">{@text}</span>
+    </p>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :run, Run, default: nil
+
+  # The snapshot does not name whom it did not reach.
+  defp not_told(assigns) do
+    ~H"""
+    <p :if={told = @run && undelivered(@run, nil)} id={@id <> "-told"} class="text-meta text-graphite">
+      {told}
+    </p>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :text, :string, required: true
+
+  defp last_line(assigns) do
+    ~H"""
+    <code
+      id={@id}
+      class="min-w-0 rounded-md bg-well px-3 py-2 font-mono text-code whitespace-pre-wrap text-ink-2 wrap-anywhere"
+      phx-no-format
+    >{@text}</code>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :name, :string, required: true
+  attr :run, Run, required: true
+  attr :headline, :string, default: nil
+  attr :text, :string, required: true
+
+  defp result_lines(assigns) do
+    ~H"""
+    <p id={@id <> "-from"} class="text-meta text-graphite wrap-anywhere">
+      {if @headline, do: @name <> " · "}{Stamp.stamp(@run.finished_at)}
+    </p>
+    <p :if={!@headline && @run.reason} class="text-body-sm text-ink wrap-anywhere">
+      {ended_words(@run)}
+    </p>
+    <p :if={@run.tell_note} class="text-body-sm text-ink wrap-anywhere">{@run.tell_note}</p>
+    <.command_text :if={@text != ""} id={@id <> "-text"} text={@text} />
+    """
+  end
+
+  attr :proposal, :map, required: true
+
+  defp proposal_lines(assigns) do
+    ~H"""
+    <p :if={@proposal.title} class="text-body-sm text-ink wrap-anywhere">{@proposal.title}</p>
+    <p :if={@proposal.outcome} class="text-body-sm text-ink-2 wrap-anywhere">{@proposal.outcome}</p>
     """
   end
 

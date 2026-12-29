@@ -886,6 +886,22 @@ defmodule OnticWeb.Peer.Scope do
   def row_domain(%Row{data: %{watch: %Ontic.Watches.Watch{} = watch}}, _lookup),
     do: LinkedSchedules.domain(watch)
 
+  def row_domain(%Row{data: %{routine: %Ontic.CommandRoutines.Routine{} = routine}}, _lookup),
+    do: LinkedSchedules.domain(routine)
+
+  def row_domain(%Row{data: %{pr_watch: %Watch{} = watch}}, _lookup), do: watch_domain(watch)
+
+  def row_domain(%Row{data: %{commitment: made}}, _lookup) do
+    thread = made.thread_id && {:ok, made.thread_id |> Thread.load() |> thread_domain()}
+    agreed([project: made.project_id, session: made.session_id, agent: made.agent_id], thread)
+  end
+
+  def row_domain(%Row{data: %{proposal: made}}, _lookup),
+    do: agreed(project: made.project_id, session: made.session_id, agent: made.lead_id)
+
+  def row_domain(%Row{data: %{waiting: %{change: %{agent_id: id}}}}, _lookup),
+    do: id |> Agents.get() |> agent_domain()
+
   def row_domain(%Row{} = row, lookup) do
     sessions =
       for "" <> _ = id <- DomainFocus.row_sessions([row]), do: session_domain(session(id))
@@ -897,6 +913,16 @@ defmodule OnticWeb.Peer.Scope do
         _both -> nil
       end
     end
+  end
+
+  # The one domain of all that a thing names, or nil.
+  defp agreed(makers, more \\ nil) do
+    domains = for({_kind, "" <> _ = id} = maker <- makers, id != "", do: maker) |> maker_domains()
+    more = if more, do: [elem(more, 1)], else: []
+
+    with [domain] <- Enum.uniq(Map.values(domains) ++ more),
+         do: domain,
+         else: (_none_or_both -> nil)
   end
 
   # A message that waits between the two domains names an agent of each.

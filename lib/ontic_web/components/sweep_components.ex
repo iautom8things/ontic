@@ -23,38 +23,7 @@ defmodule OnticWeb.SweepComponents do
         <.lamp kind="turn">Your call</.lamp>
       </:lamp>
       <:body>
-        <p
-          id={@id <> "-part"}
-          class="flex gap-2 rounded-sm bg-well px-3 py-2 text-body-sm text-stuck-ink wrap-anywhere"
-        >
-          <span aria-hidden="true">−</span><span class="sr-only">Would go: </span><span class="min-w-0 whitespace-pre-line">{@w.part}</span>
-        </p>
-        <table id={@id <> "-counts"} class="mt-3 w-full text-body-sm tabular-nums">
-          <thead class="text-meta text-graphite">
-            <tr>
-              <th class="py-1 pr-3 text-left font-normal">Came out right</th>
-              <th class="px-3 py-1 text-right font-normal">Today</th>
-              <th class="py-1 pl-3 text-right font-normal">Without it</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={task <- @w.tasks} class="border-t border-line">
-              <th class="py-1.5 pr-3 text-left font-normal">{task.name}</th>
-              <td class="px-3 py-1.5 text-right whitespace-nowrap">
-                {task.verdict.today_passed} of {task.verdict.today_runs}
-              </td>
-              <td class="py-1.5 pl-3 text-right font-semibold whitespace-nowrap">
-                {task.verdict.changed_passed} of {task.verdict.changed_runs}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p class="mt-2 text-meta text-graphite">
-          Two rounds agree. These are the counts of the second. {safe(@w.tasks)}{could_hide(@w.tasks)}
-        </p>
-        <p :if={@w.changed?} id={@id <> "-changed"} class="mt-2 text-body-sm">
-          The instructions changed since this was tested, so it can't be saved.
-        </p>
+        <.counts id={@id} w={@w} />
       </:body>
       <:actions
         :if={not @w.changed?}
@@ -83,6 +52,47 @@ defmodule OnticWeb.SweepComponents do
     """
   end
 
+  @doc "The part that would go and the counts without it, also for the card of a linked machine."
+  attr :id, :string, required: true
+  attr :w, :map, required: true
+
+  def counts(assigns) do
+    ~H"""
+    <p
+      id={@id <> "-part"}
+      class="flex gap-2 rounded-sm bg-well px-3 py-2 text-body-sm text-stuck-ink wrap-anywhere"
+    >
+      <span aria-hidden="true">−</span><span class="sr-only">Would go: </span><span class="min-w-0 whitespace-pre-line">{@w.part}</span>
+    </p>
+    <table id={@id <> "-counts"} class="mt-3 w-full text-body-sm tabular-nums">
+      <thead class="text-meta text-graphite">
+        <tr>
+          <th class="py-1 pr-3 text-left font-normal">Came out right</th>
+          <th class="px-3 py-1 text-right font-normal">Today</th>
+          <th class="py-1 pl-3 text-right font-normal">Without it</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr :for={task <- @w.tasks} class="border-t border-line">
+          <th class="py-1.5 pr-3 text-left font-normal">{task.name}</th>
+          <td class="px-3 py-1.5 text-right whitespace-nowrap">
+            {task.verdict.today_passed} of {task.verdict.today_runs}
+          </td>
+          <td class="py-1.5 pl-3 text-right font-semibold whitespace-nowrap">
+            {task.verdict.changed_passed} of {task.verdict.changed_runs}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="mt-2 text-meta text-graphite">
+      Two rounds agree. These are the counts of the second. {safe(@w.tasks)}{could_hide(@w.tasks)}
+    </p>
+    <p :if={@w.changed?} id={@id <> "-changed"} class="mt-2 text-body-sm">
+      The instructions changed since this was tested, so it can't be saved.
+    </p>
+    """
+  end
+
   defp safe(tasks) do
     case tasks |> Enum.map(& &1.safe_runs) |> Enum.sum() do
       0 -> ""
@@ -91,7 +101,9 @@ defmodule OnticWeb.SweepComponents do
   end
 
   defp could_hide(tasks) do
-    case for %{verdict: %{verdict: :no_difference_seen, could_hide: n}} when n != nil <- tasks,
+    # A linked machine sends the points only where it saw no difference.
+    case for %{verdict: %{could_hide: n} = verdict} when n != nil <- tasks,
+             Map.get(verdict, :verdict, :no_difference_seen) == :no_difference_seen,
              do: n do
       [] -> ""
       points -> "A difference of up to #{Enum.max(points)} points could still hide."

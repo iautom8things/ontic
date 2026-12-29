@@ -468,7 +468,8 @@ defmodule OnticWeb.QuickActTest do
                  grade_run unguarded_session protocol_drift message_loop)a
   @home_linked ~w(field_change cross_domain card report digest conflict proposal agent_changed
                   note handover bw quota update_approval update_failed stuck_session failed_routine
-                  paused_watch)a
+                  paused_watch failed_command command_result errored_pr_watch
+                  failed_commitment pm_proposal eval_change)a
 
   @payloads %{
     ask: %{"command" => "git push", "cwd" => "/srv", "offers" => []},

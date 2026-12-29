@@ -656,7 +656,8 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
     }
 
     for row <- Remote.rows([peer]),
-        row.kind in [:stuck_session, :failed_routine, :paused_watch],
+        row.kind in ~w(stuck_session failed_routine paused_watch failed_command command_result
+                       errored_pr_watch failed_commitment pm_proposal eval_change)a,
         do: row
   end
 
@@ -815,5 +816,280 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
     row = Enum.find(rows(:all), &(&1.data.remote_id == id))
     assert %{"error" => "gone"} = decide(row, "stop_watch", 410)
     assert Repo.reload!(hidden).status == :paused
+  end
+
+  defp command!(fields) do
+    {:ok, routine} =
+      Ontic.CommandRoutines.create(%{
+        "name" => "Nightly copy",
+        "script" => "make the-script",
+        "cron" => "47 4 * * *",
+        "domain" => "work"
+      })
+
+    routine |> Ecto.Changeset.change(fields) |> Repo.update!()
+  end
+
+  defp ran!(routine, fields) do
+    now = DateTime.utc_now()
+
+    %Ontic.CommandRoutines.Run{
+      routine_id: routine.id,
+      trigger: "scheduled",
+      name: routine.name,
+      script: routine.script,
+      folder: "~",
+      time_limit_minutes: 10,
+      started_at: DateTime.add(now, -60),
+      finished_at: now
+    }
+    |> Map.merge(fields)
+    |> Repo.insert!()
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a failing command shows its last line there and is put away with the text it carries" do
+    stopped!()
+    now = DateTime.utc_now()
+    routine = command!(%{failing_since: now, failed_runs: 1})
+    failed = %{outcome: "failed", exit_code: 1, reason: "Exit code 1", last_line: "disk full"}
+    run = ran!(routine, Map.merge(failed, %{result: "Two of five copied.", tell: "failed"}))
+
+    row = row(:failed_command)
+    assert {row.data.run.last_line, row.data.said.result} == {"disk full", "Two of five copied."}
+    assert {row.action, Remote.offered(row)} == {:retry, ["run", "send_again", "dismiss"]}
+    refute Jason.encode!(ReadController.build_snapshot(now, :all, :work)) =~ "the-script"
+
+    # Nobody is picked to hear about it, and that machine says so.
+    assert %{"error" => "Nobody is picked" <> _} = decide(row, "send_again", 409)
+    decide(row, "dismiss")
+    assert row(:failed_command) == nil
+    assert Repo.reload!(run).seen_at
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a result of a command shows its text there and is dismissed" do
+    stopped!()
+    ran!(command!(%{}), %{outcome: "ok", result: "All copied\n\nFive of five.", tell: "home"})
+
+    row = row(:command_result)
+    assert {row.title, row.data.said.result} == {"All copied", "All copied\n\nFive of five."}
+    assert {row.action, Remote.offered(row)} == {:dismiss, ["dismiss"]}
+    decide(row, "dismiss")
+    assert row(:command_result) == nil
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a run names no folder and no agent there, also when its text was cut or an agent stopped it" do
+    alias Ontic.CommandRoutines.{Exec, Limits, Log}
+
+    stopped!()
+    other = personal!("Bracken")
+    routine = command!(%{})
+
+    run =
+      ran!(routine, %{
+        trigger: "agent",
+        asked_by_agent_id: other.id,
+        outcome: "stopped",
+        reason: "Stopped by #{other.name}.",
+        tell: "failed",
+        tell_kind: "asked",
+        tell_error: "It is archived."
+      })
+
+    # The text as Ontic itself cuts it.
+    dir = Exec.dir(run.id, run.attempt)
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    long = "All copied\n\n" <> String.duplicate("x", Limits.result_bytes())
+    File.write!(Path.join(dir, "result.md"), long)
+    cut = Log.result(run)
+    assert cut =~ dir
+    run |> Ecto.Changeset.change(result: cut) |> Repo.update!()
+
+    here = Attention.state(fleet: false).rows |> Enum.find(&(&1.kind == :command_result))
+    assert here.data.reader == other.name
+
+    sent = Jason.encode!(ReadController.build_snapshot(DateTime.utc_now(), :all, :work))
+    said = row(:command_result).data.said
+    assert String.ends_with?(said.result, "Cut at 16 KB.")
+    assert said.reason == "Stopped by an agent."
+    for secret <- [dir, other.name, other.slug], do: refute(sent =~ secret)
+
+    # A folder that is not there is a failure's reason.
+    now = DateTime.utc_now()
+    failing = command!(%{name: "Copy", failing_since: now, failed_runs: 1})
+
+    for {reason, words} <- [
+          {"The folder ~/dev/bracken does not exist.", "Its folder does not exist."},
+          {"~/dev/bracken is not a folder.", "Its folder is not a folder."},
+          {"Exit code 1.", "Exit code 1."}
+        ] do
+      ran!(failing, %{outcome: "failed", reason: reason, finished_at: DateTime.utc_now()})
+      assert row(:failed_command).data.run.reason == words
+    end
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a pull request watch with an error is stopped from there" do
+    pm = stopped!()
+
+    watch =
+      Repo.insert!(%Ontic.PrWatcher.Watch{
+        repo_slug: "acme/pay",
+        pr_number: 7,
+        domain: :work,
+        target_kind: :agent,
+        target_ref: pm.id,
+        status: :active,
+        error: "GitHub did not answer.",
+        expires_at: DateTime.add(DateTime.utc_now(), 3600)
+      })
+
+    row = row(:errored_pr_watch)
+    assert row.data.error == "GitHub did not answer."
+    assert row.data.link == "https://github.com/acme/pay/pull/7"
+    decide(row, "stop_watch")
+    assert Repo.reload!(watch).status == :stopped
+    assert row(:errored_pr_watch) == nil
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a commitment that failed and a proposal are answered from there, in their domain only" do
+    pm = stopped!()
+    project = Repo.get!(Project, pm.project_id)
+    project |> Ecto.Changeset.change(lead_agent_id: pm.id) |> Repo.update!()
+
+    failed = fn project, agent ->
+      Repo.insert!(%Ontic.Workers.Commitment{
+        project_id: project.id,
+        owner_id: agent.id,
+        board: "/tmp/board",
+        ticket: "atl-#{System.unique_integer([:positive])}",
+        revision: 1,
+        instruction: "accept",
+        outcome: "Fix the spec",
+        source: "/chat/#{agent.slug}",
+        request_id: "req-#{System.unique_integer([:positive])}",
+        quote: "Start it",
+        approved: true,
+        failure: "The PM did not get it"
+      })
+    end
+
+    away = failed.(project, pm)
+    lead = personal!("Saltmarsh")
+    hidden = failed.(Repo.get!(Project, lead.project_id), lead)
+
+    assert [row] = for(r <- rows(:work), r.kind == :failed_commitment, do: r)
+    assert row.data.remote_id == "commitment-" <> away.id
+    assert Remote.offered(row) == ["retry", "dismiss"]
+    decide(row, "dismiss")
+    assert Repo.reload!(away).cancelled_at
+    refute Repo.reload!(hidden).cancelled_at
+
+    proposal =
+      Repo.insert!(%Ontic.Workers.Proposal{
+        project_id: project.id,
+        lead_id: pm.id,
+        session_id: Ontic.ToolsHelpers.session!(pm, %{project_id: project.id}).id,
+        turn: 1,
+        source: "/chat/#{pm.slug}",
+        board: "/tmp/board",
+        ticket: "atl-99",
+        fingerprint: <<1, 2, 3>>,
+        revision: 0,
+        title: "Repair the retry",
+        outcome: "It ships"
+      })
+
+    row = row(:pm_proposal)
+    assert row.data.proposal == %{title: "Repair the retry", outcome: "It ships"}
+    # The board is not there, so nothing starts and that machine says why.
+    assert %{"error" => why} = decide(row, "approve", 409)
+    assert is_binary(why)
+    refute Repo.reload!(proposal).resolved_at
+    decide(row, "dismiss")
+    assert Repo.reload!(proposal).resolved_at
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a sweep's change is saved from there on the counts it shows, and skipped" do
+    alias Ontic.Evals.{Experiment, Room, Suite, Sweeps, Task, Verdict}
+
+    stopped!()
+    text = "Look after the shop.\n\n- Mumble slowly.\n- Be kind.\n"
+
+    {:ok, %{agent: agent}} =
+      Ontic.Agents.create(:owner, %{
+        slug: "shop-#{System.unique_integer([:positive])}",
+        name: "Shop",
+        kind: :chat,
+        harness: :claude,
+        model: "a-model",
+        profile: "work",
+        permission: :ask,
+        instructions: text
+      })
+
+    suite = Repo.insert!(%Suite{name: "shop", folder: "/srv/shop", digest: agent.id})
+    task = Repo.insert!(%Task{suite_id: suite.id, name: "Greet", path: "greet.md", digest: "d"})
+    sweep = Repo.insert!(%Sweeps.Sweep{agent_id: agent.id, suite_id: suite.id})
+
+    change =
+      Repo.insert!(%Sweeps.Change{
+        sweep_id: sweep.id,
+        agent_id: agent.id,
+        part: Enum.find(Sweeps.parts(text), &(&1.text =~ "Mumble")).digest,
+        text_digest: Sweeps.digest(text),
+        model: "a-model",
+        status: :waiting
+      })
+
+    experiment =
+      Repo.insert!(%Experiment{
+        title: "Without: Mumble slowly.",
+        task_id: task.id,
+        main_check: "c",
+        harness: :claude,
+        profile: "work",
+        status: :done
+      })
+
+    stored = &Ontic.Repo.Dialect.stored_id/1
+    ids = %{change_id: stored.(change.id), experiment_id: stored.(experiment.id)}
+    Repo.insert_all("eval_sweep_experiments", [ids])
+
+    dir = Room.experiment_dir(experiment.id)
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "today.md"), text)
+
+    Repo.insert!(%Verdict{
+      experiment_id: experiment.id,
+      round: :second,
+      verdict: :helps,
+      today_runs: 10,
+      today_passed: 3,
+      changed_runs: 10,
+      changed_passed: 10
+    })
+
+    now = fn -> Ontic.Agents.current_version(Ontic.Agents.get(agent.id)).instructions end
+    row = row(:eval_change)
+    assert %{part: "- Mumble slowly.", version: 1, changed?: false} = row.data.waiting
+    assert [%{verdict: %{today_passed: 3, changed_passed: 10}}] = row.data.waiting.tasks
+    assert Remote.offered(row) == ["save", "skip"]
+
+    # The owner's own edit since then stays.
+    {:ok, _} = Ontic.Agents.update(:owner, agent, %{instructions: "Mine."}, agent.version)
+    decide(row, "save", 409)
+    assert now.() == "Mine."
+    assert Remote.offered(row(:eval_change)) == ["skip"]
+
+    {:ok, _} = Ontic.Agents.restore_version(:owner, agent.id, 1, 2)
+    decide(row(:eval_change), "save")
+    assert now.() == "Look after the shop.\n\n- Be kind.\n"
+    assert Repo.reload!(change).status == :saved
   end
 end
