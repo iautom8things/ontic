@@ -1301,6 +1301,222 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#composer-switching")
   end
 
+  # annex's thread with a saved pick its last session did not run on, or nil for none.
+  defp picked_thread(next), do: Map.put(page()["thread"], "next_switch", next)
+
+  defp next_switch(fields \\ %{}),
+    do: "s-0" |> switch_json(fields) |> Map.drop(["id", "type", "at"])
+
+  defp dividers(view), do: for("entry-switch-" <> _ = id <- drawn(view), do: id)
+
+  defp switch_json(id, fields) do
+    Map.merge(
+      %{
+        "id" => "switch-" <> id,
+        "type" => "switch",
+        "harness" => "claude",
+        "profile" => "work",
+        "model" => "opus",
+        "effort" => nil,
+        "service_tier" => nil,
+        "at" => "2026-12-09T09:01:00Z"
+      },
+      fields
+    )
+  end
+
+  # The entries of the page in their order, by id.
+  defp drawn(view) do
+    for {"div", attrs, _} <-
+          view
+          |> render()
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query("#entries > div")
+          |> Enum.flat_map(&LazyHTML.to_tree/1),
+        {"id", id} <- attrs,
+        not String.contains?(id, "day"),
+        do: id
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a switch annex stored shows its divider, and one this Ontic does not know shows nothing",
+       %{conn: conn} do
+    known = switch_json("s-2", %{"harness" => "codex", "model" => nil, "effort" => "high"})
+    unknown = switch_json("s-3", %{"harness" => "abacus"})
+    annex!(page(%{"entries" => page()["entries"] ++ [known, unknown]}))
+    {view, _stream} = open!(conn)
+
+    assert has_element?(
+             view,
+             "#entry-switch-s-2 [data-entry=switch-divider][data-harness=codex][data-stamp]",
+             "High"
+           )
+
+    refute has_element?(view, "#entry-switch-s-3")
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a switch with fields that are no text draws without them, and an unreadable one not at all" do
+    odd = for value <- [7, %{"a" => 1}, ["high"], true], do: value
+
+    for value <- odd, field <- ~w(effort service_tier model profile) do
+      json = switch_json("s-2", %{field => value})
+      assert [entry] = ThreadLive.Remote.decoded([json], "annex")
+      assert %{id: "switch-s-2", type: :switch, harness: :claude} = entry
+      assert Map.fetch!(entry, String.to_existing_atom(field)) == nil
+    end
+
+    for value <- odd, field <- ~w(harness at) do
+      assert ThreadLive.Remote.decoded([switch_json("s-2", %{field => value})], "annex") == []
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a pick on annex's thread draws one divider, which its next session takes over",
+       %{conn: conn} do
+    page = page(%{"thread" => picked_thread(nil), "session_id" => "s-1", "status" => "ended"})
+    annex!(page)
+    {view, stream} = open!(conn)
+    divider = "#entries [data-entry=switch-divider]"
+
+    # Another project, domain or permission is no switch.
+    moved = Map.merge(picked_thread(nil), %{"domain" => "personal", "permission" => "run_free"})
+    emit(stream, "thread", moved)
+    assert dividers(view) == []
+
+    emit(stream, "thread", picked_thread(next_switch(%{"effort" => "low"})))
+    assert has_element?(view, divider, "Low")
+    emit(stream, "thread", picked_thread(next_switch(%{"effort" => "high"})))
+    assert [_only] = dividers(view)
+    assert has_element?(view, divider, "High")
+
+    # Back to what ran before.
+    emit(stream, "thread", picked_thread(nil))
+    assert dividers(view) == []
+
+    # It outlives a stream that ends.
+    picked = picked_thread(next_switch(%{"harness" => "codex"}))
+    emit(stream, "thread", picked)
+    emit(stream, "page", %{page | "thread" => picked})
+    assert has_element?(view, divider <> "[data-harness=codex]")
+
+    said = %{"id" => "you-m-1", "type" => "you", "text" => "Go on", "message_id" => "m-1"}
+    next = switch_json("s-2", %{"harness" => "codex"})
+    emit(stream, "entries", %{"entries" => [next]})
+    emit(stream, "status", %{"status" => "idle", "session_id" => "s-2"})
+    emit(stream, "entries", %{"entries" => [said]})
+    assert ["entry-switch-live-" <> _, "entry-you-m-1"] = Enum.take(drawn(view), -2)
+    assert [_only] = dividers(view)
+
+    # A new read has the stored one alone.
+    entries = page["entries"] ++ [next, said]
+    emit(stream, "page", %{page | "entries" => entries, "session_id" => "s-2"})
+    assert Enum.take(drawn(view), -2) == ["entry-switch-s-2", "entry-you-m-1"]
+    assert dividers(view) == ["entry-switch-s-2"]
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a pick made before the page opened has its divider, and picking back takes it away",
+       %{conn: conn} do
+    picked = picked_thread(next_switch(%{"harness" => "codex"}))
+    annex!(page(%{"thread" => picked, "session_id" => "s-1", "status" => "ended"}))
+    {view, stream} = open!(conn)
+    assert ["entry-switch-live-" <> _] = dividers(view)
+
+    emit(stream, "thread", picked_thread(nil))
+    assert dividers(view) == []
+
+    # The next session runs as the last one did, so it brings none.
+    emit(stream, "status", %{"status" => "running", "session_id" => "s-2"})
+    assert dividers(view) == []
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a message sent on the pick stands under its divider before annex says it back",
+       %{conn: conn} do
+    next = next_switch(%{"harness" => "codex"})
+
+    page = page(%{"thread" => picked_thread(next), "session_id" => "s-1", "status" => "ended"})
+
+    send_one = fn view, mid ->
+      render_hook(view, "send", %{"text" => "Go on", "message_id" => mid})
+      "entry-you-" <> mid
+    end
+
+    # The page opened after the pick.
+    annex!(page)
+    {view, stream} = open!(conn)
+    bubble = send_one.(view, "m-1")
+    assert ["entry-switch-live-" <> _, ^bubble] = Enum.take(drawn(view), -2)
+    emit(stream, "entries", %{"entries" => [switch_json("s-2", %{"harness" => "codex"})]})
+    emit(stream, "status", %{"status" => "running", "session_id" => "s-2"})
+    assert ["entry-switch-live-" <> _, ^bubble] = Enum.take(drawn(view), -2)
+    said = %{"id" => "you-m-1", "type" => "you", "text" => "Go on", "message_id" => "m-1"}
+    emit(stream, "entries", %{"entries" => [said]})
+    assert ["entry-switch-live-" <> _, ^bubble] = Enum.take(drawn(view), -2)
+    assert [_only] = dividers(view)
+
+    # One it said back stays where it is when another switch comes.
+    emit(stream, "status", %{"status" => "ended", "session_id" => "s-2"})
+    emit(stream, "thread", picked_thread(next_switch()))
+    assert [^bubble, "entry-switch-live-" <> _] = Enum.take(drawn(view), -2)
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a message sent before annex named the pick goes under its divider too", %{conn: conn} do
+    page = page(%{"thread" => picked_thread(nil), "session_id" => "s-1", "status" => "ended"})
+    annex!(page)
+    next = %{"harness" => "codex"}
+
+    # The pick is named first, then the session joins. Or only the session does.
+    for named? <- [true, false] do
+      {view, stream} = open!(conn)
+
+      for mid <- ["m-2", "m-1"],
+          do: render_hook(view, "send", %{"text" => "Go on", "message_id" => mid})
+
+      if named?, do: emit(stream, "thread", picked_thread(next_switch(next)))
+      emit(stream, "entries", %{"entries" => [switch_json("s-2", next)]})
+
+      assert ["entry-switch-" <> _, "entry-you-m-2", "entry-you-m-1"] =
+               Enum.take(drawn(view), -3)
+
+      assert [_only] = dividers(view)
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a pick during annex's turn draws its divider after it, over the message that waited",
+       %{conn: conn} do
+    annex!(page(%{"session_id" => "s-1", "status" => "running"}))
+    {view, stream} = open!(conn)
+    said = %{"id" => "you-m-1", "type" => "you", "text" => "Go on", "message_id" => "m-1"}
+    emit(stream, "entries", %{"entries" => [Map.put(said, "queued", true)]})
+
+    picked = picked_thread(next_switch(%{"harness" => "codex"}))
+    emit(stream, "thread", Map.put(picked, "switching", "Codex"))
+    assert has_element?(view, "#composer-switching", "Switches to Codex after this turn.")
+    assert dividers(view) == []
+
+    emit(stream, "status", %{"status" => "ended", "session_id" => "s-1"})
+    assert ["entry-switch-live-" <> _] = dividers(view)
+
+    next = switch_json("s-2", %{"harness" => "codex"})
+    emit(stream, "entries", %{"entries" => [next, said]})
+    assert ["entry-switch-live-" <> _, "entry-you-m-1"] = Enum.take(drawn(view), -2)
+    assert [_only] = dividers(view)
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "an annex on an older Ontic, which names no switch, draws none", %{conn: conn} do
+    annex!(page(%{"session_id" => "s-1", "status" => "ended"}))
+    {view, stream} = open!(conn)
+    emit(stream, "thread", Map.put(page()["thread"], "harness", "codex"))
+    emit(stream, "thread", Map.put(page()["thread"], "next_switch", "codex"))
+    assert has_element?(view, "#entry-msg-a-0")
+    assert dividers(view) == []
+  end
+
   @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.web.threads.req.remote_thread_api"]
   test "a remote helper shows its topic and model at both widths and its label only once", %{
     conn: conn

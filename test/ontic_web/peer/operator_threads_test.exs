@@ -930,7 +930,18 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     call("operator-key", :post, url <> "/switch", %{"pick" => value})
     call("operator-key", :post, url <> "/stop")
     assert %{"entries" => entries} = await_sse("entries", "you-behind")
-    assert Enum.any?(entries, &(&1["id"] == "you-behind" and &1["queued"] == false))
+    [_harness, _profile, model] = String.split(value, ":", parts: 3)
+
+    # The divider comes first, as the next read of the page has it.
+    assert [%{"id" => "switch-" <> next, "type" => "switch", "model" => ^model} = divider | sent] =
+             entries
+
+    assert %{"harness" => "claude", "at" => "" <> _} = divider
+    assert Map.has_key?(divider, "effort") and Map.has_key?(divider, "service_tier")
+    assert next != id
+    assert Enum.any?(sent, &(&1["id"] == "you-behind" and &1["queued"] == false))
+    page = call("operator-key", :get, url) |> json_response(200)
+    assert [^divider] = for(%{"type" => "switch"} = entry <- page["entries"], do: entry)
 
     # Later messages stream in from the new session as well.
     body = %{"text" => "!reply And one more", "message_id" => "later"}
@@ -938,6 +949,46 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert await_sse("entries", "msg-")
     assert Runtime.lookup({:chat, agent.id}) != id
 
+    FleetStreamAdapter.stop(stream)
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a pick no session runs on yet is named until it is picked back or a session starts" do
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    url = "/peer/v1/operator/threads/#{env_slug()}"
+    :ok = Runtime.send_message(id, "first", "!reply Done")
+    await_status(id, :idle)
+    read = fn -> call("operator-key", :get, url) |> json_response(200) end
+    assert %{"next_switch" => nil, "switch" => switch} = read.()["thread"]
+    stream = open_stream(env_slug())
+    await_sse("page", env_slug())
+
+    before = Agents.current_version(Agents.get(env_slug()))
+    back = "#{before.harness}:#{before.profile}:#{before.model}"
+    %{"value" => value} = Enum.find(switch["models"], &(not &1["current"]))
+    [_harness, _profile, model] = String.split(value, ":", parts: 3)
+
+    call("operator-key", :post, url <> "/switch", %{"pick" => value})
+    assert %{"next_switch" => %{"model" => ^model}} = await_sse("thread", ~s("next_switch":{))
+    eventually(fn -> assert Runtime.lookup({:chat, agent.id}) == nil end)
+    assert %{"thread" => %{"next_switch" => next}, "status" => "ended"} = read.()
+    assert %{"harness" => "claude", "model" => ^model, "effort" => _, "service_tier" => _} = next
+
+    call("operator-key", :post, url <> "/switch", %{"pick" => back})
+    assert %{"next_switch" => nil} = await_sse("thread", ~s("next_switch":null))
+    assert read.()["thread"]["next_switch"] == nil
+
+    call("operator-key", :post, url <> "/switch", %{"pick" => value})
+    body = %{"text" => "!reply On the pick", "message_id" => "second"}
+    call("operator-key", :post, url <> "/send", body)
+    assert %{"entries" => [%{"type" => "switch"} | _]} = await_sse("entries", "switch-")
+    assert await_sse("entries", "you-second")
+    page = read.()
+    assert page["thread"]["next_switch"] == nil
+    ids = ids(page)
+    at = Enum.find_index(ids, &String.starts_with?(&1, "switch-"))
+    assert at < Enum.find_index(ids, &(&1 == "you-second"))
     FleetStreamAdapter.stop(stream)
   end
 
