@@ -830,11 +830,21 @@ defmodule OnticWeb.HomeTest do
     render_async(view)
     assert has_element?(view, "#home-bw-retry:not([disabled])", "Retry bw")
 
+    # The Operator hears which board it is, from the note as from the sheet.
+    {:error, {_redirect, %{to: to}}} =
+      conn |> home() |> element("#home-bw-operator", "Ask Operator") |> render_click()
+
+    assert String.starts_with?(to, Ontic.Operator.path() <> "?diagnose=")
+    [_path, token] = String.split(to, "diagnose=")
+    assert {:ok, %{error: error}} = OnticWeb.Live.Diagnose.verify(URI.decode_www_form(token))
+    assert error =~ birch
+
     Agent.update(Ontic.AttentionFakes.Bw, &Map.put(&1, :raise, []))
     view |> element("#home-bw-retry") |> render_click()
     render_async(view)
     refute has_element?(view, "#home-bw-missing")
     refute has_element?(view, "#home-bw-retry")
+    refute has_element?(view, "#home-bw-operator")
     assert Enum.count(Attention.state().rows, &(&1.kind == :bw)) == 2
   end
 

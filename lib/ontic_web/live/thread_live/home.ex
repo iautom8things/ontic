@@ -2956,6 +2956,18 @@ defmodule OnticWeb.ThreadLive.Home do
               >
                 <.retry_words name="bw" retrying={MapSet.member?(@retrying, :bw)} />
               </.button>
+              <.diagnose
+                :if={Keyword.has_key?(@failing, :bw)}
+                id="home-bw-operator"
+                failure={
+                  source_failure(%{
+                    source: :bw,
+                    message: @failing[:bw],
+                    partial: Attention.partial?(@attention, :bw),
+                    now: @now
+                  })
+                }
+              />
             </div>
 
             <.source_sheet
@@ -3710,14 +3722,14 @@ defmodule OnticWeb.ThreadLive.Home do
     do:
       "Ontic could not read your bw boards, so new tickets that need you may be missing here. The tickets shown are from the last good check."
 
-  # What the sheet's Diagnose sends.
-  defp source_failure(assigns) do
+  # What Ask Operator sends, from the sheet and from the note about the boards.
+  defp source_failure(%{source: source, message: message, now: now} = failing) do
     %{
-      what: "Home's #{assigns.name} refresh",
-      error: "#{assigns.words} #{assigns.message}",
-      at: assigns.now,
-      records: [{"source", to_string(assigns.source)}],
-      modules: ["Ontic.Attention", source_module(assigns.source), "Ontic.Jobs.AttentionRefresh"]
+      what: "Home's #{source_name(source)} refresh",
+      error: "#{words(failing)} #{message}",
+      at: now,
+      records: [{"source", to_string(source)}],
+      modules: ["Ontic.Attention", source_module(source), "Ontic.Jobs.AttentionRefresh"]
     }
   end
 
