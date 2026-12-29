@@ -1017,6 +1017,8 @@ const checks = [
       return [box.top, box.height, name.left, name.width].join(" ")
     }).join("|"))
     await page.mouse.move(700, 5)
+    // Select stands in the list, which scrolls.
+    await page.locator("#rail-select").scrollIntoViewIfNeeded()
     const before = await places()
     await page.locator("#rail-select").click()
     await page.locator("#rail-select-bar").waitFor()
@@ -1044,6 +1046,25 @@ const checks = [
     await page.locator("#toast-info-undo").click()
     for (const id of rows) await page.locator("#" + id).waitFor()
     await page.keyboard.press("Escape")
+  }},
+  {name: "the Select bar keeps its four buttons on one line in the narrowest sidebar", async run({page, go}) {
+    await go("/")
+    for (const width of [260, 296]) {
+      await page.evaluate(width => localStorage.setItem("ontic:rail-width", width), width)
+      await go("/")
+      await page.locator("#rail-select").click()
+      // The widest the bar gets: a pinned thread picked alone reads Unpin.
+      await page.locator("#rail-pins input[id$=-pick]").first().click()
+      await page.locator("#rail-select-bar-pin", {hasText: "Unpin"}).waitFor()
+      const cut = await page.locator("#rail-select-bar").evaluate(bar => {
+        const edge = bar.getBoundingClientRect()
+        const buttons = [...bar.querySelectorAll("button:not([role=menuitem])")].map(b => b.getBoundingClientRect())
+        return buttons.some(b => b.right > edge.right || b.left < edge.left || b.top !== buttons[0].top)
+      })
+      must(!cut, "At " + width + " px a button crosses the edge of the bar or wraps")
+      await page.keyboard.press("Escape")
+    }
+    await page.evaluate(() => localStorage.removeItem("ontic:rail-width"))
   }},
   {name: "a row's menu opens from the keyboard", async run({page, go}) {
     await go("/")
