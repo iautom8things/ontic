@@ -753,7 +753,7 @@ defmodule OnticWeb.TicketsLive do
         %{
           key: ticket_key(board.slug, id),
           ticket: Map.take(ticket, ~w(id title status type priority labels blocked_by)),
-          board: Map.take(board, [:slug, :name, :domain, :machine]),
+          board: Map.take(board, [:slug, :name, :domain, :machine, :lead]),
           blockers: blockers,
           current?: selection == {board.slug, id},
           patch: ticket_index_path(filters, {board.slug, id})

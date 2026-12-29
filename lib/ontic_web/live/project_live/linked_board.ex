@@ -136,7 +136,7 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
     %{
       key: key(there, row),
       ticket: ticket,
-      board: Map.take(there, [:slug, :name, :domain]),
+      board: there |> Map.take([:slug, :name, :domain]) |> Map.put(:lead, row.board[:lead]),
       blockers: blockers,
       current?: false,
       show_board: false,
