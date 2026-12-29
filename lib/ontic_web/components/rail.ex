@@ -198,6 +198,13 @@ defmodule OnticWeb.Rail do
     do: send_update(pid, __MODULE__, id: "rail", waiting_by: waiting_by)
 
   @doc """
+  Hands the rail on the page in `pid` (the calling page by default) the places Home
+  gives the threads that ask (`Ontic.Attention.thread_places/1`).
+  """
+  @spec reorder(pid(), %{String.t() => non_neg_integer()}) :: :ok
+  def reorder(pid \\ self(), asks), do: send_update(pid, __MODULE__, id: "rail", asks: asks)
+
+  @doc """
   Tells the rail on the page in `pid` (the calling page by default) that
   the spaces changed, so the strip draws them again.
   """
@@ -301,6 +308,8 @@ defmodule OnticWeb.Rail do
   def update(%{waiting_by: waiting_by}, socket),
     do: {:ok, assign(socket, :waiting_by, waiting_by)}
 
+  def update(%{asks: asks}, socket), do: {:ok, assign(socket, :asks, asks)}
+
   def update(%{spaces: true}, socket), do: {:ok, assign(socket, :spaces_at, make_ref())}
 
   def update(%{fleet: true}, socket), do: {:ok, socket |> put_fleet() |> drop_filters()}
@@ -351,6 +360,7 @@ defmodule OnticWeb.Rail do
      |> assign_new(:settings_open, fn -> false end)
      |> assign_new(:more?, fn -> false end)
      |> assign_new(:waiting_by, &Shell.waiting_by/0)
+     |> assign_new(:asks, &Shell.asks/0)
      |> assign_new(:spaces_at, fn -> nil end)
      |> assign_new(:settled, fn -> nil end)
      |> assign_new(:folds, &MapSet.new/0)
@@ -2791,6 +2801,7 @@ defmodule OnticWeb.Rail do
         known: if(assigns.rows?, do: known(assigns.threads, assigns.peer_agents), else: %{}),
         pins?: "pins" in assigns.folds,
         focus: assigns.focus,
+        asks: assigns.asks,
         open: open,
         all?: assigns.more?
       )
@@ -2895,8 +2906,9 @@ defmodule OnticWeb.Rail do
 
   Options: `mode`, `view`, `machine` (keeps the rows of one machine), `project`, `index`
   (the thread groups), `members` (their rows on other machines), `peers` (other
-  machines' open threads, `peer_rows/4`), `known` (`known/2`), `focus`, `open` and
-  `all?`, as `OnticWeb.RailDays.split/2` takes them.
+  machines' open threads, `peer_rows/4`), `known` (`known/2`), `asks` (Home's places,
+  `Ontic.Attention.thread_places/1`), `focus`, `open` and `all?`, as
+  `OnticWeb.RailDays.split/2` takes them.
   """
   @spec list([{String.t(), [map()]}], keyword()) :: %{
           key: String.t(),
@@ -2935,7 +2947,7 @@ defmodule OnticWeb.Rail do
       needs
       |> Enum.map(&Map.merge(&1, %{needs?: true, from: &1.above && &1.above.label}))
       |> then(&Shell.order("needs-you", &1))
-      |> Enum.sort_by(&need/1)
+      |> Enum.sort_by(&{need(&1), home_place(&1, opts[:asks] || %{})})
 
     # An old reply waits aside, where its machine's name needs the room it had in Needs you.
     rest =
@@ -3166,6 +3178,10 @@ defmodule OnticWeb.Rail do
   defp need(%{presence: :waiting}), do: 0
   defp need(%{was: :waiting}), do: 0
   defp need(row), do: if(row.presence == :stuck or row[:was] == :stuck, do: 1, else: 2)
+
+  # What waits stands as Home lists it. What Home does not list comes after, newest first, as
+  # an atom sorts after every number.
+  defp home_place(row, asks), do: if(need(row) == 0, do: Map.get(asks, row.path, :unlisted))
 
   # What a branch draws once it is unfolded: what lives, then the idle ones, of which the
   # ones past the fifth stay behind one line, then a line that counts the ended ones. A

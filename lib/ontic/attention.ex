@@ -649,6 +649,43 @@ defmodule Ontic.Attention do
   def row(%__MODULE__{rows: rows}, id), do: Enum.find(rows, &(&1.id == id))
   def row(nil, _id), do: nil
 
+  # What a row asks for its thread, as the other kinds name a thread or an agent only as
+  # where they come from.
+  @asks [
+    :ask,
+    :question,
+    :decision_ask,
+    :routine_proposal,
+    :tool_hold,
+    :draft,
+    :cross_domain,
+    :field_change,
+    :other
+  ]
+
+  @doc """
+  The place in `rows`, in the order Home lists them, of the first request of each thread that
+  asks for something, by the path that opens the thread here. Needs you reads it
+  (ontic.web.shell.req.attention_flow).
+  """
+  @spec thread_places(t()) :: %{String.t() => non_neg_integer()}
+  def thread_places(%__MODULE__{rows: rows}) do
+    for {row, place} <- Enum.with_index(rows),
+        path = asking_thread(row),
+        reduce: %{},
+        do: (places -> Map.put_new(places, path, place))
+  end
+
+  defp asking_thread(%Row{kind: kind, source: :peer, data: data}) when kind in @asks,
+    do: data[:thread][:path]
+
+  defp asking_thread(%Row{kind: kind, data: data}) when kind in @asks, do: data[:asked_in][:path]
+
+  defp asking_thread(%Row{data: %{item: %Item{kind: :thread_move, refs: refs}}}),
+    do: "/chat/" <> refs["thread_id"]
+
+  defp asking_thread(_row), do: nil
+
   @doc """
   "checked N min ago" for a polled source's row: whole minutes from its
   last successful check to `now` (ontic.attention.checked_age).
