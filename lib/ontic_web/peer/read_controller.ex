@@ -984,7 +984,6 @@ defmodule OnticWeb.Peer.ReadController do
   defp pr_watches_json(now, one) do
     watches =
       PrWatcher.list()
-      |> Enum.filter(&(one in [nil, one && Scope.watch_domain(&1)]))
       |> Enum.filter(fn w ->
         if w.status in [:merged, :closed, :stopped] do
           ended_at = w.state_changed_at || w.updated_at || w.inserted_at
@@ -993,6 +992,7 @@ defmodule OnticWeb.Peer.ReadController do
           true
         end
       end)
+      |> Enum.filter(&(one in [nil, one && Scope.watch_domain(&1)]))
 
     if watches == [] do
       []
