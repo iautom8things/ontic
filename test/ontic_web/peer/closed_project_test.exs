@@ -436,7 +436,7 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
     # The first reading fills what this machine keeps for the next one.
     read.()
     before = read.()
-    closed = world!("Quillfeather", :personal)
+    closed = world!("Quillfeather#{System.unique_integer([:positive])}", :personal)
     since = read.()
 
     differ =
@@ -451,7 +451,7 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
   end
 
   test "to name a closed thing reads as to name nothing, and changes nothing", _c do
-    closed = world!("Quillfeather", :personal)
+    closed = world!("Quillfeather#{System.unique_integer([:positive])}", :personal)
     n = names(closed)
     kept = fn -> for {_kind, %_{} = row} <- closed, do: Repo.reload!(row) end
     before = kept.()

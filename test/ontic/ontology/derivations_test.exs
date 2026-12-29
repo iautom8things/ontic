@@ -81,8 +81,8 @@ defmodule Ontic.Ontology.DerivationsTest do
        %{triage: triage} do
     ticket = node!(triage, "ticket", "Quokka migration")
     other = node!(triage, "ticket", "Numbat cleanup")
-    runbook = node!(triage, "artifact", "Poller runbook")
     survivor = node!(triage, "person", "Zuri Yale")
+    runbook = node!(triage, "artifact", "Poller runbook")
     loser = node!(triage, "person", "Zuri Y.")
 
     replaced = assert!(%{subject_id: ticket.id, predicate: "status", value: "In review"})

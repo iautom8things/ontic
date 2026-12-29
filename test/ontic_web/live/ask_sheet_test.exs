@@ -8,7 +8,7 @@ defmodule OnticWeb.AskSheetTest do
 
   import Ontic.WorkersHelpers, only: [insert_worker!: 1, worker_session!: 2]
   import Phoenix.LiveViewTest
-  import Ontic.RuntimeCase, only: [eventually: 1]
+  import Ontic.RuntimeCase, only: [eventually: 1, kill!: 1]
 
   alias Ontic.{Agents, FakeHarness, FleetStub, Ledger, Projects, Repo, ToolsHelpers}
   alias Ontic.PrWatcher.Watch
@@ -424,7 +424,7 @@ defmodule OnticWeb.AskSheetTest do
     assert eventually(fn -> Ontic.Sessions.live_id(operator) end)
 
     Process.flag(:trap_exit, true)
-    Process.exit(view.pid, :kill)
+    kill!(view.pid)
     assert eventually(fn -> Ontic.Sessions.live_id(operator) == nil end)
   end
 

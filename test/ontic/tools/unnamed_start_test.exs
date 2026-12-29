@@ -55,7 +55,7 @@ defmodule Ontic.Tools.UnnamedStartTest do
     end
   end
 
-  defp full!, do: for(n <- 1..Workers.cap(), do: starting!("adhoc-here-#{n}"))
+  defp full!, do: for(n <- 1..Workers.cap(), do: starting!("adhoc-full-#{n}"))
 
   defp starting!(ref),
     do: insert_worker!(%{ticket_ref: ref, mode: :prompt, repo: "/tmp/x", status: :starting})
