@@ -87,6 +87,7 @@ defmodule OnticWeb.Layouts do
           ]}
         >
           {render_slot(@inner_block)}
+          <div id="ink" class="ink" phx-update="ignore" data-snap-ui></div>
         </main>
       </div>
     </div>

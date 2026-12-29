@@ -137,6 +137,9 @@ defmodule Ontic.Look.Pairs do
            {:text, "canvas", "stuck-ink"},
            # Non-text, 3:1.
            {:non_text, "annotate", "canvas"},
+           # An agent's loop and its few words, on their canvas halo.
+           {:text, "ink-agent", "canvas"},
+           {:text, "ink-agent", "raised"},
            for(bg <- @surfaces, do: {:non_text, "edge", bg}),
            for(
              fg <- ~w(switch-on switch-edge),

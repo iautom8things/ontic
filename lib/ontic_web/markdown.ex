@@ -55,7 +55,8 @@ defmodule OnticWeb.Markdown do
   text node becomes a slot, a span only this module writes, swapped for the
   chip after sanitizing, so agent text cannot forge a chip. A token
   anywhere else, inline code and fences included, turns back into the
-  marker's literal text. A table sits in its own sideways scroll box
+  marker's literal text. A link to a part of a page, `[checks failing](#a7)`, becomes
+  `span.ontic-ink-a22`, plain words that assets/js/ink.js draws around in the ask window. A table sits in its own sideways scroll box
   (`.md-table`).
 
   An open message is a streaming prefix: it renders with auto_close, so an
@@ -595,7 +596,11 @@ defmodule OnticWeb.Markdown do
   # A chip is a link, so a marker in a link's text stays text: no nested <a>.
   # A link to one of Ontic's own pages becomes an entity slot instead.
   defp inline(%MDEx.Link{url: url} = link, ctx, acc) do
-    case ctx.scan? && internal(url) do
+    case page_part(url) || (ctx.scan? && internal(url)) do
+      {:part, name} ->
+        text = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> escape()
+        {[%MDEx.Raw{literal: ~s(<span class="ontic-ink-#{name}">#{text}</span>)}], acc}
+
       {kind, key} ->
         label = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> String.trim()
         {raw, acc} = entity_slot(kind, key, if(label == "", do: key, else: label), acc)
@@ -628,6 +633,9 @@ defmodule OnticWeb.Markdown do
   end
 
   defp beside(_link, _ctx), do: []
+
+  defp page_part("#" <> name), do: if(name =~ ~r/\Aa\d{1,6}\z/, do: {:part, name})
+  defp page_part(_url), do: nil
 
   defp default_inline(other, ctx, acc) do
     {other, acc} = node(other, ctx, acc)

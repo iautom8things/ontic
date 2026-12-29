@@ -1,6 +1,6 @@
 defmodule Ontic.Look do
   @moduledoc """
-  The look as data: 208 typed `--o-` tokens and their immutable versions.
+  The look as data: 210 typed `--o-` tokens and their immutable versions.
   Only this module writes look tokens, versions and preset revisions, and only
   through `Ontic.Ledger.transact/4`, so every version is one change by its
   actor with `change_rows` keeping each token's old row.
