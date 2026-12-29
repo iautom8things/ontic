@@ -598,6 +598,30 @@ defmodule Ontic.Runtime.Session.CoreTest do
     end
 
     @tag spec: "ontic.runtime.session.req.hang_timer"
+    test "a reply that waits for a call its harness hides has the 60 minutes, until the next one starts" do
+      {s, effects} =
+        run(running(), [
+          {:event, {:text_delta, %{message_id: "a", text: "x"}}, at(10, 0)},
+          {:next_step, true, at(10, 1)}
+        ])
+
+      assert List.last(arms(effects, :hang)) == 60 * 60_000
+
+      # A call it does show can end while the hidden one goes on.
+      {s, effects} =
+        run(s, [
+          {:event, {:tool_started, %{call_id: "c1", name: "Bash", kind: :tool, summary: ""}},
+           at(10, 2)},
+          {:event, {:tool_updated, %{call_id: "c1", status: :completed, summary: ""}}, at(10, 3)}
+        ])
+
+      assert List.last(arms(effects, :hang)) == 60 * 60_000
+
+      {_s, effects} = Core.handle(s, {:next_step, false, at(10, 4)})
+      assert arms(effects, :hang) == [20 * 60_000]
+    end
+
+    @tag spec: "ontic.runtime.session.req.hang_timer"
     @tag spec: "ontic.runtime.session.scenario.hang_ends_extractor"
     @tag spec: "ontic.helpers.no_answer"
     test "an extractor's or a helper's hang emits a cancel and ends it as hung" do
