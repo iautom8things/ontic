@@ -199,6 +199,8 @@ async function stuckRows({page, ask, go}, to, size) {
   await page.screenshot({path: path.join(proof, size + "-stuck-rows.png")})
   for (const title of ["Nightly price sync", long, short]) {
     await page.mouse.move(700, 5)
+    // Or the pointer would scroll to it.
+    await row(title).scrollIntoViewIfNeeded()
     const still = await look(title)
     must(!still.cut.length, title + " cuts " + still.cut.join(" and "))
     const beside = still.acts < still.name.bottom
@@ -1604,7 +1606,8 @@ async function signIn(page, base) {
 
 async function main() {
   fs.mkdirSync(proof, {recursive: true})
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ontic-night-data-"))
+  // Ontic hides every file below /tmp/ontic-, where its tunnel sockets are.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "night-data-"))
   const ports = {
     laptop: {web: await freePort(), agent: await freePort()},
     buildbox: {web: await freePort(), agent: await freePort()}

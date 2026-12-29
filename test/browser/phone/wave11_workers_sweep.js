@@ -154,7 +154,7 @@ async page => {
       await goto("/usage")
       await find("#usage-closest-title").waitFor()
       check(await find("#usage-closest").evaluate(el => el.getBoundingClientRect().top -
-        el.previousElementSibling.getBoundingClientRect().bottom >= 16), "Usage spacing")
+        document.querySelector("#usage-menus").previousElementSibling.getBoundingClientRect().bottom >= 16), "Usage spacing")
       await find("#usage-closest").evaluate(el => el.scrollIntoView({block: "center"}))
       await shot("usage")
       if (phone) {

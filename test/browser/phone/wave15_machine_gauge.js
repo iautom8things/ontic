@@ -29,6 +29,8 @@ async page => {
       check((await box(line)).height === 44, at("The machines' line is not 44 px tall"))
       await line.click()
       await gauge.waitFor()
+      // The browser says that the fold moved a moment after it did.
+      await page.waitForFunction(() => localStorage.getItem("ontic:machines") === "open")
       await page.reload()
       await gauge.waitFor()
       await name.click()

@@ -69,7 +69,7 @@ async page => {
       await sheet.locator("[id$='-opt-0']").click()
       left--
       await place.filter({hasText: "1 of " + left}).waitFor()
-      await page.locator("#toast-info-text", {hasText: "Decision recorded: Ship tonight."}).waitFor()
+      await page.locator("#toast-info-text", {hasText: "You chose Ship tonight."}).waitFor()
       await count.filter({hasText: String(left)}).waitFor()
       await shot("answered-dark")
       check(new URL(page.url()).pathname === path, at("Left the page after an answer"))
