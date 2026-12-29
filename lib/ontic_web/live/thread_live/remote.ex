@@ -203,6 +203,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "thread" => thread_json(thread, read.session, only),
       "entries" => Enum.slice(entries, from, upto - from),
       "cursor" => cursor,
+      "earlier_turns" => cursor && earlier_turns(read, Enum.take(entries, from)),
       "session_id" => id || (read.session && read.session.id),
       "status" => read.status && to_string(read.status),
       "mode" => read.mode && to_string(read.mode),
@@ -212,6 +213,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
 
     {json, read.state, id}
+  end
+
+  # The owner's turns before this page: those the window lacks, and those of it that a page
+  # further back sends.
+  defp earlier_turns(read, cut) do
+    Thread.earlier_turns(read.chain, read.before, []) +
+      Enum.count(cut, &(&1["type"] == "you" and &1["from"] == nil))
   end
 
   @doc "The object of the turn that ended `thread` early, or nil while nothing did."
@@ -357,6 +365,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       entries: entries ++ queued ++ if(window == nil, do: kept(thread, only), else: []),
       session: session,
       cursor: page.cursor,
+      chain: chain,
+      before: before,
       state: if(live?, do: %{state | seq: max(state.seq, info.seq)}, else: state),
       status: if(live?, do: info.status, else: session && session.status == :ended && :ended),
       turn_at: if(working, do: ThreadLive.turn_start(ring)),
@@ -908,6 +918,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       status: nil,
       mode: nil,
       cursor: nil,
+      # The owner's turns before the page, as that machine counts them.
+      earlier_turns: nil,
       # The day of the newest entry, and the oldest one's with its line's id.
       last_day: nil,
       first_day: nil,
@@ -1143,6 +1155,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put(
       thread: thread(page["thread"], socket.assigns.remote.thread),
       cursor: page["cursor"],
+      earlier_turns: page["earlier_turns"],
       loaded: true
     )
     |> put_limits()
@@ -1520,6 +1533,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       last_day: last,
       thread: thread(page["thread"], socket.assigns.remote.thread),
       cursor: page["cursor"],
+      earlier_turns: page["earlier_turns"],
       loaded: true,
       fresh: true,
       landed: true,
@@ -2986,7 +3000,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> put(first_day: first || socket.assigns.remote.first_day)
 
     {:noreply,
-     socket |> drew(entries) |> put(cursor: page["cursor"], earlier: false) |> look(entries)}
+     socket
+     |> drew(entries)
+     |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
+     |> look(entries)}
   end
 
   def handle_async({:remote, :earlier, _cursor}, result, socket) do
@@ -3527,6 +3544,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               data-loading={to_string(!@remote.loaded && !@remote.offline)}
               data-centered={to_string(@remote.landing != nil)}
               data-rejoining="false"
+              data-earlier-turns={@remote.earlier_turns}
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"
             >
               <p

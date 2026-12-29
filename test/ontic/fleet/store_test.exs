@@ -28,11 +28,13 @@ defmodule Ontic.Fleet.StoreTest do
   @tag spec: "ontic.web.threads.req.remote_first_page"
   test "a thread's kept page holds the older entries read, while the pages meet and stay small" do
     page = fn ids, cursor ->
-      %{"entries" => Enum.map(ids, &%{"id" => &1}), "cursor" => cursor}
+      # What a page says of the turns before it goes with its cursor.
+      %{"entries" => Enum.map(ids, &%{"id" => &1}), "cursor" => cursor, "earlier_turns" => cursor}
     end
 
     kept = fn ->
       kept = Store.page("annex", "pm")
+      assert kept["earlier_turns"] == kept["cursor"]
       {Enum.map(kept["entries"], & &1["id"]), kept["cursor"]}
     end
 

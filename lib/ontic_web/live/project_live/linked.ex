@@ -142,6 +142,13 @@ defmodule OnticWeb.ProjectLive.Linked do
     )
   end
 
+  @doc "The projects of linked machines that have no page here, for the list on Projects."
+  @spec only_there([map()]) :: [map()]
+  def only_there(projects) do
+    here = projects |> Enum.map(&{&1.instance, &1.slug}) |> here()
+    Enum.reject(projects, &is_map_key(here, {&1.instance, &1.slug}))
+  end
+
   # The project as the machine's list of leads has it. An older Ontic sends no such list.
   defp entry(%{enabled: true, snapshot: %{"leads" => [_ | _] = projects}}, slug),
     do: Enum.find(projects, &(is_map(&1) and &1["slug"] == slug))

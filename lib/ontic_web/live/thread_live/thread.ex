@@ -25,7 +25,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   require Logger
 
   import Ecto.Query,
-    only: [dynamic: 2, from: 2, recursive_ctes: 2, select: 3, union: 2, with_cte: 3]
+    only: [dynamic: 2, from: 2, recursive_ctes: 2, select: 3, union: 2, with_cte: 3, subquery: 1]
 
   import Ontic.Repo.Dialect, only: [boolean: 1, json_text: 2]
 
@@ -1237,6 +1237,38 @@ defmodule OnticWeb.ThreadLive.Thread do
     else
       max(0, count - page.prompts)
     end
+  end
+
+  @doc """
+  How many turns of the owner the page does not hold, for the strip beside it
+  (ontic.web.threads.req.turn_spine): theirs among the first `before` prompts of `chain`, and
+  all of the `earlier` sessions. One count, which reads no text. A conversation that Ontic
+  did not run has no turns on record, so there each prompt counts.
+  """
+  @spec earlier_turns([String.t()], non_neg_integer(), [String.t()]) :: non_neg_integer()
+  def earlier_turns(_chain, 0, []), do: 0
+
+  def earlier_turns(chain, before, earlier) do
+    first =
+      from t in Turn,
+        where: t.session_id in ^chain and (by_owner?(t.by) or t.by in [:system, :peer]),
+        order_by: t.started_at,
+        limit: ^before,
+        select: %{by: t.by}
+
+    {known, theirs} =
+      Repo.one(from t in subquery(first), select: {count(), filter(count(), by_owner?(t.by))})
+
+    rest =
+      if earlier == [],
+        do: 0,
+        else:
+          Repo.aggregate(
+            from(t in Turn, where: t.session_id in ^earlier and by_owner?(t.by)),
+            :count
+          )
+
+    if(known == 0, do: before, else: theirs) + rest
   end
 
   defp prompt_at(%{at: at}) when is_binary(at) do

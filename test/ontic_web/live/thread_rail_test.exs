@@ -14,6 +14,7 @@ defmodule OnticWeb.ThreadRailTest do
   alias Ontic.Harness.History.Claude, as: History
   alias Ontic.Sessions.Session
   alias OnticWeb.HookSource
+  alias OnticWeb.ThreadLive.{Remote, Thread}
 
   setup :register_and_log_in_owner
 
@@ -116,8 +117,15 @@ defmodule OnticWeb.ThreadRailTest do
 
     assert has_element?(
              view,
-             "#thread > #thread-rail[phx-hook$='ThreadRail'][phx-update=ignore][aria-hidden=true][class*=layer-sticky]"
+             "#thread > #thread-rail[phx-hook$='ThreadRail'][phx-update=ignore][class*=layer-sticky]"
            )
+
+    # The marks are for the pointer. The number above them is a button for everybody.
+    for part <- ~w(track marks peek),
+        do: assert(has_element?(view, "#thread-rail [data-#{part}][aria-hidden=true]"))
+
+    assert has_element?(view, "#thread-rail button[data-earlier-turns]")
+    assert has_element?(view, "#thread-body[data-earlier-turns='0']")
 
     assert has_element?(view, "#thread-rail [data-rail][hidden] [data-track]")
     assert has_element?(view, "#rail-reveal[phx-hook$='Reveal'][data-on='rail:reveal']")
@@ -165,7 +173,8 @@ defmodule OnticWeb.ThreadRailTest do
     refute hook =~ "IntersectionObserver"
     refute hook =~ "subtree:"
     assert hook =~ "observe(this.entries, {childList: true})"
-    assert hook =~ "observe(this.body, {childList: true})"
+    assert hook =~ "observe(this.body, {childList: true, attributes: true"
+    assert hook =~ ~s(attributeFilter: ["data-earlier-turns"])
     assert hook =~ ~s(attributeFilter: ["data-status"])
     refute hook =~ ~r/"(input|keydown|keyup|beforeinput|compositionend)"/
 
@@ -179,11 +188,11 @@ defmodule OnticWeb.ThreadRailTest do
             ~r/getBoundingClientRect|getComputedStyle|offset(Top|Height)|scroll(Top|Height)|clientHeight/,
           do: name
 
-    assert Enum.sort(readers) == ~w(mark measure peek sync)
+    assert Enum.sort(readers) == ~w(mark measure peek point sync)
     assert hook =~ ~r/close\(\).*ontic:reveal.*phx:rail:reveal/s
 
     css = File.read!("assets/css/app.css")
-    [_, spine] = String.split(css, ".o-rail-track {", parts: 2)
+    [_, spine] = String.split(css, ".o-rail {", parts: 2)
 
     for token <- ~w(--o-icon --o-ink --o-turn-ink --o-harness-claude --o-harness-codex
                     --o-harness-antigravity --o-harness-grok --o-dur-quick) do
@@ -191,7 +200,71 @@ defmodule OnticWeb.ThreadRailTest do
     end
 
     assert spine =~ "@media (hover: none)"
-    assert spine =~ ".o-rail-row:hover { background-color: var(--o-hover); }"
+  end
+
+  @tag spec: "ontic.web.threads.req.turn_spine"
+  test "the turns a page lacks are the owner's alone, in one count" do
+    %{agent: agent} = env_pm!()
+
+    [older, first, second] =
+      for _ <- 1..3, do: row!(agent, %{started_at: ~U[2026-12-09 17:00:00.000000Z]})
+
+    turns = [
+      {older, ~w(owner peer owner)a, 0},
+      {first, ~w(owner peer system owner agent)a, 10},
+      {second, ~w(peer owner owner)a, 20}
+    ]
+
+    for {session, by, from} <- turns, {by, n} <- Enum.with_index(by, 1) do
+      Repo.insert!(%Ontic.Sessions.Turn{
+        session_id: session.id,
+        seq: n,
+        by: by,
+        started_at: DateTime.add(~U[2026-12-09 17:00:00.000000Z], from + n, :minute)
+      })
+    end
+
+    chain = [second.id, first.id]
+    # A turn the agent began itself stores no prompt, so it takes no place.
+    assert Thread.earlier_turns(chain, 5, []) == 2
+    assert Thread.earlier_turns(chain, 6, []) == 3
+    assert Thread.earlier_turns(chain, 6, [older.id]) == 5
+    assert Thread.earlier_turns(chain, 0, [older.id]) == 2
+    assert Thread.earlier_turns(chain, 0, []) == 0
+    # Ontic has no turns of a conversation it did not run.
+    assert Thread.earlier_turns([Ecto.UUID.generate()], 7, []) == 7
+  end
+
+  @tag spec: "ontic.web.threads.req.turn_spine"
+  test "a linked machine's page says how many of the owner's turns come before it" do
+    FakeHarness.put_env(Ontic.Harness, modules: %{})
+    %{agent: agent} = env_pm!()
+
+    records =
+      for n <- 1..3,
+          record <- [
+            prompt("Question #{n}", "2026-12-09T17:0#{n}:00Z"),
+            said("msg_#{n}", "Answer #{n}.", "2026-12-09T17:0#{n}:10Z")
+          ],
+          do: record
+
+    {hsid, pointer} = jsonl!(records)
+
+    row!(agent, %{
+      harness_session_id: hsid,
+      pointer: pointer,
+      started_at: ~U[2026-12-09 17:00:00.000000Z]
+    })
+
+    thread = Thread.load(env_slug())
+
+    {page, _state, _id} = Remote.page(thread, limit: 2)
+    assert Enum.map(page["entries"], & &1["text"]) == ["Question 3", "Answer 3."]
+    assert page["earlier_turns"] == 2
+    {page, _state, _id} = Remote.page(thread, limit: 2, before: page["cursor"])
+    assert page["earlier_turns"] == 1
+    {page, _state, _id} = Remote.page(thread, limit: 9)
+    assert {page["cursor"], page["earlier_turns"]} == {nil, nil}
   end
 
   # Each method of the hook object, by name, with its body.
