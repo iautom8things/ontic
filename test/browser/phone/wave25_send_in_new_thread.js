@@ -1,6 +1,6 @@
 // The arrow beside Send opens a thread under this one with what is typed, and nothing opens two
 // (ontic.web.threads.req.send_in_new_thread).
-async (page, {act}) => {
+async (page, {act, requests}) => {
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
   const misses = []
   for (const [width, height] of [[1512, 945], [390, 844]]) for (const scheme of ["light", "dark"]) {
@@ -169,6 +169,78 @@ async (page, {act}) => {
       await tab.screenshot({path: proof + "/wave25-worktree-" + width + ".png"})
     } finally {
       await tab.close()
+    }
+  }
+  // A thread of a linked machine: the text stays until that machine has it, and an answer that
+  // got lost opens nothing twice (ontic.web.threads.req.linked_new_thread).
+  for (const [width, height] of [[1512, 945], [390, 844]]) for (const scheme of ["light", "dark"]) {
+    const at = "linked " + width + "-" + scheme
+    const tab = await page.context().browser().newPage({
+      viewport: {width, height}, storageState: await page.context().storageState(), colorScheme: scheme,
+      hasTouch: width < 800
+    })
+    tab.setDefaultTimeout(10000)
+    tab.on("pageerror", error => misses.push(at + " page error: " + error.message.slice(0, 200)))
+    const want = (ok, what) => { if (!ok) misses.push(at + " " + what) }
+    const shot = what => tab.screenshot({path: proof + "/wave25-linked-" + what + "-" + width + "-" + scheme + ".png"})
+    const field = () => tab.inputValue("#composer-input")
+    const empty = () => tab.waitForFunction(() => !document.getElementById("composer-input").value)
+    const here = "/instances/sparebox/chat/new-threads"
+    const before = requests().filter(line => line.startsWith("child ")).length
+    try {
+      await tab.addInitScript(() => localStorage.setItem("ontic:rail-width", "480"))
+      await tab.goto(new URL(here, page.url()).href)
+      await tab.waitForSelector(".phx-connected #composer-more-button", {state: "visible"})
+      const first = "Write the release notes for " + at + "."
+      await tab.fill("#composer-input", first)
+      await tab.click("#composer-more-button")
+      await tab.waitForSelector("#composer-send-new", {state: "visible"})
+      await tab.waitForTimeout(400)
+      await shot("menu")
+      const menu = await tab.locator("#composer-more-menu").boundingBox()
+      want(menu.x >= 0 && menu.x + menu.width <= width && menu.y >= 0, "the menu leaves the screen: " + JSON.stringify(menu))
+      await tab.evaluate(() => {
+        const item = document.getElementById("composer-send-new")
+        item.click()
+        item.click()
+      })
+      await tab.waitForTimeout(300)
+      want(await field() === first, "the field emptied before that machine answered")
+      await tab.waitForSelector("#child-toast", {state: "visible"})
+      await empty()
+      await tab.waitForTimeout(500)
+      want(new URL(tab.url()).pathname === here, "the page went to " + tab.url())
+      want((await tab.innerText("#child-toast")).includes("Write the release notes for"), "the toast does not name the thread")
+      await shot("toast")
+      await tab.click("#child-toast-open")
+      await tab.waitForURL(/\/instances\/sparebox\/chat\/[0-9a-f-]{36}/)
+      const child = tab.url()
+
+      await tab.goto(new URL(here, page.url()).href)
+      await tab.waitForSelector(".phx-connected #composer-more-button", {state: "visible"})
+      const second = "Tell me about the lost answer of " + at + "."
+      await tab.fill("#composer-input", second)
+      await tab.focus("#composer-input")
+      await tab.keyboard.press("Control+Alt+Enter")
+      await tab.waitForSelector("#composer-error", {state: "visible"})
+      want(await field() === second, "the field holds " + JSON.stringify(await field()) + " after a lost answer")
+      await tab.waitForTimeout(300)
+      await shot("lost")
+      await tab.keyboard.press("Control+Alt+Enter")
+      await tab.waitForSelector("#child-toast", {state: "visible"})
+      await empty()
+      want(!await tab.locator("#composer-error").isVisible(), "the error stays")
+
+      const asked = requests().filter(line => line.startsWith("child ")).slice(before)
+      const made = new Set(asked)
+      want(asked.length === 3 && made.size === 2, "it was asked " + asked.length + " times and opened " + made.size)
+      want(child.endsWith(asked[0].split(" ")[1]), "Open went to " + child)
+    } catch (error) {
+      await shot("failed").catch(() => {})
+      misses.push(at + " " + error.message.split("\n")[0])
+    } finally {
+      await tab.close()
+      await act("drop-new-threads")
     }
   }
   if (misses.length) throw Error(misses.join(" | "))

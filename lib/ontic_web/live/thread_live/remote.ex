@@ -119,6 +119,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     Act,
     Entries,
     Kept,
+    NewChild,
     Quota,
     RemoteActivity,
     RemoteAgent,
@@ -453,6 +454,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "next_switch" => login_for(ThreadLive.next_switch(thread, session), only),
       "new" => session == nil and match?(%Thread{record: %{title: nil}}, thread),
       "may_lead" => OnticWeb.ThreadComponents.may_lead?(thread),
+      # Where a new thread opened from it would work, or nil (req.send_in_new_thread).
+      "new_thread" => NewChild.offer(thread),
       "leads" => Thread.leads?(thread),
       "project" =>
         thread.project &&
@@ -2074,6 +2077,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       agent_name: with("" <> _ = name <- json["agent"], do: name, else: (_none -> nil)),
       new: json["new"] == true,
       may_lead: json["may_lead"] == true,
+      new_thread: atom(json["new_thread"], [:folder, :worktree]),
       leads?: json["leads"] == true,
       project: project(json["project"]),
       fits: json["fits"] != false,
@@ -3645,7 +3649,13 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp refused_text(_reason, instance), do: "#{instance} did not take that. Try again."
 
-  defp offline_line(instance),
+  @doc "Shows `words` as the composer's error, or takes it away with nil."
+  @spec put_error(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
+  def put_error(socket, words), do: put(socket, error: words)
+
+  @doc "What stands where something would go to a machine out of reach."
+  @spec offline_line(String.t()) :: String.t()
+  def offline_line(instance),
     do:
       Reach.why(instance, "#{instance} is offline.") <>
         " Try again once it is back."
@@ -3732,6 +3742,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       thread={@remote.thread}
       dock={:composer}
     >
+      <:toast><ThreadLive.opened_toast toast={@home_toast} /></:toast>
       <:overlays>
         <.live_component
           :if={@diff?}
@@ -4053,6 +4064,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               quota={@remote.quota && @remote.quota.warning}
               slash={!@remote.thread[:shared?]}
               keep_row={!@remote.thread[:new]}
+              new_thread={NewChild.note(@remote.thread[:new_thread])}
             >
               <:return>
                 <ThreadLive.return_live running={@running && @remote.status == :running} />

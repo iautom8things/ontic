@@ -43,7 +43,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.Workers.{Tickets, Worker}
   alias OnticWeb.DomainFocus
   alias OnticWeb.Peer.{AnswerController, ArtifactsController, BackfillController}
-  alias OnticWeb.Peer.{EditController, HandoverController}
+  alias OnticWeb.Peer.{ChildController, EditController, HandoverController}
   alias OnticWeb.Peer.{MoveController, OperatorController, OutboxController, ReadController}
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
@@ -94,6 +94,8 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_act} => :thread,
     {RowController, :act} => :thread,
     {RowController, :index} => :narrowed,
+    {ChildController, :create} => :thread,
+    {ChildController, :show} => :thread,
     {ThreadTabsController, :ledger} => :thread,
     {ThreadTabsController, :context} => :thread,
     {ThreadFilesController, :artifacts} => :thread,

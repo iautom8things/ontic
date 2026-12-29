@@ -1031,7 +1031,7 @@ defmodule OnticWeb.Peer.OperatorController do
   def thread_send(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug),
          :ok <- takes(conn, thread, params) do
-      files = files(thread, params["attachments"])
+      files = Attachments.taken(params["attachments"], file_scope(thread))
       # A message can be its files alone.
       said = text(params["text"]) || (files != [] && "")
 
@@ -1113,25 +1113,6 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp file_scope(thread), do: Thread.image_scope(thread, Runtime.lookup(thread.key))
-
-  # Only files this thread took, by what is stored and never by a path it was sent.
-  defp files(thread, sent) when is_list(sent) do
-    scope = file_scope(thread)
-
-    for %{"id" => id, "name" => name} = file when is_binary(id) and is_binary(name) <- sent,
-        Attachments.in_scope?(%{id: id}, scope),
-        {:ok, path, mime} <- [Attachments.locate(id, false)],
-        do: %{
-          id: id,
-          path: path,
-          mime: mime,
-          name: Path.basename(name),
-          width: file["width"],
-          height: file["height"]
-        }
-  end
-
-  defp files(_thread, _none), do: []
 
   @doc "One attachment of a thread the other machine may see, or its thumbnail."
   def file(conn, %{"id" => id} = params) do

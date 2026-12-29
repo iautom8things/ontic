@@ -12,6 +12,7 @@ defmodule Ontic.PhoneProbes do
   alias Ontic.{Agents, FleetStub, TestEnv, TestTmp, ToolsHelpers, UpdaterStub}
   alias Ontic.Fleet.Store
   alias Ontic.Updates.Everywhere
+  alias OnticWeb.ThreadLive
 
   # Reconnect probes close LiveViews mid-query, which can end a shared sandbox transaction.
   setup do
@@ -937,7 +938,7 @@ defmodule Ontic.PhoneProbes do
     import Ecto.Query, only: [from: 2]
 
     for job <- Ontic.Repo.all(from j in Oban.Job, where: j.args["thread"] == ^id) do
-      :ok = OnticWeb.ThreadLive.Kept.perform(job)
+      :ok = ThreadLive.Kept.perform(job)
       Ontic.Repo.delete!(job)
     end
   end
@@ -1442,6 +1443,7 @@ defmodule Ontic.PhoneProbes do
     thumbs = :counters.new(1, [])
     gone = start_supervised!({Agent, fn -> MapSet.new() end})
     picture = IO.iodata_to_binary(photo(960, 600))
+    lost = start_supervised!({Agent, fn -> MapSet.new() end}, id: :lost_answers)
 
     # How many messages each linked thread gains between two opens.
     gains = %{"log" => 30, "leap" => 120, "flood" => 400}
@@ -1502,6 +1504,33 @@ defmodule Ontic.PhoneProbes do
           {:remote_thread, ref, {:data, "event: page\ndata: #{Jason.encode!(page)}\n\n"}}
         )
 
+        monitor = Process.monitor(owner)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^owner, _} -> Plug.Conn.send_resp(conn, 200, "")
+        end
+
+      # This machine's own thread stands in for one of sparebox, and so does what opens under it.
+      %{path_info: ~w(peer v1 operator threads new-threads children) ++ rest} = conn ->
+        children(conn, rest, lost, requests)
+
+      %{path_info: ["peer", "v1", "operator", "threads", slug, "artifacts"]} = conn
+      when slug == "new-threads" or byte_size(slug) == 36 ->
+        Req.Test.json(conn, %{"rows" => []})
+
+      %{path_info: ["peer", "v1", "operator", "threads", slug, "stream"]} = conn
+      when slug == "new-threads" or byte_size(slug) == 36 ->
+        {owner, ref} = conn.private.req_private.ontic_thread
+        local = if slug == "new-threads", do: "triage-pm", else: slug
+
+        page = %{
+          "thread" => local |> ThreadLive.Thread.load() |> ThreadLive.Remote.thread_json(nil),
+          "status" => "idle",
+          "entries" => if(slug == local, do: [], else: linked_log(1, 8))
+        }
+
+        json = Jason.encode!(page)
+        send(owner, {:remote_thread, ref, {:data, "event: page\ndata: #{json}\n\n"}})
         monitor = Process.monitor(owner)
 
         receive do
@@ -1569,5 +1598,39 @@ defmodule Ontic.PhoneProbes do
         |> Plug.Conn.put_status(409)
         |> Req.Test.json(%{"error" => "The request changed. Review it again."})
     end)
+  end
+
+  # It takes a moment, as a real machine does. The first answer to a message that names a lost
+  # one is dropped after the thread is there.
+  defp children(conn, rest, lost, requests) do
+    alias OnticWeb.Peer.ChildController
+
+    {:ok, body, conn} = Plug.Conn.read_body(conn)
+    body = if body == "", do: %{}, else: Jason.decode!(body)
+    Process.sleep(900)
+
+    {action, params} =
+      case rest do
+        [] -> {:create, body}
+        [mid] -> {:show, %{"message_id" => mid}}
+      end
+
+    params = Map.put(params, "slug", "triage-pm")
+
+    answer =
+      %{conn | params: params}
+      |> Plug.Conn.assign(:peer_domains, [:work, :personal])
+      |> ChildController.call(action)
+
+    text = body["text"] || ""
+    %{"slug" => child} = Jason.decode!(answer.resp_body)
+    File.write!(requests, "child #{child}\n", [:append])
+
+    first? =
+      Agent.get_and_update(lost, &{not MapSet.member?(&1, text), MapSet.put(&1, text)})
+
+    if first? and text =~ "lost answer",
+      do: Req.Test.transport_error(conn, :timeout),
+      else: answer
   end
 end
