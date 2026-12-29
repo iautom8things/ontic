@@ -113,7 +113,9 @@ defmodule Ontic.Ops.HostLoadTest do
   @tag spec: "ontic.platform.host_load"
   test "numbers no machine reports never reach the rail" do
     huge = 10 ** 311
-    state = &OnticWeb.Rail.peer_state(online(&1), %{sha: "99283b6b", version: "0.1.0"}).host_load
+
+    state =
+      &OnticWeb.RailPeers.peer_state(online(&1), %{sha: "99283b6b", version: "0.1.0"}).host_load
 
     for bad <- [
           %{"load1" => huge, "cores" => 10},
@@ -145,7 +147,7 @@ defmodule Ontic.Ops.HostLoadTest do
   test "the rail keeps an online peer's load and drops one out of reach" do
     peer = online(%{"load1" => 9.0, "cores" => 10})
 
-    state = &OnticWeb.Rail.peer_state(&1, %{sha: "99283b6b", version: "0.1.0"})
+    state = &OnticWeb.RailPeers.peer_state(&1, %{sha: "99283b6b", version: "0.1.0"})
     assert %{host_load: %{load1: 9.0, band: :warm}} = state.(peer)
     assert %{host_load: nil} = state.(%{peer | snapshot: %{}})
     assert %{host_load: nil} = state.(%{peer | status: :offline})

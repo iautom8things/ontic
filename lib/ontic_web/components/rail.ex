@@ -89,7 +89,7 @@ defmodule OnticWeb.Rail do
 
   A thread group may hold threads on those machines
   (ontic.web.shell.req.remote_group_members). The rail draws each from
-  the same snapshots it read for the peer rows (`peer_members/3`), so
+  the same snapshots it read for the peer rows (`OnticWeb.RailPeers.peer_members/3`), so
   drawing a group sends nothing over the network: the row sits in the
   group with its machine's `<.instance_tag>`, opens that machine's live
   thread, and takes the section its presence reads. While its machine is
@@ -127,7 +127,6 @@ defmodule OnticWeb.Rail do
     Glyphs,
     HoldStill,
     InstancesComponents,
-    LinkedRows,
     Nav,
     Preferences,
     RailDays,
@@ -135,6 +134,7 @@ defmodule OnticWeb.Rail do
     MachineStrip,
     QuickAct,
     RailMenu,
+    RailPeers,
     RailTree,
     RailSelect,
     RailStill,
@@ -438,7 +438,7 @@ defmodule OnticWeb.Rail do
 
   defp peer_anchor(agents, "peer:" <> key = open) do
     with %{} = agent <- Enum.find(agents, &(&1.key == key)) do
-      row = peer_row(agent)
+      row = RailPeers.peer_row(agent)
       anchor(row, open, peer_section(row))
     end
   end
@@ -808,8 +808,8 @@ defmodule OnticWeb.Rail do
   defp of?(row, project), do: row[:of_project] == project
 
   defp away_row(%{tuck: tuck} = item) do
-    row = peer_row(item)
-    row = if item.down, do: offline(row), else: row
+    row = RailPeers.peer_row(item)
+    row = if item.down, do: RailPeers.offline(row), else: row
     Map.merge(row, %{tuck: tuck, sub: tuck_word(item), last_active_at: away_time(item)})
   end
 
@@ -900,70 +900,18 @@ defmodule OnticWeb.Rail do
     if connected?(socket) do
       assign(socket,
         local_build: local_build,
-        peers: Enum.map(peers, &peer_state(&1, local_build)),
-        peer_agents: put_started(Remote.agents(peers)),
-        peer_projects: peer_projects(peers)
+        peers: Enum.map(peers, &RailPeers.peer_state(&1, local_build)),
+        peer_agents: RailPeers.put_started(Remote.agents(peers)),
+        peer_projects: RailPeers.peer_projects(peers)
       )
     else
       assign(socket,
         local_build: local_build,
-        peers: Enum.map(peers, &peer_state(&1, local_build)),
+        peers: Enum.map(peers, &RailPeers.peer_state(&1, local_build)),
         peer_agents: [],
         peer_projects: []
       )
     end
-  end
-
-  # Each with `here?`: whether its page leads to the page of the same slug on this machine.
-  defp peer_projects(peers) do
-    projects = Remote.projects(peers)
-    here = projects |> Enum.map(&{&1.instance, &1.slug}) |> OnticWeb.ProjectLive.Linked.here()
-    for p <- projects, do: Map.put(p, :here?, here[{p.instance, p.slug}] == p.slug)
-  end
-
-  @doc """
-  `agents` of linked machines, each worker with what this machine knows of it: its `handle`
-  in a swarm (ontic.web.shell.req.swarm_rows) and its `starter`, the key of the row it stands
-  under: who started it here (`Ontic.Fleet.Starters.of/1`), else on another linked machine
-  (`Ontic.Fleet.Starters.among/1`). It reads nothing without a worker.
-  """
-  @spec put_started([map()]) :: [map()]
-  def put_started(agents) do
-    workers = for %{ref: ref} = a when is_binary(ref) <- agents, do: {a.instance, ref}
-    handles = Ontic.Swarms.handles(workers)
-    starters = agents |> Starters.among() |> Map.merge(Starters.of(workers))
-
-    for a <- agents, worker = {a.instance, a[:ref]} do
-      Map.merge(a, %{handle: handles[worker], starter: starters[worker]})
-    end
-  end
-
-  @doc "What the rail and /threads keep of a peer: its name, switch, status, when one out of reach was last heard, domains, parity, live counts and CPU load (nil while out of reach)."
-  @spec peer_state(map(), map() | nil) :: map()
-  def peer_state(peer, local_build \\ nil) do
-    local_build = local_build || Remote.local_build()
-    peer_build = Remote.peer_build(peer)
-
-    {workers, flows, host_load} =
-      case peer do
-        %{status: :online, snapshot: %{} = snap} ->
-          act = InstancesComponents.activity(snap)
-          {act.workers, act.flows, Remote.host_load(peer)}
-
-        _ ->
-          {0, 0, nil}
-      end
-
-    peer
-    |> Map.take([:name, :enabled, :they_connect, :status, :database_gone, :allowed_domains])
-    |> Map.merge(%{
-      heard_at: Remote.heard_at(peer),
-      parity: Remote.parity(peer, local_build),
-      build_sha: peer_build && peer_build.sha,
-      workers: workers,
-      flows: flows,
-      host_load: host_load
-    })
   end
 
   # The page's own rows when it passes them, else the rail's, read once.
@@ -2588,14 +2536,14 @@ defmodule OnticWeb.Rail do
 
     members =
       if assigns.rows?,
-        do: peer_members(index.remote, assigns.peer_agents, assigns.peers),
+        do: RailPeers.peer_members(index.remote, assigns.peer_agents, assigns.peers),
         else: []
 
-    members_shown = Enum.filter(members, &shown_member?(&1, assigns.focus, open))
+    members_shown = Enum.filter(members, &RailPeers.shown_member?(&1, assigns.focus, open))
 
     peers =
       if assigns.rows?,
-        do: peer_rows(assigns.peer_agents, members, assigns.focus, open),
+        do: RailPeers.peer_rows(assigns.peer_agents, members, assigns.focus, open),
         else: []
 
     sections = sections(assigns, open)
@@ -2611,7 +2559,8 @@ defmodule OnticWeb.Rail do
         index: index,
         members: held_peers(members_shown, assigns, open),
         peers: held_peers(peers, assigns, open),
-        known: if(assigns.rows?, do: known(assigns.threads, assigns.peer_agents), else: %{}),
+        known:
+          if(assigns.rows?, do: RailPeers.known(assigns.threads, assigns.peer_agents), else: %{}),
         pins?: "pins" in assigns.folds,
         focus: assigns.focus,
         asks: assigns.asks,
@@ -2719,7 +2668,7 @@ defmodule OnticWeb.Rail do
 
   Options: `mode`, `view`, `machine` (keeps the rows of one machine), `project`, `index`
   (the thread groups), `members` (their rows on other machines), `peers` (other
-  machines' open threads, `peer_rows/4`), `known` (`known/2`), `asks` (Home's places,
+  machines' open threads, `RailPeers.peer_rows/4`), `known` (`RailPeers.known/2`), `asks` (Home's places,
   `Ontic.Attention.thread_places/1`), `focus`, `open` and `all?`, as
   `OnticWeb.RailDays.split/2` takes them.
   """
@@ -2861,7 +2810,7 @@ defmodule OnticWeb.Rail do
 
   @doc """
   What works below each thread, by the slug of its row, for a page that lists threads and
-  draws no tree. `groups` are `Shell.threads/0`'s and `peers` `peer_rows/4`'s.
+  draws no tree. `groups` are `Shell.threads/0`'s and `peers` `RailPeers.peer_rows/4`'s.
   """
   @spec active_below(%{String.t() => [map()]}, [map()], DomainFocus.focus()) ::
           %{String.t() => RailTree.active()}
@@ -3616,240 +3565,6 @@ defmodule OnticWeb.Rail do
   end
 
   defp waiting(row), do: row[:count] || 0
-
-  @doc """
-  The rows of the thread groups' members on other machines
-  (ontic.web.shell.req.remote_group_members), from what the rail already
-  read: `remote` is `Ontic.ThreadGroups.index/0`'s, `agents` the peers'
-  agents (`Ontic.Fleet.Remote.agents/1`) and `peers` their states
-  (`peer_state/1`). A member on a machine out of reach draws Last heard, off,
-  from its last snapshot, or with what its key says when that snapshot
-  lacks it. A member an online machine left out, and one on a machine no
-  longer configured, draws nothing. Each row carries its `group_id`, and
-  its slug is `peer:<key>`, the slug its open thread reads.
-  """
-  @spec peer_members([map()], [map()], [map()]) :: [map()]
-  def peer_members([], _agents, _peers), do: []
-
-  def peer_members(remote, agents, peers) do
-    by_key = Map.new(agents, &{{&1.instance, &1.peer_key}, &1})
-    by_name = Map.new(peers, &{&1.name, &1})
-    places = peer_places(agents)
-
-    for member <- remote,
-        peer = by_name[member.peer],
-        row = member_row(member, by_key[{member.peer, member.peer_key}], peer, places),
-        do: row
-  end
-
-  defp member_row(member, nil, peer, _places) do
-    if Remote.down?(peer) do
-      {slug, label} = key_parts(member.peer_key)
-
-      offline(%{
-        # A chat's key holds no slug, so its own key tells it from the others.
-        key: Remote.key(peer.name, slug || member.peer_key),
-        instance: peer.name,
-        label: label,
-        ref: nil,
-        mark: :unknown,
-        harness: nil,
-        domain: Remote.domain(peer),
-        heard_at: peer[:heard_at],
-        path:
-          if(slug, do: Remote.thread_path(peer.name, slug), else: Remote.thread_path(peer.name)),
-        group_id: member.group_id
-      })
-    end
-  end
-
-  defp member_row(member, agent, peer, places) do
-    row = agent |> peer_row(places) |> Map.merge(%{group_id: member.group_id, project: nil})
-    if Remote.down?(peer), do: offline(row), else: row
-  end
-
-  # `was` keeps what it did when it was last heard: a question there still waits.
-  defp offline(row) do
-    row
-    |> Map.put(:was, row[:presence] || :off)
-    |> Map.merge(%{
-      slug: "peer:" <> row.key,
-      id: "peer-thread-" <> row.key,
-      presence: :off,
-      sub: Presence.word(:off),
-      count: 0,
-      ask: nil,
-      helpers: [],
-      unread?: false,
-      offline: true
-    })
-  end
-
-  # What a stable key says when no snapshot names it: the slug its live
-  # thread opens on, and a label. A chat agent's key holds its id, not its
-  # slug, so it opens on the machine's page.
-  defp key_parts("thread:" <> id), do: {id, "Project thread"}
-  defp key_parts("worker:" <> ref), do: {ref, ref}
-  defp key_parts(_chat), do: {nil, "Chat"}
-
-  defp shown_member?(row, focus, open),
-    do: Remote.shown?(row, focus) or row.slug == open
-
-  @doc """
-  The open threads of the owner's other machines that no thread group holds, as
-  rows like this machine's (ontic.web.shell.req.federated_views):
-  #peer-thread-<instance>--<slug>, with that machine's tag, opening the live
-  thread there. What was archived, settled or snoozed there is not in the
-  snapshot, and a worker that ended is no open thread. A machine out of reach
-  keeps its rows, off and with when it was last heard: its last snapshot says
-  what ran then, not what runs now. One that waited or was stuck then stays in
-  Needs you. Under a
-  domain focus a thread of the other domain shows only while it needs the
-  owner or is `open`.
-  `list/2` puts them in place.
-  """
-  @spec peer_rows([map()], [map()], DomainFocus.focus(), String.t() | nil) :: [map()]
-  def peer_rows(agents, members, focus, open \\ nil) do
-    grouped = MapSet.new(members, & &1.slug)
-    places = peer_places(agents)
-
-    for agent <- agents,
-        agent[:open] == true,
-        not MapSet.member?(grouped, "peer:" <> agent.key),
-        Remote.shown?(agent, focus) or open == "peer:" <> agent.key,
-        row = peer_row(agent, places),
-        do: if(agent[:down] == true, do: offline(row), else: row)
-  end
-
-  @doc """
-  Where every conversation stands that has no row in the list, by its key in the
-  tree, so the way up goes through it (`OnticWeb.RailTree.build/2`): `threads` are
-  `Shell.threads/0`'s before the focus, `agents` the other machines'.
-  """
-  @spec known(%{String.t() => [map()]}, [map()]) :: %{String.t() => map()}
-  def known(threads, agents) do
-    here = for {_key, rows} <- threads, %{place: place} <- rows, into: %{}, do: {place.key, place}
-    for {_slug, place} <- peer_places(agents), into: here, do: {place.key, place}
-  end
-
-  # Where each agent of another machine stands (`Ontic.Fleet.Remote.agents/1`), by its key.
-  # An older Ontic says nothing of it, and there each stands on its own.
-  defp peer_places(agents) do
-    by_slug = Map.new(agents, &{{&1.instance, &1.slug}, peer_key(&1)})
-    by_name = Map.new(agents, &{{&1.instance, &1.slug, &1[:label] || &1.name}, peer_key(&1)})
-
-    leads =
-      for %{lead?: true, project_slug: slug} = agent when is_binary(slug) <- agents,
-          into: %{},
-          do: {{agent.instance, slug}, peer_key(agent)}
-
-    for agent <- agents, into: %{} do
-      agents? = agent[:started_by] == :agent
-      slug = agent[:project_slug]
-
-      {agent.key,
-       %{
-         key: peer_key(agent),
-         up:
-           Enum.filter(
-             [
-               from_here(away(agent[:opener])),
-               agent[:starter],
-               by_slug[{agent.instance, agent[:parent_slug]}]
-             ],
-             & &1
-           ),
-         moved_to: from_here(agent[:moved_to]),
-         lead?: leads[{agent.instance, slug}] == peer_key(agent),
-         by_agent?: agents?,
-         opened_by: from_here(away(agent[:opener])) || agent[:starter] || named(by_name, agent),
-         leads: List.wrap(leads[{agent.instance, slug}]),
-         home:
-           if(agents? and slug != nil,
-             do:
-               Shell.project_row(agent[:project], slug, Remote.project_path(agent.instance, slug))
-           )
-       }}
-    end
-  end
-
-  # Its parent there may be no more than its project's lead, so only the name of who started
-  # it tells.
-  defp named(by_name, agent),
-    do: by_name[{agent.instance, agent[:parent_slug], agent[:starter_name]}]
-
-  defp peer_key(%{peer_key: key, instance: name}) when is_binary(key), do: name <> ":" <> key
-  defp peer_key(agent), do: agent.instance <> ":slug:" <> agent.slug
-
-  # Its own machine names its opener by `parent_slug`. This is one on a third or this one.
-  defp away(opener),
-    do: if(is_binary(opener) and opener =~ ~r/\A[^:]+:(chat|thread|worker):/, do: opener)
-
-  # A key that names this machine is one of this machine's.
-  defp from_here(nil), do: nil
-  defp from_here(key), do: String.replace_prefix(key, instance_name() <> ":", "")
-
-  defp peer_row(agent, places \\ %{}) do
-    label = agent[:label] || agent.name
-    presence = agent[:own_presence] || agent.presence
-    dismiss? = LinkedRows.dismiss?(agent)
-    menu = LinkedRows.menu(agent, false)
-
-    %{
-      key: agent.key,
-      slug: "peer:" <> agent.key,
-      there: agent.slug,
-      id: "peer-thread-" <> agent.key,
-      instance: agent.instance,
-      label: label,
-      ref: agent[:ref],
-      handle: agent[:handle],
-      sub: Presence.word(presence),
-      path: Remote.thread_path(agent.instance, agent.slug),
-      mark: agent.mark || if(agent[:ref], do: :template, else: :unknown),
-      presence: presence,
-      # Those that stopped for one reason stand under one Dismiss all, so only what it can take.
-      why: if(dismiss?, do: agent[:why]),
-      dismiss?: dismiss?,
-      harness: agent.harness,
-      count: agent[:waiting] || 0,
-      ask: if(presence == :waiting, do: agent[:ask]),
-      domain: agent.domain,
-      project: if(agent[:project] != label, do: agent[:project]),
-      project_slug: agent[:project_slug],
-      of_project: agent[:of_project],
-      pinned?: agent[:pinned] == true,
-      pinned_at: agent[:pinned_at],
-      starter_name: agent[:starter_name],
-      acts?: menu[:tuck] != nil,
-      pins?: menu[:pin] != nil,
-      thread?: menu[:record] != nil,
-      last_active_at: agent[:last_active_at],
-      created_at: agent[:created_at],
-      heard_at: agent[:heard_at],
-      stuck_session: agent[:session_id],
-      unread?: agent[:unread_reply?] == true,
-      finished_at: if(agent[:unread_reply?] == true, do: agent[:last_active_at]),
-      no_answer?: agent[:no_answer?] == true,
-      failed?: agent[:failed?] == true,
-      owner_last_wrote_at: agent[:owner_last_wrote_at],
-      done:
-        if(agent[:completed_7d],
-          do: %{day: agent[:completed_24h] || 0, week: agent.completed_7d}
-        ),
-      helpers: for(helper <- agent[:helpers] || [], do: peer_helper(helper, agent)),
-      place: places[agent.key] || %{key: peer_key(agent)}
-    }
-  end
-
-  # The same row a helper here has (`helper_row/1`). It opens its thread on that machine.
-  defp peer_helper(helper, agent) do
-    Map.merge(helper, %{
-      slug: "peer:" <> helper.key,
-      path: Remote.thread_path(agent.instance, helper.id),
-      mark: agent.mark || :unknown
-    })
-  end
 
   @doc """
   A live helper under its parent's row, #thread-row-<helper id>: the
