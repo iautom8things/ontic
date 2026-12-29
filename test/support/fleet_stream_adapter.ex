@@ -8,9 +8,14 @@ defmodule Ontic.FleetStreamAdapter do
   """
   @behaviour Plug.Conn.Adapter
 
-  @doc "Wraps `conn`'s adapter so chunks reach `owner` as generation `gen`."
-  def wrap(%Plug.Conn{adapter: {mod, state}} = conn, owner, gen),
-    do: %{conn | adapter: {__MODULE__, %{mod: mod, state: state, owner: owner, gen: gen}}}
+  @doc """
+  Wraps `conn`'s adapter so chunks reach `owner` as generation `gen`, until `hung_up?` says
+  that the reader is gone.
+  """
+  def wrap(%Plug.Conn{adapter: {mod, state}} = conn, owner, gen, hung_up? \\ fn -> false end) do
+    state = %{mod: mod, state: state, owner: owner, gen: gen, hung_up?: hung_up?}
+    %{conn | adapter: {__MODULE__, state}}
+  end
 
   @doc """
   Ends the stream that `task` reads, as a stopping web server does. A kill can
@@ -24,8 +29,12 @@ defmodule Ontic.FleetStreamAdapter do
 
   @impl Plug.Conn.Adapter
   def chunk(%{owner: owner, gen: gen} = s, chunk) do
-    send(owner, {:fleet_stream, gen, IO.iodata_to_binary(chunk)})
-    inner(s, :chunk, [chunk])
+    if s.hung_up?.() do
+      {:error, :closed}
+    else
+      send(owner, {:fleet_stream, gen, IO.iodata_to_binary(chunk)})
+      inner(s, :chunk, [chunk])
+    end
   end
 
   @impl Plug.Conn.Adapter

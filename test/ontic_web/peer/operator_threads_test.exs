@@ -52,14 +52,14 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   end
 
   # The stream's chunks reach the test as {:fleet_stream, 1, chunk}.
-  defp open_stream(slug) do
+  defp open_stream(slug, hung_up? \\ fn -> false end) do
     test = self()
 
     Task.async(fn ->
       build_conn(:get, "/peer/v1/operator/threads/#{slug}/stream?limit=50")
       |> put_req_header("x-ontic-peer", "homebox")
       |> put_req_header("authorization", "Bearer operator-key")
-      |> FleetStreamAdapter.wrap(test, 1)
+      |> FleetStreamAdapter.wrap(test, 1, hung_up?)
       |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
     end)
   end
@@ -332,6 +332,18 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     # A server that stops ends the stream in full.
     send(stream.pid, {:EXIT, self(), :shutdown})
+    assert %Plug.Conn{status: 200, state: :chunked} = Task.await(stream)
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "a stream whose reader hung up ends like any other", %{s: s} do
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    line = :atomics.new(1, [])
+    stream = open_stream("triage-pm", fn -> :atomics.get(line, 1) == 1 end)
+    await_sse("page", "Triage PM")
+    :atomics.put(line, 1, 1)
+    send(stream.pid, {:session, id, {:status, :running}})
     assert %Plug.Conn{status: 200, state: :chunked} = Task.await(stream)
   end
 
