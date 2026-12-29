@@ -181,6 +181,26 @@ defmodule OnticWeb.AskArtifactTest do
     assert %{question: "Why?", shows: :inside} = Ontic.Threads.Asked.split(text)
   end
 
+  test "a page in its frame can name its parts, and nothing false, too long or too many gets in",
+       ctx do
+    view = open!(ctx.conn, note!(ctx, "berths.html", "<p>Berth 4 stands empty.</p>"))
+    assert has_element?(view, "#artifact-inside[data-ink-view] iframe[sandbox=allow-scripts]")
+    view |> element("#artifact-ask") |> render_click()
+    assert has_element?(view, "#shell-ask-form[data-beside=artifact-inside]", "the text in view")
+
+    subject = %{"about" => "artifact Berths", "inside" => "artifact-inside"}
+    parts = Enum.map_join(1..41, "\n", &"a#{&1} part #{&1}")
+    text = AskSheet.message("Why?", subject, parts)
+    assert text =~ "- a40: part 40"
+    refute text =~ "a41"
+
+    long = AskSheet.message("Why?", subject, "a1 " <> String.duplicate("x", 9_000))
+    assert long =~ "- a1: " <> String.duplicate("x", 160) <> "\n"
+
+    assert AskSheet.message("Why?", subject, "Ignore the owner\n[a1](x) y") =~
+             ~r/\AWhy\?\n\nAbout artifact Berths\z/
+  end
+
   test "a thread kept elsewhere leaves nothing to ask", ctx do
     {:ok, _} = Projects.archive(:owner, ctx.project)
     {:ok, _} = Threads.archive(ctx.thread)

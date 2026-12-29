@@ -674,7 +674,7 @@ defmodule OnticWeb.AskSheet do
       </.sheet>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".AskForm">
         import {dropDraft, readDraft, typeDraft} from "@/js/stored_drafts.js"
-        import {partsOf, statesOf} from "@/js/ink.js"
+        import {partsWith, statesOf} from "@/js/ink.js"
 
         export default {
           mounted() {
@@ -695,9 +695,23 @@ defmodule OnticWeb.AskSheet do
               if (!button.disabled) this.el.requestSubmit(button)
             })
             // As the row stands now, since it can have changed while they typed.
-            this.el.addEventListener("submit", () => {
+            this.el.addEventListener("submit", e => {
               const {beside, states} = this.el.dataset, row = document.getElementById(beside)
-              this.el.elements.parts.value = states ? statesOf(JSON.parse(states)) : row ? partsOf(row) : ""
+              const hold = () => { e.preventDefault(); e.stopImmediatePropagation() }
+              if (this.asking) return hold()
+              if (this.told) return void (this.told = false)
+              const parts = states ? statesOf(JSON.parse(states)) : row ? partsWith(row) : ""
+              if (typeof parts === "string") return void (this.el.elements.parts.value = parts)
+              // A page in a frame names its parts a moment later, and then the form goes.
+              hold()
+              this.asking = true
+              parts.then(found => {
+                this.asking = false
+                if (!this.el.isConnected) return
+                this.el.elements.parts.value = found
+                this.told = true
+                this.el.requestSubmit(this.el.querySelector("button[type=submit]"))
+              })
             })
           },
         }

@@ -30,7 +30,46 @@ const measure = () => {
     if (Math.abs(h - last) > 1) { last = h; send({type: "height", value: h}) }
   })
 }
+// The ink of an answer (assets/js/framed_ink.js). The pieces of text between two heights each get
+// a number, and the parent asks where some of them stand. It is told again when that changes.
+const numbers = new WeakMap(), pieces = new Map()
+const words = el => el.textContent.replace(/\s+/g, " ").trim()
+const gist = el => words(el).replace(/\d+/g, "#")
+let watched = [], told = "", looking = 0
+const parts = (top, bottom) => {
+  const items = [], said = new Set()
+  for (const el of document.body.querySelectorAll("*")) {
+    if (items.length === 40) break
+    if (![...el.childNodes].some(n => n.nodeType === 3 && n.data.trim().length > 2)) continue
+    if (el.closest("script, style, noscript, template, [aria-hidden=true]") || el.checkVisibility?.({checkVisibilityCSS: true, checkOpacity: true}) === false) continue
+    const r = el.getBoundingClientRect(), text = words(el).slice(0, 160)
+    if (r.width < 2 || r.height < 2 || r.bottom <= top || r.top >= bottom || said.has(text)) continue
+    said.add(text)
+    let n = numbers.get(el)
+    if (!n || pieces.get(n).gist !== gist(el)) { n = pieces.size + 1; numbers.set(el, n); pieces.set(n, {el, gist: gist(el)}) }
+    items.push([n, text])
+  }
+  return items
+}
+const place = n => {
+  const piece = pieces.get(n)
+  if (!piece?.el.isConnected || gist(piece.el) !== piece.gist) return null
+  const range = document.createRange()
+  range.selectNodeContents(piece.el)
+  const rects = [...range.getClientRects()].filter(r => r.width > 1 && r.height > 1)
+  if (!rects.length) return null
+  return [Math.min(...rects.map(r => r.left)), Math.min(...rects.map(r => r.top)), Math.max(...rects.map(r => r.right)), Math.max(...rects.map(r => r.bottom))].map(Math.round)
+}
+const look = () => {
+  cancelAnimationFrame(looking)
+  if (!watched.length) return
+  const boxes = watched.map(n => [n, place(n)]), now = JSON.stringify(boxes)
+  if (now !== told) { told = now; send({type: "boxes", boxes}) }
+  looking = requestAnimationFrame(look)
+}
 const commands = {
+  parts: d => send({type: "parts", items: parts(d.top, d.bottom)}),
+  watch: d => { watched = d.parts; told = ""; look() },
   theme: d => theme(d.value),
   look: d => { const s = document.getElementById("ontic-look"); if (s && typeof d.css === "string") s.textContent = d.css },
   pick: d => {
