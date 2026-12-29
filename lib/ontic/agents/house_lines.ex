@@ -3,15 +3,16 @@ defmodule Ontic.Agents.HouseLines do
   The house routing lines every session gets after the writing rule, on
   every harness (ontic.tools.house_lines): how to start and reach another
   agent in Ontic. `Ontic.Runtime.Launch` appends them, so they reach Claude
-  through `--append-system-prompt` and agy through `systemPrompt.append` on every
-  launch, resumes included, and Codex through `developerInstructions` on
-  every new thread.
+  through `--append-system-prompt` on every launch, resumes included, and agy
+  through `systemPrompt.append`, Codex through `developerInstructions` and Grok
+  through `systemPrompt` or its first prompt when a session is new.
 
   A session sees a sentence only for a family its version grants:
   `helpers.ask` for a check, review or second opinion, `helpers.council`
   for several views at once, `workers.start`
   for code work on a bw ticket and `messages.send` to reach another agent.
-  One that grants `thread.show_file` is told
+  One that may start agents reads first that these come before its
+  program's own subagents, and why. One that grants `thread.show_file` is told
   to show files through it rather than paste their text. One that grants
   `shared.write` is told how to hand a document to another agent. One that
   grants a tool whose rows carry a `path` (`projects.list`, `status.threads`,
@@ -21,7 +22,6 @@ defmodule Ontic.Agents.HouseLines do
   session that may write is told to `recall` and `remember` (`memory?: false`
   leaves the line out). One that
   grants `watches.create` is told to wait with a watch, never a shell loop,
-  and with `helpers.ask` too to prefer both to its program's own,
   one that grants `pr.watch` to let Ontic watch its
   PR rather than poll GitHub, and one that grants `workers.start` to ask
   for worker updates with `notify: true` rather than poll, fall back to a
@@ -47,6 +47,9 @@ defmodule Ontic.Agents.HouseLines do
 
   @heading "How to start another agent in Ontic:"
 
+  # Guidance, never a refusal: a program's own subagent still works.
+  @own_first "Start agents with these Ontic tools, also when you split up your own work, not your program's own (`invoke_subagent`, `Agent`, `Task`, `spawn_agent`): those can hold the turn open and get lost when a new message comes."
+
   defp helpers_copy,
     do:
       "When #{Ontic.Identity.display_name()} asks you to spin up, launch or start an agent, or for a check, review or second opinion from another model, call `helpers_ask`."
@@ -69,8 +72,6 @@ defmodule Ontic.Agents.HouseLines do
       "To show #{Ontic.Identity.display_name()} a chart, or an interactive HTML widget, layout or component preview, call `thread_show_part`; draw a PNG only when they ask for an image file. Set screenshot on a widget to see your own render and refine it, and draft to check it before they see it."
 
   @watches "To check back on something later, call `watches_create`: a timer runs once, an interval repeats, and each run wakes you even after your session went idle. Never wait in a shell loop."
-
-  @own_first "Ontic's own timers and helpers survive a restart and work with every program, so prefer them to your program's own unless you have a good reason not to."
 
   @pr "Ontic watches a PR you open with `gh pr create`, and `pr_watch` adds one, and wakes you when its checks fail, a reviewer requests changes or it conflicts with its base. Never poll a PR's checks or reviews with gh in a loop or a watch; `pr_status` reads what Ontic last saw."
 
@@ -171,6 +172,7 @@ defmodule Ontic.Agents.HouseLines do
 
     route =
       [
+        (helpers? or council? or workers?) && @own_first,
         helpers? && if(starter?, do: starter_helpers_copy(), else: helpers_copy()),
         council? && if(starter?, do: @starter_council, else: @council),
         workers? && @workers,
@@ -201,7 +203,6 @@ defmodule Ontic.Agents.HouseLines do
       Enum.filter(
         [
           Ontic.Tools.grants?(grants, "watches.create") && @watches,
-          Ontic.Tools.grants?(grants, "watches.create") && helpers? && @own_first,
           Ontic.Tools.grants?(grants, "pr.watch") && @pr,
           Keyword.get(opts, :memory?, true) && @memory,
           Ontic.Tools.grants?(grants, "decisions.ask") && @decisions,

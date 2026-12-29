@@ -35,10 +35,15 @@ defmodule Ontic.Agents.HouseLinesTest do
   end
 
   @tag spec: "ontic.tools.house_lines"
-  test "Ontic's timers and helpers come first, and a program's own stay allowed" do
-    text = HouseLines.text(["watches.*", "helpers.*"])
-    assert text =~ "prefer them to your program's own unless you have a good reason not to."
-    refute HouseLines.text(["watches.*"]) =~ "prefer them to your program's own"
+  test "the first line of a session that may start agents puts Ontic's tools before its program's own" do
+    for grants <- [["helpers.*"], ["helpers.council"], ["workers.start"]] do
+      [_heading, first | _] = grants |> HouseLines.text() |> String.split("\n")
+
+      assert first =~
+               "- Start agents with these Ontic tools, also when you split up your own work, not your program's own (`invoke_subagent`, `Agent`, `Task`, `spawn_agent`): those"
+    end
+
+    refute HouseLines.text(["watches.*", "messages.*"]) =~ "not your program's own"
   end
 
   @tag spec: "ontic.tools.house_lines"
