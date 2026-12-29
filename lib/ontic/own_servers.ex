@@ -13,8 +13,8 @@ defmodule Ontic.OwnServers do
   Only the owner picks, here or from a linked machine. No tool of an agent reaches
   `set/3`, and it refuses any other actor.
 
-  `Ontic.OwnServers.Claude` and `Ontic.OwnServers.Codex` say what a session loads and
-  what it leaves out.
+  `Ontic.OwnServers.Claude`, `Ontic.OwnServers.Codex` and `Ontic.OwnServers.Antigravity`
+  say what a session loads and what it leaves out.
   Every call to such a server meets `Ontic.Runtime.Gate`. It asks the owner before one
   that does more than read, except to a local server (`local?/1`) in Run free or in a
   thread where the owner allowed that server (`allow/2`).
@@ -22,14 +22,14 @@ defmodule Ontic.OwnServers do
   import Ecto.Query
 
   alias Ontic.{Holds, Ledger, Repo, Runtime, Workers}
-  alias Ontic.OwnServers.{Claude, Codex, Pick}
+  alias Ontic.OwnServers.{Antigravity, Claude, Codex, Pick}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Launch
   alias Ontic.Runtime.Profiles
   alias Ontic.Sessions.Session
 
   @type thing :: :all | {:agent | :thread | :worker | :helper, String.t()}
-  @harnesses [:claude, :codex]
+  @harnesses [:claude, :codex, :antigravity]
 
   @type state :: %{pick: boolean() | nil, default: boolean(), on?: boolean()}
 
@@ -63,7 +63,7 @@ defmodule Ontic.OwnServers do
 
   @doc """
   Whether a server from `source` is a local one, set up in the owner's own config. Any
-  other source is not: an account's connector, a plugin, the machine's administrator,
+  other source is not: an account's connector, a plugin of Claude's, the machine's administrator,
   or one Ontic does not know (ontic.runtime.own_servers.local).
   """
   @spec local?(term()) :: boolean()
@@ -235,7 +235,7 @@ defmodule Ontic.OwnServers do
   itself what it would load, once the launch is built (`Codex.prepare/1`).
   """
   @spec plan(Session.t(), map(), map(), Ontic.Projects.Project.t() | nil) ::
-          Claude.plan() | Codex.plan() | nil
+          Claude.plan() | Codex.plan() | Antigravity.plan() | nil
   def plan(session, %{harness: :codex}, _launching, _project),
     do: if(on?(session), do: Codex.plan())
 
@@ -244,9 +244,15 @@ defmodule Ontic.OwnServers do
          true <- on?(session),
          {:ok, cwd} <- Launch.cwd(launching, project),
          {:ok, profile} <- Profiles.fetch(version.harness, version.profile) do
-      Claude.plan(profile.home, cwd)
+      own_plan(version.harness, profile.home, cwd)
     else
       _off -> nil
     end
   end
+
+  # agy has one home, whatever the profile says.
+  defp own_plan(:antigravity, _home, cwd),
+    do: Antigravity.plan(Ontic.Harness.Antigravity.home(), cwd)
+
+  defp own_plan(:claude, home, cwd), do: Claude.plan(home, cwd)
 end

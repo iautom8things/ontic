@@ -171,9 +171,19 @@ defmodule OnticWeb.OwnServersSwitchTest do
   end
 
   @tag spec: "ontic.runtime.own_servers.words"
+  test "the setting names each program, and Antigravity's switch what its servers do" do
+    html = &render_component(OnticWeb.OwnServersSwitch, [id: "own", chain: [:all]] ++ &1)
+    assert html.([]) =~ "Codex and Antigravity"
+
+    assert html.(harness: :antigravity) =~
+             "One with a web address asks each time, in Run free too."
+  end
+
+  @tag spec: "ontic.runtime.own_servers.words"
   test "a program that cannot have them says why" do
-    for harness <- [:claude, :codex], do: assert(OwnServers.why_not(harness) == nil)
-    assert OwnServers.why_not(:antigravity) == "Antigravity's own servers stay off for now."
+    for harness <- [:claude, :codex, :antigravity],
+        do: assert(OwnServers.why_not(harness) == nil)
+
     assert OwnServers.why_not(:grok) == "Grok's own servers stay off for now."
   end
 end

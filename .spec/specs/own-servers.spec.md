@@ -8,20 +8,28 @@ The owner ruled on 2026-12-28 how often: "Once per thread. Note: once per thread
 
 What it cannot do: an agent with a shell can use a login straight from the program's files, a server says itself which of its tools only read, and a hook that an agent writes while its session runs is not looked for. An agent that controls the screen can click what the owner can, Allow and Approve included. A local server can reach the same service as a connector, and Ontic goes by where it was set up, not by what it reaches.
 
+What the hook checks for Antigravity guarantee: they guard against mistakes, not against an agent that means to get around them. An agent with a shell on the same account can start the same programs without Antigravity. So the gate on shell commands is the real boundary. In Ask me, deleting the hook is itself a shell command that asks.
+
 ```spec-meta
 id: ontic.runtime.own_servers
 kind: module
 status: draft
-summary: "Ontic.OwnServers keeps the owner's picks in own_server_picks: the setting, and one for each agent, thread, worker or helper. Ontic.OwnServers.Claude and Ontic.OwnServers.Codex say what a session leaves out. The gate runs a tool its server marks as reading. It holds every other call, but for a local server in Run free or one the owner allowed in the thread. OnticWeb.OwnServersSwitch is the switch."
+summary: "Ontic.OwnServers keeps the owner's picks in own_server_picks: the setting, and one for each agent, thread, worker or helper. Ontic.OwnServers.Claude, Ontic.OwnServers.Codex and Ontic.OwnServers.Antigravity say what a session leaves out. The gate runs a tool its server marks as reading. It holds every other call, but for a local server in Run free or one the owner allowed in the thread. OnticWeb.OwnServersSwitch is the switch."
 surface:
   - lib/ontic/own_servers.ex
   - lib/ontic/own_servers/pick.ex
   - lib/ontic/own_servers/claude.ex
   - lib/ontic/own_servers/codex.ex
+  - lib/ontic/own_servers/antigravity.ex
   - lib/ontic/harness/claude.ex
   - lib/ontic/harness/codex.ex
+  - lib/ontic/harness/acp.ex
+  - lib/ontic/harness/antigravity.ex
+  - lib/ontic/harness/antigravity/hook.ex
   - lib/ontic/runtime/hook_plan.ex
   - lib/ontic/runtime/gate.ex
+  - lib/ontic/runtime/session.ex
+  - lib/ontic/runtime/session/core.ex
   - lib/ontic/runtime/gate/normalize.ex
   - lib/ontic/runtime/gate/rows.ex
   - lib/ontic_web/components/own_servers_switch.ex
@@ -35,7 +43,7 @@ decisions:
   statement: "A program's own servers are what loads when the owner starts it by hand on the same login. The setting is off until the owner turns it on. A thread, an agent, a worker and a helper each have a pick: on, off or none. The nearest pick wins: a thread's, then its agent's, then the setting. A worker's or a helper's comes before its template's. None takes what its starter has. An eval, an extractor and a side chat never load them."
 - id: ontic.runtime.own_servers.off_is_today
   priority: must
-  statement: "With the switch off, Claude and Codex get the same start command, the same hooks and the same answers as before there was a switch. A server the agent does not mount is reported and its tools are denied."
+  statement: "With the switch off, Claude, Codex and Antigravity get the same start command, the same hooks and the same answers as before there was a switch, save a name another server took (ontic.runtime.own_servers.antigravity_names). A server the agent does not mount is reported and its tools are denied."
 - id: ontic.runtime.own_servers.owner_only
   priority: must
   statement: "Only the owner picks, on this machine or a linked one. `Ontic.OwnServers.set/3` refuses every other actor, and no tool reaches it."
@@ -47,7 +55,7 @@ decisions:
   statement: "In every permission mode, a call to an own server runs when that server marks the tool as reading and not as destructive. Every other call, but for the two cases of `run_free` and `thread_allow`, is refused at once and held for the owner, also one with no mark, with marks that contradict each other, or from a server that has not reported yet or lost its connection. Every turn asks for the marks again. Allow once counts once, for the same server, tool and input. It is also used up when that call runs without a question, in Run free or by Allow in this thread. An Allow once for a local server that no call used ends when the owner presses Ask again for that server or puts the session back on Ask me. Those of other tools stay. Nothing outlasts the session. The hold shows the tool, the server and each argument: whom it goes to, the subject, the text, then every other. A gate that fails denies the call."
 - id: ontic.runtime.own_servers.local
   priority: must
-  statement: "An own server is local when the program itself says it comes from the owner's own config, never by its name or an agent's words. For Claude the source must be user, local or project, both with the call and in Claude's last report. For Codex the owner's own config file must define the server Codex listed, and no other layer that counts may say anything about it. Every other server counts as a connector: one of a claude.ai account, a plugin or the machine's administrator, and one whose source is missing or unknown. So does one called slack, jira or mcpd-questions, whose writes go to the outbox as a mount."
+  statement: "An own server is local when the program itself says it comes from the owner's own config, never by its name or an agent's words. For Claude the source must be user, local or project, both with the call and in Claude's last report. For Codex the owner's own config file must define the server Codex listed, and no other layer that counts may say anything about it. For Antigravity the owner's own settings file must define it, or a plugin in the owner's own folder that starts it with a command, and only one of them may have the name. A plugin's server with a URL, or with neither, is not local, nor is one the plugin calls slack, jira or mcpd-questions. Every other server counts as a connector: one of a claude.ai account, a Claude plugin or the machine's administrator, and one whose source is missing or unknown. So does one called slack, jira or mcpd-questions, whose writes go to the outbox as a mount."
 - id: ontic.runtime.own_servers.run_free
   priority: must
   statement: "In a thread, worker or helper that runs free, a local server's tools run without a question. A connector's still ask before each call that does more than read. Picking Run free also settles the calls of local servers that wait for the owner in that session, by the same rule of the gate. The receipt says that Run free let the call run, and the agent is told to go on. The calls of every other server stay with the owner. Back on Ask me, a local server that only ran under Run free asks again: having run free allows nothing. A server the owner allowed with Allow in this thread stays allowed through Run free and back, and Session info keeps listing it with Ask again."
@@ -81,6 +89,18 @@ decisions:
 - id: ontic.runtime.own_servers.codex_names
   priority: must
   statement: "Codex sends the hook no exact server name, only the tool's name with every other character as an underscore. A server whose name in that form is another's, starts or ends with an underscore or has two in a row stays out. So the server of each call is certain, and a server called `ontic__mail` never passes for Ontic's."
+- id: ontic.runtime.own_servers.antigravity_start
+  priority: must
+  statement: "Antigravity starts the owner's servers and the project's, with no switch for one, so the gate tells them apart by the exact name of each call. Which of the owner's are local, their settings and plugins say (ontic.runtime.own_servers.local). The others, one whose name two of them have, and one that no file tells of have no source and count as connectors. A server of the project's folder or of a plugin in it, up to its repository, is denied and the thread names it: Antigravity starts it in any folder, trusted or not, and keeps no approval for it. When a settings file cannot be read, the own servers stay off and the thread says why. Antigravity passes on no mark for a tool that only reads, so every tool counts as one that does more."
+- id: ontic.runtime.own_servers.antigravity_hook
+  priority: must
+  statement: "Antigravity runs a call when Ontic's hook before it is gone, and reads its hooks at the start of each turn. So before each prompt of a session with the switch on, Ontic checks that the hook's folder holds exactly what it wrote, with the same rights and no link, and that no hooks file of the owner, the project or their plugins names the hook. When one of these fails, the own servers are off for that turn and the rest of the session, the hook is written again under a new name, and the thread shows a warning. When it cannot be written, the turn is not sent, the thread says why, the message waits and the session ends. A change made while a turn runs has no effect on its next calls and is found before the next prompt. Antigravity also reads its hooks again when a timer or a background command that ended wakes the agent within a prompt. It tells of both just before, so Ontic looks then too, and a changed hook stops the turn. For a loop it tells nothing (ontic.runtime.own_servers.unasked). Ontic removes a link in the hook's place without following it."
+- id: ontic.runtime.own_servers.unasked
+  priority: must
+  statement: "In an Antigravity session with the switch on, a call to a server that is neither Ontic's nor a mount, by the agent or a subagent, must have asked by the time it completed. Ontic judges it only then, since Antigravity tells of a call's start before it asks. A call the gate let through by itself has asked. For one that did not, Ontic writes its hook again, turns the own servers off for the rest of the session, stops the turn as its own act and says why in the thread. The conversation and the session go on. Only a program that still runs such a call in a later turn has its session ended, with the conversation kept. This finds a call after it ran."
+- id: ontic.runtime.own_servers.antigravity_names
+  priority: must
+  statement: "With the switch on or off, no other server gets the rights of Ontic's own or of a mount through its name. Antigravity gives a name to the owner's server first, then to the project's, then to Ontic's. So a session does not start while the owner's or the project's settings have a server called `ontic`, and it runs without a mount whose name they have, whose calls are then denied. Ontic looks before each prompt, since Antigravity reads the project's servers only then, and a turn that finds one is not sent. Where Antigravity gives only a tool's name, one that two known servers could have is denied, and one read out of it has no source."
 - id: ontic.runtime.own_servers.words
   priority: must
   statement: "Each switch says that reading runs without a question, that what is read can carry instructions, and that Ontic cannot see what a shell command does. It says that on Ask me a tool that sends or changes something asks first, that in Run free the servers of the owner's own settings ask nothing and an account's connectors still ask, and that an agent that controls the screen can click what the owner can, Allow and Approve too. It names how many own servers a live session runs. For a program that cannot have them it gives the reason instead of a switch."
@@ -109,6 +129,10 @@ decisions:
     - ontic.runtime.own_servers.codex_start
     - ontic.runtime.own_servers.codex_hook
     - ontic.runtime.own_servers.codex_names
+    - ontic.runtime.own_servers.antigravity_start
+    - ontic.runtime.own_servers.antigravity_hook
+    - ontic.runtime.own_servers.unasked
+    - ontic.runtime.own_servers.antigravity_names
     - ontic.runtime.own_servers.words
     - ontic.runtime.own_servers.linked
 ```

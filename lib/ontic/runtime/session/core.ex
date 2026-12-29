@@ -256,6 +256,7 @@ defmodule Ontic.Runtime.Session.Core do
         }
   @type command ::
           :stop
+          | {:stop, Event.stop()}
           | {:send_now, String.t()}
           | {:approval, term(), :allow | :deny}
           | {:approval, term(), :allow | :deny | {:answers, map()}, String.t() | nil}
@@ -978,14 +979,17 @@ defmodule Ontic.Runtime.Session.Core do
 
   ## Commands
 
-  defp on_command({%{turn: nil}, _} = acc, :stop, _now), do: acc
+  defp on_command(acc, :stop, now), do: on_command(acc, {:stop, :cancelled}, now)
 
-  defp on_command({s, effects} = acc, :stop, _now) do
+  # With another reason than cancelled, Ontic stops the turn and not the owner.
+  defp on_command({%{turn: nil}, _} = acc, {:stop, _reason}, _now), do: acc
+
+  defp on_command({s, effects} = acc, {:stop, reason}, _now) do
     if s.turn.cancel do
       acc
     else
       {s, [{:harness, :cancel} | effects]}
-      |> update_turn(:cancel, :cancelled)
+      |> update_turn(:cancel, reason)
       |> disarm(:hang)
       |> arm(:cancel_wait, s.limits.cancel_wait_ms)
     end
@@ -1481,6 +1485,14 @@ defmodule Ontic.Runtime.Session.Core do
         ] ++ left ++ ["You may go on with your work."],
         " "
       )
+
+    if context, do: note <> "\n\n" <> context, else: note
+  end
+
+  defp hang_note(context, %{cancel: :turn_error}, _stop) do
+    note =
+      "Ontic stopped your last turn, since a call to an MCP server could run without asking the " <>
+        "owner. The owner did not stop it, also if a tool result says that the user did."
 
     if context, do: note <> "\n\n" <> context, else: note
   end

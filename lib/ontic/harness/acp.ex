@@ -106,7 +106,9 @@ defmodule Ontic.Harness.ACP do
           required(:summary) => String.t(),
           required(:server) => String.t() | nil,
           required(:gate) => %{tool: String.t(), input: map()},
-          optional(:path) => String.t()
+          optional(:path) => String.t(),
+          optional(:guessed?) => boolean(),
+          optional(:nameless?) => boolean()
         }
 
   @doc "Params of `session/new` (with `:new`), `session/resume` or `session/load`, sessionId aside."
@@ -182,6 +184,9 @@ defmodule Ontic.Harness.ACP do
     mounts: ["ontic"],
     mcpd_mounts: [],
     foreign: [],
+    own: nil,
+    watch_own?: false,
+    asked_own: MapSet.new(),
     next: 1,
     pending: %{},
     caps: %{},
@@ -276,9 +281,18 @@ defmodule Ontic.Harness.ACP do
       extra: Keyword.get(opts, :extra, %{})
     }
 
+    state = own(state, launch.own_servers)
+
     {line, state} = request(state, "initialize", initialize_request()["params"], nil)
     {[line], state}
   end
+
+  # The servers the program has set up itself, which the gate asks about, and those of the
+  # project, whose calls it denies (`Ontic.OwnServers`).
+  defp own(state, %{on?: true, servers: servers, project: project}),
+    do: %{state | own: servers, foreign: project, watch_own?: true}
+
+  defp own(state, _off), do: state
 
   defp mode(:run_free), do: :run_free
   defp mode(:gate_answered), do: :gate_answered
@@ -473,7 +487,8 @@ defmodule Ontic.Harness.ACP do
     {status, state} =
       server_status(
         state,
-        for(name <- state.mounts, do: %{name: name, status: :configured}),
+        for(name <- state.mounts, do: %{name: name, status: :configured}) ++
+          Enum.map(state.own || [], &own_status/1),
         :seed
       )
 
@@ -709,14 +724,21 @@ defmodule Ontic.Harness.ACP do
     foreign_events = resolved ++ foreign_events
     first? = not MapSet.member?(state.answered, tool.call_id)
     state = %{state | answered: MapSet.put(state.answered, tool.call_id)}
+    state = if watched?(tool, state), do: asked_own(tool.call_id, state), else: state
 
-    call = %{
-      request_id: id,
-      tool: tool.gate.tool,
-      input: tool.gate.input,
-      tool_use_id: tool.call_id,
-      server: tool.server
-    }
+    call =
+      name_own(
+        tool,
+        %{
+          request_id: id,
+          tool: tool.gate.tool,
+          input: tool.gate.input,
+          tool_use_id: tool.call_id,
+          server: tool.server
+        },
+        first?,
+        state
+      )
 
     cond do
       tool.server == "ontic" ->
@@ -748,7 +770,34 @@ defmodule Ontic.Harness.ACP do
     end
   end
 
+  # With the program's own servers on, the gate goes by the server's exact name. It reads
+  # what the harness's own hook recorded for the very same call itself, so the call carries
+  # the id that hook saw. A repeated request gets a check of its own. A name Ontic only read
+  # out of the tool's proves no source.
+  defp name_own(tool, call, first?, %{own: own} = state) when is_list(own) do
+    if foreign?(call.server, state) do
+      source = Enum.find_value(own, &(&1.name == call.server && &1.source))
+      source = if tool[:guessed?], do: nil, else: source
+      id = if first?, do: hook_id(call.tool_use_id, state)
+
+      Map.merge(call, %{
+        tool_use_id: id,
+        mcp_server: %{"name" => call.server, "source" => source}
+      })
+    else
+      call
+    end
+  end
+
+  defp name_own(_tool, call, _first?, _state), do: call
+
   # A gate that cannot answer denies: the floor fails closed.
+  defp gate_answer(%{mcp_server: _own} = call, _first?, state) do
+    state.gate.answer(call, gate_context(state))
+  rescue
+    _error -> {:deny, "Ontic's gate could not check this call, so it did not run."}
+  end
+
   defp gate_answer(call, first?, state) do
     (first? && hooked(call, state)) || state.gate.answer(call, gate_context(state))
   rescue
@@ -878,10 +927,14 @@ defmodule Ontic.Harness.ACP do
 
   defp update(variant, %{"toolCallId" => call_id} = update, state)
        when variant in ["tool_call", "tool_call_update"] and is_binary(call_id) do
-    case child_of(call_id, state) do
-      nil -> parent_call(variant, call_id, update, state)
-      conversation -> child_call(variant, conversation, call_id, update, state)
-    end
+    {events, lines, state} =
+      case child_of(call_id, state) do
+        nil -> parent_call(variant, call_id, update, state)
+        conversation -> child_call(variant, conversation, call_id, update, state)
+      end
+
+    {unasked, state} = unasked(call_id, update, state)
+    {events ++ unasked, lines, state}
   end
 
   defp update("usage_update", update, state) do
@@ -896,6 +949,37 @@ defmodule Ontic.Harness.ACP do
        do: {[{:commands, %{entries: commands}}], [], state}
 
   defp update(variant, update, state), do: hook(variant, update, state)
+
+  ## Calls to the program's own servers that never asked
+
+  # A call starts before the harness asks about it, so only one that completed is judged.
+  # Ontic answers each request from the gate, so one the gate let through by itself has asked
+  # too. A subagent's calls count the same (ontic.runtime.own_servers.unasked).
+  defp unasked(call_id, %{"status" => "completed"} = update, %{watch_own?: true} = state) do
+    tool = state.agent.tool(update, state)
+
+    if watched?(tool, state) and not MapSet.member?(state.asked_own, call_id) and
+         not Rows.checked?(state.session, hook_id(call_id, state)),
+       do:
+         {[{:unasked_call, %{call_id: call_id, name: called(tool)}}], asked_own(call_id, state)},
+       else: {[], state}
+  end
+
+  defp unasked(_call_id, _update, state), do: {[], state}
+
+  # As the owner reads it on a hold's card.
+  defp called(%{server: server, gate: %{tool: tool}}) do
+    prefix = "mcp__" <> Normalize.mcp_name(server) <> "__"
+    "#{String.replace_prefix(tool, prefix, "")} on #{server}"
+  end
+
+  # Still so after the servers were dropped: a call that runs then shows that the hook does not
+  # hold.
+  defp watched?(tool, state), do: state.watch_own? and foreign?(tool.server, state)
+
+  # Kept across turns: a subagent's call can end in a later one than it asked in.
+  defp asked_own(call_id, state),
+    do: %{state | asked_own: MapSet.put(state.asked_own, call_id)}
 
   defp parent_call("tool_call", call_id, update, state) do
     if Map.has_key?(state.tools, call_id) do
@@ -1483,21 +1567,49 @@ defmodule Ontic.Harness.ACP do
 
   # A server outside Ontic's and the definition's mounts is foreign: the
   # session runs on, the gate denies its tools and the thread says so once.
-  defp foreign(%{server: server}, state) when is_binary(server) do
-    if server in state.mounts or server in state.foreign do
-      {[], state}
-    else
-      state = %{state | foreign: state.foreign ++ [server]}
+  defp foreign(%{server: server} = tool, state) when is_binary(server) do
+    cond do
+      server in state.mounts or server in state.foreign ->
+        {[], state}
 
-      {[
-         {:foreign_servers, %{servers: state.foreign}},
-         {:notice,
-          %{text: "#{server} loaded though this agent does not mount it. Its tools are denied."}}
-       ], state}
+      is_list(state.own) and tool[:nameless?] != true ->
+        unplaced(server, state)
+
+      true ->
+        state = %{state | foreign: state.foreign ++ [server]}
+
+        {[
+           {:foreign_servers, %{servers: state.foreign}},
+           {:notice,
+            %{text: "#{server} loaded though this agent does not mount it. Its tools are denied."}}
+         ], state}
     end
   end
 
   defp foreign(_tool, state), do: {[], state}
+
+  # A server of the program's own that no file told of shows from its first call on.
+  defp unplaced(server, state) do
+    if Enum.any?(state.own, &(&1.name == server)) do
+      {[], state}
+    else
+      own = %{name: server, source: nil}
+      {status, state} = server_status(state, [own_status(own)])
+      {[status], %{state | own: state.own ++ [own]}}
+    end
+  end
+
+  # An ACP agent names no tool that only reads, so none does.
+  defp own_status(%{name: name, source: source}) do
+    %{
+      name: name,
+      status: :configured,
+      own?: true,
+      reads: [],
+      source: source,
+      foreign?: false
+    }
+  end
 
   defp foreign?(server, state), do: is_binary(server) and server not in state.mounts
 
@@ -1586,6 +1698,12 @@ defmodule Ontic.Harness.ACP do
 
   # ACP has no request for MCP status; Grok reports changes on its own.
   def command(:mcp_status, _state), do: {:error, :unsupported}
+
+  # The gate denies the program's own servers from here on.
+  def command(:drop_own_servers, state) do
+    servers = Map.reject(state.servers, fn {_name, server} -> server[:own?] == true end)
+    {:write, [], %{state | own: nil, servers: servers}}
+  end
 
   def command({:permission_mode, mode}, state) when mode in [:ask, :gate_answered],
     do: {:write, [], %{state | mode: mode}}

@@ -1,0 +1,267 @@
+defmodule Ontic.OwnServers.AntigravityTest do
+  # Which of agy's own MCP servers are the owner's, which are the project's, and whether agy
+  # still asks before each call. The names and places are those agy 1.6.4 showed with stand-in
+  # servers in a home of its own.
+  use ExUnit.Case, async: true
+
+  @moduletag :runtime
+
+  alias Ontic.Harness.Antigravity.Hook
+  alias Ontic.OwnServers.Antigravity
+  alias Ontic.Runtime.Launch
+
+  setup do
+    home = Ontic.TestTmp.dir!("agy-own-home")
+    repo = Ontic.TestTmp.dir!("agy-own-repo")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    cwd = Path.join(repo, "apps/web")
+    File.mkdir_p!(cwd)
+    Ontic.TestEnv.put(Ontic.Harness.Antigravity, home: home)
+    %{home: home, repo: repo, cwd: cwd}
+  end
+
+  defp put!(folder, path, content) do
+    path = Path.join(folder, path)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, if(is_binary(content), do: content, else: Jason.encode!(content)))
+    path
+  end
+
+  defp servers(names), do: %{"mcpServers" => Map.new(names, &{&1, %{"command" => "true"}})}
+  defp source(plan), do: Map.new(plan.servers, &{&1.name, &1.source})
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "a server of the owner's settings is local, and so is a plugin's that a command starts",
+       ctx do
+    old = %{"command" => "true", "disabled" => true}
+
+    put!(
+      ctx.home,
+      "config/mcp_config.json",
+      put_in(servers(["screen", "tools_twice"]), ["mcpServers", "old"], old)
+    )
+
+    put!(ctx.home, "config/plugins/tools/mcp_config.json", servers(["files", "twice"]))
+    put!(ctx.home, "config/plugins/unused/mcp_config.json", servers(["x"]))
+    put!(ctx.home, "config/plugins/shipped/mcp_config.json", servers(["y"]))
+    put!(ctx.home, "config/plugins/shipped/plugin.json", %{"disabled" => true})
+    put!(ctx.home, "config/config.json", %{"plugins" => %{"unused" => %{"enabled" => false}}})
+
+    plan = Antigravity.plan(ctx.home, ctx.cwd)
+    assert %{on?: true, project: [], note: nil} = plan
+    assert source(plan) == %{"screen" => "user", "tools_files" => "user", "tools_twice" => nil}
+    assert length(plan.servers) == 3
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "a plugin's server with a URL, no command or an outbox server's name has no source", ctx do
+    command = %{"command" => "true"}
+    url = "https://mail.example.test/mcp"
+
+    connectors = %{
+      "mail" => %{"url" => url},
+      "both" => Map.put(command, "url", url),
+      "other" => Map.put(command, "serverUrl", url),
+      "none" => %{},
+      "empty" => %{"command" => ""},
+      "odd" => "true",
+      "slack" => command,
+      "Jira" => command,
+      "mcpd-questions" => command
+    }
+
+    all = Map.put(connectors, "cua-driver", command)
+    put!(ctx.home, "config/plugins/kit-tools/mcp_config.json", %{"mcpServers" => all})
+    put!(ctx.repo, ".agents/plugins/site/mcp_config.json", servers(["cua-driver"]))
+
+    plan = Antigravity.plan(ctx.home, ctx.cwd)
+    expected = Map.new(connectors, fn {name, _} -> {"kit-tools_" <> name, nil} end)
+    assert source(plan) == Map.put(expected, "kit-tools_cua-driver", "user")
+    assert plan.project == ["site_cua-driver"]
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "every server of the project up to its repository stays out, also in a trusted folder",
+       ctx do
+    put!(ctx.home, "config/mcp_config.json", servers(["screen"]))
+    put!(ctx.home, "antigravity-cli/settings.json", %{"trustedWorkspaces" => [ctx.repo]})
+    put!(ctx.repo, ".agents/mcp_config.json", servers(["repo", "screen"]))
+    put!(ctx.repo, ".agents/plugins/kit/mcp_config.json", servers(["db"]))
+    put!(ctx.cwd, "_agent/mcp_config.json", servers(["web"]))
+    put!(Path.dirname(ctx.repo), ".agents/mcp_config.json", servers(["above"]))
+
+    plan = Antigravity.plan(ctx.home, ctx.cwd)
+    # agy gives the owner's server the name when both have one.
+    assert source(plan) == %{"screen" => "user"}
+    assert Enum.sort(plan.project) == ~w(kit_db repo web)
+    assert plan.note =~ "MCP servers of the project left out"
+  end
+
+  defp launch(ctx, attrs) do
+    base = %Launch{
+      session_id: "s",
+      harness: :antigravity,
+      executable: "/shims/agy",
+      argv: [],
+      env: [],
+      cwd: ctx.cwd
+    }
+
+    struct!(base, attrs)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_names"
+  test "nothing starts while a server of the owner or the project is called ontic", ctx do
+    assert {:ok, _} = Antigravity.prepare(launch(ctx, []))
+    commented = ~S({ // mine
+      "mcpServers": {"ontic": {"command": "true"}}})
+    escaped = String.replace(commented, "ontic", ~S(\u006fntic))
+
+    for {folder, file} <- [
+          {ctx.home, "config/mcp_config.json"},
+          {ctx.repo, ".agents/mcp_config.json"},
+          {ctx.cwd, "_agents/mcp_config.json"}
+        ],
+        content <- [servers(["ontic"]), commented, escaped] do
+      path = put!(folder, file, content)
+      assert {:error, {:refused, why}} = Antigravity.prepare(launch(ctx, []))
+      assert why =~ "#{path} has a server called ontic"
+      File.rm!(path)
+    end
+
+    put!(ctx.repo, ".agents/mcp_config.json", "{ // no server of that name")
+    assert {:ok, _} = Antigravity.prepare(launch(ctx, []))
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_names"
+  test "a mount whose name is taken is left out, with the switch on or off", ctx do
+    put!(ctx.repo, ".agents/mcp_config.json", servers(["slack", "a.b"]))
+    put!(ctx.home, "config/plugins/kit/mcp_config.json", servers(["db"]))
+    mounts = ["slack", "jira", "kit_db", "a_b"]
+
+    for own <- [nil, Antigravity.plan(ctx.home, ctx.cwd)] do
+      launch = launch(ctx, mcpd_mounts: mounts, own_servers: own)
+      assert {:ok, %{mcpd_mounts: ["jira"], own_servers: off}} = Antigravity.prepare(launch)
+      assert %{on?: false, servers: [], note: note} = off
+      assert note =~ "has a server called slack"
+      assert note =~ "Your own MCP servers stay off too." == (own != nil)
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "settings nobody can read keep them off, and an empty file has none", ctx do
+    put!(ctx.home, "config/mcp_config.json", "")
+    assert %{on?: true, servers: []} = Antigravity.plan(ctx.home, ctx.cwd)
+
+    for {folder, file} <- [
+          {ctx.home, "config/mcp_config.json"},
+          {ctx.repo, ".agents/mcp_config.json"}
+        ] do
+      path = put!(folder, file, "{ // mine")
+      assert %{on?: false, note: note} = Antigravity.plan(ctx.home, ctx.cwd)
+      assert note =~ "Ontic could not read #{path}"
+      File.rm!(path)
+    end
+  end
+
+  defp launch!(ctx) do
+    hook = Hook.new(Ecto.UUID.generate())
+    :ok = Hook.write(hook)
+    on_exit(fn -> hook.name |> String.replace_prefix("ontic-", "") |> Hook.delete() end)
+
+    launch(ctx, hook: hook)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_hook"
+  test "the hook counts only as Ontic wrote it, with nothing beside it", ctx do
+    %{hook: %{dir: dir} = hook} = launch = launch!(ctx)
+    agents = Path.join(dir, ".agents")
+    file = Path.join(agents, "hooks.json")
+    open! = fn -> Enum.each([dir, agents], &File.chmod!(&1, 0o700)) end
+
+    changes = [
+      fn -> File.rm_rf!(dir) end,
+      fn -> File.rm!(file) end,
+      fn -> File.chmod!(file, 0o600) end,
+      fn -> File.write!(Path.join(agents, "mcp_config.json"), "{}") end,
+      fn -> File.mkdir!(Path.join(dir, ".agent")) end,
+      fn ->
+        File.rename!(file, file <> ".was")
+        File.ln_s!(file <> ".was", file)
+      end,
+      fn ->
+        File.chmod!(file, 0o600)
+        File.write!(file, String.replace(hook.contents, "force_ask", "allow"))
+        File.chmod!(file, 0o400)
+      end
+    ]
+
+    for change <- changes do
+      :ok = Hook.write(hook)
+      assert Antigravity.guarded?(launch)
+      open!.()
+      change.()
+      if File.dir?(agents), do: Enum.each([agents, dir], &File.chmod!(&1, 0o500))
+      refute Antigravity.guarded?(launch)
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_hook"
+  test "a link in the hook's place goes, and what it points to keeps its rights", ctx do
+    %{hook: %{dir: dir} = hook} = launch!(ctx)
+    target = Path.join(ctx.home, "target")
+    File.mkdir!(target)
+    File.write!(Path.join(target, "kept"), "mine")
+    File.chmod!(target, 0o500)
+    on_exit(fn -> File.chmod(target, 0o700) end)
+    mode = fn -> Bitwise.band(File.stat!(target).mode, 0o777) end
+
+    put_link = [
+      fn ->
+        Hook.delete(String.replace_prefix(hook.name, "ontic-", ""))
+        File.ln_s!(target, dir)
+      end,
+      fn ->
+        File.chmod!(dir, 0o700)
+        agents = Path.join(dir, ".agents")
+        File.chmod!(agents, 0o700)
+        File.rm_rf!(agents)
+        File.ln_s!(target, agents)
+      end
+    ]
+
+    for link <- put_link do
+      link.()
+      refute Hook.intact?(hook)
+      assert :ok = Hook.write(hook)
+      assert Hook.intact?(hook)
+      assert mode.() == 0o500
+      assert File.read!(Path.join(target, "kept")) == "mine"
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_hook"
+  test "a hooks file that switches Ontic's off by its name counts as a change", ctx do
+    %{hook: hook} = launch = launch!(ctx)
+    off = %{hook.name => %{"enabled" => false}}
+    put!(ctx.repo, ".agents/hooks.json", %{"theirs" => %{"enabled" => false}})
+    assert Antigravity.guarded?(launch)
+
+    for {folder, file} <- [
+          {ctx.repo, ".agents/hooks.json"},
+          {ctx.cwd, ".agent/plugins/kit/hooks.json"},
+          {ctx.home, "config/hooks.json"}
+        ],
+        text <- [Jason.encode!(off), "// mine\n" <> Jason.encode!(off), ~S({"\u006fntic": 1,})] do
+      path = put!(folder, file, text)
+      refute Antigravity.guarded?(launch)
+      File.rm!(path)
+    end
+
+    again = Hook.renew(hook)
+    assert again.dir == hook.dir and again.name != hook.name
+    put!(ctx.repo, ".agents/hooks.json", off)
+    :ok = Hook.write(again)
+    assert Antigravity.guarded?(%{launch | hook: again})
+  end
+end

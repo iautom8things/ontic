@@ -240,11 +240,15 @@ defmodule OnticWeb.OwnServersSwitch do
 
   defp what(nil),
     do:
-      "Sessions also load the MCP servers and connectors you set up in Claude, and the MCP servers you set up in Codex. A project's own servers and ChatGPT apps stay off in Codex for now."
+      "Sessions also load the MCP servers and connectors you set up in Claude, and the MCP servers you set up in Codex and Antigravity. A project's own servers and ChatGPT apps stay off in Codex for now. Antigravity starts a project's own servers, and Ontic refuses their calls."
 
   defp what(:codex),
     do:
       "Also loads the MCP servers you set up in Codex. A project's own servers and ChatGPT apps stay off for now."
+
+  defp what(:antigravity),
+    do:
+      "Also loads the MCP servers you set up in Antigravity. A plugin's server that a command starts counts as one of your own settings. One with a web address asks each time, in Run free too. Antigravity does not say which tools only read, so those ask like the others. It starts a project's own servers as well, and Ontic refuses their calls."
 
   defp what(harness),
     do: "Also loads the MCP servers and connectors you set up in #{harness_text(harness)}."
