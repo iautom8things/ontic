@@ -9,8 +9,8 @@ defmodule OnticWeb.ThreadComponents do
   detail, the run line the session reader shows (\`activity/1\`), the since
   card and the composer with its colocated hook.
 
-  The composer's draft lives in the browser (localStorage, keyed by thread)
-  and is never sent to the server until Send; each draft carries a message
+  The composer's draft lives in the browser (assets/js/stored_drafts.js, keyed
+  by thread) and is never sent to the server until Send; each draft carries a message
   id, so a repeated submit reaches the session once
   (ontic.web.threads.req.composer_keys_and_draft, req.message_once).
   """
@@ -9392,11 +9392,11 @@ defmodule OnticWeb.ThreadComponents do
         <.live_file_input :if={@file_upload} upload={@file_upload} />
       </form>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Composer">
-        import {dropSent, keepChips} from "@/js/stored_drafts.js"
+        import {dropDraft, dropSent, keepChips, keepDraft, readDraft, thisTab} from "@/js/stored_drafts.js"
         // As ThreadComponents.tight/1 draws a prompt.
         const tight = text => text.trim().replace(/\n(?:[ \t\r]*\n){2,}/g, "\n\n")
-        // The draft lives here, never on the server: localStorage keeps it
-        // per thread with its message id, so a reload or a reconnect keeps
+        // The draft lives here, never on the server: assets/js/stored_drafts.js
+        // keeps it per thread with its message id, so a reload or a reconnect keeps
         // the text and a resend carries the same id. Typing starts nothing:
         // a session starts on the first send, so a draft never leaves a
         // session record behind.
@@ -9417,6 +9417,8 @@ defmodule OnticWeb.ThreadComponents do
         const HANDOFF = 60000
         // How long after typing on Home New still takes the text along.
         const LEND = 300000
+        // How long a message that another tab held for the connection still goes out by itself.
+        const HELD = 5 * 60000
         const FOLD_BYTES = 32768
         // The page's uploads take this many each (ThreadLive's max_entries).
         const AT_ONCE = 20
@@ -9610,12 +9612,15 @@ defmodule OnticWeb.ThreadComponents do
             this.input.addEventListener("ontic:prefill", e => this.prefill(e.detail.text, true))
             this.handleEvent("composer:prefill", ({thread, text}) => {
               if (thread === this.thread) return this.prefill(text, false)
-              let saved = null
-              try { saved = JSON.parse(localStorage.getItem("ontic:draft:" + thread) || "null") } catch (_e) {}
-              const draft = saved && saved.id ? saved : {id: newId(), text: ""}
-              draft.text = draft.text ? draft.text + "\n\n" + text : text
-              localStorage.setItem("ontic:draft:" + thread, JSON.stringify(draft))
+              const waited = readDraft("ontic:draft:" + thread)?.text
+              keepDraft("ontic:draft:" + thread, {id: newId(), text: waited ? waited + "\n\n" + text : text})
             })
+            // Another tab sent or cleared the draft this one loaded and never changed.
+            this.onStorage = e => {
+              if (e.key !== this.key() || e.newValue !== null || this.draft.id !== this.loaded) return
+              if (this.input.value === this.draft.text && !readDraft(this.key())) this.clear()
+            }
+            window.addEventListener("storage", this.onStorage)
             this.handleEvent("composer:handoff", ({message_id}) => {
               if (this.draft.id !== message_id) return
               this.draft.handoff = Date.now()
@@ -9912,6 +9917,7 @@ defmodule OnticWeb.ThreadComponents do
           key() { return "ontic:draft:" + this.thread },
           historyKey() { return "ontic:history:" + this.thread },
           stashKey() { return "ontic:stash:" + this.thread },
+          chipsKey() { return "ontic:chips:" + this.thread },
           loadHistory() {
             try {
               const list = JSON.parse(localStorage.getItem(this.historyKey()) || "[]")
@@ -9961,24 +9967,21 @@ defmodule OnticWeb.ThreadComponents do
           },
           syncStashNote() {
             if (!this.stashNote) return
-            let has = false
-            try { has = !!localStorage.getItem(this.stashKey()) } catch (_e) {}
-            this.stashNote.hidden = !has
+            this.stashNote.hidden = !readDraft(this.stashKey())
           },
           toggleStash() {
             const text = this.input.value
             if (text.trim() !== "") {
-              let chips = []
-              try { chips = JSON.parse(localStorage.getItem("ontic:chips:" + this.thread) || "[]") } catch (_e) {}
-              try { localStorage.setItem(this.stashKey(), JSON.stringify({text, chips})) } catch (_e) {}
+              const chips = readDraft(this.chipsKey()) || []
+              // With no room for the stash the text stays in the field.
+              if (!keepDraft(this.stashKey(), {text, chips})) return
               this.clear()
               this.syncStashNote()
               return
             }
-            let stashed = null
-            try { stashed = JSON.parse(localStorage.getItem(this.stashKey()) || "null") } catch (_e) {}
+            const stashed = readDraft(this.stashKey())
             if (!stashed || typeof stashed.text !== "string") return
-            try { localStorage.removeItem(this.stashKey()) } catch (_e) {}
+            dropDraft(this.stashKey())
             this.input.value = stashed.text
             this.save()
             this.grow()
@@ -10003,16 +10006,20 @@ defmodule OnticWeb.ThreadComponents do
             this.el.querySelector("#composer-preparing")?.replaceChildren()
             this.uploadCallbacks = new Set()
             this.recoveries = []
+            this.heldIds = new Set()
             try {
               const saved = JSON.parse(sessionStorage.getItem(this.key() + ":restore"))
               if (Array.isArray(saved)) this.recoveries = saved.filter(item => item?.text && !this.delivered(item.id))
             } catch (_e) {}
+            // Before anything below stores what this page holds.
+            this.loadHeld()
             this.showRecovery()
             this.input.placeholder = this.el.dataset.placeholder
             this.input.setAttribute("aria-label", this.el.dataset.placeholder)
-            let saved = null
-            try { saved = JSON.parse(localStorage.getItem(this.key()) || "null") } catch (_e) {}
-            this.draft = saved && saved.id ? saved : {text: "", id: newId()}
+            const saved = readDraft(this.key())
+            this.draft = saved?.id ? saved : {text: "", id: newId()}
+            this.loaded = saved?.id
+            this.stored = JSON.stringify(this.draft)
             this.bring()
             // What they typed before the page was connected (assets/js/lost_tap.js) goes on
             // under a draft that waited here.
@@ -10020,7 +10027,7 @@ defmodule OnticWeb.ThreadComponents do
             delete this.input.typedEarly
             if (early) {
               const {submitted, id, text, prior} = this.draft
-              const waited = submitted ? "" : text
+              const waited = submitted || this.delivered(id) ? "" : text
               // A message that was sent before the page loaded again and that no entry shows
               // gives way to what they type, and waits beside it like any that did not arrive.
               if (submitted && text && !this.arrived(this.draft) && !this.recoveries.some(item => item.id === id)) {
@@ -10037,7 +10044,6 @@ defmodule OnticWeb.ThreadComponents do
             this.syncButtons()
             this.restoreChips()
             this.syncStashNote()
-            this.loadHeld()
           },
           keepCaret() {
             const caret = JSON.stringify({...this.caret, writing: this.writing})
@@ -10070,34 +10076,45 @@ defmodule OnticWeb.ThreadComponents do
               sessionStorage.setItem(last, JSON.stringify({thread: this.thread, lends: this.lends, at: now}))
               if (!fresh || this.draft.text || !from?.lends || from.thread === this.thread || now - from.at > LEND) return
               const key = "ontic:draft:" + from.thread
-              const typed = JSON.parse(localStorage.getItem(key) || "null")
+              const typed = readDraft(key)
               if (!typed?.text || typed.submitted) return
               this.draft.text = typed.text
-              localStorage.setItem(this.key(), JSON.stringify(this.draft))
-              localStorage.removeItem(key)
+              this.store()
+              dropDraft(key)
             } catch (_e) {}
           },
           restoreChips() {
             if (this.el.dataset.chips !== "true" || this.el.querySelector("[data-chip]")) return
-            let chips = null
-            try { chips = JSON.parse(localStorage.getItem("ontic:chips:" + this.thread) || "null") } catch (_e) {}
+            const chips = readDraft(this.chipsKey())
             if (Array.isArray(chips) && chips.length) this.pushEvent("chip-restore", {chips})
           },
           save(submitted = false) {
             const text = this.input.value
+            // An id belongs to one text, so two tabs that change one draft send two messages.
             // An answer to a submitted draft can still arrive after an edit.
-            if (this.draft.submitted && text !== this.draft.text) {
-              this.draft = {id: newId(), text}
-              this.inFlight = null
-            } else {
-              this.draft.text = text
+            if (text !== this.draft.text) {
+              if (this.draft.submitted) {
+                this.draft = {id: newId(), text}
+                this.inFlight = null
+              } else {
+                this.draft.id = newId()
+                this.draft.text = text
+              }
             }
             if (submitted) this.draft.submitted = true
             if (this.lends) {
               try { sessionStorage.setItem("ontic:last-composer", JSON.stringify({thread: this.thread, lends: true, at: Date.now()})) } catch (_e) {}
             }
-            if (this.draft.text) localStorage.setItem(this.key(), JSON.stringify(this.draft))
-            else localStorage.removeItem(this.key())
+            this.store()
+          },
+          // Only what changed here is written, so leaving a thread brings nothing back that
+          // another tab sent meanwhile.
+          store() {
+            const draft = JSON.stringify(this.draft)
+            if (draft === this.stored) return
+            this.stored = draft
+            if (this.draft.text) keepDraft(this.key(), this.draft)
+            else dropDraft(this.key())
           },
           take() {
             const at = this.draft.handoff
@@ -10112,6 +10129,7 @@ defmodule OnticWeb.ThreadComponents do
           destroyed() {
             this.entries.disconnect()
             document.removeEventListener("selectionchange", this.noteCaret)
+            window.removeEventListener("storage", this.onStorage)
             this.keepCaret()
             this.leave()
             this.imageListeners?.abort()
@@ -10131,7 +10149,7 @@ defmodule OnticWeb.ThreadComponents do
             this.input.value = ""
             this.draft = {text: "", id: newId()}
             this.el.querySelector("#slash-menu")?.dispatchEvent(new Event("combobox:close"))
-            localStorage.removeItem(this.key())
+            this.store()
             this.grow()
             this.syncButtons()
           },
@@ -10175,15 +10193,31 @@ defmodule OnticWeb.ThreadComponents do
           },
           // A reload before acknowledgment must leave a copy behind in this tab.
           storeRecovery() {
-            const waiting = Array.from(this.pending.values(), p => p.item)
-            const held = waiting.filter(item => item.held)
-            const items = this.recoveries.concat(waiting.filter(item => !item.held))
+            // An old held one that is offered stays where a restart finds it.
+            const all = this.recoveries.concat(Array.from(this.pending.values(), p => p.item))
+            const held = all.filter(item => item.held)
+            const items = all.filter(item => !item.held)
             try {
               if (items.length) sessionStorage.setItem(this.key() + ":restore", JSON.stringify(items))
               else sessionStorage.removeItem(this.key() + ":restore")
-              if (held.length) localStorage.setItem(this.key() + ":held", JSON.stringify(held))
-              else localStorage.removeItem(this.key() + ":held")
             } catch (_e) {}
+            this.storeHeld(held)
+          },
+          // Another tab may hold messages of this thread too, so only the ones this page
+          // holds or held change.
+          storeHeld(held) {
+            const ids = new Set(held.map(item => item.id))
+            const mine = new Set([...this.heldIds, ...ids])
+            if (!mine.size) return
+            this.heldIds = ids
+            const others = this.storedHeld().filter(item => !mine.has(item?.id))
+            const all = others.concat(held)
+            if (all.length) keepDraft(this.key() + ":held", all)
+            else dropDraft(this.key() + ":held")
+          },
+          storedHeld() {
+            const held = readDraft(this.key() + ":held")
+            return Array.isArray(held) ? held : []
           },
           accept(id) {
             if (this.draft.id === id) this.clear()
@@ -10212,8 +10246,9 @@ defmodule OnticWeb.ThreadComponents do
             return ids
           },
           reconcileDraft() {
-            const {submitted, text} = this.draft
-            if (submitted && this.input.value === text && this.arrived(this.draft)) this.clear()
+            // One that was never submitted here went out from another tab.
+            const {text} = this.draft
+            if (text && this.input.value === text && this.arrived(this.draft)) this.clear()
           },
           // A harness can replace the id. Ignore identical prompts already present at send.
           arrived({id, text, prior}) {
@@ -10348,6 +10383,8 @@ defmodule OnticWeb.ThreadComponents do
             const {bubble, item, payload, timer} = this.pending.get(id)
             clearTimeout(timer)
             item.held = payload
+            item.at ||= Date.now()
+            item.tab ||= thisTab()
             const note = bubble.querySelector("[data-pending-note]")
             note.textContent = "Sends when the connection is back"
             note.hidden = false
@@ -10362,12 +10399,18 @@ defmodule OnticWeb.ThreadComponents do
           },
           // What waited when the page was closed or loaded again.
           loadHeld() {
-            let held = []
-            try { held = JSON.parse(localStorage.getItem(this.key() + ":held") || "[]") } catch (_e) {}
             const slot = document.getElementById("thread-pending")
-            if (!slot || !Array.isArray(held)) return
-            for (const item of held) {
-              if (!item?.held || this.delivered(item.id)) continue
+            if (!slot) return
+            for (const item of this.storedHeld()) {
+              if (!item?.held || this.pending.has(item.id)) continue
+              // One the thread has already leaves the store below.
+              this.heldIds.add(item.id)
+              if (this.delivered(item.id)) continue
+              // One from before the app started again may have arrived, so they decide.
+              if (item.tab !== thisTab() && !(Date.now() - item.at <= HELD)) {
+                this.recoveries.push(item)
+                continue
+              }
               const bubble = this.pendingBubble(item.text)
               slot.append(bubble)
               this.pending.set(item.id, {bubble, item, payload: item.held, keeps: true})

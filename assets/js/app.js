@@ -14,6 +14,7 @@ import {PageSnap, TopLayer} from "./page_snap.js"
 import {Comeback} from "./comeback.js"
 import {PushAside} from "./push_aside.js"
 import {openTrees, Trees} from "./open_trees.js"
+import {readDraft} from "./stored_drafts.js"
 
 const root = document.documentElement
 const token = name => getComputedStyle(root).getPropertyValue(`--o-${name}`).trim()
@@ -509,7 +510,7 @@ const Reconnect = {
     delete root.dataset.waking
     const form = document.getElementById("composer")
     if (form && hasAttachments(form)) {
-      interruptedDraft = {thread: form.dataset.thread, id: liveSocket.main?.getHook(form)?.draft?.id}
+      interruptedDraft = {thread: form.dataset.thread, draft: liveSocket.main?.getHook(form)?.draft}
     }
     clearTimeout(this.probeTimer)
     // A new drop makes an earlier "back" stale.
@@ -1232,18 +1233,11 @@ const canReloadCleanly = () => {
   const thread = form.dataset.thread
   if (interruptedDraft && thread === interruptedDraft.thread) return false
   // The composer restores saved chips asynchronously after reconnect.
-  try {
-    if (!thread) return true
-    const raw = localStorage.getItem("ontic:chips:" + thread)
-    if (!raw || raw === "[]") return true
-    const parsed = JSON.parse(raw)
-    return !Array.isArray(parsed) || parsed.length === 0
-  } catch {
-    return false
-  }
+  return !thread || !readDraft("ontic:chips:" + thread)?.length
 }
 window.addEventListener("phx:composer:sent", ({detail}) => {
-  if (interruptedDraft?.id && detail.message_id === interruptedDraft.id) interruptedDraft = null
+  // Its id follows each edit until it is sent.
+  if (interruptedDraft?.draft?.id && detail.message_id === interruptedDraft.draft.id) interruptedDraft = null
 })
 window.addEventListener("phx:static:changed", () => {
   if (canReloadCleanly()) {

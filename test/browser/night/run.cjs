@@ -219,6 +219,71 @@ async function stuckRows({page, ask, go}, to, size) {
 const connected = (page, is) =>
   page.waitForFunction(is => window.liveSocket.isConnected() === is, is, {timeout: 20000})
 
+// From here on localStorage drops every write and throws nothing, as WebKit does over a
+// stuck file. What it held before stays.
+const loseWrites = async page => {
+  const lose = () => {
+    for (const name of ["setItem", "removeItem"]) {
+      const write = Storage.prototype[name]
+      Storage.prototype[name] = function (...args) {
+        if (this !== window.localStorage) return write.apply(this, args)
+      }
+    }
+  }
+  await page.addInitScript(lose)
+  await page.evaluate(lose)
+}
+
+// Every time the page sent `text` to Ontic as a message.
+const sends = (page, text) => {
+  const seen = []
+  page.on("websocket", socket => socket.on("framesent", ({payload}) => {
+    if (typeof payload === "string" && payload.includes('"event":"send"') && payload.includes(text)) seen.push(payload)
+  }))
+  return seen
+}
+
+// Messages sent with no connection, in a page that loads again before it is back, so only the
+// browser's copy has them. `arrives` wants one send in all, also after two more loads.
+async function holds({page, open, go, composer, key, line}, title = "Checkout on narrow screens") {
+  await open(title, {bare: true})
+  const at = new URL(page.url()).pathname
+  const waits = page.getByText("Sends when the connection is back")
+  const hold = async text => {
+    const seen = sends(page, text)
+    await composer.fill(text)
+    line.cut()
+    await connected(page, false)
+    await key("Enter")
+    await waits.waitFor()
+    return seen
+  }
+  const arrives = async (text, seen) => {
+    await page.reload().catch(() => {})
+    await until(() => page.evaluate(() => location.protocol === "chrome-error:").catch(() => false), "The page loaded with no connection")
+    must(seen.length === 0, text + " went out with no connection")
+    await line.plug()
+    await go(at)
+    const sent = page.locator("[data-entry=you]", {hasText: text})
+    await until(() => sent.count(), text + " never arrived", 20000)
+    for (let n = 0; n < 2; n++) { await wait(1200); await go(at) }
+    await wait(1200)
+    must(seen.length === 1, text + " went out " + seen.length + " times")
+    must(await composer.inputValue() === "", text + " is back in the field")
+    must(!await waits.count(), text + " waits again")
+  }
+  return {page, at, hold, arrives}
+}
+
+// A second tab of the browser on the thread `page` shows.
+async function second(page) {
+  const other = await page.context().newPage()
+  other.setDefaultTimeout(8000)
+  await other.goto(page.url())
+  await other.locator(".phx-connected").first().waitFor()
+  return {other, there: other.locator("#composer-input")}
+}
+
 // How wide and high a finger hits `el`, which is more than what shows.
 const reached = el => {
     el.scrollIntoView({block: "center"})
@@ -1245,6 +1310,208 @@ const checks = [
       must(!await open_(), "A click on its row keeps the drawer open at " + width)
     }
     await page.evaluate(() => window.liveSocket.disableLatencySim())
+  }},
+  {name: "drafts outlive a browser that loses them, and it says so once", async run({page, open, go, composer, key, threads}) {
+    const title = "Refund report off by one cent"
+    const note = page.locator("#composer-stash-note")
+    const says = page.locator("#drafts-failing", {hasText: "This app cannot save drafts right now. Copy unsent text, then quit and reopen it."})
+    const chip = page.locator("#composer [data-chip]", {hasText: "Pier 4"})
+    await open(title)
+    const at = new URL(page.url()).pathname
+    await composer.fill("From before")
+    await loseWrites(page)
+    await composer.fill("The ferry leaves at nine")
+    must(!await says.isVisible(), "It speaks before it knows")
+    const main = () => page.locator("#main").boundingBox()
+    const before = await main()
+    await says.waitFor({timeout: 6000})
+    must(JSON.stringify(await main()) === JSON.stringify(before), "The line moved the page")
+    await page.screenshot({path: path.join(proof, "drafts-failing.png")})
+    await threads.filter({hasText: "Store money as cents"}).first().click()
+    await until(async () => await composer.inputValue() === "", "The text followed into another thread")
+    must(await says.count() === 1 && await says.isVisible(), "The line left with the page")
+    await threads.filter({hasText: title}).first().locator("[data-draft]").waitFor()
+    await page.locator("#drafts-failing-toast-dismiss").click()
+    await says.waitFor({state: "hidden"})
+    await go(at)
+    await until(async () => await composer.inputValue() === "The ferry leaves at nine", "The draft is gone, or the old one is back")
+    await page.evaluate(() => {
+      const band = document.querySelector("#dock-band")
+      window.liveSocket.main.getHook(band).pushEvent("chip-add", {kind: "quote", label: "Pier 4", by: "agent", body: "Pier 4"})
+    })
+    await chip.waitFor()
+    await go(at)
+    await chip.waitFor()
+    await composer.focus()
+    await key("ControlOrMeta+s")
+    await note.waitFor()
+    await go(at)
+    must(await composer.inputValue() === "", "The stashed text came back into the field")
+    await note.waitFor()
+    await composer.focus()
+    await key("ControlOrMeta+s")
+    await until(async () => await composer.inputValue() === "The ferry leaves at nine", "The stash is gone")
+    await composer.fill("")
+    await go(at)
+    must(await composer.inputValue() === "", "A cleared draft came back")
+    must(!await note.isVisible(), "The stash came back")
+    await composer.fill("Once more")
+    await wait(2600)
+    must(!await says.isVisible(), "It says it a second time")
+  }},
+  {name: "a held message goes out once after a reload", cuttable: true, async run(hands) {
+    const {page, hold, arrives} = await holds(hands)
+    await arrives("Paint the harbor rail.", await hold("Paint the harbor rail."))
+    // localStorage keeps this one for good: its removal is lost.
+    const seen = await hold("Oil the harbor crane.")
+    await loseWrites(page)
+    await arrives("Oil the harbor crane.", seen)
+    must(await page.evaluate(() => Object.entries(localStorage).some(([key, value]) => key.endsWith(":held") && value.includes("crane"))),
+      "The check lost nothing")
+  }},
+  {name: "a held message goes out once after a reload when the browser loses writes", cuttable: true, async run(hands) {
+    const {page, hold, arrives} = await holds(hands)
+    await loseWrites(page)
+    const seen = await hold("Count the harbor buoys.")
+    must(await page.evaluate(() => !Object.values(localStorage).some(value => value.includes("buoys"))), "localStorage kept it")
+    await arrives("Count the harbor buoys.", seen)
+  }},
+  {name: "a held message from before a restart is offered, never sent by itself", cuttable: true, async run(hands) {
+    const {page, ask} = hands, title = "Harbor log", text = "Grease the harbor winch."
+    await ask({start: title})
+    const {at, hold, arrives} = await holds(hands, title)
+    const seen = await hold(text)
+    const held = await page.evaluate(() => Object.entries(localStorage).find(([key]) => /^ontic:draft:.*:held$/.test(key)))
+    must(held && held[1].includes(text), "localStorage does not hold it")
+    await arrives(text, seen)
+    await ask({end: title})
+    // The app starts again: a new tab, and localStorage has the message it could not remove.
+    const state = await page.context().storageState()
+    const again = await page.context().browser().newContext({viewport: {width: 1440, height: 900}, storageState: state})
+    try {
+      const tab = await again.newPage(), sent = sends(tab, text)
+      tab.setDefaultTimeout(8000)
+      const visit = async () => {
+        await tab.goto(new URL(at, page.url()).href)
+        await tab.locator(".phx-connected").first().waitFor()
+      }
+      await tab.goto(new URL("/login", page.url()).href)
+      await tab.evaluate(([key, value]) => {
+        const items = JSON.parse(value).map(item => ({...item, at: Date.now() - 3600000}))
+        localStorage.setItem(key, JSON.stringify(items))
+      }, held)
+      await visit()
+      const offer = tab.locator("#composer-recovery", {hasText: "Not sent"})
+      await offer.waitFor()
+      await wait(1500)
+      // They may start the app a second time before they decide.
+      await tab.evaluate(() => sessionStorage.clear())
+      await visit()
+      await offer.waitFor()
+      await wait(1500)
+      must(sent.length === 0, "It went out by itself")
+      await tab.screenshot({path: path.join(proof, "held-offered.png")})
+      await tab.locator("#composer-restore").click()
+      must(await tab.locator("#composer-input").inputValue() === text, "Restore gave no text")
+      await tab.locator("#composer-input").fill("")
+      await visit()
+      await wait(1500)
+      must(!await offer.isVisible() && sent.length === 0, "It is offered or sent after Restore")
+    } finally { await again.close() }
+  }},
+  {name: "two tabs that change one draft with no connection send both messages", cuttable: true, async run({page, open, composer, line}) {
+    await open("Checkout on narrow screens", {bare: true})
+    await composer.fill("Plan")
+    const {other, there} = await second(page)
+    must(await there.inputValue() === "Plan", "The other tab misses the draft")
+    const texts = ["Plan the north quay", "Plan the south quay"]
+    const seen = [sends(page, texts[0]), sends(other, texts[1])]
+    // Each listens from its next connection on.
+    line.cut()
+    await Promise.all([connected(page, false), connected(other, false)])
+    await composer.fill(texts[0])
+    await there.fill(texts[1])
+    await composer.press("Enter")
+    await there.press("Enter")
+    for (const tab of [page, other]) await tab.getByText("Sends when the connection is back").waitFor()
+    must(await page.evaluate(texts => {
+      const held = Object.entries(localStorage).find(([key]) => /^ontic:draft:.*:held$/.test(key))?.[1] || ""
+      return texts.every(text => held.includes(text)) && new Set(JSON.parse(held).map(item => item.id)).size === 2
+    }, texts), "One held message replaced the other")
+    await line.plug()
+    for (const text of texts) for (const tab of [page, other]) {
+      const entry = tab.locator("[data-entry=you]", {hasText: text})
+      await until(() => entry.count(), text + " never arrived", 20000)
+    }
+    await wait(1500)
+    must(seen.every(sent => sent.length === 1), "Sends: " + seen.map(sent => sent.length))
+  }},
+  {name: "a draft changed and sent in one tab does not come back from the other", async run({page, open, go, composer, threads}) {
+    await open("Checkout on narrow screens", {bare: true})
+    const at = new URL(page.url()).pathname
+    await composer.fill("Plan")
+    await go(at)
+    const {other, there} = await second(page)
+    must(await there.inputValue() === "Plan", "The other tab misses the draft")
+    await composer.fill("Plan Friday")
+    await composer.press("Enter")
+    await other.locator("[data-entry=you]", {hasText: "Plan Friday"}).waitFor()
+    await until(async () => await there.inputValue() === "", "The other tab still shows the old draft", 3000)
+    await other.locator("a[data-thread-row]:visible", {hasText: "Fix duplicate invoice emails"}).first().click()
+    await other.waitForURL(url => url.pathname !== at)
+    await wait(500)
+    must(await page.evaluate(() => !Object.entries(localStorage).some(([key, value]) => key.startsWith("ontic:draft:") && value.includes("Plan"))), "The old draft is saved again")
+    await go(at)
+    must(await composer.inputValue() === "", "The old draft came back")
+    // What the other tab changed itself stays.
+    await composer.fill("Draw the berth")
+    await other.goto(page.url())
+    await other.locator(".phx-connected").first().waitFor()
+    await there.fill("Draw the berth on Monday")
+    await composer.press("Enter")
+    await other.locator("[data-entry=you]", {hasText: "Draw the berth"}).waitFor()
+    await wait(800)
+    must(await there.inputValue() === "Draw the berth on Monday", "It took what they typed in the other tab")
+  }},
+  {name: "a tab that empties localStorage raises no alarm in the other", async run({page, open, composer}) {
+    await open("Checkout on narrow screens", {bare: true})
+    const {other} = await second(page)
+    for (const after of [200, 1200, 1900]) {
+      await composer.fill("Tide at " + after)
+      await wait(after)
+      await other.evaluate(() => localStorage.clear())
+      await wait(3000)
+      must(!await page.locator("#drafts-failing").isVisible(), "A false alarm, emptied after " + after + " ms")
+    }
+    await page.reload()
+    await page.locator(".phx-connected").first().waitFor()
+    must(await composer.inputValue() === "", "What was emptied came back")
+  }},
+  {name: "a draft cleared or sent in one tab is gone in the other", async run({page, open, go, composer}) {
+    await open("Checkout on narrow screens", {bare: true})
+    const at = new URL(page.url()).pathname
+    const other = await page.context().newPage()
+    const there = other.locator("#composer-input")
+    const visit = async () => {
+      await other.goto(page.url())
+      await other.locator(".phx-connected").first().waitFor()
+    }
+    await composer.fill("Ask Atelier for the plan")
+    await visit()
+    must(await there.inputValue() === "Ask Atelier for the plan", "The other tab misses the draft")
+    await there.fill("")
+    await page.locator("a[data-thread-row]:visible", {hasText: "Fix duplicate invoice emails"}).first().click()
+    await until(async () => await composer.inputValue() === "", "The text followed into another thread")
+    await go(at)
+    must(await composer.inputValue() === "", "What the other tab cleared is back")
+    await composer.fill("Send the Atelier plan")
+    await visit()
+    await there.press("Enter")
+    await until(async () => await composer.inputValue() === "", "What the other tab sent is still in the field")
+    await go(at)
+    must(await composer.inputValue() === "", "What the other tab sent is back")
+    await wait(2500)
+    must(!await page.locator("#drafts-failing").isVisible() && !await other.locator("#drafts-failing").isVisible(), "A false alarm")
   }},
   {name: "a refused message with only a picture offers no text to restore", async run({page, open, composer}) {
     await open("Retry of the evening import")

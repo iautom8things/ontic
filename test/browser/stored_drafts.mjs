@@ -1,0 +1,247 @@
+// node --test test/browser/stored_drafts.mjs: assets/js/stored_drafts.js over made-up storage.
+import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
+import {test} from "node:test"
+
+const source = readFileSync(new URL("../../assets/js/stored_drafts.js", import.meta.url), "utf8")
+const names = [...source.matchAll(/^export const (\w+)/gm)].map(match => match[1])
+const load = Function("localStorage", "sessionStorage", "window", "setTimeout", "clearTimeout",
+  source.replaceAll("export const", "const") + "\nreturn {" + names + "}")
+
+// One browser: `lose` drops each localStorage write 1.5 seconds later and throws nothing, as
+// WebKit does over a stuck file, and `refuse` throws.
+function browser() {
+  let now = 0, timers = [], serial = 0
+  const world = {lose: false, refuse: false}
+  const later = (run, ms) => { timers.push({id: ++serial, at: now + ms, run}); return serial }
+  const cancel = id => { timers = timers.filter(timer => timer.id !== id) }
+  const pass = ms => {
+    const end = now + ms
+    for (;;) {
+      const next = timers.filter(timer => timer.at <= end).sort((a, b) => a.at - b.at)[0]
+      if (!next) break
+      now = next.at
+      cancel(next.id)
+      next.run()
+    }
+    now = end
+  }
+  const disk = new Map(), seen = new Map(), pages = []
+  const change = (key, value) => {
+    if (world.refuse) throw Error("QuotaExceededError")
+    if (value === null) seen.delete(key)
+    else seen.set(key, String(value))
+    if (!world.lose) return value === null ? disk.delete(key) : disk.set(key, String(value))
+    later(() => disk.has(key) ? seen.set(key, disk.get(key)) : seen.delete(key), 1500)
+  }
+  const localStorage = {
+    getItem: key => seen.get(key) ?? null,
+    setItem: (key, value) => change(key, value),
+    removeItem: key => change(key, null),
+  }
+  const tab = () => {
+    const mine = new Map()
+    const sessionStorage = {
+      getItem: key => mine.get(key) ?? null,
+      setItem: (key, value) => mine.set(key, String(value)),
+      removeItem: key => mine.delete(key),
+      key: n => [...mine.keys()][n] ?? null,
+      get length() { return mine.size },
+    }
+    const page = () => {
+      const heard = {}, lines = {count: 0}
+      const window = {
+        addEventListener: (name, run) => (heard[name] ||= []).push(run),
+        dispatchEvent: event => { if (event.type === "ontic:drafts-failing") lines.count++ },
+      }
+      const hear = (name, event) => heard[name].forEach(run => run(event))
+      const page = {
+        ...load(localStorage, sessionStorage, window, later, cancel), lines,
+        leave: () => hear("pagehide"),
+        hear,
+        // As localStorage.clear() in this page: the others hear of it, this one does not.
+        empty: () => {
+          disk.clear()
+          seen.clear()
+          for (const other of pages) if (other !== page) other.hear("storage", {key: null, newValue: null, storageArea: localStorage})
+        },
+      }
+      pages.push(page)
+      return page
+    }
+    return {page, sessionStorage}
+  }
+  return {world, tab, pass, localStorage, keys: () => [...seen.keys()]}
+}
+
+const DRAFT = "ontic:draft:harbor", HELD = DRAFT + ":held", STASH = "ontic:stash:harbor", CHIPS = "ontic:chips:harbor"
+const kept = {
+  [DRAFT]: {id: "m-1", text: "Move the ferry to pier 4"},
+  [HELD]: [{id: "m-2", text: "Close the gate", held: {text: "Close the gate", message_id: "m-2"}}],
+  [STASH]: {text: "Ask Atelier", chips: [{label: "Plan"}]},
+  [CHIPS]: [{label: "Plan"}],
+}
+
+for (const [key, value] of Object.entries(kept)) {
+  test(key + " outlives lost writes across pages, and stays gone once cleared", () => {
+    const {world, tab, pass} = browser()
+    const here = tab()
+    world.lose = true
+    here.page().keepDraft(key, value)
+    pass(5000)
+    assert.deepEqual(here.page().readDraft(key), value)
+    here.page().dropDraft(key)
+    pass(5000)
+    assert.equal(here.page().readDraft(key), null)
+  })
+
+  test(key + " saved before the loss does not come back after a clear that localStorage lost", () => {
+    const {world, tab, pass, localStorage} = browser()
+    const here = tab(), page = here.page()
+    page.keepDraft(key, value)
+    pass(5000)
+    world.lose = true
+    page.dropDraft(key)
+    pass(5000)
+    assert.ok(localStorage.getItem(key), "the old copy stayed behind")
+    assert.equal(page.readDraft(key), null)
+    assert.equal(here.page().readDraft(key), null)
+  })
+
+  test(key + " cleared in one tab is gone in the other, whose own copy is older", () => {
+    const {tab, pass} = browser()
+    const one = tab(), two = tab()
+    one.page().keepDraft(key, value)
+    assert.deepEqual(two.page().readDraft(key), value)
+    two.page().dropDraft(key)
+    pass(5000)
+    assert.equal(one.page().readDraft(key), null)
+    assert.equal(tab().page().readDraft(key), null)
+  })
+}
+
+test("what an older Ontic saved is read, and a new tab reads what another saved", () => {
+  const {tab, localStorage} = browser()
+  localStorage.setItem(DRAFT, JSON.stringify(kept[DRAFT]))
+  const page = tab().page()
+  assert.deepEqual(page.readDraft(DRAFT), kept[DRAFT])
+  page.keepDraft(DRAFT, {id: "m-1", text: "Pier 5"})
+  assert.equal(tab().page().readDraft(DRAFT).text, "Pier 5")
+  assert.equal(JSON.parse(localStorage.getItem(DRAFT)).text, "Pier 5")
+})
+
+test("a sent message drops its draft only, in both copies", () => {
+  const {world, tab, pass} = browser()
+  const page = tab().page()
+  page.keepDraft(DRAFT, kept[DRAFT])
+  world.lose = true
+  page.dropSent({thread: "harbor", message_id: "m-9"})
+  assert.equal(page.readDraft(DRAFT).id, "m-1")
+  page.dropSent({thread: "harbor", message_id: "m-1"})
+  pass(5000)
+  assert.equal(page.readDraft(DRAFT), null)
+  page.keepChips({thread: "harbor", chips: kept[CHIPS]})
+  page.keepChips({thread: "harbor", chips: []})
+  pass(5000)
+  assert.equal(page.readDraft(CHIPS), null)
+})
+
+test("lost writes say so once, about 2 seconds later, until it is dismissed", () => {
+  const {world, tab, pass} = browser()
+  const here = tab(), page = here.page()
+  world.lose = true
+  page.keepDraft(DRAFT, kept[DRAFT])
+  pass(1900)
+  assert.equal(page.draftsFailing(), false)
+  pass(400)
+  assert.equal(page.draftsFailing(), true)
+  for (let n = 0; n < 5; n++) { page.keepDraft(DRAFT, {id: "m-1", text: "Pier " + n}); pass(3000) }
+  assert.equal(page.lines.count, 1)
+  page.draftsTold()
+  const next = here.page()
+  next.keepDraft(DRAFT, kept[DRAFT])
+  pass(5000)
+  assert.equal(page.draftsFailing() || next.draftsFailing(), false)
+  assert.equal(next.lines.count, 0)
+})
+
+test("a loss that begins while a check runs is found without another keystroke", () => {
+  const {world, tab, pass} = browser()
+  const page = tab().page()
+  page.keepDraft(DRAFT, {id: "m-1", text: "Pier"})
+  pass(100)
+  world.lose = true
+  page.keepDraft(DRAFT, kept[DRAFT])
+  pass(5000)
+  assert.equal(page.lines.count, 1)
+})
+
+test("a write that throws says so at once, breaks nothing and keeps the text in the tab", () => {
+  const {world, tab, pass} = browser()
+  const here = tab(), page = here.page()
+  world.refuse = true
+  assert.equal(page.keepDraft(DRAFT, kept[DRAFT]), true)
+  page.keepDraft(DRAFT, {id: "m-1", text: "Pier 6"})
+  pass(5000)
+  assert.equal(page.lines.count, 1)
+  assert.equal(here.page().readDraft(DRAFT).text, "Pier 6")
+})
+
+test("with no storage at all it says that nothing was kept", () => {
+  const {world, tab} = browser()
+  const here = tab(), page = here.page()
+  world.refuse = true
+  here.sessionStorage.setItem = () => { throw Error("SecurityError") }
+  assert.equal(page.keepDraft(STASH, kept[STASH]), false)
+  assert.equal(page.lines.count, 1)
+})
+
+test("another tab that empties localStorage raises no alarm, and nothing it emptied comes back", () => {
+  for (const at of [100, 1000, 1999, 2100]) {
+    const {tab, pass, world} = browser()
+    const here = tab(), page = here.page(), other = tab().page()
+    for (const [key, value] of Object.entries(kept)) page.keepDraft(key, value)
+    here.sessionStorage.setItem(DRAFT + ":restore", "[1]")
+    pass(at)
+    other.empty()
+    for (const key of Object.keys(kept)) assert.equal(page.readDraft(key), null)
+    assert.equal(here.sessionStorage.getItem(DRAFT + ":restore"), "[1]")
+    pass(6000)
+    assert.equal(page.lines.count + other.lines.count, 0, "emptied after " + at + " ms")
+    // The check still finds a real loss.
+    world.lose = true
+    page.keepDraft(DRAFT, kept[DRAFT])
+    pass(2500)
+    assert.equal(page.lines.count, 1)
+  }
+})
+
+test("a tab keeps its name over reloads, and another one has its own", () => {
+  const {tab} = browser()
+  const here = tab(), name = here.page().thisTab()
+  assert.ok(name)
+  assert.equal(here.page().thisTab(), name)
+  assert.notEqual(tab().page().thisTab(), name)
+})
+
+test("no false alarm: another tab, a send within 2 seconds, or a page left meanwhile", () => {
+  const {tab, pass, localStorage, keys} = browser()
+  const one = tab(), two = tab(), page = one.page(), other = two.page()
+  page.keepDraft(DRAFT, kept[DRAFT])
+  pass(500)
+  other.keepDraft(DRAFT, {id: "m-1", text: "Pier 7"})
+  localStorage.removeItem(DRAFT)
+  pass(5000)
+  page.keepDraft(DRAFT, kept[DRAFT])
+  pass(300)
+  page.dropDraft(DRAFT)
+  pass(5000)
+  page.keepDraft(DRAFT, kept[DRAFT])
+  page.leave()
+  assert.equal(keys().filter(key => key.startsWith("ontic:check:")).length, 0)
+  pass(5000)
+  for (let n = 0; n < 50; n++) { page.keepDraft(DRAFT, {id: "m-1", text: "Pier " + n}); pass(150) }
+  pass(5000)
+  assert.equal(page.lines.count + other.lines.count, 0)
+  assert.equal(keys().filter(key => key.startsWith("ontic:check:")).length, 0)
+})

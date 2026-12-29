@@ -1586,6 +1586,7 @@ defmodule OnticWeb.Rail do
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Drafts">
         import {pushAside} from "@/js/push_aside.js"
+        import {readDraft} from "@/js/stored_drafts.js"
         export default {
           mounted() {
             this.prefetchTimers = new Map()
@@ -1657,10 +1658,8 @@ defmodule OnticWeb.Rail do
                 open !== "thread-row-" + slug && open !== "peer-thread-" + slug.replace(/^peer:/, ""))
               if (!project && !row.hasAttribute("aria-current")) slugs.push(slug)
               const draft = slugs.some(slug => {
-                try {
-                  const saved = JSON.parse(localStorage.getItem("ontic:draft:" + slug))
-                  return typeof saved?.text === "string" && saved.text.trim() !== ""
-                } catch (_) { return false }
+                const text = readDraft("ontic:draft:" + slug)?.text
+                return typeof text === "string" && text.trim() !== ""
               })
               const mark = row.querySelector("[data-draft]")
               if (!draft) {
