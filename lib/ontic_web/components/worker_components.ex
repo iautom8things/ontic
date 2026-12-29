@@ -30,8 +30,9 @@ defmodule OnticWeb.WorkerComponents do
   use OnticWeb, :html
 
   alias OnticWeb.Components.{FlowComponents, Marks}
-  alias OnticWeb.TicketComponents
+  alias OnticWeb.{PrWatchView, TicketComponents}
 
+  import OnticWeb.AskSheet, only: [ask_button: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
   import OnticWeb.ObjectComponents, only: [profile_choice: 1, refusals: 1]
 
@@ -215,6 +216,7 @@ defmodule OnticWeb.WorkerComponents do
         thread?: view.session != nil and not assigns.in_thread,
         row?: not assigns.in_thread
       )
+      |> assign(:ask, not assigns.in_thread && ask(view, state, assigns))
 
     ~H"""
     <%!-- On the phone /workers draws each worker as one flat row on the
@@ -313,6 +315,13 @@ defmodule OnticWeb.WorkerComponents do
               machine={@machine}
             />
           </div>
+          <.ask_button
+            :if={@ask}
+            id={@id <> "-ask"}
+            subject={@ask}
+            beside={@id}
+            class="relative desk:order-last desk:-my-1.5 desk:-mr-2"
+          />
           <.row_menu_button
             :if={@row?}
             id={@id <> "-row-menu"}
@@ -1220,6 +1229,7 @@ defmodule OnticWeb.WorkerComponents do
         acts?: w[:shared?] != true,
         thread_path: if(!assigns.in_thread, do: Ontic.Fleet.Remote.thread_path(w.instance, w.ref))
       )
+      |> then(&assign(&1, :ask, &1.row? && w.session_id && ask(w, state, &1.state_text)))
 
     ~H"""
     <%!-- On the phone /workers draws a peer's worker as a flat row too: the
@@ -1308,6 +1318,13 @@ defmodule OnticWeb.WorkerComponents do
               </span>
             </p>
           </div>
+          <.ask_button
+            :if={@ask}
+            id={@id <> "-ask"}
+            subject={@ask}
+            beside={@id}
+            class="relative desk:order-last desk:-my-1.5 desk:-mr-2"
+          />
           <.lamp
             id={@id <> "-state"}
             kind={@tone}
@@ -1445,6 +1462,36 @@ defmodule OnticWeb.WorkerComponents do
   defp failure_text(%{reason: :login_expired}), do: "Login expired"
   defp failure_text(%{reason: :host_restarted}), do: "Ended by a restart"
   defp failure_text(_failure), do: nil
+
+  # What the ask window sends the worker about itself. One with no session yet has no thread
+  # that takes a message.
+  defp ask(%{session: nil}, _state, _assigns), do: nil
+
+  defp ask(%{worker: %{ticket_ref: ref} = worker} = view, state, %{cap: cap, machine: machine}) do
+    ask_worker(state, state_text(view, cap, machine), %{
+      about: "worker " <> ref,
+      title: worker.title,
+      link: view[:pr] && PrWatchView.pr_href(view.pr),
+      to: %{name: worker.title || Ontic.Workers.subject(ref), slug: ref}
+    })
+  end
+
+  defp ask(worker, state, words) do
+    ask_worker(state, words, %{
+      about: "worker " <> worker.ref,
+      title: worker.title,
+      to: %{name: worker.title, slug: worker.ref, instance: worker.instance}
+    })
+  end
+
+  defp ask_worker(state, words, subject),
+    do: Map.merge(subject, %{hint: ask_hint(state), facts: ["State: " <> words]})
+
+  defp ask_hint(state) when state in [:starting, :running], do: "How is this going?"
+  defp ask_hint(:waiting), do: "What do you need from me?"
+  defp ask_hint(state) when state in [:failed, :ended_early], do: "What went wrong?"
+  defp ask_hint(:merged), do: "What did this change?"
+  defp ask_hint(_ended_or_idle), do: "What is left to do?"
 
   # What a peer worker's Diagnose sends: what its machine's snapshot says.
   defp remote_failure(worker, state) do

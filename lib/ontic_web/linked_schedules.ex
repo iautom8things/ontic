@@ -140,6 +140,7 @@ defmodule OnticWeb.LinkedSchedules do
       "schedule" => Map.take(schedule, @schedule),
       "project" => project_json(row),
       "agent" => agent.name,
+      "agent_slug" => agent[:slug],
       "mark" => pick(agent.mark),
       "last" => last && Map.take(last, @sent)
     }
@@ -153,6 +154,7 @@ defmodule OnticWeb.LinkedSchedules do
       "runs" => Enum.map(row.runs, &run_json/1),
       "line" => row.line && String.slice(row.line, 0, @said),
       "tells" => row.tells,
+      "asks" => row.asks,
       "paused_by" => row.paused_by
     }
   end
@@ -324,7 +326,11 @@ defmodule OnticWeb.LinkedSchedules do
           instance: name,
           remote_id: id,
           schedule: %{schedule | id: Remote.key(name, id)},
-          agent: %{name: text(row["agent"]), mark: Remote.mark_of(row["mark"]) || :unknown},
+          agent: %{
+            name: text(row["agent"]),
+            slug: row["agent_slug"],
+            mark: Remote.mark_of(row["mark"]) || :unknown
+          },
           last: row["last"] && struct_of(%Schedules.Run{}, row["last"], @sent),
           project: project(name, row),
           domain: schedule.domain
@@ -343,6 +349,7 @@ defmodule OnticWeb.LinkedSchedules do
           runs: for(run <- List.wrap(row["runs"]), do: struct_of(%Run{}, run, @run)),
           line: row["line"],
           tells: row["tells"],
+          asks: asks(row["asks"]),
           paused_by: row["paused_by"],
           project: project(name, row),
           domain: command.domain
@@ -379,6 +386,9 @@ defmodule OnticWeb.LinkedSchedules do
   # A cast drops what this Ontic does not know, such as a status of a newer one.
   defp struct_of(struct, json, fields),
     do: struct |> Ecto.Changeset.cast(json, fields) |> Ecto.Changeset.apply_changes()
+
+  defp asks(%{"name" => "" <> _ = name, "slug" => "" <> _ = slug}), do: %{name: name, slug: slug}
+  defp asks(_nobody), do: nil
 
   defp text(value) when is_binary(value), do: value
   defp text(_none), do: "Unknown agent"

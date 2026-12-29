@@ -10,6 +10,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   use OnticWeb, :html
 
   import OnticWeb.Components.CommandComponents, only: [run_strip: 1, state_line: 1]
+  import OnticWeb.AskSheet, only: [ask_button: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
   import OnticWeb.ObjectComponents, only: [ref_after: 1]
 
@@ -17,7 +18,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.Remote
   alias Ontic.Schedules.Cadence
-  alias OnticWeb.CadenceForm
+  alias OnticWeb.{AskSheet, CadenceForm, PrWatchView}
   alias OnticWeb.Components.CommandComponents
 
   @strip_runs 14
@@ -166,7 +167,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
       assign(assigns,
         s: assigns.routine.schedule,
         agent: assigns.routine.agent,
-        instance: assigns.routine[:instance]
+        instance: assigns.routine[:instance],
+        ask: ask_routine(assigns.routine)
       )
 
     ~H"""
@@ -193,6 +195,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
             <.instance_tag :if={@instance} name={@instance} variant={:pill} whole />
             <.domain_tag :if={@focus == :all and @routine.domain} domain={@routine.domain} />
           </div>
+          <.ask_button
+            :if={@ask}
+            id={"routine-ask-" <> @s.id}
+            subject={@ask}
+            beside={"routine-" <> @s.id}
+          />
           <.button
             id={"routine-run-" <> @s.id}
             intent={:secondary}
@@ -333,7 +341,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
         run: run,
         open?: run != nil and Run.open?(run),
         failed?: state in [:failed, :timed_out],
-        strip_runs: @strip_runs
+        strip_runs: @strip_runs,
+        ask: ask_command(assigns.command, state)
       )
 
     ~H"""
@@ -376,6 +385,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
             max={@strip_runs}
             links={!@instance}
             class="max-desk:hidden max-lg:order-last max-lg:basis-full"
+          />
+          <.ask_button
+            :if={@ask}
+            id={"command-ask-" <> @r.id}
+            subject={@ask}
+            beside={"command-" <> @r.id}
           />
           <.run_or_stop routine={@r} run={@run} open={@open?} class="max-desk:hidden" />
           <.switch
@@ -572,17 +587,27 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   def watch_row(assigns) do
     watch = assigns.watch.watch
-    assigns = assign(assigns, w: watch, timing: watch_timing(watch))
+    timing = watch_timing(watch)
+    assigns = assign(assigns, w: watch, timing: timing, ask: ask_watch(assigns.watch, timing))
 
     ~H"""
     <li id={"watch-" <> @w.id} class="flex gap-3 py-3 desk:px-4">
       <.agent_mark mark={@watch.mark} size={24} class="mt-0.5" />
       <div class="grid min-w-0 flex-1 grid-cols-1 gap-1">
-        <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">{@w.label}</span>
-          <.instance_tag :if={@watch[:instance]} name={@watch.instance} variant={:pill} whole />
-          <.domain_tag :if={@focus == :all and @w.domain} domain={@w.domain} />
-          <.lamp :if={@w.status == :paused} kind="turn" variant={:text}>Paused</.lamp>
+        <div class="flex min-w-0 items-start gap-2">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">{@w.label}</span>
+            <.instance_tag :if={@watch[:instance]} name={@watch.instance} variant={:pill} whole />
+            <.domain_tag :if={@focus == :all and @w.domain} domain={@w.domain} />
+            <.lamp :if={@w.status == :paused} kind="turn" variant={:text}>Paused</.lamp>
+          </div>
+          <.ask_button
+            :if={@ask}
+            id={"watch-ask-" <> @w.id}
+            subject={@ask}
+            beside={"watch-" <> @w.id}
+            class="-my-1.5"
+          />
         </div>
         <.row_details>
           <span>{@watch.name}</span>
@@ -725,17 +750,27 @@ defmodule OnticWeb.Components.ScheduleComponents do
         failing?: failing?,
         errored?: errored?,
         summary: summary,
-        pr_href: "https://github.com/#{w.repo_slug}/pull/#{w.pr_number}"
+        pr_href: PrWatchView.pr_href(w),
+        ask: ask_pr(assigns.pr, if(failing?, do: "Checks failing. #{summary}", else: summary))
       )
 
     ~H"""
     <li id={"pr-watch-" <> @w.id} class="flex gap-3 py-3 desk:px-4">
       <.agent_mark mark={@pr.mark} size={24} class="mt-0.5" />
       <div class="grid min-w-0 flex-1 grid-cols-1 gap-1">
-        <p class="line-clamp-2 min-w-0 wrap-anywhere">
-          <span class="font-semibold text-ink">{@pr.title}</span>
-          <.ref_after ref={"#{@w.repo_slug} ##{@w.pr_number}"} />
-        </p>
+        <div class="flex min-w-0 items-start gap-2">
+          <p class="line-clamp-2 min-w-0 flex-1 wrap-anywhere">
+            <span class="font-semibold text-ink">{@pr.title}</span>
+            <.ref_after ref={"#{@w.repo_slug} ##{@w.pr_number}"} />
+          </p>
+          <.ask_button
+            :if={@ask}
+            id={"pr-watch-ask-" <> @w.id}
+            subject={@ask}
+            beside={"pr-watch-" <> @w.id}
+            class="-my-1.5"
+          />
+        </div>
         <div :if={@pr[:instance] || (@focus == :all && @w.domain)} class="flex flex-wrap gap-2">
           <.instance_tag :if={@pr[:instance]} name={@pr.instance} variant={:pill} whole />
           <.domain_tag :if={@focus == :all and @w.domain} domain={@w.domain} />
@@ -844,6 +879,84 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   defp sentence([one]), do: one
   defp sentence(words), do: Enum.join(Enum.drop(words, -1), ", ") <> " and " <> List.last(words)
+
+  ## Asking about a row
+
+  # The thread of the last run knows what it did, so it answers for the routine. Before the
+  # first run its agent does. An older linked machine names neither.
+  defp ask_routine(%{schedule: s, agent: agent, last: last} = row) do
+    if slug = (last && last.thread_id) || agent[:slug] do
+      failed? = last != nil and last.status == :failed
+
+      %{
+        about: "routine #{s.name}",
+        hint:
+          if(failed?, do: "What went wrong in the last run?", else: "What did the last run find?"),
+        facts: [
+          "Runs: " <> schedule_phrase(s.cron) <> if(s.enabled, do: "", else: ", switched off"),
+          if(last,
+            do: "Last run: #{last.status} #{Stamp.at(last.started_at)}",
+            else: "Not run yet"
+          )
+        ],
+        to: %{name: agent.name, slug: slug, instance: row[:instance]}
+      }
+    end
+  end
+
+  # One that tells the owner has no agent, so a new thread in its project takes the question.
+  # An older linked machine names whom it tells and not where that agent is, so nobody is asked.
+  defp ask_command(%{command: r, asks: asks, project: project} = row, state)
+       when asks != nil or (is_map(project) and row.tells == nil) do
+    %{
+      about: "routine #{r.name}",
+      hint:
+        if(state in [:failed, :timed_out],
+          do: "What went wrong in the last run?",
+          else: "What did the last run find?"
+        ),
+      facts: [
+        "Runs: " <> schedule_phrase(r.cron) <> if(r.enabled, do: "", else: ", switched off"),
+        if(state, do: "Last run: " <> String.replace("#{state}", "_", " "), else: "Not run yet")
+        | List.wrap(row.line && "Last line: " <> row.line)
+      ],
+      to: Map.put(asks || %{}, :instance, row[:instance]),
+      project: if(is_map(project), do: project.slug),
+      domain: r.domain
+    }
+  end
+
+  defp ask_command(_row, _state), do: nil
+
+  defp ask_watch(%{watch: w} = row, timing) do
+    if to = AskSheet.receiver(row.name, row.path) do
+      %{
+        about: "watch #{w.label}",
+        hint: "What are you waiting for?",
+        facts:
+          Enum.reject(
+            [timing.cadence, timing.detail, w.stop_condition && "Until #{w.stop_condition}"],
+            &is_nil/1
+          ),
+        to: to
+      }
+    end
+  end
+
+  defp ask_pr(%{watch: w} = row, state) do
+    if to = AskSheet.receiver(row[:name] || row.title, row[:path]) do
+      ref = "#{w.repo_slug} ##{w.pr_number}"
+
+      %{
+        about: "pull request " <> ref,
+        title: if(row.title != ref and row[:instance] == nil, do: row.title),
+        link: PrWatchView.pr_href(w),
+        hint: "What is holding this up?",
+        facts: if(state in [nil, ""], do: [], else: ["State: " <> state]),
+        to: to
+      }
+    end
+  end
 
   ## Maintenance
 

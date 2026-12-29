@@ -108,6 +108,12 @@ defmodule OnticWeb.ArtifactsLiveTest do
                "Poller retries"
              )
 
+      # The thread that made it answers for it, and one with no thread has nobody to ask.
+      view |> element("#library-ask-#{now}") |> render_click()
+      assert has_element?(view, "#shell-ask-title", "Ask Poller retries")
+      assert has_element?(view, "#shell-ask-sheet", "About artifact Retry report")
+      refute has_element?(view, "#library-ask-#{old}")
+
       # The agent, with its mark, and no number of a turn.
       assert has_element?(view, "#library-turn-#{now} [data-mark=pick]")
       refute has_element?(view, "#library-turn-#{now}", "Turn")

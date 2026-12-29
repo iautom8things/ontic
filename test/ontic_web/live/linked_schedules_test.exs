@@ -95,6 +95,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
     "target_kind" => "agent",
     "target_ref" => "garden-pm",
     "target_name" => "Garden PM",
+    "target_slug" => "garden-pm",
     "status" => "active",
     "checks_count" => 41,
     "checks_since" => "2026-12-09T08:00:00.000000Z"
@@ -129,6 +130,30 @@ defmodule OnticWeb.LinkedSchedulesTest do
     render_async(view)
     render_async(view)
     view
+  end
+
+  test "a linked routine is asked in the thread of its last run, and a watch where it wakes", %{
+    conn: conn
+  } do
+    annex!(%{"schedules" => true})
+    view = open(conn)
+
+    for {button, title, slug} <- [
+          {"#routine-ask-annex--#{@routine}", "Ask Garden PM", @thread},
+          {"#watch-ask-annex--#{@watch}", "Ask Garden PM", "garden-pm"},
+          {"#pr-watch-ask-annex--pw-1", "Ask Garden PM", "garden-pm"}
+        ] do
+      view |> element(button) |> render_click()
+      assert has_element?(view, "#shell-ask-title", title)
+      view |> element("#shell-ask-form") |> render_submit(%{"text" => "Well?"})
+      path = "/peer/v1/operator/threads/#{slug}/send"
+      assert_receive {:tapped, ^path, %{"text" => "Well?" <> _}}
+      render_async(view, 2_000)
+      view |> element("#shell-ask-close") |> render_click()
+    end
+
+    # An older Ontic does not say whom a command routine tells.
+    refute has_element?(view, "#command-ask-annex--#{@command}")
   end
 
   test "its rows stand in the same lists with its name, and only what works from here", %{
