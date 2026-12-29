@@ -176,7 +176,9 @@ defmodule OnticWeb.Preferences do
         />
       </.preference>
       <.preference label="Keep threads in place">
-        <:help :if={!@compact}>Turn off to move threads that need you to the top.</:help>
+        <:help :if={!@compact}>
+          Rows hold their place while agents work. Off brings what needs you to the top.
+        </:help>
         <.switch
           id={@prefix <> "rail-mode-toggle"}
           on={@fixed?}

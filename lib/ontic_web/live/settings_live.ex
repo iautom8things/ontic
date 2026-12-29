@@ -147,7 +147,13 @@ defmodule OnticWeb.SettingsLive do
               prefix="settings-"
               look_version={@look.version}
             />
-            <.form id="display-zone" for={@zone_form} phx-submit="set_zone" phx-hook=".DisplayZone">
+            <.form
+              id="display-zone"
+              for={@zone_form}
+              phx-submit="set_zone"
+              phx-hook=".DisplayZone"
+              class="[&_label>span]:text-ink"
+            >
               <.input
                 field={@zone_form[:zone]}
                 label="Display time zone"
@@ -196,7 +202,8 @@ defmodule OnticWeb.SettingsLive do
                   Extra workers wait in the queue.
                 </p>
                 <p :if={id == "automation"} class="mt-1 text-meta text-graphite">
-                  Ontic logs extra watches. At the daily limit, repeating watches wait until tomorrow.
+                  Ontic logs extra watches. Repeating watches pause at the daily wake limit.
+                  They check again within five minutes. The count resets at local midnight.
                 </p>
                 <div class="mt-3 grid items-end gap-3 @sm:grid-cols-2">
                   <%= for {key, label} <- fields do %>

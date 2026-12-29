@@ -112,6 +112,7 @@ defmodule OnticWeb.SettingsLiveTest do
     assert has_element?(view, ~s(#limits[class~="@container"] [class~="@sm:grid-cols-2"]))
     assert has_element?(view, "#limits-concurrency", "Council members count as helpers")
     assert has_element?(view, "#limits-automation", "Ontic logs extra watches")
+    assert has_element?(view, "#limits-automation", "They check again within five minutes")
   end
 
   @tag spec: "ontic.web.shell.req.preferences"
@@ -129,7 +130,11 @@ defmodule OnticWeb.SettingsLiveTest do
       refute has_element?(view, "##{group}-preferences [id$=editor-menu]")
     end
 
-    for help <- ["Quiet folds", "Turn off to move", "Your browser asks once"] do
+    for help <- [
+          "Quiet folds",
+          "Rows hold their place while agents work. Off brings what needs you to the top.",
+          "Your browser asks once"
+        ] do
       assert has_element?(view, "#settings-preferences .text-graphite", help)
       assert has_element?(view, "#more-preferences .text-graphite", help)
       refute has_element?(view, "#rail-preferences", help)
