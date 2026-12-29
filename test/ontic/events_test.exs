@@ -464,4 +464,44 @@ defmodule Ontic.EventsTest do
     assert Events.read(first.source_id) == :busy
     assert Repo.aggregate(Record, :count) == 0
   end
+
+  @tag spec: "ontic.events.changed"
+  test "a page hears of a start, a match, an error and an end, and nothing of an empty read",
+       ctx do
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Events.topic())
+    %{id: id, source_id: source} = subscribe!(ctx.session)
+    assert_received {:events_changed, ^source}
+    :ok = Events.read(source)
+    assert_received {:events_changed, ^source}
+
+    :ok = Events.read(source)
+    refute_received {:events_changed, _source}
+
+    says([event("a"), event("b", at: ~U[2026-12-29 09:05:00.000000Z])])
+    :ok = Events.read(source)
+    assert_received {:events_changed, ^source}
+
+    midnight = DateTime.add(DateTime.utc_now(), -1, :hour)
+
+    assert %{^id => %{since: 2, last: %DateTime{}, delivery: %Delivery{}}} =
+             Events.heard_of([id], midnight)
+
+    assert %{^id => %{since: 0}} =
+             Events.heard_of([id], DateTime.add(DateTime.utc_now(), 1, :hour))
+
+    assert ["b", "a"] = for(%{match: m, turn: nil} <- Events.matches(id), do: m.record.key)
+
+    install!(fn _wanted, _cursor -> {:error, "The sign-in has expired."} end)
+    {:error, _why} = Events.read(source)
+    assert_received {:events_changed, ^source}
+    {:error, _why} = Events.read(source)
+    refute_received {:events_changed, _source}
+
+    other = subscribe!(ctx.pm)
+    {:ok, _ended} = Events.unsubscribe({:thread, ctx.thread.id}, id)
+    assert_received {:events_changed, ^source}
+    assert [%{id: open}, %{id: ^id, status: :ended}] = Events.list()
+    assert open == other.id
+    assert Events.open_domains() == [:work]
+  end
 end

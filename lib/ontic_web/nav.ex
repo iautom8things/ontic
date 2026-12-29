@@ -71,12 +71,16 @@ defmodule OnticWeb.Nav do
     UsageLive
   }
 
-  alias OnticWeb.{PrsLive, SchedulesLive, SessionsLive, StudioLive, SweepLive}
+  alias OnticWeb.{PrsLive, SchedulesLive, SessionsLive, StudioLive, SweepLive, WatchesLive}
   alias OnticWeb.{ThreadLive, ThreadsLive, TicketsLive, WorkersLive}
   alias OnticWeb.Live.Shell
 
   # Where the threads chord goes before any PM thread has a visit.
   @no_pm_thread "/threads"
+
+  # What the place Schedules becomes once an agent subscribed to something (Ontic.Events).
+  # The one place that names it.
+  @watches %{label: "Watches", icon: "hero-eye", path: "/watches"}
 
   @places [
     %{
@@ -156,7 +160,8 @@ defmodule OnticWeb.Nav do
       children: [],
       phone: :more,
       chord: "c",
-      via: "nav-schedules"
+      via: "nav-schedules",
+      tabs: ["/watches", "/schedules"]
     },
     %{
       key: :tickets,
@@ -426,6 +431,7 @@ defmodule OnticWeb.Nav do
           optional(:add) => %{label: String.t(), path: String.t(), via: String.t()},
           optional(:tag) => String.t(),
           optional(:remember) => String.t(),
+          optional(:tabs) => [String.t()],
           key: atom(),
           label: String.t(),
           icon: String.t() | nil,
@@ -448,7 +454,15 @@ defmodule OnticWeb.Nav do
 
   @doc "Every place, in rail order."
   @spec places() :: [place()]
-  def places, do: @places
+  def places do
+    if Ontic.Events.used?(),
+      do: Enum.map(@places, &if(&1.key == :schedules, do: Map.merge(&1, @watches), else: &1)),
+      else: @places
+  end
+
+  @doc "The name of the page that holds Subscriptions and Schedules, also before the place has it."
+  @spec watches() :: String.t()
+  def watches, do: @watches.label
 
   @doc """
   The places the rail docks above Settings
@@ -729,6 +743,7 @@ defmodule OnticWeb.Nav do
   def active(WorkersLive, _action, _params), do: :workers
   def active(PrsLive, _action, _params), do: :prs
   def active(ArtifactsLive, _action, _params), do: :artifacts
+  def active(WatchesLive, _action, _params), do: :schedules
   def active(SchedulesLive, _action, _params), do: :schedules
   def active(CommandRoutineLive, _action, _params), do: :schedules
 
@@ -808,7 +823,10 @@ defmodule OnticWeb.Nav do
         routine -> routine.name
       end
 
-    [place_crumb(:schedules), %{label: label, path: "/schedules/commands/" <> id}]
+    [
+      %{place_crumb(:schedules) | path: "/schedules"},
+      %{label: label, path: "/schedules/commands/" <> id}
+    ]
   end
 
   def crumbs(ProjectLive, :new, _params),
@@ -968,7 +986,7 @@ defmodule OnticWeb.Nav do
   @doc "The paths of `routes` that have neither a place in `places` nor a parent entry."
   @spec uncovered([%{path: String.t()}], [place()]) :: [String.t()]
   def uncovered(routes \\ live_routes(), places \\ places()) do
-    paths = MapSet.new(places, & &1.path)
+    paths = MapSet.new(Enum.flat_map(places, &[&1.path | &1[:tabs] || []]))
     for %{path: path} <- routes, path not in paths, parent(path) == nil, do: path
   end
 end

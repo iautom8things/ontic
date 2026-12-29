@@ -1,0 +1,403 @@
+defmodule OnticWeb.WatchesLive do
+  @moduledoc """
+  /watches (ontic.web.shell.req.watches_page): what agents subscribed to in other services
+  (`Ontic.Events`), under the domain focus. It is a tab beside Schedules
+  (`OnticWeb.SchedulesLive`), and until the first subscription nothing leads here. A strip shows the logins that Ontic reads, then
+  each subscription has a row, and a drawer shows what it heard and the turn that read it.
+
+  The first paint runs no query. The connected mount reads the page in one task, and again when
+  `Ontic.Events` says that something changed or half a minute went by, since a read that found
+  nothing says nothing.
+  """
+  use OnticWeb, :live_view
+
+  import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
+  import OnticWeb.AskPage, only: [page_ask_button: 1]
+  import OnticWeb.Components.EventComponents
+
+  alias Ontic.{Events, Repo, Stamp}
+  alias OnticWeb.{AskPage, DomainFocus, Nav, WakePlaces}
+  alias OnticWeb.Components.EventComponents
+  alias Phoenix.LiveView.AsyncResult
+
+  @no_filters %{"provider" => "", "domain" => "", "state" => "", "agent" => ""}
+  # On the desk, and in the phone's bar.
+  @ask_buttons ~w(watches-ask watches-ask-phone)
+  @coalesce_ms 150
+  @again_ms 30_000
+
+  @impl Phoenix.LiveView
+  def mount(_params, _session, socket) do
+    socket =
+      assign(socket,
+        filters: @no_filters,
+        page: AsyncResult.loading(),
+        open: nil,
+        ctx: nil,
+        toast: nil,
+        refresh: nil
+      )
+
+    if connected?(socket) do
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Events.topic())
+      Process.send_after(self(), :read_again, @again_ms)
+      {:ok, load(socket)}
+    else
+      {:ok, socket}
+    end
+  end
+
+  defp load(socket) do
+    %{domain_focus: focus, open: open} = socket.assigns
+    id = open && open.row.subscription.id
+    {:ok, today} = Stamp.parse_local("#{Stamp.today()} 00:00")
+    start_async(socket, :read, fn -> read(focus, id, today) end)
+  end
+
+  # Every row under the focus. The filters narrow them as the page draws.
+  defp read(focus, open, today) do
+    subscriptions = Enum.filter(Events.list(), &DomainFocus.matches?(&1.source.domain, focus))
+
+    {heard, places, matches} =
+      Repo.read_many([
+        fn -> Events.heard_of(Enum.map(subscriptions, & &1.id), today) end,
+        fn -> WakePlaces.read(Enum.map(subscriptions, &place/1)) end,
+        fn -> if open, do: Events.matches(open), else: [] end
+      ])
+
+    rows =
+      for s <- subscriptions,
+          do: Map.merge(places[place(s)], %{subscription: s, heard: heard[s.id]})
+
+    listening = for s <- subscriptions, s.status in [:starting, :active], do: s.source
+
+    %{
+      rows: rows,
+      sources: Enum.uniq_by(listening, & &1.id),
+      count: Enum.count(subscriptions, &(&1.status != :ended)),
+      matches: matches
+    }
+  end
+
+  defp place(%{target_type: type, target_id: id}), do: {type, id}
+
+  @impl Phoenix.LiveView
+  def handle_async(:read, {:ok, page}, socket) do
+    {:noreply, socket |> assign(page: AsyncResult.ok(page)) |> reopen()}
+  end
+
+  def handle_async(:read, {:exit, reason}, socket),
+    do: {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
+
+  # What the drawer shows is as new as the page, unless they opened another one meanwhile.
+  defp reopen(%{assigns: %{open: nil}} = socket), do: socket
+
+  defp reopen(%{assigns: %{open: %{row: %{subscription: %{id: id}}}, page: page}} = socket) do
+    case row(socket, id) do
+      nil -> assign(socket, open: nil)
+      row -> assign(socket, open: %{row: row, matches: page.result.matches})
+    end
+  end
+
+  defp row(%{assigns: %{page: %{ok?: true, result: %{rows: rows}}}}, id),
+    do: Enum.find(rows, &(&1.subscription.id == id))
+
+  defp row(_not_read, _id), do: nil
+
+  ## Events
+
+  @impl Phoenix.LiveView
+  def handle_event("open", %{"id" => id}, socket) do
+    case row(socket, id) do
+      nil -> {:noreply, socket}
+      row -> {:noreply, assign(socket, open: %{row: row, matches: Events.matches(id)}, ctx: nil)}
+    end
+  end
+
+  def handle_event("close", _params, socket), do: {:noreply, assign(socket, open: nil)}
+
+  def handle_event("toggle", %{"id" => id}, socket) do
+    act(socket, id, fn target, row ->
+      if row.subscription.status == :paused,
+        do: Events.resume(target, id),
+        else: Events.pause(target, id)
+    end)
+  end
+
+  def handle_event("unsubscribe", %{"id" => id}, socket) do
+    act(socket, id, fn target, row ->
+      with {:ok, _ended} <- Events.unsubscribe(target, id),
+           do: {:said, "Unsubscribed from #{EventComponents.headline(row)}."}
+    end)
+  end
+
+  def handle_event("filter", params, socket) do
+    filters = Map.merge(socket.assigns.filters, Map.take(params, Map.keys(@no_filters)))
+    {:noreply, assign(socket, filters: filters, ctx: nil)}
+  end
+
+  def handle_event("clear_filters", _params, socket),
+    do: {:noreply, assign(socket, filters: @no_filters, ctx: nil)}
+
+  def handle_event("retry", _params, socket), do: {:noreply, load(socket)}
+  def handle_event("dismiss_toast", _params, socket), do: {:noreply, assign(socket, toast: nil)}
+  def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, ctx: nil)}
+
+  def handle_event("ctx_open", %{"row" => "subscription-" <> id} = params, socket) do
+    ctx = if row = row(socket, id), do: context(row, params)
+    {:noreply, assign(socket, ctx: ctx)}
+  end
+
+  def handle_event("ctx_open", _params, socket), do: {:noreply, socket}
+
+  def handle_event("ask_page", %{"from" => from}, socket) when from in @ask_buttons do
+    now = DateTime.utc_now()
+
+    AskPage.open(from, %{
+      name: Nav.watches(),
+      hint: "Which of these can go, and why?",
+      rows:
+        for(
+          row <- shown(socket.assigns.page, socket.assigns.filters),
+          do: {"subscription-" <> row.subscription.id, EventComponents.row_text(row, now)}
+        )
+    })
+
+    {:noreply, socket}
+  end
+
+  defp act(socket, id, act) do
+    toast =
+      with %{subscription: s} = row <- row(socket, id) do
+        case act.(place(s), row) do
+          {:said, text} -> %{kind: :info, text: text}
+          {:ok, _changed} -> nil
+          {:error, why} -> %{kind: :error, text: why}
+        end
+      end
+
+    {:noreply, socket |> assign(toast: toast, ctx: nil) |> load()}
+  end
+
+  defp context(%{subscription: s, path: path} = row, params) do
+    pick = fn label, icon, event, group ->
+      %{label: label, icon: icon, group: group, on_pick: JS.push(event, value: %{id: s.id})}
+    end
+
+    thread = %{label: "Open thread", icon: "hero-arrow-right-mini", group: :open, navigate: path}
+
+    own =
+      if s.status == :ended,
+        do: [],
+        else: [
+          pick.(
+            if(s.status == :paused, do: "Resume", else: "Pause"),
+            if(s.status == :paused, do: "hero-play-mini", else: "hero-pause-mini"),
+            "toggle",
+            :act
+          ),
+          pick.("Unsubscribe", "hero-x-mark-mini", "unsubscribe", :danger)
+        ]
+
+    row_context(
+      params,
+      EventComponents.headline(row),
+      [pick.("Show matches", "hero-list-bullet-mini", "open", :open)] ++
+        if(path, do: [thread], else: []) ++ own
+    )
+  end
+
+  ## Messages
+
+  @impl Phoenix.LiveView
+  def handle_info({:events_changed, _source_id}, %{assigns: %{refresh: nil}} = socket),
+    do: {:noreply, assign(socket, refresh: Process.send_after(self(), :refresh, @coalesce_ms))}
+
+  def handle_info(:refresh, socket), do: {:noreply, socket |> assign(refresh: nil) |> load()}
+
+  def handle_info(:read_again, socket) do
+    Process.send_after(self(), :read_again, @again_ms)
+    {:noreply, load(socket)}
+  end
+
+  def handle_info({:domain_focus_changed, _focus}, socket) do
+    {:noreply,
+     socket
+     |> assign(open: nil, ctx: nil, page: AsyncResult.loading())
+     |> update(:filters, &%{&1 | "domain" => ""})
+     |> load()}
+  end
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  ## Filters
+
+  defp shown(%{ok?: true, result: %{rows: rows}}, filters),
+    do: Enum.filter(rows, &matches?(&1, filters))
+
+  defp shown(_not_read, _filters), do: []
+
+  defp matches?(%{subscription: s} = row, filters) do
+    filters["provider"] in ["", s.source.provider] and
+      filters["domain"] in ["", to_string(s.source.domain)] and
+      filters["agent"] in ["", row.by && row.by.key] and state?(filters["state"], row)
+  end
+
+  defp state?("", _row), do: true
+  defp state?("active", %{subscription: s}), do: s.status in [:starting, :active]
+  defp state?("paused", %{subscription: s}), do: s.status == :paused
+  defp state?("ended", %{subscription: s}), do: s.status == :ended
+
+  defp state?("attention", row),
+    do: match?({"stuck", _why}, EventComponents.state_words(row, DateTime.utc_now()))
+
+  defp choices(rows, all, choice),
+    do: [
+      {all, ""} | rows |> Enum.map(choice) |> Enum.reject(&is_nil/1) |> Enum.uniq() |> Enum.sort()
+    ]
+
+  ## Render
+
+  @impl Phoenix.LiveView
+  def render(assigns) do
+    rows = if assigns.page.ok?, do: assigns.page.result.rows, else: []
+
+    assigns =
+      assign(assigns,
+        now: DateTime.utc_now(),
+        rows: shown(assigns.page, assigns.filters),
+        providers:
+          choices(rows, "Every service", fn %{subscription: %{source: s}} ->
+            {EventComponents.service(s), s.provider}
+          end),
+        agents: choices(rows, "Every agent", &(&1.by && {&1.by.name, &1.by.key}))
+      )
+
+    ~H"""
+    <Layouts.app
+      chords={@chords}
+      flash={@flash}
+      look={@look}
+      nav_active={@nav_active}
+      current_path={@current_path}
+      waiting={@waiting}
+    >
+      <.page id="watches-page">
+        <.page_head crumbs={@crumbs} title={Nav.watches()}>
+          <:actions>
+            <.page_ask_button id="watches-ask" />
+          </:actions>
+          <:bar>
+            <.page_ask_button id="watches-ask-phone" />
+          </:bar>
+        </.page_head>
+        <.watches_tabs
+          :if={Events.used?()}
+          tab={:subscriptions}
+          count={@page.ok? && @page.result.count}
+        />
+        <.async_result :let={page} assign={@page}>
+          <:loading>
+            <p id="watches-loading" class="flex items-center gap-2 px-1 text-body-sm text-graphite">
+              <.spinner /> Reading subscriptions
+            </p>
+          </:loading>
+          <:failed :let={reason}>
+            <.failure id="watches-failed" failure={problem(reason)}>
+              Could not read the subscriptions.
+              <:retry>
+                <.button intent={:secondary} size="sm" phx-click="retry">Retry</.button>
+              </:retry>
+            </.failure>
+          </:failed>
+          <.empty_state :if={page.rows == []} id="watches-empty" icon="hero-signal">
+            {if Events.offered?(),
+              do:
+                "No agent waits for an event yet. Ask one to subscribe, such as to new messages in a channel.",
+              else:
+                "Ontic is not connected to another service yet, so there is nothing to subscribe to."}
+            <:action>
+              <.button intent={:secondary} size="sm" navigate="/schedules">Open schedules</.button>
+            </:action>
+          </.empty_state>
+          <div :if={page.rows != []}>
+            <.source_strip
+              :if={page.sources != []}
+              sources={page.sources}
+              focus={@domain_focus}
+              now={@now}
+            />
+            <.filter_bar
+              id="watches-filters"
+              form={to_form(@filters, as: nil)}
+              clear={JS.push("clear_filters")}
+              phx-change="filter"
+            >
+              <:filter
+                :if={length(@providers) > 2}
+                field={:provider}
+                label="Service"
+                options={@providers}
+              />
+              <:filter
+                :if={@domain_focus == :all}
+                field={:domain}
+                label="Domain"
+                options={[{"All domains", ""}, {"Work", "work"}, {"Personal", "personal"}]}
+              />
+              <:filter
+                field={:state}
+                label="State"
+                options={[
+                  {"Every state", ""},
+                  {"Listening", "active"},
+                  {"Paused", "paused"},
+                  {"Needs attention", "attention"},
+                  {"Ended", "ended"}
+                ]}
+              />
+              <:filter :if={length(@agents) > 2} field={:agent} label="Agent" options={@agents} />
+            </.filter_bar>
+            <.empty_state :if={@rows == []} id="watches-none" icon="hero-funnel">
+              No subscriptions match these filters. Change or clear them to see more.
+            </.empty_state>
+            <.row_menus :if={@rows != []} id="watches-menus" rows="li[id^=subscription-]">
+              <ul
+                id="subscriptions"
+                data-rows
+                class="divide-y divide-line desk:rounded-xl desk:border desk:border-line desk:bg-raised"
+              >
+                <.subscription_row
+                  :for={row <- @rows}
+                  row={row}
+                  focus={@domain_focus}
+                  now={@now}
+                />
+              </ul>
+            </.row_menus>
+          </div>
+        </.async_result>
+      </.page>
+
+      <.row_context id="watches-ctx" ctx={@ctx} />
+      <.subscription_sheet :if={@open} open={@open} now={@now} />
+
+      <:toast>
+        <.toast :if={@toast} id="watches-toast" kind={@toast.kind} dismiss="dismiss_toast">
+          {@toast.text}
+        </.toast>
+      </:toast>
+    </Layouts.app>
+    """
+  end
+
+  defp problem(reason) do
+    Ontic.Diagnose.failure(
+      what: "Reading the subscriptions",
+      error: if(is_binary(reason), do: reason, else: inspect(reason)),
+      at: DateTime.utc_now(),
+      modules: ["Ontic.Events", "OnticWeb.WatchesLive"],
+      page: "/watches"
+    )
+  end
+end

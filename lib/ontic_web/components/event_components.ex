@@ -1,0 +1,496 @@
+defmodule OnticWeb.Components.EventComponents do
+  @moduledoc """
+  The pieces of /watches (ontic.web.shell.req.watches_page): the two tabs of Watches, the strip
+  of sources, a subscription's row and the drawer with what it heard.
+  """
+  use OnticWeb, :html
+
+  import OnticWeb.AskSheet, only: [ask_button: 1]
+  import OnticWeb.ShellComponents, only: [lamp: 1]
+
+  alias Ontic.Events
+  alias Ontic.Events.{Delivery, Subscription}
+  alias Ontic.Stamp
+  alias OnticWeb.{AskOperator, AskSheet}
+
+  ## Tabs
+
+  attr :tab, :atom, required: true, values: [:subscriptions, :schedules]
+
+  attr :count, :any, default: nil, doc: "how many subscriptions are open, nil until they are read"
+
+  @doc "The two halves of Watches: what wakes an agent from outside, and what runs on a clock."
+  def watches_tabs(assigns) do
+    ~H"""
+    <nav
+      id="watches-tabs"
+      aria-label={OnticWeb.Nav.watches()}
+      class="-mx-4 mb-5 flex gap-1 border-b border-line px-2 sm:px-4 desk:mx-0 desk:px-0"
+    >
+      <.link
+        :for={
+          {key, label, path} <- [
+            {:subscriptions, "Subscriptions", ~p"/watches"},
+            {:schedules, "Schedules", ~p"/schedules"}
+          ]
+        }
+        navigate={path}
+        id={"watches-tab-#{key}"}
+        aria-current={@tab == key && "page"}
+        class={[
+          "-mb-px inline-flex min-h-(--o-hit) shrink-0 items-center gap-1.5 border-b-2 px-3 text-body-sm font-semibold whitespace-nowrap transition-colors duration-(--o-dur-fast)",
+          if(@tab == key,
+            do: "border-ink text-ink",
+            else: "border-transparent text-graphite hover:text-ink"
+          )
+        ]}
+      >
+        {label}
+        <span
+          :if={@count && key == :subscriptions}
+          class="text-meta font-normal text-graphite tabular-nums"
+        >
+          {@count}
+        </span>
+      </.link>
+    </nav>
+    """
+  end
+
+  ## Sources
+
+  attr :sources, :list, required: true
+  attr :focus, :any, required: true
+  attr :now, DateTime, required: true
+
+  @doc "The logins that Ontic reads now, side by side, each with when it was read or why it cannot be."
+  def source_strip(assigns) do
+    ~H"""
+    <ul
+      id="event-sources"
+      aria-label="Sources"
+      class="mb-4 flex flex-col divide-y divide-line rounded-xl border border-line bg-raised desk:flex-row desk:flex-wrap desk:divide-x desk:divide-y-0"
+    >
+      <li
+        :for={source <- @sources}
+        id={"event-source-" <> source.id}
+        class="flex min-w-0 flex-1 basis-1/4 items-start gap-2 py-3 pr-2 pl-4"
+      >
+        <div class="grid min-w-0 flex-1 gap-0.5">
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <.icon name="hero-signal-mini" class="size-4 shrink-0 text-icon" />
+            <span class="min-w-0 truncate font-semibold text-ink">{service(source)}</span>
+            <.domain_tag :if={@focus == :all} domain={source.domain} />
+          </div>
+          <span class="min-w-0 text-meta text-ink-2 wrap-anywhere">{source.workspace}</span>
+          <.lamp
+            :if={source.error}
+            kind="stuck"
+            variant={:text}
+            class="min-w-0 shrink! whitespace-normal!"
+            data-ink-fact
+          >
+            {source.error}
+          </.lamp>
+          <span :if={!source.error} class="text-meta text-graphite" data-ink-fact>
+            {read_words(source, @now)}
+          </span>
+        </div>
+        <.ask_button
+          id={"event-source-ask-" <> source.id}
+          subject={ask_source(source, @now)}
+          beside={"event-source-" <> source.id}
+          size="sm"
+        />
+      </li>
+    </ul>
+    """
+  end
+
+  @doc "The name of a source's service, as people write it."
+  @spec service(%{provider: String.t()}) :: String.t()
+  def service(%{provider: name}), do: String.capitalize(name)
+
+  defp read_words(%{wait_until: %DateTime{} = until} = source, now) do
+    if DateTime.after?(until, now),
+      do: "Reads again #{Stamp.at(until, now)}",
+      else: read_words(%{source | wait_until: nil}, now)
+  end
+
+  defp read_words(%{read_at: nil}, _now), do: "Not read yet"
+  defp read_words(%{read_at: at}, now), do: "Read #{Stamp.ago(at, now)}"
+
+  defp ask_source(source, now) do
+    %{
+      about: "#{service(source)}, #{source.workspace}",
+      hint: if(source.error, do: "Why can Ontic not read it?", else: "Who listens to this?"),
+      facts: [read_words(source, now), source.error] |> Enum.reject(&is_nil/1),
+      to: AskOperator.receiver()
+    }
+  end
+
+  ## A subscription
+
+  attr :row, :map, required: true, doc: "its `subscription` with the source, `heard` and place"
+  attr :focus, :any, required: true
+  attr :now, DateTime, required: true
+
+  def subscription_row(assigns) do
+    assigns = assign(assigns, s: assigns.row.subscription, title: headline(assigns.row))
+
+    ~H"""
+    <li
+      id={"subscription-" <> @s.id}
+      class={["flex gap-3 py-3 desk:px-4", @s.status == :ended && "opacity-70"]}
+    >
+      <.agent_mark mark={@row.mark} size={24} class="mt-2.5" />
+      <div class="grid min-w-0 flex-1 grid-cols-1 gap-1">
+        <div class="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            id={"subscription-open-" <> @s.id}
+            data-control
+            phx-click="open"
+            phx-value-id={@s.id}
+            aria-haspopup="dialog"
+            class="flex min-h-(--o-hit) min-w-0 flex-1 cursor-pointer items-center text-left"
+          >
+            <span class="line-clamp-3 min-w-0 font-semibold text-ink wrap-anywhere">{@title}</span>
+          </button>
+          <span
+            class="mr-2 ml-3 shrink-0 text-meta text-graphite tabular-nums max-desk:hidden"
+            data-ink-fact
+          >
+            {activity(@row.heard, @now)}
+          </span>
+          <.ask_button
+            :if={ask = ask_subscription(@row, @now)}
+            id={"subscription-ask-" <> @s.id}
+            subject={ask}
+            beside={"subscription-" <> @s.id}
+          />
+          <.switch
+            :if={@s.status != :ended}
+            id={"subscription-switch-" <> @s.id}
+            on={@s.status != :paused}
+            label={"Listen for " <> @title}
+            phx-click="toggle"
+            phx-value-id={@s.id}
+          />
+          <.row_menu_button id={"subscription-more-" <> @s.id} row={"subscription-" <> @s.id} />
+        </div>
+        <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-meta text-ink-2">
+          <.domain_tag :if={@focus == :all} domain={@s.source.domain} />
+          <span class="min-w-0 wrap-anywhere">Wakes {@row.title}</span>
+          <span class="min-w-0 text-graphite wrap-anywhere">
+            {service(@s.source)}, {@s.source.workspace}
+          </span>
+          <span class="text-graphite tabular-nums desk:hidden">{activity(@row.heard, @now)}</span>
+          <.state row={@row} now={@now} />
+        </div>
+      </div>
+    </li>
+    """
+  end
+
+  attr :row, :map, required: true
+  attr :now, DateTime, required: true
+
+  defp state(assigns) do
+    assigns = assign(assigns, :state, state_words(assigns.row, assigns.now))
+
+    ~H"""
+    <.lamp
+      :if={@state}
+      kind={elem(@state, 0)}
+      variant={:text}
+      class="min-w-0 shrink! whitespace-normal!"
+      data-ink-fact
+    >
+      {elem(@state, 1)}
+    </.lamp>
+    """
+  end
+
+  @doc "What there is to say of a subscription beside that it listens: a lamp and its words, or nil."
+  @spec state_words(map(), DateTime.t()) :: {String.t(), String.t()} | nil
+  def state_words(%{subscription: %Subscription{status: :ended} = s}, now),
+    do: {"quiet", "#{end_words(s.end_reason)}, #{Stamp.ago(s.ended_at, now)}"}
+
+  def state_words(%{subscription: %{status: :paused}}, _now), do: {"quiet", "Paused"}
+
+  def state_words(%{subscription: %{source: %{error: "" <> _}}}, _now),
+    do: {"stuck", "Its source cannot be read"}
+
+  def state_words(%{heard: %{delivery: %Delivery{kind: :digest, status: :waiting} = d}}, now),
+    do: {"turn", "Over 12 this hour, the rest comes in a digest #{Stamp.at(d.due_at, now)}"}
+
+  def state_words(%{heard: %{delivery: %Delivery{status: :failed} = d}}, _now),
+    do: {"stuck", "The last one did not arrive: #{d.reason}"}
+
+  def state_words(%{subscription: %{status: :starting}}, _now), do: {"quiet", "Starting"}
+  def state_words(_listens, _now), do: nil
+
+  defp end_words("unsubscribed"), do: "Unsubscribed"
+  defp end_words("domain_changed"), do: "Ended, its place moved to the other domain"
+  defp end_words("moved_away"), do: "Ended, its thread moved to another machine"
+  defp end_words(reason), do: "Ended, " <> String.replace(reason || "no reason kept", "_", " ")
+
+  defp activity(%{last: nil}, _now), do: "No matches yet"
+  defp activity(%{last: at, since: 0}, now), do: Stamp.ago(at, now)
+  defp activity(%{last: at, since: today}, now), do: "#{Stamp.ago(at, now)}, #{today} today"
+
+  @doc "What a subscription listens for, in one line."
+  @spec headline(map()) :: String.t()
+  def headline(%{subscription: %{filter: filter, source: source}}) do
+    where = words(filter["resources"])
+
+    what =
+      [
+        words(Enum.map(filter["kinds"] || [], &Events.kind_words(source.provider, &1))),
+        filter["text_any"] && words(Enum.map(filter["text_any"], &~s("#{&1}"))),
+        filter["actors"] && "from " <> words(filter["actors"]),
+        filter["subjects"] && "about " <> words(filter["subjects"])
+      ]
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.join(", ")
+
+    case {where, what} do
+      {"", ""} -> "Everything"
+      {where, ""} -> where
+      {"", what} -> what
+      {where, what} -> where <> ": " <> what
+    end
+  end
+
+  defp words(nil), do: ""
+  defp words(values), do: Enum.join(values, ", ")
+
+  @doc "A row as one line of text, for a question about the page."
+  @spec row_text(map(), DateTime.t()) :: String.t()
+  def row_text(%{subscription: s} = row, now) do
+    state = with {_kind, words} <- state_words(row, now), do: words
+
+    [
+      headline(row),
+      "wakes #{row.title}",
+      "#{service(s.source)}, #{s.source.workspace}",
+      activity(row.heard, now),
+      state
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(". ")
+  end
+
+  defp ask_subscription(row, now) do
+    if to = AskSheet.receiver(row.name, row.path) do
+      %{
+        about: "the subscription to " <> headline(row),
+        hint: "What did you do with the last one?",
+        facts: [row_text(row, now)],
+        to: to
+      }
+    end
+  end
+
+  ## The drawer
+
+  attr :open, :map, required: true, doc: "the `row` and its `matches`"
+  attr :now, DateTime, required: true
+
+  def subscription_sheet(assigns) do
+    assigns = assign(assigns, row: assigns.open.row, s: assigns.open.row.subscription)
+
+    ~H"""
+    <.sheet
+      id="subscription-sheet"
+      close="close"
+      desk={:drawer}
+      detents={[:large]}
+      pad={false}
+      role="dialog"
+      aria-labelledby="subscription-title"
+    >
+      <header class="flex shrink-0 items-start gap-3 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+        <.agent_mark mark={@row.mark} size={24} class="mt-0.5" />
+        <div class="min-w-0 flex-1">
+          <h2 id="subscription-title" class="text-body font-semibold text-ink wrap-anywhere">
+            {headline(@row)}
+          </h2>
+          <p class="text-meta text-ink-2 wrap-anywhere">
+            Wakes {@row.title} from {service(@s.source)}, {@s.source.workspace}
+          </p>
+        </div>
+        <.icon_button
+          id="subscription-close"
+          icon="hero-x-mark"
+          label="Close"
+          phx-click="close"
+          class="-my-2 -mr-2"
+        />
+      </header>
+      <div class="grid min-h-0 flex-1 grid-cols-1 content-start gap-5 overflow-y-auto overscroll-contain px-4 py-4">
+        <.state row={@row} now={@now} />
+        <dl class="grid grid-cols-rows items-baseline gap-x-4 gap-y-2 text-meta">
+          <dt class="text-graphite">Wakes</dt>
+          <dd class="flex min-w-0 flex-wrap items-center gap-2 text-ink">
+            <.link
+              :if={@row.path}
+              navigate={@row.path}
+              class="min-w-0 font-semibold underline wrap-anywhere"
+            >
+              {@row.title}
+            </.link>
+            <span :if={!@row.path}>{@row.title}</span>
+          </dd>
+          <dt class="text-graphite">Source</dt>
+          <dd class="flex min-w-0 flex-wrap items-center gap-2 text-ink">
+            <span class="min-w-0 wrap-anywhere">
+              {service(@s.source)}, {@s.source.workspace}, as {@s.source.login}
+            </span>
+            <.domain_tag domain={@s.source.domain} />
+          </dd>
+          <dt class="text-graphite">Since</dt>
+          <dd class="text-ink">{Stamp.stamp(@s.inserted_at, @now)}</dd>
+        </dl>
+        <section aria-labelledby="subscription-filter-title" class="grid grid-cols-1 gap-2">
+          <h3 id="subscription-filter-title" class="text-meta font-semibold text-ink">Filter</h3>
+          <ul class="flex flex-wrap gap-1.5">
+            <li
+              :for={chip <- chips(@s)}
+              class="min-w-0 rounded-sm bg-well px-2 py-1 text-meta text-ink wrap-anywhere"
+            >
+              {chip}
+            </li>
+          </ul>
+        </section>
+        <section aria-labelledby="subscription-matches-title" class="grid grid-cols-1 gap-2">
+          <h3 id="subscription-matches-title" class="text-meta font-semibold text-ink">
+            Recent matches
+          </h3>
+          <p :if={@open.matches == []} id="subscription-matches-empty" class="text-body-sm text-ink-2">
+            {no_matches(@s)}
+          </p>
+          <ul
+            :if={@open.matches != []}
+            id="subscription-matches"
+            class="divide-y divide-line rounded-xl border border-line"
+          >
+            <.match_row
+              :for={found <- @open.matches}
+              found={found}
+              service={@s.source.provider}
+              now={@now}
+            />
+          </ul>
+        </section>
+      </div>
+      <footer class="flex shrink-0 items-center justify-between gap-2 border-t border-line px-4 pt-3 pb-safe-sheet">
+        <.ask_button
+          :if={ask = ask_subscription(@row, @now)}
+          id="subscription-sheet-ask"
+          subject={ask}
+        />
+        <.button
+          :if={@s.status != :ended}
+          id="subscription-unsubscribe"
+          intent={:tertiary}
+          phx-click="unsubscribe"
+          phx-value-id={@s.id}
+        >
+          Unsubscribe
+        </.button>
+      </footer>
+    </.sheet>
+    """
+  end
+
+  # A pause and an end take the events of a source away once nobody else listens to it.
+  defp no_matches(%{status: status}) when status in [:paused, :ended],
+    do: "Nothing is kept here now. Ontic deletes events that nobody listens to any more."
+
+  defp no_matches(_listens), do: "Nothing matched yet. Only what happens from now on counts."
+
+  @fields [
+    {"resources", "In "},
+    {"kinds", ""},
+    {"text_any", "Says "},
+    {"actors", "From "},
+    {"subjects", "About "}
+  ]
+
+  defp chips(%{filter: filter}) when filter == %{}, do: ["Everything"]
+
+  defp chips(%{filter: filter, source: source}) do
+    for {field, label} <- @fields, value <- filter[field] || [] do
+      if field == "kinds",
+        do: source.provider |> Events.kind_words(value) |> capitalized(),
+        else: label <> value
+    end
+  end
+
+  # The first letter alone, so a name inside keeps its own.
+  defp capitalized(words) do
+    {first, rest} = String.split_at(words, 1)
+    String.upcase(first) <> rest
+  end
+
+  attr :found, :map, required: true
+  attr :service, :string, required: true
+  attr :now, DateTime, required: true
+
+  defp match_row(assigns) do
+    assigns = assign(assigns, record: assigns.found.match.record, turn: assigns.found.turn)
+
+    ~H"""
+    <li id={"match-" <> @found.match.id} class="grid grid-cols-1 gap-1 px-3 py-3 text-meta">
+      <div class="flex items-baseline justify-between gap-3">
+        <span class="min-w-0 font-semibold text-ink wrap-anywhere">{@record.actor || "Unknown"}</span>
+        <span class="shrink-0 text-graphite" title={Stamp.exact(@record.at)}>
+          {Stamp.ago(@record.at, @now)}
+        </span>
+      </div>
+      <p class="text-ink-2 wrap-anywhere">
+        {[@record.resource, Events.kind_words(@service, @record.kind), @record.subject]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join(", ")}
+      </p>
+      <p :if={@record.text} class="line-clamp-3 text-ink wrap-anywhere">{@record.text}</p>
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span class="flex flex-wrap items-center gap-2">
+          <span :if={@record.outside} class="rounded-sm bg-well px-1.5 text-caption text-ink-2">
+            From outside, sent without its text
+          </span>
+          <.link
+            :if={match?("https://" <> _, @record.url || "")}
+            href={@record.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="font-semibold text-ink underline"
+          >
+            Open
+          </.link>
+        </span>
+        <.link
+          :if={@turn}
+          navigate={"/sessions/#{@turn.session_id}#t-#{@turn.seq}"}
+          class="font-semibold text-ink underline"
+        >
+          Turn {@turn.seq}
+        </.link>
+        <span :if={!@turn} class="text-graphite">{became(@found.match.delivery, @now)}</span>
+      </div>
+    </li>
+    """
+  end
+
+  defp became(%Delivery{status: :woken}, _now), do: "Sent, not read yet"
+  defp became(%Delivery{status: :failed, reason: why}, _now), do: "Did not arrive: #{why}"
+  defp became(%Delivery{status: :dropped, reason: why}, _now), do: "Not sent: #{why}"
+
+  defp became(%Delivery{kind: :digest, due_at: at}, now),
+    do: "In the digest #{Stamp.at(at, now)}"
+
+  defp became(%Delivery{}, _now), do: "On its way"
+  defp became(nil, _now), do: nil
+end

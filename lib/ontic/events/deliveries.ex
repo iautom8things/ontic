@@ -164,7 +164,19 @@ defmodule Ontic.Events.Deliveries do
     from(d in Delivery, where: d.id == ^delivery.id and d.status in ^@open)
     |> Repo.update_all(set: [status: status, reason: reason, updated_at: DateTime.utc_now()])
 
-    :ok
+    changed([delivery.id])
+  end
+
+  # A page that shows them reads again.
+  defp changed(ids) do
+    from(d in Delivery,
+      join: s in assoc(d, :subscription),
+      where: d.id in ^ids,
+      distinct: true,
+      select: s.source_id
+    )
+    |> Repo.all()
+    |> Enum.each(&Events.changed/1)
   end
 
   ## Read, dropped, forgotten
@@ -177,6 +189,7 @@ defmodule Ontic.Events.Deliveries do
 
     with {:ok, id} <- Ecto.UUID.cast(id), [turn_id | _] <- Repo.all(turn) do
       Repo.update_all(from(d in Delivery, where: d.id == ^id), set: [turn_id: turn_id])
+      changed([id])
     end
 
     :ok
@@ -233,7 +246,7 @@ defmodule Ontic.Events.Deliveries do
           set: [status: :failed, reason: "It could not be delivered.", updated_at: now]
         )
 
-        :ok
+        changed(ids)
     end
   end
 
