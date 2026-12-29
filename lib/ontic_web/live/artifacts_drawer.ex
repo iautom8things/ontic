@@ -41,7 +41,7 @@ defmodule OnticWeb.ArtifactsDrawer do
       version_count: 1
     ]
 
-  alias Ontic.Artifacts
+  alias Ontic.{Artifacts, Paths}
   alias Ontic.Projects.Project
   alias OnticWeb.{ArtifactComponents, DrawerToggle}
   alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
@@ -735,9 +735,12 @@ defmodule OnticWeb.ArtifactsDrawer do
   end
 
   defp row_title(name) do
-    if not String.contains?(name, "://") and
-         (String.starts_with?(name, ["/", "~/"]) or name =~ ~r{^\S+/\S+$}) do
-      {Path.basename(name), Ontic.Paths.condense(Path.dirname(name))}
+    absolute? =
+      String.contains?(name, "/") and
+        Path.type(Paths.expand_home(name, Paths.home())) == :absolute
+
+    if not String.contains?(name, "://") and (absolute? or name =~ ~r{^\S+/\S+$}) do
+      {Path.basename(name), Paths.condense(Path.dirname(name))}
     else
       {name, nil}
     end

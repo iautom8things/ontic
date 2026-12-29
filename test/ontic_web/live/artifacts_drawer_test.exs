@@ -213,7 +213,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
     test "path titles lead with the filename and keep the full path for search and reading",
          ctx do
       session = session!(ctx.pm, ctx.thread)
-      titles = ["/notes/reports/first.md", "~/notes/second.md", "reports/third.md"]
+      titles = ["/notes/reports/first.md", "~/notes/second draft.md", "reports/third.md"]
 
       files =
         for {title, seq} <- Enum.with_index(titles, 1) do
