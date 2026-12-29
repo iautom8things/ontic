@@ -13,6 +13,7 @@ import {Annotator} from "./annotator.js"
 import {PageSnap, TopLayer} from "./page_snap.js"
 import {Comeback} from "./comeback.js"
 import {PushAside} from "./push_aside.js"
+import {openTrees, Trees} from "./open_trees.js"
 
 const root = document.documentElement
 const token = name => getComputedStyle(root).getPropertyValue(`--o-${name}`).trim()
@@ -325,18 +326,6 @@ window.addEventListener("phx:rail-project", ({detail: {project}}) => {
   if (project) tabStorage.setItem(railProjectKey, project)
   else tabStorage.removeItem(railProjectKey)
 })
-
-// The branches this browser keeps unfolded, under the keys Rail.tree_folds/1 writes. They go
-// with each page's join, so the server draws them open at once. Phoenix also calls `params`
-// with no page, for the socket's address, where a long list would not fit. No row has a key
-// over 128 characters.
-const treePrefix = "ontic:tree:"
-const openTrees = () => {
-  try {
-    return Object.keys(localStorage).filter(key => key.startsWith(treePrefix))
-      .map(key => key.slice(treePrefix.length)).filter(key => key.length <= 128)
-  } catch { return [] }
-}
 
 // From the mark a pinned row left in its tree to the row on top.
 window.addEventListener("phx:rail-pin", ({detail: {id}}) => {
@@ -758,9 +747,10 @@ const liveSocket = new LiveSocket("/live", Socket, {
     browser_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     zone: localStorage.getItem("ontic-zone"),
     clock: localStorage.getItem("ontic-clock"),
+    // Phoenix also asks with no page, for the socket's address, where a long list would not fit.
     ...(page && {open_trees: openTrees()}),
   }),
-  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, TopLayer, Comeback, Annotator, PushAside},
+  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, TopLayer, Comeback, Annotator, PushAside, Trees},
   sessionStorage: tabStorage,
   // Show all is theirs: a patch to a streaming reply keeps the fence open.
   // Keep viewport-gated animation play-state across morphdom updates.
