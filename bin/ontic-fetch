@@ -23,7 +23,9 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from xml.etree import ElementTree
 
 SOURCE = "https://github.com/iautom8things/ontic"
 REPO = SOURCE.removeprefix("https://github.com/")
@@ -43,6 +45,9 @@ RELEASE_FILES = (".github/workflows/nightly.yml", ".github/workflows/nightly-int
                  "bin/ontic", "bin/ontic-bootstrap", "bin/ontic-fetch", "bin/ontic-release",
                  "bin/ontic_bundle.py", "bin/ontic_db.py")
 PROOF = "proof.jsonl"
+ATOM = "{http://www.w3.org/2005/Atom}"
+# What the release files were in the commits of the last checks. Next to the builds.
+KEPT = ".release-files.json"
 
 
 class Refused(Exception):
@@ -79,8 +84,66 @@ def download(url, file):
         shutil.copyfileobj(answer, out)
 
 
+def feed(after=None):
+    """The next ten published releases as (tag, time), the newest first, from the page for feed readers.
+
+    An address has 60 API requests an hour without a login, and a 304 counts too. This page does not count."""
+    url = f"{SOURCE}/releases.atom" + (f"?after={after}" if after else "")
+    with urlopen(Request(url, headers={"User-Agent": "ontic-fetch"}), timeout=30) as answer:
+        entries = ElementTree.parse(answer).findall(ATOM + "entry")
+    return [(entry.findtext(ATOM + "id").rpartition("/")[2], entry.findtext(ATOM + "updated")) for entry in entries]
+
+
+def published(url):
+    try:
+        with urlopen(Request(url, headers={"User-Agent": "ontic-fetch"}, method="HEAD"), timeout=30):
+            return True
+    except HTTPError as error:
+        if error.code == 404:
+            return False
+        raise
+
+
+def newest_in_feed(target, database, min_age):
+    """What newest() finds among the last 40 releases, without the API, or None.
+
+    The feed does not name the files of a release, so this asks for each archive by its name."""
+    after = None
+    for _ in range(4):
+        releases = []
+        for after, time in feed(after):
+            version = after.removeprefix("v").removesuffix("-" + INTEL_MAC)
+            names = f"ontic-{version}-{target}-{database}.tar.gz", PROOF
+            releases.append(dict(tag_name=after, draft=False, prerelease=True, published_at=time, assets=[
+                dict(name=name, browser_download_url=f"{SOURCE}/releases/download/{after}/{name}") for name in names]))
+        for build in sorted(builds(releases, target, database, min_age, "nightly"), reverse=True):
+            if all(map(published, build[3:])):
+                return build
+    return None
+
+
+def look(target, database, min_age, channel):
+    # The feed does not say which release is a candidate.
+    if channel == "nightly":
+        try:
+            if build := newest_in_feed(target, database, min_age):
+                return build
+        except Exception as error:  # Whatever is wrong with the feed, the API still knows.
+            print(f"ontic-fetch: asks the API, since the feed gave {type(error).__name__}: {error}", file=sys.stderr)
+    return newest(api("releases?per_page=100"), target, database, min_age, channel)
+
+
 def newest(releases, target, database, min_age=0, channel="nightly"):
-    """The highest build number that has an archive for this machine, with its two downloads.
+    """The highest build number that has an archive for this machine, with its two downloads."""
+    found = builds(releases, target, database, min_age, channel)
+    kind = "" if channel == "nightly" else channel + " "
+    require(found, f"No published {kind}build for {target} on {database}"
+            + (f" is {min_age} minutes old" if min_age else ""))
+    return max(found)
+
+
+def builds(releases, target, database, min_age, channel):
+    """(number, version, archive name, its URL, the proof's URL) of each release with an archive for this machine.
 
     With min_age it passes over a build GitHub published less than that many minutes ago. A candidate is
     a stable release that still has GitHub's pre-release label."""
@@ -96,10 +159,7 @@ def newest(releases, target, database, min_age=0, channel="nightly"):
         young = min_age and not release["draft"] and release["published_at"] > limit
         if not release["draft"] and not young and name in urls and PROOF in urls:
             found.append((int(match[2]), match[1], name, urls[name], urls[PROOF]))
-    kind = "" if channel == "nightly" else channel + " "
-    require(found, f"No published {kind}build for {target} on {database}"
-            + (f" is {min_age} minutes old" if min_age else ""))
-    return max(found)
+    return found
 
 
 def verified(archive, proof):
@@ -149,7 +209,36 @@ def installed_build(value):
     raise Refused(f"No proof.json in {value}. Pass the installed commit instead")
 
 
-def release_files(commit):
+def kept_files(file):
+    """The release files by commit that an earlier check kept, or none when they cannot be read."""
+    try:
+        kept = json.loads(file.read_bytes())
+        # Another version of this program can watch other files.
+        if kept["watched"] == list(RELEASE_FILES):
+            return {commit: {path: (mode, sha) for path, (mode, sha) in files.items()}
+                    for commit, files in kept["commits"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
+def keep_files(file, commits):
+    part = file.with_name(f"{file.name}.{os.getpid()}")
+    try:
+        part.write_text(json.dumps(dict(watched=RELEASE_FILES, commits=dict(list(commits.items())[-20:]))))
+        part.replace(file)
+    except OSError:
+        part.unlink(missing_ok=True)
+
+
+def release_files(commit, kept):
+    """The release files of a commit. They never change, so GitHub is asked once."""
+    if commit not in kept:
+        kept[commit] = asked_files(commit)
+    return kept[commit]
+
+
+def asked_files(commit):
     tree = api(f"git/trees/{commit}?recursive=1")
     require(not tree["truncated"], "GitHub did not list every file")
     return {entry["path"]: (entry["mode"], entry["sha"]) for entry in tree["tree"] if entry["type"] != "tree"
@@ -157,7 +246,7 @@ def release_files(commit):
                     for file in RELEASE_FILES)}
 
 
-def check_step(installed, commit, approved):
+def check_step(installed, commit, approved, kept):
     """The step from the installed commit to the new one goes forward and leaves the release files alone."""
     number, old = installed
     if number is None:
@@ -165,10 +254,10 @@ def check_step(installed, commit, approved):
         require(step["status"] != "identical", f"{old} is the newest build", NothingNewer)
         require(step["status"] == "ahead", f"{commit} does not come after {old}")
         old = step["base_commit"]["sha"]
-    before, after = release_files(old), release_files(commit)
+    before, after = release_files(old, kept), release_files(commit, kept)
     changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
     # Approval is for what the files say, so it also holds for a later build that did not touch them.
-    require(not changed or approved == commit or approved and release_files(approved) == after,
+    require(not changed or approved == commit or approved and release_files(approved, kept) == after,
             f"These release files changed: {', '.join(changed)}\nRead {SOURCE}/compare/{old}...{commit}\n"
             f"Then run this again with --approve {commit}", NeedsApproval)
 
@@ -177,8 +266,7 @@ def fetch(database, installed=None, into=Path.home() / ".local/lib/ontic/builds"
           channel="nightly"):
     target = this_platform()
     current = installed_build(installed) if installed else None
-    build, version, name, archive_url, proof_url = newest(api("releases?per_page=100"), target, database, min_age,
-                                                          channel)
+    build, version, name, archive_url, proof_url = look(target, database, min_age, channel)
     if current and current[0] is not None:
         require(build > current[0], f"Build {current[0]} is installed and {build} is the newest", NothingNewer)
     # A fix on a stable branch can have the number of another commit on main.
@@ -200,7 +288,13 @@ def fetch(database, installed=None, into=Path.home() / ".local/lib/ontic/builds"
             unpacked.rename(folder)
         # Kept while it waits for approval, so the second call downloads nothing.
         if current:
-            check_step(current, json.loads((folder / "proof.json").read_bytes())["commit"], approved)
+            kept = kept_files(into / KEPT)
+            known = set(kept)
+            try:
+                check_step(current, json.loads((folder / "proof.json").read_bytes())["commit"], approved, kept)
+            finally:
+                if kept.keys() != known:
+                    keep_files(into / KEPT, kept)
     return folder
 
 
