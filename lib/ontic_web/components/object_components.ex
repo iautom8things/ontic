@@ -676,7 +676,7 @@ defmodule OnticWeb.ObjectComponents do
             <.remote_note id={@id <> "-note"} note={@note} />
             <div
               id={@id <> "-controls"}
-              class="grid grid-cols-2 gap-2 desk:flex desk:items-center desk:justify-between"
+              class="flex items-center gap-2 desk:justify-between"
             >
               <.button
                 id={@id <> "-dismiss"}
@@ -685,7 +685,7 @@ defmodule OnticWeb.ObjectComponents do
                 phx-target={@events_to}
                 {click(@remote, "dismiss", %{"phx-click" => "dismiss_question", "phx-value-hold" => @hold.id})}
                 disabled={@down}
-                class="min-w-0 desk:-ml-3.5"
+                class="min-w-0 max-desk:flex-1 desk:-ml-3.5"
               >
                 Dismiss
               </.button>
@@ -694,9 +694,9 @@ defmodule OnticWeb.ObjectComponents do
                 type="submit"
                 intent={:primary}
                 disabled
-                phx-disable-with="Sending"
-                class="min-w-0"
+                class="max-desk:flex-1"
               >
+                <%!-- No phx-disable-with: it would put one text in place of the two spans. --%>
                 <span data-picked>Submit answers</span>
                 <span data-words-only hidden>Send as my answer</span>
               </.button>
