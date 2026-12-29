@@ -403,6 +403,27 @@ defmodule Ontic.Artifacts.LibraryTest do
     end
 
     @tag spec: "ontic.artifacts.library"
+    test "a thread of a personal project on a work login has its name there alone", c do
+      personal = Projects.Lead.lead(c.home)
+      {:ok, thread} = Threads.create(c.home, %{title: "Seed order"}, by: :owner)
+      published!(session!(personal, %{thread_id: thread.id}), 1, "Garden plan")
+
+      home = {:domain, :personal}
+      assert [%{thread: %{name: "Seed order"}}] = Artifacts.library(focus: home).rows
+      assert found(focus: home, q: "seed order") == ["Garden plan"]
+      assert found(focus: home, agent: personal.id) == ["Garden plan"]
+      assert [%{slug: slug}] = Artifacts.library_makers(home).agents
+      assert slug == personal.slug
+
+      work = {:domain, :work}
+      assert found(focus: work) == ["Report"]
+      assert found(focus: work, q: "seed order") == []
+      assert found(focus: work, agent: personal.id) == []
+      assert Artifacts.library(focus: work).total == 1
+      refute personal.slug in Enum.map(Artifacts.library_makers(work).agents, & &1.slug)
+    end
+
+    @tag spec: "ontic.artifacts.library"
     test "a credit names no agent of the other domain or of another space", c do
       node = node!("Credited", %{})
       personal = Projects.Lead.lead(c.home)

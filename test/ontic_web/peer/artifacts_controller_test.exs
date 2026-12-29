@@ -75,12 +75,15 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     node
   end
 
-  defp call(path, params \\ %{}, key \\ "operator") do
+  defp call(path, params \\ %{}, key \\ "operator", under \\ "/peer/v1/artifacts") do
     build_conn()
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("authorization", "Bearer #{key}")
-    |> dispatch(OnticWeb.AgentEndpoint, :get, "/peer/v1/artifacts" <> path, params)
+    |> dispatch(OnticWeb.AgentEndpoint, :get, under <> path, params)
   end
+
+  defp of_thread(slug, rest \\ ""),
+    do: call("/operator/threads/#{slug}/artifacts#{rest}", %{}, "operator", "/peer/v1")
 
   defp list(params \\ %{}), do: call("", params) |> json_response(200)
   defp names(params \\ %{}), do: for(%{"name" => name} <- list(params)["rows"], do: name)
@@ -136,6 +139,56 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     link!(["work", "personal"])
     assert length(names()) == 8
     assert call("/n-" <> hidden.id).status == 200
+  end
+
+  @tag spec: "ontic.artifacts.scopes"
+  test "a work link sees no page a work login made in a personal project, in any thread", c do
+    home = c.personal.project.id
+    page = &node!("Diary", &1, %{project_id: home, domain: :personal})
+    own = page.([c.personal.session])
+
+    # A thread that moved from the personal project to the work one, and an agent of no project.
+    moved =
+      session!(c.work.agent, %{domain: :work, thread_id: c.work.thread.id, project_id: home})
+
+    Membership.record(own, moved, 1)
+
+    {:ok, %{agent: loose}} =
+      Agents.create(:owner, %{
+        slug: "loose",
+        name: "Loose",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    for agent <- [loose, Agents.get("plain")] do
+      Membership.record(own, session!(agent, %{domain: :work, project_id: home}), 1)
+      session!(agent, %{domain: :work, project_id: nil})
+    end
+
+    node!("Work report", [c.work.session], %{project_id: c.work.project.id})
+    rows = &for(%{"name" => name} <- json_response(of_thread(&1), 200)["rows"], do: name)
+
+    for slug <- [c.personal.thread.id, "plain"], do: assert(of_thread(slug).status == 403)
+    assert rows.(c.work.thread.id) == ["Work report"]
+    assert rows.("loose") == []
+
+    for slug <- [c.work.thread.id, "loose"],
+        rest <- ["", "/image"],
+        do: assert(of_thread(slug, "/n-#{own.id}#{rest}").status == 404)
+
+    assert names() == ["Work report"]
+
+    for {key, asked} <- [{"q", "diary"}, {"agent", "loose"}, {"project", "quillfeather"}],
+        do: assert(names(%{key => asked}) == [])
+
+    link!(["work", "personal"])
+    assert rows.(c.personal.thread.id) == ["Diary"]
+    assert Enum.sort(rows.(c.work.thread.id)) == ["Diary", "Work report"]
+    for slug <- ["loose", "plain"], do: assert(rows.(slug) == ["Diary"])
   end
 
   test "the rule itself: one maker of the other domain is enough to leave an artifact out", c do

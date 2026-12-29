@@ -106,6 +106,28 @@ defmodule Ontic.ArtifactsTest do
       assert Artifacts.turn_path(row) == "/chat/#{thread.id}?turn=1&session=#{mine.id}"
     end
 
+    @tag spec: "ontic.artifacts.scopes"
+    test "a thread of a personal project on a work login lists its own page", %{seeded: s} do
+      {:ok, home} = Projects.create(:owner, %{name: "Quillfeather", domain: :personal})
+      session = session!(s.chief, %{project_id: home.id})
+      work = session!(s.chief, %{project_id: s.triage.id})
+      made!(session, 1, @publish, %{}, page("Garden plan"))
+      made!(work, 1, @publish, %{}, page("Work report"))
+
+      assert [%{name: "Garden plan", domain: :personal, thread: %{}}] =
+               Artifacts.list({:thread, {:session, session.id}})
+
+      assert Artifacts.count({:thread, {:session, session.id}}) == 1
+      assert names(Artifacts.list({:thread, {:session, work.id}})) == ["Work report"]
+      assert names(Artifacts.list({:agent, s.chief})) == ["Garden plan", "Work report"]
+      assert names(Artifacts.list({:project, home})) == ["Garden plan"]
+      assert names(Artifacts.list({:project, s.triage})) == ["Work report"]
+
+      library = &Artifacts.library(focus: {:domain, &1}, agent: s.chief.id)
+      assert names(library.(:work).rows) == ["Work report"]
+      assert library.(:work).total == 1
+    end
+
     @tag spec: "ontic.artifacts.backfill"
     test "an artifact linked before its facts were kept reads them from its URL and its turn", %{
       seeded: s

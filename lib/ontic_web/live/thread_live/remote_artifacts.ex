@@ -68,9 +68,15 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
     scope |> Artifacts.past_parts(Artifacts.list(scope)) |> seen(thread, domains)
   end
 
-  # What a thread made is its project's, and only without one its login's.
-  defp seen(rows, %{project: %{domain: domain}}, domains),
-    do: if(domain in domains, do: rows, else: [])
+  # What a thread made is its project's, and only without one its login's. What it made in a
+  # project of the other domain, before it moved to this one, stays here.
+  defp seen(rows, %{project: %{id: id, domain: domain}}, domains) do
+    crosses? = &(&1.domain in domains or &1[:project_id] in [nil, id])
+
+    if domain in domains,
+      do: Enum.filter(rows, fn row -> Enum.all?([row | row[:versions] || []], crosses?) end),
+      else: []
+  end
 
   defp seen(rows, _thread, domains), do: Enum.filter(rows, &(&1.domain in domains))
 

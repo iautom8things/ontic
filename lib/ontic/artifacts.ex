@@ -273,6 +273,7 @@ defmodule Ontic.Artifacts do
       Map.merge(facts, %{
         key: "n-" <> node.id,
         domain: node.domain,
+        project_id: node.project_id,
         name: bare(facts[:title] || node.name),
         at: made_at(node, facts)
       })
@@ -358,6 +359,15 @@ defmodule Ontic.Artifacts do
 
   defmacrop prop(props, key),
     do: quote(do: fragment(unquote("(?->>'#{key}')"), unquote(props)))
+
+  # A session has its login's domain, but what it makes in a personal project is personal.
+  defmacrop made_in(node, session) do
+    quote do
+      unquote(node).domain == unquote(session).domain or
+        (unquote(node).domain == :personal and
+           unquote(session).project_id in subquery(personal_projects()))
+    end
+  end
 
   # What tells versions and scratch apart of each node, and nothing else: a page folds the
   # whole library.
@@ -586,8 +596,8 @@ defmodule Ontic.Artifacts do
         join: m in Membership,
         on: m.artifact_id == n.id,
         left_join: s in Session,
-        on: s.id == m.session_id and s.domain == n.domain,
-        where: is_nil(m.session_id) or not is_nil(s.id)
+        on: s.id == m.session_id,
+        where: is_nil(m.session_id) or made_in(n, s)
 
     credited = where(made, [..., m, _s], is_nil(m.session_id))
 
@@ -679,7 +689,9 @@ defmodule Ontic.Artifacts do
         left_join: p in Project,
         as: :project,
         on: p.id == s.project_id,
-        where: s.domain == ^domain(focus) and s.agent_id in subquery(agents_in(focus)),
+        where:
+          s.domain == ^domain(focus) or (p.domain == :personal and p.domain == ^domain(focus)),
+        where: s.agent_id in subquery(agents_in(focus)),
         where: is_nil(s.thread_id) or s.thread_id in subquery(threads),
         select: s.id
 
@@ -703,12 +715,12 @@ defmodule Ontic.Artifacts do
           join: n in Node,
           on: n.id == m.artifact_id,
           join: s in Session,
-          on: s.id == m.session_id and s.domain == n.domain,
+          on: s.id == m.session_id,
           join: a in Agent,
           on: a.id == s.agent_id,
           left_join: t in Thread,
           on: t.id == s.thread_id,
-          where: s.id in subquery(sessions_in(focus)),
+          where: made_in(n, s) and s.id in subquery(sessions_in(focus)),
           where:
             matches(t.title, ^like) or matches(s.ticket_ref, ^like) or matches(a.name, ^like),
           select: m.artifact_id
@@ -779,7 +791,8 @@ defmodule Ontic.Artifacts do
         join: m in Membership,
         on: m.session_id == s.id,
         join: n in Node,
-        on: n.id == m.artifact_id and n.domain == s.domain,
+        on: n.id == m.artifact_id,
+        where: made_in(n, s),
         select: m.artifact_id
 
     known = dynamic([n], n.id in subquery(recorded))
@@ -829,6 +842,8 @@ defmodule Ontic.Artifacts do
   defp sessions({:agent, %Agent{id: id}}), do: from(s in Session, where: s.agent_id == ^id)
   defp sessions({:project, %Project{id: id}}), do: from(s in Session, where: s.project_id == ^id)
 
+  defp personal_projects, do: from(p in Project, where: p.domain == :personal, select: p.id)
+
   defp places([]), do: %{}
 
   defp places(ids) do
@@ -837,8 +852,8 @@ defmodule Ontic.Artifacts do
         join: n in Node,
         on: n.id == m.artifact_id,
         join: s in Session,
-        on: s.id == m.session_id and s.domain == n.domain,
-        where: m.artifact_id in ^ids,
+        on: s.id == m.session_id,
+        where: m.artifact_id in ^ids and made_in(n, s),
         order_by: [asc: s.inserted_at, asc_nulls_first: m.turn],
         select: {m.artifact_id, %{session_id: m.session_id, turn_seq: m.turn}}
     )
