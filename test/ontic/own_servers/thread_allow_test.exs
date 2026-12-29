@@ -9,8 +9,10 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
   alias Ontic.{Agents, Holds, OwnServers, Repo, Runtime, Threads}
   alias Ontic.Holds.Hold
   alias Ontic.Ledger.Change
+  alias Ontic.OwnServers.Allowances
   alias Ontic.Runtime.Gate
   alias Ontic.Runtime.Gate.Rows
+  alias Ontic.Sessions.Session
   alias OnticWeb.ObjectComponents
 
   @sources %{
@@ -23,14 +25,27 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
 
   setup do
     %{agent: agent, project: project} = env_pm!()
+    :ok = OwnServers.set(:owner, :all, true)
     id = start!(agent)
     own!(id)
     %{agent: agent, project: project, id: id}
   end
 
   defp own!(id) do
-    row = %{harness: :claude, own_servers?: true, own_reads: %{}, own_sources: @sources}
+    setup = for {name, "" <> source} <- @sources, into: %{}, do: {{name, source}, "as-" <> name}
+
+    row = %{
+      harness: :claude,
+      own_servers?: true,
+      own_reads: %{},
+      own_sources: @sources,
+      own_holder: Allowances.holder(Repo.get!(Session, id)),
+      own_digests: setup,
+      own_same: setup
+    }
+
     Rows.update(id, &Map.merge(&1, row))
+    Allowances.load(id)
 
     Rows.put_mcp_status(id, %{
       servers:
@@ -39,6 +54,10 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
         end
     })
   end
+
+  # What the gate lets through now, as the pages read it.
+  defp allowed(id), do: id |> Rows.mcp_status() |> allowed_in()
+  defp allowed_in(status), do: for(%{allowed?: true, name: name} <- status.servers, do: name)
 
   defp call(id, server, input \\ %{"to" => "ada@example.test"}) do
     n = System.unique_integer([:positive])
@@ -80,19 +99,19 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
 
   @tag spec: "ontic.runtime.own_servers.thread_allow"
   test "the owner's tap lets that one server run, with any tool input, until they take it back",
-       %{id: id} do
+       %{id: id, agent: agent} do
     hold = allow!(id, "mail")
     assert hold.result == "Allowed in this thread."
     assert_receive {:session, ^id, {:mcp_status, status}}
-    assert OwnServers.allowed_in(status) == ["mail"]
+    assert allowed_in(status) == ["mail"]
     assert_receive {:session, ^id, :own_servers}
 
     assert call(id, "mail") == :allow
     assert call(id, "mail", %{"to" => "eve@example.test"}) == :allow
     assert call(id, "notes") == :hold
 
-    assert OwnServers.ask_again({:owner, "a linked machine"}, id, "mail") == :ok
-    assert OwnServers.allowed(id) == []
+    assert Allowances.ask_again({:owner, "a linked machine"}, {:agent, agent.id}, "mail") == :ok
+    assert allowed(id) == []
 
     assert Repo.exists?(
              from c in Change, where: c.reason == "Took back Allow in this thread for mail"
@@ -108,7 +127,7 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
     {:ok, _} = Holds.approve(:owner, hold(id))
     assert call(id, "mail") == :allow
     assert call(id, "mail") == :hold
-    assert OwnServers.allowed(id) == []
+    assert allowed(id) == []
   end
 
   @tag spec: "ontic.runtime.own_servers.thread_allow"
@@ -121,7 +140,7 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
           {:remote_agent, "laptop", "pm", id, :work}
         ] do
       assert Holds.approve(actor, hold(id), scope: :session) == {:error, :owner_only}
-      assert OwnServers.ask_again(actor, id, "mail") == {:error, :owner_only}
+      assert Allowances.ask_again(actor, {:agent, agent.id}, "mail") == {:error, :owner_only}
     end
 
     assert call(id, "mail") == :hold
@@ -139,13 +158,14 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
           do: assert(Holds.approve(:owner, hold, opts) == {:error, :not_offered})
 
       # Not even with the server's name on the list.
-      :ok = Rows.allow_server(id, server)
+      :ok = Rows.allow_servers(id, %{server => "as-" <> server})
       assert call(id, server) == :hold
     end
   end
 
   @tag spec: "ontic.runtime.own_servers.thread_allow"
-  test "it ends with the session, and a tap after that allows nothing", %{id: id, agent: agent} do
+  test "a tap after the session ended allows nothing, and what was allowed before stays",
+       %{id: id, agent: agent} do
     allow!(id, "mail")
     assert call(id, "notes") == :hold
     late = hold(id)
@@ -153,17 +173,18 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
     Runtime.end_session(id)
     await_status(id, :ended)
     assert eventually(fn -> Rows.get(id) == nil end)
-    refute Rows.server_allowed?(id, "mail")
+    refute Rows.server_allowed?(Rows.get(id), "mail", "user")
 
     assert {:error, {:refused, "Its session has ended." <> _}} =
              Holds.approve(:owner, late, scope: :session)
 
     assert Repo.get!(Hold, late.id).status == :pending
-    assert Rows.allow_server(id, "mail") == {:error, :not_live}
+    assert Rows.allow_servers(id, %{"mail" => "as-mail"}) == {:error, :not_live}
 
     next = start!(agent)
     own!(next)
-    assert call(next, "mail") == :hold
+    assert call(next, "mail") == :allow
+    assert call(next, "notes") == :hold
   end
 
   @tag spec: "ontic.runtime.own_servers.run_free"
@@ -178,25 +199,26 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
     assert call(id, "odd") == :hold
 
     {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
-    assert OwnServers.allowed(id) == []
+    assert allowed(id) == []
     assert call(id, "mail") == :hold
     assert call(id, "notes") == :hold
   end
 
   @tag spec: "ontic.runtime.own_servers.run_free"
   @tag spec: "ontic.runtime.own_servers.thread_allow"
-  test "a server the owner allowed stays allowed and listed through Run free and back", %{id: id} do
+  test "a server the owner allowed stays allowed and listed through Run free and back",
+       %{id: id, agent: agent} do
     allow!(id, "mail")
     run_free!(id)
     assert call(id, "mail") == :allow
     assert call(id, "notes") == :allow
 
     {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
-    assert OwnServers.allowed(id) == ["mail"]
+    assert allowed(id) == ["mail"]
     assert call(id, "mail") == :allow
     assert call(id, "notes") == :hold
 
-    assert OwnServers.ask_again(:owner, id, "mail") == :ok
+    assert Allowances.ask_again(:owner, {:agent, agent.id}, "mail") == :ok
     assert call(id, "mail") == :hold
   end
 
@@ -263,7 +285,7 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
   @tag spec: "ontic.runtime.own_servers.asks"
   @tag spec: "ontic.runtime.own_servers.thread_allow"
   test "Ask again leaves no Allow once behind for that server, and keeps another server's",
-       %{id: id, project: project} do
+       %{id: id, agent: agent, project: project} do
     first = held!(id, "mail")
     second = held!(id, "mail", %{"to" => "eve@example.test"})
     notes = once!(id, "notes")
@@ -277,7 +299,7 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
 
     {:ok, _} = Holds.approve(:owner, first)
     {:ok, _} = Holds.approve(:owner, second, scope: :session)
-    assert OwnServers.ask_again(:owner, id, "mail") == :ok
+    assert Allowances.ask_again(:owner, {:agent, agent.id}, "mail") == :ok
 
     assert call(id, "mail") == :hold
     assert call(id, "mail", %{"to" => "eve@example.test"}) == :hold

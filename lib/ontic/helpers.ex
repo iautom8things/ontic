@@ -345,6 +345,7 @@ defmodule Ontic.Helpers do
       with {:error, :not_live} <- Runtime.end_session(id),
            do: Runtime.reap_crashed_session(id, :ended_by_owner)
 
+      :ok = Ontic.OwnServers.Allowances.forget({:helper, id})
       Places.give(id)
 
       _ =

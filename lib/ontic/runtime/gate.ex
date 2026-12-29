@@ -1220,13 +1220,13 @@ defmodule Ontic.Runtime.Gate do
     key = id && {id, "spent:" <> digest}
 
     if is_nil(key) or Rows.verdict(row.session_id, key) == nil do
-      Holds.use_allowance(row, digest)
+      Holds.use_allowance(row, digest, true)
       Rows.checked!(row.session_id, key, :allow)
     end
   end
 
-  defp own_allowed(row, %Call{server: server}),
-    do: if(Rows.server_allowed?(row.session_id, server), do: [server], else: [])
+  defp own_allowed(row, %Call{server: server, source: source}),
+    do: if(Rows.server_allowed?(row, server, source), do: [server], else: [])
 
   defp autonomous_mcp_write?(%Call{server: server, mcp_tool: tool, input: input}, row)
        when is_binary(server) and is_binary(tool) do
@@ -1399,7 +1399,7 @@ defmodule Ontic.Runtime.Gate do
     digest = Call.digest(call)
     local? = local?(call, row)
 
-    case Holds.use_allowance(row, digest) do
+    case Holds.use_allowance(row, digest, call.own?) do
       {:ok, _hold} ->
         {:allow, nil}
 

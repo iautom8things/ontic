@@ -11,6 +11,7 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
   alias Ontic.Harness.{ACP, Antigravity}
   alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Holds.Hold
+  alias Ontic.OwnServers.Allowances
   alias Ontic.Runtime.Gate
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Sessions.{Session, Turn}
@@ -117,6 +118,7 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     |> Enum.count(&match?(%{"stdin" => %{"method" => "session/prompt"}}, Jason.decode!(&1)))
   end
 
+  defp agent_id(id), do: Repo.get!(Session, id).agent_id
   defp inbox(message_id), do: Repo.get_by!(Ontic.Runtime.Inbox.Row, message_id: message_id)
   defp holds(id), do: Repo.all(from h in Hold, where: h.session_id == ^id, order_by: h.n)
   defp own(id), do: for(%{own?: true} = one <- Rows.mcp_status(id).servers, do: one)
@@ -315,7 +317,7 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     assert Holds.thread_server(hold) == "screen"
     {:ok, _} = Holds.approve(:owner, hold, scope: :session, via: :ontic)
     until_turn_end(id, [])
-    assert OwnServers.allowed(id) == ["screen"]
+    assert Allowances.allowed({:agent, agent_id(id)}) == ["screen"]
 
     events = turn!(id, "m-2", "!callmcp screen click\n!callmcp screen type\n!reply done")
     assert outcomes(ctx.log) == [@deny, @allow, @allow]
@@ -330,9 +332,55 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     for hold <- others,
         do: assert(Holds.approve(:owner, hold, scope: :session) == {:error, :not_offered})
 
-    assert OwnServers.ask_again(:owner, id, "screen") == :ok
+    assert Allowances.ask_again(:owner, {:agent, agent_id(id)}, "screen") == :ok
     turn!(id, "m-4", "!callmcp screen click")
     assert List.last(outcomes(ctx.log)) == @deny
+  end
+
+  defp screen!(ctx, definition),
+    do: servers!(ctx.agy_home, "config/mcp_config.json", %{"screen" => definition})
+
+  # The whole way: the owner's file, the program and the gate, with only the database left
+  # between two sessions.
+  @tag spec: "ontic.runtime.own_servers.thread_allow"
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "Allow in this thread outlasts the session, and a changed server asks again", ctx do
+    setup = %{"command" => "true", "args" => ["-v"], "env" => %{"TOKEN" => "made-up-1"}}
+    screen!(ctx, setup)
+    id = on!(ctx, permission: :ask)
+    agent = Repo.get!(Agents.Agent, agent_id(id))
+    turn!(id, "m-1", "!callmcp screen click")
+    [hold] = holds(id)
+    {:ok, _} = Holds.approve(:owner, hold, scope: :session, via: :ontic)
+    until_turn_end(id, [])
+
+    # Another value of a secret is the same server.
+    :ok = Runtime.end_session(id)
+    assert eventually(fn -> Rows.get(id) == nil end)
+    screen!(ctx, put_in(setup["env"]["TOKEN"], "made-up-2"))
+    id = start!(agent)
+    quiet!(id, turn!(id, "m-2", "!callmcp screen click"))
+    assert List.last(outcomes(ctx.log)) == @allow
+
+    # The file changes while the session runs.
+    screen!(ctx, %{setup | "args" => ["-v", "--all"]})
+    turn!(id, "m-3", "!callmcp screen click")
+    assert List.last(outcomes(ctx.log)) == @deny
+    [changed] = waiting(id)
+
+    assert {:error, {:refused, "Ontic could not read how screen is set up" <> _}} =
+             Holds.approve(:owner, changed, scope: :session)
+
+    # The next session starts the changed one, which asks and can be allowed.
+    :ok = Runtime.end_session(id)
+    assert eventually(fn -> Rows.get(id) == nil end)
+    id = start!(agent)
+    turn!(id, "m-4", "!callmcp screen click")
+    assert List.last(outcomes(ctx.log)) == @deny
+    {:ok, _} = Holds.approve(:owner, hd(waiting(id)), scope: :session)
+    until_turn_end(id, [])
+    turn!(id, "m-5", "!callmcp screen click")
+    assert List.last(outcomes(ctx.log)) == @allow
   end
 
   @tag spec: "ontic.runtime.own_servers.local"

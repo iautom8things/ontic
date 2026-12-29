@@ -22,6 +22,8 @@ defmodule Ontic.OwnServers.Claude do
   A hook an agent writes while its session runs is not looked for.
   """
 
+  alias Ontic.OwnServers.Digest
+
   @managed [
     "/etc/claude-code",
     "/Library/Application Support/ClaudeCode"
@@ -53,6 +55,48 @@ defmodule Ontic.OwnServers.Claude do
         off("Ontic could not read #{path}")
     end
   end
+
+  @doc """
+  How each server of the owner's and the project's settings is set up
+  (`Ontic.OwnServers.Digest`), by its name and source. A name can stand in several files
+  of one source, and then all of them count. A project's server the owner did not approve
+  in Claude has none. With a file Ontic cannot read there is none at all.
+  """
+  @spec digests(Path.t(), Path.t()) :: Ontic.OwnServers.Allowances.digests()
+  def digests(home, cwd) do
+    folders = cwd |> Path.expand() |> real() |> up()
+    {here, main} = checkouts(folders)
+    around = Enum.uniq(folders ++ Enum.map(folders, &counterpart(&1, here, main)))
+
+    with {:ok, states} <- all(state_files(home)),
+         {:ok, projects} <- all(Enum.map(folders, &Path.join(&1, ".mcp.json"))),
+         {:ok, skip} <- skipped(home, folders) do
+      local = for state <- states, folder <- around, do: state |> project(folder) |> servers()
+
+      for {source, files} <- [
+            {"user", Enum.map(states, &servers/1)},
+            {"local", local},
+            {"project", Enum.map(projects, &(&1 |> servers() |> Map.drop(skip)))}
+          ],
+          name <- files |> Enum.flat_map(&Map.keys/1) |> Enum.uniq(),
+          digest = Digest.of(source, for(%{^name => definition} <- files, do: definition)),
+          into: %{},
+          do: {{name, source}, digest}
+    else
+      _unreadable -> %{}
+    end
+  end
+
+  defp all(paths) do
+    found = Enum.map(paths, &json/1)
+
+    if :unreadable in found,
+      do: :unreadable,
+      else: {:ok, for({:ok, file} <- found, do: file)}
+  end
+
+  defp project(%{"projects" => %{} = projects}, folder), do: projects[folder]
+  defp project(_state, _folder), do: nil
 
   defp off(why) do
     note = "Your MCP servers stay off in this session: #{why}."
@@ -168,12 +212,11 @@ defmodule Ontic.OwnServers.Claude do
   defp names(file, key), do: for("" <> name <- List.wrap(file[key]), do: name)
 
   # Claude keeps its state beside its default home, or in a home that was named.
-  defp state_file(home) do
-    Map.merge(
-      read(Path.join(Path.dirname(home), ".claude.json")),
-      read(Path.join(home, ".claude.json"))
-    )
-  end
+  defp state_file(home),
+    do: home |> state_files() |> Enum.map(&read/1) |> Enum.reduce(&Map.merge(&2, &1))
+
+  defp state_files(home),
+    do: for(folder <- [Path.dirname(home), home], do: Path.join(folder, ".claude.json"))
 
   # A file git tracks came with the repository, so it is not the owner's word.
   defp own_settings(folder) do

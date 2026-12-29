@@ -9,6 +9,7 @@ defmodule OnticWeb.OwnServersSwitchTest do
   import Ontic.RuntimeCase, only: [eventually: 2]
 
   alias Ontic.{Agents, FakeHarness, Holds, OwnServers, Threads}
+  alias Ontic.OwnServers.{Allowance, Allowances}
   alias Ontic.Runtime.Gate
   alias Ontic.Runtime.Gate.Rows
   alias OnticWeb.OwnServersSwitch
@@ -75,9 +76,21 @@ defmodule OnticWeb.OwnServersSwitchTest do
     owner = self()
     FakeHarness.setup()
     on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+    :ok = OwnServers.set(:owner, :all, true)
     {:ok, id} = Ontic.Runtime.start_session(agent, [])
     sources = %{"mail" => "user", "calendar" => "claudeai"}
-    row = %{mode: :ask, harness: :claude, own_servers?: true, own_sources: sources}
+    setup = %{{"mail", "user"} => "as-mail"}
+
+    row = %{
+      mode: :ask,
+      harness: :claude,
+      own_servers?: true,
+      own_sources: sources,
+      own_holder: {:agent, agent.id},
+      own_digests: setup,
+      own_same: setup
+    }
+
     Rows.update(id, &Map.merge(&1, row))
 
     servers =
@@ -119,7 +132,12 @@ defmodule OnticWeb.OwnServersSwitchTest do
     assert eventually(fn -> has_element?(view, allow, "Allow in this thread") end, 5_000)
     assert has_element?(view, card <> "-approve", "Allow once")
     assert has_element?(view, card <> "-deny", "Deny")
-    assert has_element?(view, card <> "-thread", "every tool of mail run without asking")
+
+    assert has_element?(
+             view,
+             card <> "-thread",
+             "every tool of mail run without asking until you take it back in Session info."
+           )
 
     view |> element(allow) |> render_click()
     assert has_element?(view, card <> "-receipt", "Allowed in this thread")
@@ -131,6 +149,33 @@ defmodule OnticWeb.OwnServersSwitchTest do
     view |> element(allowed <> " button", "Ask again") |> render_click()
     assert eventually(fn -> not has_element?(view, allowed) end, 5_000)
     assert call(id, "mail", "user") == :hold
+  end
+
+  @tag spec: "ontic.runtime.own_servers.thread_allow"
+  test "Session info lists what is allowed and takes it back with no session live", ctx do
+    %{conn: conn, agent: agent, project: project} = ctx
+    {:ok, record} = Threads.create(project, %{title: "Beds"}, by: :owner)
+
+    for {kind, id} <- [agent: agent.id, thread: record.id] do
+      Ontic.Repo.insert!(%Allowance{kind: kind, thing_id: id, server: "mail", digest: "d"})
+    end
+
+    assert %{"own_servers" => %{"allowed" => ["mail"]}} =
+             Remote.thread_json(Thread.load(record.id), nil)
+
+    {:ok, view, _html} = live(conn, ~p"/chat/#{agent.slug}")
+    view |> element("#thread-info") |> render_click()
+    allowed = "#session-info-own-servers-allowed"
+    assert has_element?(view, allowed, "until you take it back")
+    view |> element(allowed <> " button", "Ask again") |> render_click()
+    refute has_element?(view, allowed)
+    assert Allowances.allowed({:agent, agent.id}) == []
+    assert Allowances.allowed({:thread, record.id}) == ["mail"]
+
+    # An agent's page is no thread.
+    {:ok, page, _html} = live(conn, ~p"/agents/#{agent.slug}")
+    render_async(page)
+    refute has_element?(page, "#own-servers-allowed")
   end
 
   @tag spec: "ontic.runtime.own_servers.local"

@@ -2632,7 +2632,7 @@ defmodule OnticWeb.ThreadComponents do
               id="session-info-own-servers"
               chain={OnticWeb.OwnServersSwitch.chain(@thread)}
               harness={@runs[:harness]}
-              session={@session && @session.id}
+              thread?
               servers={if @live, do: @mcp}
             />
           </dd>

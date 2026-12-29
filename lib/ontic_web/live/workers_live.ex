@@ -838,8 +838,8 @@ defmodule OnticWeb.WorkersLive do
 
   def handle_event("allow_session_hold", %{"id" => id}, socket) do
     case Holds.approve(:owner, id, scope: :session) do
-      {:ok, _hold} ->
-        {:noreply, socket |> load() |> put_flash(:info, "Allowed for this session.")}
+      {:ok, hold} ->
+        {:noreply, socket |> load() |> put_flash(:info, hold.result)}
 
       {:error, :decided} ->
         {:noreply,

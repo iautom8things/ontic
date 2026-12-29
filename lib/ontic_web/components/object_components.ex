@@ -1573,7 +1573,7 @@ defmodule OnticWeb.ObjectComponents do
         <p :if={@server} id={@id <> "-thread"} class="text-meta text-pretty text-graphite">
           Allow in this thread lets every tool of
           <span class="font-mono wrap-anywhere">{@server}</span>
-          run without asking until the session ends. You can take it back in Session info.
+          run without asking until you take it back in Session info.
         </p>
         <.remote_note id={@id <> "-note"} note={@note} />
         <div

@@ -5,7 +5,7 @@ defmodule Ontic.OwnServers.CodexTest do
 
   @moduletag :runtime
 
-  alias Ontic.OwnServers.Codex
+  alias Ontic.OwnServers.{Codex, Digest}
   alias Ontic.Runtime.{HookPlan, Launch}
 
   @ours %{
@@ -183,6 +183,40 @@ defmodule Ontic.OwnServers.CodexTest do
       assert started.own_servers.local == []
       assert length(started.own_servers.names) == 5
     end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "a server's digest is of what Codex said at the start, until config.toml changes" do
+    mail = %{"command" => "x", "args" => ["-v"], "env" => %{"TOKEN" => "made-up"}}
+    layer = %{"name" => %{"type" => "user"}, "config" => %{"mcp_servers" => %{"mail" => mail}}}
+    list = [server("mail"), server("plugged")]
+    launch = launch(list, list, [@ours], config: %{"layers" => [layer]})
+    toml = Path.join(launch.profile_home, "config.toml")
+    text = ~s(model = "m"\n\n[mcp_servers.mail]\ncommand = "x"\nargs = ["-v"]\n)
+    File.write!(toml, text)
+
+    assert {:ok, started} = Codex.prepare(launch)
+    digests = %{{"mail", "user"} => Digest.of("user", [mail])}
+    assert Codex.digests(started) == digests
+    refute inspect(started.own_servers) =~ "made-up"
+
+    # Codex notes by itself that it trusts a folder.
+    File.write!(toml, text <> ~s(\n[projects."/tmp/a"]\ntrust_level = "trusted"\n))
+    assert Codex.digests(started) == digests
+
+    for changed <- [
+          String.replace(text, "-v", "-x"),
+          text <> ~s(\n[projects."/tmp/a"]\nmcp_servers.mail.command = "y"\n),
+          text <> ~s([mcp_servers.mail.env]\nKEY = "a"\n)
+        ] do
+      File.write!(toml, changed)
+      assert Codex.digests(started) == %{}
+    end
+
+    File.rm!(toml)
+    assert Codex.digests(started) == %{}
+    assert {:ok, started} = Codex.prepare(launch)
+    assert Codex.digests(started) == %{}
   end
 
   @tag spec: "ontic.runtime.own_servers.codex_names"

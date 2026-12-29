@@ -65,6 +65,7 @@ defmodule Ontic.Holds do
 
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.{DecisionAsk, Impact}
+  alias Ontic.OwnServers.Allowances
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Gate.{Normalize, Rows}
   alias Ontic.Runtime.{Asks, Inbox}
@@ -84,6 +85,7 @@ defmodule Ontic.Holds do
 
   @turn_receipt "The turn ended before you answered; nothing ran."
   @in_thread "Allowed in this thread."
+  @session_over "Its session has ended. Choose Allow once, and the agent asks again in a new one."
   @ended "Approved, but it did not run. It asks again now."
   # The receipt of a hold that Run free let run (`Ontic.Runtime.Asks.run_free/1`).
   @let_run "Run free let it run."
@@ -140,7 +142,7 @@ defmodule Ontic.Holds do
   session's agent, which screens the command. A screen cut short twice
   opens nothing and answers `{:error, {:screen_unfinished, fields, why}}`.
   With `thread?` the owner can also allow the call's server for the whole thread, and
-  the hold keeps its name (`thread_server/1`).
+  the hold keeps its name (`thread_server/1`), where it is from and how it is set up.
   """
   @spec open_tool(map(), Ontic.Runtime.Gate.Call.t(), atom() | nil, String.t(), boolean()) ::
           {:ok, Hold.t()} | {:error, {:screen_unfinished, [String.t()], String.t()}}
@@ -165,6 +167,8 @@ defmodule Ontic.Holds do
           },
           if(thread?, do: %{"own_server" => call.server}, else: %{})
         ),
+      # Ontic's own words, so the secret screen never takes the digest for a key.
+      bound: if(thread?, do: Allowances.bound(row, call), else: %{}),
       summary: "#{Pending.who(actor)} wants to run #{clip(command)}: #{label}.",
       offers: if(thread?, do: ~w(approve allow_session deny), else: ~w(approve deny)),
       row: row
@@ -644,7 +648,7 @@ defmodule Ontic.Holds do
             tool: attrs.tool,
             digest: attrs.digest,
             target: change.texts.target,
-            payload: change.texts.payload
+            payload: Map.merge(change.texts.payload, attrs[:bound] || %{})
           })
 
         Impact.bind_session(:hold, hold.id, hold.session_id)
@@ -722,9 +726,14 @@ defmodule Ontic.Holds do
   chat spends only its thread's, a later session of that thread included.
   The PM's canonical chat spends its agent's canonical chat allowances, and
   the legacy rows that name no session, never a thread's.
+
+  With `own?`, for a call to a server the program has set up itself, only the session that
+  asked spends it (ontic.runtime.own_servers.asks).
   """
-  @spec use_allowance(map(), String.t()) :: {:ok, Hold.t()} | :none
-  def use_allowance(row, digest) do
+  @spec use_allowance(map(), String.t(), boolean()) :: {:ok, Hold.t()} | :none
+  def use_allowance(row, digest, own? \\ false) do
+    whose = if own?, do: {:session, row.session_id}, else: allowance_scope(row)
+
     unspent =
       from h in Hold,
         left_join: s in Session,
@@ -732,17 +741,17 @@ defmodule Ontic.Holds do
         where:
           h.kind == :tool and h.status == :approved and h.digest == ^digest and
             is_nil(h.used_at),
-        where: ^spender(allowance_scope(row))
+        where: ^spender(whose)
 
     spend_one(unspent, row.session_id)
   end
 
   @doc """
-  Ends the one-time allowances of session `session_id` for the local own server `server`,
+  Ends the one-time allowances of the sessions `ids` for the local own server `server`,
   or for all of them, that no call used yet. Those of any other tool stay.
   """
-  @spec end_allowances(String.t(), String.t() | :all) :: :ok
-  def end_allowances(session_id, server \\ :all) do
+  @spec end_allowances(String.t() | [String.t()], String.t() | :all) :: :ok
+  def end_allowances(ids, server \\ :all) do
     whose =
       if server == :all,
         do: dynamic([h], not is_nil(json_text(h.payload, "own_server"))),
@@ -751,7 +760,7 @@ defmodule Ontic.Holds do
     unused =
       from h in Hold,
         where:
-          h.session_id == ^session_id and h.kind == :tool and h.status == :approved and
+          h.session_id in ^List.wrap(ids) and h.kind == :tool and h.status == :approved and
             is_nil(h.used_at),
         where: ^whose
 
@@ -860,8 +869,8 @@ defmodule Ontic.Holds do
   and, for an ask or a cross-domain message, `scope: :once` (Allow once,
   the default) or `scope: :session` (Allow for this session, only where an
   ask offers it). On a tool hold that offers it (`thread_server/1`), `scope: :session`
-  is Allow in this thread: the server runs without asking until the session ends. A
-  workspace limit also offers `scope: :permanent`.
+  is Allow in this thread: the server runs without asking until the owner takes it back
+  (`Ontic.OwnServers.Allowances`). A workspace limit also offers `scope: :permanent`.
   An ordinary ask
   whose request no longer waits answers `{:error, :decided}`, and one whose
   live session did not answer in time `{:error, :not_live}`, writing nothing.
@@ -1337,8 +1346,8 @@ defmodule Ontic.Holds do
       opts[:answers] -> {:error, :not_offered}
       opts[:scope] != :session -> :ok
       is_nil(thread_server(hold)) -> {:error, :not_offered}
-      Rows.get(hold.session_id) -> :ok
-      true -> {:error, {:refused, "Its session has ended. Choose Allow once instead."}}
+      is_nil(Rows.get(hold.session_id)) -> {:error, {:refused, @session_over}}
+      true -> :ok
     end
   end
 
@@ -1372,13 +1381,11 @@ defmodule Ontic.Holds do
   defp reach_harness(%Hold{kind: :question} = hold, :denied, _note, _opts, persist),
     do: answer_waiting(hold, :deny, dismissed_text(), persist)
 
-  # Allow in this thread counts once it is written. A session that ended meanwhile takes
-  # none, so the call asks again.
-  defp reach_harness(%Hold{kind: :tool} = hold, :approved, _note, opts, persist) do
+  # Allow in this thread is written with the decision (`write/5`), and the gate hears of it
+  # once both stand.
+  defp reach_harness(%Hold{kind: :tool} = hold, status, _note, opts, persist) do
     with {:ok, _} = result <- persist.() do
-      if opts[:scope] == :session,
-        do: Ontic.OwnServers.allow(hold.session_id, thread_server(hold))
-
+      if in_thread?(hold, status, opts), do: Allowances.granted(hold)
       result
     end
   end
@@ -1486,7 +1493,8 @@ defmodule Ontic.Holds do
            if(status == :approved, do: Impact.session(hold.session_id), else: :ok),
          {:ok, eligible} <- eligible_hold(hold, status, pending),
          {:ok, decided} <- persist_decision(change, hold, status, note, opts, eligible),
-         :ok <- apply_limit(change, decided, opts[:scope]) do
+         :ok <- apply_limit(change, decided, opts[:scope]),
+         :ok <- if(in_thread?(hold, status, opts), do: Allowances.grant(hold), else: :ok) do
       # Session end must still wait on the participant locks from eligible_hold.
       if decided.kind == :cross_domain and status == :approved and opts[:scope] == :session,
         do: Rows.allow_cross_domain!(decided.session_id, target_domain(decided))
@@ -1494,6 +1502,9 @@ defmodule Ontic.Holds do
       {:ok, decided}
     end
   end
+
+  defp in_thread?(%Hold{kind: :tool}, :approved, opts), do: opts[:scope] == :session
+  defp in_thread?(_hold, _status, _opts), do: false
 
   defp apply_limit(
          change,
@@ -1943,7 +1954,7 @@ defmodule Ontic.Holds do
     #{hold.payload["command"]}
     ```
 
-    Calls to #{thread_server(hold)} run without asking until this session ends or the owner takes that back.\
+    Calls to #{thread_server(hold)} run without asking until the owner takes that back or its settings change.\
     """
   end
 
