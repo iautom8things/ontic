@@ -181,6 +181,32 @@ defmodule Ontic.Turns.TurnsTest do
       end
     end
 
+    @tag spec: "ontic.ontology.req.artifacts_linked_at_turn_end"
+    test "a work login in a personal project keeps what it made, once", %{seeded: s, dir: dir} do
+      {:ok, project} =
+        Ontic.Projects.create(:owner, %{
+          name: "Quillfeather",
+          slug: "quillfeather-#{System.unique_integer([:positive])}",
+          domain: :personal
+        })
+
+      session = Repo.get!(Session, start!(s.pm))
+      session = %{session | project_id: project.id, domain: :work}
+      path = Path.join(dir, "garden-plan.html")
+
+      events = [
+        {:tool_started, %{call_id: "c-1", name: "Write", kind: :edit, title: path, input: %{}}},
+        {:tool_updated, %{call_id: "c-1", status: :completed, summary: ""}}
+      ]
+
+      calls = %{"c-1" => %{input: %{"file_path" => path, "content" => "x"}, output: ""}}
+      assert %{artifacts: [%{id: id}]} = Turns.check(session, 1, events, calls)
+      assert %Node{domain: :personal, project_id: project_id} = Repo.get!(Node, id)
+      assert project_id == project.id
+      assert {"belongs_to", "project", project.node_id} in links(id)
+      assert %{artifacts: [%{id: ^id}]} = Turns.check(session, 2, events, calls)
+    end
+
     @tag spec: "ontic.ontology.req.put_away_stays_away"
     test "a link that was put away stays away when a turn makes the artifact again",
          %{seeded: s, dir: dir} do
