@@ -101,16 +101,18 @@ defmodule OnticWeb.ThreadLive.Act do
     end
   end
 
-  def run(%Thread{kind: :chat} = thread, "retry", %{"pair" => pair}, domains)
+  def run(%Thread{kind: :chat} = thread, "retry", %{"pair" => pair} = params, domains)
       when is_binary(pair) do
     with [h, profile] <- String.split(pair, ":", parts: 2),
          harness when harness != nil <- Grid.harness(h),
-         true <- offered?(thread, Domains.domain_of({harness, profile}), domains) do
+         true <- offered?(thread, Domains.domain_of({harness, profile}), domains),
+         true <- still_ended?(thread, params["session_id"]) || :moved_on do
       case Thread.retry_on(thread.agent, Thread.thread_id(thread), {harness, profile}) do
         {:ok, id} -> {:ok, %{"session_id" => id, "on" => Thread.pair_label(harness, profile)}}
         {:error, reason} -> {:error, Thread.start_refusal(thread, reason, Ontic.Instances.name())}
       end
     else
+      :moved_on -> {:error, "This thread is not stuck any more, so nothing ran again."}
       _other -> {:error, "Pick a profile this machine offers."}
     end
   end
@@ -425,6 +427,10 @@ defmodule OnticWeb.ThreadLive.Act do
         Thread.ship_receipts(id),
         &(&1[:caller_session] == id and &1[:restarted?] != false)
       )
+
+  # Home's Retry names the turn it stands for. The thread's own page names none.
+  defp still_ended?(_thread, nil), do: true
+  defp still_ended?(thread, id), do: match?(%{id: ^id}, ended_early(thread))
 
   defp retry_json(row),
     do: %{

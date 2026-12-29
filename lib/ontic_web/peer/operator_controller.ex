@@ -1708,8 +1708,20 @@ defmodule OnticWeb.Peer.OperatorController do
   def detail(%Row{kind: :question, data: %{path: "/chat/" <> slug}}),
     do: %{"chat_slug" => slug}
 
-  def detail(%Row{kind: :quota, data: %{session: session, agent: agent}}),
-    do: %{"chat_slug" => session.thread_id || agent.slug}
+  # A thread can run on a login of the other domain, which no link for one domain may name.
+  def detail(%Row{kind: :quota, data: %{session: session, agent: agent}}) do
+    login = Ontic.Domains.domain_of({session.harness, session.profile})
+    named? = Scope.session_domain(session) == login
+
+    compact(%{
+      "chat_slug" => session.thread_id || agent.slug,
+      "end_reason" => session.end_reason,
+      "harness" => session.harness,
+      "profile" => if(named?, do: session.profile),
+      "domain" => if(named?, do: login),
+      "reset_at" => session.reset_at && DateTime.to_iso8601(session.reset_at)
+    })
+  end
 
   # A linked machine shows why it stopped, and takes the buttons from this.
   def detail(%Row{kind: :stuck_session, data: %{session: session, agent: agent}}) do

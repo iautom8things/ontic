@@ -632,6 +632,23 @@ defmodule Ontic.Fleet.Remote do
     if watch.status in [:active, :paused], do: %{watch: watch}, else: %{}
   end
 
+  # The turn that ended there, and its login where that machine names it.
+  defp detail(:quota, %{"harness" => harness} = detail) do
+    with harness when harness != nil <- atom(harness, [:claude, :codex, :antigravity, :grok]) do
+      ended = %{
+        end_reason: atom(detail["end_reason"], [:quota, :login_expired]),
+        harness: harness,
+        profile: present(detail["profile"]),
+        domain: atom(detail["domain"], [:work, :personal]),
+        reset_at: time(detail["reset_at"])
+      }
+
+      %{ended: ended}
+    else
+      _unknown -> %{}
+    end
+  end
+
   defp detail(_kind, _detail), do: %{}
 
   defp routine(json),
@@ -779,7 +796,7 @@ defmodule Ontic.Fleet.Remote do
   # A stuck session's action opens its thread, where Mark handled clears it too.
   defp action_decision(_kind, :approve), do: "approve"
   defp action_decision(_kind, :thumbs_up), do: "thumbs_up"
-  defp action_decision(:stuck_session, :retry), do: "mark_handled"
+  defp action_decision(kind, :retry) when kind in [:stuck_session, :quota], do: "mark_handled"
   defp action_decision(:failed_commitment, :retry), do: "retry"
   defp action_decision(_kind, :retry), do: "run"
   defp action_decision(_kind, :dismiss), do: "dismiss"
@@ -2188,9 +2205,12 @@ defmodule Ontic.Fleet.Remote do
   when the peer has no such route yet, `:gone`, `:short_name`,
   `:no_mcpd`, or `{:refused, text}`. A Restore carries `confirm_run_free`,
   which a machine on an older release still asks for.
+
+  `decision: "retry"` on a turn that hit its quota runs it again there on `:pair`, as Retry
+  in its thread `:slug` does (`thread_act/4`), and answers `{:ok, {:retried, login}}`.
   """
   @spec decide_approval(String.t(), {atom(), String.t()}, keyword()) ::
-          {:ok, String.t() | {:undoable, String.t()}} | {:error, term()}
+          {:ok, String.t() | {:undoable, String.t()} | {:retried, String.t()}} | {:error, term()}
   def decide_approval(instance, {kind, _id} = target, opts) do
     older = older_words(kind, opts, opts[:note])
     peer = Store.get(instance)
@@ -2203,9 +2223,20 @@ defmodule Ontic.Fleet.Remote do
         with {:ok, "decided"} <- post_decision(instance, target, Keyword.delete(opts, :note)),
              do: {:ok, note_after(instance, opts)}
 
+      kind == :quota and opts[:decision] == "retry" ->
+        retry_turn(instance, target, opts)
+
       true ->
         post_decision(instance, target, opts)
     end
+  end
+
+  # The thread's own Retry there, which offers the logins that may serve it and decides.
+  defp retry_turn(instance, {:quota, "quota-" <> session}, opts) do
+    body = %{"pair" => opts[:pair], "session_id" => session}
+
+    with {:ok, answer} <- thread_act(instance, opts[:slug], "retry", body),
+         do: {:ok, {:retried, answer["on"]}}
   end
 
   defp dropped?(kind, opts) do
