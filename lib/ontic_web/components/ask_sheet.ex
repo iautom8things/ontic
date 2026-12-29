@@ -261,13 +261,16 @@ defmodule OnticWeb.AskSheet do
         answer: nil,
         checks: nil,
         away: if(here?, do: nil, else: entry["url"]),
-        state: {:sent, "Reading the answer.", to["slug"] && path(to)},
+        state: {:sent, reading(entry["state"]), to["slug"] && path(to)},
         form_error: nil
       )
 
     asked = %{said: entry["said"], about: entry["about"], at: entry["at"]}
     mid |> AskKept.watch(asked, to, entry["checks"]) |> Enum.reduce(socket, &hear(&2, &1))
   end
+
+  defp reading("kept"), do: "Your message still waits to go out."
+  defp reading(_state), do: "Reading the answer."
 
   defp open(socket, subject, from, beside) do
     {note, to} = subject |> receiver_of() |> Map.pop("note")
@@ -735,7 +738,7 @@ defmodule OnticWeb.AskSheet do
           aria-hidden="true"
         >
         </span>
-        <span class="min-w-0 truncate">{@words}</span>
+        <span class={["min-w-0", @answer.state == :working && "truncate"]}>{@words}</span>
       </p>
     </div>
     """
