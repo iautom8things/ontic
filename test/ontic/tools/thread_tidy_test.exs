@@ -8,6 +8,7 @@ defmodule Ontic.Tools.ThreadTidyTest do
   alias Ontic.{Agents, Ledger, Projects, Repo, Threads, Tools, Watches}
   alias Ontic.Holds.Hold
   alias Ontic.Ledger.Change
+  alias Ontic.Sessions.Turn
   alias Ontic.Workers.Worker
 
   @moduletag :tools
@@ -75,26 +76,34 @@ defmodule Ontic.Tools.ThreadTidyTest do
       end)
   end
 
-  defp worker!(s, starter, attrs) do
+  # A worker that `starter` started, with no session when `session` is nil. It asked for no
+  # word from it, so nothing but the worker's own row tells of it.
+  defp worker!(s, starter, session, attrs \\ %{}) do
     ref = "tidy-w#{System.unique_integer([:positive])}"
-    attrs = Map.merge(%{kind: :worker, ticket_ref: ref, project_id: s.triage.id}, attrs)
-    session = session!(s.worker, attrs)
+
+    session =
+      session &&
+        session!(
+          s.worker,
+          Map.merge(%{kind: :worker, ticket_ref: ref, project_id: s.triage.id}, session)
+        )
+
+    row = %Worker{
+      ticket_ref: ref,
+      title: "Work",
+      repo: "/tmp/triage",
+      project_id: s.triage.id,
+      domain: :work,
+      status: :started,
+      session_id: session && session.id,
+      session_ids: if(session, do: [session.id], else: []),
+      started_by_agent_id: starter.agent_id,
+      started_by_session_id: starter.id
+    }
 
     {:ok, _} =
       Ledger.transact({:system, :test}, "A worker", fn _change ->
-        {:ok,
-         Repo.insert!(%Worker{
-           ticket_ref: ref,
-           title: "Work",
-           repo: "/tmp/triage",
-           project_id: s.triage.id,
-           domain: :work,
-           status: :started,
-           session_id: session.id,
-           session_ids: [session.id],
-           started_by_agent_id: starter.agent_id,
-           started_by_session_id: starter.id
-         })}
+        {:ok, Repo.insert!(struct!(row, attrs))}
       end)
 
     session
@@ -199,6 +208,54 @@ defmodule Ontic.Tools.ThreadTidyTest do
     {:ok, _} = Agents.pin(ctx.pm)
     pinned = {:error, "Left alone. It is pinned."}
     assert settle(ctx.chief, %{"thread" => ctx.pm.slug}) == pinned
+  end
+
+  test "whatever started a worker that is not done stays, though the sidebar shows it idle",
+       ctx do
+    owner = Ontic.Identity.display_name()
+    later = DateTime.add(DateTime.utc_now(), 3600)
+
+    cases = [
+      {"A worker it started did not start.", &worker!(ctx.s, &1, nil, %{status: :failed})},
+      {"A worker it started is not done.", &worker!(ctx.s, &1, nil, %{status: :queued})},
+      {"A worker it started waits for #{owner}.",
+       &(ctx.s |> worker!(&1, %{status: :waiting}) |> hold!(:question, later))},
+      {"A worker it started is not done.", &worker!(ctx.s, &1, %{status: :running})}
+    ]
+
+    for {why, start!} <- cases do
+      chat = agent!()
+      {:ok, thread} = Threads.create_standalone(%{agent: chat, profile: "work"}, by: :owner)
+      start!.(session!(chat, %{status: :idle}))
+      start!.(session!(chat, %{thread_id: thread.id, status: :idle}))
+
+      {:ok, answer} = settle(ctx.chief, %{"threads" => [chat.id, thread.id]})
+      assert answer.settled == []
+      assert why(answer, chat.id) == "Left alone. " <> why
+      assert why(answer, thread.id) == "Left alone. " <> why
+    end
+
+    # One that was stopped, or merged and rests, is done.
+    now = DateTime.utc_now()
+    starter = session!(ctx.pm, %{status: :idle})
+    worker!(ctx.s, starter, nil, %{status: :failed, stopped_at: now})
+    worker!(ctx.s, starter, %{status: :idle}, %{stage: :merged, merged_at: now})
+    worker!(ctx.s, starter, %{status: :ended, end_reason: :finished})
+    assert {:ok, %{settled: true}} = settle(ctx.chief, %{"thread" => ctx.pm.slug})
+  end
+
+  test "the summary says which one had a reply the owner has not read", ctx do
+    session = session!(ctx.pm, %{status: :idle})
+    now = DateTime.utc_now()
+    Repo.update_all(from(t in Turn, where: t.session_id == ^session.id), set: [ended_at: now])
+
+    {:ok, %{settled: settled}} =
+      settle(ctx.chief, %{"threads" => [ctx.pm.slug, ctx.filed.id]})
+
+    assert settled == [
+             %{thread: ctx.pm.slug, title: ctx.pm.name, note: "had an unread reply"},
+             %{thread: ctx.filed.id, title: "Fix login"}
+           ]
   end
 
   test "a question the owner snoozed still holds its thread", ctx do
