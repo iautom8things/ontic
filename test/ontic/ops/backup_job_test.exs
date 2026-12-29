@@ -214,6 +214,8 @@ defmodule Ontic.Ops.BackupJobTest do
     assert {"30 3 * * *", Backup} in cron[:crontab]
     assert {"50 3 * * *", Ontic.Jobs.ProtocolCanary} in cron[:crontab]
     assert {"40 4 * * *", Ontic.Jobs.WorktreeSweep} in cron[:crontab]
+
+    assert {"20,50 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "merged"}} in cron[:crontab]
     assert cron[:timezone] == LocalZone.name()
     assert prod[:elixir][:time_zone_database] == LocalZone
 

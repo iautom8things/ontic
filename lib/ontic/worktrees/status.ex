@@ -69,7 +69,8 @@ defmodule Ontic.Worktrees.Status do
   @impl __MODULE__
   def work(path) do
     with true <- File.dir?(path),
-         {:ok, output} <- whole(git(path, ["status", "--porcelain=v2", "--branch"])),
+         {:ok, output} <-
+           whole(git(path, ~w(status --porcelain=v2 --branch --untracked-files=normal))),
          %{commit: "" <> commit} = work <- parse_work(output),
          {:ok, on} <-
            git(
