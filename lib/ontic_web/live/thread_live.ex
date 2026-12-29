@@ -12776,18 +12776,20 @@ defmodule OnticWeb.ThreadLive do
               if (parent) this.mo.observe(parent, {childList: true})
             }
             const scroll = () => {
-              // The page's own moves leave `last` at the new place.
-              if (s.scrollTop !== this.last) this.scrolledAt = Date.now()
               const down = s.scrollTop > this.last
               const up = s.scrollTop < this.last
+              const size = s.scrollHeight + " " + s.clientHeight
+              // At the end the browser pulls a page that got shorter in. `last` keeps the place
+              // from before for changed(). The page's own moves leave `last` at the new place.
+              const pulled = up && size !== this.size && this.gap() < 1
+              if ((up || down) && !pulled) this.scrolledAt = Date.now()
               this.drawPill()
-              this.last = s.scrollTop
+              if (!pulled) this.last = s.scrollTop
               if (up && !this.restoring && this.mode === "free" && Date.now() >= this.restoreGuardUntil) {
                 this.userScrolledUp = true
               }
               // The keyboard's focus scrolls too, with no wheel, touch or key of its own. A page
               // as tall as before did not move by itself, so they went up.
-              const size = s.scrollHeight + " " + s.clientHeight
               if (up && size === this.size && this.follows() && !this.gliding && !this.restoring && this.gap() > NEAR) {
                 this.userScrolledUp = true
                 this.release()
@@ -13573,7 +13575,6 @@ defmodule OnticWeb.ThreadLive do
             // A dock that shrinks while they scroll down only shows more, so nothing moves back.
             } else if (lost && !(lost < 0 && this.movingDown()) && !this.placed && this.held <= Date.now() && !(this.el.dataset.top === "true" && this.last === 0)) {
               const s = this.scroller
-              // At the end the browser itself pulls a page that got shorter back in.
               const from = this.gap() < 1 ? Math.max(this.last, s.scrollTop) : s.scrollTop
               s.scrollTop = from + lost
               this.last = s.scrollTop
