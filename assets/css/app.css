@@ -2540,8 +2540,47 @@ a:has(> .md-url-icon):focus-visible::before {
 
 /* On the desk the quota gauge follows the switches on the card's bottom
    row: the switches take their own width, the gauge sits a switch gap
-   after them, and Attach and Send stay right. */
+   after them, and Attach and Send stay right. The row never wraps, however
+   narrow the card: the tools take what Send and its arrow leave, and the
+   words of the switches give way first, until their icons stand alone. */
 @media (width >= 47.5625rem) {
+  #composer-row {
+    container: composer-row / inline-size;
+  }
+
+  #composer-tools:has(> #composer-switch) {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    align-items: center;
+    gap: var(--o-sp-2);
+  }
+
+  @container composer-row (width < 36rem) {
+    #composer-switch :is(#composer-place, #composer-effort-picker) [data-switch-word] {
+      display: none;
+    }
+
+    #composer-effort-picker-button > [data-effort-glyph] {
+      display: block;
+    }
+
+    #composer-place {
+      flex: none;
+    }
+  }
+
+  @container composer-row (width < 28rem) {
+    #composer-switch :is([data-switch-word], #composer-model-picker-button > [data-profile]),
+    #composer-quota [data-quota-meter] > :first-child {
+      display: none;
+    }
+
+    #composer-switch > [data-kind=menu] {
+      flex: none;
+    }
+  }
+
   #composer-card:has(#composer-quota-slot) #composer-switch {
     flex: 0 1 auto;
   }

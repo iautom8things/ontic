@@ -46,7 +46,9 @@ defmodule OnticWeb.PlaceMenu do
         class={[switch_trigger(), "cursor-pointer"]}
       >
         <.icon name="hero-folder-micro" class="size-3.5 shrink-0 text-icon" />
-        <span class="min-w-0 truncate whitespace-nowrap">{@project} on {@machine}</span>
+        <span data-switch-word class="min-w-0 truncate whitespace-nowrap">
+          {@project} on {@machine}
+        </span>
         <.icon name="hero-chevron-down-micro" class="size-4 shrink-0 text-icon" />
       </button>
     </div>
