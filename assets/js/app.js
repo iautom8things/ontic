@@ -506,6 +506,7 @@ const Reconnect = {
     })
   },
   disconnected() {
+    delete root.dataset.waking
     const form = document.getElementById("composer")
     if (form && hasAttachments(form)) {
       interruptedDraft = {thread: form.dataset.thread, id: liveSocket.main?.getHook(form)?.draft?.id}
@@ -573,6 +574,7 @@ const Reconnect = {
   },
   destroyed() {
     document.removeEventListener("visibilitychange", this.onVisibility)
+    delete root.dataset.waking
     this.down = false
     clearTimeout(this.probeTimer)
     this.clear()
@@ -598,8 +600,13 @@ const Reconnect = {
     clearTimeout(this.probeTimer)
     const socket = this.liveSocket.getSocket()
     let timer
-    if (!socket.ping(() => clearTimeout(timer))) return
-    timer = this.probeTimer = setTimeout(() => this.retry(), 2000)
+    // Until the answer comes, a tap could go out on a dead connection (lost_tap.js).
+    if (!socket.ping(() => { clearTimeout(timer); delete root.dataset.waking })) return
+    root.dataset.waking = ""
+    timer = this.probeTimer = setTimeout(() => {
+      delete root.dataset.waking
+      this.retry()
+    }, 2000)
   },
   retry() {
     const socket = this.liveSocket.getSocket()

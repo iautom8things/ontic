@@ -1,4 +1,5 @@
 import {keepEarlyTaps} from "./early_tap.js"
+import {answerLostTaps} from "./lost_tap.js"
 
 // Runs in the head before the first paint, so the rail draws with the width
 // (ontic.web.shell.req.rail_width), the split and the fold this browser keeps
@@ -17,4 +18,6 @@ try {
   if (localStorage.getItem("ontic:rail-projects-fold") === "folded") root.dataset.railProjects = "folded"
 } catch { /* storage blocked */ }
 
+// Update and Retry answer first, and keep their tap for themselves.
 keepEarlyTaps()
+answerLostTaps()

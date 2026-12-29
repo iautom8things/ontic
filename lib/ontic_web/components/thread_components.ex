@@ -10000,10 +10000,26 @@ defmodule OnticWeb.ThreadComponents do
             try { saved = JSON.parse(localStorage.getItem(this.key()) || "null") } catch (_e) {}
             this.draft = saved && saved.id ? saved : {text: "", id: newId()}
             this.bring()
-            this.input.value = this.draft.text || ""
+            // What they typed before the page was connected (assets/js/lost_tap.js) goes on
+            // under a draft that waited here.
+            const early = this.input.typedEarly && this.input.value.trim() ? this.input.value : ""
+            delete this.input.typedEarly
+            if (early) {
+              const {submitted, id, text, prior} = this.draft
+              const waited = submitted ? "" : text
+              // A message that was sent before the page loaded again and that no entry shows
+              // gives way to what they type, and waits beside it like any that did not arrive.
+              if (submitted && text && !this.arrived(this.draft) && !this.recoveries.some(item => item.id === id)) {
+                this.recoveries.push({id, text, prior, reason: "Not sent", draft: true})
+                this.showRecovery()
+              }
+              this.draft = {id: newId(), text: waited ? waited + "\n" + early : early}
+            }
+            if (!early || this.input.value !== this.draft.text) this.input.value = this.draft.text || ""
+            if (early) this.save()
             this.reconcileDraft()
             this.grow()
-            this.placeCaret()
+            if (!early) this.placeCaret()
             this.syncButtons()
             this.restoreChips()
             this.syncStashNote()
@@ -10182,10 +10198,12 @@ defmodule OnticWeb.ThreadComponents do
             return ids
           },
           reconcileDraft() {
-            const {submitted, id, text, prior} = this.draft
-            if (!submitted || this.input.value !== text) return
-            // A harness can replace the id. Ignore identical prompts already present at send.
-            if (this.delivered(id) || (prior && this.confirmedOwners(text).some(key => !prior.includes(key)))) this.clear()
+            const {submitted, text} = this.draft
+            if (submitted && this.input.value === text && this.arrived(this.draft)) this.clear()
+          },
+          // A harness can replace the id. Ignore identical prompts already present at send.
+          arrived({id, text, prior}) {
+            return this.delivered(id) || (prior && this.confirmedOwners(text).some(key => !prior.includes(key)))
           },
           reconcile() {
             this.reconcileDraft()
@@ -10195,7 +10213,7 @@ defmodule OnticWeb.ThreadComponents do
               if (entry?.hasAttribute("data-provisional")) pending.bubble.remove()
               else if (entry) this.finish(id)
             }
-            this.dropRecoveries(item => this.delivered(item.id))
+            this.dropRecoveries(item => item.draft ? this.arrived(item) : this.delivered(item.id))
           },
           leave() {
             this.refuse(null)
