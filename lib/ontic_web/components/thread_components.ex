@@ -2042,8 +2042,14 @@ defmodule OnticWeb.ThreadComponents do
         chevron="hero-chevron-down-micro"
       >
         <.harness_mark :if={@harness} harness={@harness} />
-        <span data-switch-word={@harness != nil} class="min-w-0 truncate whitespace-nowrap">
+        <span
+          data-switch-word={@harness != nil}
+          class="min-w-0 truncate whitespace-nowrap max-desk:hidden"
+        >
           {@switch.label}
+        </span>
+        <span data-model-word class="min-w-0 truncate whitespace-nowrap desk:hidden">
+          {short_words(@switch.label)}
         </span>
       </:trigger>
       <:item
@@ -2250,9 +2256,9 @@ defmodule OnticWeb.ThreadComponents do
 
   # The phone's room is short, so a versioned name keeps its family word:
   # "Opus" for Opus 5.5, "Sol" for GPT-6.2 Sol, "4 Neon" for Gemini 4 Neon.
-  defp short_model_words(runs) do
-    words = model_words(runs)
+  defp short_model_words(runs), do: runs |> model_words() |> short_words()
 
+  defp short_words(words) do
     cond do
       match = Regex.run(~r/^(?:Claude )?([A-Z][a-z]+) \d+(?:\.\d+)?$/, words) -> List.last(match)
       match = Regex.run(~r/^GPT-[\d.]+[- ]([A-Za-z]+)$/, words) -> List.last(match)

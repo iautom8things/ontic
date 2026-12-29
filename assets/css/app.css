@@ -2714,6 +2714,24 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 }
 
+/* A limit near its end gives way before the model's name: its gauge reads the share alone, and
+   on a narrower phone the effort draws its barbell alone too. */
+@container composer-tools (width < 26rem) {
+  #composer-tools #composer-quota [data-quota-meter] > :last-child {
+    display: none;
+  }
+}
+
+@container composer-tools (width < 21rem) {
+  #composer-tools:has(#composer-quota) #composer-effort-picker-button > [data-effort-glyph] {
+    display: block;
+  }
+
+  #composer-tools:has(#composer-quota) #composer-effort-picker-button > [data-effort-word] {
+    display: none;
+  }
+}
+
 @container composer-tools (width < 23rem) {
   #composer-switch:has(#composer-fast) #composer-effort-picker-button > [data-effort-glyph] {
     display: block;

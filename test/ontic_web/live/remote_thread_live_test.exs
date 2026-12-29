@@ -1338,6 +1338,9 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     thread = Map.put(page()["thread"], "switch", switch)
     emit(stream, "thread", thread)
     assert has_element?(view, "#composer-model-picker-button", "Opus 5.6")
+    # The phone's short name, as in a thread of this machine.
+    assert view |> element("#composer-model-picker-button > [data-model-word]") |> render() =~
+             ~r/>\s*Opus\s*</
 
     view |> element("#composer-model-picker-menu button", "Codex") |> render_click()
 
