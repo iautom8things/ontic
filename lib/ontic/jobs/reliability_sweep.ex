@@ -78,6 +78,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     * queued workers that no freed place started, which report nothing here;
     * idle workers whose starter has not heard of their last turn, the same;
     * threads whose move to another machine was lost on the way, the same;
+    * eval runs of linked machines that nobody fetched in time, the same;
     * periodic `TruthSnapshot` peer sync for configured grants.
   """
   @spec run(DateTime.t()) :: %{
@@ -115,6 +116,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     if Ontic.Runtime.Recovery.ready?(), do: Ontic.Workers.promote_async()
     Ontic.Workers.notify_waiting()
     Ontic.Threads.Away.settle(now)
+    Ontic.Evals.Guests.sweep(now)
     truth_sync = sweep_truth_snapshots()
 
     report = %{

@@ -8,7 +8,7 @@ defmodule Ontic.Evals.Sides do
 
   alias Ontic.{Agents, Context, Domains, Repo}
   alias Ontic.Agents.Agent
-  alias Ontic.Evals.{Experiment, Layers, Room, StandIns, Task}
+  alias Ontic.Evals.{Experiment, Layers, Room, StandIns, Task, Trial}
   alias Ontic.Projects.Project
 
   @doc "The layers a trial of `experiment` sends with `text` as the agent's own text."
@@ -25,8 +25,24 @@ defmodule Ontic.Evals.Sides do
         builtin_tools: walled?(experiment)
     }
 
-    # A trial plays the chat it stands for, with stand-ins behind Ontic's tools.
-    Layers.side(StandIns.narrow(version), kind: :chat, project: project(agent), context: context)
+    sent(version, project(agent), context)
+  end
+
+  @doc "The layers a trial on `version` sends. It plays the chat it stands for, with stand-ins behind Ontic's tools."
+  @spec sent(Agents.Version.t(), Project.t() | nil, String.t()) :: [Layers.layer()]
+  def sent(version, project, context),
+    do: Layers.side(StandIns.narrow(version), kind: :chat, project: project, context: context)
+
+  @doc "The text and the context that `trial` sends, or `:changed` when Ontic would send something else by now."
+  @spec frozen(Trial.t()) :: {:ok, String.t(), String.t()} | :changed
+  def frozen(%Trial{experiment: experiment, side: side}) do
+    dir = Room.experiment_dir(experiment.id)
+    text = File.read!(Path.join(dir, side.text_path))
+    context = File.read!(Path.join(dir, "context.md"))
+
+    if experiment |> layers(text, context) |> digest() == side.launch_digest,
+      do: {:ok, text, context},
+      else: :changed
   end
 
   @doc """

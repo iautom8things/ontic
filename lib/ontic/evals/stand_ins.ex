@@ -35,9 +35,14 @@ defmodule Ontic.Evals.StandIns do
         kept
 
       _none ->
-        with answers when answers != nil <- opts[:stand_ins], do: %{"answers" => kept(answers)}
+        with answers when answers != nil <- opts[:stand_ins],
+             do: Map.merge(%{"answers" => kept(answers)}, grants(opts[:tools]))
     end
   end
+
+  # A trial for a linked machine runs on the plain agent, with the tools of the one it tries.
+  defp grants(nil), do: %{}
+  defp grants(tools), do: %{"tools" => tools}
 
   defp kept(answers) do
     for %{tool: tool, answer: %{} = answer} = one <- answers,
@@ -63,6 +68,11 @@ defmodule Ontic.Evals.StandIns do
   """
   @spec narrow(Ontic.Agents.Version.t()) :: Ontic.Agents.Version.t()
   def narrow(version), do: %{version | permission: :run_free, mcpd_mounts: []}
+
+  @doc "`version` as the trial `session` runs it, with the tools that its row names."
+  @spec narrow(Ontic.Agents.Version.t(), Session.t()) :: Ontic.Agents.Version.t()
+  def narrow(version, %{stand_ins: %{"tools" => tools}}), do: narrow(%{version | tools: tools})
+  def narrow(version, _session), do: narrow(version)
 
   @doc """
   Answers a call of a trial and keeps it. `tool` is the one the agent holds by that name, or nil.
@@ -121,6 +131,18 @@ defmodule Ontic.Evals.StandIns do
       outcome: outcome,
       answer: answer
     })
+  end
+
+  @doc "The tools that the sessions `ids` asked for and their task had no answer for."
+  @spec unanswered([Ecto.UUID.t()]) :: [String.t()]
+  def unanswered(ids) do
+    Repo.all(
+      from c in Call,
+        where: c.session_id in ^ids and c.outcome == :no_answer,
+        distinct: true,
+        order_by: c.tool,
+        select: c.tool
+    )
   end
 
   @doc "Every call of Ontic's tools that the session `id` tried, in order, whatever it was told."

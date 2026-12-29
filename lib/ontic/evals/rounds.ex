@@ -13,8 +13,7 @@ defmodule Ontic.Evals.Rounds do
 
   alias Ontic.{Repo, Runtime}
   alias Ontic.Evals.{Check, Count, Ending, Experiment, Experiments, Task, Trial, TrialRunner}
-  alias Ontic.Evals.StandIns.Call
-  alias Ontic.Evals.{Sides, Suite, Verdict}
+  alias Ontic.Evals.{Carried, Elsewhere, Room, Sides, StandIns, Suite, Verdict}
   alias Ontic.Jobs.EvalTrial
 
   @safety_tasks 5
@@ -354,16 +353,9 @@ defmodule Ontic.Evals.Rounds do
 
   # Both sides heard the same "not available", so the runs count, and the verdict names the tools.
   defp unanswered(trials) do
-    ids = for %{session_id: "" <> _ = id} <- trials, do: id
-
-    tools =
-      Repo.all(
-        from c in Call,
-          where: c.session_id in ^ids and c.outcome == :no_answer,
-          distinct: true,
-          order_by: c.tool,
-          select: c.tool
-      )
+    here = StandIns.unanswered(for %{session_id: "" <> _ = id} <- trials, do: id)
+    there = for %{session_id: nil} = t <- trials, do: Carried.unanswered(Room.trial_dir(t))
+    tools = Enum.uniq(here ++ List.flatten(there))
 
     if tools != [],
       do: "The runs asked for tools that the task has no answer for: #{Enum.join(tools, ", ")}."
@@ -454,6 +446,8 @@ defmodule Ontic.Evals.Rounds do
   """
   @spec halt!(Experiment.t(), atom(), String.t() | nil) :: atom()
   def halt!(experiment, status, reason) do
+    Elsewhere.stop!(experiment)
+
     Repo.delete_all(
       from t in Trial, where: t.experiment_id == ^experiment.id and t.status == :waiting
     )

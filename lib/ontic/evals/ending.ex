@@ -19,6 +19,8 @@ defmodule Ontic.Evals.Ending do
   ]
   @unclear [:crashed, :error]
 
+  @its_own [:hung, :limit, :refusal, :empty]
+
   @type t :: :finished | :not_its_fault | :own_failure | :forbidden_act
 
   @doc """
@@ -35,6 +37,13 @@ defmodule Ontic.Evals.Ending do
       reason in @unclear and not Keyword.get(opts, :crashed_before?, false) -> :not_its_fault
       true -> :own_failure
     end
+  end
+
+  @doc "The reason that another machine sent as `text`. An unknown one is an error."
+  @spec reason(term()) :: atom()
+  def reason(text) do
+    known = [:finished | @not_its_fault] ++ @unclear ++ @its_own
+    Enum.find(known, :error, &(to_string(&1) == text))
   end
 
   @doc "Whether a trial with this ending runs again after its attempt number `attempt`."

@@ -263,6 +263,8 @@ defmodule OnticWeb.Peer.ReadController do
         "boards" => if(one, do: Ontic.Bw.boards({:domain, one}), else: Ontic.Bw.boards()),
         "mcpd_cards" => match?(:ok, Poller.status()),
         "worker_cap" => Workers.cap(),
+        # The runs of an eval it takes at once from a linked machine.
+        "eval_runs" => Ontic.Evals.Experiments.at_once(),
         "backfill_sessions" => true,
         "backfill_harnesses" => Enum.map(Ontic.Archive.harnesses(), &Atom.to_string/1),
         "backfill_tail" => true,

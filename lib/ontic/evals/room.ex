@@ -24,6 +24,10 @@ defmodule Ontic.Evals.Room do
   @spec experiment_dir(Ecto.UUID.t()) :: Path.t()
   def experiment_dir(id), do: Path.join([Paths.state_dir(), "evals", id])
 
+  @doc "Where the evidence of a trial is kept."
+  @spec trial_dir(Ontic.Evals.Trial.t()) :: Path.t()
+  def trial_dir(trial), do: Path.join([experiment_dir(trial.experiment_id), "trials", trial.id])
+
   @doc "Makes the room of trial `id` with the task's files in it."
   @spec make!(Ecto.UUID.t(), %{Path.t() => String.t()}) :: Path.t()
   def make!(id, files) do

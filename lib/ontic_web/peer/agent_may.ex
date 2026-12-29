@@ -6,8 +6,8 @@ defmodule OnticWeb.Peer.AgentMay do
   `/peer/v1/agent` route, so a route that is added later is held too: a GET asks, the
   routes that carry a message or its files write, and any other call starts.
 
-  A machine may always look after a worker it started itself: ask what became of it,
-  read it and stop it. Else work would run on that nobody there can end.
+  A machine may always look after a worker or an eval run it started itself: ask what became of
+  it, read it and stop it. Else work would run on that nobody there can end.
 
   While Recovery works at a boot only a question is answered, the rest gets 503 and the
   other machine tries again (`Ontic.Runtime.Recovery.running?/0`).
@@ -79,6 +79,13 @@ defmodule OnticWeb.Peer.AgentMay do
 
       {["workers", act], %{"ticket_ref" => "" <> ref}} when act in ~w(status read stop) ->
         Workers.started_from?(ref, peer)
+
+      # These reach only what that machine started (`Ontic.Evals.Guests`).
+      {["evals", "runs", _id | _more], _params} ->
+        true
+
+      {["evals", "stop"], _params} ->
+        true
 
       _other ->
         false

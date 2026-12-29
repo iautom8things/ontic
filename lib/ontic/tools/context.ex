@@ -51,7 +51,7 @@ defmodule Ontic.Tools.Context do
     # (ontic.evals.stand_ins).
     version =
       cond do
-        StandIns.trial?(session) -> StandIns.narrow(version)
+        StandIns.trial?(session) -> StandIns.narrow(version, session)
         session.kind == :eval -> Ontic.Evals.ToolSet.narrow(version)
         session.kind == :side_chat -> side_chat(version)
         true -> version

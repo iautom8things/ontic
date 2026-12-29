@@ -15,6 +15,7 @@ defmodule Ontic.Evals.Experiments do
 
   alias Ontic.Evals.{
     Count,
+    Elsewhere,
     Experiment,
     FolderPath,
     Room,
@@ -33,7 +34,8 @@ defmodule Ontic.Evals.Experiments do
 
   @typedoc """
   What an experiment is made from. The two texts default to the task's own, and today's then to
-  the agent's. The program, login, model and effort default to the agent's.
+  the agent's. The program, login, model and effort default to the agent's. `machine` is the linked
+  machine that all its runs go to, or this one.
   """
   @type plan :: %{
           required(:task_id) => Ecto.UUID.t(),
@@ -46,7 +48,8 @@ defmodule Ontic.Evals.Experiments do
           optional(:harness) => atom(),
           optional(:profile) => String.t(),
           optional(:model) => String.t(),
-          optional(:effort) => String.t()
+          optional(:effort) => String.t(),
+          optional(:machine) => String.t()
         }
 
   @typedoc """
@@ -216,7 +219,7 @@ defmodule Ontic.Evals.Experiments do
       profile: profile,
       model: plan[:model] || if(harness == version.harness, do: version.model),
       effort: plan[:effort] || version.effort,
-      machine: Instances.name()
+      machine: plan[:machine] || Instances.name()
     }
 
     dir = Room.experiment_dir(experiment.id)
@@ -268,7 +271,7 @@ defmodule Ontic.Evals.Experiments do
       later: if(later? and safe?, do: Rounds.most(experiment, :second), else: 0),
       # `confirm/2` will refuse, so a page says it before the first round is spent.
       no_second: later? and not safe?,
-      minutes: ms && ceil(number(ms) * (runs + known) / at_once() / 60_000),
+      minutes: ms && ceil(number(ms) * (runs + known) / at_once(experiment) / 60_000),
       tokens: tokens && round(number(tokens) * (runs + known)),
       rough: rough?
     }
@@ -300,7 +303,11 @@ defmodule Ontic.Evals.Experiments do
   defp number(%Decimal{} = number), do: Decimal.to_float(number)
   defp number(number), do: number
 
-  @doc "How many trials run at once: the limit of the queue `evals`."
+  defp at_once(experiment),
+    do:
+      if(Elsewhere.runs?(experiment), do: Elsewhere.at_once(experiment.machine), else: at_once())
+
+  @doc "How many trials run at once on this machine: the limit of the queue `evals`."
   @spec at_once() :: pos_integer()
   def at_once do
     case Application.get_env(:ontic, Oban, [])[:queues] do
@@ -458,7 +465,7 @@ defmodule Ontic.Evals.Experiments do
     tasks =
       experiment |> known_tasks() |> Enum.filter(&(&1.role in kinds))
 
-    setup = Map.take(experiment, [:agent_id, :harness, :profile, :model, :effort])
+    setup = Map.take(experiment, [:agent_id, :harness, :profile, :model, :effort, :machine])
 
     tasks
     |> Enum.reduce_while(:ok, fn task, :ok ->
@@ -539,16 +546,16 @@ defmodule Ontic.Evals.Experiments do
       do: for(known <- running_known(experiment), do: halt(known.id, "Stopped by hand."))
   end
 
-  @doc "Stops a running experiment with a reason. Answers the status it has then."
-  @spec halt(Ecto.UUID.t(), String.t()) :: atom()
-  def halt(id, reason) do
+  @doc "Stops a running experiment with a reason, or pauses it. Answers the status it has then."
+  @spec halt(Ecto.UUID.t(), String.t(), :stopped | :paused) :: atom()
+  def halt(id, reason, status \\ :stopped) do
     locked(id, fn ->
       case get(id) do
-        %{status: status} = e when status in [:running, :paused, :waiting] ->
-          Rounds.halt!(e, :stopped, reason)
+        %{status: now} = e when now in [:running, :paused, :waiting] ->
+          Rounds.halt!(e, status, reason)
 
-        %{status: status} ->
-          status
+        over ->
+          over.status
       end
     end)
     |> tap(fn status ->
@@ -587,6 +594,11 @@ defmodule Ontic.Evals.Experiments do
     experiment = get(id)
 
     cond do
+      Elsewhere.runs?(experiment) ->
+        with "" <> _ = why <- Elsewhere.refusal(experiment),
+             do: {:error, {:off, why}},
+             else: (nil -> :ok)
+
       off = Instances.Harnesses.refusal(experiment.harness) ->
         {:error, {:off, off}}
 
@@ -636,8 +648,12 @@ defmodule Ontic.Evals.Experiments do
       limit: 1,
       select: v.verdict
     )
-    |> of_version(experiment.program_version || seen_version(experiment.harness))
+    |> of_version(experiment.program_version || seen_version(experiment))
     |> Repo.one()
+  end
+
+  defp seen_version(%{harness: harness, machine: machine} = experiment) do
+    if Elsewhere.runs?(experiment), do: ran_version(harness, machine), else: seen_version(harness)
   end
 
   defp seen_version(harness) do
@@ -650,6 +666,19 @@ defmodule Ontic.Evals.Experiments do
     )
   end
 
+  # Its sessions are over there, so only its runs tell.
+  defp ran_version(harness, machine) do
+    Repo.one(
+      from t in Trial,
+        join: e in Experiment,
+        on: e.id == t.experiment_id,
+        where: e.harness == ^harness and t.machine == ^machine and not is_nil(t.program_version),
+        order_by: [desc: t.finished_at],
+        limit: 1,
+        select: t.program_version
+    )
+  end
+
   defp of_version(query, nil), do: query
 
   defp of_version(query, version),
@@ -658,8 +687,15 @@ defmodule Ontic.Evals.Experiments do
   @doc "At boot: gives the trials that the last stop cut off back to their jobs at once."
   @spec boot() :: :ok
   def boot do
-    for id <- Repo.all(from t in Trial, where: t.status == :running, select: t.id),
-        do: Ontic.Evals.TrialRunner.perform(id)
+    name = Instances.name()
+
+    here =
+      from t in Trial,
+        where: t.status == :running and (is_nil(t.machine) or t.machine == ^name),
+        select: t.id
+
+    for id <- Repo.all(here), do: Ontic.Evals.TrialRunner.perform(id)
+    for id <- Ontic.Evals.Guests.running(), do: Ontic.Evals.Guests.perform(id)
 
     :ok
   end
