@@ -886,6 +886,9 @@ defmodule OnticWeb.Components.Surfaces do
         // Into the top layer and out of it. Focus and the text they had
         // selected on the page come back as they were.
         lift() {
+          const now = document.activeElement
+          this.caret = now?.matches(TEXT) && now.selectionStart != null &&
+            [now, now.selectionStart, now.selectionEnd, now.selectionDirection]
           const s = document.getSelection()
           this.picked = s && !s.isCollapsed && !document.activeElement?.matches(TEXT) &&
             [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset]
@@ -899,6 +902,11 @@ defmodule OnticWeb.Components.Surfaces do
             const lost = !now || now === document.body || this.host.contains(now)
             if (back && lost) back.focus({preventScroll: true})
           })
+          // The browser puts the caret back a moment later. A redraw before that, as the answer to
+          // their search is, would read it as 0 and keep it there.
+          const [field, ...caret] = this.caret || []
+          if (field && field === document.activeElement) field.setSelectionRange(...caret)
+          this.caret = null
           const [from, , to] = this.picked || []
           if (from?.isConnected && to.isConnected) {
             try { document.getSelection().setBaseAndExtent(...this.picked) } catch (_) { /* a patch shortened the text */ }
