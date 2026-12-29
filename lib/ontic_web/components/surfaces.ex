@@ -43,7 +43,7 @@ defmodule OnticWeb.Components.Surfaces do
   Undo, or with Undo when the flash is a map naming its event
   (`OnticWeb.Live.Shell.undo_flash/3`), the look toast with Undo, a
   page's own toasts (the inner block), and the one that says the browser
-  loses drafts (assets/js/stored_drafts.js), all on the safe tokens
+  loses writes (assets/js/stored_drafts.js), all on the safe tokens
   (ontic.web.shell.req.toast_undo).
 
   Layouts.app renders the one stack on every page, fixed on layer-toast
@@ -103,7 +103,7 @@ defmodule OnticWeb.Components.Surfaces do
           icon="hero-exclamation-circle-mini"
           dismiss={JS.dispatch("ontic:drafts-told")}
         >
-          This app cannot save drafts right now. Copy unsent text, then quit and reopen it.
+          This app cannot save right now. Copy unsent text, then quit and reopen it.
         </.toast>
       </div>
     </div>
