@@ -756,7 +756,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def entry_json(%{type: :part} = entry) do
     measures = RemoteArtifacts.measures(entry[:input])
     what = if part = measures["part"], do: "a #{part}", else: "a chart or a widget"
-    [entry |> shown_json("part", what) |> Map.merge(measures)]
+    [entry |> shown_json("part", what) |> Map.put("ref", entry.ref.id) |> Map.merge(measures)]
   end
 
   def entry_json(_entry), do: []
@@ -2283,6 +2283,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> shown_entry(:part)
     |> Map.merge(%{
       ref: %{id: json["id"], source: nil},
+      # What a link in a message names it by. An older Ontic does not send it.
+      part_ref: text.("ref"),
       input: %{},
       mode: "chart",
       wait: %{

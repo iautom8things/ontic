@@ -73,7 +73,7 @@ defmodule OnticWeb.PartComponents do
         assigns = assign(assigns, changed?: error[:changed?], error: error)
 
         ~H"""
-        <div id={@entry.id} data-part-ref={@entry.ref.id} class="grid gap-2">
+        <div id={@entry.id} data-part-ref={@entry[:part_ref] || @entry.ref.id} class="grid gap-2">
           <.lamp :if={@changed?} variant={:text}>File changed since this reply.</.lamp>
           <.failure
             id={@entry.id <> "-failure"}
@@ -167,7 +167,7 @@ defmodule OnticWeb.PartComponents do
     <figure
       id={@entry.id}
       phx-mounted={!@reader && JS.ignore_attributes(["popover"])}
-      data-part-ref={@entry.ref.id}
+      data-part-ref={@entry[:part_ref] || @entry.ref.id}
       class="o-chart"
       style={"contain-intrinsic-size: auto #{@height}px"}
     >
@@ -231,7 +231,7 @@ defmodule OnticWeb.PartComponents do
     ~H"""
     <figure
       id={@entry.id}
-      data-part-ref={@entry.ref.id}
+      data-part-ref={@entry[:part_ref] || @entry.ref.id}
       data-widget
       class="o-widget relative grid w-full min-w-0 max-w-(--o-layout-object) gap-2"
     >

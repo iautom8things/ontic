@@ -258,6 +258,10 @@ defmodule OnticWeb.LinkedShownTest do
     assert has_element?(view, "#entry-images-c-image figcaption", "The queue at noon")
     assert has_element?(view, "#entry-images-c-image img[src^='/instances/annex/files/a/work-']")
 
+    # A link in a message and a row of the Artifacts tab find it by its own reference.
+    assert has_element?(view, "#part-c-chart[data-part-ref=p-#{String.duplicate("a", 16)}]")
+    assert has_element?(view, "#part-c-widget[data-part-ref=p-#{String.duplicate("b", 16)}]")
+
     # Each opens in the panel on the right, a chart and a file also over the whole screen.
     assert has_element?(view, "#part-c-chart-place > #part-c-chart button[data-side-open=full]")
     assert has_element?(view, "#files-c-file .o-side > .md-code button[data-side-open=full]")
