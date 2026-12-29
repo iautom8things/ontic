@@ -9,7 +9,7 @@ defmodule OnticWeb.Markdown do
   output goes through MDEx's sanitizer. Headings carry no ids, so ids never
   repeat across messages.
 
-  After sanitizing, the HTML changes in five places (thread layout C,
+  After sanitizing, the HTML changes in six places (thread layout C,
   docs/design/STYLE.md, Threads and prose): each line of fenced code is a
   span with its indent as `--i`, so a wrapped line hangs inside it, under
   a bar with the language and Copy, and a fence over 30 lines shows 20 and
@@ -17,7 +17,8 @@ defmodule OnticWeb.Markdown do
   its header as `data-label` (`data-short` for a short column), so CSS
   reads it as records when its column is narrow; a bare URL reads short
   (`Ontic.Activity.short_url/1`) with breaks after each "/" and keeps its
-  full href and title; and a reference reads short. Inline code that is a
+  full href; every link to the web ends in the mark of a link that leaves
+  Ontic, and app.css shows its address on hover and focus; and a reference reads short. Inline code that is a
   file path shows its name and line (`sources.ex:66-78`, its parent
   folder too when two paths in the reply share a name, the whole path when
   it is 24 characters or fewer, and a name still past 24 cut in the middle
@@ -481,7 +482,7 @@ defmodule OnticWeb.Markdown do
       |> quote_attributes()
       |> code_blocks(open_fence?)
       |> tables()
-      |> bare_links()
+      |> links_out()
       |> references(sheet_prefix(Keyword.fetch!(opts, :id), ""), sheet, links?)
 
     {fold, refs} = evidence_html(items, refs)
@@ -937,14 +938,16 @@ defmodule OnticWeb.Markdown do
       |> String.replace("&#39;", "'")
       |> String.replace("&amp;", "&")
 
-  ## Bare URLs
+  ## Links out
 
-  @bare ~r/<a href="([^"]+)"([^>]*)>([^<]+)<\/a>/
+  @web_link ~r/<a href="(https?:[^"]+)"([^>]*)>(.*?)<\/a>/is
+  @out ~s(<span class="hero-arrow-top-right-on-square-micro md-url-icon" aria-hidden="true"></span>)
 
-  defp bare_links(html) do
-    Regex.replace(@bare, html, fn all, href, attrs, text ->
-      if text == href and String.length(unescape(href)) > 0 and String.contains?(href, "://") do
-        attrs = String.replace(attrs, ~r/\s+title="[^"]*"/, "")
+  # Every link to the web wears the mark of a link that leaves Ontic, and its CSS
+  # shows the address on hover and focus. A bare URL also reads short.
+  defp links_out(html) do
+    Regex.replace(@web_link, html, fn _all, href, attrs, text ->
+      if text == href do
         short = href |> unescape() |> Ontic.Activity.short_url()
 
         shown =
@@ -952,9 +955,9 @@ defmodule OnticWeb.Markdown do
           |> String.split("/")
           |> Enum.map_join("/<wbr>", &escape/1)
 
-        ~s(<a href="#{href}"#{attrs} title="#{href}" class="md-url">#{shown}<span class="hero-arrow-top-right-on-square-micro md-url-icon" aria-hidden="true"></span></a>)
+        ~s(<a href="#{href}"#{attrs} class="md-url">#{shown}#{@out}</a>)
       else
-        all
+        ~s(<a href="#{href}"#{attrs}>#{text}#{@out}</a>)
       end
     end)
   end
