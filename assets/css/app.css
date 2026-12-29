@@ -273,6 +273,16 @@
 /* The sticky composer dock traps its image sheet below the thread header. */
 @custom-variant draft-viewer-open (&:has(#composer-images .o-sheet[data-state=open]));
 
+/* What stands in the composer's band: a question that waits, or the way to
+   the newest message. Not group-has-*: Tailwind ends that selector in *, and
+   then a :has() makes every change on the page restyle all of it. A :has()
+   rule ends in a class, an attribute or an id, and outside :is(). */
+@custom-variant band-question (#dock-band:has([data-question]:not([hidden])) &);
+@custom-variant band-return (#dock-band:has([data-return]:not([inert])) &);
+
+/* What stands right under a header whose button has opened the rest. */
+@custom-variant under-open (header:has([aria-expanded=true]) + &);
+
 @utility scrollbar-hidden {
   scrollbar-width: none;
 
@@ -1771,26 +1781,26 @@ a:has(> .md-url-icon):focus-visible::before {
 }
 
 #entries:has(> *) + #thread-pending:not(:empty),
-#entries > * + :has(> [data-entry=you]) {
+#entries > * + [data-row]:has(> [data-entry=you]) {
   margin-top: var(--o-gap-turn);
 }
 
 #entries:has(> :last-child > [data-entry=you]) + #thread-pending:not(:empty),
 #thread-pending > * + *,
-#entries > :has(> [data-entry=you]) + :has(> [data-entry=you]),
-#entries > :has(> [data-entry=agent]) + :has(> [data-entry=agent]:not([data-head])) {
+#entries > :has(> [data-entry=you]) + [data-row]:has(> [data-entry=you]),
+#entries > :has(> [data-entry=agent]) + [data-row]:has(> [data-entry=agent]:not([data-head])) {
   margin-top: var(--o-gap-para);
 }
 
 /* A switch divider (ontic.web.threads.req.switch_dividers) is a turn
    boundary: a turn's gap above it, a block's gap under it. */
-#entries > * + :has(> [data-entry=switch-divider]) {
+#entries > * + [data-row]:has(> [data-entry=switch-divider]) {
   margin-top: var(--o-gap-turn);
 }
 
 #entries:has(> :last-child > :is([data-entry=divider], [data-entry=switch-divider])) + #thread-pending:not(:empty),
-#entries > :has(> [data-entry=divider]) + *,
-#entries > :has(> [data-entry=switch-divider]) + * {
+#entries > :has(> [data-entry=divider]) + [data-row],
+#entries > :has(> [data-entry=switch-divider]) + [data-row] {
   margin-top: var(--o-gap-block);
 }
 
@@ -1800,24 +1810,24 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 
   #entries:has(> *) + #thread-pending:not(:empty),
-  #entries > * + :has(> [data-entry=you]) {
+  #entries > * + [data-row]:has(> [data-entry=you]) {
     margin-top: var(--o-gap-turn-phone);
   }
 
   #entries:has(> :last-child > [data-entry=you]) + #thread-pending:not(:empty),
   #thread-pending > * + *,
-  #entries > :has(> [data-entry=you]) + :has(> [data-entry=you]),
-  #entries > :has(> [data-entry=agent]) + :has(> [data-entry=agent]:not([data-head])) {
+  #entries > :has(> [data-entry=you]) + [data-row]:has(> [data-entry=you]),
+  #entries > :has(> [data-entry=agent]) + [data-row]:has(> [data-entry=agent]:not([data-head])) {
     margin-top: var(--o-gap-para-phone);
   }
 
-  #entries > * + :has(> [data-entry=switch-divider]) {
+  #entries > * + [data-row]:has(> [data-entry=switch-divider]) {
     margin-top: var(--o-gap-turn-phone);
   }
 
   #entries:has(> :last-child > :is([data-entry=divider], [data-entry=switch-divider])) + #thread-pending:not(:empty),
-  #entries > :has(> [data-entry=divider]) + *,
-  #entries > :has(> [data-entry=switch-divider]) + * {
+  #entries > :has(> [data-entry=divider]) + [data-row],
+  #entries > :has(> [data-entry=switch-divider]) + [data-row] {
     margin-top: var(--o-gap-block-phone);
   }
 }
@@ -1841,7 +1851,7 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 }
 
-#entries > * + :has(> [data-entry=run][data-bare]) {
+#entries > * + [data-row]:has(> [data-entry=run][data-bare]) {
   margin-top: 0;
 }
 
@@ -2704,8 +2714,8 @@ a:has(> .md-url-icon):focus-visible::before {
    chevron inside it; the aria-labels and the sheets still name the window
    and the model. */
 @container composer-tools (width < 19rem) {
-  #composer-tools:has(#composer-fast)
-    :is(#composer-quota [data-quota-meter] > :last-child, #composer-model-picker-button > [data-model-word]) {
+  #composer-tools:has(#composer-fast) #composer-quota [data-quota-window],
+  #composer-tools:has(#composer-fast) #composer-model-picker-button > [data-model-word] {
     display: none;
   }
 
@@ -3162,7 +3172,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 /* When a compact row has both a time and a token count, put the time
    under the name. The marks and counts span both lines. */
 @container (theme(--container-2xs) <= width < theme(--container-sm)) {
-  #rail-scroll a[data-compact]:has(> [data-meta]):has(> [data-tokens]) {
+  #rail-scroll a[data-compact][data-sized] {
     display: grid;
     grid-auto-flow: column;
     grid-template-columns: auto minmax(0, 1fr);
@@ -3343,13 +3353,14 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 .o-triage-row:has(> .o-row-pick[aria-disabled="true"]) > a { opacity: 0.45; }
 .o-triage-row:has(> input.o-row-pick:hover) > a:not([aria-current="page"]) { background-color: var(--o-hover); }
 
-.o-triage-row:has(> input.o-row-pick) > a > :is([data-mark], [data-mark-slot]) {
+.o-triage-row:has(> input.o-row-pick) > a > [data-mark],
+.o-triage-row:has(> input.o-row-pick) > a > [data-mark-slot] {
   position: relative;
-
-  & > * { visibility: hidden; }
+  visibility: hidden;
 
   &::before {
     content: "";
+    visibility: visible;
     position: absolute;
     inset: 0;
     margin: auto;
@@ -3361,12 +3372,14 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
-.o-triage-row:has(> input.o-row-pick:checked) > a > :is([data-mark], [data-mark-slot]) {
+.o-triage-row:has(> input.o-row-pick:checked) > a > [data-mark],
+.o-triage-row:has(> input.o-row-pick:checked) > a > [data-mark-slot] {
   &::before { border-color: var(--o-ink); background: var(--o-ink); }
 
   /* The check: two sides of a small box, turned. */
   &::after {
     content: "";
+    visibility: visible;
     position: absolute;
     inset: 0;
     margin: auto;
@@ -3448,11 +3461,12 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     & [data-name] { display: inline-flex; max-width: 100%; margin-block-end: var(--o-sp-0_5); vertical-align: top; }
 
     /* A state that does not fit beside the machine's name and the buttons has the next line whole. */
-    & [data-row-main] > :has(> [data-instance]) {
-      display: block;
+    & [data-machine-line] { display: block; }
 
-      & > * { display: inline-flex; max-width: 100%; vertical-align: top; }
-    }
+    & [data-machine-line] > [data-instance],
+    & [data-machine-line] > [data-offline],
+    & [data-machine-line] > [data-meta],
+    & [data-machine-line] > [data-by] { display: inline-flex; max-width: 100%; vertical-align: top; }
 
     & .o-row-room {
       display: block;

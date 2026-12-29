@@ -166,7 +166,7 @@ defmodule OnticWeb.ThreadCraftTest do
     assert has_element?(view, "#composer-model-picker-button > [data-model-word]")
 
     assert css =~
-             ~r/#composer-tools:has\(#composer-fast\)\s*:is\(#composer-quota \[data-quota-meter\] > :last-child, #composer-model-picker-button > \[data-model-word\]\) \{\s*display: none;/
+             ~r/#composer-tools:has\(#composer-fast\) #composer-quota \[data-quota-window\],\s*#composer-tools:has\(#composer-fast\) #composer-model-picker-button > \[data-model-word\] \{\s*display: none;/
 
     # A thread with no switch keeps its commands and Attach under Send.
     assert css =~

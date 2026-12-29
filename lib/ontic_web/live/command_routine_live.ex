@@ -869,7 +869,7 @@ defmodule OnticWeb.CommandRoutineLive do
       </header>
       <p
         id={@id <> "-start"}
-        class="line-clamp-3 font-mono text-caption wrap-anywhere whitespace-pre-wrap text-ink-2 group-has-aria-expanded:hidden desk:text-meta"
+        class="line-clamp-3 font-mono text-caption wrap-anywhere whitespace-pre-wrap text-ink-2 under-open:hidden desk:text-meta"
         phx-no-format
       >{@start}</p>
       <div id={@id} class="hidden min-w-0 grid-cols-1 gap-3">

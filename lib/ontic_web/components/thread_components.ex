@@ -9096,7 +9096,7 @@ defmodule OnticWeb.ThreadComponents do
         phx-hook=".SelectionQuote"
         data-quote-author={@chips && @quote_author}
         class={[
-          "group/band @container pointer-events-none mx-auto flex max-w-(--o-layout-column) flex-wrap items-center gap-3 desk:gap-x-5",
+          "@container pointer-events-none mx-auto flex max-w-(--o-layout-column) flex-wrap items-center gap-3 desk:gap-x-5",
           @in_thread && @keep_row && "mb-2 min-h-(--o-hit) desk:min-h-(--o-control)"
         ]}
       >
@@ -9108,8 +9108,8 @@ defmodule OnticWeb.ThreadComponents do
           data-open={@open_asks}
           class={[
             "hidden min-w-0 flex-1 justify-center has-[button]:flex",
-            "group-has-[[data-question]:not([hidden])]/band:basis-full",
-            "@max-2xl:group-has-[[data-return]:not([inert])]/band:basis-full",
+            "band-question:basis-full",
+            "@max-2xl:band-return:basis-full",
             !@in_thread && "pb-2"
           ]}
         >

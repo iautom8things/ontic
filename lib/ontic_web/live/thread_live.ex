@@ -11543,7 +11543,7 @@ defmodule OnticWeb.ThreadLive do
       data-return
       data-running={to_string(@running)}
       inert
-      class="group/return ml-auto grid shrink-0 justify-items-end inert:hidden @max-2xl:group-has-[[data-question]:not([hidden])]/band:basis-full @2xl:order-1"
+      class="group/return ml-auto grid shrink-0 justify-items-end inert:hidden @max-2xl:band-question:basis-full @2xl:order-1"
     >
       <.button
         id="return-live"
@@ -12074,6 +12074,7 @@ defmodule OnticWeb.ThreadLive do
                   :for={{dom_id, entry} <- @streams.entries}
                   id={dom_id}
                   class="min-w-0"
+                  data-row
                   data-pr-entry={
                     if entry[:pr_watch_ids] || entry[:pr_watch_id] || entry[:pr_key], do: entry.id
                   }

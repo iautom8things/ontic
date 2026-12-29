@@ -750,11 +750,11 @@ defmodule OnticWeb.Components.Controls do
         aria-hidden="true"
         class={[
           "mt-0.5 grid size-4 shrink-0 place-items-center border border-edge bg-raised text-canvas",
-          "group-has-checked:border-ink group-has-checked:bg-ink",
+          "peer-checked:border-ink peer-checked:bg-ink peer-checked:*:visible",
           if(@multiple, do: "rounded-xs", else: "rounded-round")
         ]}
       >
-        <.icon name="hero-check-micro" class="invisible size-3 group-has-checked:visible" />
+        <.icon name="hero-check-micro" class="invisible size-3" />
       </span>
       <span class="grid min-w-0 flex-1 gap-0.5">
         <span :if={@inner_block == []} class="text-body-sm font-semibold text-ink wrap-anywhere">
@@ -841,19 +841,6 @@ defmodule OnticWeb.Components.Controls do
           "not-has-placeholder-shown:before:w-0.5 not-has-placeholder-shown:before:rounded-full not-has-placeholder-shown:before:bg-ink"
         ]}
       >
-        <span
-          aria-hidden="true"
-          class={[
-            "grid size-4 shrink-0 place-items-center border border-ink bg-ink text-canvas",
-            "group-has-placeholder-shown:border-edge group-has-placeholder-shown:bg-raised",
-            if(@multiple, do: "rounded-xs", else: "rounded-round")
-          ]}
-        >
-          <.icon
-            name="hero-check-micro"
-            class="size-3 group-has-placeholder-shown:invisible"
-          />
-        </span>
         <input
           id={other.id}
           type="text"
@@ -863,8 +850,18 @@ defmodule OnticWeb.Components.Controls do
           data-other
           aria-label={other.label}
           placeholder={other[:placeholder] || "Something else"}
-          class="min-w-0 flex-1 bg-transparent py-1.5 text-body-sm text-ink outline-none placeholder:text-graphite"
+          class="peer min-w-0 flex-1 bg-transparent py-1.5 text-body-sm text-ink outline-none placeholder:text-graphite"
         />
+        <span
+          aria-hidden="true"
+          class={[
+            "order-first grid size-4 shrink-0 place-items-center border border-ink bg-ink text-canvas",
+            "peer-placeholder-shown:border-edge peer-placeholder-shown:bg-raised peer-placeholder-shown:*:invisible",
+            if(@multiple, do: "rounded-xs", else: "rounded-round")
+          ]}
+        >
+          <.icon name="hero-check-micro" class="size-3" />
+        </span>
       </label>
     </div>
     """
@@ -1639,10 +1636,13 @@ defmodule OnticWeb.Components.Controls do
       ]}>
         {@used}%
       </span>
-      <span class={[
-        "group-aria-expanded:text-canvas",
-        if(@tone == :stuck, do: "text-stuck-ink", else: "text-ink-2")
-      ]}>
+      <span
+        class={[
+          "group-aria-expanded:text-canvas",
+          if(@tone == :stuck, do: "text-stuck-ink", else: "text-ink-2")
+        ]}
+        data-quota-window
+      >
         {@name}
       </span>
       <span :if={@ends_at} data-reset class="whitespace-nowrap text-graphite">
