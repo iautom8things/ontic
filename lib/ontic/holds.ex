@@ -63,7 +63,7 @@ defmodule Ontic.Holds do
     Schedules
   }
 
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Hold, Words}
   alias Ontic.Ontology.{DecisionAsk, Impact}
   alias Ontic.OwnServers.Allowances
   alias Ontic.Projects.Project
@@ -939,6 +939,9 @@ defmodule Ontic.Holds do
   (ontic.attention.decision_undo). Until then the hold is pending, asks for
   nobody, and its agent hears nothing. The first answer counts: a second one is
   `{:error, :decided}`.
+
+  A `note` goes with the choice. With a blank choice the note is the answer
+  (`Ontic.Holds.Words`), and `answer` says so with `"own"`.
   """
   @spec answer_decision(Hold.t() | String.t(), String.t(), String.t() | nil, keyword()) ::
           {:ok, Hold.t()} | {:error, term()}
@@ -949,15 +952,94 @@ defmodule Ontic.Holds do
          %Hold{} = hold <- get(hold_id) || {:error, :not_found},
          :ok <- decision_ask_kind(hold),
          :ok <- pending(hold),
-         {:ok, choice} <- clean_choice(choice),
-         note = clean_note(note),
-         :ok <- DecisionAsk.check(hold, choice, note) do
+         {choice, note, own?} = Words.answer(choice, note),
+         :ok <- DecisionAsk.check(hold, choice || "", note) do
       by = with {:owner, id} <- actor, do: id, else: (_owner -> nil)
-      answer = compact(%{"choice" => choice, "note" => note, "by" => by})
-      at = DateTime.add(DateTime.utc_now(), @undo_seconds)
+
+      answer =
+        compact(%{"choice" => choice, "note" => note, "own" => if(own?, do: true), "by" => by})
+
       open = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
 
-      change_answer(actor, "Answered #{hold.ref}", open, answer, at)
+      change_answer(actor, "Answered #{hold.ref}", open, answer, from_now(@undo_seconds))
+    end
+  end
+
+  # As long as nobody types for this time, the answer goes out.
+  @typing_seconds 30
+
+  @doc """
+  Adds `words` to the answer the owner gave `hold`, without taking it back. While it can still
+  be taken back they go with it, in place of an earlier note, and it waits #{@typing_seconds}
+  seconds for more, since the card saves them as they type. With `done?: true` they are finished,
+  and only the usual seconds to take it back remain. After that the agent gets what they add as
+  one message of its own, once they pause for as long, so none are lost.
+  """
+  @spec add_words(Ledger.actor(), Hold.t() | String.t(), String.t(), keyword()) ::
+          {:ok, Hold.t()} | {:error, term()}
+  def add_words(actor, hold_id, words, opts \\ []) do
+    note = Words.clean(words)
+
+    with {:ok, hold} <- answered(actor, hold_id),
+         :ok <- DecisionAsk.check(hold, hold.answer["choice"], note) do
+      answer = compact(Map.put(hold.answer, "note", note))
+      at = from_now(if(opts[:done?], do: @undo_seconds, else: @typing_seconds))
+      change_answer(actor, "Added a note to #{hold.ref}", kept(hold), answer, at)
+    end
+    |> case do
+      {:error, :decided} -> tell_later(actor, hold_id, note, opts)
+      result -> result
+    end
+  end
+
+  defp answered(actor, hold_id) do
+    with :ok <- owner_only(actor),
+         %Hold{} = hold <- get(hold_id) || {:error, :not_found},
+         :ok <- decision_ask_kind(hold),
+         do: if(Hold.answered?(hold), do: {:ok, hold}, else: {:error, :decided})
+  end
+
+  defp kept(hold) do
+    from h in Hold,
+      where: h.id == ^hold.id and h.status == :pending and not is_nil(h.answer_at),
+      select: h
+  end
+
+  defp from_now(seconds), do: DateTime.add(DateTime.utc_now(), seconds)
+
+  defp tell_later(_actor, _hold_id, nil, _opts), do: {:error, :decided}
+
+  # The card saves the whole field at each pause, so each save takes the place of the last one
+  # until they stopped for a while.
+  defp tell_later(actor, hold_id, note, opts) do
+    with :ok <- owner_only(actor),
+         %Hold{status: :approved, session_id: "" <> sid} = hold <- get(hold_id),
+         :ok <- DecisionAsk.check(hold, "note", note) do
+      if more = Words.later(note, get_in(hold.payload, ["decision", "note"])) do
+        topic = hold.payload["topic"] || hold.target || hold.ref
+        owner = Ontic.Identity.display_name()
+
+        {:ok, _job} =
+          %{
+            "hold_note" => hold.id,
+            "session_id" => sid,
+            "text" =>
+              "#{owner} adds to the answer to #{hold.ref} (\"#{topic}\"): #{Words.for_agent(more)}",
+            "via" => "decision note",
+            "message_id" => "decision-note:" <> Ecto.UUID.generate()
+          }
+          |> Ontic.Holds.Notify.new(
+            schedule_in: if(opts[:done?], do: 1, else: @typing_seconds),
+            unique: [period: :infinity, keys: [:hold_note], states: [:scheduled]],
+            replace: [scheduled: [:args, :scheduled_at]]
+          )
+          |> Oban.insert()
+      end
+
+      {:ok, hold}
+    else
+      {:error, _reason} = error -> error
+      _none -> {:error, :decided}
     end
   end
 
@@ -976,13 +1058,8 @@ defmodule Ontic.Holds do
       if hold.status == :pending and not Hold.answered?(hold) do
         {:ok, hold}
       else
-        kept =
-          from h in Hold,
-            where: h.id == ^hold.id and h.status == :pending and not is_nil(h.answer_at),
-            select: h
-
-        note = hold.answer && hold.answer["note"]
-        change_answer(actor, "Took back #{hold.ref}", kept, note && %{"note" => note}, nil)
+        note = Words.typed(hold.answer)
+        change_answer(actor, "Took back #{hold.ref}", kept(hold), note && %{"note" => note}, nil)
       end
     end
   end
@@ -1063,12 +1140,20 @@ defmodule Ontic.Holds do
         compact(%{
           "choice" => choice,
           "note" => note,
+          "own" => answer["own"],
           "fact_ref" => fact.ref,
           "fact_id" => fact.id,
           "node_id" => node.id
         })
 
-      summary = "Decided: #{choice} ([[#{fact.ref}]])."
+      said = Words.said(note)
+
+      decided =
+        if said,
+          do: "#{String.trim_trailing(choice, ".")}. Note: #{String.trim_trailing(said, ".")}",
+          else: choice
+
+      summary = "Decided: #{decided} ([[#{fact.ref}]])."
 
       decided =
         hold
@@ -1086,7 +1171,7 @@ defmodule Ontic.Holds do
       for item <- Pending.open_for(:hold, "hold_id", hold.id),
           do: Pending.settle!(change, item, summary)
 
-      tell_asker(decided, choice, note, fact.ref)
+      tell_asker(decided, answer, fact.ref)
       {:ok, %{hold: decided, fact: fact, node: node}}
     end
   end
@@ -1095,15 +1180,6 @@ defmodule Ontic.Holds do
   defp unanswered, do: dynamic([h], h.status == :pending and is_nil(h.answer_at))
 
   defp compact(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
-
-  defp clean_note(note) when is_binary(note) do
-    case String.trim(note) do
-      "" -> nil
-      trimmed -> trimmed
-    end
-  end
-
-  defp clean_note(_none), do: nil
 
   @doc """
   The agent of `ctx` takes back a decision ask of its own: the hold reads
@@ -1173,24 +1249,23 @@ defmodule Ontic.Holds do
   defp decision_ask_kind(%Hold{kind: :decision_ask}), do: :ok
   defp decision_ask_kind(_hold), do: {:error, :not_offered}
 
-  defp clean_choice(choice) when is_binary(choice) do
-    case String.trim(choice) do
-      "" -> {:error, :empty_choice}
-      trimmed -> {:ok, trimmed}
-    end
-  end
+  defp tell_asker(%Hold{session_id: nil}, _answer, _ref), do: :ok
 
-  defp clean_choice(_choice), do: {:error, :empty_choice}
-
-  defp tell_asker(%Hold{session_id: nil}, _choice, _note, _ref), do: :ok
-
-  defp tell_asker(%Hold{} = hold, choice, note, fact_ref) do
+  defp tell_asker(%Hold{} = hold, %{"choice" => choice} = answer, fact_ref) do
     topic = hold.payload["topic"] || hold.target || hold.ref
     owner = Ontic.Identity.display_name()
-    note_clause = if note, do: " Note: #{note}", else: ""
+    note = Words.for_agent(answer["note"])
+
+    said =
+      cond do
+        answer["own"] && note -> "in their own words, none of your options: #{choice}\n#{note}\n"
+        answer["own"] -> "in their own words, none of your options: #{choice}\n"
+        note -> "#{choice}. Note: #{note} "
+        true -> "#{choice}. "
+      end
 
     text =
-      "Decision #{hold.ref} answered by #{owner} for \"#{topic}\": #{choice}.#{note_clause} " <>
+      "Decision #{hold.ref} answered by #{owner} for \"#{topic}\": #{said}" <>
         "Recorded as confirmed agreement [[#{fact_ref}]]."
 
     {:ok, _job} =
@@ -1208,11 +1283,14 @@ defmodule Ontic.Holds do
 
   @doc """
   The owner dismisses a question hold: the harness's request is refused with
-  "the owner dismissed the question." and the hold settles as dismissed.
+  "the owner dismissed the question." and the hold settles as dismissed. A `:note` in
+  `opts` goes with it. Codex takes no words with a dismissal, so there it goes as a message
+  right after.
   """
   @spec dismiss_question(Ledger.actor(), Hold.t() | String.t(), keyword()) ::
           {:ok, Hold.t()} | {:error, :owner_only | :not_found | :decided | :not_live | :draining}
-  def dismiss_question(actor, hold, opts \\ []), do: decide(actor, hold, :denied, nil, opts)
+  def dismiss_question(actor, hold, opts \\ []),
+    do: decide(actor, hold, :denied, Words.clean(opts[:note]), Keyword.delete(opts, :note))
 
   defp dismissed_text, do: "#{Ontic.Identity.display_name()} dismissed the question."
 
@@ -1220,7 +1298,10 @@ defmodule Ontic.Holds do
   defp clean(answers) do
     Map.new(answers, fn {id, given} ->
       {to_string(id),
-       given |> List.wrap() |> Enum.map(&String.trim(to_string(&1))) |> Enum.reject(&(&1 == ""))}
+       given
+       |> List.wrap()
+       |> Enum.map(&(&1 |> to_string() |> String.trim() |> Words.for_agent()))
+       |> Enum.reject(&(&1 == ""))}
     end)
   end
 
@@ -1378,8 +1459,10 @@ defmodule Ontic.Holds do
   defp reach_harness(%Hold{kind: :question} = hold, :approved, _note, opts, persist),
     do: answer_waiting(hold, {:answers, opts[:answers]}, nil, persist)
 
-  defp reach_harness(%Hold{kind: :question} = hold, :denied, _note, _opts, persist),
-    do: answer_waiting(hold, :deny, dismissed_text(), persist)
+  defp reach_harness(%Hold{kind: :question} = hold, :denied, note, _opts, persist) do
+    words = if note, do: " They wrote: #{Words.for_agent(note)}", else: ""
+    answer_waiting(hold, :deny, dismissed_text() <> words, persist)
+  end
 
   # Allow in this thread is written with the decision (`write/5`), and the gate hears of it
   # once both stand.
@@ -1648,7 +1731,10 @@ defmodule Ontic.Holds do
   defp spent(_hold, _status, _opts, _now), do: []
 
   defp result(%Hold{kind: :question}, :approved, _note, _opts), do: "Answered."
-  defp result(%Hold{kind: :question}, :denied, _note, _opts), do: "Dismissed."
+  defp result(%Hold{kind: :question}, :denied, nil, _opts), do: "Dismissed."
+
+  defp result(%Hold{kind: :question}, :denied, note, _opts),
+    do: "Dismissed: #{Words.said(note) || "with an attachment"}"
 
   defp result(%Hold{payload: %{"soft_limit" => _}}, :approved, _, opts) do
     case opts[:scope] do
@@ -1826,6 +1912,19 @@ defmodule Ontic.Holds do
     )
   end
 
+  # A program that refuses a question without a reason hears the words as a message.
+  defp after_decision(
+         %Hold{kind: :question, session_id: "" <> sid} = hold,
+         :denied,
+         "" <> note,
+         _
+       ) do
+    with %Session{harness: harness} when harness != :claude <- Repo.get(Session, sid) do
+      owner = Ontic.Identity.display_name()
+      deliver(hold, "#{owner} dismissed your question (#{hold.ref}): #{Words.for_agent(note)}")
+    end
+  end
+
   defp after_decision(%Hold{kind: :decision_ask, session_id: sid} = hold, :denied, note, _opts)
        when is_binary(sid) do
     topic = hold.payload["topic"] || hold.target || hold.ref
@@ -1833,7 +1932,7 @@ defmodule Ontic.Holds do
 
     because =
       if is_binary(note) and String.trim(note) != "",
-        do: ": #{String.trim_trailing(String.trim(note), ".")}.",
+        do: ": #{note |> String.trim() |> String.trim_trailing(".") |> Words.for_agent()}.",
         else: "."
 
     text = "Decision ask #{hold.ref} (\"#{topic}\") was dismissed by #{owner}#{because}"

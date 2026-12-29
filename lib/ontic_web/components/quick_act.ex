@@ -30,7 +30,7 @@ defmodule OnticWeb.QuickAct do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote
-  alias Ontic.Holds.{Hold, Sender}
+  alias Ontic.Holds.{Hold, Sender, Words}
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.{ObjectComponents, SnoozeMenu}
   alias OnticWeb.Live.Shell
@@ -53,7 +53,6 @@ defmodule OnticWeb.QuickAct do
     more: 0,
     at: nil,
     names: %{},
-    note: "",
     sent: %{},
     done: [],
     details: %{},
@@ -316,19 +315,9 @@ defmodule OnticWeb.QuickAct do
     if Enum.any?(items, &(&1.id == id)) do
       socket
       |> assign(rows: rows, items: items, more: more, at: id, back: nil)
-      |> assign(note: note_of(items, id))
       |> read_detail()
     else
       assign(socket, back: id)
-    end
-  end
-
-  # The note of an answer that was taken back is there for the next one.
-  defp note_of(items, at) do
-    case Enum.find(items, &(&1.id == at)) do
-      %{entry: %{hold: %Hold{answer: %{"note" => note}}}} -> note
-      %{row: %Row{data: %{hold: %Hold{answer: %{"note" => note}}}}} -> note
-      _none -> ""
     end
   end
 
@@ -346,8 +335,7 @@ defmodule OnticWeb.QuickAct do
 
       {items, more} ->
         at = (Enum.find(items, &(&1.id == params["at"])) || hd(items)).id
-        note = note_of(items, at)
-        open = %{@closed | rows: rows, items: items, more: more, at: at, note: note}
+        open = %{@closed | rows: rows, items: items, more: more, at: at}
         {:noreply, socket |> assign(open) |> assign(:from, from) |> read_detail()}
     end
   end
@@ -358,7 +346,7 @@ defmodule OnticWeb.QuickAct do
     items = socket.assigns.items
 
     if Enum.any?(items, &(&1.id == id)),
-      do: {:noreply, socket |> assign(at: id, note: note_of(items, id)) |> read_detail()},
+      do: {:noreply, socket |> assign(at: id) |> read_detail()},
       else: {:noreply, socket}
   end
 
@@ -391,8 +379,6 @@ defmodule OnticWeb.QuickAct do
     params["id"] == move.item_id and params["pair"] in pairs
   end
 
-  defp offered?("note", _params, %{row: %Row{kind: kind}}), do: kind == :decision_ask
-
   defp offered?(event, params, %{row: %Row{} = row}) do
     params["row"] == row.id and
       case event do
@@ -419,8 +405,6 @@ defmodule OnticWeb.QuickAct do
     end
   end
 
-  defp offered?("note", _params, %{entry: %{hold: hold}}), do: hold.kind == :decision_ask
-
   defp offered?("answer_decision_ask", params, %{
          entry: %{hold: %Hold{kind: :decision_ask} = hold}
        }),
@@ -435,7 +419,10 @@ defmodule OnticWeb.QuickAct do
 
   defp option?(%Hold{payload: payload}, params) do
     options = ThreadTrustComponents.normalize_decision_options(payload["options"])
-    Enum.any?(options, &(&1.label == params["choice"]))
+
+    # With no choice their own words are the answer.
+    (params["choice"] == "" and Words.clean(params["note"]) != nil) or
+      Enum.any?(options, &(&1.label == params["choice"]))
   end
 
   defp home_events(:proposal), do: ~w(att_proposal att_settle)
@@ -503,22 +490,22 @@ defmodule OnticWeb.QuickAct do
   defp act("att_name", %{"row" => id} = params, _item, socket),
     do: update(socket, :names, &Map.put(&1, id, params["name"] || ""))
 
-  defp act("note", params, _item, socket), do: assign(socket, :note, params["note"] || "")
-
-  defp act("att_remote", %{"decision" => decision}, item, socket),
-    do: send_peer(socket, item, decision)
+  defp act("att_remote", %{"decision" => decision} = params, item, socket),
+    do: send_peer(socket, item, decision, ObjectComponents.own_words_opts(item.row, params))
 
   defp act("att_approve", params, item, socket),
     do: send_peer(socket, item, "approve", ObjectComponents.approval_opts(params))
 
-  defp act("att_decide", %{"choice" => choice}, item, socket) do
+  defp act("att_decide", %{"choice" => choice} = params, item, socket) do
+    note = Words.clean(params["note"])
+
     socket
-    |> update(:chosen, &Map.put(&1, item.id, choice))
-    |> send_peer(item, "decide", choice: choice, note: socket.assigns.note)
+    |> update(:chosen, &Map.put(&1, item.id, Words.kept(choice, note)))
+    |> send_peer(item, "decide", choice: choice, note: note)
   end
 
   defp act("att_answer", params, %{row: %{data: %{hold: hold}}} = item, socket) do
-    answers = ObjectComponents.question_answers(hold, params["answers"])
+    answers = ObjectComponents.question_answers(hold, params["answers"], params["note"])
     send_peer(socket, item, "answer", answers: answers)
   end
 
@@ -542,13 +529,19 @@ defmodule OnticWeb.QuickAct do
     signed_off(socket, result, "Denied. Nothing was sent.")
   end
 
-  defp act("answer_decision_ask", %{"choice" => choice}, %{entry: %{hold: hold}}, socket) do
-    result = Holds.answer_decision(hold.id, choice, socket.assigns.note)
-    decided(socket, result, Shell.decision_flash(choice, %{id: hold.id, open: "true"}))
+  defp act(
+         "answer_decision_ask",
+         %{"choice" => choice} = params,
+         %{entry: %{hold: hold}},
+         socket
+       ) do
+    note = Words.clean(params["note"])
+    done = Shell.decision_flash(Words.kept(choice, note), %{id: hold.id, open: "true"})
+    decided(socket, Holds.answer_decision(hold.id, choice, note), done)
   end
 
   defp act("answer_question", params, %{entry: %{hold: hold}}, socket) do
-    answers = ObjectComponents.question_answers(hold, params["answers"])
+    answers = ObjectComponents.question_answers(hold, params["answers"], params["note"])
     decided(socket, Holds.answer_question(:owner, hold.id, answers), "Answers sent.")
   end
 
@@ -560,10 +553,10 @@ defmodule OnticWeb.QuickAct do
            ObjectComponents.approval_done(params)}
 
         "deny_hold" ->
-          {Holds.deny(:owner, id), "Dismissed."}
+          {Holds.deny(:owner, id, Words.clean(params["note"])), "Dismissed."}
 
         "dismiss_question" ->
-          {Holds.dismiss_question(:owner, id), "Dismissed the question."}
+          {Holds.dismiss_question(:owner, id, note: params["note"]), "Dismissed the question."}
 
         "allow_once" ->
           {Holds.approve(:owner, id, scope: :once), "Allowed once."}
@@ -615,8 +608,9 @@ defmodule OnticWeb.QuickAct do
         choice = socket.assigns.chosen[id]
         {:noreply, peer_done(socket, id, Shell.decision_flash(choice, %{row: id, open: "true"}))}
 
-      {:ok, {:ok, _decided}} ->
-        {:noreply, peer_done(socket, id, Home.remote_text(decision, name))}
+      {:ok, {:ok, outcome}} ->
+        did = if outcome == "older", do: outcome, else: decision
+        {:noreply, peer_done(socket, id, Home.remote_text(did, name))}
 
       {:ok, {:error, gone}} when gone in [:gone, :not_found] ->
         {:noreply, peer_done(socket, id, "Already settled on #{name}. Nothing changed.")}
@@ -728,7 +722,7 @@ defmodule OnticWeb.QuickAct do
     cond do
       items == [] -> close(socket)
       next[:id] == at -> assign(socket, items: items, more: more)
-      true -> assign(socket, items: items, more: more, at: next.id, note: note_of(items, next.id))
+      true -> assign(socket, items: items, more: more, at: next.id)
     end
     |> read_detail()
   end
@@ -1047,33 +1041,9 @@ defmodule OnticWeb.QuickAct do
         <footer
           :if={@pinned?}
           id={@id <> "-choices"}
-          class="group/choices relative flex max-h-sheet-foot shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-3"
+          data-own-words
+          class="relative flex max-h-sheet-foot shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-3"
         >
-          <%!-- Folded behind Add a note. Its label focuses it inside the tap, so Safari opens the
-               keyboard, and it stays open while it holds text. --%>
-          <.form
-            for={%{}}
-            id={@id <> "-note-form"}
-            phx-change="note"
-            phx-submit="noop"
-            phx-target={@myself}
-            class="not-focus-within:not-has-[:not(:placeholder-shown)]:sr-only"
-          >
-            <%!-- It grows with the note, so they read all of it before the tap that sends it. --%>
-            <.input
-              bare
-              type="textarea"
-              rows="1"
-              class="max-h-32"
-              id={@id <> "-note"}
-              name="note"
-              value={@note}
-              placeholder="Note to send with your choice"
-              aria-label="Note to send with your choice (optional)"
-              autocomplete="off"
-              phx-debounce="200"
-            />
-          </.form>
           <.pinned_choices
             entry={@item[:entry]}
             row={@item[:row]}
@@ -1082,16 +1052,6 @@ defmodule OnticWeb.QuickAct do
             down={@item[:row] != nil and @item.row.data.down}
             events_to={@myself}
           >
-            <.button
-              id={@id <> "-add-note"}
-              as="label"
-              for={@id <> "-note"}
-              size="sm"
-              intent={:tertiary}
-              class="group-has-[input:focus]/choices:hidden group-has-[input:not(:placeholder-shown)]/choices:hidden"
-            >
-              Add a note
-            </.button>
             <.open_link :if={@path} id={@id} path={@path} class="-mr-2" />
           </.pinned_choices>
         </footer>

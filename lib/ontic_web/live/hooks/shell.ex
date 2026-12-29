@@ -660,6 +660,21 @@ defmodule OnticWeb.Live.Shell do
       else: {:halt, socket}
   end
 
+  defp handle_info({:shell_answer_words, result}, socket) do
+    case result do
+      {:ok, "already"} ->
+        {:halt,
+         put_flash(socket, :error, "The answer went out already. Write to the thread instead.")}
+
+      {:ok, _added} ->
+        :ok = Attention.broadcast()
+        {:halt, socket}
+
+      {:error, _reason} ->
+        {:halt, put_flash(socket, :error, "The note did not go. Try again.")}
+    end
+  end
+
   defp handle_info({:shell_decision_back, params, result}, socket) do
     case result do
       {:ok, "already"} ->
@@ -1185,6 +1200,32 @@ defmodule OnticWeb.Live.Shell do
     end
   end
 
+  # A note to an answer that could still be taken back. Its field saves it as they type.
+  defp handle_event("shell_answer_words", %{"note" => note} = params, socket)
+       when is_binary(note) do
+    page = self()
+    done? = params["done"] == true
+
+    case params do
+      %{"row" => "" <> _ = row} ->
+        {:ok, _task} =
+          Task.start(fn ->
+            opts = [decision: "words", note: note, done: done?]
+            send(page, {:shell_answer_words, decide_there(row, opts)})
+          end)
+
+      %{"id" => "" <> _ = id} ->
+        send(page, {:shell_answer_words, Holds.add_words(:owner, id, note, done?: done?)})
+
+      _none ->
+        :ok
+    end
+
+    {:halt, socket}
+  end
+
+  defp handle_event("shell_answer_words", _params, socket), do: {:halt, socket}
+
   # Undo of Mark replies read. What stands on another machine goes over the link.
   defp handle_event("shell_replies_unread", %{"rows" => rows}, socket) do
     page = self()
@@ -1207,12 +1248,14 @@ defmodule OnticWeb.Live.Shell do
   defp handle_event(_event, _params, socket), do: {:cont, socket}
 
   # The card of a linked machine, listed as answered or, in the first moment, still as open.
-  defp undo_there(id) do
+  defp undo_there(id), do: decide_there(id, decision: "undo")
+
+  defp decide_there(id, opts) do
     rows = Remote.answered() ++ Remote.rows()
 
     case Enum.find(rows, &(&1.id == id)) do
       %{kind: kind, data: %{instance: instance, remote_id: remote_id}} ->
-        Remote.decide_approval(instance, {kind, remote_id}, decision: "undo")
+        Remote.decide_approval(instance, {kind, remote_id}, opts)
 
       nil ->
         {:ok, "already"}
@@ -1400,9 +1443,10 @@ defmodule OnticWeb.Live.Shell do
   names the hold by `id`, or a linked machine's by `row`, and with `open` Undo opens
   the dialog on it.
   """
-  @spec decision_flash(String.t(), map()) :: map()
-  def decision_flash(choice, undo) do
-    text = OnticWeb.ObjectComponents.chose(%{"choice" => choice})
+  @spec decision_flash(String.t() | map(), map()) :: map()
+  def decision_flash(answer, undo) do
+    answer = if is_binary(answer), do: %{"choice" => answer}, else: answer
+    text = OnticWeb.ObjectComponents.chose(answer)
     %{text: text, undo: "shell_undo_decision", undo_value: undo}
   end
 

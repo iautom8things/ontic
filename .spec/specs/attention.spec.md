@@ -191,6 +191,9 @@ decisions:
 - id: ontic.attention.decision_undo
   priority: must
   statement: "The owner can take back an answer to a decision (decisions.ask) for 6 seconds. The tap saves the choice, the note and the time they go out with the hold (`answer`, `answer_at`, `Ontic.Holds.answer_decision/4`), so a closed page, a lost network or a restart loses nothing. Until then the hold is pending, stands in no count of what waits (`Ontic.Holds.Hold.asking/1`) and no agent hears of the answer: the ledger's history leaves the column out, as it does the payload, and decisions.withdraw says only to try again. `Ontic.Jobs.DecisionAnswer` then calls `Ontic.Holds.send_answer/2`, which records the agreement, approves the hold, settles its pending item and inserts the `Ontic.Holds.Notify` job for the asker in one transaction, so it goes out once. Boot and the reliability sweep insert a job for an answer past its time. The first answer counts: a second one, Dismiss and Snooze are refused as already decided. Undo (`Ontic.Holds.take_back_answer/2`) opens the card again and keeps the note for the next answer. A secret or an empty choice is refused at the tap. In place of its buttons the card says You chose Yes. with Undo, in its thread and on Home, on every open page, until the answer goes out. An answer given in the dialog of ontic.web.shell.req.quick_act or in a list without a card there shows the same words and Undo in a toast for that time, and Undo from the dialog opens it again. A linked machine keeps the 6 seconds itself: it answers a decide with outcome kept, lists the card under `answered` in its snapshot with the choice and the note, and takes the decision undo. One on an older Ontic takes the answer at once and shows no Undo. The option the agent recommends stands out (`OnticWeb.Components.ThreadTrustComponents.option_intent/3`), and without a recommendation, or with one that names no option, all are drawn alike."
+- id: ontic.attention.own_words
+  priority: must
+  statement: "A card that asks a decision or a question takes the owner's own words. One field stands open in it, one line high until they type: Add a note, or your own answer (`OnticWeb.Components.OwnWords`), in the thread, on Home, in the dialog of ontic.web.shell.req.quick_act, in the ledger and for a card of a linked machine. What is in it goes along with whichever button they press, Dismiss too. With words in it one more button shows, Send as my answer, which Cmd+Enter presses: the words are the answer, with no choice. The agent reads them as the answer, and the decision and its receipt show the choice and the words together. On a question of a program (AskUserQuestion, requestUserInput) the words answer each question that has no answer, never a secret one, and else go along with the last. Codex takes no words with a dismissal, so there they reach the agent as a message right after. Pictures and files pasted or dropped on the card go to the machine of the card at once and stand as chips under the field, and the agent reads their paths; a tap waits for one that is on its way. The words stay in the browser, one draft for each card, until they went, through a reload, a card drawn again and a lost connection. After the answer to a decision the card takes a note without Undo: it is saved as they type, the answer waits 30 seconds after the last word, or the seconds of Undo after Cmd+Enter, and what they add after it went out reaches the agent as one message, once they pause as long. Undo gives the words back to the field. A linked machine on an older Ontic knows no answer in own words, so it gets the words with a Dismiss, or as the answer to a question, and the card says so. The description of decisions.ask tells agents to offer no Something else."
 - id: ontic.attention.held_up_first
   priority: must
   statement: "What an agent waits for now stands first on Home, oldest first, under Agent waits, before every group (By project: first in its project). An ask and a question always do, since they stop a turn. A decision, a held call, a request from the other domain and a change of a setting do once their agent stopped for them: no turn of that conversation began after it, none runs, and its session did not break. One older than three days goes back to its group, so a forgotten one does not stand above everything. A draft never does. The counts do not change. Needs you lists its threads in this order (ontic.web.shell.req.attention_flow). A linked machine says it of each row in its snapshot (holds_up), and the row of an older release keeps its place. While the owner uses the list, no row changes its place and what is new waits at its end under New: while the mouse is on it, a field in it has the caret, a finger touched it in the last 30 seconds, an answered card still stands, or a card they opened is open. Then it takes its place."
@@ -675,6 +678,16 @@ decisions:
     - "the owner taps Thumbs up and then Undo in its toast"
   then:
     - "the report is waiting again, f-7k2q9mx reads unreviewed and f-9d4tr6k still reads confirmed"
+- id: ontic.attention.scn.own_words
+  covers:
+    - ontic.attention.own_words
+  given:
+    - "a decision with the options A and B, open in its thread and on Home"
+  when:
+    - "the owner types A, but with the menu of B. and presses Send as my answer"
+  then:
+    - "the card says You answered: A, but with the menu of B. with Undo and a field for a note"
+    - "the agent reads the words as the answer, and the decision holds the question and the words"
 - id: ontic.attention.scn.decision_undo
   covers:
     - ontic.attention.decision_undo
@@ -835,6 +848,7 @@ decisions:
     - ontic.attention.routine_confirm
     - ontic.attention.undo_rule
     - ontic.attention.answered_stays
+    - ontic.attention.own_words
     - ontic.attention.held_up_first
     - ontic.attention.decision_undo
     - ontic.attention.quota_retry

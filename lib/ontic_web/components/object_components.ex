@@ -23,6 +23,7 @@ defmodule OnticWeb.ObjectComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.Components.OwnWords, only: [own_words: 1]
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
 
   alias Ontic.{Attention, Holds, Stamp}
@@ -31,7 +32,7 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.Remote
   alias Ontic.Attention.{Commands, Row}
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Hold, Words}
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias OnticWeb.Components.{CommandComponents, ThreadTrustComponents}
@@ -580,7 +581,8 @@ defmodule OnticWeb.ObjectComponents do
             phx-target={@events_to}
             phx-hook=".QuestionForm"
             data-off={to_string(@down)}
-            class="grid grid-cols-1 gap-3 px-4 py-3.5"
+            data-own-words
+            class="group/answers grid grid-cols-1 gap-3 px-4 py-3.5"
           >
             <input :if={!@remote} type="hidden" name="hold" value={@hold.id} />
             <input :if={@remote} type="hidden" name="row" value={@remote} />
@@ -620,14 +622,19 @@ defmodule OnticWeb.ObjectComponents do
                     in_list
                   />
                   <:other
-                    :if={q["other"] == true and q["secret"] != true}
+                    :if={
+                      q["other"] == true and q["secret"] != true and match?([_, _ | _], @questions)
+                    }
                     id={"#{@id}-q-#{i}-other"}
                     name={"answers[#{i}][other]"}
                     label={"Your own answer to: " <> q["question"]}
                   />
                 </.choice_list>
                 <.input
-                  :if={q["options"] in [nil, []] and q["other"] == true and q["secret"] != true}
+                  :if={
+                    q["options"] in [nil, []] and q["other"] == true and q["secret"] != true and
+                      match?([_, _ | _], @questions)
+                  }
                   id={"#{@id}-q-#{i}-other"}
                   name={"answers[#{i}][other]"}
                   value=""
@@ -656,8 +663,11 @@ defmodule OnticWeb.ObjectComponents do
                 <% end %>
               </fieldset>
             </div>
+            <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} />
             <p id={@id <> "-reason"} data-reason class="text-meta text-graphite">
-              Answer each question to send.
+              {if match?([_], @questions),
+                do: "Pick an answer or write one.",
+                else: "Answer each question to send."}
             </p>
             <.remote_note id={@id <> "-note"} note={@note} />
             <div
@@ -683,7 +693,8 @@ defmodule OnticWeb.ObjectComponents do
                 phx-disable-with="Sending"
                 class="min-w-0"
               >
-                Submit answers
+                <span data-picked>Submit answers</span>
+                <span data-words-only hidden>Send as my answer</span>
               </.button>
             </div>
           </.form>
@@ -720,9 +731,15 @@ defmodule OnticWeb.ObjectComponents do
           },
           check() {
             const sets = [...this.el.querySelectorAll("[data-question]")]
-            const done = sets.every(set =>
+            const given = set =>
               set.querySelector("input:checked") ||
-              [...set.querySelectorAll("[data-other]")].some(f => f.value.trim() !== ""))
+              [...set.querySelectorAll("[data-other]")].some(f => f.value.trim() !== "")
+            // Their own words answer every question that has no answer, but never a secret one.
+            const words = !!this.el.querySelector("[data-note]")?.value
+            const done = sets.every(set => given(set) || (words && !set.querySelector("[type=password]")))
+            const only = words && !sets.some(given)
+            this.el.querySelector("[data-picked]").hidden = only
+            this.el.querySelector("[data-words-only]").hidden = !only
             const submit = this.el.querySelector("button[type=submit]")
             if (submit) submit.disabled = !done || this.el.dataset.off === "true"
             const reason = this.el.querySelector("[data-reason]")
@@ -737,12 +754,25 @@ defmodule OnticWeb.ObjectComponents do
   @doc """
   A question card's fields as answers by question id: a one-choice question
   takes their own words over a pick, a pick-any question takes every pick
-  and their words, and a secret question its password field.
+  and their words, and a secret question its password field. The `note` of the card
+  answers each question that has no answer, but never a secret one. With every question
+  answered it goes along with the last.
   """
-  @spec question_answers(Hold.t(), term()) :: %{String.t() => [String.t()]}
-  def question_answers(hold, params) do
+  @spec question_answers(Hold.t(), term(), term()) :: %{String.t() => [String.t()]}
+  def question_answers(hold, params, note \\ nil) do
     params = if is_map(params), do: params, else: %{}
+    open = for q <- Holds.questions(hold), q["secret"] != true, do: q["id"]
+    answers = given_answers(hold, params)
 
+    case {Words.clean(note), Enum.filter(open, &(answers[&1] == [])), List.last(open)} do
+      {nil, _unanswered, _last} -> answers
+      {_note, [], nil} -> answers
+      {note, [], last} -> Map.update!(answers, last, &(&1 ++ ["Note: " <> note]))
+      {note, unanswered, _last} -> Map.merge(answers, Map.new(unanswered, &{&1, [note]}))
+    end
+  end
+
+  defp given_answers(hold, params) do
     hold
     |> Holds.questions()
     |> Enum.with_index()
@@ -828,7 +858,7 @@ defmodule OnticWeb.ObjectComponents do
   defp answered(q, answers) do
     case List.wrap(answers[q["id"]]) do
       [] -> "No answer"
-      given -> Enum.join(given, ", ")
+      given -> Enum.map_join(given, ", ", &(Words.said(&1) || "An attachment"))
     end
   end
 
@@ -851,6 +881,9 @@ defmodule OnticWeb.ObjectComponents do
 
   defp question_receipt_text(%Hold{status: :approved} = hold),
     do: "Answered #{Stamp.at(hold.updated_at)}."
+
+  defp question_receipt_text(%Hold{status: :denied, result: "Dismissed: " <> words} = hold),
+    do: "Dismissed #{Stamp.at(hold.updated_at)}: #{words}"
 
   defp question_receipt_text(%Hold{status: :denied} = hold),
     do: "Dismissed #{Stamp.at(hold.updated_at)}. The agent reads that you passed."
@@ -1673,6 +1706,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :project, :string, default: nil, doc: "the project it belongs to, attributed in its tray"
   attr :note, :string, default: nil, doc: "why its buttons are off, on a peer's hold"
   attr :events_to, :any, default: nil, doc: "the component its taps go to, the page by default"
+  attr :takes_words, :boolean, default: true, doc: "its machine takes a note after the answer"
 
   attr :snooze, :any,
     default: true,
@@ -1710,6 +1744,7 @@ defmodule OnticWeb.ObjectComponents do
       data-status={hold_status(@hold)}
       data-folded={Hold.snoozed?(@hold) and folds?(@id)}
       data-pill={"Decide " <> @topic}
+      data-own-words={!@pinned}
       class={[
         "max-w-(--o-layout-object) overflow-hidden rounded-obj border bg-raised data-folded:*:border-b-0 data-folded:*:not-first:hidden",
         if(@asks?, do: "border-line-strong shadow-raise", else: "border-line")
@@ -1787,9 +1822,18 @@ defmodule OnticWeb.ObjectComponents do
           answer={@hold.answer}
           undo={if @remote, do: %{row: @remote}, else: %{id: @hold.id}}
         />
+        <.own_words
+          :if={@answered? and @takes_words}
+          id={@id <> "-after"}
+          hold={@hold}
+          remote={@remote}
+          thread={@thread}
+          after?
+        />
         <.decision_choices
           :if={!@pinned and !@answered?}
           id={@id}
+          thread={@thread}
           hold={@hold}
           options={@options}
           down={@down}
@@ -1819,9 +1863,15 @@ defmodule OnticWeb.ObjectComponents do
   def pinned_choices(assigns) do
     assigns =
       if assigns.row,
-        do: assign(remote_assigns(assigns), hold: assigns.row.data.hold, remote: assigns.row.id),
+        do:
+          assign(remote_assigns(assigns),
+            hold: assigns.row.data.hold,
+            remote: assigns.row.id,
+            thread: assigns.row.data[:thread]
+          ),
         else:
           assign(assigns,
+            thread: nil,
             hold: assigns.entry.hold,
             prefix: assigns.entry[:prefix] || "",
             off?: false,
@@ -1833,6 +1883,7 @@ defmodule OnticWeb.ObjectComponents do
     <.decision_choices
       id={@prefix <> "decision-ask-" <> @hold.ref}
       hold={@hold}
+      thread={@thread}
       options={decision_options(@hold)}
       down={@off?}
       remote={@remote}
@@ -1852,12 +1903,22 @@ defmodule OnticWeb.ObjectComponents do
   attr :remote, :string, required: true
   attr :note, :string, required: true
   attr :events_to, :any, required: true
+  attr :thread, :map, default: nil
   attr :pinned, :boolean, default: false
   slot :inner_block
 
   defp decision_choices(assigns) do
+    assigns =
+      assign(assigns, tap: if(assigns.remote, do: "att_decide", else: "answer_decision_ask"))
+
     ~H"""
     <.remote_note id={@id <> "-note"} note={@note} />
+    <.own_words
+      id={@id}
+      hold={@hold}
+      remote={@remote}
+      thread={@thread}
+    />
     <div
       id={@id <> "-controls"}
       class={
@@ -1868,11 +1929,25 @@ defmodule OnticWeb.ObjectComponents do
     >
       <.dismiss_decision :if={!@pinned} {dismiss(assigns)} class="max-desk:w-full desk:mr-auto" />
       <.button
+        id={@id <> "-send"}
+        type="button"
+        phx-click={@tap}
+        phx-target={@events_to}
+        phx-value-id={@hold.id}
+        phx-value-row={@remote}
+        phx-value-choice=""
+        disabled={@down}
+        data-send-words
+        class={if @pinned, do: "max-w-full grow whitespace-normal", else: "max-desk:w-full"}
+      >
+        Send as my answer
+      </.button>
+      <.button
         :for={{opt, idx} <- Enum.with_index(@options)}
         id={"#{@id}-opt-#{idx}"}
         type="button"
         intent={ThreadTrustComponents.option_intent(@options, recommendation(@hold), opt.label)}
-        phx-click={if(@remote, do: "att_decide", else: "answer_decision_ask")}
+        phx-click={@tap}
         phx-target={@events_to}
         phx-value-id={@hold.id}
         phx-value-row={@remote}
@@ -1920,9 +1995,30 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  @doc """
+  What the owner's words add to `decision` on a peer's `row`: the note, and for a question
+  dismissed with one the answers an older machine takes instead.
+  """
+  @spec own_words_opts(Row.t(), map()) :: keyword()
+  def own_words_opts(%Row{kind: kind, data: data}, params) do
+    case {Words.clean(params["note"]), kind} do
+      {nil, _kind} -> []
+      {note, :question} -> [note: note, own_answers: question_answers(data.hold, %{}, note)]
+      {note, _kind} -> [note: note]
+    end
+  end
+
   @doc "What the owner chose, in words."
   @spec chose(map()) :: String.t()
-  def chose(%{"choice" => choice}), do: "You chose #{String.trim_trailing(choice, ".")}."
+  def chose(%{"own" => true, "choice" => words}), do: "You answered: #{short(words)}"
+
+  def chose(%{"choice" => choice} = answer) do
+    with_note = if answer["note"] in [nil, ""], do: "", else: ", with your note"
+    "You chose #{String.trim_trailing(choice, ".")}#{with_note}."
+  end
+
+  defp short(words),
+    do: if(String.length(words) > 140, do: String.slice(words, 0, 139) <> "…", else: words)
 
   defp recommendation(%Hold{payload: payload}) do
     payload = payload || %{}
@@ -3724,7 +3820,7 @@ defmodule OnticWeb.ObjectComponents do
       )
 
     ~H"""
-    <.object_card id={@id} raised data-kind={@row.kind}>
+    <.object_card id={@id} raised data-kind={@row.kind} data-own-words>
       <:mark><.row_who who={@row.who} /></:mark>
       <:title><.object_title id={@id} row={@row} fold={@fold} ref={@data.hold.ref} /></:title>
       <:lamp>
@@ -3743,7 +3839,20 @@ defmodule OnticWeb.ObjectComponents do
             <strong class="font-semibold text-ink-2">{opt.label}</strong> · {opt.summary}
           </li>
         </ul>
+        <.own_words id={@id} hold={@data.hold} />
       </:body>
+      <:actions
+        id={@id <> "-send"}
+        type="button"
+        alike
+        phx-click="att_decide"
+        phx-value-row={@row.id}
+        phx-value-choice=""
+        disabled={@down}
+        data-send-words
+      >
+        Send as my answer
+      </:actions>
       <:actions
         :for={{opt, idx} <- Enum.with_index(@options)}
         id={"#{@id}-opt-#{idx}"}
@@ -4827,6 +4936,7 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <.decision_ask_object
       pinned={@pinned}
+      takes_words={@row.data[:own_words?] == true}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}

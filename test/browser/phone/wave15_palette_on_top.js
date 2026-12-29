@@ -110,7 +110,7 @@ async page => {
       await go(phone ? "/threads" : "/chat/ontic-pm")
       await el("#act-thread-row-release-desk").click()
       await el("#shell-quick-act-sheet").waitFor()
-      const at = el("#shell-quick-act-place"), note = el("#shell-quick-act-note")
+      const at = el("#shell-quick-act-place"), note = el("#shell-quick-act-choices textarea")
       await at.filter({hasText: "1 of"}).waitFor()
       await el("#shell-quick-act-after").click()
       await at.filter({hasText: "2 of"}).waitFor()

@@ -2776,8 +2776,8 @@ defmodule OnticWeb.ProjectLive do
     end
   end
 
-  def handle_event("deny_hold", %{"id" => id}, socket) do
-    case Holds.deny(:owner, id) do
+  def handle_event("deny_hold", %{"id" => id} = params, socket) do
+    case Holds.deny(:owner, id, Ontic.Holds.Words.clean(params["note"])) do
       {:ok, hold} ->
         flash =
           if hold.kind in [:tool, :ask, :cross_domain, :field_change],
@@ -2806,7 +2806,7 @@ defmodule OnticWeb.ProjectLive do
   def handle_event("answer_decision_ask", %{"id" => id, "choice" => choice} = params, socket) do
     case OnticWeb.ThreadGuard.answer_decision(id, choice, params["note"]) do
       {:ok, hold} ->
-        toast = OnticWeb.Live.Shell.decision_flash(choice, %{id: hold.id})
+        toast = OnticWeb.Live.Shell.decision_flash(hold.answer, %{id: hold.id})
         OnticWeb.Live.Shell.flash(:info, toast)
         {:noreply, load_tab_with_stats(socket, :reload)}
 

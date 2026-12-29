@@ -57,11 +57,12 @@ defmodule OnticWeb.ThreadLive.Home do
       stream_configure: 3
     ]
 
+  import OnticWeb.Components.OwnWords, only: [own_words: 1]
   import OnticWeb.ObjectComponents, only: [home_object: 1, ref_after: 1, row_who: 1]
   import OnticWeb.ShellComponents, only: [focus_note: 1, lamp: 1]
 
   alias Ontic.{Agents, Attention, CommandRoutines, Holds, HostCatalog, Projects, PrWatcher}
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Hold, Words}
   alias Ontic.{Runtime, Sources, Stamp, Watches}
   alias Ontic.Fleet.{Peer, Reach, Remote, Store}
   alias Ontic.Agents.Presence
@@ -1187,7 +1188,15 @@ defmodule OnticWeb.ThreadLive.Home do
   defp held(%Row{source: source, data: %{hold: hold}} = row, kept) do
     kept = kept || %{row: row, details: %{}, project: nil, change_id: nil}
     undo = if source == :peer, do: %{row: row.id}, else: %{id: hold.id}
-    Map.merge(kept, %{text: ObjectComponents.chose(hold.answer), undo: undo, gone?: true})
+    # An older machine takes no note once the answer is given.
+    words = if source != :peer or row.data[:own_words?] == true, do: %{hold: hold, row: row}
+
+    Map.merge(kept, %{
+      text: ObjectComponents.chose(hold.answer),
+      undo: undo,
+      words: words,
+      gone?: true
+    })
   end
 
   # Each kept row goes back in front of the row that followed it, and one that
@@ -1828,17 +1837,17 @@ defmodule OnticWeb.ThreadLive.Home do
     Attention.batch_candidates(state.rows, now: socket.assigns.home_now, state: state)
   end
 
-  defp act("att_remote", %Row{source: :peer} = row, %{"decision" => decision}, socket),
-    do: remote(socket, row, decision)
+  defp act("att_remote", %Row{source: :peer} = row, %{"decision" => decision} = params, socket),
+    do: remote(socket, row, decision, ObjectComponents.own_words_opts(row, params))
 
   defp act("att_approve", %Row{source: :peer} = row, params, socket),
     do: remote(socket, row, "approve", ObjectComponents.approval_opts(params))
 
-  defp act("att_decide", %Row{source: :peer} = row, %{"choice" => choice}, socket),
-    do: remote(socket, row, "decide", choice: choice)
+  defp act("att_decide", %Row{source: :peer} = row, %{"choice" => choice} = params, socket),
+    do: remote(socket, row, "decide", choice: choice, note: Words.clean(params["note"]))
 
   defp act("att_answer", %Row{source: :peer, data: %{hold: hold}} = row, params, socket) do
-    answers = ObjectComponents.question_answers(hold, params["answers"])
+    answers = ObjectComponents.question_answers(hold, params["answers"], params["note"])
     remote(socket, row, "answer", answers: answers)
   end
 
@@ -2295,7 +2304,7 @@ defmodule OnticWeb.ThreadLive.Home do
         |> decision_state(row.id, ref)
         |> start_async(key, fn ->
           with {:ok, "kept"} <- Remote.decide_approval(instance, target, opts),
-               do: {:ok, {:kept, opts[:choice]}}
+               do: {:ok, {:kept, Words.kept(opts[:choice], opts[:note])}}
         end)
     end
   end
@@ -2318,15 +2327,17 @@ defmodule OnticWeb.ThreadLive.Home do
         |> decision_state(id, :settled)
         |> put_flash(:error, "Already settled on #{instance}. Nothing changed.")
 
-      {:ok, {:kept, choice}} ->
-        socket |> decision_state(id, nil) |> put_kept(id, choice)
+      {:ok, {:kept, answer}} ->
+        socket |> decision_state(id, nil) |> put_kept(id, answer)
 
-      {:ok, _decided} ->
+      {:ok, outcome} ->
+        text = remote_text(if(outcome == "older", do: outcome, else: decision), instance)
+
         socket
         |> update(:home_names, &Map.delete(&1, id))
         |> decision_state(id, :settled)
-        |> label(id, remote_text(decision, instance))
-        |> put_flash(:info, remote_text(decision, instance))
+        |> label(id, text)
+        |> put_flash(:info, text)
 
       {:error, :offline} ->
         socket
@@ -2345,9 +2356,9 @@ defmodule OnticWeb.ThreadLive.Home do
 
   # The machine holds the answer for its few seconds. The page shows that at once, and
   # its next snapshot says the same.
-  defp put_kept(%{assigns: %{attention: state}} = socket, id, choice) do
+  defp put_kept(%{assigns: %{attention: state}} = socket, id, answer) do
     {[row], rows} = Enum.split_with(state.rows, &(&1.id == id))
-    hold = %{row.data.hold | answer: %{"choice" => choice}, answer_at: DateTime.utc_now()}
+    hold = %{row.data.hold | answer: answer, answer_at: DateTime.utc_now()}
     row = put_in(row.data.hold, hold)
     state = %{state | rows: rows, answered: [row | state.answered], count: state.count - 1}
     socket |> Shell.put_attention(state) |> load()
@@ -2386,6 +2397,10 @@ defmodule OnticWeb.ThreadLive.Home do
 
   @doc "What a decision sent to the machine `instance` did."
   @spec remote_text(String.t(), String.t()) :: String.t()
+  def remote_text("older", instance),
+    do:
+      "#{instance} runs an older Ontic. The agent there gets your words, and the card is closed."
+
   def remote_text("deny", instance), do: "Denied on #{instance}."
   def remote_text("allow_once", instance), do: "Allowed once on #{instance}."
   def remote_text("allow_session", instance), do: "Allowed on #{instance}."
@@ -3123,10 +3138,13 @@ defmodule OnticWeb.ThreadLive.Home do
               {item.group_label}
             </span>
             <div
-              inert={item.answered != nil}
+              inert={
+                item.answered != nil and not in_place?(item.row, @open, details_of(item, @details))
+              }
               class={[
                 "relative flex min-w-0 gap-2.5",
-                item.answered && "[&_[data-intent]]:invisible [&_[data-lamp]]:invisible",
+                item.answered && not in_place?(item.row, @open, details_of(item, @details)) &&
+                  "[&_[data-intent]]:invisible [&_[data-lamp]]:invisible",
                 if(in_place?(item.row, @open, details_of(item, @details)),
                   do: "items-start py-1.5",
                   else: ["min-h-(--o-row) items-center py-1", action_below(item.row)]
@@ -3140,23 +3158,38 @@ defmodule OnticWeb.ThreadLive.Home do
                 open={in_place?(item.row, @open, details_of(item, @details))}
               />
               <%= if in_place?(item.row, @open, details_of(item, @details)) do %>
-                <div class="min-w-0 flex-1">
-                  <.home_object
-                    row={item.row}
-                    decision={
-                      if is_reference(@decisions[item.row.id]),
-                        do: :sending,
-                        else: @decisions[item.row.id]
+                <%!-- Only what became of it takes a tap in an answered card. --%>
+                <div class="relative min-w-0 flex-1">
+                  <div
+                    inert={item.answered != nil}
+                    class={
+                      item.answered &&
+                        "[&_.o-own-words]:invisible [&_[data-intent]]:invisible [&_[data-lamp]]:invisible"
                     }
-                    detail={row_detail(item.row, details_of(item, @details), @retries)}
-                    project={
-                      if(@group_by == :action, do: row_project_name(@row_projects, item.row.id))
-                    }
-                    fold
-                    name={@names[item.row.id]}
-                    down={Attention.down?(@attention, item.row) or item.row.id in @approving}
-                    checked={@check_labels[item.row.source]}
-                    now={nil}
+                  >
+                    <.home_object
+                      row={item.row}
+                      decision={
+                        if is_reference(@decisions[item.row.id]),
+                          do: :sending,
+                          else: @decisions[item.row.id]
+                      }
+                      detail={row_detail(item.row, details_of(item, @details), @retries)}
+                      project={
+                        if(@group_by == :action, do: row_project_name(@row_projects, item.row.id))
+                      }
+                      fold
+                      name={@names[item.row.id]}
+                      down={Attention.down?(@attention, item.row) or item.row.id in @approving}
+                      checked={@check_labels[item.row.source]}
+                      now={nil}
+                    />
+                  </div>
+                  <.answered
+                    :if={item.answered}
+                    id={dom_id <> "-answered"}
+                    answered={item.answered}
+                    card?
                   />
                 </div>
               <% else %>
@@ -3175,15 +3208,16 @@ defmodule OnticWeb.ThreadLive.Home do
                 />
               <% end %>
               <.row_menu_button
+                :if={item.answered == nil}
                 id={"waiting-more-" <> item.row.id}
                 class={more_class(in_place?(item.row, @open, details_of(item, @details)))}
               />
             </div>
             <.answered
-              :if={item.answered}
+              :if={item.answered && not in_place?(item.row, @open, details_of(item, @details))}
               id={dom_id <> "-answered"}
               answered={item.answered}
-              card?={in_place?(item.row, @open, details_of(item, @details))}
+              card?={false}
             />
           </li>
         </ul>
@@ -3362,15 +3396,27 @@ defmodule OnticWeb.ThreadLive.Home do
     <div
       id={@id}
       class={[
-        "absolute flex items-center gap-2 bg-raised text-body font-semibold text-ink",
+        "absolute flex flex-wrap items-center gap-2 bg-raised text-body text-ink",
         if(@card?,
-          do: "right-4 bottom-4 left-4 desk:right-6 desk:left-auto",
+          do: "right-4 bottom-3 left-4 pt-2",
           else: "inset-y-0 right-0 pl-2 max-desk:bg-canvas desk:right-2"
         )
       ]}
     >
+      <div
+        :if={@card? and @answered[:words] != nil and @answered.undo != nil}
+        class="w-full"
+      >
+        <.own_words
+          id={@id}
+          hold={@answered.words.hold}
+          remote={@answered.undo[:row]}
+          thread={@answered.words.row.data[:thread]}
+          after?
+        />
+      </div>
       <.icon name="hero-check-circle-mini" class="size-4.5 shrink-0 text-icon" />
-      <span class="min-w-0 flex-1 wrap-anywhere">{@answered.text}</span>
+      <span class="min-w-0 flex-1 font-semibold wrap-anywhere">{@answered.text}</span>
       <.button
         :if={@answered.undo}
         id={@id <> "-undo"}

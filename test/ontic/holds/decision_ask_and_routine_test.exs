@@ -84,7 +84,7 @@ defmodule Ontic.Holds.DecisionAskAndRoutineTest do
     assert fact.predicate == "agreement"
     assert fact.review == :confirmed
     # The answer says nothing without its question.
-    assert fact.value =~ ~r/^Should Cedar use .*\? TTL 15m$/
+    assert fact.value =~ ~r/^Should Cedar use .*\? TTL 15m\. Keep deploys stateless$/
     assert Pending.open_for(:hold, "hold_id", hold.id) == []
     assert {:error, :decided} = Holds.answer_decision(hold.id, "LRU 10k")
 

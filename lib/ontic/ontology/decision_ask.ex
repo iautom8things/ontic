@@ -6,7 +6,7 @@ defmodule Ontic.Ontology.DecisionAsk do
   that resolves the hold.
   """
   alias Ontic.{Ontology, Projects, Repo, Secrets}
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Hold, Words}
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
 
@@ -96,7 +96,8 @@ defmodule Ontic.Ontology.DecisionAsk do
     with :ok <- check(hold, choice, note) do
       project = resolve_project(hold, opts)
       domain = resolve_domain(project, hold)
-      excerpt = clip(choice, 260)
+      said = Words.said(note)
+      excerpt = clip(if(said, do: "#{choice} (#{said})", else: choice), 260)
 
       locator =
         %{
@@ -111,7 +112,7 @@ defmodule Ontic.Ontology.DecisionAsk do
       qualifiers =
         %{"role" => "owner"}
         |> then(fn q ->
-          if note, do: Map.put(q, "note", clip(note, 200)), else: q
+          if said, do: Map.put(q, "note", clip(said, 200)), else: q
         end)
 
       source = %{
@@ -126,7 +127,7 @@ defmodule Ontic.Ontology.DecisionAsk do
         project: project,
         domain: domain,
         title: topic,
-        text: sentence(question, choice),
+        text: sentence(question, choice, said),
         qualifiers: qualifiers,
         sources: [source]
       })
@@ -134,9 +135,11 @@ defmodule Ontic.Ontology.DecisionAsk do
   end
 
   # "Build it" says nothing without its question, so the two are kept together
-  # (ontic.ontology.req.remember). A question that cannot be kept never stops the
-  # owner's answer.
-  defp sentence(question, choice) do
+  # (ontic.ontology.req.remember), and a choice stands with the note that narrows it.
+  # A question that cannot be kept never stops the owner's answer.
+  defp sentence(question, choice, said) do
+    choice = if said, do: "#{String.trim_trailing(choice, ".")}. #{said}", else: choice
+    choice = clip(choice, 2_000)
     text = "#{clip(question, 800)} #{choice}"
 
     if String.trim(question) != "" and byte_size(text) <= 4_096 and

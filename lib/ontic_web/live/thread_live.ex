@@ -84,7 +84,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Harness.History.Search
   alias Ontic.Harness.Models
   alias Ontic.Bw.{Normalize, Store}
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Hold, Words}
   alias Ontic.Runtime.Inbox
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Session, as: LiveSession
@@ -6283,7 +6283,7 @@ defmodule OnticWeb.ThreadLive do
       {:ok, hold} ->
         # Its card in the thread says it. One answered from a list has no card here.
         if not inline_hold?(socket, hold),
-          do: Shell.flash(:info, Shell.decision_flash(choice, %{id: hold.id}))
+          do: Shell.flash(:info, Shell.decision_flash(hold.answer, %{id: hold.id}))
 
         {:noreply,
          socket
@@ -6364,8 +6364,8 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  def handle_event("deny_hold", %{"id" => id}, socket) do
-    case Holds.deny(:owner, id) do
+  def handle_event("deny_hold", %{"id" => id} = params, socket) do
+    case Holds.deny(:owner, id, Words.clean(params["note"])) do
       {:ok, hold} ->
         flash =
           if hold.kind in [:tool, :ask, :cross_domain, :field_change],
@@ -7001,7 +7001,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("answer_question", %{"hold" => id} = params, socket) do
     case Holds.get(id) do
       %Hold{kind: :question} = hold ->
-        answers = ObjectComponents.question_answers(hold, params["answers"])
+        answers = ObjectComponents.question_answers(hold, params["answers"], params["note"])
         hold_decided(socket, id, Holds.answer_question(@actor, hold, answers), "Answers sent.")
 
       _other ->
@@ -7009,8 +7009,10 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  def handle_event("dismiss_question", %{"hold" => id}, socket),
-    do: hold_decided(socket, id, Holds.dismiss_question(@actor, id), "Dismissed the question.")
+  def handle_event("dismiss_question", %{"hold" => id} = params, socket) do
+    result = Holds.dismiss_question(@actor, id, note: params["note"])
+    hold_decided(socket, id, result, "Dismissed the question.")
+  end
 
   def handle_event("retry_pick", %{"pair" => pair}, socket) do
     case socket.assigns.ended do
@@ -12614,6 +12616,8 @@ defmodule OnticWeb.ThreadLive do
                 this.onSend()
               }, true],
               [s, "scroll", scroll, true], [s, "scrollend", () => this.settle(), true], [s, "wheel", wheel, true],
+              // What they write on a card stays in sight while messages arrive below it.
+              [this.el, "focusin", e => { if (e.target.closest(".o-own-words")) this.release() }, true],
               [s, "touchstart", touchStart, true], [s, "touchmove", touchMove, true], [s, "pointerdown", press, true],
               [window, "pointerup", lift, true], [window, "pointercancel", lift, true], [window, "keydown", key, true],
               [window, "ontic:reveal", reveal, true], [window, "ontic:last-sent", () => this.jumpSent(), true], [document, "selectionchange", select, true], [this.el, "click", click, true],
