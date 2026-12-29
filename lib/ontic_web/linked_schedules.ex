@@ -32,7 +32,8 @@ defmodule OnticWeb.LinkedSchedules do
   @run ~w(id attempt pid started_at retry_at stop_requested_at stopped_by finished_at outcome
           exit_code reason last_line result time_limit_minutes)a
   @watch ~w(id kind status domain label stop_condition next_run_at interval_seconds backoff
-            max_interval_seconds runs_count max_runs quiet_streak held budget_until budget_count)a
+            max_interval_seconds runs_count max_runs quiet_streak held budget_until budget_count
+            inserted_at)a
 
   @said 300
 
@@ -132,9 +133,10 @@ defmodule OnticWeb.LinkedSchedules do
   defp woken(%Watch{target_id: id} = watch, read), do: {nil, read.agents[id], watch.domain}
   defp woken(routine, read), do: {nil, read.agents[routine.agent_id], routine.domain}
 
-  defp routine_json(%{schedule: schedule, agent: agent, last: last}) do
+  defp routine_json(%{schedule: schedule, agent: agent, last: last} = row) do
     %{
       "schedule" => Map.take(schedule, @schedule),
+      "project" => project_json(row),
       "agent" => agent.name,
       "mark" => pick(agent.mark),
       "last" => last && Map.take(last, @sent)
@@ -144,6 +146,7 @@ defmodule OnticWeb.LinkedSchedules do
   defp command_json(%{command: command} = row) do
     %{
       "command" => Map.take(command, @command),
+      "project" => project_json(row),
       "run" => row.run && run_json(row.run),
       "runs" => Enum.map(row.runs, &run_json/1),
       "line" => row.line && String.slice(row.line, 0, @said),
@@ -161,11 +164,16 @@ defmodule OnticWeb.LinkedSchedules do
   defp watch_json(%{watch: watch} = row) do
     %{
       "watch" => Map.take(watch, @watch),
+      "project" => project_json(row),
       "name" => row.name,
       "mark" => pick(row.mark),
       "thread" => row.path && String.replace_prefix(row.path, "/chat/", "")
     }
   end
+
+  # Its place is one the link shares, or the row would not be here.
+  defp project_json(%{project: %{slug: slug, name: name}}), do: %{"slug" => slug, "name" => name}
+  defp project_json(_none), do: nil
 
   defp pick(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
   defp pick(_mark), do: nil
@@ -316,6 +324,7 @@ defmodule OnticWeb.LinkedSchedules do
           schedule: %{schedule | id: Remote.key(name, id)},
           agent: %{name: text(row["agent"]), mark: Remote.mark_of(row["mark"]) || :unknown},
           last: row["last"] && struct_of(%Schedules.Run{}, row["last"], @sent),
+          project: project(name, row),
           domain: schedule.domain
         }
       end
@@ -333,6 +342,7 @@ defmodule OnticWeb.LinkedSchedules do
           line: row["line"],
           tells: row["tells"],
           paused_by: row["paused_by"],
+          project: project(name, row),
           domain: command.domain
         }
       end
@@ -346,6 +356,7 @@ defmodule OnticWeb.LinkedSchedules do
           remote_id: id,
           watch: %{watch | id: Remote.key(name, id)},
           agent_id: nil,
+          project: project(name, row),
           name: text(row["name"]),
           title: text(row["name"]),
           mark: Remote.mark_of(row["mark"]) || :unknown,
@@ -355,6 +366,13 @@ defmodule OnticWeb.LinkedSchedules do
 
     %{routines: routines ++ commands, watches: watches}
   end
+
+  # A machine on an older Ontic does not say which project a row has.
+  defp project(machine, %{"project" => %{"slug" => "" <> _ = slug, "name" => "" <> _ = name}}),
+    do: %{key: Remote.key(machine, slug), slug: slug, name: name, instance: machine}
+
+  defp project(_machine, %{"project" => nil}), do: nil
+  defp project(_machine, _older), do: :unknown
 
   # A cast drops what this Ontic does not know, such as a status of a newer one.
   defp struct_of(struct, json, fields),
@@ -373,6 +391,11 @@ defmodule OnticWeb.LinkedSchedules do
         instance: name,
         remote_id: w.remote_id,
         agent_id: nil,
+        project:
+          if(w.project,
+            do: project(name, %{"project" => %{"slug" => w.project, "name" => w.project}}),
+            else: :unknown
+          ),
         title: w.target_name,
         mark: w.target_mark || :remote,
         path: w.target_path,

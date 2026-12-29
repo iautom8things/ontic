@@ -9,7 +9,9 @@ defmodule OnticWeb.SchedulesLive do
 
   The first paint runs no query: the connected mount reads the page
   through `start_async/3` and streams routines, agent watches, and bounded
-  PR watches (`LIMIT 15`, `include_details: false`, linking to `/prs`).
+  PR watches (15 to a page, without their details, linking to `/prs`). Each
+  row names its project, its domain and since when it stands, and the filters
+  narrow all three lists before they are counted and paged.
   PubSub bursts coalesce across 150 ms, and a new log line of a command that
   runs draws its row alone. New schedule and Edit open one drawer over the
   page, whose preview recomputes the next three runs on every keystroke: a
@@ -33,14 +35,17 @@ defmodule OnticWeb.SchedulesLive do
   alias Ontic.CommandRoutines.{Log, Routine, Run}
   alias Ontic.Fleet.Remote
   alias Ontic.PrWatcher.Watch, as: PrWatch
+  alias Ontic.Projects.Project
   alias Ontic.Schedules.Schedule
   alias Ontic.Threads.Thread
+  alias Ontic.Watches.Watch
   alias Ontic.Workers.Worker
   alias OnticWeb.{CadenceForm, CommandSheet, DomainFocus, LinkedSchedules}
   alias OnticWeb.Components.CommandComponents
   alias Phoenix.LiveView.AsyncResult
 
-  @no_filters %{"state" => "", "agent" => ""}
+  @no_filters %{"domain" => "", "project" => "", "state" => "", "agent" => ""}
+  @no_project ":none"
   @empty_context %{routines: [], watches: [], prs: [], maintenance: []}
   @watch_page_size 25
   @pr_page_size 15
@@ -275,31 +280,46 @@ defmodule OnticWeb.SchedulesLive do
 
   @doc false
   def read(focus, watch_page \\ 1, filters \\ %{}, pr_page \\ 1, linked \\ @no_rows) do
-    state_filter = Map.get(filters, "state", "")
-    agent_filter = Map.get(filters, "agent", "")
+    filters = Map.merge(@no_filters, filters)
+    projects = projects_read()
 
-    {{watches, total, page, pages}, {chat_agents, agents}, {schedules, last},
-     {commands, latest, recent}, {prs, pr_total, pr_page_num, pr_pages}, maintenance} =
+    {watches, {chat_agents, agents}, schedules, commands, prs, maintenance} =
       Repo.read_many([
-        fn -> watches(focus, watch_page, state_filter, agent_filter, linked.watches) end,
+        fn -> watch_items(Watches.list(include_paused: true), projects) end,
         &agents_read/0,
         &schedules_read/0,
         &commands_read/0,
-        fn -> prs(focus, pr_page, state_filter, agent_filter, linked.prs) end,
+        fn -> pr_items(projects) end,
         &Schedules.maintenance/0
       ])
 
+    # What the focus and the domain leave names the projects to pick from.
+    [routines, watches, prs] =
+      sections =
+      for rows <- [
+            own_routines(agents, schedules, commands, projects) ++ linked.routines,
+            watches ++ linked.watches,
+            prs ++ linked.prs
+          ],
+          do: Enum.filter(rows, &(focused?(&1, focus) and domain_ok?(&1, filters["domain"])))
+
     routines =
-      (own_routines(agents, {schedules, last}, {commands, latest, recent}) ++ linked.routines)
-      |> Enum.filter(&DomainFocus.matches?(&1.domain, focus))
-      |> filter_routines(state_filter, agent_filter)
+      routines
+      |> Enum.filter(&matches?(&1, filters))
       |> Enum.sort_by(
         &{not failing?(&1), DateTime.to_unix(routine(&1).inserted_at, :microsecond)}
       )
 
+    {watches, total, page, pages} =
+      watches |> Enum.filter(&matches?(&1, filters)) |> page_of(watch_page, @watch_page_size)
+
+    {prs, pr_total, pr_page_num, pr_pages} =
+      prs |> Enum.filter(&matches?(&1, filters)) |> page_of(pr_page, @pr_page_size)
+
     %{
       routines: routines,
       routines_count: length(routines),
+      projects: sections |> Enum.concat() |> project_choices(),
       agents: agents,
       default_agent: chat_agents |> Schedules.default_agent() |> then(&(&1 && &1.id)),
       watches: watches,
@@ -317,16 +337,38 @@ defmodule OnticWeb.SchedulesLive do
   @doc "Every routine and agent watch here, for the same page on a linked machine."
   @spec own_rows() :: %{routines: [map()], watches: [map()]}
   def own_rows do
+    projects = projects_read()
+
     {watches, {_chat_agents, agents}, schedules, commands} =
       Repo.read_many([
-        fn -> watch_items(Watches.list(include_paused: true)) end,
+        fn -> watch_items(Watches.list(include_paused: true), projects) end,
         &agents_read/0,
         &schedules_read/0,
         &commands_read/0
       ])
 
-    %{routines: own_routines(agents, schedules, commands), watches: watches}
+    %{routines: own_routines(agents, schedules, commands, projects), watches: watches}
   end
+
+  defp projects_read do
+    Repo.all(
+      from p in Project,
+        order_by: p.inserted_at,
+        select: map(p, [:id, :slug, :name, :repo_key, :lead_agent_id])
+    )
+  end
+
+  # The project of a row: the first of `ids` that names one, else the one `agent_id` leads.
+  # `LinkedSchedules` reads the same places for the domain a row is shared under.
+  defp project_of(projects, ids, agent_id) do
+    found =
+      Enum.find_value(ids, fn id -> id && Enum.find(projects, &(&1.id == id)) end) ||
+        (agent_id && Enum.find(projects, &(&1.lead_agent_id == agent_id)))
+
+    found && project_view(found)
+  end
+
+  defp project_view(%{slug: slug, name: name}), do: %{key: slug, slug: slug, name: name}
 
   defp agents_read do
     chat_agents = Schedules.agents()
@@ -344,7 +386,7 @@ defmodule OnticWeb.SchedulesLive do
     {commands, CommandRoutines.latest_runs(ids), CommandRoutines.recent_runs(ids, @strip_runs)}
   end
 
-  defp own_routines(agents, {schedules, last}, {commands, latest, recent}) do
+  defp own_routines(agents, {schedules, last}, {commands, latest, recent}, projects) do
     by_id = Map.new(agents, &{&1.id, &1})
 
     # A routine of an agent with no project, such as the chief of staff,
@@ -355,12 +397,21 @@ defmodule OnticWeb.SchedulesLive do
           schedule: s,
           agent: by_id[s.agent_id] || %{name: "Unknown agent", mark: :unknown},
           last: last[s.id],
+          project:
+            project_of(projects, [s.project_id, by_id[s.agent_id][:project_id]], s.agent_id),
           domain: if(s.project_id, do: s.domain)
         }
       end)
 
     prompts ++
-      Enum.map(commands, &command_view(&1, latest[&1.id], recent[&1.id] || [], agents))
+      Enum.map(commands, fn r ->
+        r
+        |> command_view(latest[r.id], recent[r.id] || [], agents)
+        |> Map.put(
+          :project,
+          project_of(projects, [r.project_id, by_id[r.agent_id][:project_id]], r.agent_id)
+        )
+      end)
   end
 
   # What `command_row/1` draws. The log of an open run is read once here. After that
@@ -416,6 +467,7 @@ defmodule OnticWeb.SchedulesLive do
 
       %{
         id: a.id,
+        project_id: a.project_id,
         slug: a.slug,
         name: a.name,
         mark: Icon.mark_for(a),
@@ -426,138 +478,122 @@ defmodule OnticWeb.SchedulesLive do
     end
   end
 
-  defp watch_items(watches) do
+  defp watch_items(watches, projects) do
     targets = targets(Enum.map(watches, &{&1.target_type, &1.target_id}))
-    for w <- watches, do: Map.put(targets[{w.target_type, w.target_id}], :watch, w)
+
+    for w <- watches do
+      target = targets[{w.target_type, w.target_id}]
+      ids = [target.project_id, w.project_id]
+      Map.merge(target, %{watch: w, project: project_of(projects, ids, target[:lead_id])})
+    end
   end
 
-  defp watches(focus, requested, state_filter, agent_filter, linked) do
-    own =
-      for w <- Watches.list(include_paused: true), DomainFocus.matches?(w.domain, focus), do: w
-
-    there = Enum.filter(linked, &DomainFocus.matches?(&1.watch.domain, focus))
-
-    items =
-      Enum.filter(watch_items(own) ++ there, &watch_matches?(&1, state_filter, agent_filter))
-
-    total = length(items)
-    pages = max(div(total + @watch_page_size - 1, @watch_page_size), 1)
-    page = min(requested, pages)
-    paged = Enum.slice(items, (page - 1) * @watch_page_size, @watch_page_size)
-    {paged, total, page, pages}
-  end
-
-  # Paginated lightweight PR watch projection (LIMIT 15 per page, excluding
-  # heavy `details` JSONB — link to `/prs` for full board).
-  defp prs(focus, requested, state_filter, agent_filter, linked) do
-    raw_rows =
+  # What a PR watch's row shows, without the heavy `details`: /prs has the full board. A PR is
+  # its repository's project, as there, else that of what it wakes.
+  defp pr_items(projects) do
+    watches =
       Repo.all(
         from w in PrWatch,
           where: w.status in [:active, :paused, :errored],
           order_by: [desc: w.inserted_at],
-          select: %{
-            id: w.id,
-            repo_slug: w.repo_slug,
-            pr_number: w.pr_number,
-            domain: w.domain,
-            target_kind: w.target_kind,
-            target_ref: w.target_ref,
-            status: w.status,
-            checks_state: w.checks_state,
-            review_state: w.review_state,
-            mergeable: w.mergeable,
-            wake_on: w.wake_on,
-            last_checked_at: w.last_checked_at,
-            next_check_at: w.next_check_at,
-            updated_at: w.updated_at,
-            error: w.error,
-            inserted_at: w.inserted_at
-          }
+          select:
+            map(w, [
+              :id,
+              :repo_slug,
+              :pr_number,
+              :domain,
+              :target_kind,
+              :target_ref,
+              :status,
+              :checks_state,
+              :review_state,
+              :mergeable,
+              :wake_on,
+              :last_checked_at,
+              :next_check_at,
+              :updated_at,
+              :error,
+              :inserted_at
+            ])
       )
 
-    shown? = &(DomainFocus.matches?(&1.domain, focus) and pr_state_matches?(&1, state_filter))
-    rows = Enum.filter(raw_rows, shown?)
+    by_repo =
+      for %{repo_key: "" <> _ = repo} = p <- projects,
+          into: %{},
+          do: {repo |> String.trim() |> String.downcase(), project_view(p)}
 
-    if agent_filter == "" do
-      rows = rows ++ Enum.filter(linked, &shown?.(&1.watch))
-      total = length(rows)
-      pages = max(div(total + @pr_page_size - 1, @pr_page_size), 1)
-      page = min(max(requested, 1), pages)
-      paged_rows = Enum.slice(rows, (page - 1) * @pr_page_size, @pr_page_size)
-      own = Enum.reject(paged_rows, &is_map_key(&1, :instance))
-      targets = targets(Enum.map(own, &{&1.target_kind, &1.target_ref}))
+    targets = targets(Enum.map(watches, &{&1.target_kind, &1.target_ref}))
 
-      paged =
-        for w <- paged_rows,
-            do:
-              if(w[:instance],
-                do: w,
-                else: Map.put(targets[{w.target_kind, w.target_ref}], :watch, w)
-              )
+    for w <- watches do
+      target = targets[{w.target_kind, w.target_ref}]
 
-      {paged, total, page, pages}
-    else
-      targets = targets(Enum.map(rows, &{&1.target_kind, &1.target_ref}))
+      project =
+        by_repo[String.downcase(w.repo_slug)] ||
+          project_of(projects, [target.project_id], target[:lead_id])
 
-      items =
-        for w <- rows,
-            item = Map.put(targets[{w.target_kind, w.target_ref}], :watch, w),
-            item[:agent_id] == agent_filter,
-            do: item
-
-      total = length(items)
-      pages = max(div(total + @pr_page_size - 1, @pr_page_size), 1)
-      page = min(max(requested, 1), pages)
-      paged = Enum.slice(items, (page - 1) * @pr_page_size, @pr_page_size)
-      {paged, total, page, pages}
+      Map.merge(target, %{watch: w, project: project})
     end
   end
 
-  defp filter_routines(routines, state_filter, agent_filter) do
-    Enum.filter(routines, fn r ->
-      agent_ok? = agent_filter == "" or routine(r).agent_id == agent_filter
-
-      state_ok? =
-        case state_filter do
-          "active" -> routine(r).enabled and not failing?(r)
-          "paused" -> not routine(r).enabled
-          "attention" -> failing?(r)
-          _ -> true
-        end
-
-      agent_ok? and state_ok?
-    end)
+  defp page_of(rows, requested, size) do
+    total = length(rows)
+    pages = max(div(total + size - 1, size), 1)
+    page = requested |> max(1) |> min(pages)
+    {Enum.slice(rows, (page - 1) * size, size), total, page, pages}
   end
 
-  defp watch_matches?(%{watch: w} = item, state_filter, agent_filter) do
-    agent_ok? = agent_filter == "" or item[:agent_id] == agent_filter
+  ## Filters
 
-    state_ok? =
-      case state_filter do
-        "active" -> w.status == :active and is_nil(w.held)
-        "paused" -> w.status == :paused or not is_nil(w.held)
-        "attention" -> w.status == :paused or not is_nil(w.held)
-        _ -> true
+  defp focused?(row, focus), do: DomainFocus.matches?(row_domain(row), focus)
+
+  # A row with no domain shows under each, as it does under every focus.
+  defp domain_ok?(_row, ""), do: true
+  defp domain_ok?(row, domain), do: to_string(row_domain(row)) in ["", domain]
+
+  defp row_domain(%{watch: watch}), do: watch.domain
+  defp row_domain(%{domain: domain}), do: domain
+
+  defp matches?(row, %{"state" => state, "agent" => agent, "project" => project}) do
+    (agent == "" or row_agent(row) == agent) and
+      (project == "" or project_key(row.project) == project) and
+      (state == "" or state_ok?(row, state))
+  end
+
+  defp row_agent(%{watch: _watch, agent_id: id}), do: id
+  defp row_agent(row), do: routine(row).agent_id
+
+  defp project_key(%{key: key}), do: key
+  defp project_key(nil), do: @no_project
+  # An older Ontic on a linked machine does not say.
+  defp project_key(:unknown), do: nil
+
+  defp state_ok?(%{watch: %Watch{} = w}, "active"), do: w.status == :active and is_nil(w.held)
+  defp state_ok?(%{watch: %Watch{} = w}, _state), do: w.status == :paused or not is_nil(w.held)
+
+  defp state_ok?(%{watch: w}, "active"), do: w.status == :active and is_nil(w.error)
+  defp state_ok?(%{watch: w}, "paused"), do: w.status == :paused
+
+  defp state_ok?(%{watch: w}, _attention),
+    do: w.status in [:paused, :errored] or w.error not in [nil, ""] or w.checks_state == :failure
+
+  defp state_ok?(row, "active"), do: routine(row).enabled and not failing?(row)
+  defp state_ok?(row, "paused"), do: not routine(row).enabled
+  defp state_ok?(row, _attention), do: failing?(row)
+
+  # The projects of these rows by name, a linked one with its machine's name, then No project
+  # where a row has none.
+  defp project_choices(rows) do
+    projects = for %{project: %{} = project} <- rows, uniq: true, do: project
+
+    choices =
+      for %{name: name} = project <-
+            projects |> Enum.uniq_by(& &1.key) |> Enum.sort_by(&String.downcase(&1.name)) do
+        {if(project[:instance], do: "#{name} (#{project.instance})", else: name), project.key}
       end
 
-    agent_ok? and state_ok?
-  end
-
-  defp pr_state_matches?(w, state_filter) do
-    case state_filter do
-      "active" ->
-        w.status == :active and is_nil(w.error)
-
-      "paused" ->
-        w.status == :paused
-
-      "attention" ->
-        w.status in [:paused, :errored] or (is_binary(w.error) and w.error != "") or
-          w.checks_state == :failure
-
-      _ ->
-        true
-    end
+    if Enum.any?(rows, &is_nil(&1.project)),
+      do: choices ++ [{"No project", @no_project}],
+      else: choices
   end
 
   # Each watch target's name, mark, title and the page that opens it, in
@@ -576,11 +612,21 @@ defmodule OnticWeb.SchedulesLive do
   defp by([], _read, _key), do: %{}
   defp by(ids, read, key), do: Map.new(read.(ids), &{key.(&1), &1})
 
+  @unknown_target %{
+    agent_id: nil,
+    project_id: nil,
+    name: "Unknown agent",
+    mark: :unknown,
+    path: nil
+  }
+
   defp target_view({:agent, id}, agents, _threads, _workers) do
     case agents[id] do
       %{} = agent ->
         %{
           agent_id: agent.id,
+          project_id: agent.project_id,
+          lead_id: agent.id,
           name: agent.name,
           title: agent.name,
           mark: Icon.mark_for(agent),
@@ -588,7 +634,7 @@ defmodule OnticWeb.SchedulesLive do
         }
 
       nil ->
-        %{agent_id: nil, name: "Unknown agent", title: "Unknown agent", mark: :unknown, path: nil}
+        Map.put(@unknown_target, :title, "Unknown agent")
     end
   end
 
@@ -600,6 +646,8 @@ defmodule OnticWeb.SchedulesLive do
 
         %{
           agent_id: thread.agent_id,
+          project_id: thread.project_id || (agent && agent.project_id),
+          lead_id: thread.agent_id,
           name: name,
           title: Thread.display_title(thread.title) || name,
           mark: (agent && Icon.mark_for(agent)) || :unknown,
@@ -607,7 +655,7 @@ defmodule OnticWeb.SchedulesLive do
         }
 
       nil ->
-        %{agent_id: nil, name: "Unknown agent", title: "A thread", mark: :unknown, path: nil}
+        Map.put(@unknown_target, :title, "A thread")
     end
   end
 
@@ -616,6 +664,7 @@ defmodule OnticWeb.SchedulesLive do
 
     %{
       agent_id: worker && worker.started_by_agent_id,
+      project_id: worker && worker.project_id,
       name: Workers.subject(ref),
       title: (worker && worker.title) || Workers.subject(ref),
       mark: if(worker, do: Icon.mark_for(worker), else: :template),
@@ -636,6 +685,7 @@ defmodule OnticWeb.SchedulesLive do
       no_matches?: not has_rows? and filtered?,
       starters?: data.routines_count == 0 and not filtered?,
       routines_count: data.routines_count,
+      projects: data.projects,
       agents: data.agents,
       default_agent: data.default_agent,
       watch_total: data.watch_total,
@@ -870,10 +920,7 @@ defmodule OnticWeb.SchedulesLive do
   def handle_event("close_history", _params, socket), do: {:noreply, assign(socket, history: nil)}
 
   def handle_event("filter", params, socket) do
-    filters = %{
-      "state" => Map.get(params, "state", socket.assigns.filters["state"] || ""),
-      "agent" => Map.get(params, "agent", socket.assigns.filters["agent"] || "")
-    }
+    filters = Map.merge(socket.assigns.filters, Map.take(params, Map.keys(@no_filters)))
 
     {:noreply, socket |> assign(filters: filters, watch_page: 1, pr_page: 1) |> change_results()}
   end
@@ -1011,6 +1058,7 @@ defmodule OnticWeb.SchedulesLive do
     {:noreply,
      socket
      |> cancel_refresh_timer()
+     |> update(:filters, &%{&1 | "domain" => ""})
      |> assign(watch_page: 1, pr_page: 1, ctx: nil, page: AsyncResult.loading())
      |> replace_rows(@empty_context)
      |> load()}
@@ -1404,6 +1452,14 @@ defmodule OnticWeb.SchedulesLive do
       else: options
   end
 
+  defp project_options(page, selected) do
+    options = if page.ok?, do: page.result.projects, else: []
+
+    if selected != "" and not List.keymember?(options, selected, 1),
+      do: [{"Selected project", selected} | options],
+      else: options
+  end
+
   defp schedule_failure(assigns) do
     ~H"""
     <.failure id="schedules-failed" failure={problem(@reason)} class="mb-4">
@@ -1425,6 +1481,7 @@ defmodule OnticWeb.SchedulesLive do
         starters: @starters,
         filtered?: assigns.filters != @no_filters,
         agent_options: agent_options(assigns.page, assigns.filters["agent"]),
+        project_options: project_options(assigns.page, assigns.filters["project"]),
         list_class:
           "divide-y divide-line desk:rounded-xl desk:border desk:border-line desk:bg-raised"
       )
@@ -1457,6 +1514,18 @@ defmodule OnticWeb.SchedulesLive do
           clear={JS.push("clear_filters")}
           phx-change="filter"
         >
+          <:filter
+            :if={@domain_focus == :all}
+            field={:domain}
+            label="Domain"
+            options={[{"All domains", ""}, {"Work", "work"}, {"Personal", "personal"}]}
+          />
+          <:filter
+            :if={length(@project_options) > 1 or @filters["project"] != ""}
+            field={:project}
+            label="Project"
+            options={[{"Every project", ""} | @project_options]}
+          />
           <:filter
             field={:state}
             label="State"
@@ -1586,7 +1655,12 @@ defmodule OnticWeb.SchedulesLive do
                 data-rows
                 class={@list_class}
               >
-                <.watch_row :for={{_dom_id, watch} <- @streams.watches} watch={watch} />
+                <.watch_row
+                  :for={{_dom_id, watch} <- @streams.watches}
+                  watch={watch}
+                  focus={@domain_focus}
+                  now={@now}
+                />
               </ul>
               <nav
                 :if={page.watch_pages > 1}
@@ -1648,7 +1722,12 @@ defmodule OnticWeb.SchedulesLive do
                 data-rows
                 class={@list_class}
               >
-                <.pr_row :for={{_dom_id, pr} <- @streams.prs} pr={pr} now={@now} />
+                <.pr_row
+                  :for={{_dom_id, pr} <- @streams.prs}
+                  pr={pr}
+                  focus={@domain_focus}
+                  now={@now}
+                />
               </ul>
               <nav
                 :if={page.pr_pages > 1}

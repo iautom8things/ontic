@@ -175,6 +175,7 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
     answer = call(:get)
     assert ids.(answer) == [seen.id]
     assert answer["routines"] == []
+    assert [%{"project" => %{"slug" => "millbrook", "name" => "Millbrook"}}] = answer["watches"]
     refute Jason.encode!(answer) =~ "Shedrow"
 
     for watch <- [hidden, in_thread, own], do: tap("watch", watch.id, "stop", 422)

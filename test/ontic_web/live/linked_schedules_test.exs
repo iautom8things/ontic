@@ -45,6 +45,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
         %{
           schedule: schedule,
           agent: "Garden PM",
+          project: %{slug: "garden", name: "Garden"},
           mark: %{shape: 2, hue: 3},
           last: %{id: @run, status: :sent, thread_id: @thread, started_at: at}
         },
@@ -61,6 +62,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
             next_run_at: next,
             inserted_at: at
           },
+          project: nil,
           run: %{id: @run, pid: 7, started_at: at},
           runs: [%{id: @run, pid: 7, started_at: at}],
           line: "12 of 40"
@@ -162,6 +164,24 @@ defmodule OnticWeb.LinkedSchedulesTest do
 
     for own <- ["Edit", "history", "Delete"],
         do: refute(has_element?(view, "#schedules-ctx-menu [role=menuitem]", own))
+  end
+
+  test "a row names its project there, and the filter tells it from one here", %{conn: conn} do
+    {:ok, _own} = Ontic.Projects.create(:owner, %{name: "Garden", slug: "garden", domain: :work})
+    annex!(%{"schedules" => true})
+    view = open(conn)
+
+    assert has_element?(view, "#routine-annex--#{@routine} [data-origin]", "Garden")
+    assert has_element?(view, "#command-annex--#{@command} [data-origin]", "No project")
+    # A machine on an older Ontic says neither project nor age.
+    refute has_element?(view, "#watch-annex--#{@watch} [data-origin]")
+    assert has_element?(view, "#schedules-filters", "Garden (annex)")
+
+    view |> element("#schedules-filters") |> render_change(%{"project" => "annex--garden"})
+    settle(view)
+    assert has_element?(view, "#routine-annex--#{@routine}")
+    refute has_element?(view, "#command-annex--#{@command}")
+    refute has_element?(view, "#watch-annex--#{@watch}")
   end
 
   test "a tap goes to its machine and the page says what happened", %{conn: conn} do
