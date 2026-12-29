@@ -268,6 +268,8 @@ defmodule OnticWeb.UpdateComponents do
   defp ready?(status), do: match?(%{why: why} when why in [:ready, :quiet], status.waiting)
 
   # Only work that runs holds this one back.
+  defp restart?(%{waiting: %{why: :limit}}), do: false
+
   defp restart?(%{work: work, waiting: waiting}),
     do: work == :waiting or (work == nil and match?(%{why: :quiet}, waiting))
 
@@ -280,6 +282,7 @@ defmodule OnticWeb.UpdateComponents do
     end
   end
 
+  defp update_state(%{waiting: %{why: :limit}}), do: {"quiet", "Waiting for GitHub"}
   defp update_state(%{work: :checking}), do: {"live", "Checking"}
   defp update_state(%{work: :waiting}), do: {"live", "Waiting for quiet"}
   defp update_state(%{last: %{ok: false}}), do: {"stuck", "Update failed"}
@@ -300,6 +303,7 @@ defmodule OnticWeb.UpdateComponents do
     end
   end
 
+  defp updater_line(%{waiting: %{why: :limit, text: text}}), do: text
   defp updater_line(%{work: :checking}), do: "Looking for a newer build."
 
   defp updater_line(%{agents: agents} = status) when is_integer(agents) and agents > 0,

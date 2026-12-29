@@ -53,7 +53,8 @@ defmodule Ontic.Updates.FleetPicture do
     lines = Enum.map(machines, &line(&1, newest, wish, settled, now))
     stages = Enum.map(lines, & &1.stage)
     asked = for line <- lines, wish && wish.machines[line.name], do: line.stage
-    show = show(stages, asked, settled)
+    moves? = Enum.any?(lines, &(wish && wish.machines[&1.name] && moves?(&1)))
+    show = show(stages, asked, moves?, settled)
     going? = show in [:going, :done]
     behind = Enum.count(stages, &(&1 == :behind))
 
@@ -69,17 +70,23 @@ defmodule Ontic.Updates.FleetPicture do
     }
   end
 
-  defp show(stages, asked, settled) do
+  defp show(stages, asked, moves?, settled) do
     cond do
-      Enum.any?(asked, &(&1 in [:next, :updating])) -> :going
+      moves? -> :going
       :behind in stages -> :offer
       :failed in stages -> :stopped
       Enum.any?(asked, &(&1 in [:asks, :by_hand])) -> :stopped
+      :updating in asked -> :going
       :offline in asked and settled < @says -> :stopped
       asked != [] and Enum.all?(asked, &(&1 == :done)) and settled < @says -> :done
       true -> nil
     end
   end
+
+  @doc "Whether something goes on there now. One that gives a reason waits for its own build."
+  @spec moves?(Everywhere.machine()) :: boolean()
+  def moves?(%{stage: stage, why: why}),
+    do: stage == :next or (stage == :updating and why == nil)
 
   defp line(machine, newest, wish, settled, now) do
     {stage, why} = stand(machine, newest, wish, wish && wish.machines[machine.name], settled, now)

@@ -24,7 +24,7 @@ defmodule Ontic.Updates.Everywhere do
 
   alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Instances
-  alias Ontic.Updates.{FleetPicture, Machine, Nightlies, Wish}
+  alias Ontic.Updates.{FleetPicture, Machine, Nightlies, Updater, Wish}
 
   @idle to_timeout(minute: 1)
   @busy to_timeout(second: 5)
@@ -539,7 +539,8 @@ defmodule Ontic.Updates.Everywhere do
         whole(machine.here, entry, wish, now)
 
       true ->
-        Wish.step(entry, machine.status, wish, now)
+        machines = if machine.peer == nil, do: Updater.machines()
+        Wish.step(entry, machine.status, wish, now, machines)
     end
   end
 
@@ -626,8 +627,7 @@ defmodule Ontic.Updates.Everywhere do
 
   defp settle(%{wish: wish} = state, machines, now) do
     lines = FleetPicture.draw(machines, wish, now, 0, []).machines
-    stages = for line <- lines, wish.machines[line.name], do: line.stage
-    moving? = Enum.any?(stages, &(&1 in [:next, :updating]))
+    moving? = Enum.any?(lines, &(wish.machines[&1.name] && FleetPicture.moves?(&1)))
 
     known? =
       Enum.all?(Map.keys(wish.machines), fn name -> Enum.any?(lines, &(&1.name == name)) end)
@@ -698,7 +698,8 @@ defmodule Ontic.Updates.Everywhere do
 
     with false <- Ontic.Application.quiet?(),
          %{status: %{work: nil} = status} <- Enum.find(machines, &(&1.peer == nil)),
-         true <- not match?(%{why: :quiet}, status.waiting) and state.shown.show != :going,
+         true <- not match?(%{why: :quiet}, status.waiting),
+         false <- moving?(state),
          true <- look?(state, machines, status, now) do
       task = Task.Supervisor.async_nolink(Ontic.Updates.Tasks, fn -> Machine.run(:check) end)
       tasks = Map.put(state.tasks, task.ref, {Instances.name(), :check})
@@ -707,6 +708,15 @@ defmodule Ontic.Updates.Everywhere do
       _not_now -> state
     end
   end
+
+  # A machine that waits for its own build does not keep the others from a newer one. This one
+  # is asked already while it waits like that.
+  defp moving?(%{shown: %{show: :going} = shown, wish: wish}) do
+    Enum.any?(shown.machines, &FleetPicture.moves?/1) or
+      (wish != nil and wish.machines[Instances.name()]["held"] != nil)
+  end
+
+  defp moving?(_state), do: false
 
   defp look?(state, machines, status, now) do
     newest = FleetPicture.newest(machines)

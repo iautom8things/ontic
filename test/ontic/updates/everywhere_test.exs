@@ -162,6 +162,28 @@ defmodule Ontic.Updates.EverywhereTest do
     assert {:error, _words} = Everywhere.retry("nobody")
   end
 
+  test "a machine without a build for its system hides no newer one from the others", %{dir: dir} do
+    link!("annex", there("0.2.50"))
+    UpdaterStub.everywhere!()
+    UpdaterStub.says!(dir, "approve", ran())
+    tap!()
+    assert_receive {:asked, "annex", %{"version" => "0.2.51"}}, 2_000
+
+    why = "0.2.51 is not out for Intel Macs yet."
+    waits = %{version: "0.2.51", stage: "updating", why: why}
+    says!("annex", there("0.2.50", %{everywhere: waits}))
+    state = shows!(&(stage(&1, me()) == :done))
+    assert %{show: :going, done: 1, total: 2} = state
+    assert %{stage: :updating, why: ^why} = Enum.find(state.machines, & &1.peer)
+
+    newer = %{waiting: %{why: "ready", text: "0.2.52 is ready to install."}}
+    link!("shed", there("0.2.51", newer))
+    changed("shed")
+    assert %{version: "0.2.52"} = shows!(&(&1.show == :offer))
+    tap!()
+    assert_receive {:asked, "annex", %{"version" => "0.2.52"}}, 2_000
+  end
+
   test "an update that failed without a tap shows until Retry", %{dir: dir} do
     skipped = %{waiting: %{why: "skipped", text: "0.2.51 is skipped: it did not start."}}
     UpdaterStub.says!(dir, "status", Map.merge(UpdaterStub.failure(), skipped))

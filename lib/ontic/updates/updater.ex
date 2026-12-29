@@ -65,12 +65,18 @@ defmodule Ontic.Updates.Updater do
           | {:approve, String.t()}
           | {:pause, non_neg_integer()}
 
-  @whys [:approval, :quiet, :ready, :building, :tests_failed, :skipped, :hold, :other]
+  @whys [:approval, :quiet, :ready, :building, :tests_failed, :skipped, :hold, :limit, :other]
+  # GitHub counts its questions by the hour, for all machines behind one address.
+  @limit "GitHub's hourly limit for this network is used up. It tries again within the hour."
   @commit ~r/\A[0-9a-f]{40}\z/
   # How long, in seconds, a page says what became of an approval.
   @started 60
   @shown 300
   @kept 86_400
+
+  @doc "What a page says while GitHub answers no more questions from this network."
+  @spec limit() :: String.t()
+  def limit, do: @limit
 
   @doc "What the updater says, or an error on a machine that has none."
   @spec status() :: {:ok, status()} | {:error, term()}
@@ -180,6 +186,22 @@ defmodule Ontic.Updates.Updater do
   end
 
   def parse(_other), do: {:error, :unreadable}
+
+  @doc """
+  The machines that take the same builds as this one, as in "Intel Macs". `architecture` is
+  the one Erlang was built for, which is the build's own.
+  """
+  @spec machines(String.t()) :: String.t()
+  def machines(architecture \\ to_string(:erlang.system_info(:system_architecture))) do
+    arm? = architecture =~ ~r/\A(aarch64|arm)/
+
+    case {architecture =~ "darwin", arm?} do
+      {true, true} -> "Apple silicon Macs"
+      {true, false} -> "Intel Macs"
+      {false, true} -> "Linux on ARM"
+      {false, false} -> "Linux on Intel and AMD"
+    end
+  end
 
   @doc "What a person calls a build: its version, or its short commit when it has none."
   @spec name(build()) :: String.t()
@@ -306,9 +328,19 @@ defmodule Ontic.Updates.Updater do
 
   defp older(build, _runs), do: build
 
-  defp waiting(%{"why" => why} = json) do
+  # The updater passes on GitHub's own words, which name no time.
+  defp waiting(%{"why" => "other", "text" => text} = json) when is_binary(text) do
+    if text =~ ~r/rate limit/i,
+      do: waiting(%{"why" => "limit", "text" => @limit}),
+      else: waiting(json, :other)
+  end
+
+  defp waiting(%{"why" => why} = json), do: waiting(json, one_of(why, @whys) || :other)
+  defp waiting(_none), do: nil
+
+  defp waiting(json, why) do
     waiting = %{
-      why: one_of(why, @whys) || :other,
+      why: why,
       text: text(json["text"]),
       version: text(json["version"]) || version_in(json["text"]),
       commit: if(is_binary(json["commit"]) and json["commit"] =~ @commit, do: json["commit"]),
@@ -318,8 +350,6 @@ defmodule Ontic.Updates.Updater do
 
     if waiting.why != :approval or waiting.commit, do: waiting
   end
-
-  defp waiting(_none), do: nil
 
   # The updater names a version of its own only for an approval. For the rest its words begin
   # with it, as in "0.2.51 is ready to install."
