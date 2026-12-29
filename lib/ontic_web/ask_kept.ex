@@ -10,10 +10,13 @@ defmodule OnticWeb.AskKept do
   after that, or after a restart, `watch/2` reads them from there. What broke off, or
   waits for a machine out of reach, is read again while a page watches, every few seconds for a
   minute and then every half minute.
+
+  For a question about a pull request it follows the checks too (`OnticWeb.AskChecks`), from
+  the first page that hands them over.
   """
   use GenServer, restart: :temporary
 
-  alias OnticWeb.AskAnswer
+  alias OnticWeb.{AskAnswer, AskChecks}
 
   @registry __MODULE__.Registry
   @supervisor __MODULE__.Supervisor
@@ -27,7 +30,7 @@ defmodule OnticWeb.AskKept do
 
   @typedoc """
   `{:sent, to, words}`, `{:refused, to, words}`, `{:answer, answer}`, `:failed` when the send
-  broke off, or `{:away, why}` when its thread cannot be read now.
+  broke off, `{:away, why}` when its thread cannot be read now, or `{:checks, now}`.
   """
   @type told :: tuple() | :failed
 
@@ -47,9 +50,12 @@ defmodule OnticWeb.AskKept do
   @spec start(String.t(), asked(), ((told() -> term()) -> term())) :: [told()]
   def start(id, asked, send) when is_function(send, 1), do: join(id, asked, send)
 
-  @doc "Watches question `id`, whose owner is `to`, and answers what was told so far."
-  @spec watch(String.t(), asked(), map()) :: [told()]
-  def watch(id, asked, to), do: join(id, asked, to)
+  @doc """
+  Watches question `id`, whose owner is `to`, and answers what was told so far. With `checks`
+  it follows those of that pull request too.
+  """
+  @spec watch(String.t(), asked(), map(), AskChecks.target() | nil) :: [told()]
+  def watch(id, asked, to, checks \\ nil), do: join(id, asked, to, checks)
 
   @doc "Whether an answer has ended."
   @spec over?(map() | nil) :: boolean()
@@ -64,7 +70,7 @@ defmodule OnticWeb.AskKept do
   def place(%{"slug" => slug}), do: slug
   def place(_to), do: nil
 
-  defp join(id, asked, from) do
+  defp join(id, asked, from, checks \\ nil) do
     callers = [self() | Process.get(:"$callers", [])]
     name = {:via, Registry, {@registry, id}}
 
@@ -75,7 +81,7 @@ defmodule OnticWeb.AskKept do
       {:ok, pid} -> pid
       {:error, {:already_started, pid}} -> pid
     end
-    |> GenServer.call({:watch, self(), from})
+    |> GenServer.call({:watch, self(), from, checks})
   catch
     # It ended just now, and the next watch starts another.
     :exit, _ended -> []
@@ -96,6 +102,8 @@ defmodule OnticWeb.AskKept do
       said: nil,
       answer: nil,
       away: nil,
+      checks: nil,
+      now: nil,
       reads: 0,
       waits?: false,
       pages: %{},
@@ -110,14 +118,19 @@ defmodule OnticWeb.AskKept do
   def handle_continue(to, state), do: {:noreply, read(%{state | to: to})}
 
   @impl GenServer
-  def handle_call({:watch, page, from}, _from, state) do
-    state = state |> once_more(from) |> watched(page)
-    {:reply, Enum.filter([state.said, state.answer, state.away], & &1), state}
+  def handle_call({:watch, page, from, checks}, _from, state) do
+    state = state |> once_more(from) |> follow(checks) |> look() |> watched(page)
+    {:reply, Enum.filter([state.said, state.answer, state.away, state.now], & &1), state}
   end
 
   @impl GenServer
   def handle_info({:told, told}, state), do: {:noreply, tell(state, told)}
   def handle_info(:follows, state), do: {:noreply, %{state | reads: 1}}
+
+  def handle_info({:pr_watch, _target}, state), do: {:noreply, look(state)}
+
+  def handle_info({:fleet_changed, name, _kind}, %{checks: %{"instance" => name}} = state),
+    do: {:noreply, look(state)}
 
   def handle_info({:EXIT, task, reason}, %{task: task} = state) do
     state = %{state | task: nil}
@@ -158,6 +171,20 @@ defmodule OnticWeb.AskKept do
 
   defp watched(%{pages: pages} = state, page) when is_map_key(pages, page), do: state
   defp watched(state, page), do: put_in(state.pages[page], Process.monitor(page))
+
+  defp follow(%{checks: nil} = state, %{} = checks) do
+    for topic <- AskChecks.topics(checks), do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
+    %{state | checks: checks}
+  end
+
+  defp follow(state, _checks), do: state
+
+  defp look(%{checks: nil} = state), do: state
+
+  defp look(state) do
+    now = {:checks, AskChecks.read(state.checks)}
+    if now == state.now, do: state, else: tell(state, now)
+  end
 
   # They pressed Send again after a refusal. The message id is the same.
   defp once_more(%{said: said, task: nil} = state, send)
@@ -228,5 +255,6 @@ defmodule OnticWeb.AskKept do
   defp keep(state, {:refused, to, _words} = told), do: %{state | said: told, to: to}
   defp keep(state, :failed), do: %{state | said: :failed, to: %{}}
   defp keep(state, {:away, _why} = told), do: %{state | away: told}
+  defp keep(state, {:checks, _now} = told), do: %{state | now: told}
   defp keep(state, answer), do: %{state | answer: answer, away: nil}
 end
