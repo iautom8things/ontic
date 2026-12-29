@@ -29,7 +29,7 @@ defmodule OnticWeb.PrWatchView do
   alias Ontic.Projects.Project
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
-  alias OnticWeb.DomainFocus
+  alias OnticWeb.{AskPage, DomainFocus}
 
   @default_filters %{
     "q" => "",
@@ -2012,6 +2012,22 @@ defmodule OnticWeb.PrWatchView do
   @doc "Canonical GitHub PR URL."
   @spec pr_href(map()) :: String.t()
   def pr_href(watch), do: "https://github.com/#{watch.repo_slug}/pull/#{watch.pr_number}"
+
+  @doc "A row of `/prs` as one line of text, for a question about the page."
+  @spec row_text(map()) :: String.t()
+  def row_text(group) do
+    owner = group.primary_watcher
+
+    AskPage.line(
+      [
+        group.ref,
+        if(group.has_title?, do: String.slice(group.title, 0, 100)),
+        "Project: " <> (group.project_name || group.project_slug || "none")
+      ] ++
+        Enum.reject(ask_facts(group), &String.starts_with?(&1, "Commit: ")) ++
+        [owner && "Owner: " <> owner.name, "Machine: " <> (group[:instance] || Instances.name())]
+    )
+  end
 
   @doc "What `OnticWeb.AskSheet` asks the owner of the pull request about."
   @spec ask_subject(map()) :: map()

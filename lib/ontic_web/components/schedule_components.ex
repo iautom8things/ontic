@@ -18,7 +18,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.Remote
   alias Ontic.Schedules.Cadence
-  alias OnticWeb.{AskSheet, CadenceForm, PrWatchView}
+  alias OnticWeb.{AskPage, AskSheet, CadenceForm, PrWatchView}
   alias OnticWeb.Components.CommandComponents
 
   @strip_runs 14
@@ -880,7 +880,73 @@ defmodule OnticWeb.Components.ScheduleComponents do
   defp sentence([one]), do: one
   defp sentence(words), do: Enum.join(Enum.drop(words, -1), ", ") <> " and " <> List.last(words)
 
-  ## Asking about a row
+  ## Asking about the page or a row
+
+  @doc "A row of `/schedules` as one line of text, for a question about the page."
+  @spec row_text(map(), DateTime.t()) :: String.t()
+  def row_text(%{schedule: s, agent: agent, last: last} = row, now) do
+    AskPage.line([
+      "Routine: " <> s.name,
+      row_project(row),
+      switched(s.enabled),
+      schedule_phrase(s.cron),
+      if(last,
+        do: "Last run: #{last.status} #{Stamp.at(last.started_at, now)}",
+        else: "Not run yet"
+      ),
+      "Owner: " <> agent.name,
+      row_machine(row)
+    ])
+  end
+
+  def row_text(%{command: r, run: run} = row, now) do
+    last = run && "#{run |> Run.state() |> to_string() |> String.replace("_", " ")}"
+
+    AskPage.line([
+      "Routine that runs a command: " <> r.name,
+      row_project(row),
+      switched(r.enabled),
+      schedule_phrase(r.cron),
+      if(run, do: "Last run: #{last} #{Stamp.at(run.started_at, now)}", else: "Not run yet"),
+      "Tells: " <> (row.tells || "the owner of this machine"),
+      row_machine(row)
+    ])
+  end
+
+  def row_text(%{watch: %{label: label} = w} = row, _now) do
+    timing = watch_timing(w)
+
+    AskPage.line([
+      "Agent watch: " <> label,
+      row_project(row),
+      "State: #{w.status}",
+      timing.cadence,
+      timing.detail,
+      "Owner: " <> row.name,
+      row_machine(row)
+    ])
+  end
+
+  def row_text(%{watch: w} = row, now) do
+    AskPage.line([
+      "Pull request watch: #{w.repo_slug} ##{w.pr_number}",
+      row_project(row),
+      "State: #{w.status}",
+      "Checks: #{w.checks_state || "unknown"}",
+      w.last_checked_at && "Checked: " <> Stamp.at(w.last_checked_at, now),
+      "Owner: " <> (row[:name] || row.title),
+      row_machine(row)
+    ])
+  end
+
+  defp row_project(%{project: %{name: name}}), do: "Project: " <> name
+  defp row_project(%{project: nil}), do: "Project: none"
+  defp row_project(_older), do: nil
+
+  defp row_machine(row), do: "Machine: " <> (row[:instance] || Ontic.Instances.name())
+
+  defp switched(true), do: "State: on"
+  defp switched(_off), do: "State: off"
 
   # The thread of the last run knows what it did, so it answers for the routine. Before the
   # first run its agent does. An older linked machine names neither.

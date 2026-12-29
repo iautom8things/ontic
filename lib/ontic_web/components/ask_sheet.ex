@@ -103,6 +103,7 @@ defmodule OnticWeb.AskSheet do
 
   # The window closed or shows another subject. The message is in its thread either way.
   def update(%{told: {mid, _told}}, socket), do: {:ok, cancel_async(socket, {:send, mid})}
+  def update(%{open: {subject, from}}, socket), do: {:ok, open(socket, subject, from, from)}
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
 
   defp told(socket, {:sent, to, words}) do
@@ -122,22 +123,8 @@ defmodule OnticWeb.AskSheet do
         %{"subject" => %{"about" => about} = subject, "from" => from, "beside" => beside},
         socket
       )
-      when is_binary(about) do
-    {:noreply,
-     socket
-     |> leave()
-     |> assign(
-       subject: subject,
-       from: from,
-       beside: beside,
-       to: subject["to"] || %{},
-       message_id: Ecto.UUID.generate(),
-       said: nil,
-       answer: nil,
-       state: :writing,
-       form_error: nil
-     )}
-  end
+      when is_binary(about),
+      do: {:noreply, open(socket, subject, from, beside)}
 
   def handle_event("close", _params, socket),
     do: {:noreply, socket |> leave() |> assign(subject: nil)}
@@ -157,6 +144,22 @@ defmodule OnticWeb.AskSheet do
   end
 
   def handle_event("send", _params, socket), do: {:noreply, socket}
+
+  defp open(socket, subject, from, beside) do
+    socket
+    |> leave()
+    |> assign(
+      subject: subject,
+      from: from,
+      beside: beside,
+      to: subject["to"] || %{},
+      message_id: Ecto.UUID.generate(),
+      said: nil,
+      answer: nil,
+      state: :writing,
+      form_error: nil
+    )
+  end
 
   # A message under way still goes out, and its process ends once it says so.
   defp leave(%{assigns: %{subject: %{}, state: {:sent, _words, _path}}} = socket),
@@ -438,7 +441,7 @@ defmodule OnticWeb.AskSheet do
               </p>
               <div class="flex items-center justify-between gap-3">
                 <p class="text-caption text-graphite">
-                  Its link, its state and what its row shows go along.
+                  {@subject["goes"] || "Its link, its state and what its row shows go along."}
                 </p>
                 <.button
                   id={@id <> "-send"}
