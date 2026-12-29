@@ -8,7 +8,8 @@ defmodule OnticWeb.SettingsLive do
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.ShellComponents, only: [page_head: 1, settings_list: 1, settings_page: 1]
+  import OnticWeb.ShellComponents,
+    only: [page_head: 1, settings_list: 1, settings_logout: 1, settings_page: 1]
 
   alias Ontic.Settings
   alias Ontic.Settings.Schema
@@ -264,6 +265,9 @@ defmodule OnticWeb.SettingsLive do
             <% build = Ontic.Updates.current() %> Ontic {build.version} · {build.sha} · {build.mode}
             <span :if={build.built_at}>Built {Ontic.Stamp.stamp(build.built_at)}</span>
           </.link>
+          <div class="border-t border-line pt-2 desk:px-px panel:hidden">
+            <.settings_logout id="settings-list-logout" />
+          </div>
         </div>
       </.settings_page>
     </Layouts.app>
