@@ -26,6 +26,10 @@ defmodule Ontic.OwnServers.Antigravity do
   A file that gives a key twice in one object counts as one nobody can read: Ontic and agy
   could each take another of the two.
 
+  agy takes the key "mcpServers" in any case. A server under each spelling counts for
+  `taken/1` and as one of the project. A file of the owner's with another spelling than
+  "mcpServers" counts as one nobody can read.
+
   agy tells nobody which tools only read, so every tool counts as one that does more.
 
   Every call asks because of `Ontic.Harness.Antigravity.Hook`, and agy runs a call when that
@@ -55,15 +59,16 @@ defmodule Ontic.OwnServers.Antigravity do
   @doc "The plan for a session on agy's `home` in folder `cwd`."
   @spec plan(Path.t(), Path.t()) :: plan()
   def plan(home, cwd) do
-    with {:ok, own} <- found([Path.join(home, "config")]),
-         {:ok, project} <- cwd |> project_folders() |> found() do
+    with {:ok, own} <- found([Path.join(home, "config")], &exact/1),
+         {:ok, project} <- cwd |> project_folders() |> found(&json/1) do
       own =
         own
         |> on()
         |> Enum.map(fn {name, all} -> %{name: name, source: placed(all)} end)
 
-      project = Enum.map(project, & &1.name) -- Enum.map(own, & &1.name)
-      %{on?: true, servers: own, project: Enum.uniq(project), note: note(project)}
+      # Each name once, since `--` takes away only one of two.
+      project = (project |> Enum.map(& &1.name) |> Enum.uniq()) -- Enum.map(own, & &1.name)
+      %{on?: true, servers: own, project: project, note: note(project)}
     else
       {:unreadable, path} ->
         off("Your MCP servers stay off in this session: Ontic could not read #{path}.")
@@ -81,7 +86,7 @@ defmodule Ontic.OwnServers.Antigravity do
   """
   @spec digests(Launch.t()) :: Ontic.OwnServers.Allowances.digests()
   def digests(%Launch{} = launch) do
-    case found([Path.join(home(launch), "config")]) do
+    case found([Path.join(home(launch), "config")], &exact/1) do
       {:ok, own} ->
         for {name, [%{source: "" <> _ = source, definition: definition}]} <- on(own),
             digest = Digest.of(source, [definition]),
@@ -153,7 +158,8 @@ defmodule Ontic.OwnServers.Antigravity do
       {:ok, %OrderedObject{values: values}} ->
         # Each name counts, also in a file that gives a key twice.
         names =
-          for {"mcpServers", %OrderedObject{values: servers}} <- values,
+          for {key, %OrderedObject{values: servers}} <- values,
+              servers_key?(key),
               {server, _definition} <- servers,
               do: Normalize.mcp_name(prefix <> server)
 
@@ -219,21 +225,21 @@ defmodule Ontic.OwnServers.Antigravity do
 
   ## Servers
 
-  defp found(folders) do
+  defp found(folders, read) do
     Enum.reduce_while(folders, {:ok, []}, fn folder, {:ok, found} ->
-      case servers(folder) do
+      case servers(folder, read) do
         {:ok, servers} -> {:cont, {:ok, found ++ servers}}
         unreadable -> {:halt, unreadable}
       end
     end)
   end
 
-  defp servers(folder) do
+  defp servers(folder, read) do
     with {:ok, config} <- json(Path.join(folder, "config.json")) do
       folder
       |> server_files()
       |> Enum.reduce_while({:ok, []}, fn {path, prefix}, {:ok, found} ->
-        case json(path) do
+        case read.(path) do
           {:ok, file} -> {:cont, {:ok, found ++ named(file, path, prefix, config)}}
           unreadable -> {:halt, unreadable}
         end
@@ -250,15 +256,16 @@ defmodule Ontic.OwnServers.Antigravity do
   end
 
   defp named(file, path, prefix, config) do
-    servers = if is_map(file["mcpServers"]), do: file["mcpServers"], else: %{}
     enabled? = prefix == "" or enabled?(config, Path.dirname(path))
 
-    for {name, definition} <- servers do
+    for {key, %{} = servers} <- file, servers_key?(key), {name, definition} <- servers do
       on? = enabled? and not match?(%{"disabled" => true}, definition)
       source = if prefix == "" or plugin_local?(name, definition), do: "user"
       %{name: prefix <> name, source: source, on?: on?, definition: definition}
     end
   end
+
+  defp servers_key?(key), do: :string.casefold(key) == "mcpservers"
 
   # The gate knows an outbox server by its whole name, which a plugin's prefix hides.
   defp plugin_local?(name, %{} = definition) do
@@ -338,6 +345,15 @@ defmodule Ontic.OwnServers.Antigravity do
     case File.ls(plugins) do
       {:ok, names} -> names |> Enum.sort() |> Enum.map(&Path.join(plugins, &1))
       {:error, _none} -> []
+    end
+  end
+
+  # A file of the owner's, which has to spell "mcpServers" just so.
+  defp exact(path) do
+    with {:ok, file} <- json(path) do
+      if Enum.any?(Map.keys(file), &(&1 != "mcpServers" and servers_key?(&1))),
+        do: {:unreadable, path},
+        else: {:ok, file}
     end
   end
 
