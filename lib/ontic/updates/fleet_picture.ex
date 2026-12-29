@@ -46,9 +46,8 @@ defmodule Ontic.Updates.FleetPicture do
   defp next(_status), do: nil
 
   @doc "The page's state. `settled` is for how many seconds nothing of the wish was on its way."
-  @spec draw([machine()], Wish.t() | nil, DateTime.t(), non_neg_integer(), [String.t()]) ::
-          Everywhere.t()
-  def draw(machines, wish, now, settled, news) do
+  @spec draw([machine()], Wish.t() | nil, DateTime.t(), non_neg_integer()) :: Everywhere.t()
+  def draw(machines, wish, now, settled) do
     newest = newest(machines)
     lines = Enum.map(machines, &line(&1, newest, wish, settled, now))
     stages = Enum.map(lines, & &1.stage)
@@ -66,7 +65,7 @@ defmodule Ontic.Updates.FleetPicture do
         if(show in [:going, :stopped, :done] and asked != [], do: length(asked), else: behind),
       machines: lines,
       changes: changes(machines),
-      news: news
+      news: []
     }
   end
 

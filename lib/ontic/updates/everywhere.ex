@@ -93,8 +93,9 @@ defmodule Ontic.Updates.Everywhere do
     * `:done`: "All on VERSION", for a minute or until `dismiss/1`.
 
   `total` counts the machines of the tap, or before it those that would take the build.
-  `news` is what is new since the oldest build a machine runs, in words, the newest first and
-  at most 20. It is empty when nobody knows.
+  `news` is what `version` brings this machine, in words, the newest first and at most 20: its
+  own changes and those of the builds between, as far as this machine does not run them. It is
+  empty when nobody knows.
   """
   @type t :: %{
           show: :offer | :going | :stopped | :done | nil,
@@ -452,14 +453,8 @@ defmodule Ontic.Updates.Everywhere do
     tasks = Enum.reduce(actions, state.tasks, &begin(&1, wish, &2))
     state = %{state | wish: wish, tasks: tasks} |> settle(machines, now) |> read_news(machines)
 
-    shown =
-      FleetPicture.draw(
-        machines,
-        state.wish,
-        now,
-        settled(state, now),
-        news(machines, state.wish)
-      )
+    shown = FleetPicture.draw(machines, state.wish, now, settled(state, now))
+    shown = %{shown | news: news(machines, shown.version)}
 
     before = page(state)
     state = %{state | shown: shown}
@@ -673,7 +668,7 @@ defmodule Ontic.Updates.Everywhere do
   defp settle(%{wish: nil} = state, _machines, _now), do: %{state | settled: nil}
 
   defp settle(%{wish: wish} = state, machines, now) do
-    lines = FleetPicture.draw(machines, wish, now, 0, []).machines
+    lines = FleetPicture.draw(machines, wish, now, 0).machines
     moving? = Enum.any?(lines, &(wish.machines[&1.name] && FleetPicture.moves?(&1)))
 
     known? =
@@ -783,15 +778,16 @@ defmodule Ontic.Updates.Everywhere do
 
   ## What is new
 
-  defp news(machines, wish) do
-    to = if wish, do: wish.version, else: FleetPicture.newest(machines)
-    from = oldest(machines)
-
-    builds = if Wish.newer?(to, from), do: Nightlies.known(), else: []
+  # The page heads it with `version`, so it holds what that build brings this machine. A machine
+  # further behind has its build on its own line and adds nothing the owner has read before.
+  defp news(machines, version) do
+    mine = Enum.find_value(machines, &(&1.peer == nil && &1.status.runs.version)) || version
+    builds = if Wish.newer?(version, oldest(machines)), do: Nightlies.known(), else: []
 
     for(
       build <- builds,
-      Wish.newer?(build.version, from) and not Wish.newer?(build.version, to),
+      build.version == version or
+        (Wish.newer?(build.version, mine) and Wish.newer?(version, build.version)),
       change <- build.changes,
       do: change.text
     )
