@@ -471,8 +471,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     view |> element("#insp-worker-card-#{ref}-peek") |> render_click()
     assert has_element?(view, "#worker-peek-drawer")
     assert has_element?(view, "#worker-peek-title", "Check idle peek drawer")
-    %{recent_calls: [%{call_id: call_id} | _]} = Runtime.info(sid)
-    assert has_element?(view, "#worker-peek-calls [id='worker-peek-call-#{call_id}']")
+    assert has_element?(view, "#worker-peek-calls li[id^='worker-peek-call-row-']")
 
     # Direct component check with raw Runtime.Session.recent_calls/1 shape (no :verb or :running keys).
     peek = WorkerPeekDrawer.open(ref, instance: "local")

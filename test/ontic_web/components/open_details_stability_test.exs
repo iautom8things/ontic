@@ -58,14 +58,36 @@ defmodule OnticWeb.Components.OpenDetailsStabilityTest do
     }
   end
 
-  defp call(peek, n) do
+  defp call(peek, n), do: call(peek, n, "call-#{n}")
+
+  defp call(peek, n, id, at \\ @now) do
     WorkerPeekDrawer.apply_event(peek, %{
       seq: n,
-      at: @now,
+      at: at,
       event:
         {:tool_started,
-         %{call_id: "call-#{n}", name: "Bash", summary: "cat crossing-#{n}.log", input: %{}}}
+         %{call_id: id, name: "Bash", summary: "cat crossing-#{n}.log", input: %{}}}
     })
+  end
+
+  # A call as a session at rest lists it.
+  defp recent(id, n),
+    do: %{call_id: id, name: "Bash", status: :completed, args: "cat crossing-#{n}.log"}
+
+  # The row and the fold of each call, by the log it reads.
+  defp rows(doc) do
+    for row <- LazyHTML.query(doc, "#worker-peek-calls li"), into: %{} do
+      [_, log] = Regex.run(~r/crossing-(\d+)\.log/, LazyHTML.text(row))
+      [row_id] = LazyHTML.attribute(row, "id")
+      [fold_id] = ids(row, "details")
+      {String.to_integer(log), {row_id, fold_id}}
+    end
+  end
+
+  defp assert_ids_apart(doc) do
+    ids = ids(doc, "[id]")
+    assert ids == Enum.uniq(ids)
+    for id <- ids(doc, "#worker-peek-calls [id]"), do: assert(id =~ ~r/\A[A-Za-z][\w-]*\z/)
   end
 
   defp drawer(peek),
@@ -90,19 +112,70 @@ defmodule OnticWeb.Components.OpenDetailsStabilityTest do
     ten = Enum.reduce(1..10, peek(), &call(&2, &1))
     twelve = Enum.reduce(11..12, ten, &call(&2, &1))
 
-    row = "#worker-peek-call-call-5"
-    assert ten |> drawer() |> LazyHTML.query(row) |> LazyHTML.text() =~ "crossing-5.log"
-
+    before = drawer(ten)
     after_push = drawer(twelve)
-    assert after_push |> LazyHTML.query(row) |> LazyHTML.text() =~ "crossing-5.log"
 
-    assert ids(after_push, "#worker-peek-calls li") ==
-             for(n <- 3..12, do: "worker-peek-call-call-#{n}")
+    assert before |> rows() |> Map.keys() |> Enum.sort() == Enum.to_list(1..10)
+    assert after_push |> rows() |> Map.keys() |> Enum.sort() == Enum.to_list(3..12)
 
-    assert_folds_stay(
-      after_push,
-      for(n <- 3..12, do: "worker-peek-call-call-#{n}-detail") ++ ["worker-peek-stderr"]
-    )
+    assert Map.take(rows(after_push), Enum.to_list(3..10)) ==
+             Map.take(rows(before), Enum.to_list(3..10))
+
+    folds = for n <- 3..12, do: after_push |> rows() |> Map.fetch!(n) |> elem(1)
+    assert_folds_stay(after_push, folds ++ ["worker-peek-stderr-harbor-1"])
+  end
+
+  @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
+  test "a call named like another call's fold keeps an id of its own" do
+    doc = peek() |> call(1, "x") |> call(2, "x-detail") |> drawer()
+
+    assert map_size(rows(doc)) == 2
+    assert_ids_apart(doc)
+  end
+
+  @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
+  test "a call id that starts again gets a row of its own, and each keeps it as the list slides" do
+    # The second start came at the same moment as the first, the third later.
+    started =
+      peek()
+      |> call(1, "again")
+      |> call(2, "again")
+      |> call(3, "again", DateTime.add(@now, 1))
+
+    # They share one summary, so their order tells them apart.
+    ids = fn doc ->
+      Enum.zip(ids(doc, "#worker-peek-calls li"), ids(doc, "#worker-peek-calls details"))
+    end
+
+    before = started |> drawer() |> tap(&assert_ids_apart/1) |> then(ids)
+    assert length(before) == 3
+
+    for {last, gone} <- [{11, 1}, {12, 2}] do
+      slid = 4..last |> Enum.reduce(started, &call(&2, &1)) |> drawer()
+      assert_ids_apart(slid)
+      left = Enum.drop(before, gone)
+      assert slid |> then(ids) |> Enum.take(length(left)) == left
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
+  test "a call with no id, or one with spaces and punctuation, still draws" do
+    odd = [nil, nil, "", "a b", "a_b", "a.b", "a_20b", "a\nb", "#é'\""]
+    calls = for {id, n} <- Enum.with_index(odd, 1), do: recent(id, n)
+    doc = drawer(%{peek() | calls: calls})
+
+    assert map_size(rows(doc)) == length(odd)
+    assert_ids_apart(doc)
+  end
+
+  @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
+  test "the same call on another worker shares no fold with this one" do
+    here = peek() |> call(1)
+    there = %{here | ref: "harbor-2"}
+    folds = fn peek -> peek |> drawer() |> ids("details") end
+
+    assert length(folds.(here)) == 2
+    assert folds.(here) -- folds.(there) == folds.(here)
   end
 
   @tag spec: "ontic.workers.worker_object"
