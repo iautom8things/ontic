@@ -9615,10 +9615,20 @@ defmodule OnticWeb.ThreadComponents do
               const waited = readDraft("ontic:draft:" + thread)?.text
               keepDraft("ontic:draft:" + thread, {id: newId(), text: waited ? waited + "\n\n" + text : text})
             })
-            // Another tab sent or cleared the draft this one loaded and never changed.
+            // Another tab sent or cleared the draft. When it began with the text that stands here,
+            // that text goes here too. What was changed here is newer than what went, so it is
+            // stored again, or the next load would take it for cleared.
             this.onStorage = e => {
-              if (e.key !== this.key() || e.newValue !== null || this.draft.id !== this.loaded) return
-              if (this.input.value === this.draft.text && !readDraft(this.key())) this.clear()
+              if (e.key !== this.key() || e.newValue !== null || readDraft(this.key())) return
+              let gone = null
+              try { gone = JSON.parse(e.oldValue) } catch (_e) {}
+              const {id, text} = this.draft
+              if (id === this.loaded || id === gone?.id || gone?.from?.includes(id)) {
+                if (this.input.value === text) this.clear()
+              } else if (text) {
+                this.stored = null
+                this.store()
+              }
             }
             window.addEventListener("storage", this.onStorage)
             this.handleEvent("composer:handoff", ({message_id}) => {
@@ -10097,6 +10107,8 @@ defmodule OnticWeb.ThreadComponents do
                 this.draft = {id: newId(), text}
                 this.inFlight = null
               } else {
+                // The versions it was loaded as, by which another tab knows its own text in it.
+                if (this.draft.id === this.loaded) this.draft.from = [...(this.draft.from || []), this.loaded].slice(-20)
                 this.draft.id = newId()
                 this.draft.text = text
               }

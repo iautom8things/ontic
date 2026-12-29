@@ -196,6 +196,29 @@ test("with no storage at all it says that nothing was kept", () => {
   assert.equal(page.lines.count, 1)
 })
 
+test("a draft stored again after another tab's clear outlives it, also within one millisecond", () => {
+  const real = Date.now
+  try {
+    for (const late of [0, 1, 50]) {
+      Date.now = () => 1000
+      const {tab, pass, localStorage} = browser()
+      const one = tab(), two = tab(), mine = {id: "m-3", text: "Plan Tuesday"}
+      two.page().keepDraft(DRAFT, mine)
+      one.page().keepDraft(DRAFT, {id: "m-4", text: "Plan Friday"})
+      one.page().dropDraft(DRAFT)
+      assert.equal(two.page().readDraft(DRAFT), null)
+      const cleared = Number(localStorage.getItem("ontic:at:" + DRAFT))
+      two.page().keepDraft(DRAFT, mine)
+      assert.ok(Number(localStorage.getItem("ontic:at:" + DRAFT)) > cleared)
+      // The other tab's process can deliver the time of its clear last.
+      if (late) localStorage.setItem("ontic:at:" + DRAFT, cleared + late)
+      pass(5000)
+      assert.deepEqual(two.page().readDraft(DRAFT), mine)
+      assert.deepEqual(tab().page().readDraft(DRAFT), mine)
+    }
+  } finally { Date.now = real }
+})
+
 test("another tab that empties localStorage raises no alarm, and nothing it emptied comes back", () => {
   for (const at of [100, 1000, 1999, 2100]) {
     const {tab, pass, world} = browser()
