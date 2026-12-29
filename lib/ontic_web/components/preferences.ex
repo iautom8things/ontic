@@ -119,21 +119,19 @@ defmodule OnticWeb.Preferences do
   end
 
   @impl Phoenix.LiveComponent
-  def render(%{shown?: false} = assigns), do: ~H|<div id={@id} class="min-h-(--o-hit)"></div>|
+  # The hook is there from the start: LiveView mounts none on an element that
+  # gets its phx-hook in a later patch.
+  def render(%{shown?: false} = assigns),
+    do: ~H|<div id={@id} phx-hook=".Preferences" class="min-h-(--o-hit)"></div>|
 
   def render(assigns) do
     assigns =
       assign(assigns,
         compact: assigns.id == "rail-preferences",
+        page?: assigns.id == "settings-preferences",
         editor: selected_editor(assigns.editors, assigns.preferred_editor),
         clock: Ontic.Stamp.preferences(),
-        fixed?: assigns.mode == "fixed",
-        blocked?: assigns.alerts.permission in ~w(denied unsupported),
-        activity: [
-          %{value: "all", label: "All", icon: "hero-bars-3-micro"},
-          %{value: "quiet", label: "Quiet", icon: "hero-bars-2-micro"},
-          %{value: "zen", label: "Zen", icon: "hero-minus-micro"}
-        ]
+        fixed?: assigns.mode == "fixed"
       )
 
     ~H"""
@@ -145,36 +143,14 @@ defmodule OnticWeb.Preferences do
         if(@compact, do: "gap-2.5", else: "gap-4")
       ]}
     >
-      <div class="grid gap-1.5">
-        <p class="text-meta font-semibold text-ink">Theme</p>
-        <.theme_segment id={@prefix <> "theme-segment"} />
-      </div>
-      <LookComponents.night_swatches id={@prefix <> "night-look"} active={@preset} />
-      <div class="grid gap-1.5">
-        <p class="text-meta font-semibold text-ink">Activity</p>
-        <.segmented
-          id={@prefix <> "activity-segment"}
-          label="Activity"
-          options={@activity}
-          hook="OnticWeb.Preferences.ActivitySegment"
-          size="sm"
-          class={activity_lit()}
-        />
-        <p :if={!@compact} class="text-caption text-graphite">
-          Quiet folds routine reads and searches. Zen hides each turn's work.
-        </p>
-      </div>
-      <.preference label="12-hour clock">
-        <:help>
-          {@clock.zone || Ontic.Ops.LocalZone.name()} · {Ontic.Stamp.clock(DateTime.utc_now())}
-        </:help>
-        <.switch
-          id={@prefix <> "clock-toggle"}
-          label="12-hour clock"
-          on={@clock.twelve?}
-          data-clock={if @clock.twelve?, do: "24", else: "12"}
-        />
-      </.preference>
+      <%= if @page? do %>
+        <.look prefix={@prefix} preset={@preset} />
+        <.activity prefix={@prefix} compact={@compact} />
+        <.clock prefix={@prefix} clock={@clock} />
+      <% else %>
+        <.alerts prefix={@prefix} compact={@compact} alerts={@alerts} on_alerts={@on_alerts} />
+        <.activity prefix={@prefix} compact={@compact} />
+      <% end %>
       <.preference label="Keep threads in place">
         <:help :if={!@compact}>
           Rows hold their place while agents work. Off brings what needs you to the top.
@@ -192,38 +168,11 @@ defmodule OnticWeb.Preferences do
           }
         />
       </.preference>
-      <div class="grid justify-items-start gap-1">
-        <.preference label="Alert me on this device" class="w-full">
-          <:help :if={!@compact or @blocked?}>
-            {OnticWeb.AlertsComponents.help(@alerts.permission)}
-          </:help>
-          <.switch
-            id={@prefix <> "alerts-switch"}
-            on={@alerts.on?}
-            label="Alert me on this device"
-            disabled={@blocked?}
-            data-alerts-on
-            phx-click="alerts_set"
-            phx-value-key="on"
-            phx-target="#alerts"
-          />
-        </.preference>
-        <.button
-          id={@prefix <> "alerts-open"}
-          type="button"
-          intent={:secondary}
-          size="sm"
-          aria-haspopup="dialog"
-          phx-click={
-            JS.push(@on_alerts, "alerts_open",
-              value: %{anchor: @prefix <> "alerts-open"},
-              target: "#alerts"
-            )
-          }
-        >
-          Choose alerts and quiet hours
-        </.button>
-      </div>
+      <%= if @page? do %>
+        <.alerts prefix={@prefix} compact={@compact} alerts={@alerts} on_alerts={@on_alerts} />
+      <% else %>
+        <.appearance prefix={@prefix} compact={@compact} preset={@preset} clock={@clock} />
+      <% end %>
       <div :if={@editor} class="grid min-w-0 gap-1.5">
         <p class="text-meta font-semibold text-ink">Open in editor</p>
         <.menu id={@prefix <> "editor-menu"} label="Preferred editor" class="min-w-0">
@@ -252,8 +201,14 @@ defmodule OnticWeb.Preferences do
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Preferences">
         // Keep threads in place lives in the rail_mode cookie, which the
         // server reads on each page load. A tap on the switch writes it.
+        // Opening Appearance makes the group taller, so the popover around
+        // it takes its place again.
         export default {
           mounted() {
+            this.sizes = new ResizeObserver(() => {
+              this.el.closest("[data-follow]")?.dispatchEvent(new CustomEvent("overlay:layout"))
+            })
+            this.sizes.observe(this.el)
             this.el.addEventListener("click", event => {
               const clock = event.target.closest("[data-clock]")
               if (clock) {
@@ -266,6 +221,7 @@ defmodule OnticWeb.Preferences do
               document.cookie = `rail_mode=${toggle.dataset.mode}; path=/; max-age=31536000; samesite=lax`
             })
           },
+          destroyed() { this.sizes.disconnect() },
         }
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".ActivitySegment">
@@ -299,6 +255,157 @@ defmodule OnticWeb.Preferences do
           },
         }
       </script>
+    </div>
+    """
+  end
+
+  attr :prefix, :string, required: true
+  attr :compact, :boolean, required: true
+  attr :preset, :string, required: true
+  attr :clock, :map, required: true
+
+  # What is set once and rarely again: one row that names the choices and
+  # opens in place to change them.
+  defp appearance(assigns) do
+    ~H"""
+    <div>
+      <button
+        id={@prefix <> "appearance"}
+        type="button"
+        aria-expanded="false"
+        aria-controls={@prefix <> "appearance-choices"}
+        phx-click={
+          JS.toggle(to: "#" <> @prefix <> "appearance-choices", display: "grid")
+          |> JS.toggle_attribute({"aria-expanded", "true", "false"})
+        }
+        class="group flex min-h-(--o-control-sm) w-full cursor-pointer items-center gap-3 text-left text-meta max-desk:min-h-(--o-hit)"
+      >
+        <span class="font-semibold text-ink">Appearance</span>
+        <span class="min-w-0 flex-1 truncate text-right text-ink-2">
+          <span class="hidden theme-system:inline">System</span>
+          <span class="hidden theme-light:inline">Light</span>
+          <span class="hidden theme-dark:inline">Dark</span>
+          · {LookComponents.active_name(@preset)} · {if @clock.twelve?, do: "12-hour", else: "24-hour"}
+        </span>
+        <.icon
+          name="hero-chevron-down-micro"
+          class="size-4 shrink-0 text-icon group-aria-expanded:rotate-180"
+        />
+      </button>
+      <div
+        id={@prefix <> "appearance-choices"}
+        class={["hidden min-w-0 pt-2", if(@compact, do: "gap-2.5", else: "gap-4")]}
+      >
+        <.look prefix={@prefix} preset={@preset} />
+        <.clock prefix={@prefix} clock={@clock} />
+      </div>
+    </div>
+    """
+  end
+
+  attr :prefix, :string, required: true
+  attr :preset, :string, required: true
+
+  defp look(assigns) do
+    ~H"""
+    <div class="grid gap-1.5">
+      <p class="text-meta font-semibold text-ink">Theme</p>
+      <.theme_segment id={@prefix <> "theme-segment"} />
+    </div>
+    <LookComponents.night_swatches id={@prefix <> "night-look"} active={@preset} />
+    """
+  end
+
+  attr :prefix, :string, required: true
+  attr :clock, :map, required: true
+
+  defp clock(assigns) do
+    ~H"""
+    <.preference label="12-hour clock">
+      <:help>
+        {@clock.zone || Ontic.Ops.LocalZone.name()} · {Ontic.Stamp.clock(DateTime.utc_now())}
+      </:help>
+      <.switch
+        id={@prefix <> "clock-toggle"}
+        label="12-hour clock"
+        on={@clock.twelve?}
+        data-clock={if @clock.twelve?, do: "24", else: "12"}
+      />
+    </.preference>
+    """
+  end
+
+  attr :prefix, :string, required: true
+  attr :compact, :boolean, required: true
+
+  defp activity(assigns) do
+    assigns =
+      assign(assigns,
+        activity: [
+          %{value: "all", label: "All", icon: "hero-bars-3-micro"},
+          %{value: "quiet", label: "Quiet", icon: "hero-bars-2-micro"},
+          %{value: "zen", label: "Zen", icon: "hero-minus-micro"}
+        ]
+      )
+
+    ~H"""
+    <div class="grid gap-1.5">
+      <p class="text-meta font-semibold text-ink">Activity</p>
+      <.segmented
+        id={@prefix <> "activity-segment"}
+        label="Activity"
+        options={@activity}
+        hook="OnticWeb.Preferences.ActivitySegment"
+        size="sm"
+        class={activity_lit()}
+      />
+      <p :if={!@compact} class="text-caption text-graphite">
+        Quiet folds routine reads and searches. Zen hides each turn's work.
+      </p>
+    </div>
+    """
+  end
+
+  attr :prefix, :string, required: true
+  attr :compact, :boolean, required: true
+  attr :alerts, :map, required: true
+  attr :on_alerts, :any, required: true
+
+  defp alerts(assigns) do
+    assigns = assign(assigns, blocked?: assigns.alerts.permission in ~w(denied unsupported))
+
+    ~H"""
+    <div class="grid justify-items-start gap-1">
+      <.preference label="Alert me on this device" class="w-full">
+        <:help :if={!@compact or @blocked?}>
+          {OnticWeb.AlertsComponents.help(@alerts.permission)}
+        </:help>
+        <.switch
+          id={@prefix <> "alerts-switch"}
+          on={@alerts.on?}
+          label="Alert me on this device"
+          disabled={@blocked?}
+          data-alerts-on
+          phx-click="alerts_set"
+          phx-value-key="on"
+          phx-target="#alerts"
+        />
+      </.preference>
+      <.button
+        id={@prefix <> "alerts-open"}
+        type="button"
+        intent={:secondary}
+        size="sm"
+        aria-haspopup="dialog"
+        phx-click={
+          JS.push(@on_alerts, "alerts_open",
+            value: %{anchor: @prefix <> "alerts-open"},
+            target: "#alerts"
+          )
+        }
+      >
+        Choose alerts and quiet hours
+      </.button>
     </div>
     """
   end

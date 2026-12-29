@@ -808,6 +808,7 @@ defmodule OnticWeb.Components.Surfaces do
             this.sync()
             if (this.isOpen) this.focusIn()
           })
+          this.el.addEventListener("overlay:layout", () => { if (this.isOpen) this.layout() })
           this.onDown = e => this.pointerdown(e)
           this.onResize = () => {
             this.responsiveTrigger()

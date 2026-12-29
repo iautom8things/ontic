@@ -214,8 +214,9 @@ defmodule OnticWeb.Components.LookComponents do
   defp chips(swatch),
     do: [swatch.canvas, swatch.raised, swatch.ink, swatch.accent, swatch.live, swatch.stuck]
 
-  defp active_name(nil), do: "Custom"
-  defp active_name(key), do: Presets.get(key).name
+  @doc "The night look's name, Custom for one no preset holds."
+  def active_name(nil), do: "Custom"
+  def active_name(key), do: Presets.get(key).name
 
   # Roving focus: the look's preset takes the tab stop, else the first.
   defp tabindex(key, active, presets) do
