@@ -624,7 +624,7 @@ defmodule OnticWeb.Peer.OperatorController do
                 into: %{},
                 do: {mid, entry}
 
-          follow(conn, %{
+          stream = %{
             thread: thread,
             id: id,
             state: state,
@@ -635,7 +635,13 @@ defmodule OnticWeb.Peer.OperatorController do
             ended: page["ended"],
             place: page["thread"]["place"],
             usage: read_usage(conn, thread)
-          })
+          }
+
+          # A write that fails says that the reading machine hung up. The plug still owes a conn.
+          case follow(conn, stream) do
+            %Plug.Conn{} = conn -> conn
+            {:error, _closed} -> conn
+          end
 
         {:error, _closed} ->
           conn
