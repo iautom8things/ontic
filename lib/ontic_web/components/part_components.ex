@@ -451,6 +451,11 @@ defmodule OnticWeb.PartComponents do
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WidgetFrame">
         const MIN = 96, MAX = 1600
+        // The height each widget last had at a width, so the next visit draws it as tall at once.
+        const HEIGHTS = "ontic:widget-heights", KEPT = 200
+        const heights = () => {
+          try { return new Map(JSON.parse(localStorage.getItem(HEIGHTS)) || []) } catch { return new Map() }
+        }
         const pageTheme = () => {
           const t = document.documentElement.dataset.theme
           if (t === "light" || t === "dark") return t
@@ -493,13 +498,15 @@ defmodule OnticWeb.PartComponents do
             this.frame.style.colorScheme = this.theme
             this.lights()
             this.src = this.frame.getAttribute("src")
+            const last = heights().get(this.sizeKey())
+            if (last) this.frame.style.height = last + "px"
             this.frame.addEventListener("load", () => {
               this.disconnectFrame()
               if (!this.frame.hasAttribute("src")) return
               const timer = this.timer = setTimeout(() => this.gone(), 2000)
               this.line = connect(this.frame, this.theme, {
                 ready: () => clearTimeout(timer),
-                height: d => { if (!this.dialog.matches(":modal") && typeof d.value === "number") this.frame.style.height = Math.min(MAX, Math.max(MIN, Math.round(d.value))) + "px" },
+                height: d => { if (!this.dialog.matches(":modal") && typeof d.value === "number") this.size(Math.min(MAX, Math.max(MIN, Math.round(d.value)))) },
                 pick: d => this.picked(d),
                 pick_cancel: () => this.picking(false),
                 search: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:search")) },
@@ -530,6 +537,15 @@ defmodule OnticWeb.PartComponents do
             this.figure?.removeEventListener("click", this.onAct)
             window.removeEventListener("ontic:look", this.onLook)
             this.disconnectFrame()
+          },
+          sizeKey() { return this.el.dataset.ref + " " + this.el.clientWidth },
+          size(height) {
+            this.frame.style.height = height + "px"
+            const all = heights(), key = this.sizeKey()
+            if (all.get(key) === height) return
+            all.delete(key)
+            all.set(key, height)
+            try { localStorage.setItem(HEIGHTS, JSON.stringify([...all].slice(-KEPT))) } catch {}
           },
           disconnectFrame() {
             clearTimeout(this.timer)

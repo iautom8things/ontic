@@ -4121,6 +4121,15 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* A picture has its size before it loads, so nothing under it moves. The 2px are its button's edges. */
+.o-picture {
+  width: min(var(--w) + 2px, 100%);
+
+  @variant max-desk {
+    width: min(var(--w) + 2px, 100%, calc(var(--spacing) * 60 * var(--ratio) + 2px));
+  }
+}
+
 .o-viewer-image {
   max-block-size: calc(100dvh - var(--o-hit) * 3);
 }

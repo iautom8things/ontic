@@ -1322,6 +1322,52 @@ const checks = [
     must(Math.max(...passes) < all / 2, "One mark restyled " + Math.max(...passes) + " of " + all + " elements")
     return Math.max(...passes) + " of " + all + " elements"
   }},
+  {name: "what they read stays when something above it gets another height", async run({page, open}) {
+    await open("Read the shelf lists")
+    await wait(1200)
+    await page.mouse.move(900, 450)
+    for (let n = 0; n < 12; n++) {
+      await page.mouse.wheel(0, -200)
+      await wait(40)
+    }
+    await wait(1200)
+    // A widget that reports its height, or a picture that loads, changes a row the same way.
+    const moves = await page.evaluate(async () => {
+      const edge = document.querySelector("#thread-top").getBoundingClientRect().bottom
+      const rows = [...document.querySelectorAll("#entries > *")]
+      const at = rows.findIndex(row => row.getBoundingClientRect().top > edge)
+      const reading = rows[at], above = rows.slice(0, at).filter(row => row.getBoundingClientRect().bottom < edge)
+      if (above.length < 3) return null
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const top = () => reading.getBoundingClientRect().top
+      const start = top(), seen = []
+      const box = document.createElement("div")
+      box.style.height = "320px"
+      for (const change of [() => above.at(-1).append(box), () => { box.style.height = "96px" }, () => box.remove()]) {
+        change()
+        await frame()
+        seen.push(Math.round(top() - start))
+      }
+      return seen
+    })
+    must(moves, "No rows stand above, so this shows nothing")
+    must(moves.every(by => Math.abs(by) <= 1), "The text moved by " + moves + " px")
+
+    // On their way up it can change in view. What stands below it stays.
+    await page.mouse.wheel(0, -120)
+    await wait(200)
+    const below = await page.evaluate(async () => {
+      const high = innerHeight * 0.35
+      const row = [...document.querySelectorAll("#entries > *")].find(row => row.getBoundingClientRect().bottom > high)
+      const above = row.previousElementSibling, start = row.getBoundingClientRect().top
+      const box = document.createElement("div")
+      box.style.height = "60px"
+      above.append(box)
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return Math.round(row.getBoundingClientRect().top - start)
+    })
+    must(Math.abs(below) <= 1, "On the way up the text moved by " + below + " px")
+  }},
   {name: "going up reads on to the start of the thread", async run({page, open}) {
     // So high that the first page of the linked thread does not fill it, and nothing scrolls.
     await page.setViewportSize({width: 1440, height: 3000})
