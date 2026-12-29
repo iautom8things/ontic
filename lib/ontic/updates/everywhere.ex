@@ -86,7 +86,7 @@ defmodule Ontic.Updates.Everywhere do
     * `:offer`: "Update to VERSION".
     * `:going`: "Updating DONE of TOTAL".
     * `:stopped`: the tap is through, but a machine failed, asks or is offline.
-    * `:done`: "All on VERSION", for a minute.
+    * `:done`: "All on VERSION", for a minute or until `dismiss/1`.
 
   `total` counts the machines of the tap, or before it those that would take the build.
   `news` is what is new since the oldest build a machine runs, in words, the newest first and
@@ -135,6 +135,13 @@ defmodule Ontic.Updates.Everywhere do
   def retry(name), do: ask({:retry, name}, {:error, "Ontic is busy. Try again."})
 
   @doc """
+  Takes how the update to `version` went off every page, also after a restart. An offer still
+  shows, and so does all of a newer version or of another tap.
+  """
+  @spec dismiss(String.t()) :: :ok
+  def dismiss(version), do: ask({:dismiss, version}, :ok)
+
+  @doc """
   The tap of the owner on the linked machine `from`, for this machine alone. `seen` is
   `Ontic.Updates.Wish.read/1` of its request. This machine's own updater still finds, checks and
   compares the build.
@@ -170,7 +177,8 @@ defmodule Ontic.Updates.Everywhere do
       looked: nil,
       started: DateTime.utc_now(),
       told: nil,
-      read: nil
+      read: nil,
+      dismissed: read_dismissed()
     }
 
     # As `Ontic.Updates.Machine`: a server from a checkout works only with a given updater.
@@ -189,13 +197,20 @@ defmodule Ontic.Updates.Everywhere do
   end
 
   @impl GenServer
-  def handle_call(:state, _from, state), do: {:reply, state.shown, state}
+  def handle_call(:state, _from, state), do: {:reply, page(state), state}
   def handle_call(:here, _from, state), do: {:reply, state.here, state}
 
   def handle_call({:update_all, seen}, _from, state),
     do: tapped(state, fn -> tap_all(state, seen) end)
 
   def handle_call({:retry, name}, _from, state), do: tapped(state, fn -> tap_one(state, name) end)
+
+  def handle_call({:dismiss, version}, _from, state) do
+    before = page(state)
+    state = dismissed(state, version)
+    tell_pages(before, state)
+    {:reply, :ok, state}
+  end
 
   def handle_call({:take, from, seen, actor}, _from, state) do
     case safely({:error, :busy}, fn -> taken(state.wish, from, seen, actor) end) do
@@ -207,8 +222,8 @@ defmodule Ontic.Updates.Everywhere do
   defp tapped(state, fun) do
     case safely({:error, @lost}, fun) do
       {:ok, wish} ->
-        state = went_on(state, wish)
-        {:reply, {:ok, state.shown}, state}
+        state = state |> dismissed(nil) |> went_on(wish)
+        {:reply, {:ok, page(state)}, state}
 
       {:error, words} when is_binary(words) ->
         {:reply, {:error, words}, state}
@@ -403,10 +418,44 @@ defmodule Ontic.Updates.Everywhere do
         news(machines, state.wish)
       )
 
-    if shown != state.shown,
-      do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:update_everywhere, shown})
+    before = page(state)
+    state = %{state | shown: shown}
+    tell_pages(before, state)
+    later(tell(state))
+  end
 
-    later(tell(%{state | shown: shown}))
+  defp tell_pages(before, state) do
+    shown = page(state)
+
+    if shown != before,
+      do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:update_everywhere, shown})
+  end
+
+  # What the pages draw: what the owner dismissed comes back only for a newer version.
+  defp page(%{shown: %{show: show, version: version} = shown, dismissed: gone})
+       when show in [:going, :stopped, :done] and is_binary(gone) do
+    if version == gone or Wish.newer?(gone, version), do: %{shown | show: nil}, else: shown
+  end
+
+  defp page(%{shown: shown}), do: shown
+
+  defp dismissed(%{dismissed: version} = state, version), do: state
+
+  defp dismissed(state, version) do
+    if version, do: File.write(dismissed_file(), version), else: File.rm(dismissed_file())
+    %{state | dismissed: version}
+  end
+
+  defp read_dismissed do
+    case File.read(dismissed_file()) do
+      {:ok, version} -> version
+      _nothing -> nil
+    end
+  end
+
+  defp dismissed_file do
+    Ontic.Env.get(:update_dismissed_file) ||
+      Path.join(Ontic.Paths.state_dir(), "update-dismissed")
   end
 
   # The other machines read it from the snapshot, which the event stream then sends again.

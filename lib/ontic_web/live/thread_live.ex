@@ -11961,7 +11961,6 @@ defmodule OnticWeb.ThreadLive do
               >
                 <.helper_wait :for={helper <- @helpers} helper={helper} />
               </div>
-              <div id="update-room" aria-hidden="true" class="shrink-0"></div>
               <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
             </div>
             <.composer
@@ -13214,11 +13213,8 @@ defmodule OnticWeb.ThreadLive do
             this.pill.inert = !shown
             if (this.mode !== "end") this.height = this.readingHeight()
           },
-          // The end is the end of the messages. The room under them, to scroll the last one
-          // clear of the Update button, is below it, so nothing moves when that comes.
           end() {
-            const s = this.scroller, room = document.getElementById("update-room")
-            return s.scrollHeight - s.clientHeight - (room?.offsetHeight || 0)
+            return this.scroller.scrollHeight - this.scroller.clientHeight
           },
           gap() {
             return this.end() - this.scroller.scrollTop

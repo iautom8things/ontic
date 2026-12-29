@@ -1,20 +1,22 @@
 defmodule OnticWeb.UpdateButton do
   @moduledoc """
-  The one Update button for all of the owner's machines, bottom right on every page
-  (ontic.web.shell.req.update_button).
+  The one Update button for all of the owner's machines (ontic.web.shell.req.update_button).
 
   One tap updates every machine. The button then says how far they are, names the one that
   failed or is out of reach, and leaves once all run the build. The arrow beside it opens what
   is new, the machines and the changed release files.
 
-  It stands under every sheet and never on the composer, the Inspector or a bar. The hook puts
-  it in the first place that is free: the corner, the free row over the composer, or above that.
+  It has one fixed `place` in the page's own layout, so it lies on nothing and nothing moves it:
+  `:rail`, a row of the desk rail between the threads and Projects, and `:phone`, a row on the
+  phone's tab bar. Both are on the page, and the width shows one.
   """
   use OnticWeb, :live_component
 
   alias Ontic.Updates.Everywhere
 
-  @id "shell-update"
+  @places [rail: "shell-update", phone: "phone-shell-update"]
+  # How long All on <version> stays once a page shows it.
+  @said to_timeout(second: 6)
   @words %{
     current: "Up to date",
     behind: "Can update",
@@ -31,12 +33,52 @@ defmodule OnticWeb.UpdateButton do
   @again [:failed, :asks]
   @owner [:by_hand | @again]
 
+  @doc "The component's id in `place`."
+  @spec id(:rail | :phone) :: String.t()
+  def id(place), do: Keyword.fetch!(@places, place)
+
   @doc "Puts a new state in the button of the calling page."
   @spec put(Everywhere.t()) :: :ok
-  def put(state), do: send_update(__MODULE__, id: @id, update: state)
+  def put(state) do
+    for {_place, id} <- @places, do: send_update(__MODULE__, id: id, update: state)
+    :ok
+  end
 
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, update: Everywhere.state(), refused: nil)}
+  def mount(socket),
+    do: {:ok, assign(socket, update: Everywhere.state(), refused: nil, leaves: nil)}
+
+  @impl Phoenix.LiveComponent
+  def update(%{said: version}, %{assigns: %{update: update}} = socket) do
+    if update.show == :done and update.version == version,
+      do: {:ok, dismissed(socket)},
+      else: {:ok, socket}
+  end
+
+  def update(assigns, socket), do: {:ok, socket |> assign(assigns) |> leave_soon()}
+
+  # All on <version> goes by itself, once for each version.
+  defp leave_soon(
+         %{assigns: %{update: %{show: :done, version: version}, leaves: leaves}} = socket
+       )
+       when version != leaves do
+    if connected?(socket) do
+      said = Ontic.Env.get(:update_said_ms, @said)
+      send_update_after(__MODULE__, [id: socket.assigns.id, said: version], said)
+      assign(socket, leaves: version)
+    else
+      socket
+    end
+  end
+
+  defp leave_soon(%{assigns: %{update: %{show: :done}}} = socket), do: socket
+  defp leave_soon(socket), do: assign(socket, leaves: nil)
+
+  # It leaves this page at once, whatever the server of the updates says.
+  defp dismissed(%{assigns: %{update: update}} = socket) do
+    Everywhere.dismiss(update.version)
+    assign(socket, update: %{update | show: nil}, refused: nil)
+  end
 
   @impl Phoenix.LiveComponent
   # The owner approves what they saw. A state that came while the tap was on its way is
@@ -57,20 +99,32 @@ defmodule OnticWeb.UpdateButton do
     end
   end
 
+  def handle_event("dismiss", %{"version" => version}, %{assigns: %{update: update}} = socket) do
+    if update.version == version and update.show in [:done, :stopped],
+      do: {:noreply, dismissed(socket)},
+      else: {:noreply, socket}
+  end
+
   defp answered(socket, {:ok, state}), do: assign(socket, update: state, refused: nil)
   defp answered(socket, {:error, words}), do: assign(socket, refused: words)
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
+    assigns = assign(assigns, p: if(assigns.place == :rail, do: "update", else: "phone-update"))
+
     ~H"""
-    <div id={@id} phx-hook=".UpdatePlace" class="contents">
+    <div id={@id} class="contents">
       <div
         :if={@update.show}
-        id="update-button"
+        id={@p <> "-button"}
         role="status"
         data-show={@update.show}
         class={[
-          "fixed right-4 bottom-4 layer-header flex overflow-hidden rounded-lg shadow-pop max-desk:right-3",
+          "flex overflow-hidden",
+          if(@place == :rail,
+            do: "relative mx-2.5 my-2 shrink-0 flex-wrap rounded-lg",
+            else: "fixed inset-x-0 bottom-on-tabbar layer-header h-(--o-update-row) desk:hidden"
+          ),
           "text-body-sm font-semibold [:root[data-update-tap=connecting]_&]:brightness-75",
           if(needs_you?(@update),
             do: "bg-turn text-on-turn",
@@ -80,7 +134,7 @@ defmodule OnticWeb.UpdateButton do
       >
         <span
           :if={@update.show == :going}
-          id="update-progress"
+          data-progress
           aria-hidden="true"
           class="absolute inset-y-0 left-0 bg-ink/35 transition-all duration-(--o-dur-enter)"
           style={"width: #{percent(@update)}%"}
@@ -88,86 +142,118 @@ defmodule OnticWeb.UpdateButton do
         </span>
         <button
           :if={@update.show == :offer}
-          id="update-all"
+          id={@p <> "-all"}
           type="button"
+          data-early-tap
           phx-click="update"
           phx-value-seen={seen(@update)}
           phx-target={@myself}
           data-drawn={drawn(@update)}
-          class="relative flex min-h-(--o-hit) min-w-0 cursor-pointer items-center gap-2 pr-3 pl-4 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-10"
+          class="relative flex min-h-(--o-hit) min-w-0 flex-1 cursor-pointer items-center gap-2 pr-3 pl-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-10"
         >
-          <.icon name="hero-arrow-down-circle-mini" class="size-5 shrink-0" />
+          <%!-- The narrowest sidebar has no room for it beside the whole version. --%>
+          <.icon name="hero-arrow-down-circle-mini" class="size-5 shrink-0 @max-2xs:hidden" />
           <span class="grid min-w-0 text-left">
             <span class="truncate [:root[data-update-tap]_&]:hidden">
               Update to {@update.version}
             </span>
             <.early_tap />
-            <span :if={@refused} id="update-refused" class="text-caption font-medium">
+            <span :if={@refused} id={@p <> "-refused"} class="text-caption font-medium">
               {@refused}
             </span>
           </span>
         </button>
         <p
           :if={@update.show != :offer}
-          id="update-says"
-          class="relative flex min-h-(--o-hit) min-w-0 items-center gap-2 py-1.5 pr-3 pl-4 desk:min-h-10"
+          id={@p <> "-says"}
+          class="relative flex min-h-(--o-hit) min-w-0 flex-1 items-center gap-2 pr-3 pl-3 desk:min-h-10 desk:py-1.5"
         >
           <.spinner :if={@update.show == :going} />
-          <.icon :if={@update.show == :done} name="hero-check-circle-mini" class="size-5 shrink-0" />
+          <.icon
+            :if={@update.show == :done}
+            name="hero-check-circle-mini"
+            class="size-5 shrink-0 @max-2xs:hidden"
+          />
           <.icon
             :if={@update.show == :stopped}
             name="hero-exclamation-circle-mini"
-            class="size-5 shrink-0"
+            class="size-5 shrink-0 @max-2xs:hidden"
           />
           <span class="grid min-w-0">
             <span class="truncate tabular-nums [:root[data-update-tap]_&]:hidden">
               {says(@update)}
             </span>
             <.early_tap />
-            <span :if={names = away(@update)} class="truncate text-caption font-medium">{names}</span>
+            <span
+              :if={names = away(@update)}
+              class={[
+                "text-caption font-medium",
+                if(@place == :rail, do: "line-clamp-3 wrap-anywhere", else: "truncate")
+              ]}
+            >
+              {names}
+            </span>
           </span>
         </p>
         <button
           :if={again?(@update)}
-          id="update-retry"
+          id={@p <> "-retry"}
           type="button"
+          data-early-tap
           phx-click="retry"
           phx-value-seen={seen(@update)}
           phx-target={@myself}
           data-drawn={drawn(@update)}
-          class="relative min-h-(--o-hit) shrink-0 cursor-pointer border-l border-current/25 px-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-10"
+          class={[
+            "relative min-h-(--o-hit) shrink-0 cursor-pointer border-current/25 px-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-9",
+            if(@place == :rail, do: "order-last w-full border-t", else: "border-l")
+          ]}
         >
           {if stands?(@update, [:asks]), do: "Update", else: "Retry"}
         </button>
         <button
-          id="update-more"
+          id={@p <> "-more"}
           type="button"
           aria-haspopup="dialog"
           aria-expanded="false"
-          aria-controls="update-sheet"
-          phx-click={open_sheet("update-sheet")}
+          aria-controls={@p <> "-sheet"}
+          phx-click={open_sheet(@p <> "-sheet")}
           class="relative grid min-h-(--o-hit) w-11 shrink-0 cursor-pointer place-items-center border-l border-current/25 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-10 desk:w-9"
         >
           <span class="sr-only">What is new</span>
           <.icon name="hero-chevron-up-mini" class="size-5" />
         </button>
+        <button
+          :if={@update.show in [:done, :stopped]}
+          id={@p <> "-dismiss"}
+          type="button"
+          title="Dismiss"
+          phx-click="dismiss"
+          phx-value-version={@update.version}
+          phx-target={@myself}
+          class="relative grid min-h-(--o-hit) w-11 shrink-0 cursor-pointer place-items-center border-l border-current/25 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-10 desk:w-9"
+        >
+          <span class="sr-only">Dismiss</span>
+          <.icon name="hero-x-mark-mini" class="size-5" />
+        </button>
       </div>
       <.sheet
         :if={@update.show}
-        id="update-sheet"
-        trigger="#update-more"
-        anchor="#update-button"
+        id={@p <> "-sheet"}
+        trigger={"#" <> @p <> "-more"}
+        anchor={"#" <> @p <> "-button"}
+        align={:start}
         follow
         width={:panel}
         role="dialog"
-        aria-labelledby="update-sheet-title"
+        aria-labelledby={@p <> "-sheet-title"}
       >
         <div class="grid gap-5">
           <section class="grid gap-1.5">
-            <h2 id="update-sheet-title" class="text-body font-semibold text-ink">
+            <h2 id={@p <> "-sheet-title"} class="text-body font-semibold text-ink">
               {if @update.news != [], do: "New in", else: "Ontic"} {@update.version}
             </h2>
-            <p :if={@update.show == :offer} id="update-restarts" class="text-body-sm text-ink-2">
+            <p :if={@update.show == :offer} id={@p <> "-restarts"} class="text-body-sm text-ink-2">
               Agents stop for the restart and go on after it.
             </p>
             <ul :if={@update.news != []} class="grid gap-1 text-body-sm text-ink-2">
@@ -191,7 +277,7 @@ defmodule OnticWeb.UpdateButton do
           </section>
           <section :if={@update.changes != []} class="grid gap-1">
             <h3 class="text-meta font-semibold text-graphite">Changed release files</h3>
-            <p id="update-approves" class="text-body-sm text-ink-2">
+            <p id={@p <> "-approves"} class="text-body-sm text-ink-2">
               Updating also approves these files.
             </p>
             <div :for={change <- @update.changes} class="flex items-start gap-3">
@@ -211,36 +297,6 @@ defmodule OnticWeb.UpdateButton do
           </section>
         </div>
       </.sheet>
-      <script :type={Phoenix.LiveView.ColocatedHook} name=".UpdatePlace">
-        import {placeUpdateButton} from "@/js/update_place.js"
-        export default {
-          mounted() {
-            this.queue = () => { this.frame ||= requestAnimationFrame(() => { this.frame = null; this.place() }) }
-            this.watched = new WeakSet()
-            this.sizes = new ResizeObserver(this.queue)
-            this.tree = new MutationObserver(this.queue)
-            this.tree.observe(document.body, {childList: true, subtree: true})
-            for (const on of ["resize", "ontic:layers", "animationend"]) window.addEventListener(on, this.queue)
-            window.visualViewport?.addEventListener("resize", this.queue)
-            document.getElementById("main")?.addEventListener("scroll", this.queue, {passive: true})
-            this.place()
-          },
-          updated() { this.place() },
-          destroyed() {
-            this.sizes.disconnect()
-            this.tree.disconnect()
-            for (const on of ["resize", "ontic:layers", "animationend"]) window.removeEventListener(on, this.queue)
-            window.visualViewport?.removeEventListener("resize", this.queue)
-            if (this.frame) cancelAnimationFrame(this.frame)
-          },
-          place() {
-            const set = (button, style) => this.js().setAttribute(button, "style", style)
-            for (const el of placeUpdateButton(set)) {
-              if (!this.watched.has(el)) { this.watched.add(el); this.sizes.observe(el) }
-            }
-          }
-        }
-      </script>
     </div>
     """
   end
@@ -250,7 +306,7 @@ defmodule OnticWeb.UpdateButton do
   defp early_tap(assigns) do
     ~H"""
     <span class="hidden truncate [:root[data-update-tap=connecting]_&]:block">Connecting</span>
-    <span class="hidden truncate [:root[data-update-tap=lost]_&]:block">
+    <span class="hidden desk:text-caption desk:leading-caption [:root[data-update-tap=lost]_&]:block">
       Not connected. Tap again.
     </span>
     """

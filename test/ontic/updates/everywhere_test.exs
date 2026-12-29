@@ -177,6 +177,37 @@ defmodule Ontic.Updates.EverywhereTest do
     shows!(&(&1.show == :done))
   end
 
+  test "what was dismissed stays away, also after a restart, until a newer version or a tap", c do
+    skipped = &%{waiting: %{why: "skipped", version: &1}}
+    failed = &UpdaterStub.says!(c.dir, "status", Map.merge(UpdaterStub.failure(), skipped.(&1)))
+    failed.("0.2.51")
+    Machine.ask()
+    UpdaterStub.everywhere!(:first)
+    shows!(&(&1.show == :stopped and &1.version == "0.2.51"))
+
+    Everywhere.dismiss("0.2.51")
+    assert_receive {:update_everywhere, %{show: nil}}
+    assert Everywhere.state().show == nil
+
+    ref = Process.monitor(Ontic.Env.get(:updates_everywhere))
+    stop_supervised!(:first)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    UpdaterStub.everywhere!()
+    shows!(&(&1.version == "0.2.51" and &1.show == nil))
+
+    failed.("0.2.52")
+    Machine.ask()
+    shows!(&(&1.show == :stopped and &1.version == "0.2.52"))
+
+    # Another tap is another answer.
+    Everywhere.dismiss("0.2.52")
+    assert Everywhere.state().show == nil
+    UpdaterStub.says!(c.dir, "now", %{work: "installing"})
+    assert {:ok, %{show: :going}} = Everywhere.retry(me())
+    server = Ontic.Env.get(:updates_everywhere)
+    assert eventually(fn -> :sys.get_state(server).tasks == %{} end)
+  end
+
   test "an update that was taken goes on when its status cannot be read", %{dir: dir} do
     UpdaterStub.everywhere!()
     UpdaterStub.says!(dir, "approve", ran())

@@ -286,12 +286,27 @@
   padding-bottom: calc(var(--o-sp-2_5) + env(safe-area-inset-bottom));
 }
 
+/* The phone's Update button is a row on the tab bar (OnticWeb.UpdateButton), so all that keeps
+   clear of the bar keeps clear of the row too. */
+:root {
+  --o-update-row: calc(var(--o-hit) + var(--o-sp-1));
+}
+
+:root:has(#phone-update-button) {
+  --o-over-tabbar: var(--o-update-row);
+}
+
 @utility pb-safe-tabbar {
-  padding-bottom: calc(var(--o-sp-18) + env(safe-area-inset-bottom));
+  padding-bottom: calc(var(--o-sp-18) + var(--o-over-tabbar, 0px) + env(safe-area-inset-bottom));
 }
 
 @utility bottom-safe-tabbar {
-  bottom: calc(var(--o-sp-18) + env(safe-area-inset-bottom));
+  bottom: calc(var(--o-sp-18) + var(--o-over-tabbar, 0px) + env(safe-area-inset-bottom));
+}
+
+/* The tab bar's top edge: its hairline, its tabs and its padding. */
+@utility bottom-on-tabbar {
+  bottom: calc(1px + var(--o-sp-14) + var(--o-sp-1) * 2 + env(safe-area-inset-bottom));
 }
 
 /* The other insets (docs/design/STYLE.md, Phone shell): the top stack pads
@@ -3538,16 +3553,4 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
 :root[data-keyboard-open] #pm-reader {
   max-height: min(22dvh, calc(var(--o-vv-h, 100dvh) * 0.23));
-}
-
-/* Room to scroll the end of a page clear of the Update button (OnticWeb.UpdateButton). It is
-   below the content, so nothing moves when the button comes. A thread has its own. */
-body:has(#update-button) #update-room {
-  height: var(--o-sp-18);
-}
-
-body:has(#update-button) #main:not(:has(#update-room))::after {
-  content: "";
-  display: block;
-  height: var(--o-sp-18);
 }
