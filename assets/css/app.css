@@ -2928,6 +2928,11 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 @container (width < theme(--container-sm)) {
   #rail-scroll { padding-inline-end: var(--o-sp-1); }
 
+  /* Working and waiting rows keep the size with the bolt and watch. */
+  #rail-scroll :is([data-presence=working], [data-presence=waiting]) [data-tokens] {
+    @apply sr-only;
+  }
+
   #rail-scroll .o-triage-row:has(> a[data-thread-row]) {
     --row-end: var(--o-sp-1);
 
@@ -2941,9 +2946,24 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
   }
 }
 
-/* The rail's content box excludes its hairline. Below xs the time and
-   size stay in the link's accessible name and its hover title. */
-@container (width < calc(theme(--container-xs) - 1px)) {
+/* When a compact row has both a time and a token count, put the time
+   under the name. The marks and counts span both lines. */
+@container (theme(--container-2xs) <= width < theme(--container-sm)) {
+  #rail-scroll a[data-compact]:has(> [data-meta]):has(> [data-tokens]) {
+    display: grid;
+    grid-auto-flow: column;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    row-gap: 0;
+
+    & > * { grid-row: 1 / -1; }
+    & > [data-row-main] { grid-area: 1 / 2; }
+    & > [data-meta] { grid-area: 2 / 2; }
+  }
+}
+
+/* Below 2xs the time and size stay in the accessible name and hover title. */
+@container (width < theme(--container-2xs)) {
   #rail-scroll a[data-thread-row] {
     & [data-tokens], & > [data-meta], & [data-meta] > :has(> [data-stamp]) {
       @apply sr-only;

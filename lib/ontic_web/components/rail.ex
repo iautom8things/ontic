@@ -1248,7 +1248,7 @@ defmodule OnticWeb.Rail do
         >
           <%!-- When the threads' pane runs short, only the machines give way and scroll. --%>
           <div id="rail-head" class="flex min-h-0 flex-col border-b border-line px-2.5 pt-3 pb-3">
-            <div class="flex shrink-0 items-center gap-0.5 @max-xs:-mr-0.5 @max-xs:-ml-1 @max-xs:gap-0">
+            <div class="flex shrink-0 items-center gap-0.5 @max-2xs:-mr-0.5 @max-2xs:-ml-1 @max-2xs:gap-0">
               <h2 class="sr-only">Threads</h2>
               <.segmented
                 id="rail-filter"
@@ -1263,7 +1263,7 @@ defmodule OnticWeb.Rail do
               />
               <ShellComponents.history_buttons
                 id="rail-history"
-                class="shrink-0 @max-xs:[&>button]:w-6"
+                class="shrink-0 @max-2xs:[&>button]:w-6"
               />
               <.button
                 id="rail-new-thread"
@@ -1274,7 +1274,7 @@ defmodule OnticWeb.Rail do
                 aria-current={@blank? && "page"}
                 data-state={if(@blank?, do: "current", else: "rest")}
                 class={[
-                  "ml-0.5 shrink-0 gap-1 px-2 @max-xs:ml-0 @max-xs:gap-0.5 @max-xs:px-1!",
+                  "ml-0.5 shrink-0 gap-1 px-2 @max-2xs:ml-0 @max-2xs:gap-0.5 @max-2xs:px-1!",
                   current_bar(:nav)
                 ]}
               >
@@ -1287,7 +1287,7 @@ defmodule OnticWeb.Rail do
                 title="Import CLI session"
                 size="sm"
                 phx-click={JS.dispatch("ontic:open-import-cli")}
-                class="shrink-0 @max-xs:w-6"
+                class="shrink-0 @max-2xs:w-6"
               />
             </div>
             <div class="mt-2 flex shrink-0 items-start gap-1">
