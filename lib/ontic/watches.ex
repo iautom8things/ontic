@@ -917,6 +917,7 @@ defmodule Ontic.Watches do
     n = end_all(ids, :cancelled, reason, now)
     if n > 0, do: broadcast(target)
     _ = Ontic.PrWatcher.stop_for_target(target, now)
+    :ok = Ontic.Events.end_for_target(target, reason)
     n
   end
 

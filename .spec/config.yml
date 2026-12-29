@@ -181,6 +181,26 @@ overrides:
     code: change/uncovered_file
     severity: info
     reason: "An Ecto schema with no functions; the uploads test in test/ontic_web/live/project_live_test.exs asserts each row through Ontic.Uploads.store/4."
+  - file: lib/ontic/events/source.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/events_test.exs reads its rows through Ontic.Events.subscribe/2 and Ontic.Events.read/1."
+  - file: lib/ontic/events/subscription.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/events_test.exs reads its rows through Ontic.Events.subscribe/2 and Ontic.Events.unsubscribe/2."
+  - file: lib/ontic/events/record.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/events_test.exs reads its rows after Ontic.Events.read/1."
+  - file: lib/ontic/events/match.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "An Ecto schema with no functions; test/ontic/events_test.exs reads its rows after Ontic.Events.read/1."
+  - file: lib/ontic/events/provider.ex
+    code: change/uncovered_file
+    severity: info
+    reason: "A behaviour with no functions; Ontic.EventsStub implements it for test/ontic/events_test.exs."
   - file: lib/ontic/house/pick.ex
     code: change/uncovered_file
     severity: info

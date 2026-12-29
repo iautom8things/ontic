@@ -1,0 +1,63 @@
+defmodule Ontic.Jobs.EventPoll do
+  @moduledoc """
+  Reads one event source (ontic.events.off): each run puts the next one on the queue while the
+  source has a subscription, so the chain needs no timer and ends with the last subscription.
+  `Ontic.Events.subscribe/2` starts it.
+  """
+  use Oban.Worker,
+    queue: :watches,
+    max_attempts: 3,
+    unique: [
+      period: :infinity,
+      keys: [:source_id],
+      states: [:available, :scheduled, :retryable]
+    ]
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Events, Repo, Watches}
+
+  @every 60
+  @waiting ~w(available scheduled retryable)
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"source_id" => id}}) do
+    cond do
+      not Watches.ready?() ->
+        {:snooze, 5}
+
+      Events.wanted?(id) ->
+        {:ok, _next} = %{source_id: id} |> new(schedule_in: @every) |> Oban.insert()
+        if Events.read(id) == :busy, do: {:snooze, 5}, else: :ok
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc "Reads source `id` at once: the job that waits is moved up, or one is made."
+  @spec now(String.t()) :: :ok
+  def now(id) do
+    waiting = from j in waiting(id), where: j.state != "retryable"
+    now = DateTime.utc_now()
+
+    if Repo.update_all(waiting, set: [state: "available", scheduled_at: now]) == {0, nil},
+      do: {:ok, _job} = %{source_id: id} |> new() |> Oban.insert()
+
+    :ok
+  end
+
+  @doc "Takes the waiting read of source `id` off the queue."
+  @spec stop(String.t()) :: :ok
+  def stop(id) do
+    {:ok, _count} = Oban.cancel_all_jobs(waiting(id))
+    :ok
+  end
+
+  defp waiting(id) do
+    worker = inspect(__MODULE__)
+
+    from j in Oban.Job,
+      where: j.worker == ^worker and j.state in ^@waiting and j.args["source_id"] == ^id
+  end
+end
