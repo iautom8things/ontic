@@ -605,7 +605,7 @@ defmodule OnticWeb.QuickAct do
     end
   end
 
-  def handle_async({:peer, id, name, decision}, result, socket) do
+  def handle_async({:peer, id, name, decision, kind}, result, socket) do
     socket = update(socket, :sent, &Map.delete(&1, id))
 
     case result do
@@ -617,7 +617,7 @@ defmodule OnticWeb.QuickAct do
         {:noreply, peer_done(socket, id, Shell.decision_flash(choice, %{row: id, open: "true"}))}
 
       {:ok, {:ok, outcome}} ->
-        {:noreply, peer_done(socket, id, Home.remote_text(outcome, decision, name))}
+        {:noreply, peer_done(socket, id, Home.remote_text(outcome, decision, kind, name))}
 
       {:ok, {:error, gone}} when gone in [:gone, :not_found] ->
         {:noreply, peer_done(socket, id, "Already settled on #{name}. Nothing changed.")}
@@ -698,7 +698,7 @@ defmodule OnticWeb.QuickAct do
 
       socket
       |> put_sent(id, :sending)
-      |> start_async({:peer, id, data.instance, decision}, fn ->
+      |> start_async({:peer, id, data.instance, decision, kind}, fn ->
         Remote.decide_approval(data.instance, target, opts)
       end)
     end
