@@ -22,6 +22,10 @@ defmodule Ontic.Runtime.Reaper do
       works in too, so there only the environment counts, and a server they
       started in the same folder keeps running. On macOS a leftover that hides its environment stays too.
 
+  A child that left the group and hides its environment can work in a checkout too. When a
+  session ends in order, `below/2` notes what runs under its harness before the harness is
+  stopped, and `reap/3` ends what is left of that, wherever it works.
+
   Linux limits cwd matches to orphans with no terminal. An orphan's parent is
   pid 1, or the user's own systemd when Ontic runs as its service, and it is in
   Ontic's own cgroup. What a routine's command started never matches by cwd.
@@ -44,9 +48,24 @@ defmodule Ontic.Runtime.Reaper do
 
   @type found :: %{pid: pos_integer(), command: String.t()}
 
-  @doc "Kills the processes `session_id` left behind under `cwd`; returns them."
-  @spec reap(String.t(), Path.t() | nil) :: [found()]
-  def reap(session_id, cwd), do: reap_all([%{id: session_id, cwd: cwd}])
+  @doc """
+  Kills the processes `session_id` left behind under `cwd`, and those of `below/2` that
+  still run; returns them.
+  """
+  @spec reap(String.t(), Path.t() | nil, %{pos_integer() => map()}) :: [found()]
+  def reap(session_id, cwd, below \\ %{}),
+    do: reap_all([%{id: session_id, cwd: cwd, below: below}])
+
+  @doc """
+  What runs below the harness `os_pid` outside its process group. Once the harness is gone,
+  nothing else tells that a child with a hidden environment belongs to the session.
+  """
+  @spec below(String.t(), pos_integer()) :: %{pos_integer() => map()}
+  def below(session_id, os_pid) do
+    {procs, _, _} = snapshot = snapshot(false)
+    pids = for %{pid: pid} <- scan(snapshot, session_id, nil, os_pid, nil), do: pid
+    Map.take(procs, pids)
+  end
 
   @doc "Reaps the given sessions using one shared process snapshot."
   @spec reap_all([%{id: String.t(), cwd: Path.t() | nil}]) :: [found()]
@@ -60,14 +79,15 @@ defmodule Ontic.Runtime.Reaper do
     ending = Enum.map(sessions, & &1.id)
 
     matches =
-      for %{id: id, cwd: cwd} <- sessions,
-          proc <- scan(snapshot, id, cwd, nil, nil, ending),
+      for %{id: id, cwd: cwd} = session <- sessions,
+          below = Map.get(session, :below, %{}),
+          proc <- scan(snapshot, id, cwd, nil, nil, ending, below),
           do: {proc, id}
 
     {procs, _, _} = snapshot
-    log_unsure(snapshot, sessions, ending)
-
-    matches = matches |> Enum.uniq_by(fn {proc, _} -> proc.pid end) |> signal(procs, :os.type())
+    matches = Enum.uniq_by(matches, fn {proc, _} -> proc.pid end)
+    log_unsure(snapshot, sessions, ending, for({proc, _} <- matches, do: proc.pid))
+    matches = signal(matches, procs, :os.type())
 
     for {%{pid: pid, command: command}, id} <- matches do
       Logger.warning("Ontic reaped pid #{pid} (#{command}) left by session #{id}")
@@ -76,10 +96,11 @@ defmodule Ontic.Runtime.Reaper do
     Enum.map(matches, &elem(&1, 0))
   end
 
-  defp log_unsure({procs, _, _} = snapshot, sessions, ending) do
+  defp log_unsure({procs, _, _} = snapshot, sessions, ending, matched) do
     for %{cwd: cwd} <- sessions,
         {_sure, unsure} = orphans(snapshot, ending, cwd),
         pid <- unsure,
+        pid not in matched,
         uniq: true do
       Logger.warning(
         "Ontic left pid #{pid} (#{procs[pid].command}) running. It works in the folder of a session that ended, and may belong to somebody else."
@@ -256,14 +277,16 @@ defmodule Ontic.Runtime.Reaper do
 
   defp managed_cwd(_), do: nil
 
-  defp scan({procs, envs, _dirs} = snapshot, session_id, cwd, group, harness, ending \\ []) do
+  defp scan(snapshot, session_id, cwd, group, harness, ending \\ [], below \\ %{}) do
+    {procs, envs, _dirs} = snapshot
     {by_cwd, _unsure} = orphans(snapshot, [session_id | ending], cwd)
+    known = for {pid, proc} <- below, same?(proc, procs[pid]), into: MapSet.new(), do: pid
 
     pids =
       select(procs, %{
         session_id: session_id,
         envs: envs,
-        by_cwd: by_cwd,
+        by_cwd: MapSet.union(by_cwd, known),
         group: group,
         harness: harness,
         self_pid: String.to_integer(System.pid())
@@ -271,6 +294,11 @@ defmodule Ontic.Runtime.Reaper do
 
     for pid <- pids, do: %{pid: pid, command: get_in(procs, [pid, :command]) || "?"}
   end
+
+  # A pid can be given to a new process. ps on macOS names no exact start.
+  defp same?(%{start: start}, now), do: match?(%{start: ^start}, now)
+  defp same?(_proc, nil), do: false
+  defp same?(proc, now), do: Map.delete(proc, :ppid) == Map.delete(now, :ppid)
 
   @doc false
   def select(

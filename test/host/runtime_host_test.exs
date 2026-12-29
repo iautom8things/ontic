@@ -124,6 +124,39 @@ defmodule Ontic.Host.RuntimeHostTest do
     refute tagged_alive?(id)
   end
 
+  @tag spec: "ontic.runtime.session.req.end_cleanup"
+  test "a hidden child in a checkout ends with its session, and what may be somebody else's stays",
+       %{seeded: s, log: log} do
+    tree = Ontic.TestTmp.dir!("hidden-tree")
+    id = start!(s.pm)
+
+    # Started by nobody the session knows, in the same folder.
+    start = "(/bin/sleep 600 >/dev/null 2>&1 & echo $!)"
+    {out, 0} = System.cmd("sh", ["-c", start], cd: tree, env: [{"ONTIC_SESSION", nil}])
+    foreign = out |> String.trim() |> String.to_integer()
+
+    say!(id, "m-1", "!hidden_child child #{tree}\n!hidden_child loose #{tree}")
+    await_status(id, :idle)
+    assert eventually(fn -> length(FakeHarness.entries(log, "child")) == 2 end)
+    children = Map.new(FakeHarness.entries(log, "child"), &{&1["hidden"], &1["pid"]})
+    %{"child" => child, "loose" => loose} = children
+
+    on_exit(fn ->
+      pids = Enum.map([foreign, child, loose], &to_string/1)
+      System.cmd("kill", ["-9" | pids], stderr_to_stdout: true)
+    end)
+
+    assert Enum.all?([foreign, child, loose], &os_alive?/1)
+    {_res, captured} = with_log(fn -> :ok = Runtime.end_session(id) end)
+
+    assert eventually(fn -> not os_alive?(child) end)
+    assert captured =~ "reaped pid #{child} (sleep) left by session #{id}"
+
+    # The loose one let go of the harness before, so it looks like the foreign one.
+    assert os_alive?(loose)
+    assert os_alive?(foreign)
+  end
+
   @tag spec: "ontic.runtime.session.req.leftovers_dry_run"
   @tag spec: "ontic.runtime.session.req.end_cleanup"
   test "the reaper matches by environment and by an orphan's managed cwd, and spares unmanaged repos and the rest" do
