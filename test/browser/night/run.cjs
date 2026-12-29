@@ -1225,6 +1225,41 @@ const checks = [
     must(await rows() === had, "The break left " + await rows() + " of " + had + " rows")
     must(await place() === before, "It moved from " + before + " to " + await place())
   }},
+  {name: "going up through a long thread stands still nowhere and jumps nowhere", async run({page, open}) {
+    await open("Read the shelf lists")
+    await wait(1200)
+    await page.mouse.move(900, 450)
+    // Each frame: how far the text under the eye moved, and what shows at the top.
+    await page.evaluate(() => {
+      const main = document.querySelector("#main"), box = main.getBoundingClientRect(), log = window.frames_ = []
+      let row = null, at = 0
+      const look = () => {
+        const moved = row?.isConnected ? Math.round(row.getBoundingClientRect().top - at) : null
+        const button = document.querySelector("#show-earlier")
+        log.push({
+          moved, rows: document.querySelectorAll("#entries > *").length, top: main.scrollTop,
+          button: !!button && button.getBoundingClientRect().bottom > box.top + 60
+        })
+        row = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest("#entries > *") || row
+        at = row?.getBoundingClientRect().top
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    for (let n = 0; n < 90; n++) {
+      await page.mouse.wheel(0, -120)
+      await wait(16)
+    }
+    await wait(600)
+    const frames = await page.evaluate(() => window.frames_)
+    const pages = frames.filter((now, n) => n && now.rows > frames[n - 1].rows).length
+    must(pages >= 2, "It read " + pages + " pages, so this shows nothing")
+    const back = frames.filter(now => now.moved < -1), leap = frames.filter(now => now.moved > 900)
+    must(!back.length && !leap.length, "The text jumped by " + [...back, ...leap].map(now => now.moved))
+    must(!frames.some(now => now.button), "The button at the top came into view in " + frames.filter(now => now.button).length + " frames")
+    must(pages < 8, "Going up a little read " + pages + " pages")
+    return pages + " pages, " + frames.length + " frames"
+  }},
   {name: "going up reads on to the start of the thread", async run({page, open}) {
     // So high that the first page of the linked thread does not fill it, and nothing scrolls.
     await page.setViewportSize({width: 1440, height: 3000})
@@ -1237,6 +1272,10 @@ const checks = [
       must(await rows() === opened, title + " read older messages by itself")
       must(!await start.count(), title + " starts too early")
       if (title === "Read the depot's books") must(await page.locator("#main").evaluate(el => el.scrollHeight <= el.clientHeight), "The first page scrolls")
+      await page.locator("#entries [data-entry=agent]").last().evaluate(el => getSelection().selectAllChildren(el))
+      const picked = () => page.evaluate(() => getSelection().toString())
+      const words = await picked()
+      must(words, "Nothing is selected")
       await page.mouse.move(900, 700)
       for (let n = 0; n < 150 && !await start.count(); n++) {
         await page.mouse.wheel(0, -900)
@@ -1244,6 +1283,7 @@ const checks = [
       }
       must(await start.count(), title + " stops at " + await rows() + " of its rows, opened with " + opened)
       must(!await page.locator("#show-earlier").count(), "The start has a button for more")
+      must(await picked() === words, title + " drops the words they selected once the start is here")
       await until(() => page.locator("#entries", {hasText: "Question 1 about"}).count(), "The first question is missing")
     }
     // A key too, and the words beside the strip.

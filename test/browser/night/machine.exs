@@ -583,7 +583,7 @@ else
 
   Seed.past!(payments, "Move to the new bank", 5, long, root, step: 420)
   # One thread for each check that opens it, since the page keeps what a visit read.
-  for title <- ["Read the bank's books", "Read the depot's books"],
+  for title <- ["Read the bank's books", "Read the depot's books", "Read the shelf lists"],
       do: Seed.past!(payments, title, 3, wordy, root)
 
   # So long that one click on a mark does not read back to its first turns.

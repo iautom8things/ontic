@@ -11965,40 +11965,35 @@ defmodule OnticWeb.ThreadLive do
                   </.button>
                 </:retry>
               </.failure>
-              <.failure :if={@earlier_failure} id="earlier-failure" failure={@earlier_failure}>
-                Could not load earlier messages.
-                <:retry>
-                  <.button id="retry-earlier" type="button" size="sm" phx-click="show_earlier">
-                    Retry
-                  </.button>
-                </:retry>
-              </.failure>
-              <div
-                :if={
-                  @history_page &&
-                    (@history_page.cursor != nil or (@history_page[:earlier_sessions] || []) != []) &&
-                    !@earlier_failure
-                }
-                class="flex justify-center pb-3"
-              >
-                <.button
-                  id="show-earlier"
-                  type="button"
-                  intent={:secondary}
-                  phx-click="show_earlier"
-                  disabled={@earlier_loading != false}
-                  aria-busy={to_string(@earlier_loading != false)}
+              <%!-- Always here, so nothing beside #entries comes or goes. LiveView would then take
+              #entries out and put it back, and the words they selected would be lost. --%>
+              <div id="thread-earlier">
+                <.failure :if={@earlier_failure} id="earlier-failure" failure={@earlier_failure}>
+                  Could not load earlier messages.
+                  <:retry>
+                    <.button id="retry-earlier" type="button" size="sm" phx-click="show_earlier">
+                      Retry
+                    </.button>
+                  </:retry>
+                </.failure>
+                <div
+                  :if={
+                    @history_page &&
+                      (@history_page.cursor != nil or (@history_page[:earlier_sessions] || []) != []) &&
+                      !@earlier_failure
+                  }
+                  class="flex justify-center pb-3"
                 >
-                  <.spinner :if={@earlier_loading != false} size="sm" /> Show earlier
-                </.button>
+                  <.earlier_button busy={@earlier_loading != false} />
+                </div>
+                <.thread_start :if={
+                  @slug != nil and !@loading_history and !@earlier_failure and
+                    match?(
+                      %{cursor: nil, earlier_sessions: [], first_at: %DateTime{}},
+                      @history_page
+                    )
+                } />
               </div>
-              <.thread_start :if={
-                @slug != nil and !@loading_history and !@earlier_failure and
-                  match?(
-                    %{cursor: nil, earlier_sessions: [], first_at: %DateTime{}},
-                    @history_page
-                  )
-              } />
               <.since_card
                 :if={@since}
                 since={@since}
@@ -12427,9 +12422,10 @@ defmodule OnticWeb.ThreadLive do
         // How many it may load to find the row they read, and for how long.
         const SEEK_PAGES = 5
         const SEEK_MS = 3000
-        // How near the button for the page before may come until it is read, and how long after
-        // their last move up the next one may follow.
-        const EARLIER_PX = 360
+        // How near the button for the page before may come until it is read: the way of one fast
+        // flick, so they do not reach it while the page is on its way. The next one may follow this
+        // long after their last move up, so a page they do not scroll reads nothing.
+        const EARLIER_PX = 4200
         const UPWARD_MS = 1000
         const UP = ["ArrowUp", "PageUp", "Home"]
         const DOWN = ["ArrowDown", "PageDown", "End", " "]
@@ -12502,6 +12498,7 @@ defmodule OnticWeb.ThreadLive do
             })
             this.mo.observe(this.el.querySelector("#entries"), {childList: true})
             this.mo.observe(this.el, {childList: true})
+            this.mo.observe(document.getElementById("thread-earlier"), {childList: true})
             for (const parent of [this.el.closest("#thread"), s]) {
               if (parent) this.mo.observe(parent, {childList: true})
             }
@@ -12582,6 +12579,7 @@ defmodule OnticWeb.ThreadLive do
               const earlierBtn = e.target.closest("#show-earlier, #retry-earlier")
               if (earlierBtn) {
                 this.readingEarlier = true
+                this.readAhead = false
                 this.userScrolledUp = true
                 // A tap on it keeps the messages still. Jump to a turn can press it
                 // from far above.
@@ -12775,9 +12773,6 @@ defmodule OnticWeb.ThreadLive do
             btn.dataset.optimisticBusy = "true"
             this.pages++
             btn.setAttribute("aria-busy", "true")
-            if (btn.id === "show-earlier") {
-              btn.textContent = "Loading earlier…"
-            }
           },
           onEarlierIntersect(entries) {
             if (entries.some(entry => entry.isIntersecting)) this.readEarlier()
@@ -12797,7 +12792,7 @@ defmodule OnticWeb.ThreadLive do
               btn.getAttribute("aria-busy") === "true" ||
               btn.getBoundingClientRect().bottom < this.scroller.getBoundingClientRect().top - EARLIER_PX
             ) return
-            this.readingEarlier = true
+            this.readingEarlier = this.readAhead = true
             this.earlierAnchor = this.visibleAnchor()
             this.markEarlierBusy(btn)
             pushAside("show_earlier", {})
@@ -12932,7 +12927,11 @@ defmodule OnticWeb.ThreadLive do
             if (revision !== this.earlier) {
               this.readingEarlier = false
               // Two pages can be on the way at once. The first one used the anchor up.
-              this.restore(this.earlierAnchor || this.preUpdate?.anchor)
+              // Read ahead, a page comes while they scroll. Then the row goes back to where it stood
+              // right before, since the last scroll event is older than the scroll itself.
+              const now = this.readAhead && this.preUpdate?.anchor
+              this.readAhead = false
+              this.restore(now || this.earlierAnchor || this.preUpdate?.anchor)
               this.earlierAnchor = null
               this.earlier = revision
               this.drawPill()
