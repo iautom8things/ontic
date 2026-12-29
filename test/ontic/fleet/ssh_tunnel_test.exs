@@ -47,4 +47,20 @@ defmodule Ontic.Fleet.SshTunnelTest do
     assert {:error, :auth_error, "The SSH key for this machine is missing" <> _} =
              SshTunnel.open(%{@peer | ssh_key_path: "/no/such/key"}, 1)
   end
+
+  # Req warns before it connects, so a socket that is not there is enough.
+  @tag spec: "ontic.platform.fleet_transport"
+  test "a request goes to the tunnel's socket and prints no warning" do
+    for kind <- [:rpc, :stream] do
+      options = SshTunnel.req_options(%{socket: "/no/such/tunnel.sock"}, kind)
+
+      printed =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert {:error, %Req.TransportError{reason: :enoent}} =
+                   Req.get([url: "http://tunnel/healthz", retry: false] ++ options)
+        end)
+
+      refute printed =~ "deprecated"
+    end
+  end
 end

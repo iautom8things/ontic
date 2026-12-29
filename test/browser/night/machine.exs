@@ -47,7 +47,7 @@ defmodule Ontic.Night.Link do
   def req_options(handle, kind) do
     [
       base_url: "http://127.0.0.1:#{handle.port}",
-      finch: if(kind == :rpc, do: Ontic.Fleet.Finch, else: Ontic.Fleet.StreamFinch),
+      finch: [name: if(kind == :rpc, do: Ontic.Fleet.Finch, else: Ontic.Fleet.StreamFinch)],
       receive_timeout: if(kind == :rpc, do: 10_000, else: 45_000)
     ]
   end

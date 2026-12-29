@@ -623,8 +623,11 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert SshTunnel.req_options(%{socket: "s"}, :stream)[:receive_timeout] ==
              3 * ReadController.heartbeat_ms()
 
-    assert SshTunnel.req_options(%{socket: "s"}, :stream)[:finch] == Ontic.Fleet.StreamFinch
-    assert SshTunnel.req_options(%{socket: "s"}, :rpc)[:finch] == Ontic.Fleet.Finch
+    assert SshTunnel.req_options(%{socket: "s"}, :stream)[:finch] == [
+             name: Ontic.Fleet.StreamFinch
+           ]
+
+    assert SshTunnel.req_options(%{socket: "s"}, :rpc)[:finch] == [name: Ontic.Fleet.Finch]
     assert SshTunnel.req_options(%{socket: "s"}, :rpc)[:receive_timeout] == 3_000
   end
 
