@@ -1016,13 +1016,15 @@ defmodule Ontic.PrWatcher do
     do: stop_for_target({:worker, ref}, now)
 
   @doc """
-  The owner's Stop watching on /schedules: stops PR watch `id` alone and
-  tells pages. One already ended, or none, answers `{:error, :not_active}`.
+  The owner's Stop watching: stops PR watch `id` alone, also one that paused or ran into
+  an error, and tells pages. One already ended, or none, answers `{:error, :not_active}`.
   """
   @spec stop(String.t(), DateTime.t()) :: {:ok, Watch.t()} | {:error, :not_active}
   def stop(id, now \\ DateTime.utc_now()) do
+    open = [:active, :paused, :errored]
+
     with {:ok, uuid} <- Ecto.UUID.cast(id || ""),
-         [watch] <- stop_all(from(w in Watch, where: w.id == ^uuid and w.status == :active), now) do
+         [watch] <- stop_all(from(w in Watch, where: w.id == ^uuid and w.status in ^open), now) do
       broadcast(target(watch))
       {:ok, watch}
     else
