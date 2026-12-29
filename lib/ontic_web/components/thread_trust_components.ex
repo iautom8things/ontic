@@ -363,6 +363,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       </p>
       <.hold_command_preview
         :if={match?({:code, _}, @detail)}
+        id={"#{@id_prefix}-full-command-#{@hold.id}"}
         command={elem(@detail, 1)}
         cwd_label={@cwd_label}
         clamp={2}
@@ -577,6 +578,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     """
   end
 
+  attr :id, :string, required: true
   attr :command, :string, required: true
   attr :cwd_label, :string, default: nil
   attr :clamp, :integer, default: 2
@@ -603,7 +605,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       <p :if={@cwd_label && !@expandable?} class="truncate text-caption text-graphite">
         {@cwd_label}
       </p>
-      <details :if={@expandable?} class="min-w-0 text-caption text-graphite">
+      <details
+        :if={@expandable?}
+        id={@id}
+        phx-mounted={JS.ignore_attributes("open")}
+        class="min-w-0 text-caption text-graphite"
+      >
         <summary class="cursor-pointer font-semibold text-ink-2 hover:text-ink">
           Full command
         </summary>
@@ -2019,6 +2026,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         </p>
         <.hold_command_preview
           :if={match?({:code, _}, @detail)}
+          id={"ledger-hold-full-command-" <> @hold.id}
           command={elem(@detail, 1)}
           clamp={3}
           full_max_h="max-h-48"
@@ -2224,6 +2232,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         </p>
         <.hold_command_preview
           :if={match?({:code, _}, @detail)}
+          id={"ledger-hold-full-command-" <> @hold.id}
           command={elem(@detail, 1)}
           clamp={3}
           full_max_h="max-h-48"

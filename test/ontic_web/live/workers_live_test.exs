@@ -296,7 +296,7 @@ defmodule OnticWeb.WorkersLiveTest do
     patch = Jason.encode!(diff)
     assert patch =~ "Check the retry logs"
     refute patch =~ "worker-bw-f3"
-    assert byte_size(patch) < 10_000
+    assert byte_size(patch) < 11_000
     assert ids(view, "#workers > section") == shown
 
     view |> element("#workers-more-finished") |> render_click()

@@ -317,12 +317,17 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
           <% else %>
             <ul class="grid min-w-0 grid-cols-1 divide-y divide-line rounded-lg border border-line bg-canvas px-2.5">
               <li
-                :for={{call, idx} <- Enum.with_index(@peek.calls)}
-                id={"worker-peek-call-#{idx}"}
+                :for={{key, call} <- keyed_calls(@peek.calls, @peek.ref)}
+                :key={key}
+                id={"worker-peek-call-row-" <> key}
                 class="min-w-0 py-1.5 text-caption"
               >
                 <%= if detail = call_detail_text(call) do %>
-                  <details class="group/call min-w-0">
+                  <details
+                    id={"worker-peek-call-detail-" <> key}
+                    phx-mounted={JS.ignore_attributes("open")}
+                    class="group/call min-w-0"
+                  >
                     <summary class="flex min-w-0 cursor-pointer list-none items-center gap-1.5 text-ink hover:text-ink [&::-webkit-details-marker]:hidden">
                       <.call_icon status={call[:status] || :completed} />
                       <span class="min-w-0 flex-1 truncate font-medium">
@@ -381,7 +386,8 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
         <%!-- Expandable stderr tail when reported by Runtime.info/1 --%>
         <details
           :if={is_binary(@peek[:stderr]) and String.trim(@peek.stderr) != ""}
-          id="worker-peek-stderr"
+          id={"worker-peek-stderr-" <> @peek.ref}
+          phx-mounted={JS.ignore_attributes("open")}
           class="min-w-0 text-caption text-graphite"
         >
           <summary class="cursor-pointer font-semibold text-ink-2 hover:text-ink">
@@ -636,7 +642,7 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
 
     case run do
       %{calls: _} = r ->
-        r
+        %{r | calls: number_starts(r.calls)}
         |> Entries.visible_calls()
         |> Enum.take(-@call_limit)
         |> Enum.map(&attach_summary(&1, summaries))
@@ -644,6 +650,36 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
       _ ->
         prev_calls
     end
+  end
+
+  # A program can start the same call id twice. Each start gets its number among those that
+  # look the same, counted over the whole run, so it keeps it when older calls leave the list.
+  defp number_starts(calls) do
+    {calls, _seen} =
+      Enum.map_reduce(calls, %{}, fn call, seen ->
+        start = {to_string(call[:call_id]), call[:started_at]}
+        n = Map.get(seen, start, 0) + 1
+        {Map.put_new(call, :start_n, n), Map.put(seen, start, n)}
+      end)
+
+    calls
+  end
+
+  # Each call with a key that is its own on the page and fit for a DOM id. It holds the
+  # worker's ref, so a fold opened on one worker does not open on the next.
+  defp keyed_calls(calls, ref) do
+    for call <- number_starts(calls) do
+      parts = [ref, call[:call_id], call[:started_at], call.start_n]
+      {Enum.map_join(parts, "__", &id_part/1), call}
+    end
+  end
+
+  # Every byte but a letter, a digit or a hyphen becomes _ and its two hex digits, so two
+  # different values never read the same and none holds the "__" between them.
+  defp id_part(%DateTime{} = at), do: at |> DateTime.to_unix(:microsecond) |> id_part()
+
+  defp id_part(value) do
+    Regex.replace(~r/[^A-Za-z0-9-]/, to_string(value), fn byte -> "_" <> Base.encode16(byte) end)
   end
 
   defp attach_summary(%{call_id: id} = call, summaries) do
