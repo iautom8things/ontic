@@ -34,6 +34,17 @@ defmodule OnticWeb.RailMenu do
     assign(socket, ctx_menu: ctx, ctx_sheet: nil)
   end
 
+  # Pin or Unpin for the open thread, from the palette or the p key.
+  def handle("ctx_pin_open", _params, %{assigns: assigns} = socket) do
+    with act when is_binary(act) <- open_pin(assigns),
+         {where, key} = open_key(assigns),
+         %{pin: %{}} = ctx <- describe(where, key, assigns) do
+      ctx_pick(act, %{}, ctx, socket)
+    else
+      _none -> socket
+    end
+  end
+
   def handle("ctx_close", _params, socket), do: assign(socket, :ctx_menu, nil)
   def handle("ctx_sheet_close", _params, socket), do: assign(socket, :ctx_sheet, nil)
 
@@ -51,6 +62,37 @@ defmodule OnticWeb.RailMenu do
     do: ctx_snooze(until, sheet.ctx, socket)
 
   def handle(_event, _params, socket), do: socket
+
+  @doc """
+  What the pin of the open thread or worker can do now, "pin" or "unpin", or nil where
+  its row's menu has neither. It reads the owner's rows alone.
+  """
+  @spec open_pin(map()) :: String.t() | nil
+  def open_pin(assigns) do
+    case open_key(assigns) do
+      # Plain has no chat of its own to pin, only threads.
+      {:local, slug} when slug != "plain" ->
+        with %{} = row <- find_row(assigns, slug), do: pin_act(row[:pinned?])
+
+      {:peer, key} ->
+        with %{} = peer <- find_peer(assigns, key),
+             %{pinned_at: at} <- LinkedRows.menu(peer, true)[:pin],
+             do: pin_act(at)
+
+      _none ->
+        nil
+    end
+  end
+
+  defp pin_act(pinned), do: if(pinned, do: "unpin", else: "pin")
+
+  defp open_key(assigns) do
+    case Rail.open_thread(assigns.nav_active) do
+      "peer:" <> key -> {:peer, key}
+      slug when is_binary(slug) -> {:local, slug}
+      nil -> nil
+    end
+  end
 
   @doc "The open menu and the open sheet, or nothing."
   attr :ctx, :map, default: nil
@@ -121,9 +163,7 @@ defmodule OnticWeb.RailMenu do
   end
 
   defp describe(:peer, key, assigns) do
-    away = Enum.flat_map(assigns.linked_away, & &1.rows)
-
-    case Enum.find(assigns.peer_agents ++ away, &(&1.key == key)) do
+    case find_peer(assigns, key) do
       nil ->
         nil
 
@@ -222,6 +262,11 @@ defmodule OnticWeb.RailMenu do
       %{kind: :chat} = agent -> agent
       _other -> nil
     end
+  end
+
+  defp find_peer(assigns, key) do
+    away = Enum.flat_map(assigns.linked_away, & &1.rows)
+    Enum.find(assigns.peer_agents ++ away, &(&1.key == key))
   end
 
   # The row the rail draws for `slug`: in a group, a tree, or an

@@ -155,6 +155,13 @@ defmodule OnticWeb.LinkedRowsTest do
     assert_received {:asked, ^pin, sent}
     assert Jason.decode!(sent) == body
     assert DateTime.to_iso8601(row.().pinned_at) == at
+
+    # A finished worker's row goes with its pin, and Undo still reaches it.
+    Store.update("annex", &put_in(&1, [:snapshot, "agents"], []))
+    assert row.() == nil
+    assert [] = OnticWeb.LinkedRows.run("annex", "bw-far", "pin", body)
+    assert_received {:asked, ^pin, _}
+    assert {:error, _gone} = OnticWeb.LinkedRows.run("annex", "bw-far", "settle")
   end
 
   @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.thread_pins"]
@@ -304,6 +311,23 @@ defmodule OnticWeb.LinkedRowsTest do
     {:ok, _view, _html} = live(conn, "/instances/annex/chat/" <> @id)
     path = "/peer/v1/operator/threads/#{@id}/act/read"
     assert_receive {:asked, ^path, _}, 2_000
+  end
+
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.thread_pins"]
+  test "the palette pins the open thread there", %{conn: conn} do
+    annex!(@done)
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/" <> @id)
+    assert has_element?(view, "#palette button", "Pin to top")
+
+    view |> element("#rail-pin-open") |> render_click()
+    pin = "/peer/v1/operator/rows/#{@id}/pin"
+    assert_receive {:asked, ^pin, _}, 2_000
+    assert soon(fn -> has_element?(view, "#palette button", "Unpin") end)
+
+    Store.update("annex", &%{&1 | status: :offline})
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/" <> @id)
+    refute has_element?(view, "#rail-pin-open")
+    refute has_element?(view, "#palette button", "Unpin")
   end
 
   @tag spec: "ontic.web.shell.req.linked_rows"

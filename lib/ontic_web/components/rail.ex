@@ -275,6 +275,21 @@ defmodule OnticWeb.Rail do
   end
 
   @impl Phoenix.LiveComponent
+  def mount(socket), do: {:ok, attach_hook(socket, :open_pin, :after_render, &tell_palette/1)}
+
+  # The palette offers Pin or Unpin for the open thread, which these rows know.
+  defp tell_palette(socket) do
+    pin = RailMenu.open_pin(socket.assigns)
+
+    if connected?(socket) and pin != socket.private[:open_pin] do
+      send_update(OnticWeb.PaletteComponents, id: "palette-content", pin: pin)
+      put_private(socket, :open_pin, pin)
+    else
+      socket
+    end
+  end
+
+  @impl Phoenix.LiveComponent
   def update(%{focus: focus}, socket),
     do: {:ok, socket |> assign(:focus, focus) |> drop_filters() |> seed_usage_rings() |> settle()}
 
@@ -1053,6 +1068,7 @@ defmodule OnticWeb.Rail do
         theirs: rings_of(ring_machine, wall),
         here: here_tag(machines),
         open: open,
+        open_pin: RailMenu.open_pin(assigns),
         wall: wall,
         blank?:
           open != nil and Enum.any?(Map.get(assigns.threads, "blank", []), &(&1.slug == open)),
@@ -1494,6 +1510,17 @@ defmodule OnticWeb.Rail do
       </.row_menus>
 
       <RailMenu.menu ctx={@ctx_menu} sheet={@ctx_sheet} target={@myself} />
+      <%!-- What p and the palette press, also where the rail itself is hidden. --%>
+      <button
+        :if={@open_pin}
+        id="rail-pin-open"
+        type="button"
+        class="hidden"
+        phx-click="ctx_pin_open"
+        phx-target={@myself}
+      >
+        {if(@open_pin == "pin", do: "Pin to top", else: "Unpin")}
+      </button>
       <MachineStrip.sheets id="rail-machines" machines={@machines} />
       <.width_handle />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".KeepScroll">
