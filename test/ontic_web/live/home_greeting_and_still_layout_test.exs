@@ -148,9 +148,9 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
 
     defp count(html, selector), do: html |> LazyHTML.query(selector) |> Enum.count()
 
-    defp assert_still(html, counter) do
+    defp assert_still(html, counter, label) do
       assert count(html, ".o-live-dot") == 0
-      assert html |> LazyHTML.query("#live-ops-idle") |> LazyHTML.text() =~ "No agent runs"
+      assert html |> LazyHTML.query("#live-ops-idle") |> LazyHTML.text() |> String.trim() == label
 
       assert html
              |> LazyHTML.query("#live-ops-#{counter} [data-tone]")
@@ -162,7 +162,7 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
     test "a watched pull request keeps the links but only a working agent lights the dot" do
       pr = %{"id" => "watch", "repo_slug" => "garden/beds", "pr_number" => 7}
       watched = strip(%{"pr_watches" => [pr]})
-      assert_still(watched, "prs")
+      assert_still(watched, "prs", "No agent runs")
 
       for id <- ~w(agents flows workers prs watches),
           do: assert(count(watched, "#live-ops-" <> id) == 1)
@@ -174,12 +174,12 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
     test "a peer's queued flows and waiting or queued workers still count without pulsing" do
       worker = fn state -> strip(%{"workers" => [%{"ref" => "beds", "state" => state}]}) end
       flow = fn status -> strip(%{"flows" => [%{"id" => "water", "status" => status}]}) end
-      assert_still(worker.("waiting"), "workers")
-      assert_still(worker.("queued"), "workers")
-      assert_still(flow.("queued"), "flows")
+      assert_still(worker.("waiting"), "workers", "Waiting")
+      assert_still(worker.("queued"), "workers", "Waiting")
+      assert_still(flow.("queued"), "flows", "Waiting")
       assert count(worker.("running"), ".o-live-dot") == 1
       assert count(flow.("running"), ".o-live-dot") == 1
-      assert count(strip(%{}), "#live-ops-quiet") == 1
+      assert strip(%{}) |> LazyHTML.query("#live-ops-quiet") |> LazyHTML.text() =~ "No agent runs"
     end
 
     @tag spec: "ontic.attention.live_operations_strip"
@@ -192,7 +192,7 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
           status: :queued
         })
 
-      assert_still(strip(%{}), "flows")
+      assert_still(strip(%{}), "flows", "Waiting")
       Repo.update!(Ecto.Changeset.change(run, status: :running))
       assert count(strip(%{}), ".o-live-dot") == 1
     end
@@ -201,7 +201,7 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
     test "a local worker keeps its count while waiting but only pulses when running" do
       Ontic.WorkersHelpers.insert_worker!(%{ticket_ref: "beds", repo: "garden", status: :started})
       session = Ontic.WorkersHelpers.worker_session!("beds", %{status: :waiting})
-      assert_still(strip(%{}), "workers")
+      assert_still(strip(%{}), "workers", "Waiting")
 
       {:ok, _} =
         Ledger.transact(:owner, "Resume worker", fn _ ->
@@ -218,7 +218,7 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
       row = %{agent_id: session.agent_id, session_id: session.id, project_id: session.project_id}
       call = %Ontic.Runtime.Gate.Call{tool: "Bash", command: "git push"}
       {:ok, _} = Holds.open_tool(row, call, :remote_delete, "delete")
-      assert_still(strip(%{}), "workers")
+      assert_still(strip(%{}), "workers", "Waiting")
     end
 
     @tag spec: "ontic.attention.live_operations_strip"

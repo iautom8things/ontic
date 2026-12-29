@@ -97,7 +97,9 @@ defmodule OnticWeb.Components.HomeOpsComponents do
               class="size-1.75 shrink-0 rounded-round ring-1 ring-graphite ring-inset"
             >
             </i>
-            No agent runs
+            {if @ops.running_workers.count > 0 or @ops.active_flows.count > 0,
+              do: "Waiting",
+              else: "No agent runs"}
           </span>
           <span
             :if={@runs?}
