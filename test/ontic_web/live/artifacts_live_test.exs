@@ -428,6 +428,48 @@ defmodule OnticWeb.ArtifactsLiveTest do
     end
 
     @tag spec: "ontic.artifacts.library_page"
+    @tag spec: "ontic.artifacts.versions"
+    @tag spec: "ontic.artifacts.scenario.test_copies"
+    test "a tile counts its versions, and its preview opens each older one", ctx do
+      session = session!(ctx.pm, ctx.thread)
+      dir = Ontic.TestTmp.dir!("versions")
+
+      [old, new] =
+        for {title, hour} <- [{"The review", 1}, {"The review (corrected)", 2}] do
+          path = Path.join(dir, "#{hour}.html")
+          File.write!(path, "<p>Hour #{hour}</p>")
+
+          node!(title, %{
+            "provider" => "claude_artifact",
+            "content_type" => "html",
+            "title" => title,
+            "path" => path,
+            "session_id" => session.id,
+            "last_published_at" => "2026-12-02T1#{hour}:00:00.000000Z"
+          })
+        end
+
+      node!("dark.html", %{"path" => Path.join(dir, "dark.html"), "session_id" => session.id})
+
+      view = open!(ctx.conn)
+      assert has_element?(view, "#library-count", "1 artifact")
+      assert has_element?(view, "#library-row-#{new} [data-versions]", "2 versions")
+      refute row?(view, old)
+
+      view |> element("#library-open-#{new}") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#artifact-version-#{new}[aria-pressed=true]", "Newest")
+
+      view |> element("#artifact-version-#{old}") |> render_click()
+      assert_patch(view, "/artifacts?item=#{old}")
+      render_async(view)
+      render_async(view)
+      assert has_element?(view, "#artifact-version-#{old}[aria-pressed=true]")
+      assert has_element?(view, "#artifact-name", ~r/^\s*The review\s*$/)
+      assert has_element?(view, "#artifact-version-#{new}", "Newest")
+    end
+
+    @tag spec: "ontic.artifacts.library_page"
     test "an image, a failed read with Try again, and an artifact that is gone", ctx do
       path = Path.join(Ontic.TestTmp.dir!("library"), "chart.png")
       File.write!(path, @png)

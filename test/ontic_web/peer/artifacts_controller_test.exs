@@ -153,6 +153,21 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     assert conn |> ArtifactsController.show(%{"key" => "n-" <> both.id}) |> response(404)
   end
 
+  @tag spec: "ontic.artifacts.versions"
+  test "a version made in the other domain too leaves the older one here, with no count", c do
+    made = &%{props: %{"title" => &1, "session_id" => c.work.session.id}}
+    old = node!("Plan", [c.work.session], made.("Plan"))
+    next = node!("Plan (corrected)", [c.work.session], made.("Plan (corrected)"))
+
+    assert [%{"name" => "Plan (corrected)", "versions" => [_, %{"key" => key}]}] = list()["rows"]
+    assert key == "n-" <> old.id
+    assert %{"row" => %{"name" => "Plan"}} = call("/" <> key) |> json_response(200)
+
+    Membership.record(next, c.personal.session, 1)
+    assert [%{"name" => "Plan"} = row] = list()["rows"]
+    refute is_map_key(row, "versions")
+  end
+
   test "a filter or a search tells nothing of the other domain", c do
     node!("Work report", [c.work.session])
     node!("Diary", [c.personal.session])

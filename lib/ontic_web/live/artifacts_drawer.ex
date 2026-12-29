@@ -30,7 +30,16 @@ defmodule OnticWeb.ArtifactsDrawer do
   use OnticWeb, :live_component
 
   import OnticWeb.ArtifactComponents,
-    only: [copied: 1, drawn: 2, made_at: 1, place: 1, provider: 1, row_menu: 1, turn_link: 1]
+    only: [
+      copied: 1,
+      drawn: 2,
+      made_at: 1,
+      place: 1,
+      provider: 1,
+      row_menu: 1,
+      turn_link: 1,
+      version_count: 1
+    ]
 
   alias Ontic.Artifacts
   alias Ontic.Projects.Project
@@ -282,8 +291,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   defp point(n) when is_number(n), do: round(n)
   defp point(_none), do: 0
 
-  defp row(%{assigns: %{rows: %{ok?: true, result: rows}}}, key),
-    do: Enum.find(rows, &(&1.key == key))
+  defp row(%{assigns: %{rows: %{ok?: true, result: rows}}}, key), do: Artifacts.find(rows, key)
 
   defp row(_socket, _key), do: nil
 
@@ -296,7 +304,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   defp drop_hidden_pick(%{assigns: %{rows: %{ok?: true, result: rows}} = assigns} = socket) do
     found = Artifacts.filter(rows, assigns.query, assigns.filter)
 
-    if Enum.any?(found, &(&1.key == assigns.picked)),
+    if Artifacts.find(found, assigns.picked),
       do: socket,
       else: clear_preview(socket)
   end
@@ -434,7 +442,7 @@ defmodule OnticWeb.ArtifactsDrawer do
         scopes: scopes(assigns.of),
         filtered?: assigns.query != "" or assigns.filter != "all",
         # A pick the search or a filter hides leaves the preview with its row.
-        row: assigns.picked && Enum.find(found, &(&1.key == assigns.picked))
+        row: assigns.picked && Artifacts.find(found, assigns.picked)
       )
 
     ~H"""
@@ -590,7 +598,7 @@ defmodule OnticWeb.ArtifactsDrawer do
               <.row
                 :for={row <- Enum.take(@found, @shown)}
                 row={row}
-                picked={@picked == row.key}
+                picked={@row != nil and Artifacts.find([row], @row.key) != nil}
                 scope={@scope}
                 here={thread?(@of)}
                 myself={@myself}
@@ -682,6 +690,7 @@ defmodule OnticWeb.ArtifactsDrawer do
             <.provider row={@row} />
             <span aria-hidden="true">·</span>
             <.made_at at={@row.at} now={DateTime.utc_now()} />
+            <.version_count row={@row} />
           </span>
         </button>
         <.turn_link
@@ -757,6 +766,7 @@ defmodule OnticWeb.ArtifactsDrawer do
       linked={@linked}
       target={@myself}
       close={JS.push("close", target: @myself)}
+      to_version={&JS.push("pick", value: %{key: &1}, target: @myself)}
     />
     """
   end

@@ -100,12 +100,13 @@ defmodule OnticWeb.ArtifactsDrawerTest do
     )
   end
 
-  defp made!(session, seq, name, input, output) do
+  defp made!(session, seq, name, input, output, answer \\ "") do
     id = "c-#{System.unique_integer([:positive])}"
 
     events = [
       {:tool_started, %{call_id: id, name: name, kind: :tool}},
-      {:tool_updated, %{call_id: id, status: :completed, summary: ""}}
+      {:tool_updated, %{call_id: id, status: :completed, summary: ""}},
+      {:text_delta, %{message_id: "a-#{seq}", text: answer}}
     ]
 
     output = if is_binary(output), do: output, else: Jason.encode!(output)
@@ -170,7 +171,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       render_async(view)
       refute has_element?(view, "#artifacts-count")
 
-      file = Path.join(Ontic.TestTmp.dir!("drawer"), "made.html")
+      file = "/srv/poller/made.html"
       :ok = Ontic.Runtime.send_message(id, "m-1", "!tool Write #{file}\n!tool_done\n!reply done")
       assert_receive {:session, ^id, {:turn_report, %{artifacts: [%{path: ^file}]}}}, 5_000
 
@@ -314,7 +315,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       file = Path.join(dir, "poller.html")
       File.write!(file, "<p>from disk</p>")
       session = session!(ctx.pm, ctx.thread, %{pointer: %{"id" => "old"}})
-      page = made!(session, 1, "Write", %{"file_path" => file}, "")
+      page = made!(session, 1, "Write", %{"file_path" => file}, "", "[The page](#{file})")
 
       view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
       assert has_element?(view, "#artifact-row-p-c-widget[data-provider=widget]", "Queue layout")

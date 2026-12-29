@@ -11,7 +11,7 @@ defmodule Ontic.Artifacts.CaptureTest do
   @uuid "0193f1c2-7a4e-7b10-9c3d-5e6f7a8b9c0d"
 
   # The turn's artifacts for `{name, input, output}` calls, in order.
-  defp made(calls) do
+  defp made(calls, folder \\ nil) do
     calls =
       for {{name, input, output}, i} <- Enum.with_index(calls), do: {"c#{i}", name, input, output}
 
@@ -29,7 +29,7 @@ defmodule Ontic.Artifacts.CaptureTest do
          %{input: input, output: if(is_binary(output), do: output, else: Jason.encode!(output))}}
       end
 
-    Turns.artifacts(events, raw)
+    Turns.artifacts(events, raw, folder)
   end
 
   describe "Exoterm" do
@@ -75,6 +75,32 @@ defmodule Ontic.Artifacts.CaptureTest do
                  title: "Poller report"
                } = artifact
       end
+    end
+
+    @tag spec: "ontic.artifacts.capture"
+    test "a relative path starts where the session works or the command went, and joins its file" do
+      publish = fn command ->
+        [
+          {"Write", %{"file_path" => "/srv/app/plans/report.html", "content" => "<p>Up</p>"}, ""},
+          {"Bash", %{"command" => command}, "https://exoterm.dev/artifacts/#{@uuid}\n"}
+        ]
+      end
+
+      for {command, folder} <- [
+            {"exoterm artifacts publish plans/report.html", "/srv/app"},
+            {"exoterm artifacts publish ./report.html", "/srv/app/plans"},
+            {"cd plans && exoterm artifacts publish report.html", "/srv/app"},
+            {"cd /srv && cd 'app/plans'; exoterm artifacts publish report.html", nil}
+          ] do
+        assert [%{provider: "exoterm", path: "/srv/app/plans/report.html", summary: "Up"}] =
+                 made(publish.(command), folder)
+      end
+
+      # What the shell fills in is unknown, so the page stands without its file.
+      assert [%{provider: "file"}, %{provider: "exoterm"} = page] =
+               made(publish.("exoterm artifacts publish $OUT/report.html"), "/srv/app")
+
+      refute is_map_key(page, :path)
     end
   end
 

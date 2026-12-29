@@ -273,7 +273,9 @@ defmodule OnticWeb.LinkedArtifacts do
     row = RemoteArtifacts.row(json)
 
     if row && (row.domain in domains or (row.domain == nil and length(domains) > 1)) do
-      %{row | key: Remote.key(name, row.key), thread: thread(json["thread"], name)}
+      row
+      |> RemoteArtifacts.each_version(&%{&1 | key: Remote.key(name, &1.key)})
+      |> Map.put(:thread, thread(json["thread"], name))
       |> Map.merge(%{instance: name, pictured: json["pictured"] == true})
       |> Map.merge(turn(json["thread"], name))
     end

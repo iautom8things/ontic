@@ -72,6 +72,7 @@ defmodule OnticWeb.ArtifactComponents do
   attr :target, :any, default: nil, doc: "the component that handles pick and image_error"
   attr :close, JS, default: nil, doc: "what a click on its turn closes first"
   attr :go_to_turn, :boolean, default: false, doc: "leads with a Go to turn button"
+  attr :to_version, :any, required: true, doc: "the JS that shows the version of a key here"
 
   @doc "An artifact's name, actions and facts over its preview."
   def preview(assigns) do
@@ -151,6 +152,27 @@ defmodule OnticWeb.ArtifactComponents do
           <span class="font-mono text-caption wrap-anywhere">{Ontic.Paths.condense(@row.path)}</span>
         </.fact>
       </dl>
+      <div
+        :if={@row[:versions]}
+        id="artifact-versions"
+        role="group"
+        aria-label="Versions"
+        class="flex min-w-0 flex-wrap items-center gap-1"
+      >
+        <span class="mr-1 text-meta text-graphite">Versions</span>
+        <.button
+          :for={{version, i} <- Enum.with_index(@row.versions)}
+          id={"artifact-version-" <> version.key}
+          type="button"
+          size="sm"
+          intent={:tertiary}
+          pressed={version.key == @row.key}
+          title={version.name <> ", " <> Stamp.exact(version.at)}
+          phx-click={@to_version.(version.key)}
+        >
+          {if i == 0, do: "Newest", else: Stamp.stamp(version.at)}
+        </.button>
+      </div>
       <.async_result :let={preview} assign={@preview}>
         <:loading>
           <p
@@ -344,6 +366,18 @@ defmodule OnticWeb.ArtifactComponents do
       <span aria-hidden="true">{Stamp.ago(@at, @now)}</span>
       <span class="sr-only">{Stamp.exact(@at)}</span>
     </time>
+    """
+  end
+
+  attr :row, :map, required: true
+
+  @doc "How many versions a row's artifact has, after a dot, when it has more than one."
+  def version_count(assigns) do
+    ~H"""
+    <span :if={@row[:versions]} data-versions class="inline-flex gap-x-1.5 tabular-nums">
+      <span aria-hidden="true">·</span>
+      <span>{length(@row.versions)} versions</span>
+    </span>
     """
   end
 

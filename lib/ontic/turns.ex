@@ -18,7 +18,9 @@ defmodule Ontic.Turns do
       provider, where it lives, its version, the thread, session and
       turn that last made it, and the session and turn that first did. A file written or published again, or one the
       agent already linked, keeps its one node, found by its path, its URL,
-      its id at its host or its part, and takes the new call's facts. An
+      its id at its host or its part, and takes the new call's facts. A page
+      written only for the agent itself is none
+      (`Ontic.Artifacts.Versions.scratch?/1`) until it links to it. An
       eval session links none: it runs read-only, and an answer leaves
       nothing in the ontology.
 
@@ -29,9 +31,10 @@ defmodule Ontic.Turns do
   import Ontic.Repo.Dialect, only: [json_has: 2]
 
   alias Ontic.{Agents, Artifacts, Ontology, Repo, Tools}
-  alias Ontic.Artifacts.Capture
+  alias Ontic.Artifacts.{Capture, Membership, Versions}
   alias Ontic.Ontology.Node
   alias Ontic.Projects.Project
+  alias Ontic.Runtime.Launch
   alias Ontic.Sessions.{Session, Turn}
 
   @cite ~r/\[\[(f-\w+)\]\]/
@@ -120,14 +123,15 @@ defmodule Ontic.Turns do
   def cited(text) when is_binary(text),
     do: @cite |> Regex.scan(text, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
 
-  def cited(events) do
+  def cited(events), do: events |> text() |> cited()
+
+  defp text(events) do
     events
     |> Enum.flat_map(fn
       {:text_delta, %{text: text}} -> [text]
       _ -> []
     end)
     |> Enum.join()
-    |> cited()
   end
 
   ## Artifacts
@@ -136,10 +140,10 @@ defmodule Ontic.Turns do
   The artifacts a turn's tool calls made, each once, as
   `Ontic.Artifacts.Capture` reads them from the events and the raw `calls`.
   One made twice in the turn carries its last call's facts. Only calls that
-  completed count.
+  completed count. A relative path starts from `folder`.
   """
-  @spec artifacts([term()], map()) :: [Capture.artifact()]
-  def artifacts(events, calls \\ %{}) do
+  @spec artifacts([term()], map(), String.t() | nil) :: [Capture.artifact()]
+  def artifacts(events, calls \\ %{}, folder \\ nil) do
     events
     |> Enum.reduce({%{}, []}, fn
       {:tool_started, %{call_id: id} = started}, {open, found} ->
@@ -147,7 +151,7 @@ defmodule Ontic.Turns do
 
       {:tool_updated, %{call_id: id, status: :completed} = done}, {open, found}
       when is_map_key(open, id) ->
-        made = Capture.from_call(open[id], done, calls[id])
+        made = Capture.from_call(open[id], done, calls[id], folder)
         {Map.delete(open, id), Enum.reduce(made, found, &remember/2)}
 
       _event, acc ->
@@ -167,15 +171,17 @@ defmodule Ontic.Turns do
   defp link_artifacts(_session, _seq, [], _calls), do: []
 
   defp link_artifacts(session, seq, events, calls) do
-    case artifacts(events, calls) do
+    project = session.project_id && Repo.get(Project, session.project_id)
+    folder = folder(session, project)
+    session = %{session | domain: domain(session, project)}
+
+    case made(session, folder, events, calls) do
       [] ->
         []
 
       found ->
         agent = Agents.get(session.agent_id)
         actor = {:agent, session.agent_id, session.id, seq}
-        project = session.project_id && Repo.get(Project, session.project_id)
-        session = %{session | domain: domain(session, project)}
         {:ok, agent_node} = node(actor, "agent", agent.name, %{}, session)
 
         {:ok, conversation} =
@@ -190,7 +196,7 @@ defmodule Ontic.Turns do
         for artifact <- found do
           {:ok, node} = artifact_node!(actor, stamp(artifact, session, seq), session)
 
-          Ontic.Artifacts.Membership.record(node, session, seq)
+          Membership.record(node, session, seq)
 
           links =
             [{"made_by", agent_node.id}, {"made_in", conversation.id}] ++
@@ -228,6 +234,94 @@ defmodule Ontic.Turns do
   # A session has its login's domain, and a node of a personal project is personal on any login.
   defp domain(_session, %Project{domain: :personal}), do: :personal
   defp domain(session, _project), do: session.domain
+
+  # What the turn made for the owner. A page it wrote only for itself is left out
+  # (ontic.artifacts.scratch), unless its answer links to it or it stands already.
+  defp made(session, folder, events, calls) do
+    links = events |> text() |> Capture.linked() |> Enum.filter(&File.regular?/1)
+
+    found =
+      events
+      |> artifacts(calls, folder)
+      |> located(session)
+      |> Enum.map(&if(&1.provider == "file" and &1[:path] in links, do: linked(&1), else: &1))
+
+    paths = Enum.map(found, & &1[:path])
+
+    earlier =
+      for path <- links,
+          path not in paths and Versions.scratch_path?(path) and not kept?(path, session.domain),
+          do: linked(%{provider: "file", content_type: "html", path: path})
+
+    Enum.reject(found, &(Versions.scratch?(&1) and not kept?(&1.path, session.domain))) ++ earlier
+  end
+
+  defp linked(artifact), do: Map.put(artifact, :linked, true)
+
+  defp folder(session, project) do
+    with {:ok, folder} <- Launch.cwd(session, project), do: folder, else: (_none -> nil)
+  end
+
+  # Whether the file is an artifact already: published, shown or linked before.
+  defp kept?(path, domain) do
+    case artifact_node(%{"path" => path}, domain) do
+      nil -> false
+      # One link_artifact made names no session.
+      node -> not is_map_key(node.props, "session_id") or not Versions.scratch?(known(node))
+    end
+  end
+
+  # A shell stays in the folder an earlier call moved to, which no event says. So a
+  # published relative path that finds no file from the session's folder is the one page
+  # this session wrote whose path ends as it was typed, or unknown.
+  defp located(found, session) do
+    if Enum.any?(found, &is_map_key(&1, :typed)) do
+      written = for %{provider: "file", path: path} <- found, do: path
+      written = Enum.uniq(written ++ written_before(session))
+
+      found
+      |> Enum.map(&locate(&1, written))
+      |> Enum.reduce([], &remember/2)
+    else
+      found
+    end
+  end
+
+  defp locate(%{typed: typed, path: path} = artifact, written) do
+    artifact = Map.delete(artifact, :typed)
+
+    if path in written or File.regular?(path) do
+      artifact
+    else
+      # The folders above it that it names are not in the path it became.
+      below = typed |> Path.split() |> Enum.drop_while(&(&1 in [".", ".."])) |> Path.join()
+
+      case Enum.filter(written, &String.ends_with?(&1, "/" <> below)) do
+        [path] -> %{artifact | path: path}
+        _none_or_many -> Map.delete(artifact, :path)
+      end
+    end
+  end
+
+  defp locate(artifact, _written), do: artifact
+
+  defp written_before(session) do
+    nodes =
+      Repo.all(
+        from n in Node,
+          join: m in Membership,
+          on: m.artifact_id == n.id,
+          where: m.session_id == ^session.id and n.domain == ^session.domain,
+          where: is_nil(n.retired_at)
+      )
+
+    pages = ["file" | Capture.hosted()]
+
+    for node <- nodes,
+        %{provider: from, path: "/" <> _ = path} <- [known(node)],
+        from in pages,
+        do: path
+  end
 
   defp conversation(agent, session) do
     started = Calendar.strftime(session.started_at || session.inserted_at, "%Y-%m-%d %H:%M")

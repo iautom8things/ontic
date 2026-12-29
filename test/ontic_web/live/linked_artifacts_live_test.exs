@@ -146,6 +146,22 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
     assert has_element?(view, "#library-turn-annex--n-2[href='#{href}']")
   end
 
+  @tag spec: "ontic.artifacts.versions"
+  test "its versions are one tile, and an older one is asked for by its own key", %{conn: conn} do
+    [new, old] = [sent("Garden plan (final)", 1, %{key: "n-new"}), sent("Garden plan", 5)]
+    annex!(fn nil -> %{rows: [Map.put(new, :versions, [new, old])], next: nil} end)
+
+    view = open!(conn)
+    assert has_element?(view, "#library-row-annex--n-new [data-versions]", "2 versions")
+    view |> element("#library-open-annex--n-new") |> render_click()
+
+    view |> element("#artifact-version-" <> @key) |> render_click()
+    settle(view)
+    assert has_element?(view, "#artifact-prose-" <> @key, "Beds for spring")
+    assert has_element?(view, "#artifact-facts [data-instance=annex]")
+    assert has_element?(view, "#artifact-go-to-turn", "Open thread")
+  end
+
   test "an address opens one of its artifacts, and one that is gone says so", %{conn: conn} do
     annex!(fn nil -> %{rows: [], next: nil} end)
     view = open!(conn, "/artifacts?item=" <> @key)
