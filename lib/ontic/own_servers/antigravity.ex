@@ -7,8 +7,9 @@ defmodule Ontic.OwnServers.Antigravity do
   those of the project's folder too, also in a folder nobody trusted. So the gate tells them
   apart, by the names agy gives them: a server of a plugin is `<plugin's folder>_<server>`.
 
-    * One of the owner's settings or plugins is the owner's. A plugin that signs in to an
-      account brings a connector, so its servers carry no source.
+    * One of the owner's settings file is local (`Ontic.OwnServers.local?/1`).
+    * One of a plugin of the owner's counts as a connector, as in Claude, so it carries no
+      source. Neither does a name that two of them have.
     * One of the project stays out. agy keeps no approval of a single server, and it asks
       nobody before it starts them.
     * One nobody can place is the owner's with no source, so each call to it asks.
@@ -31,7 +32,6 @@ defmodule Ontic.OwnServers.Antigravity do
   # The folders agy takes a project's settings from.
   @project ~w(.agents .agent _agents _agent)
   @manifests ~w(plugin.json .antigravity-plugin/plugin.json .gemini-plugin/plugin.json)
-  @sign_in ~w(auth.json remote_auth.json)
 
   @type server :: %{name: String.t(), source: String.t() | nil}
   @type plan :: %{
@@ -46,7 +46,12 @@ defmodule Ontic.OwnServers.Antigravity do
   def plan(home, cwd) do
     with {:ok, own} <- found([Path.join(home, "config")]),
          {:ok, project} <- cwd |> project_folders() |> found() do
-      own = own |> Enum.filter(& &1.on?) |> Enum.map(&Map.take(&1, [:name, :source]))
+      own =
+        own
+        |> Enum.filter(& &1.on?)
+        |> Enum.group_by(& &1.name, & &1.source)
+        |> Enum.map(&placed/1)
+
       project = Enum.map(project, & &1.name) -- Enum.map(own, & &1.name)
       %{on?: true, servers: own, project: Enum.uniq(project), note: note(project)}
     else
@@ -54,6 +59,9 @@ defmodule Ontic.OwnServers.Antigravity do
         off("Your MCP servers stay off in this session: Ontic could not read #{path}.")
     end
   end
+
+  defp placed({name, [source]}), do: %{name: name, source: source}
+  defp placed({name, _several}), do: %{name: name, source: nil}
 
   defp off(note), do: %{on?: false, servers: [], project: [], note: note}
 
@@ -211,17 +219,14 @@ defmodule Ontic.OwnServers.Antigravity do
 
   defp named(file, path, prefix, config) do
     servers = if is_map(file["mcpServers"]), do: file["mcpServers"], else: %{}
-    plugin = Path.dirname(path)
-    source = if prefix != "" and signs_in?(plugin), do: nil, else: "user"
-    enabled? = prefix == "" or enabled?(config, plugin)
+    source = if prefix == "", do: "user"
+    enabled? = prefix == "" or enabled?(config, Path.dirname(path))
 
     for {name, definition} <- servers do
       on? = enabled? and not match?(%{"disabled" => true}, definition)
       %{name: prefix <> name, source: source, on?: on?}
     end
   end
-
-  defp signs_in?(plugin), do: Enum.any?(@sign_in, &File.exists?(Path.join(plugin, &1)))
 
   # The owner's word in config.json counts before what the plugin says of itself.
   defp enabled?(config, plugin) do

@@ -31,19 +31,17 @@ defmodule Ontic.OwnServers.AntigravityTest do
   defp source(plan), do: Map.new(plan.servers, &{&1.name, &1.source})
 
   @tag spec: "ontic.runtime.own_servers.antigravity_start"
-  test "servers of the owner's settings and plugins are theirs, and one of an account has no source",
+  test "a server of the owner's settings is local, and one of a plugin or with a name two have is not",
        ctx do
     old = %{"command" => "true", "disabled" => true}
 
     put!(
       ctx.home,
       "config/mcp_config.json",
-      put_in(servers(["screen"]), ["mcpServers", "old"], old)
+      put_in(servers(["screen", "tools_twice"]), ["mcpServers", "old"], old)
     )
 
-    put!(ctx.home, "config/plugins/tools/mcp_config.json", servers(["files"]))
-    put!(ctx.home, "config/plugins/suite/mcp_config.json", servers(["mail"]))
-    put!(ctx.home, "config/plugins/suite/auth.json", %{})
+    put!(ctx.home, "config/plugins/tools/mcp_config.json", servers(["files", "twice"]))
     put!(ctx.home, "config/plugins/unused/mcp_config.json", servers(["x"]))
     put!(ctx.home, "config/plugins/shipped/mcp_config.json", servers(["y"]))
     put!(ctx.home, "config/plugins/shipped/plugin.json", %{"disabled" => true})
@@ -51,7 +49,8 @@ defmodule Ontic.OwnServers.AntigravityTest do
 
     plan = Antigravity.plan(ctx.home, ctx.cwd)
     assert %{on?: true, project: [], note: nil} = plan
-    assert source(plan) == %{"screen" => "user", "tools_files" => "user", "suite_mail" => nil}
+    assert source(plan) == %{"screen" => "user", "tools_files" => nil, "tools_twice" => nil}
+    assert length(plan.servers) == 3
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_start"

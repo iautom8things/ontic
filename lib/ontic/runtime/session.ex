@@ -1528,7 +1528,8 @@ defmodule Ontic.Runtime.Session do
 
   defp drop_own_servers(%{launch: launch} = s) do
     {:write, [], hstate} = s.module.command(:drop_own_servers, s.hstate)
-    Rows.update(s.session.id, &Map.merge(&1, %{own_servers?: false, own_reads: %{}}))
+    off = %{own_servers?: false, own_reads: %{}, own_sources: %{}}
+    Rows.update(s.session.id, &Map.merge(&1, off))
     s = %{s | hstate: hstate, launch: put_in(launch.own_servers.on?, false)}
     status = Rows.mcp_status(s.session.id) || %{servers: []}
     publish_status(s, Map.update!(status, :servers, &Enum.reject(&1, fn one -> one[:own?] end)))

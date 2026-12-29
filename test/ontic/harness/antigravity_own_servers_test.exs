@@ -231,14 +231,16 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     assert replies(ctx.log) == [{"1", @deny}]
     assert holds(id) == []
     assert own(id) == []
-    refute Rows.get(id).own_servers?
+    # Nothing says any more that the server is local, so no hold of it settles either.
+    assert %{own_servers?: false, own_sources: sources} = Rows.get(id)
+    assert sources == %{}
     assert File.read!(file) =~ "force_ask"
     assert notices(turn!(id, "m-3", "!reply hi")) == []
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_hook"
   test "a turn whose hook cannot be put back is not sent, and its message waits", ctx do
-    id = on!(ctx)
+    id = on!(ctx, permission: :ask)
     turn!(id, "m-1", "!reply hi")
     mcp = Path.join(Ontic.Paths.state_dir(), "mcp")
     Hook.delete(id)
@@ -261,11 +263,100 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     assert [%Hold{}] = holds(next)
   end
 
+  # A connector, an unplaced server and one with the name of an outbox server, in that order.
+  defp strict!(ctx) do
+    servers!(ctx.agy_home, "config/mcp_config.json", ["screen", "notes", "slack"])
+    servers!(ctx.agy_home, "config/plugins/suite/mcp_config.json", ["mail"])
+    "!callmcp suite_mail send\n!callmcp elsewhere send\n!callmcp slack post"
+  end
+
+  defp outcomes(log), do: Enum.map(replies(log), &elem(&1, 1))
+  defp waiting(id), do: Enum.filter(holds(id), &(&1.status == :pending))
+
+  # What ran without a question went through the gate, so the check on completed calls stays
+  # quiet (ontic.runtime.own_servers.unasked).
+  defp quiet!(id, events) do
+    assert [{:turn_done, %{stop: :end_turn}}] = ended(events)
+    refute Enum.any?(notices(events), &(&1 =~ "ran without asking Ontic"))
+    assert Rows.get(id).own_servers?
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  @tag spec: "ontic.runtime.own_servers.unasked"
+  test "in Run free a local server asks nothing, and every other one still does", ctx do
+    strict = strict!(ctx)
+    agent = agent!(ctx)
+    first = start!(agent)
+    servers!(Repo.get!(Session, first).cwd, ".agents/mcp_config.json", ["repo"])
+    :ok = Runtime.end_session(first)
+    :ok = OwnServers.set(:owner, {:agent, agent.id}, true)
+    id = start!(agent)
+
+    events = turn!(id, "m-1", "!callmcp screen click\n!callmcp notes add\n!reply done")
+    assert outcomes(ctx.log) == [@allow, @allow]
+    assert Enum.count(events, &match?({:tool_updated, %{status: :completed}}, &1)) == 2
+    assert holds(id) == []
+    quiet!(id, events)
+
+    quiet!(id, turn!(id, "m-2", strict <> "\n!callmcp repo drop"))
+    assert Enum.drop(outcomes(ctx.log), 2) == [@deny, @deny, @deny, @deny]
+    assert length(waiting(id)) == 3
+    assert Enum.all?(holds(id), &(Holds.thread_server(&1) == nil))
+  end
+
+  @tag spec: "ontic.runtime.own_servers.thread_allow"
+  @tag spec: "ontic.runtime.own_servers.unasked"
+  test "Allow in this thread lets every tool of that one server run until Ask again", ctx do
+    strict = strict!(ctx)
+    id = on!(ctx, permission: :ask)
+    turn!(id, "m-1", "!callmcp screen click")
+    assert [hold] = holds(id)
+    assert Holds.thread_server(hold) == "screen"
+    {:ok, _} = Holds.approve(:owner, hold, scope: :session, via: :ontic)
+    until_turn_end(id, [])
+    assert OwnServers.allowed(id) == ["screen"]
+
+    events = turn!(id, "m-2", "!callmcp screen click\n!callmcp screen type\n!reply done")
+    assert outcomes(ctx.log) == [@deny, @allow, @allow]
+    assert Enum.count(events, &match?({:tool_updated, %{status: :completed}}, &1)) == 2
+    quiet!(id, events)
+
+    turn!(id, "m-3", "!callmcp notes add\n" <> strict)
+    assert Enum.drop(outcomes(ctx.log), 3) == [@deny, @deny, @deny, @deny]
+    assert [notes | others] = waiting(id)
+    assert Holds.thread_server(notes) == "notes"
+
+    for hold <- others,
+        do: assert(Holds.approve(:owner, hold, scope: :session) == {:error, :not_offered})
+
+    assert OwnServers.ask_again(:owner, id, "screen") == :ok
+    turn!(id, "m-4", "!callmcp screen click")
+    assert List.last(outcomes(ctx.log)) == @deny
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  test "picking Run free settles what waits for a local server, and Ask me asks again", ctx do
+    strict = strict!(ctx)
+    id = on!(ctx, permission: :ask)
+    turn!(id, "m-1", "!callmcp screen click\n" <> strict)
+    assert [screen | others] = waiting(id)
+
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    assert %{status: :approved, result: "Run free let it run."} = Repo.reload!(screen)
+    assert waiting(id) == others
+    quiet!(id, turn!(id, "m-2", "!callmcp screen click"))
+    assert List.last(outcomes(ctx.log)) == @allow
+
+    {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
+    turn!(id, "m-3", "!callmcp screen click")
+    assert List.last(outcomes(ctx.log)) == @deny
+  end
+
   # agy tells of a call's start before it asks about it.
   @tag spec: "ontic.runtime.own_servers.unasked"
   test "a call that asks after its start, and one the gate lets through by itself, stop nothing",
        ctx do
-    id = on!(ctx)
+    id = on!(ctx, permission: :ask)
     turn!(id, "m-1", "!callmcp screen click")
     assert [%Hold{} = hold] = holds(id)
     {:ok, _} = Holds.approve(:owner, hold)
