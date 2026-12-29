@@ -2465,19 +2465,26 @@ defmodule Ontic.Fleet.Remote do
   Asks the updater of the peer `instance` for one of the owner's actions, as
   `POST /peer/v1/operator/updates`, never retried. Its answer takes the place of
   what its last snapshot said, so a page shows at once what a tap did. `{:update, version,
-  changes}` is the whole update, which that machine then does itself
-  (ontic.web.shell.req.update_everywhere). `:not_from_here` is
+  changes, now?}` is the whole update, which that machine then does itself, with `now?` without a
+  wait for quiet (ontic.web.shell.req.update_everywhere). `:not_from_here` is
   an older Ontic that takes none from this machine, kept for `updates_from_here?/1`.
   """
-  @spec operate_update(String.t(), Updater.action() | {:update, String.t(), [map()]}) ::
+  @spec operate_update(String.t(), Updater.action() | {:update, String.t(), [map()], boolean()}) ::
           {:ok, Updater.status()} | {:error, term()}
   def operate_update(instance, action) do
     body =
       case action do
-        {:approve, commit} -> %{ask: "approve", commit: commit}
-        {:pause, hours} -> %{ask: "pause", hours: hours}
-        {:update, version, changes} -> %{ask: "update", version: version, changes: changes}
-        word -> %{ask: word}
+        {:approve, commit} ->
+          %{ask: "approve", commit: commit}
+
+        {:pause, hours} ->
+          %{ask: "pause", hours: hours}
+
+        {:update, version, changes, now?} ->
+          %{ask: "update", version: version, changes: changes, now: now?}
+
+        word ->
+          %{ask: word}
       end
 
     with {:ok, req} <- Peer.rpc(instance),

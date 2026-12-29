@@ -83,13 +83,34 @@ defmodule Ontic.Updates.FleetPicture do
     end
   end
 
-  @doc "Whether something goes on there now. One that gives a reason waits for its own build."
+  @doc "Whether something goes on there now. One that waits for its own build says so in `why`."
   @spec moves?(Everywhere.machine()) :: boolean()
-  def moves?(%{stage: stage, why: why}),
-    do: stage == :next or (stage == :updating and why == nil)
+  def moves?(%{stage: stage, why: why, quiet?: quiet?}),
+    do: stage == :next or quiet? or (stage == :updating and why == nil)
+
+  @doc "Whether a machine that was asked waits for its agents, until they pause or the owner taps Now."
+  @spec quiet?(Updater.status(), Wish.entry()) :: boolean()
+  def quiet?(%{waiting: %{why: :quiet}, work: work}, %{"stage" => "updating"} = entry),
+    do: work != :installing and entry["now"] != true
+
+  def quiet?(_status, _entry), do: false
+
+  defp quiet_words(agents) do
+    whom =
+      case agents do
+        nil -> "its agents to pause"
+        0 -> "a background job"
+        1 -> "1 agent to pause"
+        agents -> "#{agents} agents to pause"
+      end
+
+    "Waits for #{whom}, at most 30 minutes from the tap."
+  end
 
   defp line(machine, newest, wish, settled, now) do
-    {stage, why} = stand(machine, newest, wish, wish && wish.machines[machine.name], settled, now)
+    entry = wish && wish.machines[machine.name]
+    {stage, why} = stand(machine, newest, wish, entry, settled, now)
+    quiet? = stage == :updating and why == nil and quiet?(machine.status, entry || %{})
 
     %{
       name: machine.name,
@@ -97,7 +118,8 @@ defmodule Ontic.Updates.FleetPicture do
       runs: Updater.name(machine.status.runs),
       stage: stage,
       asked?: stage == :offline and is_map(wish && wish.machines[machine.name]),
-      why: why
+      quiet?: quiet?,
+      why: if(quiet?, do: quiet_words(machine.status.agents), else: why)
     }
   end
 

@@ -66,13 +66,17 @@ defmodule Ontic.Updates.Everywhere do
           | :asks
           | :by_hand
 
-  @typedoc "`peer` is nil for this machine. `runs` is what a person calls the build it runs."
+  @typedoc """
+  `peer` is nil for this machine. `runs` is what a person calls the build it runs. `quiet?` says
+  that it waits for its agents to pause. Offer Now.
+  """
   @type machine :: %{
           name: String.t(),
           peer: String.t() | nil,
           runs: String.t(),
           stage: stage(),
           asked?: boolean(),
+          quiet?: boolean(),
           why: String.t() | nil
         }
 
@@ -129,6 +133,10 @@ defmodule Ontic.Updates.Everywhere do
   """
   @spec update_all(t()) :: {:ok, t()} | {:error, String.t()}
   def update_all(seen), do: ask({:update_all, seen}, {:error, "Ontic is busy. Try again."})
+
+  @doc "The owner's tap on Now: each machine on its way restarts without a wait for quiet."
+  @spec now() :: {:ok, t()} | {:error, String.t()}
+  def now, do: ask(:now, {:error, "Ontic is busy. Try again."})
 
   @doc "Tries the machine `name` once more, for the build of the last tap."
   @spec retry(String.t()) :: {:ok, t()} | {:error, String.t()}
@@ -203,6 +211,7 @@ defmodule Ontic.Updates.Everywhere do
   def handle_call({:update_all, seen}, _from, state),
     do: tapped(state, fn -> tap_all(state, seen) end)
 
+  def handle_call(:now, _from, state), do: tapped(state, fn -> hurry(state) end)
   def handle_call({:retry, name}, _from, state), do: tapped(state, fn -> tap_one(state, name) end)
 
   def handle_call({:dismiss, version}, _from, state) do
@@ -321,7 +330,9 @@ defmodule Ontic.Updates.Everywhere do
 
       wish && wish.version == seen.version ->
         machines =
-          Enum.reduce(names, wish.machines, &Map.update(&2, &1, %{}, fn e -> again(e) end))
+          Enum.reduce(names, wish.machines, fn name, machines ->
+            Map.update(machines, name, fresh(name), &Map.merge(fresh(name), again(&1)))
+          end)
 
         fields = %{changes: together(wish.changes, changes), machines: machines, asked_by: nil}
         Wish.update(:owner, wish, fields)
@@ -330,9 +341,36 @@ defmodule Ontic.Updates.Everywhere do
         {:error, "There is nothing to update."}
 
       true ->
-        machines = Map.new(names, &{&1, %{}})
+        machines = Map.new(names, &{&1, fresh(&1)})
         Wish.put(:owner, wish, %{version: seen.version, changes: changes, machines: machines})
     end
+  end
+
+  # This machine begins after the others, and its wait for quiet counts from the tap.
+  defp fresh(name),
+    do: if(name == Instances.name(), do: Wish.tapped(DateTime.utc_now()), else: %{})
+
+  defp hurry(%{wish: nil}), do: {:error, "Nothing waits here any more."}
+
+  defp hurry(%{wish: wish, shown: shown}) do
+    names =
+      for %{stage: stage, name: name} <- shown.machines, stage in [:next, :updating], do: name
+
+    machines =
+      Map.new(wish.machines, fn {name, entry} ->
+        if name in names and entry["theirs"] != true,
+          # One that updates itself is asked once more, now with that word.
+          do: {name, entry |> Wish.hurry() |> asked_anew(name)},
+          else: {name, entry}
+      end)
+
+    Wish.update(:owner, wish, %{machines: machines})
+  end
+
+  defp asked_anew(entry, name) do
+    if Enum.any?(machines(), &(&1.name == name and &1.takes == :whole)),
+      do: Map.drop(entry, ["did", "at"]),
+      else: entry
   end
 
   # One that is on its way goes on.
@@ -354,10 +392,10 @@ defmodule Ontic.Updates.Everywhere do
         {:error, "There is nothing to update."}
 
       wish && not Wish.newer?(version, wish.version) ->
-        Wish.update(:owner, wish, %{machines: Map.put(wish.machines, name, %{})})
+        Wish.update(:owner, wish, %{machines: Map.put(wish.machines, name, fresh(name))})
 
       true ->
-        machines = wish |> unfinished() |> Map.put(name, %{})
+        machines = wish |> unfinished() |> Map.put(name, fresh(name))
         changes = if wish, do: wish.changes, else: []
         Wish.put(:owner, wish, %{version: version, changes: changes, machines: machines})
     end
@@ -371,7 +409,7 @@ defmodule Ontic.Updates.Everywhere do
         {:error, :no_updater}
 
       wish && not Wish.newer?(seen.version, wish.version) ->
-        entry = Map.put(again(wish.machines[me] || %{}), "first", true)
+        entry = first(again(wish.machines[me] || %{}), seen)
         changes = together(wish.changes, seen.changes)
         Wish.update(actor, wish, %{changes: changes, machines: Map.put(wish.machines, me, entry)})
 
@@ -383,11 +421,16 @@ defmodule Ontic.Updates.Everywhere do
               into: %{},
               do: {machine.name, %{"theirs" => true}}
 
-        machines = theirs |> Map.merge(unfinished(wish)) |> Map.put(me, %{"first" => true})
+        machines = theirs |> Map.merge(unfinished(wish)) |> Map.put(me, first(%{}, seen))
         changes = together(if(wish, do: wish.changes, else: []), seen.changes)
         fields = %{version: seen.version, changes: changes, machines: machines, asked_by: from}
         Wish.put(actor, wish, fields)
     end
+  end
+
+  defp first(entry, seen) do
+    entry = Map.put(entry, "first", true)
+    if seen.now, do: Wish.hurry(entry), else: entry
   end
 
   # What the owner tapped here before and a machine that is off has yet to take.
@@ -397,7 +440,7 @@ defmodule Ontic.Updates.Everywhere do
     for {name, %{"stage" => stage} = entry} <- wish.machines,
         stage != "done" and entry["theirs"] != true,
         into: %{},
-        do: {name, %{}}
+        do: {name, fresh(name)}
   end
 
   ## One step
@@ -465,7 +508,7 @@ defmodule Ontic.Updates.Everywhere do
     here = %{
       "looked" => state.looked && DateTime.to_iso8601(state.looked),
       "version" => state.wish && state.wish.version,
-      "stage" => entry["stage"] || if(state.wish && entry != %{}, do: "next"),
+      "stage" => entry["stage"] || if(state.wish && Map.delete(entry, "tap") != %{}, do: "next"),
       "why" => entry["why"]
     }
 
@@ -512,13 +555,15 @@ defmodule Ontic.Updates.Everywhere do
 
   defp my_turn?(_linked, _entry, _wish, _machines, _now), do: true
 
-  # One whose build GitHub still makes keeps nobody waiting. One that restarts does.
+  # One whose build GitHub still makes keeps nobody waiting, nor one that waits for its agents. One
+  # that restarts does.
   defp on_its_way?(machine, wish, now) do
     entry = wish.machines[machine.name]
 
     entry != nil and (machine.online? or FleetPicture.restarts?(entry, now)) and
       not Wish.reached?(machine.status, wish.version) and
-      entry["stage"] in [nil, "next", "updating"] and entry["why"] == nil
+      entry["stage"] in [nil, "next", "updating"] and entry["why"] == nil and
+      not FleetPicture.quiet?(machine.status, entry)
   end
 
   defp step(machine, entry, wish, now) do
@@ -577,9 +622,11 @@ defmodule Ontic.Updates.Everywhere do
   defp run(nil, action, _wish), do: Machine.run(action)
 
   defp run(peer, :update, wish),
-    do: Remote.operate_update(peer, {:update, wish.version, wish.changes})
+    do: Remote.operate_update(peer, {:update, wish.version, wish.changes, now?(wish, peer)})
 
   defp run(peer, action, _wish), do: Remote.operate_update(peer, action)
+
+  defp now?(wish, name), do: wish.machines[name]["now"] == true
 
   # An action that was taken shows in what the updater says next.
   defp answered(state, {_name, _action}, {:ok, _status}), do: state

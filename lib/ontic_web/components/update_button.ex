@@ -2,7 +2,8 @@ defmodule OnticWeb.UpdateButton do
   @moduledoc """
   The one Update button for all of the owner's machines (ontic.web.shell.req.update_button).
 
-  One tap updates every machine. The button then says how far they are, names the one that
+  One tap updates every machine, each once its agents pause or after 30 minutes. The button then
+  says how far they are and what they wait for, with a Now that ends the wait, names the one that
   failed or is out of reach, and leaves once all run the build. The arrow beside it opens what
   is new, the machines and the changed release files.
 
@@ -98,6 +99,8 @@ defmodule OnticWeb.UpdateButton do
        |> Enum.reduce(socket, &answered(&2, Everywhere.retry(&1)))}
     end
   end
+
+  def handle_event("now", _params, socket), do: {:noreply, answered(socket, Everywhere.now())}
 
   def handle_event("dismiss", %{"version" => version}, %{assigns: %{update: update}} = socket) do
     if update.version == version and update.show in [:done, :stopped],
@@ -196,6 +199,22 @@ defmodule OnticWeb.UpdateButton do
           </span>
         </p>
         <button
+          :if={waits?(@update)}
+          id={@p <> "-now"}
+          type="button"
+          title="Restart now. Running turns stop and go on after it."
+          data-early-tap
+          phx-click="now"
+          phx-target={@myself}
+          data-drawn={drawn(@update)}
+          class={[
+            "relative min-h-(--o-hit) shrink-0 cursor-pointer border-current/25 px-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-9",
+            if(@place == :rail, do: "order-last w-full border-t", else: "border-l")
+          ]}
+        >
+          Now
+        </button>
+        <button
           :if={again?(@update)}
           id={@p <> "-retry"}
           type="button"
@@ -254,7 +273,8 @@ defmodule OnticWeb.UpdateButton do
               {if @update.news != [], do: "New in", else: "Ontic"} {@update.version}
             </h2>
             <p :if={@update.show == :offer} id={@p <> "-restarts"} class="text-body-sm text-ink-2">
-              Agents stop for the restart and go on after it.
+              Each machine waits until its agents pause, at most 30 minutes. Agents that still work then
+              stop for the restart and go on after it.
             </p>
             <ul :if={@update.news != []} class="grid gap-1 text-body-sm text-ink-2">
               <li :for={line <- @update.news}>{line}</li>
@@ -338,11 +358,18 @@ defmodule OnticWeb.UpdateButton do
   defp says(%{show: :stopped, done: done, total: total, version: version}),
     do: "#{done} of #{total} on #{version}"
 
+  defp waits?(%{show: show, machines: machines}),
+    do: show == :going and Enum.any?(machines, & &1.quiet?)
+
   defp away(%{machines: machines}) do
     words =
-      for %{name: name, stage: stage} <- machines,
-          stage in @stuck,
-          do: "#{name} #{String.downcase(word(stage))}"
+      for %{name: name, stage: stage, quiet?: quiet?} <- machines,
+          quiet? or stage in @stuck,
+          do:
+            if(quiet?,
+              do: "#{name} waits for quiet",
+              else: "#{name} #{String.downcase(word(stage))}"
+            )
 
     if words != [], do: Enum.join(words, ", ")
   end
