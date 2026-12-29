@@ -40,7 +40,7 @@ defmodule Ontic.Agents.HouseLinesTest do
       [_heading, first | _] = grants |> HouseLines.text() |> String.split("\n")
 
       assert first =~
-               "- Start agents with these Ontic tools, not your program's own (`invoke_subagent`, `Agent`, `Task`, `spawn_agent`): those"
+               "- Start agents with these Ontic tools, also when you split up your own work, not your program's own (`invoke_subagent`, `Agent`, `Task`, `spawn_agent`): those"
     end
 
     refute HouseLines.text(["watches.*", "messages.*"]) =~ "not your program's own"

@@ -48,7 +48,7 @@ defmodule Ontic.Agents.HouseLines do
   @heading "How to start another agent in Ontic:"
 
   # Guidance, never a refusal: a program's own subagent still works.
-  @own_first "Start agents with these Ontic tools, not your program's own (`invoke_subagent`, `Agent`, `Task`, `spawn_agent`): those can hold the turn open and get lost when a new message comes."
+  @own_first "Start agents with these Ontic tools, also when you split up your own work, not your program's own (`invoke_subagent`, `Agent`, `Task`, `spawn_agent`): those can hold the turn open and get lost when a new message comes."
 
   defp helpers_copy,
     do:
