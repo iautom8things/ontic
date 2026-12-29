@@ -39,6 +39,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{LeadPin, Project, Repository}
+  alias Ontic.PrWatcher
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Search.Words
   alias Ontic.Updates.Updater
@@ -1317,6 +1318,8 @@ defmodule Ontic.Fleet.Remote do
   end
 
   defp parse_peer_pr_watches(peer, snapshot) do
+    agents = for %{"key" => key} = row <- List.wrap(snapshot["agents"]), into: %{}, do: {key, row}
+
     for %{"id" => id, "repo_slug" => repo_slug, "pr_number" => pr_number} = item <-
           List.wrap(snapshot["pr_watches"]),
         is_binary(id) and id != "",
@@ -1328,7 +1331,9 @@ defmodule Ontic.Fleet.Remote do
           _ -> nil
         end
 
-      %{
+      peer
+      |> pr_owner(item, agents)
+      |> Map.merge(%{
         id: key(peer.name, id),
         remote_id: id,
         instance: peer.name,
@@ -1337,10 +1342,6 @@ defmodule Ontic.Fleet.Remote do
         repo_slug: repo_slug,
         pr_number: pr_number,
         project: present(item["project"]),
-        target_kind: atom(item["target_kind"], @pr_target_kinds) || :agent,
-        target_ref: string(item["target_ref"]) || id,
-        target_name: present(item["target_name"]) || "Watcher",
-        target_mark: mark(item["target_mark"]) || :unknown,
         status: atom(item["status"], @pr_statuses) || :active,
         checks_state: atom(item["checks_state"], @pr_checks_states),
         review_state: atom(item["review_state"], @pr_review_states),
@@ -1368,9 +1369,37 @@ defmodule Ontic.Fleet.Remote do
         expires_at: time(item["expires_at"]),
         inserted_at: time(item["inserted_at"]),
         updated_at: time(item["updated_at"])
-      }
+      })
     end
   end
+
+  # Who watches there: the name, the mark and the page here. An older Ontic sends no slug and
+  # often no mark, so they come from the owner's own row in the snapshot. An owner with
+  # neither opens its machine.
+  defp pr_owner(peer, item, agents) do
+    kind = atom(item["target_kind"], @pr_target_kinds) || :agent
+    ref = string(item["target_ref"])
+    owner = %{target_kind: kind, target_ref: ref || item["id"]}
+
+    if item["target_gone"] == true do
+      gone = PrWatcher.gone(kind, owner.target_ref)
+      Map.merge(owner, %{target_name: gone, target_mark: nil, target_path: nil})
+    else
+      row = agents["#{if(kind == :agent, do: :chat, else: kind)}:#{ref}"] || %{}
+      slug = present(item["target_slug"]) || present(row["slug"]) || if(kind != :agent, do: ref)
+      name = present(item["target_name"]) || present(row["name"]) || "Somebody on #{peer.name}"
+
+      Map.merge(owner, %{
+        target_name: name,
+        target_mark: mark(item["target_mark"]) || mark(row["mark"]) || pr_owner_tile(kind),
+        target_path: if(slug, do: thread_path(peer.name, slug), else: thread_path(peer.name))
+      })
+    end
+  end
+
+  defp pr_owner_tile(:thread), do: :harness
+  defp pr_owner_tile(:worker), do: :template
+  defp pr_owner_tile(:agent), do: :remote
 
   defp pick_pr_watch_primary(watches) do
     succeeded = Enum.filter(watches, &(not is_nil(&1.last_succeeded_at)))

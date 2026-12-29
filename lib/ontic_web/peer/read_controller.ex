@@ -1007,6 +1007,7 @@ defmodule OnticWeb.Peer.ReadController do
               select: %{
                 id: a.id,
                 slug: a.slug,
+                kind: a.kind,
                 name: a.name,
                 project_id: a.project_id,
                 icon_shape: a.icon_shape,
@@ -1057,7 +1058,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp pr_watch_json(w, ctx) do
     d = if is_map(w.details), do: w.details, else: %{}
-    {target_name, target_mark, target_project} = resolve_pr_target(w, ctx)
+    {target_name, target_mark, target_project, target_slug} = resolve_pr_target(w, ctx)
     repo_project = ctx.projects_by_repo[String.downcase(w.repo_slug)]
 
     merge_state =
@@ -1076,6 +1077,9 @@ defmodule OnticWeb.Peer.ReadController do
       "target_ref" => w.target_ref,
       "target_name" => target_name,
       "target_mark" => pick_json(target_mark),
+      # What the page of the thread here is called by, and nil once its owner is gone.
+      "target_slug" => target_slug,
+      "target_gone" => is_nil(target_slug),
       "status" => w.status && Atom.to_string(w.status),
       "checks_state" => w.checks_state && Atom.to_string(w.checks_state),
       "review_state" => w.review_state && Atom.to_string(w.review_state),
@@ -1113,10 +1117,10 @@ defmodule OnticWeb.Peer.ReadController do
              ctx.projects_by_id[a.project_id].slug) ||
             ctx.projects_by_lead[a.id]
 
-        {a.name, Icon.mark_for(a), proj}
+        {a.name, Icon.mark_for(a), proj, a.slug}
 
       nil ->
-        {"Agent", nil, nil}
+        {"Agent", nil, nil, nil}
     end
   end
 
@@ -1130,10 +1134,10 @@ defmodule OnticWeb.Peer.ReadController do
             ctx.projects_by_id[t.project_id].slug
 
         name = Thread.display_title(t.title) || (agent && agent.name) || "Thread"
-        {name, agent && Icon.mark_for(agent), proj}
+        {name, agent && Icon.mark_for(agent), proj, t.id}
 
       nil ->
-        {"Thread", nil, nil}
+        {"Thread", nil, nil, nil}
     end
   end
 
@@ -1144,14 +1148,14 @@ defmodule OnticWeb.Peer.ReadController do
           w.project_id && ctx.projects_by_id[w.project_id] &&
             ctx.projects_by_id[w.project_id].slug
 
-        {w.title || Workers.subject(ref), Icon.mark_for(w), proj}
+        {w.title || Workers.subject(ref), Icon.mark_for(w), proj, ref}
 
       nil ->
-        {Workers.subject(ref), nil, nil}
+        {Workers.subject(ref), nil, nil, nil}
     end
   end
 
-  defp resolve_pr_target(_watch, _ctx), do: {"Watcher", nil, nil}
+  defp resolve_pr_target(_watch, _ctx), do: {"Watcher", nil, nil, nil}
 
   defp safe_count(n) when is_integer(n) and n >= 0, do: n
   defp safe_count(_), do: 0

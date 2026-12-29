@@ -896,6 +896,114 @@ defmodule OnticWeb.PrsLiveTest do
     assert row_html =~ "Offline"
   end
 
+  # One watch of a linked machine: `owner` is what that machine sends about who watches.
+  defp peer_watch(number, owner) do
+    now = DateTime.to_iso8601(DateTime.utc_now())
+
+    Map.merge(
+      %{
+        "id" => "pw-#{number}",
+        "repo_slug" => "northwind/billing",
+        "pr_number" => number,
+        "domain" => "work",
+        "status" => "active",
+        "checks_state" => "success",
+        "last_checked_at" => now,
+        "state_changed_at" => now
+      },
+      owner
+    )
+  end
+
+  defp owner(kind, ref, name),
+    do: %{"target_kind" => kind, "target_ref" => ref, "target_name" => name}
+
+  @tag spec: "ontic.web.shell.req.prs_federation"
+  test "the owner of a linked machine's watch is a link with a mark, and one that is gone says so",
+       %{conn: conn} do
+    alias Ontic.FleetStub
+    FleetStub.use_stub!()
+    agent = Ecto.UUID.generate()
+    thread = Ecto.UUID.generate()
+
+    # The first three as a machine of today sends them, then as an older one did.
+    watches = [
+      peer_watch(
+        1,
+        "agent"
+        |> owner(agent, "Billing PM")
+        |> Map.merge(%{
+          "target_slug" => "billing-pm",
+          "target_mark" => %{"shape" => 1, "hue" => 2}
+        })
+      ),
+      peer_watch(2, "agent" |> owner(agent, "Agent") |> Map.put("target_gone", true)),
+      peer_watch(3, "worker" |> owner("bw-7", "bw-7") |> Map.put("target_gone", true)),
+      peer_watch(4, owner("thread", thread, "Release notes")),
+      peer_watch(5, owner("worker", "bw-8", "Fix the total")),
+      peer_watch(6, owner("agent", agent, "Billing PM")),
+      peer_watch(7, owner("agent", Ecto.UUID.generate(), "Quiet PM")),
+      peer_watch(8, %{})
+    ]
+
+    agents = [%{"key" => "chat:" <> agent, "slug" => "billing-pm", "name" => "Billing PM"}]
+
+    FleetStub.online!(
+      "annex",
+      Map.merge(FleetStub.snapshot(), %{"pr_watches" => watches, "agents" => agents})
+    )
+
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    row = &"#pr-row-annex--pw-#{&1}"
+
+    for {number, name, path} <- [
+          {1, "Billing PM", "/instances/annex/chat/billing-pm"},
+          {4, "Release notes", "/instances/annex/chat/" <> thread},
+          {5, "Fix the total", "/instances/annex/chat/bw-8"},
+          {6, "Billing PM", "/instances/annex/chat/billing-pm"},
+          {7, "Quiet PM", "/instances?tab=machines&item=annex"},
+          {8, "Somebody on annex", "/instances?tab=machines&item=annex"}
+        ],
+        do: assert(has_element?(view, ~s(#{row.(number)} a[href="#{path}"]), name))
+
+    assert has_element?(view, "#{row.(1)} [data-mark=pick]")
+    assert has_element?(view, row.(2), "This agent is gone")
+    assert has_element?(view, row.(3), "The bw-7 worker is gone")
+    refute has_element?(view, "#{row.(2)} [data-mark]")
+    refute has_element?(view, "#prs-menus [data-mark=unknown]")
+  end
+
+  @tag spec: "ontic.web.shell.req.prs_page"
+  test "a worker here shows its own mark, an archived thread is a link, and a gone owner says so",
+       %{conn: conn} do
+    %{project: project, pm: pm} = project_with_repo!("northwind/cedar", :work)
+    insert_worker!(project, "bw-cloud", "Fix the total", %{icon_shape: "cloud", icon_hue: "teal"})
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Release notes", harness: "claude"})
+
+    Repo.update_all(from(t in Ontic.Threads.Thread, where: t.id == ^thread.id),
+      set: [archived_at: DateTime.utc_now()]
+    )
+
+    assert pm.id
+    worker = insert_watch!(%{target_kind: :worker, target_ref: "bw-cloud"})
+    archived = insert_watch!(%{target_kind: :thread, target_ref: thread.id})
+    gone = insert_watch!(%{target_kind: :agent, target_ref: Ecto.UUID.generate()})
+
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    assert has_element?(view, "#pr-row-#{worker.id} a[href='/chat/bw-cloud'] [data-mark=pick]")
+
+    assert has_element?(
+             view,
+             "#pr-row-#{archived.id} a[href='/chat/#{thread.id}']",
+             "Release notes"
+           )
+
+    assert has_element?(view, "#pr-row-#{gone.id}", "This agent is gone")
+    refute has_element?(view, "#prs-menus [data-mark=unknown]")
+  end
+
   test "PR Hub rotates expanded chevrons, toggles Show/Hide, uses Stamp.at, avoids double periods, and hides stale running counts on merged PRs",
        %{conn: conn} do
     %{pm: pm} = project_with_repo!("northwind/cedar", :work)

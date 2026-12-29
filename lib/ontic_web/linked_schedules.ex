@@ -374,8 +374,8 @@ defmodule OnticWeb.LinkedSchedules do
         remote_id: w.remote_id,
         agent_id: nil,
         title: w.target_name,
-        mark: w.target_mark,
-        path: if(w.target_kind != :agent, do: Remote.thread_path(name, w.target_ref)),
+        mark: w.target_mark || :remote,
+        path: w.target_path,
         watch:
           Map.put(w, :error, if(w.has_error, do: "#{name} could not check this pull request."))
       }

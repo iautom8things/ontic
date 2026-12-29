@@ -2510,6 +2510,7 @@ defmodule OnticWeb.PrWatchView do
           target_ref: w.target_ref,
           target_name: w.target_name,
           target_mark: w.target_mark,
+          target_path: w.target_path,
           project: w.project,
           status: w.status,
           checks_state: w.checks_state,
@@ -2561,7 +2562,7 @@ defmodule OnticWeb.PrWatchView do
           name: w.target_name,
           ref: if(w.target_kind == :worker, do: w.target_ref),
           mark: w.target_mark,
-          path: nil,
+          path: w.target_path,
           available?: not remote.down,
           project_slug: w.project,
           wake_on: w.wake_on || [],
@@ -2698,7 +2699,7 @@ defmodule OnticWeb.PrWatchView do
         }
 
       nil ->
-        %{name: "Unavailable agent", mark: :unknown, path: nil, available?: false}
+        gone(:agent, id)
     end
   end
 
@@ -2707,19 +2708,18 @@ defmodule OnticWeb.PrWatchView do
       %{} = thread ->
         agent = ctx.agents_by_id[thread.agent_id]
         proj = thread.project_id && ctx.projects_by_id[thread.project_id]
-        available? = is_nil(thread.archived_at)
         name = Thread.display_title(thread.title) || (agent && agent.name) || "Thread"
 
         %{
           name: name,
-          mark: (agent && Icon.mark_for(agent)) || :unknown,
-          path: if(available?, do: "/chat/" <> thread.id, else: nil),
-          available?: available?,
+          mark: if(agent, do: Icon.mark_for(agent), else: :harness),
+          path: "/chat/" <> thread.id,
+          available?: is_nil(thread.archived_at),
           project_slug: proj && proj.slug
         }
 
       nil ->
-        %{name: "Unavailable thread", mark: :unknown, path: nil, available?: false}
+        gone(:thread, id)
     end
   end
 
@@ -2739,9 +2739,12 @@ defmodule OnticWeb.PrWatchView do
         }
 
       nil ->
-        %{name: Workers.subject(ref), ref: ref, mark: :template, path: nil, available?: false}
+        :worker |> gone(ref) |> Map.put(:ref, ref)
     end
   end
+
+  defp gone(kind, ref),
+    do: %{name: PrWatcher.gone(kind, ref), mark: nil, path: nil, available?: false}
 
   # A worker whose change merged can still watch while its session is live.
   defp live_workers do

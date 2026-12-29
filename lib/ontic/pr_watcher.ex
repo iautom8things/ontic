@@ -1117,6 +1117,11 @@ defmodule Ontic.PrWatcher do
     end)
   end
 
+  @doc "What stands for the owner of a watch that is no longer there."
+  @spec gone(atom(), String.t()) :: String.t()
+  def gone(:worker, ref), do: "#{Workers.subject(ref)} is gone"
+  def gone(kind, _ref), do: "This #{kind} is gone"
+
   @doc """
   A watch as `pr.status` answers it: enums, safe counts, PR state, sanitized
   failing check names with GitHub run URLs, validated reviewer logins, and
