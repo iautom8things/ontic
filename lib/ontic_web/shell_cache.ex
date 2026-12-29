@@ -10,10 +10,6 @@ defmodule OnticWeb.ShellCache do
   generation bumps plus trailing-edge 100 ms burst coalescing, backed by a short
   safety TTL (5 s by default).
 
-  The threads are the slow read, so they are kept apart: a page takes them as they were
-  last read (`last_threads/1`), also when something changed since, and reads them again
-  in a task once it stands.
-
   ## Test & Sandbox Safety
 
   To prevent cross-test pollution, the cache automatically bypasses ETS and
@@ -46,12 +42,8 @@ defmodule OnticWeb.ShellCache do
           tuck_counts: %{settled_count: non_neg_integer(), snoozed_count: non_neg_integer()},
           project_children: [Nav.child()],
           toolbar_data: {String.t() | nil, map() | nil},
-          entities: map() | nil,
-          fresh?: boolean()
+          entities: map() | nil
         }
-
-  @typedoc "Every thread with a row, and how many are settled or snoozed."
-  @type threads_read :: {[Presence.thread()], map()}
 
   ## Lifecycle
 
@@ -159,51 +151,11 @@ defmodule OnticWeb.ShellCache do
   end
 
   @doc """
-  The threads as they were last read, at once, and whether they are still fresh. Only the
-  first caller after a start waits for a read. A caller that gets `false` shows them and
-  then calls `read_threads/1` outside its own process.
-  """
-  @spec last_threads(keyword()) :: {threads_read(), boolean()}
-  def last_threads(opts \\ []) do
-    table = Keyword.get(opts, :table, @default_table)
-    key = {:last_threads, scope_key()}
-
-    with true <- enabled?() and :ets.whereis(table) != :undefined,
-         [{^key, read, read_at, gen}] <- :ets.lookup(table, key) do
-      age = System.monotonic_time(:millisecond) - read_at
-      {read, gen == current_gen(table, scope_key()) and age < @default_ttl_ms}
-    else
-      _none -> {read_threads(opts), true}
-    end
-  end
-
-  @doc "Reads the threads now and keeps them for `last_threads/1`."
-  @spec read_threads(keyword()) :: threads_read()
-  def read_threads(opts \\ []) do
-    table = Keyword.get(opts, :table, @default_table)
-    keep? = enabled?() and :ets.whereis(table) != :undefined
-    key = {:last_threads, scope_key()}
-    # From before the read, so a change during it leaves the threads out of date.
-    now = System.monotonic_time(:millisecond)
-    gen = if keep?, do: current_gen(table, scope_key())
-
-    read = Repo.read_many([fn -> Presence.threads(Agents.list()) end, &Presence.tucked_counts/0])
-
-    # A read that began later may have ended first.
-    if keep? and not match?([{_, _, at, _}] when at > now, :ets.lookup(table, key)),
-      do: :ets.insert(table, {key, read, now, gen})
-
-    read
-  end
-
-  @doc """
   Loads (or returns from ETS) a complete shell mount snapshot for `hooks/shell.ex`.
-  Its `presence` and `tuck_counts` come from `last_threads/1`, and `fresh?` says whether
-  they are up to date.
 
   Options:
     * `:key` — explicit cache key override (default derived from shape options)
-    * `:include_presence` — include the threads and the tucked counts (default `true`)
+    * `:include_presence` — include `Presence.threads/1` (default `true`)
     * `:include_entities` — include `OnticWeb.Entities.load/0` (default `false`)
     * `:include_toolbar_domains` — load full `Nav.toolbar_data/0` vs `{Nav.workers_count(), nil}` (default `true`)
     * `:typed_attention` — pass `typed:` to `Attention.state/1` (default `false`)
@@ -220,20 +172,22 @@ defmodule OnticWeb.ShellCache do
       Keyword.get(
         opts,
         :key,
-        {:shell_snapshot, include_entities?, include_toolbar_domains?, typed_attention?}
+        {:shell_snapshot, include_presence?, include_entities?, include_toolbar_domains?,
+         typed_attention?}
       )
 
-    snapshot =
-      fetch(
-        cache_key,
-        fn -> load_snapshot(include_entities?, include_toolbar_domains?, typed_attention?) end,
-        opts
-      )
-
-    {{presence, tuck_counts}, fresh?} =
-      if include_presence?, do: last_threads(opts), else: {{nil, nil}, true}
-
-    Map.merge(snapshot, %{presence: presence, tuck_counts: tuck_counts, fresh?: fresh?})
+    fetch(
+      cache_key,
+      fn ->
+        load_snapshot(
+          include_presence?,
+          include_entities?,
+          include_toolbar_domains?,
+          typed_attention?
+        )
+      end,
+      opts
+    )
   end
 
   @doc """
@@ -367,15 +321,22 @@ defmodule OnticWeb.ShellCache do
 
   ## Snapshot loader
 
-  defp load_snapshot(include_entities?, include_toolbar_domains?, typed_attention?) do
+  defp load_snapshot(
+         include_presence?,
+         include_entities?,
+         include_toolbar_domains?,
+         typed_attention?
+       ) do
     agents = Agents.list()
 
     reads = [
+      fn -> if include_presence?, do: Presence.threads(agents), else: nil end,
       fn ->
         Attention.state(agents: false, agents_list: agents, typed: typed_attention?)
       end,
       &Nav.chords/0,
       &ThreadGroups.index/0,
+      &Presence.tucked_counts/0,
       &Nav.project_children/0,
       fn ->
         if include_toolbar_domains?, do: Nav.toolbar_data(), else: {Nav.workers_count(), nil}
@@ -383,17 +344,19 @@ defmodule OnticWeb.ShellCache do
       fn -> if include_entities?, do: Entities.load(), else: nil end
     ]
 
-    {attention, chords, thread_groups, project_children, toolbar_data, entities} =
-      Repo.read_many(reads)
+    {presence, attention, chords, thread_groups, tuck_counts, project_children, toolbar_data,
+     entities} = Repo.read_many(reads)
 
     waiting_by = compute_waiting_by(attention)
 
     %{
       agents: agents,
+      presence: presence,
       attention: attention,
       waiting_by: waiting_by,
       chords: chords,
       thread_groups: thread_groups,
+      tuck_counts: tuck_counts,
       project_children: project_children,
       toolbar_data: toolbar_data,
       entities: entities

@@ -142,6 +142,7 @@ async page => {
       const widget = el("#entries [data-widget]").first()
       await widget.scrollIntoViewIfNeeded()
       await widget.locator("[data-widget-act=expand]").click()
+      if (!phone) await widget.locator("[data-widget-act=expand]").click()
       await el("dialog[data-state=open]").waitFor()
       await over("an expanded widget")
       await widget.frameLocator("iframe").locator("input[type=text]").fill("Nightly")

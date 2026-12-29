@@ -120,14 +120,26 @@ async page => {
       const expand = '[data-widget-act="expand"]'
       for (const escape of [true, false]) {
         await hit(expand)
+        // On the desk it opens beside the chat first, and Expand there fills the screen.
+        if (!phone) {
+          await tab.waitForSelector("html[data-side]")
+          check(await tab.locator("[data-side-grip]:visible").count() === 1, "not only the panel has a handle")
+          check(await field.inputValue() === "Weekdays" && await widget.evaluate(() => window.reviewLoads === 0), "the panel reloaded the widget")
+          await hit(expand)
+        }
         await widget.locator("dialog:modal").waitFor()
-        await intact()
+        check(await field.inputValue() === "Weekdays" && await widget.evaluate(() => window.reviewLoads === 0), "full screen reloaded the widget")
         check((await widget.locator("iframe").boundingBox()).height > 600, "widget stayed small")
         if (escape) {
           await shot("widget-expanded")
           await tab.keyboard.press("Escape")
         } else await hit('[data-widget-act="collapse"]')
         await widget.locator("dialog:modal").waitFor({state: "detached"})
+        if (!phone) {
+          await tab.keyboard.press("Escape")
+          await tab.waitForSelector("html:not([data-side])")
+          await tab.waitForTimeout(500)
+        }
         check(await tab.locator(expand).evaluate(el => el === document.activeElement), "lost Expand focus")
         await intact()
         await checkInline()

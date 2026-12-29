@@ -632,11 +632,7 @@ const Toast = {
 
 // A look change eases colors over instead of jumping.
 const LookStyle = {
-  mounted() { this.look = this.el.textContent },
   updated() {
-    // Another page draws the same look again.
-    if (this.look === this.el.textContent) return
-    this.look = this.el.textContent
     // Widgets that inherit the theme take the new look too (PartComponents).
     window.dispatchEvent(new CustomEvent("ontic:look"))
     if (reducedMotion()) return

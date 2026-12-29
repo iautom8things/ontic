@@ -43,6 +43,8 @@ async (page, {requests}) => {
         await el("[data-widget-act=expand]").first().waitFor({state: "attached"})
         await tab.waitForTimeout(500)
         await el("[data-widget-act=expand]").first().click()
+        // On the desk the panel on the right comes first.
+        if (!phone) await el("[data-side] [data-widget-act=expand]").click()
       }, "dialog[id$=-expand]:modal"],
       ["settings menu", "/threads", () => press(phone ? "#tab-more" : "#rail-settings"), phone ? "#more-sheet" : "#rail-settings-sheet"],
       ["machine", "/instances?tab=machines&item=sparebox", null, "#peer-sheet"],

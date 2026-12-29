@@ -2248,6 +2248,223 @@ defmodule OnticWeb.Components.Surfaces do
   end
 
   @doc """
+  What an agent showed, at its place in a thread, and the same element in the panel on the
+  right (ontic.web.threads.req.side_panel). It never moves in the page, since a frame that
+  does loads again: the panel is the figure itself, fixed beside the chat, and a small
+  reference stands at its place meanwhile. The browser holds all of it.
+
+  The inner block is one `<figure>` with a `side_grip/1`, a head marked `data-side-head`,
+  which opens it, a button marked `data-side-open` and one with `data-side-act="close"`.
+  With no room for both, or on the phone, the button's own click goes through: it fills the
+  screen, as it does from the panel. `ontic:side-close` on an element in it closes the panel.
+  """
+  attr :id, :string, required: true, doc: "the entry's id"
+  attr :title, :string, required: true
+  slot :inner_block, required: true, doc: "the figure, with an Expand and a `data-side-head`"
+
+  def side_panel(assigns) do
+    ~H"""
+    <div
+      id={@id <> "-place"}
+      phx-hook=".Side"
+      phx-mounted={JS.ignore_attributes(["data-side"])}
+      class="o-side min-w-0"
+    >
+      <.button
+        type="button"
+        id={@id <> "-back"}
+        intent={:secondary}
+        data-side-act="close"
+        class="o-side-ref w-full max-w-(--o-layout-object) justify-between!"
+      >
+        <span class="min-w-0 truncate">{@title}</span>
+        <span class="shrink-0 font-normal text-graphite">On the right. Bring back</span>
+      </.button>
+      {render_slot(@inner_block)}
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".Side">
+        // The least the chat and the panel keep. With less room it fills the screen instead.
+        const CHAT = 400, LEAST = 360, STEP = 16
+        const KEY = "ontic:side-width", VAR = "--o-side-width"
+        // What opens the Inspector, which shares the right side with the panel.
+        const INSPECTOR = "#inspector-toggle, #ledger-attention, #usage-rings, #toolbar-rings, #thread-guard, #thread-autonomy-pill"
+        const ACTS = "button, a, input, textarea, select, [role=radiogroup], [role=separator]"
+        const root = document.documentElement
+        const saved = () => { try { return Number(localStorage.getItem(KEY)) || 0 } catch (_) { return 0 } }
+        export default {
+          mounted() {
+            this.figure = this.el.querySelector("figure")
+            this.main = document.getElementById("main")
+            this.el.addEventListener("click", e => this.click(e), true)
+            this.el.addEventListener("ontic:side-close", () => this.close(false))
+            const grip = this.el.querySelector("[data-side-grip]")
+            grip.addEventListener("pointerdown", e => {
+              if (e.button !== 0 || !e.isPrimary) return
+              try { grip.setPointerCapture(e.pointerId) } catch (_) { return }
+              e.preventDefault()
+              this.drag = {id: e.pointerId, x: e.clientX, width: this.figure.offsetWidth}
+            })
+            grip.addEventListener("pointermove", e => {
+              if (this.drag?.id === e.pointerId) this.size(this.drag.width + this.drag.x - e.clientX)
+            })
+            grip.addEventListener("lostpointercapture", e => {
+              if (this.drag?.id !== e.pointerId) return
+              const moved = this.drag.x !== e.clientX
+              this.drag = null
+              if (moved) this.save(this.figure.offsetWidth)
+            })
+            grip.addEventListener("dblclick", () => this.save(0))
+            grip.addEventListener("keydown", e => {
+              if (e.metaKey || e.ctrlKey || e.altKey) return
+              const by = {ArrowLeft: STEP, ArrowRight: -STEP}[e.key]
+              if (!by && e.key !== "Enter") return
+              e.preventDefault()
+              this.save(by ? this.figure.offsetWidth + by : 0)
+            })
+          },
+          destroyed() { this.leave() },
+          fits() { return !!this.main && this.main.clientWidth >= CHAT + LEAST },
+          // 0 is no choice of theirs: half of the room.
+          size(px) {
+            const room = this.main.clientWidth
+            const width = Math.round(Math.min(room - CHAT, Math.max(LEAST, px || room / 2)))
+            root.style.setProperty(VAR, width + "px")
+            this.el.querySelector("[data-side-grip]").setAttribute("aria-valuenow", width)
+          },
+          save(px) {
+            this.size(px)
+            try {
+              if (px) localStorage.setItem(KEY, this.figure.offsetWidth)
+              else localStorage.removeItem(KEY)
+            } catch (_) {}
+          },
+          expander() { return this.figure.querySelector("[data-side-open]") },
+          click(e) {
+            const t = e.target
+            if (t.closest("[data-side-act=close]")) return this.close(true)
+            if (this.on) return
+            const expand = t.closest("[data-side-open]")
+            if (expand && this.fits()) {
+              e.stopPropagation()
+              return this.open()
+            }
+            if (!expand && t.closest("[data-side-head]") && !t.closest(ACTS) && getSelection()?.isCollapsed !== false) this.expander()?.click()
+          },
+          open() {
+            const from = this.figure.getBoundingClientRect()
+            window.dispatchEvent(new CustomEvent("ontic:side-open"))
+            this.on = true
+            this.size(saved())
+            this.el.dataset.side = ""
+            root.dataset.side = this.el.id
+            this.listeners = new AbortController()
+            const options = {signal: this.listeners.signal, capture: true}
+            window.addEventListener("ontic:side-open", () => this.close(false), options)
+            window.addEventListener("keydown", e => this.escape(e), options)
+            window.addEventListener("click", e => this.inspect(e), options)
+            this.room = new ResizeObserver(() => this.resized())
+            this.room.observe(this.main)
+            // An Inspector or a diff that opens by a key or a link takes the side.
+            this.overlays = new MutationObserver(records => {
+              const added = records.flatMap(r => [...r.addedNodes])
+              if (added.some(n => n instanceof Element && (n.matches(".o-inspector") || n.querySelector(".o-inspector")))) this.close(false)
+            })
+            const overlays = document.getElementById("page-overlays")
+            if (overlays) this.overlays.observe(overlays, {childList: true, subtree: true})
+            this.zoom(from)
+            this.figure.querySelector("[data-side-act=close]").focus({preventScroll: true})
+          },
+          leave() {
+            if (!this.on) return false
+            this.on = false
+            this.listeners.abort()
+            this.room.disconnect()
+            this.overlays.disconnect()
+            delete this.el.dataset.side
+            if (root.dataset.side === this.el.id) {
+              delete root.dataset.side
+              root.style.removeProperty(VAR)
+            }
+            return true
+          },
+          // Back to its place in the chat, with a zoom when they asked and the place is in view.
+          close(asked) {
+            const from = this.figure.getBoundingClientRect()
+            if (!this.leave() || !asked) return
+            requestAnimationFrame(() => {
+              const to = this.figure.getBoundingClientRect(), page = this.main.getBoundingClientRect()
+              if (to.bottom <= page.top || to.top >= page.bottom) return
+              this.zoom(from)
+              this.expander()?.focus({preventScroll: true})
+            })
+          },
+          zoom(from) {
+            // Zero under reduced motion, as every duration is.
+            const time = getComputedStyle(root).getPropertyValue("--o-dur-enter").trim()
+            const duration = parseFloat(time) * (/[0-9.]s$/.test(time) ? 1000 : 1)
+            if (!duration || matchMedia("(prefers-reduced-motion: reduce)").matches) return
+            const to = this.figure.getBoundingClientRect()
+            if (!to.width || !to.height) return
+            const move = `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`
+            this.figure.animate(
+              [{transformOrigin: "0 0", transform: move}, {transformOrigin: "0 0", transform: "none"}],
+              {duration, easing: "ease-out"}
+            )
+          },
+          resized() {
+            if (!this.on) return
+            if (this.fits()) return this.size(this.drag ? this.figure.offsetWidth : saved())
+            this.close(false)
+            this.expander()?.click()
+          },
+          // A widget that fills the screen, a picker and the annotator hold Escape themselves, a
+          // sheet over the panel closes first, and in a field the key is the field's.
+          escape(e) {
+            if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || "picking" in root.dataset) return
+            if (document.querySelector("dialog:modal") || e.target.closest?.("input, textarea, select, [contenteditable]")) return
+            e.preventDefault()
+            e.stopImmediatePropagation()
+            if (!e.repeat) this.close(true)
+          },
+          // The Inspector under the panel shows again on its tab, so its button opens nothing.
+          inspect(e) {
+            const opener = e.target.closest?.(INSPECTOR)
+            if (!opener) return
+            const under = document.querySelector(".o-inspector")
+            this.close(false)
+            if (!under || opener.id !== "inspector-toggle") return
+            e.preventDefault()
+            e.stopImmediatePropagation()
+          },
+        }
+      </script>
+    </div>
+    """
+  end
+
+  attr :for, :string, required: true, doc: "the figure's id"
+
+  @doc "The panel's left edge, which they drag for its width. Only the panel draws it."
+  def side_grip(assigns) do
+    ~H"""
+    <div
+      id={@for <> "-grip"}
+      data-side-grip
+      phx-mounted={JS.ignore_attributes(["aria-valuenow"])}
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      aria-controls={@for}
+      aria-label="Resize the panel. Arrow keys move it, Enter resets it."
+      title="Drag to resize. Double-click to reset."
+      class="layer-sticky group/grip absolute inset-y-0 left-0 hidden w-3 cursor-col-resize touch-none items-center justify-center select-none [.o-side[data-side]_&]:flex"
+    >
+      <span class="h-9 w-0.75 rounded-full bg-edge group-hover/grip:bg-ink group-focus-visible/grip:bg-ink">
+      </span>
+    </div>
+    """
+  end
+
+  @doc """
   A handle they drag to size what sits beside it
   (ontic.web.shell.req.rail_width, ontic.web.shell.req.rail_split): a
   separator that takes focus. A drag or the arrow keys size `target`, the DOM id
