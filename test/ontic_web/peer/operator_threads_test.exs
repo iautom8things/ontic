@@ -434,6 +434,27 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     FleetStreamAdapter.stop(stream)
   end
 
+  @tag spec: "ontic.web.threads.req.ticket_chips"
+  test "a message goes out with the tickets it names on boards the link serves", %{s: s} do
+    for {domain, id} <- [work: "wk-12x", personal: "ps-34y"] do
+      path = Path.join(System.tmp_dir!(), "#{domain}-#{s.pm.id}")
+      ticket = %{"id" => id, "title" => "Ticket for #{domain}", "status" => "open"}
+      Ontic.Bw.Store.put_for_test(%{path: path, domain: domain}, [ticket])
+    end
+
+    page = %{"type" => "agent", "text" => "wk-12x, ps-34y and zz-56z", "done" => true}
+
+    read = fn focus ->
+      {[entry], _known} = RemoteThread.with_facts([page], focus)
+      Map.new(entry["tickets"] || [], &{&1["id"], &1["title"]})
+    end
+
+    assert read.(:work) == %{"wk-12x" => "Ticket for work"}
+    assert read.(:personal) == %{"ps-34y" => "Ticket for personal"}
+    assert read.(:all) |> Map.keys() |> Enum.sort() == ["ps-34y", "wk-12x"]
+    assert read.(:none) == %{}
+  end
+
   @tag spec: "ontic.web.shell.req.annotation_send"
   test "a drawing from the other machine arrives with its picture, and one that is none is left out",
        %{s: s} do
