@@ -4,6 +4,7 @@ defmodule Ontic.Evals.ElsewhereTest do
   use Ontic.RuntimeCase, async: true
   use Oban.Testing, repo: Ontic.Repo
 
+  import Ecto.Query, only: [from: 2]
   import OnticWeb.ConnCase, only: [build_conn: 0]
   import Phoenix.ConnTest, only: [dispatch: 5]
   import Plug.Conn, only: [put_req_header: 3]
@@ -208,6 +209,19 @@ defmodule Ontic.Evals.ElsewhereTest do
     carry!()
     assert {:snooze, _} = TrialRunner.perform(first.id)
     assert reasons.() == [nil, nil]
+  end
+
+  test "more runs that got no answer than places do not wait for each other", c do
+    task!(c.folder)
+    {experiment, _} = started!(c)
+    [_, _, _ | _] = trials = Enum.take(Experiments.trials(experiment.id), 3)
+    ids = Enum.map(trials, & &1.id)
+    marked = from t in Ontic.Evals.Trial, where: t.id in ^ids
+    # Two of them checked for a place at the same moment, and every answer was lost.
+    {3, _} = Repo.update_all(marked, set: [machine: "annex"])
+    drain()
+    assert Enum.all?(Repo.all(marked), &(&1.status == :ended and &1.ending == :finished))
+    assert %{status: :done} = Experiments.get(experiment.id)
   end
 
   test "a machine that is off keeps the run waiting, and one that is unlinked holds it", c do

@@ -1002,7 +1002,7 @@ defmodule OnticWeb.StudioLive do
     ~H"""
     <section
       id="studio-result"
-      class="grid gap-4 rounded-obj border border-line bg-raised p-4 desk:grid-cols-2 desk:gap-8 desk:p-5"
+      class="mb-4 grid gap-4 rounded-obj border border-line bg-raised p-4 desk:grid-cols-2 desk:gap-8 desk:p-5"
     >
       <div class="grid content-start gap-1.5">
         <.verdict verdict={@experiment.verdict} />

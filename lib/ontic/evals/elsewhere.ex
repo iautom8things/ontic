@@ -121,10 +121,16 @@ defmodule Ontic.Evals.Elsewhere do
     machine = trial.experiment.machine
 
     cond do
-      not online?(machine) -> away(trial)
+      not online?(machine) ->
+        away(trial)
+
       # Each at another moment, so one of them comes soon after a place gets free.
-      out(trial, machine) >= at_once(machine) -> {:snooze, :rand.uniform(@busy_s)}
-      true -> ask(trial)
+      trial.machine == nil and out(trial, machine) >= at_once(machine) ->
+        {:snooze, :rand.uniform(@busy_s)}
+
+      # One that was asked for already always asks again, or a few of them would wait for each other.
+      true ->
+        ask(trial)
     end
   end
 
