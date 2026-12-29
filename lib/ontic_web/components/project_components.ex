@@ -57,7 +57,7 @@ defmodule OnticWeb.ProjectComponents do
   canvas over a hairline (docs/design/STYLE.md, Phone rows).
   """
   attr :project, :map, required: true
-  attr :lead, :map, default: nil
+  attr :pm, :string, default: nil, doc: "what its PM goes by, from `Ontic.Projects.Lead.names/2`"
   attr :there, :map, default: nil, doc: "as in `project_head/1`"
   attr :chat, :boolean, default: false
   attr :archived, :boolean, default: false
@@ -89,7 +89,7 @@ defmodule OnticWeb.ProjectComponents do
           <span class="truncate text-meta text-graphite">
             {about(@project)}{cond do
               @there -> ", PM on #{@there.machine}."
-              @lead -> ". PM: #{@lead.name}."
+              @pm -> ". PM: #{@pm}."
               true -> ", no PM yet."
             end}
           </span>

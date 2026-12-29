@@ -437,6 +437,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "next_switch" => next_switch(thread, session, only),
       "new" => session == nil and match?(%Thread{record: %{title: nil}}, thread),
       "may_lead" => OnticWeb.ThreadComponents.may_lead?(thread),
+      "leads" => Thread.leads?(thread),
       "project" =>
         thread.project &&
           %{
@@ -1870,6 +1871,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       agent_name: with("" <> _ = name <- json["agent"], do: name, else: (_none -> nil)),
       new: json["new"] == true,
       may_lead: json["may_lead"] == true,
+      leads?: json["leads"] == true,
       project: project(json["project"]),
       fits: json["fits"] != false,
       place: json["place"],
@@ -3337,6 +3339,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp asks?(_row), do: true
 
+  # A thread that leads its project goes by its title, so its header names no agent beside it.
+  defp same_name?(thread), do: thread[:leads?] == true or thread.agent_name == thread.name
+
   @doc "Whether the quiet note shows: a personal thread opened on a work-only host."
   @spec note?(map()) :: boolean()
   def note?(%{thread: thread}),
@@ -3868,10 +3873,21 @@ defmodule OnticWeb.ThreadLive.Remote do
             :if={@remote.thread[:agent_name] && @remote.thread.record}
             class="flex min-w-0 items-center gap-0.5 max-desk:hidden"
           >
-            <span id="thread-agent" class="truncate font-semibold text-ink-2">
+            <span
+              :if={!same_name?(@remote.thread)}
+              id="thread-agent"
+              class="truncate font-semibold text-ink-2"
+            >
               {@remote.thread.agent_name}
             </span>
-            <.edit_agent linked />
+            <.edit_agent
+              linked
+              label={
+                if same_name?(@remote.thread),
+                  do: "Open #{@remote.thread.agent_name}'s settings",
+                  else: "Edit agent"
+              }
+            />
           </span>
           <.link
             :if={

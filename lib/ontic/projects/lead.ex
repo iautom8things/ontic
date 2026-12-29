@@ -583,6 +583,40 @@ defmodule Ontic.Projects.Lead do
   end
 
   @doc """
+  What each of `projects` calls its PM, by project id: the title of the thread that leads it, else
+  the name of its lead agent in `agents`. It reads the threads at once.
+  """
+  @spec names([Project.t()], %{String.t() => Agent.t()}) :: %{String.t() => String.t()}
+  def names(projects, agents) do
+    ids = for %{lead_thread_id: "" <> _ = id} <- projects, do: id
+
+    titles =
+      if ids == [],
+        do: %{},
+        else:
+          Map.new(
+            Repo.all(
+              from t in Thread,
+                where: t.id in ^ids and is_nil(t.archived_at) and not is_nil(t.title),
+                select: {{t.id, t.project_id}, t.title}
+            )
+          )
+
+    for project <- projects,
+        name = name(project, titles, agents),
+        into: %{},
+        do: {project.id, name}
+  end
+
+  defp name(project, titles, agents) do
+    case {titles[{project.lead_thread_id, project.id}], agents[project.lead_agent_id]} do
+      {"" <> _ = title, _agent} -> Thread.display_title(title)
+      {nil, %{name: name}} -> name
+      {nil, nil} -> nil
+    end
+  end
+
+  @doc """
   `chat/1` as a machine that serves `domains` may know it. The owner can let an agent of
   the other domain lead, and its name stays here.
   """

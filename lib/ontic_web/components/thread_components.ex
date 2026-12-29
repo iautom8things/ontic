@@ -199,15 +199,33 @@ defmodule OnticWeb.ThreadComponents do
           >
             {Presence.word(@presence)}
           </span>
-          <span :if={@state? && (@thread.record || @thread.helper_title)} aria-hidden="true">·</span>
+          <span
+            :if={@state? && (@thread.record || @thread.helper_title)}
+            aria-hidden="true"
+            class={same_name?(@thread) && "max-desk:hidden"}
+          >
+            ·
+          </span>
           <span :if={@thread && @thread.helper_title} id="thread-helper-model" class="truncate">
             {@thread.name}
           </span>
           <span :if={@thread && @thread.record} class="flex min-w-0 items-center gap-0.5">
-            <span id="thread-agent" class="truncate font-semibold text-ink-2">
+            <span
+              :if={!same_name?(@thread)}
+              id="thread-agent"
+              class="truncate font-semibold text-ink-2"
+            >
               {@thread.name}
             </span>
-            <.edit_agent :if={@thread.agent.slug != "plain"} thread={@thread} />
+            <.edit_agent
+              :if={@thread.agent.slug != "plain"}
+              thread={@thread}
+              label={
+                if same_name?(@thread),
+                  do: "Open #{@thread.agent.name}'s settings",
+                  else: "Edit agent"
+              }
+            />
           </span>
           <span :if={@thread && @thread.parent} aria-hidden="true" class="max-desk:hidden">·</span>
           <.link
@@ -1081,6 +1099,11 @@ defmodule OnticWeb.ThreadComponents do
 
   # A plain thread's mark is its harness's; every other mark is the agent's
   # own and takes no harness here.
+  # Whether the line under a project thread's title would say the title again: it leads its
+  # project, or has no title yet.
+  defp same_name?(%Thread{record: %{}} = thread), do: Thread.title(thread) == thread.name
+  defp same_name?(_thread), do: false
+
   defp mark_harness(%Thread{mark: :harness, runs: %{harness: harness}}), do: harness
   defp mark_harness(_thread), do: nil
 
@@ -1091,6 +1114,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :thread, :map, default: nil
   attr :linked, :boolean, default: false
   attr :icon, :string, default: "hero-adjustments-horizontal-mini"
+  attr :label, :string, default: "Edit agent"
 
   @doc false
   def edit_agent(%{linked: true} = assigns) do
@@ -1100,7 +1124,8 @@ defmodule OnticWeb.ThreadComponents do
       phx-click="edit_agent"
       aria-haspopup="dialog"
       icon={@icon}
-      label="Edit agent"
+      label={@label}
+      title={@label}
       size="xs"
       class="shrink-0 max-desk:hidden"
     />
@@ -1113,7 +1138,8 @@ defmodule OnticWeb.ThreadComponents do
       id="thread-definition"
       navigate={"/agents/#{@thread.agent.slug}"}
       icon={@icon}
-      label="Edit agent"
+      label={@label}
+      title={@label}
       size="xs"
       class="shrink-0 max-desk:hidden"
     />

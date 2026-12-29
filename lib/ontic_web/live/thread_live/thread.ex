@@ -16,7 +16,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   A project thread (`Ontic.Threads`) is `/chat/<thread id>`, keyed
   `{:thread, id}` (`thread_id/1`): a chat with its project's PM that
   carries its record (`record`) and runs on the thread's own picks over
-  the PM's definition. Its `name` is the PM's, who speaks in it; its header
+  the PM's definition. Its `name` is the PM's, who speaks in it, or its title when it leads
+  its project; its header
   reads its title (`title/1`) and links to its project. A standalone thread
   is the same with no project (`project` nil) and the general chat agent
   speaking, titled "New thread" until it has one. Every other thread's
@@ -164,6 +165,12 @@ defmodule OnticWeb.ThreadLive.Thread do
     end
   end
 
+  # The thread that leads its project speaks by its title, as the project's page and every list
+  # name it.
+  defp speaker(_agent, %Project{lead_thread_id: id}, %{id: id, title: title})
+       when is_binary(title),
+       do: Ontic.Threads.Thread.display_title(title)
+
   # A plain thread speaks as its harness ("Claude"), since the plain chat
   # agent is no one the owner named.
   defp speaker(%Agent{slug: "plain"}, _project, record), do: Marks.harness_text(record.harness)
@@ -265,11 +272,23 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   defp parent_path(_parent, %Agent{slug: slug}), do: "/chat/" <> slug
 
-  @doc "How the thread names its agent in a sentence: \"the Triage PM\", \"the chief of staff\"."
+  @doc """
+  How the thread names its agent in a sentence: "the Triage PM", "the chief of staff", or the
+  title of a thread that leads its project.
+  """
   @spec the(t()) :: String.t()
   def the(%__MODULE__{slug: "chief-of-staff"}), do: "the chief of staff"
   def the(%__MODULE__{kind: :worker, ref: ref}), do: ref
-  def the(%__MODULE__{name: name}), do: "the " <> name
+
+  def the(%__MODULE__{name: name} = thread),
+    do: if(leads?(thread), do: name, else: "the " <> name)
+
+  @doc "Whether the thread leads its project and goes by its own title there."
+  @spec leads?(t()) :: boolean()
+  def leads?(%__MODULE__{project: %{lead_thread_id: id}, record: %{id: id, title: title}}),
+    do: is_binary(title)
+
+  def leads?(_thread), do: false
 
   @doc """
   The topic the thread's pages share, from its key: thread:chat:<agent

@@ -129,7 +129,7 @@ defmodule OnticWeb.StandaloneThreadsLiveTest do
     assert Threads.get(thread.id).project_id == nil
     refute has_element?(view, "#thread-project")
 
-    {:ok, project_thread} = Threads.create(s.triage, %{}, by: :owner)
+    {:ok, project_thread} = Threads.create(s.triage, %{title: "Sort the backlog"}, by: :owner)
     filed = page(conn, "/chat/" <> project_thread.id)
     filed |> element("#thread-info") |> render_click()
     assert has_element?(filed, "#session-info-project-#{s.triage.id}[aria-checked=true]")
