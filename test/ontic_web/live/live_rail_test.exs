@@ -292,6 +292,35 @@ defmodule OnticWeb.LiveRailTest do
       refute has_element?(desk, "#thread-row-#{one.id}[aria-current]")
     end
 
+    @tag spec: "ontic.web.shell.req.row_select"
+    test "a tick in Select mode sends only its own row", %{conn: conn} do
+      ToolsHelpers.seed!()
+      pm = Agents.get("triage-pm")
+
+      [one, two] =
+        for title <- ["First crate", "Second crate"] do
+          {:ok, thread} = Threads.create_standalone(%{agent: pm, title: title}, by: :owner)
+          thread
+        end
+
+      {:ok, desk, _html} = live(conn, ~p"/chat/#{one.id}")
+      {:ok, phone, _html} = live(conn, ~p"/threads")
+      for view <- [desk, phone], do: render_async(view)
+      for view <- [desk, phone], do: settle(view)
+
+      for {view, toggle} <- [{desk, "#rail-select"}, {phone, "#threads-select"}] do
+        view |> element(toggle) |> render_click()
+        pick = "#thread-row-#{two.id}-pick"
+
+        for picked? <- [true, false] do
+          ticked = sent(view, fn -> view |> element(pick) |> render_click() end)
+          assert ticked =~ "thread-row-#{two.id}"
+          refute ticked =~ "thread-row-#{one.id}"
+          assert has_element?(view, pick <> "[checked]") == picked?
+        end
+      end
+    end
+
     # Everything the view's process sends to the browser while `fun` runs.
     defp sent(view, fun) do
       :erlang.trace(view.pid, true, [:send])
