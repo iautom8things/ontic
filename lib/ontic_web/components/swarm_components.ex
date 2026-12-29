@@ -128,7 +128,7 @@ defmodule OnticWeb.SwarmComponents do
           <h2 id="swarm-title" class="line-clamp-2 text-lead font-semibold wrap-anywhere text-ink">
             Swarm on {@swarm.goal}
           </h2>
-          <ShellComponents.lamp kind={@kind} variant={:text}>
+          <ShellComponents.lamp kind={@kind} variant={:text} class="whitespace-normal!">
             {if @over?, do: ended(@swarm.status), else: counts(@swarm.members)}
           </ShellComponents.lamp>
         </div>

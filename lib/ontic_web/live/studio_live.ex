@@ -377,17 +377,22 @@ defmodule OnticWeb.StudioLive do
 
   attr :experiment, :map, required: true
 
+  # A second round runs while the verdict of the first one stands, so the row says both.
   # Each side and the verdict keep a column of their own, so counts compare down the list.
   # Where the row is too narrow, they wrap under the title.
   defp row(assigns) do
-    %{sides: sides} = assigns.experiment
+    %{sides: sides, verdict: verdict} = assigns.experiment
     counts = Studio.counts(assigns.experiment)
+    status = assigns.experiment[:status]
 
     assigns =
       assign(assigns,
         counts: counts,
         scored?: Enum.any?(sides, &(elem(counts[&1.key], 1) > 0)),
-        many?: length(sides) > 2
+        many?: length(sides) > 2,
+        status: status,
+        stage: stage(status),
+        verdict: if(status == :running and verdict == :not_known_yet, do: nil, else: verdict)
       )
 
     ~H"""
@@ -421,16 +426,14 @@ defmodule OnticWeb.StudioLive do
                 <.count :if={elem(@counts[side.key], 1) > 0} count={@counts[side.key]} />
               </span>
             </span>
-            <span :if={@experiment.verdict} class="w-40 shrink-0 panel:ml-auto">
-              <.verdict verdict={@experiment.verdict} size="meta" />
-            </span>
             <span
-              :if={!@experiment.verdict && pending(@experiment[:status])}
-              class="w-40 shrink-0 panel:ml-auto"
+              :if={@stage || @verdict}
+              class="grid w-40 shrink-0 justify-items-start gap-0.5 panel:ml-auto"
             >
-              <.lamp kind="quiet" variant={:text} data-pending={@experiment.status}>
-                {pending(@experiment.status)}
+              <.lamp :if={@stage} kind={elem(@stage, 0)} variant={:text} data-stage={@status}>
+                {elem(@stage, 1)}
               </.lamp>
+              <.verdict :if={@verdict} verdict={@verdict} size="meta" />
             </span>
           </span>
         </span>
@@ -442,10 +445,11 @@ defmodule OnticWeb.StudioLive do
     """
   end
 
-  # Why a row has no verdict yet. `stands/1` says it in full on the experiment's page.
-  defp pending(:planned), do: "Planned"
-  defp pending(:waiting), do: "Known cases first"
-  defp pending(_status), do: nil
+  # What a row still has before it. `stands/1` says it in full on the experiment's page.
+  defp stage(:planned), do: {"quiet", "Planned"}
+  defp stage(:waiting), do: {"quiet", "Known cases first"}
+  defp stage(:running), do: {"live", "Running"}
+  defp stage(_status), do: nil
 
   defp live?(%{tasks: tasks}),
     do:

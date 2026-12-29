@@ -59,8 +59,8 @@ defmodule OnticWeb.StudioLiveTest do
     Some.put([planned, waiting, StudioExample.experiment("greeting")])
 
     {:ok, view, _html} = live(conn, ~p"/evals")
-    assert has_element?(view, "#experiment-planned [data-pending=planned]", "Planned")
-    assert has_element?(view, "#experiment-takes-away [data-pending=waiting]", "Known cases")
+    assert has_element?(view, "#experiment-planned [data-stage=planned]", "Planned")
+    assert has_element?(view, "#experiment-takes-away [data-stage=waiting]", "Known cases")
     refute has_element?(view, "#experiment-planned [data-counts]")
     refute has_element?(view, "#experiment-takes-away [data-counts]")
     assert has_element?(view, "#experiment-greeting [data-counts]", "19 of 20")
@@ -76,6 +76,24 @@ defmodule OnticWeb.StudioLiveTest do
     view |> element("#studio-question-clean") |> render_click()
     assert has_element?(view, "#experiment-repo-tasks")
     refute has_element?(view, "#experiment-asks-first")
+  end
+
+  @tag spec: "ontic.studio.results"
+  test "a row says that a round runs, whatever verdict it has", %{conn: conn} do
+    first = StudioExample.experiment("short-answers")
+    second = Map.put(StudioExample.experiment("asks-first"), :status, :running)
+    Ontic.TestEnv.put(:studio_source, Some)
+    Some.put([first, second, StudioExample.experiment("greeting")])
+
+    {:ok, view, _html} = live(conn, ~p"/evals")
+    assert has_element?(view, "#experiment-short-answers [data-stage=running]", "Running")
+    refute has_element?(view, "#experiment-short-answers [data-verdict]")
+
+    # The first round's verdict stands while the second round runs.
+    assert has_element?(view, "#experiment-asks-first [data-stage=running]", "Running")
+    assert has_element?(view, "#experiment-asks-first [data-verdict=helps]", "Helps")
+
+    refute has_element?(view, "#experiment-greeting [data-stage]")
   end
 
   @tag spec: "ontic.studio.results"

@@ -174,6 +174,10 @@ defmodule OnticWeb.SwarmComponentsTest do
 
     html = board(swarm(members), %{tab: "members"})
 
+    # Every count reads on the phone, on as many lines as it needs.
+    assert text(html, "#swarm-room header [data-lamp].whitespace-normal\\!") =~
+             "1 working, 1 waiting on you, 1 stuck, 2 idle, 1 with no state"
+
     for {handle, state, ink} <- [
           {"tax", "waiting", "text-turn-ink"},
           {"import", "stuck", "text-stuck-ink"},
