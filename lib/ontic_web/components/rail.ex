@@ -488,7 +488,9 @@ defmodule OnticWeb.Rail do
     do: {:noreply, RailTriage.dismiss_all(params, socket)}
 
   def handle_event("mark_replies", params, socket),
-    do: {:noreply, RailTriage.mark_replies(params, socket)}
+    do:
+      {:noreply,
+       params |> RailTriage.mark_replies(socket) |> update(:held, &RailStill.reading(&1, params))}
 
   def handle_event("set_view", %{"view" => view}, socket),
     do: {:noreply, socket |> assign(:view, view(view)) |> settle()}

@@ -1413,6 +1413,82 @@ defmodule OnticWeb.RailInboxTest do
       end
     end
 
+    @tag spec: ["ontic.web.shell.req.hold_still", "ontic.web.shell.req.mark_replies"]
+    test "in a list they use, a button for many rows moves those at once and no other", %{
+      conn: conn
+    } do
+      s = ToolsHelpers.seed!()
+
+      [old, one, two, late] =
+        for {title, hours} <- [{"Old", 4}, {"One", 3}, {"Two", 2}, {"Late", 1}] do
+          {:ok, thread} = Threads.create(s.triage, %{title: title}, by: :owner)
+
+          Repo.update_all(from(t in Threads.Thread, where: t.id == ^thread.id),
+            set: [owner_last_wrote_at: ago(hours)]
+          )
+
+          attrs = %{thread_id: thread.id, status: :ended, end_reason: :idle, ended_at: ago(hours)}
+          session = ToolsHelpers.session!(s.pm, attrs)
+
+          Repo.update_all(from(t in Sessions.Turn, where: t.session_id == ^session.id),
+            set: [started_at: ago(hours), ended_at: ago(hours)]
+          )
+
+          thread.id
+        end
+
+      Sessions.visit(s.pm, DateTime.utc_now(), old)
+
+      for {path, list} <- [{"/projects", "rail"}, {"/threads", "threads"}] do
+        Sessions.visit(s.pm, DateTime.utc_now(), late)
+        view = page(conn, path)
+        needs = fn -> slugs(view, "##{list}-needs-you", [old, one, two, late]) end
+        recent = fn -> slugs(view, "##{list}-quiet", [old, one, two, late]) end
+        assert {needs.(), recent.()} == {[two, one], [late, old]}
+        render_hook(element(view, "##{list}-hold"), "hold_still", %{"on" => true})
+
+        # One that got a reply since keeps its place, and the replies take theirs.
+        view |> element("##{list}-mark-replies") |> render_click()
+
+        Repo.update_all(from(x in Sessions.Session, where: x.thread_id == ^late),
+          set: [last_visit_at: nil]
+        )
+
+        tick(view)
+        assert {needs.(), recent.()} == {[], [late, two, one, old]}
+        refute has_element?(view, "##{list}-new")
+
+        view |> element("#toast-info button", "Undo") |> render_click()
+
+        assert Ontic.RuntimeCase.eventually(
+                 fn ->
+                   tick(view)
+                   {needs.(), recent.()} == {[two, one], [late, old]}
+                 end,
+                 2_000
+               )
+      end
+
+      # What Settle puts away leaves, and its Undo brings it back to its place.
+      view = page(conn, "/projects")
+      before = slugs(view, "#rail-scroll", [old, one, two, late])
+      render_hook(element(view, "#rail-hold"), "hold_still", %{"on" => true})
+      view |> with_target("#rail") |> render_click("select_mode", %{})
+      rows = for slug <- [one, old], do: %{slug: slug, name: slug}
+      view |> with_target("#rail") |> render_click("select_tuck", %{do: "settle", rows: rows})
+      tick(view)
+      assert slugs(view, "#rail-scroll", [old, one, two, late]) == before -- [one, old]
+      view |> element("#toast-info button", "Undo") |> render_click()
+
+      assert Ontic.RuntimeCase.eventually(
+               fn ->
+                 tick(view)
+                 slugs(view, "#rail-scroll", [old, one, two, late]) == before
+               end,
+               2_000
+             )
+    end
+
     @tag spec: "ontic.web.shell.req.mark_replies"
     test "the act read stops at the time it is given, and unread takes back only that" do
       s = ToolsHelpers.seed!()
@@ -1589,6 +1665,18 @@ defmodule OnticWeb.RailInboxTest do
   defp replies(rows), do: RailTriage.read_replies([], for(row <- rows, do: {row, row["at"]}))
 
   # Plays the armed 200 ms read of the rows.
+  # Which of `threads` stand in `box`, top to bottom.
+  defp slugs(view, box, threads) do
+    rows =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#{box} [data-thread-row]")
+      |> LazyHTML.attribute("id")
+
+    for "thread-row-" <> slug <- rows, slug in threads, do: slug
+  end
+
   defp tick(view) do
     _ = render(view)
 
