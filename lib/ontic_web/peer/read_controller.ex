@@ -255,6 +255,7 @@ defmodule OnticWeb.Peer.ReadController do
       "updates" => updates(one && not may_update?),
       "capabilities" => %{
         "schedules" => true,
+        "usage" => true,
         "artifacts" => true,
         "harnesses" => Instances.enabled_harnesses(),
         "profiles" => profiles,

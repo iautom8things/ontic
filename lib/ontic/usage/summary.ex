@@ -4,7 +4,7 @@ defmodule Ontic.Usage.Summary do
   (ontic.web.shell.req.usage_summary): totals, a row per harness and
   profile, the projects that used the most tokens and the recent quota
   pauses. Peers keep their sessions in their own databases, so nothing here
-  counts another machine.
+  counts another machine: `OnticWeb.LinkedUsage` asks each for its own.
 
   It sums only the turn usage keys `Ontic.Runtime.Session.Core` adds up:
   `input` (uncached input), `cache_read`, `cache_write`, `output` and
@@ -45,14 +45,15 @@ defmodule Ontic.Usage.Summary do
 
   @doc """
   The summary for `range` under the domain focus: `%{totals, by_profile,
-  by_project, pauses, since}`. `now:` sets the end of the range. A pause
-  carries its agent's mark and `cleared?`, true once its reset time has
-  passed.
+  by_project, pauses, since}`. `now:` sets the end of the range and
+  `sessions:` counts only the sessions with these ids. A pause carries its
+  agent's mark and `cleared?`, true once its reset time has passed.
   """
   @spec load(range(), focus(), keyword()) :: map()
   def load(range, focus, opts \\ []) when is_map_key(@ranges, range) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
-    since = DateTime.add(now, -@ranges[range], :day)
+    since = since(range, now)
+    focus = {focus, opts[:sessions]}
 
     {by_profile, by_project, pauses} =
       Repo.read_many([
@@ -69,6 +70,11 @@ defmodule Ontic.Usage.Summary do
       pauses: pauses
     }
   end
+
+  @doc "When `range` starts, if it ends at `now`."
+  @spec since(range(), DateTime.t()) :: DateTime.t()
+  def since(range, now) when is_map_key(@ranges, range),
+    do: DateTime.add(now, -@ranges[range], :day)
 
   defmacrop usage(turn, key), do: quote(do: json_number(unquote(turn).usage, unquote(key)))
 
@@ -179,6 +185,9 @@ defmodule Ontic.Usage.Summary do
     end)
   end
 
+  defp domain({focus, nil}), do: domain(focus)
+  defp domain({focus, ids}), do: dynamic([session: s], s.id in ^ids and ^domain(focus))
+
   defp domain(focus) when focus in [:work, :personal],
     do: dynamic([session: s], s.domain == ^focus)
 
@@ -197,7 +206,9 @@ defmodule Ontic.Usage.Summary do
     |> Map.delete(:reported)
   end
 
-  defp totals(rows) do
+  @doc "The sum of `rows`. A cost nobody reported stays nil, never zero."
+  @spec totals([map()]) :: tokens()
+  def totals(rows) do
     keys = [:turns, :sessions, :input, :cache_read, :cache_write, :output]
     base = Map.new(keys, &{&1, rows |> Enum.map(fn row -> Map.fetch!(row, &1) end) |> Enum.sum()})
     costs = for %{cost_usd: cost} when is_number(cost) <- rows, do: cost

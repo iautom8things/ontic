@@ -122,7 +122,7 @@ defmodule OnticWeb.RemoteUsageTest do
     assert has_element?(view, "#thread-inspector", "owner@example.com")
     assert has_element?(view, "#thread-inspector", "7d 12%")
     refute has_element?(view, "#thread-inspector", "91%")
-    refute has_element?(view, "#inspector-usage-link")
+    assert has_element?(view, "#inspector-usage-link[href='/usage']")
 
     # The thread moves to another login there: the old numbers go at once.
     emit.("thread", %{"harness" => "claude", "profile" => "other", "domain" => "work"})

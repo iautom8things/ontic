@@ -305,6 +305,36 @@ defmodule Ontic.LoginsTest do
     assert %{state: :blocked, used: 100} = next
   end
 
+  @tag spec: "ontic.web.shell.req.linked_usage"
+  test "everywhere shows each account once, and two machines' unknown defaults apart" do
+    at = "2026-12-28T10:00:00Z"
+    measured!([row("work", 40, at), row("side", 40, at), row("default", 7, at)])
+    accounts!(%{"work" => {"a", nil}, "side" => {"a", nil}, "default" => {nil, nil}})
+
+    annex!([
+      login("team", "a", 40, at),
+      login("ci", "b", 57, at),
+      login("ci-old", "b", 30, "2026-12-27T10:00:00Z"),
+      login("default", nil, 12, at),
+      %{login("build", "g", 18, at) | "harness" => "grok"}
+    ])
+
+    # The picked login stays where its account has two here, and the newest reading counts.
+    shown =
+      for %{profiles: profiles} <-
+            Logins.everywhere(Logins.windows(only: [:claude]), {:claude, "side"}),
+          p <- profiles,
+          do: {p.harness, p.profile, p[:machine], used(p)}
+
+    assert Enum.sort(shown) == [
+             {:claude, "ci", "annex", 57},
+             {:claude, "default", nil, 7},
+             {:claude, "default", "annex", 12},
+             {:claude, "side", nil, 40},
+             {:grok, "build", "annex", 18}
+           ]
+  end
+
   @tag spec: @spec_id
   test "a login crosses as its account and numbers, with no words of a failed window" do
     window = %{

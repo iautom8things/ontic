@@ -47,6 +47,7 @@ defmodule OnticWeb.Peer.Scope do
   alias OnticWeb.Peer.{MoveController, OperatorController, OutboxController, ReadController}
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
+  alias OnticWeb.Peer.UsageController
   alias OnticWeb.ThreadLive.Thread
 
   @outside "Nothing by that name is shared with your machine."
@@ -119,6 +120,7 @@ defmodule OnticWeb.Peer.Scope do
     {AnswerController, :create} => :open,
     {SchedulesController, :index} => :narrowed,
     {SchedulesController, :act} => :narrowed,
+    {UsageController, :index} => :narrowed,
     {TicketsController, :index} => :narrowed,
     {TicketsController, :show} => :narrowed,
     {TicketsController, :history} => :narrowed,
@@ -404,6 +406,13 @@ defmodule OnticWeb.Peer.Scope do
   @spec session_domain(Session.t() | nil) :: domain() | nil
   def session_domain(nil), do: nil
   def session_domain(%Session{} = session), do: session_domains([session])[session.id]
+
+  @doc "Those of `sessions` that are of `domain`, by the rule of `session_domain/1`."
+  @spec of_domain([Session.t()], domain()) :: [Session.t()]
+  def of_domain(sessions, domain) do
+    domains = session_domains(sessions)
+    Enum.filter(sessions, &(domains[&1.id] == domain))
+  end
 
   # The domain of each session by its id: its thread's or its worker's, else its project's, its
   # parent's, its agent's or its own. What they get it from is read together, however many.
