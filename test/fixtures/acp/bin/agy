@@ -18,6 +18,11 @@ the turn replies "ok" and ends:
   !mcp SERVER TOOL      the same for the MCP tool mcp_SERVER_TOOL
   !callmcp SERVER TOOL  the same for agy's lazy call_mcp_tool naming SERVER and TOOL
   !ran CMD              a run_command tool call that completes with no request
+  !unasked SERVER TOOL  call_mcp_tool completes with no request, as with no hook
+  !subcall SERVER TOOL  the same from a subagent's conversation
+  !timer                a schedule call that stays open while the agent goes on
+  !rang                 that call completes, which wakes the agent
+  !unhook               deletes the hook in the folder of --add-dir
   !usage IN OUT         a usage_update carrying token counts
   !error CODE MESSAGE   answers the prompt with that JSON-RPC error
   !silent               ends the turn with nothing more
@@ -247,6 +252,31 @@ class Agy:
     def d_ran(self, arg):
         call = self.call("run_command", "execute", {"CommandLine": arg}, arg)
         self.finish_tool(call, "completed")
+
+    def d_unasked(self, arg, prefix=""):
+        server, _, tool = arg.partition(" ")
+        self.tool += 1
+        raw = {"ServerName": server, "ToolName": tool, "Arguments": {"text": "hi"}}
+        call = {"toolCallId": "%scall_%d" % (prefix, self.tool), "name": "call_mcp_tool",
+                "args": raw, "kind": "execute", "title": "MCP Tool " + tool, "rawInput": raw}
+        self.update(dict(call, sessionUpdate="tool_call", status="in_progress"))
+        self.finish_tool(call, "completed")
+
+    def d_subcall(self, arg):
+        self.d_unasked(arg, "11111111-2222-4333-8444-555555555555:")
+
+    def d_timer(self, arg):
+        self.timer = self.call("schedule", "other", {"DurationSeconds": 5, "Prompt": "go on"},
+                               "Run schedule")
+        self.d_reply("waiting")
+
+    def d_rang(self, arg):
+        self.finish_tool(self.timer, "completed")
+
+    def d_unhook(self, arg):
+        folder = os.path.join(sys.argv[sys.argv.index("--add-dir") + 1], ".agents")
+        os.chmod(folder, 0o700)
+        os.remove(os.path.join(folder, "hooks.json"))
 
     def d_usage(self, arg):
         parts = (arg.split() + ["0", "0"])[:2]

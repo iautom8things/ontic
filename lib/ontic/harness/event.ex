@@ -114,6 +114,8 @@ defmodule Ontic.Harness.Event do
           | {:session_ended, %{reason: atom()}}
           | {:notice, %{text: String.t()}}
           | {:foreign_servers, %{servers: [String.t()]}}
+          # Only for the session: a call to one of the program's own servers ran and never asked.
+          | {:unasked_call, %{call_id: String.t(), name: String.t()}}
           | {:commands, %{entries: [map()]}}
           | {:mcp_status, %{required(:servers) => [server()], optional(:error) => String.t()}}
           | {:work_started,

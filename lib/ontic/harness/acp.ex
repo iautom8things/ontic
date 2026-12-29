@@ -185,6 +185,8 @@ defmodule Ontic.Harness.ACP do
     mcpd_mounts: [],
     foreign: [],
     own: nil,
+    watch_own?: false,
+    asked_own: MapSet.new(),
     next: 1,
     pending: %{},
     caps: %{},
@@ -288,7 +290,7 @@ defmodule Ontic.Harness.ACP do
   # The servers the program has set up itself, which the gate asks about, and those of the
   # project, whose calls it denies (`Ontic.OwnServers`).
   defp own(state, %{on?: true, servers: servers, project: project}),
-    do: %{state | own: servers, foreign: project}
+    do: %{state | own: servers, foreign: project, watch_own?: true}
 
   defp own(state, _off), do: state
 
@@ -722,6 +724,7 @@ defmodule Ontic.Harness.ACP do
     foreign_events = resolved ++ foreign_events
     first? = not MapSet.member?(state.answered, tool.call_id)
     state = %{state | answered: MapSet.put(state.answered, tool.call_id)}
+    state = if watched?(tool, state), do: asked_own(tool.call_id, state), else: state
 
     call =
       name_own(
@@ -924,10 +927,14 @@ defmodule Ontic.Harness.ACP do
 
   defp update(variant, %{"toolCallId" => call_id} = update, state)
        when variant in ["tool_call", "tool_call_update"] and is_binary(call_id) do
-    case child_of(call_id, state) do
-      nil -> parent_call(variant, call_id, update, state)
-      conversation -> child_call(variant, conversation, call_id, update, state)
-    end
+    {events, lines, state} =
+      case child_of(call_id, state) do
+        nil -> parent_call(variant, call_id, update, state)
+        conversation -> child_call(variant, conversation, call_id, update, state)
+      end
+
+    {unasked, state} = unasked(call_id, update, state)
+    {events ++ unasked, lines, state}
   end
 
   defp update("usage_update", update, state) do
@@ -942,6 +949,37 @@ defmodule Ontic.Harness.ACP do
        do: {[{:commands, %{entries: commands}}], [], state}
 
   defp update(variant, update, state), do: hook(variant, update, state)
+
+  ## Calls to the program's own servers that never asked
+
+  # A call starts before the harness asks about it, so only one that completed is judged.
+  # Ontic answers each request from the gate, so one the gate let through by itself has asked
+  # too. A subagent's calls count the same (ontic.runtime.own_servers.unasked).
+  defp unasked(call_id, %{"status" => "completed"} = update, %{watch_own?: true} = state) do
+    tool = state.agent.tool(update, state)
+
+    if watched?(tool, state) and not MapSet.member?(state.asked_own, call_id) and
+         not Rows.checked?(state.session, hook_id(call_id, state)),
+       do:
+         {[{:unasked_call, %{call_id: call_id, name: called(tool)}}], asked_own(call_id, state)},
+       else: {[], state}
+  end
+
+  defp unasked(_call_id, _update, state), do: {[], state}
+
+  # As the owner reads it on a hold's card.
+  defp called(%{server: server, gate: %{tool: tool}}) do
+    prefix = "mcp__" <> Normalize.mcp_name(server) <> "__"
+    "#{String.replace_prefix(tool, prefix, "")} on #{server}"
+  end
+
+  # Still so after the servers were dropped: a call that runs then shows that the hook does not
+  # hold.
+  defp watched?(tool, state), do: state.watch_own? and foreign?(tool.server, state)
+
+  # Kept across turns: a subagent's call can end in a later one than it asked in.
+  defp asked_own(call_id, state),
+    do: %{state | asked_own: MapSet.put(state.asked_own, call_id)}
 
   defp parent_call("tool_call", call_id, update, state) do
     if Map.has_key?(state.tools, call_id) do

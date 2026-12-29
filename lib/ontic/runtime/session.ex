@@ -84,6 +84,7 @@ defmodule Ontic.Runtime.Session do
   @mcp_refresh_every to_timeout(second: 10)
   @mcp_refresh_wait to_timeout(second: 2)
   @hang_look_ms to_timeout(second: 3)
+  @hook_changed "Something changed or switched off the hook that makes Antigravity ask Ontic before each call."
   @setpgid_eperm "Cannot set effective group to 0: Operation not permitted"
 
   # The state holds the core (prompts, context, the ring), the harness state
@@ -686,15 +687,8 @@ defmodule Ontic.Runtime.Session do
     end
   end
 
-  def handle_info(:own_servers_off, s) do
-    text =
-      "Your MCP servers are off in this session: something changed or switched off the hook " <>
-        "that makes Antigravity ask Ontic before each call. Ontic put the hook back. A new " <>
-        "session has your servers again."
-
-    notice = {:notice, %{text: text, severity: :error}}
-    noreply(input(s, {:event, notice, DateTime.utc_now()}))
-  end
+  def handle_info(:own_servers_off, s),
+    do: s |> say_error(own_servers_off(@hook_changed)) |> noreply()
 
   def handle_info(_message, s), do: noreply(s)
 
@@ -926,6 +920,9 @@ defmodule Ontic.Runtime.Session do
         {:steer_result, %{message_id: mid, accepted: accepted}}, s ->
           {:cont, steer_result(s, mid, accepted)}
 
+        {:unasked_call, %{name: name}}, s ->
+          {:cont, if(s.finished?, do: s, else: unasked_call(s, name))}
+
         {:next_step, %{open: open?}}, s ->
           {:cont, input(s, {:next_step, open?, DateTime.utc_now()})}
 
@@ -934,7 +931,8 @@ defmodule Ontic.Runtime.Session do
             {:halt, s}
           else
             event = store_images(event, s)
-            {:cont, s |> cross_check(event) |> input({:event, event, DateTime.utc_now()})}
+            s = s |> cross_check(event) |> input({:event, event, DateTime.utc_now()})
+            {:cont, woken(s, event)}
           end
       end)
 
@@ -1449,8 +1447,7 @@ defmodule Ontic.Runtime.Session do
   # turn of a session with its own servers, Ontic looks whether the hook still stands. If not,
   # they are off from this turn on and the hook is back under a new name
   # (ontic.runtime.own_servers.antigravity_hook). With no hook, or with a server in the place
-  # of Ontic's, the turn does not start. agy also reads its hooks when a timer or a finished
-  # background command wakes it within a prompt, and Ontic does not look then.
+  # of Ontic's, the turn does not start. `woken/2` looks where agy reads its hooks again.
   defp guard(%{launch: %{harness: :antigravity, own_servers: own} = launch} = s) do
     case OwnServers.Antigravity.taken(launch) do
       [] -> if match?(%{on?: true}, own), do: guard_hook(s), else: {:ok, s}
@@ -1468,19 +1465,70 @@ defmodule Ontic.Runtime.Session do
         {:ok, s}
 
       Hook.write(hook) == :ok ->
+        send(self(), :own_servers_off)
         {:ok, drop_own_servers(%{s | launch: %{launch | hook: hook}})}
 
       true ->
-        {:halt,
-         "Something changed the hook that makes Antigravity ask Ontic before each call, and " <>
-           "Ontic could not put it back."}
+        {:halt, @hook_changed <> " Ontic could not put the hook back."}
     end
   end
+
+  # A timer or a background command that ended wakes agy within its prompt, and then it reads
+  # its hooks again. It says so just before. For a loop it says nothing, so there only
+  # `unasked_call/2` finds a call.
+  defp woken(%{launch: %{harness: :antigravity, own_servers: %{on?: true}}} = s, {:job_done, job})
+       when not is_map_key(job, :status) or job.status in [:completed, :failed] do
+    if s.finished? or OwnServers.Antigravity.guarded?(s.launch),
+      do: s,
+      else: stop_own_servers(s, @hook_changed)
+  end
+
+  defp woken(s, _event), do: s
+
+  # A call to one of the program's own servers ran and nobody asked the gate
+  # (ontic.runtime.own_servers.unasked). One that was under way when Ontic stopped the turn
+  # only shows. One that comes after that means the program cannot be held, so it ends.
+  defp unasked_call(s, name) do
+    ran = "#{name} ran without asking Ontic."
+
+    cond do
+      match?(%{on?: true}, s.launch.own_servers) -> stop_own_servers(s, ran)
+      s.core.turn != nil and s.core.turn.cancel != nil -> say_error(s, ran)
+      true -> end_unheld(s, ran <> " It is not the first time in this session.")
+    end
+  end
+
+  defp stop_own_servers(s, why) do
+    hook = Hook.renew(s.launch.hook)
+
+    if Hook.write(hook) == :ok do
+      %{s | launch: %{s.launch | hook: hook}}
+      |> drop_own_servers()
+      |> say_error(own_servers_off(why) <> " Ontic stopped this turn.")
+      |> input({:command, {:stop, :turn_error}, DateTime.utc_now()})
+    else
+      end_unheld(s, why <> " Ontic could not put the hook back that makes Antigravity ask.")
+    end
+  end
+
+  defp end_unheld(s, why) do
+    s
+    |> say_error(why <> " So the session ends. The next message starts it again.")
+    |> input({:exit, %{status: nil, reason: :error}, DateTime.utc_now()})
+  end
+
+  defp own_servers_off(why) do
+    why <>
+      " Your MCP servers are off for the rest of this session, and Ontic wrote its hook " <>
+      "again. A new session has your servers again."
+  end
+
+  defp say_error(s, text),
+    do: input(s, {:event, {:notice, %{text: text, severity: :error}}, DateTime.utc_now()})
 
   defp drop_own_servers(%{launch: launch} = s) do
     {:write, [], hstate} = s.module.command(:drop_own_servers, s.hstate)
     Rows.update(s.session.id, &Map.merge(&1, %{own_servers?: false, own_reads: %{}}))
-    send(self(), :own_servers_off)
     s = %{s | hstate: hstate, launch: put_in(launch.own_servers.on?, false)}
     status = Rows.mcp_status(s.session.id) || %{servers: []}
     publish_status(s, Map.update!(status, :servers, &Enum.reject(&1, fn one -> one[:own?] end)))
@@ -1489,12 +1537,10 @@ defmodule Ontic.Runtime.Session do
   # The message waits for the next start, which makes the hook anew or says why it cannot.
   defp halt_turn(s, why, row) do
     if row, do: restore_inbox_row(row)
-    text = why <> " So this turn did not start, and the session ends."
-    now = DateTime.utc_now()
 
     s
-    |> input({:event, {:notice, %{text: text, severity: :error}}, now})
-    |> input({:exit, %{status: nil, reason: :error}, now})
+    |> say_error(why <> " So this turn did not start, and the session ends.")
+    |> input({:exit, %{status: nil, reason: :error}, DateTime.utc_now()})
   end
 
   # What the program was sent goes on record once it has it (ontic.evals.layers_saved).

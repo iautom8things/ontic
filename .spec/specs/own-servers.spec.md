@@ -8,6 +8,8 @@ The owner ruled on 2026-12-28 how often: "Once per thread. Note: once per thread
 
 What it cannot do: an agent with a shell can use a login straight from the program's files, a server says itself which of its tools only read, and a hook that an agent writes while its session runs is not looked for. An agent that controls the screen can click what the owner can, Allow and Approve included. A local server can reach the same service as a connector, and Ontic goes by where it was set up, not by what it reaches.
 
+What the hook checks for Antigravity guarantee: they guard against mistakes, not against an agent that means to get around them. An agent with a shell on the same account can start the same programs without Antigravity. So the gate on shell commands is the real boundary. In Ask me, deleting the hook is itself a shell command that asks.
+
 ```spec-meta
 id: ontic.runtime.own_servers
 kind: module
@@ -26,6 +28,8 @@ surface:
   - lib/ontic/harness/antigravity/hook.ex
   - lib/ontic/runtime/hook_plan.ex
   - lib/ontic/runtime/gate.ex
+  - lib/ontic/runtime/session.ex
+  - lib/ontic/runtime/session/core.ex
   - lib/ontic/runtime/gate/normalize.ex
   - lib/ontic/runtime/gate/rows.ex
   - lib/ontic_web/components/own_servers_switch.ex
@@ -90,7 +94,10 @@ decisions:
   statement: "Antigravity starts the owner's servers and the project's, with no switch for one, so the gate tells them apart by the exact name of each call. A server of the owner's settings or of a plugin of theirs is their own. One whose plugin signs in to an account, or that no file tells of, has no source and counts as a connector. A server of the project's folder, up to its repository, is denied and the thread names it: Antigravity starts it in any folder, trusted or not, and keeps no approval for it. When a settings file cannot be read, the own servers stay off and the thread says why. Antigravity passes on no mark for a tool that only reads, so every tool counts as one that does more."
 - id: ontic.runtime.own_servers.antigravity_hook
   priority: must
-  statement: "Antigravity runs a call when Ontic's hook before it is gone, and reads its hooks at the start of each turn. So before each prompt of a session with the switch on, Ontic checks that the hook's folder holds exactly what it wrote, with the same rights and no link, and that no hooks file of the owner, the project or their plugins names the hook. When one of these fails, the own servers are off for that turn and the rest of the session, the hook is written again under a new name, and the thread shows a warning. When it cannot be written, the turn is not sent, the thread says why, the message waits and the session ends. A change made while a turn runs has no effect on its next calls and is found before the next prompt. One case is open: when a timer, a loop or a finished background command of Antigravity's own wakes the agent within a prompt, Antigravity reads its hooks again and Ontic does not look, so after a change there an allow rule of the owner's lets a call run without asking. Ontic removes a link in the hook's place without following it."
+  statement: "Antigravity runs a call when Ontic's hook before it is gone, and reads its hooks at the start of each turn. So before each prompt of a session with the switch on, Ontic checks that the hook's folder holds exactly what it wrote, with the same rights and no link, and that no hooks file of the owner, the project or their plugins names the hook. When one of these fails, the own servers are off for that turn and the rest of the session, the hook is written again under a new name, and the thread shows a warning. When it cannot be written, the turn is not sent, the thread says why, the message waits and the session ends. A change made while a turn runs has no effect on its next calls and is found before the next prompt. Antigravity also reads its hooks again when a timer or a background command that ended wakes the agent within a prompt. It tells of both just before, so Ontic looks then too, and a changed hook stops the turn. For a loop it tells nothing (ontic.runtime.own_servers.unasked). Ontic removes a link in the hook's place without following it."
+- id: ontic.runtime.own_servers.unasked
+  priority: must
+  statement: "In an Antigravity session with the switch on, a call to a server that is neither Ontic's nor a mount, by the agent or a subagent, must have asked by the time it completed. Ontic judges it only then, since Antigravity tells of a call's start before it asks. A call the gate let through by itself has asked. For one that did not, Ontic writes its hook again, turns the own servers off for the rest of the session, stops the turn as its own act and says why in the thread. The conversation and the session go on. Only a program that still runs such a call in a later turn has its session ended, with the conversation kept. This finds a call after it ran."
 - id: ontic.runtime.own_servers.antigravity_names
   priority: must
   statement: "With the switch on or off, no other server gets the rights of Ontic's own or of a mount through its name. Antigravity gives a name to the owner's server first, then to the project's, then to Ontic's. So a session does not start while the owner's or the project's settings have a server called `ontic`, and it runs without a mount whose name they have, whose calls are then denied. Ontic looks before each prompt, since Antigravity reads the project's servers only then, and a turn that finds one is not sent. Where Antigravity gives only a tool's name, one that two known servers could have is denied, and one read out of it has no source."
@@ -124,6 +131,7 @@ decisions:
     - ontic.runtime.own_servers.codex_names
     - ontic.runtime.own_servers.antigravity_start
     - ontic.runtime.own_servers.antigravity_hook
+    - ontic.runtime.own_servers.unasked
     - ontic.runtime.own_servers.antigravity_names
     - ontic.runtime.own_servers.words
     - ontic.runtime.own_servers.linked

@@ -13,7 +13,7 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.Gate
   alias Ontic.Runtime.Gate.Rows
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
 
   @fake Path.expand("../../fixtures/acp/bin/agy", __DIR__)
   @allow %{"outcome" => "selected", "optionId" => "allow"}
@@ -88,6 +88,19 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     after
       10_000 -> flunk("no turn end within 10 s; events: #{inspect(Enum.reverse(acc))}")
     end
+  end
+
+  defp ended(events), do: for({:turn_done, _} = event <- events, do: event)
+
+  # What the agent read with the last prompt.
+  defp context(log) do
+    log
+    |> File.stream!()
+    |> Enum.map(&Jason.decode!/1)
+    |> Enum.filter(&match?(%{"stdin" => %{"method" => "session/prompt"}}, &1))
+    |> List.last()
+    |> get_in(["stdin", "params", "prompt"])
+    |> Enum.map_join(&(&1["text"] || ""))
   end
 
   defp notices(events), do: for({:notice, %{text: text}} <- events, do: text)
@@ -212,9 +225,9 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     events = turn!(id, "m-2", "!callmcp screen click")
 
     assert [off] =
-             Enum.filter(notices(events), &(&1 =~ "Your MCP servers are off in this session"))
+             Enum.filter(notices(events), &(&1 =~ "Your MCP servers are off"))
 
-    assert off =~ "Ontic put the hook back."
+    assert off =~ "Ontic wrote its hook again."
     assert replies(ctx.log) == [{"1", @deny}]
     assert holds(id) == []
     assert own(id) == []
@@ -233,7 +246,7 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     on_exit(fn -> File.chmod(mcp, 0o700) end)
 
     events = refused!(id, "m-2", "!callmcp screen click")
-    assert Enum.any?(notices(events), &(&1 =~ "Ontic could not put it back"))
+    assert Enum.any?(notices(events), &(&1 =~ "Ontic could not put the hook back."))
     assert eventually(fn -> Repo.get!(Session, id).status == :ended end)
     assert prompts(ctx.log) == 1
     assert replies(ctx.log) == []
@@ -246,6 +259,90 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     assert eventually(fn -> replies(ctx.log) == [{"1", @deny}] end)
     assert prompts(ctx.log) == 2
     assert [%Hold{}] = holds(next)
+  end
+
+  # agy tells of a call's start before it asks about it.
+  @tag spec: "ontic.runtime.own_servers.unasked"
+  test "a call that asks after its start, and one the gate lets through by itself, stop nothing",
+       ctx do
+    id = on!(ctx)
+    turn!(id, "m-1", "!callmcp screen click")
+    assert [%Hold{} = hold] = holds(id)
+    {:ok, _} = Holds.approve(:owner, hold)
+    until_turn_end(id, [])
+
+    events = turn!(id, "m-2", "!callmcp screen click\n!reply done")
+    assert [{:turn_done, %{stop: :end_turn}}] = ended(events)
+    assert Enum.any?(events, &match?({:tool_updated, %{status: :completed}}, &1))
+
+    Rows.update(id, &Map.put(&1, :own_reads, %{"screen" => ["look"]}))
+    events = turn!(id, "m-3", "!callmcp screen look\n!reply done")
+    assert [{:turn_done, %{stop: :end_turn}}] = ended(events)
+    assert Enum.map(replies(ctx.log), &elem(&1, 1)) == [@deny, @allow, @allow]
+    assert notices(events) == []
+    assert Rows.get(id).own_servers?
+  end
+
+  @tag spec: "ontic.runtime.own_servers.unasked"
+  test "a call that completed and never asked stops the turn, and the thread keeps the reason",
+       ctx do
+    for call <- ["!unasked screen click", "!subcall screen click", "!unasked elsewhere send"] do
+      id = on!(ctx)
+      events = turn!(id, "m-1-#{call}", call <> "\n!hang")
+
+      assert [why] = notices(events)
+      assert why =~ ~r/^(click on screen|send on elsewhere) ran without asking Ontic\./
+      assert why =~ "Your MCP servers are off for the rest of this session"
+
+      assert eventually(fn ->
+               turn = Repo.get_by!(Turn, session_id: id, seq: 1)
+               {turn.stop_reason, turn.stop_detail} == {"turn_error", why}
+             end)
+
+      # The session and its conversation go on, with the hook back and no own servers.
+      refute Rows.get(id).own_servers?
+      assert own(id) == []
+
+      assert [{:turn_done, %{stop: :end_turn}}] =
+               ended(turn!(id, "m-2-#{call}", "!callmcp screen click"))
+
+      assert {_, @deny} = List.last(replies(ctx.log))
+      assert context(ctx.log) =~ "The owner did not stop it"
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.unasked"
+  test "a program that still calls them without asking is ended, and its conversation is kept",
+       ctx do
+    id = on!(ctx)
+    turn!(id, "m-1", "!unasked screen click\n!hang")
+    events = turn!(id, "m-2", "!unasked screen click\n!hang")
+    assert Enum.any?(notices(events), &(&1 =~ "So the session ends."))
+    assert eventually(fn -> Repo.get!(Session, id).status == :ended end)
+    assert Repo.get!(Session, id).harness_session_id
+  end
+
+  @tag spec: "ontic.runtime.own_servers.off_is_today"
+  test "with the switch off no completed call is judged", ctx do
+    id = start!(agent!(ctx))
+    events = turn!(id, "m-1", "!unasked screen click\n!reply done")
+    assert [{:turn_done, %{stop: :end_turn}}] = ended(events)
+    refute Enum.any?(notices(events), &(&1 =~ "without asking"))
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_hook"
+  test "a timer that wakes the agent has Ontic look at the hook again", ctx do
+    id = on!(ctx)
+    events = turn!(id, "m-1", "!timer\n!rang\n!reply on")
+    assert [{:turn_done, %{stop: :end_turn}}] = ended(events)
+    assert notices(events) == []
+
+    events = turn!(id, "m-2", "!timer\n!unhook\n!rang\n!hang")
+    assert [why] = notices(events)
+    assert why =~ "Something changed or switched off the hook"
+    assert why =~ "Ontic stopped this turn."
+    refute Rows.get(id).own_servers?
+    assert [{:turn_done, %{stop: :end_turn}}] = ended(turn!(id, "m-3", "!reply on"))
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_names"
