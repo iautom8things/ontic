@@ -97,6 +97,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
   alias Ontic.Sessions.Turn
+  alias Ontic.Threads.Asked
 
   alias OnticWeb.{
     ArtifactsDrawer,
@@ -2719,7 +2720,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply,
          socket
          |> unsay(mid)
-         |> push_event("composer:restore", %{thread: thread, text: text})}
+         |> push_event("composer:restore", %{thread: thread, text: Asked.words(text)})}
 
       :gone ->
         {:noreply, action(socket, :cancel, %{"message_id" => mid})}
@@ -3403,7 +3404,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply,
      socket
      |> unsay(mid)
-     |> push_event("composer:restore", %{thread: thread, text: text})}
+     |> push_event("composer:restore", %{thread: thread, text: Asked.words(text)})}
   end
 
   def handle_async({:remote, :cancel, _}, {:ok, {:ok, %{"outcome" => "gone"}}}, socket),

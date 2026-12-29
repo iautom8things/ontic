@@ -19,6 +19,7 @@ defmodule OnticWeb.SessionComponents do
   alias Ontic.Ontology.Source
   alias Ontic.Sessions.Session
   alias Ontic.Stamp
+  alias Ontic.Threads.Asked
   alias Ontic.Tokens
   alias OnticWeb.{Glyphs, ThreadComponents}
 
@@ -820,6 +821,11 @@ defmodule OnticWeb.SessionComponents do
   # A fresh session's first prompt opens with the context block Ontic built;
   # it folds so the prompt reads first, and opens to its exact text.
   defp prompt_text(assigns) do
+    asked = Asked.split(assigns.body)
+
+    assigns =
+      assign(assigns, asked: asked, body: if(asked, do: asked.question, else: assigns.body))
+
     ~H"""
     <details
       :if={@context}
@@ -848,6 +854,7 @@ defmodule OnticWeb.SessionComponents do
         if(@command?, do: "font-mono text-code text-ink-2", else: "text-body")
       ]}
     >{@body}</p>
+    <ThreadComponents.asked_about :if={@asked} id={@id <> "-about"} asked={@asked} />
     <script :type={Phoenix.LiveView.ColocatedHook} name=".PromptContext">
       export default {
         mounted() {

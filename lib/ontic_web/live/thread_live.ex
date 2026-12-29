@@ -90,7 +90,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Runtime.Session, as: LiveSession
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Fleet.Remote, as: Fleet
-  alias Ontic.Threads.Child
+  alias Ontic.Threads.{Asked, Child}
   alias Ontic.Threads.Thread, as: ThreadRecord
   alias Ontic.Workers.{Commitment, OwnerInstruction, Proposal}
   alias OnticWeb.AgentLive.Grid
@@ -5791,7 +5791,7 @@ defmodule OnticWeb.ThreadLive do
             {:noreply,
              socket
              |> unsay(mid)
-             |> push_event("composer:restore", %{thread: slug, text: text})}
+             |> push_event("composer:restore", %{thread: slug, text: Asked.words(text)})}
 
           _ ->
             {:noreply, socket}
@@ -5885,7 +5885,7 @@ defmodule OnticWeb.ThreadLive do
         {:noreply,
          socket
          |> unsay(mid)
-         |> push_event("composer:restore", %{thread: slug, text: text})}
+         |> push_event("composer:restore", %{thread: slug, text: Asked.words(text)})}
 
       _ ->
         {:noreply, put_flash(socket, :error, "That message is no longer queued.")}
@@ -10476,7 +10476,9 @@ defmodule OnticWeb.ThreadLive do
           {entry, socket}
 
         %{type: :you, text: text} = entry, socket ->
-          {context, prose} = Composer.split_context(text, entry[:attachments] || [])
+          {context, prose} =
+            text |> Asked.question() |> Composer.split_context(entry[:attachments] || [])
+
           clipped = byte_size(prose) > 4096 and !entry[:expanded] and !Diagnose.fold(text)
 
           # Copy and Quote need the original prompt whenever the bubble differs.

@@ -3,7 +3,8 @@ defmodule Ontic.Threads.Said do
   What a person or an agent wrote in one prompt of a transcript
   (ontic.house.req.prose). A transcript keeps each prompt as the harness got
   it, so Ontic's own words sit in it too: the context block at its top, a
-  recovery note, a watch's text. None of those is what the owner said
+  recovery note, a watch's text, what the ask window adds to a question
+  (`Ontic.Threads.Asked`). None of those is what the owner said
   (ontic.house.req.only_typed_words).
 
   Two kinds of text reach a harness with no header although the owner did not type
@@ -18,6 +19,7 @@ defmodule Ontic.Threads.Said do
   alias Ontic.Repo
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
+  alias Ontic.Threads.Asked
 
   @typedoc "Which prompts without a header somebody else may have written."
   @type doubt :: :none | :commands | :all
@@ -51,7 +53,7 @@ defmodule Ontic.Threads.Said do
       {%{by: :peer}, body} -> {:agent, body}
       {%{by: :system, via: "kickoff"}, body} -> {:agent, body}
       {%{by: :system, via: via}, body} -> {if(via =~ @routine, do: :person, else: :system), body}
-      nil -> {unstamped(text, doubt), text}
+      nil -> {unstamped(text, doubt), Asked.words(text)}
     end
   end
 

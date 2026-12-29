@@ -38,7 +38,7 @@ defmodule Ontic.Tools.Conversations do
   alias Ontic.Harness.History.Codex, as: CodexHistory
   alias Ontic.Repo
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.Said
+  alias Ontic.Threads.{Asked, Said}
   alias Ontic.Tools.Context
 
   @budget 40_000
@@ -259,6 +259,8 @@ defmodule Ontic.Tools.Conversations do
     do: Map.put(message, :from, "tool")
 
   defp from(%{role: "user", text: text} = message, doubt) do
+    message = %{message | text: Asked.words(text)}
+
     case Said.read(text, doubt) do
       {:person, _words} -> message
       {writer, _words} -> Map.put(message, :from, Atom.to_string(writer))
