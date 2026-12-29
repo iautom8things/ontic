@@ -156,6 +156,7 @@ defmodule OnticWeb.Live.Shell do
   @actor :ontic_actor
   @rail_project :ontic_rail_project
   @open_trees :ontic_open_trees
+  @kept_questions :ontic_kept_questions
   @thread_waiting :ontic_thread_waiting
   @thread_entities :ontic_thread_entities
   @shell_agents :ontic_shell_agents
@@ -166,6 +167,7 @@ defmodule OnticWeb.Live.Shell do
       Ontic.Stamp.configure(sent)
       Process.put(@rail_project, sent["rail_project"])
       Process.put(@open_trees, sent["open_trees"])
+      Process.put(@kept_questions, sent["kept"])
     end
 
     Process.put(@rail_mode, RailModeCookie.mode(session["rail_mode"]))
@@ -811,6 +813,13 @@ defmodule OnticWeb.Live.Shell do
   end
 
   defp handle_info({:rail_guard, _target}, socket), do: {:halt, arm_threads(socket)}
+
+  # What became of a question this page watches (OnticWeb.AskKept).
+  defp handle_info({:ask_told, id, told}, socket) do
+    OnticWeb.AskSheet.told(id, told)
+    OnticWeb.AskPill.told(id, told)
+    {:halt, socket}
+  end
 
   defp handle_info({:thread_changed, key}, socket) do
     socket = arm_threads(socket)
@@ -1906,6 +1915,12 @@ defmodule OnticWeb.Live.Shell do
   @spec open_trees() :: [term()]
   def open_trees do
     with value when not is_list(value) <- Process.get(@open_trees), do: []
+  end
+
+  @doc "The questions this browser keeps in sight (`OnticWeb.AskPill`), which come with the connect."
+  @spec kept_questions() :: [term()]
+  def kept_questions do
+    with value when not is_list(value) <- Process.get(@kept_questions), do: []
   end
 
   @doc """

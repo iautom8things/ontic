@@ -66,7 +66,21 @@ defmodule OnticWeb.AskSheetTest do
 
   defp say(view, text) do
     view |> element("#shell-ask-form") |> render_submit(%{"text" => text})
-    render_async(view, 2_000)
+    settled(view)
+  end
+
+  # The question runs apart from the page (OnticWeb.AskKept).
+  defp settled(view) do
+    assert Ontic.RuntimeCase.eventually(fn ->
+             Enum.all?(
+               for {_, pid, _, _} <- DynamicSupervisor.which_children(OnticWeb.AskKept.Supervisor),
+                   state = :sys.get_state(pid),
+                   is_map_key(state.pages, view.pid),
+                   do: state.task == nil and state.said != nil
+             )
+           end)
+
+    render(view)
   end
 
   defp prompt!(log, text) do
@@ -251,7 +265,7 @@ defmodule OnticWeb.AskSheetTest do
     |> element("#shell-ask-form")
     |> render_submit(%{"text" => "Which first?", "parts" => "a7 2\nx9 1"})
 
-    render_async(view, 2_000)
+    settled(view)
     text = prompt!(log, "Which first?")
     assert [_a7] = Regex.scan(~r/^- a7: northwind/m, text)
     assert text =~ ~r/^- northwind/m
@@ -484,10 +498,153 @@ defmodule OnticWeb.AskSheetTest do
     assert_receive {:stream, stream}
     assert_receive {:posted, _path, %{"message_id" => mid}}
     send(stream, {:sent, mid})
-    render_async(view, 2_000)
+    settled(view)
 
     assert has_element?(view, "#shell-ask-answer[data-state=done]", "It waits for review.")
     refute has_element?(view, "#shell-ask-answer", "older")
+  end
+
+  @tag spec: "ontic.web.shell.req.ask_kept"
+  test "after a restart the pill reads its answer from the thread, and no other one", %{
+    conn: conn
+  } do
+    mid = Ecto.UUID.generate()
+    said = &%{"id" => &1, "type" => "agent", "text" => &2, "reply" => true}
+    other = Ecto.UUID.generate()
+
+    you =
+      &%{
+        "id" => "you-" <> &1,
+        "type" => "you",
+        "queued" => false,
+        "text" =>
+          "What failed?\n\nAbout pull request northwind/billing #7\nState: Checks failing",
+        "at" => "2026-12-29T10:00:01.250Z"
+      }
+
+    page = %{
+      "status" => "running",
+      "entries" => [
+        said.("msg-1", "An older answer"),
+        # As a thread stores it, under an id of the program. They asked the same once before.
+        %{you.("stored-0") | "at" => "2026-12-29T09:00:00Z"},
+        said.("msg-0", "An older answer"),
+        # The same question about another one, to the same agent in the same second.
+        %{
+          you.("stored-9")
+          | "text" => "What failed?\n\nAbout pull request northwind/billing #71"
+        },
+        said.("msg-9", "The lint of 71."),
+        you.("stored-1"),
+        %{said.("msg-2", "I look.") | "reply" => false},
+        # A restart in the middle leaves what looks like an end, and Ontic's line goes on.
+        said.("msg-2b", "I read the log."),
+        %{"id" => "run-1", "type" => "run", "label" => "Evidence · 1 command"},
+        %{
+          "id" => "sent-1",
+          "type" => "sent",
+          "text" =>
+            Ontic.Runtime.Recovery.continue_line() <> " Ontic restarted once in the last hour."
+        },
+        said.("msg-3", "Only the tide test."),
+        you.("later"),
+        said.("msg-4", "A later answer")
+      ]
+    }
+
+    annex!(%{}, fn _path -> {200, %{}} end, fn conn ->
+      conn = Plug.Conn.send_chunked(conn, 200)
+      {:ok, conn} = Plug.Conn.chunk(conn, "event: page\ndata: #{Jason.encode!(page)}\n\n")
+      conn
+    end)
+
+    entry = %{
+      "id" => mid,
+      "about" => "pull request northwind/billing #7",
+      "said" => "What failed?",
+      "at" => DateTime.to_unix(~U[2026-12-29 10:00:00Z]),
+      "to" => %{"name" => "Billing PM", "slug" => "billing-pm", "instance" => "annex"},
+      "url" => "/prs",
+      "state" => "working"
+    }
+
+    twin = %{entry | "id" => other, "about" => "pull request northwind/billing #71"}
+
+    {:ok, view, _html} =
+      conn |> put_connect_params(%{"kept" => [entry, twin]}) |> live(~p"/workers")
+
+    assert Ontic.RuntimeCase.eventually(fn ->
+             view |> element("#shell-ask-pill") |> render_hook("open", %{}) =~ "+1" and
+               has_element?(view, "#ask-kept-#{mid} [data-ask-state=done]") and
+               has_element?(view, "#ask-kept-#{other} [data-ask-state=done]")
+           end)
+
+    view |> element("#shell-ask-pill") |> render_hook("open", %{"id" => mid})
+    assert has_element?(view, "#shell-ask-answer-text", "I look.")
+    assert has_element?(view, "#shell-ask-answer-text", "Only the tide test.")
+    assert has_element?(view, "#shell-ask-answer-text", "I read the log.")
+    refute has_element?(view, "#shell-ask-answer-text", "older")
+    refute has_element?(view, "#shell-ask-answer-text", "later")
+    refute has_element?(view, "#shell-ask-answer-text", "71")
+
+    view |> element("#shell-ask-pill") |> render_hook("open", %{"id" => other})
+    assert has_element?(view, "#shell-ask-answer-text", "The lint of 71.")
+    refute has_element?(view, "#shell-ask-answer-text", "tide")
+  end
+
+  @tag spec: "ontic.web.shell.req.ask_kept"
+  test "an answer that a restart cut off is not taken for the whole one" do
+    mid = Ecto.UUID.generate()
+
+    page = %{
+      "status" => nil,
+      "cut" => true,
+      "entries" => [
+        %{"id" => "you-1", "type" => "you", "message_id" => mid, "queued" => false},
+        %{"id" => "msg-1", "type" => "agent", "text" => "I look.", "reply" => true},
+        %{"id" => "run-1", "type" => "run", "label" => "Evidence · 1 command"}
+      ]
+    }
+
+    annex!(%{}, fn _path -> {200, %{}} end, fn conn ->
+      page = %{page | "cut" => conn.request_path =~ "/billing-pm/"}
+      conn = Plug.Conn.send_chunked(conn, 200)
+      {:ok, conn} = Plug.Conn.chunk(conn, "event: page\ndata: #{Jason.encode!(page)}\n\n")
+      conn
+    end)
+
+    asked = %{said: "What failed?", about: "it", at: 0}
+    again = &OnticWeb.AskAnswer.again({"annex", &1}, mid, asked)
+
+    assert {:still, %{state: :working, texts: ["I look."]}} = again.("billing-pm")
+    assert {:ended, %{state: :done}} = again.("other-pm")
+  end
+
+  @tag spec: "ontic.web.shell.req.ask_kept"
+  test "the pill says when a machine is out of reach and when a message waits for it", %{
+    conn: conn
+  } do
+    annex!(%{}, fn _path -> {503, %{"error" => "draining"}} end)
+    view = open!(conn, "annex--pw-1")
+    view |> element("#shell-ask-form") |> render_submit(%{"text" => "Hello"})
+    settled(view)
+    view |> element("#shell-ask-keep") |> render_click()
+    assert has_element?(view, "#ask-kept-pill", "Not delivered yet")
+
+    gone = %{
+      "id" => Ecto.UUID.generate(),
+      "about" => "pull request northwind/billing #8",
+      "said" => "Hello",
+      "at" => 0,
+      "to" => %{"name" => "Billing PM", "slug" => "billing-pm", "instance" => "no-such-machine"},
+      "state" => "working"
+    }
+
+    {:ok, view, _html} = conn |> put_connect_params(%{"kept" => [gone]}) |> live(~p"/workers")
+
+    assert Ontic.RuntimeCase.eventually(fn ->
+             has_element?(view, "#ask-kept-pill", "Out of reach")
+           end)
   end
 
   test "a refusal stands in the window, and the next try is the same message", %{conn: conn} do
@@ -552,7 +709,7 @@ defmodule OnticWeb.AskSheetTest do
     |> element("#shell-ask-form")
     |> render_submit(%{"text" => "Why is it red?", "parts" => "a3 Checks failing"})
 
-    render_async(view, 2_000)
+    settled(view)
     assert prompt!(log, "Why is it red?") =~ "- a3: Checks failing"
   end
 

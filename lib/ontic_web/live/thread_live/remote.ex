@@ -218,7 +218,11 @@ defmodule OnticWeb.ThreadLive.Remote do
       "mode" => read.mode && to_string(read.mode),
       "turn_at" => if(window == nil, do: read.turn_at),
       "live" => if(window == nil and id != nil, do: live(read.state)),
-      "ended" => if(window == nil and id == nil, do: ended_json(thread, only))
+      "ended" => if(window == nil and id == nil, do: ended_json(thread, only)),
+      # A restart stopped its turn, which goes on once the session is back.
+      "cut" =>
+        window == nil and read.session != nil and read.status not in [:running, :waiting] and
+          Thread.cut?(read.session.id)
     }
 
     {json, read.state, id}
