@@ -85,8 +85,17 @@ defmodule Ontic.Agents.Rest do
   @doc "What an agent reads that wrote to `agent` while it rests."
   @spec answer(Agent.t()) :: String.t()
   # copy: agent
-  def answer(%Agent{} = agent),
-    do: "#{refusal(agent)} Write to #{machine(agent)}/#{@slug}. Your message was not delivered."
+  def answer(%Agent{} = agent) do
+    there = machine(agent)
+
+    # The other machine decides, by the rule of ontic.domains.req.chief_messages.
+    only =
+      if Instances.only_domain(there) == :work,
+        do: " That link is for work, so it takes a message there only from an agent it wrote to.",
+        else: ""
+
+    "#{refusal(agent)} Your message was not delivered. Write to #{there}/#{@slug}.#{only}"
+  end
 
   @doc "What `agent` has going: what would pause with it, its open promises and questions."
   @spec holds(Agent.t()) :: held()
