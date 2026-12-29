@@ -209,6 +209,50 @@ defmodule OnticWeb.Peer.SchedulesControllerTest do
     assert %{"slug" => home.slug, "name" => home.name} in agents.()
   end
 
+  test "a command names who stopped or paused it, but not an agent the link may not see", %{
+    pm: pm
+  } do
+    {_project, home} = lead!("Shedrow", :personal)
+
+    commands =
+      for agent <- [home, pm] do
+        command = command!("work")
+        command |> Ecto.Changeset.change(enabled: false, paused_by: agent.slug) |> Repo.update!()
+
+        Repo.insert!(%Run{
+          routine_id: command.id,
+          trigger: "scheduled",
+          name: command.name,
+          script: command.script,
+          folder: "~",
+          time_limit_minutes: 10,
+          started_at: DateTime.utc_now(),
+          finished_at: DateTime.utc_now(),
+          outcome: "stopped",
+          stopped_by: agent.slug,
+          reason: "Stopped by #{agent.name}."
+        })
+
+        command.id
+      end
+
+    said = fn ->
+      answer = call(:get)
+      by_id = Map.new(answer["commands"], &{&1["command"]["id"], &1})
+      rows = for id <- commands, row = by_id[id], do: [row["run"]["reason"], row["paused_by"]]
+      {rows, Jason.encode!(answer)}
+    end
+
+    seen = ["Stopped by #{pm.name}.", pm.name]
+    {rows, text} = said.()
+    assert rows == [["Stopped by an agent.", "another agent"], seen]
+    for name <- [home.name, home.slug], do: refute(text =~ name)
+
+    link!(["work", "personal"])
+    assert {rows, _text} = said.()
+    assert rows == [["Stopped by #{home.name}.", home.name], seen]
+  end
+
   test "a row of a domain the link does not serve is not there, and no agent may ask" do
     command = command!("personal")
     {_project, home} = lead!("Shedrow", :personal)
