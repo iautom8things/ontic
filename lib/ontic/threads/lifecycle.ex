@@ -39,19 +39,24 @@ defmodule Ontic.Threads.Lifecycle do
 
   defp change_thread(ctx, action, key, args) do
     case thread_id(key, ctx.session) do
-      {:ok, id} -> write(ctx, action, scoped_thread(ctx.session, id), args)
+      {:ok, id} -> write(ctx, action, scoped_thread(ctx.session, id), args: args)
       :error -> @missing
     end
   end
 
-  @doc "Runs `action` on the one thread `query` finds, which is asked again on the locked row."
-  def write(ctx, action, query, args \\ %{}) do
-    with {:ok, attrs} <- attributes(action, args),
+  @doc """
+  Runs `action` on the one thread `query` finds, which is asked again on the locked row.
+  Option `:permit` gets that row and answers `:ok` or `{:error, text}`, which refuses.
+  """
+  def write(ctx, action, query, opts \\ []) do
+    permit = Keyword.get(opts, :permit, fn _thread -> :ok end)
+
+    with {:ok, attrs} <- attributes(action, Keyword.get(opts, :args, %{})),
          %Thread{id: id} = snapshot <- Repo.one(query) do
       attrs = screen_previous_title(attrs, snapshot)
 
       Runtime.with_launch_lock({:thread, id}, fn ->
-        change(ctx, action, id, query, attrs)
+        change(ctx, action, id, query, attrs, permit)
       end)
     else
       nil -> @missing
@@ -84,11 +89,14 @@ defmodule Ontic.Threads.Lifecycle do
 
   defp screen_previous_title(attrs, _), do: attrs
 
-  defp change(ctx, action, id, query, attrs) do
+  defp change(ctx, action, id, query, attrs, permit) do
     write = fn change ->
-      case lock_target(query) do
-        %Thread{} = thread -> apply_action(action, thread, ctx.session, attrs, change)
+      with %Thread{} = thread <- lock_target(query),
+           :ok <- permit.(thread) do
+        apply_action(action, thread, ctx.session, attrs, change)
+      else
         nil -> @missing
+        {:error, _text} = refused -> refused
       end
     end
 

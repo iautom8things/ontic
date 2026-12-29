@@ -166,6 +166,80 @@ defmodule Ontic.Tools.LifecycleLockTest do
              end)
   end
 
+  @tag spec: "ontic.tools.thread_tidy"
+  test "a settle asks for the pin and the domain again once it has the row", %{repo: repo} do
+    {:ok, own} = Threads.create_standalone(%{profile: "work"})
+    at = %{thread_id: own.id, harness: own.harness, profile: "work", domain: :work}
+    ctx = ToolsHelpers.ctx(ToolsHelpers.session!(Agents.get("plain"), at))
+    missing = "No thread in your project has that id."
+
+    call = fn name, key -> fn -> Tools.call(ctx, name, %{"threads" => [key]}) end end
+
+    left = fn {:ok, %{left_alone: [%{why: why}]} = answer} ->
+      {why, Map.delete(answer, :left_alone)}
+    end
+
+    # Pinned while the settle waits.
+    chat = chat!("pin")
+    {:ok, thread} = Threads.create_standalone(%{title: "Loose", profile: "work"})
+
+    pin_thread = fn ->
+      Repo.update!(Ecto.Changeset.change(thread, pinned_at: DateTime.utc_now()))
+    end
+
+    for {row, key, pin} <- [
+          {chat, chat.slug, fn -> {:ok, _} = Agents.pin(chat) end},
+          {thread, thread.id, pin_thread}
+        ] do
+      answer = while_locked(repo, row, call.("thread.settle", key), pin)
+      assert left.(answer) == {"Left alone. It is pinned.", %{settled: []}}
+      refute Repo.reload!(row).settled_at
+    end
+
+    # Moved to a personal login and renamed while the call waits: nothing changes, and the
+    # answer holds neither the new name nor a reason.
+    for {name, done_as} <- [{"thread.settle", :settled}, {"thread.unsettle", :unsettled}] do
+      chat = chat!("move")
+      {:ok, thread} = Threads.create_standalone(%{title: "Loose", profile: "work"})
+
+      move_chat = fn ->
+        {:ok, _} =
+          Agents.update(:owner, chat, %{name: "Private", profile: "personal"}, chat.version)
+      end
+
+      move_thread = fn ->
+        Repo.update!(Ecto.Changeset.change(thread, title: "Private", profile: "personal"))
+      end
+
+      for {row, key, move} <- [{chat, chat.slug, move_chat}, {thread, thread.id, move_thread}] do
+        settled_at = if name == "thread.unsettle", do: settled!(row)
+        answer = while_locked(repo, row, call.(name, key), move)
+        assert left.(answer) == {missing, %{done_as => []}}
+        refute inspect(answer) =~ "Private"
+        assert Repo.reload!(row).settled_at == settled_at
+      end
+    end
+  end
+
+  defp settled!(%Agents.Agent{} = chat), do: elem(Agents.settle(chat), 1).settled_at
+  defp settled!(thread), do: elem(Threads.settle(thread), 1).settled_at
+
+  defp chat!(slug) do
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: "#{slug}-#{System.unique_integer([:positive])}",
+        name: "Garden",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask,
+        tools: ["thread.*"]
+      })
+
+    agent
+  end
+
   defp while_locked(repo, row, fun, before_release \\ fn -> :ok end) do
     {:ok, task} =
       Repo.transaction(fn ->

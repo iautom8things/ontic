@@ -535,25 +535,36 @@ defmodule Ontic.Agents do
   already settled keeps its first time and writes nothing. Only the owner's own
   settle says they saw a stuck end (`Ontic.Threads.quiet_settle_at/1`). An agent with no
   such chat (`tuckable?/1`) answers `{:error, :not_tuckable}`, here and in
-  the calls below.
+  the calls below. `permit` gets the locked row and may refuse with an error of its own,
+  here and in `unsettle/3`.
   """
-  @spec settle(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
-  def settle(%Agent{} = agent, actor \\ :owner) do
+  @spec settle(Agent.t(), Ledger.actor(), permit()) :: {:ok, Agent.t()} | {:error, term()}
+  def settle(%Agent{} = agent, actor \\ :owner, permit \\ &permitted/1) do
     tuck(actor, agent, "Settled", fn current ->
-      if_tuckable(current, fn ->
+      if_permitted(current, permit, fn ->
         [settled_at: current.settled_at || settle_time(actor, current), snoozed_until: nil]
       end)
     end)
   end
+
+  @typep permit :: (Agent.t() -> :ok | {:error, term()})
+
+  defp permitted(_agent), do: :ok
+
+  defp if_permitted(agent, permit, fun),
+    do: if_tuckable(agent, fn -> with :ok <- permit.(agent), do: fun.() end)
 
   defp settle_time(actor, agent) do
     if owner?(actor), do: DateTime.utc_now(), else: Ontic.Threads.quiet_settle_at(agent)
   end
 
   @doc "Brings a settled canonical chat back into the lists."
-  @spec unsettle(Agent.t(), Ledger.actor()) :: {:ok, Agent.t()} | {:error, term()}
-  def unsettle(%Agent{} = agent, actor \\ :owner),
-    do: tuck(actor, agent, "Brought back", &if_tuckable(&1, fn -> [settled_at: nil] end))
+  @spec unsettle(Agent.t(), Ledger.actor(), permit()) :: {:ok, Agent.t()} | {:error, term()}
+  def unsettle(%Agent{} = agent, actor \\ :owner, permit \\ &permitted/1) do
+    tuck(actor, agent, "Brought back", fn current ->
+      if_permitted(current, permit, fn -> [settled_at: nil] end)
+    end)
+  end
 
   @doc """
   Snoozes the agent's canonical chat until `until`, when
