@@ -13,7 +13,7 @@ defmodule OnticWeb.AskAnswer do
 
   alias Ontic.Fleet
   alias Ontic.Runtime
-  alias OnticWeb.ThreadLive.{Remote, Thread}
+  alias OnticWeb.ThreadLive.{Kept, Remote, Thread}
 
   # A linked machine says its page first. The message does not wait longer than this for it.
   @page_ms 2_000
@@ -106,11 +106,16 @@ defmodule OnticWeb.AskAnswer do
           | {:open, map()}
           | {:still, answer()}
           | {:error, :gone | :offline | :unsent | :kept}
-  def again({instance, slug}, mid, asked) do
-    with {:ok, ref, _pid} <- Fleet.Remote.stream_thread(instance, slug),
-         {page, feed} <- first_page(feed(%{ref: ref, buffer: "", mid: mid}), deadline()),
-         do: resume(feed, page, asked),
-         else: (_offline -> {:error, :offline})
+  def again({instance, slug} = place, mid, asked) do
+    # What waits here for that machine is not in its thread, in reach or not.
+    with false <- Enum.any?(Kept.entries(place), &(&1.message_id == mid)),
+         {:ok, ref, _pid} <- Fleet.Remote.stream_thread(instance, slug),
+         {page, feed} <- first_page(feed(%{ref: ref, buffer: "", mid: mid}), deadline()) do
+      resume(feed, page, asked)
+    else
+      true -> {:error, :kept}
+      _offline -> {:error, :offline}
+    end
   end
 
   def again(slug, mid, asked) do

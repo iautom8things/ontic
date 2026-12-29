@@ -11,11 +11,14 @@ defmodule OnticWeb.AskKept do
   waits for a machine out of reach, is read again while a page watches, every few seconds for a
   minute and then every half minute.
 
+  When a linked machine answers again, its questions are read at once.
+
   For a question about a pull request it follows the checks too (`OnticWeb.AskChecks`), from
   the first page that hands them over.
   """
   use GenServer, restart: :temporary
 
+  alias Ontic.Fleet.Peer
   alias OnticWeb.{AskAnswer, AskChecks}
 
   @registry __MODULE__.Registry
@@ -106,7 +109,9 @@ defmodule OnticWeb.AskKept do
       now: nil,
       reads: 0,
       waits?: false,
+      linked?: false,
       pages: %{},
+      timer: nil,
       task: nil
     }
 
@@ -129,8 +134,14 @@ defmodule OnticWeb.AskKept do
 
   def handle_info({:pr_watch, _target}, state), do: {:noreply, look(state)}
 
-  def handle_info({:fleet_changed, name, _kind}, %{checks: %{"instance" => name}} = state),
-    do: {:noreply, look(state)}
+  def handle_info({:fleet_changed, name, kind}, state) do
+    state = if state.checks["instance"] == name, do: look(state), else: state
+    back? = kind == :status and state.to["instance"] == name and state.away != nil
+    # Its machine came or went. It can take a message or show the answer in a moment.
+    if back? and state.task == nil and state.pages != %{} and not ended?(state),
+      do: {:noreply, read(%{state | reads: 0})},
+      else: {:noreply, state}
+  end
 
   def handle_info({:EXIT, task, reason}, %{task: task} = state) do
     state = %{state | task: nil}
@@ -201,8 +212,9 @@ defmodule OnticWeb.AskKept do
   defp ended?(_state), do: false
 
   defp later(state) do
-    Process.send_after(self(), :again, pause(state.reads))
-    %{state | reads: state.reads + 1}
+    if state.timer, do: Process.cancel_timer(state.timer)
+    timer = Process.send_after(self(), :again, pause(state.reads))
+    %{state | reads: state.reads + 1, timer: timer}
   end
 
   defp pause(0), do: @soon_ms
@@ -211,6 +223,7 @@ defmodule OnticWeb.AskKept do
 
   defp read(%{to: to, id: id, asked: asked} = state) do
     if place = place(to) do
+      state = linked(state, place)
       server = self()
       run(state, &again(&1, server, state.reads, {place, id, asked}))
     else
@@ -218,6 +231,13 @@ defmodule OnticWeb.AskKept do
       tell(state, {:away, :unsent})
     end
   end
+
+  defp linked(%{linked?: false} = state, {_instance, _slug}) do
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
+    %{state | linked?: true}
+  end
+
+  defp linked(state, _place), do: state
 
   defp again(tell, server, reads, {place, id, asked}) do
     case AskAnswer.again(place, id, asked) do

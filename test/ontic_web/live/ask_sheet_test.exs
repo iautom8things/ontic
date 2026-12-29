@@ -631,6 +631,28 @@ defmodule OnticWeb.AskSheetTest do
     view |> element("#shell-ask-keep") |> render_click()
     assert has_element?(view, "#ask-kept-pill", "Not delivered yet")
 
+    # Read again it still waits here, whether that machine answers or not.
+    assert_push_event(view, "ask:kept", %{"id" => mid} = entry)
+    asked = %{said: "Hello", about: entry["about"], at: entry["at"]}
+
+    assert {:error, :kept} =
+             OnticWeb.AskAnswer.again({"annex", "billing-pm"}, mid, asked)
+
+    # The machine is back, so it is read now and not at the next turn of the clock.
+    [{pid, _}] = Registry.lookup(OnticWeb.AskKept.Registry, mid)
+    assert Ontic.RuntimeCase.eventually(fn -> :sys.get_state(pid).linked? end)
+    assert Ontic.RuntimeCase.eventually(fn -> :sys.get_state(pid).task == nil end)
+    :sys.replace_state(pid, &%{&1 | reads: 20})
+
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Ontic.Fleet.Peer.topic(),
+      {:fleet_changed, "annex", :status}
+    )
+
+    assert :sys.get_state(pid).reads < 20
+    assert has_element?(view, "#ask-kept-pill", "Not delivered yet")
+
     gone = %{
       "id" => Ecto.UUID.generate(),
       "about" => "pull request northwind/billing #8",
