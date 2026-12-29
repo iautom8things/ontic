@@ -57,13 +57,20 @@ defmodule Ontic.Updates.Machine do
   """
   @spec run(Updater.action()) :: {:ok, Updater.status()} | {:error, term()}
   def run(action) do
+    # Named first, so an answer that comes late never reaches another server.
+    server = server()
+
     with {:ok, before} <- Updater.status() do
       if match?({:approve, _}, action) and not asks?(before) do
-        put_status(before, nil)
+        put_status(server, before, nil)
       else
         case Updater.run(action) do
-          :ok -> with {:ok, status} <- Updater.status(), do: put_status(status, {action, before})
-          error -> with {:ok, _status} <- put_status(before, nil), do: error
+          :ok ->
+            with {:ok, status} <- Updater.status(),
+                 do: put_status(server, status, {action, before})
+
+          error ->
+            with {:ok, _status} <- put_status(server, before, nil), do: error
         end
       end
     end
@@ -71,8 +78,8 @@ defmodule Ontic.Updates.Machine do
 
   defp asks?(status), do: match?(%{why: :approval}, status.waiting)
 
-  defp put_status(status, taken),
-    do: {:ok, GenServer.call(server(), {:put, count_agents(status), taken})}
+  defp put_status(server, status, taken),
+    do: {:ok, GenServer.call(server, {:put, count_agents(status), taken})}
 
   defp count_agents(%{work: work, waiting: waiting} = status) do
     if work == :waiting or match?(%{why: :quiet}, waiting),
