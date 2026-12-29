@@ -612,6 +612,28 @@ defmodule OnticWeb.Peer.ScopeTest do
              json_response(read.(["work", "personal"]), 200)
   end
 
+  test "a turn that stopped goes to the link for its thread's domain, whatever login it ran on",
+       c do
+    quota = on_personal_login!(c.work)
+
+    stuck =
+      session!(c.personal.agent, %{
+        agent_id: c.personal.thread.agent_id,
+        thread_id: c.personal.thread.id,
+        status: :ended,
+        end_reason: :crashed,
+        ended_at: DateTime.utc_now()
+      })
+
+    turns = %{"work" => "quota-" <> quota.id, "personal" => "stuck-" <> stuck.id}
+
+    for {domain, id} <- turns do
+      allow!([domain])
+      snapshot = call(:get, "/peer/v1/snapshot") |> json_response(200)
+      assert [id] == for(%{"id" => i} <- snapshot["waiting"], i in Map.values(turns), do: i)
+    end
+  end
+
   test "where a thread can go on names nothing of the other domain", c do
     on_personal_login!(c.work)
     path = "/peer/v1/operator/threads/#{c.work.thread.id}"
