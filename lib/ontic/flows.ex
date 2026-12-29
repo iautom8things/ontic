@@ -1393,17 +1393,26 @@ defmodule Ontic.Flows do
 
   defp screen_step_inputs(steps) do
     Enum.reduce_while(steps, {:ok, []}, fn step, {:ok, acc} ->
-      with {:ok, role} <- screen_text(step.role),
+      with {:ok, name} <- screen_text(step.name),
+           {:ok, role} <- screen_text(step.role),
            {:ok, goal} <- screen_text(step.goal),
            {:ok, prompt} <- screen_text(step.prompt) do
-        {:cont, {:ok, [%{step | role: role, goal: goal, prompt: prompt} | acc]}}
+        {:cont, {:ok, [%{step | name: name, role: role, goal: goal, prompt: prompt} | acc]}}
       else
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
     |> case do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      {:ok, acc} -> acc |> Enum.reverse() |> still_named_apart()
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Two names can read the same once their secrets are gone, and answers are kept by name.
+  defp still_named_apart(steps) do
+    case steps -- Enum.uniq_by(steps, & &1.name) do
+      [] -> {:ok, steps}
+      [step | _] -> {:error, "Duplicate step name #{step.name}."}
     end
   end
 

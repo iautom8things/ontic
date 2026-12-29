@@ -773,7 +773,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       stage_index: 0,
       name: "audit",
       prompt: "Audit the release. CANARY_STEP_PROMPT_SECRET",
-      output: "The audit passed.\n\nCANARY_STEP_OUTPUT_SECRET",
+      output: "The audit passed. CANARY_STEP_OUTPUT_SECRET",
       error: "CANARY_STEP_ERROR_SECRET",
       status: :completed
     })
@@ -863,6 +863,45 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     allow!(["work", "personal"])
     full_snap = read("/peer/v1/snapshot") |> json_response(200)
     assert Enum.any?(full_snap["flows"], &(&1["id"] == personal_run.id))
+
+    # What Ontic's own agent started has no domain of its own, and what a thread of the
+    # other domain started is not this one's, so neither crosses a link for one domain.
+    chief = Ontic.ToolsHelpers.session!(Ontic.Agents.get("chief-of-staff"), %{domain: :work})
+    garden = Ontic.ToolsHelpers.session!(Ontic.Agents.get("plain"), %{domain: :personal})
+
+    hidden =
+      for parent <- [chief, garden] do
+        run =
+          Repo.insert!(%Run{
+            title: "CANARY_PARENT_TITLE",
+            domain: :work,
+            mode: :parallel,
+            status: :running,
+            parent_session_id: parent.id,
+            definition: %{"goal" => "CANARY_PARENT_GOAL"}
+          })
+
+        Repo.insert!(%Step{
+          flow_run_id: run.id,
+          name: "CANARY_PARENT_STEP",
+          prompt: "CANARY_PARENT_PROMPT",
+          output: "CANARY_PARENT_TAKEAWAY",
+          status: :completed
+        })
+
+        run.id
+      end
+
+    shown = fn snap -> for %{"id" => id} <- snap["flows"], id in hidden, do: id end
+    allow!(["work"])
+    work_snap = read("/peer/v1/snapshot") |> json_response(200)
+    assert shown.(work_snap) == []
+    refute Jason.encode!(work_snap) =~ "CANARY_PARENT"
+    assert Enum.any?(work_snap["flows"], &(&1["id"] == work_run.id))
+
+    allow!(["work", "personal"])
+    full_snap = read("/peer/v1/snapshot") |> json_response(200)
+    assert Enum.sort(shown.(full_snap)) == Enum.sort(hidden)
 
     # A snapshot that is too large loses the steps before any row.
     max = byte_size(Jason.encode!(full_snap)) - 1

@@ -38,7 +38,7 @@ defmodule OnticWeb.Peer.EditController do
   @doc "Cancels the flow `flow_id`. One that is over already is a refusal."
   def cancel_flow(conn, %{"flow_id" => "" <> id}) do
     with %Run{} = run <- fetch(Run, id),
-         true <- serves?(conn, domain(run)),
+         true <- serves?(conn, domain(run)) and Scope.flow?(Scope.one(conn), run),
          {:ok, run} <- Flows.cancel_run(run.id, Flows.owner_reason()) do
       json(conn, %{"flow_id" => run.id, "status" => to_string(run.status)})
     else

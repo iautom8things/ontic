@@ -16,7 +16,11 @@ defmodule Ontic.Flows.Gist do
   @filler ~r/^(sure|ok(ay)?|great|done|here(['’]s| is| are)|i(['’]ve| have) (now )?(finished|completed|reviewed))\b/iu
   @persona ~r/^(you are|you['’]re|act as|your role)\b/iu
 
-  @doc "The first one or two sentences that say something, or nil."
+  @doc "How much of the start of a text counts, in characters. A reader needs to load no more."
+  @spec scan() :: pos_integer()
+  def scan, do: @scan
+
+  @doc "The first sentence that says something, alone, or nil."
   @spec takeaway(String.t() | nil) :: String.t() | nil
   def takeaway(text) when is_binary(text) do
     paragraphs = paragraphs(text)
@@ -26,7 +30,8 @@ defmodule Ontic.Flows.Gist do
     |> List.first(List.first(paragraphs))
     |> sentences()
     |> skip(@filler)
-    |> lead(@line)
+    |> List.first()
+    |> line()
   end
 
   def takeaway(_text), do: nil
@@ -36,7 +41,7 @@ defmodule Ontic.Flows.Gist do
   def ask(prompt) when is_binary(prompt) do
     prompt
     |> String.slice(0, @scan)
-    |> String.replace(~r/\{\{[^{}]*\}\}/, "the earlier results")
+    |> String.replace(~r/\{\{[^{}]*\}\}/u, "the earlier results")
     |> paragraphs()
     |> Enum.reject(&String.starts_with?(&1, "Role:"))
     |> Enum.take(3)
@@ -69,8 +74,8 @@ defmodule Ontic.Flows.Gist do
     {headings, prose} =
       text
       |> String.slice(0, @scan)
-      |> String.replace(~r/^[ \t]*(```|~~~).*?(^[ \t]*\1[ \t]*$|\z)/ms, "\n\n")
-      |> String.split(~r/\R/)
+      |> String.replace(~r/^[ \t]*(```|~~~).*?(^[ \t]*\1[ \t]*$|\z)/msu, "\n\n")
+      |> String.split(~r/\R/u)
       |> Enum.flat_map(&(&1 |> String.trim() |> apart()))
       |> Enum.chunk_by(&(&1 == ""))
       |> Enum.map(&Enum.join(&1, " "))
@@ -82,19 +87,19 @@ defmodule Ontic.Flows.Gist do
   # A heading and a list item each stand alone. A table and a rule say nothing.
   defp apart(line) do
     cond do
-      line =~ ~r/^(\||([-*_=]\s*){3,}$)/ -> [""]
-      line =~ ~r/^#+\s/ -> ["", line, ""]
-      line =~ ~r/^([-*+]|\d+[.)])\s/ -> ["", line]
+      line =~ ~r/^(\||([-*_=]\s*){3,}$)/u -> [""]
+      line =~ ~r/^#+\s/u -> ["", line, ""]
+      line =~ ~r/^([-*+]|\d+[.)])\s/u -> ["", line]
       true -> [line]
     end
   end
 
   defp plain(block) do
     block
-    |> String.replace(~r/^(#+|>|[-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/, "")
-    |> String.replace(~r/!?\[([^\[\]]*)\]\([^()]*\)/, "\\1")
-    |> String.replace(~r/\s*\[\[[^\[\]]*\]\]/, "")
-    |> String.replace(~r/\*\*|__|~~|`/, "")
+    |> String.replace(~r/^(#+|>|[-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/u, "")
+    |> String.replace(~r/!?\[([^\[\]]*)\]\([^()]*\)/u, "\\1")
+    |> String.replace(~r/\s*\[\[[^\[\]]*\]\]/u, "")
+    |> String.replace(~r/\*\*|__|~~|`/u, "")
     |> String.replace(~r/(?<![\w*])[*_]([^*_\s][^*_]*)[*_](?![\w*])/u, "\\1")
     |> String.replace(@label, "")
     |> String.split()
@@ -103,8 +108,10 @@ defmodule Ontic.Flows.Gist do
 
   defp sentences(nil), do: []
 
+  # Any space after a full stop ends the sentence, whatever comes next: a card shows one
+  # sentence, and a second must not ride along.
   defp sentences(line),
-    do: String.split(line, ~r/(?<=[.!?])(?<!e\.g\.|i\.e\.)\s+(?=[\p{Lu}\p{N}"'(])/u)
+    do: String.split(line, ~r/(?<=[.!?]|[.!?]["')\]”’])(?<!e\.g\.|i\.e\.)\s+/u)
 
   # Leaves out opening sentences that say nothing, unless there is nothing else.
   defp skip(sentences, empty) do
@@ -112,13 +119,6 @@ defmodule Ontic.Flows.Gist do
       [] -> sentences
       rest -> rest
     end
-  end
-
-  defp lead([], _max), do: nil
-
-  defp lead([first | rest], max) do
-    both = Enum.join([first | Enum.take(rest, 1)], " ")
-    if String.length(both) <= max, do: both, else: clamp(first, max)
   end
 
   defp clamp(line, max) do

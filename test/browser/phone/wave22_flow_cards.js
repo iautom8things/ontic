@@ -1,8 +1,8 @@
 // A flow's card says what it is for, what runs now and what it found, and its height stays
 // while a running step ticks (ontic.workers.req.flow_lines).
-async page => {
+async (page, {act}) => {
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
-  const flows = what => page.evaluate(what => window.flows(what), what)
+  const flows = what => act(what + "-flows")
   const misses = []
   await flows("seed")
   await flows("tick")

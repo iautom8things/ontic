@@ -28,6 +28,7 @@ defmodule OnticWeb.Peer.Scope do
 
   alias Ontic.{Agents, Attachments, Attention, Bw, Domains, Holds, Instances, Pending, Repo}
   alias Ontic.{Threads, Workers}
+  alias Ontic.Flows.Run
   alias Ontic.Agents.Presence
   alias Ontic.Artifacts.Membership
   alias Ontic.Attention.Row
@@ -507,6 +508,25 @@ defmodule OnticWeb.Peer.Scope do
   @spec session?(Plug.Conn.t() | domain() | nil, String.t()) :: boolean()
   def session?(%Plug.Conn{} = conn, id), do: conn |> one() |> session?(id)
   def session?(only, id), do: only in [nil, id |> session() |> session_domain()]
+
+  @doc """
+  Whether a link for `only` one domain may know of the flow `run`: its project, else its own
+  domain, is that one, and so are the session and the thread that started it. Ontic's own agents
+  have none, so what they start stays here. A link with both domains passes nil.
+  """
+  @spec flow?(domain() | nil, Run.t()) :: boolean()
+  def flow?(nil, _run), do: true
+
+  def flow?(only, %Run{} = run) do
+    own = if run.project_id, do: project_domain(run.project_id), else: run.domain
+
+    own == only and
+      (is_nil(run.parent_session_id) or session?(only, run.parent_session_id)) and
+      (is_nil(run.parent_thread_id) or flow_thread?(only, Threads.get(run.parent_thread_id)))
+  end
+
+  defp flow_thread?(_only, nil), do: false
+  defp flow_thread?(only, thread), do: Threads.domain(thread) == only
 
   @doc """
   Those of `sessions` that the link of `conn` may know of, as `session?/2` says of one, read

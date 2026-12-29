@@ -53,7 +53,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers}
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Fleet.{Line, Outbox, Peer, Remote, Store}
-  alias Ontic.Flows.{Run, Step}
+  alias Ontic.Flows.{Gist, Run, Step}
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.{Capacity, HostLoad}
   alias Ontic.Projects.{Lead, LeadPin, Project, Repository, Shared}
@@ -226,7 +226,7 @@ defmodule OnticWeb.Peer.ReadController do
               else: %{watch | "project" => nil}
             )
 
-    flows = flows_json() |> Enum.filter(pr_keep)
+    flows = one |> flows_json() |> Enum.filter(pr_keep)
     outbox_summary = outbox_summary_json(pr_filter)
 
     %{
@@ -1160,15 +1160,19 @@ defmodule OnticWeb.Peer.ReadController do
 
   # Domain-filtered active orchestration flows for peer snapshots: safe metadata,
   # step counts and the lines a card shows (what each step is for, what it does and
-  # its takeaway, each cut to one line). Never the definition, context, whole
+  # its takeaway, each cut to one line). A link for `one` domain gets those that
+  # `Scope.flow?/2` lets it know of, and no text is read of the others. Never the definition, context, whole
   # prompts, whole outputs, a tool's input or raw error text.
-  defp flows_json do
+  defp flows_json(one) do
+    # A run's context holds every answer again.
     runs =
       Repo.all(
         from r in Run,
           where: r.status in [:queued, :running],
-          order_by: [desc: r.inserted_at]
+          order_by: [desc: r.inserted_at],
+          select: struct(r, ^(Run.__schema__(:fields) -- [:context]))
       )
+      |> Enum.filter(&Scope.flow?(one, &1))
 
     if runs == [] do
       []
@@ -1179,7 +1183,12 @@ defmodule OnticWeb.Peer.ReadController do
         Repo.all(
           from s in Step,
             where: s.flow_run_id in ^run_ids,
-            order_by: [asc: s.stage_index, asc: s.inserted_at, asc: s.name]
+            order_by: [asc: s.stage_index, asc: s.inserted_at, asc: s.name],
+            select: struct(s, ^(Step.__schema__(:fields) -- [:prompt, :output, :error])),
+            select_merge: %{
+              prompt: fragment("substr(?, 1, ?)", s.prompt, ^Gist.scan()),
+              output: fragment("substr(?, 1, ?)", s.output, ^Gist.scan())
+            }
         )
         |> Enum.group_by(& &1.flow_run_id)
 

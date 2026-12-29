@@ -319,7 +319,7 @@ defmodule OnticWeb.Components.FlowComponentsTest do
         ]
       })
 
-    outcome = "The release can go out. Nothing blocks it."
+    outcome = "The release can go out."
     # A flow from before goals says its steps instead.
     assert FlowView.present(run).goal == "3 steps: critic, builder, join"
 

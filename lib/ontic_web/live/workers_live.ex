@@ -116,6 +116,7 @@ defmodule OnticWeb.WorkersLive do
        new: [],
        held: nil,
        local_flows: [],
+       flow_activity: %{},
        remote_flows: [],
        shown_flows: [],
        expanded_flows: MapSet.new(),
@@ -343,7 +344,7 @@ defmodule OnticWeb.WorkersLive do
       local_flows: local_flows
     )
     |> put_cards(cards, ended)
-    |> scope_flows()
+    |> tick_flows()
     |> then(&if(&1.assigns.held == :next, do: hold(&1), else: &1))
   end
 
@@ -428,12 +429,25 @@ defmodule OnticWeb.WorkersLive do
         |> Map.new()
       end
 
-    FlowView.present_list(runs, projects: projects_map, activity: Flows.activity(runs))
+    FlowView.present_list(runs, projects: projects_map)
   end
 
-  defp put_flow_activity(%{assigns: %{local_flows: flows}} = socket) do
-    activity = Flows.activity(flows)
+  # New flows show with the last tick's activity, and the next tick brings theirs.
+  defp tick_flows(socket) do
+    socket = draw_flows(socket)
 
+    if Enum.any?(socket.assigns.local_flows, & &1.active?),
+      do: FlowTick.activity(socket, &put_flow_activity/1),
+      else: socket
+  end
+
+  defp put_flow_activity(socket) do
+    socket
+    |> assign(flow_activity: Flows.activity(socket.assigns.local_flows))
+    |> draw_flows()
+  end
+
+  defp draw_flows(%{assigns: %{local_flows: flows, flow_activity: activity}} = socket) do
     socket
     |> assign(local_flows: Enum.map(flows, &FlowView.put_activity(&1, activity)))
     |> scope_flows()
@@ -445,7 +459,7 @@ defmodule OnticWeb.WorkersLive do
 
     socket
     |> assign(local_flows: local_flows)
-    |> scope_flows()
+    |> tick_flows()
   end
 
   defp scope_flows(%{assigns: assigns} = socket) do
@@ -1522,7 +1536,7 @@ defmodule OnticWeb.WorkersLive do
   def handle_info({:flow_changed, _run_id}, socket), do: {:noreply, coalesce_flows(socket)}
 
   def handle_info({:flow_activity, _run_id}, socket),
-    do: {:noreply, FlowTick.activity(socket, &put_flow_activity/1)}
+    do: {:noreply, tick_flows(socket)}
 
   def handle_info(:flow_tick, socket),
     do: {:noreply, FlowTick.tick(socket, &put_flow_activity/1)}

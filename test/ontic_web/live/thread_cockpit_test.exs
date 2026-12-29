@@ -207,6 +207,19 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     Phoenix.PubSub.broadcast(Ontic.PubSub, Flows.live_topic(), {:flow_activity, run.id})
     assert eventually(fn -> has_element?(view, row, "3 tools") end, 5_000)
 
+    # A redraw for another reason keeps to the page's last read, which is at most one a second.
+    Registry.update_value(Ontic.Flows.Live, session_id, &%{&1 | tools: 99})
+    activity = %{session_id => %{tool: "Bash", tools: 3}}
+
+    html =
+      render_component(&OnticWeb.Components.ThreadTrustComponents.inspector_work/1,
+        flows: [Flows.get_run(run.id)],
+        flow_activity: activity
+      )
+
+    assert html =~ "3 tools"
+    refute html =~ "99 tools"
+
     # 1-click Cancel flow cancels in Postgres and hides the active strip.
     view |> element("#insp-flow-pipeline-#{run.id}-cancel") |> render_click()
     assert Flows.get_run(run.id).status == :cancelled

@@ -802,6 +802,22 @@ defmodule Ontic.Flows.FlowsTest do
       assert {:ok, status} = Tools.call(ctx, "flows.status", %{"run_id" => run.id})
       assert status.goal == started.goal
 
+      # A step's name shows on the card and stands in for a flow's goal, so it is screened too.
+      assert {:ok, named} = start.(nil, %{step | "name" => "Try sk-flow-secret"})
+      assert [%{name: "Try [redacted]"}] = named.steps
+      named = Flows.get_run(named.run_id)
+      refute inspect(named, limit: :infinity) =~ "sk-flow-secret"
+
+      assert {:error, "Duplicate step name Try [redacted]."} =
+               Tools.call(ctx, "flows.start", %{
+                 "title" => "Twice",
+                 "mode" => "parallel",
+                 "steps" => [
+                   %{step | "name" => "Try sk-flow-secret"},
+                   %{step | "name" => "Try [redacted]"}
+                 ]
+               })
+
       long = String.duplicate("a", 141)
       assert {:error, "goal must be at most 140 characters."} = start.(long, step)
 

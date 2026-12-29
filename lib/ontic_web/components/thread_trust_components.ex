@@ -1196,9 +1196,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   attr :flows, :list, default: []
 
-  attr :flow_ticks, :integer,
-    default: 0,
-    doc: "moves when a running step did something, which draws the flows again"
+  attr :flow_activity, :map,
+    default: %{},
+    doc: "`Ontic.Flows.activity/1` as the page last read it, at most once a second"
 
   attr :workers, :list, default: []
 
@@ -1219,8 +1219,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   def inspector_work(assigns) do
     selected = Enum.find(assigns.workers, &(&1.worker.ticket_ref == assigns.selected_worker))
     flows = assigns.flows || []
-    activity = Ontic.Flows.activity(flows)
-    flow_views = Enum.map(flows, &FlowView.ensure(&1, activity: activity))
+    flow_views = Enum.map(flows, &FlowView.ensure(&1, activity: assigns.flow_activity))
 
     {active_workers, idle_workers} =
       Enum.split_with(assigns.workers, &ThreadGuard.active_worker?/1)
