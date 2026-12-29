@@ -157,7 +157,7 @@ defmodule OnticWeb.RailPeers do
   Needs you. Under a
   domain focus a thread of the other domain shows only while it needs the
   owner or is `open`.
-  `OnticWeb.Rail.list/2` puts them in place.
+  `OnticWeb.RailList.list/2` puts them in place.
   """
   @spec peer_rows([map()], [map()], DomainFocus.focus(), String.t() | nil) :: [map()]
   def peer_rows(agents, members, focus, open \\ nil) do

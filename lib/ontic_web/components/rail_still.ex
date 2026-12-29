@@ -7,7 +7,7 @@ defmodule OnticWeb.RailStill do
   @layout [:above, :from, :by, :needs?, :shown_at]
 
   @doc """
-  `list` (`OnticWeb.Rail.list/2`) in the places of `held`, the one they hold. A row that left
+  `list` (`OnticWeb.RailList.list/2`) in the places of `held`, the one they hold. A row that left
   the list goes, a pinned one goes to the pins, and what is new stands last under New. A
   reply they marked read here (`reading/2`) stands where it belongs at once, and Undo brings
   it back to the place it had. `unfolded` holds the keys of the rows whose branch shows.

@@ -839,7 +839,7 @@ defmodule OnticWeb.ShellComponents do
   defp guard_label(1), do: "Guarded by 1 watch"
   defp guard_label(n), do: "Guarded by #{n} watches"
 
-  attr :by, :map, required: true, doc: "name, path and instance, `Rail.list/2`'s"
+  attr :by, :map, required: true, doc: "name, path and instance, `RailList.list/2`'s"
   attr :class, :any, default: nil
 
   # Which agent started a pinned row (ontic.web.shell.req.thread_pins). It takes a line of its

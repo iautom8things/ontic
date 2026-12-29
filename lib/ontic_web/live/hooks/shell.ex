@@ -2031,7 +2031,7 @@ defmodule OnticWeb.Live.Shell do
   it: slug is the helper's session id, path its thread, mark the parent's,
   and council its seat when it sits on one, so the rail groups a council.
   A project thread's row carries its `thread_id` and its PM's slug (`pm`).
-  `place` says where it stands in the tree `OnticWeb.Rail.list/2` draws, and
+  `place` says where it stands in the tree `OnticWeb.RailList.list/2` draws, and
   owner_last_wrote_at, done and theirs? come from `Ontic.Threads.Tree`.
   last_active_at, created_at, unread?, finished_at, repo_project? and
   rail_pinned? come from `Ontic.Agents.Presence.threads/1`, and any row
@@ -2086,7 +2086,7 @@ defmodule OnticWeb.Live.Shell do
   you, Quiet and Working, each in `order/2`'s attention order. Rows are the chat agents
   and the workers whose newest session is live or stuck or
   that have a pending hold. The rows are flat, a child beside its parent, and
-  `OnticWeb.Rail.list/2` puts them into the tree. No worker_template or system agent and no extractor or eval session gets
+  `OnticWeb.RailList.list/2` puts them into the tree. No worker_template or system agent and no extractor or eval session gets
   a row (ontic.web.threads.req.thread_lists). A worker's row draws its
   stored pick (the template tile for a row from before picks were stored)
   and reads its ticket's title.
