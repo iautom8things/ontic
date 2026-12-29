@@ -1073,6 +1073,7 @@ defmodule OnticWeb.Rail do
       assign(assigns,
         twins: Map.new(twins, &{{:projects, "peer:" <> &1.key}, {&1.domain, &1.slug}}),
         list: list,
+        select_at: select_at(list),
         home: home_row(assigns.waiting),
         machines: machines,
         picked: picked,
@@ -1300,20 +1301,14 @@ defmodule OnticWeb.Rail do
                 class="shrink-0 @max-2xs:w-6"
               />
             </div>
-            <div class="mt-2 flex shrink-0 items-start gap-1">
+            <div class="mt-2 shrink-0">
               <.live_component
                 module={DomainFocus}
                 id="domain-switch"
                 focus={@focus}
                 waiting={@waiting_by}
                 spaces_at={@spaces_at}
-                class="min-w-0 flex-1 px-0.5 [&:has(#domain-switch_button:nth-child(6))_#domain-switch-caption]:basis-full"
-              />
-              <RailSelect.toggle
-                id="rail-select"
-                selecting={@selecting}
-                target={@myself}
-                class="shrink-0"
+                class="min-w-0 px-0.5 [&:has(#domain-switch_button:nth-child(6))_#domain-switch-caption]:basis-full"
               />
             </div>
             <MachineStrip.strip
@@ -1379,10 +1374,18 @@ defmodule OnticWeb.Rail do
               selecting={@selecting}
             />
 
+            <%!-- With no heading below the pins, Select has a line of its own there. --%>
+            <div :if={@select_at == :pins} class="mt-1 flex justify-end">
+              <.select_toggle selecting={@selecting} target={@myself} />
+            </div>
+
             <section :if={@list.needs} id="rail-needs-you" aria-label={@list.needs.label}>
-              <div class="-mb-1 flex items-baseline">
-                <h2 class={group_heading_class()}>{@list.needs.label}</h2>
-                <.mark_replies prefix="rail" replies={@list.needs.replies} target={@myself} />
+              <div class="-mb-1 flex items-center">
+                <h2 class={[group_heading_class(), "mr-0! shrink-0"]}>{@list.needs.label}</h2>
+                <div class="mt-2.5 ml-auto flex min-w-0 items-center">
+                  <.mark_replies prefix="rail" replies={@list.needs.replies} target={@myself} />
+                  <.select_toggle selecting={@selecting} target={@myself} class="-my-3 -ml-2" />
+                </div>
               </div>
               <.needs_elsewhere machines={@list.needs.elsewhere} prefix="rail" target={@myself} />
               <.section_rows
@@ -1398,7 +1401,15 @@ defmodule OnticWeb.Rail do
 
             <div :if={@list.days != [] or @list.more > 0} id={"rail-" <> @list.key}>
               <section :for={day <- @list.days} id={"rail-" <> day.key} aria-label={day.label}>
-                <h2 class={group_heading_class()}>{day.label}</h2>
+                <div class="-mb-1 flex items-center">
+                  <h2 class={group_heading_class()}>{day.label}</h2>
+                  <.select_toggle
+                    :if={@select_at == day.key}
+                    selecting={@selecting}
+                    target={@myself}
+                    class="-mb-3 -mt-0.5 ml-auto"
+                  />
+                </div>
                 <.section_rows
                   entries={day.entries}
                   nav_active={@nav_active}
@@ -2353,7 +2364,7 @@ defmodule OnticWeb.Rail do
       type="button"
       intent={:tertiary}
       size="xs"
-      class="-my-3 ml-auto"
+      class="-my-3 ml-auto min-w-0"
       phx-click={
         JS.push(
           "mark_replies",
@@ -2361,7 +2372,7 @@ defmodule OnticWeb.Rail do
         )
       }
     >
-      Mark replies read
+      <span class="truncate">Mark replies read</span>
     </.button>
     """
   end
@@ -2387,6 +2398,28 @@ defmodule OnticWeb.Rail do
         </.button>
       </:action>
     </.empty_state>
+    """
+  end
+
+  # Where Select stands: on the first heading below the pins, or right below them without one.
+  defp select_at(%{needs: %{}}), do: :needs
+  defp select_at(%{days: [%{key: key} | _]}), do: key
+
+  defp select_at(list),
+    do: if(list.pins.entries ++ list.aside ++ list.elsewhere != [], do: :pins)
+
+  attr :selecting, :any, required: true
+  attr :target, :any, required: true
+  attr :class, :any, default: nil
+
+  defp select_toggle(assigns) do
+    ~H"""
+    <RailSelect.toggle
+      id="rail-select"
+      selecting={@selecting}
+      target={@target}
+      class={["shrink-0", @class]}
+    />
     """
   end
 
