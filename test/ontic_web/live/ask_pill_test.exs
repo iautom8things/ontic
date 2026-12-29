@@ -6,7 +6,7 @@ defmodule OnticWeb.AskPillTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, FakeHarness, ToolsHelpers}
+  alias Ontic.{Agents, FakeHarness, PrWatcher, ToolsHelpers}
   alias Ontic.PrWatcher.Watch
   alias OnticWeb.AskKept
 
@@ -22,7 +22,7 @@ defmodule OnticWeb.AskPillTest do
     :ok
   end
 
-  defp ask!(conn, text) do
+  defp ask!(conn, text, state \\ :failure, checks \\ {0, 0, 1}) do
     now = DateTime.utc_now()
 
     watch =
@@ -33,10 +33,10 @@ defmodule OnticWeb.AskPillTest do
         target_kind: :agent,
         target_ref: Agents.get("triage-pm").id,
         status: :active,
-        checks_state: :failure,
+        checks_state: state,
         head_sha: "abc123def4567890abc123def4567890abc123de",
         wake_on: Watch.default_wake_on(),
-        details: %{"title" => "Round the totals once"},
+        details: details(checks),
         last_checked_at: now,
         last_succeeded_at: now,
         state_changed_at: now,
@@ -50,6 +50,28 @@ defmodule OnticWeb.AskPillTest do
     assert eventually(fn -> has_element?(view, "#shell-ask-answer[data-state=done]") end)
     view
   end
+
+  defp details({passed, running, failed}),
+    do: %{
+      "title" => "Round the totals once",
+      "required_passed" => passed,
+      "required_pending" => running,
+      "required_failed" => failed
+    }
+
+  # As the poller stores and announces a change.
+  defp poll!(state, checks) do
+    watch = Ontic.Repo.one!(Watch)
+
+    watch
+    |> Ecto.Changeset.change(checks_state: state, details: details(checks))
+    |> Ontic.Repo.update!()
+
+    PrWatcher.broadcast(PrWatcher.target(watch))
+  end
+
+  defp says(view, words),
+    do: assert(eventually(fn -> has_element?(view, "#ask-kept-pill", words) end))
 
   defp eventually(check), do: Ontic.RuntimeCase.eventually(check)
 
@@ -95,6 +117,60 @@ defmodule OnticWeb.AskPillTest do
     assert_push_event(view, "ask:dropped", _id)
     view |> element("#shell-ask-close") |> render_click()
     refute has_element?(view, "#ask-kept-pill")
+  end
+
+  test "the pill follows the checks to their end, and both stay until they were seen", %{
+    conn: conn
+  } do
+    view = ask!(conn, "How is this going?\n!reply The tide test runs.", :pending, {3, 2, 0})
+    entry = kept!(view)
+    # The answer was read already, so the checks are what is left.
+    says(view, "3/5 checks")
+    refute has_element?(view, "#shell-ask-pill [role=status] span")
+
+    view = elsewhere(conn, [entry])
+    assert has_element?(view, "#ask-kept-pill", "3/5 checks")
+    poll!(:pending, {4, 1, 0})
+    says(view, "4/5 checks")
+    refute has_element?(view, "#shell-ask-pill [role=status] span")
+
+    # Opened while they run, it stays.
+    press(view, entry["id"])
+    assert has_element?(view, "#shell-ask-checks", "4 of 5 checks passed, 1 still running.")
+    view |> element("#shell-ask-close") |> render_click()
+    assert has_element?(view, "#ask-kept-pill", "4/5 checks")
+
+    poll!(:success, {5, 0, 0})
+    says(view, "Passed 5/5")
+    assert has_element?(view, "#shell-ask-pill [role=status]", "Passed 5/5: pull request")
+
+    press(view, entry["id"])
+    assert has_element?(view, "#shell-ask-checks", "5 of 5 checks passed.")
+
+    # Kept once more it stands there until the next time it is opened.
+    view |> element("#shell-ask-keep") |> render_click()
+    assert has_element?(view, "#ask-kept-pill", "Passed 5/5")
+    press(view, entry["id"])
+    view |> element("#shell-ask-close") |> render_click()
+    refute has_element?(view, "#ask-kept-pill")
+  end
+
+  test "checks that are not counted yet are followed too", %{conn: conn} do
+    view = ask!(conn, "How is this going?\n!reply They start now.", :pending, {0, 0, 0})
+    kept!(view)
+    says(view, "No checks yet")
+  end
+
+  test "an answer nobody read goes before a count", %{conn: conn} do
+    view = ask!(conn, "How is this going?\n!reply The tide test runs.", :pending, {3, 2, 0})
+    entry = view |> kept!() |> Map.put("seen", false)
+
+    view = elsewhere(conn, [entry])
+    assert has_element?(view, "#ask-kept-pill", "Answered")
+
+    press(view, entry["id"])
+    view |> element("#shell-ask-close") |> render_click()
+    assert has_element?(view, "#ask-kept-pill", "3/5 checks")
   end
 
   test "a question that no thread took before a restart says so once", %{conn: conn} do

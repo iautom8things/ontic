@@ -2043,9 +2043,23 @@ defmodule OnticWeb.PrWatchView do
       to: %{name: owner.name, slug: owner.slug, instance: owner[:instance]},
       worker: owner[:ref] && %{ref: owner.ref, instance: owner[:instance]},
       project: group.project_slug,
-      domain: group.domain
+      domain: group.domain,
+      checks: ask_checks(group)
     }
   end
+
+  # The pill follows checks that still run (`OnticWeb.AskChecks`). Right after a push GitHub
+  # says that they run and counts none yet.
+  defp ask_checks(%{band: band, checks: checks, snapshot: snapshot} = group)
+       when band != :ended and (checks.running_count > 0 or snapshot.checks_state == :pending),
+       do: %{
+         repo: group.repo_slug,
+         number: group.pr_number,
+         instance: if(group[:remote?], do: group.instance),
+         sha: Map.get(snapshot, :head_sha)
+       }
+
+  defp ask_checks(_group), do: nil
 
   defp ask_hint(code) when code in [:changes_requested, :unresolved],
     do: "What does the review ask for?"

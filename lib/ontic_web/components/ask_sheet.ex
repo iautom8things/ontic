@@ -30,6 +30,8 @@ defmodule OnticWeb.AskSheet do
   """
   use OnticWeb, :live_component
 
+  import OnticWeb.ShellComponents, only: [lamp: 1]
+
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.{Projects, Threads}
   alias OnticWeb.{AskAnswer, AskKept, AskOperator, AskPill, AskTicket, Markdown}
@@ -149,6 +151,8 @@ defmodule OnticWeb.AskSheet do
     if AskKept.over?(answer), do: over(socket), else: socket
   end
 
+  defp hear(socket, {:checks, now}), do: assign(socket, checks: now)
+
   # The words under the question say already what it waits for.
   defp hear(socket, {:away, :kept}), do: socket
 
@@ -191,7 +195,14 @@ defmodule OnticWeb.AskSheet do
   def handle_event("close", _params, socket), do: {:noreply, shut(socket)}
 
   def handle_event("keep", _params, %{assigns: %{state: {:sent, _words, _path}}} = socket) do
-    entry = kept(socket.assigns)
+    # Only a question they keep follows the checks.
+    entry =
+      Map.merge(kept(socket.assigns), %{
+        "seen" => AskKept.over?(socket.assigns.answer),
+        "checks" => socket.assigns.subject["checks"]
+      })
+
+    AskPill.shown(nil)
     AskPill.keep(entry)
     {:noreply, socket |> push_event("ask:kept", entry) |> shut()}
   end
@@ -240,7 +251,7 @@ defmodule OnticWeb.AskSheet do
       socket
       |> leave()
       |> assign(
-        subject: %{"about" => entry["about"]},
+        subject: %{"about" => entry["about"], "checks" => entry["checks"]},
         from: from,
         beside: from,
         to: to,
@@ -248,13 +259,14 @@ defmodule OnticWeb.AskSheet do
         said: entry["said"],
         asked_at: entry["at"],
         answer: nil,
+        checks: nil,
         away: if(here?, do: nil, else: entry["url"]),
         state: {:sent, "Reading the answer.", to["slug"] && path(to)},
         form_error: nil
       )
 
     asked = %{said: entry["said"], about: entry["about"], at: entry["at"]}
-    mid |> AskKept.watch(asked, to) |> Enum.reduce(socket, &hear(&2, &1))
+    mid |> AskKept.watch(asked, to, entry["checks"]) |> Enum.reduce(socket, &hear(&2, &1))
   end
 
   defp open(socket, subject, from, beside) do
@@ -272,6 +284,7 @@ defmodule OnticWeb.AskSheet do
       message_id: Ecto.UUID.generate(),
       said: nil,
       answer: nil,
+      checks: nil,
       away: nil,
       state: :writing,
       form_error: nil
@@ -552,6 +565,14 @@ defmodule OnticWeb.AskSheet do
                 {words}
               </p>
               <.answer :if={@answer} id={@id <> "-answer"} answer={@answer} away={@away} />
+              <p
+                :if={@checks}
+                id={@id <> "-checks"}
+                class="flex min-w-0 items-center gap-2 border-t border-line pt-3 text-meta"
+              >
+                <.lamp kind={@checks.lamp} variant={:text} class="shrink-0">Checks</.lamp>
+                <span class="min-w-0 text-graphite">{@checks.line}</span>
+              </p>
               <div class="flex flex-wrap items-center gap-2">
                 <.button :if={path} id={@id <> "-view"} navigate={path} size="sm">
                   View the response

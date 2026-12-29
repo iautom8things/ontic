@@ -8,12 +8,15 @@ defmodule OnticWeb.AskPill do
   sends it with each connect, so the pill stands on the next page at once. What it says comes
   from `OnticWeb.AskKept`. A tap opens the window with the question and its answer, on
   whatever page they are. With more than one the pill shows the last that changed, and a tap opens the list.
+
+  A question about a pull request whose checks ran follows them too (`OnticWeb.AskChecks`). An
+  answer that waits to be read goes before a count, and how the checks ended goes before both.
   """
   use OnticWeb, :live_component
 
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
-  alias OnticWeb.{AskKept, AskSheet}
+  alias OnticWeb.{AskChecks, AskKept, AskSheet}
 
   @id "shell-ask-pill"
   @most 5
@@ -26,7 +29,7 @@ defmodule OnticWeb.AskPill do
   @spec shown(String.t() | nil) :: :ok
   def shown(id), do: send_update(__MODULE__, id: @id, shown: id)
 
-  @doc "The answer to question `id` ended in the open window, so nothing is left to keep."
+  @doc "The answer to question `id` ended in the open window, so only its checks can be left to keep."
   @spec seen(String.t()) :: :ok
   def seen(id), do: send_update(__MODULE__, id: @id, seen: id)
 
@@ -42,8 +45,8 @@ defmodule OnticWeb.AskPill do
 
   @impl Phoenix.LiveComponent
   def update(%{keep: entry}, socket), do: {:ok, load(socket, [entry | socket.assigns.items])}
-  def update(%{shown: id}, socket), do: {:ok, assign(socket, shown: id)}
-  def update(%{seen: id}, socket), do: {:ok, drop(socket, id)}
+  def update(%{shown: id}, socket), do: {:ok, socket |> assign(shown: id) |> read(id)}
+  def update(%{seen: id}, socket), do: {:ok, socket |> seen_end(id) |> read(id)}
   def update(%{told: {id, told}}, socket), do: {:ok, hear(socket, id, told)}
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
 
@@ -58,7 +61,11 @@ defmodule OnticWeb.AskPill do
         reduce: socket do
       socket ->
         id
-        |> AskKept.watch(%{said: item["said"], about: item["about"], at: item["at"]}, to)
+        |> AskKept.watch(
+          %{said: item["said"], about: item["about"], at: item["at"]},
+          to,
+          item["checks"]
+        )
         |> Enum.reduce(socket, &hear(&2, id, &1))
     end
   end
@@ -79,7 +86,12 @@ defmodule OnticWeb.AskPill do
       "at" => if(is_integer(item["at"]), do: item["at"], else: 0),
       "to" => to,
       "url" => page(item["url"]),
-      "state" => if(is_binary(item["state"]), do: item["state"], else: "working")
+      "state" => if(is_binary(item["state"]), do: item["state"], else: "working"),
+      "seen" => item["seen"] == true,
+      "checks" => AskChecks.target(item["checks"]),
+      # How the checks stand, and whether they saw the end of them.
+      "now" => nil,
+      "read" => false
     }
   end
 
@@ -96,6 +108,39 @@ defmodule OnticWeb.AskPill do
     |> push_event("ask:dropped", %{id: id})
   end
 
+  # The window shows how both stand. What still runs stays.
+  defp read(socket, id) do
+    item = Enum.find(socket.assigns.items, &(&1["id"] == id))
+
+    cond do
+      item == nil -> socket
+      over?(item) and item["seen"] -> drop(socket, id)
+      over?(item) and item["checks"] != nil -> swap(socket, %{item | "read" => true})
+      true -> socket
+    end
+  end
+
+  defp over?(%{"checks" => nil}), do: true
+  defp over?(%{"now" => now}), do: now != nil and now.over?
+
+  defp seen_end(socket, id) do
+    case Enum.find(socket.assigns.items, &(&1["id"] == id)) do
+      %{"seen" => false} = item -> socket |> swap(%{item | "seen" => true}) |> store(id)
+      _done -> socket
+    end
+  end
+
+  defp swap(socket, now) do
+    items = Enum.map(socket.assigns.items, &if(&1["id"] == now["id"], do: now, else: &1))
+    assign(socket, items: items)
+  end
+
+  # The browser keeps no reading of the checks: the next page reads them again.
+  defp store(socket, id) do
+    item = Enum.find(socket.assigns.items, &(&1["id"] == id))
+    push_event(socket, "ask:kept", Map.drop(item, ~w(now read)))
+  end
+
   defp hear(socket, id, told) do
     case Enum.split_with(socket.assigns.items, &(&1["id"] == id)) do
       {[item], rest} ->
@@ -105,15 +150,16 @@ defmodule OnticWeb.AskPill do
           now == item ->
             socket
 
-          # The last that changed stands first. Words that still come are no change.
-          now["state"] == item["state"] ->
-            assign(socket,
-              items: Enum.map(socket.assigns.items, &if(&1["id"] == id, do: now, else: &1))
-            )
+          # The last that changed stands first. Words that still come and a count that moves
+          # on are no change, and neither is the first reading of the checks.
+          now["state"] == item["state"] and
+              (item["now"] == nil or now["now"].key == item["now"].key) ->
+            swap(socket, now)
 
           true ->
-            socket |> assign(items: [now | rest], moved: id) |> push_event("ask:kept", now)
+            socket |> assign(items: [now | rest], moved: id) |> store(id)
         end
+        |> then(&if(&1.assigns.shown == id, do: read(&1, id), else: &1))
 
       {[], _all} ->
         socket
@@ -122,6 +168,10 @@ defmodule OnticWeb.AskPill do
 
   defp heard(item, {:sent, to, _words}), do: %{item | "to" => to}
   defp heard(item, {:answer, %{state: state}}), do: %{item | "state" => to_string(state)}
+
+  defp heard(item, {:checks, now}),
+    do: %{item | "now" => now, "read" => item["read"] and now.over?}
+
   defp heard(item, {:refused, _to, _words}), do: %{item | "state" => "failed"}
   defp heard(item, :failed), do: %{item | "state" => "failed"}
   # An answer that ended is there, wherever its thread is now.
@@ -192,8 +242,8 @@ defmodule OnticWeb.AskPill do
         </div>
       </div>
       <p class="sr-only" role="status">
-        <span :if={@open != [] and hd(@open)["state"] not in ~w(queued working)}>
-          {words(hd(@open)["state"])}: {hd(@open)["about"]}
+        <span :if={@open != [] and face(hd(@open)).news}>
+          {face(hd(@open)).news}: {hd(@open)["about"]}
         </span>
       </p>
       <.sheet
@@ -296,18 +346,37 @@ defmodule OnticWeb.AskPill do
   attr :moved, :boolean, default: false, doc: "it changed while this page is open"
 
   defp state(assigns) do
+    assigns = assign(assigns, face: face(assigns.item))
+
     ~H"""
     <.lamp
-      kind={lamp_kind(@item["state"])}
+      kind={@face.lamp}
       variant={:text}
-      id={@moved && "ask-kept-now-" <> @item["state"]}
-      data-ask-state={@item["state"]}
+      id={@moved && "ask-kept-now-" <> @face.key}
+      data-ask-state={@face.key}
       class={@moved && "animate-pop-in"}
     >
-      {words(@item["state"])}
+      {@face.text}
     </.lamp>
     """
   end
+
+  # What the pill says of a question. `news` is read out, so a count that moves on has none.
+  defp face(%{"state" => state, "now" => now} = item) do
+    if now && ((now.over? and not item["read"]) or item["seen"]) do
+      news = if now.over?, do: now.text, else: checks_news(now.key)
+      %{key: now.key, lamp: now.lamp, text: now.text, news: news}
+    else
+      text = words(state)
+      news = if state not in ~w(queued working), do: text
+      %{key: state, lamp: lamp_kind(state), text: text, news: news}
+    end
+  end
+
+  defp checks_news("new"), do: "New commit"
+  defp checks_news("failing"), do: "A check failed"
+  defp checks_news("offline"), do: "Out of reach"
+  defp checks_news(_running), do: nil
 
   defp lamp_kind("done"), do: "done"
   defp lamp_kind("waiting"), do: "turn"

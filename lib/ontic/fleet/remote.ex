@@ -1323,6 +1323,7 @@ defmodule Ontic.Fleet.Remote do
         project: primary.project || Enum.find_value(selected, & &1.project),
         status: primary.status,
         checks_state: primary.checks_state,
+        head_sha: primary.head_sha,
         review_state: primary.review_state,
         mergeable: primary.mergeable,
         is_draft: primary.is_draft,
