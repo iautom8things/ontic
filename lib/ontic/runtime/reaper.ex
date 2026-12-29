@@ -168,11 +168,14 @@ defmodule Ontic.Runtime.Reaper do
 
   # The processes, each with its age in seconds, and the sessions they name.
   defp aged do
-    root = Ontic.Env.get(__MODULE__, [])[:proc_root]
+    config = Ontic.Env.get(__MODULE__, [])
 
-    if root || :os.type() == {:unix, :linux},
-      do: Proc.aged(root || "/proc"),
-      else: ps_aged()
+    cond do
+      root = config[:proc_root] -> Proc.aged(root)
+      config[:ps_bin] -> ps_aged()
+      :os.type() == {:unix, :linux} -> Proc.aged("/proc")
+      true -> ps_aged()
+    end
   end
 
   defp ps_aged do
@@ -187,8 +190,9 @@ defmodule Ontic.Runtime.Reaper do
            %{
              ppid: String.to_integer(ppid),
              zombie?: String.starts_with?(stat, "Z"),
-             # ps leaves out the part of a second.
-             age: elapsed(etime) + 1,
+             # macOS takes the start's whole second from the clock's, so it can show up to a
+             # second too much. In doubt a command is young and its turn goes on.
+             age: elapsed(etime) - 1,
              command: command
            }}
         end
