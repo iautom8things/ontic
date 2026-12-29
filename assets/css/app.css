@@ -3502,6 +3502,88 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* What an agent showed, in the panel on the right (Surfaces.side_panel/1): the figure stays
+   where it is in the page, since a frame that moves loads again, and is only fixed beside the
+   chat. A small reference stands at its place. The Inspector waits under it on its tab. */
+.o-side-ref,
+.o-side:not([data-side]) [data-side-act="close"] {
+  display: none;
+}
+
+.o-side[data-side] {
+  > .o-side-ref {
+    display: flex;
+  }
+
+  > figure {
+    @apply layer-header;
+    position: fixed;
+    inset: 0 var(--o-side-end, 0px) 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    width: var(--o-side-width);
+    max-width: none;
+    border-inline-start: 1px solid var(--o-line);
+    background: var(--o-canvas);
+  }
+
+  [data-side-head] {
+    flex: none;
+    padding: var(--o-sp-2) var(--o-sp-4);
+    padding-inline-end: calc(var(--o-hit) + var(--o-sp-2));
+    border-bottom: 1px solid var(--o-line);
+    cursor: default;
+  }
+
+  [data-side-head] [data-side-act="close"] {
+    position: absolute;
+    inset: var(--o-sp-2) var(--o-sp-2) auto auto;
+  }
+
+  [phx-hook$=".WidgetFrame"] {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    border: 0;
+    border-radius: 0;
+
+    > dialog {
+      flex: 1;
+      min-height: 0;
+    }
+
+    iframe {
+      flex: 1;
+    }
+  }
+}
+
+:root[data-side] {
+  #thread {
+    margin-inline-end: calc(var(--o-side-width) + var(--o-side-end, 0px));
+  }
+
+  /* In some browsers a container holds what is fixed inside it, so the column is none
+     meanwhile. Its one question, whether the marks hang in the gutter, is answered here. */
+  #thread-col {
+    container-type: normal;
+  }
+
+  #entries .hang\:block {
+    display: none;
+  }
+
+  #entries .hang\:hidden {
+    display: block;
+  }
+
+  .o-inspector {
+    visibility: hidden;
+  }
+}
+
 /* A mark and a name on one line of a tight row (Marks.runs_on/1, cut). What has no
    room wraps to a line that is cut off, so a screen reader still has the name: first
    the name, when three letters and an ellipsis do not fit, then the whole tag. */

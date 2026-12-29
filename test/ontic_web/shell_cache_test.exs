@@ -247,32 +247,4 @@ defmodule OnticWeb.ShellCacheTest do
     assert q2 == 0
     assert snap2 == snap1
   end
-
-  test "the threads come as last read, at once, until somebody reads them again" do
-    Ontic.TestEnv.put(:shell_cache_enabled, true)
-    table = :"shell_cache_threads_#{System.unique_integer([:positive])}"
-    name = :"shell_cache_threads_srv_#{System.unique_integer([:positive])}"
-    start_supervised!({ShellCache, name: name, table: table, topics: []})
-    Ontic.ToolsHelpers.seed!()
-    pm = Ontic.Agents.get("triage-pm")
-    {:ok, _} = Ontic.Threads.create_standalone(%{agent: pm, title: "Day desk"}, by: :owner)
-
-    names = fn {{threads, _tucked}, _fresh?} -> Enum.map(threads, & &1.name) end
-    first = ShellCache.last_threads(table: table)
-    assert "Day desk" in names.(first)
-    assert {_, true} = first
-
-    Ontic.Repo.update_all(Ontic.Threads.Thread, set: [title: "Night desk"])
-    ShellCache.invalidate(table: table)
-    send(name, :flush_invalidation)
-    :sys.get_state(name)
-
-    {{read, fresh?}, queries} =
-      count_repo_queries(fn -> ShellCache.last_threads(table: table) end)
-
-    assert {read, fresh?, queries} == {elem(first, 0), false, 0}
-    ShellCache.read_threads(table: table)
-    assert {_, true} = again = ShellCache.last_threads(table: table)
-    assert "Night desk" in names.(again)
-  end
 end

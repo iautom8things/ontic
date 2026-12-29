@@ -267,10 +267,15 @@ defmodule OnticWeb.RemoteUsageTest do
     assert [own] = rings(view)
     assert own =~ "13%"
 
-    # The pick stands in a thread of this machine too, and the rings follow it.
+    # A thread of this machine draws a fresh sidebar with no pick, and its rings follow.
     render_patch(view, "/chat/triage-pm")
     render_async(view)
-    assert has_element?(view, "#rail-machines-pick-depot[aria-pressed=true]")
+    refute has_element?(view, "#rail-machines [aria-pressed=true]")
+    assert has_element?(view, "#toolbar-machine[data-machine-cap='#{Ontic.Instances.name()}']")
+    assert [mine] = rings(view)
+    assert mine =~ "91%"
+
+    view |> element("#rail-machines-pick-depot") |> render_click()
     assert has_element?(view, "#toolbar-machine[data-machine-cap=depot]")
     assert [theirs] = rings(view)
     assert theirs =~ "on depot, 7d 55%"

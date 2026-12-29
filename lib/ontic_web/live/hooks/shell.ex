@@ -210,7 +210,6 @@ defmodule OnticWeb.Live.Shell do
       )
       |> mount_project_nav(params)
       |> attach_hook(:shell, :handle_params, &handle_params/3)
-      |> attach_hook(:shell_threads, :handle_async, &handle_async/3)
       |> attach_hook(:shell_attention, :handle_info, &handle_info/2)
       |> attach_hook(:shell_focus, :handle_event, &handle_event/3)
 
@@ -240,8 +239,7 @@ defmodule OnticWeb.Live.Shell do
 
   # Reads the shared shell and rail data through `OnticWeb.ShellCache` so
   # cross-LiveView navigations hit ETS (0 SQL) in production while auto-bypassing
-  # in Ecto SQL Sandbox tests. A page never waits for a new read of the threads: it draws
-  # them as last read, and `refresh_threads/1` reads them again once it stands.
+  # in Ecto SQL Sandbox tests.
   defp mount_connected(%{view: ThreadsLive} = socket) do
     snapshot =
       ShellCache.get_or_load(
@@ -282,20 +280,17 @@ defmodule OnticWeb.Live.Shell do
       tuck_counts: tuck_counts,
       project_children: projects,
       toolbar_data: {workers_count, domains},
-      entities: entities,
-      fresh?: fresh?
+      entities: entities
     } = snapshot
 
     groups = thread_groups(presence, socket.assigns.domain_focus)
     socket = put_live_workers(socket, groups)
-    socket = if fresh?, do: socket, else: refresh_threads(socket)
 
     if view == ThreadLive do
       state =
         if home?(socket), do: %{state | agents: Attention.presence_rows(presence)}, else: state
 
-      # The open thread counts its own requests when this count may be old.
-      if fresh?, do: Process.put(@thread_waiting, Map.new(presence, &{&1.key, &1.waiting}))
+      Process.put(@thread_waiting, Map.new(presence, &{&1.key, &1.waiting}))
       if entities, do: Process.put(@thread_entities, entities)
 
       Process.put(@rail_preload, %{
@@ -493,7 +488,6 @@ defmodule OnticWeb.Live.Shell do
               )
 
             state = %{snapshot.attention | agents: Attention.presence_rows(snapshot.presence)}
-            socket = if snapshot.fresh?, do: socket, else: refresh_threads(socket)
             put_attention(socket, state, snapshot.waiting_by)
           else
             put_attention(socket, Attention.state())
@@ -814,19 +808,17 @@ defmodule OnticWeb.Live.Shell do
     case socket.private[:ontic_threads] do
       {^token, timer} ->
         Process.cancel_timer(timer)
+        presence = watched(thread_presence(), socket)
 
-        if ShellCache.enabled?() do
-          {:halt,
-           socket
-           |> put_private(:ontic_threads, {:reading, false})
-           |> Phoenix.LiveView.start_async(:shell_threads, fn -> ShellCache.read_threads() end)}
-        else
-          socket = socket |> put_private(:ontic_threads, nil) |> put_presence(thread_presence())
-          if socket.view == ThreadsLive, do: {:cont, socket}, else: {:halt, socket}
-        end
+        socket =
+          socket
+          |> put_private(:ontic_threads, nil)
+          |> put_threads(thread_groups(presence, socket.assigns.domain_focus))
+          |> put_home_agents(presence)
+          |> put_stuck(presence)
 
-      _stale when token == :read ->
-        {:cont, socket}
+        socket = push_alerts(socket, socket.assigns.attention, false)
+        if socket.view == ThreadsLive, do: {:cont, socket}, else: {:halt, socket}
 
       _stale ->
         {:halt, socket}
@@ -940,37 +932,6 @@ defmodule OnticWeb.Live.Shell do
   end
 
   defp handle_info(_message, socket), do: {:cont, socket}
-
-  # The page answers clicks while its threads are read. What changed meanwhile is read next.
-  defp handle_async(:shell_threads, result, socket) do
-    {:reading, again?} = socket.private[:ontic_threads]
-    socket = put_private(socket, :ontic_threads, nil)
-    socket = if again?, do: arm_threads(socket), else: socket
-
-    case result do
-      {:ok, {presence, _tuck_counts}} ->
-        # /threads draws its list from the rows this puts on the page.
-        if socket.view == ThreadsLive, do: send(self(), {:shell_threads, :read})
-        {:halt, put_presence(socket, presence)}
-
-      {:exit, _reason} ->
-        {:halt, socket}
-    end
-  end
-
-  defp handle_async(_name, _result, socket), do: {:cont, socket}
-
-  defp put_presence(socket, presence) do
-    presence = watched(presence, socket)
-
-    socket =
-      socket
-      |> put_threads(thread_groups(presence, socket.assigns.domain_focus))
-      |> put_home_agents(presence)
-      |> put_stuck(presence)
-
-    push_alerts(socket, socket.assigns.attention, false)
-  end
 
   defp bw_changed(message, socket) do
     if socket.private[:ontic_bwq_sub] do
@@ -1789,17 +1750,10 @@ defmodule OnticWeb.Live.Shell do
 
   defp put_thread_groups(socket), do: socket
 
-  @doc "Reads the threads again soon and puts them on the page, for one that drew older ones."
-  @spec refresh_threads(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
-  def refresh_threads(socket), do: arm_threads(socket)
-
   # The read waits for the rest of the burst; one already armed takes this
   # announcement along.
   defp arm_threads(socket) do
     case socket.private[:ontic_threads] do
-      {:reading, _again?} ->
-        put_private(socket, :ontic_threads, {:reading, true})
-
       {_token, _timer} ->
         socket
 
@@ -2056,11 +2010,7 @@ defmodule OnticWeb.Live.Shell do
   the rail can light New thread while it is the open one.
   """
   @spec threads() :: %{String.t() => [row()]}
-  def threads, do: threads(thread_presence())
-
-  @doc "The same rows from threads that were already read."
-  @spec threads([map()]) :: %{String.t() => [row()]}
-  def threads(presence), do: thread_groups(presence, DomainFocus.get())
+  def threads, do: thread_presence() |> thread_groups(DomainFocus.get())
 
   defp thread_presence do
     agents = Process.delete(@shell_agents) || Agents.list()

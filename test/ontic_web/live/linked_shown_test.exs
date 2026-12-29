@@ -226,6 +226,8 @@ defmodule OnticWeb.LinkedShownTest do
     assert reads() == []
     assert has_element?(view, "#wait-part-c-chart", "Loading Runs by day")
     assert has_element?(view, "#wait-part-c-widget", "Loading Queue layout, 8.4 MB")
+    # What still loads has nothing to open on the right.
+    refute has_element?(view, "[data-side-act=close]")
     assert has_element?(view, "#wait-files-c-file", "Loading plan.md")
     assert has_element?(view, "#wait-images-c-image", "Loading a picture")
     refute has_element?(view, "#entries iframe, #entries img")
@@ -244,6 +246,7 @@ defmodule OnticWeb.LinkedShownTest do
     assert has_element?(view, "#part-c-chart [data-chart-view=table]", "Tue")
 
     assert has_element?(view, "#part-c-widget [data-widget-title]", "Queue layout")
+    assert has_element?(view, "#part-c-widget-place > #part-c-widget #part-c-widget-side-close")
     [_, src] = Regex.run(~r/src="([^"]+)"/, view |> element("#part-c-widget-iframe") |> render())
     html = c.conn |> get(src) |> html_response(200)
     assert html =~ "<p>queue</p>"

@@ -137,45 +137,6 @@ defmodule OnticWeb.ShellTest do
   describe "signed in" do
     setup :register_and_log_in_owner
 
-    # Direct writes: nobody announces them, so only the page's own read can find them.
-    @tag spec: "ontic.web.shell.req.live_rail"
-    test "a page and Home show the threads as last read, and then as they are now", %{conn: conn} do
-      Ontic.TestEnv.put(:shell_cache_enabled, true)
-      Ontic.ToolsHelpers.seed!()
-      pm = Ontic.Agents.get("triage-pm")
-
-      {:ok, thread} =
-        Ontic.Threads.create_standalone(%{agent: pm, title: "Morning desk"}, by: :owner)
-
-      rename = fn title ->
-        Ontic.Repo.update_all(Ontic.Threads.Thread, set: [title: title])
-        OnticWeb.ShellCache.invalidate()
-      end
-
-      row? = &has_element?(&1, "#thread-row-#{thread.id}", &2)
-
-      soon = fn view, title ->
-        assert Ontic.RuntimeCase.eventually(fn -> render_async(view) && row?.(view, title) end)
-      end
-
-      {:ok, view, _html} = live(conn, "/prs")
-      assert row?.(view, "Morning desk")
-
-      rename.("Midday desk")
-      {:ok, _view, html} = live(conn, "/prs")
-      assert html =~ "Morning desk"
-      refute html =~ "Midday desk"
-
-      {:ok, view, _html} = live(conn, "/chat/triage-pm")
-      soon.(view, "Midday desk")
-
-      rename.("Night desk")
-      render_patch(view, "/")
-      assert has_element?(view, "#home-lead")
-      assert row?.(view, "Midday desk")
-      soon.(view, "Night desk")
-    end
-
     @tag spec: [
            "ontic.web.shell.req.rail",
            "ontic.web.shell.req.settings_page",

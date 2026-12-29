@@ -128,7 +128,6 @@ defmodule OnticWeb.WorkersLive do
        finished_cursor: nil,
        finished_count: 0,
        more_finished: 0,
-       remote_limit: @finished_limit,
        instance: nil,
        local: Ontic.Instances.name(),
        ctx: nil,
@@ -254,8 +253,7 @@ defmodule OnticWeb.WorkersLive do
         project: project,
         lead: lead(project),
         finished_cursor: nil,
-        finished_count: 0,
-        remote_limit: @finished_limit
+        finished_count: 0
       )
 
     if socket.assigns.setup && socket.assigns.setup.draft_key != draft_key(socket),
@@ -365,7 +363,6 @@ defmodule OnticWeb.WorkersLive do
       behind: drawn.more_stuck,
       remote_stuck: Enum.map(drawn.remote_stuck, & &1.key),
       remote: Enum.map(drawn.remote_rest, & &1.key),
-      more_remote: drawn.more_remote,
       known: MapSet.new(drawn.filtered_remote, & &1.key),
       flows: hold_flows(socket.assigns),
       own: MapSet.new()
@@ -1146,9 +1143,41 @@ defmodule OnticWeb.WorkersLive do
   def handle_event("show_stuck", _params, socket),
     do: {:noreply, socket |> assign(:stuck_all?, true) |> hold_now()}
 
+  def handle_event("show_workers", _params, %{assigns: %{more_finished: count}} = socket)
+      when count <= 0,
+      do: {:noreply, socket}
+
   def handle_event("show_workers", _params, socket) do
-    socket = socket |> update(:remote_limit, &(&1 + @finished_limit)) |> hold_now()
-    {:noreply, if(more_here?(socket.assigns), do: more_finished(socket), else: socket)}
+    %{finished_cursor: cursor, finished_count: count, cards: previous, stats: stats} =
+      socket.assigns
+
+    page =
+      project_id(socket)
+      |> Workers.index(
+        cursor,
+        @finished_limit,
+        :next,
+        DomainFocus.wall(socket.assigns.domain_focus),
+        socket.assigns.status
+      )
+      |> Enum.sort_by(&order/1)
+
+    cards =
+      page
+      |> Enum.reject(&Map.has_key?(previous, &1.id))
+      |> prepare_cards(socket.assigns.domain_focus)
+
+    count = count + length(page)
+
+    {:noreply,
+     socket
+     |> assign(
+       cards: Map.merge(previous, Map.new(cards, &{&1.id, card_key(&1)})),
+       finished_cursor: finished_cursor(List.last(page)) || cursor,
+       finished_count: count,
+       more_finished: if(page == [], do: 0, else: max(stats.finished - count, 0))
+     )
+     |> stream(:workers, cards)}
   end
 
   def handle_event("setup_mode", %{"mode" => mode}, socket) when mode in ~w(ticket prompt) do
@@ -2102,42 +2131,6 @@ defmodule OnticWeb.WorkersLive do
     |> scope_flows()
   end
 
-  # The next finished workers of this machine.
-  defp more_finished(socket) do
-    %{finished_cursor: cursor, finished_count: count, cards: previous, stats: stats} =
-      socket.assigns
-
-    page =
-      project_id(socket)
-      |> Workers.index(
-        cursor,
-        @finished_limit,
-        :next,
-        DomainFocus.wall(socket.assigns.domain_focus),
-        socket.assigns.status
-      )
-      |> Enum.sort_by(&order/1)
-
-    cards =
-      page
-      |> Enum.reject(&Map.has_key?(previous, &1.id))
-      |> prepare_cards(socket.assigns.domain_focus)
-
-    count = count + length(page)
-
-    socket
-    |> assign(
-      cards: Map.merge(previous, Map.new(cards, &{&1.id, card_key(&1)})),
-      finished_cursor: finished_cursor(List.last(page)) || cursor,
-      finished_count: count,
-      more_finished: if(page == [], do: 0, else: max(stats.finished - count, 0))
-    )
-    |> stream(:workers, cards)
-  end
-
-  defp more_here?(assigns),
-    do: assigns.more_finished > 0 and local?(assigns.instance, assigns.local)
-
   @stuck_limit 3
 
   # The stuck workers on the page: the newest three of all machines, so old ones never
@@ -2156,7 +2149,6 @@ defmodule OnticWeb.WorkersLive do
       shown_stuck: Enum.filter(assigns.stuck, shown),
       remote_stuck: by_key.(held.remote_stuck),
       remote_rest: by_key.(held.remote),
-      more_remote: held.more_remote,
       new_here: if(here?, do: assigns.new, else: []),
       new_remote: Enum.reject(assigns.filtered_remote, &(&1.key in held.known)),
       more_stuck: held.behind
@@ -2178,28 +2170,16 @@ defmodule OnticWeb.WorkersLive do
     all? = assigns.stuck_all? or assigns.status == :broken
     shown = keys |> Enum.take(if(all?, do: length(keys), else: @stuck_limit)) |> MapSet.new()
     here? = &(MapSet.member?(shown, {:here, &1.id}) and &1 in here)
-    {rest, more_remote} = newest_over(assigns.filtered_remote, assigns.remote_limit)
 
     assign(assigns,
       shown_early: Enum.filter(assigns.early, here?),
       shown_stuck: Enum.filter(assigns.stuck, here?),
       remote_stuck: Enum.filter(there, &MapSet.member?(shown, &1.key)),
-      remote_rest: rest,
-      more_remote: more_remote,
+      remote_rest: Enum.reject(assigns.filtered_remote, &stuck?/1),
       new_here: [],
       new_remote: [],
       more_stuck: length(keys) - MapSet.size(shown)
     )
-  end
-
-  # The linked machines' workers that are not stuck, in their order: all that go on and the
-  # newest `limit` that are over, with how many of those are left out.
-  defp newest_over(workers, limit) do
-    over = Enum.filter(workers, &(Workers.index_status(&1.state) == :over))
-    at = &if(&1.at, do: DateTime.to_unix(&1.at, :microsecond), else: 0)
-    older = over |> Enum.sort_by(at, :desc) |> Enum.drop(limit) |> MapSet.new(& &1.key)
-
-    {Enum.reject(workers, &(stuck?(&1) or &1.key in older)), MapSet.size(older)}
   end
 
   @impl Phoenix.LiveView
@@ -2490,7 +2470,7 @@ defmodule OnticWeb.WorkersLive do
           </div>
 
           <.button
-            :if={@status in [nil, :over] && (@more_remote > 0 || more_here?(assigns))}
+            :if={@status in [nil, :over] && @more_finished > 0 && local?(@instance, @local)}
             id="workers-more-finished"
             intent={:secondary}
             phx-click="show_workers"

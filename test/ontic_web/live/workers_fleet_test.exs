@@ -450,36 +450,6 @@ url = git@github.com:team/fork.git
     assert has_element?(view, "#workers-remote-stuck #worker-annex--bw-c1")
   end
 
-  @tag spec: ["ontic.workers.federated_list", "ontic.attention.worker_card_updates"]
-  test "20 finished workers of a machine show at first, and Show 20 more brings the others", %{
-    conn: conn
-  } do
-    over =
-      for n <- 10..34 do
-        %{
-          "ref" => "bw-o#{n}",
-          "title" => "Finished work",
-          "state" => if(rem(n, 2) == 0, do: "merged", else: "stopped"),
-          "at" => "2026-12-09T08:00:#{n}Z"
-        }
-      end
-
-    online!(%{}, Map.update!(snapshot(), "workers", &(&1 ++ over)))
-    {:ok, view, _html} = live(conn, "/workers")
-    render_async(view)
-    card? = &has_element?(view, "#worker-annex--bw-#{&1}")
-
-    assert Enum.filter(10..34, &card?.("o#{&1}")) == Enum.to_list(15..34)
-    assert card?.("ev4") and card?.("q1")
-
-    # The held list grows too.
-    render_hook(view, "hold_still", %{"on" => true})
-    view |> element("#workers-more-finished", "Show 20 more") |> render_click()
-    assert Enum.all?(10..34, &card?.("o#{&1}"))
-    refute has_element?(view, "#workers-more-finished")
-    refute has_element?(view, "#workers-new")
-  end
-
   @tag spec: ["ontic.workers.remote_operator", "ontic.workers.federated_list"]
   test "a worker that broke there says why, and Dismiss goes to its machine", %{conn: conn} do
     old = %{"at" => "2026-12-09T08:00:00Z"}

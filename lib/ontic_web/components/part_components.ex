@@ -7,7 +7,8 @@ defmodule OnticWeb.PartComponents do
   shared origin, a lazy document from `Ontic.Parts.Html.document/2`, no referrer
   and no permissions. Its head holds the title, Light and Dark, Desktop and
   Phone, and in a thread Comment (the element picker) and Snap and draw;
-  Expand promotes the same frame in place. The .WidgetFrame hook talks
+  Expand opens it in the panel on the right (`side_panel/1`), and from there, on the
+  phone and outside a thread it fills the screen. The .WidgetFrame hook talks
   to the frame's bridge over a private port it hands over in one hello,
   with a nonce per load, and treats every message as untrusted. A load
   whose bridge stays silent for 2 seconds fails closed. The
@@ -18,7 +19,10 @@ defmodule OnticWeb.PartComponents do
 
   import OnticWeb.CoreComponents, only: [button: 1, input: 1]
   import OnticWeb.Components.Controls, only: [segmented: 1, icon_button: 1, failure: 1]
-  import OnticWeb.Components.Surfaces, only: [sheet: 1, open_sheet: 1]
+
+  import OnticWeb.Components.Surfaces,
+    only: [sheet: 1, open_sheet: 1, side_panel: 1, side_grip: 1]
+
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.Parts
@@ -58,7 +62,10 @@ defmodule OnticWeb.PartComponents do
           )
 
         ~H"""
-        <.widget {assigns} />
+        <.widget :if={@reader or @src == nil} {assigns} />
+        <.side_panel :if={not @reader and @src != nil} id={@entry.id} title={@widget.title}>
+          <.widget {assigns} />
+        </.side_panel>
         """
 
       {:error, error} when html? ->
@@ -192,7 +199,11 @@ defmodule OnticWeb.PartComponents do
       data-widget
       class="o-widget relative grid w-full min-w-0 max-w-(--o-layout-object) gap-2"
     >
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <.side_grip :if={not @reader and @src != nil} for={@entry.id} />
+      <div
+        data-side-head={not @reader}
+        class={["flex flex-wrap items-center gap-x-3 gap-y-2", not @reader && "cursor-pointer"]}
+      >
         <figcaption
           id={@entry.id <> "-title"}
           class="relative min-w-0 flex-1 basis-48 text-body-sm font-semibold break-words text-ink"
@@ -254,6 +265,15 @@ defmodule OnticWeb.PartComponents do
             label="Expand this widget"
             size="sm"
             data-widget-act="expand"
+            data-side-open
+          />
+          <.icon_button
+            :if={not @reader and @src != nil}
+            id={@entry.id <> "-side-close"}
+            icon="hero-x-mark"
+            label="Close the panel"
+            size="sm"
+            data-side-act="close"
           />
         </div>
       </div>
@@ -485,6 +505,7 @@ defmodule OnticWeb.PartComponents do
             const hide = domain && wall !== "all" && domain !== wall
             if (hide) {
               this.collapse()
+              this.leaveSide()
               this.closePick()
               this.picking(false)
               this.disconnectFrame()
@@ -496,9 +517,11 @@ defmodule OnticWeb.PartComponents do
             }
           },
           post(m) { this.line?.post(m) },
+          leaveSide() { this.el.dispatchEvent(new CustomEvent("ontic:side-close", {bubbles: true})) },
           gone() {
             this.disconnectFrame()
             this.collapse()
+            this.leaveSide()
             this.dialog.remove()
             this.picking(false)
             this.el.querySelector("[data-widget-gone]").hidden = false

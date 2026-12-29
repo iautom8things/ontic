@@ -224,7 +224,7 @@ defmodule OnticWeb.ThreadShowPartTest do
     assert conn |> get(src) |> response(404) == ""
   end
 
-  @tag spec: "ontic.web.threads.req.shown_widgets"
+  @tag spec: ["ontic.web.threads.req.shown_widgets", "ontic.web.threads.req.side_panel"]
   test "a widget runs in one frame sandboxed to scripts alone, under its controls", %{
     conn: conn,
     ctx: ctx
@@ -272,6 +272,14 @@ defmodule OnticWeb.ThreadShowPartTest do
     refute has_element?(view, "#part-c-widget-frame [data-widget-hint]")
     assert has_element?(view, "#part-c-widget-snap")
     assert has_element?(view, "#part-c-widget-expand[data-state=closed]")
+
+    # The browser opens it on the right. Here the parts it needs stand around the one figure.
+    place = "#part-c-widget-place[phx-hook$=Side]"
+    assert has_element?(view, place <> " > button[data-side-act=close]", "Pricing")
+    assert has_element?(view, place <> " > figure#part-c-widget [data-side-head]", "Pricing")
+    assert has_element?(view, place <> " [role=separator][data-side-grip]")
+    assert has_element?(view, "#part-c-widget-expand-open[data-side-open]")
+    assert has_element?(view, "#part-c-widget-side-close[data-side-act=close]")
     assert has_element?(view, "#part-c-widget-pick textarea")
     refute has_element?(view, "#annotator")
   end
