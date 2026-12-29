@@ -120,7 +120,7 @@ async page => {
       const running = "#workers-stats-running"
       // Wait until the listed seeded workers are exactly refs, and every card is in state when given.
       const shows = (refs, state, message) => until(([refs, state]) => {
-        const cards = [...document.querySelectorAll("#workers > section")]
+        const cards = [...document.querySelectorAll("#workers-stuck > section, #workers > section")]
         const ids = cards.map(el => el.id.slice("worker-".length)).filter(ref => /^bw-\d+a1$/.test(ref))
         return ids.sort().join() === refs.join() && (!state || cards.every(el => el.dataset.state === state))
       }, [refs, state], message)
@@ -151,7 +151,7 @@ async page => {
       await press("#workers-stats-stuck")
       await visible("#workers-stats-stuck[aria-pressed=true]")
       await shows(["bw-6a1"], null, "Stuck filter")
-      check(await find("#workers > section").count() ===
+      check(await find("#workers-stuck > section, #workers > section").count() ===
         parseInt(await find("#workers-stats-stuck").getAttribute("aria-label")), "Stuck filter")
       check(!sent.length, "Unsent text left the browser")
       results.push({width, heights})

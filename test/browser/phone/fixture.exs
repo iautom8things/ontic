@@ -592,6 +592,30 @@ defmodule Ontic.PhoneProbes do
   # A busy chat for each width: their last message is old, deliveries and replies came
   # after it, and they last looked after the 22nd.
   defp seed_wave16 do
+    # Its question waits above the message field of both. The checks before may answer the others.
+    {:ok, %{agent: desk}} =
+      Agents.create(:owner, %{
+        slug: "night-desk",
+        name: "Night desk",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    session = ToolsHelpers.session!(desk, %{status: :idle})
+
+    {:ok, _hold} =
+      Ontic.Holds.open_decision_ask(
+        %{agent_id: desk.id, session_id: session.id, project_id: nil, turn: 1},
+        %{
+          topic: "Night import",
+          question: "Start the import at 01:00?",
+          options: [%{"label" => "Start it"}, %{"label" => "Keep 02:00"}]
+        }
+      )
+
     for width <- [1440, 390] do
       {:ok, %{agent: agent}} =
         Agents.create(:owner, %{
@@ -1148,10 +1172,16 @@ defmodule Ontic.PhoneProbes do
       %{request_path: "/peer/v1/operator/threads/triage-pm/stream"} = conn ->
         {owner, ref} = conn.private.req_private.ontic_thread
 
+        # Short messages: a drawing of this page goes here as JSON, and Req's stand-in for a
+        # machine takes 1 MB, where a real one takes 8.
         page = %{
           "status" => "waiting",
           "session_id" => hold["session_id"],
-          "entries" => linked_log(1, 20)
+          "entries" =>
+            for(
+              entry <- linked_log(1, 20),
+              do: %{entry | "text" => hd(String.split(entry["text"], " matches"))}
+            )
         }
 
         send(
