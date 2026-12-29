@@ -40,7 +40,7 @@ defmodule OnticWeb.StoredDraftsTest do
            |> LazyHTML.query("#drafts-failing-toast-text")
            |> LazyHTML.text()
            |> String.trim() ==
-             "This app cannot save drafts right now. Copy unsent text, then quit and reopen it."
+             "This app cannot save right now. Copy unsent text, then quit and reopen it."
 
     assert warning |> LazyHTML.query("#drafts-failing-toast-dismiss") |> Enum.count() == 1
   end

@@ -2046,7 +2046,7 @@ const checks = [
   {name: "drafts outlive a browser that loses them, and it says so once", async run({page, open, go, composer, key, threads}) {
     const title = "Refund report off by one cent"
     const note = page.locator("#composer-stash-note")
-    const says = page.locator("#drafts-failing", {hasText: "This app cannot save drafts right now. Copy unsent text, then quit and reopen it."})
+    const says = page.locator("#drafts-failing", {hasText: "This app cannot save right now. Copy unsent text, then quit and reopen it."})
     const chip = page.locator("#composer [data-chip]", {hasText: "Pier 4"})
     await open(title)
     const at = new URL(page.url()).pathname

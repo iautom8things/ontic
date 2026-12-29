@@ -6,17 +6,18 @@ defmodule OnticWeb.AlertsComponents do
   new waits on the owner or a thread gets stuck while Ontic sits in the
   background.
 
-  The settings live in the browser, under one localStorage key, because
-  permission to notify is per device anyway. The hook sends them here on
-  mount, so every switch renders on the server, and each change goes back
-  through `alerts_save`. Quiet hours read the browser's clock, never the
-  server's, since their phone's night is what counts.
+  The settings live in the browser, because permission to notify is per
+  device anyway. assets/js/stored_drafts.js keeps them and the seen list
+  twice, so a localStorage that loses its writes turns no alert off.
+  The hook sends them here on mount, so every switch renders on the
+  server, and each change goes back through `alerts_save`. Quiet hours
+  read the browser's clock, never the server's, since their phone's night is what counts.
 
   The page's process pushes `alerts_attention` with the rows the domain
   focus shows and each stuck thread (`OnticWeb.Live.Shell.put_attention/2`)
   while alerts are on. The hook treats everything in the first push as
   seen, so a load never alerts. Later it alerts once per new id: the
-  notification's tag and a 7-day seen list in localStorage keep several
+  notification's tag and a 7-day seen list keep several
   tabs to one alert, and three or more new items within 10 seconds read
   as one "N things wait on you". In the macOS app, which has no web
   Notification API, the hook posts to its onticNotify bridge instead.
@@ -268,6 +269,7 @@ defmodule OnticWeb.AlertsComponents do
         </div>
       </.sheet>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Alerts">
+        import {keepDraft, readDraft} from "@/js/stored_drafts.js"
         const KEY = "ontic.alerts"
         const SEEN = "ontic.alerts.seen"
         const WEEK = 7 * 24 * 3600 * 1000
@@ -278,9 +280,6 @@ defmodule OnticWeb.AlertsComponents do
         const bridge = () => window.webkit?.messageHandlers?.onticNotify
         const permission = () =>
           bridge() ? "granted" : ("Notification" in window ? Notification.permission : "unsupported")
-        const read = (key, fallback) => {
-          try { return JSON.parse(localStorage.getItem(key)) || fallback } catch (_e) { return fallback }
-        }
         const minutes = clock => {
           const [h, m] = clock.split(":").map(Number)
           return h * 60 + m
@@ -298,13 +297,13 @@ defmodule OnticWeb.AlertsComponents do
 
         export default {
           mounted() {
-            this.settings = read(KEY, {})
+            this.settings = readDraft(KEY) || {}
             this.primed = false
             this.recent = []
             this.load()
             this.handleEvent("alerts_save", settings => {
               this.settings = settings
-              localStorage.setItem(KEY, JSON.stringify(settings))
+              keepDraft(KEY, settings)
             })
             this.handleEvent("alerts_attention", ({items}) => this.attention(items))
             // The browser asks for permission only inside their tap, and the
@@ -335,7 +334,7 @@ defmodule OnticWeb.AlertsComponents do
           // Seen ids, pruned after a week, shared by every tab.
           seen() {
             const cutoff = Date.now() - WEEK
-            const seen = read(SEEN, {})
+            const seen = readDraft(SEEN) || {}
             for (const id of Object.keys(seen)) if (seen[id] < cutoff) delete seen[id]
             return seen
           },
@@ -343,7 +342,7 @@ defmodule OnticWeb.AlertsComponents do
             const seen = this.seen()
             const fresh = items.filter(item => !(item.id in seen))
             for (const item of items) seen[item.id] = seen[item.id] || Date.now()
-            localStorage.setItem(SEEN, JSON.stringify(seen))
+            if (fresh.length) keepDraft(SEEN, seen)
             // The first push is what already waited when the page loaded.
             if (!this.primed) { this.primed = true; return }
             const s = this.settings

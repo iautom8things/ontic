@@ -1,5 +1,6 @@
 // What they typed and Ontic does not have yet: a thread's draft, its chips, the stash and
-// the messages that wait for the connection. Each is kept twice. localStorage shares it
+// the messages that wait for the connection. The settings of the alerts on this device and the
+// alerts it has seen are kept the same way. Each is kept twice. localStorage shares it
 // between tabs and outlives the window. sessionStorage is this tab's own copy, because
 // WebKit can lose every localStorage write a second later and throw nothing.
 //
@@ -10,7 +11,7 @@
 const TIME = "ontic:at:"
 const TOLD = "ontic:drafts-told"
 const TAB = "ontic:tab"
-const OURS = /^ontic:(draft|stash|chips):(?!.*:restore$)/
+const OURS = /^ontic(:(draft|stash|chips):(?!.*:restore$)|\.alerts)/
 const CHECK_AFTER = 2000
 const CHECK_EVERY = 60000
 const PAUSE = 400
