@@ -28,7 +28,7 @@ async page => {
         dock: Math.round(document.querySelector("#composer-dock").getBoundingClientRect().top),
         wide: document.documentElement.scrollWidth > innerWidth || s.scrollWidth > s.clientWidth,
         words: pill.inert ? null : pill.innerText.trim(),
-        pill: box(pill), pillHigh: pill.offsetHeight,
+        pill: box(pill),
         sent: sent.inert ? null : box(sent), sentWords: sent.innerText.trim(),
         field: Math.round(document.querySelector("#composer").getBoundingClientRect().top),
         asked: box(document.querySelector("#question-line [data-question]:not([hidden])")),
@@ -48,16 +48,27 @@ async page => {
       await tab.waitForTimeout(1200)
       await tab.mouse.move(width / 2, 420)
     }
-    // The count floats over the dock, never on it, a full tap tall. Last turn stands in the
-    // dock's own row, at its end, beside the question of another agent when one waits.
-    const floats = (check, now) => {
-      check(!now.wide && now.pill.bottom <= now.dock && now.pillHigh === 44, now)
-      if (!now.sent) return
-      const {sent, later} = now, high = sent.bottom - sent.top
-      check(sent.top >= now.dock && sent.bottom <= now.field && high >= (width === 390 ? 44 : 28), now)
+    // The count stands in the dock with Last turn, so neither lies on a message. Last turn ends
+    // the row, beside the question of another agent when one waits. There the phone gives the
+    // count a line of its own.
+    const inDock = (check, now) => {
+      const {pill, sent, later, asked} = now, tall = width === 390 ? 44 : 28
+      const within = box => box.top >= now.dock && box.bottom <= now.field && box.bottom - box.top >= tall
+      const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
+      check(!now.wide && within(pill) && (!asked || apart(pill, asked)), now)
+      if (!sent) return
+      check(within(sent) && apart(pill, sent), now)
       check(!later || (later.right <= sent.left && later.left > now.asked.left), now)
       check(now.sentWords === (later && width === 390 ? "" : "Last turn"), now)
     }
+    const add = n => tab.evaluate(n => {
+      for (let i = 0; i < n; i++) {
+        const row = document.createElement("div")
+        row.id = "entry-live-" + Math.random()
+        row.innerHTML = '<article data-entry="agent"><p class="py-3">Batch 41 matches the schedule.</p></article>'
+        document.querySelector("#entries").append(row)
+      }
+    }, n)
     const landed = async check => {
       await tab.waitForFunction(() => {
         const mine = [...document.querySelectorAll("#entries [data-entry=you] [data-bubble]")].pop()
@@ -77,7 +88,7 @@ async page => {
         check(now.mark && now.mark.top > now.edge && now.mark.top < now.dock && now.gap > 500, now)
         // Their last message is not on the page yet, and the button says there is one above.
         check(!now.mine && now.sent, now)
-        floats(check, now)
+        inDock(check, now)
       })
       // The visit is stamped now, so the page opens with its last ten turns only.
       await step("it opens there again and again", async check => {
@@ -109,7 +120,7 @@ async page => {
         await tab.waitForTimeout(400)
         const alone = await look()
         check(!alone.asked && alone.sent && alone.sent.right === with_.sent.right, {with_, alone})
-        floats(check, alone)
+        inDock(check, alone)
         await hide(true)
         const empty = await look()
         await hide(false)
@@ -128,7 +139,7 @@ async page => {
         await tab.waitForTimeout(400)
         const now = await look()
         check(now.words, now)
-        floats(check, now)
+        inDock(check, now)
         await shot("keyboard")
         await tab.setViewportSize({width, height})
         await tab.waitForTimeout(400)
@@ -140,14 +151,6 @@ async page => {
         check(now.gap <= 2 && now.words === null && !now.mark, now)
       })
       await step("messages arrive while they read above", async check => {
-        const add = n => tab.evaluate(n => {
-          for (let i = 0; i < n; i++) {
-            const row = document.createElement("div")
-            row.id = "entry-live-" + Math.random()
-            row.innerHTML = '<article data-entry="agent"><p class="py-3">Batch 41 matches the schedule.</p></article>'
-            document.querySelector("#entries").append(row)
-          }
-        }, n)
         await add(1)
         await tab.waitForTimeout(700)
         const following = await look()
@@ -158,10 +161,41 @@ async page => {
         await add(2)
         await news("3 new messages")
         await tab.waitForTimeout(300)
-        floats(check, await look())
+        inDock(check, await look())
         await wheel(20000)
         const end = await look()
         check(end.gap <= 2 && end.words === null, end)
+      })
+      // The question was put off with Later. What waits in this thread still reads whole.
+      await step("the ask pill keeps its words beside a long count", async check => {
+        await wheel(-700)
+        await add(12)
+        await news("12 new messages")
+        await tab.evaluate(() => {
+          const row = document.createElement("section")
+          row.id = "asked-here"
+          row.dataset.status = "pending"
+          row.dataset.pill = "Allow git push"
+          row.innerHTML = "<button>Allow</button>"
+          document.querySelector("#entries").append(row)
+        })
+        await tab.locator("#ask-pill-button").waitFor()
+        await tab.waitForTimeout(400)
+        const now = await look()
+        const ask = await tab.evaluate(() => {
+          const button = document.querySelector("#ask-pill-button"), label = button.querySelector("[data-pill-text]")
+          const {top, bottom, left, right} = button.getBoundingClientRect()
+          return {top, bottom, left, right, shown: label.clientWidth, needs: label.scrollWidth}
+        })
+        inDock(check, now)
+        check(!now.asked && now.sent && ask.shown > 0 && ask.shown >= ask.needs, {now, ask})
+        const tall = width === 390 ? 44 : 28
+        check(ask.bottom - ask.top >= tall && ask.right - ask.left >= 44, ask)
+        for (const box of [now.pill, now.sent])
+          check(ask.bottom <= box.top || ask.right <= box.left || box.right <= ask.left, {now, ask})
+        await tab.evaluate(() => document.querySelector("#asked-here").remove())
+        await tab.locator("#ask-pill-button").waitFor({state: "detached"})
+        await wheel(20000)
       })
       await step("go to my last message", async check => {
         const before = await look()
@@ -169,7 +203,7 @@ async page => {
         await tab.locator("#jump-last-sent").click()
         const now = await landed(check)
         check(now.mine.text.includes("batch 4.") && now.rows > before.rows, now)
-        floats(check, now)
+        inDock(check, now)
       })
       await step("the turn index leads with it", async check => {
         await tab.locator("#return-live").click()
@@ -247,7 +281,7 @@ async page => {
         const now = await look()
         check(/^2\d new messages$/.test(now.words || ""), now)
         check(now.mark && now.mark.top > now.edge && now.mark.top < now.dock, now)
-        floats(check, now)
+        inDock(check, now)
       })
       await step("a linked thread goes to my last message", async check => {
         await tab.locator("#jump-last-sent").click()
@@ -271,10 +305,58 @@ async page => {
             await open(path)
             const now = await look()
             check(parseInt(now.words) >= least && now.mark && now.mark.top > now.edge - 1 && now.mark.top < now.dock, {time, now})
-            floats(check, now)
+            inDock(check, now)
           }
         })
       }
+
+      // Beside a question the phone gives the count a line of its own, and no row they read moves.
+      await tab.evaluate(() => localStorage.removeItem("ontic:questions-later"))
+      await open(linked)
+      await step("the count makes room beside a question", async check => {
+        if ((await look()).words) await tab.locator("#return-live").click()
+        await tab.waitForTimeout(900)
+        await wheel(-300)
+        const spot = () => tab.evaluate(() => {
+          const edge = document.querySelector("#thread-top").getBoundingClientRect().bottom
+          const row = window.spotRow ||= [...document.querySelectorAll("#entries > *")].find(el => el.getBoundingClientRect().top > edge)
+          return Math.round(row.getBoundingClientRect().top)
+        })
+        const before = {...await look(), spot: await spot()}
+        check(before.asked && before.words === null, before)
+        await add(1)
+        await news("1 new message")
+        await tab.waitForTimeout(400)
+        const now = {...await look(), spot: await spot()}
+        inDock(check, now)
+        check(Math.abs(now.spot - before.spot) <= 1, {before, now})
+      })
+
+      // Last, since the page hears of a pagehide as if it went, and drops its connection.
+      await step("a scroll writes its place once it pauses", async check => {
+        const {during, after, leaving} = await tab.evaluate(async () => {
+          const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+          const s = document.querySelector("#main"), set = Storage.prototype.setItem
+          let writes = 0
+          Storage.prototype.setItem = function (key, value) {
+            if (key.startsWith("ontic:scroll:")) writes++
+            return set.call(this, key, value)
+          }
+          const scroll = async () => { s.scrollTop -= 2; await new Promise(requestAnimationFrame) }
+          try {
+            await wait(400)
+            writes = 0
+            for (let i = 0; i < 30; i++) await scroll()
+            const during = writes
+            await wait(400)
+            const after = writes
+            await scroll()
+            window.dispatchEvent(new Event("pagehide"))
+            return {during, after, leaving: writes - after}
+          } finally { Storage.prototype.setItem = set }
+        })
+        check(during < 5 && after >= 1 && after <= during + 1 && leaving === 1, {during, after, leaving})
+      })
     } catch (error) {
       misses.push(width + " " + error.message.split("\n")[0])
     } finally {

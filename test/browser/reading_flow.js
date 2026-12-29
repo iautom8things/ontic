@@ -72,7 +72,7 @@ async page => {
     // The pill shows 150 ms (PILL_SHOW_DELAY_MS) after a scroll leaves the end, so a flick never flashes it.
     const shown = await page.waitForFunction(() => !document.querySelector("#thread-return").inert, null,
       {timeout: 1000}).then(() => true, () => false)
-    check(shown && await pill.evaluate(el => getComputedStyle(el.lastElementChild).display === "none"), "idle")
+    check(shown && await pill.evaluate(el => getComputedStyle(el.querySelector("[data-live-dot]")).display === "none"), "idle")
     await pill.evaluate(el => {
       el.dataset.running = "true"
       const waiting = document.createElement("section")
@@ -95,7 +95,9 @@ async page => {
     }
     const clear = () => pill.evaluate(el => {
       const b = el.querySelector("button").getBoundingClientRect()
-      return [...document.querySelectorAll("#composer-dock, #ask-pill, section[data-status=pending] button, #pending-approvals button")]
+      // The messages end where the opaque dock starts, so inside it the button covers none.
+      if (b.top < document.querySelector("#composer-dock").getBoundingClientRect().top) return false
+      return [...document.querySelectorAll("#composer, #ask-pill-button, #last-sent:not([inert])")]
         .every(node => {
           const r = node.getBoundingClientRect()
           return r.left >= b.right || r.right <= b.left || r.top >= b.bottom || r.bottom <= b.top
@@ -104,23 +106,11 @@ async page => {
     check(await clear(), "ask and composer clearance")
     const size = await pill.evaluate(el => {
       const b = el.querySelector("button").getBoundingClientRect()
-      return [b.width, b.height, document.querySelector("#composer-dock").getBoundingClientRect().top - b.bottom,
-        el.lastElementChild.offsetWidth]
+      return [b.width, b.height, b.top - document.querySelector("#composer-dock").getBoundingClientRect().top,
+        document.querySelector("#composer").getBoundingClientRect().top - b.bottom, el.querySelector("[data-live-dot]").offsetWidth]
     })
-    check(size[0] === 44 && size[1] === 44 && Math.abs(size[2] - 8) <= 1 && size[3] > 0, "live geometry " + size)
+    check(size[0] >= 44 && size[1] >= (width === 390 ? 44 : 28) && size[2] >= 0 && size[3] >= 0 && size[4] > 0, "live geometry " + size)
     if (width === 390) {
-      await pill.evaluate(el => {
-        const b = el.getBoundingClientRect()
-        const bar = document.createElement("div")
-        bar.id = "pending-approvals"
-        bar.style.cssText = "position:fixed;top:" + b.top + "px;right:0"
-        bar.innerHTML = '<button style="height:44px;width:130px">Allow once</button>'
-        document.querySelector("#thread").prepend(bar)
-      })
-      await frames()
-      check(await clear() && await pill.evaluate(el => !el.inert), "pinned approval clearance")
-      await shot("approval-390")
-      await page.locator("#pending-approvals").evaluate(el => el.remove())
       await page.locator("#reading-ask").evaluate(row => {
         row.style.height = "240px"
         row.style.alignItems = "end"
@@ -143,12 +133,13 @@ async page => {
       s.scrollTop += row.getBoundingClientRect().bottom - document.querySelector("#composer-dock").getBoundingClientRect().top + 8
     })
     await page.waitForSelector("#ask-pill-button", {state: "detached", timeout: 30000})
-    await frames()
+    await page.waitForFunction(() => !document.querySelector("#thread-return").inert, null, {timeout: 1000})
     check(await clear(), "waiting controls")
     await page.locator("#composer-input").evaluate(el => el.focus({preventScroll: true}))
     await page.locator("#return-live").click()
     await frames()
-    check(await gap() <= 1 && await page.locator("#composer-input").evaluate(el => el === document.activeElement), "return and focus")
+    const back = [await gap(), await page.evaluate(() => document.activeElement.id)]
+    check(back[0] <= 1 && back[1] === "composer-input", "return and focus " + back)
     // Simulate Safari without scrollend, including growth during a glide.
     await page.emulateMedia({reducedMotion: "no-preference"})
     await page.evaluate(() => {

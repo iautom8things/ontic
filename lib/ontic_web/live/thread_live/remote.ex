@@ -3663,7 +3663,6 @@ defmodule OnticWeb.ThreadLive.Remote do
               />
               <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
             </div>
-            <ThreadLive.return_live running={@running && @remote.status == :running} />
             <%!-- The composer comes with the page, which names the agent
                  its placeholder reads. --%>
             <.composer
@@ -3686,6 +3685,9 @@ defmodule OnticWeb.ThreadLive.Remote do
               slash={!@remote.thread[:shared?]}
               keep_row={!@remote.thread[:new]}
             >
+              <:return>
+                <ThreadLive.return_live running={@running && @remote.status == :running} />
+              </:return>
               <:question>
                 <QuickAct.question_line
                   attention={@attention}

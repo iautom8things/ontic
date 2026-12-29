@@ -8744,6 +8744,7 @@ defmodule OnticWeb.ThreadComponents do
 
   attr :open_asks, JS, default: nil, doc: "opens them over the page"
 
+  slot :return, doc: "the button to the newest message, beside Last turn"
   slot :question, doc: "what another agent asks; unlike `above_card` it stays while they type"
   slot :above_card
 
@@ -8824,7 +8825,10 @@ defmodule OnticWeb.ThreadComponents do
       ]}
     >
       <%!-- Reserve the row above the field for Last turn and the question.
-           When both kinds of questions wait, the ask pill gets its own row. --%>
+           When both kinds of questions wait, the ask pill gets its own row.
+           A narrow row has no room for the way to the newest message beside
+           either, so the ask pill gets its own row there too, and beside a
+           question that button does as well. --%>
       <%!-- The band also takes Quote from the selection's bar and opens a
            message's menu (.SelectionQuote). --%>
       <div
@@ -8832,7 +8836,7 @@ defmodule OnticWeb.ThreadComponents do
         phx-hook=".SelectionQuote"
         data-quote-author={@chips && @quote_author}
         class={[
-          "group/band pointer-events-none mx-auto flex max-w-(--o-layout-column) flex-wrap items-center gap-3 desk:gap-x-5",
+          "group/band @container pointer-events-none mx-auto flex max-w-(--o-layout-column) flex-wrap items-center gap-3 desk:gap-x-5",
           @in_thread && @keep_row && "mb-2 min-h-(--o-hit) desk:min-h-(--o-control)"
         ]}
       >
@@ -8845,11 +8849,13 @@ defmodule OnticWeb.ThreadComponents do
           class={[
             "hidden min-w-0 flex-1 justify-center has-[button]:flex",
             "group-has-[[data-question]:not([hidden])]/band:basis-full",
+            "@max-2xl:group-has-[[data-return]:not([inert])]/band:basis-full",
             !@in_thread && "pb-2"
           ]}
         >
           <template><.ask_pill /></template>
         </div>
+        {render_slot(@return)}
         {render_slot(@question)}
         <.last_sent :if={@in_thread} />
       </div>
@@ -8893,12 +8899,16 @@ defmodule OnticWeb.ThreadComponents do
             if (thread) this.mo.observe(thread, {childList: true, subtree: true, attributes: true, attributeFilter: ["data-status"]})
             this.scroller.addEventListener("scroll", this.queue, {passive: true})
             window.addEventListener("resize", this.queue)
+            // A dock that grows can hide the object they had in view.
+            this.ro = new ResizeObserver(this.queue)
+            this.ro.observe(this.el.closest("[data-band=bottom]"))
             this.draw()
           },
           updated() { this.queue() },
           destroyed() {
             clearTimeout(this.timer)
             this.mo.disconnect()
+            this.ro.disconnect()
             this.scroller.removeEventListener("scroll", this.queue)
             window.removeEventListener("resize", this.queue)
             if (this.frame) cancelAnimationFrame(this.frame)
@@ -10392,7 +10402,7 @@ defmodule OnticWeb.ThreadComponents do
           },
           busy() {
             return document.activeElement === this.input || this.input.value.length > 0 ||
-              this.form.querySelector("#composer-recovery:not([hidden]), #composer-images, #composer-chips, #composer-error, #composer-refusal, [role=alert], [data-state=open], [aria-expanded=true]") ||
+              this.form.querySelector("#composer-recovery:not([hidden]), #composer-images, #composer-chips, #composer-error, #composer-refusal, [role=alert]:not([hidden]):not([hidden] *), [data-state=open], [aria-expanded=true]") ||
               document.querySelector("#session-info, #composer-quota-sheet[data-state=open], #composer-model-sheet, #composer-effort-sheet, #turn-index[data-state=open]")
           },
           resetScroll() {
@@ -10450,7 +10460,7 @@ defmodule OnticWeb.ThreadComponents do
       id="last-sent"
       phx-update="ignore"
       inert
-      class="pointer-events-auto ml-auto grid shrink-0 inert:hidden"
+      class="pointer-events-auto ml-auto grid shrink-0 inert:hidden group-has-[[data-return]:not([inert])]/band:ml-0 @2xl:order-2"
     >
       <.button
         id="jump-last-sent"

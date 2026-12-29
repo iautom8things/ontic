@@ -2690,7 +2690,7 @@ defmodule OnticWeb.ThreadLiveTest do
     end
 
     assert has_element?(view, "#entries + #thread-pending[phx-update=ignore]")
-    assert has_element?(view, "#thread-return[inert] button#return-live[data-control]")
+    assert has_element?(view, "#dock-band #thread-return[inert] button#return-live")
     assert scroll =~ ~s|[s, "thread:send"|
     assert scroll =~ "if (!this.sends.delete(message_id)) this.onSend()"
     refute scroll =~ "this.mode = \"pin\""

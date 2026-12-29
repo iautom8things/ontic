@@ -356,9 +356,10 @@ async page => {
     }
     check(await gap(14) && await gap(-10) && !(await gap(-14)) && !(await gap(10)) && await gap(20), "Pill hysteresis")
     if (phone) check(await el("#thread-return").evaluate(p => {
-      // Nothing stands beside the card, so the pill keeps the card's right edge.
+      // The row ends with it, or with Last turn beside it, at the card's right edge.
       const card = document.getElementById("composer-card").getBoundingClientRect()
-      return Math.abs(card.right - p.getBoundingClientRect().right) <= 1
+      const last = document.querySelector("#last-sent:not([inert])") || p
+      return Math.abs(card.right - last.getBoundingClientRect().right) <= 1
     }), "Pill edge")
     await page.evaluate(() => {
       const row = document.createElement("section")
@@ -368,18 +369,12 @@ async page => {
       document.querySelector("#entries").append(row)
     })
     await el("#ask-pill-button").waitFor()
-    check(await el("#ask-pill-button .hero-arrow-down-micro:visible, #return-live .hero-arrow-down:visible").count() === 1, "Arrow count")
+    check(await el("#ask-pill-button .hero-arrow-down-micro:visible, #return-live .hero-arrow-down-mini:visible").count() === 1, "Arrow count")
     await shots("pill")
-    await el("#thread-return").evaluate(p => {
-      const bar = document.createElement("div")
-      bar.id = "pending-approvals"
-      bar.style.cssText = "position:fixed;right:0;top:" + p.getBoundingClientRect().top + "px"
-      bar.innerHTML = '<button style="height:44px;width:130px">Allow once</button>'
-      document.querySelector("#thread").prepend(bar)
-    })
-    await frame()
-    check(await el("#thread-return").evaluate(p => document.querySelector("#pending-approvals button").getBoundingClientRect().top -
-      p.getBoundingClientRect().bottom >= 8), "Waiting clearance")
+    check(await el("#thread-return").evaluate(p => {
+      const pill = p.getBoundingClientRect(), top = id => document.getElementById(id).getBoundingClientRect().top
+      return pill.top >= top("composer-dock") && pill.bottom <= top("composer")
+    }), "The pill stands in the dock")
 
     if (!phone) {
       await el("#toolbar-rings button[aria-current=true]").waitFor()
