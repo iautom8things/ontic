@@ -248,6 +248,8 @@ defmodule OnticWeb.Agent.McpTest do
       Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: false)
       {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:codex, "work"}, :work)
 
+      # The tools for events are listed once there is a service.
+      Ontic.EventsStub.install!(fn _wanted, _cursor -> {:error, "not read here"} end)
       dotted = Enum.map(Ontic.Tools.all(), & &1.name)
 
       {:ok, %{agent: agent}} =

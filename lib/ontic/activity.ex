@@ -259,6 +259,7 @@ defmodule Ontic.Activity do
             sources.search sources.refresh sources.propose_list projects.create projects.update agents.create
             agents.update agents.restore_version look.set_tokens look.tokens candidates.propose
             candidates.standing thread.show_file watches.create watches.list watches.cancel
+            events.subscribe events.list events.unsubscribe
             pr.watch pr.unwatch pr.status helpers.council
             decisions.ask decisions.withdraw commitments.track commitments.resolve routines.propose
             routines.propose_command routines.list routines.read routines.control)
@@ -649,6 +650,38 @@ defmodule Ontic.Activity do
     ontic_write("watches.cancel", "Cancelled a watch", "Cancelling a watch", "hero-clock-micro",
       clause: "cancelled a watch",
       many: "cancelled %n watches"
+    )
+  end
+
+  defp describe({:ontic, "events.list"}, _input, _raw) do
+    base(:status, :status, "Checked subscriptions", "Checking subscriptions", "hero-bell-micro",
+      noun: "subscriptions",
+      clause: "checked status",
+      many: "checked status %n times"
+    )
+  end
+
+  defp describe({:ontic, "events.subscribe"}, input, _raw) do
+    ontic_write(
+      "events.subscribe",
+      "Set a subscription",
+      "Setting a subscription",
+      "hero-bell-micro",
+      prep: "for",
+      target: text(input["provider"]),
+      clause: "set a subscription",
+      many: "set %n subscriptions"
+    )
+  end
+
+  defp describe({:ontic, "events.unsubscribe"}, _input, _raw) do
+    ontic_write(
+      "events.unsubscribe",
+      "Cancelled a subscription",
+      "Cancelling a subscription",
+      "hero-bell-micro",
+      clause: "cancelled a subscription",
+      many: "cancelled %n subscriptions"
     )
   end
 

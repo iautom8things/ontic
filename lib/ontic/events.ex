@@ -27,7 +27,14 @@ defmodule Ontic.Events do
   @doc "Subscribes `session`'s own chat, thread or worker (`subscribe/3`)."
   @spec subscribe(Session.t(), map()) :: {:ok, Subscription.t()} | {:error, String.t()}
   def subscribe(%Session{} = session, args) do
-    with {:ok, target} <- Watches.target(session), do: subscribe(target, session.id, args)
+    case Watches.target(session) do
+      {:ok, target} ->
+        subscribe(target, session.id, args)
+
+      {:error, _a_task} ->
+        {:error,
+         "Events wake a chat, a thread or a worker. This session runs inside another task, so it cannot subscribe."}
+    end
   end
 
   @doc """
@@ -56,6 +63,43 @@ defmodule Ontic.Events do
       do: {:error, "No event can get there: #{why(reason)}."},
       else: :ok
   end
+
+  @doc "Whether this Ontic has a service to subscribe to."
+  @spec offered?() :: boolean()
+  def offered?, do: providers() != %{}
+
+  @doc "The logins `target` may subscribe to, each with the filters its service knows."
+  @spec available(Watches.target()) :: [map()]
+  def available(target) do
+    domain = domain(target)
+
+    for {name, provider} <- providers(), account <- provider.accounts(domain) do
+      %{
+        provider: name,
+        workspace: account.workspace,
+        login: account.login,
+        filters: provider.fields()
+      }
+    end
+  end
+
+  @doc "The subscriptions of `target`, newest first, with those that ended in the last week."
+  @spec of(Watches.target()) :: [Subscription.t()]
+  def of({type, id}) do
+    week = DateTime.add(DateTime.utc_now(), -@keep_days, :day)
+
+    from(s in Subscription,
+      where: s.target_type == ^type and s.target_id == ^id,
+      where: s.status in ^@open or s.ended_at > ^week,
+      order_by: [desc: s.inserted_at, desc: s.id]
+    )
+    |> Repo.all()
+    |> with_source()
+  end
+
+  @doc "`subscriptions` with their source."
+  @spec with_source([Subscription.t()]) :: [Subscription.t()]
+  def with_source(subscriptions), do: Repo.preload(subscriptions, :source)
 
   defp provider(name) do
     case providers() do
