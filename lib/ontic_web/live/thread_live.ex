@@ -11530,8 +11530,8 @@ defmodule OnticWeb.ThreadLive do
 
   @doc """
   The button that goes to the newest message and counts the ones that came below what they
-  have seen. It stands in the composer's band beside Last turn (`#last-sent`), so it covers no
-  message. The `.ThreadScroll` hook shows and counts both.
+  have seen. It stands in the composer's band, so it covers no message. The `.ThreadScroll`
+  hook shows it and counts them.
   """
   attr :running, :boolean, required: true
 
@@ -13383,7 +13383,7 @@ defmodule OnticWeb.ThreadLive do
             else this.unread = count
             if (this.marked && this.follows() && !this.gliding && !this.restoring) this.dropMark()
             this.drawReturn(immediate)
-            this.drawSent()
+            this.sentButton()
           },
           // Their last message on this page. The server sends every row between it and the end.
           sentRow() {
@@ -13393,17 +13393,7 @@ defmodule OnticWeb.ThreadLive do
             }
             return this.sent
           },
-          drawSent() {
-            const pill = this.sentButton()
-            if (!pill) return
-            const row = this.sentRow()
-            const above = row
-              ? row.getBoundingClientRect().bottom <= this.edge()
-              : !!document.getElementById("show-earlier") && !!this.el.querySelector("#entries")?.lastElementChild
-            const hidden = !above || this.viewingHome() || this.el.dataset.loading === "true" || !!this.seeking || this.older()
-            if (pill.inert !== hidden) pill.inert = hidden
-          },
-          // It stands in the composer, which can come after the rows.
+          // Last turn in the header.
           sentButton() {
             const pill = document.getElementById("last-sent")
             if (pill && pill !== this.sentPill) {

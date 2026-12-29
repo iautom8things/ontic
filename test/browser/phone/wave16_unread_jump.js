@@ -29,7 +29,7 @@ async page => {
         wide: document.documentElement.scrollWidth > innerWidth || s.scrollWidth > s.clientWidth,
         words: pill.inert ? null : pill.innerText.trim(),
         pill: box(pill),
-        sent: sent.inert ? null : box(sent), sentWords: sent.innerText.trim(),
+        sent: box(sent), sentWords: sent.innerText.trim(),
         field: Math.round(document.querySelector("#composer").getBoundingClientRect().top),
         asked: box(document.querySelector("#question-line [data-question]:not([hidden])")),
         later: box(document.querySelector("#question-line [data-question]:not([hidden]) [data-later]")),
@@ -48,18 +48,15 @@ async page => {
       await tab.waitForTimeout(1200)
       await tab.mouse.move(width / 2, 420)
     }
-    // The count stands in the dock with Last turn, so neither lies on a message. Last turn ends
-    // the row, beside the question of another agent when one waits. There the phone gives the
-    // count a line of its own.
+    // The count stands in the dock, so it lies on no message. Last turn has its place in the
+    // header, on the phone as the arrow alone.
     const inDock = (check, now) => {
-      const {pill, sent, later, asked} = now, tall = width === 390 ? 44 : 28
+      const {pill, sent, asked} = now, tall = width === 390 ? 44 : 28
       const within = box => box.top >= now.dock && box.bottom <= now.field && box.bottom - box.top >= tall
       const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
       check(!now.wide && within(pill) && (!asked || apart(pill, asked)), now)
-      if (!sent) return
-      check(within(sent) && apart(pill, sent), now)
-      check(!later || (later.right <= sent.left && later.left > now.asked.left), now)
-      check(now.sentWords === (later && width === 390 ? "" : "Last turn"), now)
+      check(sent.top >= 0 && sent.bottom <= now.edge && sent.right <= width && sent.bottom - sent.top >= tall, now)
+      check(now.sentWords === (width === 390 ? "" : "Last turn"), now)
     }
     const add = n => tab.evaluate(n => {
       for (let i = 0; i < n; i++) {
@@ -77,7 +74,7 @@ async page => {
       }, null, {timeout: 15000})
       await tab.waitForTimeout(700)
       const now = await look()
-      check(now.sent === null && now.mine.top >= now.edge && now.mine.bottom <= now.dock, now)
+      check(now.mine.top >= now.edge && now.mine.bottom <= now.dock, now)
       return now
     }
     try {
@@ -86,8 +83,8 @@ async page => {
         const now = await look()
         check(/^\d+ new messages$/.test(now.words || ""), now)
         check(now.mark && now.mark.top > now.edge && now.mark.top < now.dock && now.gap > 500, now)
-        // Their last message is not on the page yet, and the button says there is one above.
-        check(!now.mine && now.sent, now)
+        // Their last message is not on the page yet.
+        check(!now.mine, now)
         inDock(check, now)
       })
       // The visit is stamped now, so the page opens with its last ten turns only.
@@ -107,24 +104,15 @@ async page => {
           check(Math.abs(now.top - before.top) <= 2 && Math.abs(now.count - before.count) <= 1, {time, before, now})
         }
       })
-      // Last turn comes and goes in a row the thread keeps free, so no line moves.
+      // The question of another agent leaves its row to the count, and no line moves.
       await step("the row stays", async check => {
         const with_ = await look()
-        check(with_.sent && with_.later, with_)
-        const hide = hidden => tab.evaluate(hidden => { document.querySelector("#last-sent").inert = hidden }, hidden)
-        await hide(true)
-        const without = await look()
-        await hide(false)
-        check(without.dock === with_.dock && without.field === with_.field && without.gap === with_.gap, {with_, without})
+        check(with_.later, with_)
         await tab.locator("#question-line [data-question]:not([hidden]) [data-later]").click()
         await tab.waitForTimeout(400)
         const alone = await look()
-        check(!alone.asked && alone.sent && alone.sent.right === with_.sent.right, {with_, alone})
+        check(!alone.asked && alone.sent.right === with_.sent.right, {with_, alone})
         inDock(check, alone)
-        await hide(true)
-        const empty = await look()
-        await hide(false)
-        check(empty.dock === alone.dock && empty.gap === alone.gap, {alone, empty})
       })
       await step("the count falls as they read", async check => {
         const before = parseInt((await look()).words)
@@ -188,18 +176,17 @@ async page => {
           return {top, bottom, left, right, shown: label.clientWidth, needs: label.scrollWidth}
         })
         inDock(check, now)
-        check(!now.asked && now.sent && ask.shown > 0 && ask.shown >= ask.needs, {now, ask})
+        check(!now.asked && ask.shown > 0 && ask.shown >= ask.needs, {now, ask})
         const tall = width === 390 ? 44 : 28
         check(ask.bottom - ask.top >= tall && ask.right - ask.left >= 44, ask)
-        for (const box of [now.pill, now.sent])
-          check(ask.bottom <= box.top || ask.right <= box.left || box.right <= ask.left, {now, ask})
+        check(ask.bottom <= now.pill.top || ask.right <= now.pill.left || now.pill.right <= ask.left, {now, ask})
         await tab.evaluate(() => document.querySelector("#asked-here").remove())
         await tab.locator("#ask-pill-button").waitFor({state: "detached"})
         await wheel(20000)
       })
       await step("go to my last message", async check => {
         const before = await look()
-        check(before.sent && !before.mine, before)
+        check(!before.mine, before)
         await tab.locator("#jump-last-sent").click()
         const now = await landed(check)
         check(now.mine.text.includes("batch 4.") && now.rows > before.rows, now)
@@ -239,7 +226,7 @@ async page => {
       await step("an older turn counts nothing as new", async check => {
         await tab.waitForSelector("#show-newer", {state: "attached"})
         const at = await look()
-        check(at.gap > 500 && !/new/.test(at.words || "") && at.sent === null, at)
+        check(at.gap > 500 && !/new/.test(at.words || ""), at)
         const refused = async why => {
           const top = () => tab.locator("#main").evaluate(s => Math.round(s.scrollTop))
           const before = await top()

@@ -410,6 +410,7 @@ defmodule OnticWeb.ThreadComponents do
         target="_blank"
         class="max-desk:hidden"
       />
+      <.last_sent :if={@thread} />
       <.button
         :if={@thread}
         id="inspector-toggle"
@@ -468,6 +469,29 @@ defmodule OnticWeb.ThreadComponents do
       </.button>
       <ShellComponents.search_button :if={@home} id="page-search" />
     </header>
+    """
+  end
+
+  @doc """
+  Last turn in the thread's header: goes to the owner's own last message. The page's
+  .ThreadScroll hook does it. On the phone it is the arrow alone.
+  """
+  def last_sent(assigns) do
+    ~H"""
+    <div id="last-sent" phx-update="ignore" class="grid shrink-0">
+      <.button
+        id="jump-last-sent"
+        type="button"
+        intent={:tertiary}
+        size="sm"
+        aria-label="Last turn"
+        title="Last turn"
+        class="min-w-(--o-hit) aria-busy:opacity-50"
+      >
+        <.icon name="hero-arrow-up-mini" class="size-5" />
+        <span class="max-desk:hidden @max-lg:hidden">Last turn</span>
+      </.button>
+    </div>
     """
   end
 
@@ -8980,7 +9004,7 @@ defmodule OnticWeb.ThreadComponents do
 
   attr :open_asks, JS, default: nil, doc: "opens them over the page"
 
-  slot :return, doc: "the button to the newest message, beside Last turn"
+  slot :return, doc: "the button to the newest message"
   slot :question, doc: "what another agent asks; unlike `above_card` it stays while they type"
   slot :above_card
 
@@ -9093,7 +9117,6 @@ defmodule OnticWeb.ThreadComponents do
         </div>
         {render_slot(@return)}
         {render_slot(@question)}
-        <.last_sent :if={@in_thread} />
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".AskPill">
         // While an object waiting on the owner (an ask, a hold, a sign-off) is
@@ -10844,33 +10867,6 @@ defmodule OnticWeb.ThreadComponents do
     if next_step? and Ontic.Commands.route(entry.text, nil) == :prompt,
       do: "Read at the agent's next step",
       else: "Read after this turn"
-  end
-
-  # Goes to their own last message while it is above the page. The .ThreadScroll hook of the
-  # page shows it. Beside a question the phone has room for the arrow alone.
-  defp last_sent(assigns) do
-    ~H"""
-    <div
-      id="last-sent"
-      phx-update="ignore"
-      inert
-      class="pointer-events-auto ml-auto grid shrink-0 inert:hidden group-has-[[data-return]:not([inert])]/band:ml-0 @2xl:order-2"
-    >
-      <.button
-        id="jump-last-sent"
-        type="button"
-        intent={:secondary}
-        size="sm"
-        aria-label="Last turn"
-        title="Last turn"
-        floating
-        class="min-w-(--o-hit) aria-busy:opacity-50"
-      >
-        <span class="max-desk:group-has-[[data-question]:not([hidden])]/band:hidden">Last turn</span>
-        <.icon name="hero-arrow-up-mini" class="size-4" />
-      </.button>
-    </div>
-    """
   end
 
   defp image_size(bytes) when bytes < 1_000, do: "#{bytes} B"
