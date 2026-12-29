@@ -10,8 +10,9 @@ defmodule OnticWeb.FlowView do
   """
 
   alias Ontic.{Activity, Diagnose}
+  alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote
-  alias Ontic.Flows.Run
+  alias Ontic.Flows.{Gist, Run}
   alias Ontic.Harness.Models
 
   @known_harnesses Map.new(Models.harnesses(), &{Atom.to_string(&1), &1})
@@ -51,12 +52,13 @@ defmodule OnticWeb.FlowView do
   def present_list(runs, opts \\ []) when is_list(runs) do
     projects = Keyword.get(opts, :projects, %{})
     now = Keyword.get(opts, :now, DateTime.utc_now())
+    activity = Keyword.get(opts, :activity, %{})
 
     runs
     |> Enum.map(fn run ->
       pid = field(run, :project_id)
       proj = if is_binary(pid), do: Map.get(projects, pid)
-      present(run, project: proj, now: now)
+      present(run, project: proj, now: now, activity: activity)
     end)
     |> Enum.sort_by(&sort_key/1)
   end
@@ -80,7 +82,13 @@ defmodule OnticWeb.FlowView do
 
   @doc """
   Builds a single flow view model from a `%Ontic.Flows.Run{}` or a remote flow
-  map.
+  map. `:activity` is what `Ontic.Flows.activity/1` answered for it.
+
+  Beside the state it says the work in plain lines: `goal` (else what the
+  steps are), `now_line` while it runs and `outcome` once it ended, and for
+  each step `goal` (else its prompt's first sentence), `activity`,
+  `takeaway` and `reason`. A linked machine sends its own lines, and an older
+  one sends none.
   """
   @spec present(Run.t() | map(), keyword()) :: map()
   def present(run, opts \\ []) do
@@ -103,6 +111,9 @@ defmodule OnticWeb.FlowView do
     title = non_empty(field(run, :title)) || "Flow"
     active? = status in [:queued, :running]
 
+    activity = Keyword.get(opts, :activity, %{})
+    goals = if is_struct(run, Run), do: Run.step_goals(run), else: %{}
+
     raw_steps =
       case field(run, :steps) do
         list when is_list(list) -> list
@@ -111,7 +122,7 @@ defmodule OnticWeb.FlowView do
 
     steps =
       raw_steps
-      |> Enum.map(&present_step(&1, remote?, now))
+      |> Enum.map(&present_step(&1, goals, activity, remote?, now))
       |> Enum.sort_by(fn s -> {s.stage_index, s.inserted_unix, s.name} end)
 
     raw_stage = field(run, :current_stage) || 0
@@ -156,6 +167,9 @@ defmodule OnticWeb.FlowView do
       instance: instance,
       down?: down?,
       title: title,
+      goal: flow_goal(run, steps),
+      now_line: now_line(status, steps),
+      outcome: outcome(status, stages, field(run, :error)),
       mode: mode,
       mode_label: mode_label(mode),
       status: status,
@@ -186,6 +200,23 @@ defmodule OnticWeb.FlowView do
 
     Map.put(view, :mini, mini_flow(view))
   end
+
+  @doc """
+  The same view with what its running steps do now, from
+  `Ontic.Flows.activity/1`. A linked machine's flow keeps the lines it sent.
+  """
+  @spec put_activity(map(), map()) :: map()
+  def put_activity(%{active?: true, remote?: false} = view, activity) do
+    put = fn steps ->
+      Enum.map(steps, &%{&1 | activity: step_activity(&1.status, &1.session_id, activity)})
+    end
+
+    steps = put.(view.steps)
+    stages = Enum.map(view.stages, &%{&1 | steps: put.(&1.steps)})
+    %{view | steps: steps, stages: stages, now_line: now_line(view.status, steps)}
+  end
+
+  def put_activity(view, _activity), do: view
 
   @doc """
   Computes pure SVG geometry for the compact branching mini-flowchart
@@ -359,7 +390,85 @@ defmodule OnticWeb.FlowView do
 
   ## Stage & step helpers
 
-  defp present_step(step, remote?, now) do
+  # Without a goal the step names say what the flow does.
+  defp flow_goal(run, steps) do
+    said = if is_struct(run, Run), do: Run.goal(run), else: Gist.line(field(run, :goal))
+
+    case {said, steps} do
+      {nil, []} ->
+        nil
+
+      {nil, [step]} ->
+        step.goal
+
+      {nil, steps} ->
+        Gist.line("#{length(steps)} steps: #{Enum.map_join(steps, ", ", & &1.name)}")
+
+      {said, _steps} ->
+        said
+    end
+  end
+
+  # One line for as long as the flow runs, so a card keeps its height.
+  defp now_line(_status, []), do: nil
+  defp now_line(:queued, _steps), do: %{step: nil, doing: "Waiting to start"}
+
+  defp now_line(:running, steps) do
+    case Enum.filter(steps, &(&1.status == :running)) do
+      [] ->
+        %{step: nil, doing: "Starting the next step"}
+
+      [step] ->
+        %{step: step.name, doing: step.activity}
+
+      [step | more] ->
+        %{step: step.name, doing: "#{step.activity} · #{length(more)} more running"}
+    end
+  end
+
+  defp now_line(_ended, _steps), do: nil
+
+  # What the last stage found. Steps that end side by side each say theirs.
+  defp outcome(:completed, stages, _error) do
+    case stages |> List.last(%{steps: []}) |> Map.get(:steps) |> Enum.filter(& &1.takeaway) do
+      [] -> nil
+      [step] -> step.takeaway
+      steps -> steps |> Enum.map_join(" ", &"#{&1.name}: #{&1.takeaway}") |> Gist.line()
+    end
+  end
+
+  defp outcome(:failed, stages, error) do
+    stages
+    |> Enum.flat_map(& &1.steps)
+    |> Enum.find(&(&1.status == :failed and &1.reason))
+    |> case do
+      nil -> Gist.line(error)
+      step -> "#{step.name}: #{step.reason}"
+    end
+  end
+
+  defp outcome(:cancelled, _stages, error), do: Gist.line(error)
+  defp outcome(_active, _stages, _error), do: nil
+
+  # Words for the bare tool name and the count, never what the tool was asked.
+  defp step_activity(:running, nil, _activity), do: "Starting"
+
+  defp step_activity(:running, session_id, activity) do
+    case activity[session_id] do
+      %{tool: tool, tools: n} when is_binary(tool) ->
+        "#{Activity.doing(tool) || Presence.word(:working)} · #{n} #{if n == 1, do: "tool", else: "tools"}"
+
+      %{} ->
+        "Thinking"
+
+      nil ->
+        Presence.word(:working)
+    end
+  end
+
+  defp step_activity(_status, _session_id, _activity), do: nil
+
+  defp present_step(step, goals, activity, remote?, now) do
     id = to_string(field(step, :id) || field(step, :name) || "")
     stage_index = field(step, :stage_index) || 0
     name = non_empty(field(step, :name)) || "Step"
@@ -392,11 +501,24 @@ defmodule OnticWeb.FlowView do
 
     {lamp_kind, lamp_words} = step_lamp(status)
 
+    doing =
+      if remote?,
+        do:
+          if(status == :running, do: Gist.line(field(step, :activity)) || Presence.word(:working)),
+        else: step_activity(status, session_id, activity)
+
+    takeaway =
+      if status == :completed, do: Gist.line(field(step, :takeaway)) || Gist.takeaway(output)
+
     %{
       id: id,
       dom_id: sanitize_id(id),
       stage_index: stage_index,
       name: name,
+      goal: goals[name] || Gist.line(field(step, :goal)) || Gist.ask(field(step, :prompt)),
+      activity: doing,
+      takeaway: takeaway,
+      reason: if(status == :failed, do: Gist.line(error)),
       role: role,
       status: status,
       harness: harness,
@@ -409,6 +531,7 @@ defmodule OnticWeb.FlowView do
       error: error,
       started_at: started_at,
       finished_at: finished_at,
+      inserted_at: inserted_at,
       inserted_unix:
         if(match?(%DateTime{}, inserted_at),
           do: DateTime.to_unix(inserted_at, :microsecond),

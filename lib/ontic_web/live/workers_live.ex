@@ -76,6 +76,7 @@ defmodule OnticWeb.WorkersLive do
     ThreadGuard
   }
 
+  alias OnticWeb.Live.FlowTick
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.WorkersLive.Auto
 
@@ -93,6 +94,8 @@ defmodule OnticWeb.WorkersLive do
     if connected?(socket) do
       for topic <- ["workers", Workers.Server.topic(), "attention", "bw:tickets", Flows.topic()],
           do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic)
+
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Flows.live_topic())
 
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.PrWatcher.topic())
     end
@@ -425,7 +428,15 @@ defmodule OnticWeb.WorkersLive do
         |> Map.new()
       end
 
-    FlowView.present_list(runs, projects: projects_map)
+    FlowView.present_list(runs, projects: projects_map, activity: Flows.activity(runs))
+  end
+
+  defp put_flow_activity(%{assigns: %{local_flows: flows}} = socket) do
+    activity = Flows.activity(flows)
+
+    socket
+    |> assign(local_flows: Enum.map(flows, &FlowView.put_activity(&1, activity)))
+    |> scope_flows()
   end
 
   defp load_flows(socket) do
@@ -1509,6 +1520,12 @@ defmodule OnticWeb.WorkersLive do
   def handle_info({:workers, :activity, _ref}, socket), do: {:noreply, reload_soon(socket)}
 
   def handle_info({:flow_changed, _run_id}, socket), do: {:noreply, coalesce_flows(socket)}
+
+  def handle_info({:flow_activity, _run_id}, socket),
+    do: {:noreply, FlowTick.activity(socket, &put_flow_activity/1)}
+
+  def handle_info(:flow_tick, socket),
+    do: {:noreply, FlowTick.tick(socket, &put_flow_activity/1)}
 
   def handle_info({:flush_flows, token}, socket) do
     case socket.private[:flow_refresh_timer] do

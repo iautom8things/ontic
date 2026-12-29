@@ -63,7 +63,10 @@ defmodule Ontic.PhoneProbes do
       "live-reply" => fn -> live_reply!("Check it.") end,
       "pr-reply" => fn -> live_reply!("PR watch: acme/shop#7 checks passed") end,
       "seed-artifact-versions" => fn -> seed_wave23(tmp) end,
-      "seed-projects" => &seed_wave19/0
+      "seed-projects" => &seed_wave19/0,
+      "seed-flows" => &seed_wave22/0,
+      "tick-flows" => &tick_wave22/0,
+      "drop-flows" => fn -> Ontic.Repo.delete_all(Ontic.Flows.Run) end
     }
 
     updates = ~w(on hide show there fails goes done)
@@ -1150,6 +1153,160 @@ defmodule Ontic.PhoneProbes do
         "pictured" => n == 1
       }
     end
+  end
+
+  # One flow that runs, one that ended well and one that failed.
+  defp seed_wave22 do
+    project = Ontic.Projects.get_by_slug("triage", as: :owner)
+
+    flow = fn title, goal, status, minutes, error, steps ->
+      now = DateTime.utc_now()
+      start = DateTime.add(now, -minutes, :minute)
+
+      run =
+        Ontic.Repo.insert!(%Ontic.Flows.Run{
+          title: title,
+          project_id: project.id,
+          domain: :work,
+          mode: :fan_out_join,
+          status: status,
+          error: error,
+          definition: %{"goal" => goal},
+          inserted_at: start,
+          started_at: start,
+          finished_at: if(status != :running, do: DateTime.add(start, 260))
+        })
+
+      for {step, n} <- Enum.with_index(steps) do
+        ended = step.status in [:completed, :failed]
+
+        Ontic.Repo.insert!(
+          struct!(
+            %Ontic.Flows.Step{
+              flow_run_id: run.id,
+              attempt: 1,
+              harness: "claude",
+              session_id: Ecto.UUID.generate(),
+              inserted_at: DateTime.add(start, n),
+              started_at: if(step.status != :pending, do: start),
+              finished_at: if(ended, do: DateTime.add(start, 95 + n * 40))
+            },
+            step
+          )
+        )
+      end
+    end
+
+    details = "\n\n## Details\n\n" <> String.duplicate("- One more line of evidence.\n", 30)
+
+    flow.("Check the search release", nil, :failed, 300, "raw", [
+      %{
+        name: "Measure slow searches",
+        stage_index: 0,
+        prompt: "You are a careful tester. Measure the ten slowest searches. Then list them.",
+        status: :completed,
+        output: "Nine of ten searches answer in under 200 ms." <> details
+      },
+      %{
+        name: "Rebuild the index",
+        stage_index: 0,
+        attempt: 2,
+        prompt: "Rebuild the index on a copy and compare the counts.",
+        status: :failed,
+        error: "The copy ran out of disk space at 82 percent, so the counts were never compared."
+      },
+      %{
+        name: "Decide on the release",
+        stage_index: 1,
+        prompt: "Say if the search release can go out.",
+        status: :cancelled,
+        session_id: nil
+      }
+    ])
+
+    flow.(
+      "Review the login change",
+      "Find out if the new login can go out today.",
+      :completed,
+      90,
+      nil,
+      [
+        %{
+          name: "Audit login tests",
+          stage_index: 0,
+          prompt: "Read every login test and find the ones that never run.",
+          status: :completed,
+          output:
+            "**Summary:** Two of 14 login tests never run, both in `session_test.exs`. The other twelve pass." <>
+              details
+        },
+        %{
+          name: "Try to break the login",
+          stage_index: 0,
+          role: "skeptic",
+          harness: "codex",
+          prompt: "Try to sign in with old, cut and reused links.",
+          status: :completed,
+          output: "A reused link signs in a second time for up to one minute." <> details
+        },
+        %{
+          name: "Decide on the release",
+          stage_index: 1,
+          prompt: "Weigh both answers and say if the change can go out.",
+          status: :completed,
+          output:
+            "## Verdict\n\nHold the release until a used link stops working. The two silent tests can follow later." <>
+              details
+        }
+      ]
+    )
+
+    flow.(
+      "Plan the import cleanup",
+      "Find what the nightly import can drop, and what still reads it.",
+      :running,
+      4,
+      nil,
+      [
+        %{
+          name: "List unused columns",
+          stage_index: 0,
+          prompt: "List the import columns that no query reads.",
+          status: :completed,
+          output: "Seven of 41 import columns have no reader." <> details
+        },
+        %{
+          name: "Trace the nightly report",
+          stage_index: 0,
+          role: "reader",
+          harness: "codex",
+          prompt: "Find every place where the nightly report reads the import.",
+          status: :running
+        },
+        %{
+          name: "Write the cleanup plan",
+          stage_index: 1,
+          prompt: "Turn both answers into a plan of at most five steps.",
+          status: :pending,
+          attempt: 0,
+          session_id: nil
+        }
+      ]
+    )
+  end
+
+  # The step's next tool, from the process that stands for its watcher.
+  defp tick_wave22 do
+    [run] = Ontic.Flows.list_runs(status: :running)
+    id = Enum.find(run.steps, &(&1.status == :running)).session_id
+    tools = ~w(Bash Read mcp__ontic__helpers_ask)
+    _ = Registry.register(Ontic.Flows.Live, id, %{tool: nil, tools: 10})
+
+    Registry.update_value(Ontic.Flows.Live, id, fn %{tools: n} ->
+      %{tool: Enum.at(tools, rem(n, 3)), tools: n + 1}
+    end)
+
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Ontic.Flows.live_topic(), {:flow_activity, run.id})
   end
 
   defp seed_peer(requests) do

@@ -23,9 +23,14 @@ defmodule Ontic.Tools.Flows do
     [
       tool(
         "flows.start",
-        "Start a durable, crash-proof multi-stage orchestration flow backed by Postgres and Oban. Runs steps in sequential, parallel, or fan_out_join mode (where stage 0 fans out in parallel and stage 1 synthesizes their combined outputs), survives restarts, and wakes this thread with a summary when finished. Check progress with flows.status or stop early with flows.cancel.",
+        "Start a durable, crash-proof multi-stage orchestration flow backed by Postgres and Oban. Runs steps in sequential, parallel, or fan_out_join mode (where stage 0 fans out in parallel and stage 1 synthesizes their combined outputs), survives restarts, and wakes this thread with a summary when finished. The owner follows the flow on a card that shows its title, its goal and every step's name and goal, so write them for a reader who never saw the prompts. Good: step \"Audit auth tests\" with goal \"Find login tests that never run.\" Bad: step \"Branch A\" with no goal. Check progress with flows.status or stop early with flows.cancel.",
         %{
-          "title" => str("Short one-line title for the flow run."),
+          "title" =>
+            str("What the flow does, in one short plain line, such as Check the login release."),
+          "goal" =>
+            str(
+              "One plain sentence: what the flow should find out or build, and why. At most 140 characters."
+            ),
           "mode" =>
             enum(
               ~w(sequential parallel fan_out_join),
@@ -34,7 +39,14 @@ defmodule Ontic.Tools.Flows do
           "steps" =>
             objects(
               %{
-                "name" => str("Unique step name within this flow."),
+                "name" =>
+                  str(
+                    "Unique name that says the step's work, such as Audit auth tests or Synthesize blockers. Never Branch A, Step 1 or Join C."
+                  ),
+                "goal" =>
+                  str(
+                    "One plain sentence: what this step checks or builds. At most 140 characters."
+                  ),
                 "prompt" =>
                   str(
                     "Task instruction for this step. Later stages receive prior stage outputs automatically."
@@ -90,6 +102,7 @@ defmodule Ontic.Tools.Flows do
   def call("flows.start", args, %Context{} = ctx) do
     attrs = %{
       title: args["title"],
+      goal: args["goal"],
       mode: args["mode"],
       steps: args["steps"],
       project_id: ctx.session.project_id,
@@ -104,10 +117,11 @@ defmodule Ontic.Tools.Flows do
          %{
            run_id: run.id,
            title: run.title,
+           goal: Run.goal(run),
            mode: Atom.to_string(run.mode),
            status: Atom.to_string(run.status),
            current_stage: run.current_stage,
-           steps: Enum.map(run.steps, &render_step/1),
+           steps: render_steps(run, run.steps),
            message:
              "Started #{run.mode} flow \"#{run.title}\" (#{length(run.steps)} step(s)). " <>
                "Check progress with flows.status or wait for the completion wake."
@@ -246,6 +260,7 @@ defmodule Ontic.Tools.Flows do
     %{
       run_id: run.id,
       title: run.title,
+      goal: Run.goal(run),
       mode: Atom.to_string(run.mode),
       status: Atom.to_string(run.status),
       domain: run.domain && Atom.to_string(run.domain),
@@ -259,14 +274,20 @@ defmodule Ontic.Tools.Flows do
       error: run.error,
       started_at: iso(run.started_at),
       finished_at: iso(run.finished_at),
-      steps: Enum.map(steps, &render_step/1)
+      steps: render_steps(run, steps)
     }
   end
 
-  defp render_step(%Step{} = step) do
+  defp render_steps(run, steps) do
+    goals = Run.step_goals(run)
+    Enum.map(steps, &render_step(&1, goals[&1.name]))
+  end
+
+  defp render_step(%Step{} = step, goal) do
     %{
       id: step.id,
       name: step.name,
+      goal: goal,
       stage: step.stage_index,
       role: step.role,
       harness: step.harness,

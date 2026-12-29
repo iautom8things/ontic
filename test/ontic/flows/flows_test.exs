@@ -66,7 +66,7 @@ defmodule Ontic.Flows.FlowsTest do
       assert plan1.run_status == :running
       assert plan1.current_stage == 0
 
-      assert [%{step: %{id: "s0"}, attempt: 1, retry?: false, prompt: "Gather data"}] =
+      assert [%{step: %{id: "s0"}, attempt: 1, retry?: false, prompt: "Gather data" <> _}] =
                plan1.dispatch
 
       refute plan1.notify_parent
@@ -770,6 +770,101 @@ defmodule Ontic.Flows.FlowsTest do
       assert reloaded_step.status == :failed
       assert reloaded_step.error =~ "crashed"
       assert_enqueued(worker: FlowAdvance, args: %{"flow_run_id" => run.id})
+    end
+  end
+
+  describe "what a card says" do
+    @tag spec: "ontic.workers.req.flow_lines"
+    test "a flow and its steps keep a screened goal, which is optional and at most 140 characters",
+         %{seeded: s} do
+      put_env(Ontic.Secrets, impl: SecretRedactor)
+      ctx = s.pm |> ToolsHelpers.session!() |> ToolsHelpers.ctx()
+      step = %{"name" => "Audit login tests", "prompt" => "Audit them"}
+
+      start = fn goal, step ->
+        Tools.call(ctx, "flows.start", %{
+          "title" => "Login release",
+          "goal" => goal,
+          "mode" => "sequential",
+          "steps" => [step]
+        })
+      end
+
+      goal = "Say if the login release is safe, key sk-flow-secret."
+      assert {:ok, started} = start.(goal, Map.put(step, "goal", "Find tests that never run."))
+      assert started.goal == "Say if the login release is safe, key [redacted]."
+      assert [%{goal: "Find tests that never run."}] = started.steps
+
+      # It stands in the flow's own definition, and the status reads it from there.
+      run = Flows.get_run(started.run_id)
+      assert run.definition["goal"] == started.goal
+      assert Run.step_goals(run) == %{"Audit login tests" => "Find tests that never run."}
+      assert {:ok, status} = Tools.call(ctx, "flows.status", %{"run_id" => run.id})
+      assert status.goal == started.goal
+
+      long = String.duplicate("a", 141)
+      assert {:error, "goal must be at most 140 characters."} = start.(long, step)
+
+      assert {:error, "Step Audit login tests goal must be at most 140 characters."} =
+               start.(nil, Map.put(step, "goal", long))
+
+      assert {:ok, %{goal: nil, steps: [%{goal: nil}]}} = start.(nil, step)
+
+      # The tool asks for them and refuses no caller that leaves them out.
+      tool = Enum.find(Ontic.Tools.Flows.tools(), &(&1.name == "flows.start"))
+      assert tool.input_schema["required"] == ["title", "mode", "steps"]
+      assert tool.description =~ "Good:" and tool.description =~ "Bad:"
+    end
+
+    @tag spec: "ontic.workers.req.flow_lines"
+    test "every step is asked to open its answer with a sentence that stands alone" do
+      step = %Step{name: "join", prompt: "Combine", stage_index: 1}
+      prior = %Step{name: "audit", output: "All good.", stage_index: 0}
+
+      assert Reducer.render_prompt(step, [], %{}) =~
+               ~r/\ACombine\n\n---\nHow to answer: open with one/
+
+      assert Reducer.render_prompt(step, [prior], %{}) =~ ~r/All good\.\n\n---\nHow to answer/
+    end
+
+    @tag spec: "ontic.workers.req.flow_lines"
+    test "a running step says its latest tool and how many it used, never the input, once a second",
+         %{seeded: s} do
+      parent = ToolsHelpers.session!(s.pm)
+      session = step_row!(s, parent, %{status: :running})
+      run = one_step!(s, parent, session.id)
+      run_id = run.id
+      :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Flows.live_topic())
+      :ok = Flows.watch_step(session.id)
+
+      use_tool = fn call, name ->
+        tool = %{call_id: call, name: name, kind: :other, summary: "cat private.txt"}
+        event = {:event, %{event: {:tool_started, tool}}}
+
+        Phoenix.PubSub.broadcast(
+          Ontic.PubSub,
+          Ontic.Runtime.topic(session.id),
+          {:session, session.id, event}
+        )
+      end
+
+      doing = fn -> Flows.activity([Flows.get_run(run_id)])[session.id] end
+      assert eventually(fn -> doing.() == %{tool: nil, tools: 0} end)
+
+      use_tool.("c1", "Bash")
+      assert_receive {:flow_activity, ^run_id}
+      assert doing.() == %{tool: "Bash", tools: 1}
+
+      # The same call again is no new tool, and the next words wait for the second.
+      use_tool.("c1", "Bash")
+      use_tool.("c2", "Read")
+      refute_receive {:flow_activity, ^run_id}, 300
+      assert doing.() == %{tool: "Read", tools: 2}
+      assert_receive {:flow_activity, ^run_id}, 2_000
+
+      # The entry goes with the step.
+      {:ok, _} = Flows.cancel_run(run_id)
+      assert Flows.activity([Flows.get_run(run_id)]) == %{}
     end
   end
 

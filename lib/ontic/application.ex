@@ -203,6 +203,8 @@ defmodule Ontic.Application do
         # How many turns of started agents run at once (Ontic.Runtime.Places).
         Ontic.Runtime.Places,
         {DynamicSupervisor, name: Ontic.Runtime.SessionSupervisor, strategy: :one_for_one},
+        # What each running flow step does now (Ontic.Flows.activity/1).
+        {Registry, keys: :unique, name: Ontic.Flows.Live},
         # One watcher per live helper session, waiting for its answer
         # (Ontic.Helpers.Watcher). They stop before the sessions they follow.
         {DynamicSupervisor, name: Ontic.Helpers.Watchers, strategy: :one_for_one}

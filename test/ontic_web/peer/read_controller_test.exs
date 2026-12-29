@@ -760,7 +760,10 @@ defmodule OnticWeb.Peer.ReadControllerTest do
         mode: :fan_out_join,
         status: :running,
         current_stage: 0,
-        definition: %{"secret" => "CANARY_FLOW_DEFINITION_SECRET"},
+        definition: %{
+          "secret" => "CANARY_FLOW_DEFINITION_SECRET",
+          "goal" => "Say if the release can go out."
+        },
         context: %{"token" => "CANARY_FLOW_CONTEXT_SECRET"},
         error: "CANARY_FLOW_ERROR_SECRET"
       })
@@ -769,8 +772,8 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       flow_run_id: work_run.id,
       stage_index: 0,
       name: "audit",
-      prompt: "CANARY_STEP_PROMPT_SECRET",
-      output: "CANARY_STEP_OUTPUT_SECRET",
+      prompt: "Audit the release. CANARY_STEP_PROMPT_SECRET",
+      output: "The audit passed.\n\nCANARY_STEP_OUTPUT_SECRET",
       error: "CANARY_STEP_ERROR_SECRET",
       status: :completed
     })
@@ -779,7 +782,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       flow_run_id: work_run.id,
       stage_index: 1,
       name: "join",
-      prompt: "CANARY_JOIN_PROMPT_SECRET",
+      prompt: "Join the answers. CANARY_JOIN_PROMPT_SECRET",
       status: :running
     })
 
@@ -789,8 +792,17 @@ defmodule OnticWeb.Peer.ReadControllerTest do
         domain: :personal,
         mode: :parallel,
         status: :queued,
-        current_stage: 0
+        current_stage: 0,
+        definition: %{"goal" => "CANARY_PERSONAL_GOAL"}
       })
+
+    Repo.insert!(%Step{
+      flow_run_id: personal_run.id,
+      name: "CANARY_PERSONAL_STEP",
+      prompt: "CANARY_PERSONAL_PROMPT",
+      output: "CANARY_PERSONAL_TAKEAWAY",
+      status: :completed
+    })
 
     completed_run =
       Repo.insert!(%Run{
@@ -821,6 +833,16 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     assert entry["steps_total"] == 2
     assert entry["steps_completed"] == 1
     assert entry["steps_running"] == 1
+    # The lines its card shows cross with it, and nothing longer does.
+    assert entry["goal"] == "Say if the release can go out."
+
+    assert [
+             %{"name" => "audit", "goal" => "Audit the release.", "activity" => nil} = audit,
+             %{"name" => "join", "goal" => "Join the answers.", "activity" => "Starting"} = join
+           ] = entry["steps"]
+
+    assert {audit["takeaway"], join["takeaway"]} == {"The audit passed.", nil}
+    refute encoded =~ "CANARY_PERSONAL"
     refute Map.has_key?(entry, "definition")
     refute Map.has_key?(entry, "context")
     refute Map.has_key?(entry, "error")
@@ -841,6 +863,13 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     allow!(["work", "personal"])
     full_snap = read("/peer/v1/snapshot") |> json_response(200)
     assert Enum.any?(full_snap["flows"], &(&1["id"] == personal_run.id))
+
+    # A snapshot that is too large loses the steps before any row.
+    max = byte_size(Jason.encode!(full_snap)) - 1
+    small = ReadController.fit(full_snap, max)
+    assert length(small["flows"]) == length(full_snap["flows"])
+    refute Enum.any?(small["flows"], &Map.has_key?(&1, "steps"))
+    assert small["workers"] == full_snap["workers"]
 
     # SSE local_topics includes test-scoped flows topic and invalidates on flow_changed.
     assert Ontic.Env.test_topic("flows") in ReadController.local_topics()

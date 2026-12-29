@@ -48,6 +48,7 @@ async function run(browser) {
       if (name === "wave21_live_replies.js") await act("seed-live-replies")
       if (name === "wave23_artifact_versions.js") await act("seed-artifact-versions")
       if (name === last) await act("seed-projects")
+      if (name === "wave22_flow_cards.js") await page.exposeFunction("flows", what => act(what + "-flows"))
       if (name === "wave6_lists_drafts.js") {
         await page.goto(base + "/workers?instance=" + encodeURIComponent(instance))
       } else {

@@ -2396,6 +2396,23 @@ defmodule Ontic.Activity do
     Enum.join(Enum.reject([lead, target && call[:prep], target], &(&1 in [nil, ""])), " ")
   end
 
+  @doc """
+  What an agent does now, from the bare name of its latest tool: words that
+  stand alone, with no input to name a target. Nil for a tool Ontic does not
+  know, never its wire name.
+  """
+  @spec doing(String.t()) :: String.t() | nil
+  def doing(tool) do
+    case call(tool, %{}) do
+      %{plumbing?: true} -> nil
+      %{family: :other} -> nil
+      %{shell?: true} -> "Running a command"
+      %{family: :code} -> "Searching the code"
+      %{family: :agent} -> "Delegating"
+      %{running: running} -> String.trim(running)
+    end
+  end
+
   @doc ~s(A duration in the clock's format: "2.1s", "21s", "1:42", "12 min", "3 h", "2 h 59 min".)
   @spec duration(integer() | nil) :: String.t() | nil
   def duration(nil), do: nil

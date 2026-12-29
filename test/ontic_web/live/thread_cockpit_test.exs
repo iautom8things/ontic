@@ -190,6 +190,23 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     assert has_element?(view, "#insp-flow-pipeline-#{run.id}", "Stage 1 · Fan-out (2)")
     assert has_element?(view, "#insp-flow-pipeline-#{run.id}", "Stage 2 · Join")
 
+    # A running step's tools show here as they come.
+    step = Enum.find(run.steps, &(&1.name == "lint"))
+    session_id = Ecto.UUID.generate()
+
+    step
+    |> Ecto.Changeset.change(status: :running, session_id: session_id)
+    |> Ontic.Repo.update!()
+
+    {:ok, _} = Registry.register(Ontic.Flows.Live, session_id, %{tool: "Bash", tools: 2})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Flows.topic(), {:flow_changed, run.id})
+    row = "#insp-flow-pipeline-#{run.id} [data-flow-step=lint] [data-flow-activity]"
+    assert eventually(fn -> has_element?(view, row, "Running a command · 2 tools") end, 5_000)
+
+    Registry.update_value(Ontic.Flows.Live, session_id, &%{&1 | tools: 3})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Flows.live_topic(), {:flow_activity, run.id})
+    assert eventually(fn -> has_element?(view, row, "3 tools") end, 5_000)
+
     # 1-click Cancel flow cancels in Postgres and hides the active strip.
     view |> element("#insp-flow-pipeline-#{run.id}-cancel") |> render_click()
     assert Flows.get_run(run.id).status == :cancelled

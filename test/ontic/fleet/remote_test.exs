@@ -50,6 +50,19 @@ defmodule Ontic.Fleet.RemoteTest do
     assert Enum.all?(for(r <- state.rows, r.source == :peer, do: r), &Attention.down?(state, &1))
   end
 
+  @tag spec: "ontic.workers.req.flow_lines"
+  test "a peer's flow brings its goal and steps, and an older peer's reads with neither" do
+    flow = %{"id" => "f1", "title" => "Audit", "status" => "running", "domain" => "work"}
+    step = %{"name" => "Read the log", "goal" => "List the slowest."}
+    new = Map.merge(flow, %{"goal" => "Find slow queries.", "steps" => [step]})
+    put_snapshot!("annex", %{snapshot: Map.put(FleetStub.snapshot(), "flows", [new])})
+    put_snapshot!("oldbox", %{snapshot: Map.put(FleetStub.snapshot(), "flows", [flow])})
+
+    flows = Map.new(Remote.flows(), &{&1.instance, &1})
+    assert %{goal: "Find slow queries.", steps: [^step]} = flows["annex"]
+    assert %{goal: nil, steps: []} = flows["oldbox"]
+  end
+
   @tag spec: "ontic.attention.remote_home_actions"
   test "a settled kind's detail reads into meta, and an older snapshot's into an empty map" do
     detail = %{

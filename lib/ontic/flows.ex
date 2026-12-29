@@ -30,10 +30,37 @@ defmodule Ontic.Flows do
   @max_summary_output 4_000
   @incomplete_job_states ~w(available scheduled executing retryable)
   @topic "flows"
+  @live_topic "flows:live"
+  @live Ontic.Flows.Live
+  @max_goal 140
 
   @doc "PubSub topic for live flow run and step changes (`{:flow_changed, run_id}`)."
   @spec topic() :: String.t()
   def topic, do: Ontic.Env.test_topic(@topic)
+
+  @doc """
+  PubSub topic for what running steps do (`{:flow_activity, run_id}`), at most
+  one message a second for each step. Nothing in the database changed, so a
+  reader calls `activity/1` and queries nothing.
+  """
+  @spec live_topic() :: String.t()
+  def live_topic, do: Ontic.Env.test_topic(@live_topic)
+
+  @doc """
+  What the running steps of `flows` do now, by session id: the bare name of the
+  step's latest tool and how many it used since its watcher started. Never a
+  tool's input. A step whose watcher is gone has no entry.
+  """
+  @spec activity([map()]) :: %{
+          String.t() => %{tool: String.t() | nil, tools: non_neg_integer()}
+        }
+  def activity(flows) do
+    for %{steps: steps} when is_list(steps) <- flows,
+        %{status: :running, session_id: id} when is_binary(id) <- steps,
+        {_watcher, doing} <- Registry.lookup(@live, id),
+        into: %{},
+        do: {id, doing}
+  end
 
   @doc "Deterministic inbox message id for a flow's completion/failure wake."
   @spec completion_message_id(String.t()) :: String.t()
@@ -46,6 +73,7 @@ defmodule Ontic.Flows do
   @spec start_run(map(), keyword()) :: {:ok, Run.t()} | {:error, term()}
   def start_run(attrs, _opts \\ []) when is_map(attrs) do
     with {:ok, title} <- validate_title(fetch_attr(attrs, :title)),
+         {:ok, goal} <- validate_goal(fetch_attr(attrs, :goal), "goal"),
          {:ok, mode} <- validate_mode(fetch_attr(attrs, :mode)),
          {:ok, domain} <- validate_domain(fetch_attr(attrs, :domain)),
          {:ok, raw_steps} <- validate_steps(fetch_attr(attrs, :steps), mode),
@@ -56,13 +84,16 @@ defmodule Ontic.Flows do
            validate_optional_uuid(fetch_attr(attrs, :parent_session_id), "parent_session_id"),
          {:ok, initial_context} <- validate_context(fetch_attr(attrs, :context)),
          {:ok, screened_title} <- screen_text(title),
+         {:ok, screened_goal} <- screen_text(goal),
          {:ok, screened_steps} <- screen_step_inputs(raw_steps) do
       definition = %{
+        "goal" => screened_goal,
         "mode" => Atom.to_string(mode),
         "steps" =>
           Enum.map(screened_steps, fn s ->
             %{
               "name" => s.name,
+              "goal" => s.goal,
               "stage_index" => s.stage_index,
               "role" => s.role,
               "harness" => s.harness,
@@ -846,7 +877,7 @@ defmodule Ontic.Flows do
         {:ok, session_id, place} ->
           # Before the prompt goes out, so a restart knows whose session it is.
           attach_step_session(step.id, step.attempt, session_id, run.parent_thread_id)
-          _ = start_step_watcher(step.id, step.attempt, session_id)
+          _ = start_step_watcher(step, session_id)
 
           from = %{session_id: run.parent_session_id, via: "flows.step"}
 
@@ -935,7 +966,7 @@ defmodule Ontic.Flows do
         from s in Step, where: s.session_id == ^session_id and s.status == :running, limit: 1
       )
 
-    if step, do: start_step_watcher(step.id, step.attempt, session_id)
+    if step, do: start_step_watcher(step, session_id)
     :ok
   end
 
@@ -951,10 +982,11 @@ defmodule Ontic.Flows do
     )
   end
 
-  defp start_step_watcher(step_id, attempt, session_id) do
+  defp start_step_watcher(%Step{} = step, session_id) do
     args = %{
-      step_id: step_id,
-      attempt: attempt,
+      run_id: step.flow_run_id,
+      step_id: step.id,
+      attempt: step.attempt,
       session_id: session_id,
       test_callers: Ontic.Env.test_callers()
     }
@@ -1196,6 +1228,14 @@ defmodule Ontic.Flows do
 
   defp validate_title(_), do: {:error, "title is required."}
 
+  defp validate_goal(goal, field) do
+    with {:ok, goal} <- validate_optional_string(goal) do
+      if goal && String.length(goal) > @max_goal,
+        do: {:error, "#{field} must be at most #{@max_goal} characters."},
+        else: {:ok, goal}
+    end
+  end
+
   defp validate_mode(mode) when mode in [:sequential, :parallel, :fan_out_join], do: {:ok, mode}
   defp validate_mode("sequential"), do: {:ok, :sequential}
   defp validate_mode("parallel"), do: {:ok, :parallel}
@@ -1253,6 +1293,7 @@ defmodule Ontic.Flows do
     default_stage = if mode == :sequential, do: idx, else: 0
 
     with {:ok, name} <- validate_step_name(fetch_attr(raw, :name), idx, seen),
+         {:ok, goal} <- validate_goal(fetch_attr(raw, :goal), "Step #{name} goal"),
          {:ok, prompt} <- validate_step_prompt(fetch_attr(raw, :prompt), name),
          {:ok, stage_index} <-
            validate_stage_index(
@@ -1266,6 +1307,7 @@ defmodule Ontic.Flows do
       {:ok,
        %{
          name: name,
+         goal: goal,
          prompt: prompt,
          stage_index: stage_index,
          role: role,
@@ -1352,8 +1394,9 @@ defmodule Ontic.Flows do
   defp screen_step_inputs(steps) do
     Enum.reduce_while(steps, {:ok, []}, fn step, {:ok, acc} ->
       with {:ok, role} <- screen_text(step.role),
+           {:ok, goal} <- screen_text(step.goal),
            {:ok, prompt} <- screen_text(step.prompt) do
-        {:cont, {:ok, [%{step | role: role, prompt: prompt} | acc]}}
+        {:cont, {:ok, [%{step | role: role, goal: goal, prompt: prompt} | acc]}}
       else
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -1406,11 +1449,18 @@ defmodule Ontic.Flows.StepWatcher do
   # answer into `sessions.council_answer_text`, and reports completion to
   # `Ontic.Flows.record_step_result/3` immediately. If this process dies during
   # a crash or restart, `Ontic.Flows.reconcile_stuck/0` recovers from Postgres.
+  #
+  # Its entry in `Ontic.Flows.Live` says what the step does now
+  # (`Ontic.Flows.activity/1`) and goes when it does.
   use GenServer, restart: :temporary
 
   alias Ontic.{Flows, Helpers, Repo, Runtime}
   alias Ontic.Helpers.Open
   alias Ontic.Sessions.Session
+
+  @live Ontic.Flows.Live
+  # A step that calls ten tools a second still says so once.
+  @tell_every to_timeout(second: 1)
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
@@ -1418,6 +1468,7 @@ defmodule Ontic.Flows.StepWatcher do
   def init(%{step_id: step_id, attempt: attempt, session_id: session_id} = args) do
     Ontic.Env.adopt_callers(args[:test_callers])
     :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(session_id))
+    _ = Registry.register(@live, session_id, %{tool: nil, tools: 0})
 
     monitor =
       case Runtime.whereis(session_id) do
@@ -1426,9 +1477,12 @@ defmodule Ontic.Flows.StepWatcher do
       end
 
     state = %{
+      run_id: args.run_id,
       step_id: step_id,
       attempt: attempt,
       session_id: session_id,
+      calls: MapSet.new(),
+      telling: :idle,
       monitor: monitor,
       parent_id: Flows.step_parent(step_id),
       held: nil,
@@ -1485,7 +1539,19 @@ defmodule Ontic.Flows.StepWatcher do
     end
   end
 
+  def handle_info(:tell, %{telling: :due} = state),
+    do: {:noreply, tell(%{state | telling: :idle})}
+
+  def handle_info(:tell, state), do: {:noreply, %{state | telling: :idle}}
+
   def handle_info(_msg, state), do: {:noreply, state}
+
+  defp handle_event({:tool_started, %{call_id: call, name: name}}, state) do
+    calls = MapSet.put(state.calls, call)
+    doing = %{tool: name, tools: MapSet.size(calls)}
+    _ = Registry.update_value(@live, state.session_id, fn _was -> doing end)
+    {:noreply, tell(%{state | calls: calls})}
+  end
 
   defp handle_event({:text_delta, %{message_id: mid, text: text}}, state) when is_binary(text) do
     order = if Map.has_key?(state.texts, mid), do: state.order, else: [mid | state.order]
@@ -1529,6 +1595,14 @@ defmodule Ontic.Flows.StepWatcher do
   end
 
   defp handle_event(_event, state), do: {:noreply, state}
+
+  defp tell(%{telling: :idle} = state) do
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Flows.live_topic(), {:flow_activity, state.run_id})
+    Process.send_after(self(), :tell, @tell_every)
+    %{state | telling: :told}
+  end
+
+  defp tell(state), do: %{state | telling: :due}
 
   defp turn_answer(state, seq, text) do
     if Open.list(state.session_id) == [],

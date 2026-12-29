@@ -139,7 +139,7 @@ defmodule OnticWeb.Components.FlowComponentsTest do
     assert html =~ "skeptic"
     assert html =~ "builder"
     assert html =~ "Attempt 2/3"
-    assert html =~ "Show output"
+    assert html =~ "Show full output"
     assert html =~ "No blockers found in auth middleware."
     assert html =~ "Open thread"
     assert html =~ "Cancel flow"
@@ -247,5 +247,139 @@ defmodule OnticWeb.Components.FlowComponentsTest do
     view = FlowView.present(run)
     assert length(view.mini.columns) == 3
     assert view.mini.width <= 340
+  end
+
+  defp text(html, selector),
+    do:
+      html |> LazyHTML.from_fragment() |> LazyHTML.query(selector) |> LazyHTML.text() |> squish()
+
+  defp squish(text), do: text |> String.split() |> Enum.join(" ")
+
+  defp with_goals(run) do
+    %{
+      run
+      | definition: %{
+          "goal" => "Say if the release can go out.",
+          "steps" => [%{"name" => "critic", "goal" => "Find blockers in auth."}]
+        }
+    }
+  end
+
+  @tag spec: "ontic.workers.req.flow_lines"
+  test "a card says what the flow is for, what runs now and what each step found" do
+    run = with_goals(sample_fan_out_join_run())
+    [critic, builder, join] = run.steps
+    builder = %{builder | prompt: "You are an architect. Check the build. Then report."}
+    run = %{run | steps: [critic, builder, join]}
+    activity = %{builder.session_id => %{tool: "Bash", tools: 14}}
+    view = FlowView.present(run, activity: activity)
+
+    folded = render_component(&FlowComponents.flow_card/1, id: "c", flow: view)
+    assert text(folded, "#c-goal") == "Say if the release can go out."
+    assert text(folded, "#c-now") == "builder Running a command · 14 tools"
+
+    open = render_component(&FlowComponents.flow_card/1, id: "c", flow: view, expanded: true)
+    refute open =~ "c-now"
+    step = &"[data-flow-step=#{&1}] #{&2}"
+    assert text(open, step.("critic", "[data-flow-goal]")) == "Find blockers in auth."
+
+    assert text(open, step.("critic", "[data-flow-takeaway]")) ==
+             "No blockers found in auth middleware."
+
+    # Without a goal the prompt's own first sentence stands in.
+    assert text(open, step.("builder", "[data-flow-goal]")) == "Check the build."
+
+    assert text(open, step.("builder", "[data-flow-activity]")) ==
+             "Running a command · 14 tools"
+
+    assert text(open, step.("join", "[data-flow-activity]")) == "Waits for stage 1"
+
+    # A tick moves the words alone: each keeps its one line.
+    ticked = FlowView.put_activity(view, %{builder.session_id => %{tool: "Read", tools: 15}})
+    assert ticked.now_line.doing =~ "15 tools"
+    assert ticked.mini == view.mini
+
+    unknown = FlowView.put_activity(view, %{builder.session_id => %{tool: "zz_wire", tools: 1}})
+    assert unknown.now_line == %{step: "builder", doing: "Working · 1 tool"}
+    assert FlowView.put_activity(view, %{}).now_line.doing == "Working"
+  end
+
+  @tag spec: "ontic.workers.req.flow_lines"
+  test "an ended flow says how it ended, folded and at its gate, and a failure says why first" do
+    [critic, builder, join] = sample_fan_out_join_run().steps
+    done = &%{&1 | status: :completed, output: &2}
+
+    run =
+      sample_fan_out_join_run(%{
+        status: :completed,
+        steps: [
+          critic,
+          done.(builder, "It builds."),
+          done.(join, "## Result\n\n**The release can go out.** Nothing blocks it.")
+        ]
+      })
+
+    outcome = "The release can go out. Nothing blocks it."
+    # A flow from before goals says its steps instead.
+    assert FlowView.present(run).goal == "3 steps: critic, builder, join"
+
+    folded = render_component(&FlowComponents.flow_card/1, id: "c", flow: run)
+    assert text(folded, "#c-outcome") == outcome
+    open = render_component(&FlowComponents.flow_card/1, id: "c", flow: run, expanded: true)
+    assert text(open, "#c-outcome") == ""
+    assert text(open, "[data-flow-pipeline-gate] [data-flow-outcome]") == outcome
+
+    failed = %{builder | status: :failed, prompt: "Check the build.", error: "The login ran out."}
+    run = %{run | status: :failed, error: "raw", steps: [critic, failed]}
+    folded = render_component(&FlowComponents.flow_card/1, id: "c", flow: run)
+    assert text(folded, "#c-outcome") == "builder: The login ran out."
+    open = render_component(&FlowComponents.flow_card/1, id: "c", flow: run, expanded: true)
+    box = text(open, "[data-flow-step=builder]")
+    {why, _} = :binary.match(box, "The login ran out.")
+    {goal, _} = :binary.match(box, "Check the build.")
+    {button, _} = :binary.match(box, "Open thread")
+    assert why < goal and goal < button
+    refute open =~ "Show full error"
+
+    # A long reason is cut, and the whole of it is one tap away.
+    long = String.duplicate("The disk is full. ", 40)
+    run = %{run | steps: [critic, %{failed | error: long}]}
+    open = render_component(&FlowComponents.flow_card/1, id: "c", flow: run, expanded: true)
+    assert String.length(text(open, "[data-flow-step=builder] [data-flow-reason]")) <= 180
+    assert open =~ "Show full error"
+    assert open =~ String.trim(long)
+  end
+
+  @tag spec: "ontic.workers.req.flow_lines"
+  test "a linked machine's own lines show, and an older one's flow draws as before" do
+    peer = %{instance: "sparebox", title: "Audit", mode: :parallel, status: :running}
+
+    view =
+      FlowView.present(
+        Map.merge(peer, %{
+          id: "a",
+          goal: "Find slow queries.",
+          steps: [
+            %{
+              "id" => "s1",
+              "name" => "Read the log",
+              "stage_index" => 0,
+              "status" => "running",
+              "goal" => "List the ten slowest.",
+              "activity" => "Searching the code · 3 tools"
+            }
+          ]
+        })
+      )
+
+    assert view.goal == "Find slow queries."
+    assert view.now_line == %{step: "Read the log", doing: "Searching the code · 3 tools"}
+    assert [%{goal: "List the ten slowest."}] = view.steps
+    assert FlowView.put_activity(view, %{}) == view
+
+    old = FlowView.present(Map.merge(peer, %{id: "b", steps_total: 2, steps_running: 1}))
+    assert {old.goal, old.now_line, old.outcome} == {nil, nil, nil}
+    html = render_component(&FlowComponents.flow_card/1, id: "b", flow: old)
+    for mark <- ~w(goal now outcome), do: refute(html =~ "data-flow-#{mark}")
   end
 end
