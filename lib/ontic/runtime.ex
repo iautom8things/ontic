@@ -2099,6 +2099,7 @@ defmodule Ontic.Runtime do
 
     Repo.one(
       from s in Session,
+        as: :session,
         where: s.kind == ^kind,
         where: ^owner_filter(agent, kind, opts[:thread_id]),
         where: ^ticket_filter(ticket),
@@ -2107,7 +2108,11 @@ defmodule Ontic.Runtime do
         # goes on from what was there before it.
         where:
           is_nil(s.end_reason) or s.end_reason != :idle or s.source != "ontic" or
-            s.id in subquery(from t in Ontic.Sessions.Turn, select: t.session_id),
+            exists(
+              from t in Ontic.Sessions.Turn,
+                where: t.session_id == parent_as(:session).id,
+                select: 1
+            ),
         order_by: [desc: s.inserted_at],
         limit: 1
     )
