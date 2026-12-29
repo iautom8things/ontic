@@ -11,6 +11,10 @@ defmodule OnticWeb.ThreadShipReceiptTest do
   alias Ontic.Runtime.Records
   alias Ontic.Sessions.{Session, Turn}
 
+  # The message sent below. Its row is `you-resume` when the page draws it as it is sent and
+  # `you-s-resume` when the page reads it from the session's store, and either can come first.
+  @resumed "#entries > [id^=entry-you-][id$=-resume]"
+
   setup :register_and_log_in_owner
 
   setup do
@@ -111,7 +115,7 @@ defmodule OnticWeb.ThreadShipReceiptTest do
 
     assert has_element?(
              view,
-             "#entry-you-s-u-1 + #{late} + #{receipt} ~ #entry-you-s-u-2 ~ #entry-you-resume"
+             "#entry-you-s-u-1 + #{late} + #{receipt} ~ #entry-you-s-u-2 ~ [id^=entry-you-][id$=-resume]"
            )
   end
 
@@ -165,10 +169,11 @@ defmodule OnticWeb.ThreadShipReceiptTest do
                assigns.session.id in assigns.resume_chain
            end)
 
+    assert Ontic.RuntimeCase.eventually(fn -> has_element?(view, @resumed, "Continue") end)
     render_async(view, 5000)
-    assert has_element?(view, "#entry-you-resume", "Continue")
-    refute has_element?(view, "#entry-you-resume ~ [id^=entry-sys-ship-]")
-    refute has_element?(view, "#entry-you-resume ~ [id^=entry-day-]")
+    assert has_element?(view, @resumed, "Continue")
+    refute has_element?(view, @resumed <> " ~ [id^=entry-sys-ship-]")
+    refute has_element?(view, @resumed <> " ~ [id^=entry-day-]")
   end
 
   @tag spec: ["ontic.web.threads.req.turn_end_lines", "ontic.deploy.req.ship_receipt"]
