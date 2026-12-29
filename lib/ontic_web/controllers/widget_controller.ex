@@ -7,6 +7,7 @@ defmodule OnticWeb.WidgetController do
   """
   use OnticWeb, :controller
 
+  alias Ontic.Fleet.Contents
   alias Ontic.Parts.Html
   alias OnticWeb.DomainFocus
 
@@ -40,7 +41,7 @@ defmodule OnticWeb.WidgetController do
     key =
       :crypto.mac(:hmac, :sha256, session, [
         :erlang.term_to_binary({scope, owner, domain, id, widget.inherit_theme}),
-        widget.html
+        with({:kept, hash} <- widget.html, do: hash)
       ])
       |> Base.url_encode64(padding: false)
 
@@ -70,11 +71,34 @@ defmodule OnticWeb.WidgetController do
     # A top-level document has no parent frame-src policy.
     with dest when dest in [[], ["iframe"]] <- get_req_header(conn, "sec-fetch-dest"),
          {:ok, widget} <- fetch(get_session(conn), key) do
-      html(conn, Html.document(widget))
+      send_widget(conn, widget)
     else
       _ -> send_resp(conn, 404, "")
     end
   end
+
+  # One of a linked machine goes to the frame from its file, in pieces.
+  defp send_widget(conn, %{html: {:kept, hash}} = widget) do
+    case Contents.path(hash) do
+      nil ->
+        send_resp(conn, 404, "")
+
+      path ->
+        {head, foot} = Html.around(widget)
+        conn = conn |> put_resp_content_type("text/html") |> send_chunked(200)
+
+        [[head], File.stream!(path, 65_536), [foot]]
+        |> Stream.concat()
+        |> Enum.reduce_while(conn, fn piece, conn ->
+          case chunk(conn, piece) do
+            {:ok, conn} -> {:cont, conn}
+            {:error, _closed} -> {:halt, conn}
+          end
+        end)
+    end
+  end
+
+  defp send_widget(conn, widget), do: html(conn, Html.document(widget))
 
   def fetch(session, key) do
     with [{_, widget} | _] <- Registry.lookup(@registry, {__MODULE__, login(session), key}),

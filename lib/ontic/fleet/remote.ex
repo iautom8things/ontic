@@ -34,7 +34,7 @@ defmodule Ontic.Fleet.Remote do
 
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
-  alias Ontic.Fleet.{Answer, Peer, Starters, Store}
+  alias Ontic.Fleet.{Answer, Contents, Peer, Starters, Store}
   alias Ontic.Holds.Hold
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
@@ -2835,13 +2835,107 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  @doc "Reads the peer's attachment `id`, or its thumbnail, into the file `path`, and answers its type."
+  @doc """
+  The peer's attachment `id`, or the small picture of it, as `{:ok, path, type}`. It is read
+  once and then kept here (`Ontic.Fleet.Contents`), a file that is no picture not at all.
+  """
   @spec get_file(String.t(), String.t(), boolean(), Path.t()) ::
-          {:ok, String.t()} | {:error, term()}
-  def get_file(instance, id, thumbnail?, path) do
+          {:ok, Path.t(), String.t()} | {:error, term()}
+  def get_file(instance, id, small?, path) do
     url = "/peer/v1/operator/files/" <> URI.encode(id, &URI.char_unreserved?/1)
-    download(instance, url, if(thumbnail?, do: [thumb: 1], else: []), path)
+    read = &in_pieces(instance, url, if(small?, do: [thumb: 1], else: []), &1)
+
+    if key = picture_key(id, small?) do
+      kept =
+        Contents.keep(
+          key,
+          fn path ->
+            with {:ok, type} <- read.(path) do
+              case MIME.extensions(type) do
+                [ext | _] -> {:ok, ext}
+                [] -> {:error, :not_found}
+              end
+            end
+          end,
+          check: not small?
+        )
+
+      with {:ok, path} <- kept, do: {:ok, path, MIME.from_path(path)}
+    else
+      with {:ok, type} <- read.(path), do: {:ok, path, type}
+    end
   end
+
+  @doc "Whether the small picture of the peer's attachment `id` is kept here."
+  @spec small_kept?(String.t()) :: boolean()
+  def small_kept?(id) do
+    key = picture_key(id, true)
+    key != nil and Contents.path(key) != nil
+  end
+
+  # An attachment's id ends in the hash of its content and its extension.
+  defp picture_key(id, small?) do
+    case Regex.run(~r/-([0-9a-f]{64})\.(png|jpg|gif|webp)\z/, id) do
+      [_, hash, _ext] -> if small?, do: hash <> "-small", else: hash
+      nil -> nil
+    end
+  end
+
+  @doc """
+  Reads the widget `hash` that the entry `id` of a peer's thread shows, which `token` allows,
+  and keeps it here (`Ontic.Fleet.Contents`). It comes packed.
+  """
+  @spec get_shown(String.t(), String.t(), String.t(), String.t(), String.t()) ::
+          {:ok, Path.t()} | {:error, term()}
+  def get_shown(instance, slug, id, hash, token) do
+    url = below_thread(slug, ["shown", id, "content"])
+
+    Contents.keep(
+      hash,
+      fn path ->
+        with {:ok, _type} <- in_pieces(instance, url, [token: token], path),
+             {:ok, packed} <- File.read(path),
+             :ok <- File.write(path, :zlib.gunzip(packed)),
+             do: {:ok, "html"}
+      end,
+      check: true
+    )
+  end
+
+  # One piece after the other, so what else goes over the link, a thread's text first of all,
+  # waits for one piece at most. A peer on an older Ontic sends the whole as the first.
+  defp in_pieces(instance, url, params, path, from \\ 0) do
+    with {:ok, req} <- Peer.rpc(instance),
+         {:ok, %Req.Response{status: 200} = response} <-
+           Req.get(req,
+             url: url,
+             params: [from: from] ++ params,
+             into: File.stream!(path, [:append]),
+             receive_timeout: @file_ms
+           ) do
+      %File.Stat{size: here} = File.stat!(path)
+
+      case Req.Response.get_header(response, "x-ontic-size") do
+        [size] when here > from ->
+          if here < String.to_integer(size),
+            do: in_pieces(instance, url, params, path, here),
+            else: {:ok, type(response)}
+
+        _whole ->
+          {:ok, type(response)}
+      end
+    else
+      other -> not_read(other)
+    end
+  end
+
+  defp type(response),
+    do:
+      response
+      |> Req.Response.get_header("content-type")
+      |> List.first("")
+      |> String.split(";")
+      |> hd()
 
   @doc "Reads the image artifact `key` of a peer's thread into the file `path`, and answers its type."
   @spec get_artifact_image(String.t(), String.t(), String.t(), Path.t()) ::
@@ -2881,16 +2975,15 @@ defmodule Ontic.Fleet.Remote do
            ) do
       {:ok, response |> Req.Response.get_header("content-type") |> List.first("")}
     else
-      {:ok, %Req.Response{status: status}} when status in [502, 503, 504] ->
-        {:error, Answer.meaning(status)}
-
-      {:ok, %Req.Response{}} ->
-        {:error, :not_found}
-
-      {:error, _exception} ->
-        {:error, :offline}
+      other -> not_read(other)
     end
   end
+
+  defp not_read({:ok, %Req.Response{status: status}}) when status in [502, 503, 504],
+    do: {:error, Answer.meaning(status)}
+
+  defp not_read({:ok, %Req.Response{}}), do: {:error, :not_found}
+  defp not_read({:error, _exception}), do: {:error, :offline}
 
   # A long conversation is tens of megabytes.
   @conversation_ms to_timeout(minute: 5)

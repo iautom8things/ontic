@@ -88,7 +88,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
   import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1]
 
-  alias Ontic.{Attention, Domains, Repo, Runtime, Stamp}
+  alias Ontic.{Artifacts, Attention, Domains, Repo, Runtime, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
@@ -122,6 +122,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     Quota,
     RemoteActivity,
     RemoteAgent,
+    RemoteArtifacts,
     RemoteTabs,
     RemoteUsage,
     Thread
@@ -131,6 +132,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias OnticWeb.ThreadLive.TurnEnd
   alias OnticWeb.ThreadLive.ContextMenu
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
+
+  # How much of what an agent showed a page asks for at once.
+  @shown_reads 2
 
   @limit 50
   @limit_max 200
@@ -189,7 +193,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     only = opts[:only]
     read = read(thread, id, window, only, opts[:opened] == true)
 
-    entries = Enum.flat_map(read.entries, &entry_json/1)
+    entries = read.entries |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)
     upto = min(upto || length(entries), length(entries))
     from = max(upto - limit, 0)
 
@@ -656,11 +660,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         "read_at" => entry[:read_at],
         "kept" => entry[:kept],
         "message_id" => entry[:message_id],
-        "attachments" =>
-          for(
-            ref <- entry[:attachments] || [],
-            do: Map.take(ref, [:id, :name, :mime, :width, :height])
-          )
+        "attachments" => Enum.map(entry[:attachments] || [], &ref_json/1)
       })
     ]
 
@@ -720,15 +720,48 @@ defmodule OnticWeb.ThreadLive.Remote do
     [Map.merge(base(entry, "switch"), Map.new(fields))]
   end
 
-  # A page that draws no such entry leaves it out, as every Ontic does with a type it does not
-  # know. An opened thread says where it opens (`opened_json/3`).
+  # What an agent showed, at its place (ontic.web.threads.req.linked_shown). Pictures go by
+  # their refs, and the page asks for the rest by the entry's id (`RemoteArtifacts.shown/3`).
+  # An Ontic that does not know the type leaves it out. An opened thread says where it opens
+  # (`opened_json/3`).
   def entry_json(%{type: :images, images: images} = entry),
-    do: [Map.put(base(entry, "shown"), "what", many(images, "picture"))]
+    do: [
+      entry
+      |> shown_json("images", many(images, "picture"))
+      |> Map.put("images", Enum.map(images, &ref_json/1))
+    ]
 
-  def entry_json(%{type: :files, files: [_ | _] = files} = entry),
-    do: [Map.put(base(entry, "shown"), "what", many(files, "file"))]
+  def entry_json(%{type: :files, files: files} = entry) do
+    lines = for file <- files, do: %{"name" => file.name, "lines" => file.to - file.from + 1}
+
+    [
+      entry
+      |> shown_json("files", many(files, "file"))
+      |> Map.merge(%{"missed" => entry[:missed] || [], "files" => lines})
+    ]
+  end
+
+  def entry_json(%{type: :part} = entry) do
+    measures = RemoteArtifacts.measures(entry[:input])
+    what = if part = measures["part"], do: "a #{part}", else: "a chart or a widget"
+    [entry |> shown_json("part", what) |> Map.merge(measures)]
+  end
 
   def entry_json(_entry), do: []
+
+  defp shown_json(entry, kind, what) do
+    entry
+    |> base("shown")
+    |> Map.merge(%{
+      "kind" => kind,
+      "what" => what,
+      "head" => entry[:head?] == true,
+      "caption" => entry[:caption],
+      "session_id" => entry[:session_id]
+    })
+  end
+
+  defp ref_json(ref), do: Map.take(ref, [:id, :name, :mime, :width, :height])
 
   defp many([_one], what), do: "a #{what}"
   defp many(all, what), do: "#{length(all)} #{what}s"
@@ -832,7 +865,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         work = Entries.work_snapshot(info)
         {entries, state} = Entries.reattach([], ring, nil, [], 0, work)
         state = if status in [:running, :waiting], do: Entries.open_turn(state), else: state
-        {%{state | seq: max(state.seq, seq)}, Enum.flat_map(entries, &entry_json/1), status}
+        entries = entries |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)
+        {%{state | seq: max(state.seq, seq)}, entries, status}
 
       _ended ->
         {Entries.new(), [], :starting}
@@ -840,11 +874,30 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   @doc "Folds one stamped session event into `state`: the entries it adds or changes, as JSON."
-  @spec step(Entries.t(), map()) :: {Entries.t(), [map()]}
-  def step(state, stamped) do
+  @spec step(Entries.t(), map(), String.t() | nil) :: {Entries.t(), [map()]}
+  def step(state, stamped, id \\ nil) do
     {state, changed} = Entries.step(state, stamped)
-    {state, Enum.flat_map(changed, &entry_json/1)}
+    {state, changed |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)}
   end
+
+  # A part that just ran, with what its call asked for in the live session `id`.
+  defp asked(%{type: :part, input: nil} = entry, id) when is_binary(id) do
+    case Runtime.Session.call_detail(id, entry.call_id) do
+      %{input: input} ->
+        # The live session keeps only the start of a long HTML, which measures nothing.
+        input =
+          if Artifacts.cut?(input),
+            do: Map.update!(input, "spec", &Map.delete(&1, "html")),
+            else: input
+
+        Map.merge(entry, %{input: input, session_id: id})
+
+      _none ->
+        entry
+    end
+  end
+
+  defp asked(entry, _id), do: entry
 
   @doc "Ends the open turn in `state` as the session goes idle: its run and closed messages."
   @spec finish(Entries.t()) :: {Entries.t(), [map()]}
@@ -925,6 +978,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       said: %{},
       # The rows of those entries, oldest first.
       rows: [],
+      # The pictures, charts, widgets and files among them by id, as {state, entry}: :far from
+      # the screen, {:waiting, order}, :reading, :failed or :ready. A page that is read again
+      # asks for none twice.
+      shown: %{},
       # How often older messages came, for the page to keep the reader's place.
       earlier_revision: 0,
       # When the agent said the newest message this page drew.
@@ -1145,6 +1202,86 @@ defmodule OnticWeb.ThreadLive.Remote do
       said: Enum.into(entries, said, &{"entry-" <> &1.id, {&1[:text], &1[:at]}}),
       newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end)
     )
+    |> place_shown(entries)
+  end
+
+  # What `entries` show stays there until its place comes near the screen.
+  defp place_shown(socket, entries) do
+    shown =
+      for %{wait: %{}, id: id} = entry <- entries,
+          not match?(%{^id => {{:waiting, _order}, _entry}}, socket.assigns.remote.shown),
+          not match?(%{^id => {:reading, _entry}}, socket.assigns.remote.shown),
+          into: socket.assigns.remote.shown,
+          do: {id, {if(entry[:ready?], do: :ready, else: :far), entry}}
+
+    put(socket, shown: shown)
+  end
+
+  # Asks that machine for what the entry `id` shows.
+  defp ask_shown(socket, id) do
+    case socket.assigns.remote.shown do
+      %{^id => {state, entry}} when state in [:far, :failed] ->
+        order = System.unique_integer([:monotonic])
+        socket |> put_shown(id, {:waiting, order}, entry) |> read_shown()
+
+      _asked ->
+        socket
+    end
+  end
+
+  # Two at a time, what came near last first, so the link stays free for what the agent says.
+  defp read_shown(%{assigns: %{remote: remote}} = socket) do
+    free = @shown_reads - Enum.count(remote.shown, &match?({_id, {:reading, _entry}}, &1))
+    waiting = for {id, {{:waiting, order}, entry}} <- remote.shown, do: {order, id, entry}
+
+    waiting
+    |> Enum.sort(:desc)
+    |> Enum.take(max(free, 0))
+    |> Enum.reduce(socket, fn {_order, id, entry}, socket ->
+      of = Map.take(remote, [:instance, :slug])
+
+      socket
+      |> put_shown(id, :reading, entry)
+      |> start_async({:remote, :shown, {remote.key, id}}, fn ->
+        RemoteArtifacts.shown(of, entry)
+      end)
+    end)
+  end
+
+  defp put_shown(%{assigns: %{remote: %{shown: shown}}} = socket, id, state, entry),
+    do: put(socket, shown: Map.put(shown, id, {state, entry}))
+
+  # An entry as it was last read, where the page tells of it again, or as it is kept here.
+  defp filled(%{wait: %{}, id: id} = entry, remote) do
+    with %{^id => {:ready, ready}} <- remote.shown do
+      ready
+    else
+      _not_read ->
+        case RemoteArtifacts.kept(Map.take(remote, [:instance, :slug]), entry) do
+          nil -> entry
+          fields -> ready(entry, fields, remote.key)
+        end
+    end
+  end
+
+  defp filled(entry, _remote), do: entry
+
+  defp ready(entry, fields, key) do
+    {domain, fields} = Map.pop(fields, :domain)
+
+    entry
+    |> Map.merge(fields)
+    |> Map.merge(%{
+      ready?: true,
+      widget_context: %{scope: :thread_parts, owner: key, domain: domain}
+    })
+  end
+
+  # Draws `entry` again in its row, if the row still stands.
+  defp redraw(%{assigns: %{remote: %{said: said}}} = socket, entry) do
+    if is_map_key(said, "entry-" <> entry.id),
+      do: stream_insert(socket, :entries, entry),
+      else: socket
   end
 
   # What the thread said when it was last read, until its stream answers.
@@ -1287,6 +1424,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     Kept.unsubscribe({remote.instance, remote.slug})
     if remote.retry, do: Process.cancel_timer(remote.retry)
     link_strip(socket, nil)
+    OnticWeb.WidgetController.prune(:thread_parts)
     assign(socket, remote: nil)
   end
 
@@ -2004,7 +2142,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # A peer's entries as the thread's components draw them. A sender on
   # the peer itself reads as on that machine, and opens its session there.
-  defp decode_entries(entries, socket), do: decoded(entries, socket.assigns.remote.instance)
+  defp decode_entries(entries, socket) do
+    remote = socket.assigns.remote
+    entries |> decoded(remote.instance) |> Enum.map(&filled(&1, remote))
+  end
 
   @doc "`entries` as `instance` sent them, for the thread's components."
   @spec decoded([map()], String.t()) :: [map()]
@@ -2089,7 +2230,73 @@ defmodule OnticWeb.ThreadLive.Remote do
       at: time(json["at"])
     }
 
+  defp decode("shown", json, instance), do: shown(json["kind"], json, instance)
   defp decode(_type, _json, _instance), do: nil
+
+  # What each waits with is all its place needs: a picture's size, a widget's height, the rows
+  # of a chart and the lines of a file.
+  defp shown("images", json, instance),
+    do:
+      json
+      |> shown_entry(:images)
+      |> Map.merge(%{images: attachments(json["images"], instance), wait: %{}})
+
+  defp shown("files", json, _instance) do
+    files =
+      for %{"name" => name, "lines" => lines} <- List.wrap(json["files"]),
+          is_binary(name) and is_integer(lines) and lines in 1..100_000,
+          do: %{name: name, lines: lines}
+
+    json
+    |> shown_entry(:files)
+    |> Map.merge(%{
+      files: [],
+      missed: Enum.filter(List.wrap(json["missed"]), &is_binary/1),
+      file_blocks: [],
+      wait: %{files: files}
+    })
+  end
+
+  defp shown("part", json, _instance) do
+    text = &if(is_binary(json[&1]), do: json[&1])
+    number = &if(is_integer(json[&1]) and json[&1] >= 0, do: json[&1])
+
+    json
+    |> shown_entry(:part)
+    |> Map.merge(%{
+      ref: %{id: json["id"], source: nil},
+      input: %{},
+      mode: "chart",
+      wait: %{
+        part: text.("part"),
+        title: text.("title"),
+        hash: text.("hash"),
+        bytes: number.("bytes"),
+        height: number.("height"),
+        viewport: text.("viewport"),
+        mark: text.("mark"),
+        rows: number.("rows")
+      }
+    })
+  end
+
+  # An older Ontic only names what it showed.
+  defp shown(_none, %{"what" => what} = json, instance) when is_binary(what) do
+    words = "#{instance} showed #{what} here. Its version of Ontic does not send it."
+    json |> shown_entry(:not_shown) |> Map.merge(%{text: words, update: instance})
+  end
+
+  defp shown(_none, _json, _instance), do: nil
+
+  defp shown_entry(json, type),
+    do: %{
+      id: json["id"],
+      type: type,
+      at: time(json["at"]),
+      head?: json["head"] == true,
+      caption: if(is_binary(json["caption"]), do: json["caption"]),
+      session_id: if(is_binary(json["session_id"]), do: json["session_id"])
+    }
 
   # Another harness than this Ontic knows draws nothing, and a field that is no text is left out.
   defp switch(json, at, key) do
@@ -2807,6 +3014,28 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   ## Find in this thread (ontic.web.threads.req.linked_find)
 
+  def handle_event("shown_near", %{"id" => id}, socket), do: {:noreply, ask_shown(socket, id)}
+
+  def handle_event("shown_retry", %{"id" => id}, socket) do
+    case socket.assigns.remote.shown do
+      %{^id => {:failed, entry}} -> {:noreply, socket |> redraw(entry) |> ask_shown(id)}
+      _other -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("part_view", %{"part" => id, "mode" => mode}, socket)
+      when mode in ["chart", "table"],
+      do: change_part(socket, id, &(&1 |> Map.put(:mode, mode) |> Map.delete(:show_all)))
+
+  def handle_event("part_expand", %{"part" => id}, socket),
+    do: change_part(socket, id, &Map.put(&1, :show_all, !&1[:show_all]))
+
+  def handle_event("part_snap", %{"part" => id, "width" => width, "theme" => theme}, socket)
+      when width in ["desktop", "phone"] and theme in ["light", "dark"] do
+    entry = with %{^id => {:ready, entry}} <- socket.assigns.remote.shown, do: entry
+    {:noreply, ThreadLive.snap_part(socket, id, entry, width, theme)}
+  end
+
   def handle_event("find_open", _params, socket) do
     search = socket.assigns.remote.search || ThreadLive.new_find()
     {:noreply, put(socket, search: search, info: false)}
@@ -2858,6 +3087,17 @@ defmodule OnticWeb.ThreadLive.Remote do
     Logger.warning("a linked thread's page has no answer for #{event}")
     words = "That does not work on a thread of #{socket.assigns.remote.instance} yet."
     {:noreply, put_flash(socket, :error, words)}
+  end
+
+  defp change_part(socket, id, change) do
+    case socket.assigns.remote.shown do
+      %{^id => {:ready, %{validation: {:ok, %{kind: :chart}}} = entry}} ->
+        entry = change.(entry)
+        {:noreply, socket |> put_shown(id, :ready, entry) |> redraw(entry)}
+
+      _other ->
+        {:noreply, socket}
+    end
   end
 
   defp pr_watch(%{assigns: %{remote: %{offline: true} = remote}} = socket, _action, _id),
@@ -2940,6 +3180,36 @@ defmodule OnticWeb.ThreadLive.Remote do
   @doc "Handles the answer of a call the remote thread's page made."
   @spec handle_async(term(), term(), Phoenix.LiveView.Socket.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
+  def handle_async(
+        {:remote, :shown, {key, id}},
+        result,
+        %{assigns: %{remote: %{key: key, shown: shown}}} = socket
+      )
+      when is_map_key(shown, id) do
+    {_reading, entry} = shown[id]
+
+    socket =
+      case result do
+        {:ok, {:ok, read}} ->
+          entry = ready(entry, read, key)
+          socket |> put_shown(id, :ready, entry) |> redraw(entry)
+
+        failed ->
+          words =
+            case failed do
+              {:ok, {:error, words}} -> words
+              _exit -> refused(failed, socket.assigns.remote.instance)
+            end
+
+          line = %{entry | type: :not_shown} |> Map.put(:text, "Could not show this. #{words}")
+          socket |> put_shown(id, :failed, entry) |> redraw(line)
+      end
+
+    {:noreply, read_shown(socket)}
+  end
+
+  def handle_async({:remote, :shown, _gone}, _result, socket), do: {:noreply, socket}
+
   def handle_async({:remote, :activity, {key, asked}}, result, socket) do
     case socket.assigns.remote do
       %{key: ^key, activity: %{asked: ^asked} = activity} ->
@@ -3677,8 +3947,14 @@ defmodule OnticWeb.ThreadLive.Remote do
                     thread={@remote.thread}
                     href={activity?(@remote) && activity_path(@remote, entry.id)}
                   />
+                  <.not_shown
+                    :if={entry.type == :not_shown}
+                    entry={entry}
+                    thread={@remote.thread}
+                  />
+                  <.waiting :if={waits?(entry)} entry={entry} thread={@remote.thread} />
                   <.entry
-                    :if={entry.type != :remote_run}
+                    :if={entry.type not in [:remote_run, :not_shown] and not waits?(entry)}
                     entry={entry}
                     facts={entry[:facts] || %{}}
                     thread={@remote.thread}
@@ -4473,6 +4749,211 @@ defmodule OnticWeb.ThreadLive.Remote do
           {@entry.label}
         </.link>
       </p>
+    </div>
+    """
+  end
+
+  defp waits?(%{type: :not_shown}), do: false
+  defp waits?(%{wait: %{}} = entry), do: not Map.get(entry, :ready?, false)
+  defp waits?(_entry), do: false
+
+  attr :entry, :map, required: true
+  attr :thread, :map, required: true
+
+  # The place of what is still on the other machine: drawn as it will be with nothing in it,
+  # so it has the right height and nothing moves when it comes. It asks once it is within one
+  # screen of what is seen.
+  defp waiting(assigns) do
+    ~H"""
+    <div
+      id={"wait-" <> @entry.id}
+      data-entry="waiting"
+      data-head={@entry.head?}
+      data-id={@entry.id}
+      phx-hook=".ShownNear"
+      aria-busy="true"
+      class="grid min-w-0 grid-cols-1"
+    >
+      <ThreadComponents.agent_head
+        :if={@entry.head?}
+        id={@entry.id <> "-head"}
+        thread={@thread}
+        at={@entry.at}
+      />
+      <div class="relative grid min-w-0 grid-cols-1">
+        <div class="invisible grid min-w-0 grid-cols-1" inert aria-hidden="true">
+          <.blank entry={@entry} />
+        </div>
+        <p class="absolute inset-0 flex min-w-0 items-center justify-center gap-2 overflow-hidden rounded-obj border border-line bg-raised p-2 text-meta text-graphite">
+          <.spinner size="sm" />
+          <span class="min-w-0 truncate">{loading_words(@entry)}</span>
+        </p>
+      </div>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".ShownNear">
+        export default {
+          mounted() {
+            let root = this.el.parentElement
+            while (root && !/auto|scroll/.test(getComputedStyle(root).overflowY)) root = root.parentElement
+            if (root === document.scrollingElement || root === document.body) root = null
+            // What only passes by while they scroll is not asked for.
+            this.io = new IntersectionObserver(([seen]) => {
+              clearTimeout(this.timer)
+              if (seen.isIntersecting) this.timer = setTimeout(() => {
+                this.io.disconnect()
+                this.pushEvent("shown_near", {id: this.el.dataset.id})
+              }, 150)
+            }, {root, rootMargin: "100% 0px"})
+            this.io.observe(this.el)
+          },
+          destroyed() { clearTimeout(this.timer); this.io.disconnect() }
+        }
+      </script>
+    </div>
+    """
+  end
+
+  attr :entry, :map, required: true
+
+  defp blank(%{entry: %{type: :images}} = assigns) do
+    ~H"""
+    <figure class="grid min-w-0 gap-(--o-gap-block-phone) desk:gap-(--o-gap-block)">
+      <figcaption :if={@entry.caption not in [nil, ""]} class="text-body-sm text-ink wrap-anywhere">
+        {@entry.caption}
+      </figcaption>
+      <div class="flex w-full min-w-0 flex-wrap items-start gap-2">
+        <div :for={image <- @entry.images} class="o-picture-place" style={picture_size(image)}></div>
+      </div>
+    </figure>
+    """
+  end
+
+  defp blank(%{entry: %{type: :files, wait: %{files: files}} = entry} = assigns) do
+    blocks =
+      for {file, n} <- Enum.with_index(files) do
+        "\n"
+        |> List.duplicate(file.lines)
+        |> ThreadComponents.file_lines()
+        |> Map.merge(%{
+          id: "wait-#{entry.id}-#{n}",
+          name: file.name,
+          from: 1,
+          range: "#{file.lines} lines",
+          lang: nil,
+          writer: nil
+        })
+      end
+
+    assigns =
+      assign(assigns, entry: %{entry | id: "wait-" <> entry.id <> "-files", file_blocks: blocks})
+
+    ~H"""
+    <ThreadComponents.shown_files entry={@entry} />
+    """
+  end
+
+  defp blank(%{entry: %{wait: %{part: "chart"} = wait} = entry} = assigns) do
+    chart = %{
+      kind: :chart,
+      mark: if(wait.mark == "line", do: "line", else: "bar"),
+      title: wait.title || "Chart",
+      encoding: %{x: "x", y: "y", color: nil},
+      points:
+        for(
+          n <- 1..(wait.rows |> Kernel.||(6) |> max(2) |> min(200)),
+          do: %{x: n, y: n, series: nil}
+        ),
+      series: [nil],
+      source: nil
+    }
+
+    assigns = assign(assigns, entry: blank_part(entry, chart))
+
+    ~H"""
+    <OnticWeb.PartComponents.part entry={@entry} />
+    """
+  end
+
+  defp blank(%{entry: %{wait: wait} = entry} = assigns) do
+    widget = %{
+      kind: :html,
+      title: wait[:title] || "Widget",
+      html: nil,
+      inherit_theme: false,
+      height: wait[:height],
+      viewport: if(wait[:viewport] == "phone", do: "phone", else: "desktop"),
+      source: nil
+    }
+
+    assigns = assign(assigns, entry: blank_part(entry, widget))
+
+    ~H"""
+    <OnticWeb.PartComponents.part entry={@entry} />
+    """
+  end
+
+  defp blank_part(entry, part) do
+    Map.merge(entry, %{
+      id: "wait-" <> entry.id <> "-part",
+      validation: {:ok, part},
+      widget_context: %{scope: :thread_parts, owner: nil, domain: nil}
+    })
+  end
+
+  # As `ThreadComponents.image_list/1` sizes one.
+  defp picture_size(%{mime: "image/" <> _, width: width, height: height})
+       when is_integer(width) and is_integer(height) do
+    scale = min(1, 512 / max(width, height))
+    "--w: #{max(1, round(width * scale))}px; --ratio: #{width / height}"
+  end
+
+  defp picture_size(_file), do: "--w: 160px; --ratio: 5"
+
+  defp loading_words(%{type: :images, images: [_one]}), do: "Loading a picture"
+  defp loading_words(%{type: :images, images: all}), do: "Loading #{length(all)} pictures"
+  defp loading_words(%{type: :files, wait: %{files: [%{name: name}]}}), do: "Loading #{name}"
+  defp loading_words(%{type: :files, wait: %{files: all}}), do: "Loading #{length(all)} files"
+
+  defp loading_words(%{wait: wait}) do
+    size =
+      if wait.bytes != nil and wait.bytes >= 1_000_000,
+        do: ", #{Float.round(wait.bytes / 1_000_000, 1)} MB"
+
+    "Loading #{wait.title || wait.part || "what the agent showed"}#{size}"
+  end
+
+  attr :entry, :map, required: true
+  attr :thread, :map, required: true
+
+  # What did not come over, at its place: with Retry, or with the machine that needs an update.
+  defp not_shown(assigns) do
+    ~H"""
+    <div data-entry="not-shown" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
+      <ThreadComponents.agent_head
+        :if={@entry.head?}
+        id={@entry.id <> "-head"}
+        thread={@thread}
+        at={@entry.at}
+      />
+      <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-meta text-graphite">
+        <p class="min-w-0 wrap-anywhere">{@entry.text}</p>
+        <.link
+          :if={@entry[:update]}
+          navigate={Fleet.thread_path(@entry.update)}
+          class="inline-flex items-center font-semibold text-ink underline underline-offset-2 max-desk:min-h-(--o-hit)"
+        >
+          Open {@entry.update}
+        </.link>
+        <.button
+          :if={!@entry[:update]}
+          id={@entry.id <> "-retry"}
+          type="button"
+          size="sm"
+          phx-click="shown_retry"
+          phx-value-id={@entry.id}
+        >
+          Retry
+        </.button>
+      </div>
     </div>
     """
   end

@@ -1232,7 +1232,9 @@ defmodule OnticWeb.ThreadLive.Entries do
           entry = %{entry | head?: head?}
 
           entry =
-            if entry.type == :part, do: Map.put(entry, :session_id, st[:session_id]), else: entry
+            if entry.type == :part or (entry.type == :files and st[:session_id] != nil),
+              do: Map.put(entry, :session_id, st[:session_id]),
+              else: entry
 
           {[entry | acc], %{st | images: remember(images, entry)}}
       end

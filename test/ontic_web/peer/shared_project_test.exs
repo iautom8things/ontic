@@ -378,7 +378,11 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     shown =
       Page.entry_json(%{type: :images, id: "images-1", images: [%{}, %{}]}) ++
-        Page.entry_json(%{type: :files, id: "files-1", files: [%{}]})
+        Page.entry_json(%{
+          type: :files,
+          id: "files-1",
+          files: [%{name: "plan.md", from: 1, to: 2}]
+        })
 
     told = Page.opened_json("entries", %{"entries" => [you | shown], "live" => nil}, ["a"])
     assert [%{"attachments" => [^mine], "text" => text}, pictures, file] = told["entries"]

@@ -6,6 +6,8 @@ defmodule OnticWeb.Peer.ThreadFilesController do
 
     * `/artifacts` lists its artifacts, or with `older` the widgets older sessions showed.
     * `/artifacts/:key` answers what one shows, and `/artifacts/:key/image` an image's bytes.
+    * `/shown/:id` (`session`) answers what a chart, a widget or files in its messages show,
+      and `/shown/:id/content` (`token`, `from`) a piece of the widget, packed.
     * `/diff` (`scope`, `limit`) lists the changed files of its folder.
     * `/diff/file` (`scope`, `files`, `path`, `limit`) answers the lines of one of them.
 
@@ -13,7 +15,7 @@ defmodule OnticWeb.Peer.ThreadFilesController do
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.Peer.Scope
+  alias OnticWeb.Peer.{Piece, Scope}
   alias OnticWeb.ThreadLive.{RemoteArtifacts, RemoteDiff, Thread}
 
   plug :put_thread
@@ -44,6 +46,19 @@ defmodule OnticWeb.Peer.ThreadFilesController do
 
       {:error, :not_found} ->
         refuse(conn, 404, "The thread has no such image.")
+    end
+  end
+
+  def shown(conn, %{"id" => id} = params) do
+    %{thread: thread, peer_domains: domains} = conn.assigns
+    answer(conn, RemoteArtifacts.shown_json(thread, id, params["session"], domains))
+  end
+
+  # The token was given with the answer above, to who may see this entry of this thread.
+  def shown_content(conn, %{"id" => id, "token" => token} = params) do
+    case RemoteArtifacts.content(id, token) do
+      nil -> refuse(conn, 404, "The thread has no such widget.")
+      path -> Piece.send_piece(conn, params, path, "application/gzip")
     end
   end
 

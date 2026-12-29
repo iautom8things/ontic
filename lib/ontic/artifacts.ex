@@ -1127,8 +1127,7 @@ defmodule Ontic.Artifacts do
       )
       when provider in ["widget", "chart"] do
     with %Session{} = session <- Repo.get(Session, id),
-         %{input: %{} = input} when input != %{} <-
-           live_call(session, call_id) || stored_call.(session, call_id) do
+         %{input: %{} = input} when input != %{} <- call(session, call_id, stored_call) do
       source =
         with %{"path" => path, "sha256" => sha} <- row[:source], do: %{path: path, sha256: sha}
 
@@ -1209,6 +1208,11 @@ defmodule Ontic.Artifacts do
 
   defp image_href(id, sha256), do: "/files/artifacts/#{id}?v=#{String.slice(sha256, 0, 12)}"
 
+  @doc "The call `call_id` of `session` with all it was asked, live or as its harness stored it, or nil."
+  @spec call(Session.t(), String.t(), (Session.t(), String.t() -> map() | nil)) :: map() | nil
+  def call(session, call_id, stored_call),
+    do: live_call(session, call_id) || stored_call.(session, call_id)
+
   # A live session still holds the call; one that cut its content does not
   # hold all of it.
   defp live_call(session, call_id) do
@@ -1219,8 +1223,10 @@ defmodule Ontic.Artifacts do
   end
 
   # The call cache keeps 64 KB of each text.
-  defp cut?(%{"spec" => %{"html" => "" <> html}}), do: byte_size(html) >= 64 * 1024 - 4
-  defp cut?(_input), do: false
+  @doc "Whether `input`, a part's call out of the live session, lost the end of its HTML there."
+  @spec cut?(map()) :: boolean()
+  def cut?(%{"spec" => %{"html" => "" <> html}}), do: byte_size(html) >= 64 * 1024 - 4
+  def cut?(_input), do: false
 
   defp file(path, node_id) do
     ext = String.downcase(Path.extname(path))

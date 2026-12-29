@@ -2554,6 +2554,24 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  @doc false
+  # The picture of the widget `entry` for the annotator, or word that there is none.
+  def snap_part(socket, id, entry, width, theme) do
+    case entry do
+      %{validation: {:ok, %{kind: :html} = widget}} ->
+        snap = Ontic.Env.get(:part_snap, Ontic.Parts.Snap)
+
+        # A linked machine's widget is read from its file, which may be gone.
+        start_async(socket, {:part_snap, id}, fn ->
+          doc = Ontic.Parts.Html.document(widget, theme: theme, snap: true)
+          snap.capture(doc, width: Ontic.Parts.width(width), dpr: 2, theme: theme)
+        end)
+
+      _ ->
+        push_event(socket, "part:snap_failed", %{part: id})
+    end
+  end
+
   @doc "Since when the turn with this ring runs. One with no event yet begins now."
   @spec turn_start([map()]) :: DateTime.t()
   def turn_start([%{at: at} | _]), do: at
@@ -5491,19 +5509,7 @@ defmodule OnticWeb.ThreadLive do
   # part this page validated, never from the browser.
   def handle_event("part_snap", %{"part" => id, "width" => width, "theme" => theme}, socket)
       when width in ["desktop", "phone"] and theme in ["light", "dark"] do
-    case socket.assigns.parts[id] do
-      %{validation: {:ok, %{kind: :html} = widget}} ->
-        snap = Ontic.Env.get(:part_snap, Ontic.Parts.Snap)
-        doc = Ontic.Parts.Html.document(widget, theme: theme, snap: true)
-
-        {:noreply,
-         start_async(socket, {:part_snap, id}, fn ->
-           snap.capture(doc, width: Ontic.Parts.width(width), dpr: 2, theme: theme)
-         end)}
-
-      _ ->
-        {:noreply, push_event(socket, "part:snap_failed", %{part: id})}
-    end
+    {:noreply, snap_part(socket, id, socket.assigns.parts[id], width, theme)}
   end
 
   def handle_event("part_snap", _params, socket), do: {:noreply, socket}
