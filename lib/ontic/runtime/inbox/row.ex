@@ -12,7 +12,14 @@ defmodule Ontic.Runtime.Inbox.Row do
 
   @doc "Wake sources that recheck project rules at enqueue and again on turn claim."
   defguard scheduled_wake?(via)
-           when via in ["schedules", "command.routine", "watches", "pr.watch", "pm.handoff"]
+           when via in [
+                  "schedules",
+                  "command.routine",
+                  "watches",
+                  "pr.watch",
+                  "pm.handoff",
+                  "events"
+                ]
 
   schema "session_inbox" do
     field :session_id, Ecto.UUID

@@ -94,6 +94,27 @@ defmodule Ontic.Runtime.RestartTest do
     end
   end
 
+  for {name, env} <- [
+        {"on its way", []},
+        {"just read, in a new session after it",
+         [{"RESTART_RESUMABLE", "false"}, {"RESTART_HANDED", "true"}]}
+      ] do
+    @env env
+    @tag spec: "ontic.events.wake"
+    test "an event wakes its agent once when Ontic is killed with the message #{name}" do
+      dir = Ontic.TestTmp.dir!("restart")
+      work(dir, stage: "events", env: @env)
+
+      assert %{
+               "settled" => true,
+               "deliveries" => ["woken"],
+               "matches" => 1,
+               "noted" => true,
+               "read" => 1
+             } = again(dir, stage: "events_again", env: @env)
+    end
+  end
+
   defp work(dir, opts) do
     port = machine(dir, opts[:stage] || "work", opts[:env] || [])
     read(port, "WORKING")

@@ -9,14 +9,18 @@
 # tests, so it also runs from the checkout of an older build.
 #
 # The stages "orders" and "collect" are in orders.exs beside this file, "swarm" and
-# "swarm_again" in swarm.exs.
+# "swarm_again" in swarm.exs, "events" and "events_again" in events.exs.
 import Ecto.Query
 
 Code.require_file("orders.exs", __DIR__)
 Code.require_file("swarm.exs", __DIR__)
+Code.require_file("events.exs", __DIR__)
 
 [dir, stage] = System.argv()
-stages = Enum.find([Ontic.RestartOrders, Ontic.RestartSwarm], & &1.stage?(stage))
+
+stages =
+  Enum.find([Ontic.RestartOrders, Ontic.RestartSwarm, Ontic.RestartEvents], & &1.stage?(stage))
+
 login = {:claude, "personal"}
 
 dirs =
