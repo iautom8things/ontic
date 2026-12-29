@@ -51,13 +51,17 @@ defmodule Ontic.Tools.Thread do
   @max_bytes 2_000_000
 
   @lifecycle %{
-    "thread.settle" => "Hide a thread until its next message. Its session keeps running.",
-    "thread.unsettle" => "Show a settled thread again.",
+    "thread.settle" =>
+      "Hide threads until their next message. Their sessions, workers and watches keep running. Name one in thread or many in threads. A chat with no project can settle any open thread or agent's own chat on this machine that status.threads lists. Outside your project and your own thread, and always with threads, whatever is pinned, works or waits for the owner is left alone, and the answer says why.",
+    "thread.unsettle" =>
+      "Show settled threads again. Name one in thread or many in threads. It reaches what thread.settle does.",
     "thread.archive" =>
       "Archive a thread and cancel its watches. Only the caller that opened a live session can end it. A worker you started goes by its ticket or adhoc- ref: archiving it stops it and takes it out of the sidebar.",
     "thread.unarchive" => "Reopen an archived thread. Its next message starts a session.",
     "thread.rename" => "Change the title of a thread."
   }
+
+  @tidy ["thread.settle", "thread.unsettle"]
 
   @impl Ontic.Tools
   def tools do
@@ -65,7 +69,7 @@ defmodule Ontic.Tools.Thread do
   end
 
   defp lifecycle_tools do
-    for {name, description} <- @lifecycle do
+    for {name, description} <- @lifecycle, name not in @tidy do
       which =
         if name == "thread.archive",
           do:
@@ -85,7 +89,22 @@ defmodule Ontic.Tools.Thread do
           else: fields
 
       tool(name, description, fields, Map.keys(fields))
-    end
+    end ++ tidy_tools()
+  end
+
+  defp tidy_tools do
+    fields = %{
+      "thread" =>
+        str(
+          "Local thread id or thread:<id> in your project, or me. In a chat with no project, also any open thread's, or an agent's own chat by its slug, id or chat:<id>, as status.threads gives it in to."
+        ),
+      "threads" =>
+        strs(
+          "Many at once, each named as in thread. The answer lists what changed and what was left alone."
+        )
+    }
+
+    for name <- @tidy, do: tool(name, @lifecycle[name], fields)
   end
 
   defp thread_tools do
@@ -216,6 +235,19 @@ defmodule Ontic.Tools.Thread do
   @impl Ontic.Tools
   def call(name, _args, %Context{session: %{kind: :helper}}) when is_map_key(@lifecycle, name),
     do: {:error, "A helper cannot manage threads."}
+
+  def call(name, args, ctx) when name in @tidy do
+    case {Schema.optional(args, "thread"), Schema.strings(args, "threads") || []} do
+      {nil, []} ->
+        {:error, "Name a thread in thread, or many in threads."}
+
+      {key, []} ->
+        Ontic.Threads.Tidy.one(ctx, name, key)
+
+      {key, keys} ->
+        Ontic.Threads.Tidy.many(ctx, name, List.wrap(key) ++ Enum.map(keys, &String.trim/1))
+    end
+  end
 
   def call(name, args, ctx) when is_map_key(@lifecycle, name) do
     with {:ok, key} <- Schema.required(args, "thread"),

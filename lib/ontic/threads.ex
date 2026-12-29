@@ -775,17 +775,20 @@ defmodule Ontic.Threads do
   end of thread `id`'s newest session when it got stuck, and the start of one
   still live: it may have crashed already with its end not yet written. Else it
   is now, read before the session, so one that starts meanwhile ends after it.
+  An agent stands for its canonical chat.
   """
-  @spec quiet_settle_at(String.t()) :: DateTime.t()
-  def quiet_settle_at(id) do
+  @spec quiet_settle_at(String.t() | Agent.t()) :: DateTime.t()
+  def quiet_settle_at(%Agent{id: id}),
+    do: quiet_time(from s in Session, where: s.agent_id == ^id and is_nil(s.thread_id))
+
+  def quiet_settle_at(id), do: quiet_time(from s in Session, where: s.thread_id == ^id)
+
+  defp quiet_time(sessions) do
     now = DateTime.utc_now()
 
     newest =
       Repo.one(
-        from s in Session,
-          where: s.thread_id == ^id and s.kind == :chat,
-          order_by: [desc: s.inserted_at],
-          limit: 1
+        from s in sessions, where: s.kind == :chat, order_by: [desc: s.inserted_at], limit: 1
       )
 
     cond do

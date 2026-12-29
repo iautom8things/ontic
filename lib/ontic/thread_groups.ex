@@ -208,6 +208,9 @@ defmodule Ontic.ThreadGroups do
         on: v.agent_id == a.id and v.n == a.version,
         left_join: d in ProfileDomain,
         on: d.harness == v.harness and d.profile == v.profile,
+        # The map keeps the last row, so an agent that leads several goes by the oldest,
+        # as status.threads reads it.
+        order_by: [desc: l.inserted_at],
         select: {a.id, p.domain, l.domain, d.domain}
     )
     |> Map.new(fn {id, project, lead, profile} -> {id, project || lead || profile} end)

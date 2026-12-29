@@ -297,7 +297,7 @@ defmodule Ontic.Tools.LifecycleTest do
   end
 
   @tag spec: "ontic.tools.thread_lifecycle"
-  test "two standalone chats only manage their own thread" do
+  test "a standalone chat renames, archives and reopens only its own thread" do
     {:ok, mine} = Threads.create_standalone(%{profile: "work"})
     {:ok, other} = Threads.create_standalone(%{profile: "work"})
 
@@ -311,8 +311,20 @@ defmodule Ontic.Tools.LifecycleTest do
         })
       )
 
-    assert {:error, _} = Tools.call(ctx, "thread.settle", %{"thread" => other.id})
-    refute Threads.get(other.id).settled_at
+    for {name, args} <- [
+          {"thread.rename", %{"title" => "Taken"}},
+          {"thread.archive", %{}},
+          {"thread.unarchive", %{}}
+        ] do
+      assert Tools.call(ctx, name, Map.put(args, "thread", other.id)) ==
+               {:error, "No thread in your project has that id."}
+    end
+
+    assert %{title: nil, archived_at: nil} = Threads.get(other.id)
+
+    assert {:ok, %{title: "Mine"}} =
+             Tools.call(ctx, "thread.rename", %{"thread" => "me", "title" => "Mine"})
+
     assert {:ok, %{settled: true}} = Tools.call(ctx, "thread.settle", %{"thread" => "me"})
     assert Threads.get(mine.id).settled_at
   end

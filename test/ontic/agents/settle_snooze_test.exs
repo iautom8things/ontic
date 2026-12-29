@@ -292,6 +292,20 @@ defmodule Ontic.Agents.SettleSnoozeTest do
   end
 
   @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
+  test "only the owner's own settle puts a stuck chat away", %{pm: pm, key: key} do
+    ended = DateTime.add(DateTime.utc_now(), -60)
+    session!(pm, %{status: :ended, end_reason: :crashed, ended_at: ended})
+
+    {:ok, quiet} = Agents.settle(pm, {:system, :test})
+    assert quiet.settled_at
+    assert listed?(key)
+
+    {:ok, back} = Agents.unsettle(quiet)
+    {:ok, _} = Agents.settle(back)
+    refute listed?(key)
+  end
+
+  @tag spec: "ontic.runtime.session.req.chat_settle_snooze"
   test "SnoozeWake wakes the chat at its time and leaves a later snooze alone",
        %{pm: pm, key: key} do
     until = soon()
