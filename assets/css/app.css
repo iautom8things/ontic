@@ -3856,7 +3856,8 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
    room wraps to a line that is cut off, so a screen reader still has the name: first
    the name, when three letters and an ellipsis do not fit, then the whole tag. */
 .o-cut-tags,
-.o-cut-name {
+.o-cut-name,
+.o-drop-tags {
   flex-wrap: wrap;
   height: 1lh;
   overflow: hidden;
@@ -3869,6 +3870,13 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 .o-cut-tags::before {
   content: "";
   height: 1lh;
+}
+
+/* Whole tags that have no room drop in the same way, the last one first (a thread's head). */
+.o-drop-tags::before {
+  content: "";
+  height: 1lh;
+  margin-inline-end: calc(-1 * var(--o-sp-1_5));
 }
 
 .o-cut-name {

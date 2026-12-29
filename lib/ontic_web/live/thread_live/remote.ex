@@ -4273,7 +4273,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           {@helper_label}
         </span>
         <div class={[
-          "flex min-w-0 items-center gap-x-1.5 text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption",
+          "flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption",
           @helper_model? && "max-desk:max-w-1/2"
         ]}>
           <span
@@ -4349,7 +4349,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             :if={@remote.thread[:cwd]}
             id="thread-cwd"
             path={@remote.thread.cwd}
-            class="max-panel:hidden"
+            class="@max-4xl:hidden max-panel:hidden"
           />
           <.runs_on
             :if={@remote.thread.runs[:harness]}
@@ -4359,7 +4359,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             model={unless @helper_label, do: @remote.thread.runs[:model]}
             profile={@remote.thread.runs[:profile]}
             domain={@remote.thread.runs[:domain]}
-            class="flex-nowrap! whitespace-nowrap @max-md:hidden max-desk:hidden"
+            class="o-drop-tags shrink-9999 whitespace-nowrap max-desk:hidden"
           />
         </div>
       </div>

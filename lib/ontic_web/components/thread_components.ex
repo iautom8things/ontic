@@ -387,7 +387,7 @@ defmodule OnticWeb.ThreadComponents do
             profile={@thread.runs.profile}
             domain={@thread.runs.domain}
             permission={@thread.kind == :worker && (mode_pill(@mode) || @thread.runs[:permission])}
-            class="flex-nowrap! whitespace-nowrap max-desk:hidden"
+            class="o-drop-tags shrink-9999 whitespace-nowrap max-desk:hidden"
           />
         </div>
       </div>
