@@ -210,6 +210,68 @@ defmodule OnticWeb.ArtifactsDrawerTest do
     end
 
     @tag spec: "ontic.artifacts.drawer"
+    test "path titles lead with the filename and keep the full path for search and reading",
+         ctx do
+      session = session!(ctx.pm, ctx.thread)
+
+      titles = [
+        "/srv/demo/notes/2026-12-28-architecture-notes.md",
+        "~/file.md",
+        "~/notes/second draft.md",
+        "docs/AGENT.md"
+      ]
+
+      files =
+        for {title, seq} <- Enum.with_index(titles, 1) do
+          {exoterm!(session, seq, "file-#{seq}", title), title}
+        end
+
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+
+      for {key, title} <- files do
+        pick = "#artifact-pick-#{key}"
+        assert has_element?(view, "#{pick}[title='#{title}'] .sr-only", title)
+        assert has_element?(view, "#{pick} .text-ink", Path.basename(title))
+        refute has_element?(view, "#{pick} .text-ink", Path.dirname(title))
+        assert has_element?(view, "#{pick} .text-graphite", Path.dirname(title))
+      end
+
+      view |> form("#artifacts-search", %{q: "/demo/notes"}) |> render_change()
+      assert has_element?(view, "#artifacts-rows .text-ink", "2026-12-28-architecture-notes.md")
+      refute has_element?(view, "#artifacts-rows .text-ink", "AGENT.md")
+    end
+
+    @tag spec: "ontic.artifacts.drawer"
+    test "titles without a file path stay whole even when they contain slashes", ctx do
+      session = session!(ctx.pm, ctx.thread)
+
+      titles = [
+        "Harbor API report",
+        "https://example.org/harbor.md",
+        "Q1/Q2",
+        "Example.run/1",
+        "/usage vs /chat",
+        "feat/example",
+        "/notes/reports/",
+        "/notes/archive.md/",
+        "/notes/.env",
+        "/",
+        "draft.md"
+      ]
+
+      rows =
+        for {title, seq} <- Enum.with_index(titles, 1) do
+          {exoterm!(session, seq, "report-#{seq}", title), title}
+        end
+
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+
+      for {key, title} <- rows do
+        assert has_element?(view, "#artifact-pick-#{key}:not([title]) .text-ink", title)
+      end
+    end
+
+    @tag spec: "ontic.artifacts.drawer"
     test "search and the provider filter narrow it as they type", ctx do
       session = session!(ctx.pm, ctx.thread)
       report = exoterm!(session, 1, "ex-1", "Retry report")
@@ -219,6 +281,8 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
       view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
       assert has_row?(view, report) and has_row?(view, chart)
+      assert has_element?(view, "header.grid-cols-1 #artifacts-filter.flex-wrap")
+      assert has_element?(view, "#artifact-pick-#{report}[class*='max-desk:min-h-(--o-hit)']")
 
       view |> form("#artifacts-search", %{q: "chart"}) |> render_change()
       refute has_row?(view, report)

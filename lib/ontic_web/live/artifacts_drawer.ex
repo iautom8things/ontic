@@ -41,7 +41,7 @@ defmodule OnticWeb.ArtifactsDrawer do
       version_count: 1
     ]
 
-  alias Ontic.Artifacts
+  alias Ontic.{Artifacts, Paths}
   alias Ontic.Projects.Project
   alias OnticWeb.{ArtifactComponents, DrawerToggle}
   alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
@@ -447,7 +447,7 @@ defmodule OnticWeb.ArtifactsDrawer do
 
     ~H"""
     <header class={[
-      "grid shrink-0 gap-3 border-b border-line px-4 pt-2 pb-3 desk:pt-4",
+      "grid grid-cols-1 shrink-0 gap-3 border-b border-line px-4 pt-2 pb-3 desk:pt-4",
       @row && "max-desk:hidden [.o-inspector_&]:hidden"
     ]}>
       <div :if={!thread?(@of)} class="flex min-w-0 items-center gap-2">
@@ -470,6 +470,7 @@ defmodule OnticWeb.ArtifactsDrawer do
         <.segmented
           :if={length(@scopes) > 1}
           id="artifacts-scope"
+          wrap
           label="Whose artifacts"
           value={@scope}
           name="scope"
@@ -497,7 +498,7 @@ defmodule OnticWeb.ArtifactsDrawer do
             phx-debounce="150"
             autocomplete="off"
             data-filtered={@query != ""}
-            class="pr-11 data-filtered:bg-well [&::-webkit-search-cancel-button]:hidden"
+            class="data-filtered:pr-11 data-filtered:bg-well [&::-webkit-search-cancel-button]:hidden"
           />
           <.icon_button
             :if={@query != ""}
@@ -512,13 +513,11 @@ defmodule OnticWeb.ArtifactsDrawer do
         </form>
       </div>
       <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <%!-- Six kinds are one too many for a segmented track, so they are a
-             strip of toggles that scrolls sideways on the phone. --%>
         <div
           id="artifacts-filter"
           role="group"
           aria-label="Where they live"
-          class="o-edge-fade flex min-w-0 items-center gap-1 max-desk:-mr-4 max-desk:w-full max-desk:flex-auto overflow-x-auto"
+          class="flex min-w-0 flex-wrap items-center gap-1"
         >
           <.button
             :for={{value, label, harness} <- kinds()}
@@ -665,7 +664,8 @@ defmodule OnticWeb.ArtifactsDrawer do
   attr :myself, :any, required: true
 
   defp row(assigns) do
-    assigns = assign(assigns, place: place(assigns.row))
+    {name, folder} = row_title(assigns.row.name)
+    assigns = assign(assigns, place: place(assigns.row), name: name, folder: folder)
 
     ~H"""
     <li
@@ -681,10 +681,18 @@ defmodule OnticWeb.ArtifactsDrawer do
           phx-click="pick"
           phx-value-key={@row.key}
           phx-target={@myself}
-          class="grid w-full min-w-0 cursor-pointer gap-1 text-left"
+          title={@folder && @row.name}
+          class="grid w-full min-w-0 cursor-pointer gap-1 text-left max-desk:min-h-(--o-hit)"
         >
-          <span class="line-clamp-2 min-w-0 text-body-sm font-semibold wrap-anywhere text-ink">
-            {@row.name}
+          <span :if={@folder} class="sr-only">{@row.name}</span>
+          <span
+            aria-hidden={@folder && "true"}
+            class="line-clamp-2 min-w-0 text-body-sm font-semibold wrap-anywhere text-ink"
+          >
+            {@name}
+          </span>
+          <span :if={@folder} aria-hidden="true" class="min-w-0 truncate text-caption text-graphite">
+            {@folder}
           </span>
           <span class="flex min-w-0 flex-wrap items-center gap-x-1.5 text-caption text-graphite">
             <.provider row={@row} />
@@ -726,6 +734,22 @@ defmodule OnticWeb.ArtifactsDrawer do
     """
   end
 
+  defp row_title(name) do
+    file = Path.basename(name)
+    ext = Path.extname(file)
+
+    if file != ext and ext =~ ~r/\A\.[a-z]\w*\z/i and file_path?(name) do
+      {file, Paths.condense(Path.dirname(name))}
+    else
+      {name, nil}
+    end
+  end
+
+  defp file_path?(name) do
+    not String.ends_with?(name, "/") and not String.contains?(name, "://") and
+      (name =~ ~r{^\S+/\S+$} or Path.type(Paths.expand_home(name, Paths.home())) == :absolute)
+  end
+
   attr :row, :map, required: true
   attr :preview, AsyncResult, required: true
   attr :scope, :string, required: true
@@ -745,7 +769,7 @@ defmodule OnticWeb.ArtifactsDrawer do
         intent={:tertiary}
         phx-click="back"
         phx-target={@myself}
-        class="-ml-4.5"
+        class="-ml-3"
       >
         <.icon name="hero-chevron-left-mini" class="size-5" /> Artifacts
       </.button>
