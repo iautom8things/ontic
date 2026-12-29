@@ -781,8 +781,10 @@ defmodule OnticWeb.Components.Surfaces do
           return
         }
         if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || "picking" in document.documentElement.dataset) return
-        const top = open.findLast(layer => shown(layer.el) && !layer.inline()) ||
-          open.findLast(layer => !layer.focusOutside(document.activeElement))
+        // The Inspector waits under the panel on the right, which closes first (.Side's escape).
+        const above = open.filter(layer => !(document.documentElement.dataset.side && layer.el.matches(".o-inspector")))
+        const top = above.findLast(layer => shown(layer.el) && !layer.inline()) ||
+          above.findLast(layer => !layer.focusOutside(document.activeElement))
         if (!top) return
         e.preventDefault()
         e.stopPropagation()
@@ -2263,9 +2265,15 @@ defmodule OnticWeb.Components.Surfaces do
   with `data-side-open="full"` has no click of its own, and the figure fills the screen, for
   which it ignores patches of its `popover` attribute. An image with `data-side-src` loads that
   as the panel opens. `ontic:side-close` on an element in it closes the panel.
+
+  A figure with a `data-part-ref` also opens from a control whose `data-side-for` names it, and
+  from a link in a message to that artifact or picture. `auto` is for a figure with no place in
+  the chat: it opens as it is drawn, when there is room, and closing it clicks the
+  `data-side-back` button in it.
   """
   attr :id, :string, required: true, doc: "the entry's id"
   attr :title, :string, required: true
+  attr :auto, :boolean, default: false
   slot :inner_block, required: true, doc: "the figure, with an Expand and a `data-side-head`"
 
   def side_panel(assigns) do
@@ -2274,6 +2282,7 @@ defmodule OnticWeb.Components.Surfaces do
       id={@id <> "-place"}
       phx-hook=".Side"
       phx-mounted={JS.ignore_attributes(["data-side"])}
+      data-side-auto={@auto}
       class="o-side min-w-0"
     >
       <.button
@@ -2302,6 +2311,8 @@ defmodule OnticWeb.Components.Surfaces do
             this.main = document.getElementById("main")
             this.el.addEventListener("click", e => this.click(e), true)
             this.el.addEventListener("ontic:side-close", () => this.close(false))
+            this.asked = new AbortController()
+            window.addEventListener("click", e => this.ask(e), {signal: this.asked.signal, capture: true})
             const grip = this.el.querySelector("[data-side-grip]")
             grip.addEventListener("pointerdown", e => {
               if (e.button !== 0 || !e.isPrimary) return
@@ -2326,8 +2337,31 @@ defmodule OnticWeb.Components.Surfaces do
               e.preventDefault()
               this.save(by ? this.figure.offsetWidth + by : 0)
             })
+            this.auto = "sideAuto" in this.el.dataset
+            if (this.auto && this.fits()) this.open()
           },
-          destroyed() { this.leave() },
+          destroyed() {
+            this.asked.abort()
+            this.leave()
+          },
+          // A row of the Artifacts tab or a link in a message that names what stands here.
+          ask(e) {
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+            const from = e.target.closest?.("[data-side-for], a[data-entity=page]")
+            if (!from || !this.named(from) || (from.dataset.sideFor && !this.fits())) return
+            e.preventDefault()
+            e.stopImmediatePropagation()
+            if (!this.on) this.expander()?.click()
+          },
+          named(from) {
+            const ref = this.figure.dataset.partRef
+            if (from.dataset.sideFor) return from.dataset.sideFor === ref
+            const url = new URL(from.href)
+            const item = url.pathname === "/artifacts" && url.searchParams.get("item")
+            // A linked machine's artifact has its name in front.
+            if (item) return !!ref && (item === ref || item.endsWith("--" + ref))
+            return url.pathname === this.figure.querySelector("img[data-side-src]")?.dataset.sideSrc
+          },
           fits() { return !!this.main && this.main.clientWidth >= CHAT + LEAST },
           // 0 is no choice of theirs: half of the room.
           size(px) {
@@ -2434,7 +2468,9 @@ defmodule OnticWeb.Components.Surfaces do
               this.zoom(from)
               return this.expander()?.focus({preventScroll: true})
             }
-            if (!this.leave() || !asked) return
+            if (!this.leave()) return
+            if (this.auto) return this.figure.querySelector("[data-side-back]")?.click()
+            if (!asked) return
             requestAnimationFrame(() => {
               const to = this.figure.getBoundingClientRect(), page = this.main.getBoundingClientRect()
               if (to.bottom <= page.top || to.top >= page.bottom) return
@@ -2459,6 +2495,7 @@ defmodule OnticWeb.Components.Surfaces do
             if (!this.on) return
             if (this.fits()) return this.beside && this.size(this.drag ? this.figure.offsetWidth : saved())
             if (this.full) return this.narrow()
+            if (this.auto) return this.leave()
             this.close(false)
             this.expander()?.click()
           },

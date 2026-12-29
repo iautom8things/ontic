@@ -30,7 +30,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   @type of :: %{instance: String.t(), slug: String.t()}
 
   @pass "a widget over the link"
-  @texts [:provider, :content_type, :url, :path, :summary]
+  @texts [:provider, :content_type, :url, :path, :summary, :part_ref]
   @unreadable "Ontic could not read what it sent."
 
   ## The machine that runs the thread

@@ -681,6 +681,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           phx-click="pick"
           phx-value-key={@row.key}
           phx-target={@myself}
+          data-side-for={@here && @row[:part_ref]}
           title={@folder && @row.name}
           class="grid w-full min-w-0 cursor-pointer gap-1 text-left max-desk:min-h-(--o-hit)"
         >
@@ -757,11 +758,50 @@ defmodule OnticWeb.ArtifactsDrawer do
   attr :linked, :string, default: nil, doc: "the machine that has it, when it is another one"
   attr :myself, :any, required: true
 
-  defp picked(assigns) do
+  # With room beside the chat it opens in the thread's panel on the right
+  # (ontic.web.threads.req.side_panel), and the list waits under it.
+  defp picked(%{here: true} = assigns) do
+    ~H"""
+    <.side_panel id="artifacts-picked" title={@row.name} auto>
+      <figure
+        id="artifacts-picked"
+        phx-mounted={JS.ignore_attributes(["popover"])}
+        aria-label={@row.name}
+      >
+        <.side_grip for="artifacts-picked" />
+        <div data-side-head class="hidden items-center gap-1.5 [.o-side[data-side]_&]:flex">
+          <p class="min-w-0 flex-1 truncate text-body-sm font-semibold text-ink">{@row.name}</p>
+          <.icon_button
+            id="artifacts-picked-expand"
+            icon="hero-arrows-pointing-out"
+            label="Expand this artifact"
+            size="sm"
+            data-side-open="full"
+          />
+          <.icon_button
+            id="artifacts-picked-close"
+            icon="hero-x-mark"
+            label="Close"
+            size="sm"
+            data-side-act="close"
+          />
+        </div>
+        <.picked_body {assigns} />
+      </figure>
+    </.side_panel>
+    """
+  end
+
+  defp picked(assigns), do: picked_body(assigns)
+
+  defp picked_body(assigns) do
     ~H"""
     <%!-- On the phone the picked artifact takes the list's place, so the
          sheet's head goes back to it and still closes. --%>
-    <div class="flex items-center justify-between gap-2 border-b border-line px-4 pb-1 desk:hidden [.o-inspector_&]:flex">
+    <div class={[
+      "flex items-center justify-between gap-2 border-b border-line px-4 pb-1 desk:hidden [.o-inspector_&]:flex",
+      @here && "[.o-side[data-side]_&]:hidden!"
+    ]}>
       <.button
         id="artifacts-back"
         type="button"
@@ -769,6 +809,7 @@ defmodule OnticWeb.ArtifactsDrawer do
         intent={:tertiary}
         phx-click="back"
         phx-target={@myself}
+        data-side-back
         class="-ml-3"
       >
         <.icon name="hero-chevron-left-mini" class="size-5" /> Artifacts
@@ -782,16 +823,21 @@ defmodule OnticWeb.ArtifactsDrawer do
         class="-mr-2"
       />
     </div>
-    <ArtifactComponents.preview
-      row={@row}
-      preview={@preview}
-      scope={@scope}
-      here={@here}
-      linked={@linked}
-      target={@myself}
-      close={JS.push("close", target: @myself)}
-      to_version={&JS.push("pick", value: %{key: &1}, target: @myself)}
-    />
+    <div class={
+      @here &&
+        "[.o-side[data-side]_&]:min-h-0 [.o-side[data-side]_&]:flex-1 [.o-side[data-side]_&]:overflow-y-auto [.o-side[data-side]_&]:overscroll-contain"
+    }>
+      <ArtifactComponents.preview
+        row={@row}
+        preview={@preview}
+        scope={@scope}
+        here={@here}
+        linked={@linked}
+        target={@myself}
+        close={JS.push("close", target: @myself)}
+        to_version={&JS.push("pick", value: %{key: &1}, target: @myself)}
+      />
+    </div>
     """
   end
 

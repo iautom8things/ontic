@@ -166,6 +166,16 @@ async page => {
       await tab.goto(new URL("?artifacts=1", url).href)
       const drawer = tab.locator('#artifacts-sheet[data-state="open"]')
       await drawer.locator('[data-provider="widget"] [id^="artifact-pick-"]').click()
+      if (!phone) {
+        // It stands in the chat, so the same live widget opens on the right and the list waits.
+        const live = tab.locator('.o-side[data-side=""] > [data-widget]')
+        await live.frameLocator("iframe").locator('input[type="text"]').fill("Weekends")
+        check(!await drawer.isVisible(), "the list stands beside the panel")
+        await live.locator('[data-side-act="close"]').click()
+        await tab.waitForSelector("html:not([data-side])")
+        check(await drawer.isVisible() && await live.count() === 0, "the list did not come back")
+        continue
+      }
       const preview = drawer.locator("#artifacts-preview [data-widget]")
       const input = preview.frameLocator("iframe").locator('input[type="text"]')
       await input.fill("Weekends")

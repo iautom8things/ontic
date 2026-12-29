@@ -339,7 +339,11 @@ defmodule OnticWeb.ArtifactsDrawerTest do
   end
 
   describe "previews" do
-    @tag spec: ["ontic.artifacts.drawer", "ontic.artifacts.page_frame"]
+    @tag spec: [
+           "ontic.artifacts.drawer",
+           "ontic.artifacts.page_frame",
+           "ontic.web.threads.req.side_panel"
+         ]
     test "an Exoterm page runs in the one sandboxed frame, and Markdown reads as prose", ctx do
       session = session!(ctx.pm, ctx.thread)
       html = exoterm!(session, 1, "ex-1", "Retry report")
@@ -348,6 +352,12 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
       pick!(view, html)
       assert has_element?(view, "#artifact-row-#{html}[aria-current=true]")
+
+      # The browser opens it in the panel on the right, and closing goes back to the list.
+      picked = "#artifacts-picked-place[data-side-auto] > figure#artifacts-picked"
+      assert has_element?(view, picked <> " [data-side-head]", "Retry report")
+      assert has_element?(view, picked <> " #artifacts-back[data-side-back]")
+      assert has_element?(view, picked <> " iframe")
       frame = view |> element("#artifacts-preview iframe") |> render()
       assert frame =~ ~s(sandbox="allow-scripts")
       document = frame_document(ctx.conn, view)

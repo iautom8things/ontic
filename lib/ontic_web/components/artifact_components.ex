@@ -83,7 +83,7 @@ defmodule OnticWeb.ArtifactComponents do
       <div class="grid min-w-0 gap-1">
         <h3
           id="artifact-name"
-          class="text-body leading-body-sm font-semibold wrap-anywhere text-ink"
+          class="text-body leading-body-sm font-semibold wrap-anywhere text-ink [.o-side[data-side]_&]:hidden"
         >
           {@row.name}
         </h3>
