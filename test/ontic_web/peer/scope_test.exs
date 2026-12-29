@@ -594,6 +594,39 @@ defmodule OnticWeb.Peer.ScopeTest do
     assert read.(["work", "personal"]) =~ "Moved to Quillfeather"
   end
 
+  test "a switch names its login only where the link may hear of it", c do
+    logins!()
+
+    for {fields, n} <- [
+          {%{profile: "work", model: "opus"}, 0},
+          {%{profile: "hobbyhorse", model: "sonnet", effort: :high}, 1}
+        ] do
+      session!(
+        c.work.agent,
+        Map.merge(fields, %{
+          agent_id: c.work.thread.agent_id,
+          thread_id: c.work.thread.id,
+          project_id: c.work.project.id,
+          status: :ended,
+          started_at: DateTime.add(DateTime.utc_now(), n - 60)
+        })
+      )
+    end
+
+    switches = fn domains ->
+      allow!(domains)
+      answer = call(:get, "/peer/v1/operator/threads/#{c.work.thread.id}")
+      assert hidden?(answer.resp_body) == (domains == ["work"])
+      for %{"type" => "switch"} = entry <- json_response(answer, 200)["entries"], do: entry
+    end
+
+    assert %{"model" => "sonnet", "effort" => "high", "profile" => nil} =
+             List.last(switches.(["work"]))
+
+    assert %{"model" => "sonnet", "profile" => "hobbyhorse"} =
+             List.last(switches.(["work", "personal"]))
+  end
+
   test "an agent there hears no login of the other domain from a worker's status", c do
     key = 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
     FleetStub.write_key!("annex", key, :agent_work)

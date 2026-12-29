@@ -869,7 +869,10 @@ defmodule OnticWeb.Peer.OperatorController do
     s = %{s | id: new, state: state, status: status, queued: queued}
     sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
 
-    with {:ok, conn, s} <- maybe_entries(conn, s, sent ++ changed),
+    # Where the thread went on otherwise comes before the messages that waited for it.
+    switch = RemoteThread.took_over(new, Scope.one(conn))
+
+    with {:ok, conn, s} <- maybe_entries(conn, s, switch ++ sent ++ changed),
          {:ok, conn} <- event(conn, "status", status_json(s, nil)),
          {:ok, conn, s} <- arrived(conn, s),
          do: settle_ended(conn, s, Thread.session(new))

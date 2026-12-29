@@ -920,8 +920,9 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     :ok = Runtime.send_message(id, "busy", "!approval Bash")
     await_event(id, {:approval_requested, _})
     stream = open_stream(env_slug())
-    %{"thread" => %{"switch" => switch}} = await_sse("page", env_slug())
+    %{"thread" => %{"switch" => switch} = thread} = await_sse("page", env_slug())
     url = "/peer/v1/operator/threads/#{env_slug()}"
+    assert "switches" in thread["takes"]
     body = %{"text" => "!reply From the next session", "message_id" => "behind"}
     call("operator-key", :post, url <> "/send", body)
     assert %{"entries" => [%{"queued" => true}]} = await_sse("entries", "you-behind")
@@ -930,7 +931,18 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     call("operator-key", :post, url <> "/switch", %{"pick" => value})
     call("operator-key", :post, url <> "/stop")
     assert %{"entries" => entries} = await_sse("entries", "you-behind")
-    assert Enum.any?(entries, &(&1["id"] == "you-behind" and &1["queued"] == false))
+    [_harness, _profile, model] = String.split(value, ":", parts: 3)
+
+    # The divider comes first, as the next read of the page has it.
+    assert [%{"id" => "switch-" <> next, "type" => "switch", "model" => ^model} = divider | sent] =
+             entries
+
+    assert %{"harness" => "claude", "at" => "" <> _} = divider
+    assert Map.has_key?(divider, "effort") and Map.has_key?(divider, "service_tier")
+    assert next != id
+    assert Enum.any?(sent, &(&1["id"] == "you-behind" and &1["queued"] == false))
+    page = call("operator-key", :get, url) |> json_response(200)
+    assert [^divider] = for(%{"type" => "switch"} = entry <- page["entries"], do: entry)
 
     # Later messages stream in from the new session as well.
     body = %{"text" => "!reply And one more", "message_id" => "later"}
