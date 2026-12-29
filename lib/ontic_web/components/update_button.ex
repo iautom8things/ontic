@@ -42,7 +42,7 @@ defmodule OnticWeb.UpdateButton do
   @spec put(Everywhere.t()) :: :ok
   def put(state) do
     for {_place, id} <- @places, do: send_update(__MODULE__, id: id, update: state)
-    :ok
+    OnticWeb.UpdateRow.put(state)
   end
 
   @impl Phoenix.LiveComponent
@@ -78,7 +78,9 @@ defmodule OnticWeb.UpdateButton do
   # It leaves this page at once, whatever the server of the updates says.
   defp dismissed(%{assigns: %{update: update}} = socket) do
     Everywhere.dismiss(update.version)
-    assign(socket, update: %{update | show: nil}, refused: nil)
+    update = %{update | show: nil}
+    OnticWeb.UpdateRow.put(update)
+    assign(socket, update: update, refused: nil)
   end
 
   @impl Phoenix.LiveComponent

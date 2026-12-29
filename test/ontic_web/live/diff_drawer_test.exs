@@ -139,6 +139,7 @@ defmodule OnticWeb.DiffDrawerTest do
     assert_received {:diff_stub, :list, _root}
     assert has_element?(view, "#diff-drawer-toggle[aria-expanded=true]")
     assert has_element?(view, "#diff-sheet.o-inspector[role=dialog]")
+    assert has_element?(view, "#thread[data-diff-beside]")
     assert has_element?(view, "#diff-file-0[aria-expanded=false]", "lib/a.ex")
     assert has_element?(view, "#diff-file-0", "+2")
 
@@ -165,6 +166,9 @@ defmodule OnticWeb.DiffDrawerTest do
 
     view |> element("#diff-wide") |> render_click()
     assert has_element?(view, "#diff-sheet.o-diff-wide:not(.o-inspector)")
+    refute has_element?(view, "#thread[data-diff-beside]")
+    view |> element("#diff-wide") |> render_click()
+    assert has_element?(view, "#thread[data-diff-beside]")
 
     view |> element("#diff-scope-branch") |> render_click()
     render_async(view)
@@ -175,6 +179,7 @@ defmodule OnticWeb.DiffDrawerTest do
     render_patch(view, "/chat/#{other.id}")
     assert has_element?(view, "#diff-drawer-toggle[aria-expanded=false]")
     refute has_element?(view, "#diff-sheet")
+    refute has_element?(view, "#thread[data-diff-beside]")
   end
 
   @tag spec: ["ontic.git_diff.comment_chip", "ontic.git_diff.secret_safety"]

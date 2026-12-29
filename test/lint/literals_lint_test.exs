@@ -107,6 +107,8 @@ defmodule Ontic.Lint.LiteralsLintTest do
         .plain > * { color: red; }
         body:has(#ink) .mark, :root:has(#ink) .mark, :root[data-x]:has(#ink) .mark { color: red; }
         #list > :has(> b) + .row, #list > li:has(> b) + .row { color: red; }
+        .bar:has(~ .end) .mark, .bar:has(b, ~ .end) .mark, .bar:has(+ .end) .mark { color: red; }
+        .bar:has(> [class~=x]) ~ .mark { color: red; }
         """
       })
 
@@ -124,6 +126,10 @@ defmodule Ontic.Lint.LiteralsLintTest do
                ["15", ":root:has(#ink) .mark"],
                ["16", "#list > :has(> b) + .row"]
              ]
+
+    assert Regex.scan(~r/app\.css:(\d+): has_later_siblings (.+) \(let/, message,
+             capture: :all_but_first
+           ) == [["17", ".bar:has(~ .end) .mark"], ["17", ".bar:has(b, ~ .end) .mark"]]
   end
 
   @tag spec: ["ontic.look.req.lint_literals", "ontic.look.req.prose_literal_gap"]

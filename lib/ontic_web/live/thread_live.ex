@@ -219,6 +219,7 @@ defmodule OnticWeb.ThreadLive do
        stop_offer: nil,
        switching: false,
        composer_picker: nil,
+       diff_beside?: false,
        composer_headroom: %{},
        call_query: %{},
        path: "/",
@@ -8867,6 +8868,9 @@ defmodule OnticWeb.ThreadLive do
   def handle_info(:flow_tick, socket),
     do: {:noreply, FlowTick.tick(socket, &put_flow_activity/1)}
 
+  def handle_info({:diff_beside, beside?}, socket),
+    do: {:noreply, assign(socket, :diff_beside?, beside?)}
+
   def handle_info(message, %{assigns: %{remote: %{}}} = socket) do
     {:noreply, socket} = Remote.handle_info(message, socket)
     {:noreply, take_linked_snap(socket)}
@@ -12055,6 +12059,7 @@ defmodule OnticWeb.ThreadLive do
         data-inspector-open={
           inspecting?(@inspector, @info_open, evidence_run(@evidence, @runs, @progress))
         }
+        data-diff-beside={@diff_available and @diff_beside?}
         class="flex min-h-full flex-col"
       >
         <%!-- A new standalone thread lands in its composer, ready to type
