@@ -3138,12 +3138,16 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
+  @doc "What the owner typed or spoke, with several empty lines in a row drawn as one."
+  @spec tight(String.t()) :: String.t()
+  def tight(text), do: String.replace(text, ~r/\n(?:[ \t\r]*\n){2,}/, "\n\n")
+
   def entry(%{entry: %{type: :you}} = assigns) do
     assigns =
       assign(assigns,
         brief: Ontic.Diagnose.fold(assigns.entry.text),
         context: assigns.entry[:annotation],
-        prose: assigns.entry[:prose] || assigns.entry.text
+        prose: tight(assigns.entry[:prose] || assigns.entry.text)
       )
 
     ~H"""
@@ -9330,6 +9334,8 @@ defmodule OnticWeb.ThreadComponents do
       </form>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Composer">
         import {dropSent, keepChips} from "@/js/stored_drafts.js"
+        // As ThreadComponents.tight/1 draws a prompt.
+        const tight = text => text.trim().replace(/\n(?:[ \t\r]*\n){2,}/g, "\n\n")
         // The draft lives here, never on the server: localStorage keeps it
         // per thread with its message id, so a reload or a reconnect keeps
         // the text and a resend carries the same id. Typing starts nothing:
@@ -10126,7 +10132,7 @@ defmodule OnticWeb.ThreadComponents do
             const ids = []
             const owner = "#entries > :not([data-provisional]) > [data-entry=you]"
             for (const body of document.querySelectorAll(owner + " :is(p[data-bubble], [data-brief] > p)")) {
-              if (body.textContent.trim() === text.trim()) ids.push(body.closest("#entries > *").id)
+              if (tight(body.textContent) === tight(text)) ids.push(body.closest("#entries > *").id)
             }
             return ids
           },
@@ -10296,7 +10302,7 @@ defmodule OnticWeb.ThreadComponents do
           pendingBubble(text) {
             const bubble = this.el.querySelector("#composer-pending").content.firstElementChild.cloneNode(true)
             const p = bubble.querySelector("p[data-bubble]")
-            if (text.trim()) p.textContent = text
+            if (text.trim()) p.textContent = tight(text)
             else p.hidden = true
             return bubble
           },

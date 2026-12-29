@@ -10271,7 +10271,7 @@ defmodule OnticWeb.ThreadLive do
           clipped = byte_size(prose) > 4096 and !entry[:expanded] and !Diagnose.fold(text)
 
           # Copy and Quote need the original prompt whenever the bubble differs.
-          if context || clipped do
+          if context || clipped || ThreadComponents.tight(prose) != prose do
             preview = if clipped, do: String.byte_slice(prose, 0, 4096) <> "…", else: prose
             shown = Map.merge(entry, %{annotation: context, prose: preview, clipped: clipped})
             {shown, update(socket, :long_prompts, &Map.put(&1, entry.id, entry))}
