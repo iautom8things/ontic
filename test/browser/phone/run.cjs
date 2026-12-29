@@ -59,7 +59,7 @@ async function run(browser) {
         source = source.replace(/const proof = "[^"]+\/proofs\/wave1"/, "const proof = process.env.ONTIC_PROOF_DIR")
       }
       const probe = new Script(source, {filename: file}).runInThisContext()
-      await probe(page, {requests: () => fs.readFileSync(requests, "utf8").trim().split("\n").filter(Boolean)})
+      await probe(page, {act, requests: () => fs.readFileSync(requests, "utf8").trim().split("\n").filter(Boolean)})
       console.log(path.basename(file).padEnd(40), "PASS")
     } catch (error) {
       process.exitCode = 1

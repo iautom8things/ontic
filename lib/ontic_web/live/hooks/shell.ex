@@ -173,6 +173,7 @@ defmodule OnticWeb.Live.Shell do
     {socket, state, cached_waiting_by, chords} =
       if connected?(socket) do
         Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Updates.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Updates.Everywhere.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, projects_topic())
@@ -511,6 +512,11 @@ defmodule OnticWeb.Live.Shell do
     if socket.view in [OnticWeb.UpdatesLive, OnticWeb.InstancesLive],
       do: {:cont, socket},
       else: {:halt, socket}
+  end
+
+  defp handle_info({:update_everywhere, state}, socket) do
+    OnticWeb.UpdateButton.put(state)
+    {:halt, socket}
   end
 
   # The banner says it, and reads nothing.
@@ -1558,7 +1564,7 @@ defmodule OnticWeb.Live.Shell do
     {remote, local} = Enum.split_with(rows, &(&1.source == :peer))
 
     waiting =
-      for row <- local ++ remote, Attention.waits?(row) do
+      for row <- local ++ remote do
         %{
           id: "row:" <> Map.get(row.data, :alert, row.id),
           kind: "waiting",
@@ -1630,8 +1636,7 @@ defmodule OnticWeb.Live.Shell do
   def waiting_by(%Attention{count: 0}), do: %{}
 
   def waiting_by(%Attention{rows: rows, count: count}) do
-    {remote, local} =
-      rows |> Enum.filter(&Attention.waits?/1) |> Enum.split_with(&(&1.source == :peer))
+    {remote, local} = Enum.split_with(rows, &(&1.source == :peer))
 
     case shown_by(local) do
       {:ok, shown} -> counts(shown, local, remote, count)
