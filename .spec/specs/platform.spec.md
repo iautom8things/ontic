@@ -177,7 +177,11 @@ decisions:
     match GitHub's proof, the proof names this repository, the publishing
     workflow called from CI on main and a GitHub-hosted runner, the platform and
     database fit, and the build is newer than the installed one. A change of the
-    release files needs a person who approves what those files say now. A failed
+    release files needs a person who approves what those files say now. A look
+    that finds no newer nightly build shall ask GitHub's API nothing: the release
+    feed on github.com names the builds, and the API answers when the feed does
+    not. The release files of a commit are asked for once and kept beside the
+    builds, and what cannot be read there is asked for again. A failed
     build or publish leaves the CI run green.
   priority: must
   stability: evolving

@@ -17,6 +17,7 @@ loader = SourceFileLoader("ontic_fetch", str(TREE / "bin/ontic-fetch"))
 fetcher = module_from_spec(spec_from_loader("ontic_fetch", loader))
 loader.exec_module(fetcher)
 
+FEED = fetcher.feed
 OLD, NEW = "a" * 40, "b" * 40
 NAME = "ontic-0.2.43-linux-arm64-sqlite.tar.gz"
 
@@ -61,9 +62,10 @@ class FetchTests(unittest.TestCase):
         self.trees = {OLD: {"packaging/verify.py": "1", "lib/a.ex": "1"},
                       NEW: {"packaging/verify.py": "1", "lib/a.ex": "2"}}
         self.compared = "ahead"
-        self.downloads = []
+        self.downloads, self.asked = [], []
         for change in (patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", GH_TOKEN=NEW),
                        patch.object(fetcher, "this_platform", return_value="linux-arm64"),
+                       patch.object(fetcher, "feed", self.feed), patch.object(fetcher, "published", self.published),
                        patch.object(fetcher, "api", self.api), patch.object(fetcher, "download", self.download)):
             change.start()
             self.addCleanup(change.stop)
@@ -72,7 +74,15 @@ class FetchTests(unittest.TestCase):
         return dict(tag_name="v" + version, draft=draft, prerelease=True, published_at=None if draft else published,
                     assets=[dict(name=name, browser_download_url=name) for name in (*names, fetcher.PROOF)])
 
+    def feed(self, after=None):
+        raise OSError("no feed")
+
+    def published(self, url):
+        tag, name = url.split("/")[-2:]
+        return any(r["tag_name"] == tag and name in [a["name"] for a in r["assets"]] for r in self.releases)
+
     def api(self, path):
+        self.asked.append(path.split("?")[0])
         if path.startswith("releases"):
             return self.releases
         if path.startswith("compare/"):
@@ -81,6 +91,7 @@ class FetchTests(unittest.TestCase):
         return dict(truncated=False, tree=[dict(path=p, mode="100644", type="blob", sha=s) for p, s in files.items()])
 
     def download(self, url, file):
+        url = url.rpartition("/")[2]
         self.downloads.append(url)
         subject = [dict(name=self.subject, digest=dict(sha256=self.digest))]
         proof = dict(signature=dict(certificate=self.certificate), statement=dict(subject=subject))
@@ -110,7 +121,7 @@ class FetchTests(unittest.TestCase):
         self.assertEqual((proof["build"], proof["commit"], proof["database"]), (43, NEW, "sqlite"))
         self.assertEqual(self.fetch(), folder)
         self.assertEqual(self.downloads, [fetcher.PROOF, NAME])
-        self.assertEqual(list(self.into.iterdir()), [folder])
+        self.assertEqual([file for file in self.into.iterdir() if file.name != fetcher.KEPT], [folder])
 
     def test_passes_over_a_build_that_is_too_young(self):
         young = f"{datetime.now(timezone.utc) - timedelta(minutes=50):%Y-%m-%dT%H:%M:%SZ}"
@@ -205,11 +216,76 @@ class FetchTests(unittest.TestCase):
         self.trees[read] = {"packaging/verify.py": "2", "lib/a.ex": "1"}
         self.assertTrue(self.fetch(installed=OLD, approved=read).is_dir())
         self.trees[NEW]["packaging/verify.py"] = "3"
+        (self.into / fetcher.KEPT).unlink()
         self.refused("changed: packaging/verify.py", fetcher.NeedsApproval, installed=OLD, approved=read)
+
+    def test_asks_for_the_files_of_a_commit_once(self):
+        installed = self.installed(42)
+        self.fetch(installed=installed)
+        self.assertEqual([path for path in self.asked if "trees" in path], [f"git/trees/{OLD}", f"git/trees/{NEW}"])
+        self.asked.clear()
+        self.fetch(installed=installed)
+        self.assertNotIn("trees", str(self.asked))
+
+    def test_asks_again_when_what_it_kept_is_of_no_use(self):
+        installed = self.installed(42)
+        kept = self.into / fetcher.KEPT
+        self.fetch(installed=installed)
+        good = kept.read_text()
+        for bad in ("", "{", "[]", "null", '"x"', good[:-20], good.replace("packaging/", "other/", 1),
+                    json.dumps(dict(watched=fetcher.RELEASE_FILES, commits={OLD: {"bin/ontic": "1"}})),
+                    json.dumps(dict(watched=fetcher.RELEASE_FILES, commits=[OLD]))):
+            with self.subTest(bad):
+                kept.write_text(bad)
+                self.asked.clear()
+                self.assertTrue(self.fetch(installed=installed).is_dir())
+                self.assertIn(f"git/trees/{OLD}", self.asked)
+                self.assertEqual(kept.read_text(), good)
+        kept.unlink()
+        kept.mkdir()
+        self.assertTrue(self.fetch(installed=installed).is_dir())
+
+    def test_a_change_still_needs_a_person_from_what_it_kept(self):
+        self.trees[NEW]["packaging/verify.py"] = "2"
+        for _ in range(2):
+            self.refused("changed: packaging/verify.py", fetcher.NeedsApproval, installed=self.installed(42))
+        self.assertEqual(self.asked.count(f"git/trees/{NEW}"), 1)
 
     def test_the_watched_release_files_exist(self):
         for file in fetcher.RELEASE_FILES:
             self.assertTrue((TREE / file).exists(), file)
+
+
+class FeedTests(FetchTests):
+    """All of the above again, with the releases from the feed."""
+
+    def feed(self, after=None):
+        tags = [(r["tag_name"], r["published_at"]) for r in self.releases if not r["draft"]]
+        start = [tag for tag, _ in tags].index(after) + 1 if after else 0
+        return tags[start:start + 10]
+
+    def test_a_look_that_finds_nothing_newer_asks_the_api_nothing(self):
+        self.refused("is the newest", fetcher.NothingNewer, installed=self.installed(43))
+        self.assertEqual(self.asked, [])
+
+    def test_goes_on_to_older_releases_of_the_feed(self):
+        others = [self.release(f"0.2.{n}", NAME.replace("43", str(n)).replace("arm64", "x86_64")) for n in range(60, 44, -1)]
+        self.releases = others + self.releases
+        self.assertEqual(self.fetch().name, NAME.removesuffix(".tar.gz"))
+        self.assertEqual(self.asked, [])
+
+    def test_reads_the_feed_as_github_writes_it(self):
+        page = b"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><id>tag:github.com,2008:https://github.com/o/r/releases</id>
+<updated>2026-01-01T00:00:00Z</updated><entry><id>tag:github.com,2008:Repository/15/v0.2.43</id>
+<updated>2026-01-02T03:04:05Z</updated><title>0.2.43</title></entry></feed>"""
+        with patch.object(fetcher, "urlopen", lambda *_, **__: io.BytesIO(page)):
+            self.assertEqual(FEED(), [("v0.2.43", "2026-01-02T03:04:05Z")])
+        for bad in (b"", b"<html><p>", b"{}"):
+            with patch.object(fetcher, "feed", FEED), patch.object(fetcher, "urlopen", lambda *_, **__: io.BytesIO(bad)):
+                self.asked.clear()
+                self.assertTrue(self.fetch().is_dir())
+                self.assertEqual(self.asked, ["releases"])
 
 
 if __name__ == "__main__":
