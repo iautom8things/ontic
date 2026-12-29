@@ -17,7 +17,7 @@ defmodule OnticWeb.UpdateButtonTest do
 
   defp machine(name, stage, why \\ nil) do
     runs = if stage == :done, do: "0.2.517", else: "0.2.498"
-    %{name: name, peer: name, runs: runs, stage: stage, asked?: false, why: why}
+    %{name: name, peer: name, runs: runs, stage: stage, asked?: false, quiet?: false, why: why}
   end
 
   defp state(show, machines, changes \\ %{}) do
@@ -66,6 +66,19 @@ defmodule OnticWeb.UpdateButtonTest do
 
     say(view, state(nil, []))
     refute has_element?(view, "#update-button")
+  end
+
+  test "a machine that waits for quiet is named, with one Now", %{conn: conn} do
+    waits = %{machine("homebox", :updating, "Waits for 2 agents to pause.") | quiet?: true}
+    view = page(conn, state(:going, [waits, machine("annex", :done)]))
+    assert has_element?(view, "#update-says", "homebox waits for quiet")
+    assert has_element?(view, "#update-sheet", "Waits for 2 agents to pause.")
+    assert has_element?(view, "#update-now", "Now")
+    # The tap goes to the real server, which has no update under way here.
+    view |> element("#update-now") |> render_click()
+
+    say(view, state(:going, [%{waits | quiet?: false, why: nil}]))
+    refute has_element?(view, "#update-now")
   end
 
   test "it stands in the sidebar over Projects, and on the phone's tab bar", %{conn: conn} do
@@ -151,7 +164,7 @@ defmodule OnticWeb.UpdateButtonTest do
     assert has_element?(view, "#update-sheet li", "homebox")
     assert has_element?(view, "#update-sheet", "bin/ontic")
     assert has_element?(view, "#update-approves", "Updating also approves these files.")
-    assert has_element?(view, "#update-restarts", "Agents stop for the restart")
+    assert has_element?(view, "#update-restarts", "at most 30 minutes")
     assert has_element?(view, "#update-sheet a[href='#{compare}']")
 
     say(view, state(:offer, machines))

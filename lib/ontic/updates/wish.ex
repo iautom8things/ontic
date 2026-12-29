@@ -30,7 +30,8 @@ defmodule Ontic.Updates.Wish do
   (`did`) and when (`at`), what it `said` when it refused, when it began (`since`), what its updater's last switch was before
   (`last`), and the builds approved there. `held` is what it waits for that nobody here can
   hurry: a `build` for its system, or the end of GitHub's `limit`. `first` is this machine,
-  asked by another one that waits for it. `theirs` is a machine that another one asked.
+  asked by another one that waits for it. `tap` is when the owner tapped, where that is not when
+  it began, and `now` that they want no wait for quiet. `theirs` is a machine that another one asked.
   """
   @type entry :: %{optional(String.t()) => term()}
 
@@ -39,6 +40,8 @@ defmodule Ontic.Updates.Wish do
   @begins 180
   @taken 60
   @ends 45 * 60
+  # So long a tap waits for the agents to pause.
+  @quiet 30 * 60
   # GitHub answers 60 questions an hour to all machines behind one address, and each ask costs
   # one or more.
   @again %{"build" => 5 * 60, "limit" => 15 * 60}
@@ -89,14 +92,18 @@ defmodule Ontic.Updates.Wish do
   end
 
   @doc """
-  The build and the release files that another machine's owner saw, from its request. Nil when
-  one of them is not what an updater could have said.
+  The build and the release files that another machine's owner saw, from its request, and
+  whether they want no wait for quiet. Nil when one of them is not what an updater could have said.
   """
-  @spec read(map()) :: %{version: String.t(), changes: [map()]} | nil
-  def read(%{"version" => version, "changes" => changes})
+  @spec read(map()) :: %{version: String.t(), changes: [map()], now: boolean()} | nil
+  def read(%{"version" => version, "changes" => changes} = params)
       when is_binary(version) and is_list(changes) and length(changes) <= 20 do
     if match?({:ok, _}, Version.parse(version)) and Enum.all?(changes, &change?/1),
-      do: %{version: version, changes: Enum.map(changes, &Map.take(&1, ["commit", "files"]))}
+      do: %{
+        version: version,
+        changes: Enum.map(changes, &Map.take(&1, ["commit", "files"])),
+        now: params["now"] == true
+      }
   end
 
   def read(_params), do: nil
@@ -125,9 +132,10 @@ defmodule Ontic.Updates.Wish do
     do: runs == version or newer?(runs, version)
 
   @doc """
-  What comes next for one machine: its entry, and the action its updater is to take now. The
-  wait for quiet ends at once, since agents go on after the restart. `machines` are those that
-  take the same builds, as `Ontic.Updates.Updater.machines/1` calls them, or nil when unknown.
+  What comes next for one machine: its entry, and the action its updater is to take now. It
+  waits until the agents pause, at most 30 minutes from the tap, and not at all after a tap on
+  Now. Then it restarts anyway, and the agents go on after it. `machines` are those that take the
+  same builds, as `Ontic.Updates.Updater.machines/1` calls them, or nil when unknown.
   """
   @spec step(entry(), Updater.status(), t(), DateTime.t(), String.t() | nil) ::
           {entry(), Updater.action() | nil}
@@ -150,12 +158,7 @@ defmodule Ontic.Updates.Wish do
         {stage(entry, "failed", "It did not finish."), nil}
 
       status.work == :waiting ->
-        # Only a wait for quiet is worth asking again soon. Each other ask can cost a question to GitHub.
-        pace = if match?(%{why: :quiet}, waiting), do: @taken, else: @again["build"]
-
-        if entry["did"] == "restart" and age(entry["at"], now) < pace,
-          do: {entry, nil},
-          else: act(entry, :restart, now)
+        wait(entry, status, now)
 
       status.work != nil ->
         {stage(entry, "updating"), nil}
@@ -165,6 +168,9 @@ defmodule Ontic.Updates.Wish do
 
       entry["did"] == nil ->
         act(entry, :now, now)
+
+      match?(%{why: :quiet}, waiting) and entry["said"] == nil ->
+        wait(entry, status, now)
 
       entry["said"] != nil and age(entry["at"], now) > @taken ->
         {stage(entry, "failed", entry["said"]), nil}
@@ -176,6 +182,30 @@ defmodule Ontic.Updates.Wish do
         {stage(entry, "failed", why(waiting)), nil}
     end
   end
+
+  # An updater can give up its own wait after some minutes. Then it is asked again.
+  defp wait(entry, %{work: work, waiting: waiting}, now) do
+    # Only a wait for quiet is worth asking again soon. Each other ask can cost a question to GitHub.
+    pace = if match?(%{why: :quiet}, waiting), do: @taken, else: @again["build"]
+    since = age(entry["at"], now)
+
+    cond do
+      not hurry?(entry, now) and (work != nil or since < @again["build"]) ->
+        {stage(entry, "updating"), nil}
+
+      not hurry?(entry, now) ->
+        act(entry, :now, now)
+
+      entry["did"] == "restart" and since < pace ->
+        {entry, nil}
+
+      true ->
+        act(entry, :restart, now)
+    end
+  end
+
+  defp hurry?(entry, now),
+    do: entry["now"] == true or age(entry["tap"] || entry["since"], now) >= @quiet
 
   # Nothing of a machine that was not asked yet counts, since what it says can be old. An updater
   # that looks by itself says only that nothing is newer, so what was held stays held.
@@ -193,7 +223,7 @@ defmodule Ontic.Updates.Wish do
 
   # The time it was held is none of the update's own.
   defp let_go(%{"held" => _} = entry, nil, now),
-    do: entry |> Map.drop(["held", "said"]) |> Map.put("since", stamp(now))
+    do: entry |> Map.drop(["held", "said", "tap"]) |> Map.put("since", stamp(now))
 
   defp let_go(entry, _held, _now), do: entry
 
@@ -279,6 +309,14 @@ defmodule Ontic.Updates.Wish do
   @doc "The entry at `stage`, with the reason a person reads."
   @spec stage(entry(), String.t(), String.t() | nil) :: entry()
   def stage(entry, stage, why \\ nil), do: Map.merge(entry, %{"stage" => stage, "why" => why})
+
+  @doc "A new entry of this machine for a tap at `now`. It can begin later, after the others."
+  @spec tapped(DateTime.t()) :: entry()
+  def tapped(now), do: %{"tap" => stamp(now)}
+
+  @doc "The entry once the owner wants no wait for quiet."
+  @spec hurry(entry()) :: entry()
+  def hurry(entry), do: Map.put(entry, "now", true)
 
   @doc "The entry of a machine that was asked for the whole update at `now`."
   @spec sent(entry(), DateTime.t()) :: entry()

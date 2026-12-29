@@ -117,12 +117,47 @@ defmodule Ontic.Updates.WishTest do
     assert {%{"why" => ^why}, :now} = step(entry, says("other", text), 3_000)
   end
 
-  test "a wait for quiet is ended soon, and an updater that says nothing of one is asked rarely" do
+  defp quiet(more \\ %{"work" => "waiting"}),
+    do: says("quiet", "0.2.51 waits until Ontic is quiet: 2 sessions still busy.", more)
+
+  test "a tap waits for quiet, at most 30 minutes, and then restarts anyway" do
     {entry, :now} = step(%{}, status(%{}))
-    {entry, :restart} = step(entry, status(%{"work" => "waiting"}), 5)
-    assert {_entry, nil} = step(entry, says("other", "No answer.", %{"work" => "waiting"}), 200)
-    quiet = says("quiet", "0.2.51 waits until Ontic is quiet.", %{"work" => "waiting"})
-    assert {_entry, :restart} = step(entry, quiet, 70)
+
+    assert {%{"stage" => "updating"} = entry, nil} =
+             step(entry, status(%{"work" => "waiting"}), 5)
+
+    assert {entry, nil} = step(entry, quiet(), 1_790)
+    assert {entry, :restart} = step(entry, quiet(), 1_800)
+    assert {entry, nil} = step(entry, quiet(), 1_830)
+    assert {entry, :restart} = step(entry, quiet(), 1_870)
+    # Each ask but one for quiet can cost a question to GitHub.
+    assert {_entry, nil} = step(entry, says("other", "No answer.", %{"work" => "waiting"}), 2_100)
+  end
+
+  test "an updater that gave up its own wait is asked again, and restarts after the 30 minutes" do
+    {entry, :now} = step(%{}, status(%{}))
+    assert {entry, nil} = step(entry, quiet(%{}), 20)
+    assert {entry, :now} = step(entry, quiet(%{}), 610)
+    assert {_entry, :restart} = step(entry, quiet(%{}), 1_801)
+  end
+
+  test "Now restarts at once, and a machine that begins late counts from the tap" do
+    {entry, :now} = step(%{}, status(%{}))
+    assert {entry, nil} = step(entry, quiet(), 60)
+    assert {_entry, :restart} = entry |> Wish.hurry() |> step(quiet(), 65)
+
+    {entry, :now} = @now |> Wish.tapped() |> step(status(%{}), 900)
+    assert {entry, nil} = step(entry, quiet(), 1_700)
+    assert {_entry, :restart} = step(entry, quiet(), 1_800)
+  end
+
+  test "a build that came late has its own 30 minutes" do
+    building = says("building", "GitHub is still building aaaaaaa.")
+    {entry, :now} = @now |> Wish.tapped() |> step(building)
+    {entry, nil} = step(entry, building, 200)
+    assert {entry, nil} = step(entry, quiet(), 7_200)
+    assert {entry, nil} = step(entry, quiet(), 8_900)
+    assert {_entry, :restart} = step(entry, quiet(), 9_000)
   end
 
   test "each system has a name a person knows" do
@@ -138,8 +173,11 @@ defmodule Ontic.Updates.WishTest do
 
     assert Wish.read(good) == %{
              version: "0.2.51",
-             changes: [%{"commit" => @seen, "files" => ["bin/a"]}]
+             changes: [%{"commit" => @seen, "files" => ["bin/a"]}],
+             now: false
            }
+
+    assert %{now: true} = Wish.read(Map.put(good, "now", true))
 
     for bad <- [
           %{good | "version" => "--help"},

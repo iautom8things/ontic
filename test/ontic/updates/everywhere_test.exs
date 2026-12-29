@@ -105,10 +105,43 @@ defmodule Ontic.Updates.EverywhereTest do
     assert UpdaterStub.asked(dir) == []
 
     says!("shed", there("0.2.51"))
+    # It waits for its agents until the owner taps Now.
+    state = shows!(fn state -> Enum.any?(state.machines, & &1.quiet?) end)
+
+    assert %{stage: :updating, why: "Waits for " <> _} =
+             Enum.find(state.machines, &(&1.peer == nil))
+
+    assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]
+
+    assert {:ok, %{show: :going}} = Everywhere.now()
     assert %{done: 3, total: 3, version: "0.2.51"} = shows!(&(&1.show == :done))
-    # The wait for quiet ends at once.
     assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit(), "restart"]
     refute_received {:asked, _name, _again}
+  end
+
+  test "Now reaches a linked machine that waits, which keeps nobody else waiting", %{dir: dir} do
+    link!("annex", there("0.2.50"))
+    UpdaterStub.everywhere!()
+    UpdaterStub.says!(dir, "approve", ran())
+    tap!()
+    assert_receive {:asked, "annex", %{"ask" => "update", "now" => false}}, 2_000
+
+    waits = %{version: "0.2.51", stage: "updating", why: nil}
+
+    says!(
+      "annex",
+      there("0.2.50", Map.merge(UpdaterStub.quiet(), %{everywhere: waits, agents: 2}))
+    )
+
+    state = shows!(&(stage(&1, me()) == :done))
+    assert %{show: :going, machines: machines} = state
+
+    assert %{quiet?: true, why: "Waits for 2 agents to pause, at most 30 minutes from the tap."} =
+             Enum.find(machines, & &1.peer)
+
+    assert {:ok, _state} = Everywhere.now()
+    assert_receive {:asked, "annex", %{"ask" => "update", "now" => true}}, 2_000
+    assert %{show: :going} = shows!(fn state -> not Enum.any?(state.machines, & &1.quiet?) end)
   end
 
   test "a machine that is off takes the build when it is back, also after a restart here", c do
@@ -269,6 +302,8 @@ defmodule Ontic.Updates.EverywhereTest do
     commit = UpdaterStub.commit()
     assert_receive {:asked, "annex", %{"ask" => "approve", "commit" => ^commit}}, 2_000
     says!("annex", older(UpdaterStub.quiet()))
+    shows!(fn state -> Enum.any?(state.machines, &(&1.peer && &1.quiet?)) end)
+    assert {:ok, _state} = Everywhere.now()
     assert_receive {:asked, "annex", %{"ask" => "restart"}}, 2_000
     says!("annex", older(ran()))
 
@@ -284,7 +319,9 @@ defmodule Ontic.Updates.EverywhereTest do
     shows!(&(&1.show == :offer))
     UpdaterStub.says!(dir, "approve", UpdaterStub.failure())
     changes = [%{"commit" => UpdaterStub.commit(), "files" => @files}]
-    assert Everywhere.take("annex", %{version: "0.2.51", changes: changes}, :owner) == :ok
+
+    assert Everywhere.take("annex", %{version: "0.2.51", changes: changes, now: false}, :owner) ==
+             :ok
 
     assert eventually(fn -> Everywhere.here()["stage"] == "failed" end)
     assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]
