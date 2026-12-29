@@ -4377,7 +4377,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   id={dom_id}
                   data-provisional={entry[:provisional]}
                   data-row={ThreadComponents.row_kind(entry)}
-                  data-copy={entry[:reply_run] != nil}
+                  data-copy-row={entry[:reply_run] != nil}
                   class="min-w-0"
                 >
                   <.run_line
