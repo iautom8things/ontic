@@ -7,12 +7,11 @@ defmodule OnticWeb.SchedulesLiveTest do
 
   @moduletag :web_pages
 
-  import Ecto.Query
   import Phoenix.LiveViewTest
 
   alias Ontic.{Agents, Projects, Repo, Schedules, ToolsHelpers}
   alias Ontic.Schedules.Schedule
-  alias OnticWeb.DomainFocus
+  alias OnticWeb.{DomainFocus, SchedulesLive}
 
   setup :register_and_log_in_owner
 
@@ -44,6 +43,83 @@ defmodule OnticWeb.SchedulesLiveTest do
     {:ok, view, _html} = live(conn, ~p"/schedules")
     render_async(view)
     view
+  end
+
+  @tag spec: "ontic.web.shell.req.schedules_page"
+  test "filters keep the last rows until the answer, and a miss offers only Clear filters",
+       %{conn: conn, pm: pm} do
+    schedule = routine!(pm)
+    view = open(conn)
+    row = "routine-" <> schedule.id
+    render_hook(view, "ctx_open", %{"row" => row})
+
+    # Hold the sandbox connection while the next read waits for it.
+    Repo.checkout(fn ->
+      view |> element("#schedules-filters") |> render_change(%{"state" => "attention"})
+      assert has_element?(view, "#schedules-menus.opacity-50[aria-busy=true][inert] ##{row}")
+      refute has_element?(view, "#schedules-ctx-menu")
+      assert has_element?(view, "#schedules-filters-clear")
+    end)
+
+    render_async(view)
+    refute has_element?(view, "#schedules-menus[inert]")
+    refute has_element?(view, "##{row}")
+    assert has_element?(view, "#schedules-page [data-empty]", "No schedules match these filters")
+    refute has_element?(view, "#starter-morning")
+    assert has_element?(view, "#maintenance")
+
+    view |> element("#schedules-filters-clear") |> render_click()
+    render_async(view)
+    assert has_element?(view, "##{row}")
+    refute has_element?(view, "#schedules-page [data-empty]")
+  end
+
+  @tag spec: "ontic.web.shell.req.schedules_page"
+  test "a failed refresh keeps rows and filters until Retry succeeds", %{conn: conn, pm: pm} do
+    require Phoenix.LiveView
+    schedule = routine!(pm)
+    view = open(conn)
+    view |> element("#schedules-filters") |> render_change(%{"state" => "active"})
+    render_async(view)
+
+    :sys.replace_state(view.pid, fn state ->
+      socket =
+        Phoenix.LiveView.start_async(state.socket, :load_schedules, fn -> exit(:shutdown) end)
+
+      %{state | socket: socket}
+    end)
+
+    render_async(view)
+    assert has_element?(view, "#routine-#{schedule.id}")
+    assert has_element?(view, "#schedules-failed-diagnose")
+    assert has_element?(view, "#schedules-filters-clear")
+    view |> element("#schedules-failed button", "Retry") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#schedules-failed")
+    assert has_element?(view, "#schedules-filters-state-chip", "Active")
+  end
+
+  @tag spec: "ontic.web.shell.req.schedules_page"
+  test "changing focus discards the page and row lookups even if the read fails",
+       %{conn: conn, pm: pm} do
+    schedule = routine!(pm)
+    view = open(conn)
+    params = %{"row" => "routine-" <> schedule.id}
+    render_hook(view, "ctx_open", params)
+    socket = :sys.get_state(view.pid).socket
+    assert socket.assigns.ctx
+    socket = %{socket | transport_pid: nil}
+    {:noreply, socket} = SchedulesLive.handle_info({:domain_focus_changed, :personal}, socket)
+    refute socket.assigns.ctx
+    refute socket.assigns.page.result
+
+    assert %{routines: [], watches: [], prs: [], maintenance: []} =
+             socket.private.schedules_ctx_data
+
+    {:noreply, socket} = SchedulesLive.handle_async(:load_schedules, {:exit, :shutdown}, socket)
+    {:noreply, socket} = SchedulesLive.handle_event("ctx_open", params, socket)
+    refute socket.assigns.ctx
+    refute socket.assigns.page.ok?
   end
 
   @tag spec: ["ontic.web.shell.req.row_menus", "ontic.web.shell.req.schedules_page"]
@@ -200,37 +276,88 @@ defmodule OnticWeb.SchedulesLiveTest do
     refute has_element?(view, "#schedule-undo-toast")
   end
 
+  defp watch!(pm, now) do
+    Repo.insert!(%Ontic.Watches.Watch{
+      domain: :work,
+      kind: :interval,
+      target_type: :agent,
+      target_id: pm.id,
+      max_runs: 10,
+      interval_seconds: 300,
+      expires_at: DateTime.add(now, 3600),
+      next_run_at: DateTime.add(now, 300),
+      label: "PR 2141 checks",
+      stop_condition: "the PR merged"
+    })
+  end
+
+  defp pr_watch!(pm, now, number) do
+    Repo.insert!(%Ontic.PrWatcher.Watch{
+      repo_slug: "northwind/cedar",
+      pr_number: number,
+      domain: :work,
+      target_kind: :agent,
+      target_ref: pm.id,
+      checks_state: :failure,
+      review_state: :changes_requested,
+      last_checked_at: now,
+      expires_at: DateTime.add(now, 86_400)
+    })
+  end
+
+  @tag spec: "ontic.web.shell.req.schedules_page"
+  test "a PR watch keeps filters available without hiding routine starters", %{conn: conn, pm: pm} do
+    pr = pr_watch!(pm, DateTime.utc_now(), 123)
+    view = open(conn)
+
+    assert has_element?(view, "#pr-watch-#{pr.id}")
+    assert has_element?(view, "#schedules-filters")
+    assert has_element?(view, "#starter-morning")
+    assert has_element?(view, "#starter-digest")
+    assert has_element?(view, "#starter-sweep")
+
+    Repo.checkout(fn ->
+      view |> element("#schedules-filters") |> render_change(%{"state" => "attention"})
+      assert has_element?(view, "#schedules-menus[inert] #starter-morning")
+    end)
+
+    render_async(view)
+    refute has_element?(view, "#starter-morning")
+    assert has_element?(view, "#routines-empty", "No routines match these filters")
+  end
+
+  @tag spec: "ontic.web.shell.req.schedules_page"
+  test "the two watch lists page independently and filters reset both", %{conn: conn, pm: pm} do
+    now = DateTime.utc_now()
+    for _ <- 1..26, do: watch!(pm, now)
+    for number <- 1..16, do: pr_watch!(pm, now, number)
+    view = open(conn)
+
+    assert has_element?(view, "#agent-watches-title", "26")
+    assert has_element?(view, "#pr-watches-title", "16")
+    view |> element("#watches-next") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#watches-position", "Page 2 of 2")
+    assert has_element?(view, "#pr-watches-position", "Page 1 of 2")
+
+    view |> element("#pr-watches-next") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#watches-position", "Page 2 of 2")
+    assert has_element?(view, "#pr-watches-position", "Page 2 of 2")
+
+    view |> element("#schedules-filters") |> render_change(%{"state" => "active"})
+    render_async(view)
+    assert has_element?(view, "#watches-position", "Page 1 of 2")
+    assert has_element?(view, "#pr-watches-position", "Page 1 of 2")
+    refute has_element?(view, "#starter-morning")
+  end
+
   @tag spec: ["ontic.web.shell.req.schedules_page", "ontic.schedules.req.stop_watches"]
   test "agent and PR watches list under the focus and stop from the page", %{conn: conn, pm: pm} do
     now = DateTime.utc_now()
 
-    watch =
-      Repo.insert!(%Ontic.Watches.Watch{
-        domain: :work,
-        kind: :interval,
-        target_type: :agent,
-        target_id: pm.id,
-        max_runs: 10,
-        interval_seconds: 300,
-        expires_at: DateTime.add(now, 3600),
-        next_run_at: DateTime.add(now, 300),
-        label: "PR 2141 checks",
-        stop_condition: "the PR merged"
-      })
-
-    pr =
-      Repo.insert!(%Ontic.PrWatcher.Watch{
-        repo_slug: "northwind/cedar",
-        pr_number: 123,
-        domain: :work,
-        target_kind: :agent,
-        target_ref: pm.id,
-        checks_state: :failure,
-        review_state: :changes_requested,
-        last_checked_at: now,
-        expires_at: DateTime.add(now, 86_400)
-      })
-
+    watch = watch!(pm, now)
+    pr = pr_watch!(pm, now, 123)
     personal = routine!(pm, %{"name" => "Work only"})
     view = open(conn)
 
@@ -239,6 +366,16 @@ defmodule OnticWeb.SchedulesLiveTest do
     assert has_element?(view, "#pr-watch-#{pr.id}", "northwind/cedar #123")
     assert has_element?(view, "#pr-watch-#{pr.id} [data-lamp=stuck]", "Checks failing")
     assert has_element?(view, "#pr-watch-#{pr.id}", "Changes requested.")
+    assert has_element?(view, "#open-prs[href='/prs']")
+    refute has_element?(view, "#pr-watches-all")
+    view |> element("#schedules-filters") |> render_change(%{"state" => "attention"})
+    render_async(view)
+    assert has_element?(view, "#routines-empty", "No routines match these filters")
+    assert has_element?(view, "#agent-watches-empty", "No agent watches match these filters")
+    assert has_element?(view, "#pr-watch-#{pr.id}")
+    refute has_element?(view, "#starter-morning")
+    view |> element("#schedules-filters-clear") |> render_click()
+    render_async(view)
 
     watch |> Ecto.Changeset.change(status: :paused, runs_count: 7) |> Repo.update!()
     Ontic.Watches.broadcast({:agent, pm.id})

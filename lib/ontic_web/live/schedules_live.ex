@@ -40,6 +40,8 @@ defmodule OnticWeb.SchedulesLive do
   alias OnticWeb.Components.CommandComponents
   alias Phoenix.LiveView.AsyncResult
 
+  @no_filters %{"state" => "", "agent" => ""}
+  @empty_context %{routines: [], watches: [], prs: [], maintenance: []}
   @watch_page_size 25
   @pr_page_size 15
   @coalesce_ms 150
@@ -90,12 +92,12 @@ defmodule OnticWeb.SchedulesLive do
         ctx: nil,
         watch_page: 1,
         pr_page: 1,
-        filters: %{"state" => "", "agent" => ""},
+        filters: @no_filters,
         linked: %{},
         page: AsyncResult.loading()
       )
       |> put_private(:schedules_taps, MapSet.new())
-      |> put_private(:schedules_ctx_data, %{routines: [], watches: [], prs: [], maintenance: []})
+      |> put_private(:schedules_ctx_data, @empty_context)
       |> put_private(:schedules_refresh_timer, nil)
       |> put_private(:schedules_skip_broadcast, nil)
       |> init_schedule_streams()
@@ -132,14 +134,19 @@ defmodule OnticWeb.SchedulesLive do
   defp routine_dom_id(%{schedule: schedule}), do: "routine-" <> schedule.id
   defp routine_dom_id(%{command: command}), do: "command-" <> command.id
 
+  defp change_results(socket) do
+    socket
+    |> assign(ctx: nil, page: AsyncResult.loading(socket.assigns.page))
+    |> load()
+  end
+
   defp load(socket) do
-    focus = socket.assigns.domain_focus
-    watch_page = Map.get(socket.assigns, :watch_page, 1)
-    pr_page = Map.get(socket.assigns, :pr_page, 1)
-    filters = Map.get(socket.assigns, :filters, %{"state" => "", "agent" => ""})
+    %{domain_focus: focus, watch_page: watch_page, pr_page: pr_page, filters: filters} =
+      socket.assigns
 
     linked = linked_rows(socket.assigns.linked)
 
+    # One task name lets LiveView discard replies superseded by a newer read.
     start_async(socket, :load_schedules, fn ->
       read(focus, watch_page, filters, pr_page, linked)
     end)
@@ -620,7 +627,14 @@ defmodule OnticWeb.SchedulesLive do
 
   @impl Phoenix.LiveView
   def handle_async(:load_schedules, {:ok, data}, socket) do
+    filtered? = socket.assigns.filters != @no_filters
+    has_rows? = data.routines_count > 0 or data.watch_total > 0 or data.pr_total > 0
+
     page_meta = %{
+      filtered?: filtered?,
+      has_rows?: has_rows?,
+      no_matches?: not has_rows? and filtered?,
+      starters?: data.routines_count == 0 and not filtered?,
       routines_count: data.routines_count,
       agents: data.agents,
       default_agent: data.default_agent,
@@ -635,20 +649,10 @@ defmodule OnticWeb.SchedulesLive do
       maintenance: data.maintenance
     }
 
-    ctx_data = %{
-      routines: data.routines,
-      watches: data.watches,
-      prs: data.prs,
-      maintenance: data.maintenance
-    }
-
     socket =
       socket
-      |> put_private(:schedules_ctx_data, ctx_data)
       |> assign(page: AsyncResult.ok(page_meta))
-      |> stream(:routines, data.routines, reset: true)
-      |> stream(:watches, data.watches, reset: true)
-      |> stream(:prs, data.prs, reset: true)
+      |> replace_rows(Map.take(data, [:routines, :watches, :prs, :maintenance]))
 
     {:noreply, socket}
   end
@@ -691,6 +695,14 @@ defmodule OnticWeb.SchedulesLive do
      |> ask_linked(:all)}
   end
 
+  defp replace_rows(socket, rows) do
+    socket
+    |> put_private(:schedules_ctx_data, rows)
+    |> stream(:routines, rows.routines, reset: true)
+    |> stream(:watches, rows.watches, reset: true)
+    |> stream(:prs, rows.prs, reset: true)
+  end
+
   defp tap_answered(socket, id),
     do: put_private(socket, :schedules_taps, MapSet.delete(socket.private.schedules_taps, id))
 
@@ -700,12 +712,15 @@ defmodule OnticWeb.SchedulesLive do
   def handle_event("new", _params, socket),
     do: {:noreply, open_sheet(socket, nil, draft(nil, socket))}
 
-  def handle_event("ctx_open", %{"row" => row} = params, socket) do
-    ctx_data =
-      socket.private[:schedules_ctx_data] ||
-        %{routines: [], watches: [], prs: [], maintenance: []}
+  def handle_event("retry", _params, socket), do: {:noreply, change_results(socket)}
 
-    {:noreply, assign(socket, :ctx, schedule_context(row, params, ctx_data))}
+  def handle_event("ctx_open", %{"row" => row} = params, socket) do
+    ctx =
+      if socket.assigns.page.ok? && !socket.assigns.page.loading do
+        schedule_context(row, params, socket.private.schedules_ctx_data)
+      end
+
+    {:noreply, assign(socket, :ctx, ctx)}
   end
 
   def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, :ctx, nil)}
@@ -860,14 +875,14 @@ defmodule OnticWeb.SchedulesLive do
       "agent" => Map.get(params, "agent", socket.assigns.filters["agent"] || "")
     }
 
-    {:noreply, socket |> assign(filters: filters, watch_page: 1, pr_page: 1) |> load()}
+    {:noreply, socket |> assign(filters: filters, watch_page: 1, pr_page: 1) |> change_results()}
   end
 
   def handle_event("clear_filters", _params, socket) do
     {:noreply,
      socket
-     |> assign(filters: %{"state" => "", "agent" => ""}, watch_page: 1, pr_page: 1)
-     |> load()}
+     |> assign(filters: @no_filters, watch_page: 1, pr_page: 1)
+     |> change_results()}
   end
 
   def handle_event("watch_page", %{"direction" => direction}, socket) do
@@ -875,7 +890,7 @@ defmodule OnticWeb.SchedulesLive do
       %{} = page ->
         step = if direction == "next", do: 1, else: -1
         number = (page.watch_page + step) |> max(1) |> min(page.watch_pages)
-        {:noreply, socket |> assign(watch_page: number) |> load()}
+        {:noreply, socket |> assign(watch_page: number) |> change_results()}
 
       nil ->
         {:noreply, socket}
@@ -887,7 +902,7 @@ defmodule OnticWeb.SchedulesLive do
       %{} = page ->
         step = if direction == "next", do: 1, else: -1
         number = (page.pr_page + step) |> max(1) |> min(page.pr_pages)
-        {:noreply, socket |> assign(pr_page: number) |> load()}
+        {:noreply, socket |> assign(pr_page: number) |> change_results()}
 
       nil ->
         {:noreply, socket}
@@ -993,8 +1008,12 @@ defmodule OnticWeb.SchedulesLive do
   end
 
   def handle_info({:domain_focus_changed, _focus}, socket) do
-    socket = cancel_refresh_timer(socket)
-    {:noreply, socket |> assign(watch_page: 1, pr_page: 1) |> load()}
+    {:noreply,
+     socket
+     |> cancel_refresh_timer()
+     |> assign(watch_page: 1, pr_page: 1, ctx: nil, page: AsyncResult.loading())
+     |> replace_rows(@empty_context)
+     |> load()}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -1376,11 +1395,39 @@ defmodule OnticWeb.SchedulesLive do
   defp schedule_pick(label, icon, event, id, group),
     do: %{label: label, icon: icon, group: group, on_pick: JS.push(event, value: %{id: id})}
 
+  defp agent_options(page, selected) do
+    agents = if page.ok?, do: page.result.agents, else: []
+    options = Enum.map(agents, &{&1.name, &1.id})
+
+    if selected != "" and not List.keymember?(options, selected, 1),
+      do: [{"Selected agent", selected} | options],
+      else: options
+  end
+
+  defp schedule_failure(assigns) do
+    ~H"""
+    <.failure id="schedules-failed" failure={problem(@reason)} class="mb-4">
+      {@message}
+      <:retry>
+        <.button intent={:secondary} size="sm" phx-click="retry">Retry</.button>
+      </:retry>
+    </.failure>
+    """
+  end
+
   ## Render
 
   @impl Phoenix.LiveView
   def render(assigns) do
-    assigns = assign(assigns, now: DateTime.utc_now(), starters: @starters)
+    assigns =
+      assign(assigns,
+        now: DateTime.utc_now(),
+        starters: @starters,
+        filtered?: assigns.filters != @no_filters,
+        agent_options: agent_options(assigns.page, assigns.filters["agent"]),
+        list_class:
+          "divide-y divide-line desk:rounded-xl desk:border desk:border-line desk:bg-raised"
+      )
 
     ~H"""
     <Layouts.app
@@ -1403,6 +1450,35 @@ defmodule OnticWeb.SchedulesLive do
           </:actions>
         </.page_head>
 
+        <.filter_bar
+          id="schedules-filters"
+          form={to_form(@filters, as: nil)}
+          source={@filtered? or (@page.ok? and (@page.result.has_rows? or @page.result.filtered?))}
+          clear={JS.push("clear_filters")}
+          phx-change="filter"
+        >
+          <:filter
+            field={:state}
+            label="State"
+            options={[
+              {"Every state", ""},
+              {"Active", "active"},
+              {"Paused", "paused"},
+              {"Needs attention", "attention"}
+            ]}
+          />
+          <:filter
+            :if={length(@agent_options) > 1 or @filters["agent"] != ""}
+            field={:agent}
+            label="Agent"
+            options={[{"Every agent", ""} | @agent_options]}
+          />
+        </.filter_bar>
+        <.linked_note
+          :for={{name, text} <- linked_notes(@linked)}
+          name={name}
+          text={text}
+        />
         <.async_result :let={page} assign={@page}>
           <:loading>
             <p id="schedules-loading" class="flex items-center gap-2 px-1 text-body-sm text-graphite">
@@ -1410,86 +1486,82 @@ defmodule OnticWeb.SchedulesLive do
             </p>
           </:loading>
           <:failed :let={reason}>
-            <.failure id="schedules-failed" failure={problem(reason)}>
-              Could not read the schedules.
-            </.failure>
+            <.schedule_failure reason={reason} message="Could not read the schedules." />
           </:failed>
-          <.filter_bar
-            id="schedules-filters"
-            form={to_form(@filters, as: nil)}
-            source={
-              page.routines_count > 0 or page.watch_total > 0 or page.pr_total > 0 or
-                @filters != %{"state" => "", "agent" => ""}
-            }
-            clear={JS.push("clear_filters")}
-            phx-change="filter"
-          >
-            <:filter
-              field={:state}
-              label="State"
-              options={[
-                {"Every state", ""},
-                {"Active", "active"},
-                {"Paused", "paused"},
-                {"Needs attention", "attention"}
-              ]}
-            />
-            <:filter
-              :if={length(page.agents) > 1}
-              field={:agent}
-              label="Agent"
-              options={[{"Every agent", ""} | Enum.map(page.agents, &{&1.name, &1.id})]}
-            />
-          </.filter_bar>
-          <.linked_note
-            :for={{name, text} <- linked_notes(@linked)}
-            name={name}
-            text={text}
+          <.schedule_failure
+            :if={@page.failed}
+            reason={@page.failed}
+            message="Could not refresh schedules. Showing the last results."
           />
           <.row_menus
             id="schedules-menus"
             rows="li:is([id^=routine-], [id^=command-], [id^=starter-], [id^=watch-], [id^=pr-watch-], [id^=maintenance-])"
-            class="grid grid-cols-1 gap-8"
+            class={["grid grid-cols-1 gap-8", @page.loading && "opacity-50"]}
+            aria-busy={to_string(!!@page.loading)}
+            inert={@page.loading}
           >
-            <section id="routines" aria-labelledby="routines-title" class="grid grid-cols-1 gap-2">
+            <.empty_state :if={page.no_matches?} id="schedules-empty" icon="hero-funnel">
+              No schedules match these filters. Change or clear them to see more.
+            </.empty_state>
+
+            <section
+              :if={!page.no_matches?}
+              id="routines"
+              aria-labelledby="routines-title"
+              class="grid grid-cols-1 gap-2"
+            >
               <.section_head id="routines-title" title="Routines" count={page.routines_count} />
-              <%= if page.routines_count == 0 do %>
-                <p id="routines-empty" class="px-1 text-body-sm text-ink-2">
-                  No routines yet. Start from one of these or make your own.
-                </p>
-                <ul class="divide-y divide-line rounded-xl border border-line bg-raised">
-                  <.starter_row
-                    :for={starter <- @starters}
-                    starter={starter}
-                    agent={Enum.find(page.agents, &(&1.id == page.default_agent))}
-                  />
-                </ul>
-              <% else %>
-                <ul
-                  id="routines-list"
-                  phx-update="stream"
-                  data-rows
-                  class="divide-y divide-line rounded-xl border border-line bg-raised"
-                >
-                  <%= for {_dom_id, routine} <- @streams.routines do %>
-                    <.routine_row
-                      :if={routine[:schedule]}
-                      routine={routine}
-                      focus={@domain_focus}
-                      now={@now}
+              <%= cond do %>
+                <% page.starters? and !@page.failed -> %>
+                  <p id="routines-empty" class="px-1 text-body-sm text-ink-2">
+                    No routines yet. Start from one of these or make your own.
+                  </p>
+                  <ul class={@list_class}>
+                    <.starter_row
+                      :for={starter <- @starters}
+                      starter={starter}
+                      agent={Enum.find(page.agents, &(&1.id == page.default_agent))}
                     />
-                    <.command_row
-                      :if={routine[:command]}
-                      command={routine}
-                      focus={@domain_focus}
-                      now={@now}
-                    />
-                  <% end %>
-                </ul>
+                  </ul>
+                <% page.routines_count == 0 -> %>
+                  <p id="routines-empty" class="px-1 text-body-sm text-ink-2">
+                    <%= if page.filtered? do %>
+                      No routines match these filters.
+                    <% else %>
+                      No routines yet. Use New schedule to create one.
+                    <% end %>
+                  </p>
+                <% true -> %>
+                  <ul
+                    id="routines-list"
+                    phx-update="stream"
+                    data-rows
+                    class={@list_class}
+                  >
+                    <%= for {_dom_id, routine} <- @streams.routines do %>
+                      <.routine_row
+                        :if={routine[:schedule]}
+                        routine={routine}
+                        focus={@domain_focus}
+                        now={@now}
+                      />
+                      <.command_row
+                        :if={routine[:command]}
+                        command={routine}
+                        focus={@domain_focus}
+                        now={@now}
+                      />
+                    <% end %>
+                  </ul>
               <% end %>
             </section>
 
-            <section id="agent-watches" aria-labelledby="agent-watches-title" class="grid gap-2">
+            <section
+              :if={!page.no_matches?}
+              id="agent-watches"
+              aria-labelledby="agent-watches-title"
+              class="grid grid-cols-1 gap-2"
+            >
               <.section_head
                 id="agent-watches-title"
                 title="Agent watches"
@@ -1500,14 +1572,18 @@ defmodule OnticWeb.SchedulesLive do
                 id="agent-watches-empty"
                 class="px-1 text-body-sm text-ink-2"
               >
-                No agent is watching anything. Ask an agent to check back on something.
+                <%= if page.filtered? do %>
+                  No agent watches match these filters.
+                <% else %>
+                  No agent is watching anything. Ask an agent to check back on something.
+                <% end %>
               </p>
               <ul
                 :if={page.watches_count > 0}
                 id="agent-watches-list"
                 phx-update="stream"
                 data-rows
-                class="grid gap-2"
+                class={@list_class}
               >
                 <.watch_row :for={{_dom_id, watch} <- @streams.watches} watch={watch} />
               </ul>
@@ -1526,7 +1602,11 @@ defmodule OnticWeb.SchedulesLive do
                 >
                   Previous
                 </.button>
-                <span id="watches-position" aria-live="polite" class="text-meta text-ink-2">
+                <span
+                  id="watches-position"
+                  aria-live="polite"
+                  class="text-meta font-semibold text-graphite tabular-nums"
+                >
                   Page {page.watch_page} of {page.watch_pages}
                 </span>
                 <.button
@@ -1542,28 +1622,30 @@ defmodule OnticWeb.SchedulesLive do
               </nav>
             </section>
 
-            <section id="pr-watches" aria-labelledby="pr-watches-title" class="grid gap-2">
-              <div class="flex items-center justify-between gap-2">
-                <.section_head id="pr-watches-title" title="PR watches" count={page.pr_total} />
-                <.button
-                  :if={page.pr_total > 0}
-                  id="pr-watches-all"
-                  intent={:tertiary}
-                  size="xs"
-                  navigate="/prs"
-                >
-                  View all on Pull requests
-                </.button>
-              </div>
-              <p :if={page.prs_count == 0} id="pr-watches-empty" class="px-1 text-body-sm text-ink-2">
-                No pull request is being watched. An agent watches its own after it opens one.
+            <section
+              :if={!page.no_matches?}
+              id="pr-watches"
+              aria-labelledby="pr-watches-title"
+              class="grid grid-cols-1 gap-2"
+            >
+              <.section_head id="pr-watches-title" title="PR watches" count={page.pr_total} />
+              <p
+                :if={page.prs_count == 0}
+                id="pr-watches-empty"
+                class="px-1 text-body-sm text-ink-2"
+              >
+                <%= if page.filtered? do %>
+                  No PR watches match these filters.
+                <% else %>
+                  No pull request is being watched. An agent watches its own after it opens one.
+                <% end %>
               </p>
               <ul
                 :if={page.prs_count > 0}
                 id="pr-watches-list"
                 phx-update="stream"
                 data-rows
-                class="divide-y divide-line rounded-xl border border-line bg-raised"
+                class={@list_class}
               >
                 <.pr_row :for={{_dom_id, pr} <- @streams.prs} pr={pr} now={@now} />
               </ul>
@@ -1582,7 +1664,11 @@ defmodule OnticWeb.SchedulesLive do
                 >
                   Previous
                 </.button>
-                <span id="pr-watches-position" aria-live="polite" class="text-meta text-ink-2">
+                <span
+                  id="pr-watches-position"
+                  aria-live="polite"
+                  class="text-meta font-semibold text-graphite tabular-nums"
+                >
                   Page {page.pr_page} of {page.pr_pages}
                 </span>
                 <.button
@@ -1598,7 +1684,11 @@ defmodule OnticWeb.SchedulesLive do
               </nav>
             </section>
 
-            <section id="maintenance" aria-labelledby="maintenance-title" class="grid gap-2">
+            <section
+              id="maintenance"
+              aria-labelledby="maintenance-title"
+              class="grid grid-cols-1 gap-2"
+            >
               <.section_head id="maintenance-title" title="Maintenance" />
               <p
                 :if={page.maintenance == []}
@@ -1609,7 +1699,7 @@ defmodule OnticWeb.SchedulesLive do
               </p>
               <ul
                 :if={page.maintenance != []}
-                class="divide-y divide-line rounded-xl border border-line bg-raised"
+                class={@list_class}
               >
                 <.maintenance_row :for={row <- page.maintenance} row={row} now={@now} />
               </ul>

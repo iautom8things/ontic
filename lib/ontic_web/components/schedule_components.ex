@@ -39,8 +39,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   def section_head(assigns) do
     ~H"""
-    <h2 id={@id} class="flex items-center gap-2 px-1 text-meta font-semibold text-graphite">
-      {@title}<.badge :if={@count && @count > 0} tone={:quiet}>{@count}</.badge>
+    <h2 id={@id} class="flex items-center gap-2 px-1 text-lead font-semibold text-ink">
+      {@title}<.badge :if={@count != nil} tone={:quiet}>{@count}</.badge>
     </h2>
     """
   end
@@ -59,6 +59,29 @@ defmodule OnticWeb.Components.ScheduleComponents do
       <.icon name="hero-server-stack-mini" class="mt-0.5 size-4 shrink-0" />
       <span class="min-w-0 wrap-anywhere">{@text}</span>
     </p>
+    """
+  end
+
+  slot :inner_block, required: true
+  slot :timing, required: true
+  slot :actions
+
+  defp row_details(assigns) do
+    ~H"""
+    <div class="grid min-w-0 grid-cols-1 gap-x-4 gap-y-1 text-meta text-ink-2 wrap-anywhere lg:grid-cols-2">
+      <div class="grid min-w-0 grid-cols-1 content-start gap-1">
+        {render_slot(@inner_block)}
+      </div>
+      <div class={[
+        "grid min-w-0 grid-cols-1 content-start gap-1 tabular-nums lg:text-right",
+        @actions != [] && "lg:col-start-2 lg:row-span-2 lg:row-start-1"
+      ]}>
+        {render_slot(@timing)}
+      </div>
+      <div :if={@actions != []} class="flex flex-wrap items-center gap-2">
+        {render_slot(@actions)}
+      </div>
+    </div>
     """
   end
 
@@ -83,9 +106,9 @@ defmodule OnticWeb.Components.ScheduleComponents do
       )
 
     ~H"""
-    <li id={"routine-" <> @s.id} class="flex gap-3 px-4 py-3">
+    <li id={"routine-" <> @s.id} class="flex gap-3 py-3 desk:px-4">
       <.agent_mark mark={@agent.mark} size={24} class="mt-2.5" />
-      <div class="grid min-w-0 flex-1 gap-1">
+      <div class="grid min-w-0 flex-1 grid-cols-1 gap-1">
         <div class="flex min-w-0 items-center gap-2">
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
             <span class="flex min-w-0 items-center gap-1">
@@ -103,7 +126,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 phx-value-id={@s.id}
               />
             </span>
-            <.instance_tag :if={@instance} name={@instance} variant={:pill} />
+            <.instance_tag :if={@instance} name={@instance} variant={:pill} whole />
             <.domain_tag :if={@focus == :all and @routine.domain} domain={@routine.domain} />
           </div>
           <.button
@@ -125,12 +148,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
             phx-value-id={@s.id}
           />
         </div>
-        <p class="text-body-sm text-ink-2 desk:flex desk:flex-wrap desk:gap-x-1.5">
-          <.cadence cron={@s.cron} />
-          <span aria-hidden="true" class="max-desk:hidden">·</span>
-          <span class="block">{delivery_words(@agent.name, @s.delivery)}</span>
-        </p>
-        <div class="grid gap-1 text-body-sm desk:flex desk:flex-wrap desk:items-center desk:gap-x-1.5">
+        <.row_details>
+          <span>{delivery_words(@agent.name, @s.delivery)}</span>
           <.last_run
             :if={@routine.last}
             id={"routine-last-" <> @s.id}
@@ -138,18 +157,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
             now={@now}
             instance={@instance}
             diagnose={!@instance}
-            class={@routine.last.status == :failed && "desk:basis-full"}
           />
-          <span
-            :if={@routine.last && @routine.last.status != :failed}
-            aria-hidden="true"
-            class="max-desk:hidden"
-          >
-            ·
-          </span>
-          <.next_run id={"routine-next-" <> @s.id} routine={@s} now={@now} />
-          <span :if={!@instance} aria-hidden="true" class="max-desk:hidden">·</span>
-          <div class="flex items-center gap-2">
+          <:timing>
+            <.cadence cron={@s.cron} />
+            <.next_run id={"routine-next-" <> @s.id} routine={@s} now={@now} />
+          </:timing>
+          <:actions>
             <.button
               id={"routine-run-phone-" <> @s.id}
               intent={:secondary}
@@ -172,8 +185,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
             >
               Run history
             </.button>
-          </div>
-        </div>
+          </:actions>
+        </.row_details>
       </div>
     </li>
     """
@@ -183,7 +196,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   defp cadence(assigns) do
     ~H"""
-    <span class="block">
+    <span class="text-meta font-semibold text-graphite">
       {schedule_phrase(@cron)}<span
         :if={@cron && Cadence.preset(@cron) == :custom}
         class="ml-1.5 font-mono text-caption text-graphite"
@@ -258,12 +271,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
       )
 
     ~H"""
-    <li id={"command-" <> @r.id} class="flex gap-3 px-4 py-3">
+    <li id={"command-" <> @r.id} class="flex gap-3 py-3 desk:px-4">
       <span class="mt-2.5 grid size-6 shrink-0 place-items-center">
         <.icon name="hero-command-line" class="size-5 text-icon" />
       </span>
-      <div class="grid min-w-0 flex-1 gap-1">
-        <div class="flex min-h-(--o-hit) min-w-0 items-center gap-2">
+      <div class="grid min-w-0 flex-1 grid-cols-1 gap-1">
+        <div class="flex min-h-(--o-hit) min-w-0 flex-wrap items-center gap-2">
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
             <span class="flex min-w-0 items-center gap-1">
               <span :if={@instance} class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">
@@ -288,7 +301,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 phx-value-id={@r.id}
               />
             </span>
-            <.instance_tag :if={@instance} name={@instance} variant={:pill} />
+            <.instance_tag :if={@instance} name={@instance} variant={:pill} whole />
             <.domain_tag :if={@focus == :all and @command.domain} domain={@command.domain} />
           </div>
           <.run_strip
@@ -296,7 +309,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
             runs={@command.runs}
             max={@strip_runs}
             links={!@instance}
-            class="max-desk:hidden"
+            class="max-desk:hidden max-lg:order-last max-lg:basis-full"
           />
           <.run_or_stop routine={@r} run={@run} open={@open?} class="max-desk:hidden" />
           <.switch
@@ -308,49 +321,42 @@ defmodule OnticWeb.Components.ScheduleComponents do
             phx-value-id={@r.id}
           />
         </div>
-        <p class="text-body-sm text-ink-2 desk:flex desk:flex-wrap desk:gap-x-1.5">
-          <.cadence cron={@r.cron} />
-          <span aria-hidden="true" class="max-desk:hidden">·</span>
-          <span class="block">{tells_words(@command.tells)}</span>
-        </p>
-        <%!-- The dot before the next run sits left of the line, so where the next run
-             wraps to a line of its own the dot is clipped. --%>
-        <div class="desk:overflow-x-clip">
-          <div class="grid gap-1 text-body-sm desk:-ml-4 desk:flex desk:flex-wrap desk:items-center">
-            <span class={["min-w-0 desk:pl-4", @failed? && "desk:basis-full"]}>
-              <.state_line
-                id={"command-state-" <> @r.id}
-                run={@run}
-                now={@now}
-                line={@command.line}
-              />
-            </span>
-            <span :if={@r.cron} class="flex min-w-0">
-              <span aria-hidden="true" class="w-4 shrink-0 text-center max-desk:hidden">·</span>
-              <.next_run
-                id={"command-next-" <> @r.id}
-                routine={@r}
-                paused_by={@command.paused_by}
-                now={@now}
-              />
-            </span>
-            <span class="flex flex-wrap items-center gap-2 empty:hidden">
-              <.run_or_stop
-                place="phone-"
-                routine={@r}
-                run={@run}
-                open={@open?}
-                class="desk:hidden"
-              />
-              <.diagnose
-                :if={@failed? && !@instance}
-                id={"command-diagnose-" <> @r.id}
-                failure={CommandComponents.run_failure(@run)}
-                class="desk:ml-3"
-              />
-            </span>
-          </div>
-        </div>
+        <.row_details>
+          <span>{tells_words(@command.tells)}</span>
+          <.state_line
+            id={"command-state-" <> @r.id}
+            run={@run}
+            now={@now}
+            line={@command.line}
+          />
+          <:timing>
+            <.cadence cron={@r.cron} />
+            <.next_run
+              :if={@r.cron}
+              id={"command-next-" <> @r.id}
+              routine={@r}
+              paused_by={@command.paused_by}
+              now={@now}
+            />
+          </:timing>
+        </.row_details>
+        <span class={[
+          "flex flex-wrap items-center gap-2",
+          (not @failed? or @instance) && "desk:hidden"
+        ]}>
+          <.run_or_stop
+            place="phone-"
+            routine={@r}
+            run={@run}
+            open={@open?}
+            class="desk:hidden"
+          />
+          <.diagnose
+            :if={@failed? && !@instance}
+            id={"command-diagnose-" <> @r.id}
+            failure={CommandComponents.run_failure(@run)}
+          />
+        </span>
       </div>
     </li>
     """
@@ -400,7 +406,6 @@ defmodule OnticWeb.Components.ScheduleComponents do
   attr :diagnose, :boolean, default: true
   attr :at, :boolean, default: true, doc: "says when inside the lamp"
   attr :instance, :string, default: nil, doc: "the linked machine it ran on"
-  attr :class, :any, default: nil
 
   defp last_run(%{run: %{status: :sent}} = assigns) do
     ~H"""
@@ -418,7 +423,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   defp last_run(%{run: %{status: :failed}} = assigns) do
     ~H"""
-    <span id={@id} class={["flex flex-wrap items-center gap-x-1.5 gap-y-1", @class]}>
+    <span id={@id} class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
       <.lamp kind="stuck" variant={:text}>Failed{when_words(@at, @run, @now)}</.lamp>
       <span class="text-ink">{@run.error}</span>
       <.diagnose :if={@diagnose} id={@id <> "-diagnose"} failure={run_failure(@run)} />
@@ -465,11 +470,11 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   def starter_row(assigns) do
     ~H"""
-    <li id={"starter-" <> @starter.key} class="flex items-center gap-3 px-4 py-3">
+    <li id={"starter-" <> @starter.key} class="flex items-center gap-3 py-3 desk:px-4">
       <.agent_mark :if={@agent} mark={@agent.mark} size={24} class="self-start" />
-      <div class="grid min-w-0 flex-1 gap-0.5">
+      <div class="grid min-w-0 flex-1 grid-cols-1 gap-0.5">
         <span class="line-clamp-2 min-w-0 font-semibold text-ink">{@starter.name}</span>
-        <p class="text-body-sm text-ink-2">
+        <p class="text-meta text-ink-2 wrap-anywhere tabular-nums">
           {schedule_phrase(@starter.cron)}<span :if={@agent}> · {delivery_words(@agent.name, :own_thread)}</span>
         </p>
       </div>
@@ -495,120 +500,87 @@ defmodule OnticWeb.Components.ScheduleComponents do
   """
   attr :watch, :map, required: true
 
-  def watch_row(%{watch: %{watch: %{status: :paused}}} = assigns) do
-    assigns = assign(assigns, w: assigns.watch.watch)
-
-    ~H"""
-    <li id={"watch-" <> @w.id}>
-      <.object_card id={"agent-watch-" <> @w.id} raised>
-        <:mark><.agent_mark mark={@watch.mark} size={24} /></:mark>
-        <:title>
-          <span class="line-clamp-2 font-semibold wrap-anywhere">{@w.label}</span>
-          <.instance_tag :if={@watch[:instance]} name={@watch.instance} variant={:pill} />
-        </:title>
-        <:lamp>
-          <.lamp kind="turn" variant={:text}>Paused</.lamp>
-        </:lamp>
-        <:body>
-          <p class="text-body-sm text-ink-2">
-            {@watch.name}. {watch_when(@w)}<span
-              :if={@w.status == :active && @w.next_run_at}
-              class="ml-1 text-caption text-graphite"
-            >(<OnticWeb.ThreadComponents.clock
-                id={"watch-countdown-" <> @w.id}
-                until={@w.next_run_at}
-              />)</span>
-          </p>
-          <p :if={@w.stop_condition} class="text-body-sm text-ink-2 wrap-anywhere">
-            Until {@w.stop_condition}.
-          </p>
-        </:body>
-        <:actions
-          :if={@watch.path}
-          id={"watch-open-" <> @w.id}
-          intent={:tertiary}
-          navigate={@watch.path}
-        >
-          Open thread
-        </:actions>
-        <:actions
-          id={"watch-keep-" <> @w.id}
-          intent={:secondary}
-          phx-click="keep_watch"
-          phx-value-id={@w.id}
-        >
-          Keep watch
-        </:actions>
-        <:actions
-          id={"watch-stop-" <> @w.id}
-          intent={:tertiary}
-          phx-click="stop_watch"
-          phx-value-id={@w.id}
-        >
-          Stop watch
-        </:actions>
-      </.object_card>
-    </li>
-    """
-  end
-
   def watch_row(assigns) do
-    assigns = assign(assigns, w: assigns.watch.watch)
+    watch = assigns.watch.watch
+    assigns = assign(assigns, w: watch, timing: watch_timing(watch))
 
     ~H"""
-    <li id={"watch-" <> @w.id} class="flex gap-2 rounded-xl border border-line bg-raised px-4 py-3">
+    <li id={"watch-" <> @w.id} class="flex gap-3 py-3 desk:px-4">
       <.agent_mark mark={@watch.mark} size={24} class="mt-0.5" />
-      <div class="grid min-w-0 flex-1 gap-1">
+      <div class="grid min-w-0 flex-1 grid-cols-1 gap-1">
         <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
           <span class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">{@w.label}</span>
-          <.instance_tag :if={@watch[:instance]} name={@watch.instance} variant={:pill} />
+          <.instance_tag :if={@watch[:instance]} name={@watch.instance} variant={:pill} whole />
+          <.lamp :if={@w.status == :paused} kind="turn" variant={:text}>Paused</.lamp>
         </div>
-        <p class="text-body-sm text-ink-2">
-          {@watch.name}. {watch_when(@w)}<span
-            :if={@w.status == :active && @w.next_run_at}
-            class="ml-1 text-caption text-graphite"
-          >(<OnticWeb.ThreadComponents.clock
-              id={"watch-countdown-" <> @w.id}
-              until={@w.next_run_at}
-            />)</span>
-        </p>
-        <p :if={@w.stop_condition} class="text-body-sm text-ink-2 wrap-anywhere">
-          Until {@w.stop_condition}.
-        </p>
-        <div class="flex flex-wrap items-center gap-2">
-          <.button
-            :if={@watch.path}
-            id={"watch-open-" <> @w.id}
-            intent={:tertiary}
-            size="sm"
-            class="-ml-2.5"
-            navigate={@watch.path}
-          >
-            Open thread
-          </.button>
-          <.button
-            id={"watch-stop-" <> @w.id}
-            intent={:tertiary}
-            size="sm"
-            phx-click="stop_watch"
-            phx-value-id={@w.id}
-          >
-            Stop watch
-          </.button>
-        </div>
+        <.row_details>
+          <span>{@watch.name}</span>
+          <span :if={@w.stop_condition}>Until {@w.stop_condition}.</span>
+          <:timing>
+            <span :if={@timing.cadence} class="text-meta font-semibold text-graphite">
+              {@timing.cadence}
+            </span>
+            <span class="text-ink">
+              {@timing.detail}<span
+                :if={@w.status == :active && @w.next_run_at}
+                class="ml-1 text-caption whitespace-nowrap text-graphite"
+              >(<OnticWeb.ThreadComponents.clock
+                  id={"watch-countdown-" <> @w.id}
+                  until={@w.next_run_at}
+                />)</span>
+            </span>
+          </:timing>
+          <:actions>
+            <.button
+              :if={@watch.path}
+              id={"watch-open-" <> @w.id}
+              intent={:tertiary}
+              size="sm"
+              class="-ml-2.5"
+              navigate={@watch.path}
+            >
+              Open thread
+            </.button>
+            <.button
+              :if={@w.status == :paused}
+              id={"watch-keep-" <> @w.id}
+              intent={:secondary}
+              size="sm"
+              phx-click="keep_watch"
+              phx-value-id={@w.id}
+            >
+              Keep watch
+            </.button>
+            <.button
+              id={"watch-stop-" <> @w.id}
+              intent={:tertiary}
+              size="sm"
+              phx-click="stop_watch"
+              phx-value-id={@w.id}
+            >
+              Stop watch
+            </.button>
+          </:actions>
+        </.row_details>
       </div>
     </li>
     """
   end
 
-  def watch_when(%{kind: :timer, next_run_at: at}), do: "Runs once #{Stamp.at(at)}."
-
   def watch_when(watch) do
+    %{cadence: cadence, detail: detail} = watch_timing(watch)
+    if cadence, do: cadence <> ". " <> detail, else: detail
+  end
+
+  defp watch_timing(%{kind: :timer, next_run_at: at}),
+    do: %{cadence: nil, detail: "Runs once #{Stamp.at(at)}."}
+
+  defp watch_timing(watch) do
     slows = if watch.backoff == :none, do: "", else: ", slowing after each run"
     runs = Ontic.Watches.progress(watch, watch.runs_count)
 
     if watch.status == :paused do
-      "Paused after a quiet week. #{runs} runs done."
+      %{cadence: nil, detail: "Paused after a quiet week. #{runs} runs done."}
     else
       wait = Ontic.Watches.wait(watch, watch.runs_count + 1)
 
@@ -630,7 +602,10 @@ defmodule OnticWeb.Components.ScheduleComponents do
           n -> " #{n} wakes today."
         end
 
-      "Every #{every(watch.interval_seconds)}#{slows}. #{runs} runs done, #{next}.#{today}#{quiet}"
+      %{
+        cadence: "Every #{every(watch.interval_seconds)}#{slows}",
+        detail: "#{runs} runs done, #{next}.#{today}#{quiet}"
+      }
     end
   end
 
@@ -681,9 +656,9 @@ defmodule OnticWeb.Components.ScheduleComponents do
       )
 
     ~H"""
-    <li id={"pr-watch-" <> @w.id} class="flex gap-3 px-4 py-3">
+    <li id={"pr-watch-" <> @w.id} class="flex gap-3 py-3 desk:px-4">
       <.agent_mark mark={@pr.mark} size={24} class="mt-0.5" />
-      <div class="grid min-w-0 flex-1 gap-1">
+      <div class="grid min-w-0 flex-1 grid-cols-1 gap-1">
         <p class="line-clamp-2 min-w-0 wrap-anywhere">
           <span class="font-semibold text-ink">{@pr.title}</span>
           <.ref_after ref={"#{@w.repo_slug} ##{@w.pr_number}"} />
@@ -692,6 +667,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
           :if={@pr[:instance]}
           name={@pr.instance}
           variant={:pill}
+          whole
           class="justify-self-start"
         />
         <.lamp :if={@errored? && @pr[:instance]} kind="stuck" variant={:text}>
@@ -712,37 +688,29 @@ defmodule OnticWeb.Components.ScheduleComponents do
           <.lamp :if={@failing?} kind="stuck" variant={:text}>Checks failing</.lamp>
           <span :if={@summary != ""}>{@summary}</span>
         </div>
-        <p class="text-body-sm text-ink-2">{wakes(@w.wake_on)}</p>
-        <p
-          :if={@w.last_checked_at || (@w.status == :active && @w.next_check_at)}
-          class="text-body-sm text-ink-2"
-        >
-          <span :if={@w.last_checked_at}>
-            Last checked {Stamp.at(@w.last_checked_at, @now)}
-          </span>
-          <span
-            :if={@w.last_checked_at && @w.status == :active && @w.next_check_at}
-            aria-hidden="true"
-          >
-            ·
-          </span>
-          <span :if={@w.status == :active && @w.next_check_at}>
-            Next check {Stamp.at(@w.next_check_at, @now)}
-            <span class="text-caption text-graphite">
-              (<OnticWeb.ThreadComponents.clock
-                id={"pr-countdown-" <> @w.id}
-                until={@w.next_check_at}
-              />)
+        <.row_details>
+          <span>{wakes(@w.wake_on)}</span>
+          <:timing>
+            <span :if={@w.last_checked_at} class="text-meta font-semibold text-graphite">
+              Last checked {Stamp.at(@w.last_checked_at, @now)}
             </span>
-          </span>
-        </p>
-        <div class="flex flex-wrap items-center gap-2">
+            <span :if={@w.status == :active && @w.next_check_at}>
+              Next check {Stamp.at(@w.next_check_at, @now)}
+              <span class="text-caption whitespace-nowrap text-graphite">
+                (<OnticWeb.ThreadComponents.clock
+                  id={"pr-countdown-" <> @w.id}
+                  until={@w.next_check_at}
+                />)
+              </span>
+            </span>
+          </:timing>
+        </.row_details>
+        <div class="-ml-2.5 flex flex-wrap items-center gap-2">
           <.button
             :if={@pr[:path]}
             id={"pr-watch-open-" <> @w.id}
             intent={:tertiary}
             size="sm"
-            class="-ml-2.5"
             navigate={@pr.path}
           >
             Open thread
@@ -751,7 +719,6 @@ defmodule OnticWeb.Components.ScheduleComponents do
             id={"pr-watch-github-" <> @w.id}
             intent={:tertiary}
             size="sm"
-            class={if(!@pr[:path], do: "-ml-2.5")}
             href={@pr_href}
             target="_blank"
             rel="noopener noreferrer"
@@ -814,10 +781,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   def maintenance_row(assigns) do
     ~H"""
-    <li id={"maintenance-" <> @row.key} class="grid gap-1 px-4 py-3">
-      <div class="flex flex-wrap items-baseline justify-between gap-x-3">
+    <li id={"maintenance-" <> @row.key} class="grid grid-cols-1 gap-1 py-3 desk:px-4">
+      <div class="flex flex-col gap-x-3 desk:flex-row desk:items-baseline desk:justify-between">
         <span class="font-semibold text-ink">{@row.name}</span>
-        <span class="text-body-sm text-ink-2">{Ontic.Schedules.cadence(@row.cron)}</span>
+        <span class="text-meta font-semibold text-graphite tabular-nums desk:text-right">
+          {Ontic.Schedules.cadence(@row.cron)}
+        </span>
       </div>
       <%= case @row.status do %>
         <% :done -> %>
