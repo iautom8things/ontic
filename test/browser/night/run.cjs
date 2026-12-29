@@ -1091,6 +1091,18 @@ const checks = [
         })
         must(!wrong, wrong + " lies over a button: " + title + " at " + width + " px")
       }
+      // Beside the Inspector the buttons still end before it, and the title keeps its first words.
+      await page.locator("#inspector-toggle").click()
+      const panel = page.locator(".o-inspector:visible").first()
+      await panel.waitFor()
+      for (const width of [1512, 1366, 1280]) {
+        await page.setViewportSize({width, height: 900})
+        await wait(600)
+        const edge = (await panel.boundingBox()).x, more = await page.locator("#thread-more-toggle").boundingBox()
+        const words = (await page.locator("#thread-title").boundingBox())?.width || 0
+        must(more.x + more.width <= edge, "More ends under the Inspector: " + title + " at " + width + " px")
+        must(words >= 90, "The title has " + words + " px beside the Inspector: " + title + " at " + width + " px")
+      }
     }
   }},
   {name: "Attach, Send and its arrow stay together at the right end of the message field", async run({page, open}) {
