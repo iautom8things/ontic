@@ -57,7 +57,13 @@ defmodule OnticWeb.MachineUpdatesTest do
     })
 
     press(view, "now")
-    assert has_element?(view, "#machine-update-waiting", "GitHub is still building aaaaaaa.")
+
+    assert has_element?(
+             view,
+             "#machine-update-waiting",
+             "GitHub is still building aaaaaaa. 0.2.50 is the newest build for this machine so far."
+           )
+
     assert UpdaterStub.asked(dir) == ["pause 72", "resume", "pause", "back", "now"]
 
     UpdaterStub.refuses!(dir, "Unit ontic-update.service was already loaded")

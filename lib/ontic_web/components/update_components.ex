@@ -310,6 +310,13 @@ defmodule OnticWeb.UpdateComponents do
 
   defp updater_line(%{work: :waiting}), do: "Ontic switches once it is quiet."
   defp updater_line(%{waiting: nil}), do: "Nothing"
+
+  # The updater says this only when no newer build is out for this machine's system and processor.
+  defp updater_line(%{waiting: %{why: :building, text: text}, runs: runs}) do
+    newest = "#{Updater.name(runs)} is the newest build for this machine so far."
+    if text, do: "#{text} #{newest}", else: newest
+  end
+
   defp updater_line(%{waiting: %{text: text}}), do: text || "The updater gave no reason."
 
   @doc "The build an approval is about, as a title names it."
