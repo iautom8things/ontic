@@ -397,6 +397,20 @@ defmodule OnticWeb.ProjectLiveTest do
   end
 
   @tag spec: "ontic.web.project.req.machine_strip"
+  test "a double click on New thread makes one thread", %{conn: conn} do
+    project = place_project!()
+    {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    socket = :sys.get_state(view.pid).socket
+
+    # Both clicks reach the page before the browser leaves it.
+    assert {:noreply, socket} = ProjectLive.handle_event("new_thread", %{}, socket)
+    assert {:live, :redirect, %{to: "/chat/" <> _id}} = socket.redirected
+    assert {:noreply, ^socket} = ProjectLive.handle_event("new_thread", %{}, socket)
+    assert [_one] = Ontic.Threads.list_for_project(project)
+  end
+
+  @tag spec: "ontic.web.project.req.machine_strip"
   test "the strip holds every machine by name, with this one last", %{conn: conn} do
     project = place_project!()
     {:ok, _pm} = Projects.Lead.ensure(:owner, project)

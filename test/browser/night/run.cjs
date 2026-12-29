@@ -958,6 +958,41 @@ const checks = [
     await page.locator("#lead-place a", {hasText: "Open chat"}).filter({visible: true}).click()
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
   }},
+  {name: "a double click on New thread makes one thread", async run({page, go}) {
+    const count = async () => {
+      await go("/projects/payments-api")
+      await page.locator("#project-threads").waitFor()
+      const more = page.locator("#project-threads-more")
+      if (await more.isVisible()) await more.click()
+      await wait(400)
+      return page.locator("[id^=project-thread-]:visible").count()
+    }
+    const before = await count()
+    await page.locator("#new-thread").dblclick()
+    await page.waitForURL(/\/chat\//)
+    await wait(800)
+    const made = await count() - before
+    must(made === 1, made + " threads")
+  }},
+  {name: "phone says New thread beside the arrow, and a long name gives way", size: "phone", async run({page, go}) {
+    await go("/projects/payments-api")
+    for (const [name, whole] of [["laptop", true], ["warehouse-build-2", false]]) {
+      const [words, tag] = await page.locator("#new-thread").evaluate((e, name) => {
+        const tag = e.querySelector("[data-instance]")
+        tag.lastElementChild.textContent = name
+        const box = e.getBoundingClientRect()
+        const inside = part => {
+          const at = part.getBoundingClientRect()
+          return at.left >= box.left && at.right <= box.right && at.bottom <= box.bottom && at.top >= box.top
+        }
+        return [inside(e.querySelector(".size-4").nextElementSibling), inside(tag)]
+      }, name)
+      await page.screenshot({path: path.join(proof, "phone-new-thread-" + name + ".png")})
+      must(words, "New thread is cut beside " + name)
+      must(tag === whole, name + (whole ? " is gone" : " stands outside or squeezes Chat"))
+      must(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "The page is wider than the phone")
+    }
+  }},
   {name: "a linked thread the owner leads from becomes the project's lead", async run({other, page, go, palette}) {
     const before = await other({sessions: true})
     await go("/projects/garden")
