@@ -407,7 +407,6 @@ defmodule OnticWeb.ProjectComponents do
     doc: "the conversation that leads here, `Ontic.Projects.Lead.chat/2`"
 
   attr :machines, :map, required: true, doc: "from `OnticWeb.ProjectLive.Machines.read/1`"
-  attr :new_thread, :map, default: nil, doc: "the open New thread popover's pairs, or nil"
   attr :crumbs, :list, required: true
   attr :upload_ref, :string, required: true
 
@@ -416,18 +415,17 @@ defmodule OnticWeb.ProjectComponents do
 
     ~H"""
     <%!-- On the phone the bar names the project and goes back to Projects. Its add action
-         starts a thread while there is one machine. With more, the button below names the
-         machine, so the bar has none (docs/design/STYLE.md, Phone rows). --%>
+         starts a thread while there is nothing to choose. Else the button below has the choice,
+         so the bar has none (docs/design/STYLE.md, Phone rows). --%>
     <.page_bar crumbs={@crumbs} title={@project.name}>
       <:trailing>
         <.icon_button
-          :if={@start && @start.main && is_nil(@start.tag)}
+          :if={@start && @start.main && !chooses?(@start)}
           id="new-thread-bar"
           icon="hero-plus"
           label="New thread"
-          phx-click="open_new_thread"
-          aria-expanded={to_string(@new_thread != nil)}
-          aria-controls="new-thread-sheet"
+          phx-click="new_thread"
+          disabled={@start.main.name in @machines.starting}
         />
       </:trailing>
     </.page_bar>
@@ -548,19 +546,7 @@ defmodule OnticWeb.ProjectComponents do
           </p>
         </div>
         <div class="flex max-w-full gap-2">
-          <.new_thread_split
-            :if={@start}
-            start={@start}
-            starting={@machines.starting}
-            open={@new_thread != nil}
-          >
-            <.new_thread_sheet
-              :if={@new_thread && @lead}
-              project={@project}
-              lead={@lead}
-              picker={@new_thread}
-            />
-          </.new_thread_split>
+          <.new_thread_split :if={@start} start={@start} starting={@machines.starting} />
           <.button
             :if={@chat}
             intent={:primary}
@@ -605,41 +591,33 @@ defmodule OnticWeb.ProjectComponents do
 
   attr :start, :map, required: true, doc: "`new_thread` of `OnticWeb.ProjectLive.Machines`"
   attr :starting, :list, required: true
-  attr :open, :boolean, required: true
-  slot :inner_block, doc: "the popover that opens under it"
 
-  # New thread. The first half starts at once on the machine its tag names, and the arrow
-  # lists the others. A host that cannot take one leaves the list alone, with the reason.
+  # New thread. The first half starts at once on the machine its tag names, and the arrow lists
+  # the other machines and the logins of this one. A host that cannot take one leaves the list
+  # alone, with the reason.
   defp new_thread_split(assigns) do
+    assigns = assign(assigns, list?: assigns.start.others != [] or assigns.start.logins != [])
+
     ~H"""
-    <div
-      id="new-thread-split"
-      class={["relative flex shrink-0 items-stretch", is_nil(@start.tag) && "max-desk:contents"]}
-    >
+    <div id="new-thread-split" class={["flex shrink-0", !chooses?(@start) && "max-desk:hidden"]}>
       <.button
         :if={@start.main}
         id="new-thread"
-        phx-click={if @start.main.here?, do: "open_new_thread", else: "new-thread-there"}
-        phx-value-instance={!@start.main.here? && @start.main.name}
-        disabled={!@start.main.here? and @start.main.name in @starting}
-        aria-expanded={@start.main.here? && to_string(@open)}
-        aria-controls={@start.main.here? && "new-thread-sheet"}
-        class={[
-          @start.others != [] && "rounded-r-none",
-          is_nil(@start.tag) && "max-desk:hidden"
-        ]}
+        phx-click={start_thread(@start.main)}
+        disabled={@start.main.name in @starting}
+        class={@list? && "rounded-r-none"}
       >
         <.new_thread_words tag={@start.tag} />
       </.button>
       <.menu
-        :if={@start.others != []}
+        :if={@list?}
         id="new-thread-on"
-        label="Start the thread on"
+        label={if @start.others != [], do: "Start the thread on", else: "Start the thread with"}
         title
         class="flex"
       >
         <:trigger
-          label={if @start.main, do: "New thread on another machine", else: "New thread"}
+          label={list_label(@start)}
           chevron="hero-chevron-down-mini"
           class={[
             "inline-flex items-center gap-1.5 border border-control-edge text-meta font-medium text-ink-2 contrast-more:border-edge hover:border-edge hover:bg-hover hover:text-ink aria-expanded:bg-hover aria-expanded:text-ink",
@@ -660,12 +638,32 @@ defmodule OnticWeb.ProjectComponents do
         >
           {machine.name}<span :if={machine.here?} class="text-graphite"> · this machine</span>
         </:item>
+        <:item
+          :for={{login, i} <- Enum.with_index(@start.logins)}
+          id={"new-thread-#{login.harness}-#{login.profile}"}
+          heading={i == 0 && @start.others != [] && "This machine, with"}
+          on_pick={JS.push("new_thread", value: %{pair: "#{login.harness}:#{login.profile}"})}
+        >
+          <OnticWeb.ThreadComponents.pair
+            harness={login.harness}
+            profile={login.profile}
+            domain={login.domain}
+            account={login.account}
+          />
+        </:item>
         <:note :if={@start.why}>{@start.why}</:note>
       </.menu>
-      {render_slot(@inner_block)}
     </div>
     """
   end
+
+  # Whether New thread shows on the phone's page, not as the bar's plus.
+  defp chooses?(start), do: start.tag != nil or start.others != [] or start.logins != []
+
+  defp list_label(%{main: nil}), do: "New thread"
+  defp list_label(%{logins: []}), do: "New thread on another machine"
+  defp list_label(%{others: []}), do: "New thread with another login"
+  defp list_label(_both), do: "New thread on another machine or login"
 
   attr :tag, :string, required: true
 
@@ -679,7 +677,7 @@ defmodule OnticWeb.ProjectComponents do
     """
   end
 
-  defp start_thread(%{here?: true}), do: "open_new_thread"
+  defp start_thread(%{here?: true}), do: JS.push("new_thread")
 
   defp start_thread(%{name: name}),
     do: JS.push("new-thread-there", value: %{instance: name})
@@ -1141,65 +1139,6 @@ defmodule OnticWeb.ProjectComponents do
 
   defp machines(leads),
     do: Enum.map_join(leads, " and ", & &1.instance) <> " have"
-
-  @doc """
-  The New thread popover: every signed-in harness and profile pair of this
-  machine, the project's own first, each drawn as the thread's picker draws it. A pick opens
-  the new thread, which starts its session with the first message.
-  """
-  attr :project, :map, default: nil
-  attr :lead, :map, required: true
-  attr :picker, :map, required: true, doc: "%{pairs:, domains:} from ThreadLive.Thread.picker/1"
-
-  def new_thread_sheet(assigns) do
-    domain = assigns.project && assigns.project.domain
-    domains = assigns.picker.domains
-    pairs = Enum.sort_by(assigns.picker.pairs, &(domains[{&1.harness, &1.profile}] != domain))
-    assigns = assign(assigns, :pairs, pairs)
-
-    ~H"""
-    <.sheet
-      id="new-thread-sheet"
-      close="close_new_thread"
-      anchor="#new-thread-split"
-      trigger="#new-thread, #new-thread-bar, #new-thread-on-button, #lead-row-here-button"
-      role="dialog"
-      aria-labelledby="new-thread-title"
-    >
-      <p id="new-thread-title" class="text-body-sm font-semibold text-ink">
-        New thread with {@lead.name}
-      </p>
-      <p class="text-meta text-graphite">
-        Pick where it runs. It starts when you send your first message.
-      </p>
-      <div
-        :if={@pairs != []}
-        id="new-thread-pairs"
-        class="grid grid-cols-1 gap-0.5"
-      >
-        <.button
-          :for={p <- @pairs}
-          id={"new-thread-#{p.harness}-#{p.profile}"}
-          type="button"
-          intent={:tertiary}
-          phx-click="new_thread"
-          phx-value-pair={"#{p.harness}:#{p.profile}"}
-          class="w-full justify-start py-1.5 whitespace-normal"
-        >
-          <OnticWeb.ThreadComponents.pair
-            harness={p.harness}
-            profile={p.profile}
-            domain={Map.get(@picker.domains, {p.harness, p.profile}, :work)}
-            account={p.account}
-          />
-        </.button>
-      </div>
-      <p :if={@picker.pairs == []} id="new-thread-none" class="text-meta text-graphite">
-        No harness can run this project yet.
-      </p>
-    </.sheet>
-    """
-  end
 
   @doc "The stats row: one link per review bucket with a count above zero."
   attr :stats, :map, required: true

@@ -185,9 +185,10 @@ defmodule OnticWeb.ProjectLive do
           Phoenix.PubSub.subscribe(Ontic.PubSub, "bw:tickets")
           Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.PrWatcher.topic())
 
-          {leads, glyphs, labels} =
+          {leads, logins, glyphs, labels} =
             Ontic.Repo.read_many([
               fn -> leads(project) end,
+              fn -> ThreadView.picker(%ThreadView{kind: :chat, project: project}) end,
               &Facts.glyphs/0,
               &Facts.labels/0
             ])
@@ -203,7 +204,7 @@ defmodule OnticWeb.ProjectLive do
              board_summary: nil,
              misaligned?: false,
              pin_toast: nil,
-             new_thread: nil,
+             logins: logins,
              show_archived: false,
              show_all_threads: false,
              open_threads: [],
@@ -247,7 +248,7 @@ defmodule OnticWeb.ProjectLive do
            |> assign(leads(project))
            |> assign(board: nil, board_summary: nil, misaligned?: false, pin_toast: nil)
            |> assign(
-             new_thread: nil,
+             logins: {[], %{}},
              show_archived: false,
              show_all_threads: false,
              open_threads: [],
@@ -607,6 +608,15 @@ defmodule OnticWeb.ProjectLive do
     there = Leading.elsewhere(project, agent)
     [lead: agent, lead_chat: if(!there, do: Lead.chat(project, agent)), led_there: there]
   end
+
+  defp login_picked(%{"pair" => pair}) when is_binary(pair) do
+    case String.split(pair, ":", parts: 2) do
+      [harness, profile] -> %{harness: harness, profile: profile}
+      _no_pair -> %{}
+    end
+  end
+
+  defp login_picked(_params), do: %{}
 
   # Opens the chat of the project's lead: on the machine that leads it, else here, where a
   # project without a lead gets one.
@@ -2320,44 +2330,30 @@ defmodule OnticWeb.ProjectLive do
      )}
   end
 
-  # + New thread opens the pairs the project's domain allows, read only now.
-  def handle_event("open_new_thread", _params, %{assigns: %{lead: %{}}} = socket) do
-    project = Projects.get(socket.assigns.project.id) || socket.assigns.project
+  # A new thread starts no session: its first message starts one. With no pair named it takes the
+  # PM's login, as a linked machine does. A second click while the page leaves does nothing.
+  def handle_event("new_thread", params, socket) do
+    here = Ontic.Instances.name()
 
-    {pairs, domains} =
-      ThreadView.picker(%ThreadView{kind: :chat, project: project})
-
-    {:noreply, assign(socket, project: project, new_thread: %{pairs: pairs, domains: domains})}
-  end
-
-  def handle_event("open_new_thread", _params, socket), do: {:noreply, socket}
-
-  def handle_event("close_new_thread", _params, socket),
-    do: {:noreply, assign(socket, new_thread: nil)}
-
-  # A new thread starts no session: its first message starts one.
-  def handle_event("new_thread", %{"pair" => pair}, socket) do
-    with [harness, profile] <- String.split(pair, ":", parts: 2),
+    with false <- here in socket.assigns.starting,
          {:ok, thread} <-
-           Threads.create(socket.assigns.project, %{harness: harness, profile: profile},
-             by: :owner
-           ) do
+           Threads.create(socket.assigns.project, login_picked(params), by: :owner) do
       Phoenix.PubSub.broadcast(
         Ontic.PubSub,
         Ontic.Agents.Presence.topic(),
         {:thread_changed, {:thread, thread.id}}
       )
 
-      {:noreply, push_navigate(socket, to: "/chat/" <> thread.id)}
+      {:noreply,
+       socket
+       |> update(:starting, &MapSet.put(&1, here))
+       |> push_navigate(to: "/chat/" <> thread.id)}
     else
-      {:error, reason} ->
-        {:noreply,
-         socket
-         |> assign(new_thread: nil)
-         |> put_flash(:error, OnticWeb.Live.Shell.thread_error(reason))}
+      true ->
+        {:noreply, socket}
 
-      _bad_pair ->
-        {:noreply, assign(socket, new_thread: nil)}
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, OnticWeb.Live.Shell.thread_error(reason))}
     end
   end
 
@@ -4409,7 +4405,6 @@ defmodule OnticWeb.ProjectLive do
           lead={@lead}
           chat={@lead_chat}
           machines={Machines.read(assigns)}
-          new_thread={@new_thread}
           crumbs={@crumbs}
           upload_ref={@uploads.transcript.ref}
         />

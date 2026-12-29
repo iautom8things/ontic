@@ -71,7 +71,6 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
 
     {:ok, picker, _} = live(conn, ~p"/projects/#{project.slug}")
     render_async(picker)
-    picker |> element("#new-thread") |> render_click()
 
     assert {:error, {:live_redirect, %{to: "/chat/" <> id}}} =
              picker |> element("#new-thread-codex-personal") |> render_click()
@@ -96,15 +95,13 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
     {:ok, view, _html} = live(conn, ~p"/projects/triage")
     render_async(view)
     refute has_element?(view, "#project-threads")
-    refute has_element?(view, "#new-thread-sheet")
 
     [claude, _codex] =
       ids =
       for harness <- ~w(claude codex) do
         {:ok, view, _html} = live(conn, ~p"/projects/triage")
         render_async(view)
-        view |> element("#new-thread") |> render_click()
-        assert has_element?(view, "#new-thread-sheet #new-thread-#{harness}-work")
+        assert has_element?(view, "#new-thread-on-menu #new-thread-#{harness}-work")
 
         {:error, {:live_redirect, %{to: "/chat/" <> id}}} =
           view |> element("#new-thread-#{harness}-work") |> render_click()
@@ -287,10 +284,9 @@ defmodule OnticWeb.ProjectThreadsLiveTest do
 
     {:ok, view, _html} = live(conn, "/projects/" <> project.slug)
     render_async(view)
-    view |> element("#new-thread") |> render_click()
 
     for pair <- ~w(claude-personal claude-work codex-work),
-        do: assert(has_element?(view, "#new-thread-sheet #new-thread-#{pair}"))
+        do: assert(has_element?(view, "#new-thread-on-menu #new-thread-#{pair}"))
 
     html = render(view)
     {personal, _} = :binary.match(html, "new-thread-claude-personal")

@@ -1631,7 +1631,11 @@ defmodule OnticWeb.SchedulesLive do
             <.button id="open-prs" intent={:tertiary} navigate="/prs">
               Pull requests
             </.button>
-            <.button id="schedule-new" intent={:secondary} phx-click="new">
+            <.button
+              id="schedule-new"
+              intent={if @sheet || @command_sheet, do: :secondary, else: :primary}
+              phx-click="new"
+            >
               <.icon name="hero-plus" class="size-4" /> New schedule
             </.button>
           </:actions>
