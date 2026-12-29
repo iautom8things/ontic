@@ -29,6 +29,8 @@ async page => {
     await page.reload()
     await page.waitForSelector(".phx-connected #thread-pending", {state: "attached", timeout: 30000})
     await page.waitForSelector("#loading-history", {state: "detached", timeout: 30000})
+    // The page's own late patches take away rows the server does not know.
+    await page.waitForTimeout(2000)
     await page.evaluate(() => {
       const entries = document.querySelector("#entries")
       for (let i = 1; i <= 200; i++) {

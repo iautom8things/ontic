@@ -86,6 +86,9 @@ async page => {
         window.reviewLoads = 0
         window.reviewFrame.addEventListener("load", () => window.reviewLoads++)
       })
+      // Playwright scrolls to what it clicks, and in WebKit further. That is no scroll of the page's.
+      await tab.locator('[data-widget-act="expand"]').click({trial: true})
+      await settle()
       const before = await scroll()
       const intact = async () => {
         await settle()

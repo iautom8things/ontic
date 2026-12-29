@@ -164,6 +164,8 @@ async page => {
           const opener = el('[id="' + id + '"]')
           try { await opener.click({timeout: 1500}) } catch { continue }
           await tab.waitForTimeout(250)
+          // A sheet takes the focus a moment after it opens. Some openers keep it.
+          await tab.waitForFunction(id => document.activeElement?.id !== id, id, {timeout: 1000}).catch(() => {})
           if (new URL(tab.url()).pathname !== new URL(origin + path).pathname) { await go(path); continue }
           opened++
           await over(path + " " + id)

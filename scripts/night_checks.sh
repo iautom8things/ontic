@@ -6,7 +6,8 @@
 #
 # Needs Node with playwright (NODE_PATH may name its folder) and its Chromium, or NIGHT_BROWSER
 # with the path of another one. NIGHT_ONLY=palette runs the checks whose names start with it,
-# and NIGHT_PROOF names the folder for pictures and logs. test/browser/night/run.cjs has the rest.
+# and NIGHT_PROOF names the folder for pictures and logs. ONTIC_BROWSER=webkit runs them in the
+# engine of Safari and the Mac app. test/browser/night/run.cjs has the rest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export ONTIC_DB=sqlite MIX_ENV=test

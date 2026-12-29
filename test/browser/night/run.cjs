@@ -3,7 +3,9 @@
 //
 // A check with `known` fails today, and says why. It does not fail the night. Once it passes,
 // the table says so, and whoever fixed it takes `known` out.
-const {chromium} = require("playwright")
+// ONTIC_BROWSER=webkit runs them in the engine of Safari and the Mac app.
+const webkit = process.env.ONTIC_BROWSER === "webkit"
+const engine = require("playwright")[process.env.ONTIC_BROWSER || "chromium"]
 const {spawn, execFileSync} = require("node:child_process")
 const fs = require("node:fs")
 const net = require("node:net")
@@ -260,7 +262,8 @@ async function holds({page, open, go, composer, key, line}, title = "Checkout on
   }
   const arrives = async (text, seen) => {
     await page.reload().catch(() => {})
-    await until(() => page.evaluate(() => location.protocol === "chrome-error:").catch(() => false), "The page loaded with no connection")
+    // WebKit has no page of its own for this.
+    if (!webkit) await until(() => page.evaluate(() => location.protocol === "chrome-error:").catch(() => false), "The page loaded with no connection")
     must(seen.length === 0, text + " went out with no connection")
     await line.plug()
     await go(at)
@@ -338,7 +341,7 @@ const checks = [
     await key("Enter")
     await page.waitForURL(/\/chat\//)
     await composer.waitFor()
-    must((await page.title()).includes("Fix duplicate"), "Another thread opened: " + await page.title())
+    await until(async () => (await page.title()).includes("Fix duplicate"), "Another thread opened")
   }},
   {name: "palette finds a linked machine's thread first", async run({go, palette, rows}) {
     await go("/")
@@ -561,7 +564,7 @@ const checks = [
     await palette("matches the bank file")
     const hit = rows.filter({hasText: "bank file"}).first()
     await hit.waitFor()
-    must(/Refund report|Store money|Question \d/.test(await hit.innerText()), "The hit does not name its thread")
+    await until(async () => /Refund report|Store money|Question \d/.test(await hit.innerText()), "The hit does not name its thread")
   }},
   {name: "find in a thread goes to an old message", async run({page, open, key, inView}) {
     await open("Fix duplicate invoice emails")
@@ -1296,6 +1299,7 @@ const checks = [
     return pages + " pages, " + frames.length + " frames"
   }},
   {name: "a small change on a long thread restyles a small part of the page", async run({page, open}) {
+    if (webkit) return "only Chromium can count this"
     await open("Read the shelf lists")
     await wait(1200)
     // A :has() rule that ends in * or :is() makes Chromium restyle everything for one new mark.
@@ -1351,7 +1355,7 @@ const checks = [
     // A key too, and the words beside the strip.
     await open("Move to the new bank")
     const words = page.locator("#thread-rail [data-earlier-turns]")
-    must(/^\d+ earlier turns$/.test((await words.innerText()).trim()), "The number reads " + await words.innerText())
+    await until(async () => /^[1-9]\d* earlier turns$/.test((await words.innerText()).trim()), "The strip does not say how many turns came earlier")
     const before = await rows()
     await page.locator("#main").evaluate(el => { el.scrollTop = 0 })
     await page.locator("body").press("PageUp")
@@ -2156,6 +2160,8 @@ const checks = [
     await said.locator("[data-file-attachment]").waitFor()
     await page.locator("#entries [data-entry=agent]").first().waitFor()
     const picture = said.locator("img[src*='/files/a/']").first()
+    // A picture out of sight waits, and WebKit waits longer than Chromium.
+    await picture.scrollIntoViewIfNeeded()
     await until(() => picture.evaluate(img => img.complete && img.naturalWidth > 0), "The picture does not load")
     await page.screenshot({path: path.join(proof, "linked-attached.png")})
   }},
@@ -2578,7 +2584,7 @@ async function main() {
     const cut = await freePort()
     const line = cable(cut, ports.laptop.web)
     await line.plug()
-    browser = await chromium.launch({executablePath: process.env.NIGHT_BROWSER || undefined})
+    browser = await engine.launch({executablePath: process.env.NIGHT_BROWSER || undefined})
     const first = await browser.newPage()
     await signIn(first, base)
     const storageState = await first.context().storageState()
@@ -2590,7 +2596,7 @@ async function main() {
       const size = check.size === "phone"
         ? {viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true}
         : {viewport: {width: 1440, height: 900}}
-      const context = await browser.newContext({...size, storageState, permissions: ["clipboard-read", "clipboard-write"]})
+      const context = await browser.newContext({...size, storageState, permissions: webkit ? ["clipboard-read"] : ["clipboard-read", "clipboard-write"]})
       const page = await context.newPage()
       page.setDefaultTimeout(8000)
       const at = Date.now()
