@@ -93,8 +93,105 @@ async (page, {act}) => {
     await tab.close()
   }
 
+  // A page whose answers from Ontic wait `hold` ms, so it stays without a connection that long.
+  // `updates` counts what it asks to update or to try again.
+  const slow = async (width, height, path, hold) => {
+    const tab = await page.context().browser().newPage({
+      viewport: {width, height}, storageState: await page.context().storageState(), colorScheme: "dark"
+    })
+    tab.setDefaultTimeout(10000)
+    tab.updates = 0
+    const from = Date.now()
+    await tab.routeWebSocket(/\/live\/websocket/, ws => {
+      const server = ws.connectToServer()
+      ws.onMessage(message => {
+        if (typeof message === "string" && /"event":"(update|retry)"/.test(message)) tab.updates++
+        server.send(message)
+      })
+      const waiting = []
+      const pass = () => { while (waiting.length && Date.now() >= tab.until) ws.send(waiting.shift()) }
+      server.onMessage(message => { waiting.push(message); pass() })
+      const timer = setInterval(pass, 50)
+      tab.on("close", () => clearInterval(timer))
+    })
+    tab.until = from + 60000
+    await tab.goto(new URL(path, page.url()).href)
+    await tab.locator("#update-all, #update-retry").first().waitFor()
+    tab.until = Date.now() + hold
+    return tab
+  }
+  const connected = tab => tab.waitForSelector("[data-phx-main].phx-connected", {state: "attached"})
+  const word = async (tab, name, words) => {
+    if (!await tab.locator("#update-button").getByText(words, {exact: true}).isVisible()) misses.push(name + " does not say " + words)
+  }
+  const nothing = async (tab, name) => {
+    await connected(tab)
+    await tab.waitForTimeout(1500)
+    if (tab.updates || !await tab.locator("#update-all").isVisible()) misses.push(name + " started the update")
+    if (await tab.evaluate(() => document.documentElement.dataset.updateTap)) misses.push(name + " still says so once it is connected")
+  }
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    for (const path of ["/", "/chat/triage-pm"]) {
+      const early = await slow(width, height, path, 3000)
+      await early.waitForTimeout(300)
+      const spot = () => early.evaluate(() => {
+        const b = document.getElementById("update-button").getBoundingClientRect()
+        const on = [...document.querySelectorAll("#composer, #dock-band button, #tabbar")].filter(e => {
+          const r = e.getBoundingClientRect()
+          return r.width && r.height && r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top
+        })
+        return {on: on.map(e => e.id || e.textContent.trim()).join(", "), at: Math.round(b.left) + "," + Math.round(b.top)}
+      })
+      const before = await spot()
+      await early.screenshot({path: proof + "/wave21-early-" + (path === "/" ? "home" : "thread") + "-" + width + ".png"})
+      if (before.on) misses.push(width + " " + path + " before it is connected lies on " + before.on)
+      if (await early.evaluate(() => document.querySelector("[data-phx-main].phx-connected"))) misses.push(width + " " + path + " was connected too early")
+      await early.close()
+    }
+    const late = await slow(width, height, "/", 6000)
+    await word(late, width + " before the tap", "Update to 0.2.51")
+    await late.click("#update-all")
+    await word(late, width + " at the tap", "Connecting")
+    await late.screenshot({path: proof + "/wave21-connecting-" + width + ".png"})
+    await late.waitForTimeout(5300)
+    await word(late, width + " after 5 s", "Not connected. Tap again.")
+    await late.screenshot({path: proof + "/wave21-not-connected-" + width + ".png"})
+    await nothing(late, width + " a tap of 6 s")
+    // The connection breaks before Ontic hears a tap that went out.
+    late.until = Date.now() + 60000
+    await late.evaluate(() => { liveSocket.getSocket().conn.send = () => {} })
+    await late.click("#update-all")
+    await late.waitForTimeout(300)
+    await late.evaluate(() => { liveSocket.disconnect(); setTimeout(() => liveSocket.connect(), 1500) })
+    await late.waitForTimeout(500)
+    await word(late, width + " cut off", "Not connected. Tap again.")
+    late.until = 0
+    await nothing(late, width + " a tap that was cut off")
+    await late.close()
+
+    const hidden = await slow(width, height, "/", 2500)
+    await hidden.click("#update-all")
+    const visible = on => hidden.evaluate(on => {
+      Object.defineProperty(document, "hidden", {configurable: true, value: !on})
+      document.dispatchEvent(new Event("visibilitychange"))
+    }, on)
+    await visible(false)
+    await visible(true)
+    await word(hidden, width + " hidden in between", "Not connected. Tap again.")
+    await nothing(hidden, width + " a page that was hidden")
+    await hidden.close()
+
+    const other = await slow(width, height, "/", 3500)
+    await other.click("#update-all")
+    await act("update-moves")
+    await nothing(other, width + " an offer that changed")
+    await other.close()
+    await act("update-back")
+  }
+
   // One tap on a phone, and a desk that follows it on another page: this machine goes last,
-  // fails, and takes the build on Retry.
+  // fails, and takes the build on Retry. The phone taps before it is connected, and so does
+  // the desk that tries again.
   const tabs = []
   for (const [width, height, path] of [[1694, 1022, "/chat/triage-pm"], [1440, 900, "/"], [390, 844, "/"]]) {
     const tab = await page.context().browser().newPage({
@@ -102,9 +199,11 @@ async (page, {act}) => {
     })
     tab.setDefaultTimeout(10000)
     await tab.goto(new URL(path, page.url()).href)
+    await connected(tab)
     await tab.locator("#update-all").waitFor()
     tabs.push([width, tab])
   }
+  const once = (tab, name) => { if (tab.updates !== 1) misses.push(name + " asked " + tab.updates + " times") }
   const all = async (what, words) => {
     for (const [width, tab] of tabs) {
       await tab.locator("#update-says", {hasText: words}).waitFor().catch(() => misses.push(width + " never says " + words))
@@ -112,9 +211,13 @@ async (page, {act}) => {
       await tab.screenshot({path: proof + "/wave21-" + what + "-" + width + ".png"})
     }
   }
-  const phone = tabs.at(-1)[1]
+  const phone = await slow(390, 844, "/", 1000)
   await phone.click("#update-all")
+  await phone.click("#update-all")
+  await word(phone, "the phone at the tap", "Connecting")
   await all("going-first", "Updating 1 of 3")
+  once(phone, "a tap of 1 s")
+  await phone.close()
   await act("update-there")
   await all("going-next", "Updating 2 of 3")
   await act("update-fails")
@@ -123,8 +226,12 @@ async (page, {act}) => {
   await tabs[0][1].waitForTimeout(500)
   await tabs[0][1].screenshot({path: proof + "/wave21-stopped-open-1694.png"})
   await tabs[0][1].keyboard.press("Escape")
-  await phone.click("#update-retry")
+  const desk = await slow(1440, 900, "/", 1000)
+  await desk.click("#update-retry")
+  await word(desk, "Retry at the tap", "Connecting")
   await act("update-goes")
+  once(desk, "a Retry of 1 s")
+  await desk.close()
   await all("retried", "Updating 2 of 3")
   await act("update-done")
   await all("done", "All on 0.2.51")

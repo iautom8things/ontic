@@ -67,6 +67,39 @@ defmodule OnticWeb.UpdateButtonTest do
     refute has_element?(view, "#update-button")
   end
 
+  test "a tap without a connection counts for the version and the machines it was drawn for", %{
+    conn: conn
+  } do
+    drawn = fn view, id ->
+      [drawn] =
+        view
+        |> element(id)
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.attribute("data-drawn")
+
+      drawn
+    end
+
+    behind = [machine("homebox", :behind), machine("annex", :behind)]
+    view = page(conn, state(:offer, behind))
+    offer = drawn.(view, "#update-all")
+    assert has_element?(view, "#update-all", "Connecting")
+    assert has_element?(view, "#update-all", "Not connected. Tap again.")
+
+    say(view, state(:offer, behind, %{news: ["Times read in AM and PM"]}))
+    assert drawn.(view, "#update-all") == offer
+
+    say(view, state(:offer, [machine("homebox", :behind), machine("annex", :current)]))
+    refute drawn.(view, "#update-all") == offer
+
+    say(view, state(:offer, behind, %{version: "0.2.518"}))
+    refute drawn.(view, "#update-all") == offer
+
+    say(view, state(:stopped, [machine("homebox", :done), machine("annex", :failed)]))
+    refute drawn.(view, "#update-retry") == offer
+  end
+
   test "a machine that failed is named with one Retry, one out of reach with none", %{conn: conn} do
     away = machine("shed", :offline, "It takes the build when it is back.")
     view = page(conn, state(:stopped, [machine("homebox", :done), away]))
