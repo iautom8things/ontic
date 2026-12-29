@@ -631,6 +631,8 @@ defmodule OnticWeb.ThreadComponents do
           },
           show(out) {
             this.calm()
+            clearTimeout(this.leaving)
+            this.leaving = null
             this.out = out
             this.draw()
           },
