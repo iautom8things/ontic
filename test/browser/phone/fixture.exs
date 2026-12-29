@@ -64,6 +64,8 @@ defmodule Ontic.PhoneProbes do
       "pr-reply" => fn -> live_reply!("PR watch: acme/shop#7 checks passed") end,
       "seed-artifact-versions" => fn -> seed_wave23(tmp) end,
       "seed-projects" => &seed_wave19/0,
+      "start-new-threads" => &start_wave25/0,
+      "drop-new-threads" => &drop_wave25/0,
       "seed-flows" => &seed_wave22/0,
       "tick-flows" => &tick_wave22/0,
       "drop-flows" => fn -> Ontic.Repo.delete_all(Ontic.Flows.Run) end
@@ -857,6 +859,43 @@ defmodule Ontic.PhoneProbes do
       _busy when tries > 0 -> Process.sleep(25) && replied!(id, n, tries - 1)
       busy -> raise "turn #{n} did not end: #{inspect(Map.take(busy, [:status, :turn_seq]))}"
     end
+  end
+
+  # The first messages of the threads the probe opened go to an agent, which stays at work.
+  defp start_wave25 do
+    fake = Ontic.FakeHarness
+    config = Ontic.Env.get(Ontic.Harness, [])
+    fake.setup(keep_paths: true, answers: false)
+    TestEnv.put(Ontic.Harness, modules: %{codex: fake, claude: fake})
+    TestEnv.put(Ontic.Watches, ready: true)
+    Enum.each(new_threads(), &start_wave25/1)
+    TestEnv.put(Ontic.Harness, config)
+  end
+
+  defp start_wave25(%{id: id}) do
+    import Ecto.Query, only: [from: 2]
+
+    for job <- Ontic.Repo.all(from j in Oban.Job, where: j.args["thread"] == ^id) do
+      :ok = OnticWeb.ThreadLive.Kept.perform(job)
+      Ontic.Repo.delete!(job)
+    end
+  end
+
+  # Other probes read the lists after it.
+  defp drop_wave25 do
+    for thread <- new_threads() do
+      if id = Ontic.Runtime.lookup({:thread, thread.id}), do: Ontic.Runtime.end_session(id)
+      {:ok, _} = Ontic.Threads.archive(thread)
+    end
+  end
+
+  defp new_threads do
+    import Ecto.Query, only: [from: 2]
+
+    Ontic.Repo.all(
+      from t in Ontic.Threads.Thread,
+        where: not is_nil(t.opener) and t.started_by == :owner and is_nil(t.archived_at)
+    )
   end
 
   defmodule Pages do

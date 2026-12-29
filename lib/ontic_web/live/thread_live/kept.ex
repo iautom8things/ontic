@@ -13,6 +13,9 @@ defmodule OnticWeb.ThreadLive.Kept do
   A message the thread refuses stays kept with the reason on its bubble, and
   is tried again. When its machine closed the thread to this one it is never sent, and the
   bubble stays with its text until they take it back.
+
+  The first message of a thread opened from another one (`Ontic.Threads.Child`) goes the same
+  way, with `opens: true`. It waits for nothing but the thread's own worktree.
   """
   use Oban.Worker,
     queue: :delivery,
@@ -39,7 +42,10 @@ defmodule OnticWeb.ThreadLive.Kept do
   @typedoc "A thread here by its slug, or one on another machine."
   @type place :: String.t() | {instance :: String.t(), slug :: String.t()}
 
-  @doc "Keeps the message for `place` and answers the bubble that shows it."
+  @doc """
+  Keeps the message for `place` and answers the bubble that shows it. `opens: true` says that
+  it is the first one of a new thread, which goes out at once.
+  """
   @spec keep(place(), String.t(), String.t(), [map()], keyword()) :: map()
   def keep(place, message_id, text, attachments \\ [], opts \\ []) do
     {instance, slug} = split(place)
@@ -52,9 +58,10 @@ defmodule OnticWeb.ThreadLive.Kept do
         "message_id" => message_id,
         "text" => text,
         "attachments" => %{"images" => images, "files" => files},
-        "starter" => opts[:starter]
+        "starter" => opts[:starter],
+        "opens" => opts[:opens] == true
       }
-      |> new(schedule_in: @soon)
+      |> new(if opts[:opens], do: [], else: [schedule_in: @soon])
       |> Oban.insert!()
 
     entry = entry(job)
@@ -181,14 +188,19 @@ defmodule OnticWeb.ThreadLive.Kept do
       :ok
     else
       {:error, reason} ->
-        if reason in [:not_live, :live] or Runtime.updating?(reason) do
+        if reason in [:not_live, :live, :worktree_pending] or Runtime.updating?(reason) do
           broadcast(thread.slug, {:said, entry(job)})
           {:snooze, @soon}
         else
-          refused(thread.slug, job, Thread.start_refusal(thread, reason))
+          refused(thread.slug, job, why_not(thread, reason))
         end
     end
   end
+
+  defp why_not(%{record: %{worktree_error: "" <> _ = words}}, :worktree_failed),
+    do: "Its worktree could not be made: " <> words
+
+  defp why_not(thread, reason), do: Thread.start_refusal(thread, reason)
 
   defp sent(place, args) do
     broadcast(place, {:said, %{entry(args, DateTime.utc_now()) | kept: nil, queued: false}})
@@ -267,6 +279,9 @@ defmodule OnticWeb.ThreadLive.Kept do
       do: "Sends when #{name} is back",
       else: "Sending to #{name}"
   end
+
+  defp note(%{"opens" => true}),
+    do: if(Quiet.draining?(), do: "Sends after the update", else: "Starting")
 
   defp note(_args), do: "Sends after the update"
 

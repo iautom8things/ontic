@@ -8735,6 +8735,11 @@ defmodule OnticWeb.ThreadComponents do
     default: false,
     doc: "whether New just opened this thread, so what they typed on Home comes along"
 
+  attr :new_thread, :any,
+    default: false,
+    doc:
+      "offers Send in a new thread in a menu beside Send; words stand under it, as for one that gets a worktree"
+
   attr :keep_row, :boolean,
     default: true,
     doc: "keeps the row for Last turn free above the field; false on a thread with no message yet"
@@ -9069,6 +9074,7 @@ defmodule OnticWeb.ThreadComponents do
         data-files={@chips && @image_upload && "true"}
         data-no-files={!@image_upload && @no_files}
         data-new={@new && "true"}
+        data-new-thread={@new_thread && "true"}
         class="mx-auto grid max-w-(--o-layout-column) grid-cols-1 gap-1.5"
       >
         <div
@@ -9313,6 +9319,34 @@ defmodule OnticWeb.ThreadComponents do
               />
             </div>
             <.composer_send id="composer-send" />
+            <.menu :if={@new_thread} id="composer-more" label="How to send" up class="-ml-1.5">
+              <:trigger
+                label="More ways to send"
+                hide_chevron
+                class="grid h-(--o-hit) w-6 place-items-center rounded-lg text-icon hover:bg-well desk:h-9"
+              >
+                <.icon name="hero-chevron-down-micro" class="size-4" />
+              </:trigger>
+              <:item
+                id="composer-send-here"
+                shortcut="↵"
+                on_pick={JS.dispatch("composer:send", to: "#composer")}
+              >
+                <span class="min-w-0 flex-1">Send</span>
+              </:item>
+              <:item
+                id="composer-send-new"
+                shortcut="⌘⌥↵"
+                on_pick={JS.dispatch("composer:send", to: "#composer", detail: %{new: true})}
+              >
+                <span class="grid min-w-0 flex-1">
+                  Send in a new thread
+                  <span :if={is_binary(@new_thread)} class="text-caption text-graphite">
+                    {@new_thread}
+                  </span>
+                </span>
+              </:item>
+            </.menu>
             <.icon_button
               id="composer-stop"
               icon="hero-stop-mini"
@@ -9586,6 +9620,11 @@ defmodule OnticWeb.ThreadComponents do
                   return
                 }
               }
+              if (e.key === "Enter" && mod && e.altKey && !e.shiftKey && this.el.dataset.newThread) {
+                e.preventDefault()
+                this.sendNew()
+                return
+              }
               if (e.key !== "Enter" || e.altKey) return
               // Cmd+Shift+Enter while running stops the turn and sends the oldest queued message.
               if (running && mod && e.shiftKey) {
@@ -9598,6 +9637,11 @@ defmodule OnticWeb.ThreadComponents do
               this.send()
             })
             this.el.addEventListener("submit", e => { e.preventDefault(); this.send() })
+            this.el.addEventListener("composer:send", e => {
+              e.detail?.new ? this.sendNew() : this.send()
+              // The menu gives the focus back to its arrow first.
+              if (!touch()) setTimeout(() => this.input.focus({preventScroll: true}))
+            })
             this.handleEvent("composer:sent", ({message_id}) => this.accept(message_id))
             this.handleEvent("composer:refused", ({message_id}) => this.finish(message_id, true))
             this.handleEvent("composer:restore", ({thread, text}) => {
@@ -9674,6 +9718,7 @@ defmodule OnticWeb.ThreadComponents do
           // attachment returns to the composer, since the page holds those.
           disconnected() {
             this.offline = true
+            this.opening = null
             for (const [id, {keeps}] of [...this.pending]) keeps ? this.hold(id) : this.finish(id, true)
             // The page that comes back knows nothing of a file that was on its way, or of a picture.
             if (this.el.querySelector("[data-draft-image]")) this.refuse(LOST)
@@ -9696,6 +9741,7 @@ defmodule OnticWeb.ThreadComponents do
             }
             this.syncButtons()
             this.restoreChips()
+            this.askOpened()
             const pending = this.inFlight
             this.inFlight = null
             if (pending?.id === this.draft.id && pending.text === this.input.value) {
@@ -10056,6 +10102,7 @@ defmodule OnticWeb.ThreadComponents do
             if (!early) this.placeCaret()
             this.syncButtons()
             this.restoreChips()
+            this.askOpened()
             this.syncStashNote()
           },
           keepCaret() {
@@ -10114,6 +10161,7 @@ defmodule OnticWeb.ThreadComponents do
                 if (this.draft.id === this.loaded) this.draft.from = [...(this.draft.from || []), this.loaded].slice(-20)
                 this.draft.id = newId()
                 this.draft.text = text
+                delete this.draft.opening
               }
             }
             if (submitted) this.draft.submitted = true
@@ -10317,7 +10365,7 @@ defmodule OnticWeb.ThreadComponents do
             const {attached, sendable} = this.syncButtons()
             const slot = document.getElementById("thread-pending")
             const command = /^\/(btw|decide|remember)(?:\s|$)/.test(this.input.value.trim())
-            if (this.sendButton.disabled || !sendable) return
+            if (this.sendButton.disabled || !sendable || this.opening) return
             if (this.offline && (attached || command || !slot)) return
             this.refuse(null)
             this.save({submitted: true})
@@ -10386,6 +10434,33 @@ defmodule OnticWeb.ThreadComponents do
             if (cost) this.js().hide(cost)
             if (this.offline) this.hold(message_id)
             else this.push(message_id, payload)
+          },
+          // The first message of a new thread. It stays in the field until that thread is there,
+          // and its id finds the thread again, so nothing opens two.
+          sendNew() {
+            const {sendable} = this.syncButtons()
+            if (this.sendButton.disabled || !sendable || this.opening) return
+            if (this.offline) return this.refuse("No connection. Your message is still here. Send it again once Ontic is back.")
+            this.refuse(null)
+            this.save()
+            this.draft.opening = true
+            this.store()
+            const {text, id} = this.draft
+            this.recordHistory(text)
+            this.open("send_new", {text, message_id: id})
+          },
+          open(event, payload) {
+            const id = this.opening = payload.message_id
+            this.pushEvent(event, payload, () => {
+              if (this.opening === id) this.opening = null
+              if (this.draft.id !== id) return
+              delete this.draft.opening
+              this.store()
+            })
+          },
+          // The answer to one of those was lost with the connection or the page.
+          askOpened() {
+            if (this.draft.opening) this.open("sent_new", {message_id: this.draft.id})
           },
           push(message_id, payload) {
             // The same refusal can be returned again without a DOM patch.

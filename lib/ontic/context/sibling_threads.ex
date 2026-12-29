@@ -66,6 +66,9 @@ defmodule Ontic.Context.SiblingThreads do
       Repo.all(
         from t in Thread,
           where: t.project_id == ^project_id and t.id != ^id,
+          # What the owner opened from the lead itself, Ontic.Context.ChildThreads tells.
+          where:
+            t.started_by != :owner or is_nil(t.parent_thread_id) or t.parent_thread_id != ^id,
           where:
             (t.inserted_at > ^from and t.inserted_at <= ^now) or
               (t.archived_at > ^from and t.archived_at <= ^now),
