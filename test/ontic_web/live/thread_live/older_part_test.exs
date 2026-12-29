@@ -7,7 +7,7 @@ defmodule OnticWeb.ThreadLive.OlderPartTest do
   @moduletag spec: "ontic.web.threads.req.older_part"
 
   import Ontic.ClaudeTranscript
-  import Ontic.RuntimeCase, only: [await_event: 2]
+  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
   import Phoenix.LiveViewTest
 
   alias Ontic.{Agents, FakeHarness, Projects, Repo, Runtime, Threads, ToolsHelpers}
@@ -172,8 +172,7 @@ defmodule OnticWeb.ThreadLive.OlderPartTest do
     view = open!(c)
     assert questions(view) == [31]
 
-    render_hook(view, "show_earlier", %{})
-    settle(view)
+    earlier!(view)
     assert questions(view) == Enum.to_list(21..31)
     # Each line where a session took over is there, up to the one after the first.
     froms =
@@ -186,13 +185,18 @@ defmodule OnticWeb.ThreadLive.OlderPartTest do
     Repo.delete_all(Session)
     after_empty!(c, 23)
     view = open!(c)
-    render_hook(view, "show_earlier", %{})
-    settle(view)
+    earlier!(view)
     assert questions(view) == [31]
     assert has_element?(view, "#show-earlier:not([disabled])")
-    render_hook(view, "show_earlier", %{})
-    settle(view)
+    earlier!(view)
     assert questions(view) == Enum.to_list(21..31)
+  end
+
+  # One click can be many reads, each begun as the one before it lands. The button is free
+  # again after the last.
+  defp earlier!(view) do
+    render_hook(view, "show_earlier", %{})
+    assert eventually(fn -> not has_element?(view, "#show-earlier[disabled]") end, 20_000)
   end
 
   # Thirty turns, then `n` sessions that died before they answered, then one turn more.
