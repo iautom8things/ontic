@@ -854,11 +854,14 @@ button[role="switch"][data-optimistic-checked="false"] [data-switch-knob] > .her
   position: relative;
 }
 
-html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump] > * {
+/* The slot hides what it holds. A rule for its children (> *) would restyle the whole page
+   each time the key goes down or up. */
+html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump] {
   visibility: hidden;
 }
 
 html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after {
+  visibility: visible;
   content: attr(data-cmd-jump);
   position: absolute;
   inset-inline-end: 0;
