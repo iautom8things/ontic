@@ -38,6 +38,18 @@ defmodule Ontic.UpdaterStub do
     dir
   end
 
+  @doc "Starts a server that updates all machines (`Ontic.Updates.Everywhere`) for this test."
+  def everywhere!(id \\ :everywhere) do
+    server =
+      ExUnit.Callbacks.start_supervised!(
+        {Ontic.Updates.Everywhere, name: nil, background: true, callers: [self()]},
+        id: id
+      )
+
+    Ontic.TestEnv.put(:updates_everywhere, server)
+    server
+  end
+
   @doc "What it says now (`status`), or from the next action `word` on."
   def says!(dir, word, status),
     do: File.write!(Path.join(dir, word <> ".json"), Jason.encode!(Map.merge(base(), status)))

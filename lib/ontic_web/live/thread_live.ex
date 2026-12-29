@@ -11793,6 +11793,7 @@ defmodule OnticWeb.ThreadLive do
               >
                 <.helper_wait :for={helper <- @helpers} helper={helper} />
               </div>
+              <div id="update-room" aria-hidden="true" class="shrink-0"></div>
               <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
             </div>
             <.return_live running={@status == :running} />
@@ -12785,7 +12786,7 @@ defmodule OnticWeb.ThreadLive do
           },
           landEnd() {
             const s = this.scroller
-            s.scrollTop = s.scrollHeight
+            s.scrollTop = this.end()
             this.last = s.scrollTop
             this.drawPill(true)
           },
@@ -13042,9 +13043,14 @@ defmodule OnticWeb.ThreadLive do
               }, PILL_SHOW_DELAY_MS)
             }
           },
+          // The end is the end of the messages. The room under them, to scroll the last one
+          // clear of the Update button, is below it, so nothing moves when that comes.
+          end() {
+            const s = this.scroller, room = document.getElementById("update-room")
+            return s.scrollHeight - s.clientHeight - (room?.offsetHeight || 0)
+          },
           gap() {
-            const s = this.scroller
-            return s.scrollHeight - s.clientHeight - s.scrollTop
+            return this.end() - this.scroller.scrollTop
           },
           release() {
             this.mode = "free"
@@ -13066,7 +13072,7 @@ defmodule OnticWeb.ThreadLive do
           },
           toEnd(glide, force = false) {
             if (!force && this.el.dataset.top === "true") return
-            const s = this.scroller, end = s.scrollHeight - s.clientHeight
+            const s = this.scroller, end = this.end()
             if (!glide) this.stopGlide()
             if (end - s.scrollTop < 1) return
             if (glide && !still() && end - s.scrollTop < s.clientHeight) {
@@ -13075,7 +13081,7 @@ defmodule OnticWeb.ThreadLive do
               this.maxTimer = setTimeout(() => this.settle(), 1500)
               s.scrollTo({top: end, behavior: "smooth"})
             } else {
-              s.scrollTop = s.scrollHeight
+              s.scrollTop = end
               this.last = s.scrollTop
             }
           },

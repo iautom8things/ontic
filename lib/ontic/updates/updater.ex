@@ -310,7 +310,7 @@ defmodule Ontic.Updates.Updater do
     waiting = %{
       why: one_of(why, @whys) || :other,
       text: text(json["text"]),
-      version: text(json["version"]),
+      version: text(json["version"]) || version_in(json["text"]),
       commit: if(is_binary(json["commit"]) and json["commit"] =~ @commit, do: json["commit"]),
       files: files(json["files"]),
       compare: github(json["compare"])
@@ -320,6 +320,17 @@ defmodule Ontic.Updates.Updater do
   end
 
   defp waiting(_none), do: nil
+
+  # The updater names a version of its own only for an approval. For the rest its words begin
+  # with it, as in "0.2.51 is ready to install."
+  defp version_in(text) when is_binary(text) do
+    case Regex.run(~r/\A(\d+\.\d+\.\d+) /, text) do
+      [_, version] -> version
+      nil -> nil
+    end
+  end
+
+  defp version_in(_none), do: nil
 
   # The words of a good switch name ports and addresses of this machine.
   defp last(%{"ok" => ok, "at" => at} = json) when is_boolean(ok) do

@@ -1,0 +1,245 @@
+defmodule Ontic.Updates.Wish do
+  @moduledoc """
+  The owner's one tap for an update on all machines, kept until every machine took it
+  (ontic.web.shell.req.update_everywhere). So a restart here loses nothing, and a machine that
+  is off takes the build when it is back.
+
+  `machines` has one entry for each machine by its name. `step/4` says what an updater is to
+  do next for its entry. It is a function of what the updater says, so it can go on from any
+  point, also after the restart of either machine.
+
+  The owner approved the release files of `changes` and nothing else. A build whose files they
+  did not see is never approved, and the approval names the build they did see: the updater
+  compares the contents and lets a newer build in only when its files are the same.
+  """
+  use Ontic, :schema
+
+  use Ontic.Ledger.Schema,
+    system_only: [:version, :changes, :machines, :asked_by],
+    topics: []
+
+  import Ecto.Query
+
+  alias Ontic.{Ledger, Repo}
+  alias Ontic.Updates.Updater
+
+  @type t :: %__MODULE__{}
+
+  @typedoc """
+  Where one machine stands, as it is kept in JSON: its `stage` and `why`, what it was asked last
+  (`did`) and when (`at`), when it began (`since`), what its updater's last switch was before
+  (`last`), and the builds approved there. `first` is this machine, asked by another one that
+  waits for it. `theirs` is a machine that another one asked.
+  """
+  @type entry :: %{optional(String.t()) => term()}
+
+  @commit ~r/\A[0-9a-f]{40}\z/
+  # Seconds. An updater begins within a few, and a whole update takes some minutes.
+  @begins 180
+  @taken 60
+  @ends 45 * 60
+  @again 10 * 60
+
+  schema "update_wishes" do
+    field :version, :string
+    field :changes, {:array, :map}, default: []
+    field :machines, :map, default: %{}
+    field :asked_by, :string
+    field :ended_at, :utc_datetime_usec
+    timestamps()
+  end
+
+  @doc "The wish that is under way, or nil."
+  @spec open() :: t() | nil
+  def open, do: Repo.one(from w in __MODULE__, where: is_nil(w.ended_at))
+
+  @doc "Keeps `fields` as the wish under way. With `old` it ends that one in the same step."
+  @spec put(Ledger.actor(), t() | nil, map()) :: {:ok, t()} | {:error, term()}
+  def put(actor, old, fields) do
+    kept(actor, "Update every machine to #{fields.version}", fn ->
+      if old, do: Repo.update!(ended(old))
+      %__MODULE__{} |> Ecto.Changeset.change(fields) |> Repo.insert()
+    end)
+  end
+
+  @doc "Writes `fields` of the wish under way."
+  @spec update(Ledger.actor(), t(), map()) :: {:ok, t()} | {:error, term()}
+  def update(actor, wish, fields) do
+    kept(actor, "The update to #{wish.version} goes on", fn ->
+      wish |> Ecto.Changeset.change(fields) |> Repo.update()
+    end)
+  end
+
+  @doc "Ends the wish: every machine took it."
+  @spec finish(t()) :: {:ok, t()} | {:error, term()}
+  def finish(wish) do
+    kept({:system, :updates}, "Every machine took #{wish.version}", fn ->
+      Repo.update(ended(wish))
+    end)
+  end
+
+  defp ended(wish), do: Ecto.Changeset.change(wish, ended_at: DateTime.utc_now())
+
+  defp kept(actor, reason, fun) do
+    with {:ok, {_change, wish}} <- Ledger.transact(actor, reason, fn _change -> fun.() end),
+         do: {:ok, wish}
+  end
+
+  @doc """
+  The build and the release files that another machine's owner saw, from its request. Nil when
+  one of them is not what an updater could have said.
+  """
+  @spec read(map()) :: %{version: String.t(), changes: [map()]} | nil
+  def read(%{"version" => version, "changes" => changes})
+      when is_binary(version) and is_list(changes) and length(changes) <= 20 do
+    if match?({:ok, _}, Version.parse(version)) and Enum.all?(changes, &change?/1),
+      do: %{version: version, changes: Enum.map(changes, &Map.take(&1, ["commit", "files"]))}
+  end
+
+  def read(_params), do: nil
+
+  defp change?(%{"commit" => commit, "files" => [_ | _] = files})
+       when is_binary(commit) and length(files) <= 100,
+       do: commit =~ @commit and Enum.all?(files, &(is_binary(&1) and byte_size(&1) <= 500))
+
+  defp change?(_other), do: false
+
+  @doc "Whether `version` is newer than `than`. A build without a version is neither."
+  @spec newer?(String.t() | nil, String.t() | nil) :: boolean()
+  def newer?(version, than) when is_binary(version) and is_binary(than) do
+    with {:ok, version} <- Version.parse(version), {:ok, than} <- Version.parse(than) do
+      Version.compare(version, than) == :gt
+    else
+      :error -> false
+    end
+  end
+
+  def newer?(_version, _than), do: false
+
+  @doc "Whether the build that runs is `version` or newer."
+  @spec reached?(Updater.status(), String.t()) :: boolean()
+  def reached?(%{runs: %{version: runs}}, version),
+    do: runs == version or newer?(runs, version)
+
+  @doc """
+  What comes next for one machine: its entry, and the action its updater is to take now. The
+  wait for quiet ends at once, since agents go on after the restart.
+  """
+  @spec step(entry(), Updater.status(), t(), DateTime.t()) :: {entry(), Updater.action() | nil}
+  def step(entry, status, wish, now) do
+    entry = begun(entry, status, now)
+    waiting = status.waiting
+
+    cond do
+      reached?(status, wish.version) ->
+        {stage(entry, "done"), nil}
+
+      failed_since?(status, entry) ->
+        {stage(entry, "failed", status.last.text || "The old build runs again."), nil}
+
+      age(entry["since"], now) > @ends ->
+        {stage(entry, "failed", "It did not finish."), nil}
+
+      status.work == :waiting ->
+        if entry["did"] == "restart" and age(entry["at"], now) < @taken,
+          do: {entry, nil},
+          else: act(entry, :restart, now)
+
+      status.work != nil ->
+        {stage(entry, "updating"), nil}
+
+      match?(%{why: :approval}, waiting) ->
+        approve(entry, waiting, wish, now)
+
+      match?(%{why: :building}, waiting) and entry["did"] != nil ->
+        entry = stage(entry, "updating", "Its build is not ready yet.")
+        if age(entry["at"], now) > @again, do: act(entry, :now, now), else: {entry, nil}
+
+      entry["did"] == nil ->
+        act(entry, :now, now)
+
+      age(entry["at"], now) < @begins ->
+        {entry, nil}
+
+      true ->
+        {stage(entry, "failed", why(waiting)), nil}
+    end
+  end
+
+  # The words of a wait for quiet count the agents, which not every linked machine may read.
+  defp why(%{why: why, text: text}) when why != :quiet and is_binary(text), do: text
+  defp why(_nothing), do: "It did not begin."
+
+  defp begun(%{"since" => _} = entry, _status, _now), do: entry
+
+  defp begun(entry, status, now),
+    do: Map.merge(entry, %{"since" => stamp(now), "last" => last_at(status)})
+
+  defp last_at(%{last: %{at: at}}), do: stamp(at)
+  defp last_at(_status), do: nil
+
+  # Compared with what stood there before, so the clocks of two machines do not matter.
+  defp failed_since?(%{last: %{ok: false}} = status, entry), do: last_at(status) != entry["last"]
+  defp failed_since?(_status, _entry), do: false
+
+  defp approve(entry, waiting, wish, now) do
+    seen = seen(waiting, wish.changes)
+    approved = entry["approved"] || []
+
+    cond do
+      seen == nil ->
+        {stage(entry, "asks", "Its release files changed after your tap."), nil}
+
+      seen not in approved ->
+        act(Map.put(entry, "approved", [seen | approved]), {:approve, seen}, now)
+
+      age(entry["at"], now) < @taken ->
+        {entry, nil}
+
+      true ->
+        {stage(entry, "asks", "Its release files changed after your tap."), nil}
+    end
+  end
+
+  # The build the owner saw: this one, or another with every file that this one changes.
+  # The same commit counts on purpose also where a machine on an older build lists more files.
+  # The owner approved that commit, whichever build it replaces.
+  defp seen(%{commit: commit, files: files}, changes) do
+    seen =
+      Enum.find(changes, &(&1["commit"] == commit)) ||
+        (files != [] && Enum.find(changes, &(files -- &1["files"] == [])))
+
+    if seen, do: seen["commit"]
+  end
+
+  defp act(entry, action, now) do
+    did = if is_tuple(action), do: "approve", else: Atom.to_string(action)
+    {entry |> stage("updating") |> Map.merge(%{"did" => did, "at" => stamp(now)}), action}
+  end
+
+  @doc "The entry at `stage`, with the reason a person reads."
+  @spec stage(entry(), String.t(), String.t() | nil) :: entry()
+  def stage(entry, stage, why \\ nil), do: Map.merge(entry, %{"stage" => stage, "why" => why})
+
+  @doc "The entry of a machine that was asked for the whole update at `now`."
+  @spec sent(entry(), DateTime.t()) :: entry()
+  def sent(entry, now),
+    do: entry |> stage("updating") |> Map.merge(%{"did" => "update", "at" => stamp(now)})
+
+  @doc "Seconds from the kept time `at` to `now`, 0 without one."
+  @spec age(String.t() | nil, DateTime.t()) :: integer()
+  def age(nil, _now), do: 0
+
+  def age(at, now) do
+    case DateTime.from_iso8601(at) do
+      {:ok, at, _offset} -> DateTime.diff(now, at)
+      _unreadable -> 0
+    end
+  end
+
+  @doc "How long a machine may take to begin, in seconds."
+  @spec begins() :: pos_integer()
+  def begins, do: @begins
+
+  defp stamp(time), do: DateTime.to_iso8601(time)
+end

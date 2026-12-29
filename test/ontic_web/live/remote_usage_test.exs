@@ -312,6 +312,37 @@ defmodule OnticWeb.RemoteUsageTest do
            |> LazyHTML.text() == name
   end
 
+  @tag spec: "ontic.web.shell.req.machine_tag"
+  test "a row never cuts its machine's name or its time, and says who started it below them" do
+    name = "annex-with-a-very-long-machine-name.example"
+
+    row = %{
+      slug: "checks",
+      label: "Build checks",
+      sub: "Working",
+      mark: :unknown,
+      presence: :working,
+      say_working?: true,
+      last_active_at: DateTime.utc_now(),
+      by: %{name: "Juniper", path: nil, instance: nil}
+    }
+
+    for row <- [row, %{row | presence: :idle, sub: "Idle"}] do
+      html =
+        render_component(&OnticWeb.ShellComponents.thread_row/1,
+          row: row,
+          link: [navigate: "/chat/checks"],
+          size: 32,
+          instance: name
+        )
+
+      doc = LazyHTML.from_fragment(html)
+      assert doc |> LazyHTML.query("[data-instance]") |> LazyHTML.text() =~ name
+      assert Enum.empty?(LazyHTML.query(doc, "[data-instance] .truncate"))
+      assert [_line] = Enum.to_list(LazyHTML.query(doc, ".flex-wrap:has(> [data-by])"))
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.linked_header"
   test "the message field warns by the linked login's limit, with no switch from here", %{
     conn: conn

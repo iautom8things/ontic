@@ -69,6 +69,25 @@ defmodule Ontic.Host.RuntimeHostTest do
     assert eventually(fn -> not alive_in_group?(start["pgid"]) end)
   end
 
+  @tag spec: "ontic.runtime.session.req.hang_timer"
+  test "a silent turn goes on while a command it started runs, and stops at its limit",
+       %{seeded: s, log: log} do
+    limits = %{hang_ms: 4_000, work_look_ms: 3_000, work_hang_ms: 7_000}
+    id = start!(s.pm, limits: limits)
+    {pid, _ref} = monitor!(id)
+
+    say!(id, "m-1", "!setsid_child\n!hang")
+    turn = fn -> :sys.get_state(pid).core.turn end
+    assert eventually(fn -> match?(%{silent_ms: 7_000}, turn.()) end, 10_000)
+    assert FakeHarness.entries(log, "cancel") == []
+
+    await_status(id, :idle, 15_000)
+    assert Ontic.Runtime.Records.last_turn(id).stop_reason == "hung"
+    note = :sys.get_state(pid).core.context
+    assert note =~ "These commands you started may still run: "
+    :ok = Runtime.end_session(id)
+  end
+
   @tag spec: "ontic.runtime.session.req.idle_holds"
   @tag spec: "ontic.runtime.session.req.end_cleanup"
   @tag spec: "ontic.runtime.session.scenario.reaper_catches_escaped_child"

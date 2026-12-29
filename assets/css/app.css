@@ -3442,3 +3442,15 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 :root[data-keyboard-open] #pm-reader {
   max-height: min(22dvh, calc(var(--o-vv-h, 100dvh) * 0.23));
 }
+
+/* Room to scroll the end of a page clear of the Update button (OnticWeb.UpdateButton). It is
+   below the content, so nothing moves when the button comes. A thread has its own. */
+body:has(#update-button) #update-room {
+  height: var(--o-sp-18);
+}
+
+body:has(#update-button) #main:not(:has(#update-room))::after {
+  content: "";
+  display: block;
+  height: var(--o-sp-18);
+}

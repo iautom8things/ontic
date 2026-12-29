@@ -65,7 +65,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.{Runtime, Sources, Stamp, Watches}
   alias Ontic.Fleet.{Peer, Reach, Remote, Store}
   alias Ontic.Agents.Presence
-  alias Ontic.Attention.{Row, Shared, Updates}
+  alias Ontic.Attention.{Row, Shared}
   alias Ontic.CommandRoutines.Routine
   alias Ontic.Evals.Sweeps
   alias Ontic.Mcpd.Poller
@@ -74,13 +74,12 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Repo
   alias Ontic.Sessions.Session
   alias Ontic.Tools.Status
-  alias Ontic.Updates.Updater
   alias Ontic.Workers.Commitment
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.HomeOpsComponents
   alias OnticWeb.InstancesComponents
   alias OnticWeb.{DomainFocus, ObjectComponents, SnoozeMenu, ThreadComponents, ThreadLive}
-  alias OnticWeb.{QuickAct, UpdateComponents}
+  alias OnticWeb.QuickAct
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
@@ -530,31 +529,6 @@ defmodule OnticWeb.ThreadLive.Home do
       end
 
     {:halt, sync_waiting_stream(socket)}
-  end
-
-  # The card says what became of the tap. A machine that refused keeps its reason
-  # there until the next tap.
-  defp handle_async({:updaters, ref, id, names}, result, socket) do
-    if decisions(socket)[id] == ref do
-      problems =
-        case result do
-          {:ok, answers} ->
-            for {name, {:error, reason}} <- answers,
-                into: %{},
-                do: {name, UpdateComponents.problem(reason)}
-
-          {:exit, _reason} ->
-            Map.new(names, &{&1, UpdateComponents.problem(:stopped)})
-        end
-
-      {:halt,
-       socket
-       |> decision_state(id, if(problems != %{}, do: problems))
-       |> settled()
-       |> sync_waiting_stream()}
-    else
-      {:halt, socket}
-    end
   end
 
   defp handle_async(_name, _result, socket), do: {:cont, socket}
@@ -2211,32 +2185,6 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  # The build the card showed goes with the tap, to every machine that asks.
-  defp act("att_approve", %Row{kind: :update_approval, data: data} = row, params, socket) do
-    asking = Enum.filter(data.machines, &(Updates.approvable?(&1) and not &1.down))
-
-    case Updater.action(%{"ask" => "approve", "commit" => params["commit"] || data.commit}) do
-      nil -> socket
-      action -> ask_updaters(socket, row, action, asking)
-    end
-  end
-
-  defp act("att_update", %Row{kind: :update_approval, data: data} = row, params, socket) do
-    with action when action in [:restart, :now] <- Updater.action(params),
-         %{} = machine <- Enum.find(data.machines, &(&1.here? and &1.name == params["machine"])) do
-      ask_updaters(socket, row, action, [machine])
-    else
-      _none -> socket
-    end
-  end
-
-  defp act("att_deny", %Row{kind: :update_failed} = row, _params, socket) do
-    case Attention.ack(row) do
-      {:ok, _ack} -> socket |> settled() |> put_flash(:info, "Dismissed.")
-      {:error, reason} -> put_flash(socket, :error, message(reason))
-    end
-  end
-
   defp act("att_retry", %Row{kind: :stuck_session, data: %{path: path}}, _params, socket)
        when is_binary(path) do
     push_navigate(socket, to: path)
@@ -2258,26 +2206,6 @@ defmodule OnticWeb.ThreadLive.Home do
     case Attention.agent_change(row.data.item.id, String.to_existing_atom(what)) do
       {:ok, _} -> socket |> settled() |> put_flash(:info, change_text(what))
       {:error, reason} -> put_flash(socket, :error, message(reason))
-    end
-  end
-
-  # Each machine answers for itself, so one that is out of reach holds up no other.
-  defp ask_updaters(socket, row, action, machines) do
-    if machines == [] or locked?(decisions(socket)[row.id]) do
-      socket
-    else
-      ref = make_ref()
-
-      socket
-      |> decision_state(row.id, ref)
-      |> start_async({:updaters, ref, row.id, Enum.map(machines, & &1.name)}, fn ->
-        machines
-        |> Task.async_stream(&{&1.name, UpdateComponents.ask(&1.peer, action)},
-          timeout: :infinity,
-          max_concurrency: 8
-        )
-        |> Enum.map(fn {:ok, answer} -> answer end)
-      end)
     end
   end
 
@@ -2722,7 +2650,7 @@ defmodule OnticWeb.ThreadLive.Home do
       assign(assigns,
         focus: focus,
         hidden: if(focus, do: MapSet.size(focus.agents), else: 0),
-        waits: Enum.count(rows, &Attention.waits?/1),
+        waits: length(rows),
         agents:
           if(focus,
             do: Enum.reject(state.agents, &MapSet.member?(focus.agents, &1.slug)),

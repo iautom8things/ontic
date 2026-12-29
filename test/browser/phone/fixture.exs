@@ -9,7 +9,9 @@ defmodule Ontic.PhoneProbes do
   use ExUnit.Case, async: false
 
   import Ontic.ClaudeTranscript
-  alias Ontic.{Agents, FleetStub, TestEnv, TestTmp, ToolsHelpers}
+  alias Ontic.{Agents, FleetStub, TestEnv, TestTmp, ToolsHelpers, UpdaterStub}
+  alias Ontic.Fleet.Store
+  alias Ontic.Updates.Everywhere
 
   # Reconnect probes close LiveViews mid-query, which can end a shared sandbox transaction.
   setup do
@@ -59,6 +61,9 @@ defmodule Ontic.PhoneProbes do
       "seed-item-links" => &seed_wave18/0,
       "seed-projects" => &seed_wave19/0
     }
+
+    updates = ~w(on hide show there fails goes done)
+    acts = Enum.into(updates, acts, fn step -> {"update-" <> step, fn -> update(step) end} end)
 
     seed_peer(requests)
     seed_wave17(tmp)
@@ -778,6 +783,77 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
+  # One update of all machines, by the real server over a stand-in updater. sparebox takes it,
+  # attic is off, and this machine fails first.
+  defp update("on") do
+    dir = UpdaterStub.install!(UpdaterStub.approval())
+    TestEnv.put(:updater_dir, dir)
+    UpdaterStub.says!(dir, "approve", UpdaterStub.quiet())
+    UpdaterStub.says!(dir, "restart", %{work: "installing"})
+    FleetStub.peer!("attic", %{snapshot: %{"updates" => runs("0.2.50")}})
+    there("0.2.50")
+    UpdaterStub.everywhere!()
+    shows!(&(&1.show == :offer and &1.total > 1))
+  end
+
+  defp update("hide"), do: say(%{Everywhere.state() | show: nil})
+  defp update("show"), do: say(Everywhere.state())
+
+  defp update("there") do
+    there("0.2.51")
+    shows!(&(&1.done == 1))
+  end
+
+  defp update("fails") do
+    skipped = %{waiting: %{why: "skipped", version: "0.2.51"}}
+    at = DateTime.to_iso8601(DateTime.utc_now(:second))
+    now(Map.merge(put_in(UpdaterStub.failure().last.at, at), skipped))
+    shows!(&(&1.show == :stopped))
+  end
+
+  defp update("goes"), do: shows!(&(&1.show == :going))
+
+  defp update("done") do
+    now(put_in(UpdaterStub.installed().runs.version, "0.2.51"))
+    Store.update("attic", &%{&1 | status: :online, snapshot: %{"updates" => runs("0.2.51")}})
+    changed("attic")
+    shows!(&(&1.show == :done))
+  end
+
+  defp now(status) do
+    UpdaterStub.says!(Ontic.Env.get(:updater_dir), "status", status)
+    Ontic.Updates.Machine.ask()
+  end
+
+  defp there(version) do
+    Store.update("sparebox", &put_in(&1.snapshot["updates"], runs(version)))
+    changed("sparebox")
+  end
+
+  defp runs(version) do
+    %{runs: %{version: version, commit: "b"}, automatic: "on", everywhere: %{}}
+    |> Jason.encode!()
+    |> Jason.decode!()
+  end
+
+  defp changed(name) do
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Ontic.Fleet.Peer.topic(),
+      {:fleet_changed, name, :snapshot}
+    )
+  end
+
+  defp say(state) do
+    message = {:update_everywhere, state}
+    Phoenix.PubSub.broadcast(Ontic.PubSub, Everywhere.topic(), message)
+  end
+
+  defp shows!(fun) do
+    assert Ontic.RuntimeCase.eventually(fn -> fun.(Everywhere.state()) end),
+           inspect(Everywhere.state())
+  end
+
   # Artifacts for /artifacts, their pictures drawn by the real browser. The real home
   # holds it, as in test/ontic/parts/snap_host_test.exs.
   defp seed_wave17(tmp) do
@@ -991,6 +1067,9 @@ defmodule Ontic.PhoneProbes do
         receive do
           {:DOWN, ^monitor, :process, ^owner, _} -> Plug.Conn.send_resp(conn, 200, "")
         end
+
+      %{request_path: "/peer/v1/operator/updates"} = conn ->
+        Req.Test.json(conn, Store.get("sparebox").snapshot["updates"])
 
       %{request_path: "/peer/v1/messages"} = conn ->
         Req.Test.json(conn, %{"hits" => [], "left" => 0})

@@ -15,7 +15,8 @@ defmodule Ontic.Updates.Machine do
   When the build that runs or waits is another one, it has `Ontic.Updates.Nightlies`
   read what changed, so the changelog is there before a page asks for it.
 
-  `run/1` is for the owner's own taps. No tool and no agent route calls it.
+  `run/1` is for the owner's own taps, and for the look of `Ontic.Updates.Everywhere` for a new
+  build. No tool and no agent route calls it.
   """
   use GenServer
 
@@ -42,6 +43,10 @@ defmodule Ontic.Updates.Machine do
   @spec watch() :: Updater.status() | nil
   def watch, do: GenServer.call(server(), :watch)
 
+  @doc "Has it ask the updater now, and not at the next turn."
+  @spec ask() :: :ok
+  def ask, do: GenServer.cast(server(), :ask)
+
   @doc """
   Asks the updater for `action` and answers once it took it.
 
@@ -52,13 +57,20 @@ defmodule Ontic.Updates.Machine do
   """
   @spec run(Updater.action()) :: {:ok, Updater.status()} | {:error, term()}
   def run(action) do
+    # Named first, so an answer that comes late never reaches another server.
+    server = server()
+
     with {:ok, before} <- Updater.status() do
       if match?({:approve, _}, action) and not asks?(before) do
-        put_status(before, nil)
+        put_status(server, before, nil)
       else
         case Updater.run(action) do
-          :ok -> with {:ok, status} <- Updater.status(), do: put_status(status, {action, before})
-          error -> with {:ok, _status} <- put_status(before, nil), do: error
+          :ok ->
+            with {:ok, status} <- Updater.status(),
+                 do: put_status(server, status, {action, before})
+
+          error ->
+            with {:ok, _status} <- put_status(server, before, nil), do: error
         end
       end
     end
@@ -66,8 +78,8 @@ defmodule Ontic.Updates.Machine do
 
   defp asks?(status), do: match?(%{why: :approval}, status.waiting)
 
-  defp put_status(status, taken),
-    do: {:ok, GenServer.call(server(), {:put, count_agents(status), taken})}
+  defp put_status(server, status, taken),
+    do: {:ok, GenServer.call(server, {:put, count_agents(status), taken})}
 
   defp count_agents(%{work: work, waiting: waiting} = status) do
     if work == :waiting or match?(%{why: :quiet}, waiting),
@@ -106,6 +118,9 @@ defmodule Ontic.Updates.Machine do
     if state.status && MapSet.size(state.viewers) == 0, do: send(self(), :ask)
     {:reply, state.status, update_in(state.viewers, &MapSet.put(&1, Process.monitor(pid)))}
   end
+
+  @impl GenServer
+  def handle_cast(:ask, state), do: handle_info(:ask, state)
 
   @impl GenServer
   def handle_info(:ask, %{task: nil} = state) do

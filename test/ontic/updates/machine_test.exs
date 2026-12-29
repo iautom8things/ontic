@@ -48,6 +48,18 @@ defmodule Ontic.Updates.MachineTest do
     assert {:ok, %{waiting: nil}} = Updater.parse(put_in(json["waiting"]["commit"], "--help"))
   end
 
+  test "a build that waits has its version from the updater's words" do
+    said = fn text ->
+      waiting = %{"why" => "ready", "text" => text}
+      {:ok, status} = Updater.parse(%{"runs" => %{"commit" => "b"}, "waiting" => waiting})
+      status.waiting.version
+    end
+
+    assert said.("0.2.51 is ready to install.") == "0.2.51"
+    assert said.("0.2.51 is skipped: it did not start.") == "0.2.51"
+    assert said.("GitHub is still building 1a2b3c4.") == nil
+  end
+
   test "an action is one word to the updater, and what it says next goes out at once" do
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Updates.topic())
     dir = UpdaterStub.install!()
@@ -134,23 +146,19 @@ defmodule Ontic.Updates.MachineTest do
   end
 
   @tag spec: "ontic.attention.machine_updates"
-  test "Home gets a row for an approval and for a failure, until each is settled" do
+  test "an older linked machine reads a row for an approval and a failure, Home here none" do
     dir = UpdaterStub.install!(Map.merge(UpdaterStub.approval(), UpdaterStub.failure()))
     assert eventually(fn -> Machine.status() != nil end)
 
-    kinds = fn -> for row <- Attention.state().rows, do: row.kind end
+    kinds = fn -> for row <- Attention.state(fleet: false).rows, do: row.kind end
     assert :update_approval in kinds.() and :update_failed in kinds.()
+    refute Enum.any?(Attention.state().rows, &(&1.kind in [:update_approval, :update_failed]))
 
-    assert Attention.state().count == length(kinds.())
-
-    # Approved, the row stays to say how it goes, and waits on nobody.
     UpdaterStub.says!(dir, "approve", Map.merge(UpdaterStub.failure(), %{work: "waiting"}))
     assert {:ok, _} = Machine.run({:approve, UpdaterStub.commit()})
-    assert :update_approval in kinds.()
-    assert Attention.state().count == length(kinds.()) - 1
-    refute :update_approval in for(row <- Attention.state(fleet: false).rows, do: row.kind)
+    refute :update_approval in kinds.()
 
-    row = Enum.find(Attention.state().rows, &(&1.kind == :update_failed))
+    row = Enum.find(Attention.state(fleet: false).rows, &(&1.kind == :update_failed))
     assert row.data.update.last.text =~ "0.2.50 runs again"
     assert {:ok, _} = Attention.ack(row)
     refute :update_failed in kinds.()

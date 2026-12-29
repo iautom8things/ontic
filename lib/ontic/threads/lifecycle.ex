@@ -1,7 +1,7 @@
 defmodule Ontic.Threads.Lifecycle do
   @moduledoc "Local thread and helper changes made by agents."
 
-  import Ecto.Query, only: [dynamic: 2, from: 2]
+  import Ecto.Query, only: [dynamic: 1, dynamic: 2, from: 2]
 
   alias Ontic.{Ledger, Repo, Runtime, Secrets, Threads, Workers}
   alias Ontic.Repo.Dialect
@@ -38,10 +38,16 @@ defmodule Ontic.Threads.Lifecycle do
   end
 
   defp change_thread(ctx, action, key, args) do
-    with {:ok, id} <- thread_id(key, ctx.session),
-         {:ok, attrs} <- attributes(action, args),
-         query = scoped_thread(ctx.session, id),
-         %Thread{} = snapshot <- Repo.one(query) do
+    case thread_id(key, ctx.session) do
+      {:ok, id} -> write(ctx, action, scoped_thread(ctx.session, id), args)
+      :error -> @missing
+    end
+  end
+
+  @doc "Runs `action` on the one thread `query` finds, which is asked again on the locked row."
+  def write(ctx, action, query, args \\ %{}) do
+    with {:ok, attrs} <- attributes(action, args),
+         %Thread{id: id} = snapshot <- Repo.one(query) do
       attrs = screen_previous_title(attrs, snapshot)
 
       Runtime.with_launch_lock({:thread, id}, fn ->
@@ -49,14 +55,14 @@ defmodule Ontic.Threads.Lifecycle do
       end)
     else
       nil -> @missing
-      :error -> @missing
       error -> error
     end
   end
 
-  defp thread_id("me", session), do: Ontic.UUID.cast_text(session.thread_id)
-  defp thread_id("thread:" <> id, _session), do: Ontic.UUID.cast_text(id)
-  defp thread_id(id, _session), do: Ontic.UUID.cast_text(id)
+  @doc "The thread id that `key` names: me, thread:<id> or a bare id."
+  def thread_id("me", session), do: Ontic.UUID.cast_text(session.thread_id)
+  def thread_id("thread:" <> id, _session), do: Ontic.UUID.cast_text(id)
+  def thread_id(id, _session), do: Ontic.UUID.cast_text(id)
 
   defp attributes("thread.rename", args) do
     with {:ok, title} <- Ontic.Tools.Schema.required(args, "title") do
@@ -123,12 +129,16 @@ defmodule Ontic.Threads.Lifecycle do
      }}
   end
 
-  defp scoped_thread(session, id) do
+  defp scoped_thread(session, id),
+    do: from(t in Thread, where: t.id == ^id, where: ^scope(session))
+
+  @doc "The threads every agent may change: its project's, and its own standalone one."
+  def scope(session) do
     project = session.project_id
     in_project = if project, do: dynamic([t], t.project_id == ^project), else: false
-    own_standalone = session.thread_id == id
-    scope = dynamic([t], ^in_project or (^own_standalone and is_nil(t.project_id)))
-    from t in Thread, where: t.id == ^id, where: ^scope
+    own = session.thread_id
+    own_standalone = if own, do: dynamic([t], t.id == ^own and is_nil(t.project_id)), else: false
+    dynamic(^in_project or ^own_standalone)
   end
 
   @doc "Lock the lifecycle row, or nil when it left the scoped query while we waited."
