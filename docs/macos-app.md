@@ -61,6 +61,11 @@ of the saved profile. Smoke tests use it so they never touch the real sign-in.
   Downloads. A failed download says so.
 - File pickers (thread images, transcript uploads) and the page's alerts and
   confirms (the leave-a-dirty-form question) show as native sheets.
+- Alerts show as macOS notifications under Ontic's name. "Send a test alert"
+  says whether macOS took it, only lists it in Notification Center or refuses
+  it. A Focus such as Do Not Disturb keeps the banner away, and the app cannot
+  see that. An app from before December 29, 2026 cannot say, so run the installer
+  again.
 - Annotate page takes its picture of the page as it stands, open sheets and
   widgets included, with no prompt. Any other browser sends a copy of the page
   as it stands, and the server draws it. What was typed inside a widget is

@@ -41,7 +41,7 @@ defmodule OnticWeb.AlertsComponents do
   }
   @permissions ~w(default granted denied unsupported)
   @switches ~w(on waiting stuck quiet)
-  @results ~w(app shown held denied unsupported)
+  @results ~w(app app_taken app_listed app_refused app_failed shown held denied unsupported)
   @clock ~r/\A([01]\d|2[0-3]):[0-5]\d\z/
 
   @doc "The settings a device starts with."
@@ -119,8 +119,11 @@ defmodule OnticWeb.AlertsComponents do
     socket |> put_settings(settings) |> noreply()
   end
 
-  def handle_event("alerts_tested", %{"result" => result}, socket) when result in @results,
-    do: noreply(assign(socket, tested: {result, DateTime.utc_now()}))
+  def handle_event("alerts_tested", %{"result" => result} = params, socket)
+      when result in @results do
+    reason = if is_binary(params["reason"]), do: String.slice(params["reason"], 0, 200)
+    noreply(assign(socket, tested: {result, DateTime.utc_now(), reason}))
+  end
 
   def handle_event(_event, _params, socket), do: noreply(socket)
 
@@ -315,7 +318,7 @@ defmodule OnticWeb.AlertsComponents do
               if (event.target.closest("#alerts-test")) {
                 const id = `ontic-test:${Date.now()}`
                 this.notify({id, title: "Ontic", body: "Alerts from Ontic look like this.", path: location.pathname})
-                  .then(result => this.pushEventTo(this.el, "alerts_tested", {result}))
+                  .then(became => this.pushEventTo(this.el, "alerts_tested", became))
               }
             }
             document.addEventListener("click", this.tapped)
@@ -356,28 +359,34 @@ defmodule OnticWeb.AlertsComponents do
               for (const item of due) this.notify(item)
             }
           },
-          // Resolves to what became of the alert: "app" when macOS has it, "shown", "held"
-          // when the browser reports no show, "denied" or "unsupported".
+          // Resolves to what became of the alert. In the app: "app_taken", "app_listed" in
+          // Notification Center alone, "app_refused", "app_failed" with the reason, or "app" from
+          // an app too old to answer. In a browser: "shown", "held" when it reports no show,
+          // "denied" or "unsupported".
           async notify({id, title, body, path}) {
             const app = bridge()
             if (app) {
-              app.postMessage({id, title, body, path})
-              return "app"
+              try {
+                const answer = await app.postMessage({id, title, body, path})
+                return answer ? {result: "app_" + answer.result, reason: answer.reason} : {result: "app"}
+              } catch (error) {
+                return {result: "app_failed", reason: String(error?.message || error)}
+              }
             }
             const allowed = permission()
-            if (allowed !== "granted") return allowed === "unsupported" ? allowed : "denied"
+            if (allowed !== "granted") return {result: allowed === "unsupported" ? allowed : "denied"}
             let note
             // Chrome on Android has the class and throws when a page uses it.
-            try { note = new Notification(title, {body, tag: id}) } catch (_e) { return "unsupported" }
+            try { note = new Notification(title, {body, tag: id}) } catch (_e) { return {result: "unsupported"} }
             note.onclick = () => {
               window.focus()
               this.js().navigate(path)
               note.close()
             }
             return new Promise(done => {
-              note.onshow = () => done("shown")
-              note.onerror = () => done("held")
-              setTimeout(() => done("held"), SHOW_MS)
+              note.onshow = () => done({result: "shown"})
+              note.onerror = () => done({result: "held"})
+              setTimeout(() => done({result: "held"}), SHOW_MS)
             })
           }
         }
@@ -389,19 +398,39 @@ defmodule OnticWeb.AlertsComponents do
   # What became of the last test alert. The time makes a second tap show.
   defp tested(nil), do: nil
 
-  defp tested({"app", at}),
-    do:
-      "Handed to macOS at #{Stamp.clock(at)}. If you see nothing, open System Settings, Notifications, Ontic and allow alerts. macOS can also hide them during a Focus or while the screen is shared."
+  # A Focus keeps the banner away without a word to the app.
+  defp tested({"app_taken", at, _reason}), do: "macOS took it at #{Stamp.clock(at)}. " <> focus()
 
-  defp tested({"shown", at}),
+  defp tested({"app_listed", at, _reason}),
+    do:
+      "In Notification Center since #{Stamp.clock(at)}, with no banner. To get banners, turn them on in System Settings, Notifications, Ontic."
+
+  defp tested({"app_refused", _at, _reason}),
+    do:
+      "Not sent. macOS does not allow alerts from Ontic. Allow them in System Settings, Notifications, Ontic."
+
+  defp tested({"app_failed", _at, reason}),
+    do: "Not sent. " <> Ontic.Reason.words(reason || "macOS gave no reason", "A test alert")
+
+  # An app from before it answered.
+  defp tested({"app", at, _reason}),
+    do:
+      "Handed to macOS at #{Stamp.clock(at)}. " <>
+        focus() <> " Or alerts from Ontic are off in System Settings, Notifications."
+
+  defp tested({"shown", at, _reason}),
     do:
       "Sent at #{Stamp.clock(at)}. If you see nothing, allow alerts from this browser in your system's settings, and check that Do Not Disturb is off."
 
-  defp tested({"held", at}),
+  defp tested({"held", at, _reason}),
     do:
       "Not shown at #{Stamp.clock(at)}. The browser or the system held it back. Allow alerts from this browser in your system's settings."
 
-  defp tested({permission, _at}), do: "Not sent. " <> help(permission)
+  defp tested({permission, _at, _reason}), do: "Not sent. " <> help(permission)
+
+  defp focus,
+    do:
+      "No banner? It is in Notification Center only, most likely because a Focus such as Do Not Disturb is on. Turn it off, or allow Ontic in System Settings, Focus."
 
   @doc "The line under the main switch, by what this device permits."
   @spec help(String.t()) :: String.t()

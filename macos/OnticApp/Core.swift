@@ -158,6 +158,28 @@ enum Core {
     return max(visible, min(css, 4000) * zoom)
   }
 
+  // MARK: Alerts
+
+  /// What macOS did with an alert, as the page's .Alerts hook reads it.
+  enum AlertAnswer: Equatable, Sendable {
+    /// macOS took it and banners are on for Ontic. A Focus can still keep the banner away, which
+    /// no app can read.
+    case taken
+    /// In Notification Center only: banners are off for Ontic.
+    case listed
+    case refused
+    case failed(String)
+
+    var reply: [String: String] {
+      switch self {
+      case .taken: return ["result": "taken"]
+      case .listed: return ["result": "listed"]
+      case .refused: return ["result": "refused"]
+      case .failed(let reason): return ["result": "failed", "reason": reason]
+      }
+    }
+  }
+
   // MARK: Downloads
 
   static func isAttachment(_ contentDisposition: String?) -> Bool {
