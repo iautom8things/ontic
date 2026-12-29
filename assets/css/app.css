@@ -3605,9 +3605,11 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     max-width: none;
     border-inline-start: 1px solid var(--o-line);
     background: var(--o-canvas);
+    /* A pick of the Artifacts tab stands in the Inspector, which is out of sight. */
+    visibility: visible;
   }
 
-  [data-side-head] {
+  > figure > [data-side-head] {
     flex: none;
     padding: var(--o-sp-2) var(--o-sp-4);
     padding-inline-end: calc(var(--o-hit) + var(--o-sp-2));
@@ -3620,7 +3622,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     inset: var(--o-sp-2) var(--o-sp-2) auto auto;
   }
 
-  [phx-hook$=".WidgetFrame"] {
+  > figure > [phx-hook$=".WidgetFrame"] {
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -3644,11 +3646,11 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     border-radius: 0;
   }
 
-  .o-chart-head {
+  > figure > .o-chart-head {
     margin: 0;
   }
 
-  [data-chart-view] {
+  > figure > [data-chart-view] {
     flex: 1;
     min-height: 0;
     padding: var(--o-sp-4);
@@ -3656,8 +3658,15 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     cursor: auto;
   }
 
-  :is(.o-chart-y-axis, .o-chart-line-plot svg, .o-chart-end-labels) {
+  :is(.o-chart-y-axis, .o-chart-line-plot svg) {
     block-size: 50dvh;
+  }
+
+  /* Narrower than this the labels stand under the chart. */
+  @media (width >= 40rem) {
+    .o-chart-end-labels {
+      block-size: 50dvh;
+    }
   }
 
   /* A file reads whole here, and its lines scroll under its bar. */

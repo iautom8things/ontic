@@ -246,6 +246,8 @@ defmodule OnticWeb.LinkedFilesTest do
     assert has_element?(view, "#artifacts-sheet.o-inspector #inspector-tabs")
     assert has_element?(view, "#artifact-row-#{page}", "Retry report")
     assert has_element?(view, "#artifact-row-p-c-widget[data-provider=widget]", "Queue layout")
+    # Its reference finds the widget in the chat, which then opens on the right.
+    assert has_element?(view, "#artifact-pick-p-c-widget[data-side-for^=p-cwidget]")
     refute has_element?(view, "#artifacts-scope, [id^=artifact-turn-], #artifacts-older")
 
     pick!(view, page)
