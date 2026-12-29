@@ -88,14 +88,13 @@ defmodule OnticWeb.ThreadLive.Remote do
   import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
   import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1]
 
-  alias Ontic.{Attention, Domains, Repo, Runtime, Stamp, Threads}
+  alias Ontic.{Attention, Domains, Repo, Runtime, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.{Reach, Store}
-  alias Ontic.Harness.Models
   alias Ontic.Projects.Shared
-  alias Ontic.Runtime.{Inbox, Profiles}
+  alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
   alias Ontic.Sessions.Turn
 
@@ -441,7 +440,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "next_step" => session != nil and Ontic.Harness.steers(session.harness) != nil,
       "switch" => switch_json(thread, only),
       "switching" => if(named?, do: switching(thread, session)),
-      "next_switch" => next_switch(thread, session, only),
+      "next_switch" => login_for(ThreadLive.next_switch(thread, session), only),
       "new" => session == nil and match?(%Thread{record: %{title: nil}}, thread),
       "may_lead" => OnticWeb.ThreadComponents.may_lead?(thread),
       "leads" => Thread.leads?(thread),
@@ -630,26 +629,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp switching(_thread, _session), do: nil
-
-  # The saved pick, where the thread's last session ran on another. What a start fills in or
-  # drops by itself (a model, an effort, an old name of the login) is no switch.
-  defp next_switch(%Thread{kind: :chat, version: %{}} = thread, %{harness: harness} = last, only) do
-    picked = ThreadComponents.current_runs(thread)
-
-    picked =
-      if picked.harness == harness do
-        login? = Profiles.same_login?(harness, picked.profile, last.profile)
-        profile = if login?, do: last.profile, else: picked.profile
-        effort = Models.keep_effort(harness, picked.effort)
-        %{picked | model: picked.model || last.model, profile: profile, effort: effort}
-      else
-        picked
-      end
-
-    if Threads.switched?(last, picked), do: login_for(picked, only)
-  end
-
-  defp next_switch(_thread, _last, _only), do: nil
 
   defp permission(%Thread{version: %{permission: _} = version}),
     do: to_string(version.permission)

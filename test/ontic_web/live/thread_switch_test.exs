@@ -6,15 +6,16 @@ defmodule OnticWeb.ThreadSwitchTest do
 
   @moduletag :web_threads
 
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
   import Ontic.RuntimeCase,
     only: [await_event: 2, await_status: 2, env_pm!: 0, env_slug: 0, eventually: 2]
 
-  alias Ontic.{Agents, FakeHarness, Repo, Runtime, ToolsHelpers}
+  alias Ontic.{Agents, FakeHarness, Ontology, Repo, Runtime, ToolsHelpers}
   alias Ontic.Harness.History.Claude, as: History
   alias Ontic.Harness.Models.Catalog
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
 
   setup :register_and_log_in_owner
 
@@ -249,6 +250,102 @@ defmodule OnticWeb.ThreadSwitchTest do
     pick_model(view, "claude:personal:opus")
     pick_effort(view, "high")
     assert dividers.(view) == ["Claude Opus · High"]
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a page opened after the pick shows the coming switch once, with no time until the next message",
+       %{conn: conn} do
+    %{agent: agent} = env_pm!()
+    first = start!(agent)
+    :ok = Runtime.send_message(first, "m-1", "!reply Done")
+    await_status(first, :idle)
+    :ok = Runtime.end_session(first)
+    await_status(first, :ended)
+
+    ran = %{call_id: "c-1", name: "Bash", input: %{"command" => "ls"}, output: "a"}
+    # The page reads this turn's evidence only after it opened.
+    {:ok, node} =
+      Ontology.create_node(:owner, %{
+        kind: :decision,
+        name: "Poller",
+        project_id: agent.project_id
+      })
+
+    {:ok, %{fact: fact}} =
+      Ontology.assert(:owner, %{
+        subject_id: node.id,
+        predicate: "status",
+        value: "Active",
+        project_id: agent.project_id,
+        valid_from: DateTime.utc_now()
+      })
+
+    pin = Ontic.Context.TruthSet.pin(fact, "decision")
+    Ontic.Turns.Evidence.record(first, 1, :brief, [pin])
+    turn = from(t in Turn, where: t.session_id == ^first and t.seq == 1)
+    {1, _} = Repo.update_all(turn, set: [cited_refs: [fact.ref]])
+
+    at = turn |> Repo.one!() |> Map.fetch!(:ended_at) |> DateTime.to_iso8601()
+    asked = %{message_id: "p-1", role: :user, text: "List them", tools: [], at: at}
+
+    done = %{
+      message_id: "a-1",
+      role: :assistant,
+      text: "Listed",
+      tools: [ran],
+      at: at,
+      turn_seq: 1
+    }
+
+    FakeHarness.put_env(FakeHarness, history: [asked, done])
+
+    lines = fn view ->
+      for entry <-
+            view
+            |> render()
+            |> LazyHTML.from_fragment()
+            |> LazyHTML.query("#entries [data-entry=switch-divider], #entries [data-entry=agent]"),
+          do: {LazyHTML.attribute(entry, "data-label"), LazyHTML.attribute(entry, "data-stamp")}
+    end
+
+    # What a page reads after it opened, such as a turn's evidence, is no message.
+    open = fn ->
+      view = page(conn, ~p"/chat/#{env_slug()}")
+      receipt = "#entry-run-c-1 [data-citation-receipt]"
+      assert eventually(fn -> has_element?(view, receipt) end, 5_000)
+      view
+    end
+
+    view = open.()
+    assert [{[], _}] = lines.(view)
+
+    # Whether the session ended before the pick or with it.
+    for {reason, level, label} <- [
+          {:idle, "high", "Claude Opus · High"},
+          {:harness_switched, "low", "Claude Opus · Low"}
+        ] do
+      Repo.update_all(from(s in Session, where: s.id == ^first), set: [end_reason: reason])
+      pick_effort(view, level)
+      assert [{[], _}, {[^label], []}] = lines.(open.())
+    end
+
+    # Back to what ran takes it away, and a page opened then shows none.
+    opened = open.()
+    pick_effort(opened, "default")
+    assert [{[], _}] = lines.(opened)
+    assert [{[], _}] = lines.(open.())
+
+    pick_effort(view, "high")
+    opened = open.()
+    assert [{[], _}, {["Claude Opus · High"], []}] = lines.(opened)
+
+    opened
+    |> element("#composer")
+    |> render_hook("send", %{"text" => "!reply On high", "message_id" => "m-2"})
+
+    said = fn -> has_element?(opened, "#entries [data-entry=agent]", "On high") end
+    assert eventually(said, 5_000)
+    assert [{[], _}, {["Claude Opus · High"], [_time]}, {[], _}] = lines.(opened)
   end
 
   @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.runtime.session.req.recovery"]
