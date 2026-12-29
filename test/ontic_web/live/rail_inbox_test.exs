@@ -12,7 +12,7 @@ defmodule OnticWeb.RailInboxTest do
   alias Ontic.{Agents, FleetStub, Repo, Sessions, Threads, ToolsHelpers}
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
-  alias OnticWeb.{MachineStrip, Rail, RailPeers, RailTriage}
+  alias OnticWeb.{MachineStrip, Rail, RailList, RailPeers, RailTriage}
   alias OnticWeb.ThreadLive.Act
 
   setup :register_and_log_in_owner
@@ -69,7 +69,7 @@ defmodule OnticWeb.RailInboxTest do
 
   defp list(sections, opts \\ []) do
     sections = for {key, _} <- OnticWeb.Live.Shell.groups(), do: {key, sections[key] || []}
-    Rail.list(sections, Keyword.put_new(opts, :index, Ontic.ThreadGroups.empty()))
+    RailList.list(sections, Keyword.put_new(opts, :index, Ontic.ThreadGroups.empty()))
   end
 
   defp slugs(nil), do: []
@@ -802,7 +802,7 @@ defmodule OnticWeb.RailInboxTest do
       assert %{entries: [], elsewhere: [{"depot", 2}]} = there.needs
 
       none = list(sections, machine: "annex", open: "pm")
-      assert Rail.list_empty?(none)
+      assert RailList.list_empty?(none)
       assert [{:row, %{slug: "pm"}}] = none.elsewhere
 
       own = Ontic.Instances.name()

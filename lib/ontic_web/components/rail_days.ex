@@ -3,7 +3,7 @@ defmodule OnticWeb.RailDays do
   The quiet threads by day (ontic.web.shell.req.rail_days):
   Today, Yesterday and Earlier by when the owner last wrote in each, with the
   first 8 shown and the rest behind one Show more. The rail and /threads
-  split their entries (`OnticWeb.Rail.grouped/4`) with `split/2`, so the
+  split their entries (`OnticWeb.RailList.grouped/4`) with `split/2`, so the
   desk and the phone read the same list.
 
   What needs the owner never hides behind Show more: a row that waits, is
@@ -22,7 +22,7 @@ defmodule OnticWeb.RailDays do
   @type day :: %{
           key: String.t(),
           label: String.t(),
-          entries: [OnticWeb.Rail.entry()]
+          entries: [OnticWeb.RailList.entry()]
         }
 
   @doc "How many quiet threads show before Show more."
@@ -46,7 +46,7 @@ defmodule OnticWeb.RailDays do
     * `recent?` - one Recent heading over them all, for the inbox, whose rows
       are all of the last two days
   """
-  @spec split([OnticWeb.Rail.entry()], keyword()) :: {[day()], non_neg_integer()}
+  @spec split([OnticWeb.RailList.entry()], keyword()) :: {[day()], non_neg_integer()}
   def split(entries, opts \\ []) do
     open = opts[:open]
     at = Keyword.get(opts, :at, &written_at/1)
@@ -88,9 +88,9 @@ defmodule OnticWeb.RailDays do
   member does.
   Options are `recency/2`'s.
   """
-  @spec by_recency([OnticWeb.Rail.entry()], keyword()) :: %{
-          inbox: [OnticWeb.Rail.entry()],
-          older: [OnticWeb.Rail.entry()]
+  @spec by_recency([OnticWeb.RailList.entry()], keyword()) :: %{
+          inbox: [OnticWeb.RailList.entry()],
+          older: [OnticWeb.RailList.entry()]
         }
   def by_recency(entries, opts \\ []) do
     opts = Keyword.put_new_lazy(opts, :now, &DateTime.utc_now/0)

@@ -177,7 +177,7 @@ defmodule Ontic.Workers.RemoteCallersTest do
       sections = for {key, _label} <- OnticWeb.Live.Shell.groups(), do: {key, []}
 
       list =
-        OnticWeb.Rail.list(sections,
+        OnticWeb.RailList.list(sections,
           index: Ontic.ThreadGroups.empty(),
           peers: OnticWeb.RailPeers.peer_rows(agents, [], :all)
         )

@@ -4,7 +4,7 @@ defmodule OnticWeb.ThreadsLive do
   req.phone_nav): the machines and their load behind one line
   (`OnticWeb.MachineStrip.folded/1`), the
   Home row and the list the rail draws
-  (`OnticWeb.Rail.list/2`, ontic.web.shell.req.inbox): Needs you,
+  (`OnticWeb.RailList.list/2`, ontic.web.shell.req.inbox): Needs you,
   Recent, and the folded Snoozed and Older lines, workers among the chats. All
   shows every thread by day, and Keep threads in place puts every row but those in Needs you under its
   day, which More's switch moves here too. Each row is \`#thread-row-<slug>\`, with what
@@ -53,6 +53,7 @@ defmodule OnticWeb.ThreadsLive do
     MachineStrip,
     Rail,
     RailAway,
+    RailList,
     RailMenu,
     RailPeers,
     RailSelect,
@@ -328,7 +329,7 @@ defmodule OnticWeb.ThreadsLive do
     picked = socket.assigns.picked
 
     list =
-      Rail.list(sections,
+      RailList.list(sections,
         mode: assigns.rail_mode,
         view: assigns.view,
         machine: picked,
@@ -347,7 +348,7 @@ defmodule OnticWeb.ThreadsLive do
     {paged_days, remaining} = paginate_days(list.days, assigns[:threads_limit] || @page_size)
 
     empty? =
-      Rail.list_empty?(list) and list.aside == [] and assigns.linked_away == [] and
+      RailList.list_empty?(list) and list.aside == [] and assigns.linked_away == [] and
         assigns.tuck_counts.settled_count + assigns.tuck_counts.snoozed_count == 0
 
     socket
@@ -591,7 +592,7 @@ defmodule OnticWeb.ThreadsLive do
               <Rail.show_more id="threads-more" more={@list.more} all?={@more?} class="ml-1" />
             </div>
             <Rail.machine_empty
-              :if={not @threads_loading? and @picked != nil and Rail.list_empty?(@list)}
+              :if={not @threads_loading? and @picked != nil and RailList.list_empty?(@list)}
               id="threads-machine-empty"
               machine={@picked}
             />

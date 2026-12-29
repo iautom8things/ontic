@@ -11,7 +11,7 @@ defmodule OnticWeb.ProjectComponents do
   import OnticWeb.ShellComponents,
     only: [badge: 1, lamp: 1, page_bar: 1, thread_row: 1]
 
-  alias OnticWeb.{DomainFocus, Glyphs, Rail, RailTree}
+  alias OnticWeb.{DomainFocus, Glyphs, Rail, RailList, RailTree}
 
   # How many quiet threads show before Show N more.
   @quiet_shown 5
@@ -1047,7 +1047,7 @@ defmodule OnticWeb.ProjectComponents do
     there =
       for row <- peers, do: Map.merge(row, %{id: "project-thread-" <> row.key, project: nil})
 
-    active = Rail.active_below(groups, peers, focus)
+    active = RailList.active_below(groups, peers, focus)
 
     (here ++ there)
     |> Enum.map(&Map.put(&1, :active, active[&1.slug] || RailTree.none()))

@@ -12,7 +12,7 @@ defmodule OnticWeb.RailAway do
 
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote
-  alias OnticWeb.{Rail, RailPeers}
+  alias OnticWeb.{Rail, RailList, RailPeers}
 
   @folds ~w(snoozed older)
 
@@ -209,7 +209,7 @@ defmodule OnticWeb.RailAway do
     open = kept_rows(threads)
     settled = Enum.reject(settled, &(&1.slug in listed))
     slugs = MapSet.new(settled, & &1.slug)
-    Enum.filter(settled ++ Enum.reject(open, &(&1.slug in slugs)), &Rail.of?(&1, project))
+    Enum.filter(settled ++ Enum.reject(open, &(&1.slug in slugs)), &RailList.of?(&1, project))
   end
 
   attr :prefix, :string, required: true, doc: "rail or threads, which starts each id"

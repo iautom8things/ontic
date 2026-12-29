@@ -369,7 +369,7 @@ defmodule Ontic.Agents.PresenceTest do
 
     # All holds the older ones behind Show more.
     sections = for {key, _} <- OnticWeb.Live.Shell.groups(), do: {key, groups[key] || []}
-    all = OnticWeb.Rail.list(sections, view: :all, index: Ontic.ThreadGroups.empty())
+    all = OnticWeb.RailList.list(sections, view: :all, index: Ontic.ThreadGroups.empty())
     listed = for day <- all.days, {:row, row} <- day.entries, do: row.slug
     # The chief of staff's chat, never written in, waits there with them.
     assert all.more == length(older) + 1
