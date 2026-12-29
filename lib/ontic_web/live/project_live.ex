@@ -413,7 +413,7 @@ defmodule OnticWeb.ProjectLive do
   end
 
   defp load_index(socket) do
-    socket = assign(socket, peer_projects: Remote.projects())
+    socket = assign(socket, peer_projects: Linked.only_there(Remote.projects()))
 
     case list_projects() do
       {:ok, all_projects} ->
@@ -3180,7 +3180,9 @@ defmodule OnticWeb.ProjectLive do
     do: {:noreply, socket |> assign(domain: focus_domain(focus)) |> assign_index_view()}
 
   def handle_info(:fleet_refreshed, %{assigns: %{live_action: :index}} = socket),
-    do: {:noreply, socket |> assign(peer_projects: Remote.projects()) |> put_led()}
+    do:
+      {:noreply,
+       socket |> assign(peer_projects: Linked.only_there(Remote.projects())) |> put_led()}
 
   def handle_info(
         :fleet_refreshed,

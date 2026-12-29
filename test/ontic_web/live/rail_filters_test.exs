@@ -363,12 +363,17 @@ defmodule OnticWeb.RailFiltersTest do
 
       refute has_element?(view, "#peer-project-annex--" <> cedar.slug)
 
+      # The page lists it once too.
+      assert has_element?(view, "#peer-project-row-annex--larch")
+      refute has_element?(view, "#peer-project-row-annex--" <> cedar.slug)
+
       # With another repository there it is another project, which has a page of its own.
       other = Map.put(both, "repo", "acme/cedar")
       there = %{status: :online, snapshot: %{snapshot | "leads" => [other]}}
       FleetStub.peer!("depot", there)
       view = page(conn, "/projects")
       assert has_element?(view, "#peer-project-depot--" <> cedar.slug)
+      assert has_element?(view, "#peer-project-row-depot--" <> cedar.slug)
       refute has_element?(view, "#peer-project-annex--" <> cedar.slug)
     end
 
