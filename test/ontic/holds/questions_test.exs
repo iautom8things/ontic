@@ -88,19 +88,20 @@ defmodule Ontic.Holds.QuestionsTest do
     assert {:ok, %Hold{status: :approved} = answered} =
              Holds.answer_question(:owner, hold, answers)
 
+    # The fake writes its log by itself, so the turn ends before the log is read.
+    await_event(id, {:turn_done, _})
     assert [%{"answers" => ^answers}] = FakeHarness.entries(log, "approval")
     assert answered.payload["answers"] == %{"Which color?" => ["Blue"]}
     refute inspect(Repo.get!(Hold, hold.id)) =~ "s3cr3t"
     assert [%{status: :settled}] = items(hold)
-    await_event(id, {:turn_done, _})
 
     dismissed_hold = ask!(id, "m-2")
 
     assert {:ok, %Hold{status: :denied, result: "Dismissed."}} =
              Holds.dismiss_question(:owner, dismissed_hold)
 
-    assert List.last(FakeHarness.entries(log, "approval"))["value"] == "deny"
     await_event(id, {:turn_done, _})
+    assert List.last(FakeHarness.entries(log, "approval"))["value"] == "deny"
 
     turn_hold = ask!(id, "m-3")
     :ok = Runtime.stop_turn(id)
