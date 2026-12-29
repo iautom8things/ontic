@@ -124,6 +124,8 @@ defmodule OnticWeb.ThreadQuestionTest do
     assert has_element?(view, card <> "-q-1-secret[type=password][name='answers[1][password]']")
     assert has_element?(view, card <> "-q-1-secret-note", "Ontic does not keep it.")
     assert has_element?(view, card <> "-submit[disabled]", "Submit answers")
+    # It would leave both of the button's words in one text after a refused send.
+    refute has_element?(view, card <> "-submit[phx-disable-with]")
     assert has_element?(view, card <> "-reason", "Answer each question to send.")
 
     view
