@@ -1513,6 +1513,29 @@ const checks = [
     must(!await page.locator("#show-earlier").count(), "The start has a button for more")
     must(await marks.count() === 7, "The strip has " + await marks.count() + " marks now")
   }},
+  {name: "a click on a linked thread's first turn lands there also when the page draws late", async run({page, open}) {
+    await open("Count the summer stock")
+    // The strip counts new rows a frame after they came. A late frame must not end the way to the turn.
+    await page.evaluate(() => {
+      const frame = window.requestAnimationFrame.bind(window)
+      window.requestAnimationFrame = fun => setTimeout(() => frame(fun), 400)
+    })
+    const box = await page.locator("#thread-rail [data-track]").boundingBox()
+    const title = page.locator("#thread-rail [data-roll] [data-middle] [data-slot=title]")
+    await page.mouse.move(box.x + 15, box.y + box.height / 2)
+    await title.waitFor()
+    await until(async () => {
+      await page.mouse.wheel(0, -120)
+      return /Question 1 about/.test(await title.innerText())
+    }, "The strip does not reach turn 1")
+    must(!await page.locator("#entries > *", {hasText: "Question 1 about"}).count(), "Turn 1 is here already, so this shows nothing")
+    await page.mouse.down()
+    await page.mouse.up()
+    const first = page.locator("#entries > *", {hasText: "Question 1 about"})
+    await first.waitFor({timeout: 20000})
+    await until(() => first.evaluate(el =>
+      Math.abs(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom) < 60), "Question 1 is not under the header")
+  }},
   {name: "a click far up goes to that turn, however long the thread", async run({page, open}) {
     await open("Read the harbour logs")
     const box = await page.locator("#thread-rail [data-track]").boundingBox()

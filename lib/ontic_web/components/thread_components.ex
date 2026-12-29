@@ -12193,6 +12193,8 @@ defmodule OnticWeb.ThreadComponents do
         // Loads one older page after the other until the turn they chose is here, then goes to it.
         // A failed page says so itself, beside its Retry.
         fetch() {
+          // Rows came and are not counted yet. build() comes back here once they are.
+          if (this.dirty) return
           const {turn, from, left, until, asked} = this.fetching
           const i = this.marks.findIndex(m => m.kind === "you" && m.el && m.before === turn)
           if (asked) return i >= 0 ? this.stop() : undefined
