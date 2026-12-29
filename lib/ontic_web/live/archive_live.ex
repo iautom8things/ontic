@@ -651,7 +651,7 @@ defmodule OnticWeb.ArchiveLive do
                 {number(@last)} of {number(@total)} messages
               </span>
               <.button id="archive-more" size="sm" phx-click="more" disabled={@slice_pending?}>
-                Show the next {min(100, @total - @last)}
+                Show next {min(100, @total - @last)}
               </.button>
             </div>
           </div>

@@ -310,11 +310,12 @@ defmodule OnticWeb.HandoverComponents do
     ~H"""
     <.button
       id={@id}
+      aria-label="Add board and retry"
       size="sm"
       phx-click="hs-add-board"
       phx-value-chunk={@chunk}
     >
-      <.icon name="hero-plus-mini" class="size-4" /> Add board and retry
+      <.icon name="hero-plus-mini" class="size-4" /> Add board
     </.button>
     """
   end

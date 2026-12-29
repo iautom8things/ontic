@@ -128,13 +128,14 @@ defmodule OnticWeb.Components.ThreadContextComponents do
           <.button
             :if={@can_rotate?}
             id="context-rotate-session"
+            aria-label="Fresh session (keep memory)"
             type="button"
             size="sm"
             intent={:secondary}
             phx-click="rotate_session"
             phx-disable-with="Rotating"
           >
-            <.icon name="hero-arrow-path-mini" class="size-4" /> Fresh session (keep memory)
+            <.icon name="hero-arrow-path-mini" class="size-4" /> Fresh session
           </.button>
           <.button
             :if={@thread && @thread.version}

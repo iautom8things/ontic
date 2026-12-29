@@ -1261,10 +1261,11 @@ defmodule OnticWeb.ProjectLive.Handover do
           <.button
             :if={@lead}
             id="ask-pm-change"
+            aria-label={"Ask #{@lead.name} to change it"}
             intent={:tertiary}
             navigate={"/chat/" <> @lead.slug}
           >
-            Ask {@lead.name} to change it
+            Ask {@lead.name}
           </.button>
           <.button
             id="approve-sources"
@@ -1277,13 +1278,14 @@ defmodule OnticWeb.ProjectLive.Handover do
         <% else %>
           <.button
             id="ask-pm-propose"
+            aria-label={"Ask PM for sources" <> if(@lead, do: ", " <> @lead.name, else: "")}
             intent={:tertiary}
             phx-click="hs-ask-pm"
             class="ml-auto max-w-full text-left"
           >
             <.icon name="hero-chat-bubble-left-ellipsis-mini" class="size-4 shrink-0" />
             <span class="whitespace-normal">
-              Ask {(@lead && @lead.name) || "the PM"} to propose sources
+              Ask PM for sources
             </span>
           </.button>
         <% end %>
@@ -1556,17 +1558,24 @@ defmodule OnticWeb.ProjectLive.Handover do
         <p class="text-body-sm text-graphite">The digest shows here when the backfill is done.</p>
       <% end %>
       <:foot :if={@open?}>
-        <.button :if={@lead} id="ask-pm-digest" intent={:tertiary} navigate={"/chat/" <> @lead.slug}>
-          Ask {@lead.name} about the digest
+        <.button
+          :if={@lead}
+          id="ask-pm-digest"
+          aria-label={"Ask #{@lead.name} about the digest"}
+          intent={:tertiary}
+          navigate={"/chat/" <> @lead.slug}
+        >
+          Ask {@lead.name}
         </.button>
         <.button
           id="digest-thumbs-up"
+          aria-label="Thumbs up on the digest"
           intent={:irreversible}
           phx-click="hs-thumbs-up"
           phx-value-item={@digest.item.id}
           class="ml-auto"
         >
-          <.icon name="hero-hand-thumb-up-mini" class="size-4" /> Thumbs up on the digest
+          <.icon name="hero-hand-thumb-up-mini" class="size-4" /> Thumbs up
         </.button>
       </:foot>
     </.hs_step>

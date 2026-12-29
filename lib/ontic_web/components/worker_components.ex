@@ -575,14 +575,14 @@ defmodule OnticWeb.WorkerComponents do
               <.button
                 :if={pr_action(@view) == :unwatch}
                 id={@id <> "-pr-unwatch"}
+                aria-label={"Stop watching PR ##{@view.worker.pr_number}"}
                 size="sm"
                 class="max-desk:flex-1"
                 phx-click="unwatch_pr"
                 phx-value-ticket={@ref}
                 phx-value-watch-id={@view.pr && @view.pr.id}
               >
-                <.icon name="hero-eye-slash-mini" class="size-4" />
-                Stop watching PR {"#" <> Integer.to_string(@view.worker.pr_number)}
+                <.icon name="hero-eye-slash-mini" class="size-4" /> Stop watching
               </.button>
             </div>
           </details>

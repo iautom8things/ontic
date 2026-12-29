@@ -337,7 +337,12 @@ defmodule OnticWeb.ThreadContinuityTest do
     view |> element("#inspector-toggle") |> render_click()
     view |> element("#inspector-tabs-context") |> render_click()
     render_async(view)
-    assert has_element?(view, "#context-rotate-session", "Fresh session (keep memory)")
+
+    assert has_element?(
+             view,
+             "#context-rotate-session[aria-label='Fresh session (keep memory)']",
+             "Fresh session"
+           )
 
     view |> element("#context-rotate-session") |> render_click()
 
@@ -418,7 +423,13 @@ defmodule OnticWeb.ThreadContinuityTest do
     # omits the duplicate Restart session button, and offers Back to Context.
     view |> element("#thread-info") |> render_click()
     assert has_element?(view, "#session-info #session-info-back", "Back to Context")
-    assert has_element?(view, "#session-info #session-rotate", "Fresh session (keep memory)")
+
+    assert has_element?(
+             view,
+             "#session-info #session-rotate[aria-label='Fresh session (keep memory)']",
+             "Fresh session"
+           )
+
     refute has_element?(view, "#session-info #restart-session")
 
     view |> element("#session-info-back") |> render_click()
@@ -654,7 +665,12 @@ defmodule OnticWeb.ThreadContinuityTest do
     view |> element("#inspector-tabs-context") |> render_click()
     render_async(view)
     assert has_element?(view, "#context-watch-#{watch.id}", "2 runs")
-    assert has_element?(view, "#context-rotate-session", "Fresh session (keep memory)")
+
+    assert has_element?(
+             view,
+             "#context-rotate-session[aria-label='Fresh session (keep memory)']",
+             "Fresh session"
+           )
 
     # Rotate the live session -> S1 ends with :handed_off, banner renders, header goes Off.
     view |> element("#context-rotate-session") |> render_click()
@@ -719,7 +735,12 @@ defmodule OnticWeb.ThreadContinuityTest do
         divider: html =~ "continuity-divider",
         reply: html =~ "Watch wake live reply",
         runs: has_element?(view, "#context-watch-#{watch.id}", "3 runs"),
-        fresh: has_element?(view, "#context-rotate-session", "Fresh session (keep memory)")
+        fresh:
+          has_element?(
+            view,
+            "#context-rotate-session[aria-label='Fresh session (keep memory)']",
+            "Fresh session"
+          )
       ]
 
       for {what, false} <- seen, do: what

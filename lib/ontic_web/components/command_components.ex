@@ -354,7 +354,7 @@ defmodule OnticWeb.Components.CommandComponents do
           floating
           class="absolute right-3 bottom-3 shadow-pop"
         >
-          <.icon name="hero-arrow-down-micro" class="size-4" /> Jump to the end
+          <.icon name="hero-arrow-down-micro" class="size-4" /> Jump to end
         </.button>
       </div>
       <p :if={@silent} id={@id <> "-silent"} class="text-meta text-ink-2">

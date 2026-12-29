@@ -1148,12 +1148,13 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             </.button>
             <.button
               id="headroom-rotate-session"
+              aria-label="Fresh session (keep memory)"
               type="button"
               size="sm"
               intent={:tertiary}
               phx-click={close_sheet("context-headroom-sheet") |> JS.push("rotate_session")}
             >
-              Fresh session (keep memory)
+              Fresh session
             </.button>
           </div>
         </div>
@@ -1792,11 +1793,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           <div :if={@pr_groups != []} class="-ml-2">
             <.button
               id="ledger-pr-all"
+              aria-label="View all pull requests"
               size="xs"
               intent={:tertiary}
               navigate={@target_prs_href}
             >
-              View all pull requests
+              View all
             </.button>
           </div>
         </section>

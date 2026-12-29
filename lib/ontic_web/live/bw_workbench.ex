@@ -593,7 +593,7 @@ defmodule OnticWeb.BwWorkbench do
           phx-value-window="7d"
           phx-target={@myself}
         >
-          Widen to 7 days
+          Show 7 days
         </.button>
         <.button
           id={@prefix <> "widen-all"}

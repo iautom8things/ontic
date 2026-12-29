@@ -2763,13 +2763,14 @@ defmodule OnticWeb.ThreadComponents do
           <.button
             :if={@session && (@live || @session.status == :idle)}
             id="session-rotate"
+            aria-label="Fresh session (keep memory)"
             type="button"
             size="sm"
             intent={:secondary}
             phx-click="rotate_session"
             phx-disable-with="Rotating"
           >
-            Fresh session (keep memory)
+            Fresh session
           </.button>
           <.button
             :if={@thread.record && !@thread.record.archived_at}

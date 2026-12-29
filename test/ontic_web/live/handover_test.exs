@@ -360,7 +360,12 @@ defmodule OnticWeb.HandoverTest do
                "Failed at 9:44\u00A0AM: this board is not on the board list."
              )
 
-      assert has_element?(view, "#add-board-#{failed.id}", "Add board and retry")
+      assert has_element?(
+               view,
+               "#add-board-#{failed.id}[aria-label='Add board and retry']",
+               "Add board"
+             )
+
       refute has_element?(view, "#retry-#{failed.id}")
       assert has_element?(view, "#retry-#{other.id}")
       refute has_element?(view, "#add-board-#{other.id}")

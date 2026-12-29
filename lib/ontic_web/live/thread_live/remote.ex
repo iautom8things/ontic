@@ -4513,13 +4513,14 @@ defmodule OnticWeb.ThreadLive.Remote do
         <.button
           :if={ends?(@remote)}
           id="session-rotate"
+          aria-label="Fresh session (keep memory)"
           type="button"
           size="sm"
           intent={:secondary}
           phx-click="rotate_session"
           phx-disable-with="Rotating"
         >
-          Fresh session (keep memory)
+          Fresh session
         </.button>
         <.button
           :if={@remote.thread.record && !@remote.thread.record.archived_at}

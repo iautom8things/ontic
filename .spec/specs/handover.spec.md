@@ -504,7 +504,7 @@ decisions:
   given:
     - "a 250-record triage archive open in the reader at its first 100 records, and a record whose thinking block is null"
   when:
-    - "the archive file is removed and the owner taps Show the next 100"
+    - "the archive file is removed and the owner taps Show next 100"
   then:
     - "the record with the null thinking rendered before the removal"
     - "the page renders the file-missing state naming the file and the LiveView process stays alive"

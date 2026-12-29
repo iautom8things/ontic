@@ -1558,6 +1558,7 @@ defmodule OnticWeb.ObjectComponents do
         <.button
           :if={!@change? and long?(@hold)}
           id={@id <> "-whole"}
+          aria-label="Show all of it"
           type="button"
           intent={:tertiary}
           size="sm"
@@ -1565,7 +1566,7 @@ defmodule OnticWeb.ObjectComponents do
           phx-click={JS.remove_class("max-h-48 overflow-hidden", to: "##{@id}-command") |> JS.hide()}
           class="-mt-1 justify-self-start"
         >
-          Show all of it
+          Show all
         </.button>
         <p :if={@hold.payload["cwd"]} class="text-meta text-graphite wrap-anywhere">
           In {@hold.payload["cwd"]}.
@@ -5535,11 +5536,12 @@ defmodule OnticWeb.ObjectComponents do
         <.button
           :if={@review_path}
           id={@id <> "-review"}
+          aria-label="Review facts in the project"
           intent={:tertiary}
           navigate={@review_path}
           class={grow()}
         >
-          Review facts in the project
+          Review facts
         </.button>
       </div>
     </div>
