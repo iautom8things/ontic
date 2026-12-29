@@ -19,7 +19,6 @@ defmodule Ontic.Runtime.NativeTest do
     end
 
     refute Ontic.Mcpd.Poller in Ontic.Application.children(true)
-    assert {:ok, []} = Ontic.Attention.Slack.read()
 
     assert {:error, "External tools are disabled."} =
              Ontic.Mcpd.Disabled.call_tool("jira", "jira_search", %{}, [])

@@ -1,17 +1,16 @@
 # Home: the morning check
 
 Home is the page at /, with no thread. `Ontic.Attention` gathers what waits on
-the owner from six sources: mcpd cards from the poller, pending items and holds
+the owner from five sources: mcpd cards from the poller, pending items and holds
 from ledger broadcasts, bw tickets labeled `needs-owner` or `human` on the
-configured boards, Slack mentions and DMs through mcpd's `unreads` read tool,
-turns that ended on a quota or an expired login, and agent states.
-`Ontic.Jobs.AttentionRefresh` checks bw and Slack every five minutes and when Home opens. It reads
+configured boards, turns that ended on a quota or an expired login, and agent
+states. Unread Slack messages wait in Slack and are no row on Home.
+`Ontic.Jobs.AttentionRefresh` checks bw every five minutes and when Home opens. It reads
 only stale sources while a signed-in page is connected. `Ontic.Attention`
 broadcasts changes to the results on `attention`. Home shows
 the morning lead line, the Waiting on you index, whose rows open their
-objects in place, and Your agents. Settling a bw or Slack row writes an
-`attention_acks` row through the ledger, keyed by kind, key and newest marker,
-because Ontic cannot mark a Slack message read without a gated mcpd write.
+objects in place, and Your agents. Settling a bw row writes an
+`attention_acks` row through the ledger, keyed by kind, key and newest marker.
 `Ontic.Jobs.SharedSync` syncs every board that was synced before with its remote every five
 minutes. A board that fails waits longer each time, up to an hour.
 `status.waiting` gives the lead line its backlog figure and the harnesses with
@@ -23,8 +22,8 @@ item, and retry a quota-ended turn on another allowed profile. Target 2, as Q2
 amended it, is one tap per item, except prod-target mcpd cards, which also take
 the short name, and a morning of 10 or fewer items cleared from the phone in
 under 2 minutes. This subject holds the parts that target depends on: a failing
-source names itself instead of showing an empty list, a settled Slack or bw row
-stays settled until something newer arrives (04e H1), each one-tap kind has its
+source names itself instead of showing an empty list, a settled bw row
+stays settled until it is labeled again (04e H1), each one-tap kind has its
 action on the index row or the collapsed object (04e H2, M3), and tripwires 2
 and 3 get an owner on the lead line (04e M8, H7). Reading 5 decides what a
 thumbs up confirms. The refresh only reads, so watching sources stays a Next
@@ -37,7 +36,7 @@ or the seeded list when their holds fewer than 5 items.
 id: ontic.attention
 kind: workflow
 status: draft
-summary: "Ontic.Attention assembles six sources: mcpd cards, pending items and holds, bw tickets labeled needs-owner or human on the configured boards, Slack mentions and DMs through mcpd's unreads tool, quota-ended turns and agent states. A failing source shows a lamp naming it and disables its buttons; rows read \"checked N min ago\"; the refresh never writes facts. attention_acks go through the ledger keyed by kind, key and newest marker, so a Slack or bw row stays settled until a newer message or relabel. Index rows carry the primary action for one-tap kinds and open their objects in their own place, so each item shows once; an open bw object shows Open, Hand to PM and Mark handled; sign-off objects list cited facts with \"Approve and confirm N facts\"; a report thumbs up confirms its facts while the digest thumbs up settles only the digest; the quota object offers Retry on each allowed profile, most headroom first. status.waiting counts pending items and holds; the lead line flags more than 20 older than 3 days with the age breakdown by kind, files nothing, and names any harness with uncited answers. The title shows the count. A morning of 10 or fewer items clears from the phone in under 2 minutes, one tap each, except prod-target mcpd cards, which also take the short name."
+summary: "Ontic.Attention assembles five sources: mcpd cards, pending items and holds, bw tickets labeled needs-owner or human on the configured boards, quota-ended turns and agent states. A failing source shows a lamp naming it and disables its buttons; rows read \"checked N min ago\"; the refresh never writes facts. attention_acks go through the ledger keyed by kind, key and newest marker, so a Slack or bw row stays settled until a newer message or relabel. Index rows carry the primary action for one-tap kinds and open their objects in their own place, so each item shows once; an open bw object shows Open, Hand to PM and Mark handled; sign-off objects list cited facts with \"Approve and confirm N facts\"; a report thumbs up confirms its facts while the digest thumbs up settles only the digest; the quota object offers Retry on each allowed profile, most headroom first. status.waiting counts pending items and holds; the lead line flags more than 20 older than 3 days with the age breakdown by kind, files nothing, and names any harness with uncited answers. The title shows the count. A morning of 10 or fewer items clears from the phone in under 2 minutes, one tap each, except prod-target mcpd cards, which also take the short name."
 surface:
   - lib/ontic/attention.ex
   - lib/ontic/pending.ex
@@ -53,8 +52,6 @@ surface:
   - lib/ontic/jobs/shared_sync.ex
   - lib/ontic/attention/row.ex
   - lib/ontic/attention/commands.ex
-  - lib/ontic/attention/slack.ex
-  - lib/ontic/attention/slack_text.ex
   - lib/ontic/attention/shared.ex
   - lib/ontic/attention/store.ex
   - lib/ontic/jobs/attention_refresh.ex
@@ -88,10 +85,10 @@ decisions:
   statement: "Ten peer inbox deliveries between the same two sessions within ten minutes open one message_loop item, whichever direction each delivery went. Across two machines the machine that takes a message counts, for its session and the other machine's session, the inbox rows that session sent here and the outbox rows this session sent back to it that the other machine took, and opens one item at ten, naming the other agent with its machine. The item leads with the count and time window, names both agents, links to both threads with their marks (only this machine's thread for a pair across machines), and settles like another note. It says messages are still going through. Further deliveries leave the open item alone."
 - id: ontic.attention.six_sources
   priority: must
-  statement: "The Waiting on you index and Your agents each start with at most 25 rows. Show 25 more appends the next page. A folded card loads its details when opened. Waiting on you, status.waiting and handoff share the first question and count of further questions from the hold payload. `Ontic.Attention` builds home's attention state from exactly six sources and broadcasts it on the `attention` topic: live mcpd cards from `Ontic.Mcpd.Poller`; open pending items and waiting holds; bw tickets labeled `needs-owner` or `human` on the configured board list; Slack mentions and DMs returned by mcpd's `unreads` read tool, called as client ontic, without the direct messages a bot wrote; turns that ended with reason quota or login_expired; and agent states. Items from the first five sources are rows in the Waiting on you index, and agent states fill Your agents, whose rows offer Open thread. A pinned worker that is off is not among them. Callers can skip the presence read with agents: false and still receive the complete rows and exact count, including sign-offs. A read uses the mcpd poller's last successful check time, which advances on a successful poll even when the cards match the previous poll. Each waiting thing is one row, so a draft hold, its hold pending item and the mcpd card submitted for it form a single row. A board outside the configured list is never read, and a ticket carrying neither label never becomes a row."
+  statement: "The Waiting on you index and Your agents each start with at most 25 rows. Show 25 more appends the next page. A folded card loads its details when opened. Waiting on you, status.waiting and handoff share the first question and count of further questions from the hold payload. `Ontic.Attention` builds home's attention state from exactly five sources and broadcasts it on the `attention` topic: live mcpd cards from `Ontic.Mcpd.Poller`; open pending items and waiting holds; bw tickets labeled `needs-owner` or `human` on the configured board list; turns that ended with reason quota or login_expired; and agent states. Items from the first four sources are rows in the Waiting on you index, and agent states fill Your agents, whose rows offer Open thread. A pinned worker that is off is not among them. Callers can skip the presence read with agents: false and still receive the complete rows and exact count, including sign-offs. A read uses the mcpd poller's last successful check time, which advances on a successful poll even when the cards match the previous poll. Each waiting thing is one row, so a draft hold, its hold pending item and the mcpd card submitted for it form a single row. A board outside the configured list is never read, and a ticket carrying neither label never becomes a row. An unread Slack message is no row, no count and no part of a batch, from this machine or from a linked one that still sends it, and Ontic does not ask Slack for it."
 - id: ontic.attention.refresh_cadence
   priority: must
-  statement: "Oban checks bw and Slack every five minutes. A connected Home checks on entry. Both paths read only while at least one signed-in Ontic page is connected and the source was last checked more than 60 seconds ago or has never answered. After a source fails, both paths wait at least 60 seconds before trying it again, doubling the delay after each consecutive failure up to five minutes. A failure leaves the last successful check time unchanged. Concurrent callers join a read already in progress for the same source. Manual Retry resets that source's delay and reads it immediately or joins its in-flight read. A refresh records each successful check time and broadcasts on attention only when the items or source status change. It checks the configured board index and skips missing paths."
+  statement: "Oban checks bw every five minutes. A connected Home checks on entry. Both paths read only while at least one signed-in Ontic page is connected and the source was last checked more than 60 seconds ago or has never answered. After a source fails, both paths wait at least 60 seconds before trying it again, doubling the delay after each consecutive failure up to five minutes. A failure leaves the last successful check time unchanged. Concurrent callers join a read already in progress for the same source. Manual Retry resets that source's delay and reads it immediately or joins its in-flight read. A refresh records each successful check time and broadcasts on attention only when the items or source status change. It checks the configured board index and skips missing paths."
 - id: ontic.attention.bw_index_changes
   priority: must
   statement: "Home reads labeled open, in-progress and deferred tickets from the shared board index without a row limit. It reuses each ticket's history marker while its updated_at is unchanged and shares its cached bw-url result with bw list summaries until the board head advances or the board syncs. A change to a ticket that waits on the owner, including removal of its last waiting label, refreshes the waiting count without a page reload."
@@ -130,16 +127,16 @@ decisions:
   statement: "A polled row reads checked just now for the first minute, then checked N min ago in whole minutes. The browser advances that label from the last successful check. A failure keeps that check time, so the age continues growing."
 - id: ontic.attention.refresh_writes_no_facts
   priority: must
-  statement: "A refresh of any source, successful or failing, writes no row to facts, fact_sources, nodes or sources and starts no agent session, whatever the Slack messages and bw tickets it reads say."
+  statement: "A refresh of any source, successful or failing, writes no row to facts, fact_sources, nodes or sources and starts no agent session, whatever the bw tickets it reads say."
 - id: ontic.attention.acks_through_ledger
   priority: must
-  statement: "Open, Hand to PM and Mark handled on a bw or Slack row each write one `attention_acks` row through `Ontic.Ledger.transact/3` with actor owner. The row holds the kind (bw or slack), the key (board and ticket id, or Slack channel or DM id) and the newest marker the row showed, and no message or ticket text. Once the change commits, the row leaves the Waiting on you index and the count drops by one. Hiding a thread's quota line writes no attention_acks row: `Ontic.Attention.hide_quota/3` writes one `quota_acks` row through the same ledger path (ontic.web.threads.req.composer_quota), a table of its own so a quota hide never settles a Home row and the release before it never meets a kind it cannot read."
+  statement: "Open, Hand to PM and Mark handled on a bw row each write one `attention_acks` row through `Ontic.Ledger.transact/3` with actor owner. The row holds the kind, the key (board and ticket id) and the newest marker the row showed, and no ticket text. Once the change commits, the row leaves the Waiting on you index and the count drops by one. Hiding a thread's quota line writes no attention_acks row: `Ontic.Attention.hide_quota/3` writes one `quota_acks` row through the same ledger path (ontic.web.threads.req.composer_quota), a table of its own so a quota hide never settles a Home row and the release before it never meets a kind it cannot read."
 - id: ontic.attention.ack_until_newer_marker
   priority: must
-  statement: "A settled bw or Slack row stays out of the Waiting on you index across every later refresh while its source reports the same marker for its key. It returns as waiting when a refresh reports a newer marker: a newer message in the acknowledged channel or DM, or the ticket losing and regaining `needs-owner` or `human`. A comment or other edit on a settled ticket that keeps its label does not bring the row back."
+  statement: "A settled bw row stays out of the Waiting on you index across every later refresh while its source reports the same marker for its key. It returns as waiting when a refresh reports a newer marker: the ticket losing and regaining `needs-owner` or `human`. A comment or other edit on a settled ticket that keeps its label does not bring the row back."
 - id: ontic.attention.slack_never_replies
   priority: must
-  statement: "No attention action makes a gated mcpd call: Open in Slack, Hand to PM and Mark handled never post, react or mark a Slack message read. Hand to PM sends the item to the Triage PM as a message in its thread, and any reply the PM drafts waits as a draft hold for sign-off."
+  statement: "No attention action makes a gated mcpd call: Open, Hand to PM and Mark handled never post, react or mark a Slack message read. Hand to PM sends the item to its project's PM as a message in its thread, and any reply the PM drafts waits as a draft hold for sign-off."
 - id: ontic.attention.index_primary_actions
   priority: must
   statement: "Each Waiting on you index row of a one-tap kind carries that kind's primary action: Approve on a normal-risk mcpd card that no Ontic hold owns, Thumbs up on a report, Retry on a quota-ended turn (on the allowed profile with the most headroom), and Mark handled on a bw ticket. One tap on it settles the item with no confirm step. Every other row, including a conflict to decide, a fact to correct, a draft hold and a high-risk mcpd card, carries no action and starts open. An open unguarded_session note with session_ended set in its refs omits the still-running line. Home draws each item once: a folded row is its index line, and an open row draws its object (`OnticWeb.ObjectComponents.home_object/1` with `fold`) in that line's place, the object's title folding it back; no list of objects follows the index. A peer's rows fold and open the same way. Every row's title does something on one tap: a handover_step or grade_run row opens /projects/<slug>?tab=handover&item=<id> through `OnticWeb.ObjectComponents.handover_href/2` and its card has no disclosure, and every other row opens its object in its own place, scrolled into view with a brief ring. A row that shows a chevron always leads somewhere, and the index carries no lamp of its own, since the lead line above it already counts what waits. An ask row's title reads what the agent wants, from `Ontic.Activity.ask_title/2` (\"Wants to run git push\"), never a raw tool name; a tool hold's row reads its class (\"Delete outside its working folders\") or, with no class, its raw command in mono (`font-mono text-code`), and a field change's row the change it makes (\"Make Claude work a personal profile\"), each with no h- ref, since its object carries it. A Write or Import row's title reads as a label, as Sign off and Allow rows do: a title stored as a sentence drops its closing period on the index, and an ellipsis keeps its dots. The index lines its rows up in columns: the verb (96 px on the desk), the mark and title, a peer's `<.instance_tag>` at the title's end, then one end slot for the row's action or its chevron. While any row has an action, every action is at least 128 px wide (44 px on the phone, where it is an icon) and every chevron sits at the right end of that width, so the machine tags stand in one column beside a Thumbs up. The index sits a little apart from the lead line and the lamps above it. An mcpd card's object shows every editor field it will send, a list or nested value as rows (`Ontic.Activity.rows/2` with `full: true`), never dropped or as JSON."
@@ -208,7 +205,7 @@ decisions:
   statement: "Home's document title reads \"(N) Home · Ontic\", as `ontic.web.shell.req.document_title` writes it, and `#nav-home` and the phone Threads tab carry N, where N is the number of rows in the Waiting on you index (`Ontic.Attention.state/1`). At zero the title reads \"Home · Ontic\" and the index lamp reads \"All clear\" when ontic.attention.no_agent allows it. A settle on one page updates N on every open page from the `attention` broadcast. A host whose seed set made no chief of staff (ontic.platform.seed_sets) reads the same, with no chief row in Your agents."
 - id: ontic.attention.backlog_tripwire
   priority: must
-  statement: "When `status.waiting` reports more than 20 pending items and holds older than 3 days as of `now`, the home lead line states that number and the age breakdown by kind. Nothing is filed: no bw ticket, no pending item. At 20 or fewer the lead line has no backlog sentence. mcpd cards, Slack mentions and bw tickets never enter the figure."
+  statement: "When `status.waiting` reports more than 20 pending items and holds older than 3 days as of `now`, the home lead line states that number and the age breakdown by kind. Nothing is filed: no bw ticket, no pending item. At 20 or fewer the lead line has no backlog sentence. mcpd cards and bw tickets never enter the figure."
 - id: ontic.attention.uncited_lead_line
   priority: must
   statement: "When `status.waiting` names a harness with uncited turns, the lead line names each such harness with its count over the last 7 days and offers \"Re-run acceptance on <harness>\", which opens the triage project's Handover tab until stage V wires the button to the acceptance runner. With no uncited turn, the lead line names no harness."
@@ -217,16 +214,16 @@ decisions:
   statement: "The lead line greets the owner by the time of day in the zone they picked, else in their browser's (`Ontic.Stamp.preferences/0`), whatever offset `now` carries: Morning before 12:00, Afternoon before 18:00 and Evening after. While neither zone is known, the line says nothing about the time of day, so no greeting turns into another in front of them. The clock helpers home renders read the host zone's name once per boot, so a busy file server cannot hold up home."
 - id: ontic.attention.morning_one_tap
   priority: must
-  statement: "On a 390 x 844 viewport, a home seeded with ten items of mixed kinds (2 normal mcpd cards, 2 draft holds, 2 reports, the backfill digest, a conflict, a bw ticket and a Slack mention) reaches \"All clear\" with exactly one tap per item, on its index-row action or its object's primary button, in under 2 minutes from the first tap. The bw and Slack rows are still settled after the next refresh. A prod-target mcpd card adds only its typed short name to its one tap."
+  statement: "On a 390 x 844 viewport, a home seeded with nine items of mixed kinds (2 normal mcpd cards, 2 draft holds, 2 reports, the backfill digest, a conflict and a bw ticket) reaches \"All clear\" with exactly one tap per item, on its index-row action or its object's primary button, in under 2 minutes from the first tap. The bw row is still settled after the next refresh. A prod-target mcpd card adds only its typed short name to its one tap."
 - id: ontic.attention.domain_focus
   priority: must
-  statement: "Under a domain focus other than All (ontic.web.shell.req.domain_focus), Home shows and counts every Waiting on you row, hides the Your agents rows of the other domain that need nothing from the owner and shows a quiet line above, 'Showing work only. 2 personal agents hidden.', with Show all, which sets the focus back to All. A row's domain is its hold's or item's project, else its session's stored domain, else its agent's (the agent's project, else personal on a personal profile); a bw row takes its board's, a quota row its agent's or session's, a command routine's row its project's, else the routine's own; an mcpd card or a Slack mention has none and shows under every focus. The chief of staff's and Diagnose's rows always show, since Ontic's own agents with no project belong to no domain: a hold or item of theirs outside a project skips its session's stored domain, which is only its profile's. A cross-domain hold involves both domains, so it shows under every focus. The lead line, the title, the rail's Home badge, the phone dock and the Threads tab all count every row that waits, whatever the focus. Switching the focus redraws Home at once with no reload."
+  statement: "Under a domain focus other than All (ontic.web.shell.req.domain_focus), Home shows and counts every Waiting on you row, hides the Your agents rows of the other domain that need nothing from the owner and shows a quiet line above, 'Showing work only. 2 personal agents hidden.', with Show all, which sets the focus back to All. A row's domain is its hold's or item's project, else its session's stored domain, else its agent's (the agent's project, else personal on a personal profile); a bw row takes its board's, a quota row its agent's or session's, a command routine's row its project's, else the routine's own; an mcpd card has none and shows under every focus. The chief of staff's and Diagnose's rows always show, since Ontic's own agents with no project belong to no domain: a hold or item of theirs outside a project skips its session's stored domain, which is only its profile's. A cross-domain hold involves both domains, so it shows under every focus. The lead line, the title, the rail's Home badge, the phone dock and the Threads tab all count every row that waits, whatever the focus. Switching the focus redraws Home at once with no reload."
 - id: ontic.attention.federated_home
   priority: must
   statement: "Ontic.Attention.state/1 adds the waiting items of the owner's other machines from their last snapshots in Ontic.Fleet.Store (Ontic.Fleet.Remote.rows/1), with no request over the network; a snapshot is built with fleet: false, so no row travels back to the machine it came from. A worker in a peer snapshot keeps its qualified handle for actions and its original ticket id and board key for duplicate checks. A peer's row is a Waiting on you row with source :peer, id peer-<instance>--<id>, its number after the machine's name (`<instance>/h-1`, since each machine counts its own, while a hold of this machine shows its bare number on every card), the machine's <.instance_tag> on its index row and object, the agent it names wearing that agent's stored mark (the item's own pick, else the pick the same snapshot's agents list holds for that name, and a neutral tile only for what names no agent or no pick), and only the decisions that machine takes; a kind or group outside the known ones is skipped, except a hold of a kind this release does not know, which shows its title with no decision and opens on that machine. A row names the thread it came from there (thread, which the snapshot sends as a slug, else the thread of its session), shown beside the machine's tag and opening it here. A peer that is not online keeps the rows of its last snapshot, marked down: their buttons are off and their object says the machine is out of reach, while this machine's rows stay enabled. Home shows one calm '<peer> offline' toggle beside the source lamps per such peer, whose <.sheet desk={:popover}> says its items stay here and they can act on them once it answers, when it was last seen, and offers Retry and Diagnose. Your agents adds each peer's agents that are not off with the machine's tag and Open thread, which opens the live thread there. Under a Work or Personal focus a peer that serves the other domain only shows none of its rows, and the waiting count leaves them out. The ask, hold and cross-domain objects take down, as the sign-off object takes disabled."
 - id: ontic.attention.shared_once
   priority: must
-  statement: "One Slack conversation, or one ticket of a shared board, is one Waiting on you row and counts once, whichever linked machines see it (`Ontic.Attention.Shared`). A conversation is the same by its id. A ticket is the same by its id with its link or its board's folder name, never the board's path, and by its id and title when an older release sends no board. This machine's row wins. When only linked machines have it, one copy stands, an online machine's first. What the owner settled here stays settled: a linked copy shows again only when its marker is newer than the ack, or its time when an older release sends no marker. Mark handled on a linked row writes the ack here too, so a third machine's copy does not take its place. A bw row's and a Slack row's detail carries the marker."
+  statement: "One ticket of a shared board is one Waiting on you row and counts once, whichever linked machines see it (`Ontic.Attention.Shared`). A ticket is the same by its id with its link or its board's folder name, never the board's path, and by its id and title when an older release sends no board. This machine's row wins. When only linked machines have it, one copy stands, an online machine's first. What the owner settled here stays settled: a linked copy shows again only when its marker is newer than the ack, or its time when an older release sends no marker. Mark handled on a linked row writes the ack here too, so a third machine's copy does not take its place. A bw row's detail carries the marker."
 - id: ontic.attention.remote_approvals
   priority: must
   statement: "A Scribe note carries its text and offers Approve and Skip on a linked machine whose link serves the project's domain (OnticWeb.Peer.ScribeNote). For any other machine the snapshot leaves the text out and a decision answers 403. The machine that holds the note reads it again at its source before it saves it, and a note from an older release offers nothing. A decision on a peer's row (Allow once, Allow for this session, Deny, Approve, Thumbs up, from Home's object, its index row's one-tap action or Cmd K's approval) goes to that machine through Ontic.Fleet.Remote.decide_approval/3 over its open channel, as POST /peer/v1/operator/approvals/:kind/:id with a fresh idempotency_key, within 5 seconds and never retried. OnticWeb.Peer.OperatorController takes it behind PeerAuth with the operator scope only, so an agent_work or agent_personal key gets 403, finds the row in its own state (Ontic.Attention.state(fleet: false)) and decides through the same public calls Home makes (Ontic.Holds.approve/3 and deny/4, Ontic.Attention.thumbs_up/2, approve_proposal/3, approve_draft/4, deny_draft/2, approve_card/3, deny_card/2), with the ledger actor {:owner, \"peer:<name>\"}; the Attention decisions take actor: and default to :owner. The ledger records the deciding peer when it claims a local draft for delivery or denies it. A repeated idempotency_key answers the first outcome from Ontic.Fleet.Store's 10-minute cache and runs nothing again; past the cache a row already decided answers 200 with outcome already, and a row that never waited answers 410. A high-risk card refuses an Approve with no short name (422 short_name) before anything reaches mcpd, and a card decision or a draft's Approve needs that machine's mcpd connected (409 no_mcpd), while a draft's Deny does not; while a peer's snapshot says capabilities.mcpd_cards is false, this machine keeps its cards' buttons and its drafts' Approve off. Each waiting item in a snapshot carries its detail (OnticWeb.Peer.OperatorController.detail/1: a hold's fields and the payload its object reads, a draft's sign-off with every cited fact and its review state, the If lines, the notices and the Approve label, or an mcpd card's rendering with its short name) and the digest of that detail (Ontic.Fleet.Remote.digest/1, SHA-256 over canonical JSON). Home draws a peer's ask, hold, cross-domain, draft or card row with the same object this machine draws for its own (ask_object/1, hold_object/1, cross_domain_object/1, signoff_object/1, card_object/1), with the machine's tag, so the owner sees the command, the message and its cited facts, or the query and the target's short name before they decide. Every decision but Deny sends back the digest of what they saw, and the peer refuses one that no longer matches its row with 409 and runs nothing. A question, a decision ask and a routine proposal show their words, options and recommendation and take their answer on Home, in their thread and behind the orange count: answer with the answers, or dismiss, for a question; decide with one of the options on offer and an optional note, or dismiss, for a decision ask; approve, with run_now for a proposed command, or deny, for a routine. What the owner typed stays on the page when the peer does not take it. A decision ask or a routine a peer on an older release sends bare offers no answer and says to update Ontic there. A row of the other kinds whose snapshot sent no detail offers Deny only. A detailed cross-domain row offers session approval only when the peer explicitly reports crosses_project as false. An unsupported session approval returns 422 with the available choices and leaves the hold pending. A peer with no such route answers 404, which reads '<peer> is updating to a newer release'; Home locks the chosen row immediately and shows Sending to the peer while the request runs asynchronously. Cmd K on Home shares that lock. Success keeps the row locked until a snapshot removes it. Other rows stay responsive. Even after the same item gets a new digest, a refusal or timeout keeps the item visible with the reason inline and allows retry if the peer remains online. A closed channel leaves its rows on screen with actions disabled."
@@ -236,9 +233,6 @@ decisions:
 - id: ontic.attention.every_card_clears
   priority: must
   statement: "Every kind of card Home draws has a control that clears it, with the least data the kind can have: an answer, or putting it away. This holds for a card of this machine and for one a linked machine sends with its detail. A machine too old to take an answer gets no control, and its card says where to decide (ontic.attention.remote_home_actions). test/ontic_web/remote_object_test.exs reads the kinds from the clauses of `OnticWeb.ObjectComponents.home_object/1`, so a kind added without such a control fails it."
-- id: ontic.attention.slack_plain_preview
-  priority: must
-  statement: "A Slack row's title on Home reads the newest message's first line in plain words (Ontic.Attention.SlackText.plain/1), cleaned before it is cut to 140 characters: a date token reads its fallback, <!here>, <!channel> and <!everyone> read @here, @channel and @everyone, a group mention its @handle, a link its label or its host, a channel #name and a user @name, by the label Slack sends or the person linked to that Slack account, else someone; a token the answer cuts in its middle reads as far as it goes; the bold, italic, strike and code markers drop, and &amp;, &lt; and &gt; read as &, < and >."
 - id: ontic.attention.live_operations_strip
   priority: must
   statement: "Ontic.Attention.live_operations/1 reads live operational counts and fleet host health from Postgres and cached peer snapshots without outbound network calls: active Ontic.Flows.Run records (queued or running), local and remote active workers (excluding finished :idle workers so counts match Ontic.Workers.active_count/0 on /instances), active and failing watched PRs, active watches with the soonest next_wake_at, and the local-plus-peer host health list (online, degraded, offline with active worker and flow counts). Home renders OnticWeb.Components.HomeOpsComponents.live_ops_strip/1 as #home-live-ops above #home-lead on the lane's left text edge, preserving #home-lead + #waiting-on-you. Below desk, both #home-live-ops rows stay single-row horizontal .o-edge-fade scroll strips with 44 px targets, flat on the canvas with no card around them (the card draws from the desk breakpoint), and a counter at zero steps aside there (ontic.web.shell.req.phone_rows), while #home (`grid-cols-1 min-w-0`), its flex wrappers (`min-w-0`), and #home-live-ops (`w-full min-w-0 max-w-(--o-layout-object)`) constrain intrinsic track width so waiting cards stay above the fold with zero horizontal overflow on 390 px phones and wrap cleanly on desktop. When no agent works and the worker, flow and watched PR counts are zero, Row 1 collapses to a quiet one-line summary ('No agent runs · N watches armed', which says nothing about what waits on the owner right below) with next wake formatted through Ontic.Stamp; when active, Row 1 draws a breathing .o-live-dot while an agent, a worker or a flow runs, or a still ring otherwise. The still ring reads 'Waiting' for queued or waiting workers or queued flows and 'No agent runs' for watched PRs alone or no work. Row 1 shows clickable counter links with quiet badges (never orange), Working agents first, which counts what the sidebar and Your agents call Working and leads to Your agents, where those stand first, and a stuck-ink cue when watched PRs are failing. Row 2 draws compact <.instance_tag variant={:pill}> pills for local and peer hosts linking to /instances?tab=machines and /instances?tab=machines&item=<peer>. The strip comes with Home's first connected render, so #home-lead never moves down after it. Home subscribes to Ontic.Env.test_topic(\"flows\"), \"workers\", Ontic.PrWatcher.topic(), and Ontic.Watches.topic() so counters update live without a reload."
@@ -268,12 +262,11 @@ decisions:
     - "a fake poller holding one normal-risk card for a sql-mcp write and one card submitted for draft hold h-27"
     - "draft hold h-27 waiting with its hold pending item, and one open report from the Triage PM"
     - "a fake bw returning bw-2x8 labeled needs-owner on the triage board and bw-4c1 labeled human on Ontic's board"
-    - "a fake mcpd unreads tool returning one mention in #support-triage and one DM from Zuri Yale"
     - "a Triage PM session that ended with reason quota, and the chief of staff and the Triage PM idle"
   when:
     - "a home LiveView mounts"
   then:
-    - "#waiting-index has exactly 8 rows: the sql-mcp card, h-27, the report, bw-2x8, bw-4c1, the mention, the DM and the quota turn, with h-27 shown once"
+    - "#waiting-index has exactly 6 rows: the sql-mcp card, h-27, the report, bw-2x8, bw-4c1 and the quota turn, with h-27 shown once"
     - "Your agents lists the chief of staff and the Triage PM with their states"
 - id: ontic.attention.scn.unlisted_board_and_label_ignored
   covers:
@@ -373,47 +366,47 @@ decisions:
   then:
     - "#waiting-index lists bw-2x8 and bw-4c1"
     - "no lamp names bw"
-- id: ontic.attention.scn.slack_fails
+- id: ontic.attention.scn.bw_fails
   covers:
     - ontic.attention.failing_source_lamp
   given:
-    - "a Slack mention in #support-triage read at 09:00, a normal-risk mcpd card and bw-2x8 waiting"
-    - "the fake mcpd unreads tool answering 503 from 09:05"
+    - "bw-2x8 read at 09:00 and a normal-risk mcpd card waiting"
+    - "the fake bw failing on every board from 09:05"
   when:
     - "AttentionRefresh runs at 09:05"
   then:
-    - "home shows a lamp naming Slack"
-    - "the mention's Open in Slack and Hand to PM buttons are disabled"
-    - "the card's Approve and bw-2x8's Mark handled stay enabled"
+    - "home shows a lamp naming bw"
+    - "bw-2x8's Hand to PM and Mark handled buttons are disabled"
+    - "the card's Approve stays enabled"
 - id: ontic.attention.scn.lamp_clears
   covers:
     - ontic.attention.failing_source_lamp
   given:
-    - "the Slack lamp lit after a failed check at 09:05"
+    - "the bw lamp lit after a failed check at 09:05"
   when:
-    - "the fake unreads tool answers again and AttentionRefresh runs at 09:10"
+    - "the fake bw answers again and AttentionRefresh runs at 09:10"
   then:
-    - "no lamp names Slack and the mention's buttons are enabled"
+    - "no lamp names bw and bw-2x8's buttons are enabled"
 - id: ontic.attention.scn.lamp_sheet_retry
   covers:
     - ontic.attention.failing_source_lamp
   given:
-    - "the bw lamp lit because the active export on triage failed, and Slack answering"
+    - "the bw lamp lit because the active export on triage failed"
   when:
     - "the owner taps the bw lamp, then Retry after the board answers again"
   then:
     - "a sheet under the lamps names the bw error in words, shows bw's message and says when bw last answered"
-    - "Retry reads bw alone, Slack is not asked again, and the lamp and the sheet close"
+    - "Retry reads bw alone, and the lamp and the sheet close"
 - id: ontic.attention.scn.two_lamps_retry
   covers:
     - ontic.attention.failing_source_lamp
   given:
-    - "the bw and Slack lamps lit, and Slack's Retry waiting on a slow read"
+    - "the bw and mcpd lamps lit, and mcpd's Retry waiting on a slow read"
   when:
-    - "the owner opens bw's sheet and taps its Retry, then Slack answers, then a background refresh clears bw and bw fails again"
+    - "the owner opens bw's sheet and taps its Retry, then mcpd answers, then a background refresh clears bw and bw fails again"
   then:
-    - "bw's Retry starts a read of its own while Slack's is still running"
-    - "Slack's answer clears its lamp and leaves bw's sheet open"
+    - "bw's Retry starts a read of its own while mcpd's is still running"
+    - "mcpd's answer clears its lamp and leaves bw's sheet open"
     - "bw's sheet closes when bw answers and does not reopen when bw fails again"
 - id: ontic.attention.scn.one_board_fails
   covers:
@@ -430,12 +423,12 @@ decisions:
   covers:
     - ontic.attention.index_primary_actions
   given:
-    - "a handover_step item and a grade_run item on the triage project, a bw ticket and a Slack mention waiting"
+    - "a handover_step item and a grade_run item on the triage project, and a bw ticket waiting"
   when:
     - "the owner taps each index row's title"
   then:
     - "the handover_step and grade_run rows open the triage Handover tab at their item"
-    - "the bw and Slack rows open their objects in their own rows"
+    - "the bw row opens its object in its own row"
     - "the Your call label carries no click"
 - id: ontic.attention.scn.four_minutes
   covers:
@@ -450,7 +443,7 @@ decisions:
   covers:
     - ontic.attention.checked_age
   given:
-    - "a Slack row whose source last checked successfully at 09:00 and failed at 09:05 and 09:10"
+    - "a bw row whose source last checked successfully at 09:00 and failed at 09:05 and 09:10"
   when:
     - "home renders with now at 09:12"
   then:
@@ -459,7 +452,7 @@ decisions:
   covers:
     - ontic.attention.refresh_writes_no_facts
   given:
-    - "a Slack mention reading 'Zuri Yale owns the poller now' and bw-2x8 titled 'breaker thresholds'"
+    - "bw-2x8 titled 'breaker thresholds'"
     - "the row counts of facts, fact_sources, nodes and sources, and a fake harness that records every start"
   when:
     - "AttentionRefresh runs and succeeds"
@@ -487,33 +480,25 @@ decisions:
     - "one attention_acks row exists with kind bw, the key for triage and bw-2x8, and bw-2x8's marker"
     - "no attention_acks column holds 'breaker thresholds'"
     - "the row leaves #waiting-index and the title reads '(10) Home · Ontic'"
-- id: ontic.attention.scn.hand_to_pm_slack
+- id: ontic.attention.scn.unread_slack_stays_in_slack
   covers:
-    - ontic.attention.acks_through_ledger
+    - ontic.attention.six_sources
   given:
-    - "a mention in channel C0CASE whose newest message ts is 1765184400.000200"
+    - "two unread Slack conversations and bw-2x8 waiting, and a linked machine on an older release that sends two Slack rows"
   when:
-    - "the owner taps Hand to PM on it"
+    - "home renders and a refresh runs"
   then:
-    - "one attention_acks row exists with kind slack, key C0CASE and marker 1765184400.000200, written through transact/3 with actor owner"
+    - "#waiting-index lists bw-2x8 alone, the title counts 1 and no batch button shows"
+    - "mcpd got no slack_unreads call"
 - id: ontic.attention.scn.same_marker_stays_settled
   covers:
     - ontic.attention.ack_until_newer_marker
   given:
-    - "an ack for slack key C0CASE with marker 1765184400.000200"
+    - "an ack for bw-2x8 at the marker it shows"
   when:
-    - "the next two refreshes report C0CASE with newest ts 1765184400.000200"
+    - "the next two refreshes report bw-2x8 with the same marker"
   then:
-    - "#waiting-index has no C0CASE row after either refresh"
-- id: ontic.attention.scn.newer_message_returns
-  covers:
-    - ontic.attention.ack_until_newer_marker
-  given:
-    - "an ack for slack key C0CASE with marker 1765184400.000200"
-  when:
-    - "a refresh reports C0CASE with newest ts 1765188000.000900"
-  then:
-    - "the C0CASE row is back in #waiting-index as waiting"
+    - "#waiting-index has no bw-2x8 row after either refresh"
 - id: ontic.attention.scn.bw_comment_then_relabel
   covers:
     - ontic.attention.ack_until_newer_marker
@@ -524,25 +509,6 @@ decisions:
   then:
     - "after the first refresh bw-2x8 is not in #waiting-index"
     - "after the second refresh bw-2x8 is back in #waiting-index"
-- id: ontic.attention.scn.no_gated_write
-  covers:
-    - ontic.attention.slack_never_replies
-  given:
-    - "a fake mcpd that records every tool call, one mention in #support-triage and one DM from Zuri Yale"
-  when:
-    - "the owner taps Open in Slack on the mention and Hand to PM on the DM"
-  then:
-    - "the fake mcpd recorded no slack_post_message, slack_mark_read or reaction call"
-    - "the Triage PM thread received one message carrying the DM"
-- id: ontic.attention.scn.handed_reply_held
-  covers:
-    - ontic.attention.slack_never_replies
-  given:
-    - "a DM from Zuri Yale handed to the Triage PM, and a fake harness that makes the PM call outbox.draft with a Slack reply"
-  when:
-    - "the PM's turn ends"
-  then:
-    - "one draft hold for the reply waits for sign-off and the fake mcpd recorded no slack_post_message"
 - id: ontic.attention.scn.index_buttons
   covers:
     - ontic.attention.index_primary_actions
@@ -792,7 +758,7 @@ decisions:
   covers:
     - ontic.attention.backlog_tripwire
   given:
-    - "20 pending items older than 3 days, 3 Slack mentions and 2 bw tickets needing the owner"
+    - "20 pending items older than 3 days and 2 bw tickets needing the owner"
   when:
     - "home's lead line renders after a refresh"
   then:
@@ -820,13 +786,13 @@ decisions:
   covers:
     - ontic.attention.morning_one_tap
   given:
-    - "an e2e release seeded with 2 normal mcpd cards, 2 draft holds, 2 reports, the backfill digest, a conflict, bw-2x8 and a mention in #support-triage"
+    - "an e2e release seeded with 2 normal mcpd cards, 2 draft holds, 2 reports, the backfill digest, a conflict and bw-2x8"
     - "playwright-cli session ontic-d2 at 390 x 844"
   when:
     - "the run settles each item with its index-row action or its object's primary button, then waits for the next AttentionRefresh"
   then:
-    - "the run used exactly 10 taps and the Waiting on you lamp reads 'All clear' less than 2 minutes after the first tap"
-    - "after the refresh, bw-2x8 and the mention are still absent from #waiting-index"
+    - "the run used exactly 9 taps and the Waiting on you lamp reads 'All clear' less than 2 minutes after the first tap"
+    - "after the refresh, bw-2x8 is still absent from #waiting-index"
 - id: ontic.attention.scn.prod_card_in_morning
   covers:
     - ontic.attention.morning_one_tap
@@ -882,7 +848,6 @@ decisions:
     - ontic.attention.remote_approvals
     - ontic.attention.remote_home_actions
     - ontic.attention.dismiss_commitment
-    - ontic.attention.slack_plain_preview
     - ontic.attention.approval_place
     - ontic.attention.failed_routine_dismiss
 ```

@@ -1,26 +1,25 @@
 defmodule Ontic.Attention do
   @moduledoc """
   What waits on the owner, for home (ontic.attention). `state/1` builds it
-  from exactly six sources (ontic.attention.six_sources):
+  from exactly five sources (ontic.attention.six_sources):
 
     1. mcpd cards, as `Ontic.Mcpd.Poller` last read them;
     2. open pending items and waiting holds, from the database, which the
        ledger announces on `attention` when they change;
     3. bw tickets labeled `human` or `human` on the configured
        boards (`Ontic.Attention.Bw`);
-    4. Slack mentions and DMs from mcpd's `slack_unreads` read tool
-       (`Ontic.Attention.Slack`);
-    5. chat turns that ended on a quota or an expired login, until a later
+    4. chat turns that ended on a quota or an expired login, until a later
        session of that agent starts;
-    6. agent states, for Your agents.
+    5. agent states, for Your agents.
 
-  The first five become rows of the Waiting on you index
+  The first four become rows of the Waiting on you index
   (`Ontic.Attention.Row`), one per waiting thing: a draft hold, its hold
-  pending item and the mcpd card raised for it are one row. A bw or Slack
-  row the owner settled stays out while its source reports the marker they
-  settled it at (`Ontic.Attention.Ack`). The count is the number of rows.
+  pending item and the mcpd card raised for it are one row. Unread Slack
+  messages wait in Slack and are never a row. A bw row the owner settled
+  stays out while its source reports the marker they settled it at
+  (`Ontic.Attention.Ack`). The count is the number of rows.
 
-  `refresh_stale/1` reads bw and Slack for connected viewers. `refresh/1`
+  `refresh_stale/1` reads bw for connected viewers. `refresh/1`
   lets the owner retry a source. Both keep what they returned in
   `Ontic.Attention.Store` and announces the change on `attention` as
   `{:attention, :changed}`, and each page builds the state again with
@@ -58,7 +57,7 @@ defmodule Ontic.Attention do
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Flows.Run, as: FlowRun
   alias Ontic.Agents.{Icon, Presence}
-  alias Ontic.Attention.{Ack, Bw, Commands, QuotaAck, Row, Shared, Slack, Store, Updates}
+  alias Ontic.Attention.{Ack, Bw, Commands, QuotaAck, Row, Shared, Store, Updates}
   alias Ontic.Holds.{Draft, Hold, Sender}
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Ontology
@@ -89,7 +88,7 @@ defmodule Ontic.Attention do
           snoozed: [Row.t()],
           answered: [Row.t()],
           agents: [map()],
-          sources: %{mcpd: source(), bw: source(), slack: source()},
+          sources: %{mcpd: source(), bw: source()},
           count: non_neg_integer(),
           at: DateTime.t() | nil
         }
@@ -181,8 +180,7 @@ defmodule Ontic.Attention do
 
     who = &(workers[&2] || who(&1, names, picks))
 
-    sources =
-      Map.merge(failed, %{mcpd: mcpd_source(), bw: Store.get(:bw), slack: Store.get(:slack)})
+    sources = Map.merge(failed, %{mcpd: mcpd_source(), bw: Store.get(:bw)})
 
     {answered, open} =
       holds |> hold_rows(cards, who, now) |> Enum.split_with(&Hold.answered?(&1.data.hold))
@@ -215,7 +213,6 @@ defmodule Ontic.Attention do
         sweep_rows(names, picks),
         card_rows(cards),
         bw_rows(sources.bw.items, acks, names, bw_projects),
-        slack_rows(sources.slack.items, acks),
         quota_rows(quota_sessions, who, names, threads, handled),
         stuck_sessions,
         if(fleet?,
@@ -256,13 +253,14 @@ defmodule Ontic.Attention do
     end
   end
 
-  # The Update button on every page says all of it, so an older Ontic alone gets a row. A Slack
-  # conversation or a shared ticket draws once, whichever machines see it.
+  # The Update button on every page says all of it, so an older Ontic alone gets a row. A shared
+  # ticket draws once, whichever machines see it. An older release still sends its Slack rows,
+  # which Home leaves to Slack.
   defp fleet_rows(sources, acks) do
     FleetStore.list()
     |> Remote.rows()
-    |> Enum.reject(&(&1.kind in [:update_approval, :update_failed]))
-    |> Shared.once(sources.bw.items, sources.slack.items, acks)
+    |> Enum.reject(&(&1.kind in [:update_approval, :update_failed, :slack]))
+    |> Shared.once(sources.bw.items, [], acks)
   end
 
   @doc "How many rows of the Waiting on you index wait on the owner now."
@@ -578,7 +576,7 @@ defmodule Ontic.Attention do
   """
   @spec failing(t()) :: [{atom(), String.t()}]
   def failing(%__MODULE__{sources: sources}) do
-    for key <- [:mcpd, :bw, :slack, :records],
+    for key <- [:mcpd, :bw, :records],
         %{status: {status, message}} when status in [:failing, :partial] <-
           [Map.get(sources, key)],
         do: {key, message}
@@ -589,8 +587,7 @@ defmodule Ontic.Attention do
   def check_times(_now) do
     %{
       mcpd: mcpd_source().checked_at,
-      bw: Store.get(:bw).checked_at,
-      slack: Store.get(:slack).checked_at
+      bw: Store.get(:bw).checked_at
     }
   end
 
@@ -1499,42 +1496,10 @@ defmodule Ontic.Attention do
     end
   end
 
-  defp slack_rows(conversations, acks) do
-    for c <- conversations, not Ack.settles?(acks, :slack, c.id, c.marker) do
-      %Row{
-        id: Row.dom_id(["slack", c.id]),
-        group: :slack,
-        kind: :slack,
-        source: :slack,
-        title: slack_title(c),
-        at: slack_time(c.marker),
-        who: %{tile: :slack},
-        data: %{conversation: c}
-      }
-    end
-  end
-
   @doc "Where a Slack conversation opens: Slack's redirect to its channel or DM."
   @spec slack_link(%{id: String.t()}) :: String.t()
   def slack_link(%{id: id}),
     do: "https://slack.com/app_redirect?channel=" <> URI.encode_www_form(id)
-
-  defp slack_title(%{kind: :dm, preview: ""}), do: "Unread DM"
-  defp slack_title(%{kind: :dm, preview: preview}), do: "DM: " <> preview
-  defp slack_title(%{kind: :mention, mentions: n, preview: ""}), do: mentions(n)
-
-  defp slack_title(%{kind: :mention, mentions: n, preview: preview}),
-    do: "#{mentions(n)}: #{preview}"
-
-  defp mentions(1), do: "Mention"
-  defp mentions(n), do: "#{n} mentions"
-
-  defp slack_time(marker) do
-    case Integer.parse(to_string(marker)) do
-      {secs, _} when secs > 0 -> DateTime.from_unix!(secs)
-      _ -> nil
-    end
-  end
 
   ## Quota-ended turns
 
@@ -2017,20 +1982,19 @@ defmodule Ontic.Attention do
   ## Refresh
 
   @doc """
-  Reads bw and Slack now, keeps what they returned in
-  `Ontic.Attention.Store` (a failure keeps the last good read and lights
-  that source's lamp; a bw read where some boards failed keeps the boards
+  Reads bw now, keeps what it returned in `Ontic.Attention.Store` (a
+  failure keeps the last good read and lights its lamp; a bw read where some boards failed keeps the boards
   that answered and lights it too), and announces changed items or source status. It
   writes no row and starts no session. Options: `:now`, and `:only`, the
-  source or sources to read (`:bw`, `:slack` or `:mcpd`, whose cards the
+  source or sources to read (`:bw` or `:mcpd`, whose cards the
   poller reads again), which a lamp's Retry passes.
   """
   @spec refresh(keyword()) :: t()
   def refresh(opts \\ []) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
-    sources = opts |> Keyword.get(:only, [:bw, :slack]) |> List.wrap()
+    sources = opts |> Keyword.get(:only, :bw) |> List.wrap()
     if :mcpd in sources, do: poll_mcpd()
-    for source <- sources, source in [:bw, :slack], do: Store.clear_backoff(source)
+    if :bw in sources, do: Store.clear_backoff(:bw)
     refresh_sources(sources, now, :force)
     state(now: now)
   end
@@ -2039,7 +2003,7 @@ defmodule Ontic.Attention do
   @spec refresh_stale(DateTime.t()) :: :ok
   def refresh_stale(now) do
     if Ontic.Presence.connected?() do
-      refresh_sources([:bw, :slack], now, :stale)
+      refresh_sources([:bw], now, :stale)
     end
 
     :ok
@@ -2056,7 +2020,7 @@ defmodule Ontic.Attention do
   defp refresh_sources(sources, now, mode) do
     changed? =
       sources
-      |> Enum.filter(&(&1 in [:bw, :slack] and due?(&1, now, mode)))
+      |> Enum.filter(&(&1 == :bw and due?(&1, now, mode)))
       |> Task.async_stream(&refresh_source(&1, now, mode), timeout: :infinity)
       |> Enum.reduce(false, fn {:ok, result}, changed? -> result or changed? end)
 
@@ -2111,7 +2075,6 @@ defmodule Ontic.Attention do
 
   defp reader(:bw, :store_change), do: &Bw.read_cached/0
   defp reader(:bw, _mode), do: &Bw.read/0
-  defp reader(:slack, _mode), do: &Slack.read/0
 
   defp poll_mcpd do
     Poller.poll()

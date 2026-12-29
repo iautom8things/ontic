@@ -185,38 +185,62 @@ defmodule OnticWeb.FleetViewsTest do
   end
 
   @tag spec: "ontic.attention.shared_once"
-  test "a conversation two peers see counts once, and clearing it brings no other copy up",
+  @tag spec: "ontic.attention.scn.unread_slack_stays_in_slack"
+  test "a ticket two peers see counts once, their Slack rows count nowhere, and clearing it brings no copy up",
        %{conn: conn} do
-    detail = %{"link" => "https://slack.com/a", "kind" => "dm", "marker" => "1765184400.000200"}
+    detail = %{
+      "ref" => "tri-7",
+      "board" => "triage",
+      "marker" => "2026-12-11T09:00:00Z aa"
+    }
+
+    id = Ontic.Attention.Bw.row_id("/srv/b/triage", "tri-7")
 
     item = %{
-      "id" => "slack-D0ZURI",
-      "group" => "slack",
-      "kind" => "slack",
-      "title" => "DM: Ping",
+      "id" => id,
+      "group" => "decide",
+      "kind" => "bw",
+      "title" => "Breaker thresholds",
       "at" => "2025-12-08T09:00:00Z",
       "detail" => detail,
       "digest" => Ontic.Fleet.Remote.digest(detail)
     }
 
+    # What a release before this one still sends.
+    talks =
+      for n <- 1..2 do
+        %{
+          "id" => "slack-D#{n}",
+          "group" => "slack",
+          "kind" => "slack",
+          "title" => "DM: Ping",
+          "at" => "2025-12-08T09:00:00Z"
+        }
+      end
+
     snapshot =
       FleetStub.snapshot()
-      |> Map.put("waiting", [item])
+      |> Map.put("waiting", [item | talks])
       |> Map.put("capabilities", %{"home_actions" => true})
 
     FleetStub.peer!("airbox", %{status: :offline, snapshot: snapshot})
     FleetStub.online!("annex", snapshot, &Req.Test.json(&1, %{"outcome" => "decided"}))
 
-    assert [%{id: "peer-annex--slack-D0ZURI" = id}] =
-             for(r <- Ontic.Attention.state().rows, r.kind == :slack, do: r)
+    from_peers = fn -> for r <- Ontic.Attention.state().rows, r.source == :peer, do: r.id end
+    row = "peer-annex--" <> id
+    assert from_peers.() == [row]
 
     {:ok, view, _html} = live(conn, "/")
-    view |> element("#waiting-row-#{id}-open") |> render_click()
-    view |> element("#object-#{id}-mark_handled") |> render_click()
+    refute has_element?(view, "[id^='waiting-row-'][id*='slack']")
+
+    unless has_element?(view, "#object-#{row}"),
+      do: view |> element("#waiting-row-#{row}-open") |> render_click()
+
+    view |> element("#object-#{row}-mark_handled") |> render_click()
     render_async(view)
 
-    assert for(r <- Ontic.Attention.state().rows, r.kind == :slack, do: r) == []
-    refute has_element?(view, "#waiting-row-peer-airbox--slack-D0ZURI")
+    assert from_peers.() == []
+    refute has_element?(view, "#waiting-row-peer-airbox--" <> id)
   end
 
   @tag spec: "ontic.attention.remote_home_actions"

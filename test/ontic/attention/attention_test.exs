@@ -13,7 +13,7 @@ defmodule Ontic.AttentionTest do
   import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2, ctx: 1, use_secrets: 1]
 
   alias Ontic.{Attention, Ledger, Ontology, Pending, Repo, Tools}
-  alias Ontic.Attention.{Ack, Bw, Row, Slack, Store}
+  alias Ontic.Attention.{Ack, Bw, Row, Store}
   alias Ontic.Ledger.Change
   alias Ontic.Ontology.{Fact, FactSource, Node, Source}
   alias Ontic.Pending.Item
@@ -102,12 +102,13 @@ defmodule Ontic.AttentionTest do
 
   defp kinds(state), do: Enum.map(state.rows, & &1.kind)
 
-  describe "six sources" do
+  describe "the sources" do
     @tag spec: "ontic.attention.six_sources"
     @tag spec: "ontic.attention.scn.all_sources_render"
-    test "one row per waiting thing from five sources, a draft's hold, item and card once", %{
-      seeded: s
-    } do
+    test "one row per waiting thing, a draft's hold, item and card once, and none for unread Slack",
+         %{
+           seeded: s
+         } do
       %{"triage" => triage, "ontic" => ontic} = paths = boards(["triage", "ontic"])
 
       fake_bw!(%{
@@ -165,10 +166,10 @@ defmodule Ontic.AttentionTest do
       assert compact == %{state | agents: []}
       assert %DateTime{} = checked_at = state.sources.mcpd.checked_at
       assert Attention.check_times(DateTime.add(state.at, 30)).mcpd == checked_at
-      assert state.count == 8
+      assert state.count == 6
 
       assert Enum.sort(kinds(state)) ==
-               Enum.sort([:card, :draft, :report, :bw, :bw, :slack, :slack, :quota])
+               Enum.sort([:card, :draft, :report, :bw, :bw, :quota])
 
       assert [%Row{data: %{card: %{"id" => "ap_draft"}}}] =
                Enum.filter(state.rows, &(&1.kind == :draft))
@@ -177,23 +178,6 @@ defmodule Ontic.AttentionTest do
       assert Enum.map(state.agents, & &1.slug) |> Enum.take(2) == ["chief-of-staff", "triage-pm"]
       assert paths |> Map.values() |> Enum.sort() == Enum.sort(list_reads())
 
-      # Slack is asked twice, in conversations.list's channel types.
-      newest = %{
-        "include_messages" => true,
-        "max_messages_per_channel" => 1,
-        "max_channels" => 50
-      }
-
-      dms = Map.put(newest, "channel_types", "im,mpim")
-
-      mentions =
-        Map.merge(newest, %{
-          "channel_types" => "public_channel,private_channel",
-          "mentions_only" => true
-        })
-
-      assert_received {:mcpd, :tools_call, %{name: "slack_unreads", arguments: ^dms}}
-      assert_received {:mcpd, :tools_call, %{name: "slack_unreads", arguments: ^mentions}}
       refute_received {:mcpd, :tools_call, %{name: "slack_unreads"}}
     end
 
@@ -285,22 +269,13 @@ defmodule Ontic.AttentionTest do
       %{"triage" => triage} = boards(["triage"])
       fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]})
 
-      mcpd!(fn ->
-        [
-          conversation("C0CASE", "channel", "1765184400.000200",
-            text: "Zuri Yale owns the poller now"
-          )
-        ]
-      end)
+      mcpd!(fn -> [] end)
 
       tables = [Fact, FactSource, Node, Source, Change, Session, Ack]
       before = Map.new(tables, &{&1, Repo.aggregate(&1, :count)})
 
-      assert {:ok, [%{id: "C0CASE", kind: :mention, preview: "Zuri Yale owns the poller now"}]} =
-               Slack.read()
-
       good = Attention.refresh()
-      assert good.sources.bw.status == :ok and good.sources.slack.status == :ok
+      assert good.sources.bw.status == :ok
 
       raise_on!(triage)
       failing = Attention.refresh()
@@ -313,8 +288,6 @@ defmodule Ontic.AttentionTest do
 
   describe "a failing source" do
     setup do
-      {:ok, answer} = Agent.start_link(fn -> :ok end)
-
       %{"triage" => triage} = boards(["triage"])
       fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]})
 
@@ -327,35 +300,29 @@ defmodule Ontic.AttentionTest do
       }
 
       mcpd!(
-        fn ->
-          case Agent.get(answer, & &1) do
-            :ok -> [conversation("C0CASE", "channel", "1765184400.000200")]
-            :down -> {:error, "503 Service Unavailable"}
-          end
-        end,
+        fn -> [] end,
         %{cards: fn -> %{"cards" => [card], "draining" => false} end}
       )
 
-      {:ok, answer: answer}
+      {:ok, triage: triage}
     end
 
     @tag spec: "ontic.attention.failing_source_lamp"
-    @tag spec: "ontic.attention.scn.slack_fails"
+    @tag spec: "ontic.attention.scn.bw_fails"
     @tag spec: "ontic.attention.scn.lamp_clears"
     test "names itself, disables only its own rows, and clears on the next good check", %{
-      answer: answer
+      triage: triage
     } do
       Attention.refresh(now: @nine)
-      Agent.update(answer, fn _ -> :down end)
+      raise_on!(triage)
       state = Attention.refresh(now: DateTime.add(@nine, 5, :minute))
 
-      assert [{:slack, _message}] = Attention.failing(state)
+      assert [{:bw, _message}] = Attention.failing(state)
       by_kind = Map.new(state.rows, &{&1.kind, &1})
-      assert Attention.down?(state, by_kind.slack)
+      assert Attention.down?(state, by_kind.bw)
       refute Attention.down?(state, by_kind.card)
-      refute Attention.down?(state, by_kind.bw)
 
-      Agent.update(answer, fn _ -> :ok end)
+      Agent.update(Ontic.AttentionFakes.Bw, &Map.put(&1, :raise, []))
       state = Attention.refresh(now: DateTime.add(@nine, 10, :minute))
       assert Attention.failing(state) == []
     end
@@ -371,15 +338,14 @@ defmodule Ontic.AttentionTest do
     @tag spec: "ontic.attention.scn.failing_source_ages"
     @tag spec: "ontic.attention.scn.age_at_minute_boundary"
     test "rows read the minutes since their source's last good check, growing while it fails", %{
-      answer: answer
+      triage: triage
     } do
       Attention.refresh(now: @nine)
-      Agent.update(answer, fn _ -> :down end)
+      raise_on!(triage)
       Attention.refresh(now: DateTime.add(@nine, 5, :minute))
       Attention.refresh(now: DateTime.add(@nine, 10, :minute))
 
-      assert Store.get(:slack).checked_at == @nine
-      assert Store.get(:bw).checked_at == DateTime.add(@nine, 10, :minute)
+      assert Store.get(:bw).checked_at == @nine
 
       assert Attention.checked_ago(@nine, DateTime.add(@nine, -1)) == "checked just now"
       assert Attention.checked_ago(@nine, DateTime.add(@nine, 59)) == "checked just now"
@@ -388,27 +354,23 @@ defmodule Ontic.AttentionTest do
       assert Attention.checked_ago(@nine, DateTime.add(@nine, 270, :second)) ==
                "checked 4 min ago"
 
-      assert Attention.checked_ago(Store.get(:slack).checked_at, DateTime.add(@nine, 12, :minute)) ==
+      assert Attention.checked_ago(Store.get(:bw).checked_at, DateTime.add(@nine, 12, :minute)) ==
                "checked 12 min ago"
     end
   end
 
   describe "acks" do
     @tag spec: "ontic.attention.acks_through_ledger"
-    @tag spec: "ontic.attention.scn.hand_to_pm_slack"
     @tag spec: "ontic.attention.ack_until_newer_marker"
     @tag spec: "ontic.attention.scn.same_marker_stays_settled"
-    @tag spec: "ontic.attention.scn.newer_message_returns"
-    test "a settled Slack row writes one ledger ack as the owner and stays out until a newer message arrives" do
-      {:ok, ts} = Agent.start_link(fn -> "1765184400.000200" end)
+    test "a settled ticket writes one ledger ack as the owner and stays out" do
+      %{"triage" => triage} = boards(["triage"])
+      fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]})
+      history!(triage, "bw-2x8", "label bw-2x8 +needs-owner", "2026-12-04 08:00")
 
-      mcpd!(fn ->
-        [conversation("C0CASE", "channel", Agent.get(ts, & &1), text: "breaker thresholds")]
-      end)
-
-      [row] = Attention.refresh().rows |> Enum.filter(&(&1.kind == :slack))
+      assert [%Row{kind: :bw} = row] = Attention.refresh().rows
       assert {:ok, %Ack{} = ack} = Attention.ack(row)
-      assert {ack.kind, ack.key, ack.marker} == {:slack, "C0CASE", "1765184400.000200"}
+      assert {ack.kind, ack.key, ack.marker} == {:bw, triage <> "#bw-2x8", row.data.ticket.marker}
 
       change =
         Repo.one(
@@ -423,11 +385,7 @@ defmodule Ontic.AttentionTest do
       refute Enum.any?(Map.values(Map.from_struct(ack)), &(is_binary(&1) and &1 =~ "breaker"))
 
       assert Attention.refresh().rows == []
-      assert Ack.settles?(Ack.by_key(), :slack, "C0CASE", "1765184400.000200")
-      refute Ack.settles?(Ack.by_key(), :slack, "C0CASE", "1765188000.000900")
-
-      Agent.update(ts, fn _ -> "1765188000.000900" end)
-      assert [%Row{kind: :slack, id: "slack-C0CASE"}] = Attention.refresh().rows
+      assert Attention.refresh().rows == []
     end
 
     @tag spec: "ontic.attention.ack_until_newer_marker"

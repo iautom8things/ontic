@@ -4,9 +4,6 @@ defmodule Ontic.Mcpd.Disabled do
   @disabled "External tools are disabled."
 
   @impl Ontic.Mcpd.Client
-  def call_tool("slack", "slack_unreads", _, _),
-    do: {:ok, %{"content" => [%{"text" => ~s({"channels":[]})}]}}
-
   def call_tool(_, _, _, _), do: {:error, @disabled}
 
   @impl Ontic.Mcpd.Client

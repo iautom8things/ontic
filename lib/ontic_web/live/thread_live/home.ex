@@ -3680,29 +3680,12 @@ defmodule OnticWeb.ThreadLive.Home do
     }
   end
 
-  defp source_module(:slack), do: "Ontic.Attention.Slack"
   defp source_module(:bw), do: "Ontic.Attention.Bw"
   defp source_module(:records), do: "Ontic.Repo"
   defp source_module(_mcpd), do: "Ontic.Mcpd.Poller"
 
   # The error in words: what broke and what to do, with mcpd's or bw's own
   # message under it when that says more.
-  defp words(%{source: :slack, message: message}) do
-    cond do
-      message =~ "1Password" or message =~ "op://" ->
-        "mcpd could not read Slack's token from 1Password. Approve mcpd in 1Password on #{Ontic.Instances.name()}, then Retry."
-
-      message =~ ~r/timeout|did not answer within/i ->
-        "mcpd took too long to read Slack, so Ontic stopped waiting."
-
-      message =~ "could not be reached" ->
-        "Ontic could not reach mcpd on this machine."
-
-      true ->
-        "mcpd hit an error reading Slack."
-    end
-  end
-
   defp words(%{source: :bw, partial: true}),
     do:
       "That board's tickets are missing until bw can read it. Tickets from the other boards still show."
@@ -4193,7 +4176,7 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp checked(%Attention{sources: sources}, %Row{source: source})
-       when source in [:mcpd, :bw, :slack],
+       when source in [:mcpd, :bw],
        do: sources[source] && sources[source].checked_at
 
   defp checked(_state, _row), do: nil
@@ -4209,7 +4192,6 @@ defmodule OnticWeb.ThreadLive.Home do
   defp harness_key(harness), do: harness
 
   defp source_key("bw"), do: :bw
-  defp source_key("slack"), do: :slack
   defp source_key("mcpd"), do: :mcpd
   defp source_key("records"), do: :records
   defp source_key(_source), do: nil
@@ -4223,6 +4205,5 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp source_name(:mcpd), do: "mcpd"
   defp source_name(:bw), do: "bw"
-  defp source_name(:slack), do: "Slack"
   defp source_name(:records), do: "Database"
 end
