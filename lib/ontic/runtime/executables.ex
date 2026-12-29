@@ -69,7 +69,7 @@ defmodule Ontic.Runtime.Executables do
           String.split(path, ":", trim: true)
       end
 
-    Enum.find_value(dirs, {:error, :enoent}, fn dir ->
+    Enum.find_value(dirs, {:error, {:no_executable, harness}}, fn dir ->
       case verify(Path.join(dir, name), realpath) do
         {:ok, _, _} = ok -> ok
         _ -> nil
