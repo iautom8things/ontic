@@ -147,6 +147,20 @@ defmodule OnticWeb.ProjectLive.SetUp do
      end)}
   end
 
+  @doc """
+  Sets the project the form just made up on `machine`, which makes its PM since none is here,
+  and picks that machine to run it.
+  """
+  def run_pm(socket, project, machine) do
+    socket
+    |> assign(set_up_waits: [machine], set_up_ticked: socket.assigns.set_up_ticked -- [machine])
+    |> start_async({:new_pm_there, machine, project}, fn ->
+      with {:ok, _there, note} <- Remote.set_up_project(machine, project),
+           {:ok, project} <- Remote.take_lead(machine, project),
+           do: {:ok, project, note}
+    end)
+  end
+
   @doc "One ticked machine answered: the sentence to show, when it did not all work."
   def new_answered(socket, instance, result) do
     answer = with {:exit, _reason} <- result, do: {:ok, {:error, :offline}}
@@ -230,9 +244,13 @@ defmodule OnticWeb.ProjectLive.SetUp do
     assigns.peer_leads ++ named
   end
 
-  @doc "The rows with a sentence, by machine."
-  def rows(assigns) do
+  @doc """
+  The rows with a sentence, by machine. The one that gets the new PM (`pm_there`) is set up
+  with it, so it has nothing left to tick.
+  """
+  def rows(assigns, pm_there \\ nil) do
     for {instance, %{say: say} = place} when say != nil <- shown(assigns),
+        not (place.button? and instance == pm_there),
         do: Map.put(place, :instance, instance)
   end
 
