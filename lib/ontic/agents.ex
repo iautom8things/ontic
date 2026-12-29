@@ -532,7 +532,8 @@ defmodule Ontic.Agents do
   Settles the agent's canonical chat, as `Ontic.Threads.settle/1` does a
   thread: its row leaves the lists until a message, a finished turn or a hold
   brings it back (`stir/1`). It ends no session and cancels no watch. A chat
-  already settled keeps its first time and writes nothing. An agent with no
+  already settled keeps its first time and writes nothing. Only the owner's own
+  settle says they saw a stuck end (`Ontic.Threads.quiet_settle_at/1`). An agent with no
   such chat (`tuckable?/1`) answers `{:error, :not_tuckable}`, here and in
   the calls below.
   """
@@ -540,9 +541,13 @@ defmodule Ontic.Agents do
   def settle(%Agent{} = agent, actor \\ :owner) do
     tuck(actor, agent, "Settled", fn current ->
       if_tuckable(current, fn ->
-        [settled_at: current.settled_at || DateTime.utc_now(), snoozed_until: nil]
+        [settled_at: current.settled_at || settle_time(actor, current), snoozed_until: nil]
       end)
     end)
+  end
+
+  defp settle_time(actor, agent) do
+    if owner?(actor), do: DateTime.utc_now(), else: Ontic.Threads.quiet_settle_at(agent)
   end
 
   @doc "Brings a settled canonical chat back into the lists."
