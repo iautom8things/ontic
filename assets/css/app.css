@@ -3173,6 +3173,8 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     --quick-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-1_5) + var(--o-sp-9) + var(--o-sp-1));
   }
 
+  .o-row-quick:not(:has(*)) { display: none; }
+
   .o-row-quick[data-waits] { inset-inline-end: calc(var(--quick-end) + var(--o-sp-9)); }
 
   html:not([data-cmd-held="true"]) .o-triage-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"][data-row-menu])):has(> .o-row-quick) {

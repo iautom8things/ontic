@@ -1545,6 +1545,7 @@ defmodule OnticWeb.Rail do
         </.projects_pane>
       </.row_menus>
 
+      <RailTriage.quick_set />
       <RailMenu.menu ctx={@ctx_menu} sheet={@ctx_sheet} target={@myself} />
       <%!-- What p and the palette press, also where the rail itself is hidden. --%>
       <button
@@ -3505,7 +3506,7 @@ defmodule OnticWeb.Rail do
       <.tree_buttons row={@row} dom={@dom} unfolded={@unfolded} target={@target} />
       <QuickAct.row_count row={@row} dom={@dom} />
       <RailTriage.actions row={@row} dom={@dom} target={@target} />
-      <RailTriage.quick :if={@target && @selecting == nil} row={@row} dom={@dom} target={@target} />
+      <RailTriage.quick :if={@target && @selecting == nil} row={@row} dom={@dom} />
       <.link
         :if={@row[:by] && @row.by.path && @selecting == nil}
         {@link.(@row.by.path) |> Keyword.delete(:"data-thread-row")}
@@ -4414,7 +4415,7 @@ defmodule OnticWeb.Rail do
         dom={@dom}
         target={@target}
       />
-      <RailTriage.quick :if={@target && @selecting == nil} row={@row} dom={@dom} target={@target} />
+      <RailTriage.quick :if={@target && @selecting == nil} row={@row} dom={@dom} />
       <.menu_dots :if={@target == nil and @selecting == nil} row={@row} dom={@dom} />
     </div>
     <.branch
