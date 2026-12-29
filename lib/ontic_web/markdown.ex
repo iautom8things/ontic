@@ -149,8 +149,12 @@ defmodule OnticWeb.Markdown do
   @span_slot ~r/<span class="ontic-(?:chip-(\d+)|entity-(\d+)|uuid-(\d+)|ticket(-code)?" data-ticket="([a-z0-9.\-]+))"><\/span>/
   @link_slot ~r/<a href="#{Regex.source(@issue_url)}(?:[?#][^"<>\s]*+)?"(?![^>]*class="md-url")[^>]*>(.*?)<\/a>/s
   @slot ~r/#{Regex.source(@span_slot)}|#{Regex.source(@link_slot)}/s
-  # A paragraph or list item that holds one slot and nothing else.
-  @alone ~r/<(p|li)>(?=\s*(?:#{Regex.source(@span_slot)}|<a href="#{Regex.source(@issue_url)}[^>]*>[^<]*+(?:<(?!\/a>)[^<]*+)*+<\/a>)\s*<\/\g{1}>)/
+  # A paragraph, list item or cell that holds one slot, file or id and no
+  # words. In a list item the file's sheet, a div, stands behind it.
+  @one_link ~r/<a href="#{Regex.source(@issue_url)}[^>]*>[^<]*+(?:<(?!\/a>)[^<]*+)*+<\/a>/
+  @one_ref ~r/<button [^>]*class="md-ref[^>]*>[^<]*+(?:<(?!\/button>)[^<]*+)*+<\/button>/
+  @one ~r/#{Regex.source(@span_slot)}|#{Regex.source(@one_link)}|#{Regex.source(@one_ref)}/
+  @alone ~r/<(p|li|td)\b([^>]*)>(?=\s*(?:#{Regex.source(@one)})\s*<(?:\/\g{1}>|div\b))/
 
   @doc false
   def issue_key(url) do
@@ -1554,9 +1558,9 @@ defmodule OnticWeb.Markdown do
       else: "<code>" <> escape(code) <> "</code>"
   end
 
-  # A chip that shares its line with no words may take a taller tap on the
+  # A chip or reference that shares its line with no words may take a taller tap on the
   # phone than one inside a sentence (.md-alone in app.css).
-  defp alone(html), do: Regex.replace(@alone, html, ~S(<\1 class="md-alone">))
+  defp alone(html), do: Regex.replace(@alone, html, ~S(<\1\2 class="md-alone">))
 
   defp split(html, refs, entities, uuids) do
     entities = List.to_tuple(entities)

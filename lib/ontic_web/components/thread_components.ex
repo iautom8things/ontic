@@ -5046,7 +5046,7 @@ defmodule OnticWeb.ThreadComponents do
   ring, its title, a text lamp while it waits on the owner or is stuck, and
   for a session that ended, when. Each opens its page in Ontic through
   `<.link navigate>`, never a new tab. On the phone it takes taps in its own line, and in 44 px
-  when it stands alone in its paragraph or list item. A thing the page does not know reads as the words, with the `path` a link gave
+  when it stands alone in its paragraph, list item or cell. A thing the page does not know reads as the words, with the `path` a link gave
   beside them. Another page of Ontic is a plain link, and a file opens in a new
   tab.
   """
@@ -5105,7 +5105,7 @@ defmodule OnticWeb.ThreadComponents do
   A ticket id in prose (ontic.web.threads.req.ticket_chips). A ticket the
   page knows reads as a chip: the ticket glyph and the id as written, in
   the line's own height. On the phone it takes taps in its own line, and in
-  44 px when it stands alone in its paragraph or list item. With an `href`
+  44 px when it stands alone in its paragraph, list item or cell. With an `href`
   (the session reader, the Tickets page) it links to the ticket's page;
   without one it opens the thread's ticket drawer. An id no board holds
   reads as it was written, text or code. A linked ticket keeps its label

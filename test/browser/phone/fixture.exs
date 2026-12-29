@@ -243,7 +243,7 @@ defmodule Ontic.PhoneProbes do
               if(n == 7, do: fence, else: "") <>
               if(n == 12,
                 do:
-                  "\n\nThe [plan](/projects/triage) follows the [guide](https://example.com/guide).\\\nont-ab12 waits for it.\n\n- ont-ab12",
+                  "\n\nThe [plan](/projects/triage) follows the [guide](https://example.com/guide).\\\nont-ab12 waits for it.\n\n- ont-ab12\n\nRead the [notes](https://example.com/guide) with\\\n`lib/import/steps.ex` first.\n\nThe [entry](https://example.com/guide) names\\\n5b0f3a1c-7d42-4e19-9c60-2f8d1e7a4b35, which is its record.\n\n- `lib/import/alone.ex`",
                 else: ""
               ) <> evidence,
             at
@@ -1519,7 +1519,7 @@ defmodule Ontic.PhoneProbes do
                   "type" => "agent",
                   "at" => "2026-12-09T07:21:00Z",
                   "text" =>
-                    "The [plan](/projects/triage) follows the [guide](https://example.com/guide).\\\nont-gh78 waits for it.\n\n- ont-gh78",
+                    "The [plan](/projects/triage) follows the [guide](https://example.com/guide).\\\nont-gh78 waits for it.\n\n- ont-gh78\n\nRead the [notes](https://example.com/guide) with\\\n`lib/import/steps.ex` first.\n\nThe [entry](https://example.com/guide) names\\\n5b0f3a1c-7d42-4e19-9c60-2f8d1e7a4b35, which is its record.\n\n- `lib/import/alone.ex`",
                   "tickets" => [
                     %{"id" => "ont-gh78", "board" => "harbour", "title" => "Paint the pier"}
                   ],
