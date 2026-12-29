@@ -118,7 +118,7 @@ defmodule OnticWeb.ThreadComponents do
          (docs/design/STYLE.md, Phone shell). --%>
     <header
       id="thread-header"
-      class="flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-2 py-2 backdrop-blur-lg desk:gap-2 desk:px-4 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
+      class="@container flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-2 py-1 backdrop-blur-lg desk:flex-wrap desk:gap-x-2 desk:px-4 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
     >
       <.link
         :if={!(@thread && @thread.parent)}
@@ -152,12 +152,16 @@ defmodule OnticWeb.ThreadComponents do
         label={@thread.name}
       />
       <.icon :if={@home} name={Nav.place(:home).icon} class="size-6 shrink-0 text-icon max-desk:mr-2" />
-      <div class="@container min-w-0 flex-1">
+      <div class="min-w-0 flex-1 desk:contents">
         <h1
           id="thread-title-line"
-          class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold"
+          class="flex min-w-0 items-center gap-1.5 text-body leading-body-sm font-semibold desk:flex-1"
         >
-          <span id="thread-title" class="truncate">
+          <span
+            id="thread-title"
+            title={@thread && @thread.kind == :worker && @thread.name}
+            class="truncate"
+          >
             {cond do
               @thread -> Thread.title(@thread)
               @home -> Nav.place(:home).label
@@ -183,14 +187,18 @@ defmodule OnticWeb.ThreadComponents do
           <span
             :if={@thread && @thread.ref && @thread.ref != @thread.name}
             id="thread-ref"
-            class="max-desk:hidden shrink-0 font-mono text-caption font-medium text-graphite"
+            title={@thread.ref}
+            class="max-w-1/3 shrink-0 truncate font-mono text-caption font-medium text-graphite max-desk:hidden"
           >
             {@thread.ref}
           </span>
         </h1>
-        <%!-- The line stays one line and gives way at its end. Beside a rail
-             in half a screen the project and the autonomy pill leave it. --%>
-        <div class="flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption">
+        <%!-- On the desk the subtitle uses the space under the header controls.
+             Measure it against the thread column, which narrows beside Inspector. --%>
+        <div
+          :if={@thread}
+          class="flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite desk:order-last desk:basis-full @2xl:desk:pl-10 @max-2xl:desk:gap-x-1 @max-2xl:desk:text-caption max-desk:overflow-hidden max-desk:text-caption"
+        >
           <span
             :if={@state?}
             id="thread-state"
@@ -209,10 +217,14 @@ defmodule OnticWeb.ThreadComponents do
           <span :if={@thread && @thread.helper_title} id="thread-helper-model" class="truncate">
             {@thread.name}
           </span>
-          <span :if={@thread && @thread.record} class="flex min-w-0 items-center gap-0.5">
+          <span
+            :if={@thread && @thread.record}
+            class="flex min-w-0 items-center gap-0.5 desk:max-w-1/4 desk:shrink-0"
+          >
             <span
               :if={!same_name?(@thread)}
               id="thread-agent"
+              title={@thread.name}
               class="truncate font-semibold text-ink-2"
             >
               {@thread.name}
@@ -240,15 +252,16 @@ defmodule OnticWeb.ThreadComponents do
           <span
             :if={@thread && @thread.record && @thread.project}
             aria-hidden="true"
-            class="@max-md:hidden max-desk:hidden"
+            class="max-desk:hidden"
           >
             ·
           </span>
           <.link
             :if={@thread && @thread.record && @thread.project}
             id="thread-project"
+            title={@thread.project.name}
             navigate={"/projects/" <> @thread.project.slug}
-            class="flex min-w-0 items-center gap-1 text-graphite hover:text-ink hover:underline @max-md:hidden max-desk:hidden"
+            class="flex min-w-0 max-w-1/4 shrink-0 items-center gap-1 text-graphite hover:text-ink hover:underline max-desk:hidden"
           >
             <Glyphs.kind_glyph kind={:project} class="size-3.5 shrink-0" />
             <span class="truncate">{@thread.project.name}</span>
@@ -284,32 +297,40 @@ defmodule OnticWeb.ThreadComponents do
             type="button"
             phx-click="inspect_tab"
             phx-value-tab="ledger"
-            class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-sm text-meta text-ink-2 hover:text-ink hover:underline max-desk:hidden"
+            title={
+              if @guard.next_run_at,
+                do: "Guarded · #{@guard_words} · next #{Stamp.stamp(@guard.next_run_at)}",
+                else: "Guarded · #{@guard_words}"
+            }
+            class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-sm whitespace-nowrap text-ink-2 hover:text-ink hover:underline max-desk:hidden"
           >
             <.icon name="hero-clock-micro" class="size-3.5 shrink-0 text-icon" />
-            <span class="truncate">
-              Guarded · {@guard_words}<span :if={@guard.next_run_at}> · next {Stamp.stamp(@guard.next_run_at)} (<.clock
-                  id="thread-guard-countdown"
-                  until={@guard.next_run_at}
-                />)</span>
+            <span class="@max-2xl:sr-only">Guarded ·</span>
+            <span class="truncate @max-lg:sr-only">{@guard_words}</span>
+            <span :if={@guard.next_run_at} class="sr-only">
+              · next {Stamp.stamp(@guard.next_run_at)} (<.clock
+                id="thread-guard-countdown"
+                until={@guard.next_run_at}
+              />)
             </span>
           </button>
           <span
             :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
             aria-hidden="true"
-            class="@max-md:hidden max-desk:hidden"
+            class="max-desk:hidden"
           >
             ·
           </span>
           <button
             :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
             id="thread-autonomy-pill"
+            title={@autonomy_pill.label}
             type="button"
             aria-expanded={to_string(@inspector_tab == "context")}
             aria-label={"Autonomy: #{@autonomy_pill.label}. Open Context inspector"}
             phx-click="inspect_tab"
             phx-value-tab="context"
-            class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full bg-well px-2 py-0.5 text-caption font-medium text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink @max-md:hidden max-desk:hidden"
+            class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full bg-well px-2 py-0.5 text-caption font-medium text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink max-desk:hidden"
           >
             <.icon
               name={
@@ -319,10 +340,10 @@ defmodule OnticWeb.ThreadComponents do
               }
               class="size-3.5 shrink-0 text-icon"
             />
-            <span class="truncate">{@autonomy_pill.label}</span>
+            <span class="truncate @max-lg:sr-only">{@autonomy_pill.label}</span>
           </button>
-          <%!-- Under the panel breakpoint the line has no room for these:
-               Session info carries both. --%>
+          <%!-- The folder yields first when the column narrows. Session info
+               carries the machine and the whole path at every width. --%>
           <span :if={@thread && @instance} aria-hidden="true" class="max-panel:hidden">·</span>
           <.instance_tag
             :if={@thread && @instance}
@@ -330,8 +351,15 @@ defmodule OnticWeb.ThreadComponents do
             name={@instance}
             class="shrink-0 max-panel:hidden"
           />
-          <span :if={@thread && @cwd} aria-hidden="true" class="max-panel:hidden">·</span>
-          <.folder :if={@thread && @cwd} id="thread-cwd" path={@cwd} class="max-panel:hidden" />
+          <span :if={@thread && @cwd} aria-hidden="true" class="@max-4xl:hidden max-panel:hidden">
+            ·
+          </span>
+          <.folder
+            :if={@thread && @cwd}
+            id="thread-cwd"
+            path={@cwd}
+            class="@max-4xl:hidden max-panel:hidden"
+          />
           <%!-- A thread with the composer's quick switches shows where it
                runs there, and a project thread's title carries its mark. --%>
           <.runs_on
@@ -8788,13 +8816,8 @@ defmodule OnticWeb.ThreadComponents do
         )
       ]}
     >
-      <%!-- The dock's band: one row in the dock's own flow above the
-           composer, on the thread column, so nothing in it covers the field
-           or an entry. It holds the ask pill, another agent's question and
-           Last turn at its end. A thread with messages keeps the row free, so
-           what comes and goes in it moves no line. The toasts stand above it from Layouts.app, on the
-           top layer (Surfaces.toasts/1, dock :composer; docs/design/STYLE.md,
-           Placement). --%>
+      <%!-- Reserve the row above the field for Last turn and the question.
+           When both kinds of questions wait, the ask pill gets its own row. --%>
       <%!-- The band also takes Quote from the selection's bar and opens a
            message's menu (.SelectionQuote). --%>
       <div
@@ -8802,8 +8825,8 @@ defmodule OnticWeb.ThreadComponents do
         phx-hook=".SelectionQuote"
         data-quote-author={@chips && @quote_author}
         class={[
-          "group/band pointer-events-none mx-auto flex max-w-(--o-layout-column) flex-wrap items-center gap-2",
-          @in_thread && @keep_row && "mb-1.5 min-h-(--o-hit) desk:min-h-(--o-control)"
+          "group/band pointer-events-none mx-auto flex max-w-(--o-layout-column) flex-wrap items-center gap-3 desk:gap-x-5",
+          @in_thread && @keep_row && "mb-2 min-h-(--o-hit) desk:min-h-(--o-control)"
         ]}
       >
         <div
@@ -10420,7 +10443,7 @@ defmodule OnticWeb.ThreadComponents do
       id="last-sent"
       phx-update="ignore"
       inert
-      class="pointer-events-auto ml-auto grid shrink-0 self-stretch inert:hidden"
+      class="pointer-events-auto ml-auto grid shrink-0 inert:hidden"
     >
       <.button
         id="jump-last-sent"
@@ -10429,7 +10452,7 @@ defmodule OnticWeb.ThreadComponents do
         size="sm"
         aria-label="Last turn"
         title="Last turn"
-        class="h-full min-w-(--o-hit) aria-busy:opacity-50"
+        class="min-w-(--o-hit) aria-busy:opacity-50"
       >
         <span class="max-desk:group-has-[[data-question]:not([hidden])]/band:hidden">Last turn</span>
         <.icon name="hero-arrow-up-mini" class="size-4" />
