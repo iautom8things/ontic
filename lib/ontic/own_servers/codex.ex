@@ -26,7 +26,7 @@ defmodule Ontic.OwnServers.Codex do
   """
   alias Ontic.Harness.Codex
   alias Ontic.Harness.Models.Refresh
-  alias Ontic.OwnServers.{Digest, SettingsFile}
+  alias Ontic.OwnServers.{Digest, SettingsFile, Toml}
   alias Ontic.Runtime.{ChildEnv, CodexProject, HookPlan, Launch}
 
   # Codex looks up each remote server's login for its list.
@@ -105,56 +105,40 @@ defmodule Ontic.OwnServers.Codex do
 
   def digests(_launch), do: %{}
 
-  # Codex itself notes here which folders it trusts, and that says nothing about a server.
-  @trust ~r/^\[projects\.[^\n]*\]\n(?:trust_level = "[a-z]+"\n?)?/m
-  @table ~r/^(?=[ \t]*\[)/m
-  @server ~r/\A[ \t]*\[mcp_servers\.(?:"([^"\\\n]+)"|([A-Za-z0-9_-]+))(?:\.[^\n]*)?\][ \t]*(?:#[^\n]*)?(?:\n|\z)/
-
-  # What config.toml says in the tables of each server, and under `:shared` all it says
-  # elsewhere that could be about any. Codex and the owner change the rest at any time, such as
-  # the model. Hashes alone, since the file can hold secrets.
+  # What config.toml sets of each server, and under `:shared` what it sets elsewhere that could
+  # be about any: a profile and the servers of one. Codex and the owner change the rest at any
+  # time, such as the model. Hashes alone, since the file can hold secrets.
   defp settings(%{profile_home: "" <> _ = home}) do
-    with {:ok, text} <- SettingsFile.settled(fn -> toml(Path.join(home, "config.toml")) end) do
-      text
-      |> String.replace(@trust, "")
-      |> tables()
-      |> Enum.group_by(&about/1)
-      |> Map.delete(:no_server)
-      |> Map.new(fn {about, tables} -> {about, hash(tables)} end)
+    path = Path.join(home, "config.toml")
+
+    look = fn ->
+      with {:ok, text} <- toml(path), :error <- Toml.values(text), do: :unreadable
+    end
+
+    with :unreadable <- SettingsFile.settled(look), {:ok, text} <- toml(path) do
+      # Nobody can tell its servers apart, so any change counts for each.
+      %{shared: hash(text)}
     else
-      _none_or_unreadable -> nil
+      {:ok, values} ->
+        values
+        |> Enum.group_by(fn {path, _value} -> about(path) end)
+        |> Map.delete(:no_server)
+        |> Map.new(fn {about, values} ->
+          {about, values |> Enum.sort_by(&elem(&1, 0)) |> hash()}
+        end)
+
+      _none_or_unreadable ->
+        nil
     end
   end
 
   defp settings(_launch), do: nil
 
-  # In a text over several lines a line can look like a table, so such a file counts as a whole.
-  defp tables(text) do
-    if String.contains?(text, [~s("""), "'''"]),
-      do: ["mcp_servers\n" <> text],
-      else: String.split(text, @table)
-  end
+  defp about(["mcp_servers", name | _]), do: name
+  defp about(["profile" | _]), do: :shared
+  defp about(path), do: if("mcp_servers" in path, do: :shared, else: :no_server)
 
-  # The server a table belongs to. A backslash can spell a name another way, and a profile can
-  # bring servers.
-  defp about(table) do
-    case Regex.run(@server, table, capture: :all_but_first) do
-      [_ | _] = names ->
-        List.last(names)
-
-      nil ->
-        if String.contains?(table, ["mcp", "\\"]) or table =~ ~r/^[ \t]*["']?profile\b/m,
-          do: :shared,
-          else: :no_server
-    end
-  end
-
-  defp hash(tables) do
-    lines =
-      tables |> Enum.join("\n") |> String.split("\n") |> Enum.reject(&(String.trim(&1) == ""))
-
-    :sha256 |> :crypto.hash(Enum.join(lines, "\n")) |> Base.encode16()
-  end
+  defp hash(term), do: :sha256 |> :crypto.hash(:erlang.term_to_binary(term)) |> Base.encode16()
 
   # An empty file can be one that is being written. A disk that does not answer in time is
   # not asked again.

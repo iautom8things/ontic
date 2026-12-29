@@ -45,7 +45,7 @@ defmodule Ontic.OwnServers.Claude do
     folders = cwd |> Path.expand() |> real() |> up()
 
     with {:managed, false} <- {:managed, managed_hook?(Keyword.get(opts, :managed, @managed))},
-         {:ok, skip} <- skipped(home, folders, home |> state_files() |> Enum.map(&read/1)) do
+         {:ok, skip} <- skipped(home, folders, states(home)) do
       hooks_off? = hook?(home, folders)
       %{on?: true, skip: skip, hooks_off?: hooks_off?, note: note(skip, hooks_off?)}
     else
@@ -69,10 +69,11 @@ defmodule Ontic.OwnServers.Claude do
   def digests(home, cwd) do
     folders = cwd |> Path.expand() |> real() |> up()
     {here, main} = checkouts(folders)
-    around = Enum.uniq(folders ++ Enum.map(folders, &counterpart(&1, here, main)))
+    others = Enum.map(folders, &counterpart(&1, here, main))
+    around = Enum.uniq(folders ++ others ++ repository(here))
 
-    with {:ok, states} <- all(state_files(home)),
-         {:ok, projects} <- all(Enum.map(folders, &Path.join(&1, ".mcp.json"))),
+    with {:ok, states} <- home |> state_files() |> Enum.map(&state/1) |> all(),
+         {:ok, projects} <- folders |> Enum.map(&settled(Path.join(&1, ".mcp.json"))) |> all(),
          {:ok, skip} <- skipped(home, folders, states) do
       local = for state <- states, folder <- around, do: state |> project(folder) |> servers()
 
@@ -90,9 +91,7 @@ defmodule Ontic.OwnServers.Claude do
     end
   end
 
-  defp all(paths) do
-    found = Enum.map(paths, &settled/1)
-
+  defp all(found) do
     if :unreadable in found,
       do: :unreadable,
       else: {:ok, for({:ok, file} <- found, do: file)}
@@ -189,6 +188,17 @@ defmodule Ontic.OwnServers.Claude do
     end
   end
 
+  # Where Claude keeps the servers of one folder for all worktrees of a repository: at its main
+  # checkout, or at the bare repository itself.
+  defp repository(nil), do: []
+
+  defp repository(here) do
+    case Ontic.Worktrees.common_dir(here) do
+      {:ok, dir} -> [real(if Path.basename(dir) == ".git", do: Path.dirname(dir), else: dir)]
+      :error -> []
+    end
+  end
+
   defp counterpart(folder, same, same), do: folder
 
   defp counterpart(folder, here, main) do
@@ -217,6 +227,14 @@ defmodule Ontic.OwnServers.Claude do
   # Claude keeps its state beside its default home, or in a home that was named.
   defp state_files(home),
     do: for(folder <- [Path.dirname(home), home], do: Path.join(folder, ".claude.json"))
+
+  defp states(home), do: for(path <- state_files(home), {:ok, state} <- [state(path)], do: state)
+
+  # Claude keeps an object of folders there. With anything else nobody can tell what counts.
+  defp state(path) do
+    with {:ok, %{"projects" => projects}} when not is_map(projects) <- settled(path),
+         do: :unreadable
+  end
 
   # A file git tracks came with the repository, so it is not the owner's word.
   defp own_settings(folder) do

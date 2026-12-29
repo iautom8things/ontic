@@ -220,20 +220,30 @@ defmodule Ontic.OwnServers.CodexTest do
     assert Codex.digests(started) == %{}
   end
 
-  @tag spec: "ontic.runtime.own_servers.run_free"
-  @tag spec: "ontic.runtime.own_servers.settled_files"
-  test "a change to one server in config.toml makes that one ask in Run free, no other edit does" do
+  # For each of `texts`, a session that Codex started with the servers mail and notes as
+  # config.toml has them in it. Answers the file with a function that writes another text and
+  # says which servers changed since the last look, and which run without a question after it.
+  defp looks!(texts) do
+    launches = Enum.map(texts, &with_both/1)
+
+    launches
+    |> Task.async_stream(&Codex.prepare/1, timeout: 60_000, max_concurrency: 10)
+    |> Enum.zip_with(texts, fn {:ok, {:ok, started}}, text -> look(started, text) end)
+  end
+
+  defp with_both(text) do
     names = ~w(mail notes)
     servers = Map.new(names, &{&1, %{"command" => "x", "args" => ["-v"]}})
     layer = %{"name" => %{"type" => "user"}, "config" => %{"mcp_servers" => servers}}
     list = Enum.map(names, &server/1)
     launch = launch(list, list, [@ours], config: %{"layers" => [layer]})
-    toml = Path.join(launch.profile_home, "config.toml")
-    mail = ~s([mcp_servers.mail]\ncommand = "x"\nargs = [\n  "-v",\n]\n)
-    text = ~s(model = "m"\n\n#{mail}\n[mcp_servers."notes"]\ncommand = "x"\nargs = ["-v"]\n)
-    File.write!(toml, text)
-    assert {:ok, started} = Codex.prepare(launch)
+    File.write!(Path.join(launch.profile_home, "config.toml"), text)
+    launch
+  end
 
+  defp look(started, text) do
+    names = ~w(mail notes)
+    toml = Path.join(started.profile_home, "config.toml")
     id = Ecto.UUID.generate()
     digests = Codex.digests(started)
     assert map_size(digests) == 2
@@ -241,7 +251,6 @@ defmodule Ontic.OwnServers.CodexTest do
     :ok = Rows.open(id, Map.merge(row, %{own_digests: digests, own_same: digests}))
     on_exit(fn -> Rows.close(id) end)
 
-    # Which servers changed since the last look, and which run without a question after it.
     look = fn text ->
       File.write!(toml, text)
       changed = Allowances.checked(id, started, %{own_sources: Map.new(names, &{&1, "user"})})
@@ -249,40 +258,100 @@ defmodule Ontic.OwnServers.CodexTest do
     end
 
     assert look.(text) == {[], names}
+    {toml, look}
+  end
+
+  @both ~w(mail notes)
+  @mail ~s([mcp_servers.mail]\ncommand = "x"\nargs = [\n  "-v", # loud\n]\n)
+  @toml ~s(model = "m"\n\n#{@mail}\n[mcp_servers."notes"]\ncommand = "x"\nargs = ["-v"]\n)
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "a change to one server in config.toml makes that one ask in Run free, no other edit does" do
+    [{_toml, look}] = looks!([@toml])
 
     for same <- [
-          String.replace(text, ~s("m"), ~s("another")),
-          text <> ~s(\n[tui]\ntheme = "dark"\n),
-          text <> ~s(\n[projects."/tmp/mcp"]\ntrust_level = "trusted"\n)
+          String.replace(@toml, ~s("m"), ~s("another")),
+          String.replace(@toml, "# loud", "# quiet"),
+          @toml <> ~s(\n[tui]\ntheme = """\n[mcp_servers.mail]\ncommand = "y"\n"""\n),
+          @toml <> ~s(\n[projects."/tmp/mcp"]\ntrust_level = "trusted"\n),
+          @toml <> ~s(\n[profiles.fast]\nmodel = "small"\n),
+          ~s(mcp_oauth_callback_port = 4300\n) <> @toml
         ] do
-      assert {same, look.(same)} == {same, {[], names}}
+      assert {same, look.(same)} == {same, {[], @both}}
     end
 
     for one <- [
-          String.replace(text, ~s(  "-v",), ~s(  "-x",)),
-          String.replace(text, mail, ""),
-          text <> ~s(\n[mcp_servers.mail.env]\nKEY = "a"\n)
+          String.replace(@toml, ~s(  "-v",), ~s(  "-x",)),
+          String.replace(@toml, @mail, ""),
+          @toml <> ~s(\n[mcp_servers.mail.env]\nKEY = "a"\n),
+          @toml <> ~s(\n["mcp_\\u0073ervers".'mail'.env]\nKEY = "a"\n),
+          ~s(mcp_servers.mail.cwd = "/y"\n) <> @toml
         ] do
       assert {one, look.(one)} == {one, {["mail"], ["notes"]}}
-      assert look.(text) == {[], names}
+      assert look.(@toml) == {[], @both}
     end
+  end
 
-    # What could be about any server counts for each.
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  @tag spec: "ontic.runtime.own_servers.settled_files"
+  test "a change that could be about any server in config.toml counts for each" do
+    [{toml, look}] = looks!([@toml])
+
     for all <- [
-          ~s(profile = "work"\n) <> text,
-          ~s(mcp_servers.mail.command = "y"\n) <> text,
-          text <> ~s(\n["mcp_\\u0073ervers".mail]\ncommand = "y"\n),
-          text <> ~s(\n[tui]\ntheme = """\n[mcp_servers.mail]\n"""\n),
+          ~s(profile = "work"\n) <> @toml,
+          @toml <> ~s(\n[profiles.work.mcp_servers.mail]\ncommand = "y"\n),
+          @toml <> ~s(\n[projects."/tmp/a"]\nmcp_servers.mail.command = "y"\n),
+          @toml <>
+            ~s(\n[projects."/tmp/a"]\ntrust_level = "trusted"\nmcp_servers.mail.url = "y"\n),
+          @toml <> "\nbroken = [\n",
           "\n"
         ] do
-      assert {all, look.(all)} == {all, {names, []}}
-      assert look.(text) == {[], names}
+      assert {all, look.(all)} == {all, {@both, []}}
+      assert look.(@toml) == {[], @both}
     end
 
-    # One look that meets an empty file, as while Codex writes it, changes nothing.
+    # One look that meets a file that is being written changes nothing.
     Ontic.TestEnv.mark_async()
-    Ontic.TestEnv.put(:own_servers_pause, fn _ms -> File.write!(toml, text) end)
-    assert look.("") == {[], names}
+    Ontic.TestEnv.put(:own_servers_pause, fn _ms -> File.write!(toml, @toml) end)
+    for half <- ["", ~s(model = "m), "[mcp_servers.ma"], do: assert(look.(half) == {[], @both})
+  end
+
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "each way to write a server in config.toml is told apart from the others" do
+    long = fn text -> ~s(args = ["-c", """#{text}"""]\n) end
+    quoted = fn text -> "args = ['-c', '''#{text}''']\n" end
+    notes = ~s([mcp_servers.notes]\ncommand = "x"\n)
+
+    cases = [
+      {~s(mcp_servers = { mail = { command = "x", args = ["-v"] }, notes = { command = "x" } }\n),
+       ~s(["-v"]), ~s(["-y"])},
+      {~s(mcp_servers.mail.command = "x"\nmcp_servers.notes.command = "x"\n),
+       ~s(mail.command = "x"), ~s(mail.command = "y")},
+      {~s(mcp_servers.mail.args = [\n  "a=[",\n  "b"\n]\nmcp_servers.notes.command = "x"\n),
+       ~s("b"), ~s("c")},
+      {~s([mcp_servers]\nmail = {command = "x"}\nnotes = {command = "x"}\n),
+       ~s(mail = {command = "x"}), ~s(mail = {command = "y"})},
+      {~s([mcp_servers.'mail']\ncommand = "x"\n) <> notes, ~s('mail']\ncommand = "x"),
+       ~s('mail']\ncommand = "y")},
+      {String.replace(@toml, "\n", "\r\n"), ~s(  "-v"), ~s(  "-y")},
+      # Only a blank line, or the space at the end of a line, is another.
+      {~s([mcp_servers.mail]\ncommand = "x"\n) <> long.("a\nb") <> notes, "a\nb", "a\n\nb"},
+      {~s([mcp_servers.mail]\ncommand = "x"\n) <> quoted.("a\nb") <> notes, "a\nb", "a \nb"},
+      {~s([mcp_servers.mail]\ncommand = "x"\n) <>
+         long.(~S(\"""\n[mcp_servers.notes])) <> notes, ~S(\n[mcp), ~S(\n [mcp)}
+    ]
+
+    cases = for {text, from, to} <- cases, do: {~s(model = "m"\n) <> text, from, to}
+    looks = cases |> Enum.map(&elem(&1, 0)) |> looks!()
+
+    for {{text, from, to}, {_toml, look}} <- Enum.zip(cases, looks) do
+      assert String.contains?(text, from)
+      assert {text, look.(String.replace(text, ~s("m"), ~s("another")))} == {text, {[], @both}}
+      one = String.replace(text, from, to)
+      assert {one, look.(one)} == {one, {["mail"], ["notes"]}}
+      assert {text, look.(text)} == {text, {[], @both}}
+    end
   end
 
   @tag spec: "ontic.runtime.own_servers.codex_names"

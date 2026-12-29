@@ -682,6 +682,43 @@ defmodule Ontic.OwnServers.AllowancesTest do
     assert total in 1..1000
   end
 
+  @tag spec: "ontic.runtime.own_servers.changed_notice"
+  test "a changed server that a report leaves out is not told of twice", ctx do
+    both_mine!(ctx, @mail)
+    id = open!(ctx, [], @both)
+    both_mine!(ctx, %{@mail | "command" => "other"})
+    assert report!(ctx, id, @both) == ["mail"]
+    assert report!(ctx, id, %{"notes" => "user"}) == []
+    assert report!(ctx, id, @both) == []
+    assert call(id, "mail") == :hold
+
+    # As it was in between, also unseen in a report, the next change is a new one.
+    both_mine!(ctx, @mail)
+    assert report!(ctx, id, %{"notes" => "user"}) == []
+    both_mine!(ctx, %{@mail | "command" => "other"})
+    assert report!(ctx, id, @both) == ["mail"]
+  end
+
+  @tag spec: "ontic.runtime.own_servers.settled_files"
+  test "a file of Claude's with no object of projects makes its servers ask and ends no turn",
+       ctx do
+    approve!(ctx, ["build"])
+    ctx = project!(ctx, @mail)
+    sources = %{"mail" => "user", "build" => "project"}
+    id = open!(ctx, [], sources)
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    assert {call(id, "mail"), call(id, "build")} == {:allow, :allow}
+
+    for {odd, n} <- Enum.with_index([[], "x", 1, [%{}]]) do
+      put!(ctx, %{"mcpServers" => %{"mail" => @mail}, "projects" => odd})
+      assert ["Calls to build, mail ask you again" <> _] = turn!(id, "odd-#{n}")
+      assert {call(id, "mail"), call(id, "build")} == {:hold, :hold}
+      mail!(ctx, @mail)
+      assert turn!(id, "same-#{n}") == []
+      assert {call(id, "mail"), call(id, "build")} == {:allow, :allow}
+    end
+  end
+
   @tag spec: "ontic.runtime.own_servers.settled_files"
   test "a file with a key given twice counts as one nobody can read", ctx do
     id = open!(ctx)

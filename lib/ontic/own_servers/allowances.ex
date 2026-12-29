@@ -64,7 +64,7 @@ defmodule Ontic.OwnServers.Allowances do
   @spec checked(String.t(), Launch.t(), map()) :: [String.t()]
   def checked(session_id, launch, reported \\ %{}) do
     now = digests(launch)
-    before = changed(session_id)
+    before = told(session_id)
 
     Rows.update(session_id, fn row ->
       same =
@@ -75,7 +75,7 @@ defmodule Ontic.OwnServers.Allowances do
       row |> Map.merge(reported) |> Map.put(:own_same, same) |> placed(reported[:own_sources])
     end)
 
-    changed(session_id) -- before
+    for {name, _source} = server <- told(session_id), server not in before, do: name
   end
 
   # The row keeps what the program last said beside what counts, so a server that is as it was
@@ -83,17 +83,22 @@ defmodule Ontic.OwnServers.Allowances do
   defp placed(%{own_same: same} = row, reported) do
     said = reported || row[:own_reported] || %{}
 
-    lost =
-      for {name, source} <- said, OwnServers.local?(source), same[{name, source}] == nil, do: name
+    lost = for {_name, source} = one <- said, OwnServers.local?(source), same[one] == nil, do: one
+
+    # One that a report leaves out for a while is still one the owner read of.
+    out =
+      for {name, _source} = one <- row[:own_told] || [],
+          not is_map_key(said, name) and same[one] == nil,
+          do: one
 
     Map.merge(row, %{
       own_reported: said,
-      own_sources: Map.merge(said, Map.new(lost, &{&1, nil})),
-      own_changed: lost
+      own_sources: Map.merge(said, Map.new(lost, fn {name, _source} -> {name, nil} end)),
+      own_told: lost ++ out
     })
   end
 
-  defp changed(session_id), do: (Rows.get(session_id) || %{})[:own_changed] || []
+  defp told(session_id), do: (Rows.get(session_id) || %{})[:own_told] || []
 
   @doc "Puts what the owner allowed for the live session `session_id` where the gate reads it."
   @spec load(String.t()) :: :ok
