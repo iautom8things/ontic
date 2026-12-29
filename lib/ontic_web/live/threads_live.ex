@@ -185,7 +185,13 @@ defmodule OnticWeb.ThreadsLive do
   def handle_info({:host_load_changed, load}, socket),
     do: {:noreply, socket |> assign(:load, load) |> put_machines()}
 
+  # The shell has read the threads. After a failed first read the linked machines are missing too.
   def handle_info({:shell_threads, _token}, socket) do
+    socket =
+      if socket.assigns.threads_failure,
+        do: socket |> assign(:threads_failure, nil) |> put_fleet(true),
+        else: socket
+
     socket =
       socket
       |> Rail.refresh_tucked()

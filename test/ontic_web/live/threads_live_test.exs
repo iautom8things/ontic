@@ -121,6 +121,43 @@ defmodule OnticWeb.ThreadsLiveTest do
     assert has_element?(view, "#threads-quiet #thread-row-triage-pm")
   end
 
+  @tag spec: ["ontic.web.threads.req.thread_lists", "ontic.web.shell.req.inbox"]
+  test "after a failed read an update brings the threads and the machines, and the notice leaves",
+       %{conn: conn} do
+    require Phoenix.LiveView
+    FleetStub.use_stub!()
+    FleetStub.peer!("annex")
+    {:ok, view, _} = live(conn, ~p"/threads")
+    render_async(view)
+    assert has_element?(view, "#threads-machines", "annex")
+
+    :sys.replace_state(view.pid, fn state ->
+      socket =
+        state.socket
+        |> Phoenix.Component.assign(threads: %{}, peers: [], peer_agents: [])
+        |> Phoenix.LiveView.start_async(:load_threads, fn -> exit(:shutdown) end)
+
+      %{state | socket: socket}
+    end)
+
+    render_async(view)
+    assert has_element?(view, "#threads-failed")
+    refute has_element?(view, "#threads-machines", "annex")
+
+    armed = make_ref()
+    timer = Process.send_after(self(), :never, to_timeout(minute: 1))
+
+    :sys.replace_state(view.pid, fn state ->
+      put_in(state.socket.private[:ontic_threads], {armed, timer})
+    end)
+
+    send(view.pid, {:shell_threads, armed})
+    render(view)
+    refute has_element?(view, "#threads-failed")
+    assert has_element?(view, "#threads-quiet #thread-row-triage-pm")
+    assert has_element?(view, "#threads-machines", "annex")
+  end
+
   @tag spec: ["ontic.web.threads.req.thread_lists", "ontic.web.shell.req.rail_days"]
   test "the older project managers wait behind Show more, and a tap lists them under their day",
        %{conn: conn} do
