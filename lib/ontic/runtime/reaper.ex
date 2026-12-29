@@ -322,7 +322,7 @@ defmodule Ontic.Runtime.Reaper do
 
     desktop_apps =
       for {pid, %{command: command}} <- procs,
-          not MapSet.member?(self_ancestors, pid) and protected_app?(command),
+          pid != group and not MapSet.member?(self_ancestors, pid) and protected_app?(command),
           into: MapSet.new(),
           do: pid
 
@@ -348,6 +348,7 @@ defmodule Ontic.Runtime.Reaper do
 
   # Never kill macOS desktop apps (.app bundles, system apps, Docker Desktop,
   # etc.) or any of their descendants, even if ONTIC_SESSION leaked via `open -a`.
+  # The session's own harness can run from an app too, and its pid alone is exempt.
   # Exclude CLI runtimes inside `.framework/` bundles (such as macOS Python's
   # `Python3.framework/.../Resources/Python.app/Contents/MacOS/Python`).
   defp protected_app?(command) when is_binary(command) do
