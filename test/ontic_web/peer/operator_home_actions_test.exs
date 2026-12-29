@@ -597,4 +597,187 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
       assert [_one] = for(s <- Ontic.Schedules.list(), s.name == "Check the backup", do: s)
     end
   end
+
+  ## What stopped here: a failed routine, a stuck session and a paused watch
+
+  defp stopped! do
+    Ontic.TestEnv.put(Ontic.Watches, ready: true)
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    allow!(["work"])
+    Ontic.ToolsHelpers.seed!().pm
+  end
+
+  # The rows of these kinds as the linked machine draws them.
+  defp rows(domain) do
+    snapshot = DateTime.utc_now() |> ReadController.build_snapshot(:all, domain) |> plain()
+
+    peer = %{
+      enabled: true,
+      name: "here",
+      status: :online,
+      allowed_domains: if(domain == :all, do: [:work, :personal], else: [domain]),
+      snapshot: snapshot
+    }
+
+    for row <- Remote.rows([peer]),
+        row.kind in [:stuck_session, :failed_routine, :paused_watch],
+        do: row
+  end
+
+  defp plain(term), do: term |> Jason.encode!() |> Jason.decode!()
+
+  defp row(kind), do: Enum.find(rows(:work), &(&1.kind == kind))
+
+  defp decide(row, decision, status \\ 200) do
+    row.kind
+    |> send_decision(row.data.remote_id, %{
+      "idempotency_key" => Ecto.UUID.generate(),
+      "decision" => decision,
+      "digest" => row.data.digest
+    })
+    |> json_response(status)
+  end
+
+  defp routine!(agent) do
+    {:ok, schedule} =
+      Ontic.Schedules.create(%{
+        "name" => "Morning brief",
+        "prompt" => "Check the queue",
+        "agent_id" => agent.id,
+        "cron" => "30 8 * * 1-5"
+      })
+
+    failed_run!(schedule, DateTime.utc_now())
+    schedule
+  end
+
+  defp failed_run!(schedule, at) do
+    Repo.insert!(%Ontic.Schedules.Run{
+      schedule_id: schedule.id,
+      trigger: :scheduled,
+      status: :failed,
+      message_id: "run-#{System.unique_integer([:positive])}",
+      started_at: at,
+      finished_at: at,
+      error: "Profile rate limited"
+    })
+  end
+
+  defp watch!(agent, domain, fields \\ %{}) do
+    %Ontic.Watches.Watch{
+      kind: :interval,
+      status: :paused,
+      domain: domain,
+      target_type: :agent,
+      target_id: agent.id,
+      created_by_agent_id: agent.id,
+      label: "Look at the deploy",
+      prompt: "The words of the prompt.",
+      stop_condition: "the build is green",
+      interval_seconds: 3600,
+      runs_count: 4,
+      next_run_at: DateTime.utc_now()
+    }
+    |> Map.merge(fields)
+    |> Repo.insert!()
+  end
+
+  defp personal!(name) do
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{name: name, slug: String.downcase(name), domain: :personal})
+
+    {:ok, lead} = Ontic.Projects.Lead.ensure(:owner, project)
+    lead
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a failed routine shows its error there, and is run again or dismissed" do
+    pm = stopped!()
+    schedule = routine!(pm)
+    row = row(:failed_routine)
+    assert {row.title, row.data.error} == {"Routine Morning brief failed", "Profile rate limited"}
+    assert Remote.offered(row) == ["run", "dismiss"]
+
+    assert %{"outcome" => "decided"} = decide(row, "run")
+
+    assert Enum.any?(Repo.all(Oban.Job), &(&1.args["trigger"] == "manual"))
+
+    # Another run failed since they looked, so Dismiss would clear what they never saw.
+    failed_run!(schedule, DateTime.add(DateTime.utc_now(), 60))
+    decide(row, "dismiss", 409)
+    decide(row(:failed_routine), "dismiss")
+    assert row(:failed_routine) == nil
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a stuck session says why it stopped, opens its thread and is marked handled" do
+    pm = stopped!()
+
+    Repo.insert!(%Ontic.Sessions.Session{
+      agent_id: pm.id,
+      agent_version_id: Ontic.Agents.current_version(pm).id,
+      kind: :chat,
+      harness: :claude,
+      profile: "work",
+      domain: :work,
+      status: :ended,
+      end_reason: :crashed,
+      ended_at: DateTime.utc_now()
+    })
+
+    row = row(:stuck_session)
+    assert row.data.error == "crashed"
+    assert row.data.thread.path == "/instances/here/chat/" <> pm.slug
+    assert {row.action, Remote.offered(row)} == {:retry, ["mark_handled"]}
+    decide(row, "mark_handled")
+    assert row(:stuck_session) == nil
+
+    allow!(["work", "personal"])
+    assert %{"outcome" => "already"} = decide(row, "mark_handled")
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a paused watch says when it ran and goes on or stops there" do
+    pm = stopped!()
+    [goes, stops] = for _ <- 1..2, do: watch!(pm, :work)
+    by_id = Map.new(rows(:work), &{&1.data.remote_id, &1})
+    [first, second] = for w <- [goes, stops], do: by_id["watch-" <> w.id]
+    assert first.data.watch.stop_condition == "the build is green"
+    assert Remote.offered(first) == ["keep_watch", "stop_watch"]
+
+    refute Jason.encode!(ReadController.build_snapshot(DateTime.utc_now(), :all, :work)) =~
+             "The words of the prompt"
+
+    decide(first, "keep_watch")
+    decide(second, "stop_watch")
+    assert Repo.reload!(goes).status == :active
+    assert Repo.reload!(stops).status == :cancelled
+    assert rows(:work) == []
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a watch that the daily limit holds can only be stopped" do
+    pm = stopped!()
+    watch!(pm, :work, %{status: :active, held: :budget})
+    assert Remote.offered(row(:paused_watch)) == ["stop_watch"]
+  end
+
+  @tag spec: "ontic.attention.remote_stopped"
+  test "a link for one domain gets only what is of that domain" do
+    pm = stopped!()
+    lead = personal!("Tidewrack")
+    # The login says work, and the project it wakes says personal.
+    hidden = watch!(lead, :work)
+    routine!(lead)
+    watch!(pm, :work)
+
+    assert [%{kind: :paused_watch}] = rows(:work)
+    assert length(rows(:all)) == 3
+
+    id = "watch-" <> hidden.id
+    assert Attention.row(Attention.state(fleet: false), id)
+    row = Enum.find(rows(:all), &(&1.data.remote_id == id))
+    assert %{"error" => "gone"} = decide(row, "stop_watch", 410)
+    assert Repo.reload!(hidden).status == :paused
+  end
 end

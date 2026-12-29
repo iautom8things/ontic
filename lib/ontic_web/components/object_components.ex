@@ -5029,6 +5029,16 @@ defmodule OnticWeb.ObjectComponents do
     {"mark_handled", "Mark handled", :secondary}
   ]
 
+  # What stopped and waits, and its buttons in the order its card on that machine has them.
+  @stopped ~w(stuck_session failed_routine paused_watch)a
+  @stopped_buttons [
+    {"run", "Run now", :secondary},
+    {"dismiss", "Dismiss", :tertiary},
+    {"keep_watch", "Keep watch", :secondary},
+    {"stop_watch", "Stop watch", :tertiary},
+    {"mark_handled", "Mark handled", :tertiary}
+  ]
+
   @doc """
   A waiting item from another of the owner's machines
   (ontic.attention.federated_home, ontic.attention.remote_approvals), as
@@ -5318,6 +5328,92 @@ defmodule OnticWeb.ObjectComponents do
         disabled={@off?}
       >
         Keep both
+      </:actions>
+    </.object_card>
+    """
+  end
+
+  # A stuck session, a failed routine or a paused watch, as its own machine draws it.
+  def remote_object(%{row: %Row{kind: kind}} = assigns) when kind in @stopped do
+    %{row: row} = assigns
+    decisions = Remote.offered(row)
+    assigns = remote_assigns(assigns)
+
+    assigns =
+      assign(assigns,
+        id: assigns.within <> "object-" <> row.id,
+        thread: row.data[:thread],
+        watch: row.data[:watch],
+        blind?: row.data.blind?,
+        note: assigns.note || if(row.data.blind?, do: blind_note(row)),
+        buttons: Enum.filter(@stopped_buttons, &(elem(&1, 0) in decisions))
+      )
+
+    ~H"""
+    <.object_card id={@id} raised={@buttons != [] and not @off?} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
+        <.peer_place id={@id} instance={@instance} thread={@thread} />
+        <.lamp :if={@row.kind != :paused_watch} kind="stuck">{Presence.word(:stuck)}</.lamp>
+        <.lamp :if={@row.kind == :paused_watch} kind="turn">
+          {if @watch && @watch.held == :budget, do: "Held", else: "Paused"}
+        </.lamp>
+      </:lamp>
+      <:body>
+        <p
+          :if={@row.kind != :paused_watch and not @blind?}
+          id={@id <> "-error"}
+          class="flex items-start gap-1.5 text-body-sm text-stuck-ink"
+        >
+          <.icon name="hero-exclamation-circle-mini" class="mt-0.5 size-4 shrink-0" />
+          <span class="min-w-0 wrap-anywhere">{@row.data[:error] || "It gave no reason."}</span>
+        </p>
+        <p :if={@watch} class="text-body-sm text-ink-2">
+          {OnticWeb.Components.ScheduleComponents.watch_when(@watch)}
+        </p>
+        <p :if={@watch && @watch.stop_condition} class="text-meta text-graphite wrap-anywhere">
+          Until {@watch.stop_condition}.
+        </p>
+        <.remote_note id={@id <> "-note"} note={@note} />
+      </:body>
+      <:actions
+        :if={@thread && @row.kind == :stuck_session}
+        id={@id <> "-open"}
+        intent={:secondary}
+        navigate={@thread.path}
+      >
+        Open thread
+      </:actions>
+      <:actions
+        :for={{decision, label, intent} <- @buttons}
+        id={@id <> "-" <> decision}
+        type="button"
+        intent={intent}
+        phx-click="att_remote"
+        phx-target={@events_to}
+        phx-value-row={@row.id}
+        phx-value-decision={decision}
+        disabled={@off?}
+      >
+        {label}
+      </:actions>
+      <:actions
+        :if={@thread && @row.kind == :paused_watch}
+        id={@id <> "-open"}
+        intent={:tertiary}
+        navigate={@thread.path}
+      >
+        Open thread
+      </:actions>
+      <:actions
+        :if={@row.kind == :failed_routine}
+        id={@id <> "-schedules"}
+        intent={:tertiary}
+        navigate="/schedules"
+      >
+        Open schedules
       </:actions>
     </.object_card>
     """

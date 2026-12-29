@@ -346,7 +346,13 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   defp unnamed_askers(jsons, rows, one) do
-    asker = fn row -> row.data[:hold] && row.data.hold.agent_id end
+    asker = fn
+      %{data: %{hold: hold}} -> hold && hold.agent_id
+      %{data: %{schedule: schedule}} -> schedule.agent_id
+      %{data: %{watch: watch}} -> watch.created_by_agent_id
+      _row -> nil
+    end
+
     closed = Shared.unnamed(one, for("" <> _ = id <- Enum.map(rows, asker), do: id))
 
     for {json, row} <- Enum.zip(jsons, rows),

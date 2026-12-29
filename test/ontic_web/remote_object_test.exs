@@ -136,6 +136,21 @@ defmodule OnticWeb.RemoteObjectTest do
   end
 
   defp detail(:note), do: place()
+  defp detail(:stuck_session), do: %{"error" => "crashed", "chat_slug" => "triage-pm"}
+  defp detail(:failed_routine), do: %{"error" => "Profile rate limited", "run" => "r-1"}
+
+  defp detail(:paused_watch) do
+    %{
+      "chat_slug" => "triage-pm",
+      "watch" => %{
+        "kind" => "interval",
+        "status" => "paused",
+        "stop_condition" => "the build is green",
+        "interval_seconds" => 600,
+        "runs_count" => 4
+      }
+    }
+  end
 
   defp detail(:update_approval),
     do: updater(UpdaterStub.approval())
@@ -206,7 +221,9 @@ defmodule OnticWeb.RemoteObjectTest do
       # A card or draft whose machine's mcpd takes no decision is off and
       # says why instead; anything else still waits on them.
       off? = Enum.any?(LazyHTML.query(html, "button[disabled]"))
-      assert off? or LazyHTML.text(html) =~ ~r/Your call|Conflict/, shape <> " reads as handled"
+
+      assert off? or LazyHTML.text(html) =~ ~r/Your call|Conflict|Stuck|Paused/,
+             shape <> " reads as handled"
     end
   end
 
@@ -319,10 +336,41 @@ defmodule OnticWeb.RemoteObjectTest do
     assert LazyHTML.text(LazyHTML.query(note, "#object-peer-annex--x-note-settle")) =~ "Got it"
   end
 
+  @tag spec: "ontic.attention.remote_stopped"
+  test "what stopped on a linked machine says why, and keeps the order of its own card" do
+    buttons = fn html ->
+      for b <- LazyHTML.query(html, "[data-kind] [data-intent]"),
+          do: b |> LazyHTML.text() |> String.trim()
+    end
+
+    stuck = render(row(:stuck_session, true))
+    assert LazyHTML.text(stuck) =~ "crashed"
+    assert buttons.(stuck) == ["Open thread", "Mark handled"]
+
+    failed = render(row(:failed_routine, true))
+    assert LazyHTML.text(failed) =~ "Profile rate limited"
+    assert buttons.(failed) == ["Run now", "Dismiss", "Open schedules"]
+
+    paused = render(row(:paused_watch, true))
+    assert LazyHTML.text(paused) =~ "Until the build is green."
+    assert buttons.(paused) == ["Keep watch", "Stop watch", "Open thread"]
+
+    held = put_in(detail(:paused_watch), ["watch", "status"], "active")
+    held = render(row(:paused_watch, put_in(held, ["watch", "held"], "budget")))
+    assert buttons.(held) == ["Stop watch", "Open thread"]
+
+    # An older release sends the row bare and takes none of these.
+    for kind <- ~w(stuck_session failed_routine paused_watch)a do
+      bare = render(row(kind, false))
+      assert LazyHTML.text(bare) =~ "Decide this on annex."
+      assert Enum.empty?(LazyHTML.query(bare, "button[phx-value-decision]"))
+    end
+  end
+
   # What takes a card off Home: an answer, or putting it away.
   @clears ~w(deny dismiss_question att_ack att_approve att_decide att_deny att_keep att_settle
              att_stop_pr_watch att_stop_watch att_thumbs)
-  @clears_there ~w(approve deny dismiss mark_handled settle thumbs_up)
+  @clears_there ~w(approve deny dismiss mark_handled settle stop_watch thumbs_up)
 
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.every_card_clears"]
   test "every kind of card has a control that clears it, from this machine and from a linked one" do
