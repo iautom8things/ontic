@@ -86,8 +86,9 @@ of the saved profile. Smoke tests use it so they never touch the real sign-in.
 | History | Back, Forward, Home | Cmd+[, Cmd+], Cmd+Shift+H |
 | Window | Minimize, Zoom, Bring All to Front | Cmd+M |
 
-Back and Forward follow the same history as the page buttons. They stay put
-while you edit text or have a sheet or dialog open. On pages without the
+Back and Forward do what the page buttons do, also while you type in a text field
+or have a sheet or dialog open. They stay put in the screenshot drawer and while
+you pick a part of the page. On pages without the
 shortcut handler, WebKit handles history. Undo and Redo change strokes in
 the screenshot drawer. Focus a text field to undo or redo typing instead.
 

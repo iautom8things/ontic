@@ -1,9 +1,9 @@
-// The way back to a dialog the palette led away from. They look something up in
-// another thread while a decision waits, and #comeback in the top stack takes
+// The way back to a dialog the palette, or Back and Forward, led away from. They look
+// something up in another thread while a decision waits, and #comeback in the top stack takes
 // them back to that page with the dialog open and what they had typed in it.
 // One dialog, this tab, half an hour.
 const KEY = "ontic:comeback", AGE = 30 * 60 * 1000
-const PICK = "#palette a[data-phx-link], #palette [data-rail-target]"
+const PICK = "#palette a[data-phx-link], #palette [data-rail-target], button[data-history]:enabled"
 const FIELDS = "input:not([type=hidden], [type=password], [type=file]), textarea, select"
 const here = () => location.pathname + location.search
 const forget = () => { try { sessionStorage.removeItem(KEY) } catch { /* storage blocked */ } }
@@ -34,6 +34,8 @@ window.addEventListener("click", e => {
   if (e.metaKey || e.ctrlKey || e.shiftKey || !e.target.closest?.(PICK)) return
   leaving = []
   window.dispatchEvent(new CustomEvent("ontic:open-layers", {detail: leaving}))
+  // A sheet the address holds goes with the address, and its close would add a visit.
+  leaving = leaving.filter(layer => !(layer.el.dataset.close || "").includes('"patch"'))
   const top = leaving.findLast(layer => !layer.floating())
   if (!top) return
   const kept = {

@@ -14,6 +14,11 @@ async page => {
     return {back, forward, at}
   }
   const {back, forward, at} = controls(page)
+  // Cmd and a bracket are Ontic's on a Mac only.
+  await page.context().addInitScript(() => {
+    Object.defineProperty(navigator, "platform", {value: "MacIntel"})
+    Object.defineProperty(navigator, "userAgentData", {value: undefined})
+  })
   await page.goto(await page.evaluate(() => location.origin + "/"))
   await at("/")
   check(await back.isDisabled() && await forward.isDisabled(), "initial boundaries")
@@ -60,19 +65,26 @@ async page => {
   check(await native("forward"), "ring boundary must suppress WebKit fallback")
 
   const ignored = await page.evaluate(() => {
-    const probe = (node, target = node) => {
+    // `moves`: one click on Back for the key and one for the menu, with no real traversal.
+    const probe = (node, target = node, moves = 0) => {
       document.body.append(node)
+      let clicks = 0
+      const count = e => {
+        if (!e.target.closest("[data-history]")) return
+        clicks++
+        e.stopImmediatePropagation()
+      }
+      window.addEventListener("click", count, true)
       const event = new KeyboardEvent("keydown", {key: "[", metaKey: true, bubbles: true, composed: true, cancelable: true})
       target.dispatchEvent(event)
-      let clicked = false
-      const count = e => { if (e.target.closest("[data-history]")) clicked = true }
-      document.addEventListener("click", count, true)
+      const word = new KeyboardEvent("keydown", {key: "ArrowLeft", altKey: true, bubbles: true, composed: true, cancelable: true})
+      target.dispatchEvent(word)
       const fallback = target.dispatchEvent(new CustomEvent("ontic:menu", {
         detail: "back", bubbles: true, composed: true, cancelable: true,
       }))
-      document.removeEventListener("click", count, true)
+      window.removeEventListener("click", count, true)
       node.remove()
-      return !event.defaultPrevented && !fallback && !clicked
+      return event.defaultPrevented === moves > 0 && !word.defaultPrevented && !fallback && clicks === moves
     }
     const editor = document.createElement("div")
     editor.contentEditable = "true"
@@ -84,10 +96,10 @@ async page => {
     const sheet = document.createElement("div")
     sheet.className = "o-sheet"
     sheet.dataset.state = "open"
-    return probe(sheet) && probe(host, input) && [document.createElement("input"), document.createElement("textarea"), editor, dialog]
-      .every(node => probe(node))
+    return probe(editor) && probe(sheet, sheet, 2) && probe(host, input, 2) &&
+      [document.createElement("input"), document.createElement("textarea"), dialog].every(node => probe(node, node, 2))
   })
-  check(ignored, "editor and dialog shortcuts")
+  check(ignored, "field, sheet and dialog move once per press, a rich editor keeps the keys")
 
   const noMove = await page.evaluate(() => {
     let clicks = 0
@@ -340,22 +352,20 @@ async page => {
       const host = document.body.appendChild(document.createElement("div"))
       host.id = "menu-editor"
       const root = host.attachShadow({mode: "open"})
-      root.append(document.createElement("button"), document.createElement("input"))
+      const rich = document.createElement("div")
+      rich.contentEditable = "true"
+      root.append(document.createElement("button"), document.createElement("input"), rich)
       root.querySelector("button").focus()
     })
     const editor = fallback.locator("#menu-editor")
     await fallback.waitForFunction(() => window.menuState.canBack)
-    await editor.locator("input").focus()
+    await editor.locator("div").focus()
     await fallback.waitForFunction(() => !window.menuState.canBack)
-    await editor.locator("button").focus()
-    await fallback.waitForFunction(() => window.menuState.canBack)
     await editor.locator("input").focus()
+    await fallback.waitForFunction(() => window.menuState.canBack)
+    await editor.locator("div").focus()
     await fallback.waitForFunction(() => !window.menuState.canBack)
     await editor.evaluate(el => el.remove())
-    await fallback.waitForFunction(() => window.menuState.canBack)
-    await fallback.evaluate(() => document.body.appendChild(document.createElement("dialog")).showModal())
-    await fallback.waitForFunction(() => !window.menuState.canBack)
-    await fallback.evaluate(() => document.querySelector("dialog:modal").close())
     await fallback.waitForFunction(() => window.menuState.canBack)
   } finally {
     await fallback.close()
