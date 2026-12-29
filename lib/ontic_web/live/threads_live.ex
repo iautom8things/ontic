@@ -41,6 +41,7 @@ defmodule OnticWeb.ThreadsLive do
   """
   use OnticWeb, :live_view
 
+  alias Ontic.Attention
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
@@ -178,6 +179,9 @@ defmodule OnticWeb.ThreadsLive do
        socket
        |> put_fleet(true)
        |> sync_view_state()}
+
+  # Home lists the requests in another order now.
+  def handle_info(:asks_moved, socket), do: {:noreply, sync_view_state(socket)}
 
   def handle_info({:shell_rail_mode, _mode}, socket),
     do: {:noreply, socket |> settle() |> sync_view_state()}
@@ -317,6 +321,7 @@ defmodule OnticWeb.ThreadsLive do
         known: Rail.known(assigns.threads, assigns.peer_agents),
         pins?: "pins" in assigns.folds,
         focus: assigns.domain_focus,
+        asks: Attention.thread_places(assigns.attention),
         all?: assigns.more?
       )
 

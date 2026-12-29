@@ -150,6 +150,7 @@ defmodule OnticWeb.Live.Shell do
 
   @rail_mode :ontic_rail_mode
   @waiting_by :ontic_waiting_by
+  @asks :ontic_asks
   @alerts :ontic_alerts
   @rail_preload :ontic_rail_preload
   @actor :ontic_actor
@@ -198,6 +199,7 @@ defmodule OnticWeb.Live.Shell do
     socket =
       socket
       |> mount_waiting_by(state, cached_waiting_by)
+      |> mount_asks(state)
       |> put_private(:ontic_mcpd_sig, attention_mcpd_sig(state))
       |> then(
         &assign(&1,
@@ -435,6 +437,19 @@ defmodule OnticWeb.Live.Shell do
   """
   @spec waiting_by() :: %{DomainFocus.focus() => non_neg_integer()}
   def waiting_by, do: Process.get(@waiting_by, %{})
+
+  defp mount_asks(socket, state) do
+    asks = Attention.thread_places(state)
+    Process.put(@asks, asks)
+    put_private(socket, :ontic_asks, asks)
+  end
+
+  @doc """
+  The places of the threads that ask, as Home listed them when this page mounted
+  (`Ontic.Attention.thread_places/1`), for the rail's first render.
+  """
+  @spec asks() :: %{String.t() => non_neg_integer()}
+  def asks, do: Process.get(@asks, %{})
 
   # Project show detaches the handle_params hook to keep its shell fixed across panels.
   defp mount_project_nav(
@@ -1550,6 +1565,7 @@ defmodule OnticWeb.Live.Shell do
 
     socket
     |> assign(attention: state, waiting: count)
+    |> put_asks(Attention.thread_places(state))
     |> assign(:page_title, Nav.document_title(socket.assigns[:nav_title] || "Ontic", count))
     |> OnticWeb.PaletteComponents.update_requests()
     |> push_alerts(state, false)
@@ -1691,6 +1707,15 @@ defmodule OnticWeb.Live.Shell do
       send_update(DomainFocus, id: "more-domain-focus", waiting: by)
       put_private(socket, :ontic_waiting_by, by)
     end
+  end
+
+  # Only when a place moved, so no other refresh draws the threads again.
+  defp put_asks(%{private: %{ontic_asks: asks}} = socket, asks), do: socket
+
+  defp put_asks(socket, asks) do
+    if connected?(socket), do: OnticWeb.Rail.reorder(asks)
+    if socket.view == ThreadsLive, do: send(self(), :asks_moved)
+    put_private(socket, :ontic_asks, asks)
   end
 
   @doc """
