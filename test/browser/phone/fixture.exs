@@ -240,7 +240,12 @@ defmodule Ontic.PhoneProbes do
           said(
             "m-#{n}",
             "Batch #{n} reached the checkpoint. See ont-ab12." <>
-              if(n == 7, do: fence, else: "") <> evidence,
+              if(n == 7, do: fence, else: "") <>
+              if(n == 12,
+                do:
+                  "\n\nThe [plan](/projects/triage) follows the [guide](https://example.com/guide).",
+                else: ""
+              ) <> evidence,
             at
           )
         ]
@@ -1502,7 +1507,19 @@ defmodule Ontic.PhoneProbes do
             for(
               entry <- linked_log(1, 20),
               do: %{entry | "text" => hd(String.split(entry["text"], " matches"))}
-            )
+            ) ++
+              [
+                %{
+                  "id" => "msg-21",
+                  "type" => "agent",
+                  "at" => "2026-12-09T07:21:00Z",
+                  "text" =>
+                    "The [plan](/projects/triage) follows the [guide](https://example.com/guide).",
+                  "head" => true,
+                  "done" => true,
+                  "reply" => true
+                }
+              ]
         }
 
         send(
