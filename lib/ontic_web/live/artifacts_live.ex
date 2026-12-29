@@ -43,7 +43,7 @@ defmodule OnticWeb.ArtifactsLive do
 
   alias Ontic.{Artifacts, Instances, Spaces, Stamp}
   alias Ontic.Artifacts.Thumbs
-  alias OnticWeb.{ArtifactComponents, AskSheet, LinkedArtifacts, WidgetController}
+  alias OnticWeb.{ArtifactComponents, AskArtifact, LinkedArtifacts, WidgetController}
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
 
@@ -751,6 +751,7 @@ defmodule OnticWeb.ArtifactsLive do
         :if={@item}
         id="library-sheet"
         close={JS.patch(address(assigns, %{"item" => nil}))}
+        keep="#shell-ask-sheet, #shell-ask-sheet-scrim, .ink-more"
         desk={:drawer}
         detents={[:large]}
         pad={false}
@@ -1030,7 +1031,7 @@ defmodule OnticWeb.ArtifactsLive do
   # A tile on the desk's grid, and a row in its list and on the phone.
   defp row(assigns) do
     {kind, icon} = Map.fetch!(@kind_words, Artifacts.kind(assigns.row))
-    assigns = assign(assigns, kind: kind, icon: icon, ask: ask(assigns.row, kind))
+    assigns = assign(assigns, kind: kind, icon: icon, ask: AskArtifact.subject(assigns.row))
 
     ~H"""
     <li
@@ -1090,19 +1091,6 @@ defmodule OnticWeb.ArtifactsLive do
       </div>
     </li>
     """
-  end
-
-  # What the ask window sends the thread that made it. One whose thread is hidden or gone has none.
-  defp ask(row, kind) do
-    if to = row[:thread] && AskSheet.receiver(row.thread.name, row.thread.path) do
-      %{
-        about: "artifact #{row.name}",
-        link: row[:url] || row[:path],
-        hint: "What is this for?",
-        facts: ["Kind: " <> kind, "Made: " <> Stamp.exact(row.at)],
-        to: to
-      }
-    end
   end
 
   attr :row, :map, required: true

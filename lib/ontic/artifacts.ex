@@ -913,6 +913,7 @@ defmodule Ontic.Artifacts do
                slug: a.slug,
                project_id: s.project_id,
                agent: a.name,
+               archived: not is_nil(t.archived_at) or not is_nil(a.archived_at),
                title: t.title,
                harness: s.harness,
                icon: map(a, [:kind, :slug, :icon_shape, :icon_hue]),
@@ -926,6 +927,7 @@ defmodule Ontic.Artifacts do
            name: thread_name(session),
            slug: session.slug,
            project_id: session.project_id,
+           archived: session.archived,
            mark: thread_mark(session),
            harness: session.harness
          }}

@@ -9,8 +9,10 @@ defmodule OnticWeb.ArtifactComponents do
   """
   use OnticWeb, :html
 
+  import OnticWeb.AskSheet, only: [ask_button: 1]
+
   alias Ontic.{Artifacts, Stamp}
-  alias OnticWeb.PartComponents
+  alias OnticWeb.{AskArtifact, PartComponents}
   alias Phoenix.LiveView.AsyncResult
 
   @doc "What a row's preview draws, from the answer of the reader. An HTML page is registered with its frame."
@@ -74,19 +76,34 @@ defmodule OnticWeb.ArtifactComponents do
   attr :go_to_turn, :boolean, default: false, doc: "leads with a Go to turn button"
   attr :to_version, :any, required: true, doc: "the JS that shows the version of a key here"
 
-  @doc "An artifact's name, actions and facts over its preview."
+  @doc """
+  An artifact's name, actions and facts over its preview. Outside a thread, where no composer
+  stands, it can be asked about (`OnticWeb.AskArtifact`).
+  """
   def preview(assigns) do
-    assigns = assign(assigns, place: place(assigns.row))
+    shown = assigns.preview.ok? && assigns.preview.result
+    ask = if not assigns.here, do: AskArtifact.subject(assigns.row, shows(shown || %{}))
+    assigns = assign(assigns, place: place(assigns.row), ask: ask, inside: AskArtifact.inside())
 
     ~H"""
-    <div class="grid min-w-0 gap-4 px-4 pt-4 pb-6 desk:px-6">
+    <div data-ink-field class="relative grid min-w-0 gap-4 px-4 pt-4 pb-6 desk:px-6">
+      <div id="artifact-ink" class="ink" phx-update="ignore" data-snap-ui></div>
       <div class="grid min-w-0 gap-1">
-        <h3
-          id="artifact-name"
-          class="text-body leading-body-sm font-semibold wrap-anywhere text-ink [.o-side[data-side]_&]:hidden"
-        >
-          {@row.name}
-        </h3>
+        <div id="artifact-head" class="flex min-w-0 items-start gap-2">
+          <h3
+            id="artifact-name"
+            class="min-w-0 flex-1 text-body leading-body-sm font-semibold wrap-anywhere text-ink [.o-side[data-side]_&]:hidden"
+          >
+            {@row.name}
+          </h3>
+          <.ask_button
+            :if={@ask}
+            id="artifact-ask"
+            subject={@ask}
+            beside="artifact-head"
+            class="-my-2 -mr-2 shrink-0"
+          />
+        </div>
         <p :if={@row[:summary]} class="line-clamp-2 text-body-sm text-ink-2">{@row.summary}</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -220,11 +237,13 @@ defmodule OnticWeb.ArtifactComponents do
         <%= case preview[:entry] do %>
           <% nil -> %>
           <% %{input: %{"kind" => "chart"}} = entry -> %>
-            <.live_component
-              module={OnticWeb.SessionLive.Chart}
-              id={"artifact-chart-" <> @row.key}
-              entry={entry}
-            />
+            <div id={@inside} data-ink-view class="min-w-0">
+              <.live_component
+                module={OnticWeb.SessionLive.Chart}
+                id={"artifact-chart-" <> @row.key}
+                entry={entry}
+              />
+            </div>
           <% entry -> %>
             <PartComponents.part entry={entry} reader />
         <% end %>
@@ -255,12 +274,13 @@ defmodule OnticWeb.ArtifactComponents do
             {preview.image.width} × {preview.image.height} px
           </figcaption>
         </figure>
-        <div
-          :if={preview[:prose]}
-          id={"artifact-prose-" <> @row.key}
-          class="md-prose max-w-(--o-measure) text-body text-ink"
-        >
-          {Phoenix.HTML.raw(preview.prose)}
+        <div :if={preview[:prose]} id={@inside} data-ink-view class="min-w-0">
+          <div
+            id={"artifact-prose-" <> @row.key}
+            class="md-prose max-w-(--o-measure) text-body text-ink"
+          >
+            {Phoenix.HTML.raw(preview.prose)}
+          </div>
         </div>
       </.async_result>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".ArtifactImage">
@@ -287,6 +307,11 @@ defmodule OnticWeb.ArtifactComponents do
     </div>
     """
   end
+
+  # What the page draws itself. A frame and a picture have no text that it can name.
+  defp shows(%{prose: _prose}), do: :text
+  defp shows(%{entry: %{input: %{"kind" => "chart"}}}), do: :text
+  defp shows(_other), do: :closed
 
   attr :label, :string, required: true
   slot :inner_block, required: true

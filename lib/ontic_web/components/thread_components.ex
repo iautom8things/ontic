@@ -4060,6 +4060,7 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   defp shows(%Asked{shows: :row}), do: ", with what its row shows"
+  defp shows(%Asked{shows: :inside}), do: ", with the text in view"
   defp shows(%Asked{shows: :page}), do: ", with its rows"
   defp shows(%Asked{shows: nil}), do: nil
 

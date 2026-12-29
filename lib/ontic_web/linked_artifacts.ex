@@ -10,7 +10,7 @@ defmodule OnticWeb.LinkedArtifacts do
   `instance` and in the key.
   """
 
-  alias Ontic.{Artifacts, Instances}
+  alias Ontic.{Artifacts, Instances, Projects}
   alias Ontic.Artifacts.Thumbs
   alias Ontic.Fleet.{Remote, Store}
   alias OnticWeb.Components.Marks
@@ -166,7 +166,16 @@ defmodule OnticWeb.LinkedArtifacts do
     |> Map.take([:path, :name, :harness])
     |> Map.put(:mark, if(is_map(pick), do: pick))
     |> Map.merge(Map.take(row, [:session_id, :turn_seq]))
+    |> Map.merge(archived_json(thread))
   end
+
+  # A question about it starts a new thread there, in the same project.
+  defp archived_json(%{archived: true, project_id: id}) do
+    project = id && Projects.get(id, as: :owner)
+    %{archived: true, project: if(project && project.archived_at == nil, do: project.slug)}
+  end
+
+  defp archived_json(_thread), do: %{}
 
   ## The machine the owner looks from
 
@@ -299,7 +308,14 @@ defmodule OnticWeb.LinkedArtifacts do
   defp thread(%{"path" => "/" <> path, "name" => "" <> _ = title} = json, name) do
     harness = Enum.find(Marks.harness_keys(), &(Atom.to_string(&1) == json["harness"]))
     mark = Remote.mark_of(json["mark"]) || (harness && :harness)
-    thread = %{name: title, mark: mark, harness: harness}
+
+    thread = %{
+      name: title,
+      mark: mark,
+      harness: harness,
+      archived: json["archived"] == true,
+      project: if(is_binary(json["project"]), do: json["project"])
+    }
 
     case String.split(path, "/") do
       ["chat", slug] -> Map.put(thread, :path, Remote.thread_path(name, slug))

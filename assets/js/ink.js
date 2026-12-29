@@ -9,7 +9,13 @@ const MOST = 3, WORDS = 4, STAYS = 5000, WIDE = 220, STROKE = 280
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches
 const phone = () => matchMedia("(max-width: 760px)").matches
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n))
-const main = () => document.getElementById("main")
+// The scrolling page, or the panel over it in which the marked part stands (data-ink-field).
+let field = null
+const scroller = el => {
+  for (let n = el; n && n !== document.body; n = n.parentElement) if (/auto|scroll/.test(getComputedStyle(n).overflowY)) return n
+  return document.getElementById("main")
+}
+const main = () => field?.isConnected ? scroller(field) : document.getElementById("main")
 const words = text => (text || "").replace(/\s+/g, " ").trim()
 const shown = el => el.checkVisibility ? el.checkVisibility({checkVisibilityCSS: true, checkOpacity: true}) : el.getClientRects().length > 0
 const overlap = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
@@ -60,8 +66,11 @@ class Part {
 // is no fact.
 export function partsOf(row) {
   const lines = [], said = new Set()
+  // Of something long, such as an artifact, only what they see goes along.
+  const view = row.matches("[data-ink-view]") && scroller(row).getBoundingClientRect()
   for (const el of row.querySelectorAll("*")) {
     if (lines.length === 40) break
+    if (view && !overlap(view, el.getBoundingClientRect())) continue
     if (el.closest("button, summary, .o-button, [role=button], [role=menu], [aria-hidden=true]") || !shown(el)) continue
     if (![...el.childNodes].some(n => n.nodeType === 3 && words(n.data).length > 2)) continue
     const text = words(el.textContent).slice(0, 160)
@@ -188,7 +197,7 @@ function taken() {
     range.selectNodeContents(n)
     rects.push(...[...range.getClientRects()].filter(near))
   }
-  for (const el of document.querySelectorAll("#main :is(button, input, img, svg, canvas, [role=img]), [data-band], [data-ink-answer]")) {
+  for (const el of [...main().querySelectorAll("button, input, img, svg, canvas, [role=img]"), ...document.querySelectorAll("[data-band], [data-ink-answer]")]) {
     const r = (el.matches("[data-ink-answer]") ? el.closest(".o-sheet") || el : el).getBoundingClientRect()
     if (near(r) && (r.width * r.height < 30000 || el.matches("[data-band], [data-ink-answer]"))) rects.push(r)
   }
@@ -221,7 +230,7 @@ let tick = 0, fades = 0, tries = 0, frames = 0
 
 // The ink of the page stands inside #main, so it scrolls with its row and the page's header
 // covers it.
-const sheet = () => document.getElementById("ink")
+const sheet = () => (field?.isConnected && field.querySelector(".ink")) || document.getElementById("ink")
 
 // What the part stands on, so the halo and the label's ground are of the same color.
 function ground(el) {
@@ -290,6 +299,7 @@ class Mark {
   }
   end(ms) {
     marks.delete(this.name)
+    tell()
     for (const el of [this.group, this.label].filter(Boolean)) {
       if (calm() || !ms) el.remove()
       else el.animate([{opacity: 1}, {opacity: 0}], {duration: ms, fill: "forwards"}).finished.then(() => el.remove(), () => el.remove())
@@ -300,13 +310,13 @@ class Mark {
 // The lowest place in sight. The phone's window lies over the page below it.
 function floor() {
   const over = phone() && document.querySelector("[data-ink-answer]")?.closest(".o-sheet")?.getBoundingClientRect()
-  const docks = [...document.querySelectorAll("[data-band=bottom]")].filter(shown).map(el => el.getBoundingClientRect().top)
+  const docks = field?.isConnected ? [] : [...document.querySelectorAll("[data-band=bottom]")].filter(shown).map(el => el.getBoundingClientRect().top)
   return Math.min(main().getBoundingClientRect().bottom, innerHeight, over ? over.top : innerHeight, ...docks)
 }
 
 // The highest place in sight, below the phone's header.
 function ceiling() {
-  const heads = [...document.querySelectorAll("#main .layer-header, [data-band=top]")].filter(shown).map(el => el.getBoundingClientRect().bottom)
+  const heads = field?.isConnected ? [] : [...document.querySelectorAll("#main .layer-header, [data-band=top]")].filter(shown).map(el => el.getBoundingClientRect().bottom)
   return Math.max(main().getBoundingClientRect().top, ...heads)
 }
 
@@ -317,7 +327,8 @@ function follow() {
   if (marks.size) tick = requestAnimationFrame(follow)
 }
 
-// Ink out of sight says where it is. Only the owner scrolls.
+// Ink out of sight says where it is. Only the owner scrolls. The window and the drawers
+// stay open for a tap on it (`keep` of their sheets).
 function beyond() {
   for (const way of [1, -1]) {
     const far = [...marks.values()].filter(m => m.past === way), id = way > 0 ? "ink-below" : "ink-above"
@@ -325,8 +336,6 @@ function beyond() {
     if (!far.length) { more?.remove(); continue }
     if (!more) {
       more = Object.assign(document.createElement("button"), {id, type: "button", className: "ink-more layer-toast"})
-      // The window stays open for a tap here (.Overlay).
-      more.dataset.keep = ""
       more.addEventListener("click", () => {
         const [next] = [...marks.values()].filter(m => m.past === way).sort((a, b) => way * (a.places()[0].top - b.places()[0].top))
         const at = next?.places()[0]
@@ -349,12 +358,18 @@ function beyond() {
   }
 }
 
+// The window says whether marks stand, for its Clear button.
+let host = null
+const tell = () => host?.toggleAttribute("data-marks", marks.size > 0)
+
 function mark(name, text, wait = 0) {
   const part = parts.get(name), box = part?.box()
+  if (box) field = part.row.closest("[data-ink-field]")
   if (!box || !sheet() || (!marks.has(name) && marks.size >= MOST)) return 0
   marks.get(name)?.end(0)
   const made = new Mark(name, part, text)
   marks.set(name, made)
+  tell()
   const ms = made.draw(box, calm() ? 0 : wait, calm())
   made.follow()
   // The words of an earlier mark can stand by this one now.
@@ -437,6 +452,8 @@ export const Ink = {
     }
     for (const type of ["pointerover", "click"]) this.el.addEventListener(type, this.again)
     held = (el, names) => this.js().ignoreAttributes(el, names)
+    host = this.el
+    held(host, ["data-marks"])
   },
   destroyed() { this.seen.disconnect(); clearTimeout(fades); clearTimeout(tries); clear(0); drawn = new Set(); beyond() },
 }
@@ -450,11 +467,12 @@ function aside(el) {
   const inks = [...marks.values()].filter(m => !m.past).flatMap(m => m.places())
   const over = r => inks.reduce((sum, q) => sum + overlap(r, q), 0)
   if (over(now) < 1) return
-  const field = main().getBoundingClientRect()
+  // Over a panel it can stand on the page beside it.
+  const from = field?.isConnected ? 0 : main().getBoundingClientRect().left
   let best = null, least = Infinity
   // Room below for the words that still come.
   for (let y = 12; y <= innerHeight - Math.max(h, 280) - 12; y += 16)
-    for (let x = field.left + 12; x <= innerWidth - w - 12; x += 32) {
+    for (let x = from + 12; x <= innerWidth - w - 12; x += 32) {
       const r = {left: x, top: y, right: x + w, bottom: y + h}, cost = over(r) * 40 + Math.hypot(x - now.left, y - now.top)
       if (cost < least) { least = cost; best = r }
     }
