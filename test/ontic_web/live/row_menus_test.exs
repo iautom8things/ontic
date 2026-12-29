@@ -159,7 +159,7 @@ defmodule OnticWeb.RowMenusTest do
       refute has_element?(view, "#workers-ctx-diff")
 
       open(view, "worker-" <> failed_ref)
-      assert has_element?(view, "#workers-ctx-retry", "Try again")
+      assert has_element?(view, "#workers-ctx-retry", "Retry")
       refute has_element?(view, "#workers-ctx-open")
       refute has_element?(view, "#workers-ctx-stop")
       assert has_element?(view, "#workers-ctx-dismiss")

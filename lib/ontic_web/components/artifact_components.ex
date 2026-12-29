@@ -198,7 +198,7 @@ defmodule OnticWeb.ArtifactComponents do
                 phx-value-key={@row.key}
                 phx-target={@target}
               >
-                Try again
+                Retry
               </.button>
             </:retry>
           </.failure>

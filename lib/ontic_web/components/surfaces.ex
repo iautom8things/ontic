@@ -3460,7 +3460,7 @@ defmodule OnticWeb.Components.Surfaces do
                     size="sm"
                     data-annotate="retry"
                   >
-                    Try again
+                    Retry
                   </.button>
                 </:retry>
               </.failure>

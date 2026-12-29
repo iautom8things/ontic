@@ -430,6 +430,8 @@ defmodule OnticWeb.FleetViewsTest do
     # says; bw-ev4's agent takes its running worker's state and its title.
     assert has_element?(view, "#rail-needs-you #peer-thread-annex--triage-pm-count", "3")
     assert has_element?(view, "#rail-needs-you #peer-thread-annex--triage-pm", "Waiting on you")
+    # It names what the newest one asks, as a row of this machine does.
+    assert has_element?(view, "#peer-thread-annex--triage-pm [data-ask]", "Draft to Zuri")
     assert has_element?(view, "#rail-quiet #peer-thread-annex--bw-ev4", "Fix the tunnel")
     assert has_element?(view, "#rail-quiet #peer-thread-annex--bw-ev4", "bw-ev4")
 

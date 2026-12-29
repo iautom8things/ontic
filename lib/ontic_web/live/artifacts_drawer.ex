@@ -576,7 +576,7 @@ defmodule OnticWeb.ArtifactsDrawer do
               {words}
               <:retry>
                 <.button id="artifacts-retry" size="sm" phx-click="reload" phx-target={@myself}>
-                  Try again
+                  Retry
                 </.button>
               </:retry>
             </.failure>

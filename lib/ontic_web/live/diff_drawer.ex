@@ -856,7 +856,7 @@ defmodule OnticWeb.DiffDrawer do
                 phx-click="refresh"
                 phx-target={@myself}
               >
-                Try again
+                Retry
               </.button>
             </:retry>
           </.failure>
@@ -1147,7 +1147,7 @@ defmodule OnticWeb.DiffDrawer do
             {@chip.failed}
             <:retry>
               <.button id="diff-pick-retry" size="sm" phx-click="chip" phx-target={@myself}>
-                Try again
+                Retry
               </.button>
             </:retry>
           </.failure>

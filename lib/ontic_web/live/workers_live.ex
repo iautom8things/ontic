@@ -34,7 +34,7 @@ defmodule OnticWeb.WorkersLive do
   (`<.segmented>`: All, this machine, then up to three peers) narrows the
   page to one machine and keeps its pick in `?instance=<name>`.
 
-  A peer's card carries Stop, Start now anyway (Try again on one that did
+  A peer's card carries Stop, Start now anyway (Retry on one that did
   not start) and Retry on a turn that ended early, each sent to that
   machine through `Ontic.Fleet.Remote.operate_worker/3` within 5 seconds
   and never retried, and off while the machine is out of reach
@@ -469,7 +469,7 @@ defmodule OnticWeb.WorkersLive do
 
   # What a worker's menu offers, read once as it opens: its thread, its
   # diff while it has a session and its worktree is here, its PR when a
-  # watch names the repo, Try again or Retry while it is stuck, Stop while
+  # watch names the repo, Retry while it is stuck, Stop while
   # it runs or waits in the queue, and Dismiss once its turn ended early. A
   # worker's branch is its ticket ref, so one Copy covers both.
   defp worker_ctx(worker) do
@@ -560,7 +560,7 @@ defmodule OnticWeb.WorkersLive do
         icon="hero-arrow-path-mini"
         on_pick={JS.push(@ctx.retry, value: %{ticket: @ctx.ref})}
       >
-        {if(@ctx.retry == "start_now", do: "Try again", else: "Retry")}
+        Retry
       </:item>
       <:item
         id="workers-ctx-copy-ref"
