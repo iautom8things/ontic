@@ -601,6 +601,43 @@ const checks = [
     await go("/workers")
     await child.waitFor({timeout: 4000})
   }},
+  {name: "a branch folds and unfolds for good when the browser keeps an old copy", async run({page, go, threads}) {
+    await go("/")
+    const top = threads.filter({hasText: "Load test"})
+    const child = threads.filter({hasText: "Queue length under load"})
+    await top.waitFor()
+    const fold = page.locator("#tree-fold-" + await top.getAttribute("id"))
+    await fold.click()
+    await child.waitFor({timeout: 4000})
+    // Stored while the browser still could. From here on it takes no write and no removal, and
+    // says nothing. A new start of the app has only that copy.
+    await page.evaluate(() => sessionStorage.clear())
+    await page.addInitScript(() => {
+      for (const act of ["setItem", "removeItem"]) {
+        const real = Storage.prototype[act]
+        Storage.prototype[act] = function (...pair) { if (this !== localStorage) real.apply(this, pair) }
+      }
+    })
+    await go("/")
+    await child.waitFor({timeout: 4000})
+    const holds = async open => {
+      const says = "The branch is " + (open ? "folded" : "open") + " again on "
+      await page.locator('a[href="/workers"]:visible').first().click()
+      await page.waitForURL(url => url.pathname === "/workers")
+      await connected(page, true)
+      await wait(500)
+      must(await child.count() === (open ? 1 : 0), says + "the next page")
+      await go("/")
+      await wait(500)
+      must(await child.count() === (open ? 1 : 0), says + "a reload")
+    }
+    await fold.click()
+    await until(async () => await child.count() === 0, "It does not fold", 4000)
+    await holds(false)
+    await fold.click()
+    await child.waitFor({timeout: 4000})
+    await holds(true)
+  }},
   {name: "a branch folded in one tab stays folded in the other after a reload", async run({page, go, threads}) {
     await go("/")
     const child = threads.filter({hasText: "Queue length under load"})
@@ -612,10 +649,16 @@ const checks = [
     await other.locator(fold + "[aria-expanded=true]").click()
     await other.locator(fold + "[aria-expanded=false]").waitFor({timeout: 4000})
     await wait(500)
-    await other.close()
     await go("/")
     await page.locator(fold + "[aria-expanded=false]").waitFor({timeout: 4000})
     must(await child.count() === 0, "The branch is open again")
+    // Unfolded here later, it opens in the tab that folded it too.
+    await page.locator(fold).click()
+    await child.waitFor({timeout: 4000})
+    await wait(500)
+    await other.reload()
+    await other.locator(fold + "[aria-expanded=true]").waitFor({timeout: 4000})
+    await other.close()
   }},
   {name: "a lost connection keeps the trees unfolded", cuttable: true, async run({page, go, threads, line}) {
     await go("/")

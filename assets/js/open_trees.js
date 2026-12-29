@@ -3,6 +3,8 @@
 // localStorage for every tab and the next start, and in sessionStorage for this tab. When
 // WebKit cannot write its localStorage file, setItem throws nothing and the key is gone a
 // moment later, so the tab's own copy keeps the branch from page to page and over a reload.
+// removeItem then fails as quietly and an old key comes back, so a fold leaves its time in
+// sessionStorage too, as a negative number. The last of the two that happened counts.
 const PREFIX = "ontic:tree:"
 // What OnticWeb.Rail takes: this many keys, each up to 128 characters.
 const MOST = 200, LONGEST = PREFIX.length + 128
@@ -15,26 +17,37 @@ const eachStore = act => {
 }
 
 const forget = name => eachStore(store => store.removeItem(name))
+const fold = name => {
+  forget(name)
+  if (name.length > LONGEST) return
+  try { sessionStorage.setItem(name, String(-Date.now())) } catch { /* storage full or blocked */ }
+}
 
 // The keys, the last unfolded first. Rows end and nothing else removes their keys, so the
-// ones past the most are forgotten.
+// ones past the most are forgotten, and as many folds are kept.
 export function openTrees() {
   const at = new Map()
   eachStore(store => {
     for (const name of Object.keys(store)) {
-      if (name.startsWith(PREFIX) && name.length <= LONGEST)
-        at.set(name, Math.max(at.get(name) || 0, Number(store.getItem(name)) || 0))
+      if (!name.startsWith(PREFIX) || name.length > LONGEST) continue
+      const time = Number(store.getItem(name)) || 0
+      // This tab's own copy is read last and wins a draw.
+      if (Math.abs(time) >= Math.abs(at.get(name) || 0)) at.set(name, time)
     }
   })
-  const names = [...at.keys()].sort((a, b) => at.get(b) - at.get(a))
-  names.splice(MOST).forEach(forget)
-  return names.map(name => name.slice(PREFIX.length))
+  const names = [...at.keys()].sort((a, b) => Math.abs(at.get(b)) - Math.abs(at.get(a)))
+  const folded = names.filter(name => at.get(name) < 0)
+  const open = names.filter(name => at.get(name) >= 0)
+  for (const name of [...folded.splice(MOST), ...open.splice(MOST)]) forget(name)
+  return open.map(name => name.slice(PREFIX.length))
 }
 
-// Another tab folded it.
+// Another tab folded it, so this tab's copy goes. A fold of its own stays.
 window.addEventListener("storage", ({storageArea, key, newValue}) => {
   if (newValue !== null || !key?.startsWith(PREFIX)) return
-  try { if (storageArea === localStorage) sessionStorage.removeItem(key) } catch { /* storage blocked */ }
+  try {
+    if (storageArea === localStorage && Number(sessionStorage.getItem(key)) >= 0) sessionStorage.removeItem(key)
+  } catch { /* storage blocked */ }
 })
 
 export const Trees = {
@@ -48,7 +61,7 @@ export const Trees = {
     for (const key of now) {
       if (!this.kept.has(key) && !known.has(key)) eachStore(store => store.setItem(PREFIX + key, String(Date.now())))
     }
-    for (const key of this.kept) if (!now.has(key)) forget(PREFIX + key)
+    for (const key of this.kept) if (!now.has(key)) fold(PREFIX + key)
     this.kept = now
   },
   tell() {
