@@ -111,6 +111,24 @@ defmodule Ontic.Repo.Dialect do
   end
 
   @doc """
+  Whether `id` is one of the pinned list `ids`, however long that is: `one_of(s.id, ^ids)`.
+  Plain `in` binds a value per item, and SQLite refuses a statement with more than 32,766.
+  """
+  defmacro one_of(id, ids) do
+    pick(__CALLER__,
+      postgres: quote(do: unquote(id) in unquote(ids)),
+      sqlite:
+        quote do
+          fragment(
+            "(? IN (SELECT value FROM json_each(?)))",
+            unquote(id),
+            type(unquote(ids), {:array, :string})
+          )
+        end
+    )
+  end
+
+  @doc """
   Whether a list column and `ids` share an item. Give `ids` the column's type.
   Null when either is null.
   """

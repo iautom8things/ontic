@@ -14,7 +14,7 @@ defmodule Ontic.Usage.Summary do
   """
 
   import Ecto.Query
-  import Ontic.Repo.Dialect, only: [json_number: 2]
+  import Ontic.Repo.Dialect, only: [json_number: 2, one_of: 2]
 
   alias Ontic.Agents.{Agent, Icon}
   alias Ontic.Projects.Project
@@ -186,7 +186,7 @@ defmodule Ontic.Usage.Summary do
   end
 
   defp domain({focus, nil}), do: domain(focus)
-  defp domain({focus, ids}), do: dynamic([session: s], s.id in ^ids and ^domain(focus))
+  defp domain({focus, ids}), do: dynamic([session: s], one_of(s.id, ^ids) and ^domain(focus))
 
   defp domain(focus) when focus in [:work, :personal],
     do: dynamic([session: s], s.domain == ^focus)

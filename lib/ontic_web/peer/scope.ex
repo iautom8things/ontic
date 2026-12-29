@@ -410,8 +410,13 @@ defmodule OnticWeb.Peer.Scope do
   @doc "Those of `sessions` that are of `domain`, by the rule of `session_domain/1`."
   @spec of_domain([Session.t()], domain()) :: [Session.t()]
   def of_domain(sessions, domain) do
-    domains = session_domains(sessions)
-    Enum.filter(sessions, &(domains[&1.id] == domain))
+    # Each read names its ids, and SQLite refuses a statement with more than 32,766 values.
+    sessions
+    |> Enum.chunk_every(1_000)
+    |> Enum.flat_map(fn chunk ->
+      domains = session_domains(chunk)
+      Enum.filter(chunk, &(domains[&1.id] == domain))
+    end)
   end
 
   # The domain of each session by its id: its thread's or its worker's, else its project's, its

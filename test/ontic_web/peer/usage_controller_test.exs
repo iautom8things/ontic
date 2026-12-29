@@ -79,6 +79,19 @@ defmodule OnticWeb.Peer.UsageControllerTest do
     assert [%{"cost_usd" => nil, "input" => 20, "profile" => "home"}] = personal["by_profile"]
   end
 
+  test "the domain of more sessions than one statement can bind is read" do
+    sessions =
+      for _n <- 1..33_000 do
+        %Ontic.Sessions.Session{
+          id: Ecto.UUID.generate(),
+          thread_id: Ecto.UUID.generate(),
+          domain: :work
+        }
+      end
+
+    assert length(OnticWeb.Peer.Scope.of_domain(sessions, :work)) == 33_000
+  end
+
   test "it needs a range and the owner's key" do
     link!(["work"])
     assert %{"error" => "Name a range: day, week or month."} = call(%{"range" => "year"}, 422)
