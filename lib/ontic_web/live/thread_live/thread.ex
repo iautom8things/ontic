@@ -1565,6 +1565,22 @@ defmodule OnticWeb.ThreadLive.Thread do
     )
   end
 
+  @doc "Whether a restart stopped the newest turn of a session, and no other turn began since."
+  @spec cut?(String.t()) :: boolean()
+  def cut?(session_id) do
+    query =
+      from t in Turn,
+        where: t.session_id == ^session_id,
+        order_by: [desc: t.seq],
+        limit: 1,
+        select: {t.ended_at, t.stop_reason}
+
+    case Repo.one(query) do
+      nil -> false
+      {ended_at, stop_reason} -> ended_at == nil or stop_reason == "host_restarted"
+    end
+  end
+
   @doc "The turns of a session that Recovery resumed by id after a restart, and those that ended with no answer."
   @spec marked_turns(String.t()) :: [map()]
   def marked_turns(session_id) do

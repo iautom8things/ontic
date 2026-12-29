@@ -23,14 +23,16 @@ defmodule OnticWeb.AskSheet do
   `OnticWeb.ThreadLive.Kept` while that machine is out of reach. The unsent text stays in the
   browser for each subject. The component is on every page as `#shell-ask`.
 
-  The answer shows under the message as it is written (`OnticWeb.AskAnswer`), by the process
-  that sent it. Closing the window ends only that: the thread has both.
+  The answer shows under the message as it is written (`OnticWeb.AskAnswer`), by a process of
+  its own that sent it (`OnticWeb.AskKept`). Closing the window ends nothing: the thread has
+  both. `Keep in sight` hands the question to the pill (`OnticWeb.AskPill`), and so does
+  leaving the page before the answer was seen.
   """
   use OnticWeb, :live_component
 
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.{Projects, Threads}
-  alias OnticWeb.{AskAnswer, AskOperator, AskTicket, Markdown}
+  alias OnticWeb.{AskAnswer, AskKept, AskOperator, AskPill, AskTicket, Markdown}
   alias OnticWeb.ThreadLive.{Delivery, Kept, Thread}
 
   @id "shell-ask"
@@ -101,23 +103,81 @@ defmodule OnticWeb.AskSheet do
 
   @impl Phoenix.LiveComponent
   def update(%{told: {mid, told}}, %{assigns: %{subject: %{}, message_id: mid}} = socket),
-    do: {:ok, told(socket, told)}
+    do: {:ok, hear(socket, told)}
 
   # The window closed or shows another subject. The message is in its thread either way.
-  def update(%{told: {mid, _told}}, socket), do: {:ok, cancel_async(socket, {:send, mid})}
+  def update(%{told: _told}, socket), do: {:ok, socket}
+
+  def update(%{reopen: {entry, from, here?}}, socket),
+    do: {:ok, reopened(socket, entry, from, here?)}
+
   def update(%{open: {subject, from}}, socket), do: {:ok, open(socket, subject, from, from)}
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
 
-  defp told(socket, {:sent, to, words}) do
+  @doc "Passes on what `OnticWeb.AskKept` told this page of question `mid`."
+  @spec told(String.t(), AskKept.told()) :: :ok
+  def told(mid, told), do: send_update(__MODULE__, id: @id, told: {mid, told})
+
+  @doc "Opens the window with a question from the pill. `here?` says that its page is open."
+  @spec reopen(map(), String.t(), boolean()) :: :ok
+  def reopen(entry, from, here?),
+    do: send_update(__MODULE__, id: @id, reopen: {entry, from, here?})
+
+  defp hear(socket, {:sent, to, words}) do
     socket
     |> assign(state: {:sent, words, path(to)}, to: to)
     |> push_event("ask:sent", %{about: socket.assigns.subject["about"]})
+    |> asked()
   end
 
-  defp told(socket, {:refused, to, words}),
-    do: assign(socket, state: :writing, to: to, form_error: words)
+  # A question that is read again after a restart was sent long ago, so its form is gone.
+  defp hear(%{assigns: %{state: {:sent, _words, _path}}} = socket, told)
+       when told == :failed or elem(told, 0) == :refused,
+       do: socket
 
-  defp told(socket, {:answer, answer}), do: assign(socket, answer: answer)
+  defp hear(socket, {:refused, to, words}),
+    do: socket |> assign(state: :writing, to: to, form_error: words) |> over()
+
+  defp hear(socket, :failed),
+    do:
+      socket
+      |> assign(state: :writing, form_error: "That did not finish. Send it again.")
+      |> over()
+
+  defp hear(socket, {:answer, answer}) do
+    socket = assign(socket, answer: answer)
+    if AskKept.over?(answer), do: over(socket), else: socket
+  end
+
+  # The words under the question say already what it waits for.
+  defp hear(socket, {:away, :kept}), do: socket
+
+  defp hear(socket, {:away, why}) do
+    state = if why == :offline, do: :offline, else: :lost
+    answer = Map.merge(socket.assigns.answer || %{texts: [], now: nil}, %{state: state})
+    assign(socket, answer: answer)
+  end
+
+  # The browser knows the question in the window, so leaving the page can keep it.
+  defp asked(socket), do: push_event(socket, "ask:asked", kept(socket.assigns))
+
+  defp kept(%{message_id: mid, subject: subject, said: said, to: to, answer: answer} = assigns) do
+    %{
+      "id" => mid,
+      "at" => assigns.asked_at,
+      "about" => line(subject["about"]),
+      "said" => said,
+      "to" => Map.take(to || %{}, ~w(name slug instance)),
+      "path" => to["slug"] && path(to),
+      "state" => to_string((answer && answer.state) || :working)
+    }
+  end
+
+  # They saw the end of it, or it went back to its form.
+  defp over(socket) do
+    AskPill.seen(socket.assigns.message_id)
+    push_event(socket, "ask:over", %{id: socket.assigns.message_id})
+  end
 
   @impl Phoenix.LiveComponent
   def handle_event(
@@ -128,29 +188,79 @@ defmodule OnticWeb.AskSheet do
       when is_binary(about),
       do: {:noreply, open(socket, subject, from, beside)}
 
-  def handle_event("close", _params, socket),
-    do: {:noreply, socket |> leave() |> assign(subject: nil)}
+  def handle_event("close", _params, socket), do: {:noreply, shut(socket)}
+
+  def handle_event("keep", _params, %{assigns: %{state: {:sent, _words, _path}}} = socket) do
+    entry = kept(socket.assigns)
+    AskPill.keep(entry)
+    {:noreply, socket |> push_event("ask:kept", entry) |> shut()}
+  end
+
+  def handle_event("keep", _params, socket), do: {:noreply, socket}
 
   def handle_event("send", %{"text" => typed} = params, %{assigns: %{state: :writing}} = socket) do
     %{subject: subject, to: to, message_id: mid} = socket.assigns
-    page = self()
-    tell = &send_update(page, __MODULE__, id: @id, told: {mid, &1})
     text = message(typed, subject, params["parts"])
     AskOperator.keep(socket.assigns.waker)
 
-    {:noreply,
-     socket
-     |> assign(state: :sending, waker: nil, said: said(typed, subject), form_error: nil)
-     |> start_async({:send, mid}, fn ->
-       send_to(to, subject, mid, text, tell)
-     end)}
+    asked = %{
+      said: said(typed, subject),
+      about: line(subject["about"]),
+      at: System.os_time(:second)
+    }
+
+    told = AskKept.start(mid, asked, &send_to(to, subject, mid, text, &1))
+
+    socket =
+      socket
+      |> assign(
+        state: :sending,
+        waker: nil,
+        said: asked.said,
+        asked_at: asked.at,
+        form_error: nil
+      )
+      |> asked()
+
+    {:noreply, Enum.reduce(told, socket, &hear(&2, &1))}
   end
 
   def handle_event("send", _params, socket), do: {:noreply, socket}
 
+  defp shut(socket) do
+    AskPill.shown(nil)
+    socket |> leave() |> push_event("ask:closed", %{}) |> assign(subject: nil)
+  end
+
+  # Its answer so far comes at once, and it can have ended while nobody looked.
+  defp reopened(socket, %{"id" => mid, "to" => to} = entry, from, here?) do
+    AskPill.shown(mid)
+
+    socket =
+      socket
+      |> leave()
+      |> assign(
+        subject: %{"about" => entry["about"]},
+        from: from,
+        beside: from,
+        to: to,
+        message_id: mid,
+        said: entry["said"],
+        asked_at: entry["at"],
+        answer: nil,
+        away: if(here?, do: nil, else: entry["url"]),
+        state: {:sent, "Reading the answer.", to["slug"] && path(to)},
+        form_error: nil
+      )
+
+    asked = %{said: entry["said"], about: entry["about"], at: entry["at"]}
+    mid |> AskKept.watch(asked, to) |> Enum.reduce(socket, &hear(&2, &1))
+  end
+
   defp open(socket, subject, from, beside) do
     {note, to} = subject |> receiver_of() |> Map.pop("note")
     socket = leave(socket)
+    AskPill.shown(nil)
 
     socket
     |> assign(
@@ -162,6 +272,7 @@ defmodule OnticWeb.AskSheet do
       message_id: Ecto.UUID.generate(),
       said: nil,
       answer: nil,
+      away: nil,
       state: :writing,
       form_error: nil
     )
@@ -172,30 +283,11 @@ defmodule OnticWeb.AskSheet do
       AskTicket.receiver(subject["ticket"])
   end
 
-  # A message under way still goes out, and its process ends once it says so.
+  # A sent question goes on in its own process. Only the wake for one not sent ends.
   defp leave(socket) do
     AskOperator.drop(socket.assigns.waker)
-    socket = assign(socket, waker: nil)
-
-    case socket.assigns do
-      %{subject: %{}, state: {:sent, _words, _path}, message_id: mid} ->
-        cancel_async(socket, {:send, mid})
-
-      _unsent ->
-        socket
-    end
+    assign(socket, waker: nil)
   end
-
-  @impl Phoenix.LiveComponent
-  def handle_async(
-        {:send, mid},
-        {:exit, _reason},
-        %{assigns: %{message_id: mid, state: :sending}} = socket
-      ) do
-    {:noreply, assign(socket, state: :writing, form_error: "That did not finish. Send it again.")}
-  end
-
-  def handle_async({:send, _mid}, _result, socket), do: {:noreply, socket}
 
   ## Sending
 
@@ -296,10 +388,11 @@ defmodule OnticWeb.AskSheet do
   # The owner is gone or never was, so a new thread in the project takes the message. It is
   # the receiver from then on, and a second try does not start another.
   defp send_to(%{"slug" => slug} = to, _subject, mid, text, tell) when is_binary(slug) do
-    feed = AskAnswer.open(place(to))
+    feed = AskAnswer.open(AskKept.place(to))
     {told, now?} = deliver(to, mid, text)
     tell.(told)
-    if now?, do: AskAnswer.follow(feed, mid, &tell.({:answer, &1}))
+    # What waits for its machine or an update is looked for in its thread later.
+    if now?, do: AskAnswer.follow(feed, mid, &tell.({:answer, &1})), else: tell.({:away, :kept})
   end
 
   defp send_to(to, subject, mid, text, tell) do
@@ -312,11 +405,6 @@ defmodule OnticWeb.AskSheet do
         tell.({:refused, to, words})
     end
   end
-
-  defp place(%{"instance" => instance, "slug" => slug}) when is_binary(instance),
-    do: {instance, slug}
-
-  defp place(%{"slug" => slug}), do: slug
 
   # What the window says of it, and whether the answer can come now.
   defp deliver(%{"instance" => instance, "slug" => slug} = to, mid, text)
@@ -351,7 +439,7 @@ defmodule OnticWeb.AskSheet do
   # The same message id, so a machine that took it and answered late does not get it twice.
   defp keep(%{"instance" => instance} = to, mid, text) do
     words =
-      if Kept.keep(place(to), mid, text).behind,
+      if Kept.keep(AskKept.place(to), mid, text).behind,
         do: "Your message waits for the one before it, which #{instance} refused.",
         else: "#{name(to)} gets your message when #{instance} answers again."
 
@@ -416,7 +504,7 @@ defmodule OnticWeb.AskSheet do
         <header
           id={@id <> "-head"}
           phx-hook=".AskRow"
-          data-beside={@beside}
+          data-beside={@beside != "ask-kept" && @beside}
           class="flex min-w-0 items-start gap-2"
         >
           <div class="grid min-w-0 flex-1 gap-0.5">
@@ -455,16 +543,30 @@ defmodule OnticWeb.AskSheet do
                 phx-no-format
               >{@said}</p>
               <p
-                :if={@answer == nil or @answer.texts == []}
+                :if={
+                  @answer == nil or (@answer.texts == [] and @answer.state not in [:lost, :offline])
+                }
                 role="status"
                 class="text-meta text-graphite"
               >
                 {words}
               </p>
-              <.answer :if={@answer} id={@id <> "-answer"} answer={@answer} />
-              <.button id={@id <> "-view"} navigate={path} size="sm" class="justify-self-start">
-                View the response
-              </.button>
+              <.answer :if={@answer} id={@id <> "-answer"} answer={@answer} away={@away} />
+              <div class="flex flex-wrap items-center gap-2">
+                <.button :if={path} id={@id <> "-view"} navigate={path} size="sm">
+                  View the response
+                </.button>
+                <.button
+                  id={@id <> "-keep"}
+                  type="button"
+                  intent={:tertiary}
+                  size="sm"
+                  phx-click="keep"
+                  phx-target={@myself}
+                >
+                  Keep in sight
+                </.button>
+              </div>
             </div>
           <% _writing -> %>
             <.form
@@ -586,6 +688,7 @@ defmodule OnticWeb.AskSheet do
 
   attr :id, :string, required: true
   attr :answer, :map, required: true
+  attr :away, :string, default: nil, doc: "the page it is about, when another one is open"
 
   defp answer(assigns) do
     assigns = assign(assigns, words: state_words(assigns.answer))
@@ -597,11 +700,11 @@ defmodule OnticWeb.AskSheet do
         id={@id <> "-text"}
         tabindex="0"
         aria-label="The answer"
-        data-ink-answer
+        data-ink-answer={@away == nil}
         class="grid max-h-72 min-w-0 gap-3 overflow-y-auto overscroll-contain border-t border-line pt-3"
       >
         <div :for={text <- @answer.texts} class="md-prose min-w-0 text-body-sm wrap-anywhere">
-          {raw(Markdown.to_html(text))}
+          {text |> Markdown.to_html() |> linked(@away) |> raw()}
         </div>
       </div>
       <p :if={@words} role="status" class="flex min-w-0 items-center gap-2 text-meta text-graphite">
@@ -617,6 +720,18 @@ defmodule OnticWeb.AskSheet do
     """
   end
 
+  # On another page there is nothing to draw around, so the marked words lead to theirs.
+  defp linked(html, nil), do: html
+
+  defp linked(html, url) do
+    href = url |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+
+    String.replace(html, ~r|<span class="ontic-ink-a\d+">(.*?)</span>|s, fn span ->
+      [_all, words] = Regex.run(~r|>(.*)</span>|s, span)
+      ~s(<a href="#{href}" data-phx-link="redirect" data-phx-link-state="push">#{words}</a>)
+    end)
+  end
+
   defp state_words(%{state: :queued}), do: "It reads this after the step it is on."
 
   defp state_words(%{state: :working, now: now}) when now in [nil, ""],
@@ -625,6 +740,10 @@ defmodule OnticWeb.AskSheet do
   defp state_words(%{state: :working, now: now}), do: now
   defp state_words(%{state: :waiting}), do: "It waits for you in its thread."
   defp state_words(%{state: :stopped}), do: "It stopped without an answer. Its thread says why."
+
+  defp state_words(%{state: :offline}),
+    do: "Its machine is out of reach. The answer shows here when it is back."
+
   defp state_words(%{state: :lost}), do: "The rest of the answer is in its thread."
   defp state_words(%{state: :done}), do: nil
 end

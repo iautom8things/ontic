@@ -87,7 +87,7 @@ defmodule OnticWeb.Layouts do
           id="main"
           class={[
             "relative min-h-0 min-w-0 flex-1 overflow-auto",
-            not thread?(@nav_active) && "max-desk:pb-safe-tabbar"
+            not thread?(@nav_active) && "o-page max-desk:pb-safe-tabbar"
           ]}
         >
           {render_slot(@inner_block)}
@@ -114,6 +114,7 @@ defmodule OnticWeb.Layouts do
     <.live_component module={OnticWeb.QuickAct} id="shell-quick-act" nav_active={@nav_active} />
     <.live_component module={OnticWeb.AskSheet} id="shell-ask" />
     <.live_component module={OnticWeb.AboutSheet} id="shell-about" />
+    <.live_component module={OnticWeb.AskPill} id="shell-ask-pill" />
     <.live_component module={OnticWeb.SnoozeMenu} id="shell-snooze" />
     <.live_component module={OnticWeb.PageSnap} id="page-snap-host" thread={@thread} />
     <.toasts flash={@flash} look_toast={@look.toast} dock={@dock}>

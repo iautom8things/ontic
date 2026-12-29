@@ -211,7 +211,8 @@ defmodule Ontic.Application do
         # One watcher per live helper session, waiting for its answer
         # (Ontic.Helpers.Watcher). They stop before the sessions they follow.
         {DynamicSupervisor, name: Ontic.Helpers.Watchers, strategy: :one_for_one}
-      ] ++ background_children(mode)
+        # A question of the ask window goes on when its page is left.
+      ] ++ OnticWeb.AskKept.children() ++ background_children(mode)
   end
 
   # Children that reach outside systems on their own: the fleet manager,

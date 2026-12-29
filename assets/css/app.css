@@ -311,6 +311,16 @@
   --o-over-tabbar: var(--o-update-row);
 }
 
+/* A question kept in sight stands over the end of the page (OnticWeb.AskPill), so the page ends
+   that much later and its last row can stand above the pill. */
+:root[data-ask-kept] #entries { padding-bottom: calc(var(--o-hit) + var(--o-sp-4)); }
+
+:root[data-ask-kept] .o-page::after {
+  content: "";
+  display: block;
+  height: calc(var(--o-hit) + var(--o-sp-4));
+}
+
 @utility pb-safe-tabbar {
   padding-bottom: calc(var(--o-sp-18) + var(--o-over-tabbar, 0px) + env(safe-area-inset-bottom));
 }

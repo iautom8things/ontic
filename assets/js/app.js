@@ -15,6 +15,7 @@ import {PageSnap, TopLayer} from "./page_snap.js"
 import {Comeback} from "./comeback.js"
 import {PushAside} from "./push_aside.js"
 import {openTrees, Trees} from "./open_trees.js"
+import {keptQuestions} from "./ask_kept.js"
 import {readDraft} from "./stored_drafts.js"
 
 const root = document.documentElement
@@ -782,7 +783,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     zone: localStorage.getItem("ontic-zone"),
     clock: localStorage.getItem("ontic-clock"),
     // Phoenix also asks with no page, for the socket's address, where a long list would not fit.
-    ...(page && {open_trees: openTrees()}),
+    ...(page && {open_trees: openTrees(), kept: keptQuestions()}),
   }),
   hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, Ink, TopLayer, Comeback, Annotator, PushAside, Trees},
   sessionStorage: tabStorage,

@@ -18,6 +18,11 @@ defmodule OnticWeb.AskAnswer do
   # A linked machine says its page first. The message does not wait longer than this for it.
   @page_ms 2_000
 
+  @turn [:running, :waiting]
+
+  # How far back a message sent before is looked for in its thread.
+  @far 200
+
   # Words come many times a second, and the window is drawn again for each change it hears of.
   @every_ms 100
 
@@ -30,6 +35,9 @@ defmodule OnticWeb.AskAnswer do
           state: :queued | :working | :waiting | :done | :stopped | :lost,
           now: String.t() | nil
         }
+
+  @typedoc "A question as `OnticWeb.AskSheet.message/3` begins it, and when it went out."
+  @type asked :: %{said: String.t(), about: String.t(), at: integer()}
 
   @doc "Joins the thread `slug`, here or on a linked machine. Nil when it has no feed."
   @spec open(String.t() | {instance :: String.t(), slug :: String.t()}) :: map() | nil
@@ -79,6 +87,147 @@ defmodule OnticWeb.AskAnswer do
     ids = for {id, _text} <- feed.texts, into: feed.known, do: id
     %{feed | known: ids, texts: [], taken?: false, ran?: false}
   end
+
+  @doc """
+  The answer to a message sent before, read from its thread: `{:ended, answer}`, or
+  `{:open, feed}` for `follow/3` while a turn runs, or `{:still, answer}` when no turn runs and
+  no answer is there. It wakes nobody.
+
+  A thread stores a message under an id of its program, so a stored one is found by its first
+  words: what was `said`, and the line that says what it is `about`, since the same question goes
+  to one agent about several things. `at` is the unix time in seconds when it went out.
+  """
+  @spec again(
+          String.t() | {instance :: String.t(), slug :: String.t()},
+          String.t(),
+          asked()
+        ) ::
+          {:ended, answer()}
+          | {:open, map()}
+          | {:still, answer()}
+          | {:error, :gone | :offline | :unsent | :kept}
+  def again({instance, slug}, mid, asked) do
+    with {:ok, ref, _pid} <- Fleet.Remote.stream_thread(instance, slug),
+         {page, feed} <- first_page(feed(%{ref: ref, buffer: "", mid: mid}), deadline()),
+         do: resume(feed, page, asked),
+         else: (_offline -> {:error, :offline})
+  end
+
+  def again(slug, mid, asked) do
+    with %Thread{} = thread <- Thread.load(slug) do
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
+
+      if id = Runtime.lookup(thread.key),
+        do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
+
+      {page, entries, id} = Remote.page(thread, limit: @far)
+      resume(feed(%{id: id, entries: entries, mid: mid}), page, asked)
+    else
+      nil -> {:error, :gone}
+    end
+  end
+
+  defp first_page(feed, until) do
+    receive do
+      {:remote_thread, ref, {:data, data}} when ref == feed.ref ->
+        case events(feed, data) do
+          {[{"page", page} | _later], feed} -> {page, feed}
+          {_none, feed} -> first_page(feed, until)
+        end
+
+      {:remote_thread, ref, {:closed, _why}} when ref == feed.ref ->
+        nil
+    after
+      max(until - System.monotonic_time(:millisecond), 0) -> nil
+    end
+  end
+
+  # What stands between the message and the end of its turn is the answer.
+  defp resume(feed, page, asked) do
+    entries = page["entries"]
+
+    at =
+      Enum.find_index(entries, &(&1["message_id"] == feed.mid)) ||
+        Enum.find_index(entries, &stored?(&1, asked)) || length(entries)
+
+    {before, since} = Enum.split(entries, at)
+
+    feed = %{feed | known: MapSet.new(before, & &1["id"]), live: page["live"]}
+
+    case since do
+      [] ->
+        {:error, :unsent}
+
+      [%{"kept" => kept} | _after_it] when kept not in [nil, false] ->
+        {:error, :kept}
+
+      [message | after_it] ->
+        message = Map.put(message, "message_id", feed.mid)
+
+        {own, closed?} = turn(after_it, page)
+        feed = Enum.reduce([message | own], feed, &entry/2)
+        status = status(page["status"])
+
+        feed = %{feed | status: status, ran?: feed.ran? or (feed.taken? and status in @turn)}
+
+        cond do
+          closed? or (feed.texts != [] and status in [:idle, :ended] and page["cut"] != true) ->
+            state = if feed.texts == [], do: :stopped, else: :done
+            {:ended, %{texts: texts(feed), now: nil, state: state}}
+
+          status in @turn ->
+            {:open, feed}
+
+          true ->
+            {:still, answer(feed)}
+        end
+    end
+  end
+
+  # The entries of the turn, and whether it is over. Another question can join it. It ends with
+  # its reply or its run, but a restart leaves the same behind in the middle of a turn, and then
+  # Ontic's own line starts the rest of it.
+  defp turn(entries, page) do
+    {own, rest} = Enum.split_while(entries, &(&1["type"] != "run" and &1["reply"] != true))
+    {last, rest} = Enum.split(rest, 1)
+    {between, later} = Enum.split_while(rest, &(&1["type"] != "you" and not continues?(&1)))
+
+    case later do
+      [%{"type" => "sent"} | more] ->
+        {own_later, closed?} = turn(more, page)
+        {own ++ last ++ between ++ own_later, closed?}
+
+      _next ->
+        running? = page["cut"] == true or status(page["status"]) in @turn
+        {own ++ last, last != [] and not (later == [] and running?)}
+    end
+  end
+
+  defp continues?(entry),
+    do:
+      entry["type"] == "sent" and
+        String.starts_with?(entry["text"] || "", Ontic.Runtime.Recovery.continue_line())
+
+  # The clocks of two machines differ a little.
+  defp stored?(%{"type" => "you", "text" => "" <> _ = text, "at" => at}, asked) do
+    first = asked.said <> "\n\nAbout " <> asked.about
+
+    with %DateTime{} = at <- time(at),
+         true <- DateTime.to_unix(at) >= asked.at - 5 and String.starts_with?(text, first) do
+      # Pull request 41 is not 412.
+      String.at(text, String.length(first)) in [nil, "\n", ","]
+    else
+      _other -> false
+    end
+  end
+
+  defp stored?(_other, _asked), do: false
+
+  defp time("" <> _ = text) do
+    with {:ok, at, _offset} <- DateTime.from_iso8601(text), do: at
+  end
+
+  defp time(at), do: at
 
   @doc "Tells `tell` each change of the answer to the message `mid`, and ends with the turn."
   @spec follow(map() | nil, String.t(), (answer() -> term())) :: :ok
