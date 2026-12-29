@@ -4464,13 +4464,15 @@ defmodule OnticWeb.ProjectLive do
               now={DateTime.utc_now()}
             />
           <% @tab == "tickets" -> %>
-            <.starter_board
+            <div
               :if={
                 @project.repo_key &&
                   (@bwt.boards == [] or @bwt.setup_incomplete? or not is_nil(@starter))
               }
-              starter={@starter}
-            />
+              class="mb-6"
+            >
+              <.starter_board starter={@starter} />
+            </div>
             <OnticWeb.ProjectLive.Tickets.tab bwt={@bwt} project={@project} />
           <% @tab == "worktrees" -> %>
             <OnticWeb.ProjectLive.Worktrees.tab wt={@wt} project={@project} lead={@lead} />

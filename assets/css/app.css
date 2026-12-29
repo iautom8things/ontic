@@ -2818,6 +2818,20 @@ a:has(> .md-url-icon):focus-visible::before {
   display: none;
 }
 
+/* On its side the keyboard leaves about 190px. The thread's header and the row above the
+   field step aside too, so the field shows three lines of what they type and the
+   conversation keeps the rest. */
+@media (pointer: coarse) and (height < 500px) {
+  :root[data-keyboard-open][data-composer-focus] :is(#thread-top, #dock-band) {
+    display: none;
+  }
+
+  :root[data-keyboard-open] #composer-grow > textarea,
+  :root[data-keyboard-open] #composer-grow::after {
+    max-height: calc(2 * var(--o-sp-1_5) + 3lh);
+  }
+}
+
 /* While they write on a card, the thread's message field leaves its room to the card. */
 :root[data-keyboard-open]:has(.o-own-words textarea:focus) #composer-dock {
   display: none;

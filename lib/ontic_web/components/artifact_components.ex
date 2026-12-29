@@ -129,7 +129,11 @@ defmodule OnticWeb.ArtifactComponents do
         </.fact>
         <.fact :if={@row.thread} label="From">
           <%!-- Go to turn opens it already. --%>
-          <span :if={@go_to_turn} id="artifact-turn" class="inline-flex min-w-0 items-center gap-1.5">
+          <span
+            :if={@go_to_turn}
+            id="artifact-turn"
+            class="inline-flex max-w-full min-w-0 items-center gap-1.5"
+          >
             <.maker thread={@row.thread} />
           </span>
           <.turn_link

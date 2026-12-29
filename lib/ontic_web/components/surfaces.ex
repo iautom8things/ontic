@@ -3367,7 +3367,10 @@ defmodule OnticWeb.Components.Surfaces do
         :for={{entry, intent, attrs} <- @buttons}
         size="sm"
         intent={intent}
-        class={["max-desk:flex-1", entry[:class]]}
+        class={[
+          "max-desk:max-w-full max-desk:flex-auto max-desk:py-1.5 max-desk:whitespace-normal",
+          entry[:class]
+        ]}
         {attrs}
       >
         {render_slot(entry)}
