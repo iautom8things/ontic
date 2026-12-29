@@ -68,6 +68,7 @@ defmodule Ontic.Attention do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Watches.Watch
   alias Ontic.Workers.{Commitment, Proposal, Worker}
+  alias OnticWeb.{DomainFocus, MachineStrip}
 
   require Logger
 
@@ -291,7 +292,7 @@ defmodule Ontic.Attention do
     peers = if fleet?, do: Keyword.get_lazy(opts, :peers, &FleetStore.list/0), else: []
     enabled_peers = Enum.filter(peers, &(Map.get(&1, :enabled, true) == true))
 
-    {flow_rows, worker_domains, pr_rows, watch_rows} =
+    {flow_rows, worker_rows, pr_rows, watch_rows} =
       Repo.read_many([
         fn ->
           Repo.all(
@@ -302,19 +303,25 @@ defmodule Ontic.Attention do
         end,
         fn ->
           active =
+            from(s in Session,
+              where: s.kind == :worker and s.status in [:starting, :running, :waiting]
+            )
+            |> Repo.newest([:ticket_ref])
+
+          sessions =
             from s in Session,
-              where:
-                s.kind == :worker and s.ticket_ref == parent_as(:worker).ticket_ref and
-                  s.status in [:starting, :running, :waiting]
+              where: s.id in subquery(active),
+              select: map(s, [:id, :ticket_ref, :project_id, :domain])
 
           Repo.all(
             from w in Worker,
-              as: :worker,
+              left_join: s in subquery(sessions),
+              on: s.ticket_ref == w.ticket_ref,
               where:
                 is_nil(w.stopped_at) and
                   (w.status in [:queued, :starting] or
-                     (w.status == :started and exists(active))),
-              select: w.domain
+                     (w.status == :started and not is_nil(s.id))),
+              select: {struct(w, [:project_id, :domain]), s}
           )
         end,
         fn ->
@@ -349,7 +356,7 @@ defmodule Ontic.Attention do
     remote_flows_by_host = remote_active_flows_by_host(enabled_peers, focus)
     remote_flows_total = remote_flows_by_host |> Map.values() |> Enum.sum()
 
-    local_workers = Enum.count(worker_domains, &ops_domain_matches?(&1 || :work, domain))
+    local_workers = count_workers(worker_rows, focus)
 
     remote_active_workers =
       enabled_peers
@@ -404,6 +411,7 @@ defmodule Ontic.Attention do
     peer_hosts =
       enabled_peers
       |> Enum.reject(&(&1.name == local_name))
+      |> focused_peers(focus)
       |> Enum.sort_by(& &1.name)
       |> Enum.map(fn peer ->
         raw_status = Map.get(peer, :status, :offline)
@@ -462,6 +470,31 @@ defmodule Ontic.Attention do
       quiet?: quiet?,
       at: now
     }
+  end
+
+  defp count_workers(rows, :all), do: length(rows)
+  defp count_workers([], _focus), do: 0
+
+  defp count_workers(rows, focus) do
+    lookup = DomainFocus.lookup(focus: focus)
+
+    Enum.count(rows, fn {worker, session} ->
+      # Before the first session, only the worker can name a domain.
+      domain =
+        DomainFocus.domain_of(%{kind: :worker, session: session}, lookup) ||
+          DomainFocus.domain_of(worker, lookup)
+
+      not is_nil(domain) and DomainFocus.matches?(domain, focus)
+    end)
+  end
+
+  defp focused_peers(peers, :all), do: peers
+
+  defp focused_peers(peers, focus) do
+    agents = peers |> Remote.agents() |> Enum.filter(&Remote.shown?(&1, focus))
+    strip = MachineStrip.machines([], agents, peers, nil, DomainFocus.wall(focus))
+    online = MapSet.new(strip.online, & &1.name)
+    Enum.filter(peers, &(Remote.down?(&1) or MapSet.member?(online, &1.name)))
   end
 
   defp focus_domain(:all), do: nil
