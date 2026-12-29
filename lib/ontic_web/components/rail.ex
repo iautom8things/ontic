@@ -1248,7 +1248,7 @@ defmodule OnticWeb.Rail do
         >
           <%!-- When the threads' pane runs short, only the machines give way and scroll. --%>
           <div id="rail-head" class="flex min-h-0 flex-col border-b border-line px-2.5 pt-3 pb-3">
-            <div class="flex shrink-0 items-center gap-0.5">
+            <div class="flex shrink-0 items-center gap-0.5 @max-xs:-mr-0.5 @max-xs:-ml-1 @max-xs:gap-0">
               <h2 class="sr-only">Threads</h2>
               <.segmented
                 id="rail-filter"
@@ -1259,9 +1259,12 @@ defmodule OnticWeb.Rail do
                 phx-target={@myself}
                 size="sm"
                 options={[%{value: :inbox, label: "Inbox"}, %{value: :all, label: "All"}]}
-                class="mr-auto"
+                class="mr-auto @max-xs:w-28 @max-xs:min-w-0 @max-xs:[&>button]:px-0.5"
               />
-              <ShellComponents.history_buttons id="rail-history" class="shrink-0" />
+              <ShellComponents.history_buttons
+                id="rail-history"
+                class="shrink-0 @max-xs:[&>button]:w-6"
+              />
               <.button
                 id="rail-new-thread"
                 aria-label="New thread"
@@ -1270,7 +1273,10 @@ defmodule OnticWeb.Rail do
                 phx-click={Shell.new_thread_event()}
                 aria-current={@blank? && "page"}
                 data-state={if(@blank?, do: "current", else: "rest")}
-                class={["ml-0.5 shrink-0 gap-1 px-2", current_bar(:nav)]}
+                class={[
+                  "ml-0.5 shrink-0 gap-1 px-2 @max-xs:ml-0 @max-xs:gap-0.5 @max-xs:px-1!",
+                  current_bar(:nav)
+                ]}
               >
                 <.icon name="hero-plus-mini" class="size-4 text-icon" /> New
               </.button>
@@ -1281,7 +1287,7 @@ defmodule OnticWeb.Rail do
                 title="Import CLI session"
                 size="sm"
                 phx-click={JS.dispatch("ontic:open-import-cli")}
-                class="shrink-0"
+                class="shrink-0 @max-xs:w-6"
               />
             </div>
             <div class="mt-2 flex shrink-0 items-start gap-1">
@@ -4106,11 +4112,7 @@ defmodule OnticWeb.Rail do
         aria-expanded={to_string(@open?)}
         aria-controls={"tree-rows-" <> @dom}
         phx-click={@push}
-        class={[
-          "relative h-5! min-h-0! rounded-full p-0!",
-          "max-desk:after:absolute max-desk:after:top-1/2 max-desk:after:left-1/2",
-          "max-desk:after:size-(--o-hit) max-desk:after:-translate-1/2"
-        ]}
+        class="rounded-full p-0! desk:h-5! desk:min-h-0! max-desk:min-w-(--o-hit)"
       >
         <.active_pill count={@count} />
       </.button>
@@ -4344,6 +4346,7 @@ defmodule OnticWeb.Rail do
         data-thread-row
         data-presence={@row.presence}
         data-level={@level}
+        title={ShellComponents.row_title(@row)}
         class={[indent(@level), "max-desk:min-h-(--o-hit)"]}
       >
         <.agent_mark mark={@row.mark} size={24} presence={ring(@row)} />

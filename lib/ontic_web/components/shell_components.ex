@@ -141,7 +141,8 @@ defmodule OnticWeb.ShellComponents do
   A row whose session has used 100,000 tokens or more (`tokens`) draws its
   size, "142k" (`Ontic.Tokens.short/1`), at the right end of the name line
   before the unread dot, `[data-tokens]`, except while the
-  orange count shows (ontic.web.shell.req.rail_tokens).
+  orange count shows (ontic.web.shell.req.rail_tokens). A narrow rail
+  keeps the size and time in the accessible name and hover title.
   """
   attr :row, :map, required: true, doc: "slug, label, sub, mark; ref, presence, harness, count"
   attr :link, :list, required: true, doc: "[navigate: path] or [patch: path]"
@@ -168,7 +169,7 @@ defmodule OnticWeb.ShellComponents do
         count: count,
         ring: if(count > 0 and row[:presence] == :waiting, do: nil, else: row[:presence]),
         ref: if(short_ref(row[:ref]) != row.label, do: short_ref(row[:ref])),
-        hint: row[:ref] || row[:project],
+        title: row_title(row),
         working?: row[:presence] == :working and row[:say_working?] != true,
         unread?: row[:unread?] == true and not assigns.active,
         pin?: row[:pinned?] == true,
@@ -181,8 +182,7 @@ defmodule OnticWeb.ShellComponents do
         heard?: assigns.offline and waited?(row),
         beside?: row[:from] != nil or row[:by] != nil or done_words(row) != nil,
         under?: row[:finished_at] != nil or row[:by] != nil or done_words(row) != nil,
-        # On a live row the name keeps the width: the bolt, the token size and
-        # the watch mark wait for a wider rail.
+        # The bolt and watch mark wait for a wider rail.
         tight: if(row[:presence] in [:working, :waiting], do: "@max-sm:hidden")
       )
 
@@ -194,6 +194,7 @@ defmodule OnticWeb.ShellComponents do
       current={@active}
       size="compact"
       data-thread-row
+      title={@title}
       data-presence={@row[:presence]}
       data-compact
     >
@@ -206,7 +207,7 @@ defmodule OnticWeb.ShellComponents do
           badge={false}
         />
       </span>
-      <span class="flex min-w-0 flex-1 flex-col" data-row-main>
+      <span class="flex min-w-0 flex-1 basis-20 flex-col" data-row-main>
         <span class="flex min-w-0 items-baseline gap-x-1.5 overflow-hidden" data-name>
           <span class={[
             "min-w-0 line-clamp-2 text-body-sm leading-meta",
@@ -241,7 +242,7 @@ defmodule OnticWeb.ShellComponents do
         row={@row}
         quiet?={true}
         brief
-        class="shrink-0 text-caption leading-caption"
+        class="text-caption leading-caption"
       />
       <.active_slot row={@row} />
       <.harness_slot harness={@row[:harness]} runs={harness_tip(@row)} />
@@ -254,6 +255,7 @@ defmodule OnticWeb.ShellComponents do
       size="thread"
       class={@size == 32 && "min-h-13! py-1!"}
       data-thread-row
+      title={@title}
       data-presence={@row[:presence]}
     >
       <span
@@ -284,7 +286,7 @@ defmodule OnticWeb.ShellComponents do
           <span class={if(@pin?, do: "flex max-w-full min-w-0 gap-x-1", else: "contents")}>
             <span
               class="max-w-full min-w-0 line-clamp-2 text-body-sm leading-meta font-semibold"
-              title={@hint}
+              title={@row[:ref] && @title}
             >
               {row_name(@row)}
             </span>
@@ -353,7 +355,7 @@ defmodule OnticWeb.ShellComponents do
           <.started_by :if={@row[:by]} by={@row.by} class="text-meta" />
           <span
             :if={@done}
-            class="o-row-dot shrink-0 text-meta text-graphite tabular-nums"
+            class="o-row-dot max-w-full shrink-0 text-meta text-graphite tabular-nums"
             data-done
           >
             {@done}
@@ -368,14 +370,17 @@ defmodule OnticWeb.ShellComponents do
           class={["text-meta", is_nil(@row.sub) && "min-h-(--o-lh-meta)"]}
         />
       </span>
-      <span :if={@row[:run_free?]} class={["flex shrink-0 items-center", @tight]} data-run-free>
-        <.icon name="hero-bolt-micro" class="size-3.5 text-icon" />
-        <span class="sr-only">Run free</span>
+      <span
+        :if={@tokens || @row[:run_free?] || (@row[:guard_count] || 0) > 0}
+        class="contents max-desk:-mx-2 max-desk:flex max-desk:shrink-0 max-desk:flex-col max-desk:items-center max-desk:gap-1"
+      >
+        <span :if={@row[:run_free?]} class={["flex shrink-0 items-center", @tight]} data-run-free>
+          <.icon name="hero-bolt-micro" class="size-3.5 text-icon" />
+          <span class="sr-only">Run free</span>
+        </span>
+        <.token_size :if={@tokens} tokens={@tokens} />
+        <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} class={@tight} />
       </span>
-      <span :if={@tokens} class={["flex shrink-0", @tight]}>
-        <.token_size tokens={@tokens} />
-      </span>
-      <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} class={@tight} />
       <.unread_dot :if={@unread?} id={@id <> "-unread"} />
       <.badge :if={@count > 0} id={@id <> "-count"}>{@count}</.badge>
       <.active_slot row={@row} />
@@ -479,6 +484,23 @@ defmodule OnticWeb.ShellComponents do
   def row_name(%{handle: handle, label: label}) when is_binary(handle), do: "@#{handle} #{label}"
   def row_name(row), do: row.label
 
+  @doc "The full name and details that can give way in a narrow thread list."
+  def row_title(row) do
+    tokens =
+      if row[:tokens] && (row[:count] || 0) == 0, do: Ontic.Tokens.short(row.tokens) <> " tokens"
+
+    at = activity_at(row)
+
+    [row[:ref] || row[:project], row_name(row), tokens, at && Ontic.Stamp.stamp(at)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+    |> Enum.join(" · ")
+  end
+
+  defp activity_at(row) do
+    if replied?(row), do: row.finished_at, else: row[:shown_at] || row[:last_active_at]
+  end
+
   attr :at, :any, required: true, doc: "nil when Ontic never heard from it"
 
   @doc "The calm lamp, `[data-offline]`, on a row whose machine is out of reach."
@@ -574,7 +596,7 @@ defmodule OnticWeb.ShellComponents do
           if(
             !assigns.bare and is_nil(ask) and
               not (row[:presence] == :working and assigns.beside == :shrink),
-            do: if(replied?, do: row.finished_at, else: row[:shown_at] || row[:last_active_at])
+            do: activity_at(row)
           ),
         why: if(!replied?, do: row[:why]),
         done: if(is_nil(ask), do: done_words(row)),
@@ -614,7 +636,7 @@ defmodule OnticWeb.ShellComponents do
         data-ask
       ><span aria-hidden="true">{ask_word(@ask.kind)}</span><span class="sr-only">{@ask.kind} {@ask.text}</span></span><span
         :if={@at}
-        class={["shrink-0 whitespace-pre tabular-nums", @why && "@max-sm:hidden max-desk:hidden"]}
+        class={["whitespace-pre tabular-nums", if(@brief, do: "truncate", else: "shrink-0"), @why && "@max-sm:hidden max-desk:hidden"]}
       ><span :if={!@hidden?} class={@said? && "max-desk:hidden"} aria-hidden="true">{" · "}</span><span data-stamp>{Ontic.Stamp.stamp(@at)}</span></span><span
         :if={@done}
         class="min-w-0 truncate whitespace-pre tabular-nums"

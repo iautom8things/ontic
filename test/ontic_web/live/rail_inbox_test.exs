@@ -196,6 +196,14 @@ defmodule OnticWeb.RailInboxTest do
                |> LazyHTML.attribute("aria-label")
 
       assert button == "Show 5 running under lead: 4 threads, 1 helper"
+
+      [classes] =
+        folded |> LazyHTML.query("#tree-count-thread-row-lead") |> LazyHTML.attribute("class")
+
+      assert "max-desk:min-h-(--o-hit)" in String.split(classes)
+      assert "max-desk:min-w-(--o-hit)" in String.split(classes)
+      refute "min-h-0!" in String.split(classes)
+
       assert folded |> LazyHTML.query("[data-done]") |> LazyHTML.text() =~ "6 done today"
       # Its own ring says what it does itself, which is nothing.
       assert ids(folded, "#thread-row-lead[data-presence=idle]") != []

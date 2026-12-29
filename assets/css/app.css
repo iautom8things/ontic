@@ -2923,6 +2923,39 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
    keeps for actions left of the harness column. */
 .o-triage-row { position: relative; --row-end: var(--o-sp-2_5); --row-acts: 0px; }
 
+/* The count buttons sit over the slots in the link. Keep the same
+   space between the counts and harness as the other gaps tighten. */
+@container (width < theme(--container-sm)) {
+  #rail-scroll { padding-inline-end: var(--o-sp-1); }
+
+  #rail-scroll .o-triage-row:has(> a[data-thread-row]) {
+    --row-end: var(--o-sp-1);
+
+    & > a[data-thread-row] {
+      padding-inline-end: var(--row-end);
+      column-gap: var(--o-sp-1_5);
+
+      & > [data-delegated] { margin-inline-end: 0; }
+      & > [data-tone=turn] { margin-inline-end: var(--o-sp-1_5); }
+    }
+  }
+}
+
+/* The rail's content box excludes its hairline. Below xs the time and
+   size stay in the link's accessible name and its hover title. */
+@container (width < calc(theme(--container-xs) - 1px)) {
+  #rail-scroll a[data-thread-row] {
+    & [data-tokens], & > [data-meta], & [data-meta] > :has(> [data-stamp]) {
+      @apply sr-only;
+    }
+
+    /* A hidden time leaves no leading dot before the day's count. */
+    & [data-word].sr-only ~ [data-done] > [aria-hidden] { display: none; }
+  }
+
+  #nav-home [data-word] { flex-shrink: 1; }
+}
+
 /* A row's name takes at most two lines, its ref included. lh counts the lines as
    large text draws them, where the token would cut the second one. */
 .o-row-name { max-block-size: 2lh; }
@@ -2995,10 +3028,10 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   .o-triage-row:has(> .o-row-actions):hover > a:not([aria-current="page"]) { background-color: var(--o-hover); }
 
   /* Left of the harness column, and of the green count when a row has one. */
-  .o-row-actions { inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1)); }
+  .o-row-actions { inset-inline-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-1)); }
 
   .o-triage-row:has(> a > [data-delegated]) > .o-row-actions {
-    inset-inline-end: calc(var(--o-sp-2_5) + var(--o-sp-4) + var(--o-sp-1_5) + var(--o-sp-9) + var(--o-sp-1));
+    inset-inline-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-1_5) + var(--o-sp-9) + var(--o-sp-1));
   }
 
   .o-triage-row > a:not(:has(> [data-delegated])) > [data-harness-slot],
@@ -3113,6 +3146,10 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 }
 
 @media (width < 47.5625rem) {
+  .o-triage-row:has(> .o-row-active button) > a > [data-delegated] { width: var(--o-hit); }
+  .o-triage-row:has(> .o-row-active button) > .o-row-count {
+    inset-inline-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-1_5) + var(--o-hit) + var(--o-sp-3));
+  }
   .o-triage-row:has(> .o-row-actions) { --row-end: calc(var(--o-hit) + var(--o-sp-1)); }
   .o-triage-row:has(> .o-row-actions[data-count="2"]) { --row-end: calc(var(--o-hit) * 2 + var(--o-sp-1)); }
   .o-triage-row:has(> .o-row-actions) > a { padding-inline-end: var(--row-end); }
@@ -3168,7 +3205,10 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   .o-triage-row:has(> .o-row-actions[data-stuck][data-count="1"]) { --row-acts-n: 1; }
 
   @media (width < 47.5625rem) {
-    .o-triage-row:has(> .o-row-actions[data-stuck]) { --row-act: var(--o-hit); }
+    .o-triage-row:has(> .o-row-actions[data-stuck]) {
+      --row-act: var(--o-hit);
+      &:has(> .o-row-active button) { --row-count: calc(var(--o-hit) + var(--o-sp-1)); }
+    }
   }
 }
 
