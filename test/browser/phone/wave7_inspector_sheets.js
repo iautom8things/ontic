@@ -356,8 +356,8 @@ async page => {
         link.click()
       })
       await el("#thread[data-instance=wave7-peer]").waitFor()
-      // Its strip shows that machine's logins, and this one has none to show.
-      await el("#toolbar-rings button").first().waitFor({state: "detached"})
+      // That machine is not linked, so the strip stays this one's, and the thread runs on none of its logins.
+      await el("#toolbar-rings button[aria-current=true]").waitFor({state: "detached"})
     }
     await page.goto(new URL(phone ? "/threads" : "/projects", thread).href)
     if (phone) {
