@@ -9,10 +9,11 @@ defmodule Ontic.Tools.Bw do
   import Ontic.Tools.Schema
   alias Ontic.Tools.Context
 
-  alias Ontic.Bw
+  alias Ontic.{Bw, Projects}
+  alias Ontic.Projects.BoardLinks
 
   @board str(
-           "The board: the absolute path of a configured board's repo. bw.list without a board lists them."
+           "The board: the absolute path of a configured board's repo. Default: your project's board. bw.list without a board lists them."
          )
   @id str("The ticket id, such as app-3k2.")
 
@@ -36,7 +37,7 @@ defmodule Ontic.Tools.Bw do
         "bw.show",
         "One ticket with its description, labels, dependencies and comments, and its link.",
         %{"board" => @board, "id" => @id},
-        ["board", "id"]
+        ["id"]
       ),
       tool(
         "bw.create",
@@ -55,7 +56,7 @@ defmodule Ontic.Tools.Bw do
               "Labels to add, such as #{Ontic.Identity.board_label()} when it needs #{Ontic.Identity.display_name()}."
             )
         },
-        ["board", "title"]
+        ["title"]
       ),
       tool(
         "bw.update",
@@ -74,7 +75,7 @@ defmodule Ontic.Tools.Bw do
           "due" => str("The due date. Use an empty string to clear it."),
           "defer" => str("When to pick up the ticket again.")
         },
-        ["board", "id"]
+        ["id"]
       ),
       tool(
         "bw.label",
@@ -89,25 +90,25 @@ defmodule Ontic.Tools.Bw do
               "When adding #{Ontic.Identity.board_label()}, give the exact question for Home in one line. This posts a ticket comment."
             )
         },
-        ["board", "id"]
+        ["id"]
       ),
       tool(
         "bw.comment",
         "Add a comment to a ticket.",
         %{"board" => @board, "id" => @id, "text" => str("The comment text.")},
-        ["board", "id", "text"]
+        ["id", "text"]
       ),
       tool(
         "bw.close",
         "Close a ticket and report which tickets it unblocks.",
         %{"board" => @board, "id" => @id, "reason" => str("Why the ticket is closing.")},
-        ["board", "id"]
+        ["id"]
       ),
       tool(
         "bw.reopen",
         "Reopen a closed ticket.",
         %{"board" => @board, "id" => @id},
-        ["board", "id"]
+        ["id"]
       ),
       tool(
         "bw.dep",
@@ -118,13 +119,13 @@ defmodule Ontic.Tools.Bw do
           "blocker" => @id,
           "blocked" => @id
         },
-        ["board", "action", "blocker", "blocked"]
+        ["action", "blocker", "blocked"]
       ),
       tool(
         "bw.history",
         "Read a ticket's change history.",
         %{"board" => @board, "id" => @id, "limit" => int("Maximum number of entries.")},
-        ["board", "id"]
+        ["id"]
       )
     ]
   end
@@ -156,7 +157,7 @@ defmodule Ontic.Tools.Bw do
   end
 
   def call("bw.show", args, ctx) do
-    Bw.show(ctx.actor, args["board"], args["id"], scope: Context.read_scope(ctx))
+    Bw.show(ctx.actor, board(args, ctx), args["id"], scope: Context.read_scope(ctx))
     |> answer(ctx, &%{ticket: &1})
   end
 
@@ -172,7 +173,7 @@ defmodule Ontic.Tools.Bw do
       labels: strings(args, "labels") || []
     }
 
-    Bw.create(ctx.actor, args["board"], attrs, scope: Context.read_scope(ctx))
+    Bw.create(ctx.actor, board(args, ctx), attrs, scope: Context.read_scope(ctx))
     |> answer(ctx, &%{ticket: &1})
   end
 
@@ -189,14 +190,14 @@ defmodule Ontic.Tools.Bw do
       defer: clearable(args, "defer")
     }
 
-    Bw.update(ctx.actor, args["board"], args["id"], attrs, scope: Context.read_scope(ctx))
+    Bw.update(ctx.actor, board(args, ctx), args["id"], attrs, scope: Context.read_scope(ctx))
     |> answer(ctx, &%{ticket: &1})
   end
 
   def call("bw.label", args, ctx) do
     Bw.label(
       ctx.actor,
-      args["board"],
+      board(args, ctx),
       args["id"],
       strings(args, "add") || [],
       strings(args, "remove") || [],
@@ -211,7 +212,7 @@ defmodule Ontic.Tools.Bw do
   def call("bw.comment", args, ctx) do
     text = stamp_pipeline_comment(args["text"], ctx)
 
-    Bw.comment(ctx.actor, args["board"], args["id"], text,
+    Bw.comment(ctx.actor, board(args, ctx), args["id"], text,
       scope: Context.read_scope(ctx),
       links: true
     )
@@ -219,7 +220,7 @@ defmodule Ontic.Tools.Bw do
   end
 
   def call("bw.close", args, ctx) do
-    Bw.close(ctx.actor, args["board"], args["id"],
+    Bw.close(ctx.actor, board(args, ctx), args["id"],
       scope: Context.read_scope(ctx),
       reason: optional(args, "reason"),
       links: true
@@ -228,7 +229,7 @@ defmodule Ontic.Tools.Bw do
   end
 
   def call("bw.reopen", args, ctx) do
-    Bw.reopen(ctx.actor, args["board"], args["id"],
+    Bw.reopen(ctx.actor, board(args, ctx), args["id"],
       scope: Context.read_scope(ctx),
       links: true
     )
@@ -239,13 +240,13 @@ defmodule Ontic.Tools.Bw do
     result =
       case args["action"] do
         "add" ->
-          Bw.dep_add(ctx.actor, args["board"], args["blocker"], args["blocked"],
+          Bw.dep_add(ctx.actor, board(args, ctx), args["blocker"], args["blocked"],
             scope: Context.read_scope(ctx),
             links: true
           )
 
         "remove" ->
-          Bw.dep_remove(ctx.actor, args["board"], args["blocker"], args["blocked"],
+          Bw.dep_remove(ctx.actor, board(args, ctx), args["blocker"], args["blocked"],
             scope: Context.read_scope(ctx),
             links: true
           )
@@ -258,12 +259,37 @@ defmodule Ontic.Tools.Bw do
   end
 
   def call("bw.history", args, ctx) do
-    Bw.history(ctx.actor, args["board"], args["id"],
+    Bw.history(ctx.actor, board(args, ctx), args["id"],
       scope: Context.read_scope(ctx),
       limit: integer(args, "limit")
     )
     |> answer(ctx, &%{history: &1})
   end
+
+  # Without a board, the one of the session's project that has the ticket, else its first.
+  defp board(args, ctx) do
+    case optional(args, "board") do
+      nil -> own_board(optional(args, "id") || optional(args, "blocked"), ctx)
+      board -> board
+    end
+  end
+
+  defp own_board(id, ctx) do
+    scope = Context.read_scope(ctx)
+    project = ctx.session.project_id && Projects.get(ctx.session.project_id, as: scope)
+    paths = if project, do: Enum.map(BoardLinks.for_project(project), & &1.path), else: []
+
+    case Enum.filter(paths, &(Bw.allow_path(&1, scope) == :ok)) do
+      [_, _ | _] = several when id != nil ->
+        Enum.find(several, hd(several), &holds?(&1, id, ctx.actor, scope))
+
+      boards ->
+        List.first(boards)
+    end
+  end
+
+  defp holds?(board, id, actor, scope),
+    do: match?({:ok, _}, Bw.show(actor, board, id, scope: scope, links: false))
 
   defp clearable(args, key) do
     if args[key] == "", do: :clear, else: optional(args, key)

@@ -289,6 +289,19 @@ defmodule Ontic.Tools.BwToolsTest do
     assert Bw.CLI.run(["-C", ctx.ontic_board, "list"]) == {:ok, "/dev/null"}
   end
 
+  @tag spec: "ontic.tools.bw_configured_boards"
+  @tag spec: "ontic.tools.argument_aliases"
+  test "without a board a ticket is on the project's own, also by another name", ctx do
+    project = Repo.get_by!(Ontic.Projects.Project, slug: "triage")
+    {:ok, _} = Ontic.Projects.BoardLinks.link(project, ctx.ontic_board)
+
+    for args <- [%{"id" => "app-3k2"}, %{"ticket_ref" => "app-3k2"}] do
+      assert {:ok, %{"ticket" => %{"id" => "app-3k2"}}} = call_tool(ctx.bearer, "bw.show", args)
+    end
+
+    assert Enum.all?(bw_calls(ctx.log), &(ctx.ontic_board in &1))
+  end
+
   defp real(path) do
     {out, 0} = System.cmd("sh", ["-c", "cd \"$1\" && pwd -P", "sh", path])
     String.trim(out)

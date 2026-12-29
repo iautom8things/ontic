@@ -46,7 +46,7 @@ defmodule Ontic.Agents.AgentsTest do
   end
 
   @tag spec: "ontic.agents.runs_on_domain_rule"
-  test "create and profile switches check local reads, and a grant never keeps an agent off a login" do
+  test "a local read the login lacks is left out, and a grant never keeps an agent off a login" do
     mount = %{
       transport: {:stdio, "/opt/bin/driver", []},
       reads: %{"inspect" => %{}, "list" => %{}}
@@ -56,8 +56,12 @@ defmodule Ontic.Agents.AgentsTest do
     pm = fresh_pm!()
     tools = ["local.driver_inspect", "local.driver_list"]
     attrs = Map.merge(@scout, %{project_id: pm.project_id, tools: tools, profile: "work"})
-    assert {:error, {:domain_rule, _}} = Agents.create(:owner, attrs)
-    assert {:error, {:domain_rule, _}} = Agents.update(:owner, pm, %{tools: tools}, 1)
+    new = %{attrs | slug: "scout-work", tools: ["recall" | tools]}
+    assert {:ok, %{version: %{tools: ["recall"]}}} = Agents.create(:owner, new)
+
+    assert {:ok, %{version: %{tools: ["recall"]}}} =
+             Agents.update(:owner, pm, %{tools: ["recall" | tools]}, 1)
+
     assert {:ok, %{agent: agent}} = Agents.create(:owner, %{attrs | profile: "personal"})
     assert {:ok, _} = Agents.update(:owner, agent, %{profile: "work"}, 1)
     Ontic.TestEnv.put(Ontic.Mcp.Mounts, %{})

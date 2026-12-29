@@ -43,7 +43,7 @@ defmodule Ontic.Tools do
   alias Ontic.Ledger
   alias Ontic.Ontology.Ref
   alias Ontic.Repo
-  alias Ontic.Tools.{Context, ServedRef, Visible}
+  alias Ontic.Tools.{Aliases, Context, ServedRef, Visible}
 
   @type spec :: %{
           name: String.t(),
@@ -313,7 +313,7 @@ defmodule Ontic.Tools do
       %{
         "name" => wire_name(spec.name),
         "description" => wire_text(spec.description, names),
-        "inputSchema" => wire_schema(spec.input_schema, names)
+        "inputSchema" => spec.input_schema |> Aliases.declare() |> wire_schema(names)
       }
     end
   end
@@ -395,7 +395,7 @@ defmodule Ontic.Tools do
         Ontic.Mcp.Mounts.call(ctx, name, args || %{})
 
       spec ->
-        args = if is_map(args), do: args, else: %{}
+        args = if is_map(args), do: Aliases.accept(args, spec.input_schema), else: %{}
         if args["owner_agreed"] == true, do: Ontic.Domains.Crossing.agree(ctx.session)
 
         case Ledger.collect(fn -> run(spec.family, spec.name, args, ctx) end) do

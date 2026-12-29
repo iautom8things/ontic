@@ -16,6 +16,7 @@ defmodule Ontic.Workers.Mail do
 
   alias Ontic.{Repo, Runtime, Workers}
   alias Ontic.Holds.Notify
+  alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Watches.Deliver
   alias Ontic.Workers.Worker
@@ -196,17 +197,35 @@ defmodule Ontic.Workers.Mail do
       do: drop(row, "it was not ready within a day")
   end
 
-  # copy: agent
-  defp drop(row, why) do
-    Repo.delete!(row, allow_stale: true)
+  @asks ["messages.send", "messages.reply", "workers.message"]
+  # After these the next session of the worker reads what still waits.
+  @goes_on Inbox.carry_after()
 
-    if row.sender_instance == nil do
-      text =
-        "Your message to #{row.ticket_ref} was not read, because #{why}. It began: \"#{String.slice(row.text, 0, 120)}\""
+  @doc "Tells each agent on this machine whose message the ended session never read."
+  @spec ended(String.t(), Session.t()) :: :ok
+  def ended(_ref, %Session{end_reason: reason}) when reason in @goes_on, do: :ok
 
-      Notify.deliver_or_enqueue(row.sender_session_id, text, row.via, "unread-" <> row.message_id)
-    end
+  def ended(ref, %Session{id: id, end_reason: reason}) do
+    why = if reason == :finished, do: "the worker finished first", else: "the worker was ended"
+
+    for %{via: via, sender_instance: nil, sender_session_id: "" <> _} = row <- Inbox.waiting(id),
+        via in @asks,
+        do: unread(row, ref, Inbox.body(row), why)
 
     :ok
+  end
+
+  defp drop(row, why) do
+    Repo.delete!(row, allow_stale: true)
+    if row.sender_instance == nil, do: unread(row, row.ticket_ref, row.text, why)
+    :ok
+  end
+
+  # copy: agent
+  defp unread(row, ref, body, why) do
+    text =
+      "Your message to #{ref} was not read, because #{why}. It began: \"#{String.slice(body, 0, 120)}\""
+
+    Notify.deliver_or_enqueue(row.sender_session_id, text, row.via, "unread-" <> row.message_id)
   end
 end

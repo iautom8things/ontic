@@ -69,8 +69,12 @@ defmodule Ontic.Messages do
   `paths` names (ontic.tools.message_files).
   """
   def send(caller, to, text, via, paths \\ []) do
+    with_files(caller, paths, &route(caller, to, text, via, true, &1))
+  end
+
+  defp with_files(caller, paths, send) do
     with {:ok, files} <- Files.keep(caller, paths),
-         {:ok, answer} <- route(caller, to, text, via, true, files) do
+         {:ok, answer} <- send.(files) do
       {:ok, if(note = Files.note(files), do: Map.put(answer, :files, note), else: answer)}
     end
   end
@@ -172,7 +176,7 @@ defmodule Ontic.Messages do
         :global.trans(
           {{__MODULE__, sender}, self()},
           fn ->
-            with {:ok, requested} <- resolve(to, Context.read_scope(caller)),
+            with {:ok, requested, guessed} <- find(to, Context.read_scope(caller)),
                  nil <- moved(requested, to) do
               from = %{session_id: sender, via: via}
 
@@ -182,7 +186,10 @@ defmodule Ontic.Messages do
               end
 
               text = Files.with_paths(text, files)
-              deliver(from, requested, text, new_message_id(), titles(caller), caller, authorize)
+
+              from
+              |> deliver(requested, text, new_message_id(), titles(caller), caller, authorize)
+              |> noted(guessed)
             else
               {:gone, machine, id} -> {:passed_on, go_on(caller, machine, id, text, via, files)}
               {:moving, machine} -> {:error, moving(machine)}
@@ -430,32 +437,48 @@ defmodule Ontic.Messages do
 
   @doc """
   Answers the agent whose message this turn read: the one that started the turn or
-  one that wrote while it ran. When several did, `to` names one of them, by the name
-  its message carries.
+  one that wrote while it ran. When several did, `to` names one of them, and without
+  it the reply goes to the one that wrote last and the answer says so. A `to` that
+  names none of them goes where `send/5` would take it.
   """
-  @spec reply(Context.t(), String.t(), String.t() | nil) :: {:ok, map()} | {:error, String.t()}
-  def reply(caller, text, to \\ nil) do
+  @spec reply(Context.t(), String.t(), String.t() | nil, [String.t()]) ::
+          {:ok, map()} | {:error, String.t()}
+  def reply(caller, text, to \\ nil, paths \\ []) do
     senders =
       case Runtime.info(caller.session.id) do
         %{current_turn: %{} = turn} -> askers(turn, caller.session.id)
         _no_turn -> []
       end
 
-    case {senders, to && Enum.find(senders, &(sender_address(&1) == to))} do
-      {[], _none} ->
+    case {senders, to} do
+      {[], nil} ->
         {:error, "This turn did not come from an agent. Use messages_send with a name."}
 
-      {[sender], nil} when to == nil ->
-        reply_to(caller, sender, text)
-
-      {_senders, %{} = sender} ->
-        reply_to(caller, sender, text)
+      {[sender], nil} ->
+        reply_to(caller, sender, text, paths)
 
       {senders, nil} ->
-        names = Enum.map_join(senders, ", ", &"#{sender_address(&1)} (#{&1.name || "an agent"})")
-        {:error, "Name who your reply is for in `to`. This turn read messages from #{names}."}
+        last = List.last(senders)
+
+        caller
+        |> reply_to(last, text, paths)
+        |> noted(
+          "Several agents wrote in this turn, so this went to the last one, #{last.name || "an agent"} (#{sender_address(last)})."
+        )
+
+      {senders, to} ->
+        case Enum.find(senders, &(sender_address(&1) == to)) do
+          nil -> send(caller, to, text, "messages.reply", paths)
+          sender -> reply_to(caller, sender, text, paths)
+        end
     end
   end
+
+  # Says beside the answer why a message went where it went.
+  defp noted({:ok, answer}, "" <> note),
+    do: {:ok, Map.update(answer, :note, note, &(note <> " " <> &1))}
+
+  defp noted(answer, _note), do: answer
 
   defp askers(turn, own) do
     read = Map.get(turn, :senders, [])
@@ -469,11 +492,16 @@ defmodule Ontic.Messages do
   defp sender_address(%{instance: nil, session_id: id}), do: id
   defp sender_address(%{instance: instance, session_id: id}), do: "#{instance}/#{id}"
 
-  defp reply_to(caller, %{instance: nil, session_id: id}, text),
-    do: send(caller, id, text, "messages.reply")
+  defp reply_to(caller, %{instance: nil, session_id: id}, text, paths),
+    do: send(caller, id, text, "messages.reply", paths)
 
-  defp reply_to(caller, %{instance: instance, session_id: id}, text),
-    do: send_remote(caller, instance, id, text, "messages.reply")
+  defp reply_to(caller, %{instance: instance, session_id: id}, text, paths) do
+    with_files(
+      caller,
+      paths,
+      &send_remote(caller, instance, id, text, "messages.reply", &1)
+    )
+  end
 
   ## Other machines (ontic.tools.remote_messages)
 
@@ -513,7 +541,7 @@ defmodule Ontic.Messages do
     peer? or File.exists?(Ontic.Fleet.Peer.key_path(name))
   end
 
-  defp send_remote(caller, instance, ref, text, via, files \\ [], domain \\ nil) do
+  defp send_remote(caller, instance, ref, text, via, files, domain \\ nil) do
     session = caller.session
     # Under a work key a personal file could reach a work agent there.
     domain =
@@ -1236,6 +1264,18 @@ defmodule Ontic.Messages do
   defp resolve(to, titles) when is_binary(to), do: exact(to) || by_name(to, titles)
   defp resolve(_to, _titles), do: {:error, "to is required."}
 
+  # As `resolve/2` for a sender here, and then a name that nearly fits, with a line
+  # that says whom it found (ontic.tools.near_names).
+  defp find(to, scope) do
+    with {:error, :no_one} <- resolve(to, scope),
+         {:ok, target, one} <- near(to, scope) do
+      {:ok, target, "No one goes by #{to}, so this went to #{one.words} (#{one.to})."}
+    else
+      {:ok, target} -> {:ok, target, nil}
+      {:error, _why} = error -> error
+    end
+  end
+
   # What an id, a ticket or an agent's slug names, or nil.
   defp exact(to) do
     case session_id(to) || thread_session(to) || worker_session(to) do
@@ -1384,10 +1424,10 @@ defmodule Ontic.Messages do
   defp by_title(to, titles) do
     case Enum.filter(titled(to), &seen?(&1, titles)) do
       [] ->
-        {:error, no_one(to)}
+        {:error, :no_one}
 
       [thread] ->
-        with {:error, :gone} <- target(thread), do: {:error, no_one(to)}
+        with {:error, :gone} <- target(thread), do: {:error, :no_one}
 
       many ->
         threads = Enum.map_join(many, "; ", &"#{&1.to} with #{&1.words}")
@@ -1399,7 +1439,10 @@ defmodule Ontic.Messages do
 
   defp titled(to) do
     wanted = String.downcase(String.trim(to))
+    open_threads(dynamic([t], fragment("lower(trim(?))", t.title) == ^wanted))
+  end
 
+  defp open_threads(which) do
     rows =
       Repo.all(
         from t in Thread,
@@ -1409,22 +1452,86 @@ defmodule Ontic.Messages do
           on: p.id == t.project_id,
           left_join: d in ProfileDomain,
           on: d.harness == t.harness and d.profile == t.profile,
-          where: is_nil(t.archived_at) and fragment("lower(trim(?))", t.title) == ^wanted,
+          where: is_nil(t.archived_at),
+          where: ^which,
           order_by: [asc: t.inserted_at],
-          select: {t.id, a.name, p, d.domain}
+          select: {t.id, t.title, a.name, p, d.domain}
       )
 
-    for {id, agent, project, login} <- rows do
+    for {id, title, agent, project, login} <- rows do
       %{
         kind: :thread,
         id: id,
         to: id,
+        title: title,
         words: with_agent(agent, project),
         place: if(project, do: "in #{project.slug}", else: "in no project"),
         project: project,
         domain: if(project, do: project.domain, else: login || :work)
       }
     end
+  end
+
+  # What the sender sees that has the words of `to` in its name, or an id that starts
+  # with it. Only one goes: two are listed, and so are the names most like `to`.
+  @alike 0.8
+
+  defp near(to, titles) do
+    known = Enum.filter(chat_agents() ++ open_threads(true), &seen?(&1, titles))
+
+    case Enum.filter(known, &fits?(&1, to)) do
+      [one] ->
+        case target(one) do
+          {:ok, target} -> {:ok, target, %{one | words: one.title || one.words}}
+          _gone -> {:error, no_one(to)}
+        end
+
+      [] ->
+        {:error, no_one(to) <> nearest(Enum.filter(known, &(alike(&1, to) >= @alike)), to)}
+
+      several ->
+        {:error, no_one(to) <> nearest(several, to)}
+    end
+  end
+
+  defp chat_agents do
+    for %Agent{kind: :chat} = agent <- Agents.list() do
+      project = agent.project_id && Repo.get(Project, agent.project_id)
+      domain = if project, do: project.domain, else: :work
+      %{candidate(agent) | project: project, domain: domain} |> Map.put(:title, agent.name)
+    end
+  end
+
+  defp fits?(one, to) do
+    asked = words(to)
+
+    (String.length(to) >= 8 and String.starts_with?(one.id, String.downcase(to))) or
+      (String.length(Enum.join(asked)) >= 4 and
+         (asked -- words(one.title) == [] or asked -- words(one.to) == []))
+  end
+
+  defp words(nil), do: []
+
+  defp words(text),
+    do: text |> String.downcase() |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true) |> Enum.uniq()
+
+  defp alike(one, to) do
+    [one.title, one.to]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&String.jaro_distance(String.downcase(&1), String.downcase(to)))
+    |> Enum.max()
+  end
+
+  defp nearest([], _to), do: ""
+
+  defp nearest(some, to) do
+    names =
+      some
+      |> Enum.sort_by(&alike(&1, to), :desc)
+      |> Enum.take(5)
+      |> Enum.map_join("; ", &"#{&1.title || &1.words} (#{&1.to})")
+
+    " Nearest: #{names}."
   end
 
   defp no_one(to) do

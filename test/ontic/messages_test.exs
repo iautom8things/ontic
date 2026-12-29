@@ -53,7 +53,7 @@ defmodule Ontic.MessagesTest do
     # Named in full it is the same one, and another name is none it read.
     assert {:ok, %{to: %{session: ^pm}}} = Messages.reply(caller(worker), "Reply", pm)
     assert {:error, why} = Messages.reply(caller(worker), "Reply", "annex/" <> pm)
-    assert why =~ "This turn read messages from #{pm} ("
+    assert why =~ "No visible agent, thread, or session goes by annex/#{pm}."
     refute Repo.exists?(from h in Ontic.Holds.Hold, where: h.kind == :cross_domain)
 
     assert {:ok, %{to: %{agent: "Triage PM"}}} =
@@ -392,6 +392,54 @@ defmodule Ontic.MessagesTest do
     chief = seed_caller(s.chief)
     assert {:ok, %{to: %{session: id}}} = send_to(chief, "hi", "!reply ok")
     assert Repo.get!(Session, id).thread_id == hi.id
+  end
+
+  @tag spec: "ontic.tools.near_names"
+  test "a name that nearly fits goes when only one fits, else the nearest are listed",
+       %{seeded: s} do
+    {:ok, fix} = Threads.create(s.triage, %{title: "Fix login on phones"}, by: :owner)
+    {:ok, _} = Threads.create(s.triage, %{title: "Nightly report"}, by: :owner)
+    {:ok, _} = Threads.create(s.triage, %{title: "Nightly import"}, by: :owner)
+    {:ok, _} = Threads.create_standalone(%{title: "Garden plans", agent: s.chief}, by: :owner)
+    work = s.pm |> ToolsHelpers.session!() |> Context.for_session()
+
+    for to <- ["login fix", String.slice(fix.id, 0, 30)] do
+      assert {:ok, %{to: %{session: id}, note: note}} = send_to(work, to, "!reply ok")
+      assert Repo.get!(Session, id).thread_id == fix.id
+      assert note == "No one goes by #{to}, so this went to Fix login on phones (#{fix.id})."
+    end
+
+    assert {:error, said} = send_to(work, "nightly", "Hello")
+    assert said =~ "Nearest: " and said =~ "Nightly report (" and said =~ "Nightly import ("
+
+    # A typing error is listed, never sent, and the other domain's names are not told.
+    assert {:error, said} = send_to(work, "Nightly raport", "Hello")
+    assert said =~ "Nightly report ("
+    assert send_to(work, "Garden", "Hello") == {:error, no_one("Garden")}
+    assert send_to(work, "Garden plan", "Hello") == {:error, no_one("Garden plan")}
+  end
+
+  @tag spec: "ontic.tools.reply_to_asker"
+  test "a reply that names nobody goes to the one that wrote last", %{seeded: s} do
+    first = ToolsHelpers.session!(Agents.get("diagnose"))
+    last = ToolsHelpers.session!(s.pm)
+    b = start_chat(s.chief)
+    say!(b, "owner", "!hang")
+    await_event(b, {:turn_started, _})
+
+    :sys.replace_state(Runtime.whereis(b), fn state ->
+      senders =
+        for row <- [first, last],
+            do: %{instance: nil, session_id: row.id, name: "Someone", via: @via}
+
+      put_in(state.core.turn[:senders], senders)
+    end)
+
+    assert {:ok, %{to: %{session: id}, note: note}} = Messages.reply(caller(b), "Done.")
+    assert id == last.id
+    assert note =~ "Several agents wrote in this turn, so this went to the last one"
+    assert {:ok, %{to: %{session: id}}} = Messages.reply(caller(b), "Done.", first.id)
+    assert id == first.id
   end
 
   defp no_one(to),

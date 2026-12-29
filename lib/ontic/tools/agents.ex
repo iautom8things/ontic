@@ -89,7 +89,8 @@ defmodule Ontic.Tools.Agents do
                agent: agent(agent),
                definition: definition(version),
                message:
-                 "Created #{agent.name} at v1. #{Ontic.Identity.display_name()} hears about it in a report."
+                 "Created #{agent.name} at v1. #{Ontic.Identity.display_name()} hears about it in a report." <>
+                   left_out(attrs, version)
              }}
 
           {:error, reason} ->
@@ -121,7 +122,7 @@ defmodule Ontic.Tools.Agents do
            {:ok, agent} <- agent(key, ctx),
            {:ok, attrs} <- attrs(args, ctx, [:name]) do
         expected = integer(args, "expected_version") || agent.version
-        saved(Agents.update(ctx.actor, agent, attrs, expected))
+        saved(Agents.update(ctx.actor, agent, attrs, expected), attrs)
       end
     end
   end
@@ -135,7 +136,20 @@ defmodule Ontic.Tools.Agents do
     end
   end
 
-  defp saved({:ok, %{agent: agent, version: version, item: item}}) do
+  # The local reads asked for that the agent's login does not have.
+  defp left_out(attrs, version) do
+    case for("local." <> _ = grant <- attrs[:tools] || [], grant not in version.tools, do: grant) do
+      [] ->
+        ""
+
+      grants ->
+        " Left out, since #{version.profile} does not have them: #{Enum.join(grants, ", ")}."
+    end
+  end
+
+  defp saved(result, attrs \\ %{})
+
+  defp saved({:ok, %{agent: agent, version: version, item: item}}, attrs) do
     {:ok,
      %{
        agent: agent(agent),
@@ -143,11 +157,12 @@ defmodule Ontic.Tools.Agents do
        version: version.n,
        item: item && item.id,
        message:
-         "Saved as v#{version.n} and applied now. #{Ontic.Identity.display_name()} sees the change with Restore to v#{version.n - 1}."
+         "Saved as v#{version.n} and applied now. #{Ontic.Identity.display_name()} sees the change with Restore to v#{version.n - 1}." <>
+           left_out(attrs, version)
      }}
   end
 
-  defp saved({:error, reason}), do: {:error, Render.error(reason)}
+  defp saved({:error, reason}, _attrs), do: {:error, Render.error(reason)}
 
   defp agent(key, ctx) do
     with %Agent{} = agent <- Agents.get(key),
