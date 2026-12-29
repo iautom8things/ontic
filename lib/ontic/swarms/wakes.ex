@@ -228,7 +228,7 @@ defmodule Ontic.Swarms.Wakes do
     # Asked before the lock, so a slow link holds up no post.
     said = There.said(swarm_id)
 
-    {:ok, answer} =
+    looked =
       Swarms.locked(swarm_id, fn swarm ->
         members =
           Repo.all(
@@ -248,7 +248,10 @@ defmodule Ontic.Swarms.Wakes do
         end
       end)
 
-    answer
+    case looked do
+      {:ok, answer} -> answer
+      {:error, _deleted} -> :quiet
+    end
   end
 
   defp works?(activity),

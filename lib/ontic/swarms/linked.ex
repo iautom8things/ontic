@@ -13,7 +13,7 @@ defmodule Ontic.Swarms.Linked do
     * `start`: home asks for a member's worker. `seated` or `failed` comes back.
     * `post`: a member's post for the board.
     * `wake`: a mention for a member, with the whole text it reads.
-    * `end`: the swarm is finished or stopped.
+    * `end`: the swarm is finished or stopped, or its board is `deleted`.
     * `lead`: the coordinator's thread went on on that machine, so it leads from there.
     * `moved`: the coordinator's thread went on from there, and where.
     * `add` and `close`: such a coordinator adds members, or finishes or stops the swarm.
@@ -219,15 +219,7 @@ defmodule Ontic.Swarms.Linked do
   def finish!(%Swarm{home: home}) when is_binary(home), do: :ok
 
   def finish!(swarm) do
-    peers =
-      Repo.all(
-        from m in Member,
-          where: m.swarm_id == ^swarm.id and not is_nil(m.peer),
-          distinct: true,
-          select: m.peer
-      )
-
-    for peer <- peers do
+    for peer <- peers(swarm) do
       tell!(peer, swarm, "msg-swarm-#{swarm.id}-#{swarm.status}", %{
         "do" => "end",
         "status" => swarm.status
@@ -235,6 +227,45 @@ defmodule Ontic.Swarms.Linked do
     end
 
     :ok
+  end
+
+  @doc """
+  Tells every machine with a member that the board is deleted, before its row goes. It says
+  the end again, for a machine that has not heard it, and an older Ontic reads only that.
+  """
+  @spec deleted!(Swarm.t()) :: :ok
+  def deleted!(swarm) do
+    for peer <- peers(swarm) do
+      tell_without_row!(peer, swarm, "msg-swarm-#{swarm.id}-deleted", %{
+        "do" => "end",
+        "status" => swarm.status,
+        "deleted" => true
+      })
+    end
+
+    :ok
+  end
+
+  defp peers(swarm) do
+    Repo.all(
+      from m in Member,
+        where: m.swarm_id == ^swarm.id and not is_nil(m.peer),
+        distinct: true,
+        select: m.peer
+    )
+  end
+
+  # The message needs the swarm's row no more, which goes in the same transaction.
+  defp tell_without_row!(peer, swarm, id, what) do
+    Oban.insert!(
+      SwarmLinked.new(%{
+        "id" => id,
+        "tell" => peer,
+        "swarm_id" => swarm.id,
+        "domain" => swarm.domain,
+        "what" => what
+      })
+    )
   end
 
   @doc "Sends a member's post to the board's machine."
@@ -574,7 +605,7 @@ defmodule Ontic.Swarms.Linked do
     end
   end
 
-  defp take("end", peer, domain, id, %{"status" => status, "swarm" => swarm_id})
+  defp take("end", peer, domain, id, %{"status" => status, "swarm" => swarm_id} = what)
        when status in ["finished", "stopped"] do
     # Without a row nothing of it is left here to end.
     with %Swarm{} <- Repo.get(Swarm, swarm_id) || :ok,
@@ -585,7 +616,8 @@ defmodule Ontic.Swarms.Linked do
       from(s in Swarm, where: s.id == ^swarm_id and s.status != :stopped)
       |> Repo.update_all(set: [status: status, ended_at: DateTime.utc_now()])
 
-      Oban.insert!(SwarmLinked.new(%{"id" => id, "end" => swarm_id}))
+      deleted? = what["deleted"] == true
+      Oban.insert!(SwarmLinked.new(%{"id" => id, "end" => swarm_id, "deleted" => deleted?}))
       :ok
     end
   end
@@ -816,14 +848,15 @@ defmodule Ontic.Swarms.Linked do
     end
   end
 
-  def perform(%{"end" => swarm_id}) do
+  def perform(%{"end" => swarm_id} = args) do
     if swarm = Repo.get(Swarm, swarm_id), do: Swarms.let_go(swarm, Workers.owner())
+    if args["deleted"], do: forget!(swarm_id)
     :ok
   end
 
-  # What `not_started!/3` left of a swarm, enough to tell its home.
-  defp gone(%{"tell" => home, "swarm_id" => id, "domain" => domain}),
-    do: %Swarm{id: id, home: home, domain: String.to_existing_atom(domain)}
+  # What `tell_without_row!/4` kept of a swarm, enough to send its message.
+  defp gone(%{"tell" => peer, "swarm_id" => id, "domain" => domain}),
+    do: %Swarm{id: id, home: peer, domain: String.to_existing_atom(domain)}
 
   defp gone(_args), do: nil
 
@@ -861,26 +894,25 @@ defmodule Ontic.Swarms.Linked do
   end
 
   # The small row of the swarm goes with its last member here, so nothing shows a swarm as
-  # running that has nobody here. The message to home needs the row no more.
+  # running that has nobody here.
   defp not_started!(swarm, member, why) do
     Repo.advisory_lock!("swarm:" <> swarm.id)
 
-    Oban.insert!(
-      SwarmLinked.new(%{
-        "id" => "msg-swarm-#{member.id}-failed",
-        "tell" => swarm.home,
-        "swarm_id" => swarm.id,
-        "domain" => swarm.domain,
-        "what" => %{"do" => "failed", "member" => member.id, "why" => why}
-      })
-    )
+    tell_without_row!(swarm.home, swarm, "msg-swarm-#{member.id}-failed", %{
+      "do" => "failed",
+      "member" => member.id,
+      "why" => why
+    })
 
     own = from m in Member, where: m.swarm_id == ^swarm.id and is_nil(m.peer)
 
-    unless Repo.exists?(own) do
-      Repo.delete_all(from s in Swarm, where: s.id == ^swarm.id and not is_nil(s.home))
-      Swarms.changed(swarm.id)
-    end
+    unless Repo.exists?(own), do: forget!(swarm.id)
+  end
+
+  # Takes the small row away, never a board of this machine.
+  defp forget!(swarm_id) do
+    Repo.delete_all(from s in Swarm, where: s.id == ^swarm_id and not is_nil(s.home))
+    Swarms.changed(swarm_id)
   end
 
   # The id of the message that asks for a member.

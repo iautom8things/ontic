@@ -561,6 +561,30 @@ defmodule Ontic.Swarms do
   end
 
   @doc """
+  Deletes the board of a swarm that is over: its posts and its list of members, here and on
+  the machines of its members. The members' threads, worktrees and branches stay. Only the
+  owner may, and no tool offers it.
+  """
+  @spec delete(Workers.caller(), String.t()) :: :ok | {:error, String.t()}
+  def delete(%{actor: :owner} = owner, id) do
+    with {:ok, swarm, :owner} <- find(owner, id),
+         {:ok, :deleted} <- locked(swarm.id, &delete!/1),
+         do: :ok
+  end
+
+  def delete(_agent, _id), do: {:error, "Only the owner deletes a board."}
+
+  defp delete!(%Swarm{status: :running}),
+    do: {:error, "This swarm still runs. Its board can go once it is finished or stopped."}
+
+  defp delete!(swarm) do
+    :ok = Linked.deleted!(swarm)
+    Repo.delete!(swarm)
+    changed(swarm.id)
+    {:ok, :deleted}
+  end
+
+  @doc """
   The thread `id` went on on `machine` as the thread `there` (`Ontic.Threads.Away`). The
   running swarm it coordinates follows it, and the board stays where it is.
   """
@@ -743,7 +767,12 @@ defmodule Ontic.Swarms do
   def locked(swarm_id, fun) do
     Repo.transact(fn ->
       Repo.advisory_lock!("swarm:" <> swarm_id)
-      fun.(Repo.get!(Swarm, swarm_id))
+
+      # The owner can have deleted it while this waited.
+      case get(swarm_id) do
+        %Swarm{} = swarm -> fun.(swarm)
+        nil -> no_such()
+      end
     end)
   end
 

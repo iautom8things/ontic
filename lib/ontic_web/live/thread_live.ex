@@ -3702,9 +3702,16 @@ defmodule OnticWeb.ThreadLive do
   defp refresh_swarms(socket) do
     socket = redraw_swarms(socket)
 
-    if board = socket.assigns[:swarm_board],
-      do: assign(socket, swarm_board: ThreadSwarm.newer(board)),
-      else: socket
+    case socket.assigns[:swarm_board] do
+      nil ->
+        socket
+
+      %{id: id} = board when is_map_key(socket.assigns.swarms, id) ->
+        assign(socket, swarm_board: ThreadSwarm.newer(board))
+
+      _deleted ->
+        close_swarm(socket)
+    end
   end
 
   defp redraw_swarms(socket) do
@@ -3714,8 +3721,11 @@ defmodule OnticWeb.ThreadLive do
         entry = swarm_entries(socket)[id]
 
         cond do
-          view in [nil, before] ->
+          view == before ->
             socket
+
+          view == nil ->
+            socket |> ThreadSwarm.drop(id) |> hide_swarm(entry)
 
           entry == nil ->
             ThreadSwarm.keep(socket, view)
@@ -3729,6 +3739,14 @@ defmodule OnticWeb.ThreadLive do
             |> insert(entry, update_only: true)
         end
     end
+  end
+
+  # The card of a deleted swarm goes, as it is gone after a reload.
+  defp hide_swarm(socket, nil), do: socket
+
+  defp hide_swarm(socket, entry) do
+    entry = %{entry | swarm: nil}
+    socket |> keep_swarm_entry(entry) |> insert(entry, update_only: true)
   end
 
   defp refresh_worker_starts(socket) do
@@ -6507,6 +6525,28 @@ defmodule OnticWeb.ThreadLive do
           {:error, board} ->
             {:noreply, assign(socket, swarm_board: board)}
         end
+    end
+  end
+
+  def handle_event("swarm_delete", _params, %{assigns: %{swarm_board: %{} = board}} = socket),
+    do: {:noreply, assign(socket, swarm_board: %{board | say: nil, deleting?: true})}
+
+  def handle_event("swarm_keep", _params, %{assigns: %{swarm_board: %{} = board}} = socket),
+    do: {:noreply, assign(socket, swarm_board: %{board | deleting?: false})}
+
+  def handle_event("swarm_delete_now", _params, %{assigns: %{swarm_board: %{} = board}} = socket) do
+    case ThreadSwarm.delete(board) do
+      :ok ->
+        %{path: path, call_query: query} = socket.assigns
+
+        {:noreply,
+         socket
+         |> refresh_swarms()
+         |> put_flash(:info, "Deleted the board.")
+         |> push_patch(to: call_path(path, query, nil), replace: true)}
+
+      {:error, board} ->
+        {:noreply, assign(socket, swarm_board: board)}
     end
   end
 
