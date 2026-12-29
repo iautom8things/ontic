@@ -2299,6 +2299,8 @@ defmodule OnticWeb.Components.Surfaces do
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Side">
         // The least the chat and the panel keep. With less room it fills the screen instead.
         const CHAT = 400, LEAST = 360, STEP = 16
+        // In a lower window, as on a phone on its side, the chat would show a line or two.
+        const LOW = 480
         const KEY = "ontic:side-width", VAR = "--o-side-width"
         // What opens the Inspector, which shares the right side with the panel.
         const INSPECTOR = "#inspector-toggle, #ledger-attention, #usage-rings, #toolbar-rings, #thread-guard, #thread-autonomy-pill"
@@ -2338,7 +2340,7 @@ defmodule OnticWeb.Components.Surfaces do
               this.save(by ? this.figure.offsetWidth + by : 0)
             })
             this.auto = "sideAuto" in this.el.dataset
-            if (this.auto && this.fits()) this.open()
+            if (this.auto && this.opens()) this.open()
           },
           destroyed() {
             this.asked.abort()
@@ -2348,7 +2350,7 @@ defmodule OnticWeb.Components.Surfaces do
           ask(e) {
             if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
             const from = e.target.closest?.("[data-side-for], a[data-entity=page]")
-            if (!from || !this.named(from) || (from.dataset.sideFor && !this.fits())) return
+            if (!from || !this.named(from) || (from.dataset.sideFor && !this.opens())) return
             e.preventDefault()
             e.stopImmediatePropagation()
             if (!this.on) this.expander()?.click()
@@ -2363,6 +2365,8 @@ defmodule OnticWeb.Components.Surfaces do
             return url.pathname === this.figure.querySelector("img[data-side-src]")?.dataset.sideSrc
           },
           fits() { return !!this.main && this.main.clientWidth >= CHAT + LEAST },
+          // Asked only as it opens: a keyboard on the screen lowers the window too.
+          opens() { return this.fits() && window.innerHeight >= LOW },
           // 0 is no choice of theirs: half of the room.
           size(px) {
             const room = this.main.clientWidth
@@ -2383,7 +2387,7 @@ defmodule OnticWeb.Components.Surfaces do
             if (t.closest("[data-side-act=close]")) return this.close(true)
             const expand = t.closest("[data-side-open]")
             if (expand) {
-              const beside = !this.on && this.fits()
+              const beside = !this.on && this.opens()
               if (!beside && expand.dataset.sideOpen !== "full") return
               e.stopPropagation()
               return beside ? this.open() : this.fill()

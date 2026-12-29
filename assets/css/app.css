@@ -3696,6 +3696,15 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* A finger needs the whole target, also on a phone on its side, which is as wide as a desk. */
+@media (pointer: coarse) {
+  .o-side[data-side] [data-side-act="close"],
+  .o-side [data-widget-act="collapse"] {
+    min-width: var(--o-hit);
+    min-height: var(--o-hit);
+  }
+}
+
 /* The whole screen, in the browser's top layer (.Side's fill). */
 .o-side[data-side="full"] {
   > figure {
