@@ -130,6 +130,53 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
     refute has_element?(view, jump, "failed")
   end
 
+  @tag spec: ["ontic.web.shell.req.hold_still", "ontic.workers.req.flows_pubsub_and_ui"]
+  test "while the owner uses the lists a flow that ends keeps its card, and a new one waits last",
+       %{conn: conn} do
+    project = fresh_project!(:work)
+
+    start = fn title ->
+      {:ok, run} =
+        Flows.start_run(%{
+          title: title,
+          mode: :sequential,
+          domain: :work,
+          project_id: project.id,
+          steps: [%{name: "check", stage_index: 0, prompt: "Check"}]
+        })
+
+      "#workers-flow-#{run.id}"
+    end
+
+    [ends, cancelled, runs] = for title <- ~w(Ends Cancelled Runs), do: start.(title)
+    "#workers-flow-" <> ends_id = ends
+
+    {:ok, view, _html} = live(conn, ~p"/workers?project=#{project.slug}")
+    render_async(view)
+    still = &render_hook(element(view, "#workers-hold"), "hold_still", %{"on" => &1})
+    shown? = fn selector -> eventually(fn -> has_element?(view, selector) end, 5_000) end
+
+    still.(true)
+    {:ok, _} = Flows.cancel_run(ends_id, "Stopped by a test")
+    new = start.("New")
+
+    assert shown?.("#workers-new #{new}")
+    assert has_element?(view, "#workers-flows #{ends}[data-flow-status=queued]")
+    refute has_element?(view, "#workers-finished-flows-jump")
+
+    # One they cancel moves at once, and the others stay.
+    view |> element(cancelled <> "-cancel") |> render_click()
+    assert shown?.("#workers-finished-flows #{cancelled}[data-flow-status=cancelled]")
+    assert has_element?(view, "#workers-flows #{ends}[data-flow-status=queued]")
+
+    still.(false)
+    assert shown?.("#workers-finished-flows #{ends}[data-flow-status=cancelled]")
+    assert has_element?(view, "#workers-flows #{new}")
+    assert has_element?(view, "#workers-flows #{runs}")
+    refute has_element?(view, "#workers-new")
+    assert has_element?(view, "#workers-finished-flows-jump", "2 finished flows")
+  end
+
   @tag spec: ["ontic.workers.federated_list", "ontic.workers.req.flows_pubsub_and_ui"]
   test "the fourth enabled peer can be picked and its live work precedes finished flows",
        %{conn: conn} do

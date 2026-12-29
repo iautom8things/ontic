@@ -181,13 +181,13 @@ defmodule OnticWeb.WorkersLive do
     )
   end
 
-  # The setup's Machine choice: this machine, then up to four peers, each
+  # The setup's Machine choice: this machine, then every enabled peer, each
   # off while it is out of reach.
   defp machine_options(local, peers) do
     auto = MachineLoad.auto()
 
     [%{value: auto, label: auto}, %{value: local, label: with_load(local)}] ++
-      for peer <- Enum.take(peers, 4) do
+      for peer <- peers do
         %{
           value: peer.name,
           label: with_load(peer.name),
@@ -364,8 +364,14 @@ defmodule OnticWeb.WorkersLive do
       remote_stuck: Enum.map(drawn.remote_stuck, & &1.key),
       remote: Enum.map(drawn.remote_rest, & &1.key),
       known: MapSet.new(drawn.filtered_remote, & &1.key),
+      flows: hold_flows(socket.assigns),
       own: MapSet.new()
     })
+  end
+
+  defp hold_flows(assigns) do
+    %{active_flows: active, finished_flows: finished} = flows_in_place(assigns)
+    %{active: active, finished: MapSet.new(finished, & &1.id)}
   end
 
   defp hold_now(%{assigns: %{held: %{}}} = socket), do: hold(socket)
@@ -374,6 +380,15 @@ defmodule OnticWeb.WorkersLive do
   defp acted_on(event, %{"ticket" => ref}, %{assigns: %{held: %{own: own} = held}} = socket)
        when event in ~w(stop dismiss retry start_now ctx_retry),
        do: {:cont, assign(socket, :held, %{held | own: MapSet.put(own, ref)})}
+
+  defp acted_on("cancel_flow", %{"id" => id} = params, %{assigns: %{held: %{own: own}}} = socket) do
+    ids =
+      for flow <- socket.assigns.active_flows,
+          flow.run_id == id and params["instance"] in [nil, flow.instance],
+          do: flow.id
+
+    {:cont, update(socket, :held, &%{&1 | own: MapSet.union(own, MapSet.new(ids))})}
+  end
 
   defp acted_on(_event, _params, socket), do: {:cont, socket}
 
@@ -491,12 +506,37 @@ defmodule OnticWeb.WorkersLive do
       end)
       |> Enum.split_with(& &1.active?)
 
-    assign(socket,
-      active_flows: active,
-      finished_flows: finished,
-      failed_flow_count: Enum.count(finished, &(&1.status == :failed))
-    )
+    assign(socket, active_flows: active, finished_flows: finished)
   end
+
+  # The flows where the page draws them. While the owner uses the lists, one that changed its
+  # state keeps its card, since both its place and its height would move what is below it. One
+  # they cancelled moves at once, and new ones wait last.
+  defp flows_in_place(%{held: %{flows: flows, own: own}} = assigns) do
+    %{active_flows: active, finished_flows: finished} = assigns
+    now = Map.new(active ++ finished, &{&1.id, &1})
+
+    kept =
+      for old <- flows.active, flow = now[old.id], flow.active? or old.id not in own do
+        if flow.status == old.status or old.id in own, do: flow, else: old
+      end
+
+    done = Enum.filter(finished, &(&1.id in flows.finished or &1.id in own))
+    known = MapSet.new(kept ++ done, & &1.id)
+
+    %{
+      active_flows: kept,
+      finished_flows: done,
+      new_flows: Enum.reject(active ++ finished, &(&1.id in known))
+    }
+  end
+
+  defp flows_in_place(assigns),
+    do: %{
+      active_flows: assigns.active_flows,
+      finished_flows: assigns.finished_flows,
+      new_flows: []
+    }
 
   defp project_id(socket), do: socket.assigns.project && socket.assigns.project.id
 
@@ -2127,6 +2167,9 @@ defmodule OnticWeb.WorkersLive do
   @impl Phoenix.LiveView
   def render(assigns) do
     assigns = arrange(assigns)
+    flows = flows_in_place(assigns)
+    failed = Enum.count(flows.finished_flows, &(&1.status == :failed))
+    assigns = assigns |> assign(flows) |> assign(:failed_flow_count, failed)
 
     ~H"""
     <Layouts.app
@@ -2200,27 +2243,6 @@ defmodule OnticWeb.WorkersLive do
           class="mb-4"
         />
 
-        <a
-          :if={@finished_flows != []}
-          id="workers-finished-flows-jump"
-          href="#workers-finished-flows"
-          class="mb-3 inline-flex items-center gap-1.5 rounded-md text-meta font-medium text-ink-2 hover:text-ink hover:underline max-desk:min-h-(--o-hit)"
-        >
-          <span>
-            {finished_flow_text(length(@finished_flows))}<span
-              :if={@failed_flow_count > 0}
-              class="text-stuck-ink"
-            >, {@failed_flow_count} failed</span>
-          </span>
-          <.icon name="hero-arrow-down-mini" class="size-3.5 text-icon" />
-        </a>
-
-        <.flows_section
-          flows={@active_flows}
-          expanded={@expanded_flows}
-          show_domain={@domain_focus == :all}
-        />
-
         <.sheet
           :if={@setup}
           id="worker-setup-sheet"
@@ -2249,189 +2271,228 @@ defmodule OnticWeb.WorkersLive do
           />
         </.sheet>
 
-        <.empty_state
-          :if={!@status && @stats && @stats.total == 0 && local?(@instance, @local) && @remote == []}
-          id="workers-empty"
-          icon="hero-wrench"
+        <a
+          :if={@finished_flows != []}
+          id="workers-finished-flows-jump"
+          href="#workers-finished-flows"
+          class="mb-3 inline-flex items-center gap-1.5 rounded-md text-meta font-medium text-ink-2 hover:text-ink hover:underline max-desk:min-h-(--o-hit)"
         >
-          No workers yet. {@lead} starts workers on tickets and briefs, and you can start one too.
-        </.empty_state>
+          <span>
+            {finished_flow_text(length(@finished_flows))}<span
+              :if={@failed_flow_count > 0}
+              class="text-stuck-ink"
+            >, {@failed_flow_count} failed</span>
+          </span>
+          <.icon name="hero-arrow-down-mini" class="size-3.5 text-icon" />
+        </a>
 
-        <.empty_state
-          :if={
-            !@status && !local?(@instance, @local) && @filtered_remote == [] &&
-              not Map.has_key?(@truncated, @instance)
-          }
-          id="workers-remote-empty"
-          icon="hero-wrench"
-        >
-          No workers on {@instance}.
-        </.empty_state>
-
-        <.empty_state
-          :if={
-            @status && @stats && @filtered_remote == [] &&
-              (!local?(@instance, @local) || (@cards == %{} && @early == [] && @stuck == []))
-          }
-          id="workers-no-match"
-          icon="hero-wrench"
-        >
-          No matching workers here. Tap the selected status to clear it.
-        </.empty_state>
-
-        <HoldStill.watch id="workers-hold" list="workers-lists" />
-        <div id="workers-lists" class="contents">
-          <%!-- Stuck workers stand first, whatever machine they are on: the turns that
-             ended early, the other machines', then this machine's. --%>
-          <section
-            :if={@shown_early != []}
-            id="workers-early"
-            class="mb-6 max-desk:mb-3"
-            aria-labelledby="workers-early-title"
-          >
-            <h2 id="workers-early-title" class="mb-3 text-title font-bold tracking-tight">
-              Turns that ended early
-            </h2>
-            <div class="grid gap-3.5">
-              <.quota_object
-                :for={view <- @shown_early}
-                view={view}
-                retry={@retries[view.id]}
-                pick={@picks[view.id]}
-              />
-            </div>
-          </section>
-
-          <.remote_workers
-            id="workers-remote-stuck"
-            label="Stuck workers on other machines"
-            workers={@remote_stuck}
-            class="mb-3.5 max-desk:mb-0"
+        <HoldStill.watch id="workers-hold" list="workers-held" />
+        <div id="workers-held" class="contents">
+          <.flows_section
+            flows={@active_flows}
+            expanded={@expanded_flows}
+            show_domain={@domain_focus == :all}
           />
 
-          <ThreadComponents.clock id="workers-clocks" targets={@clock_targets} />
-
-          <.row_menus
-            id="workers-menus"
-            rows="#workers > [id^=worker-], #workers-stuck > [id^=worker-], #workers-new-rows > [id^=worker-]"
+          <.empty_state
+            :if={
+              !@status && @stats && @stats.total == 0 && local?(@instance, @local) && @remote == []
+            }
+            id="workers-empty"
+            icon="hero-wrench"
           >
-            <div
-              :if={@shown_stuck != []}
-              id="workers-stuck"
-              data-rows
-              class="mb-3.5 grid gap-3.5 max-desk:mb-0 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline"
-            >
-              <.worker_object
-                :for={view <- @shown_stuck}
-                view={view}
-                cap={@cap}
-                machine={if(@peers != [], do: @local)}
-              />
-            </div>
-            <.button
-              :if={@more_stuck > 0}
-              id="workers-more-stuck"
-              intent={:secondary}
-              phx-click="show_stuck"
-              class="mb-3.5 w-full max-desk:my-3 desk:w-auto"
-            >
-              Show {@more_stuck} more stuck
-            </.button>
-            <div
-              id="workers"
-              phx-update="stream"
-              data-rows
-              class={[
-                "grid gap-3.5 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline",
-                !local?(@instance, @local) && "hidden"
-              ]}
-            >
-              <.worker_object
-                :for={{_id, view} <- @streams.workers}
-                view={view}
-                cap={@cap}
-                machine={if(@peers != [], do: @local)}
-              />
-            </div>
+            No workers yet. {@lead} starts workers on tickets and briefs, and you can start one too.
+          </.empty_state>
 
-            <.remote_workers
-              id="workers-remote"
-              label="Workers on other machines"
-              workers={@remote_rest}
-              truncated={@truncated}
-              instance={@instance}
-              class="mt-3.5 max-desk:mt-0"
-            />
+          <.empty_state
+            :if={
+              !@status && !local?(@instance, @local) && @filtered_remote == [] &&
+                not Map.has_key?(@truncated, @instance)
+            }
+            id="workers-remote-empty"
+            icon="hero-wrench"
+          >
+            No workers on {@instance}.
+          </.empty_state>
 
+          <.empty_state
+            :if={
+              @status && @stats && @filtered_remote == [] &&
+                (!local?(@instance, @local) || (@cards == %{} && @early == [] && @stuck == []))
+            }
+            id="workers-no-match"
+            icon="hero-wrench"
+          >
+            No matching workers here. Tap the selected status to clear it.
+          </.empty_state>
+
+          <div id="workers-lists" class="contents">
+            <%!-- Stuck workers stand first, whatever machine they are on: the turns that
+             ended early, the other machines', then this machine's. --%>
             <section
-              :if={@new_here != [] or @new_remote != []}
-              id="workers-new"
-              class="mt-6 max-desk:mt-3"
-              aria-labelledby="workers-new-title"
+              :if={@shown_early != []}
+              id="workers-early"
+              class="mb-6 max-desk:mb-3"
+              aria-labelledby="workers-early-title"
             >
-              <h2 id="workers-new-title" class="mb-3 text-title font-bold tracking-tight">New</h2>
-              <div id="workers-new-rows" data-rows class="grid gap-3.5">
-                <%= for view <- @new_here do %>
-                  <.quota_object
-                    :if={view.state == :ended_early}
-                    view={view}
-                    retry={@retries[view.id]}
-                    pick={@picks[view.id]}
-                  />
-                  <.worker_object
-                    :if={view.state != :ended_early}
-                    view={view}
-                    cap={@cap}
-                    machine={if(@peers != [], do: @local)}
-                  />
-                <% end %>
-                <.remote_worker_object :for={worker <- @new_remote} worker={worker} />
+              <h2 id="workers-early-title" class="mb-3 text-title font-bold tracking-tight">
+                Turns that ended early
+              </h2>
+              <div class="grid gap-3.5">
+                <.quota_object
+                  :for={view <- @shown_early}
+                  view={view}
+                  retry={@retries[view.id]}
+                  pick={@picks[view.id]}
+                />
               </div>
             </section>
-          </.row_menus>
-          <.worker_menu :if={@ctx} ctx={@ctx} />
-        </div>
 
-        <.button
-          :if={@status in [nil, :over] && @more_finished > 0 && local?(@instance, @local)}
-          id="workers-more-finished"
-          intent={:secondary}
-          phx-click="show_workers"
-          class="mt-3 w-full desk:w-auto"
-        >
-          Show 20 more
-        </.button>
+            <.remote_workers
+              id="workers-remote-stuck"
+              label="Stuck workers on other machines"
+              workers={@remote_stuck}
+              class="mb-3.5 max-desk:mb-0"
+            />
 
-        <section
-          :if={@finished_flows != []}
-          id="workers-finished-flows"
-          tabindex="-1"
-          aria-labelledby="workers-finished-flows-title"
-          class="mt-6 grid min-w-0 scroll-mt-16 grid-cols-1 gap-3"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2
-              id="workers-finished-flows-title"
-              class="flex items-center gap-2 text-body font-semibold text-ink"
+            <ThreadComponents.clock id="workers-clocks" targets={@clock_targets} />
+
+            <.row_menus
+              id="workers-menus"
+              rows="#workers > [id^=worker-], #workers-stuck > [id^=worker-], #workers-new-rows > [id^=worker-]"
             >
-              Finished flows
-              <.badge tone={:quiet}>{length(@finished_flows)}</.badge>
-            </h2>
-            <span :if={@active_flows != []} class="text-caption text-graphite tabular-nums">
-              {length(@active_flows) + length(@finished_flows)} flows in total
-            </span>
+              <div
+                :if={@shown_stuck != []}
+                id="workers-stuck"
+                data-rows
+                class="mb-3.5 grid gap-3.5 max-desk:mb-0 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline"
+              >
+                <.worker_object
+                  :for={view <- @shown_stuck}
+                  view={view}
+                  cap={@cap}
+                  machine={if(@peers != [], do: @local)}
+                />
+              </div>
+              <.button
+                :if={@more_stuck > 0}
+                id="workers-more-stuck"
+                intent={:secondary}
+                phx-click="show_stuck"
+                class="mb-3.5 w-full max-desk:my-3 desk:w-auto"
+              >
+                Show {@more_stuck} more stuck
+              </.button>
+              <div
+                id="workers"
+                phx-update="stream"
+                data-rows
+                class={[
+                  "grid gap-3.5 max-desk:gap-0 [&_a[id$=-title]]:block [&_a[id$=-title]]:wrap-anywhere [&_a[id$=-title]>span:first-child]:inline",
+                  !local?(@instance, @local) && "hidden"
+                ]}
+              >
+                <.worker_object
+                  :for={{_id, view} <- @streams.workers}
+                  view={view}
+                  cap={@cap}
+                  machine={if(@peers != [], do: @local)}
+                />
+              </div>
+
+              <.remote_workers
+                id="workers-remote"
+                label="Workers on other machines"
+                workers={@remote_rest}
+                truncated={@truncated}
+                instance={@instance}
+                class="mt-3.5 max-desk:mt-0"
+              />
+
+              <section
+                :if={@new_here != [] or @new_remote != [] or @new_flows != []}
+                id="workers-new"
+                class="mt-6 max-desk:mt-3"
+                aria-labelledby="workers-new-title"
+              >
+                <h2 id="workers-new-title" class="mb-3 text-title font-bold tracking-tight">New</h2>
+                <div id="workers-new-rows" data-rows class="grid gap-3.5">
+                  <%= for view <- @new_here do %>
+                    <.quota_object
+                      :if={view.state == :ended_early}
+                      view={view}
+                      retry={@retries[view.id]}
+                      pick={@picks[view.id]}
+                    />
+                    <.worker_object
+                      :if={view.state != :ended_early}
+                      view={view}
+                      cap={@cap}
+                      machine={if(@peers != [], do: @local)}
+                    />
+                  <% end %>
+                  <.remote_worker_object :for={worker <- @new_remote} worker={worker} />
+                  <FlowComponents.flow_card
+                    :for={flow <- @new_flows}
+                    id={"workers-flow-" <> flow.id}
+                    flow={flow}
+                    expanded={
+                      MapSet.member?(@expanded_flows, flow.run_id) or
+                        MapSet.member?(@expanded_flows, flow.id)
+                    }
+                    show_domain={@domain_focus == :all}
+                    on_toggle="toggle_flow"
+                    on_cancel="cancel_flow"
+                    page="/workers"
+                  />
+                </div>
+              </section>
+            </.row_menus>
+            <.worker_menu :if={@ctx} ctx={@ctx} />
           </div>
-          <FlowComponents.flow_card
-            :for={flow <- @finished_flows}
-            id={"workers-flow-" <> flow.id}
-            flow={flow}
-            expanded={
-              MapSet.member?(@expanded_flows, flow.run_id) or MapSet.member?(@expanded_flows, flow.id)
-            }
-            show_domain={@domain_focus == :all}
-            on_toggle="toggle_flow"
-          />
-        </section>
+
+          <.button
+            :if={@status in [nil, :over] && @more_finished > 0 && local?(@instance, @local)}
+            id="workers-more-finished"
+            intent={:secondary}
+            phx-click="show_workers"
+            class="mt-3 w-full desk:w-auto"
+          >
+            Show 20 more
+          </.button>
+
+          <section
+            :if={@finished_flows != []}
+            id="workers-finished-flows"
+            tabindex="-1"
+            aria-labelledby="workers-finished-flows-title"
+            class="mt-6 grid min-w-0 scroll-mt-16 grid-cols-1 gap-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2
+                id="workers-finished-flows-title"
+                class="flex items-center gap-2 text-body font-semibold text-ink"
+              >
+                Finished flows
+                <.badge tone={:quiet}>{length(@finished_flows)}</.badge>
+              </h2>
+              <span :if={@active_flows != []} class="text-caption text-graphite tabular-nums">
+                {length(@active_flows) + length(@finished_flows)} flows in total
+              </span>
+            </div>
+            <FlowComponents.flow_card
+              :for={flow <- @finished_flows}
+              id={"workers-flow-" <> flow.id}
+              flow={flow}
+              expanded={
+                MapSet.member?(@expanded_flows, flow.run_id) or
+                  MapSet.member?(@expanded_flows, flow.id)
+              }
+              show_domain={@domain_focus == :all}
+              on_toggle="toggle_flow"
+            />
+          </section>
+        </div>
       </.page>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WorkerDraft">
         import {pushAside} from "@/js/push_aside.js"

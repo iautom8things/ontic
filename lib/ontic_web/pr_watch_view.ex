@@ -353,7 +353,7 @@ defmodule OnticWeb.PrWatchView do
         []
       else
         [%{value: "all", label: "All"}, %{value: "local", label: "Local"}] ++
-          Enum.map(Enum.take(peer_instances, 3), &%{value: &1, label: &1})
+          Enum.map(peer_instances, &%{value: &1, label: &1})
       end
 
     %{

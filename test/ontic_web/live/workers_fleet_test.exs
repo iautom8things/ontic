@@ -95,6 +95,23 @@ defmodule OnticWeb.WorkersFleetTest do
   end
 
   @tag spec: "ontic.workers.setup_machine"
+  test "every enabled machine can be picked, however many are linked", %{conn: conn} do
+    FleetStub.peer!("birch", %{enabled: false})
+    for name <- ~w(cedar harborbox linden willow), do: FleetStub.peer!(name)
+    snapshot = %{"capabilities" => %{"harnesses" => ["claude"]}}
+    FleetStub.peer!("yarrow", %{status: :online, snapshot: snapshot})
+
+    view = open_setup(conn)
+    refute has_element?(view, "#worker-setup-machine-birch")
+
+    for name <- ~w(cedar harborbox linden willow),
+        do: assert(has_element?(view, "#worker-setup-machine-#{name}"))
+
+    view |> element("#worker-setup-machine-yarrow") |> render_click()
+    assert has_element?(view, "#worker-setup-machine-yarrow[aria-checked=true]")
+  end
+
+  @tag spec: "ontic.workers.setup_machine"
   test "an explicit board requires a matching peer key and launches with the peer path", %{
     conn: conn
   } do
