@@ -11923,7 +11923,9 @@ defmodule OnticWeb.ThreadComponents do
           const at = marks[hot < 0 ? Math.max(this.current, 0) : hot]
           const before = Math.max(0, (at?.before ?? 0) - (at?.kind === "you" ? 0 : 1))
           const set = (el, name, value) => { if (el[name] !== value) el[name] = value }
-          set(this.count, "hidden", !(this.unloaded || this.unsure || this.current > SEEN))
+          // At the first turn there is none to tell of.
+          const none = !before && !this.unsure && !this.fetching
+          set(this.count, "hidden", none || !(this.unloaded || this.unsure || this.current > SEEN))
           set(this.count, "ariaBusy", String(!!this.fetching))
           const turns = " earlier turn" + (before === 1 ? "" : "s")
           set(this.number, "data", this.fetching ? "Loading" : before + (this.unsure ? "+" : "") + turns)

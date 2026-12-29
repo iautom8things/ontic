@@ -3469,7 +3469,8 @@ defmodule OnticWeb.Components.Surfaces do
   to reveal and whose optional `ring` names a selector inside it to focus
   and ring instead, such as their prompt's bubble in a full-width thread row.
   Its optional `row` names the element whose section to reveal when no
-  element has that id.
+  element has that id. With `top` it goes to the top also when it already sits inside, for rows
+  that took the place of others.
   """
   attr :id, :string, required: true
 
@@ -3498,7 +3499,7 @@ defmodule OnticWeb.Components.Surfaces do
       export default {
         mounted() {
           this.key = this.el.dataset.key
-          if (this.el.dataset.on) this.handleEvent(this.el.dataset.on, ({id, ring, row}) => this.later(id, ring, row))
+          if (this.el.dataset.on) this.handleEvent(this.el.dataset.on, ({id, ring, row, top}) => this.later(id, ring, row, top))
           if (this.el.dataset.reveal) this.later(this.el.dataset.reveal)
         },
         updated() {
@@ -3513,9 +3514,9 @@ defmodule OnticWeb.Components.Surfaces do
         // Two frames, so layout and the browser's scroll anchoring settle
         // before the target is measured; an anchoring step would cancel a
         // smooth scroll already under way.
-        later(id, ring, row) {
+        later(id, ring, row, top) {
           const find = () => document.getElementById(id) || document.getElementById(row)?.querySelector("section")
-          requestAnimationFrame(() => requestAnimationFrame(() => { if (!this.gone) this.reveal(find(), ring) }))
+          requestAnimationFrame(() => requestAnimationFrame(() => { if (!this.gone) this.reveal(find(), ring, top) }))
         },
         scroller(target) {
           for (let p = target.parentElement; p && p !== document.body; p = p.parentElement) if (scrolls(p)) return p
@@ -3528,7 +3529,7 @@ defmodule OnticWeb.Components.Surfaces do
           const base = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top
           return {top: Math.max(base + margin, ...tops), bottom: Math.min(window.innerHeight, ...bottoms)}
         },
-        reveal(target, selector) {
+        reveal(target, selector, top) {
           if (!target) return
           // A reveal still scrolling gives way to this one: its listeners go
           // and it flashes nothing.
@@ -3540,7 +3541,7 @@ defmodule OnticWeb.Components.Surfaces do
           const away = () => {
             const band = scope ? scope.getBoundingClientRect() : this.band(target, scroller)
             const box = target.getBoundingClientRect()
-            if (box.top >= band.top && box.bottom <= band.bottom) return 0
+            if (!top && box.top >= band.top && box.bottom <= band.bottom) return 0
             return first || box.height > band.bottom - band.top - 2 * GAP || box.top < band.top
               ? box.top - band.top - GAP
               : box.bottom - band.bottom + GAP

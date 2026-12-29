@@ -71,7 +71,8 @@ defmodule OnticWeb.Peer.OperatorController do
   (ontic.web.threads.req.remote_thread), by the slug `/chat/:slug` takes:
   `GET /peer/v1/operator/threads/:slug` reads a page of at most `limit`
   entries (50, never over 200) before `before`, the cursor a page
-  answered (`OnticWeb.ThreadLive.Remote.page/2`). `GET
+  answered (`OnticWeb.ThreadLive.Remote.page/2`), or the page around the owner's turn `turn`
+  or the one after `after` (ontic.web.threads.req.linked_part). `GET
   .../:slug/stream` sends server-sent events: `page`, the newest page,
   first; then `entries` with each entry the session adds or changes and
   what the work row says, `status` with the session's state and mode,
@@ -594,6 +595,8 @@ defmodule OnticWeb.Peer.OperatorController do
         RemoteThread.page(thread,
           limit: limit(params["limit"]),
           before: params["before"],
+          after: params["after"],
+          turn: turn(params["turn"]),
           only: Scope.one(conn),
           opened: opened?(conn)
         )
@@ -1442,6 +1445,12 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp limit(_none), do: 50
+
+  defp turn(value) when is_binary(value) do
+    with {n, ""} when n >= 0 <- Integer.parse(value), do: n, else: (_unreadable -> nil)
+  end
+
+  defp turn(_none), do: nil
 
   ## Approvals
 

@@ -2615,14 +2615,20 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   Reads a page of a peer's thread (ontic.web.threads.req.remote_thread):
   `GET /peer/v1/operator/threads/:slug` with `limit` (50 unless given)
-  and `before`, the cursor an earlier page answered. Answers the page
-  (`thread`, `entries`, `cursor`, `status`, `mode`) or an error as
-  `decide_approval/3` does.
+  and `before`, the cursor an earlier page answered, or `turn`, the number of a turn of the
+  owner to read around, or `after`, the `newer` cursor such a page answered. Answers the page
+  (`thread`, `entries`, `cursor`, `status`, `mode`, and `turn` and `newer` where they were
+  asked for and that machine knows them) or an error as `decide_approval/3` does.
   """
   @spec get_thread(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_thread(instance, slug, opts \\ []) do
     query =
-      [limit: Keyword.get(opts, :limit, 50), before: opts[:before]]
+      [
+        limit: Keyword.get(opts, :limit, 50),
+        before: opts[:before],
+        after: opts[:after],
+        turn: opts[:turn]
+      ]
       |> Enum.reject(fn {_key, value} -> is_nil(value) end)
       |> URI.encode_query()
 
