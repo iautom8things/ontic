@@ -73,7 +73,7 @@ defmodule OnticWeb.AskSheetTest do
   end
 
   # What annex answers to a post, and each post told to the test.
-  defp annex!(watch, answer) do
+  defp annex!(watch, answer, stream \\ &Plug.Conn.send_resp(&1, 404, "")) do
     test = self()
     FleetStub.use_stub!()
     now = DateTime.to_iso8601(DateTime.utc_now())
@@ -106,7 +106,9 @@ defmodule OnticWeb.AskSheetTest do
         conn |> Plug.Conn.put_status(status) |> Req.Test.json(reply)
 
       conn ->
-        Plug.Conn.send_resp(conn, 404, "")
+        if conn.request_path =~ ~r"/threads/.+/stream",
+          do: stream.(conn),
+          else: Plug.Conn.send_resp(conn, 404, "")
     end)
   end
 
@@ -124,8 +126,34 @@ defmodule OnticWeb.AskSheetTest do
     assert text =~ "State: Checks failing"
     assert text =~ "Commit: abc123def456"
 
-    assert has_element?(view, "#shell-ask-sent", "Triage PM has your message.")
+    assert has_element?(view, "#shell-ask-answer-text", "ok")
     assert has_element?(view, "#shell-ask-view[href='/chat/triage-pm']", "View the response")
+  end
+
+  test "the answer shows under the message, as rendered text, until the turn ends", %{conn: conn} do
+    view = open!(conn, watch!(%{}).id)
+    say(view, "How is it?\n!reply Two checks are **red**.\n!reply I am on it.")
+
+    assert has_element?(view, "#shell-ask-said", "How is it?")
+    assert has_element?(view, "#shell-ask-answer[data-state=done] strong", "red")
+    assert has_element?(view, "#shell-ask-answer-text", "I am on it.")
+    assert has_element?(view, "#shell-ask-view[href='/chat/triage-pm']")
+  end
+
+  test "an answer that waits for the owner says so, and closing the window ends no work", %{
+    conn: conn,
+    log: log
+  } do
+    view = open!(conn, watch!(%{}).id)
+    view |> element("#shell-ask-form") |> render_submit(%{"text" => "!approval\n!reply Done."})
+
+    assert Ontic.RuntimeCase.eventually(fn ->
+             has_element?(view, "#shell-ask-answer[data-state=waiting]", "waits for you")
+           end)
+
+    view |> element("#shell-ask-close") |> render_click()
+    refute has_element?(view, "#shell-ask-sheet")
+    refute Enum.any?(FakeHarness.entries(log, "cancel"))
   end
 
   test "with no agent left the message starts one new thread in the project", %{
@@ -159,6 +187,49 @@ defmodule OnticWeb.AskSheetTest do
     assert_receive {:posted, "/peer/v1/operator/threads/billing-pm/send", %{"text" => text}}
     assert text =~ "Can you tell me more?\n\nAbout pull request northwind/billing #7"
     assert has_element?(view, "#shell-ask-view[href='/instances/annex/chat/billing-pm']")
+  end
+
+  test "a linked machine's answer comes from its thread's stream, without what stood there before",
+       %{
+         conn: conn
+       } do
+    test = self()
+
+    annex!(%{}, fn _path -> {200, %{"outcome" => "ok"}} end, fn conn ->
+      conn = Plug.Conn.send_chunked(conn, 200)
+      agent = &%{"id" => &1, "type" => "agent", "text" => &2}
+      sse = &"event: #{&1}\ndata: #{Jason.encode!(&2)}\n\n"
+      old = %{"status" => "idle", "entries" => [agent.("msg-1", "An older answer")]}
+      {:ok, conn} = Plug.Conn.chunk(conn, sse.("page", old))
+      send(test, {:stream, self()})
+      mid = receive(do: ({:sent, mid} -> mid))
+      you = %{"id" => "you-" <> mid, "type" => "you", "message_id" => mid, "queued" => false}
+
+      Enum.reduce(
+        [
+          {"entries", %{"entries" => [you]}},
+          {"status", %{"status" => "running"}},
+          {"entries", %{"entries" => [agent.("msg-2", "It waits")]}},
+          {"entries", %{"entries" => [agent.("msg-2", "It waits for review.")]}},
+          {"status", %{"status" => "idle"}}
+        ],
+        conn,
+        fn {name, data}, conn ->
+          {:ok, conn} = Plug.Conn.chunk(conn, sse.(name, data))
+          conn
+        end
+      )
+    end)
+
+    view = open!(conn, "annex--pw-1")
+    view |> element("#shell-ask-form") |> render_submit(%{"text" => "What is next?"})
+    assert_receive {:stream, stream}
+    assert_receive {:posted, _path, %{"message_id" => mid}}
+    send(stream, {:sent, mid})
+    render_async(view, 2_000)
+
+    assert has_element?(view, "#shell-ask-answer[data-state=done]", "It waits for review.")
+    refute has_element?(view, "#shell-ask-answer", "older")
   end
 
   test "a refusal stands in the window, and the next try is the same message", %{conn: conn} do
