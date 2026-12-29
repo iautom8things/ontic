@@ -41,8 +41,9 @@ const keepOwn = (key, value, at) => {
   }
 }
 
-// The drafts whose shared copy waits for a pause in the typing.
-const waiting = new Map()
+// The drafts whose shared copy waits for a pause in the typing, and the time of each one
+// that was shared after such a wait.
+const waiting = new Map(), waited = new Map()
 
 const stopWaiting = key => {
   clearTimeout(waiting.get(key)?.timer)
@@ -68,14 +69,38 @@ export const keepDraft = (key, value) => {
 // commits each change of localStorage to disk. A tab that keeps no copy shares it at once.
 export const typeDraft = (key, value) => {
   stopWaiting(key)
-  if (!keepOwn(key, value, nextTime(key))) return keepDraft(key, value)
-  waiting.set(key, {value, timer: setTimeout(() => keepDraft(key, value), PAUSE)})
+  const at = nextTime(key)
+  if (!keepOwn(key, value, at)) return keepDraft(key, value)
+  wait(key, {value, at, had: sharedAt(key) > 0})
   return true
 }
 
-// Shares what still waits. It gets a new time, so it outlives what another tab cleared meanwhile.
+const wait = (key, draft) => {
+  const timer = setTimeout(() => {
+    // With no word of an emptied store by the next pause, the browser lost it.
+    if (emptied(key)) wait(key, {...draft, had: false})
+    else share(key)
+  }, PAUSE)
+  waiting.set(key, {...draft, timer})
+}
+
+// The time of the shared copy went while this draft waited. Another tab emptied the store and
+// says so in a moment, or the browser lost the write.
+const emptied = key => waiting.get(key).had && !sharedAt(key)
+
+// A later draft of another tab stays. A clear there does not end what was typed here, so this
+// one gets a new time.
+const share = key => {
+  const {value, at} = waiting.get(key)
+  stopWaiting(key)
+  if (shared(key) !== null && sharedAt(key) >= at) return
+  keepDraft(key, value)
+  waited.set(key, own(key)?.at)
+}
+
+// Shares at once what still waits.
 export const flushDrafts = () => {
-  for (const [key, {value}] of [...waiting]) keepDraft(key, value)
+  for (const key of [...waiting.keys()]) if (!emptied(key)) share(key)
 }
 
 export const dropDraft = key => {
@@ -142,6 +167,14 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("storage", event => {
   if (event.key !== null || event.storageArea !== localStorage) return
   for (const key of [...waiting.keys()]) stopWaiting(key)
+  try {
+    // Shared after the store was emptied and before this tab heard of it.
+    for (const [key, at] of waited) if (sharedAt(key) === at) {
+      localStorage.removeItem(key)
+      localStorage.removeItem(TIME + key)
+    }
+  } catch { /* storage blocked */ }
+  waited.clear()
   try {
     const keys = Array.from({length: sessionStorage.length}, (_, n) => sessionStorage.key(n))
     for (const key of keys) if (OURS.test(key)) sessionStorage.removeItem(key)

@@ -288,6 +288,35 @@ async function second(page) {
   return {other, there: other.locator("#composer-input")}
 }
 
+// `typed` types letter by letter with no pause, does `then` in the same moment and gives
+// what was stored. With `stopped` the pause never ends, so only leaving can share a draft.
+const watch = tab => tab.evaluate(() => {
+  const key = "ontic:draft:" + document.querySelector("#composer").dataset.thread
+  const read = (store, key) => JSON.parse(store.getItem(key) || "null")
+  const set = Storage.prototype.setItem, later = window.setTimeout
+  window.writes = 0
+  Storage.prototype.setItem = function (...pair) {
+    if (this === localStorage && pair[0] === key) window.writes++
+    return set.apply(this, pair)
+  }
+  window.setTimeout = (run, ms, ...rest) => window.stopped && ms === 400 ? 0 : later(run, ms, ...rest)
+  window.shared = () => read(localStorage, key)?.text ?? null
+  window.typed = (text, then) => {
+    const input = document.querySelector("#composer-input")
+    input.focus()
+    input.select()
+    window.writes = 0
+    let kept = true
+    for (const letter of text) {
+      document.execCommand("insertText", false, letter)
+      kept &&= read(sessionStorage, key)?.value?.text === input.value
+    }
+    const before = window.writes
+    then?.(input)
+    return {kept, before, after: window.writes, field: input.value, shared: window.shared()}
+  }
+})
+
 // How wide and high a finger hits `el`, which is more than what shows.
 const reached = el => {
     el.scrollIntoView({block: "center"})
@@ -1519,34 +1548,6 @@ const checks = [
     const title = "Checkout on narrow screens"
     await open(title, {bare: true})
     const at = new URL(page.url()).pathname
-    // `typed` types letter by letter with no pause, does `then` in the same moment and gives
-    // what was stored. With `stopped` the pause never ends, so only leaving can share a draft.
-    const watch = tab => tab.evaluate(() => {
-      const key = "ontic:draft:" + document.querySelector("#composer").dataset.thread
-      const read = (store, key) => JSON.parse(store.getItem(key) || "null")
-      const set = Storage.prototype.setItem, later = window.setTimeout
-      window.writes = 0
-      Storage.prototype.setItem = function (...pair) {
-        if (this === localStorage && pair[0] === key) window.writes++
-        return set.apply(this, pair)
-      }
-      window.setTimeout = (run, ms, ...rest) => window.stopped && ms === 400 ? 0 : later(run, ms, ...rest)
-      window.shared = () => read(localStorage, key)?.text ?? null
-      window.typed = (text, then) => {
-        const input = document.querySelector("#composer-input")
-        input.focus()
-        input.select()
-        window.writes = 0
-        let kept = true
-        for (const letter of text) {
-          document.execCommand("insertText", false, letter)
-          kept &&= read(sessionStorage, key)?.value?.text === input.value
-        }
-        const before = window.writes
-        then?.(input)
-        return {kept, before, after: window.writes, field: input.value, shared: window.shared()}
-      }
-    })
     const same = (got, want, why) => must(JSON.stringify(got) === JSON.stringify(want), why + ": " + JSON.stringify(got))
     await watch(page)
 
@@ -1610,6 +1611,24 @@ const checks = [
     await other.locator(".phx-connected").first().waitFor()
     must(await there.inputValue() === "Rig the crane at noon", "A reload lost what they typed in the other tab")
     must(!await page.locator("#drafts-failing").isVisible() && !await other.locator("#drafts-failing").isVisible(), "A false alarm")
+  }},
+  {name: "what one tab restores stays when an older draft waits in another", async run({page, open}) {
+    await open("Checkout on narrow screens", {bare: true})
+    const {other, there} = await second(page)
+    await other.evaluate(() => sessionStorage.setItem("ontic:draft:" + document.querySelector("#composer").dataset.thread + ":restore",
+      JSON.stringify([{id: "m-tug", text: "Fuel the tug", reason: "Not sent"}])))
+    await other.reload()
+    await other.locator(".phx-connected").first().waitFor()
+    await watch(page)
+    await page.evaluate(() => { window.stopped = true; window.typed("Check the tide") })
+    await other.locator("#composer-restore").click()
+    await page.waitForFunction(() => window.shared() === "Fuel the tug")
+    await leaveField(page)
+    must(await page.evaluate(() => window.shared()) === "Fuel the tug", "The older draft replaced what the other tab restored")
+    await other.reload()
+    await other.locator(".phx-connected").first().waitFor()
+    must(await there.inputValue() === "Fuel the tug", "A reload lost what was restored")
+    must(!await other.locator("#composer-recovery").isVisible(), "It is offered again")
   }},
   {name: "a tab that empties localStorage raises no alarm in the other", async run({page, open, composer}) {
     await open("Checkout on narrow screens", {bare: true})
