@@ -624,7 +624,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
         assert %{"domain" => "personal", "project_slug" => "larkspur"} = row
 
         for field <- ~w(session_id repo no_repo starter_name opener moved_to active_descendants
-                        completed_24h completed_7d),
+                        completed_24h completed_7d helpers),
             do: refute(is_map_key(row, field), field)
       end
 

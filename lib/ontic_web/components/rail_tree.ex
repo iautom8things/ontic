@@ -21,11 +21,10 @@ defmodule OnticWeb.RailTree do
     * `leads` - the keys of its project's lead, the best first
     * `home` - the project's own row, a map with a key, drawn when no lead has one
     * `domain` - rows of two domains never nest; nil nests under any
-    * `unseen_workers` - how many workers it runs that have no row on any page
-    * `counted_by` - for a worker that a linked machine started on another one, the machine
-      that started it, which counts it among its own `descendants` too
-    * `descendants` - on another machine's row, how much that machine says works below it.
-      What of that has no row here counts too, as helpers
+    * `helpers` - its live helpers, another machine's too, each drawn as a row under it
+
+  What works below a row is counted from these rows and helpers alone, so nothing counts that
+  the view does not have.
   """
 
   @typedoc "A row as it is drawn: the ones under it, and what works at any depth below it."
@@ -265,39 +264,11 @@ defmodule OnticWeb.RailTree do
       kind = if row[:ref], do: :workers, else: :threads
       busy = if row[:presence] in @busy, do: 1, else: 0
 
-      unseen = row[:unseen_workers] || 0
-      sums = sums |> add(row.key, :helpers, helpers) |> add(row.key, :workers, unseen)
+      sums = add(sums, row.key, :helpers, helpers)
 
       Enum.reduce(line(above[row.key], above), sums, fn key, sums ->
-        sums |> add(key, :helpers, helpers) |> add(key, :workers, unseen) |> add(key, kind, busy)
+        sums |> add(key, :helpers, helpers) |> add(key, kind, busy)
       end)
-    end)
-    |> unseen_there(rows, above)
-  end
-
-  # Another machine counts everything below its row, the helpers too, which have no row here.
-  # The deepest rows go first, so what one adds counts once in those above it.
-  defp unseen_there(sums, rows, above) do
-    here = Map.new(rows, &{&1.key, &1})
-
-    rows
-    |> Enum.filter(&((&1[:descendants] || 0) > 0))
-    |> Enum.sort_by(&length(line(above[&1.key], above)), :desc)
-    |> Enum.reduce({sums, %{}}, fn row, {sums, seen} ->
-      rest = max(row.descendants - Map.get(seen, row.key, 0), 0)
-      rest = max(rest - busy_below(row, rows, above), 0)
-      line = line(above[row.key], above)
-      sums = Enum.reduce([row.key | line], sums, &add(&2, &1, :helpers, rest))
-      there = Enum.filter(line, &(here[&1][:instance] == row.instance))
-      {sums, Enum.reduce(there, seen, &Map.update(&2, &1, rest, fn n -> n + rest end))}
-    end)
-    |> elem(0)
-  end
-
-  defp busy_below(row, rows, above) do
-    Enum.count(rows, fn other ->
-      other[:presence] in @busy and row.instance in [other[:instance], other[:counted_by]] and
-        row.key in line(above[other.key], above)
     end)
   end
 

@@ -598,24 +598,57 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: ["ontic.web.shell.req.worker_count", "ontic.web.shell.req.federated_views"]
-    test "the count holds what another machine runs without a row here, each once" do
+    test "another machine's helpers stand under their thread, and the count is of those rows" do
       agent = &peer_agent("annex", &1, &2, [peer_key: "thread:" <> &1] ++ &3)
 
+      helper = fn id, presence ->
+        %{
+          key: "annex--" <> id,
+          id: id,
+          title: "Reads " <> id,
+          label: "Helper",
+          harness: :codex,
+          runs: nil,
+          presence: presence,
+          council: nil
+        }
+      end
+
       agents = [
-        # Three below it: a child with a row, and two helpers, one of them the child's.
-        agent.("top", :idle, active_descendants: 3),
-        agent.("child", :working, active_descendants: 1, parent_slug: "top")
+        agent.("top", :idle, helpers: [helper.("h1", :working)]),
+        agent.("child", :working, helpers: [helper.("h2", :waiting)], parent_slug: "top")
       ]
 
-      assert [%{entries: [{:row, top}]}] = list(%{}, peers: peer_rows(agents)).days
-      assert top.active == %{threads: 1, workers: 0, helpers: 2}
-      assert [%{active: %{helpers: 1}}] = top.under
+      for focus <- [:all, :work] do
+        assert [%{entries: [{:row, top}]}] =
+                 list(%{}, peers: peer_rows(agents), focus: focus).days
 
-      # A focus shows no number that may count the other domain, and an older Ontic sends none.
-      assert [%{entries: [{:row, top}]}] =
-               list(%{}, peers: peer_rows(agents), focus: :work).days
+        assert top.active == %{threads: 1, workers: 0, helpers: 2}
+        assert [%{active: %{helpers: 1}} = child] = top.under
 
-      assert top.active == %{threads: 1, workers: 0, helpers: 0}
+        folded = block(top, unfolded: MapSet.new())
+
+        assert folded
+               |> LazyHTML.query("button#tree-count-peer-thread-annex--top")
+               |> Enum.count() == 1
+
+        assert folded |> LazyHTML.query("[data-helper-row]") |> Enum.count() == 0
+
+        # Unfolded, there are as many rows as it counts, and a helper's opens its thread there.
+        unfolded = block(top, unfolded: MapSet.new([top.key, child.key]))
+
+        assert unfolded
+               |> LazyHTML.query("#tree-rows-peer-thread-annex--top [data-thread-row]")
+               |> Enum.count() == 3
+
+        assert unfolded |> LazyHTML.query("[data-helper-row]") |> LazyHTML.attribute("href") ==
+                 ["/instances/annex/chat/h1", "/instances/annex/chat/h2"]
+      end
+
+      # A machine out of reach runs nothing it can say.
+      down = for agent <- agents, do: Map.put(agent, :down, true)
+      assert [%{entries: [{:row, top}]}] = list(%{}, peers: peer_rows(down)).days
+      assert OnticWeb.RailTree.active_count(top) == 0
     end
 
     @tag spec: ["ontic.web.shell.req.rail_tree", "ontic.web.shell.req.worker_count"]
@@ -627,17 +660,16 @@ defmodule OnticWeb.RailInboxTest do
       assert [%{entries: [{:row, lead}]}] =
                list(%{"quiet" => [lead]}, peers: peer_rows([worker])).days
 
-      # The second has no row yet, and still counts.
+      # The second has no row yet, so it does not count yet.
       assert Enum.map(lead.under, & &1.slug) == ["peer:annex--ev-1"]
-      assert lead.active == %{threads: 0, workers: 2, helpers: 0}
+      assert lead.active == %{threads: 0, workers: 1, helpers: 0}
     end
 
     @tag spec: ["ontic.web.shell.req.linked_starters", "ontic.web.shell.req.rail_tree"]
     test "a worker here stands under the conversation on another machine that started it" do
       key = "thread:" <> Ecto.UUID.generate()
 
-      # That machine counts the worker below its lead too, and it counts once.
-      lead = peer_agent("annex", "lead", :idle, peer_key: key, active_descendants: 1)
+      lead = peer_agent("annex", "lead", :idle, peer_key: key)
 
       worker = fn presence ->
         by = %{machine: "annex", conversation: key, session: nil}

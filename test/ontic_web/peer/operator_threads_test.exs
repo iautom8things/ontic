@@ -1194,6 +1194,25 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
                422
     end
 
+    @tag spec: "ontic.access.req.peer_read_api"
+    test "a thread names its helpers that work or wait, only those the link may see", c do
+      asker = session!(c.s.pm, %{thread_id: c.lead.id, status: :idle, domain: :work})
+
+      helper = fn title, attrs ->
+        attrs = Map.merge(%{kind: :helper, parent_session_id: asker.id, title: title}, attrs)
+        session!(Agents.get("helper"), attrs)
+      end
+
+      reads = helper.("Read the ledger", %{status: :running, domain: :work})
+      hidden = helper.("Read the diary", %{status: :running, domain: :personal})
+      helper.("Read the past", %{status: :ended, end_reason: :finished, domain: :work})
+
+      assert Enum.map(row(c.lead, :all)["helpers"], & &1["id"]) == [reads.id, hidden.id]
+      assert [%{"title" => "Read the ledger"} = named] = row(c.lead, :work)["helpers"]
+      assert named["id"] == reads.id and named["presence"] in [:working, "working"]
+      assert Enum.sort(Map.keys(named)) == ~w(council harness id label presence runs title)
+    end
+
     @tag spec: "ontic.runtime.session.req.thread_tree"
     test "a machine learns nothing of a thread in a domain it may not see", c do
       {:ok, garden} = Ontic.Projects.create(:owner, %{name: "Garden", domain: :personal})
