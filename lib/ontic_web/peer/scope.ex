@@ -98,6 +98,8 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadFilesController, :artifacts} => :thread,
     {ThreadFilesController, :artifact} => :thread,
     {ThreadFilesController, :artifact_image} => :thread,
+    {ThreadFilesController, :shown} => :thread,
+    {ThreadFilesController, :shown_content} => :thread,
     {ThreadFilesController, :diff} => :thread,
     {ThreadFilesController, :diff_file} => :thread,
     {ArtifactsController, :index} => :narrowed,

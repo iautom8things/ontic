@@ -128,6 +128,10 @@ defmodule OnticWeb.AgentRouter do
     get "/operator/threads/:slug/context", ThreadTabsController, :context, log: false
     get "/operator/threads/:slug/artifacts", ThreadFilesController, :artifacts, log: false
     get "/operator/threads/:slug/artifacts/:key", ThreadFilesController, :artifact, log: false
+    get "/operator/threads/:slug/shown/:id", ThreadFilesController, :shown, log: false
+
+    get "/operator/threads/:slug/shown/:id/content", ThreadFilesController, :shown_content,
+      log: false
 
     get "/operator/threads/:slug/artifacts/:key/image", ThreadFilesController, :artifact_image,
       log: false

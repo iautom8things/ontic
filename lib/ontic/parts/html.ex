@@ -131,14 +131,25 @@ defmodule Ontic.Parts.Html do
   """
   @spec document(map(), keyword()) :: String.t()
   def document(part, opts \\ []) do
-    ~s(<!doctype html><html#{root_attrs(opts[:theme], opts[:snap])}><head><meta charset="utf-8">) <>
-      ~s(<meta http-equiv="Content-Security-Policy" content="#{@csp}">) <>
-      ~s(<meta name="viewport" content="width=device-width,initial-scale=1">) <>
-      ~s(<style id="ontic-safe">) <>
-      @safe_css <>
-      "</style>" <>
-      look_style(part) <>
-      "<script>" <> @script <> "</script></head><body>" <> part.html <> "</body></html>"
+    {head, foot} = around(part, opts)
+    head <> html(part) <> foot
+  end
+
+  # A widget of a linked machine lies in a file.
+  defp html(%{html: {:kept, hash}}), do: hash |> Ontic.Fleet.Contents.path() |> File.read!()
+  defp html(%{html: html}), do: html
+
+  @doc "What stands before and after a part's HTML in `document/2`."
+  @spec around(map(), keyword()) :: {String.t(), String.t()}
+  def around(part, opts \\ []) do
+    {~s(<!doctype html><html#{root_attrs(opts[:theme], opts[:snap])}><head><meta charset="utf-8">) <>
+       ~s(<meta http-equiv="Content-Security-Policy" content="#{@csp}">) <>
+       ~s(<meta name="viewport" content="width=device-width,initial-scale=1">) <>
+       ~s(<style id="ontic-safe">) <>
+       @safe_css <>
+       "</style>" <>
+       look_style(part) <>
+       "<script>" <> @script <> "</script></head><body>", "</body></html>"}
   end
 
   defp root_attrs(theme, snap?) do

@@ -25,6 +25,8 @@ defmodule Ontic.Attachments do
     "webp" => "image/webp",
     "svg" => "image/svg+xml"
   }
+  # A GIF may move, so it is never drawn again.
+  @drawn ["image/png", "image/jpeg", "image/webp"]
   @id ~r/\A(work|personal)-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})-([a-f0-9]{64})\.(png|jpg|gif|webp|svg)\z/
   @any_id ~r/\A(work|personal)-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})-([a-f0-9]{64})\.([a-z0-9]{1,16})\z/
 
@@ -448,6 +450,54 @@ defmodule Ontic.Attachments do
       if thumbnail? and stored?(thumb),
         do: {:ok, thumb, @types["jpg"]},
         else: with({:ok, mime} <- stored_mime(path), do: {:ok, path, mime})
+    end
+  end
+
+  # A picture this light goes as it is.
+  @light_bytes 100_000
+
+  @doc """
+  `locate/2` of the picture `id` at the size a thread shows it, in twice the pixels for a
+  sharp screen: its thumbnail, or one drawn now and kept beside it. The picture itself when
+  it is light, or when none could be drawn.
+  """
+  @spec small(String.t()) :: {:ok, Path.t(), String.t()} | {:error, term()}
+  def small(id) do
+    with {:ok, path, mime} <- locate(id, true) do
+      small = path <> ".small.png"
+
+      cond do
+        String.ends_with?(path, ".thumb.jpg") or mime not in @drawn -> {:ok, path, mime}
+        File.stat!(path).size <= @light_bytes -> {:ok, path, mime}
+        stored?(small) or draw_small(path, mime, small) == :ok -> {:ok, small, @types["png"]}
+        true -> {:ok, path, mime}
+      end
+    end
+  end
+
+  defp draw_small(path, mime, small) do
+    with {:ok, bytes} <- File.read(path),
+         {:ok, _ext, width, height} <- measure(bytes) do
+      scale = min(1, @thumbnail_edge / max(width, height))
+      {w, h} = {max(1, round(width * scale)), max(1, round(height * scale))}
+
+      html =
+        "<style>html,body{margin:0;overflow:hidden}img{display:block;width:100vw;height:100vh}</style>" <>
+          ~s(<img src="data:#{mime};base64,#{Base.encode64(bytes)}" alt="">)
+
+      snap = Ontic.Env.get(:part_snap, Ontic.Parts.Snap)
+      doc = Ontic.Parts.Html.document(%{html: html})
+      shot = &[width: w, height: h, dpr: &1, theme: "light", slot: :caller]
+
+      # A photo in twice the pixels can weigh as much as the photo.
+      with {:ok, png} <- snap.capture(doc, shot.(if(width >= 2 * w, do: 2, else: 1))),
+           {:ok, png} <-
+             if(byte_size(png) > @max_thumbnail_bytes,
+               do: snap.capture(doc, shot.(1)),
+               else: {:ok, png}
+             ),
+           true <- byte_size(png) < byte_size(bytes),
+           do: write_once(small, png)
     end
   end
 

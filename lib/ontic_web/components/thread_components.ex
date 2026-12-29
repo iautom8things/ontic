@@ -3911,30 +3911,36 @@ defmodule OnticWeb.ThreadComponents do
   defp shown_file(file, id, excerpt, writer) do
     case excerpt do
       {:ok, %{lines: lines, from: from, to: to, total: total}} ->
-        n = length(lines)
-
-        %{
+        Map.merge(file_lines(lines), %{
           id: id,
           name: file.name,
           from: from,
           range: range_words(from, to, total),
           lang: Ontic.Tools.Thread.language(file.path),
-          writer: writer,
-          count: n,
-          long?: n > @fold_at,
-          lines:
-            for {line, k} <- Enum.with_index(lines, 1) do
-              %{
-                text: if(line == "", do: "\n", else: line),
-                indent: line_indent(line, 0),
-                hidden?: n > @fold_at and k > @fold_to
-              }
-            end
-        }
+          writer: writer
+        })
 
       {:error, why} ->
         %{id: id, name: file.name, error: why}
     end
+  end
+
+  @doc false
+  def file_lines(lines) do
+    n = length(lines)
+
+    %{
+      count: n,
+      long?: n > @fold_at,
+      lines:
+        for {line, k} <- Enum.with_index(lines, 1) do
+          %{
+            text: if(line == "", do: "\n", else: line),
+            indent: line_indent(line, 0),
+            hidden?: n > @fold_at and k > @fold_to
+          }
+        end
+    }
   end
 
   defp range_words(1, 1, 1), do: "1 line"
@@ -4100,7 +4106,8 @@ defmodule OnticWeb.ThreadComponents do
   # narrower, where the lane leaves no room for it, and on the phone, a
   # 20 px mark sits in the line. Its time names the day unless that
   # is today: a search or a link lands far below the day's own line.
-  defp agent_head(assigns) do
+  @doc false
+  def agent_head(assigns) do
     ~H"""
     <div
       id={@id}

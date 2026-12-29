@@ -3594,6 +3594,20 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   border-radius: var(--o-radius-md);
 }
 
+/* Where a picture of a linked machine will stand, at its size in the thread. */
+.o-picture-place {
+  /* The edge of the picture's button, and the space of the line it stands on. */
+  box-sizing: content-box;
+  border: 1px solid transparent;
+  margin-bottom: calc(var(--spacing) * 1.5);
+  width: min(var(--w), 100% - 2px);
+  aspect-ratio: var(--ratio);
+
+  @variant max-desk {
+    width: min(var(--w), 100% - 2px, calc(var(--spacing) * 60 * var(--ratio)));
+  }
+}
+
 .o-viewer-image {
   max-block-size: calc(100dvh - var(--o-hit) * 3);
 }

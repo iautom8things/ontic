@@ -91,6 +91,10 @@ defmodule OnticWeb.FileController do
 
     try do
       case read.(path) do
+        # A picture that is kept here lies elsewhere.
+        {:ok, kept, mime} ->
+          conn |> served_as(mime, name, kept) |> send_file(200, kept)
+
         {:ok, mime} ->
           conn |> served_as(mime, name, path) |> send_file(200, path)
 

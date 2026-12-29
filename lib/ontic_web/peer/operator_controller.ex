@@ -113,7 +113,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
-  alias OnticWeb.Peer.{ReadController, Scope, ScribeNote}
+  alias OnticWeb.Peer.{Piece, ReadController, Scope, ScribeNote}
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -688,7 +688,7 @@ defmodule OnticWeb.Peer.OperatorController do
         follow(conn, %{s | usage: usage || read_usage(conn, s.thread)})
 
       {:session, ^id, {:event, stamped}} when is_binary(id) ->
-        {state, changed} = RemoteThread.step(s.state, stamped)
+        {state, changed} = RemoteThread.step(s.state, stamped, id)
         beside? = changed == [] and state.work != s.state.work
         s = %{s | state: state}
 
@@ -1136,12 +1136,16 @@ defmodule OnticWeb.Peer.OperatorController do
   @doc "One attachment of a thread the other machine may see, or its thumbnail."
   def file(conn, %{"id" => id} = params) do
     with true <- Enum.any?([:work, :personal], &(named?(id, &1) and Scope.shared?(conn, &1))),
-         {:ok, path, mime} <- Attachments.locate(id, params["thumb"] == "1") do
-      conn |> put_resp_header("content-type", mime) |> send_file(200, path)
+         {:ok, path, mime} <- attachment(id, params) do
+      Piece.send_piece(conn, params, path, mime)
     else
       _none -> reply(conn, 404, %{error: "No such file."})
     end
   end
+
+  # A machine that reads in pieces gets a picture as small as its page shows it.
+  defp attachment(id, %{"thumb" => "1", "from" => _}), do: Attachments.small(id)
+  defp attachment(id, params), do: Attachments.locate(id, params["thumb"] == "1")
 
   defp named?(id, domain), do: String.starts_with?(id, "#{domain}-")
 

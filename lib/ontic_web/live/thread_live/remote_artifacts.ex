@@ -11,16 +11,25 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   The machine the owner looks from turns the answers into the rows and previews
   `OnticWeb.ArtifactsDrawer` draws for a thread of its own.
 
-  /artifacts sends its rows and previews in the same words (`OnticWeb.LinkedArtifacts`).
+  /artifacts sends its rows and previews in the same words (`OnticWeb.LinkedArtifacts`), and
+  so do the charts, widgets and files that stand among the thread's messages
+  (`shown_json/4`, ontic.web.threads.req.linked_shown).
   """
 
-  alias Ontic.Artifacts
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Activity, Artifacts, Repo}
+  alias Ontic.Agents.Icon
+  alias Ontic.Fleet.Contents
   alias Ontic.Fleet.Remote, as: Fleet
-  alias OnticWeb.{PartComponents, WidgetController}
+  alias Ontic.Projects.Project
+  alias Ontic.Sessions.Session
+  alias OnticWeb.{PartComponents, ThreadComponents, WidgetController}
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
   @type of :: %{instance: String.t(), slug: String.t()}
 
+  @pass "a widget over the link"
   @texts [:provider, :content_type, :url, :path, :summary]
   @unreadable "Ontic could not read what it sent."
 
@@ -59,6 +68,163 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
       _none -> {:error, :not_found}
     end
   end
+
+  @doc """
+  What the entry `id` of `thread`, a chart, a widget or files, shows: `{:ok, json}`, the words
+  when it cannot, or nil when no session of the thread that `domains` may see made that call.
+  `session_id` is the one the entry named, and nil looks through them all.
+  """
+  @spec shown_json(Thread.t(), String.t(), String.t() | nil, [atom()]) ::
+          {:ok, map()} | {:error, String.t()} | nil
+  def shown_json(thread, id, session_id, domains) do
+    with [kind, call_id] when kind in ["part", "files"] <- String.split(id, "-", parts: 2) do
+      thread
+      |> showing(session_id)
+      |> seen(thread, domains)
+      |> Enum.find_value(fn row ->
+        with {:ok, json} <- shown_by(kind, id, row.session, call_id) do
+          slug_domain = WidgetController.domain(thread.slug, row.project_id, row.domain)
+          {:ok, Map.put(json, "domain", slug_domain)}
+        end
+      end)
+    else
+      _other -> nil
+    end
+  end
+
+  @doc "Where the widget that `token` stands for lies packed, or nil when it is not of the entry `id`."
+  @spec content(String.t(), String.t()) :: Path.t() | nil
+  def content(id, token) do
+    case Phoenix.Token.verify(OnticWeb.Endpoint, @pass, token, max_age: 3600) do
+      {:ok, {^id, hash}} -> Contents.path(hash <> "-sent")
+      _other -> nil
+    end
+  end
+
+  @doc """
+  What the page of another machine holds a place for, from the call of a chart or a widget:
+  its title, its measures, how many bytes come and the hash of an HTML or a chart that is in
+  the call itself and so never changes.
+  """
+  @spec measures(map() | nil) :: map()
+  def measures(%{"kind" => "html", "spec" => %{} = spec}) do
+    sent = %{
+      "part" => "widget",
+      "title" => spec["title"],
+      "height" => spec["height"],
+      "viewport" => spec["viewport"],
+      "inherit_theme" => spec["inherit_theme"] == true
+    }
+
+    case spec["html"] do
+      "" <> _ = html ->
+        Map.merge(sent, %{"bytes" => byte_size(html), "hash" => Contents.hash(html)})
+
+      _in_a_file ->
+        sent
+    end
+  end
+
+  def measures(%{"kind" => "chart", "spec" => %{} = spec}) do
+    sent = %{"part" => "chart", "title" => spec["title"], "mark" => spec["mark"]}
+
+    case spec["data"] do
+      %{"values" => values} when is_list(values) ->
+        hash = Contents.hash(:erlang.term_to_binary(spec, [:deterministic]))
+        Map.merge(sent, %{"rows" => length(values), "hash" => hash})
+
+      _in_a_file ->
+        sent
+    end
+  end
+
+  def measures(_unknown), do: %{}
+
+  # The sessions the thread goes on from, the newest first, each with its domain as
+  # `Ontic.Artifacts` tells it: what a personal project's session showed is personal.
+  defp showing(thread, session_id) do
+    ids =
+      thread
+      |> Remote.session(Ontic.Runtime.lookup(thread.key))
+      |> Thread.resume_chain()
+
+    ids = if session_id, do: Enum.filter(ids, &(&1 == session_id)), else: ids
+
+    rows =
+      from(s in Session,
+        left_join: p in Project,
+        on: p.id == s.project_id,
+        where: s.id in ^ids,
+        select: {s, p.domain}
+      )
+      |> Repo.all()
+      |> Map.new(fn {session, project_domain} ->
+        domain = if project_domain == :personal, do: :personal, else: session.domain
+        {session.id, %{session: session, domain: domain, project_id: session.project_id}}
+      end)
+
+    for id <- ids, row = rows[id], do: row
+  end
+
+  defp shown_by(kind, id, session, call_id) do
+    with %{name: name, input: %{} = input} = call <-
+           Artifacts.call(session, call_id, &Thread.stored_call/2) do
+      result = name |> Activity.call(input) |> Activity.result(input, call[:output], :completed)
+      showed(kind, id, input, result)
+    end
+  end
+
+  # A widget goes in two steps: what it is, then its HTML in pieces (`content/3`).
+  defp showed("part", id, input, %{part_ref: %{} = ref}) do
+    case shown(%{kind: :part, entry: %{ref: ref, input: input}}) do
+      {:ok, %{"kind" => "widget"} = json} ->
+        {html, json} = Map.pop(json, "html")
+        hash = Contents.hash(html)
+
+        Contents.keep(hash <> "-sent", fn path ->
+          with :ok <- File.write(path, :zlib.gzip(html)), do: {:ok, "gz"}
+        end)
+
+        pass = Phoenix.Token.sign(OnticWeb.Endpoint, @pass, {id, hash})
+        {:ok, Map.merge(json, %{"hash" => hash, "token" => pass})}
+
+      other ->
+        other
+    end
+  end
+
+  defp showed("files", id, _input, %{shown: files}) do
+    [%{file_blocks: blocks}] = ThreadComponents.prepare_files([%{id: id, files: files}])
+    {:ok, %{"kind" => "files", "blocks" => Enum.map(blocks, &block_json/1)}}
+  end
+
+  defp showed(_kind, _id, _input, _another_call), do: nil
+
+  defp block_json(%{error: why, name: name}), do: %{"name" => name, "error" => why}
+
+  defp block_json(block) do
+    %{
+      "name" => block.name,
+      "from" => block.from,
+      "range" => block.range,
+      "lang" => block.lang,
+      "lines" => Enum.map(block.lines, & &1.text),
+      "writer" => writer_json(block.writer)
+    }
+  end
+
+  defp writer_json({:written, agent, at}) do
+    mark =
+      case agent[:pick] || Icon.mark_for(agent) do
+        %{shape: shape, hue: hue} -> %{"shape" => shape, "hue" => hue}
+        _other -> nil
+      end
+
+    %{"name" => agent.name, "mark" => mark, "at" => at}
+  end
+
+  defp writer_json(:changed), do: "changed"
+  defp writer_json(nil), do: nil
 
   defp rows(thread, domains),
     do: {:thread, thread.key} |> Artifacts.list() |> seen(thread, domains)
@@ -239,6 +405,145 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
     end
   end
 
+  @doc """
+  What the thread's `entry` shows, as the fields it has on this machine once it is read, or
+  why there are none. Pictures come small, and a widget's HTML is kept here by its hash
+  (`Ontic.Fleet.Contents`), so `kept/2` knows it from then on.
+  """
+  @spec shown(of(), map()) :: {:ok, map()} | {:error, String.t()}
+  def shown(of, %{type: :images, images: images}) do
+    Enum.reduce_while(images, {:ok, %{}}, fn image, ok ->
+      if small?(image),
+        do: {:cont, ok},
+        else:
+          (case read_small(of, image) do
+             {:ok, _path, _type} -> {:cont, ok}
+             {:error, reason} -> {:halt, {:error, why(reason, of)}}
+           end)
+    end)
+  end
+
+  def shown(of, %{id: id} = entry) do
+    params = if entry.session_id, do: [session: entry.session_id], else: []
+
+    with {:ok, json} <- Fleet.read_thread(of.instance, of.slug, ["shown", id], params),
+         :ok <- fetched(of, id, json) do
+      with {:ok, _fields} = read <- fields(json, id) do
+        if key = answer_key(of, entry), do: keep_answer(key, json)
+        read
+      end
+    else
+      {:error, reason} -> {:error, why(reason, of)}
+    end
+  end
+
+  @doc "What `shown/2` would answer of `entry` with all of it here already, or nil."
+  @spec kept(of(), map()) :: map() | nil
+  def kept(_of, %{type: :images, images: images}),
+    do: if(Enum.all?(images, &small?/1), do: %{})
+
+  def kept(of, %{id: id} = entry) do
+    with key when key != nil <- answer_key(of, entry),
+         path when path != nil <- Contents.path(key),
+         {:ok, text} <- File.read(path),
+         {:ok, json} <- Jason.decode(text),
+         true <- json["kind"] != "widget" or Contents.path(json["hash"]) != nil,
+         {:ok, fields} <- fields(json, id) do
+      fields
+    else
+      _not_here -> nil
+    end
+  end
+
+  # An SVG and a file that is no picture are names to download, and nothing of them is drawn.
+  defp small?(%{mime: "image/svg+xml"}), do: true
+  defp small?(%{mime: "image/" <> _, id: id}), do: Fleet.small_kept?(id)
+  defp small?(_file), do: true
+
+  defp read_small(of, image) do
+    temp = Path.join(System.tmp_dir!(), "ontic-file-" <> Ecto.UUID.generate())
+
+    try do
+      Fleet.get_file(of.instance, image.id, true, temp)
+    after
+      File.rm(temp)
+    end
+  end
+
+  defp fetched(of, id, %{"kind" => "widget", "hash" => "" <> _ = hash, "token" => "" <> _ = token}) do
+    with {:ok, _path} <- Fleet.get_shown(of.instance, of.slug, id, hash, token), do: :ok
+  end
+
+  defp fetched(_of, _id, _json), do: :ok
+
+  # The answer belongs to this entry, since another one may show the same in another domain.
+  defp answer_key(of, %{wait: %{hash: "" <> _ = hash}, id: id}),
+    do: Contents.hash(Enum.intersperse([of.instance, of.slug, id, hash], 0))
+
+  defp answer_key(_of, _entry), do: nil
+
+  defp keep_answer(key, json) do
+    Contents.keep(key, fn path ->
+      with :ok <- File.write(path, Jason.encode!(Map.delete(json, "token"))), do: {:ok, "json"}
+    end)
+  end
+
+  defp fields(%{"kind" => "files", "blocks" => blocks}, id) when is_list(blocks),
+    do: {:ok, %{file_blocks: blocks(blocks, id)}}
+
+  defp fields(json, id) do
+    with {:ok, %{kind: :part, entry: entry}} <- drawn(json, %{key: id}, "") do
+      {:ok, Map.put(entry, :domain, domain(json["domain"]))}
+    else
+      {:error, words} -> {:error, words}
+      _other -> {:error, @unreadable}
+    end
+  end
+
+  defp why(:not_found, of), do: "#{of.instance} does not hold it any more."
+  defp why(reason, of), do: Remote.act_words(reason, of.instance)
+
+  defp domain(name), do: Enum.find([:work, :personal], &(to_string(&1) == name))
+
+  defp blocks(sent, id) do
+    for {%{"name" => "" <> _ = name} = json, n} <- Enum.with_index(sent) do
+      block = %{id: "#{id}-#{n}", name: name}
+
+      case json do
+        %{"error" => "" <> _ = why} ->
+          Map.put(block, :error, why)
+
+        %{"lines" => lines, "from" => from, "range" => "" <> _ = range}
+        when is_list(lines) and is_integer(from) ->
+          lines
+          |> Enum.filter(&is_binary/1)
+          |> ThreadComponents.file_lines()
+          |> Map.merge(block)
+          |> Map.merge(%{
+            from: from,
+            range: range,
+            lang: if(is_binary(json["lang"]), do: json["lang"]),
+            writer: writer(json["writer"])
+          })
+
+        _unreadable ->
+          Map.put(block, :error, @unreadable)
+      end
+    end
+  end
+
+  defp writer("changed"), do: :changed
+
+  defp writer(%{"name" => "" <> _ = name, "at" => "" <> _ = at} = json) do
+    with {:ok, at, _offset} <- DateTime.from_iso8601(at) do
+      {:written, %{name: name, pick: Fleet.mark_of(json["mark"]) || :unknown}, at}
+    else
+      _error -> nil
+    end
+  end
+
+  defp writer(_none), do: nil
+
   defp image_path(of, key) do
     path = Enum.map_join([of.instance, "files", "artifacts", of.slug, key], "/", &segment/1)
     "/instances/" <> path
@@ -258,11 +563,14 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
     {:ok, %{kind: :image, src: path <> version, width: width, height: height}}
   end
 
-  def drawn(%{"kind" => "widget", "title" => "" <> _, "html" => "" <> _} = json, row, _path) do
+  # One of a thread's messages names its HTML, which is kept here, by its hash.
+  def drawn(%{"kind" => "widget", "title" => "" <> _} = json, row, _path)
+      when is_binary(:erlang.map_get("html", json))
+      when is_binary(:erlang.map_get("hash", json)) do
     part(json, row, %{
       kind: :html,
       title: json["title"],
-      html: json["html"],
+      html: json["html"] || {:kept, json["hash"]},
       inherit_theme: json["inherit_theme"] == true,
       height: if(is_integer(json["height"]), do: json["height"]),
       viewport: if(json["viewport"] == "phone", do: "phone", else: "desktop")

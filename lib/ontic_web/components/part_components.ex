@@ -50,7 +50,9 @@ defmodule OnticWeb.PartComponents do
             widget: widget,
             changed?: changed?,
             height: Parts.height(widget),
-            src: OnticWeb.WidgetController.src(entry.id, widget, entry.widget_context),
+            # One that is still on its way is its head and an empty box.
+            src:
+              widget.html && OnticWeb.WidgetController.src(entry.id, widget, entry.widget_context),
             domain: entry.widget_context.domain,
             wall: OnticWeb.DomainFocus.wall(OnticWeb.DomainFocus.get())
           )
@@ -215,7 +217,7 @@ defmodule OnticWeb.PartComponents do
             size="sm"
             lit_by={:aria}
             options={[%{value: "light", label: "Light"}, %{value: "dark", label: "Dark"}]}
-            hook={"#{inspect(__MODULE__)}.WidgetSeg"}
+            hook={@src && "#{inspect(__MODULE__)}.WidgetSeg"}
             data-key="theme"
           />
           <.segmented
@@ -225,7 +227,7 @@ defmodule OnticWeb.PartComponents do
             lit_by={:aria}
             value={@widget.viewport}
             options={[%{value: "desktop", label: "Desktop"}, %{value: "phone", label: "Phone"}]}
-            hook={"#{inspect(__MODULE__)}.WidgetSeg"}
+            hook={@src && "#{inspect(__MODULE__)}.WidgetSeg"}
             class="max-desk:hidden"
             data-key="width"
           />
@@ -260,7 +262,10 @@ defmodule OnticWeb.PartComponents do
           File changed since this reply. Showing the current file.
         </span>
       </.lamp>
+      <div :if={!@src} class="rounded-obj border border-edge" style={"height: #{@height + 2}px"}>
+      </div>
       <div
+        :if={@src}
         id={@entry.id <> "-frame"}
         phx-hook=".WidgetFrame"
         phx-update="ignore"
@@ -336,7 +341,7 @@ defmodule OnticWeb.PartComponents do
         </div>
       </div>
       <.sheet
-        :if={not @reader}
+        :if={not @reader and @src != nil}
         id={@entry.id <> "-pick"}
         desk={:popover}
         follow

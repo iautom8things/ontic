@@ -116,12 +116,16 @@ defmodule OnticWeb.SessionLive.Linked do
       command?: json["command"] == true,
       replied?: json["replied"] == true,
       reply_at: json["reply_at"],
-      entries: RemoteThread.decoded(entries, instance)
+      entries: entries |> RemoteThread.decoded(instance) |> Enum.filter(&drawn?/1)
     }
   end
 
   defp turn(json, _instance),
     do: %{seq: json["seq"], said?: false, by: json["by"], started_at: json["started_at"]}
+
+  # The page asks that machine for nothing more, so only what came with the turn is drawn.
+  # A picture reads itself by its address.
+  defp drawn?(%{type: type}), do: type not in [:part, :files, :not_shown]
 
   defp from(%{"name" => name} = json, instance) when is_binary(name) do
     %{
