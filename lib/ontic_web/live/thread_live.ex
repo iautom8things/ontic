@@ -1939,6 +1939,7 @@ defmodule OnticWeb.ThreadLive do
     )
     |> history_loaded(load)
     |> put_move()
+    |> coming_switch()
     |> load_continuity_stats()
     |> maybe_refresh_context_tab()
     |> assign_presence()
@@ -4625,6 +4626,7 @@ defmodule OnticWeb.ThreadLive do
          socket
          |> history_loaded(load)
          |> put_move()
+         |> coming_switch()
          |> load_continuity_stats()
          |> maybe_refresh_context_tab()
          |> assign_presence()
@@ -4774,7 +4776,8 @@ defmodule OnticWeb.ThreadLive do
      |> update(:newer_revision, &(&1 + 1))
      |> update(:helper_links, &Map.merge(&1, links))
      |> put_hold_index(hold_entries)
-     |> put_entries(entries, Keyword.put(opts, :sessions, [current.session | current.ancestors]))}
+     |> put_entries(entries, Keyword.put(opts, :sessions, [current.session | current.ancestors]))
+     |> coming_switch()}
   end
 
   def handle_async(
@@ -7609,6 +7612,44 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  # The saved pick no session runs on yet, on a page that did not see it picked. It stands
+  # once, at the thread's end, as on a linked machine's page.
+  defp coming_switch(%{assigns: %{session_id: nil, session: %Session{} = last}} = socket) do
+    %{thread: thread, history_page: page, seen: seen} = socket.assigns
+    drawn? = Map.get(socket.assigns, :pending_switch) != nil
+    end? = not match?(%{has_newer?: true}, page) and MapSet.size(seen) > 0
+
+    case if(end? and not drawn?, do: next_switch(thread, last)) do
+      %{} = picked -> put_switch(socket, last, picked, nil)
+      nil -> socket
+    end
+  end
+
+  defp coming_switch(socket), do: socket
+
+  @doc """
+  The saved pick of `thread`, where its `last` session ran on another, or nil. What a start
+  fills in or drops by itself (a model, an effort, an old name of the login) is no switch.
+  """
+  @spec next_switch(Thread.t(), map() | nil) :: map() | nil
+  def next_switch(%Thread{kind: :chat, version: %{}} = thread, %{harness: harness} = last) do
+    picked = current_runs(thread)
+
+    picked =
+      if picked.harness == harness do
+        login? = Ontic.Runtime.Profiles.same_login?(harness, picked.profile, last.profile)
+        profile = if login?, do: last.profile, else: picked.profile
+        effort = Models.keep_effort(harness, picked.effort)
+        %{picked | model: picked.model || last.model, profile: profile, effort: effort}
+      else
+        picked
+      end
+
+    if Threads.switched?(last, picked), do: picked
+  end
+
+  def next_switch(_thread, _last), do: nil
+
   defp drop_pending_switch(socket, id),
     do: socket |> assign(pending_switch: nil) |> drop_entry(id)
 
@@ -8790,6 +8831,7 @@ defmodule OnticWeb.ThreadLive do
          |> put_private(:history_task, nil)
          |> history_loaded(load)
          |> put_move()
+         |> coming_switch()
          |> load_continuity_stats()
          |> maybe_refresh_context_tab()
          |> assign_presence()
@@ -9603,12 +9645,7 @@ defmodule OnticWeb.ThreadLive do
         restarted(socket, id)
 
       :harness_switched ->
-        socket = socket |> switch_line(id, session.ended_at) |> put_move()
-        now = current_runs(socket.assigns.thread)
-
-        if Threads.switched?(session, now),
-          do: put_switch(socket, session, now, nil),
-          else: socket
+        socket |> switch_line(id, session.ended_at) |> put_move() |> coming_switch()
 
       :idle ->
         pending_end_line(
@@ -9999,7 +10036,7 @@ defmodule OnticWeb.ThreadLive do
     {entries, socket} = prepare_entries(socket, entries, opts)
 
     socket =
-      if Map.get(socket.assigns, :pending_switch) != nil and
+      if Map.get(socket.assigns, :pending_switch) != nil and opts[:update_only] != true and
            Enum.any?(entries, &(&1.type not in [:switch, :system])),
          do:
            socket |> happened(socket.assigns.pending_switch.entry) |> assign(pending_switch: nil),
