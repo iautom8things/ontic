@@ -11405,16 +11405,19 @@ defmodule OnticWeb.ThreadLive do
   defp pinned_key(:missing), do: "missing"
   defp pinned_key(%{hold: %{ref: ref}}), do: ref
 
-  # A plain thread names the harness its next message goes to: the pick
-  # saved now, even before a session runs on it.
-  defp placeholder(%Thread{agent: %{slug: "plain"}} = thread),
+  @doc """
+  What the empty composer of `thread` says, here and on a linked machine's page. A plain thread
+  names the harness its next message goes to: the pick saved now, even before a session runs on it.
+  """
+  @spec placeholder(Thread.t()) :: String.t()
+  def placeholder(%Thread{agent: %{slug: "plain"}} = thread),
     do: "Message " <> OnticWeb.Components.Marks.harness_text(current_runs(thread).harness)
 
-  defp placeholder(%{slug: "chief-of-staff"}), do: "Ask the chief of staff"
-  defp placeholder(%{kind: :helper, name: name}), do: "Ask " <> name
-  defp placeholder(%{operator?: true}), do: "Ask the Operator"
-  defp placeholder(%{kind: :worker}), do: "Message this worker"
-  defp placeholder(thread), do: "Message #{Thread.the(thread)}"
+  def placeholder(%{slug: "chief-of-staff"}), do: "Ask the chief of staff"
+  def placeholder(%{kind: :helper, name: name}), do: "Ask " <> name
+  def placeholder(%{operator?: true}), do: "Ask the Operator"
+  def placeholder(%{kind: :worker}), do: "Message this worker"
+  def placeholder(thread), do: "Message #{Thread.the(thread)}"
 
   defp evidence_run(id, _runs, %{run: %{id: id} = run}), do: run
   defp evidence_run(id, runs, _progress), do: id && runs[id]

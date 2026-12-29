@@ -215,6 +215,14 @@ async (page, {act, requests}) => {
       await tab.click("#child-toast-open")
       await tab.waitForURL(/\/instances\/sparebox\/chat\/[0-9a-f-]{36}/)
       const child = tab.url()
+      // Its agent speaks by its own name, and the header keeps the thread's title.
+      await tab.waitForSelector(".phx-connected #entries [data-entry] b")
+      await tab.waitForTimeout(600)
+      await shot("child")
+      const spoke = await tab.locator("#entries [data-entry] b").allInnerTexts()
+      want(spoke.every(name => name.trim() === "Triage PM"), "the replies are signed " + JSON.stringify(spoke))
+      want(await tab.getAttribute("#composer-input", "placeholder") === "Message the Triage PM", "the field says " + await tab.getAttribute("#composer-input", "placeholder"))
+      want((await tab.innerText("#thread-title")).startsWith("Write the release notes"), "the header lost the title")
 
       await tab.goto(new URL(here, page.url()).href)
       await tab.waitForSelector(".phx-connected #composer-more-button", {state: "visible"})

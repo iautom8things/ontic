@@ -21,10 +21,11 @@ defmodule OnticWeb.LinkedAgentTest do
 
   defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
 
-  defp annex!(slug, change \\ & &1) do
+  defp annex!(slug, change \\ & &1, more \\ %{}) do
     thread = Thread.load(slug)
     json = change.(Remote.thread_json(thread, nil))
     page = %{"thread" => json, "entries" => [], "cursor" => nil, "status" => "idle"}
+    page = Map.merge(page, more)
 
     FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
       case {conn.method, conn.request_path |> String.split("/") |> List.last()} do
@@ -67,6 +68,47 @@ defmodule OnticWeb.LinkedAgentTest do
     view |> element("#thread-definition") |> render_click()
     render_async(view)
     view
+  end
+
+  describe "who speaks" do
+    @describetag spec: "ontic.web.threads.req.linked_speaker"
+
+    setup c do
+      entry = %{"id" => "a-1", "type" => "agent", "text" => "All sent.", "head" => true}
+      %{thread: thread!(c), page: %{"entries" => [Map.put(entry, "done", true)]}}
+    end
+
+    defp speaks!(view, name, field) do
+      assert view |> element("#entry-a-1 b") |> render() =~ ">#{name}<"
+      assert has_element?(view, "[data-quote-author='#{name}']")
+      assert has_element?(view, "#composer-input[placeholder='#{field}']")
+    end
+
+    test "is the agent, and the thread keeps its title", c do
+      annex!(c.thread.id, & &1, c.page)
+      view = open!(c.conn, c.thread.id)
+      speaks!(view, "Triage PM", "Message the Triage PM")
+      assert has_element?(view, "#thread-title", "Fix")
+    end
+
+    test "is the title of a thread that leads its project", c do
+      annex!(c.thread.id, &Map.put(&1, "leads", true), c.page)
+      speaks!(open!(c.conn, c.thread.id), "Fix", "Message Fix")
+    end
+
+    test "is the title when an older Ontic names no agent", c do
+      annex!(c.thread.id, &Map.drop(&1, ~w(speaker placeholder agent)), c.page)
+      speaks!(open!(c.conn, c.thread.id), "Fix", "Message Fix")
+    end
+
+    test "is not named over a link that may not see the agent", c do
+      thread = Thread.load(c.thread.id)
+      other = if thread.project.domain == :work, do: :personal, else: :work
+      assert %{"speaker" => nil, "placeholder" => nil} = Remote.thread_json(thread, nil, other)
+
+      assert %{"speaker" => "Triage PM"} =
+               Remote.thread_json(thread, nil, thread.project.domain)
+    end
   end
 
   defp thread!(c) do
