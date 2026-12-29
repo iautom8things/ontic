@@ -113,8 +113,12 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   @doc false
-  def refocus(socket) do
-    socket = update_requests(socket)
+  def refocus(socket),
+    do: socket |> update_requests() |> put_private(:palette_all?, false) |> rescope()
+
+  # Reads the words in the field again under the scope Search has now.
+  defp rescope(socket) do
+    send_update(__MODULE__, [id: "palette-content"] ++ scope(socket))
 
     case socket.private[:palette_query] do
       {query, search} ->
@@ -124,6 +128,14 @@ defmodule OnticWeb.PaletteComponents do
       nil ->
         socket
     end
+  end
+
+  # Search keeps the sidebar's focus until they search all, for this one opening.
+  defp scope(socket) do
+    [
+      scope: Map.get(socket.assigns, :domain_focus, :all),
+      wide?: socket.private[:palette_all?] == true
+    ]
   end
 
   # A new query cancels every task of the last one, then starts one task
@@ -142,8 +154,9 @@ defmodule OnticWeb.PaletteComponents do
     else
       # A cast: a stale catalog rescans in the background, never on this keystroke.
       Repos.ensure_fresh(60_000)
-      # Cmd+K follows the domain focus (OnticWeb.DomainFocus) like the lists.
-      focus = Map.get(socket.assigns, :domain_focus, :all)
+      # Cmd+K follows the domain focus (OnticWeb.DomainFocus) like the lists, and says so.
+      [scope: scope, wide?: wide?] = scope(socket)
+      focus = if wide?, do: :all, else: scope
       tasks = tasks(query, focus)
 
       send_update(__MODULE__,
@@ -172,6 +185,10 @@ defmodule OnticWeb.PaletteComponents do
          end)
        end)}
     end
+  end
+
+  defp handle_palette("palette-scope", %{"all" => all}, socket, _search) do
+    {:halt, socket |> put_private(:palette_all?, all in [true, "true"]) |> rescope()}
   end
 
   # New thread here: beside the thread or in the project on screen, else a
@@ -224,6 +241,16 @@ defmodule OnticWeb.PaletteComponents do
     do: Nav.place(:home).path <> "?" <> URI.encode_query(item: ref)
 
   defp card_path(%{id: id}), do: Nav.place(:home).path <> "#object-" <> id
+
+  defp palette_async(
+         {:palette_search, task},
+         {:ok, {query, {found, errors, %{ids: _} = hidden}}},
+         socket
+       ) do
+    group = {query, task, {found, errors}}
+    send_update(__MODULE__, id: "palette-content", group: group, hidden: {query, task, hidden})
+    {:halt, socket}
+  end
 
   defp palette_async({:palette_search, task}, {:ok, {query, {found, errors, note}}}, socket) do
     group = {query, task, {found, errors}}
@@ -375,7 +402,7 @@ defmodule OnticWeb.PaletteComponents do
   defp search_groups(groups, search, query, focus, size) do
     fleet_size = size - @limit + @fleet_limit
     keys = groups |> Enum.flat_map(&elem(&1, 1)) |> Enum.uniq()
-    visible = focused_matches(search, query, keys, focus, size, fleet_size, 1)
+    {visible, hidden} = focused_matches(search, query, keys, focus, size, fleet_size, 1)
     used = used_at(visible)
     old = Search.old_workers(for %Worker{} = worker <- visible[:threads] || [], do: worker)
 
@@ -386,7 +413,7 @@ defmodule OnticWeb.PaletteComponents do
         {label, with_more(rows, label, size, Enum.any?(pages, &elem(&1, 1)))}
       end
 
-    {found, Map.get(visible, :ticket_errors, [])}
+    {found, Map.get(visible, :ticket_errors, []), Map.put(hidden, :keys, keys)}
   rescue
     error ->
       Logger.warning("Palette search failed: #{inspect(error.__struct__)}")
@@ -433,7 +460,7 @@ defmodule OnticWeb.PaletteComponents do
     limit = size * factor + 1
     fleet_limit = fleet_size * factor + 1
     raw = search.search(query, only: keys, limit: limit, fleet_limit: fleet_limit)
-    visible = in_focus(raw, focus)
+    {visible, hidden} = in_focus(raw, focus)
 
     incomplete? =
       Enum.any?(raw, fn
@@ -452,7 +479,16 @@ defmodule OnticWeb.PaletteComponents do
     if incomplete? do
       focused_matches(search, query, keys, focus, size, fleet_size, factor * 2)
     else
-      visible
+      # A source read up to its limit may hold more than was counted.
+      full =
+        for {key, items} <- raw,
+            if(key == :fleet,
+              do: Enum.any?(items, fn {_kind, items} -> length(items) == fleet_limit end),
+              else: length(items) == limit
+            ),
+            do: key
+
+      {visible, %{ids: hidden, full: full}}
     end
   end
 
@@ -634,30 +670,61 @@ defmodule OnticWeb.PaletteComponents do
     })
   end
 
-  defp in_focus(matches, :all), do: matches
+  # What shows under `focus`, and the ids of what it hides.
+  defp in_focus(matches, :all), do: {matches, MapSet.new()}
 
   defp in_focus(matches, focus) do
     lookup = DomainFocus.lookup(focus: focus, boards: Map.get(matches, :tickets, []) != [])
+    domain = &DomainFocus.domain_of(&1, lookup)
+    served = Ontic.Instances.local_domains()
 
-    Map.new(matches, fn
-      {:fleet, fleet} ->
-        {:fleet,
-         Map.new(fleet, fn {kind, items} ->
-           {kind, Enum.filter(items, &Ontic.Fleet.Remote.in_focus?(&1.domain, focus))}
-         end)}
+    Enum.reduce(matches, {matches, MapSet.new()}, fn
+      {:fleet, fleet}, acc ->
+        Enum.reduce(fleet, acc, fn {kind, items}, {shown, hidden} ->
+          {kept, left} =
+            Enum.split_with(items, &Ontic.Fleet.Remote.in_focus?(&1.domain, focus))
 
-      {:ticket_errors, errors} ->
-        {:ticket_errors, errors}
+          ids =
+            for item <- left,
+                item.domain in served and item.domain in linked_domains(item.instance),
+                do: {kind, item.key}
 
-      {kind, results} when is_list(results) ->
-        {kind,
-         results
-         |> Enum.filter(&DomainFocus.matches?(DomainFocus.domain_of(&1, lookup), focus))}
+          {put_in(shown, [:fleet, kind], kept), MapSet.union(hidden, MapSet.new(ids))}
+        end)
 
-      other ->
-        other
+      {:ticket_errors, _errors}, acc ->
+        acc
+
+      {kind, results}, {shown, hidden} when is_list(results) ->
+        {kept, left} = Enum.split_with(results, &DomainFocus.matches?(domain.(&1), focus))
+        ids = for item <- left, side(domain.(item)) in served, id = match_id(item), do: id
+        {Map.put(shown, kind, kept), MapSet.union(hidden, MapSet.new(ids))}
+
+      _other, acc ->
+        acc
     end)
   end
+
+  # Only what this machine serves, and the link to another one, is ever counted, so a
+  # machine for work alone hints at nothing personal.
+  defp linked_domains(instance) do
+    case Store.get(instance) do
+      %{allowed_domains: domains} -> domains
+      nil -> []
+    end
+  end
+
+  defp side({:outside, domain}), do: domain
+  defp side(domain), do: domain
+
+  # An agent stands in two groups and counts once. A session counts through its agent,
+  # project or worker, which is how a search finds it.
+  defp match_id(%{session: %Ontic.Sessions.Session{}}), do: nil
+  defp match_id(%{thread: %{id: id}}), do: {:thread, id}
+  defp match_id(%kind{id: id}), do: {kind, id}
+  defp match_id(%{repo_key: key}), do: {:repo, key}
+  defp match_id({%Ontic.Ontology.Fact{id: id}, _project}), do: {:fact, id}
+  defp match_id({%{path: path}, %{"id" => id}}), do: {path, id}
 
   # Tracked projects lead, then the local repos no project tracks yet.
   defp kind_results(matches, :projects),
@@ -818,6 +885,9 @@ defmodule OnticWeb.PaletteComponents do
        assign(socket,
          query: nil,
          focus: :all,
+         scope: DomainFocus.get(),
+         wide?: false,
+         hidden: %{},
          pending: [],
          results: %{},
          notes: %{},
@@ -832,14 +902,26 @@ defmodule OnticWeb.PaletteComponents do
   def update(assigns, socket) do
     socket =
       socket
-      |> assign(Map.drop(assigns, [:search, :group, :so_far, :note]))
+      |> assign(Map.drop(assigns, [:search, :group, :so_far, :note, :hidden]))
       |> start(assigns[:search])
       |> so_far(assigns[:so_far])
       |> landed(assigns[:group])
       |> noted(assigns[:note])
+      |> hid(assigns[:hidden])
 
     {:ok, socket}
   end
+
+  # What the scope hid from one search. The next page of a group adds to it.
+  defp hid(%{assigns: %{query: query}} = socket, {query, task, %{ids: ids} = new}) do
+    update(socket, :hidden, fn hidden ->
+      old = Map.get(hidden, task, %{ids: MapSet.new(), full: []})
+      full = Enum.uniq((old.full -- new.keys) ++ new.full)
+      Map.put(hidden, task, %{ids: MapSet.union(old.ids, ids), full: full})
+    end)
+  end
+
+  defp hid(socket, _none_or_stale), do: socket
 
   # How far one search went, kept with the query it belongs to.
   defp noted(%{assigns: %{query: query}} = socket, {query, task, note}),
@@ -864,6 +946,7 @@ defmodule OnticWeb.PaletteComponents do
       pending: tasks,
       results: %{},
       notes: %{},
+      hidden: %{},
       expanded: MapSet.new(),
       # A menu they opened on a row of the browser's own stays while its search starts.
       ctx: query && socket.assigns.ctx,
@@ -911,7 +994,7 @@ defmodule OnticWeb.PaletteComponents do
          |> start_async({:more, label}, fn ->
            result =
              if task == :host do
-               {host_groups(query, size), []}
+               {host_groups(query, size), [], nil}
              else
                search_groups([group], provider, query, focus, size)
              end
@@ -989,12 +1072,16 @@ defmodule OnticWeb.PaletteComponents do
   defp drawn_there(_params), do: nil
 
   @impl Phoenix.LiveComponent
-  def handle_async({:more, label} = request, {:ok, {query, focus, task, {found, errors}}}, socket)
+  def handle_async(
+        {:more, label} = request,
+        {:ok, {query, focus, task, {found, errors, hidden}}},
+        socket
+      )
       when query == socket.assigns.query and focus == socket.assigns.focus and
              is_map_key(socket.assigns.results, task) do
     {groups, _} = socket.assigns.results[task]
     rows = List.keyfind(found, label, 0, {label, []})
-    socket = update(socket, :pending, &List.delete(&1, request))
+    socket = update(socket, :pending, &List.delete(&1, request)) |> hid({query, task, hidden})
     {:noreply, landed(socket, {query, task, {List.keyreplace(groups, label, 0, rows), errors}})}
   end
 
@@ -1043,10 +1130,26 @@ defmodule OnticWeb.PaletteComponents do
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
+    assigns =
+      assigns
+      |> assign_new(:scope, fn -> :all end)
+      |> assign_new(:wide?, fn -> false end)
+      |> assign_new(:hidden, fn -> %{} end)
+
     places = places()
     results = assigns.results
 
     notes = for task <- [:transcripts, :linked], note = assigns[:notes][task], do: note
+    narrow? = assigns.scope != :all and not assigns.wide?
+
+    said? = :transcripts in assigns.pending or is_map_key(results, :transcripts)
+
+    lines =
+      Enum.map(notes, &elem(&1, 0)) ++
+        if(narrow? and said? and elsewhere?(assigns.scope),
+          do: ["Messages #{elsewhere(assigns.scope)} were not searched."],
+          else: []
+        )
 
     groups = palette_groups(assigns)
     labels = for {_, rows} <- groups, row <- rows, do: row.label
@@ -1081,7 +1184,9 @@ defmodule OnticWeb.PaletteComponents do
               &label_hit?(&1, assigns.query)
             ),
         searching: searching(assigns.pending),
-        searched_note: if(notes != [], do: Enum.map_join(notes, " ", &elem(&1, 0))),
+        searched_note: if(lines != [], do: Enum.join(lines, " ")),
+        narrow?: narrow?,
+        more_elsewhere: if(narrow?, do: more_elsewhere(assigns.scope, assigns.hidden)),
         all_read?: Enum.all?(notes, &elem(&1, 1))
       )
 
@@ -1129,6 +1234,34 @@ defmodule OnticWeb.PaletteComponents do
         </.button>
       </.form>
       <div
+        :if={@scope != :all}
+        id="palette-scope"
+        data-focus={DomainFocus.value(@scope)}
+        data-wide={@wide?}
+        class="flex shrink-0 items-center justify-between gap-3 px-4 pb-2 text-meta text-graphite"
+      >
+        <p :if={@narrow?} class="flex min-w-0 items-center gap-1">
+          <.scope_tag scope={@scope} /> only
+        </p>
+        <p :if={@wide?} class="min-w-0">{DomainFocus.label(:all)}</p>
+        <span role="status" class="sr-only">{@more_elsewhere}</span>
+        <.button
+          id="palette-scope-switch"
+          type="button"
+          size="xs"
+          class="shrink-0"
+          phx-click={
+            JS.push("palette-scope", value: %{all: @narrow?}) |> JS.focus(to: "#palette-query")
+          }
+        >
+          {cond do
+            @wide? -> "Show #{DomainFocus.label(@scope)} only"
+            @more_elsewhere -> @more_elsewhere
+            true -> "Search all"
+          end}
+        </.button>
+      </div>
+      <div
         id="palette-results"
         class="flex min-h-0 flex-col overflow-auto overscroll-contain px-4 pb-4 *:shrink-0"
       >
@@ -1138,9 +1271,11 @@ defmodule OnticWeb.PaletteComponents do
           role="status"
           class="px-2 py-3 text-body-sm text-graphite"
         >
-          {if @all_read?,
-            do: "No matches. Try another search.",
-            else: "Nothing found so far. Not every conversation was read."}
+          {cond do
+            not @all_read? -> "Nothing found so far. Not every conversation was read."
+            @narrow? -> "No matches in #{DomainFocus.label(@scope)}."
+            true -> "No matches. Try another search."
+          end}
         </p>
         <.row_menus
           id="palette-options"
@@ -1324,6 +1459,13 @@ defmodule OnticWeb.PaletteComponents do
               if (action) this.mark(action)
             }
             this.el.addEventListener("click", this.activate, true)
+            // Search all lasts for one opening. The next one starts with the sidebar's focus.
+            const sheet = document.getElementById("palette")
+            this.closing = new MutationObserver(() => {
+              if (sheet.dataset.state !== "open" && this.el.querySelector("#palette-scope[data-wide]"))
+                this.pushEvent("palette-scope", {all: false})
+            })
+            if (sheet) this.closing.observe(sheet, {attributeFilter: ["data-state"]})
             this.filter()
           },
           beforeUpdate() {
@@ -1341,6 +1483,7 @@ defmodule OnticWeb.PaletteComponents do
             this.select(this.expansion)
           },
           destroyed() {
+            this.closing.disconnect()
             this.el.removeEventListener("click", this.activate, true)
             this.query.removeEventListener("input", this.typed)
             this.query.removeEventListener("focus", this.focused)
@@ -1484,6 +1627,33 @@ defmodule OnticWeb.PaletteComponents do
     </div>
     """
   end
+
+  attr :scope, :any, required: true
+
+  defp scope_tag(%{scope: {:space, slug}} = assigns) do
+    assigns = assign(assigns, :space, Ontic.Spaces.by_slug(slug))
+    ~H"<.space_tag :if={@space} space={@space} />"
+  end
+
+  defp scope_tag(assigns), do: ~H"<.domain_tag domain={@scope} />"
+
+  # "2 more in Personal", with a plus where a search stopped at its limit.
+  defp more_elsewhere(scope, hidden) do
+    count =
+      hidden
+      |> Map.values()
+      |> Enum.reduce(MapSet.new(), &MapSet.union(&1.ids, &2))
+      |> MapSet.size()
+
+    plus = if Enum.any?(hidden, fn {_task, %{full: full}} -> full != [] end), do: "+"
+    if count > 0, do: "#{count}#{plus} more #{elsewhere(scope)}"
+  end
+
+  defp elsewhere({:space, _slug} = scope), do: "outside #{DomainFocus.label(scope)}"
+  defp elsewhere(scope), do: "in #{scope |> DomainFocus.other() |> DomainFocus.label()}"
+
+  defp elsewhere?({:space, _slug}), do: true
+  defp elsewhere?(scope), do: DomainFocus.other(scope) in Ontic.Instances.local_domains()
 
   # What this search could not read, in one line. A board named by an id only
   # is counted, never shown.
