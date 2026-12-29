@@ -347,6 +347,35 @@ defmodule OnticWeb.UsageLiveTest do
   end
 
   @tag spec: ["ontic.web.shell.req.places_dock", "ontic.web.shell.req.usage_pace"]
+  test "a ring carries no words, and each state that wants a look has its own sign" do
+    window = &%{window: &1, limit: "default", state: &2, used: &3, elapsed: &4}
+
+    ring = fn windows ->
+      profile = %{harness: :claude, profile: "work", windows: windows}
+
+      (&OnticWeb.Inspector.rings/1)
+      |> render_component(profiles: [profile])
+      |> LazyHTML.from_fragment()
+    end
+
+    count = fn html, selector -> html |> LazyHTML.query(selector) |> Enum.count() end
+
+    calm = ring.([window.("7d", :ok, 40, 50), window.("5h", :inactive, nil, nil)])
+    assert LazyHTML.text(calm) |> String.trim() == ""
+    assert count.(calm, "[data-level=room] path") == 1
+    assert count.(calm, "[data-level=idle] path") == 0
+
+    loud = ring.([window.("7d", :ok, 92, 79), window.("5h", :ok, 46, 20)])
+    # Near ends in a dot, and ahead has a gap where the clock stands.
+    assert count.(loud, "[data-level=near] circle[fill=currentColor]") == 1
+    assert count.(loud, "[data-level=ahead] path") == 2
+
+    used_up = ring.([window.("7d", :blocked, 100, 55)])
+    assert count.(used_up, "[data-level=used_up] circle.text-stuck-ink") == 1
+    assert count.(used_up, "path[d*='A43']") == 0
+  end
+
+  @tag spec: "ontic.web.shell.req.usage_pace"
   test "the toolbar's rings keep one order, and only the open thread's login leaves its place" do
     login = fn harness, profile, key ->
       window = %{window: "7d", limit: "default", state: :ok, used: 12, elapsed: 50}
