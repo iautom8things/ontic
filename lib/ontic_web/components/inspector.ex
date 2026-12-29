@@ -193,14 +193,7 @@ defmodule OnticWeb.Inspector do
           />
         </div>
       </section>
-      <%!-- The Usage page holds this machine's numbers alone. --%>
-      <.button
-        :if={not Enum.any?(@profiles, & &1[:machine])}
-        navigate="/usage"
-        id="inspector-usage-link"
-      >
-        Open Usage
-      </.button>
+      <.button navigate="/usage" id="inspector-usage-link">Open Usage</.button>
     </div>
     """
   end

@@ -98,6 +98,22 @@ defmodule Ontic.Usage.SummaryTest do
     assert length(month.pauses) == 3
   end
 
+  @tag spec: "ontic.web.shell.req.linked_usage"
+  test "counts only the sessions it is given, also more than one statement can bind", %{pm: pm} do
+    counted = session!(pm, :claude, "work", :work, project_id: nil)
+    other = session!(pm, :claude, "work", :work, project_id: nil)
+
+    for {session, input} <- [{counted, 100}, {other, 7}],
+        do: turn!(session, 1, hours(2), %{"input" => input})
+
+    many = [counted.id | for(_n <- 1..33_000, do: Ecto.UUID.generate())]
+
+    assert %{totals: %{input: 100, sessions: 1}} =
+             Summary.load(:week, :work, now: @now, sessions: many)
+
+    assert %{by_profile: [], pauses: []} = Summary.load(:week, :all, now: @now, sessions: [])
+  end
+
   defp hours(n), do: DateTime.add(@now, -n, :hour)
 
   defp session!(pm, harness, profile, domain, attrs) do

@@ -1,0 +1,149 @@
+defmodule OnticWeb.LinkedUsageTest do
+  # /usage with linked machines: their logins under Limits, their sums under Activity.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+  @moduletag spec: "ontic.web.shell.req.linked_usage"
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{FleetStub, ToolsHelpers}
+  alias OnticWeb.InstancesComponents
+
+  @on Base.encode16("annex", case: :lower)
+  @part "#usage-machine-" <> @on
+  @pre "#usage-on-" <> @on
+
+  setup :register_and_log_in_owner
+
+  setup do
+    bin = Path.expand("../../support/bin/agent-usage", __DIR__)
+    fixture = Path.expand("../../fixtures/claude/agent_usage.json", __DIR__)
+    Ontic.TestEnv.put(Ontic.Usage, bin: bin, env: [{"FAKE_AGENT_USAGE_OUT", fixture}])
+    FleetStub.use_stub!()
+    ToolsHelpers.seed!()
+  end
+
+  @spent %{
+    turns: 3,
+    sessions: 1,
+    input: 900,
+    cache_read: 0,
+    cache_write: 0,
+    output: 100,
+    cost_usd: 2.5,
+    reported: true,
+    domain: :work
+  }
+  @silent %{input: 0, output: 0, cost_usd: nil, reported: false}
+
+  defp sums(conn) do
+    now = DateTime.utc_now()
+
+    Req.Test.json(conn, %{
+      since: now,
+      by_profile: [
+        Map.merge(@spent, %{harness: :codex, profile: "ci"}),
+        @spent |> Map.merge(@silent) |> Map.merge(%{harness: :antigravity, profile: "default"}),
+        Map.merge(@spent, %{harness: :codex, profile: "diary", domain: :personal})
+      ],
+      by_project: [Map.merge(@spent, %{slug: "garden", name: "Garden"})],
+      pauses: [
+        %{
+          id: "0197a000-0000-7000-8000-000000000001",
+          harness: :codex,
+          profile: "ci",
+          domain: :work,
+          agent: "Garden PM",
+          ended_at: now
+        }
+      ]
+    })
+  end
+
+  defp annex!(capabilities, answer \\ &sums/1) do
+    test = self()
+
+    login = %{
+      "harness" => "codex",
+      "profile" => "ci",
+      "domain" => "work",
+      "fetched_at" => DateTime.utc_now(),
+      "windows" => [%{"window" => "7d", "state" => "ok", "used" => 57, "elapsed" => 48}],
+      "extra" => []
+    }
+
+    snapshot = %{"capabilities" => capabilities, "logins" => [login]}
+
+    FleetStub.online!("annex", snapshot, fn
+      %{request_path: "/peer/v1/operator/usage"} = conn ->
+        conn = Plug.Conn.fetch_query_params(conn)
+        send(test, {:asked, conn.query_params})
+        answer.(conn)
+
+      conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end)
+  end
+
+  defp open(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+    render_async(view)
+    view
+  end
+
+  test "Limits shows a login only that machine has, and asks for no activity", %{conn: conn} do
+    annex!(%{"usage" => true})
+    view = open(conn, "/usage")
+
+    login = "#" <> InstancesComponents.usage_anchor(:codex, "ci") <> "-on-" <> @on
+    assert has_element?(view, login <> " [data-instance=annex]")
+    assert has_element?(view, login <> "-7d", "57% used")
+    assert has_element?(view, "#usage-claude-776f726b")
+    refute_received {:asked, _params}
+  end
+
+  test "Activity shows that machine's sums after the ones here, the rest behind a tap",
+       %{conn: conn} do
+    annex!(%{"usage" => true})
+    view = open(conn, "/usage?tab=activity")
+    assert_received {:asked, %{"range" => "week"}}
+
+    assert has_element?(view, "#usage-spent")
+    assert has_element?(view, @part <> " [data-instance=annex]")
+    # A cost nobody reported is not zero: the total says that it leaves it out. What the
+    # link does not serve is not counted.
+    assert has_element?(view, @pre <> "-total-cost", "$2.50")
+    assert has_element?(view, @pre <> "-total-cost dt", "Reported cost")
+    assert has_element?(view, @pre <> "-total-tokens", "1000")
+    refute has_element?(view, @part, "diary")
+    assert has_element?(view, @pre <> "-details-toggle[aria-expanded=false]")
+    assert has_element?(view, @pre <> "-details.hidden", "Garden PM")
+    assert has_element?(view, @pre <> "-details [data-cost]", "Not reported")
+    assert has_element?(view, @part <> " a[href='/instances/annex/projects/garden']", "Garden")
+
+    view |> element("#usage-range-day") |> render_click()
+    render_async(view)
+    assert_received {:asked, %{"range" => "day"}}
+  end
+
+  test "a machine that cannot say gives its reason and can be asked again", %{conn: conn} do
+    annex!(%{"usage" => true}, &Plug.Conn.send_resp(&1, 500, ""))
+    view = open(conn, "/usage?tab=activity")
+    assert has_element?(view, @part, "annex had an error and could not answer.")
+    assert has_element?(view, "#usage-spent")
+    assert_received {:asked, _params}
+
+    view |> element(@part <> " button[phx-click=ask_machine]") |> render_click()
+    render_async(view)
+    assert_received {:asked, _params}
+  end
+
+  test "an older Ontic is not asked, and the page says so", %{conn: conn} do
+    annex!(%{})
+    view = open(conn, "/usage?tab=activity")
+    assert has_element?(view, @part, "annex runs an older Ontic, so its activity is not shown.")
+    refute has_element?(view, @pre <> "-total-cost")
+    refute_received {:asked, _params}
+  end
+end

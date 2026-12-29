@@ -225,6 +225,14 @@ defmodule OnticWeb.AgentRouter do
     post "/", SchedulesController, :act
   end
 
+  # What sessions here spent, for the owner's Usage page on another machine
+  # (ontic.web.shell.req.linked_usage).
+  scope "/peer/v1/operator/usage", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", UsageController, :index, log: false
+  end
+
   # Everything agents made here, for the owner's Artifacts page on another machine
   # (ontic.artifacts.linked_library). What they search for stays out of the request log.
   scope "/peer/v1/artifacts", OnticWeb.Peer do

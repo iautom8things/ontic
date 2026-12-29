@@ -66,6 +66,58 @@ defmodule Ontic.Logins do
   end
 
   @doc """
+  `measured` (`windows/1`) as the Usage page shows it: each account once, and with the logins
+  that only a linked machine has, which carry its name as `machine`. A login whose account is
+  not known is nobody else's, so two machines' defaults stay two rows. `current` is the login
+  to keep where one account has several here.
+  """
+  @spec everywhere([map()], {atom(), String.t()} | nil) :: [map()]
+  def everywhere(measured, current \\ nil) do
+    linked = linked()
+
+    here =
+      for %{profiles: profiles} <- measured,
+          profile <- profiles,
+          key = profile[:key],
+          into: MapSet.new(),
+          do: {profile.harness, key}
+
+    elsewhere =
+      linked
+      |> Enum.reject(&(&1.key && {&1.harness, &1.key} in here))
+      |> Enum.uniq_by(&{&1.harness, &1.key || {&1.machine, &1.profile}})
+      |> Enum.map(&elsewhere(&1, linked))
+      |> Enum.group_by(& &1.harness)
+
+    own =
+      for entry <- measured do
+        profiles = one_reading_each(entry.profiles, current)
+        %{entry | profiles: profiles ++ Map.get(elsewhere, entry.harness, [])}
+      end
+
+    rest =
+      for {harness, profiles} <- elsewhere, not Enum.any?(measured, &(&1.harness == harness)) do
+        %{harness: harness, error: nil, profiles: profiles}
+      end
+
+    own ++ rest
+  end
+
+  defp elsewhere(login, linked) do
+    reading = newest(login.key, linked) || login.usage
+
+    login
+    |> unmeasured()
+    |> Map.merge(if(reading, do: Map.put(reading, :error, nil), else: %{}))
+    |> Map.merge(%{
+      machine: login.machine,
+      account: login.account,
+      key: login.key,
+      signed_in: places(login, linked)
+    })
+  end
+
+  @doc """
   `Ontic.Usage.windows/1` once every login's account is known. Numbers read before
   a profile changed its account are the old account's, and agent-usage may hold
   them for 15 minutes, so those are measured again. Only for a task.

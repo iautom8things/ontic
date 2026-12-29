@@ -4,6 +4,7 @@ defmodule OnticWeb.UsageLiveTest do
   @moduletag :web_pages
 
   import Ecto.Query, only: [from: 2]
+  import Ontic.RuntimeCase, only: [eventually: 2]
   import ExUnit.CaptureLog
   import Phoenix.LiveViewTest
 
@@ -162,7 +163,21 @@ defmodule OnticWeb.UsageLiveTest do
            )
 
     assert has_element?(view, "#usage-claude-776f726b-7d", "46% used")
-    assert has_element?(view, "#usage-claude-776f726b > p", "$79.85/$2,000.00")
+
+    assert has_element?(
+             view,
+             "#usage-claude-776f726b > p",
+             "Extra usage: $79.85 of $2,000.00 used"
+           )
+
+    # Activity is a tab of its own, and the address keeps it with the range.
+    assert has_element?(view, "#usage-tabs-limits[aria-checked=true]")
+    refute has_element?(view, "#usage-activity")
+    refute has_element?(view, "#usage-range")
+    view |> element("#usage-tabs-activity") |> render_click()
+    assert_patch(view, "/usage?tab=activity")
+    refute has_element?(view, "#usage-windows")
+    refute has_element?(view, "#usage-refresh")
 
     assert has_element?(view, "#usage-range-week[aria-checked=true]")
     assert has_element?(view, "#usage-by-profile-claude-work-work", "$1.50")
@@ -183,6 +198,7 @@ defmodule OnticWeb.UsageLiveTest do
     assert has_element?(view, "#usage-pauses-empty")
 
     view |> element("#usage-range-month") |> render_click()
+    assert_patch(view, "/usage?tab=activity&range=month")
     render_async(view)
     assert has_element?(view, "#usage-range-month[aria-checked=true]")
 
@@ -212,7 +228,7 @@ defmodule OnticWeb.UsageLiveTest do
        %{conn: conn, pm: pm, triage: triage} do
     turn!(session!(pm, :claude, "work", :work), 2, %{"input" => 1_200, "output" => 300})
     turn!(session!(pm, :claude, "personal", :personal), 26, %{"input" => 700})
-    {:ok, view, _html} = live(conn, ~p"/usage")
+    {:ok, view, _html} = live(conn, ~p"/usage?tab=activity")
     render_async(view)
     assert has_element?(view, "#usage-spent[aria-busy=false]:not([inert])")
 
@@ -236,6 +252,7 @@ defmodule OnticWeb.UsageLiveTest do
       assigns: %{
         __changed__: %{},
         range: :month,
+        tab: :limits,
         domain_focus: :personal,
         ctx: %{},
         summary: Phoenix.LiveView.AsyncResult.ok(%{})
@@ -269,7 +286,7 @@ defmodule OnticWeb.UsageLiveTest do
       []
     )
 
-    {:ok, view, _html} = live(conn, ~p"/usage")
+    {:ok, view, _html} = live(conn, ~p"/usage?tab=activity")
     render_async(view)
     assert has_element?(view, "#usage-total-tokens", "1500")
 
@@ -337,7 +354,7 @@ defmodule OnticWeb.UsageLiveTest do
       |> turn!(1, usage)
     end
 
-    {:ok, view, _html} = live(conn, ~p"/usage")
+    {:ok, view, _html} = live(conn, ~p"/usage?tab=activity")
     render_async(view)
 
     assert has_element?(view, "#usage-by-profile > li [data-cost]", "$1.50")
@@ -454,7 +471,7 @@ defmodule OnticWeb.UsageLiveTest do
         ] do
       session = ToolsHelpers.session!(pm, %{turn: 0, project_id: triage.id, domain: :work})
       turn = turn!(session, 1, %{"input" => tokens, "output" => 0, "cost_usd" => 0})
-      {:ok, view, _html} = live(conn, ~p"/usage")
+      {:ok, view, _html} = live(conn, ~p"/usage?tab=activity")
       render_async(view)
 
       for id <- ["#usage-total-tokens dd", "#usage-by-project-triage [data-tokens]"],
@@ -466,7 +483,10 @@ defmodule OnticWeb.UsageLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.usage_page"
-  test "the limits stand first, and the activity below waits for them", %{conn: conn, pm: pm} do
+  test "Activity waits for no limits, and its address opens it with its range", %{
+    conn: conn,
+    pm: pm
+  } do
     turn!(session!(pm, :claude, "work", :work), 2, %{"input" => 1_200, "output" => 300})
     dir = Ontic.TestTmp.dir!("usage-live-slow")
     go = Path.join(dir, "go")
@@ -475,22 +495,22 @@ defmodule OnticWeb.UsageLiveTest do
     File.chmod!(slow, 0o755)
     Ontic.TestEnv.put(Ontic.Usage, bin: slow)
 
-    {:ok, view, _html} = live(conn, ~p"/usage")
+    {:ok, view, _html} = live(conn, ~p"/usage?tab=activity&range=month")
+    assert has_element?(view, "#usage-range-month[aria-checked=true]")
+    assert eventually(fn -> has_element?(view, "#usage-total-tokens", "1500") end, 2_000)
+
+    view |> element("#usage-tabs-limits") |> render_click()
+    assert_patch(view, "/usage?range=month")
     assert has_element?(view, "#usage-windows-loading", "Checking limits")
-    refute has_element?(view, "#usage-activity")
-
     File.touch!(go)
-    html = render_async(view, 5_000)
-    {limits, _} = :binary.match(html, ~s(id="usage-limits"))
-    {activity, _} = :binary.match(html, ~s(id="usage-activity"))
-    assert limits < activity
+    render_async(view, 5_000)
+    assert has_element?(view, "#usage-limits")
 
-    # A new measure keeps the old limits up, so the activity stays too.
+    # A new measure keeps the old limits up.
     File.rm!(go)
     view |> element("#usage-refresh") |> render_click()
     assert has_element?(view, "#usage-refresh[disabled]")
     assert has_element?(view, "#usage-limits")
-    assert has_element?(view, "#usage-activity")
     File.touch!(go)
     render_async(view, 5_000)
   end
@@ -502,9 +522,10 @@ defmodule OnticWeb.UsageLiveTest do
 
     {:ok, view, _html} = live(conn, ~p"/usage")
     render_async(view)
-    assert has_element?(view, "#usage-by-profile-claude-work-work")
     refute has_element?(view, "#usage-claude-776f726b")
     refute has_element?(view, "#usage-claude-failed")
+    view |> element("#usage-tabs-activity") |> render_click()
+    assert has_element?(view, "#usage-by-profile-claude-work-work")
   end
 
   @tag spec: "ontic.web.shell.req.usage_page"
@@ -561,6 +582,8 @@ defmodule OnticWeb.UsageLiveTest do
     view |> element("#usage-menus") |> render_hook("ctx_open", %{"row" => closest})
     assert has_element?(view, "#usage-ctx-menu [data-copy-menu=personal]")
 
+    view |> element("#usage-tabs-activity") |> render_click()
+
     assert has_element?(
              view,
              "#usage-by-project-triage > a[href='/projects/triage'] [data-turns]"
@@ -568,6 +591,8 @@ defmodule OnticWeb.UsageLiveTest do
 
     assert has_element?(view, "#usage-pause-#{paused.id}[data-state=paused] [data-lamp=quiet]")
     assert has_element?(view, "#usage-pause-#{cleared.id}[data-state=cleared] [data-lamp=done]")
+
+    view |> element("#usage-tabs-limits") |> render_click()
 
     # Disabling a fresh profile removes its card on ledger_changed without mutating seeds.
     trial_card = "#" <> OnticWeb.InstancesComponents.usage_anchor(:claude, "trial")
@@ -583,7 +608,9 @@ defmodule OnticWeb.UsageLiveTest do
     view |> element("#usage-refresh") |> render_click()
     render_async(view)
     assert has_element?(view, "#usage-unknown", "Limits unknown")
+    view |> element("#usage-tabs-activity") |> render_click()
     assert has_element?(view, "#usage-activity", "550")
+    view |> element("#usage-tabs-limits") |> render_click()
 
     # Command failure shows Diagnose.
     Ontic.TestEnv.put(Ontic.Usage, bin: "false")

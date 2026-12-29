@@ -1,0 +1,244 @@
+defmodule OnticWeb.LinkedUsage do
+  @moduledoc """
+  What the sessions of linked machines spent, on /usage (ontic.web.shell.req.linked_usage).
+
+  `OnticWeb.Peer.UsageController` answers with `answer/2`, in the domains the link serves,
+  and `read/3` asks it from the other side, only while the owner has Activity open. What
+  comes back has the shape of `Ontic.Usage.Summary.load/3`, so the same components draw both.
+  Only sums cross, with the names of logins, projects and paused agents. A cost or a token
+  count that a program did not report stays unknown, never zero.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Domains, Repo}
+  alias Ontic.Fleet.{Answer, Peer, Remote, Store}
+  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Usage.Summary
+  alias OnticWeb.Peer.Scope
+
+  @path "/peer/v1/operator/usage"
+  @wait_ms to_timeout(second: 10)
+
+  @domains [:work, :personal]
+  @harnesses [:claude, :codex, :antigravity, :grok]
+  @counts ~w(turns sessions input cache_read cache_write output)a
+
+  ## The machine that answers
+
+  @doc """
+  What sessions here spent, as a link for `domains` may know it. A link for one domain
+  counts a session only when its project and its login are both of that domain.
+  """
+  @spec answer(map(), [:work | :personal]) :: {:ok, map()} | {:error, String.t()}
+  def answer(params, domains) do
+    range = Enum.find(Summary.ranges(), &(Atom.to_string(&1) == params["range"]))
+    asked = atom(params["domain"], @domains)
+
+    if range,
+      do: {:ok, range |> load(asked, Enum.uniq(domains)) |> to_json()},
+      else: {:error, "Name a range: day, week or month."}
+  end
+
+  defp load(range, asked, [_work, _personal]), do: Summary.load(range, asked || :all)
+
+  defp load(range, asked, [only]) when asked in [nil, only] do
+    now = DateTime.utc_now()
+    summary = Summary.load(range, only, now: now, sessions: shared(only, range, now))
+    %{summary | by_project: Enum.filter(summary.by_project, &(&1.domain in [nil, only]))}
+  end
+
+  defp load(range, _other, _domains), do: Summary.load(range, :all, sessions: [])
+
+  defp shared(only, range, now) do
+    since = Summary.since(range, now)
+    used = from t in Turn, where: t.started_at >= ^since, select: t.session_id
+
+    sessions =
+      Repo.all(
+        from s in Session,
+          where: s.domain == ^only,
+          where: s.id in subquery(used) or (s.end_reason == :quota and s.ended_at >= ^since)
+      )
+
+    logins =
+      for login <- sessions |> Enum.map(&{&1.harness, &1.profile}) |> Enum.uniq(),
+          Domains.shown?(only, login),
+          do: login
+
+    for s <- Scope.of_domain(sessions, only), {s.harness, s.profile} in logins, do: s.id
+  end
+
+  defp to_json(summary) do
+    %{
+      "since" => summary.since,
+      "by_profile" => Enum.map(summary.by_profile, &row_json(&1, [:harness, :profile, :domain])),
+      "by_project" => Enum.map(summary.by_project, &row_json(&1, [:slug, :name, :domain])),
+      "pauses" =>
+        for pause <- summary.pauses do
+          pause
+          |> Map.take([:id, :harness, :profile, :domain, :ended_at, :reset_at, :agent])
+          |> Map.put(:mark, mark_json(pause.mark))
+        end
+    }
+  end
+
+  defp row_json(row, names) do
+    row |> Map.take(names ++ @counts ++ [:cost_usd]) |> Map.put(:reported, row.reported?)
+  end
+
+  defp mark_json(%{shape: shape, hue: hue}), do: %{shape: shape, hue: hue}
+  defp mark_json(_mark), do: nil
+
+  ## The machine that asks
+
+  @doc """
+  Every linked machine with something under `focus`, with nil when it can be asked now, else
+  why its activity is not here.
+  """
+  @spec machines(Summary.focus()) :: [{String.t(), String.t() | nil}]
+  def machines(focus) do
+    for %{enabled: true, allowed_domains: [_ | _] = allowed} = peer <- Store.list(),
+        focus == :all or focus in allowed,
+        do: {peer.name, silent(peer)}
+  end
+
+  defp silent(%{status: :online, name: name} = peer) do
+    if get_in(peer, [:snapshot, "capabilities", "usage"]) != true,
+      do: "#{name} runs an older Ontic, so its activity is not shown."
+  end
+
+  defp silent(%{name: name}), do: away(name)
+  defp away(name), do: "#{name} is out of reach, so its activity is not shown."
+
+  @doc "What the limits of linked machines leave out, one line per machine with something to say."
+  @spec limit_notes() :: [{String.t(), String.t()}]
+  def limit_notes do
+    for %{enabled: true, name: name} = peer <- Store.list(), note = limit_note(name, peer) do
+      {name, note}
+    end
+  end
+
+  defp limit_note(name, %{status: :online, snapshot: %{} = snapshot}) do
+    if not is_list(snapshot["logins"]),
+      do: "#{name} runs an older Ontic, so its logins are not shown."
+  end
+
+  defp limit_note(name, %{snapshot: %{"logins" => [_ | _]}}),
+    do: "#{name} is out of reach. Its limits are the last it sent."
+
+  defp limit_note(name, _peer), do: "#{name} is out of reach, so its logins are not shown."
+
+  @doc "What the sessions of the machine `name` spent over `range` under `focus`, or why nobody knows."
+  @spec read(String.t(), Summary.range(), Summary.focus()) :: {:ok, map()} | {:error, String.t()}
+  def read(name, range, focus) do
+    params = if focus == :all, do: [range: range], else: [range: range, domain: focus]
+
+    with %{allowed_domains: allowed} <- Store.get(name),
+         {:ok, req} <- Peer.rpc(name),
+         {:ok, %Req.Response{} = response} <-
+           Req.get(req, url: @path, params: params, redirect: false, receive_timeout: @wait_ms) do
+      case {response.status, decoded(response.body)} do
+        {200, %{"by_profile" => profiles, "by_project" => projects} = body}
+        when is_list(profiles) and is_list(projects) ->
+          {:ok, summary(name, body, allowed)}
+
+        {200, _other} ->
+          {:error, "#{name} answered in a way Ontic could not read."}
+
+        _refused ->
+          {:error, Answer.words(response)}
+      end
+    else
+      {:error, %{reason: :timeout}} -> {:error, "#{name} did not answer in time."}
+      _offline -> {:error, away(name)}
+    end
+  end
+
+  defp decoded(%{} = body), do: body
+
+  defp decoded(body) do
+    case Jason.decode(body) do
+      {:ok, json} -> json
+      {:error, _why} -> nil
+    end
+  end
+
+  defp summary(name, body, allowed) do
+    profiles =
+      for %{} = json <- body["by_profile"], row = row(json), row.domain in [nil | allowed] do
+        Map.merge(row, %{
+          harness: atom(json["harness"], @harnesses),
+          profile: text(json["profile"])
+        })
+      end
+
+    projects =
+      for %{} = json <- body["by_project"], row = row(json), row.domain in [nil | allowed] do
+        slug = text(json["slug"])
+        path = slug && Remote.project_path(name, slug)
+        Map.merge(row, %{slug: slug, name: text(json["name"]) || slug, path: path})
+      end
+
+    %{
+      since: time(body["since"]),
+      totals: Summary.totals(profiles),
+      by_profile: profiles,
+      by_project: projects,
+      pauses:
+        for(
+          %{"id" => id} = json when is_binary(id) <- List.wrap(body["pauses"]),
+          pause = pause(name, json),
+          pause.domain in [nil | allowed],
+          do: pause
+        )
+    }
+  end
+
+  defp row(json) do
+    @counts
+    |> Map.new(&{&1, count(json[Atom.to_string(&1)])})
+    |> Map.merge(%{
+      domain: atom(json["domain"], @domains),
+      cost_usd: cost(json["cost_usd"]),
+      reported?: json["reported"] == true
+    })
+  end
+
+  defp pause(name, json) do
+    reset_at = time(json["reset_at"])
+
+    %{
+      id: json["id"],
+      path: Remote.session_path(name, json["id"]),
+      harness: atom(json["harness"], @harnesses),
+      profile: text(json["profile"]),
+      domain: atom(json["domain"], @domains),
+      agent: text(json["agent"]),
+      mark: Remote.mark_of(json["mark"]) || :unknown,
+      ended_at: time(json["ended_at"]),
+      reset_at: reset_at,
+      cleared?: reset_at != nil and DateTime.after?(DateTime.utc_now(), reset_at)
+    }
+  end
+
+  defp count(n) when is_integer(n) and n >= 0, do: n
+  defp count(_none), do: 0
+
+  # JSON carries numbers of any size, and one too big for a float raises.
+  defp cost(n) when is_number(n) and n >= 0 and n <= 1.0e12, do: n / 1
+  defp cost(_none), do: nil
+
+  defp atom(value, allowed), do: Enum.find(allowed, &(Atom.to_string(&1) == value))
+
+  defp text(value) when is_binary(value) and value != "", do: value
+  defp text(_none), do: nil
+
+  defp time(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, at, _offset} -> at
+      _bad -> nil
+    end
+  end
+
+  defp time(_none), do: nil
+end
