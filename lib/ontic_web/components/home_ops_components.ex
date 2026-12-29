@@ -26,14 +26,17 @@ defmodule OnticWeb.Components.HomeOpsComponents do
   nothing is running), and Row 2 shows fleet host health pills.
   """
   attr :ops, :map, required: true
+  attr :working, :integer, required: true, doc: "how many of Your agents work now"
   attr :now, :any, required: true
   attr :class, :any, default: nil
 
   def live_ops_strip(assigns) do
+    quiet? = assigns.ops.quiet? and assigns.working == 0
+
     assigns =
       assign(assigns,
-        quiet?: assigns.ops.quiet?,
-        show_fleet?: length(assigns.ops.hosts) > 1 or not assigns.ops.quiet?
+        quiet?: quiet?,
+        show_fleet?: length(assigns.ops.hosts) > 1 or not quiet?
       )
 
     ~H"""
@@ -88,10 +91,10 @@ defmodule OnticWeb.Components.HomeOpsComponents do
             <i class="o-live-dot size-2 shrink-0 rounded-round bg-live shadow-glow-live"></i> Live
           </span>
           <.counter_link
-            id="live-ops-pms"
-            navigate="/threads"
-            label="Working PMs"
-            count={@ops.working_pms.count}
+            id="live-ops-agents"
+            href="#your-agents"
+            label="Working agents"
+            count={@working}
           />
           <.counter_link
             id="live-ops-flows"
@@ -139,17 +142,17 @@ defmodule OnticWeb.Components.HomeOpsComponents do
   end
 
   attr :id, :string, required: true
-  attr :navigate, :string, required: true
   attr :label, :string, required: true
   attr :count, :integer, required: true
+  attr :rest, :global, include: ~w(navigate href)
 
   # On the phone a counter at zero steps aside, so the strip holds what runs.
   defp counter_link(assigns) do
     ~H"""
     <.link
       id={@id}
-      navigate={@navigate}
       class={[counter_link_class(), @count == 0 && "max-desk:hidden"]}
+      {@rest}
     >
       <span>{@label}</span>
       <.badge tone={:quiet}>{@count}</.badge>

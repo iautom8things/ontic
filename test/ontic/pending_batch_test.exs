@@ -600,10 +600,6 @@ defmodule Ontic.PendingBatchTest do
       ops = Attention.live_operations(now: now, peers: peers)
 
       refute ops.quiet?
-      assert ops.working_pms.local >= 1
-      assert ops.working_pms.remote == 1
-      assert ops.working_pms.count == ops.working_pms.local + 1
-
       assert ops.active_flows.running >= 1
       assert ops.active_flows.queued >= 1
       assert ops.active_flows.remote == 1
@@ -642,7 +638,6 @@ defmodule Ontic.PendingBatchTest do
 
       # Personal focus filters out work-only operations
       personal = Attention.live_operations(now: now, peers: peers, focus: :personal)
-      assert personal.working_pms.remote == 0
       assert personal.running_workers.remote == 0
     end
   end

@@ -291,15 +291,8 @@ defmodule Ontic.Attention do
     peers = if fleet?, do: Keyword.get_lazy(opts, :peers, &FleetStore.list/0), else: []
     enabled_peers = Enum.filter(peers, &(Map.get(&1, :enabled, true) == true))
 
-    {working_pm_domains, flow_rows, worker_domains, pr_rows, watch_rows} =
+    {flow_rows, worker_domains, pr_rows, watch_rows} =
       Repo.read_many([
-        fn ->
-          Repo.all(
-            from s in Session,
-              where: s.kind == :chat and s.status == :running,
-              select: s.domain
-          )
-        end,
         fn ->
           Repo.all(
             from r in FlowRun,
@@ -347,16 +340,6 @@ defmodule Ontic.Attention do
           )
         end
       ])
-
-    local_working_pms = Enum.count(working_pm_domains, &ops_domain_matches?(&1, domain))
-
-    remote_working_pms =
-      enabled_peers
-      |> Remote.agents()
-      |> Enum.count(fn a ->
-        not a.down and is_nil(a.ref) and a.presence == :working and
-          Remote.in_focus?(a.domain, focus)
-      end)
 
     scoped_flows = Enum.filter(flow_rows, fn {_status, d} -> ops_domain_matches?(d, domain) end)
     local_flows_running = Enum.count(scoped_flows, fn {status, _d} -> status == :running end)
@@ -440,12 +423,6 @@ defmodule Ontic.Attention do
         }
       end)
 
-    working_pms = %{
-      count: local_working_pms + remote_working_pms,
-      local: local_working_pms,
-      remote: remote_working_pms
-    }
-
     active_flows = %{
       count: local_flows_total + remote_flows_total,
       running: local_flows_running,
@@ -474,11 +451,9 @@ defmodule Ontic.Attention do
     }
 
     quiet? =
-      working_pms.count == 0 and active_flows.count == 0 and running_workers.count == 0 and
-        watched_prs.count == 0
+      active_flows.count == 0 and running_workers.count == 0 and watched_prs.count == 0
 
     %{
-      working_pms: working_pms,
       active_flows: active_flows,
       running_workers: running_workers,
       watched_prs: watched_prs,
