@@ -21,13 +21,16 @@ const height = () => {
   const b = document.body, s = getComputedStyle(b)
   return Math.ceil(b.getBoundingClientRect().height + parseFloat(s.marginTop) + parseFloat(s.marginBottom))
 }
+const report = () => {
+  const h = height()
+  if (Math.abs(h - last) > 1) { last = h; send({type: "height", value: h}) }
+}
 const measure = () => {
   if (queued) return
   queued = true
   requestAnimationFrame(() => {
     queued = false
-    const h = height()
-    if (Math.abs(h - last) > 1) { last = h; send({type: "height", value: h}) }
+    report()
   })
 }
 // The ink of an answer (assets/js/framed_ink.js). The pieces of text between two heights each get
@@ -87,7 +90,8 @@ addEventListener("message", e => {
   send({type: "ready"})
   if (typed) send({type: "typed"})
   last = 0
-  measure()
+  // At once, since a frame out of view draws nothing and has no animation frame.
+  report()
 })
 // What somebody typed or chose is only here, so the page asks before it shows a newer version.
 addEventListener("input", e => {
