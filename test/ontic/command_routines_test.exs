@@ -378,10 +378,18 @@ defmodule Ontic.CommandRoutinesTest do
 
   @tag spec: "ontic.command_routines.req.retry"
   test "a pause ends a run that waits for its next try and lets one that runs finish" do
-    routine = create!(%{"retries" => 2})
+    now = DateTime.utc_now()
+    # A slot before the next try takes its place, so at 04:45 the routine's own would.
+    tomorrow = DateTime.add(now, 1, :day)
+
+    routine =
+      %{"retries" => 2}
+      |> create!()
+      |> Ecto.Changeset.change(next_run_at: tomorrow)
+      |> Repo.update!()
+
     {:ok, run} = CommandRoutines.run_now(routine, :owner)
     {:ok, run} = Runs.claim(run, "a")
-    now = DateTime.utc_now()
 
     ending = %{
       outcome: "failed",
