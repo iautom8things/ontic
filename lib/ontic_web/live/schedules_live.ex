@@ -28,6 +28,7 @@ defmodule OnticWeb.SchedulesLive do
   import Ecto.Query, only: [from: 2]
 
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
+  import OnticWeb.AskPage, only: [page_ask_button: 1]
   import OnticWeb.Components.ScheduleComponents
 
   alias Ontic.{Agents, CommandRoutines, Domains, PrWatcher, Repo, Schedules, Watches, Workers}
@@ -40,8 +41,8 @@ defmodule OnticWeb.SchedulesLive do
   alias Ontic.Threads.Thread
   alias Ontic.Watches.Watch
   alias Ontic.Workers.Worker
-  alias OnticWeb.{CadenceForm, CommandSheet, DomainFocus, LinkedSchedules}
-  alias OnticWeb.Components.CommandComponents
+  alias OnticWeb.{AskPage, CadenceForm, CommandSheet, DomainFocus, LinkedSchedules}
+  alias OnticWeb.Components.{CommandComponents, ScheduleComponents}
   alias Phoenix.LiveView.AsyncResult
 
   @no_filters %{"domain" => "", "project" => "", "state" => "", "agent" => ""}
@@ -772,6 +773,26 @@ defmodule OnticWeb.SchedulesLive do
     do: {:noreply, open_sheet(socket, nil, draft(nil, socket))}
 
   def handle_event("retry", _params, socket), do: {:noreply, change_results(socket)}
+
+  def handle_event("ask_page", _params, socket) do
+    %{routines: routines, watches: watches, prs: prs} = socket.private.schedules_ctx_data
+    now = DateTime.utc_now()
+
+    total =
+      if socket.assigns.page.ok? do
+        page = socket.assigns.page.result
+        page.routines_count + page.watch_total + page.pr_total
+      end
+
+    AskPage.open("schedules-ask", %{
+      name: "Schedules",
+      hint: "Which of these can go, and why?",
+      rows: Enum.map(routines ++ watches ++ prs, &ScheduleComponents.row_text(&1, now)),
+      total: total
+    })
+
+    {:noreply, socket}
+  end
 
   def handle_event("ctx_open", %{"row" => row} = params, socket) do
     ctx =
@@ -1507,6 +1528,7 @@ defmodule OnticWeb.SchedulesLive do
       <.page id="schedules-page">
         <.page_head crumbs={@crumbs} title="Schedules">
           <:actions>
+            <.page_ask_button id="schedules-ask" />
             <.button id="open-prs" intent={:tertiary} navigate="/prs">
               Pull requests
             </.button>

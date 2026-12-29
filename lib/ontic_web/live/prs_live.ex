@@ -15,13 +15,14 @@ defmodule OnticWeb.PrsLive do
 
   import Ecto.Query, only: [from: 2, subquery: 1, where: 3]
   import OnticWeb.ShellComponents, only: [badge: 1, page: 1, page_head: 1]
+  import OnticWeb.AskPage, only: [page_ask_button: 1]
   import OnticWeb.Components.PrComponents
 
   alias Ontic.{PrWatcher, Repo, Stamp}
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.PrWatcher.Watch
   alias OnticWeb.Components.WatchPrSheet
-  alias OnticWeb.{DomainFocus, PrWatchView}
+  alias OnticWeb.{AskPage, DomainFocus, PrWatchView}
   alias Phoenix.LiveView.AsyncResult
 
   @page_limit 30
@@ -373,6 +374,20 @@ defmodule OnticWeb.PrsLive do
     {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
   end
 
+  def handle_async(:ask_page, {:ok, rows}, socket) do
+    AskPage.open("prs-ask", %{
+      name: "Pull requests",
+      hint: "What is blocked, and who should act?",
+      rows: rows
+    })
+
+    {:noreply, socket}
+  end
+
+  def handle_async(:ask_page, {:exit, _reason}, socket),
+    do:
+      {:noreply, put_flash(socket, :error, "The rows of this page could not be read. Try again.")}
+
   def handle_async(:load_more_board, {:ok, board}, socket) do
     case loaded(socket) do
       nil ->
@@ -510,6 +525,28 @@ defmodule OnticWeb.PrsLive do
   end
 
   ## Pagination & Lazy Ended PRs
+
+  # Read afresh and whole, so the count of what is left out is right before Show more.
+  def handle_event("ask_page", _params, socket) do
+    focus = Map.get(socket.assigns, :domain_focus, :all)
+    %{filters: filters, ended_open?: ended?} = socket.assigns
+
+    {:noreply,
+     start_async(socket, :ask_page, fn ->
+       board =
+         PrWatchView.load_board(focus, filters, DateTime.utc_now(),
+           include_details: false,
+           include_ended: ended?
+         )
+
+       bands = board.bands
+
+       Enum.map(
+         bands.attention ++ bands.in_progress ++ bands.ready ++ bands.draft ++ board.ended,
+         &PrWatchView.row_text/1
+       )
+     end)}
+  end
 
   def handle_event("load_more", _params, socket) do
     with %{has_more?: true, next_cursor: cursor} when not is_nil(cursor) <- loaded(socket),
@@ -1469,6 +1506,7 @@ defmodule OnticWeb.PrsLive do
             </span>
           </:description>
           <:actions>
+            <.page_ask_button id="prs-ask" />
             <.button
               id="prs-check-all"
               type="button"
