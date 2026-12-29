@@ -705,13 +705,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
             </span>
           </:timing>
         </.row_details>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="-ml-2.5 flex flex-wrap items-center gap-2">
           <.button
             :if={@pr[:path]}
             id={"pr-watch-open-" <> @w.id}
             intent={:tertiary}
             size="sm"
-            class="-ml-2.5"
             navigate={@pr.path}
           >
             Open thread
@@ -720,7 +719,6 @@ defmodule OnticWeb.Components.ScheduleComponents do
             id={"pr-watch-github-" <> @w.id}
             intent={:tertiary}
             size="sm"
-            class={if(!@pr[:path], do: "-ml-2.5")}
             href={@pr_href}
             target="_blank"
             rel="noopener noreferrer"

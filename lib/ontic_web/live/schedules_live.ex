@@ -628,12 +628,13 @@ defmodule OnticWeb.SchedulesLive do
   @impl Phoenix.LiveView
   def handle_async(:load_schedules, {:ok, data}, socket) do
     filtered? = socket.assigns.filters != @no_filters
-    empty? = data.routines_count == 0 and data.watch_total == 0 and data.pr_total == 0
+    has_rows? = data.routines_count > 0 or data.watch_total > 0 or data.pr_total > 0
 
     page_meta = %{
       filtered?: filtered?,
-      no_matches?: empty? and filtered?,
-      starters?: empty? and not filtered?,
+      has_rows?: has_rows?,
+      no_matches?: not has_rows? and filtered?,
+      starters?: data.routines_count == 0 and not filtered?,
       routines_count: data.routines_count,
       agents: data.agents,
       default_agent: data.default_agent,
@@ -1452,7 +1453,7 @@ defmodule OnticWeb.SchedulesLive do
         <.filter_bar
           id="schedules-filters"
           form={to_form(@filters, as: nil)}
-          source={@filtered? or (@page.ok? and not @page.result.starters?)}
+          source={@filtered? or (@page.ok? and (@page.result.has_rows? or @page.result.filtered?))}
           clear={JS.push("clear_filters")}
           phx-change="filter"
         >
@@ -1511,7 +1512,7 @@ defmodule OnticWeb.SchedulesLive do
             >
               <.section_head id="routines-title" title="Routines" count={page.routines_count} />
               <%= cond do %>
-                <% page.starters? and !@page.failed and !@page.loading -> %>
+                <% page.starters? and !@page.failed -> %>
                   <p id="routines-empty" class="px-1 text-body-sm text-ink-2">
                     No routines yet. Start from one of these or make your own.
                   </p>

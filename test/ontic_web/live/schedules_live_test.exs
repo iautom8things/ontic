@@ -306,6 +306,27 @@ defmodule OnticWeb.SchedulesLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.schedules_page"
+  test "a PR watch keeps filters available without hiding routine starters", %{conn: conn, pm: pm} do
+    pr = pr_watch!(pm, DateTime.utc_now(), 123)
+    view = open(conn)
+
+    assert has_element?(view, "#pr-watch-#{pr.id}")
+    assert has_element?(view, "#schedules-filters")
+    assert has_element?(view, "#starter-morning")
+    assert has_element?(view, "#starter-digest")
+    assert has_element?(view, "#starter-sweep")
+
+    Repo.checkout(fn ->
+      view |> element("#schedules-filters") |> render_change(%{"state" => "attention"})
+      assert has_element?(view, "#schedules-menus[inert] #starter-morning")
+    end)
+
+    render_async(view)
+    refute has_element?(view, "#starter-morning")
+    assert has_element?(view, "#routines-empty", "No routines match these filters")
+  end
+
+  @tag spec: "ontic.web.shell.req.schedules_page"
   test "the two watch lists page independently and filters reset both", %{conn: conn, pm: pm} do
     now = DateTime.utc_now()
     for _ <- 1..26, do: watch!(pm, now)
