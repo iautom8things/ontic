@@ -6,6 +6,7 @@ defmodule OnticWeb.ThreadLive.MarksTest do
 
   import Ecto.Query, only: [from: 2]
   import Ontic.ClaudeTranscript
+  import Phoenix.LiveViewTest
 
   alias Ontic.{Agents, Holds, Projects, Repo, Threads}
   alias Ontic.Sessions.{Session, Turn}
@@ -125,6 +126,60 @@ defmodule OnticWeb.ThreadLive.MarksTest do
              {one.id, 1, "After it"},
              {two.id, 2, "Resumed by id"}
            ]
+  end
+
+  test "a thread's turns go on past a session that stored nothing and names none before it",
+       ctx do
+    at = &DateTime.add(@start, &1, :hour)
+    {old, _} = session(ctx, [{:owner, "One"}, {:owner, "Two"}], @start)
+    {empty, _} = session(ctx, [], at.(1))
+    {new, _} = session(ctx, [{:owner, "Three"}], at.(2))
+    {newest, _} = session(ctx, [{:owner, "Four"}], at.(3), %{handoff_from_id: new.id})
+
+    assert Thread.resume_chain(newest) == [newest.id, new.id, empty.id, old.id]
+    assert Thread.store_chain(newest) == [newest.id]
+    assert Thread.resume_chain(old) == [old.id]
+
+    earlier = newest |> Thread.resume_sessions() |> Thread.earlier_handoff_sessions(newest)
+    assert earlier == [new.id, empty.id, old.id]
+    assert Thread.earlier_turns(Thread.store_chain(newest), 0, earlier) == 3
+
+    assert %{total: 4, marks: marks} = Marks.page(ctx.thread, newest)
+    assert Enum.map(marks, & &1.words) == ["One", "Two", "Three", "Four"]
+    assert Enum.map(marks, & &1.current?) == [false, false, false, true]
+
+    # The page counts them, and Show earlier goes on to the first.
+    %{conn: conn} = register_and_log_in_owner(ctx)
+    {:ok, view, _html} = live(conn, ~p"/chat/#{ctx.record.id}")
+    render_async(view, 5_000)
+    assert has_element?(view, "#thread-body[data-earlier-turns='3']")
+
+    for _ <- 1..3 do
+      render_hook(view, "show_earlier", %{})
+      render_async(view, 5_000)
+    end
+
+    for words <- ["One", "Two", "Three", "Four"],
+        do: assert(has_element?(view, "#entries [data-entry=you]", words))
+
+    assert has_element?(view, "#thread-body[data-earlier-turns='0']")
+  end
+
+  test "the turns before a session that starts anew on purpose stay out", ctx do
+    at = &DateTime.add(@start, &1, :hour)
+    other = Agents.get("chief-of-staff")
+
+    for {attrs, hour} <- [
+          {%{end_reason: :ended_by_owner}, 0},
+          {%{end_reason: :finished}, 2},
+          {%{domain: :personal}, 4},
+          {%{agent_id: other.id, agent_version_id: Agents.current_version(other).id}, 6}
+        ] do
+      session(ctx, [{:owner, "Before"}], at.(hour), attrs)
+      {new, _} = session(ctx, [{:owner, "After"}], at.(hour + 1))
+      assert Thread.resume_chain(new) == [new.id]
+      assert %{total: 1} = Marks.page(ctx.thread, new)
+    end
   end
 
   test "an artifact stands at the owner's turn before it was made", ctx do

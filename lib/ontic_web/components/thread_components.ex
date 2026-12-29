@@ -11689,6 +11689,11 @@ defmodule OnticWeb.ThreadComponents do
           this.handleEvent("turn-elsewhere", asked => this.readBack(asked))
           this.build()
         },
+        // What it asked for when the line broke gets no answer, so it asks again.
+        reconnected() {
+          this.asked?.clear()
+          if (this.shown) this.ask(this.turning ? this.aim : Math.max(this.current, 0))
+        },
         destroyed() {
           this.ro?.disconnect()
           this.mo?.disconnect()

@@ -1966,14 +1966,52 @@ defmodule OnticWeb.ThreadLive.Thread do
   @doc """
   Sessions in a thread's continuity chain, newest first, walking BOTH
   `parent_session_id` (resumed transcripts) AND `handoff_from_id` (rotated or
-  handed-off sessions).
+  handed-off sessions). A session that names neither, as after one that ended before it
+  stored a turn, goes on from the one its thread ran before it: the same agent's, in the same
+  domain, and not one the owner ended or that finished, since the next starts anew on purpose.
+  This is for reading. No agent gets more in its context.
   """
   def resume_sessions(nil), do: []
 
-  def resume_sessions(%Session{parent_session_id: nil, handoff_from_id: nil} = session),
+  def resume_sessions(%Session{} = session) do
+    sessions = linked_sessions(session)
+
+    case before_gap(session, List.last(sessions)) do
+      nil ->
+        sessions
+
+      previous ->
+        List.update_at(sessions, -1, &%{&1 | handoff_from_id: previous.id}) ++
+          resume_sessions(previous)
+    end
+  end
+
+  defp before_gap(
+         %Session{thread_id: thread, agent_id: agent, domain: domain} = session,
+         %{parent_session_id: nil, handoff_from_id: nil, started_at: %DateTime{} = at}
+       )
+       when is_binary(thread) do
+    previous =
+      Repo.one(
+        from s in Session,
+          where: s.thread_id == ^thread and s.kind == ^session.kind and s.started_at < ^at,
+          order_by: [desc: s.started_at],
+          limit: 1
+      )
+
+    case previous do
+      %Session{end_reason: ended} when ended in [:ended_by_owner, :finished] -> nil
+      %Session{agent_id: ^agent, domain: ^domain} -> previous
+      _none_or_another -> nil
+    end
+  end
+
+  defp before_gap(_session, _oldest), do: nil
+
+  defp linked_sessions(%Session{parent_session_id: nil, handoff_from_id: nil} = session),
     do: [Map.take(session, [:id, :domain, :started_at, :handoff_from_id, :parent_session_id])]
 
-  def resume_sessions(%Session{id: id}) do
+  defp linked_sessions(%Session{id: id}) do
     seed = from s in Session, where: s.id == ^id, select: s
 
     parent =
