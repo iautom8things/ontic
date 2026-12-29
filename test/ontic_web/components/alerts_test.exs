@@ -99,13 +99,20 @@ defmodule OnticWeb.AlertsTest do
     refute view |> element("#alerts-test-result") |> render() =~ "sent"
 
     for {result, line} <- [
-          {"app", "open System Settings, Notifications, Ontic"},
+          {"app", "alerts from Ontic are off in System Settings, Notifications."},
+          {"app_taken", "because a Focus such as Do Not Disturb is on."},
+          {"app_listed", "with no banner"},
+          {"app_refused", "macOS does not allow alerts from Ontic."},
+          {"app_failed", "Not sent. No room."},
           {"shown", "Sent at "},
           {"held", "held it back"},
           {"denied", "Not sent. Notifications are blocked for this site."},
           {"unsupported", "Not sent. This browser can&#39;t show alerts."}
         ] do
-      view |> element("#alerts") |> render_hook("alerts_tested", %{"result" => result})
+      view
+      |> element("#alerts")
+      |> render_hook("alerts_tested", %{"result" => result, "reason" => "No room"})
+
       assert view |> element("#alerts-test-result[role=status]") |> render() =~ line
     end
 

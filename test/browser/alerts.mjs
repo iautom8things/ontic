@@ -10,7 +10,8 @@ const load = Function("window", "document", "localStorage", "location", "Notific
 
 const ON = {on: true, waiting: true, stuck: true, quiet: false, from: "22:00", to: "07:00"}
 
-// One page. `answer` is what the browser does with a notification, and `app` is Ontic.app's bridge.
+// One page. `answer` is what the browser does with a notification, and `app` is Ontic.app's bridge,
+// or what it answers.
 function page({answer = "show", app = false, permission = "granted"} = {}) {
   const sent = [], pushed = [], server = {}
   let click
@@ -23,7 +24,7 @@ function page({answer = "show", app = false, permission = "granted"} = {}) {
     }
   }
   const window = {Notification}
-  if (app) window.webkit = {messageHandlers: {onticNotify: {postMessage: alert => { sent.push(alert) }}}}
+  if (app) window.webkit = {messageHandlers: {onticNotify: {postMessage: alert => { sent.push(alert); if (app !== true) return app() }}}}
   const stored = new Map([["ontic.alerts", JSON.stringify(ON)]])
   const document = {hidden: false, hasFocus: () => page.focused, addEventListener: (_name, run) => { click = run }}
   const localStorage = {getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value)}
@@ -63,6 +64,18 @@ test("the page hears why a test alert did not show", async () => {
     const it = page(world)
     await it.test()
     assert.deepEqual(it.results(), [result])
+  }
+})
+
+test("the page hears what macOS did with an alert, and that something went wrong", async () => {
+  for (const [app, became] of [
+    [async () => ({result: "taken"}), {result: "app_taken", reason: undefined}],
+    [async () => ({result: "failed", reason: "No room"}), {result: "app_failed", reason: "No room"}],
+    [async () => { throw Error("The window closed.") }, {result: "app_failed", reason: "The window closed."}],
+  ]) {
+    const it = page({app})
+    await it.test()
+    assert.deepEqual(it.pushed.at(-1), ["alerts_tested", became])
   }
 })
 

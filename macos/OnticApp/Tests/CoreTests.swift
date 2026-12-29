@@ -203,6 +203,14 @@ func testRecovery() {
   checkEqual(Core.displayAddress(url("https://ontic.example.ts.net")), "ontic.example.ts.net:443", "https port")
 }
 
+func testAlertAnswers() {
+  checkEqual(Core.AlertAnswer.taken.reply, ["result": "taken"], "taken")
+  checkEqual(Core.AlertAnswer.listed.reply, ["result": "listed"], "listed")
+  checkEqual(Core.AlertAnswer.refused.reply, ["result": "refused"], "refused")
+  checkEqual(
+    Core.AlertAnswer.failed("No room").reply, ["result": "failed", "reason": "No room"], "failed")
+}
+
 @main
 struct CoreTests {
   static func main() {
@@ -211,6 +219,7 @@ struct CoreTests {
     testOrigins()
     testNavigation()
     testSnapHeight()
+    testAlertAnswers()
     testDownloads()
     testLoadErrors()
     testZoom()

@@ -35,6 +35,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
       _ controller: WKUserContentController, didReceive message: WKScriptMessage
     ) async -> (Any?, String?) {
       guard let owner else { return (nil, "The window closed.") }
+      if message.name == MainWindowController.notifyHandlerName { return await owner.notify(message) }
       return await owner.receiveSnapshot(message)
     }
   }
@@ -102,10 +103,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     window.contentView = webView
     let handler = WeakScriptMessageHandler(self)
     configuration.userContentController.add(handler, name: Core.recoveryHandlerName)
-    configuration.userContentController.add(handler, name: Self.notifyHandlerName)
     configuration.userContentController.add(handler, name: Self.menuHandlerName)
-    configuration.userContentController.addScriptMessageHandler(
-      handler, contentWorld: .page, name: Self.snapHandlerName)
+    for name in [Self.snapHandlerName, Self.notifyHandlerName] {
+      configuration.userContentController.addScriptMessageHandler(
+        handler, contentWorld: .page, name: name)
+    }
     UNUserNotificationCenter.current().delegate = self
 
     webView.navigationDelegate = self
@@ -511,11 +513,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
       return
     }
 
-    if message.name == Self.notifyHandlerName {
-      notify(message)
-      return
-    }
-
     guard message.name == Core.recoveryHandlerName, recovery != nil,
       message.frameInfo.isMainFrame, webView.url?.absoluteString == "about:blank"
     else { return }
@@ -574,27 +571,43 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
   /// One alert from the .Alerts hook: `id` is the item's id, so a second
   /// alert for the same item replaces the first, and `path` is where a
-  /// click lands. macOS asks for permission the first time.
-  private func notify(_ message: WKScriptMessage) {
+  /// click lands. macOS asks for permission the first time. The page gets
+  /// what macOS did with it.
+  private func notify(_ message: WKScriptMessage) async -> (Any?, String?) {
     guard message.frameInfo.isMainFrame,
       let body = message.body as? [String: Any],
       let id = body["id"] as? String,
       let title = body["title"] as? String
-    else { return }
+    else { return (nil, "Only Ontic's own page can send an alert.") }
 
-    let text = body["body"] as? String ?? ""
-    let path = body["path"] as? String ?? "/"
+    let answer = await Self.show(
+      id: id, title: title, text: body["body"] as? String ?? "",
+      path: body["path"] as? String ?? "/")
+    return (answer.reply, nil)
+  }
 
-    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) {
-      granted, _ in
-      guard granted else { return }
+  private nonisolated static func show(id: String, title: String, text: String, path: String)
+    async -> Core.AlertAnswer
+  {
+    let center = UNUserNotificationCenter.current()
+    do {
+      guard try await center.requestAuthorization(options: [.alert, .sound]) else {
+        return .refused
+      }
       let content = UNMutableNotificationContent()
       content.title = title
       content.body = text
       content.userInfo = ["path": path]
-      UNUserNotificationCenter.current().add(
-        UNNotificationRequest(identifier: id, content: content, trigger: nil))
+      try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    } catch let error as UNError where error.code == .notificationsNotAllowed {
+      return .refused
+    } catch {
+      return .failed(error.localizedDescription)
     }
+
+    let settings = await center.notificationSettings()
+    let banner = settings.alertSetting == .enabled && settings.alertStyle != .none
+    return banner ? .taken : .listed
   }
 
   /// A click on an alert opens its path in the window, on Ontic's own host only.
