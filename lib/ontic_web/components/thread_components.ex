@@ -9735,6 +9735,11 @@ defmodule OnticWeb.ThreadComponents do
             // or the header takes them elsewhere, and Back returns the focus.
             this.input.addEventListener("focus", () => { this.writing = true })
             this.input.addEventListener("blur", flushDrafts)
+            // app.css reads it while the keyboard is open.
+            this.markFocus = () => document.documentElement
+              .toggleAttribute("data-composer-focus", document.activeElement?.id === "composer-input")
+            this.input.addEventListener("focus", this.markFocus)
+            this.input.addEventListener("blur", this.markFocus)
             // Noted as it moves: a field that has left the page has no caret.
             this.input.addEventListener("scroll", () => { this.caret = {...this.caret, scrollTop: this.input.scrollTop} })
             this.noteCaret = () => {
@@ -10408,6 +10413,7 @@ defmodule OnticWeb.ThreadComponents do
           },
           destroyed() {
             this.entries.disconnect()
+            this.markFocus()
             document.removeEventListener("selectionchange", this.noteCaret)
             window.removeEventListener("storage", this.onStorage)
             this.keepCaret()
@@ -11200,7 +11206,7 @@ defmodule OnticWeb.ThreadComponents do
       <ol
         id="turn-index-rows"
         phx-update="ignore"
-        class="o-turn-index grid min-h-0 flex-1 content-start overflow-y-auto overscroll-contain px-2 pt-1"
+        class="o-turn-index grid min-h-0 flex-1 content-start overflow-y-auto overscroll-contain px-2"
       >
       </ol>
       <%!-- Every row leads with one mark column, so the text starts on one
@@ -11778,7 +11784,7 @@ defmodule OnticWeb.ThreadComponents do
             text.prepend(name, " ")
             text.hidden = false
             li.querySelector("button").dataset.last = ""
-            li.classList.add("sticky", "top-0", "layer-sticky", "bg-raised")
+            li.classList.add("sticky", "top-0", "layer-sticky", "bg-raised", "pt-1")
             rows.push(li)
           }
           if (document.getElementById("show-earlier")) rows.push(this.row({kind: "earlier", at: ""}, "earlier", "Earlier messages"))

@@ -2083,7 +2083,11 @@ defmodule OnticWeb.ObjectComponents do
         phx-value-row={@remote}
         phx-value-choice={opt.label}
         disabled={@down}
-        class={if @pinned, do: "max-w-full grow whitespace-normal", else: "max-desk:w-full"}
+        class={
+          if @pinned,
+            do: "max-w-full grow whitespace-normal",
+            else: "max-desk:w-full max-desk:py-1.5 max-desk:whitespace-normal"
+        }
       >
         {opt.label}
       </.button>
