@@ -660,19 +660,23 @@ defmodule OnticWeb.DiffDrawer do
     """
   end
 
+  @doc false
+  def branch_option(nil, _turn?), do: %{value: :branch, label: "Branch"}
+
+  def branch_option(base, turn?) do
+    name = if turn?, do: String.replace_prefix(base, "origin/", ""), else: base
+    %{value: :branch, label: "Branch vs #{name}", tooltip: "Branch vs #{base}"}
+  end
+
   defp drawer(assigns) do
+    turn? = assigns.turn_files != [] or assigns.scope == :turn
+
     scope_options =
       [
         %{value: :uncommitted, label: "Uncommitted"},
-        %{
-          value: :branch,
-          label: if(assigns.base, do: "Branch vs #{assigns.base}", else: "Branch")
-        }
+        branch_option(assigns.base, turn?)
       ] ++
-        if(assigns.turn_files != [] or assigns.scope == :turn,
-          do: [%{value: :turn, label: "Last turn"}],
-          else: []
-        )
+        if(turn?, do: [%{value: :turn, label: "Last turn"}], else: [])
 
     effective_view = if assigns.wide and not assigns.phone, do: assigns.view, else: :unified
 
@@ -690,6 +694,7 @@ defmodule OnticWeb.DiffDrawer do
     assigns =
       assigns
       |> assign(:scope_options, scope_options)
+      |> assign(:turn?, turn?)
       |> assign(:effective_view, effective_view)
       |> assign(:preferred, preferred)
 
@@ -771,7 +776,10 @@ defmodule OnticWeb.DiffDrawer do
           phx-target={@myself}
           size="sm"
           wrap
-          class="min-w-0 max-w-full"
+          class={[
+            "min-w-0 max-w-full",
+            @turn? && "desk:tracking-tight [&>button]:px-2 desk:[&>button]:px-1"
+          ]}
           options={@scope_options}
         />
         <div class="flex flex-wrap items-center gap-1">
