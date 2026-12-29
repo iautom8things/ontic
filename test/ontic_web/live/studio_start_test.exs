@@ -7,6 +7,7 @@ defmodule OnticWeb.StudioStartTest do
   import Phoenix.LiveViewTest
 
   alias Ontic.Evals.{Experiments, Folders, Suite}
+  alias Ontic.{FleetStub, Instances}
   alias OnticWeb.Studio.Source
 
   @endpoint OnticWeb.Endpoint
@@ -85,6 +86,40 @@ defmodule OnticWeb.StudioStartTest do
 
     view |> element("#matrix-first-1") |> render_click()
     assert has_element?(view, "#pair-timeline")
+  end
+
+  @tag spec: "ontic.studio.machine"
+  test "the owner picks a linked machine, and the plan and its numbers follow", c do
+    FleetStub.use_stub!()
+    path = Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+    entry = &%{name: &1, ssh_target: "me@" <> &1, allowed_domains: ["personal"]}
+    File.write!(path, Jason.encode!([entry.("annex"), entry.("cedar")]))
+    File.chmod!(path, 0o600)
+    snapshot = %{"capabilities" => %{"eval_runs" => 2}}
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    FleetStub.peer!("cedar", %{status: :offline})
+
+    task = Enum.find(Source.start_from(c.agent.slug).tasks, &(&1.title == "plain"))
+    plan = %{today: "Keep the notes.", text: "End with quillfeather.", task: task.id}
+    {:ok, id} = Source.plan(c.agent.slug, plan)
+    {:ok, view, _html} = live(c.conn, "/evals/#{id}?start=1")
+    # The new text takes a line away, so that question comes first.
+    view |> element("#studio-asks-form") |> render_change(%{answer: "no"})
+    assert has_element?(view, "#studio-machine-cedar input[disabled]")
+    assert {:error, "cedar is offline."} = Source.place(id, "cedar")
+
+    view |> form("#studio-machines", machine: "annex") |> render_change()
+    assert %{status: :planned, machine: "annex"} = Experiments.get(id)
+    assert has_element?(view, "#studio-takes", "once for the program on annex")
+    assert has_element?(view, "#studio-start-go", "Start up to 120 runs")
+
+    view |> form("#studio-machines", machine: Instances.name()) |> render_change()
+    refute has_element?(view, "#studio-takes", "annex")
+
+    # Once it started its machine stays.
+    view |> element("#studio-start-go") |> render_click()
+    assert {:error, _} = Experiments.place(Experiments.get(id), "annex")
   end
 
   @tag spec: "ontic.studio.start"

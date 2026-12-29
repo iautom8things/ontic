@@ -58,6 +58,20 @@ defmodule Ontic.Evals.Elsewhere do
     end
   end
 
+  @doc "The linked machines, each with why it cannot take `experiment` now, or nil."
+  @spec machines(Experiment.t()) :: [{String.t(), String.t() | nil}]
+  def machines(%Experiment{} = experiment) do
+    case Instances.read_peers() do
+      {:ok, %{peers: peers}} ->
+        for peer <- peers,
+            peer.enabled or Instances.connects?(peer),
+            do: {peer.name, refusal(%{experiment | machine: peer.name})}
+
+      {:error, _why} ->
+        []
+    end
+  end
+
   # What waiting does not mend.
   defp never(%Experiment{machine: machine} = experiment) do
     domain = domain(experiment)

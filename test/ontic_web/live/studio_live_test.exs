@@ -164,6 +164,26 @@ defmodule OnticWeb.StudioLiveTest do
     refute has_element?(view, "#studio-start")
   end
 
+  @tag spec: "ontic.studio.machine"
+  test "a start says where it runs, and why a machine cannot take it", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/evals/planned?start=1")
+    refute has_element?(view, "#studio-machines")
+
+    {:ok, view, _html} = live(conn, ~p"/evals/elsewhere?start=1")
+    assert has_element?(view, "#studio-machine-laptop", "This machine")
+    assert has_element?(view, "#studio-machine-buildbox input[checked]")
+    assert has_element?(view, "#studio-machine-cedar input[disabled]")
+    assert has_element?(view, "#studio-machine-cedar", "cedar is offline")
+    assert has_element?(view, "#studio-takes", "once for the program on buildbox")
+
+    view |> form("#studio-machines", machine: "laptop") |> render_change()
+    assert has_element?(view, "#studio-refusal", "This is an example.")
+
+    {:ok, view, _html} = live(conn, ~p"/evals/asks-first/first/2?view=files")
+    assert has_element?(view, "#files-new-left-out", ".env")
+    refute has_element?(view, "#files-today-left-out")
+  end
+
   @tag spec: "ontic.studio.judges"
   test "each judge stands apart, and one without a passed test is not asked", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/evals/asks-first/first/2?view=judges")

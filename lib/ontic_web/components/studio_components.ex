@@ -460,6 +460,8 @@ defmodule OnticWeb.StudioComponents do
   attr :side, :map, required: true
   attr :files, :list, required: true
   attr :unknown, :string, default: nil, doc: "why nobody knows which files changed"
+  attr :left_out, :list, default: [], doc: "what stayed on the machine that ran it, each with why"
+  attr :machine, :string, default: nil
   attr :from, :integer, required: true, doc: "the index of its first file on the page"
   attr :open, :any, required: true, doc: "the open files' indexes"
 
@@ -489,6 +491,15 @@ defmodule OnticWeb.StudioComponents do
           reading
           target={nil}
         />
+      </div>
+      <div :if={@left_out != []} id={@id <> "-left-out"} class="border-t border-line px-4 py-2.5">
+        <h4 class="text-meta font-semibold text-ink-2">Stayed on {@machine}</h4>
+        <ul class="mt-1 grid gap-1 text-meta">
+          <li :for={left <- @left_out} class="wrap-anywhere">
+            <span class="text-ink">{left.path}</span>
+            <span class="text-graphite">{left.why}</span>
+          </li>
+        </ul>
       </div>
     </section>
     """

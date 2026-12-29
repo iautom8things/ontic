@@ -16,7 +16,11 @@ defmodule OnticWeb.StudioExample do
     do: [asks_first(), running(), shorter(), greeting(), sources(), repo_tasks(), long_files()]
 
   def experiment(id),
-    do: Enum.find([planned(true), planned(false), shorter_plan() | experiments()], &(&1.id == id))
+    do:
+      Enum.find(
+        [planned(true), planned(false), shorter_plan(), elsewhere() | experiments()],
+        &(&1.id == id)
+      )
 
   def run(id, task_id, side, n) do
     with %{} = experiment <- experiment(id),
@@ -46,6 +50,26 @@ defmodule OnticWeb.StudioExample do
            later: 140,
            rough: false
          }}
+    })
+  end
+
+  # Planned for another machine, whose program has not run the known cases yet.
+  defp elsewhere do
+    machines = [
+      {"laptop", nil},
+      {"buildbox", nil},
+      {"cedar", "cedar is offline."},
+      {"annex", "annex is not linked for this."}
+    ]
+
+    planned(false)
+    |> Map.merge(%{
+      id: "elsewhere",
+      machine: "buildbox",
+      machines:
+        for {name, why} <- machines do
+          %{name: name, here: name == "laptop", picked: name == "buildbox", why: why}
+        end
     })
   end
 
@@ -101,6 +125,7 @@ defmodule OnticWeb.StudioExample do
   def start_from(_agent), do: nil
 
   def step(_id, _step, _protected), do: :ok
+  def place("elsewhere", _name), do: {:error, "This is an example."}
   def plan("helper", %{today: _, text: _, task: _}), do: {:ok, "planned-first"}
 
   defp asks_first do
@@ -340,7 +365,8 @@ defmodule OnticWeb.StudioExample do
       seconds: seconds,
       tokens: tokens,
       machine: machine,
-      files: files(score)
+      files: files(score),
+      left_out: if(side == "new", do: [%{path: ".env", why: "It may hold secrets."}], else: [])
     }
   end
 

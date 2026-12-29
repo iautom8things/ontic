@@ -226,6 +226,15 @@ defmodule OnticWeb.StudioLive do
   def handle_event("protected", %{"answer" => answer}, socket) when answer in ~w(yes no),
     do: {:noreply, assign(socket, protected: answer == "yes", refusal: nil)}
 
+  def handle_event("machine", %{"machine" => name}, socket) do
+    %{id: id} = socket.assigns.experiment
+
+    refusal =
+      with(:ok <- source().place(id, name), do: nil, else: ({:error, words} -> words))
+
+    {:noreply, assign(socket, experiment: source().experiment(id), refusal: refusal)}
+  end
+
   def handle_event("step", _params, socket) do
     %{id: id, next: {step, _takes}} = socket.assigns.experiment
 
@@ -643,7 +652,7 @@ defmodule OnticWeb.StudioLive do
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0">
-          <p class="text-body text-ink">{stands(@experiment.status)}</p>
+          <p class="text-body text-ink">{stands(@experiment.status, @experiment[:machine])}</p>
           <p :if={@experiment[:reason]} id="studio-reason" class="text-body-sm text-ink-2">
             {@experiment.reason}
           </p>
@@ -670,12 +679,18 @@ defmodule OnticWeb.StudioLive do
     """
   end
 
-  defp stands(:planned), do: "Planned. No run has started."
-  defp stands(:waiting), do: "The known cases run first. Then this one starts by itself."
-  defp stands(:running), do: "It runs now."
-  defp stands(:paused), do: "Paused. Finished runs are kept."
-  defp stands(:stopped), do: "Stopped. Finished runs are kept."
-  defp stands(:done), do: "The first round is clear. A second, fresh one shows whether it holds."
+  defp stands(:running, "" <> _ = machine), do: "It runs on #{machine} now."
+  defp stands(:planned, _machine), do: "Planned. No run has started."
+
+  defp stands(:waiting, _machine),
+    do: "The known cases run first. Then this one starts by itself."
+
+  defp stands(:running, _here), do: "It runs now."
+  defp stands(:paused, _machine), do: "Paused. Finished runs are kept."
+  defp stands(:stopped, _machine), do: "Stopped. Finished runs are kept."
+
+  defp stands(:done, _machine),
+    do: "The first round is clear. A second, fresh one shows whether it holds."
 
   # What a start takes, with both texts, before anything runs.
   defp start_sheet(assigns) do
@@ -757,12 +772,39 @@ defmodule OnticWeb.StudioLive do
             </.radio_list>
           </form>
         </section>
+        <form
+          :if={(@experiment[:machines] || []) != []}
+          id="studio-machines"
+          phx-change="machine"
+          class="px-4"
+        >
+          <.radio_list id="studio-machine" legend="Where it runs">
+            <.radio_card
+              :for={machine <- @experiment.machines}
+              id={"studio-machine-#{machine.name}"}
+              name="machine"
+              value={machine.name}
+              label={machine.name}
+              description={machine.why || (machine.here && "This machine")}
+              checked={machine.picked}
+              disabled={machine.why != nil}
+              in_list
+            />
+          </.radio_list>
+        </form>
         <section :if={!@asks || @protected != nil} class="grid gap-2 px-4">
           <h3 class="text-meta font-semibold text-ink-2">What it takes</h3>
           <dl id="studio-takes" class="grid border-t border-line text-body-sm">
+            <.takes :if={@step == :confirm and @experiment[:machine] != nil} label="Machine">
+              {@experiment.machine}
+            </.takes>
             <.takes
               :if={@start.known_cases > 0}
-              label="Two known cases, once for this version of the program"
+              label={
+                if @experiment[:machine],
+                  do: "Two known cases, once for the program on #{@experiment.machine}",
+                  else: "Two known cases, once for this version of the program"
+              }
             >
               up to {@start.known_cases} runs
             </.takes>
@@ -1142,6 +1184,8 @@ defmodule OnticWeb.StudioLive do
           side={side}
           files={run.files}
           unknown={run[:files_unknown]}
+          left_out={run[:left_out] || []}
+          machine={run.machine}
           from={from}
           open={open(run.files, from, @open)}
         />

@@ -24,6 +24,9 @@ decisions:
 - id: ontic.studio.start
   priority: must
   statement: "Try a change under an agent's instructions opens /evals/new, and an unsaved edit hides it. /evals/new writes a change to an agent's text from the text it has now and the tasks of the owner's folders, Ontic's example last, and shows what differs. A task that brings its own two texts fills both unless the owner typed. The plan is written without a run. Before a start a sheet shows both texts, the most runs with the known cases that go first, and minutes and tokens or that they are not known yet. Only the owner's tap starts the first round, and a tap of its own the second one with the safety tasks. When the task's folder has fewer than 5 safety tasks, the first sheet says that no second round can follow. A refused start says what is missing and leaves the plan as it was. A running experiment offers Stop, and a paused or stopped one Go on. A broken safety task turns the verdict to Hurts and names the task, whatever the rounds counted."
+- id: ontic.studio.machine
+  priority: must
+  statement: "While a machine is linked, the sheet before the first start lists this machine and each linked one by name. One that cannot take the runs says why and cannot be picked. A pick moves the whole plan there, the known cases too, and the numbers follow. It starts nothing. Once an experiment started its machine stays. The page names the other machine while it runs and with the result, and a pair names the files that stayed there and why."
 - id: ontic.studio.asks
   priority: must
   statement: "When the new text lacks a line of today's text, the sheet before the start shows the lines that go and the rules that are never left out, and asks once whether one of them is such a rule. Nothing is picked before, there is no start button until the owner answered, and a start without an answer is refused. Yes shows the numbers for today's text alone and starts only that. A change that only adds lines asks nothing."
@@ -40,6 +43,7 @@ decisions:
   covers:
     - ontic.studio.results
     - ontic.studio.start
+    - ontic.studio.machine
     - ontic.studio.asks
     - ontic.studio.folders
     - ontic.studio.judges

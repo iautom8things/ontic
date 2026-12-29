@@ -524,6 +524,24 @@ defmodule Ontic.Evals.Experiments do
       where: e.kind != :change == ^known?
   end
 
+  @doc "Moves a planned experiment to `machine`. All its runs go there, the known cases too."
+  @spec place(Experiment.t(), String.t()) :: :ok | {:error, refusal()}
+  def place(%Experiment{id: id}, machine) do
+    locked(id, fn ->
+      case get(id) do
+        %{status: :planned} = experiment ->
+          experiment
+          |> Ecto.Changeset.change(machine: machine, status_reason: nil)
+          |> Repo.update!()
+
+          :ok
+
+        %{status: status} ->
+          {:error, {:status, status}}
+      end
+    end)
+  end
+
   @doc "Ends the running trials and keeps the finished ones."
   @spec stop(Experiment.t()) :: {:ok, Experiment.t()} | {:error, refusal()}
   def stop(%Experiment{id: id}) do

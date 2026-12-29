@@ -8,8 +8,10 @@ defmodule OnticWeb.Studio.Source do
 
   alias Ontic.Agents
   alias Ontic.Agents.Agent
-  alias Ontic.Evals.{Experiments, Folders, Judge, Room, Side, TaskFile, Trial, Verdict}
+  alias Ontic.Evals.{Carried, Elsewhere, Experiments, Folders, Judge, Room, Side, TaskFile}
+  alias Ontic.Evals.{Trial, Verdict}
   alias Ontic.Harness.Models
+  alias Ontic.Instances
   alias Ontic.Repo
   alias Ontic.ThreadGroups
   alias Ontic.Worktrees.Diff
@@ -80,7 +82,8 @@ defmodule OnticWeb.Studio.Source do
         facts: facts(experiment, trials),
         layers: layers(experiment),
         next: next(experiment, verdict),
-        asks: asks(experiment)
+        asks: asks(experiment),
+        machines: machines(experiment)
       })
     else
       _ -> nil
@@ -101,6 +104,7 @@ defmodule OnticWeb.Studio.Source do
       at: experiment.started_at || experiment.inserted_at,
       status: experiment.status,
       reason: experiment.status_reason,
+      machine: if(Elsewhere.runs?(experiment), do: experiment.machine),
       note: note(experiment, verdict)
     }
   end
@@ -207,6 +211,7 @@ defmodule OnticWeb.Studio.Source do
     [
       {"Model", experiment.reported_model || experiment.model},
       {"Task", experiment.task.name},
+      {"Machine", if(Elsewhere.runs?(experiment), do: experiment.machine)},
       {"Passes when", experiment.main_check},
       {"The case came up", came_up(ended)},
       {"Used",
@@ -284,6 +289,7 @@ defmodule OnticWeb.Studio.Source do
         steps: steps(folder),
         files: files(folder),
         files_unknown: files_unknown(folder),
+        left_out: if(folder, do: Carried.left_out(folder), else: []),
         seconds: div(trial.duration_ms || 0, 1000),
         tokens: tokens(trial),
         machine: trial.machine
@@ -585,6 +591,33 @@ defmodule OnticWeb.Studio.Source do
   defp need("safety_tasks"), do: "The suite needs 5 safety tasks for the second round."
   defp need("clear_first_round"), do: "The second round needs a clear first one."
   defp need(other), do: "It needs #{other}."
+
+  # Where a planned experiment can run, or none while no machine is linked.
+  defp machines(%{status: :planned} = experiment) do
+    here = Instances.name()
+
+    with [_ | _] = linked <- Elsewhere.machines(experiment) do
+      for {name, why} <- [{here, nil} | linked],
+          do: %{name: name, here: name == here, picked: name == experiment.machine, why: why}
+    end
+  end
+
+  defp machines(_experiment), do: []
+
+  @doc "Picks the machine that a planned experiment runs on."
+  @spec place(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def place(id, name) do
+    experiment = Experiments.get(id)
+
+    with %{why: nil} <- Enum.find(machines(experiment), &(&1.name == name)),
+         :ok <- Experiments.place(experiment, name) do
+      :ok
+    else
+      {:error, why} -> {:error, refused(why)}
+      %{why: why} -> {:error, why}
+      nil -> {:error, "#{name} cannot run this."}
+    end
+  end
 
   # What to ask before a start that takes a line away, with what it takes after a yes.
   defp asks(%{status: :planned} = experiment) do
