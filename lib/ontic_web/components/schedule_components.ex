@@ -106,6 +106,37 @@ defmodule OnticWeb.Components.ScheduleComponents do
     """
   end
 
+  attr :project, :any, required: true, doc: "its project, nil for none, :unknown when not told"
+  attr :at, :any, required: true, doc: "when it was made, nil when not told"
+  attr :now, DateTime, required: true
+
+  defp origin(assigns) do
+    assigns =
+      assign(assigns,
+        name:
+          case assigns.project do
+            %{name: name} -> name
+            nil -> "No project"
+            :unknown -> nil
+          end
+      )
+
+    ~H"""
+    <span :if={@name || @at} data-origin>
+      {@name}{if @name && @at, do: " · "}<span :if={@at} title={Stamp.exact(@at)}>{created_words(@at, @now)}</span>
+    </span>
+    """
+  end
+
+  defp created_words(at, now),
+    do: "Created #{at |> Stamp.local_date() |> Stamp.date(now)}, #{age(DateTime.diff(now, at))}"
+
+  defp age(seconds) when seconds < 60, do: "just now"
+  defp age(seconds) when seconds < 3600, do: "#{div(seconds, 60)} min ago"
+  defp age(seconds) when seconds < 86_400, do: hours(div(seconds, 3600)) <> " ago"
+  defp age(seconds) when seconds < 172_800, do: "1 day ago"
+  defp age(seconds), do: "#{div(seconds, 86_400)} days ago"
+
   ## Routines
 
   @doc """
@@ -171,6 +202,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
         </div>
         <.row_details>
           <span>{delivery_words(@agent.name, @s.delivery)}</span>
+          <.origin project={@routine.project} at={@s.inserted_at} now={@now} />
           <.last_run
             :if={@routine.last}
             id={"routine-last-" <> @s.id}
@@ -344,6 +376,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
         </div>
         <.row_details>
           <span>{tells_words(@command.tells)}</span>
+          <.origin project={@command.project} at={@r.inserted_at} now={@now} />
           <.state_line
             id={"command-state-" <> @r.id}
             run={@run}
@@ -520,6 +553,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
   mark:, path:}`, with the linked machine it runs on as `instance`.
   """
   attr :watch, :map, required: true
+  attr :focus, :any, required: true
+  attr :now, DateTime, required: true
 
   def watch_row(assigns) do
     watch = assigns.watch.watch
@@ -532,10 +567,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
         <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
           <span class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">{@w.label}</span>
           <.instance_tag :if={@watch[:instance]} name={@watch.instance} variant={:pill} whole />
+          <.domain_tag :if={@focus == :all and @w.domain} domain={@w.domain} />
           <.lamp :if={@w.status == :paused} kind="turn" variant={:text}>Paused</.lamp>
         </div>
         <.row_details>
           <span>{@watch.name}</span>
+          <.origin project={@watch.project} at={@w.inserted_at} now={@now} />
           <span :if={@w.stop_condition}>Until {@w.stop_condition}.</span>
           <:timing>
             <span :if={@timing.cadence} class="text-meta font-semibold text-graphite">
@@ -653,6 +690,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   watches it as `instance`.
   """
   attr :pr, :map, required: true
+  attr :focus, :any, required: true
   attr :now, DateTime, required: true
 
   def pr_row(assigns) do
@@ -684,13 +722,10 @@ defmodule OnticWeb.Components.ScheduleComponents do
           <span class="font-semibold text-ink">{@pr.title}</span>
           <.ref_after ref={"#{@w.repo_slug} ##{@w.pr_number}"} />
         </p>
-        <.instance_tag
-          :if={@pr[:instance]}
-          name={@pr.instance}
-          variant={:pill}
-          whole
-          class="justify-self-start"
-        />
+        <div :if={@pr[:instance] || (@focus == :all && @w.domain)} class="flex flex-wrap gap-2">
+          <.instance_tag :if={@pr[:instance]} name={@pr.instance} variant={:pill} whole />
+          <.domain_tag :if={@focus == :all and @w.domain} domain={@w.domain} />
+        </div>
         <.lamp :if={@errored? && @pr[:instance]} kind="stuck" variant={:text}>
           {pr_error_words(@w)}
         </.lamp>
@@ -711,6 +746,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
         </div>
         <.row_details>
           <span>{wakes(@w.wake_on)}</span>
+          <.origin project={@pr.project} at={@w.inserted_at} now={@now} />
           <:timing>
             <span :if={@w.last_checked_at} class="text-meta font-semibold text-graphite">
               Last checked {Stamp.at(@w.last_checked_at, @now)}

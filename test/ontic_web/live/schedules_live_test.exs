@@ -375,6 +375,88 @@ defmodule OnticWeb.SchedulesLiveTest do
     refute has_element?(view, "#starter-morning")
   end
 
+  defp project!(name, slug, domain) do
+    {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: domain})
+    {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+    Projects.get(project.id, as: :owner)
+  end
+
+  defp pick(view, filters) do
+    view |> element("#schedules-filters") |> render_change(filters)
+    render_async(view)
+  end
+
+  defp made!(row, days) do
+    at = DateTime.add(DateTime.utc_now(), -days, :day)
+    row |> Ecto.Changeset.change(inserted_at: at) |> Repo.update!()
+  end
+
+  @tag spec: "ontic.web.shell.req.schedules_page"
+  test "each row names its project and its age, and the filters narrow all three lists",
+       %{conn: conn, pm: pm} do
+    now = DateTime.utc_now()
+    garden = project!("Garden", "garden", :work)
+    larkspur = project!("Larkspur", "larkspur", :personal)
+    lead = Agents.get(garden.lead_agent_id)
+
+    ours = lead |> routine!(%{"name" => "Water the beds"}) |> made!(20)
+    theirs = routine!(Agents.get(larkspur.lead_agent_id), %{"name" => "Order seeds"})
+    none = routine!(Agents.get("chief-of-staff"), %{"name" => "Morning round"})
+    watch = lead |> watch!(now) |> made!(1)
+    pr = lead |> pr_watch!(now, 7) |> made!(3)
+    for number <- 100..115, do: pr_watch!(pm, now, number)
+
+    view = open(conn)
+    assert has_element?(view, "#routine-#{ours.id} [data-origin]", "Garden")
+    assert has_element?(view, "#routine-#{ours.id} [data-origin]", "20 days ago")
+    assert has_element?(view, "#routine-#{none.id} [data-origin]", "No project")
+    assert has_element?(view, "#watch-#{watch.id} [data-origin]", "1 day ago")
+    assert has_element?(view, "#watch-#{watch.id} [data-domain=work]")
+
+    # The PR of the project stands on the second page until the filter narrows the list.
+    refute has_element?(view, "#pr-watch-#{pr.id}")
+    view |> element("#pr-watches-next") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#pr-watch-#{pr.id} [data-origin]", "3 days ago")
+
+    assert has_element?(view, "#schedules-filters-project", "Garden")
+    assert has_element?(view, "#schedules-filters-project", "Larkspur")
+
+    pick(view, %{"project" => "garden"})
+
+    for id <- ["routine-#{ours.id}", "watch-#{watch.id}", "pr-watch-#{pr.id}"],
+        do: assert(has_element?(view, "#" <> id))
+
+    for hidden <- [theirs, none], do: refute(has_element?(view, "#routine-#{hidden.id}"))
+    assert has_element?(view, "#pr-watches-title", "1")
+
+    # A row that left does not open its menu or act.
+    render_hook(view, "ctx_open", %{"row" => "routine-#{theirs.id}"})
+    refute has_element?(view, "#schedules-ctx-menu")
+
+    pick(view, %{"project" => "garden", "agent" => pm.id})
+    assert has_element?(view, "#schedules-empty")
+
+    pick(view, %{"project" => ":none", "agent" => ""})
+    assert has_element?(view, "#routine-#{none.id}")
+    refute has_element?(view, "#routine-#{ours.id}")
+
+    pick(view, %{"project" => "", "domain" => "personal"})
+    assert has_element?(view, "#routine-#{theirs.id}")
+    # No domain, so it shows under each, as under every focus.
+    assert has_element?(view, "#routine-#{none.id}")
+    refute has_element?(view, "#routine-#{ours.id}")
+    refute has_element?(view, "#watch-#{watch.id}")
+    refute has_element?(view, "#schedules-filters-project", "Garden")
+
+    # The focus is the domain then, so the filter leaves and hides nothing more.
+    DomainFocus.set(:work)
+    render_async(view)
+    refute has_element?(view, "#schedules-filters-domain")
+    assert has_element?(view, "#routine-#{ours.id}")
+    refute has_element?(view, "#routine-#{theirs.id}")
+  end
+
   @tag spec: ["ontic.web.shell.req.schedules_page", "ontic.schedules.req.stop_watches"]
   test "agent and PR watches list under the focus and stop from the page", %{conn: conn, pm: pm} do
     now = DateTime.utc_now()
