@@ -49,6 +49,11 @@ jobs:
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
+          # It tries each line once, so a download that fails is tried twice more.
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://builds.hex.pm
+            https://builds.hex.pm
       # The Apple build of main saves this one.
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -90,6 +95,11 @@ jobs:
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
+          # As above.
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://builds.hex.pm
+            https://builds.hex.pm
       # These two choose code for old processors too, as release.yml does.
       - name: Build MDEx and erlexec for baseline x86-64
         if: inputs.target == 'linux-x86_64'
