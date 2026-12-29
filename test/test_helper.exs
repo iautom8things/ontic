@@ -5,6 +5,10 @@ Ontic.TestTripwire.check!()
 # Process-scoped config overrides for async tests (Ontic.Env reads this table).
 Ontic.TestEnv.init()
 
+# A machine that runs its harnesses without profiles says so in a file under the real home, and
+# would drop the made-up personal logins. A test about such a machine sets this itself.
+System.put_env("AGENTIC_PROFILELESS", "0")
+
 # Runtime sessions use the fixture even on hosts with mcpd installed.
 Application.put_env(:ontic, Ontic.Mcpd.Policy,
   tools_path: Path.expand("fixtures/mcpd-policy/tools.json", __DIR__)
