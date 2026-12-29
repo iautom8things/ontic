@@ -15,10 +15,11 @@ defmodule Ontic.Runtime.PlacesTest do
 
   setup do
     put_env(Workers, cap: 1)
+    assert Places.limit() == 48
+    put_env(Places, limit: 2)
     put_env(Open, every: 50, tell_after: to_timeout(minute: 30))
     dir = Ontic.TestTmp.dir!("places")
     put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, dir))
-    assert Places.limit() == 2
     :ok
   end
 

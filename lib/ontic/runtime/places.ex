@@ -10,9 +10,9 @@ defmodule Ontic.Runtime.Places do
   workers, and a chat's turn that another agent's message started. The owner's
   own message always runs at once.
 
-  There are `limit/0` places, twice as many as workers may run at once, so
-  long jobs never keep a short question waiting. When all are taken the next
-  turn waits in line. An agent woken by a message, such as the answer it waits
+  There are `limit/0` places, at least 48 and six for each worker that may run
+  at once, since an agent mostly waits for its model. When all are taken the
+  next turn waits in line. An agent woken by a message, such as the answer it waits
   for, goes before an agent that has not begun. Within each group the oldest
   goes first.
 
@@ -35,7 +35,7 @@ defmodule Ontic.Runtime.Places do
   @doc "The most turns of started agents at once. `config :ontic, Ontic.Runtime.Places, limit: n` sets it."
   @spec limit() :: pos_integer()
   def limit,
-    do: Keyword.get(Ontic.Env.get(__MODULE__, []), :limit) || 2 * max(Ontic.Workers.cap(), 1)
+    do: Keyword.get(Ontic.Env.get(__MODULE__, []), :limit) || max(48, 6 * Ontic.Workers.cap())
 
   @doc "Asks for a place for the next turn of session `id`, the caller. `:wait` keeps it in line."
   @spec ask(String.t(), rank()) :: :go | :wait

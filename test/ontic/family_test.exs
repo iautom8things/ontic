@@ -145,7 +145,7 @@ defmodule Ontic.FamilyTest do
 
   @tag spec: "ontic.helpers.stop_what_it_started"
   test "a helper that waits in line leaves it and never starts", %{seeded: s, log: log} do
-    put_env(Workers, cap: 1)
+    put_env(Runtime.Places, limit: 2)
     pm = start!(s.pm)
     running = for _ <- 1..2, do: ask!(pm, "!hang")
     for id <- running, do: assert(soon(fn -> match?(%{turn: 1}, Runtime.info(id)) end))
