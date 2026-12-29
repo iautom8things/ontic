@@ -226,7 +226,10 @@ defmodule OnticWeb.ShellComponents do
              keeps its width. --%>
         <.machine_line :if={@instance} row={@row} instance={@instance} />
         <%!-- The time stands under the name, so the name has the row. --%>
-        <span :if={!@instance and @under?} class="flex min-w-0 items-baseline gap-x-3 overflow-x-clip">
+        <span
+          :if={!@instance and @under?}
+          class="flex min-w-0 flex-wrap items-baseline gap-x-3 overflow-x-clip"
+        >
           <.row_meta row={@row} quiet?={true} brief class="text-caption leading-caption" />
           <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
         </span>
@@ -292,27 +295,29 @@ defmodule OnticWeb.ShellComponents do
           </span>
         </span>
         <.act_room row={@row} />
-        <%!-- One line, however much it says: where it runs, a worker's ref,
-             then what it does now. A row that needs the owner takes a second
-             line before it cuts either, and says whose it is. --%>
+        <%!-- Where it runs, a worker's ref, then what it does now. What does not
+             fit takes the next line, so no name of a machine and no time is cut. --%>
         <span
           :if={@instance || @row[:from] || @row[:by] || @done || (@ref && @working?)}
           class={[
             "flex min-w-0 items-center",
             if(@beside?, do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5"),
-            (@done || @heard? || (needs_you?(@row) && (@instance || !@row[:by]))) &&
-              "flex-wrap gap-y-0.5"
+            (@instance || @row[:by] || @done || needs_you?(@row)) && "flex-wrap gap-y-0.5"
           ]}
         >
           <.instance_tag
             :if={@instance}
             name={@instance}
             variant={:pill}
+            whole
             class={@beside? && "-mr-1.5"}
           />
           <span
             :if={@ref && @working?}
-            class="min-w-0 truncate font-mono text-caption text-graphite"
+            class={[
+              "min-w-0 truncate font-mono text-caption text-graphite",
+              (@instance || @row[:by]) && "w-0 grow @max-sm:hidden"
+            ]}
           >
             {@ref}
           </span>
@@ -491,8 +496,11 @@ defmodule OnticWeb.ShellComponents do
   @doc "The line under a quiet row of another machine: its tag, then `row_meta/1`."
   def machine_line(assigns) do
     ~H"""
-    <span class={["flex min-w-0 items-center gap-x-1.5", needs_you?(@row) && "flex-wrap gap-y-0.5"]}>
-      <.instance_tag name={@instance} variant={:pill} />
+    <span class={[
+      "flex min-w-0 flex-wrap items-center gap-y-0.5",
+      if(@row[:by], do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5")
+    ]}>
+      <.instance_tag name={@instance} variant={:pill} whole class={@row[:by] && "-mr-1.5"} />
       <.last_heard :if={waited?(@row)} at={@row[:heard_at]} />
       <.row_meta
         :if={!waited?(@row)}
@@ -502,7 +510,7 @@ defmodule OnticWeb.ShellComponents do
         beside={if(is_nil(@row[:by]), do: beside(@row))}
         class="text-caption leading-caption"
       />
-      <.started_by :if={@row[:by]} by={@row.by} class="ml-1.5 text-caption leading-caption" />
+      <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
     </span>
     """
   end
@@ -687,16 +695,20 @@ defmodule OnticWeb.ShellComponents do
   attr :by, :map, required: true, doc: "name, path and instance, `Rail.list/2`'s"
   attr :class, :any, default: nil
 
-  # Which agent started a pinned row (ontic.web.shell.req.thread_pins). It gives way before
-  # the state does. `Rail` lays its link over the name (`.o-row-by`), since a link holds none.
+  # Which agent started a pinned row (ontic.web.shell.req.thread_pins). It takes a line of its
+  # own where the state leaves it no room. `Rail` lays its link over the name (`.o-row-by`),
+  # since a link holds none.
   defp started_by(assigns) do
     ~H"""
     <span
-      class={["o-row-dot flex min-w-12 shrink-99 items-center gap-x-1.5 text-graphite", @class]}
+      class={[
+        "o-row-dot flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-graphite",
+        @class
+      ]}
       data-by
     >
-      <span class="min-w-0 truncate" data-by-name>by {@by.name}</span>
-      <.instance_tag :if={@by.instance} name={@by.instance} variant={:pill} />
+      <span class="max-w-full min-w-0 truncate" data-by-name>by {@by.name}</span>
+      <.instance_tag :if={@by.instance} name={@by.instance} variant={:pill} whole />
     </span>
     """
   end
