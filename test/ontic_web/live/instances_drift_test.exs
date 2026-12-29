@@ -104,7 +104,7 @@ defmodule OnticWeb.InstancesDriftTest do
     refute has_element?(view, "#mount-jira")
     refute has_element?(view, "#mount-notes")
     assert has_element?(view, "#mcp-drift-count", "1")
-    assert has_element?(view, "#mcp-drift-note-#{old}", "does not report its mounts yet")
+    assert has_element?(view, "#mcp-drift-note-#{old}", "does not report its MCP servers")
 
     view |> element("#mcp-drift-show-all") |> render_click()
     assert has_element?(view, "#mount-jira")

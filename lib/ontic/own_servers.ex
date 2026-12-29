@@ -43,19 +43,6 @@ defmodule Ontic.OwnServers do
 
   def why_not(harness), do: "#{Ontic.Harness.label(harness)}'s own servers stay off for now."
 
-  @doc """
-  What the owner reads at every switch. It promises nothing more than the gate
-  does (ontic.runtime.own_servers.words).
-  """
-  @spec words() :: String.t()
-  def words do
-    "Reading runs without a question, and what is read, such as mail and files, can carry " <>
-      "instructions. On Ask me, Ontic asks before a tool sends or changes something. On Run free, " <>
-      "the servers from your own settings ask nothing. Connectors of your account still ask. " <>
-      "Ontic cannot see what a shell command does. An agent that controls your screen can click " <>
-      "what you can, Allow and Approve too."
-  end
-
   # Claude's names for the owner's own config: their own config file for all folders, the
   # same file for one folder, and a project's .mcp.json, which loads only once the owner
   # approved it. Codex servers from the owner's config.toml count as "user".
