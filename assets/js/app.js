@@ -326,6 +326,18 @@ window.addEventListener("phx:rail-project", ({detail: {project}}) => {
   else tabStorage.removeItem(railProjectKey)
 })
 
+// The branches this browser keeps unfolded, under the keys Rail.tree_folds/1 writes. They go
+// with each page's join, so the server draws them open at once. Phoenix also calls `params`
+// with no page, for the socket's address, where a long list would not fit. No row has a key
+// over 128 characters.
+const treePrefix = "ontic:tree:"
+const openTrees = () => {
+  try {
+    return Object.keys(localStorage).filter(key => key.startsWith(treePrefix))
+      .map(key => key.slice(treePrefix.length)).filter(key => key.length <= 128)
+  } catch { return [] }
+}
+
 // From the mark a pinned row left in its tree to the row on top.
 window.addEventListener("phx:rail-pin", ({detail: {id}}) => {
   const row = document.getElementById(id)
@@ -739,13 +751,14 @@ document.addEventListener("click", async event => {
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
-  params: () => ({
+  params: page => ({
     _csrf_token: csrfToken,
     usage_domain: tabStorage.getItem(usageKey),
     rail_project: tabStorage.getItem(railProjectKey),
     browser_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     zone: localStorage.getItem("ontic-zone"),
     clock: localStorage.getItem("ontic-clock"),
+    ...(page && {open_trees: openTrees()}),
   }),
   hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, TopLayer, Comeback, Annotator, PushAside},
   sessionStorage: tabStorage,

@@ -354,7 +354,7 @@ defmodule OnticWeb.Rail do
      |> assign_new(:spaces_at, fn -> nil end)
      |> assign_new(:settled, fn -> nil end)
      |> assign_new(:folds, &MapSet.new/0)
-     |> assign_new(:unfolded, &MapSet.new/0)
+     |> assign_new(:unfolded, fn -> kept_trees(Shell.open_trees()) end)
      |> assign_new(:tree_epoch, &tree_epoch/0)
      |> assign_new(:view, fn -> :inbox end)
      |> assign_new(:machine, fn -> nil end)
@@ -2250,11 +2250,18 @@ defmodule OnticWeb.Rail do
   end
 
   def tree_event("open_trees", %{"keys" => keys}, socket) when is_list(keys) do
-    kept = keys |> Enum.filter(&is_binary/1) |> Enum.take(200)
-    update(socket, :unfolded, &MapSet.union(&1, MapSet.new(kept)))
+    update(socket, :unfolded, &MapSet.union(&1, kept_trees(keys)))
   end
 
   def tree_event(_event, _params, socket), do: socket
+
+  # At most 200 keys of up to 128 characters, as the browser sent them.
+  defp kept_trees(keys) do
+    keys
+    |> Enum.filter(&(is_binary(&1) and String.length(&1) <= 128))
+    |> Enum.take(200)
+    |> MapSet.new()
+  end
 
   @doc "What `tree_folds/1` knows one mount by."
   @spec tree_epoch() :: String.t()
@@ -2267,9 +2274,10 @@ defmodule OnticWeb.Rail do
 
   @doc """
   Keeps in this browser which branches are unfolded, one key per row
-  (ontic.web.shell.req.rail_tree). The server draws no folded row, so the page
-  tells it when it mounts, and keeps each change from then on. A new `epoch` says that the
-  server mounted again, with every tree folded, so the page tells it once more.
+  (ontic.web.shell.req.rail_tree). The server draws no folded row. The rail gets the keys with
+  the connect (`OnticWeb.Live.Shell.open_trees/0`), and the page tells it only when one is
+  missing, as on /threads. It keeps each change from then on. A new `epoch` says that the
+  server mounted again, so the page looks once more.
   """
   def tree_folds(assigns) do
     ~H"""
@@ -2291,12 +2299,12 @@ defmodule OnticWeb.Rail do
           try {
             for (let i = 0; i < localStorage.length; i++) {
               const name = localStorage.key(i)
-              if (name.startsWith(PREFIX)) keys.push(name.slice(PREFIX.length))
+              if (name.startsWith(PREFIX) && name.length <= PREFIX.length + 128) keys.push(name.slice(PREFIX.length))
             }
           } catch (_) {}
           this.epoch = this.el.dataset.epoch
           this.kept = new Set(this.shown())
-          if (keys.length > 0) {
+          if (keys.some(key => !this.kept.has(key))) {
             if (this.el.dataset.treesTarget) this.pushEventTo(this.el, "open_trees", {keys})
             else this.pushEvent("open_trees", {keys})
           }

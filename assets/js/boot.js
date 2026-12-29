@@ -1,9 +1,17 @@
 import {keepEarlyTaps} from "./early_tap.js"
 
-// Runs in the head before the first paint, so the rail draws with the split and the fold this
-// browser keeps (ontic.web.shell.req.rail_split). The rail's hooks write both.
+// Runs in the head before the first paint, so the rail draws with the width
+// (ontic.web.shell.req.rail_width), the split and the fold this browser keeps
+// (ontic.web.shell.req.rail_split). The rail's hooks write all three.
 try {
   const root = document.documentElement
+  const width = Number(localStorage.getItem("ontic:rail-width"))
+  if (width > 0 && Number.isFinite(width)) {
+    // The bounds of Rail.width_handle/1: the toolbar, which the look sizes, and the rail take at
+    // most 45 percent.
+    const most = Math.round(window.innerWidth * 0.45)
+    root.style.setProperty("--o-layout-side", `max(260px, min(${Math.round(width)}px, 480px, ${most}px - var(--o-sp-14)))`)
+  }
   const share = Number(localStorage.getItem("ontic:rail-projects"))
   if (share > 0 && share <= 100) root.style.setProperty("--o-rail-projects", share + "%")
   if (localStorage.getItem("ontic:rail-projects-fold") === "folded") root.dataset.railProjects = "folded"
