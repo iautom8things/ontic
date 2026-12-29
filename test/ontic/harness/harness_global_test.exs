@@ -684,7 +684,7 @@ defmodule Ontic.Harness.HarnessGlobalTest do
 
       assert launch.executable == bin
       assert Path.type(launch.executable) == :absolute
-      assert Grok.argv(launch) == ["agent", "stdio"]
+      assert Grok.argv(launch) == ["agent", "--no-leader", "stdio"]
       assert Map.new(launch.env)["GROK_HOME"] == grok_home
       assert {"OPENAI_API_KEY", false} in launch.env and {"GH_TOKEN", false} in launch.env
     end
@@ -715,8 +715,8 @@ defmodule Ontic.Harness.HarnessGlobalTest do
     starts = for %{"start" => start} <- claude_log(log), do: start
 
     assert [
-             %{"argv" => ["agent", "stdio"], "watched_set" => []} = first,
-             %{"argv" => ["agent", "stdio"], "watched_set" => []}
+             %{"argv" => ["agent", "--no-leader", "stdio"], "watched_set" => []} = first,
+             %{"argv" => ["agent", "--no-leader", "stdio"], "watched_set" => []}
            ] = starts
 
     assert first["env"]["GROK_HOME"] == grok_home

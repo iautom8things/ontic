@@ -52,7 +52,7 @@ defmodule Ontic.Host.GrokHostTest do
       {:ok, launch} = Launch.build(definition, session, nil)
 
       assert launch.executable == grok()
-      assert Grok.argv(launch) == ["agent", "stdio"]
+      assert Grok.argv(launch) == ["agent", "--no-leader", "stdio"]
       assert Map.new(launch.env)["GROK_HOME"] == home
 
       result =
