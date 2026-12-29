@@ -74,10 +74,11 @@ defmodule Ontic.Tools.Workers do
       ),
       tool(
         "workers.status",
-        "Each worker, or one: ticket, project, session_id, state (queued, starting, running, waiting on you, idle, failed to start, ended_early, crashed, or ended with end_reason), harness, model, profile, the effort its start named, track stage (started, working, checks, pr_open, merged), last action, open holds with the minutes each has waited, PR number, setup_log tail, stderr_tail, and own cleanup. With ticket_ref also its branch and commit, whether origin has that commit (pushed) and the files that are not committed. A read: it starts and changes nothing.",
+        "Every worker that has not ended, in one call without arguments, then the number of ended ones with a line for each of the newest ten. Of each: ticket, project, session_id, state (queued, starting, running, waiting on you, idle, failed to start, ended_early, crashed, or ended with end_reason), harness, model, profile, the effort its start named, track stage (started, working, checks, pr_open, merged), last action, open holds with the minutes each has waited, PR number, setup_log tail, stderr_tail, and own cleanup. A live one also has started_at, turn_minutes, silent_minutes since anything came from it, in_call with its minutes, what runs in the background and last_words, the end of what it wrote. With ticket_ref also its branch and commit, whether origin has that commit (pushed) and the files that are not committed. A read: it starts and changes nothing.",
         %{
-          "ticket_ref" => str("One worker's ticket or adhoc- ref. Default: newest workers."),
-          "limit" => int("Number of workers to list. Default 50, at most 500."),
+          "ticket_ref" => str("One worker's ticket or adhoc- ref. Default: every live worker."),
+          "limit" =>
+            int("List this many of the newest workers in full, ended ones too, at most 500."),
           "instance" =>
             str(
               "Another of #{Ontic.Identity.display_name()}'s machines to read, by its peers.json name. Default: this one, or for one worker the machine you started it on."
@@ -406,14 +407,13 @@ defmodule Ontic.Tools.Workers do
 
   # A work session sees work workers and its own shared project (ontic.domains.req.scoped_reads).
   defp local("workers.status", args, ctx) do
-    workers =
-      Workers.status(optional(args, "ticket_ref"), ctx.now,
-        limit: integer(args, "limit"),
-        work_only: Context.work?(ctx),
-        shared_project_id: ctx.shared_project_id
-      )
+    ref = optional(args, "ticket_ref")
+    limit = integer(args, "limit")
+    sees = [work_only: Context.work?(ctx), shared_project_id: ctx.shared_project_id]
 
-    {:ok, %{workers: workers}}
+    if ref || limit,
+      do: {:ok, %{workers: Workers.status(ref, ctx.now, [{:limit, limit} | sees])}},
+      else: {:ok, Workers.overview(ctx.now, sees)}
   end
 
   defp local("workers.read", args, ctx) do

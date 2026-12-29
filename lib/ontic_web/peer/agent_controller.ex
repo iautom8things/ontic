@@ -143,13 +143,15 @@ defmodule OnticWeb.Peer.AgentController do
     ref = text(params["ticket_ref"])
     now = DateTime.utc_now()
 
-    workers =
-      Workers.status(ref, now, [
-        {:limit, Ontic.Tools.Schema.integer(params, "limit")} | sees(conn)
-      ])
+    limit = Ontic.Tools.Schema.integer(params, "limit")
 
-    opened = Workers.opened(ref, Scope.one(conn), now)
-    json(conn, %{workers: Enum.map(workers ++ opened, &(&1 |> busy() |> shown(conn)))})
+    answer =
+      if ref || limit,
+        do: %{workers: Workers.status(ref, now, [{:limit, limit} | sees(conn)])},
+        else: Workers.overview(now, sees(conn))
+
+    workers = answer.workers ++ Workers.opened(ref, Scope.one(conn), now)
+    json(conn, %{answer | workers: Enum.map(workers, &(&1 |> busy() |> shown(conn)))})
   end
 
   defp start_id(params) do

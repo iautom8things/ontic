@@ -161,6 +161,54 @@ defmodule Ontic.OperatorTest do
     refute "watches.*" in current(operator).tools
   end
 
+  # Today's text of the Operator, and what the first release with one said.
+  defp operator_texts do
+    today =
+      nil |> Ontic.Agents.Seeds.definitions(:home) |> Enum.find(&(&1.slug == "operator"))
+
+    earlier =
+      Regex.replace(
+        ~r/- Look yourself.*?(?=- Asked to do something)/s,
+        today.instructions,
+        fn _ ->
+          """
+          - Look yourself and answer with what you found. Asked if a worker or a thread
+            is stuck, read its last output (workers.read, conversations.read) and say
+            what it does now and what it waits for. "Check its thread" is no answer.
+          - Start with the answer and keep it short. When you have to look something up
+            first, say so in a few words before the first tool call.
+          """
+        end
+      )
+
+    {today.instructions, earlier}
+  end
+
+  defp operator!(text),
+    do: diagnose!(%{slug: "operator", name: "Ontic Operator", instructions: text})
+
+  @tag spec: "ontic.agents.seed_diagnose"
+  test "an Operator still on the first release's text takes today's once" do
+    {today, earlier} = operator_texts()
+    operator!(earlier)
+    seed!()
+    operator = Agents.get("operator")
+    assert current(operator).instructions == today
+
+    # The owner goes back to the earlier text, and the next boot leaves it.
+    {:ok, _} = Agents.update(:owner, operator, %{instructions: earlier}, operator.version)
+    seed!()
+    assert current(operator).instructions == earlier
+  end
+
+  @tag spec: "ontic.agents.seed_diagnose"
+  test "an Operator whose text the owner changed keeps it" do
+    {_today, earlier} = operator_texts()
+    operator = operator!(earlier <> "Answer in Dutch.")
+    seed!()
+    assert current(operator).instructions == earlier <> "Answer in Dutch."
+  end
+
   @tag spec: "ontic.agents.seed_diagnose"
   test "an agent of the owner's under operator keeps its slug, and the Operator the old one" do
     {:ok, %{agent: theirs}} =

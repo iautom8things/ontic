@@ -727,7 +727,7 @@ defmodule OnticWeb.Peer.ScopeTest do
 
     read = fn domains ->
       allow!(domains)
-      call(:get, "/peer/v1/agent/workers/status") |> json_response(200)
+      call(:get, "/peer/v1/agent/workers/status", %{"limit" => 50}) |> json_response(200)
     end
 
     assert %{"workers" => [%{"ticket" => "oakfield-7"} = worker]} = read.(["work"])
