@@ -59,6 +59,9 @@ defmodule Ontic.PrWatcher.Watch do
     field :details, :map, default: %{}
     field :details_hash, :string
     field :last_checked_at, :utc_datetime_usec
+    # Times Ontic asked GitHub, since it was made or since `checks_since`.
+    field :checks_count, :integer, default: 0
+    field :checks_since, :utc_datetime_usec
     field :last_succeeded_at, :utc_datetime_usec
     field :state_changed_at, :utc_datetime_usec
     field :pending_delivery, :map

@@ -422,7 +422,13 @@ defmodule OnticWeb.SchedulesLiveTest do
     assert has_element?(view, "#schedules-filters-project", "Garden")
     assert has_element?(view, "#schedules-filters-project", "Larkspur")
 
+    ours |> Ecto.Changeset.change(runs_count: 12) |> Repo.update!()
+    pr |> Ecto.Changeset.change(checks_count: 1, checks_since: now) |> Repo.update!()
+
     pick(view, %{"project" => "garden"})
+    assert has_element?(view, "#routine-#{ours.id} [data-times]", "Ran 12 times")
+    since = "Checked once since #{Ontic.Stamp.date(Ontic.Stamp.local_date(now), now)}"
+    assert has_element?(view, "#pr-watch-#{pr.id} [data-times]", since)
 
     for id <- ["routine-#{ours.id}", "watch-#{watch.id}", "pr-watch-#{pr.id}"],
         do: assert(has_element?(view, "#" <> id))

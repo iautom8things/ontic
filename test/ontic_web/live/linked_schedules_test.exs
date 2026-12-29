@@ -37,6 +37,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
       delivery: :own_thread,
       enabled: true,
       next_run_at: next,
+      runs_count: 3,
       inserted_at: at
     }
 
@@ -94,7 +95,9 @@ defmodule OnticWeb.LinkedSchedulesTest do
     "target_kind" => "agent",
     "target_ref" => "garden-pm",
     "target_name" => "Garden PM",
-    "status" => "active"
+    "status" => "active",
+    "checks_count" => 41,
+    "checks_since" => "2026-12-09T08:00:00.000000Z"
   }
 
   defp annex!(capabilities, reply \\ {200, %{"done" => true}}) do
@@ -172,7 +175,16 @@ defmodule OnticWeb.LinkedSchedulesTest do
     view = open(conn)
 
     assert has_element?(view, "#routine-annex--#{@routine} [data-origin]", "Garden")
+    assert has_element?(view, "#routine-annex--#{@routine} [data-times]", "Ran 3 times")
     assert has_element?(view, "#command-annex--#{@command} [data-origin]", "No project")
+    refute has_element?(view, "#command-annex--#{@command} [data-times]")
+
+    assert has_element?(
+             view,
+             "#pr-watch-annex--pw-1 [data-times]",
+             "Checked 41 times since Dec 9"
+           )
+
     # A machine on an older Ontic says neither project nor age.
     refute has_element?(view, "#watch-annex--#{@watch} [data-origin]")
     assert has_element?(view, "#schedules-filters", "Garden (annex)")

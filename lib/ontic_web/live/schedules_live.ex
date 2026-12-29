@@ -510,6 +510,8 @@ defmodule OnticWeb.SchedulesLive do
               :mergeable,
               :wake_on,
               :last_checked_at,
+              :checks_count,
+              :checks_since,
               :next_check_at,
               :updated_at,
               :error,

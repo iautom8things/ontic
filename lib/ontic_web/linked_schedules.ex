@@ -26,9 +26,11 @@ defmodule OnticWeb.LinkedSchedules do
   @path "/peer/v1/operator/schedules"
   @wait_ms to_timeout(second: 5)
 
-  @schedule ~w(id name domain cron delivery enabled next_run_at inserted_at)a
+  @schedule ~w(id name domain cron delivery enabled next_run_at inserted_at
+               runs_count runs_since)a
   @sent ~w(id status error thread_id started_at)a
-  @command ~w(id name domain cron enabled pause_note next_run_at failing_since inserted_at)a
+  @command ~w(id name domain cron enabled pause_note next_run_at failing_since inserted_at
+              runs_count runs_since)a
   @run ~w(id attempt pid started_at retry_at stop_requested_at stopped_by finished_at outcome
           exit_code reason last_line result time_limit_minutes)a
   @watch ~w(id kind status domain label stop_condition next_run_at interval_seconds backoff
@@ -316,7 +318,7 @@ defmodule OnticWeb.LinkedSchedules do
   defp rows(name, domains, body) do
     routines =
       for %{"schedule" => %{"id" => id} = json} = row <- List.wrap(body["routines"]),
-          schedule = struct_of(%Schedule{}, json, @schedule),
+          schedule = struct_of(%Schedule{runs_count: nil}, json, @schedule),
           schedule.domain in domains do
         %{
           instance: name,
@@ -331,7 +333,7 @@ defmodule OnticWeb.LinkedSchedules do
 
     commands =
       for %{"command" => %{"id" => id} = json} = row <- List.wrap(body["commands"]),
-          command = struct_of(%Routine{}, json, @command),
+          command = struct_of(%Routine{runs_count: nil}, json, @command),
           command.domain in domains do
         %{
           instance: name,

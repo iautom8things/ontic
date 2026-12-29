@@ -1101,6 +1101,8 @@ defmodule OnticWeb.Peer.ReadController do
       "review_threads_truncated" => d["review_threads_truncated"] == true,
       "has_error" => is_binary(w.error) and w.error != "",
       "last_checked_at" => w.last_checked_at,
+      "checks_count" => w.checks_count,
+      "checks_since" => w.checks_since,
       "last_succeeded_at" => w.last_succeeded_at,
       "state_changed_at" => w.state_changed_at,
       "next_check_at" => w.next_check_at,

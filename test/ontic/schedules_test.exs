@@ -204,6 +204,9 @@ defmodule Ontic.SchedulesTest do
            ] =
              Schedules.runs(schedule.id)
 
+    # Two went out, and the slot that came again is none.
+    assert %{runs_count: 2, runs_since: nil} = Repo.reload!(schedule)
+
     # A retried tick reuses the run's message id, so it starts no second turn.
     assert manual_run.message_id == Run.message_id(manual_run.id)
   end
@@ -224,6 +227,7 @@ defmodule Ontic.SchedulesTest do
     assert {:ok, :sent} = ScheduleTick.perform(job)
     assert [%{status: :sent, session_id: session_id}] = Schedules.runs(schedule.id)
     assert Inbox.message_ids(session_id) == [run.message_id]
+    assert Repo.reload!(schedule).runs_count == 1
   end
 
   @tag spec: "ontic.schedules.req.lifecycle"

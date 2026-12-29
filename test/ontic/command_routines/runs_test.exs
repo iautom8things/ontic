@@ -75,6 +75,10 @@ defmodule Ontic.CommandRoutines.RunsTest do
     # What ran stays, the values it ran with do not.
     assert last.environment == "TOKEN\nCI"
     assert Runs.settle(third, ending(), @nothing) == :taken
+
+    # Three tries are one run, and the test of a draft is none.
+    run!(routine, %{trigger: "test"})
+    assert Repo.reload!(routine).runs_count == 1
   end
 
   @tag spec: "ontic.command_routines.req.retry"
