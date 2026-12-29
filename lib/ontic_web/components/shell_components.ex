@@ -94,6 +94,7 @@ defmodule OnticWeb.ShellComponents do
         threads={@threads}
       />
     </div>
+    <.live_component module={OnticWeb.UpdateRow} id="update-row" />
     """
   end
 

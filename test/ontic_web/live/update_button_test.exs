@@ -74,6 +74,11 @@ defmodule OnticWeb.UpdateButtonTest do
     assert has_element?(view, "#rail #update-button", "Update to 0.2.517")
     assert has_element?(view, "##{UpdateButton.id(:phone)} + #tabbar")
     assert has_element?(view, "#phone-update-button", "Update to 0.2.517")
+
+    # The page ends above it, from the moment it shows until it is gone.
+    assert has_element?(view, "#update-row[data-shown] + #page-column #main")
+    say(view, state(nil, []))
+    assert has_element?(view, "#update-row:not([data-shown]) + #page-column")
   end
 
   test "All on <version> goes by itself, and a failed machine stays until Dismiss", %{conn: conn} do
@@ -85,8 +90,10 @@ defmodule OnticWeb.UpdateButtonTest do
     failed = state(:stopped, [machine("homebox", :done), machine("annex", :failed)])
     say(view, failed)
     refute has_element?(view, "#update-all")
+    assert has_element?(view, "#update-row[data-shown]")
     view |> element("#update-dismiss") |> render_click()
     refute has_element?(view, "#update-button")
+    refute has_element?(view, "#update-row[data-shown]")
 
     say(view, state(:offer, [machine("homebox", :behind)]))
     refute has_element?(view, "#update-dismiss")

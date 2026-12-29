@@ -4256,6 +4256,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="thread"
         data-instance={@remote.instance}
         data-inspector-open={@remote.usage or @remote.activity != nil or @remote.tab != nil}
+        data-diff-beside={@diff? and @diff_beside?}
         class="flex min-h-full flex-col"
       >
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">

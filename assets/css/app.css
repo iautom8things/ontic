@@ -277,7 +277,8 @@
    the newest message. Not group-has-*: Tailwind ends that selector in *, and
    then a :has() makes every change on the page restyle all of it. A :has()
    stands on a class, an attribute or an id, the rule ends in one, and both
-   outside :is() (has_any_element of mix ontic.lint.literals). */
+   outside :is() (has_any_element of mix ontic.lint.literals). It looks inside its element or
+   at the next one, never along all later ones with ~ (has_later_siblings). */
 @custom-variant band-question (#dock-band:has([data-question]:not([hidden])) &);
 @custom-variant band-return (#dock-band:has([data-return]:not([inert])) &);
 
@@ -308,7 +309,7 @@
   --o-update-row: calc(var(--o-hit) + var(--o-sp-1));
 }
 
-#shell:has(~ #phone-dock > * > #phone-update-button) {
+#update-row[data-shown] + #page-column {
   --o-over-tabbar: var(--o-update-row);
 }
 
@@ -3711,7 +3712,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
    The Diff drawer takes the same column until its wide view. */
 @media (min-width: 70rem) {
   #thread[data-inspector-open],
-  #shell:has(~ #page-overlays #diff-sheet.o-inspector) #thread {
+  #thread[data-diff-beside] {
     margin-inline-end: calc(var(--o-layout-drawer) + var(--o-side-end, 0px));
   }
 

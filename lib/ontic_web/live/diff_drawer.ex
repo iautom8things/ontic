@@ -225,6 +225,8 @@ defmodule OnticWeb.DiffDrawer do
             _ -> :uncommitted
           end
 
+        beside(true)
+
         socket
         |> assign(@closed)
         |> assign(
@@ -247,8 +249,12 @@ defmodule OnticWeb.DiffDrawer do
 
   defp close(socket) do
     send_update(OnticWeb.DrawerToggle, id: "diff-trigger", open: false)
+    beside(false)
     assign(socket, @closed)
   end
+
+  # The thread's page makes room for the drawer while it is not wide.
+  defp beside(beside?), do: send(self(), {:diff_beside, beside?})
 
   defp thread_key(thread), do: Map.take(thread || %{}, [:kind, :slug, :ref])
 
@@ -260,6 +266,7 @@ defmodule OnticWeb.DiffDrawer do
   def handle_event("wide", _params, socket) do
     wide = !socket.assigns.wide
     view = if wide, do: socket.assigns.view, else: :unified
+    beside(not wide)
     {:noreply, assign(socket, wide: wide, view: view)}
   end
 

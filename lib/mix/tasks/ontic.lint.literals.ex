@@ -32,7 +32,8 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
   tag, and not inside `:is()` or `:where()`: the one that carries `:has()`,
   which is not `html`, `body` or a bare `:root` either, and the last one.
   `mix ontic.lint.controls` refuses Tailwind's `group-has-*`, which has the
-  same fault.
+  same fault. A `:has(~ ...)` is refused too (has_later_siblings): WebKit then
+  looks along all later siblings each time one of them comes or goes.
 
   It also counts the Postgres-only SQL each lib file holds against
   test/lint/postgres_sql.txt, one "COUNT PATH" a line. More than the listed
@@ -209,12 +210,23 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
     if String.ends_with?(file, ".css") do
       for {line, selector} <- selectors(blank_comments(text)),
           String.contains?(selector, ":has("),
-          any_element?(selector),
-          do:
-            "#{file}:#{line}: has_any_element #{selector} " <>
-              "(name both ends, as .card:has(:checked) .card-mark does)"
+          fault = has_fault(selector),
+          do: "#{file}:#{line}: #{fault}"
     else
       []
+    end
+  end
+
+  defp has_fault(selector) do
+    cond do
+      any_element?(selector) ->
+        "has_any_element #{selector} (name both ends, as .card:has(:checked) .card-mark does)"
+
+      selector =~ ~r/:has\((?:[^{}]*,)?\s*[~]/ ->
+        "has_later_siblings #{selector} (let the element say it, as .card[data-open] does)"
+
+      true ->
+        nil
     end
   end
 
