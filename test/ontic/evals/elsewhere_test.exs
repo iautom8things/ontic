@@ -224,6 +224,25 @@ defmodule Ontic.Evals.ElsewhereTest do
     assert %{status: :done} = Experiments.get(experiment.id)
   end
 
+  test "the time before a start counts until the result is fetched", c do
+    task!(c.folder)
+    started!(c)
+    drain()
+    there = experiment!(c)
+    here = %{there | machine: Instances.name()}
+
+    minutes = fn experiment, ms ->
+      Repo.update_all(Ontic.Evals.Trial, set: [duration_ms: ms])
+      Experiments.estimate(experiment).minutes
+    end
+
+    # 40 runs, 2 at a time, and a look every 10 seconds.
+    assert %{runs: 40, known_cases: 0} = Experiments.estimate(there)
+    assert minutes.(there, 300) == 4
+    assert minutes.(there, 12_000) == 7
+    assert minutes.(here, 12_000) == ceil(40 * 12 / Experiments.at_once() / 60)
+  end
+
   test "a machine that is off keeps the run waiting, and one that is unlinked holds it", c do
     task!(c.folder)
     {experiment, trial} = started!(c)

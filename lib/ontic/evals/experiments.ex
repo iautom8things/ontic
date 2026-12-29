@@ -264,6 +264,8 @@ defmodule Ontic.Evals.Experiments do
     safe? = length(Rounds.safety(experiment)) >= Rounds.safety_tasks()
 
     {ms, tokens, rough?} = usual(experiment)
+    ms = ms && number(ms)
+    ms = if ms && Elsewhere.runs?(experiment), do: Elsewhere.until_fetched(ms), else: ms
 
     %{
       runs: runs,
@@ -271,7 +273,7 @@ defmodule Ontic.Evals.Experiments do
       later: if(later? and safe?, do: Rounds.most(experiment, :second), else: 0),
       # `confirm/2` will refuse, so a page says it before the first round is spent.
       no_second: later? and not safe?,
-      minutes: ms && ceil(number(ms) * (runs + known) / at_once(experiment) / 60_000),
+      minutes: ms && ceil(ms * (runs + known) / at_once(experiment) / 60_000),
       tokens: tokens && round(number(tokens) * (runs + known)),
       rough: rough?
     }
