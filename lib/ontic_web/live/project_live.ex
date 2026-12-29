@@ -2754,8 +2754,8 @@ defmodule OnticWeb.ProjectLive do
     end
   end
 
-  def handle_event("allow_session_hold", %{"id" => id}, socket) do
-    case Holds.approve(:owner, id, scope: :session) do
+  def handle_event("allow_session_hold", %{"id" => id} = params, socket) do
+    case Holds.approve(:owner, id, scope: :session, note: params["note"]) do
       {:ok, hold} ->
         {:noreply, socket |> load_tab_with_stats(:reload) |> put_flash(:info, hold.result)}
 

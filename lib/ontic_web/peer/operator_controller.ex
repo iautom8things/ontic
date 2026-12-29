@@ -98,7 +98,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.{Attachments, Attention, Holds, Pending, Repo, Sources, Workers}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Remote, Store}
-  alias Ontic.Holds.{About, Hold}
+  alias Ontic.Holds.{About, Hold, Words}
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
   alias Ontic.PrWatcher
@@ -1791,8 +1791,8 @@ defmodule OnticWeb.Peer.OperatorController do
        when kind in [:ask, :cross_domain] do
     case decision do
       "deny" -> Holds.deny(actor, hold.ref, params["note"])
-      "allow_session" -> Holds.approve(actor, hold.ref, scope: :session)
-      "allow_once" -> Holds.approve(actor, hold.ref, scope: :once)
+      "allow_session" -> Holds.approve(actor, hold.ref, scope: :session, note: params["note"])
+      "allow_once" -> Holds.approve(actor, hold.ref, scope: :once, note: params["note"])
     end
   end
 
@@ -1800,8 +1800,8 @@ defmodule OnticWeb.Peer.OperatorController do
        when kind in [:tool_hold, :field_change] do
     case decision do
       "deny" -> Holds.deny(actor, hold.ref, params["note"])
-      "allow_session" -> Holds.approve(actor, hold.ref, scope: :session)
-      "approve" -> Holds.approve(actor, hold.ref)
+      "allow_session" -> Holds.approve(actor, hold.ref, scope: :session, note: params["note"])
+      "approve" -> Holds.approve(actor, hold.ref, note: params["note"])
     end
   end
 
@@ -1832,15 +1832,20 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp run(%Row{kind: :routine_proposal, data: %{hold: hold}}, decision, actor, _peer, params) do
     case decision do
-      "deny" -> Holds.deny(actor, hold.ref, params["note"])
-      "approve" -> Holds.approve(actor, hold.ref, run_now: params["run_now"] == true)
+      "deny" ->
+        Holds.deny(actor, hold.ref, params["note"])
+
+      "approve" ->
+        Holds.approve(actor, hold.ref, run_now: params["run_now"] == true, note: params["note"])
     end
   end
 
-  defp run(%Row{kind: :draft, data: %{hold: hold, card: card}}, decision, _actor, peer, _params) do
+  defp run(%Row{kind: :draft, data: %{hold: hold, card: card}}, decision, _actor, peer, params) do
+    note = Words.clean(params["note"])
+
     case decision do
-      "deny" -> Attention.deny_draft(hold.ref, mcpd_actor(peer))
-      "approve" -> Attention.approve_draft(hold.ref, mcpd_actor(peer), card)
+      "deny" -> Attention.deny_draft(hold.ref, mcpd_actor(peer), note)
+      "approve" -> Attention.approve_draft(hold.ref, mcpd_actor(peer), card, note)
     end
   end
 

@@ -1685,7 +1685,7 @@ defmodule OnticWeb.ThreadLive.Home do
     row = Attention.row(socket.assigns.attention, params["row"] || "")
     card = (row && row.data[:card]) || Poller.card_for(ref)
 
-    case Attention.approve_draft(ref, actor(socket), card) do
+    case Attention.approve_draft(ref, actor(socket), card, Words.clean(params["note"])) do
       {:ok, decided} ->
         socket
         |> poll()
@@ -1698,8 +1698,8 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp tap("att_deny", %{"hold" => ref}, socket) do
-    case Attention.deny_draft(ref, actor(socket)) do
+  defp tap("att_deny", %{"hold" => ref} = params, socket) do
+    case Attention.deny_draft(ref, actor(socket), Words.clean(params["note"])) do
       {:ok, _hold} ->
         socket
         |> poll()
@@ -1841,7 +1841,7 @@ defmodule OnticWeb.ThreadLive.Home do
     do: remote(socket, row, decision, ObjectComponents.own_words_opts(row, params))
 
   defp act("att_approve", %Row{source: :peer} = row, params, socket),
-    do: remote(socket, row, "approve", ObjectComponents.approval_opts(params))
+    do: remote(socket, row, "approve", ObjectComponents.peer_approval_opts(row, params))
 
   defp act("att_decide", %Row{source: :peer} = row, %{"choice" => choice} = params, socket),
     do: remote(socket, row, "decide", choice: choice, note: Words.clean(params["note"]))
@@ -1851,8 +1851,8 @@ defmodule OnticWeb.ThreadLive.Home do
     remote(socket, row, "answer", answers: answers)
   end
 
-  defp act("att_deny", %Row{source: :peer} = row, _params, socket),
-    do: remote(socket, row, "deny")
+  defp act("att_deny", %Row{source: :peer} = row, params, socket),
+    do: remote(socket, row, "deny", ObjectComponents.own_words_opts(row, params))
 
   defp act("att_thumbs", %Row{source: :peer} = row, _params, socket),
     do: remote(socket, row, "thumbs_up")
@@ -2088,8 +2088,8 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp act("att_deny", %Row{kind: :routine_proposal, data: %{hold: hold}}, _params, socket) do
-    case Holds.deny(:owner, hold) do
+  defp act("att_deny", %Row{kind: :routine_proposal, data: %{hold: hold}}, params, socket) do
+    case Holds.deny(:owner, hold, params["note"]) do
       {:ok, _} -> socket |> settled() |> put_flash(:info, "Routine dismissed.")
       {:error, reason} -> put_flash(socket, :error, message(reason))
     end
@@ -2331,7 +2331,7 @@ defmodule OnticWeb.ThreadLive.Home do
         socket |> decision_state(id, nil) |> put_kept(id, answer)
 
       {:ok, outcome} ->
-        text = remote_text(if(outcome == "older", do: outcome, else: decision), instance)
+        text = remote_text(outcome, decision, instance)
 
         socket
         |> update(:home_names, &Map.delete(&1, id))
@@ -2364,6 +2364,9 @@ defmodule OnticWeb.ThreadLive.Home do
     socket |> Shell.put_attention(state) |> load()
   end
 
+  # How an older machine took the owner's words (`Remote.decide_approval/3`).
+  @older ~w(older noted note_lost)
+
   @doc "Why a decision sent to the machine `instance` did not settle, in words."
   @spec remote_refusal(term(), String.t(), String.t()) :: String.t()
   def remote_refusal(reason, decision, instance) do
@@ -2395,8 +2398,21 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
+  @doc "What a decision sent to the machine `instance` did, by its `outcome` there."
+  @spec remote_text(String.t(), String.t(), String.t()) :: String.t()
+  def remote_text(outcome, _decision, instance) when outcome in @older,
+    do: remote_text(outcome, instance)
+
+  def remote_text(_outcome, decision, instance), do: remote_text(decision, instance)
+
   @doc "What a decision sent to the machine `instance` did."
   @spec remote_text(String.t(), String.t()) :: String.t()
+  def remote_text("noted", instance),
+    do: "#{instance} runs an older Ontic. Your answer went, and your note as a message."
+
+  def remote_text("note_lost", instance),
+    do: "Your answer went to #{instance}, but your note did not. Write it in the thread there."
+
   def remote_text("older", instance),
     do:
       "#{instance} runs an older Ontic. The agent there gets your words, and the card is closed."

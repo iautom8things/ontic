@@ -241,6 +241,11 @@ defmodule Ontic.Fleet.Remote do
   def own_words?(%{snapshot: %{"capabilities" => %{"own_words" => true}}}), do: true
   def own_words?(_peer), do: false
 
+  @doc "Whether the peer hands a note with a yes, or with any answer to a draft, to its agent."
+  @spec approval_notes?(map() | nil) :: boolean()
+  def approval_notes?(%{snapshot: %{"capabilities" => %{"approval_notes" => true}}}), do: true
+  def approval_notes?(_peer), do: false
+
   @doc """
   Whether a thread of the peer takes files into its message field here. No snapshot says it of
   a thread the peer does not share, but each Ontic that sends the thread tree does.
@@ -2079,6 +2084,10 @@ defmodule Ontic.Fleet.Remote do
   may carry a `:note`. A peer on an older release knows neither, so it gets the words in the
   way it does take: with a Dismiss, or as the answer to the question. That answers `"older"`.
 
+  An older release drops the `:note` of a yes, and any note on a draft. There the note goes as
+  the owner's message to the thread `:slug`, right after the decision: `"noted"`, or
+  `"note_lost"` when it did not arrive.
+
   Answers `{:ok, outcome}` (`"decided"`, or `"already"` when the peer had
   settled it), or `{:error, reason}`: `:offline`, `:timeout`, `:updating`
   when the peer has no such route yet, `:gone`, `:short_name`,
@@ -2089,10 +2098,36 @@ defmodule Ontic.Fleet.Remote do
           {:ok, String.t()} | {:error, term()}
   def decide_approval(instance, {kind, _id} = target, opts) do
     older = older_words(kind, opts, opts[:note])
+    peer = Store.get(instance)
 
-    if older == nil or own_words?(Store.get(instance)),
-      do: post_decision(instance, target, opts),
-      else: with({:ok, "decided"} <- post_decision(instance, target, older), do: {:ok, "older"})
+    cond do
+      older != nil and not own_words?(peer) ->
+        with {:ok, "decided"} <- post_decision(instance, target, older), do: {:ok, "older"}
+
+      dropped?(kind, opts) and not approval_notes?(peer) ->
+        with {:ok, "decided"} <- post_decision(instance, target, Keyword.delete(opts, :note)),
+             do: {:ok, note_after(instance, opts)}
+
+      true ->
+        post_decision(instance, target, opts)
+    end
+  end
+
+  defp dropped?(kind, opts) do
+    opts[:note] not in [nil, ""] and
+      (kind == :draft or
+         opts[:decision] in ~w(allow_once allow_session) or
+         (opts[:decision] == "approve" and
+            kind in [:tool_hold, :field_change, :routine_proposal]))
+  end
+
+  defp note_after(instance, opts) do
+    body = %{"text" => opts[:note], "message_id" => Ecto.UUID.generate()}
+
+    with "" <> slug <- opts[:slug],
+         {:ok, _took} <- thread_action(instance, slug, :send, body),
+         do: "noted",
+         else: (_none -> "note_lost")
   end
 
   # How an older release takes the owner's own words, or nil where they need no other way.

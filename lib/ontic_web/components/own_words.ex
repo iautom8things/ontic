@@ -31,6 +31,10 @@ defmodule OnticWeb.Components.OwnWords do
   attr :thread, :map, default: nil, doc: "the thread of a peer's hold, which keeps its files"
   attr :after?, :boolean, default: false, doc: "a note to the answer they gave"
 
+  attr :note_only?, :boolean,
+    default: false,
+    doc: "words go with a yes or a no here, and are no answer by themselves"
+
   def own_words(assigns) do
     ~H"""
     <div
@@ -53,8 +57,16 @@ defmodule OnticWeb.Components.OwnWords do
           id={@id <> "-own"}
           name="words"
           value=""
-          placeholder={if @after?, do: "Add a note", else: "Add a note, or your own answer"}
-          aria-label={if @after?, do: "Add a note to your answer", else: "Your own words"}
+          placeholder={
+            if @after? or @note_only?, do: "Add a note", else: "Add a note, or your own answer"
+          }
+          aria-label={
+            cond do
+              @after? -> "Add a note to your answer"
+              @note_only? -> "Add a note, which goes with the button you press"
+              true -> "Your own words"
+            end
+          }
           autocomplete="off"
         />
         <input type="hidden" name="note" value="" data-note />
@@ -72,7 +84,7 @@ defmodule OnticWeb.Components.OwnWords do
 
         const ATTACHED = /^Attached: (.+) \(\S+\)$/
         // The taps that answer the card. Snooze and the head's other buttons are none.
-        const ANSWERS = /answer_|deny|dismiss|allow_|approve|att_decide|att_remote|raise_limit/
+        const ANSWERS = /answer_|deny|dismiss|allow_|approve|att_decide|att_remote|att_signoff|raise_limit/
         const SAVE_AFTER = 700
 
         export default {

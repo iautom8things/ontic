@@ -228,7 +228,7 @@ defmodule Ontic.Holds.DecisionAskAndRoutineTest do
     assert Enum.any?(state.routine_proposals, &(&1.data.hold.id == hold.id))
     assert Enum.any?(state.rows, &(&1.kind == :routine_proposal and &1.data.hold.id == hold.id))
 
-    assert {:ok, approved} = Holds.approve(:owner, hold.id)
+    assert {:ok, approved} = Holds.approve(:owner, hold.id, note: "Only on weekdays.")
     assert approved.status == :approved
     schedule_id = approved.payload["schedule_id"]
     assert is_binary(schedule_id)
@@ -244,7 +244,9 @@ defmodule Ontic.Holds.DecisionAskAndRoutineTest do
              FakeHarness.prompts(log)
              |> Enum.any?(fn prompt ->
                text = prompt["text"] || ""
-               text =~ "[Ontic: routine approved]" and text =~ schedule_id
+
+               text =~ "[Ontic: routine approved]" and text =~ schedule_id and
+                 text =~ "adds: Only on weekdays."
              end)
            end)
   end

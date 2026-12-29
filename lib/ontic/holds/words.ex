@@ -28,6 +28,17 @@ defmodule Ontic.Holds.Words do
   def said(nil), do: nil
   def said(text), do: @attached |> Regex.replace(text, "") |> clean()
 
+  @doc "The words with the names of what is attached, for a receipt."
+  @spec shown(String.t()) :: String.t()
+  def shown(text) do
+    names = files(text)
+    with_files = if names != [], do: "with #{Enum.join(names, ", ")}"
+
+    if said = said(text),
+      do: Enum.join([said | List.wrap(with_files)], ", "),
+      else: with_files
+  end
+
   @doc "What `text` adds to the `sent` text it grew from, or nil when it adds nothing."
   @spec later(String.t() | nil, String.t() | nil) :: String.t() | nil
   def later(text, sent) do
@@ -44,6 +55,11 @@ defmodule Ontic.Holds.Words do
   @spec files(String.t() | nil) :: [String.t()]
   def files(nil), do: []
   def files(text), do: for([_line, name, _id] <- Regex.scan(@attached, text), do: name)
+
+  @doc "What is attached, as `Ontic.Attachments.taken/2` takes it."
+  @spec refs(String.t()) :: [map()]
+  def refs(text),
+    do: for([_line, name, id] <- Regex.scan(@attached, text), do: %{"id" => id, "name" => name})
 
   @doc "The line that stands for the attachment `id` named `name`."
   @spec attached_line(String.t(), String.t()) :: String.t()

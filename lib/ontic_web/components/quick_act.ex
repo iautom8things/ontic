@@ -500,7 +500,7 @@ defmodule OnticWeb.QuickAct do
     do: send_peer(socket, item, decision, ObjectComponents.own_words_opts(item.row, params))
 
   defp act("att_approve", params, item, socket),
-    do: send_peer(socket, item, "approve", ObjectComponents.approval_opts(params))
+    do: send_peer(socket, item, "approve", ObjectComponents.peer_approval_opts(item.row, params))
 
   defp act("att_decide", %{"choice" => choice} = params, item, socket) do
     note = Words.clean(params["note"])
@@ -515,23 +515,24 @@ defmodule OnticWeb.QuickAct do
     send_peer(socket, item, "answer", answers: answers)
   end
 
-  defp act("att_deny", _params, %{row: _} = item, socket), do: send_peer(socket, item, "deny")
+  defp act("att_deny", params, %{row: row} = item, socket),
+    do: send_peer(socket, item, "deny", ObjectComponents.own_words_opts(row, params))
 
   # The card they read goes with the tap, never a newer one: mcpd refuses a
   # digest that is no longer its own. With no card drawn there is no digest.
   # A card that ended leaves the one kept on the hold they read.
-  defp act("att_signoff", _params, %{entry: %{hold: hold} = entry}, socket) do
+  defp act("att_signoff", params, %{entry: %{hold: hold} = entry}, socket) do
     kept = if hold.card_state != :live, do: Sender.rendering(hold)
     card = Map.merge(kept || %{}, shown_card(entry))
 
-    case Attention.approve_draft(hold.ref, Shell.actor(), card) do
+    case Attention.approve_draft(hold.ref, Shell.actor(), card, Words.clean(params["note"])) do
       {:ok, decided} -> signed_off(socket, {:ok, hold}, Home.approved(decided))
       error -> signed_off(socket, error, nil)
     end
   end
 
-  defp act("att_deny", _params, %{entry: %{hold: hold}}, socket) do
-    result = Attention.deny_draft(hold.ref, Shell.actor())
+  defp act("att_deny", params, %{entry: %{hold: hold}}, socket) do
+    result = Attention.deny_draft(hold.ref, Shell.actor(), Words.clean(params["note"]))
     signed_off(socket, result, "Denied. Nothing was sent.")
   end
 
@@ -565,20 +566,21 @@ defmodule OnticWeb.QuickAct do
           {Holds.dismiss_question(:owner, id, note: params["note"]), "Dismissed the question."}
 
         "allow_once" ->
-          {Holds.approve(:owner, id, scope: :once), "Allowed once."}
+          {Holds.approve(:owner, id, scope: :once, note: params["note"]), "Allowed once."}
 
         "allow_session" ->
           # Its result says for how long: this session, or the thread.
-          {Holds.approve(:owner, id, scope: :session), nil}
+          {Holds.approve(:owner, id, scope: :session, note: params["note"]), nil}
 
         "raise_limit" ->
-          {Holds.approve(:owner, id, scope: :permanent), "Allowed and saved the workspace limit."}
+          {Holds.approve(:owner, id, scope: :permanent, note: params["note"]),
+           "Allowed and saved the workspace limit."}
 
         "approve" ->
-          {Holds.approve(:owner, id), "Approved. It can run once."}
+          {Holds.approve(:owner, id, note: params["note"]), "Approved. It can run once."}
 
         "deny" ->
-          {Holds.deny(:owner, id), "Denied."}
+          {Holds.deny(:owner, id, params["note"]), "Denied."}
       end
 
     decided(socket, result, done)
@@ -615,8 +617,7 @@ defmodule OnticWeb.QuickAct do
         {:noreply, peer_done(socket, id, Shell.decision_flash(choice, %{row: id, open: "true"}))}
 
       {:ok, {:ok, outcome}} ->
-        did = if outcome == "older", do: outcome, else: decision
-        {:noreply, peer_done(socket, id, Home.remote_text(did, name))}
+        {:noreply, peer_done(socket, id, Home.remote_text(outcome, decision, name))}
 
       {:ok, {:error, gone}} when gone in [:gone, :not_found] ->
         {:noreply, peer_done(socket, id, "Already settled on #{name}. Nothing changed.")}
@@ -685,7 +686,7 @@ defmodule OnticWeb.QuickAct do
          socket,
          %{id: id, row: %Row{kind: kind, data: data} = row},
          decision,
-         answer \\ []
+         answer
        ) do
     if data.down or socket.assigns.sent[id] == :sending do
       socket

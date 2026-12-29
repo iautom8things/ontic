@@ -6371,8 +6371,8 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  def handle_event("allow_session_hold", %{"id" => id}, socket) do
-    case Holds.approve(:owner, id, scope: :session) do
+  def handle_event("allow_session_hold", %{"id" => id} = params, socket) do
+    case Holds.approve(:owner, id, scope: :session, note: params["note"]) do
       {:ok, hold} ->
         {:noreply,
          socket
@@ -7019,15 +7019,17 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event(:apply_permission, _params, socket), do: {:noreply, socket}
 
-  def handle_event(decision, %{"hold" => id}, socket)
+  def handle_event(decision, %{"hold" => id} = params, socket)
       when decision in ~w(allow_once allow_session raise_limit deny approve) do
+    note = params["note"]
+
     result =
       case decision do
-        "raise_limit" -> Holds.approve(@actor, id, scope: :permanent)
-        "allow_once" -> Holds.approve(@actor, id, scope: :once)
-        "allow_session" -> Holds.approve(@actor, id, scope: :session)
-        "approve" -> Holds.approve(@actor, id)
-        "deny" -> Holds.deny(@actor, id)
+        "raise_limit" -> Holds.approve(@actor, id, scope: :permanent, note: note)
+        "allow_once" -> Holds.approve(@actor, id, scope: :once, note: note)
+        "allow_session" -> Holds.approve(@actor, id, scope: :session, note: note)
+        "approve" -> Holds.approve(@actor, id, note: note)
+        "deny" -> Holds.deny(@actor, id, note)
       end
 
     hold_decided(socket, id, result, decided(decision))
