@@ -36,7 +36,7 @@ defmodule Ontic.Tools do
 
   Families: memory, ontology, status, projects and agents, look, bw, conversations,
   outbox, archive, candidates, sources, workers, watches, pr, helpers, flows,
-  swarm, messages, logs, thread and media.
+  swarm, events, messages, logs, thread and media.
   """
   alias Ontic.Agents.Version
   alias Ontic.Evals.StandIns
@@ -86,7 +86,8 @@ defmodule Ontic.Tools do
     Ontic.Tools.Commitments,
     Ontic.Tools.Routines,
     Ontic.Tools.Flows,
-    Ontic.Tools.Swarm
+    Ontic.Tools.Swarm,
+    Ontic.Tools.Events
   ]
 
   @always ["look.tokens", "remember", "recall"]
@@ -107,7 +108,8 @@ defmodule Ontic.Tools do
 
   # A tool granted with another: media.generate_image shows its image the
   # way thread.show_image does, so whatever may show images may make them. A
-  # swarm is workers who write to each other, so it has no switch of its own.
+  # swarm is workers who write to each other, so it has no switch of its own. Events wake their
+  # reader later, as a watch does.
   @companions %{
     "media.generate_image" => "thread.show_image",
     "workers.read" => "workers.status",
@@ -115,7 +117,10 @@ defmodule Ontic.Tools do
     "swarm.finish" => "workers.start",
     "swarm.stop" => "workers.start",
     "swarm.post" => "messages.send",
-    "swarm.read" => "messages.send"
+    "swarm.read" => "messages.send",
+    "events.subscribe" => "watches.create",
+    "events.list" => "watches.list",
+    "events.unsubscribe" => "watches.cancel"
   }
 
   @doc "The tools that start another agent and follow it. Every agent has them until they are switched off."
@@ -187,6 +192,7 @@ defmodule Ontic.Tools do
   defp specs(Ontic.Tools.Routines), do: Ontic.Tools.Routines.tools()
   defp specs(Ontic.Tools.Flows), do: Ontic.Tools.Flows.tools()
   defp specs(Ontic.Tools.Swarm), do: Ontic.Tools.Swarm.tools()
+  defp specs(Ontic.Tools.Events), do: Ontic.Tools.Events.tools()
   defp specs(extra), do: extra.tools()
 
   defp run(Ontic.Tools.Memory, name, args, ctx), do: Ontic.Tools.Memory.call(name, args, ctx)
@@ -229,6 +235,8 @@ defmodule Ontic.Tools do
   defp run(Ontic.Tools.Routines, name, args, ctx), do: Ontic.Tools.Routines.call(name, args, ctx)
   defp run(Ontic.Tools.Flows, name, args, ctx), do: Ontic.Tools.Flows.call(name, args, ctx)
   defp run(Ontic.Tools.Swarm, name, args, ctx), do: Ontic.Tools.Swarm.call(name, args, ctx)
+
+  defp run(Ontic.Tools.Events, name, args, ctx), do: Ontic.Tools.Events.call(name, args, ctx)
 
   defp run(extra, name, args, ctx), do: extra.call(name, args, ctx)
 
@@ -304,6 +312,7 @@ defmodule Ontic.Tools do
   defp available?(%{family: Ontic.Tools.Media, name: name}, ctx),
     do: Ontic.Tools.Media.available?(name, ctx)
 
+  defp available?(%{family: Ontic.Tools.Events}, _ctx), do: Ontic.Events.offered?()
   defp available?(_spec, _ctx), do: true
 
   defp wire(specs) do
