@@ -2355,7 +2355,7 @@ defmodule OnticWeb.ObjectComponents do
             phx-target={@events_to}
             {click(@remote, "deny", %{"phx-click" => "deny_hold", "phx-value-id" => @hold.id})}
             disabled={@down}
-            class="max-desk:w-full"
+            class="max-desk:order-last max-desk:w-full"
           >
             Dismiss
           </.button>
