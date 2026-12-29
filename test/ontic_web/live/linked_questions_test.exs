@@ -119,7 +119,12 @@ defmodule OnticWeb.LinkedQuestionsTest do
       {:ok, view, _html} = live(conn, path)
       open.(view)
 
-      for words <- ["Old backups", "Delete them, or move them?", "Recommended choice · Move them"],
+      for words <- [
+            "Old backups",
+            "annex/h-31",
+            "Delete them, or move them?",
+            "Recommended choice · Move them"
+          ],
           do: assert(has_element?(view, card, words))
 
       assert has_element?(view, card <> " [data-instance=annex]")
