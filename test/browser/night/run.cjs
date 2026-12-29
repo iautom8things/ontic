@@ -1283,6 +1283,33 @@ const checks = [
     must(pages < 8, "Going up a little read " + pages + " pages")
     return pages + " pages, " + frames.length + " frames"
   }},
+  {name: "a small change on a long thread restyles a small part of the page", async run({page, open}) {
+    await open("Read the shelf lists")
+    await wait(1200)
+    // A :has() rule that ends in * or :is() makes Chromium restyle everything for one new mark.
+    const client = await page.context().newCDPSession(page)
+    const passes = []
+    client.on("Tracing.dataCollected", ({value}) => passes.push(...value
+      .filter(event => event.name === "UpdateLayoutTree").map(event => event.args.elementCount || 0)))
+    const all = await page.evaluate(() => document.querySelectorAll("body *").length)
+    const done = new Promise(resolve => client.once("Tracing.tracingComplete", resolve))
+    await client.send("Tracing.start", {transferMode: "ReportEvents", traceConfig: {includedCategories: ["devtools.timeline"]}})
+    await page.evaluate(() => {
+      const strip = document.querySelector("#thread-rail [data-marks]")
+      for (let n = 0; n < 5; n++) {
+        const mark = document.createElement("i")
+        strip.append(mark)
+        document.body.offsetTop
+        mark.remove()
+        document.body.offsetTop
+      }
+    })
+    await client.send("Tracing.end")
+    await done
+    must(passes.length, "No style pass was seen, so this shows nothing")
+    must(Math.max(...passes) < all / 2, "One mark restyled " + Math.max(...passes) + " of " + all + " elements")
+    return Math.max(...passes) + " of " + all + " elements"
+  }},
   {name: "going up reads on to the start of the thread", async run({page, open}) {
     // So high that the first page of the linked thread does not fill it, and nothing scrolls.
     await page.setViewportSize({width: 1440, height: 3000})

@@ -889,7 +889,7 @@ defmodule OnticWeb.DiffDrawer do
               data-file-head
               class={[
                 "flex min-w-0 items-center",
-                is_open && "group/head sticky top-0 layer-sticky bg-raised"
+                is_open && "sticky top-0 layer-sticky bg-raised"
               ]}
             >
               <DiffComponents.file_row
@@ -903,7 +903,7 @@ defmodule OnticWeb.DiffDrawer do
                 class={[
                   "flex shrink-0 items-center self-stretch",
                   if(is_open,
-                    do: "pr-3 group-has-[[aria-expanded]:hover]/head:bg-hover",
+                    do: "pr-3 [[aria-expanded]:hover+&]:bg-hover",
                     else: "pr-1"
                   )
                 ]}

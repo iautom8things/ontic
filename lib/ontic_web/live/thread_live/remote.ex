@@ -4024,6 +4024,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   :for={{dom_id, entry} <- @streams.entries}
                   id={dom_id}
                   data-provisional={entry[:provisional]}
+                  data-row
                   class="min-w-0"
                 >
                   <.run_line

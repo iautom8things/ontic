@@ -324,6 +324,7 @@ defmodule OnticWeb.ShellComponents do
       title={@title}
       data-presence={@row[:presence]}
       data-compact
+      data-sized={@tokens != nil and !@instance and !@under?}
     >
       <span class="grid w-(--o-av-32) shrink-0 place-items-center" data-mark-slot>
         <.agent_mark
@@ -645,10 +646,13 @@ defmodule OnticWeb.ShellComponents do
   @doc "The line under a quiet row of another machine: its tag, then `row_meta/1`."
   def machine_line(assigns) do
     ~H"""
-    <span class={[
-      "flex min-w-0 flex-wrap items-center gap-y-0.5",
-      if(@row[:by], do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5")
-    ]}>
+    <span
+      class={[
+        "flex min-w-0 flex-wrap items-center gap-y-0.5",
+        if(@row[:by], do: "gap-x-3 overflow-x-clip", else: "gap-x-1.5")
+      ]}
+      data-machine-line
+    >
       <.instance_tag name={@instance} variant={:pill} whole class={@row[:by] && "-mr-1.5"} />
       <.last_heard :if={waited?(@row)} at={@row[:heard_at]} />
       <.row_meta
