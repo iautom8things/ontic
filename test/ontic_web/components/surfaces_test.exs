@@ -229,6 +229,7 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert overlay =~
              ~s{if (settling || moving || !released.has(history.state?.onticSheet)) return}
 
+    assert overlay =~ ~s|if (released.has(at) && entries.length) return history.back()|
     assert overlay =~ ~s|if (at && keep < 0) return|
     assert overlay =~ ~s|if (history.state?.onticSheet) history.back()|
 
