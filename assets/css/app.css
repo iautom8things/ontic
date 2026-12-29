@@ -58,6 +58,7 @@
   --color-switch-edge: var(--o-switch-edge);
   --color-focus: var(--o-focus);
   --color-annotate: var(--o-annotate);
+  --color-ink-agent: var(--o-ink-agent);
   --color-turn: var(--o-turn);
   --color-turn-ink: var(--o-turn-ink);
   --color-on-turn: var(--o-on-turn);
@@ -123,6 +124,7 @@
   --font-*: initial;
   --font-sans: var(--o-font-sans);
   --font-mono: var(--o-font-mono);
+  --font-hand: var(--o-font-hand);
 
   --text-*: initial;
   --text-caption: var(--o-fs-caption);
@@ -3740,3 +3742,21 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 :root[data-keyboard-open] #pm-reader {
   max-height: min(22dvh, calc(var(--o-vv-h, 100dvh) * 0.23));
 }
+
+/* Ink from an answer (assets/js/ink.js, ontic.web.shell.req.ink): an agent's loop around a
+   part of the page and its few words beside it. It takes no click. */
+@font-face {
+  font-family: "Shantell Sans";
+  src: url("/fonts/shantell-sans.woff2") format("woff2");
+  font-weight: 300 800;
+  font-display: swap;
+}
+.ink { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 5; pointer-events: none; }
+.ink > svg { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
+.ink-line { fill: var(--color-ink-agent); }
+.ink-halo { fill: var(--ink-ground, var(--color-canvas)); stroke: var(--ink-ground, var(--color-canvas)); stroke-width: 1.5; }
+.ink > p, .ink-more { rotate: -1.2deg; color: var(--color-ink-agent); font-family: var(--font-hand); font-weight: 600; background: var(--color-canvas); }
+.ink > p { position: absolute; left: 0; top: 0; width: max-content; font-size: var(--text-lead); line-height: 1.2; border-radius: var(--radius-md); }
+body:not(:has(#ink g)) [data-ink-clear] { display: none; }
+.ink-more { position: fixed; translate: -50% 0; padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 3.5); border: 1.5px solid; border-radius: var(--radius-full); font-size: var(--text-body); cursor: pointer; }
+[data-ink-answer] [class^="ontic-ink-"] { color: var(--color-ink-agent); font-weight: 600; text-decoration: underline wavy 1px; text-underline-offset: 4px; cursor: pointer; }

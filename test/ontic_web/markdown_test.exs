@@ -24,6 +24,18 @@ defmodule OnticWeb.MarkdownTest do
     |> texts()
   end
 
+  @tag spec: "ontic.web.shell.req.ink"
+  test "a link to a part of a page is plain words that the ink finds" do
+    assert Markdown.to_html("It is red: [tests <b> failed](#a22).") =~
+             ~s(red: <span class="ontic-ink-a22">tests &lt;b&gt; failed</span>.)
+
+    assert "See [this](#about) and [that](#a1b)." |> doc() |> LazyHTML.text() =~
+             "See this and that."
+
+    refute Markdown.to_html("[this](#about)") =~ "ontic-ink"
+    refute Markdown.to_html(~s(<span class="ontic-ink-a1">x</span>)) =~ ~s(<span class="ontic-ink)
+  end
+
   @tag spec: "ontic.web.threads.req.reply_blocks"
   test "every finished prefix block matches the whole markdown render" do
     fixtures = [
