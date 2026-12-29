@@ -1,0 +1,57 @@
+defmodule Ontic.Events.Filter do
+  @moduledoc """
+  What a subscription wants (ontic.events.filter): a map of field to a list of values. An event
+  matches when every field that is set holds one of its values. `text_any` looks for its words
+  anywhere in the text, in any letter case. There are no patterns.
+  """
+
+  alias Ontic.Events.Provider
+
+  @type t :: %{String.t() => [String.t()]}
+
+  @exact %{"kinds" => :kind, "resources" => :resource, "subjects" => :subject, "actors" => :actor}
+  @fields Map.keys(@exact) ++ ["text_any"]
+
+  @doc "Every field a filter can have."
+  @spec fields() :: [String.t()]
+  def fields, do: @fields
+
+  @doc "The filter of `given`, or why a provider that answers `known` cannot take it."
+  @spec new(term(), [String.t()]) :: {:ok, t()} | {:error, String.t()}
+  def new(given, known) when is_map(given) do
+    Enum.reduce_while(given, {:ok, %{}}, fn {field, values}, {:ok, filter} ->
+      cond do
+        field not in known ->
+          {:halt,
+           {:error,
+            "This source has no filter #{inspect(field)}. It has #{Enum.join(known, ", ")}."}}
+
+        not values?(values) ->
+          {:halt, {:error, "#{field} takes a list of texts that are not empty."}}
+
+        true ->
+          {:cont, {:ok, Map.put(filter, field, values |> Enum.uniq() |> Enum.sort())}}
+      end
+    end)
+  end
+
+  def new(_given, _known), do: {:error, "A filter is a map of field to a list of texts."}
+
+  defp values?([_ | _] = values),
+    do: Enum.all?(values, &(is_binary(&1) and String.trim(&1) != ""))
+
+  defp values?(_values), do: false
+
+  @doc "Whether `event` is one that `filter` wants."
+  @spec match?(t(), Provider.event()) :: boolean()
+  def match?(filter, event), do: Enum.all?(filter, &holds?(&1, event))
+
+  defp holds?({"text_any", words}, event) do
+    text = fold(event[:text] || "")
+    Enum.any?(words, &String.contains?(text, fold(&1)))
+  end
+
+  defp holds?({field, values}, event), do: event[Map.fetch!(@exact, field)] in values
+
+  defp fold(text), do: text |> String.normalize(:nfkc) |> String.downcase()
+end

@@ -1,0 +1,23 @@
+defmodule Ontic.Events.Subscription do
+  @moduledoc """
+  What one chat, thread or worker wants to hear of a source (ontic.events.subscribe). It is
+  `starting` until a whole read has passed, so nothing from before it counts, then `active`.
+  `paused` hears nothing and begins again as `starting`. `ended` keeps its reason and stays.
+  Without `created_by_session_id` the owner made it.
+  """
+  use Ontic, :schema
+
+  @type t :: %__MODULE__{}
+
+  schema "event_subscriptions" do
+    belongs_to :source, Ontic.Events.Source
+    field :target_type, Ecto.Enum, values: [:agent, :thread, :worker]
+    field :target_id, :string
+    field :created_by_session_id, Ecto.UUID
+    field :filter, :map
+    field :status, Ecto.Enum, values: [:starting, :active, :paused, :ended], default: :starting
+    field :end_reason, :string
+    field :ended_at, :utc_datetime_usec
+    timestamps()
+  end
+end

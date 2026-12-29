@@ -1,0 +1,48 @@
+---
+id: ontic.decision.event_subscriptions
+status: accepted
+date: 2026-12-29
+affects:
+  - ontic.events
+---
+
+# An agent subscribes to events of a service, and Ontic reads each source once
+
+The specs describe what runs today. Each step of this decision changes them when it lands.
+
+## Context
+
+An agent can wait for a time, a pull request or another agent. It cannot wait for a message in a channel, a new error or a change of an issue. Today it looks again and again, and each look is a turn that mostly finds nothing.
+
+## Decision
+
+**Ontic reads, the agent sleeps.** A source is one login of one service. One read serves everybody who subscribes to it. The adapter of a service only reads.
+
+**With no subscription nothing runs.** One job follows a source while somebody wants it, and the last one who leaves takes it away.
+
+**The start is silent.** What a new subscription's first read finds is its baseline and wakes nobody. This compares no clocks, neither Ontic's nor the service's.
+
+**Once is held by the database.** An event has a key, and a match stands once for its subscription and event. Pages may overlap, and a read may be cut and run again.
+
+**The cursor belongs to the adapter.** It is one map on the source, saved in one transaction with what the page brought, and only by the read that started from it. A service with many places to follow keeps them inside that map.
+
+**Ontic is no copy of the service.** An event that nobody wanted leaves its key and its time. One that matched keeps a short text with its secrets taken out, for a week.
+
+**A subscription runs until somebody ends it.** It also ends when its place is gone or moved to the other domain. Then the reason stays, so that the end can be explained.
+
+**A pause forgets.** A paused subscription begins again as a new one does, silently. What happened meanwhile wakes nobody.
+
+**PR watches stay as they are.** They have their own table and their own way to wake.
+
+## Decided against
+
+- **An end date.** A subscription that ends by itself is a surprise.
+- **Patterns in filters.** A word is found or it is not, and nobody has to test an expression.
+- **A table of cursors for each channel or thread.** Only the adapter knows what its places are.
+- **Changing a filter in place.** Ending one and starting another has the same effect and one rule less.
+
+## Consequences
+
+What happens between the wish and the end of the first read is not heard. That is at most one read, which starts at once.
+
+A read every minute is as fast as it gets. A push from the service can come later and would use the same keys.

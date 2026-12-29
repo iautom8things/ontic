@@ -1,0 +1,23 @@
+defmodule Ontic.Events.Source do
+  @moduledoc """
+  One login of one service that Ontic reads (ontic.events.source). `cursor` is the adapter's own
+  map. `version` counts its moves: a page is saved only while the count is still the one the read
+  started from. The service wants no request before `wait_until`.
+  """
+  use Ontic, :schema
+
+  @type t :: %__MODULE__{}
+
+  schema "event_sources" do
+    field :provider, :string
+    field :workspace, :string
+    field :login, :string
+    field :domain, Ecto.Enum, values: [:work, :personal]
+    field :cursor, :map, default: %{}
+    field :version, :integer, default: 0
+    field :read_at, :utc_datetime_usec
+    field :error, :string
+    field :wait_until, :utc_datetime_usec
+    timestamps()
+  end
+end
