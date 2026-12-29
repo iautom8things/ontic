@@ -258,6 +258,16 @@ defmodule OnticWeb.LinkedShownTest do
     assert has_element?(view, "#entry-images-c-image figcaption", "The queue at noon")
     assert has_element?(view, "#entry-images-c-image img[src^='/instances/annex/files/a/work-']")
 
+    # Each opens in the panel on the right, a chart and a file also over the whole screen.
+    assert has_element?(view, "#part-c-chart-place > #part-c-chart button[data-side-open=full]")
+    assert has_element?(view, "#files-c-file .o-side > .md-code button[data-side-open=full]")
+    assert has_element?(view, "#entry-images-c-image .o-side button[data-side-open] img")
+
+    assert has_element?(
+             view,
+             "#entry-images-c-image .o-side img[data-side-src^='/instances/annex/']"
+           )
+
     # The page that comes back after a lost line asks for nothing again and keeps the table.
     send(stream.stub, :close_stream)
     send(stream.owner, {:remote_thread, stream.ref, {:closed, :done}})

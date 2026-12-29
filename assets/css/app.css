@@ -892,21 +892,21 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
 /* Use the block gap around code, tables and folded Evidence. A heading
    keeps its own gaps on both sides.
    A path's sheet markup (.md-sheets) takes no room of its own. */
-.md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence),
-.md-prose > :is(.md-code, .md-table) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
-.md-prose > :is(.md-code, .md-table) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
+.md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence, .o-side),
+.md-prose > :is(.md-code, .md-table, .o-side) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
+.md-prose > :is(.md-code, .md-table, .o-side) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
   margin-top: var(--o-gap-block);
 }
 
 @media (width < 47.5625rem) {
-  .md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence),
-  .md-prose > :is(.md-code, .md-table) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
-  .md-prose > :is(.md-code, .md-table) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
+  .md-prose > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table, .md-evidence, .o-side),
+  .md-prose > :is(.md-code, .md-table, .o-side) + :not(.md-sheets, h1, h2, h3, h4, h5, h6),
+  .md-prose > :is(.md-code, .md-table, .o-side) + .md-sheets + :not(h1, h2, h3, h4, h5, h6) {
     margin-top: var(--o-gap-block-phone);
   }
 }
 
-.md-prose > :not(.md-table, .md-code) {
+.md-prose > :not(.md-table, .md-code, .o-side) {
   max-width: var(--o-measure);
 }
 
@@ -3596,6 +3596,72 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     iframe {
       flex: 1;
     }
+  }
+
+  > .o-chart {
+    content-visibility: visible;
+    padding: 0;
+    border-radius: 0;
+  }
+
+  .o-chart-head {
+    margin: 0;
+  }
+
+  [data-chart-view] {
+    flex: 1;
+    min-height: 0;
+    padding: var(--o-sp-4);
+    overflow: auto;
+    cursor: auto;
+  }
+
+  :is(.o-chart-y-axis, .o-chart-line-plot svg, .o-chart-end-labels) {
+    block-size: 50dvh;
+  }
+
+  /* A file reads whole here, and its lines scroll under its bar. */
+  > .md-code {
+    padding: 0;
+    border-radius: 0;
+
+    > .md-code-bar[data-side-head] {
+      position: static;
+    }
+
+    > pre {
+      flex: 1;
+      min-height: 0;
+      padding-inline: var(--o-sp-4);
+      overflow: auto;
+    }
+
+    > pre .md-x {
+      display: block;
+    }
+
+    [data-collapse-code],
+    > .md-code-more {
+      display: none;
+    }
+  }
+}
+
+/* The whole screen, in the browser's top layer (.Side's fill). */
+.o-side[data-side="full"] {
+  > figure {
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+    border: 0;
+    color: var(--o-ink);
+  }
+
+  [data-side-open] {
+    display: none;
   }
 }
 

@@ -2256,8 +2256,11 @@ defmodule OnticWeb.Components.Surfaces do
 
   The inner block is one `<figure>` with a `side_grip/1`, a head marked `data-side-head`,
   which opens it, a button marked `data-side-open` and one with `data-side-act="close"`.
-  With no room for both, or on the phone, the button's own click goes through: it fills the
-  screen, as it does from the panel. `ontic:side-close` on an element in it closes the panel.
+  `data-side-tap` marks what opens it by a click too. With no room for both, or on the phone,
+  the button's own click goes through: it fills the screen, as it does from the panel. A button
+  with `data-side-open="full"` has no click of its own, and the figure fills the screen, for
+  which it ignores patches of its `popover` attribute. An image with `data-side-src` loads that
+  as the panel opens. `ontic:side-close` on an element in it closes the panel.
   """
   attr :id, :string, required: true, doc: "the entry's id"
   attr :title, :string, required: true
@@ -2342,21 +2345,50 @@ defmodule OnticWeb.Components.Surfaces do
           click(e) {
             const t = e.target
             if (t.closest("[data-side-act=close]")) return this.close(true)
-            if (this.on) return
             const expand = t.closest("[data-side-open]")
-            if (expand && this.fits()) {
+            if (expand) {
+              const beside = !this.on && this.fits()
+              if (!beside && expand.dataset.sideOpen !== "full") return
               e.stopPropagation()
-              return this.open()
+              return beside ? this.open() : this.fill()
             }
-            if (!expand && t.closest("[data-side-head]") && !t.closest(ACTS) && getSelection()?.isCollapsed !== false) this.expander()?.click()
+            if (this.on || t.closest(ACTS) || !t.closest("[data-side-head], [data-side-tap]")) return
+            if (getSelection()?.isCollapsed !== false) this.expander()?.click()
           },
           open() {
             const from = this.figure.getBoundingClientRect()
-            window.dispatchEvent(new CustomEvent("ontic:side-open"))
-            this.on = true
+            this.hold()
+            this.beside = true
             this.size(saved())
             this.el.dataset.side = ""
             root.dataset.side = this.el.id
+            for (const image of this.figure.querySelectorAll("img[data-side-src]")) image.src = image.dataset.sideSrc
+            this.zoom(from)
+            this.focusClose()
+          },
+          // The whole screen, for what has no full screen of its own. The browser's top layer
+          // draws the figure over the page from where it is.
+          fill() {
+            const from = this.figure.getBoundingClientRect()
+            if (!this.on) this.hold()
+            this.full = true
+            this.el.dataset.side = "full"
+            this.figure.popover = "manual"
+            this.figure.showPopover()
+            this.zoom(from)
+            this.focusClose()
+          },
+          unfill() {
+            if (!this.full) return
+            this.full = false
+            this.figure.hidePopover()
+            this.figure.removeAttribute("popover")
+          },
+          focusClose() { this.figure.querySelector("[data-side-act=close]").focus({preventScroll: true}) },
+          // Listens for what closes it, and sends another one that is open back.
+          hold() {
+            window.dispatchEvent(new CustomEvent("ontic:side-open"))
+            this.on = true
             this.listeners = new AbortController()
             const options = {signal: this.listeners.signal, capture: true}
             window.addEventListener("ontic:side-open", () => this.close(false), options)
@@ -2371,25 +2403,35 @@ defmodule OnticWeb.Components.Surfaces do
             })
             const overlays = document.getElementById("page-overlays")
             if (overlays) this.overlays.observe(overlays, {childList: true, subtree: true})
-            this.zoom(from)
-            this.figure.querySelector("[data-side-act=close]").focus({preventScroll: true})
           },
           leave() {
             if (!this.on) return false
             this.on = false
+            this.unfill()
             this.listeners.abort()
             this.room.disconnect()
             this.overlays.disconnect()
             delete this.el.dataset.side
-            if (root.dataset.side === this.el.id) {
-              delete root.dataset.side
-              root.style.removeProperty(VAR)
-            }
+            this.narrow()
             return true
           },
-          // Back to its place in the chat, with a zoom when they asked and the place is in view.
+          // The chat has its room again.
+          narrow() {
+            this.beside = false
+            if (root.dataset.side !== this.el.id) return
+            delete root.dataset.side
+            root.style.removeProperty(VAR)
+          },
+          // From the whole screen to the panel it came from. Else back to its place in the chat,
+          // with a zoom when they asked and the place is in view.
           close(asked) {
             const from = this.figure.getBoundingClientRect()
+            if (asked && this.full && this.beside) {
+              this.unfill()
+              this.el.dataset.side = ""
+              this.zoom(from)
+              return this.expander()?.focus({preventScroll: true})
+            }
             if (!this.leave() || !asked) return
             requestAnimationFrame(() => {
               const to = this.figure.getBoundingClientRect(), page = this.main.getBoundingClientRect()
@@ -2413,7 +2455,8 @@ defmodule OnticWeb.Components.Surfaces do
           },
           resized() {
             if (!this.on) return
-            if (this.fits()) return this.size(this.drag ? this.figure.offsetWidth : saved())
+            if (this.fits()) return this.beside && this.size(this.drag ? this.figure.offsetWidth : saved())
+            if (this.full) return this.narrow()
             this.close(false)
             this.expander()?.click()
           },
@@ -2457,7 +2500,7 @@ defmodule OnticWeb.Components.Surfaces do
       aria-controls={@for}
       aria-label="Resize the panel. Arrow keys move it, Enter resets it."
       title="Drag to resize. Double-click to reset."
-      class="layer-sticky group/grip absolute inset-y-0 left-0 hidden w-3 cursor-col-resize touch-none items-center justify-center select-none [.o-side[data-side]_&]:flex"
+      class="layer-sticky group/grip absolute inset-y-0 left-0 hidden w-3 cursor-col-resize touch-none items-center justify-center select-none [.o-side[data-side='']_&]:flex"
     >
       <span class="h-9 w-0.75 rounded-full bg-edge group-hover/grip:bg-ink group-focus-visible/grip:bg-ink">
       </span>

@@ -145,6 +145,24 @@ async page => {
         await checkInline()
       }
 
+      // A file opens by its bar, whole: beside the chat on the desk, over the screen on the phone.
+      const shown = tab.locator("figure.md-code[data-file]")
+      await shown.locator("[data-path]").click()
+      if (!phone) {
+        await tab.waitForSelector("html[data-side]")
+        await shown.locator("[data-side-open]").click()
+      }
+      await tab.locator('.o-side[data-side="full"]').waitFor()
+      await tab.waitForTimeout(400)
+      const filled = await shown.boundingBox(), screen = tab.viewportSize()
+      check(filled.width === screen.width && filled.height === screen.height, "a file did not fill the screen", filled)
+      await tab.keyboard.press("Escape")
+      if (!phone) {
+        await tab.locator('.o-side[data-side=""]').waitFor()
+        await tab.keyboard.press("Escape")
+      }
+      await tab.locator(".o-side[data-side]").waitFor({state: "detached"})
+
       await tab.goto(new URL("?artifacts=1", url).href)
       const drawer = tab.locator('#artifacts-sheet[data-state="open"]')
       await drawer.locator('[data-provider="widget"] [id^="artifact-pick-"]').click()
