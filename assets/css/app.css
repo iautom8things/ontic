@@ -1105,14 +1105,10 @@ a:has(> .md-url-icon):focus-visible::before {
     margin-top: var(--o-gap-para-phone);
   }
 
-  .md-prose :is(.md-ev-copy, .md-ref)::after {
+  .md-prose .md-ev-copy::after {
     content: "";
     position: absolute;
     inset: calc(var(--o-sp-2_5) * -1);
-  }
-
-  .md-prose .md-ref::after {
-    inset: calc(var(--o-sp-3) * -1) calc(var(--o-sp-0_5) * -1);
   }
 
   .md-prose .md-ev-copy {
@@ -1494,17 +1490,21 @@ a:has(> .md-url-icon):focus-visible::before {
 
 @media (width < 47.5625rem) {
   /* Inside a sentence the tap field is one line high, so a link in the line
-     above or below keeps its own tap. A chip alone in its paragraph or list
-     item (Markdown's md-alone) takes 44 px. */
-  .md-prose .o-chip::after,
-  .md-prose a.md-entity::after {
+     above or below keeps its own tap. A chip, file or id alone in its
+     paragraph, list item or cell (Markdown's md-alone) takes 44 px. */
+  .md-prose :is(.o-chip, a.md-entity, .md-ref)::after {
     --tap: 1lh;
     content: "";
     position: absolute;
     inset: min(0px, calc((100% - var(--tap)) / 2)) calc(var(--o-sp-0_5) * -1);
   }
 
-  .md-prose .md-alone > :is(.o-chip, a.md-entity)::after {
+  /* The reference's own line height is its fill's, not its line's. */
+  .md-prose .md-ref::after {
+    line-height: var(--o-lh-prose-phone);
+  }
+
+  .md-prose .md-alone > :is(.o-chip, a.md-entity, .md-ref)::after {
     --tap: var(--o-hit);
   }
 }

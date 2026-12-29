@@ -88,34 +88,47 @@ async page => {
       await tab.screenshot({path: await proof + "/answer-ticket-" + (at ? "linked" : "here") + "-" + width + ".png"})
     })
     if (phone) {
-      // The ticket stands right under the link. Each tap lands on the edge that faces the other.
-      const over = answer.locator("p", {hasText: "follows the"})
-      const boxes = async () => {
-        const link = over.getByRole("link", {name: "plan"}), chip = over.locator("button[data-ticket]")
-        await show(chip)
-        const [a, b] = [await link.boundingBox(), await chip.boundingBox()]
-        const x = (Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2
-        if (x < b.x || x > b.x + b.width || b.y < a.y + a.height / 2 || b.y > a.y + a.height + 12)
-          throw Error("The ticket does not stand under the link")
-        return {a, b, x}
+      // A ticket, a file and an id each stand right under a link. Each tap lands on the edge that faces the other.
+      const ticket = () => tab.locator("#ticket-drawer-description").waitFor()
+      // A file opens its full path. So does an id here, and in a linked thread it is copied.
+      const sheet = under => under.and(tab.locator("[aria-expanded=true]")).waitFor()
+      const copied = () => tab.waitForFunction(() => window.copied?.startsWith("5b0f3a1c-7d42"))
+      for (const [what, words, name, mark, opens, url] of [
+        ["a ticket", "follows the", "plan", "button[data-ticket]", ticket, origin + at + "/projects/triage"],
+        ["a file", "steps.ex", "notes", ".md-ref", sheet],
+        ["an id", "is its record", "entry", ".md-ref", at ? copied : sheet]
+      ]) {
+        const line = answer.locator("p", {hasText: words})
+        const link = line.getByRole("link", {name}), under = line.locator(mark)
+        const boxes = async () => {
+          await show(under)
+          const [a, b] = [await link.boundingBox(), await under.boundingBox()]
+          const x = (Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2
+          if (x < b.x || x > b.x + b.width || b.y < a.y + a.height / 2 || b.y > a.y + a.height + 12)
+            throw Error("It does not stand under the link")
+          return {a, b, x}
+        }
+        await step("a link right over " + what, async () => {
+          const {a, x} = await boxes()
+          const opened = url ? null : context.waitForEvent("page", {timeout: 10000})
+          await tab.touchscreen.tap(x, a.y + a.height - 3)
+          await (url ? tab.waitForURL(url) : (await opened).waitForURL("https://example.com/guide"))
+        })
+        await step(what + " right under a link", async () => {
+          const {b, x} = await boxes()
+          await tab.touchscreen.tap(x, b.y + 5)
+          await opens(under)
+        })
       }
-      await step("a link right over a ticket", async () => {
-        const {a, x} = await boxes()
-        await tab.touchscreen.tap(x, a.y + a.height - 3)
-        await tab.waitForURL(origin + at + "/projects/triage")
-      })
-      await step("a ticket right under a link", async () => {
-        const {b, x} = await boxes()
-        await tab.touchscreen.tap(x, b.y + 5)
-        await tab.locator("#ticket-drawer-description").waitFor()
-      })
-      await step("the 44 px of a ticket alone in its line", async () => {
-        const chip = answer.locator("li > button[data-ticket]")
-        await show(chip)
-        const box = await chip.boundingBox()
-        await tab.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + 20)
-        await tab.locator("#ticket-drawer-description").waitFor()
-      })
+      for (const [what, mark, opens] of [["ticket", "button[data-ticket]", ticket], ["file", ".md-ref", sheet]]) {
+        await step("the 44 px of a " + what + " alone in its line", async () => {
+          const alone = answer.locator("li > " + mark)
+          await show(alone)
+          const box = await alone.boundingBox()
+          await tab.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + 20)
+          await opens(alone)
+        })
+      }
     }
     if (!at) {
       await step("the evidence", async () => {

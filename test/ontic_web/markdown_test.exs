@@ -516,21 +516,39 @@ defmodule OnticWeb.MarkdownTest do
     """
 
     @tag spec: "ontic.web.threads.req.ticket_chips"
-    test "a chip alone in its paragraph or list item is marked, one beside words or another chip is not" do
+    test "a chip, file or id alone in its paragraph, list item or cell is marked, one beside words is not" do
       pieces = &for({:html, html} <- Markdown.parts(&1), into: "", do: html)
       link = "[Fix it](https://github.com/acme/app/blob/beadwork/issues/app-q2.json)"
 
-      for text <- ["app-q1", "- app-q1", "- `app-q1`\n- words", "[[f-1a2b3c4d]]", link],
+      for text <- [
+            "app-q1",
+            "- app-q1",
+            "- `app-q1`\n- words",
+            "[[f-1a2b3c4d]]",
+            link,
+            "`lib/a.ex`",
+            "- `lib/a.ex`",
+            "0f3a1b2c-7d42-4e19-9c60-2f8d1e7a9c21",
+            "| File | Lines |\n|:-:|---|\n| `lib/a.ex` | 3 |"
+          ],
           do: assert(pieces.(text) =~ ~s(class="md-alone">), text)
 
       for text <- [
             "See app-q1.",
             "- app-q1: words",
             "app-q1 app-q2",
+            "- `lib/a.ex` first",
+            "`lib/a.ex` and `lib/b.ex`",
+            "| File |\n|---|\n| `lib/a.ex` first |",
             "- app-q1\n  - words",
             "words"
           ],
           do: refute(pieces.(text) =~ "md-alone", text)
+
+      for sheet <- [nil, "sheet"] do
+        parts = Markdown.parts("- `lib/a.ex`", ref_sheet: sheet)
+        assert html(parts) =~ ~s(<li class="md-alone"><button)
+      end
 
       assert pieces.("- app-q1\n- See app-q2") =~ ~r/<li class="md-alone">.*<li>See/s
     end
