@@ -671,6 +671,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         "queued" => Map.get(entry, :queued, false),
         "read_at" => entry[:read_at],
         "kept" => entry[:kept],
+        "behind" => entry[:behind],
         "message_id" => entry[:message_id],
         "attachments" => Enum.map(entry[:attachments] || [], &ref_json/1)
       })
@@ -2196,6 +2197,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       queued: json["queued"] == true,
       read_at: time(json["read_at"]),
       kept: json["kept"],
+      behind: json["behind"],
       message_id: json["message_id"] || json["id"],
       attachments: attachments(json["attachments"], instance)
     }

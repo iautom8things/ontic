@@ -50,6 +50,6 @@ defmodule OnticWeb.StartRefusalTest do
     catalog!(true)
 
     assert Thread.start_refusal(@thread, {:unknown_profile, :claude, "gone"}, "laptop") ==
-             "laptop has no Claude profile named gone. Pick another one in the model menu."
+             "laptop has no Claude profile named gone. Pick another one in the thread's model menu."
   end
 end

@@ -174,6 +174,43 @@ defmodule OnticWeb.KeptMessagesTest do
     refute has_element?(view, "#entry-you-m-2", "Sends when annex is back")
   end
 
+  test "a message behind a refused one says what it waits for, and can cancel that one", %{
+    conn: conn
+  } do
+    FleetStub.use_stub!(thread_backoff: [20])
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      case conn.method do
+        "GET" ->
+          Plug.Conn.send_resp(conn, 200, "")
+
+        "POST" ->
+          conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "Its folder is gone."})
+      end
+    end)
+
+    Store.update("annex", &Map.put(&1, :status, :offline))
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
+    for {text, mid} <- [{"One", "m-1"}, {"Two", "m-2"}], do: say(view, text, mid)
+    refute has_element?(view, "#cancel-before-m-2")
+
+    Store.update("annex", &Map.put(&1, :status, :online))
+    run_jobs()
+    assert has_element?(view, "#entry-you-m-1", "Not sent yet. Its folder is gone.")
+    waits = "Waits for the message before it, which annex refused"
+    assert has_element?(view, "#entry-you-m-2", waits)
+
+    # One said later waits for the same message.
+    say(view, "Three", "m-3")
+    assert has_element?(view, "#entry-you-m-3", waits)
+
+    view |> element("#cancel-before-m-2") |> render_click()
+    assert_push_event(view, "composer:restore", %{text: "One"}, 1_000)
+    refute has_element?(view, "#entry-you-m-1")
+    refute has_element?(view, "#entry-you-m-2", waits)
+    assert has_element?(view, "#entry-you-m-3", "Sending to annex")
+  end
+
   test "a worker that cannot go on for its worktree says so" do
     worker = %Thread{kind: :worker}
     assert Thread.start_refusal(worker, :worktree_gone) =~ "worktree is gone"

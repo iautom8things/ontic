@@ -1414,7 +1414,7 @@ defmodule OnticWeb.ThreadLive.Thread do
     way_out =
       if pairs(thread) == [],
         do: "Sign in to #{harness} there first.",
-        else: "Pick another one in the model menu."
+        else: "Pick another one in the thread's model menu."
 
     "#{on || "This machine"} has no #{harness} profile named #{name}. #{way_out}"
   end
@@ -1442,8 +1442,7 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   def start_refusal(_thread, reason, _on)
       when reason in [:folder_gone, :worktree_gone, :worktree_failed],
-      do:
-        "This thread's folder is not there. Pick another one next to the model, then send again."
+      do: "This thread's folder is not there. Pick another one in the thread, next to the model."
 
   def start_refusal(thread, :not_resumable, _on) do
     words = "#{harness(thread)} can't resume this helper."
