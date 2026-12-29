@@ -1,3 +1,5 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
 defmodule OnticWeb.RailContextMenuTest do
   # A rail row's context menu (stage CTXMENU1): the menu at the pointer,
   # Copy, Pin, Mark unread and read, Settle and Archive with Undo, the
@@ -9,6 +11,7 @@ defmodule OnticWeb.RailContextMenuTest do
   import Ecto.Query
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 2]
+  import Ontic.WorkersHelpers, only: [insert_worker!: 1, worker_session!: 2]
 
   alias Ontic.{Agents, Repo, Sessions, ThreadGroups, Threads, ToolsHelpers}
   alias Ontic.Agents.Presence
@@ -271,6 +274,54 @@ defmodule OnticWeb.RailContextMenuTest do
     refute has_element?(view, "##{row} [data-pinned]")
     view |> element("#toast-info-undo") |> render_click()
     assert Repo.reload!(s.pm).pinned_at
+  end
+
+  @tag spec: ["ontic.web.shell.req.thread_pins", "ontic.web.shell.req.keyboard_actions"]
+  test "the palette and p pin the open thread or worker, and nothing elsewhere", %{
+    conn: conn,
+    s: s,
+    thread: thread
+  } do
+    ref = "bw-pin#{System.unique_integer([:positive])}"
+    session = worker_session!(ref, %{project_id: s.triage.id})
+
+    insert_worker!(%{
+      ticket_ref: ref,
+      title: "Finished work",
+      repo: "/tmp/triage",
+      worktree: "/tmp/triage-#{ref}",
+      domain: :work,
+      project_id: s.triage.id,
+      status: :started,
+      session_id: session.id
+    })
+
+    for {slug, read} <- [
+          {thread.id, fn -> Repo.reload!(thread) end},
+          {s.pm.slug, fn -> Repo.reload!(s.pm) end},
+          {ref, fn -> Ontic.Workers.get(ref) end}
+        ] do
+      view = page(conn, "/chat/" <> slug)
+      assert has_element?(view, "#palette button", "Pin to top"), slug
+
+      # The key and the palette's row press the same button.
+      view |> element("#rail-pin-open") |> render_click()
+      assert %DateTime{} = read.().pinned_at
+      assert has_element?(view, "#toast-info-undo")
+      tick(view)
+      assert has_element?(view, "#palette button", "Unpin"), slug
+      refute has_element?(view, "#palette button", "Pin to top")
+      # Who types pin finds Unpin too.
+      assert has_element?(view, "#palette [data-verbs='pin'] button", "Unpin")
+
+      view |> element("#rail-pin-open") |> render_click()
+      refute read.().pinned_at
+    end
+
+    view = page(conn, "/projects")
+    refute has_element?(view, "#rail-pin-open")
+    refute has_element?(view, "#palette button", "Pin to top")
+    assert has_element?(view, "#shortcuts dt", "Pin or unpin the open thread")
   end
 
   defp tick(view) do

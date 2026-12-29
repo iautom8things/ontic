@@ -1849,6 +1849,13 @@ defmodule OnticWeb.ShellComponents do
             case "k":
               if (this.focusRow(key === "j" ? 1 : -1)) event.preventDefault()
               break
+            case "p": {
+              const pin = document.getElementById("rail-pin-open")
+              if (!pin || event.repeat) return
+              event.preventDefault()
+              pin.click()
+              break
+            }
             case "a":
             case "d":
             case "s":
@@ -2032,6 +2039,7 @@ defmodule OnticWeb.ShellComponents do
          {"/", "Jump to the message field, or search"},
          {".", "Stop the turn"},
          {"j / k", "Move to the next or previous row"},
+         {"p", "Pin or unpin the open thread"},
          {"a / d / s / o", "Approve, deny, settle or open the focused item"},
          {"a, Enter", "Approve on a call you can't undo needs Enter."},
          {"Esc", "Close what is open, or stop the turn"}

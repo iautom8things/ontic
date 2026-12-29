@@ -86,6 +86,13 @@ defmodule OnticWeb.LinkedRows do
     it? = &(&1.instance == instance and &1.slug == slug)
 
     case {Enum.find(Remote.agents(), it?), Remote.put_away_item(instance, slug)} do
+      # A finished worker's row leaves with its pin, so Undo pins one that has no row.
+      {nil, nil} when act == "pin" ->
+        case Remote.row_act(instance, slug, act, body) do
+          {:ok, _done} -> []
+          {:error, reason} -> {:error, refusal(reason, instance)}
+        end
+
       {nil, nil} ->
         {:error, "That thread is gone from #{instance}."}
 

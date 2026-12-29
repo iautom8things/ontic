@@ -1351,12 +1351,12 @@ defmodule OnticWeb.PaletteComponents do
             const places = this.el.querySelector("#palette-places")
             const actions = [...this.el.querySelectorAll("#palette-here, #palette-actions")]
             // What waits shows only for its verb or for words of what it asks.
-            const asked = row => q !== "" && ((row.dataset.verbs || "").split(" ").some(verb => verb && verb.startsWith(q)) ||
-              holds(row.dataset.request) > 0)
+            const verb = row => q !== "" && (row.dataset.verbs || "").split(" ").some(verb => verb && verb.startsWith(q))
+            const asked = row => q !== "" && (verb(row) || holds(row.dataset.request) > 0)
             const keep = (section, hit) => {
               let any = false
               for (const row of section?.querySelectorAll("[data-palette-row]") || []) {
-                row.hidden = "request" in row.dataset ? !asked(row) : q !== "" && !hit(words(row))
+                row.hidden = "request" in row.dataset ? !asked(row) : q !== "" && !hit(words(row)) && !verb(row)
                 any = any || !row.hidden
               }
               if (section) section.hidden = !any
@@ -1511,7 +1511,7 @@ defmodule OnticWeb.PaletteComponents do
   # The .Palette hook's filter, so No matches waits for a place or an
   # action too.
   defp label_hit?(row, query),
-    do: Words.match(row.label, query) != nil
+    do: Enum.any?([row.label, row[:verbs]], &(&1 && Words.match(&1, query)))
 
   defp group_key(group), do: group |> String.downcase() |> String.replace(" ", "-")
 
@@ -1575,6 +1575,7 @@ defmodule OnticWeb.PaletteComponents do
 
     waiting(assigns[:waiting?]) ++
       thread(path) ++
+      pin(assigns[:pin]) ++
       new_here(path) ++
       artifacts(path) ++
       [
@@ -1624,6 +1625,11 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   defp thread(_path), do: []
+
+  # `OnticWeb.Rail` says which, from the row of the open thread or worker.
+  defp pin("pin"), do: [%{label: "Pin to top", icon: "hero-pin-mini", action: "pin"}]
+  defp pin("unpin"), do: [%{label: "Unpin", icon: "hero-pin-mini", action: "pin", verbs: "pin"}]
+  defp pin(_none), do: []
 
   defp last_sent,
     do: %{label: "Last turn", icon: "hero-arrow-up-mini", action: "last_sent"}
@@ -1830,6 +1836,9 @@ defmodule OnticWeb.PaletteComponents do
 
       "last_sent" ->
         close_sheet("palette") |> JS.dispatch("ontic:last-sent", to: "body")
+
+      "pin" ->
+        close_sheet("palette") |> JS.dispatch("click", to: "#rail-pin-open")
 
       "machine" ->
         close_sheet("palette")
