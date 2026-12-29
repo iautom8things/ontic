@@ -100,6 +100,8 @@ defmodule OnticWeb.Rail do
   """
   use OnticWeb, :live_component
 
+  require Logger
+
   import OnticWeb.ShellComponents,
     only: [
       badge: 1,
@@ -126,6 +128,7 @@ defmodule OnticWeb.Rail do
     Nav,
     Preferences,
     RailDays,
+    RailEntry,
     MachineStrip,
     QuickAct,
     RailMenu,
@@ -1081,6 +1084,7 @@ defmodule OnticWeb.Rail do
         theirs: rings_of(ring_machine, wall),
         here: here_tag(machines),
         open: open,
+        row_link: link_from(assigns.nav_active),
         open_pin: RailMenu.open_pin(assigns),
         wall: wall,
         blank?:
@@ -1365,7 +1369,7 @@ defmodule OnticWeb.Rail do
               prefix="rail"
               pins={@list.pins}
               all?={"pins" in @folds}
-              link={&thread_row_link(@nav_active, &1)}
+              link={@row_link}
               open={@open}
               target={@myself}
               here={@here}
@@ -1388,12 +1392,15 @@ defmodule OnticWeb.Rail do
                 </div>
               </div>
               <.needs_elsewhere machines={@list.needs.elsewhere} prefix="rail" target={@myself} />
-              <.section_rows
+              <.entries
+                id="rail-needs"
                 entries={@list.needs.entries}
-                nav_active={@nav_active}
+                link={@row_link}
+                open={@open}
                 target={@myself}
                 rename={@rename}
                 here={@here}
+                size={32}
                 unfolded={@unfolded}
                 selecting={@selecting}
               />
@@ -1410,12 +1417,15 @@ defmodule OnticWeb.Rail do
                     class="-mb-3 -mt-0.5 ml-auto"
                   />
                 </div>
-                <.section_rows
+                <.entries
+                  id={"rail-" <> day.key}
                   entries={day.entries}
-                  nav_active={@nav_active}
+                  link={@row_link}
+                  open={@open}
                   target={@myself}
                   rename={@rename}
                   here={@here}
+                  size={32}
                   unfolded={@unfolded}
                   selecting={@selecting}
                 />
@@ -1456,7 +1466,7 @@ defmodule OnticWeb.Rail do
               linked={shown_away(@linked_away, @picked)}
               folds={@folds}
               view={@view}
-              link={&thread_row_link(@nav_active, &1)}
+              link={@row_link}
               open={open_thread(@nav_active)}
               target={@myself}
               rename={@rename}
@@ -1474,12 +1484,15 @@ defmodule OnticWeb.Rail do
               <h2 class={group_heading_class()}>
                 {elsewhere_label(@list.elsewhere, @picked, @filterable[@project])}
               </h2>
-              <.section_rows
+              <.entries
+                id="rail-elsewhere"
                 entries={@list.elsewhere}
-                nav_active={@nav_active}
+                link={@row_link}
+                open={@open}
                 target={@myself}
                 rename={@rename}
                 here={@here}
+                size={32}
                 unfolded={@unfolded}
                 selecting={@selecting}
               />
@@ -2213,9 +2226,9 @@ defmodule OnticWeb.Rail do
       aria-label="Pinned"
       class="mt-1 border-b border-line pb-2"
     >
-      <.thread_block
-        :for={{:row, row} <- @pins.entries}
-        row={row}
+      <.entries
+        id={@prefix <> "-pins"}
+        entries={@pins.entries}
         link={@link}
         open={@open}
         target={@target}
@@ -2508,32 +2521,91 @@ defmodule OnticWeb.Rail do
     """
   end
 
+  attr :id, :string, required: true, doc: "the section's, which starts each entry's id"
   attr :entries, :list, required: true
-  attr :nav_active, :any, required: true
-  attr :target, :any, required: true
+  attr :link, :any, required: true
+  attr :open, :string, default: nil
+  attr :target, :any, default: nil
   attr :rename, :map, default: nil
   attr :here, :string, default: nil
-
-  attr :unfolded, :any, required: true
+  attr :size, :integer, default: 40
+  attr :unfolded, :any, default: nil
   attr :selecting, :any, default: nil
 
-  # One section's entries, each a thread group or a thread's rows.
-  defp section_rows(assigns) do
+  @doc "A section's entries, each an `OnticWeb.RailEntry` that is sent again only when it changed."
+  def entries(assigns) do
+    # A row's time reads "14:02" today and "Mon 14:02" tomorrow, so each day draws them anew.
+    day = Date.to_iso8601(Ontic.Stamp.today())
+
+    assigns =
+      assign(assigns,
+        entries:
+          for entry <- once(assigns.entries) do
+            own(entry, assigns) |> Map.put(:id, "#{assigns.id}-#{day}-#{entry_key(entry)}")
+          end
+      )
+
     ~H"""
-    <%= for entry <- @entries do %>
-      <.entry
-        entry={entry}
-        link={&thread_row_link(@nav_active, &1)}
-        open={open_thread(@nav_active)}
-        target={@target}
-        rename={@rename}
-        here={@here}
-        size={32}
-        unfolded={@unfolded}
-        selecting={@selecting}
-      />
-    <% end %>
+    <.live_component
+      :for={entry <- @entries}
+      module={RailEntry}
+      id={entry.id}
+      entry={entry.entry}
+      link={@link}
+      open={entry.open}
+      target={@target}
+      rename={entry.rename}
+      here={@here}
+      size={@size}
+      unfolded={entry.unfolded}
+      selecting={@selecting}
+    />
     """
+  end
+
+  # Two components with one id would end the page, so a second entry with the same key is
+  # left out. No list should hold one, so the log names each such key once.
+  defp once(entries) do
+    kept = Enum.uniq_by(entries, &entry_key/1)
+    twice = if length(kept) < length(entries), do: entries -- kept, else: []
+
+    for entry <- twice,
+        key = entry_key(entry),
+        seen = {__MODULE__, :twice, key},
+        :persistent_term.get(seen, nil) == nil do
+      :persistent_term.put(seen, true)
+      Logger.warning("The sidebar left out a second entry with the key #{key}.")
+    end
+
+    kept
+  end
+
+  defp entry_key({:row, row}), do: row[:key] || row.slug
+  defp entry_key({:group, group}), do: "group:#{group.id}"
+  defp entry_key({:failures, failures}), do: "failures:" <> failures.why
+
+  # Of what the whole list knows, only what this entry draws: the open thread and the
+  # unfolded branches when they are in it, and the new name when it is this group's.
+  defp own(entry, %{open: open, unfolded: unfolded, rename: rename}) do
+    rows = entry_rows(entry)
+    keys = MapSet.new([entry_key(entry) | Enum.flat_map(rows, &keys_down/1)])
+
+    %{
+      entry: entry,
+      open: if(Enum.any?(rows, &RailTree.holds?(&1, open)), do: open),
+      rename: if(rename && entry_key(entry) == "group:#{rename.id}", do: rename),
+      unfolded: unfolded && MapSet.intersection(unfolded, keys)
+    }
+  end
+
+  defp entry_rows({:row, row}), do: [row]
+  defp entry_rows({:group, group}), do: group.members
+  defp entry_rows({:failures, failures}), do: failures.rows
+
+  # Every key a fold under this row can have (`branch/1`).
+  defp keys_down(row) do
+    key = row[:key]
+    [key, "more:#{key}", "finished:#{key}" | Enum.flat_map(row[:under] || [], &keys_down/1)]
   end
 
   attr :entry, :any, required: true
@@ -3388,6 +3460,11 @@ defmodule OnticWeb.Rail do
   # other page it navigates (ontic.web.threads.req.one_socket).
   defp thread_link(active, path),
     do: if(thread?(active), do: [patch: path], else: [navigate: path])
+
+  # The same function for every open thread, so a move between two leaves the rows alone.
+  defp link_from(active) do
+    if thread?(active), do: &thread_row_link(:home, &1), else: &thread_row_link(nil, &1)
+  end
 
   defp thread_row_link(active, path),
     do: [{:"data-thread-row", true} | thread_link(active, path)]

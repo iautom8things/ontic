@@ -244,6 +244,80 @@ defmodule OnticWeb.LiveRailTest do
       assert has_element?(phone, "#threads-recent #thread-row-bw-7q2")
     end
 
+    @tag spec: "ontic.web.shell.req.live_rail"
+    test "a page is sent only the rows that changed", %{conn: conn} do
+      ToolsHelpers.seed!()
+      pm = Agents.get("triage-pm")
+
+      [one, two, three] =
+        for title <- ["First crate", "Second crate", "Third crate"] do
+          {:ok, thread} = Threads.create_standalone(%{agent: pm, title: title}, by: :owner)
+          thread
+        end
+
+      {:ok, desk, _html} = live(conn, ~p"/chat/#{one.id}")
+      {:ok, phone, _html} = live(conn, ~p"/threads")
+      for view <- [desk, phone], do: render_async(view)
+      for view <- [desk, phone], do: settle(view)
+      for view <- [desk, phone], do: assert(has_element?(view, "#thread-row-#{three.id}"))
+
+      refresh = fn view ->
+        send(view.pid, {:thread_changed, {:thread, two.id}})
+        _ = :sys.get_state(view.pid)
+        settle(view)
+      end
+
+      for view <- [desk, phone] do
+        same = sent(view, fn -> refresh.(view) end)
+        for title <- ["First crate", "Second crate", "Third crate"], do: refute(same =~ title)
+      end
+
+      Repo.update_all(from(t in Threads.Thread, where: t.id == ^two.id),
+        set: [title: "Moved box"]
+      )
+
+      for view <- [desk, phone] do
+        changed = sent(view, fn -> refresh.(view) end)
+        assert changed =~ "Moved box"
+        refute changed =~ "First crate"
+        refute changed =~ "Third crate"
+        assert has_element?(view, "#thread-row-#{two.id}", "Moved box")
+      end
+
+      # The row they left and the one they opened.
+      opened = sent(desk, fn -> render_patch(desk, ~p"/chat/#{three.id}") end)
+      assert opened =~ "thread-row-#{one.id}"
+      refute opened =~ "thread-row-#{two.id}"
+      assert has_element?(desk, "#thread-row-#{three.id}[aria-current=page]")
+      refute has_element?(desk, "#thread-row-#{one.id}[aria-current]")
+    end
+
+    # Everything the view's process sends to the browser while `fun` runs.
+    defp sent(view, fun) do
+      :erlang.trace(view.pid, true, [:send])
+      fun.()
+      _ = :sys.get_state(view.pid)
+      _ = :sys.get_state(view.pid)
+      :erlang.trace(view.pid, false, [:send])
+      ref = :erlang.trace_delivered(view.pid)
+      pid = view.pid
+      assert_receive {:trace_delivered, ^pid, ^ref}
+      traced([])
+    end
+
+    defp traced(acc) do
+      receive do
+        {:trace, _, :send, %type{payload: payload}, _}
+        when type in [Phoenix.Socket.Message, Phoenix.Socket.Reply] ->
+          traced([inspect(payload, limit: :infinity, printable_limit: :infinity) | acc])
+
+        {:trace, _, :send, _other, _} ->
+          traced(acc)
+      after
+        0 -> Enum.join(acc)
+      end
+    end
+
     @tag spec: "ontic.web.shell.req.phone_side"
     test "the toolbar has the button that brings the threads back on a phone's side", %{
       conn: conn

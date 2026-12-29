@@ -668,16 +668,15 @@ defmodule OnticWeb.ThreadsLive do
 
   defp rows(assigns) do
     ~H"""
-    <div :for={entry <- @section.entries} class="contents">
-      <Rail.entry
-        entry={entry}
-        link={&[navigate: &1]}
-        rename={@rename}
-        here={@here}
-        unfolded={@unfolded}
-        selecting={@selecting}
-      />
-    </div>
+    <Rail.entries
+      id={"threads-" <> @section.key}
+      entries={@section.entries}
+      link={&[navigate: &1]}
+      rename={@rename}
+      here={@here}
+      unfolded={@unfolded}
+      selecting={@selecting}
+    />
     """
   end
 end
