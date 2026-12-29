@@ -561,6 +561,18 @@ defmodule Ontic.Harness.History.Claude do
          "\"queued_command\""
        ]) do
       case Jason.decode(line) do
+        # What Claude Code writes for itself when it resumes a turn that was cut
+        # off. An error it writes has the same model and another text.
+        {:ok,
+         %{
+           "type" => "assistant",
+           "message" => %{
+             "model" => "<synthetic>",
+             "content" => [%{"type" => "text", "text" => "No response requested."}]
+           }
+         }} ->
+          nil
+
         {:ok, %{"type" => type} = record} when type in ["user", "assistant"] ->
           record
 

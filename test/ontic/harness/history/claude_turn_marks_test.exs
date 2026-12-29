@@ -204,4 +204,35 @@ defmodule Ontic.Harness.History.ClaudeTurnMarksTest do
 
     assert read_at
   end
+
+  @tag spec: "ontic.harness.claude.req.history_message_ids"
+  test "the line Claude Code writes for itself after a cut off turn is left out" do
+    {pointer, _path} =
+      session!("claude-no-response", [
+        prompt("p1", "Run the suite."),
+        reply("s1", "No response requested.", %{model: "<synthetic>"}),
+        prompt("p2", "Are you there?"),
+        reply("a1", "No response requested.", %{model: "claude-opus-5-6"})
+      ])
+
+    assert {:ok, messages} = Claude.read(pointer)
+
+    assert [
+             %{role: :user, text: "Run the suite."},
+             %{role: :user, text: "Are you there?"},
+             %{role: :assistant, message_id: "a1", text: "No response requested."}
+           ] = messages
+  end
+
+  @tag spec: "ontic.harness.claude.req.history_message_ids"
+  test "an error Claude Code writes under the same model still shows" do
+    {pointer, _path} =
+      session!("claude-synthetic-error", [
+        prompt("p1", "Run the suite."),
+        reply("s1", "API Error: Overloaded", %{model: "<synthetic>"})
+      ])
+
+    assert {:ok, [%{role: :user}, %{role: :assistant, text: "API Error: Overloaded"}]} =
+             Claude.read(pointer)
+  end
 end
