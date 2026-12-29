@@ -214,18 +214,12 @@ defmodule OnticWeb.Inspector do
   attr :own, :boolean, default: false, doc: "the thread's own login, one limit to a line"
 
   defp login(%{profile: profile} = assigns) do
-    credits = Enum.map(Ontic.Usage.credits(profile), &credit/1)
-
     assigns =
       assign(assigns,
         key: key(profile),
         limits: Ontic.Usage.visible_limits(profile),
-        credits: credit_line(credits),
-        details:
-          Enum.reject(
-            [profile[:account], signed_in(profile) | Enum.map(credits, & &1.why)],
-            &is_nil/1
-          )
+        credits: profile |> Ontic.Usage.credits() |> Enum.map(&Ontic.Usage.credit_words/1),
+        details: Enum.reject([profile[:account], signed_in(profile)], &is_nil/1)
       )
 
     ~H"""
@@ -268,7 +262,7 @@ defmodule OnticWeb.Inspector do
         <p :for={detail <- @details} class="wrap-anywhere">{detail}</p>
       </div>
       <p :if={@profile.error}>Unavailable</p>
-      <p :if={is_nil(@profile.error) and @limits == [] and is_nil(@credits)}>
+      <p :if={is_nil(@profile.error) and @limits == [] and @credits == []}>
         {Ontic.Agents.Presence.word(:idle)}
       </p>
       <div
@@ -283,36 +277,9 @@ defmodule OnticWeb.Inspector do
           own={@own}
         />
       </div>
-      <p :if={@credits} class="wrap-anywhere text-caption tabular-nums">{@credits}</p>
+      <p :for={line <- @credits} class="wrap-anywhere text-caption tabular-nums">{line}</p>
     </section>
     """
-  end
-
-  # One line for all of a login's credits: an empty balance reads "No extra credits", an
-  # amount always shows, and any other reason stands in the details.
-  defp credit_line([]), do: nil
-
-  defp credit_line(credits) do
-    head =
-      cond do
-        Enum.any?(credits, & &1.empty?) -> "No extra credits"
-        Enum.any?(credits, & &1.blocked?) -> "Extra credits · Blocked"
-        true -> "Extra credits"
-      end
-
-    Enum.join([head | credits |> Enum.map(& &1.money) |> Enum.reject(&is_nil/1)], " · ")
-  end
-
-  defp credit(%{detail: detail, state: state}) do
-    money? = detail =~ ~r/\d/
-    empty? = not money? and detail =~ ~r/empty|no credit/i
-
-    %{
-      empty?: empty?,
-      blocked?: state == :blocked,
-      money: if(money?, do: detail),
-      why: if(not money? and not empty? and detail != "", do: "Extra credits: " <> detail)
-    }
   end
 
   # Said once more than one place, or another machine, is behind the numbers.

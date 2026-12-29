@@ -68,7 +68,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     assert has_element?(
              view,
              "#thread-inspector p",
-             "Extra credits · Blocked · $598.71/$2,000.00"
+             "Extra usage: $598.71 of $2,000.00 used · blocked"
            )
 
     assert length(ids(view, "#thread-inspector [role=meter]")) == 1
@@ -87,7 +87,7 @@ defmodule OnticWeb.ThreadQuotaTest do
   end
 
   @tag spec: "ontic.web.shell.req.usage_pace"
-  test "the thread's login leads Usage, and an empty balance is one short line", %{
+  test "the thread's login leads Usage, and its extra usage is one line in words", %{
     conn: conn,
     harness: h,
     profile: p
@@ -96,14 +96,13 @@ defmodule OnticWeb.ThreadQuotaTest do
       Map.merge(row(h, p, "-", nil, nil, nil), %{
         "limit" => "extra credits",
         "state" => "blocked",
-        "detail" => "credit balance empty"
+        "detail" => "credit balance empty; $79.85/$2,000.00 of cap used"
       })
 
     usage!([
       row(:codex, "other", "7d", 45, 50, nil),
       row(h, p, "7d", 12, 50, nil),
-      credit,
-      %{credit | "state" => "ok", "detail" => "$79.85/$2,000.00"}
+      credit
     ])
 
     {:ok, view, _} = live(conn, "/chat/triage-pm")
@@ -127,8 +126,13 @@ defmodule OnticWeb.ThreadQuotaTest do
            )
 
     assert has_element?(view, "section[aria-labelledby=usage-others-title] #profile-#{other}")
-    assert has_element?(view, "#profile-#{own} p", "No extra credits · $79.85/$2,000.00")
-    refute has_element?(view, "#thread-inspector", "balance empty")
+
+    assert has_element?(
+             view,
+             "#profile-#{own} p",
+             "Extra usage: $79.85 of $2,000.00 used · credit balance empty"
+           )
+
     # One row of tabs: the scope is a menu in the other logins' heading.
     assert has_element?(view, "#usage-domain-button[aria-haspopup=menu]", "All")
     refute has_element?(view, "#thread-inspector [role=radiogroup]#usage-domain")

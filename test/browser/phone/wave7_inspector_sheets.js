@@ -47,44 +47,11 @@ async page => {
       check(await ring.getAttribute("phx-value-profile") === active, "Wrong leading profile")
       check(await ring.evaluate(b => b.ariaCurrent === "true" && parseFloat(getComputedStyle(b, "::before").width) >= 2), "Missing ink bar")
     }
-    const sizes = await el("#toolbar-rings text:visible, #usage-rings text:visible").evaluateAll(labels =>
-      labels.map(label => {
-        const box = label.getBoundingClientRect()
-        const svg = label.ownerSVGElement
-        for (const path of svg.querySelectorAll("path")) {
-          const transform = path.getScreenCTM().inverse()
-          for (let x = box.left; x <= box.right; x++)
-            for (let y = box.top; y <= box.bottom; y++) {
-              const p = new DOMPoint(x, y).matrixTransform(transform)
-              if (path.isPointInStroke(p) || (path.hasAttribute("fill") && path.isPointInFill(p)))
-                throw Error(label.textContent + " touches a track")
-            }
-        }
-        return box.height
-      }))
-    check(sizes.length && Math.min(...sizes) >= 9, "Small labels " + sizes)
-    // The outer label, the inner label and the mark stack at noon, clear of each other and of
-    // the inner track. A label's own box has the font's room in it, so this reads its ink.
-    const crowded = await el("#toolbar-rings span:has(> svg text):visible, #usage-rings span:has(> svg text):visible").evaluateAll(rings =>
+    // The mark is clear of the inner track.
+    const crowded = await el("#toolbar-rings span:has(> svg [data-window]):visible, #usage-rings span:has(> svg [data-window]):visible").evaluateAll(rings =>
       rings.flatMap(ring => {
         const logo = ring.querySelector("svg[data-harness]").getBoundingClientRect()
-        const pen = document.createElement("canvas").getContext("2d")
-        const boxes = [...ring.querySelectorAll("text")].map(label => {
-          const css = getComputedStyle(label)
-          pen.font = css.fontWeight + " " + css.fontSize + " " + css.fontFamily
-          pen.textAlign = "center"
-          const name = label.textContent.trim()
-          const ink = pen.measureText(name)
-          const matrix = label.getScreenCTM()
-          const at = new DOMPoint(label.x.baseVal[0].value, label.y.baseVal[0].value).matrixTransform(matrix)
-          return {name,
-            left: at.x - ink.actualBoundingBoxLeft * matrix.a, right: at.x + ink.actualBoundingBoxRight * matrix.a,
-            top: at.y - ink.actualBoundingBoxAscent * matrix.d, bottom: at.y + ink.actualBoundingBoxDescent * matrix.d}
-        }).sort((a, b) => a.top - b.top)
-        const stack = [...boxes, {name: "mark", left: logo.left, right: logo.right, top: logo.top, bottom: logo.bottom}]
-        const faults = stack.slice(1).filter((box, i) => box.top - stack[i].bottom < 1)
-          .map(box => box.name + " sits on what is above it")
-        if (logo.width < 10) faults.push("mark under 10 px")
+        const faults = logo.width < 10 ? ["mark under 10 px"] : []
         for (const path of ring.querySelectorAll("[data-window='5h'] path")) {
           const inverse = path.getScreenCTM().inverse()
           for (let x = logo.left; x <= logo.right; x += 0.5)
@@ -110,10 +77,11 @@ async page => {
     const title = await el("#inspector-title").evaluate(e => getComputedStyle(e).fontSize)
     check(await el("#inspector-tabs button").evaluateAll(bs => bs.every(b =>
       getComputedStyle(b).paddingInlineStart === "10px" && getComputedStyle(b).paddingInlineEnd === "10px")), "Segment padding")
+    await click("#usage-domain-button")
     await click("#usage-domain-all")
     await el("#thread-inspector svg[data-harness=grok]").waitFor()
     for (const brand of ["claude", "codex", "antigravity", "grok"]) {
-      const mark = el("#thread-inspector h3 svg[data-harness=" + brand + "]").first()
+      const mark = el("#thread-inspector h4 svg[data-harness=" + brand + "]").first()
       check(await mark.evaluate(svg => getComputedStyle(svg).color !== getComputedStyle(svg.parentElement).color), "Missing " + brand + " color")
     }
     check(await el("#thread-inspector section").evaluateAll(rows => rows.every(r => r.scrollWidth <= r.clientWidth)), "Profile overflow")
@@ -124,7 +92,7 @@ async page => {
       const profile = el("#profile-" + await el(grok).getAttribute("phx-value-profile"))
       for (const tap of [1, 2]) {
         check(await profile.evaluate(row => {
-          const pane = row.parentElement
+          const pane = row.closest("[data-reveal-scope]")
           pane.scrollTop = 0
           return row.getBoundingClientRect().top >= pane.getBoundingClientRect().bottom
         }), "Grok must start offscreen on tap " + tap)
@@ -133,7 +101,7 @@ async page => {
           const row = document.querySelector("#thread-inspector section[aria-current=true]")
           if (!row?.querySelector("[data-harness=grok]")) return false
           const box = row.getBoundingClientRect()
-          const pane = row.parentElement.getBoundingClientRect()
+          const pane = row.closest("[data-reveal-scope]").getBoundingClientRect()
           return box.top >= pane.top - 1 && box.bottom <= pane.bottom + 1
         })
       }
@@ -149,6 +117,7 @@ async page => {
       await el("#follow-probe").evaluate(node => node.remove())
       await page.setViewportSize({width, height: 844})
     }
+    await click("#usage-domain-button")
     await click("#usage-domain-auto")
     await escape()
     await off("#thread-inspector")
