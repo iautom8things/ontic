@@ -77,6 +77,17 @@ defmodule Ontic.Tools.ProjectsAgentsToolsTest do
 
   @tag spec: "ontic.tools.owner_fields_held"
   @tag spec: "ontic.look.req.tool_grant"
+  @tag spec: "ontic.agents.runs_on_domain_rule"
+  test "agents.update names the local reads it left out", ctx do
+    assert {:ok, %{"message" => message, "definition" => %{"tools" => ["recall"]}}} =
+             call_tool(ctx.chief_b, "agents.update", %{
+               "agent" => ctx.target_pm.slug,
+               "tools" => ["recall", "local.driver_list"]
+             })
+
+    assert message =~ "does not have them: local.driver_list."
+  end
+
   @tag spec: "ontic.domains.req.other_fields_act"
   test "agents.update applies tools and permission changes immediately with an agent_changed item",
        ctx do

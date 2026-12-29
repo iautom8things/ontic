@@ -310,12 +310,24 @@ defmodule Ontic.Tools.Workers do
 
   # `machine/ref` is a worker's full name, as the answer to its start gives it.
   defp named(args) do
+    args = by_session(args)
+
     with nil <- optional(args, "instance"),
          [machine, ref] when machine != "" and ref != "" <-
            String.split(optional(args, "ticket_ref") || "", "/", parts: 2) do
       Map.merge(args, %{"instance" => machine, "ticket_ref" => ref})
     else
       _plain -> args
+    end
+  end
+
+  # A worker's session id stands for its ticket.
+  defp by_session(args) do
+    with {:ok, id} <- Ontic.UUID.cast_text(optional(args, "ticket_ref")),
+         %{ticket_ref: "" <> _ = ref} <- Ontic.Repo.get(Ontic.Sessions.Session, id) do
+      Map.put(args, "ticket_ref", ref)
+    else
+      _ticket -> args
     end
   end
 

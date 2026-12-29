@@ -823,6 +823,13 @@ defmodule Ontic.Runtime.Inbox do
   # including explicit session rotations (`:handed_off`).
   @carry_after ~w(restarted host_restarted crashed error idle quota hung harness_switched login_expired handed_off)a
 
+  @doc "The ends after which the next session of a chat or worker reads what still waits."
+  def carry_after, do: @carry_after
+
+  @doc "What the sender of a peer row wrote, without the header Ontic put before it."
+  @spec body(Row.t()) :: String.t()
+  def body(%Row{text: text}), do: text |> String.split("]\n\n", parts: 2) |> List.last()
+
   @doc """
   Move waiting messages within the same chat or worker under the launch lock, in
   one domain or on one login. A login marked anew between the two keeps them.

@@ -22,20 +22,21 @@ defmodule Ontic.Tools.Messages do
           "text" => str("Your message."),
           "files" =>
             strs(
-              "Paths of logs or pictures that go with it, up to 10 and 32 MB together. The recipient gets the path of a copy, also on another machine. For code, push a branch and name it in text."
+              "Paths of files that go with it, 32 MB together at most. The recipient gets the path of a copy, also on another machine."
             )
         },
         ["to", "text"]
       ),
       tool(
         "messages.reply",
-        "Answer the agent whose message you read in this turn, on this machine or the one it wrote from. When several agents wrote, name one in to.",
+        "Answer the agent whose message you read in this turn, on this machine or the one it wrote from. When several agents wrote, name one in to, or the last one gets it.",
         %{
           "text" => str("Your reply."),
           "to" =>
             str(
               "Only when several agents wrote in this turn: the session id in the header of the message you answer, with its machine when it names one."
-            )
+            ),
+          "files" => strs("Paths of files that go with it, as in messages.send.")
         },
         ["text"]
       )
@@ -54,5 +55,11 @@ defmodule Ontic.Tools.Messages do
       )
 
   def call("messages.reply", args, caller),
-    do: Messages.reply(caller, args["text"], optional(args, "to"))
+    do:
+      Messages.reply(
+        caller,
+        args["text"],
+        optional(args, "to"),
+        strings(args, "files") || []
+      )
 end

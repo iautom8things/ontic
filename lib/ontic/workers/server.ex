@@ -46,7 +46,7 @@ defmodule Ontic.Workers.Server do
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Tools.Tokens
-  alias Ontic.Workers.{Track, Worker}
+  alias Ontic.Workers.{Mail, Track, Worker}
 
   @topic "workers:live"
   @reconcile_ended_window_seconds 24 * 3600
@@ -655,8 +655,11 @@ defmodule Ontic.Workers.Server do
   end
 
   defp notify_end(ref, id) do
-    reason = Repo.one(from s in Session, where: s.id == ^id, select: s.end_reason)
-    Workers.notify_async(ref, {:ended, id, reason})
+    session = Repo.get(Session, id)
+    Workers.notify_async(ref, {:ended, id, session && session.end_reason})
+
+    if session && Process.whereis(Ontic.Workers.Tasks),
+      do: Task.Supervisor.start_child(Ontic.Workers.Tasks, fn -> Mail.ended(ref, session) end)
   end
 
   # Never in this process: a start calls watch/2 here.

@@ -181,6 +181,24 @@ defmodule Ontic.Workers.TeamTest do
     assert first =~ "Your message to bw-9k1 was not read, because it was stopped."
   end
 
+  @tag spec: "ontic.workers.mail"
+  test "who wrote to a worker that was stopped before it read hears that", %{
+    bearer: bearer,
+    pm: pm
+  } do
+    workers_supervisor!()
+    id = start_worker!(bearer, "bw-9k1")["session_id"]
+    keep_busy!(id)
+    assert {:ok, %{delivery: "queued"}} = write_to(pm, "bw-9k1", "Which branch?")
+    assert {:ok, _} = call!(bearer, "workers.stop", %{"ticket_ref" => "bw-9k1"})
+    await_status(id, :ended)
+
+    assert eventually(fn -> told(pm) != [] end)
+    assert [text] = told(pm)
+    assert text =~ "Your message to bw-9k1 was not read, because the worker was ended."
+    assert text =~ ~s(It began: "Which branch?")
+  end
+
   @tag spec: "ontic.workers.stop_holds"
   test "only its starter and its project's lead wake a stopped worker", %{
     bearer: bearer,

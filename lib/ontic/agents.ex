@@ -30,6 +30,7 @@ defmodule Ontic.Agents do
   alias Ontic.Agents.{Agent, Icon, Version}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Harness.Models
+  alias Ontic.Mcp.Mounts
   alias Ontic.Mcpd.Sync, as: McpdSync
   alias Ontic.OwnServers.Allowances
   alias Ontic.Projects.Project
@@ -120,7 +121,7 @@ defmodule Ontic.Agents do
   end
 
   defp insert(change, actor, agent_cs, version_cs, texts) do
-    with :ok <- check_profile(actor, agent_cs, version_cs, nil),
+    with {:ok, version_cs} <- check_profile(actor, agent_cs, version_cs, nil),
          {:ok, agent} <-
            agent_cs |> Ecto.Changeset.change(take(texts, Agent)) |> Repo.insert() do
       version = insert_version!(%{change | texts: texts}, agent, version_cs)
@@ -276,7 +277,7 @@ defmodule Ontic.Agents do
             reason,
             fn change ->
               with :ok <- Pending.lock_open(opts[:item]),
-                   :ok <- check_profile(actor, agent_cs, version_cs, current),
+                   {:ok, version_cs} <- check_profile(actor, agent_cs, version_cs, current),
                    # Not FOR UPDATE, which would hold up a session starting for the agent.
                    locked =
                      Repo.one!(
@@ -419,10 +420,16 @@ defmodule Ontic.Agents do
   defp self?(_actor, _agent), do: false
 
   defp insert_version!(change, agent, version_cs) do
+    tools = Ecto.Changeset.get_field(version_cs, :tools) || []
+
+    # The texts were taken before the reads its login lacks were left out.
+    texts =
+      change.texts
+      |> take(Version)
+      |> Map.replace_lazy(:tools, fn asked -> Enum.filter(asked, &(&1 in tools)) end)
+
     version_cs
-    |> Ecto.Changeset.change(
-      Map.merge(take(change.texts, Version), %{agent_id: agent.id, change_id: change.id})
-    )
+    |> Ecto.Changeset.change(Map.merge(texts, %{agent_id: agent.id, change_id: change.id}))
     |> Repo.insert!()
   end
 
@@ -880,22 +887,18 @@ defmodule Ontic.Agents do
     domain = lock_profile(version.harness, version.profile)
 
     with :ok <- check_login(actor, agent_cs, version, current) do
-      # A login that lacks a read the agent held never blocks a move to it:
-      # Ontic.Mcp.Mounts offers a session only what its domain has.
-      previous = (current && current.tools) || []
-      grants = for "local." <> _ = grant <- (version.tools || []) -- previous, do: grant
-      check_reads(domain, grants)
+      # A read the agent held stays through a move to a login that lacks it: Ontic.Mcp.Mounts
+      # offers a session only what its domain has. A new one the login lacks is left out.
+      tools = version.tools || []
+      added = tools -- ((current && current.tools) || [])
+      left_out = added -- Mounts.keep(added, Mounts.choices(domain))
+
+      {:ok,
+       if(left_out == [],
+         do: version_cs,
+         else: Ecto.Changeset.put_change(version_cs, :tools, tools -- left_out)
+       )}
     end
-  end
-
-  defp check_reads(_domain, []), do: :ok
-
-  defp check_reads(domain, grants) do
-    approved = Enum.map(Ontic.Mcp.Mounts.choices(domain), & &1.grant)
-
-    if Enum.all?(grants, &(&1 in approved)),
-      do: :ok,
-      else: {:error, {:domain_rule, "Remove local reads that are unavailable for this profile."}}
   end
 
   defp lock_profile(harness, profile) do

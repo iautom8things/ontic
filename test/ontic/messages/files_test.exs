@@ -139,7 +139,6 @@ defmodule Ontic.Messages.FilesTest do
 
     for {path, why} <- [
           {big, "a message takes at most 32.0 MB. Push a branch and send its name."},
-          {file!(dir, "fix.patch", "diff"), "is code. Push a branch"},
           {secret, "can hold secrets"},
           {link, "can hold secrets"},
           {file!(dir, "empty.log", ""), "is empty."},
@@ -149,11 +148,6 @@ defmodule Ontic.Messages.FilesTest do
       assert {:error, words} = Messages.send(pm, "annex/env-pm", "Hi.", "messages.send", [path])
       assert words =~ why
     end
-
-    log = file!(dir, "a.log", @log)
-
-    assert {:error, "A message takes at most 10 files."} =
-             Messages.send(pm, "annex/env-pm", "Hi.", "messages.send", List.duplicate(log, 11))
 
     assert Repo.aggregate(Outbox, :count) == 0
   end

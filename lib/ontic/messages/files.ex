@@ -19,10 +19,8 @@ defmodule Ontic.Messages.Files do
   alias Ontic.Ops.Disk
   alias Ontic.Tools.Context
 
-  @max_files 10
   @max_bytes 32_000_000
   @piece 512 * 1024
-  @code ~w(.patch .diff .bundle)
   @keep_arriving_s 26 * 60 * 60
 
   @id ~r/\Amsg-[A-Za-z0-9-]{1,60}\z/
@@ -40,9 +38,6 @@ defmodule Ontic.Messages.Files do
   """
   @spec keep(Context.t(), [String.t()]) :: {:ok, [kept()]} | {:error, String.t()}
   def keep(_caller, []), do: {:ok, []}
-
-  def keep(_caller, paths) when length(paths) > @max_files,
-    do: {:error, "A message takes at most #{@max_files} files."}
 
   def keep(caller, paths) do
     with {:ok, sources} <- each(paths, &source(caller, &1)),
@@ -83,9 +78,6 @@ defmodule Ontic.Messages.Files do
     cond do
       Ontic.Tools.Thread.secret?(path) ->
         {:error, "can hold secrets, so it does not go with a message."}
-
-      Path.extname(path) in @code ->
-        {:error, "is code. Push a branch and send its name."}
 
       Bw.allow_path(path, scope) != :ok or (work?(scope) and personal_copy?(path)) ->
         {:error, "is personal, so it does not go with a message from here."}
@@ -410,7 +402,7 @@ defmodule Ontic.Messages.Files do
           {:ok, [kept()]} | {:error, String.t()}
   def land(_instance, _message_id, nil, _scope), do: {:ok, []}
 
-  def land(instance, message_id, wire, scope) when is_list(wire) and length(wire) <= @max_files do
+  def land(instance, message_id, wire, scope) when is_list(wire) do
     if Regex.match?(@id, message_id),
       do: each(wire, &land_one(arriving_dir(instance, message_id), &1, scope)),
       else: missing()
