@@ -63,7 +63,7 @@ defmodule Ontic.OwnServers do
 
   @doc """
   Whether a server from `source` is a local one, set up in the owner's own config. Any
-  other source is not: an account's connector, a plugin, the machine's administrator,
+  other source is not: an account's connector, a plugin of Claude's, the machine's administrator,
   or one Ontic does not know (ontic.runtime.own_servers.local).
   """
   @spec local?(term()) :: boolean()

@@ -38,7 +38,7 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
   defp servers!(folder, path, names) do
     path = Path.join(folder, path)
     File.mkdir_p!(Path.dirname(path))
-    servers = Map.new(names, &{&1, %{"command" => "true"}})
+    servers = if is_map(names), do: names, else: Map.new(names, &{&1, %{"command" => "true"}})
     File.write!(path, Jason.encode!(%{"mcpServers" => servers}))
   end
 
@@ -266,7 +266,8 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
   # A connector, an unplaced server and one with the name of an outbox server, in that order.
   defp strict!(ctx) do
     servers!(ctx.agy_home, "config/mcp_config.json", ["screen", "notes", "slack"])
-    servers!(ctx.agy_home, "config/plugins/suite/mcp_config.json", ["mail"])
+    mail = %{"mail" => %{"url" => "https://mail.example.test/mcp"}}
+    servers!(ctx.agy_home, "config/plugins/suite/mcp_config.json", mail)
     "!callmcp suite_mail send\n!callmcp elsewhere send\n!callmcp slack post"
   end
 
@@ -332,6 +333,57 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     assert OwnServers.ask_again(:owner, id, "screen") == :ok
     turn!(id, "m-4", "!callmcp screen click")
     assert List.last(outcomes(ctx.log)) == @deny
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "a plugin's server that a command starts is local, and its slack and one with a URL ask in both modes",
+       ctx do
+    command = %{"command" => "true"}
+    remote = %{"url" => "https://mail.example.test/mcp"}
+    kit = %{"cua-driver" => command, "slack" => command, "mail" => remote}
+    servers!(ctx.agy_home, "config/plugins/kit-tools/mcp_config.json", kit)
+    strict = "!callmcp kit-tools_slack post\n!callmcp kit-tools_mail send"
+
+    id = on!(ctx, permission: :ask)
+    turn!(id, "m-1", "!callmcp kit-tools_cua-driver click\n" <> strict)
+    assert outcomes(ctx.log) == [@deny, @deny, @deny]
+    assert [driver | others] = waiting(id)
+    assert Holds.thread_server(driver) == "kit-tools_cua-driver"
+    assert length(others) == 2
+
+    for hold <- others do
+      assert Holds.thread_server(hold) == nil
+      assert Holds.approve(:owner, hold, scope: :session) == {:error, :not_offered}
+    end
+
+    {:ok, _} = Holds.approve(:owner, driver, scope: :session, via: :ontic)
+    until_turn_end(id, [])
+    quiet!(id, turn!(id, "m-2", "!callmcp kit-tools_cua-driver type"))
+    assert List.last(outcomes(ctx.log)) == @allow
+
+    File.rm!(ctx.log)
+    id = on!(ctx)
+    quiet!(id, turn!(id, "m-3", "!callmcp kit-tools_cua-driver click\n" <> strict))
+    assert outcomes(ctx.log) == [@allow, @deny, @deny]
+    assert Enum.map(waiting(id), &Holds.thread_server/1) == [nil, nil]
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "the same plugin in the project's folder is denied in both modes", ctx do
+    for mode <- [:ask, :run_free] do
+      agent = agent!(ctx, permission: mode)
+      first = start!(agent)
+      cwd = Repo.get!(Session, first).cwd
+      servers!(cwd, ".agents/plugins/kit-tools/mcp_config.json", ["cua-driver"])
+      :ok = Runtime.end_session(first)
+      :ok = OwnServers.set(:owner, {:agent, agent.id}, true)
+
+      id = start!(agent)
+      turn!(id, "m-1-#{mode}", "!callmcp kit-tools_cua-driver click")
+      assert List.last(outcomes(ctx.log)) == @deny
+      assert holds(id) == []
+      assert Rows.get(id).foreign == ["kit-tools_cua-driver"]
+    end
   end
 
   @tag spec: "ontic.runtime.own_servers.run_free"

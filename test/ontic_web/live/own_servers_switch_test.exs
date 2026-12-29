@@ -174,7 +174,9 @@ defmodule OnticWeb.OwnServersSwitchTest do
   test "the setting names each program, and Antigravity's switch what its servers do" do
     html = &render_component(OnticWeb.OwnServersSwitch, [id: "own", chain: [:all]] ++ &1)
     assert html.([]) =~ "Codex and Antigravity"
-    assert html.(harness: :antigravity) =~ "A plugin&#39;s servers ask each time"
+
+    assert html.(harness: :antigravity) =~
+             "One with a web address asks each time, in Run free too."
   end
 
   @tag spec: "ontic.runtime.own_servers.words"

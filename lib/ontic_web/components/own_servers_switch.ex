@@ -248,7 +248,7 @@ defmodule OnticWeb.OwnServersSwitch do
 
   defp what(:antigravity),
     do:
-      "Also loads the MCP servers you set up in Antigravity. A plugin's servers ask each time, in Run free too. Antigravity does not say which tools only read, so those ask like the others. It starts a project's own servers as well, and Ontic refuses their calls."
+      "Also loads the MCP servers you set up in Antigravity. A plugin's server that a command starts counts as one of your own settings. One with a web address asks each time, in Run free too. Antigravity does not say which tools only read, so those ask like the others. It starts a project's own servers as well, and Ontic refuses their calls."
 
   defp what(harness),
     do: "Also loads the MCP servers and connectors you set up in #{harness_text(harness)}."

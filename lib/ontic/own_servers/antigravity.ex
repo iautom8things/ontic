@@ -8,8 +8,9 @@ defmodule Ontic.OwnServers.Antigravity do
   apart, by the names agy gives them: a server of a plugin is `<plugin's folder>_<server>`.
 
     * One of the owner's settings file is local (`Ontic.OwnServers.local?/1`).
-    * One of a plugin of the owner's counts as a connector, as in Claude, so it carries no
-      source. Neither does a name that two of them have.
+    * One of a plugin of the owner's is local when a command starts it. One with a URL counts
+      as a connector and carries no source. Neither does one the plugin calls slack, jira or
+      mcpd-questions, nor a name that two of them have.
     * One of the project stays out. agy keeps no approval of a single server, and it asks
       nobody before it starts them.
     * One nobody can place is the owner's with no source, so each call to it asks.
@@ -26,11 +27,13 @@ defmodule Ontic.OwnServers.Antigravity do
   hook is gone. `guarded?/1` looks before each turn.
   """
   alias Ontic.Harness.Antigravity.Hook
+  alias Ontic.Mcpd.Policy
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Runtime.Launch
 
   # The folders agy takes a project's settings from.
   @project ~w(.agents .agent _agents _agent)
+  @urls ~w(url serverUrl httpUrl)
   @manifests ~w(plugin.json .antigravity-plugin/plugin.json .gemini-plugin/plugin.json)
 
   @type server :: %{name: String.t(), source: String.t() | nil}
@@ -219,14 +222,22 @@ defmodule Ontic.OwnServers.Antigravity do
 
   defp named(file, path, prefix, config) do
     servers = if is_map(file["mcpServers"]), do: file["mcpServers"], else: %{}
-    source = if prefix == "", do: "user"
     enabled? = prefix == "" or enabled?(config, Path.dirname(path))
 
     for {name, definition} <- servers do
       on? = enabled? and not match?(%{"disabled" => true}, definition)
+      source = if prefix == "" or plugin_local?(name, definition), do: "user"
       %{name: prefix <> name, source: source, on?: on?}
     end
   end
+
+  # The gate knows an outbox server by its whole name, which a plugin's prefix hides.
+  defp plugin_local?(name, %{"command" => "" <> _ = command} = definition) do
+    command != "" and not Enum.any?(@urls, &is_map_key(definition, &1)) and
+      not (name |> Normalize.mcp_name() |> Policy.outbox?())
+  end
+
+  defp plugin_local?(_name, _definition), do: false
 
   # The owner's word in config.json counts before what the plugin says of itself.
   defp enabled?(config, plugin) do

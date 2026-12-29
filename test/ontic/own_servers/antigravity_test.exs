@@ -31,7 +31,7 @@ defmodule Ontic.OwnServers.AntigravityTest do
   defp source(plan), do: Map.new(plan.servers, &{&1.name, &1.source})
 
   @tag spec: "ontic.runtime.own_servers.antigravity_start"
-  test "a server of the owner's settings is local, and one of a plugin or with a name two have is not",
+  test "a server of the owner's settings is local, and so is a plugin's that a command starts",
        ctx do
     old = %{"command" => "true", "disabled" => true}
 
@@ -49,8 +49,35 @@ defmodule Ontic.OwnServers.AntigravityTest do
 
     plan = Antigravity.plan(ctx.home, ctx.cwd)
     assert %{on?: true, project: [], note: nil} = plan
-    assert source(plan) == %{"screen" => "user", "tools_files" => nil, "tools_twice" => nil}
+    assert source(plan) == %{"screen" => "user", "tools_files" => "user", "tools_twice" => nil}
     assert length(plan.servers) == 3
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "a plugin's server with a URL, no command or an outbox server's name has no source", ctx do
+    command = %{"command" => "true"}
+    url = "https://mail.example.test/mcp"
+
+    connectors = %{
+      "mail" => %{"url" => url},
+      "both" => Map.put(command, "url", url),
+      "other" => Map.put(command, "serverUrl", url),
+      "none" => %{},
+      "empty" => %{"command" => ""},
+      "odd" => "true",
+      "slack" => command,
+      "Jira" => command,
+      "mcpd-questions" => command
+    }
+
+    all = Map.put(connectors, "cua-driver", command)
+    put!(ctx.home, "config/plugins/kit-tools/mcp_config.json", %{"mcpServers" => all})
+    put!(ctx.repo, ".agents/plugins/site/mcp_config.json", servers(["cua-driver"]))
+
+    plan = Antigravity.plan(ctx.home, ctx.cwd)
+    expected = Map.new(connectors, fn {name, _} -> {"kit-tools_" <> name, nil} end)
+    assert source(plan) == Map.put(expected, "kit-tools_cua-driver", "user")
+    assert plan.project == ["site_cua-driver"]
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_start"
