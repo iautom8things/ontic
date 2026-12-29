@@ -42,16 +42,20 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
 
   ## The machine that runs the thread
 
-  @doc "The turn `run_id` of `thread`, or the running or newest one for nil, as JSON."
-  @spec turn(Thread.t(), String.t() | nil) :: map() | nil
-  def turn(%Thread{} = thread, run_id) do
-    find(thread, Runtime.lookup(thread.key), run_id, nil, @windows)
+  @doc """
+  The turn `run_id` of `thread`, or the running or newest one of its conversation for nil, as
+  JSON. A link that serves `only` one domain finds none in what `Remote.page/2` keeps from it.
+  """
+  @spec turn(Thread.t(), String.t() | nil, atom()) :: map() | nil
+  def turn(%Thread{} = thread, run_id, only) do
+    find(thread, Runtime.lookup(thread.key), run_id, nil, only, @windows)
   end
 
-  defp find(_thread, _id, _run_id, _window, 0), do: nil
+  defp find(_thread, _id, _run_id, _window, _only, 0), do: nil
+  defp find(_thread, _id, nil, {:session, _before, _cursor}, _only, _left), do: nil
 
-  defp find(thread, id, run_id, window, left) do
-    {runs, cursor, state} = Remote.runs(thread, id, window)
+  defp find(thread, id, run_id, window, only, left) do
+    {runs, cursor, state} = Remote.runs(thread, id, window, only)
     newest = window == nil && List.last(runs)
 
     run =
@@ -61,7 +65,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
 
     cond do
       run -> run |> Entries.with_live(state, run == newest) |> run_json()
-      cursor -> find(thread, id, run_id, cursor, left - 1)
+      cursor -> find(thread, id, run_id, cursor, only, left - 1)
       true -> nil
     end
   end
@@ -152,13 +156,18 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
   end
 
   @doc "The call `call_id` of `thread` with what it was asked and what came back, as JSON."
-  @spec call(Thread.t(), String.t()) :: map() | nil
-  def call(%Thread{} = thread, call_id) do
+  @spec call(Thread.t(), String.t(), atom()) :: map() | nil
+  def call(%Thread{} = thread, call_id, only) do
     id = Runtime.lookup(thread.key)
 
+    stored = fn ->
+      thread
+      |> Remote.conversations(id, only)
+      |> Enum.find_value(&Thread.stored_call(&1, call_id))
+    end
+
     with nil <- id && Live.call_detail(id, call_id),
-         %{} = session <- Remote.session(thread, id),
-         %{} = tool <- Thread.stored_call(session, call_id) do
+         %{} = tool <- stored.() do
       raw_json(Entries.stored_raw(tool))
     else
       %{name: _} = raw -> raw_json(raw)

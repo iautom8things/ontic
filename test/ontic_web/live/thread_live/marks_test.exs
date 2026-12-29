@@ -219,9 +219,11 @@ defmodule OnticWeb.ThreadLive.MarksTest do
     assert [nil, nil, %{harness: "claude", label: label}, nil] = Enum.map(marks, & &1.switch)
     assert label =~ "Sonnet"
 
-    # A linked machine leaves out the turns before the switch, not the switch, and an older one both facts.
+    # A linked machine names the switch too, and an older one neither fact.
     linked = ctx.thread |> Marks.page(new, nil, 30, [:work]) |> Jason.encode!() |> Jason.decode!()
-    assert %{total: 2, marks: [%{words: "After", switch: %{}}, _]} = Marks.told(linked, "/chat/a")
+
+    assert %{total: 4, marks: [_, _, %{words: "After", switch: %{}}, _]} =
+             Marks.told(linked, "/chat/a")
 
     older = page |> Jason.encode!() |> Jason.decode!()
 

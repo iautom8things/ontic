@@ -333,7 +333,7 @@ defmodule OnticWeb.ThreadRailTest do
   end
 
   @tag spec: "ontic.web.threads.req.earlier_history"
-  test "a linked machine's page is no start of the thread where it took over from a session" do
+  test "a linked machine's page reads on where the thread took over from a session" do
     FakeHarness.put_env(Ontic.Harness, modules: %{})
     %{agent: agent} = env_pm!()
     first = row!(agent, %{started_at: ~U[2026-12-09 16:00:00.000000Z]})
@@ -346,8 +346,12 @@ defmodule OnticWeb.ThreadRailTest do
       started_at: ~U[2026-12-09 17:00:00.000000Z]
     })
 
-    {page, _state, _id} = Remote.page(Thread.load(env_slug()), limit: 9)
-    assert {page["cursor"], page["earlier_turns"]} == {nil, nil}
+    thread = Thread.load(env_slug())
+    {page, _state, _id} = Remote.page(thread, limit: 9)
+    assert is_binary(page["cursor"])
+    # That session stored nothing, so there the thread starts.
+    {page, _state, _id} = Remote.page(thread, limit: 9, before: page["cursor"])
+    assert {page["entries"], page["cursor"], page["earlier_turns"]} == {[], nil, 0}
   end
 
   # Each method of the hook object, by name, with its body.

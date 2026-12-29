@@ -1,0 +1,212 @@
+defmodule OnticWeb.Peer.LinkedHistoryTest do
+  # How far back another machine reads a thread, over the requests its page makes. They are the
+  # same since the first Ontic that read a linked thread, so an older one reads as far.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+  @moduletag spec: "ontic.web.threads.req.linked_history"
+
+  import Ontic.ClaudeTranscript
+
+  alias Ontic.{Agents, FleetStub, Projects, Repo, Threads, ToolsHelpers}
+  alias Ontic.Sessions.{Session, Turn}
+  alias OnticWeb.ThreadLive.{Remote, Thread}
+
+  @key "over-there"
+  @start ~U[2026-12-18 10:00:00.000000Z]
+
+  setup do
+    ToolsHelpers.clean_secrets(%{})
+    FleetStub.use_stub!(heartbeat_ms: 50)
+    FleetStub.write_key!("annex", @key)
+    link!(["work"])
+    work = project!("Harbor", :work)
+    home = project!("Garden", :personal)
+    agent = Agents.get("triage-pm")
+    {:ok, work} = Projects.update(:owner, work, %{lead_agent_id: agent.id})
+    {:ok, thread} = Threads.create(work, %{title: "Crane slots"}, by: :owner)
+    %{thread: thread, agent: agent, work: work, home: home}
+  end
+
+  defp link!(domains) do
+    path = Ontic.Instances.peers_path()
+    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+  end
+
+  defp project!(name, domain) do
+    slug = "#{String.downcase(name)}-#{System.unique_integer([:positive])}"
+    {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: domain})
+    project
+  end
+
+  # The hour's session of the thread, which stores one prompt of the owner for each of `words`
+  # and a call for it. The first `:resumed` of them ran in the session it resumed.
+  defp session!(c, hour, words, attrs \\ %{}) do
+    at = DateTime.add(@start, hour, :hour)
+
+    records =
+      for {text, minute} <- Enum.with_index(words) do
+        time = DateTime.to_iso8601(DateTime.add(at, minute, :minute))
+        call = "c-#{hour}-#{minute}"
+
+        [
+          prompt(text, time),
+          thinks_and_calls("t-" <> call, "Look.", call, "Bash", %{"command" => "echo"}, time),
+          result(call, "ran #{text}", time),
+          said("a-" <> call, "Done.", time)
+        ]
+      end
+
+    {harness_id, pointer} = records |> List.flatten() |> write!()
+
+    session =
+      Repo.insert!(
+        struct!(
+          %Session{
+            kind: :chat,
+            agent_id: c.agent.id,
+            agent_version_id: Agents.current_version(c.agent).id,
+            project_id: c.work.id,
+            thread_id: c.thread.id,
+            domain: :work,
+            harness: :claude,
+            model: "claude-opus",
+            profile: "work",
+            status: :ended,
+            end_reason: :idle,
+            started_at: at,
+            harness_session_id: harness_id,
+            pointer: pointer
+          },
+          Map.delete(attrs, :resumed)
+        )
+      )
+
+    for {_text, minute} <- Enum.drop(Enum.with_index(words), attrs[:resumed] || 0) do
+      Repo.insert!(%Turn{
+        session_id: session.id,
+        seq: minute + 1,
+        by: :owner,
+        started_at: DateTime.add(at, minute, :minute)
+      })
+    end
+
+    session
+  end
+
+  defp ask(c, rest, params \\ []) do
+    path = "/peer/v1/operator/threads/#{c.thread.id}#{rest}?#{URI.encode_query(params)}"
+
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer #{@key}")
+    |> dispatch(OnticWeb.AgentEndpoint, :get, path)
+    |> json_response(200)
+  end
+
+  # Every page that Show earlier asks for there, the newest first.
+  defp pages(c, limit, cursor \\ nil) do
+    before = if cursor, do: [before: cursor], else: []
+    page = ask(c, "", [limit: limit] ++ before)
+    [page | if(page["cursor"], do: pages(c, limit, page["cursor"]), else: [])]
+  end
+
+  defp words(pages) do
+    for page <- Enum.reverse(pages),
+        %{"type" => "you", "text" => text} <- page["entries"],
+        do: text
+  end
+
+  defp marks(c), do: for(mark <- ask(c, "/marks")["marks"], do: mark["words"])
+
+  defp cursor(id),
+    do: {{:session, id, nil}, nil} |> :erlang.term_to_binary() |> Base.url_encode64()
+
+  test "a page leads on to the conversation before, down to the thread's first turn", c do
+    session!(c, 0, ["One", "Two"])
+    session!(c, 1, [])
+    three = session!(c, 2, ["Three"])
+    session!(c, 3, ["Four"], %{handoff_from_id: three.id})
+
+    pages = pages(c, 50)
+    assert words(pages) == ["One", "Two", "Three", "Four"]
+    # The session that stored nothing takes no page of its own.
+    assert Enum.map(pages, & &1["earlier_turns"]) == [3, 2, 0]
+    # The header stays that of the thread as it is now.
+    assert pages |> Enum.map(& &1["session_id"]) |> Enum.uniq() |> length() == 1
+    assert marks(c) == ["One", "Two", "Three", "Four"]
+
+    # A page can also end inside a conversation. None comes twice.
+    small = pages(c, 1)
+    assert words(small) == ["One", "Two", "Three", "Four"]
+    ids = for page <- small, entry <- page["entries"], do: entry["id"]
+    assert ids == Enum.uniq(ids)
+    assert List.last(small)["earlier_turns"] == 0
+
+    # A call of an older conversation says what it did.
+    assert %{"output" => "ran One"} = ask(c, "/calls/c-0-0")
+  end
+
+  test "a conversation of the other domain and what came before it stay here", c do
+    one = session!(c, 0, ["One"])
+    two = session!(c, 1, ["Two"], %{project_id: c.home.id, handoff_from_id: one.id})
+    three = session!(c, 2, ["Three"], %{handoff_from_id: two.id})
+    session!(c, 3, ["Four"], %{handoff_from_id: three.id})
+
+    pages = pages(c, 50)
+    assert words(pages) == ["Three", "Four"]
+    # It does not call that the start of the thread.
+    assert Enum.map(pages, & &1["earlier_turns"]) == [1, nil]
+    assert marks(c) == ["Three", "Four"]
+
+    # A cursor made up over there opens nothing either.
+    for id <- [one.id, two.id, Ecto.UUID.generate()] do
+      assert %{"entries" => [], "cursor" => nil} = ask(c, "", limit: 50, before: cursor(id))
+    end
+
+    assert response(raw(c, "/calls/c-1-0"), 410)
+
+    link!(["work", "personal"])
+    assert words(pages(c, 50)) == ["One", "Two", "Three", "Four"]
+    assert marks(c) == ["One", "Two", "Three", "Four"]
+    assert %{"output" => "ran Two"} = ask(c, "/calls/c-1-0")
+  end
+
+  test "each session of a conversation counts, and a login of the other domain does", c do
+    one = session!(c, 0, ["One"], %{project_id: c.home.id})
+    two = session!(c, 1, ["One", "Two"], %{parent_session_id: one.id, resumed: 1})
+    session!(c, 2, ["Three"], %{handoff_from_id: two.id})
+    assert words(pages(c, 50)) == ["Three"]
+
+    one = one |> Ecto.Changeset.change(project_id: nil, domain: :personal) |> Repo.update!()
+    assert words(pages(c, 50)) == ["Three"]
+
+    one |> Ecto.Changeset.change(domain: :work) |> Repo.update!()
+    assert words(pages(c, 50)) == ["One", "Two", "Three"]
+    assert Enum.map(pages(c, 50), & &1["earlier_turns"]) == [2, 0]
+  end
+
+  test "an opened thread reads back only what ran in the opened project", c do
+    one = session!(c, 0, ["One"], %{project_id: nil})
+    two = session!(c, 1, ["Two"], %{handoff_from_id: one.id})
+    session!(c, 2, ["Three"], %{handoff_from_id: two.id})
+
+    thread = Thread.load(c.thread.id)
+    {page, _state, _id} = Remote.page(thread, only: :personal, opened: true)
+
+    {before, _state, _id} =
+      Remote.page(thread, only: :personal, opened: true, before: page["cursor"])
+
+    assert words([page, before]) == ["Two", "Three"]
+    assert %{"cursor" => nil, "earlier_turns" => nil} = before
+  end
+
+  defp raw(c, rest) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer #{@key}")
+    |> dispatch(OnticWeb.AgentEndpoint, :get, "/peer/v1/operator/threads/#{c.thread.id}#{rest}")
+  end
+end
