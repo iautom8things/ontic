@@ -12478,7 +12478,7 @@ defmodule OnticWeb.ThreadLive do
         import {pushAside} from "@/js/push_aside.js"
         const NEAR = 8
         const PILL_SHOW_DELAY_MS = 150
-        const SAVE_DELAY_MS = 150
+        const SAVE_DELAY_MS = 1000
         const COL_GUARD_MS = 250
         const SCROLL_KEY = "ontic:scroll:"
         const MESSAGE = "[data-entry=you], [data-entry=sent], [data-entry=agent], [data-entry=system][data-helper]"
@@ -12688,6 +12688,10 @@ defmodule OnticWeb.ThreadLive do
               [window, "ontic:toggle-inspector", toggleInspector, true],
               [window, "ontic:open-import-cli", openImportCli, false],
               [window, "pagehide", () => this.flushScroll(), true],
+              [document, "visibilitychange", () => {
+                if (document.hidden) this.flushScroll()
+                else this.saveScroll()
+              }, true],
             ]
             for (const [target, type, fun, passive] of this.listeners) {
               target.addEventListener(type, fun, passive ? {passive: true} : false)
@@ -12739,7 +12743,7 @@ defmodule OnticWeb.ThreadLive do
             if (!this.place || this.seeking || this.el.dataset.loading === "true") return
             if (this.gapped && this.placed) return
             const state = this.mode === "end"
-              ? {mode: "end", anchorId: null, offsetTop: 0, scrollTop, seen: this.tail}
+              ? {mode: "end", anchorId: null, offsetTop: 0, scrollTop: 0, seen: this.tail}
               : {mode: "free", anchorId: anchor?.id || null, offsetTop: anchor ? anchor.top - edge : 0, scrollTop, pages: this.pages, seen: this.tail}
             const key = this.place
             this.scrollMemory.set(key, state)
@@ -12747,19 +12751,30 @@ defmodule OnticWeb.ThreadLive do
               const oldest = this.scrollMemory.keys().next().value
               this.scrollMemory.delete(oldest)
             }
-            // The store's writes block the page, so a scroll keeps the place in memory and
-            // the store gets it once they pause.
-            if (this.unsaved !== key) this.flushScroll()
-            this.unsaved = key
+            // The store's writes block the page and go to disk, so a scroll keeps the place in
+            // memory and the store gets it once they pause.
+            const text = JSON.stringify(state)
+            if (this.unsaved?.key === key && this.unsaved.text === text) return
+            if (this.unsaved?.key !== key) this.flushScroll()
+            // In a tab nobody looks at only the page moves, so the place of another tab stays.
+            if (document.hidden && !this.unsaved) return
+            this.unsaved = {key, text}
             clearTimeout(this.saveTimer)
+            // While they follow the end only the rows they have seen change. The store gets
+            // those when they leave.
+            if (state.mode === "end" && this.endStored === key) return
             this.saveTimer = setTimeout(() => this.flushScroll(), SAVE_DELAY_MS)
           },
           flushScroll() {
             clearTimeout(this.saveTimer)
-            const key = this.unsaved
-            if (!key) return
+            if (!this.unsaved) return
+            const {key, text} = this.unsaved
             this.unsaved = null
-            try { this.store(key).setItem(SCROLL_KEY + key, JSON.stringify(this.scrollMemory.get(key))) } catch {}
+            this.endStored = this.scrollMemory.get(key)?.mode === "end" ? key : null
+            try {
+              const store = this.store(key)
+              if (store.getItem(SCROLL_KEY + key) !== text) store.setItem(SCROLL_KEY + key, text)
+            } catch {}
           },
           // This machine keeps no visits to a linked thread, so its place outlives the tab.
           store(key) { return key.startsWith("peer:") ? localStorage : sessionStorage },
@@ -12942,6 +12957,7 @@ defmodule OnticWeb.ThreadLive do
             const enteredTop = nextTop && !this.top
             this.top = nextTop
             if (nextThread !== this.thread || nextPlace !== this.place) {
+              this.flushScroll()
               this.earlier = revision
               this.historySeq = nextSeq
               this.thread = nextThread
