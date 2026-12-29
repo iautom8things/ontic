@@ -130,6 +130,27 @@ defmodule Ontic.ThreadsTest do
   end
 
   describe "picks" do
+    @tag spec: "ontic.web.threads.req.switch_dividers"
+    test "a thread keeps when its pick last changed, and nothing else moves that time", %{
+      seeded: s
+    } do
+      thread = thread!(s.triage, %{model: "opus"})
+      assert thread.picked_at == nil
+
+      {:ok, named} = Threads.update(thread, %{title: "Late parcels", model: "opus"})
+      assert named.picked_at == nil
+
+      before = DateTime.utc_now()
+      {:ok, picked} = Threads.update(named, %{model: "sonnet"})
+      assert DateTime.compare(picked.picked_at, before) != :lt
+
+      {:ok, renamed} = Threads.update(picked, %{title: "Parcels"})
+      assert renamed.picked_at == picked.picked_at
+
+      {:ok, higher} = Threads.update(renamed, %{effort: "high"})
+      assert DateTime.after?(higher.picked_at, picked.picked_at)
+    end
+
     @tag spec: "ontic.runtime.session.req.project_threads"
     @tag spec: "ontic.runtime.session.scenario.thread_picks_order"
     test "resume and Retry's picks beat the thread's, and the thread's beat the PM's", %{

@@ -1432,6 +1432,55 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "the line of a pick says when it was picked, and an older annex's says no time", %{
+    conn: conn
+  } do
+    # The page's last message is from December 9.
+    ended = %{"session_id" => "s-1", "status" => "ended"}
+    pick = next_switch(%{"harness" => "codex"})
+    at = "2026-12-11T09:01:00Z"
+    {:ok, picked_at, _} = DateTime.from_iso8601(at)
+    stamp = Ontic.Stamp.stamp(picked_at)
+
+    line = fn view ->
+      doc = view |> render() |> LazyHTML.from_fragment()
+      line = LazyHTML.query(doc, "#entries [data-entry=switch-divider]")
+      days = LazyHTML.query(doc, "#entries > div[id*=day]")
+
+      %{
+        text: LazyHTML.text(line),
+        stamp: LazyHTML.attribute(line, "data-stamp"),
+        said: LazyHTML.attribute(line, "aria-label"),
+        days: LazyHTML.attribute(days, "id")
+      }
+    end
+
+    annex!(page(Map.put(ended, "thread", picked_thread(nil))))
+    {view, stream} = open!(conn)
+    before = line.(view).days
+
+    # A time that is missing or cannot be read is no time, and brings no day.
+    for json <- [pick, Map.put(pick, "at", nil), Map.put(pick, "at", "soon")] do
+      emit(stream, "thread", picked_thread(json))
+      assert %{stamp: [], said: [said], text: text, days: ^before} = line.(view)
+      assert said == "Switched to Codex, Claude Opus"
+      refute text =~ "·"
+    end
+
+    emit(stream, "thread", picked_thread(Map.put(pick, "at", at)))
+    assert %{stamp: [^stamp], text: text, said: [said], days: days} = line.(view)
+    assert text =~ stamp
+    assert said =~ Ontic.Stamp.at(picked_at)
+    assert [day] = days -- before
+    assert day =~ "2026-12-11"
+
+    # The same each time the page is read again.
+    again = Map.put(ended, "thread", picked_thread(Map.put(pick, "at", at)))
+    emit(stream, "page", page(again))
+    assert line.(view).stamp == [stamp]
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
   test "a message sent on the pick stands under its divider before annex says it back",
        %{conn: conn} do
     next = next_switch(%{"harness" => "codex"})

@@ -812,6 +812,21 @@ defmodule Ontic.Agents do
   @spec current_version(Agent.t()) :: Version.t()
   def current_version(%Agent{id: id, version: n}), do: Repo.get_by!(Version, agent_id: id, n: n)
 
+  @doc "When the agent's harness, profile, model or effort last changed, or when it was made."
+  @spec picked_at(Agent.t()) :: DateTime.t()
+  def picked_at(%Agent{id: id, version: n}) do
+    versions =
+      Repo.all(
+        from v in Version,
+          where: v.agent_id == ^id and v.n <= ^n,
+          order_by: [desc: v.n],
+          select: {{v.harness, v.profile, v.model, v.effort}, v.inserted_at}
+      )
+
+    [{runs, _at} | _] = versions
+    versions |> Enum.take_while(&(elem(&1, 0) == runs)) |> List.last() |> elem(1)
+  end
+
   @doc "Every version of the agent, newest first."
   @spec versions(Agent.t()) :: [Version.t()]
   def versions(%Agent{id: id}),

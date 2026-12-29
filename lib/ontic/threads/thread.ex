@@ -41,6 +41,9 @@ defmodule Ontic.Threads.Thread do
   own chat, a worker or a conversation on another machine (`Ontic.Threads.Starter`). `owner_last_wrote_at` is
   when the owner last wrote in the thread, which starting it counts as, and nil when
   they never did. None is cast.
+
+  `picked_at` is when its harness, profile, model, effort or tier last changed. It is nil when
+  none did, or only before Ontic kept the time. It is not cast.
   """
   use Ontic, :schema
 
@@ -86,6 +89,7 @@ defmodule Ontic.Threads.Thread do
     field :opener, :string
     field :starter_name, :string
     field :owner_last_wrote_at, :utc_datetime_usec
+    field :picked_at, :utc_datetime_usec
     timestamps()
   end
 
@@ -127,6 +131,15 @@ defmodule Ontic.Threads.Thread do
     |> validate_required([:agent_id, :harness, :profile, :permission])
     |> validate_length(:description, max: @description_max)
     |> check_constraint(:description, name: :threads_description_length)
+    |> put_picked_at()
+  end
+
+  @runs [:harness, :profile, :model, :effort, :service_tier]
+
+  defp put_picked_at(%{data: thread, changes: changes} = changeset) do
+    if Ecto.get_meta(thread, :state) == :loaded and Enum.any?(@runs, &is_map_key(changes, &1)),
+      do: put_change(changeset, :picked_at, DateTime.utc_now()),
+      else: changeset
   end
 
   defp trim(nil), do: nil

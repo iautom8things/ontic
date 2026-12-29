@@ -681,7 +681,22 @@ defmodule OnticWeb.Peer.ScopeTest do
       answer = call(:get, "/peer/v1/operator/threads/#{c.work.thread.id}")
       assert hidden?(answer.resp_body) == (profile == nil)
       assert %{"thread" => %{"next_switch" => next}} = json_response(answer, 200)
-      assert %{"model" => "opus", "profile" => ^profile} = next
+      # Nobody kept when it was picked, so it names no time.
+      assert %{"model" => "opus", "profile" => ^profile, "at" => nil} = next
+    end
+
+    # A pick from before the last session began is none that brought this switch.
+    for {seconds, sent?} <- [{60, true}, {-60, false}] do
+      sessions = Repo.all_by(Ontic.Sessions.Session, thread_id: c.work.thread.id)
+      at = sessions |> Enum.map(& &1.started_at) |> Enum.max(DateTime) |> DateTime.add(seconds)
+
+      Ontic.Threads.get(c.work.thread.id)
+      |> Ecto.Changeset.change(picked_at: at)
+      |> Repo.update!()
+
+      answer = call(:get, "/peer/v1/operator/threads/#{c.work.thread.id}")
+      next = json_response(answer, 200)["thread"]["next_switch"]
+      assert next["at"] == if(sent?, do: DateTime.to_iso8601(at))
     end
   end
 
