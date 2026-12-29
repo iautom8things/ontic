@@ -558,8 +558,9 @@ defmodule OnticWeb.ThreadComponents do
             const on = (target, name, act) => target.addEventListener(name, act, {signal: this.listeners.signal, passive: true})
             on(document, "pointermove", e => this.move(e))
             // Safari shows a focus that comes back after a click as one of the keyboard's, so the
-            // last press says which it is. The capture hears it before a sheet stops it.
-            window.addEventListener("keydown", () => { this.keys = true }, {signal: this.listeners.signal, capture: true})
+            // last press says which it is. Only Tab moves a reader here: Shift alone or a shortcut
+            // after a click on the grip says nothing. The capture hears it before a sheet stops it.
+            window.addEventListener("keydown", e => { if (e.key === "Tab") this.keys = true }, {signal: this.listeners.signal, capture: true})
             on(document, "pointerdown", e => {
               this.keys = false
               this.calm()
