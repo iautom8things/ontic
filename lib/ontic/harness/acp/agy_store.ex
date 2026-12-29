@@ -32,8 +32,8 @@ defmodule Ontic.Harness.ACP.AgyStore do
 
   Other step types, such as agy's own system notices (101), are left out.
   agy's chunks carry no message id, so each message here is named
-  `<session id>:<step index>`, and a page that reattaches dedupes agy by
-  turn boundary: every prompt starts a turn.
+  `<session id>:<step index>`, no name the live stream gives, and a page
+  that reattaches leaves out the answers stored since the running turn began.
   """
 
   alias Ontic.Harness.ACP.Protobuf
