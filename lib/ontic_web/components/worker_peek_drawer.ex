@@ -317,12 +317,17 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
           <% else %>
             <ul class="grid min-w-0 grid-cols-1 divide-y divide-line rounded-lg border border-line bg-canvas px-2.5">
               <li
-                :for={{call, idx} <- Enum.with_index(@peek.calls)}
-                id={"worker-peek-call-#{idx}"}
+                :for={call <- @peek.calls}
+                :key={call.call_id}
+                id={"worker-peek-call-" <> call.call_id}
                 class="min-w-0 py-1.5 text-caption"
               >
                 <%= if detail = call_detail_text(call) do %>
-                  <details class="group/call min-w-0">
+                  <details
+                    id={"worker-peek-call-" <> call.call_id <> "-detail"}
+                    phx-mounted={JS.ignore_attributes("open")}
+                    class="group/call min-w-0"
+                  >
                     <summary class="flex min-w-0 cursor-pointer list-none items-center gap-1.5 text-ink hover:text-ink [&::-webkit-details-marker]:hidden">
                       <.call_icon status={call[:status] || :completed} />
                       <span class="min-w-0 flex-1 truncate font-medium">
@@ -382,6 +387,7 @@ defmodule OnticWeb.Components.WorkerPeekDrawer do
         <details
           :if={is_binary(@peek[:stderr]) and String.trim(@peek.stderr) != ""}
           id="worker-peek-stderr"
+          phx-mounted={JS.ignore_attributes("open")}
           class="min-w-0 text-caption text-graphite"
         >
           <summary class="cursor-pointer font-semibold text-ink-2 hover:text-ink">

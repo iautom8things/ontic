@@ -504,6 +504,7 @@ defmodule OnticWeb.WorkerComponents do
           </span>
           <details
             id={@id <> "-more"}
+            phx-mounted={JS.ignore_attributes("open")}
             class={["group/more w-full desk:-mt-2", @row? && "max-desk:hidden"]}
           >
             <summary class="flex min-h-(--o-control-sm) max-desk:min-h-(--o-hit) cursor-pointer list-none items-center justify-end gap-1 text-meta font-semibold text-ink-2 hover:text-ink desk:absolute desk:top-0 desk:right-0 [&::-webkit-details-marker]:hidden">
@@ -746,7 +747,12 @@ defmodule OnticWeb.WorkerComponents do
                   <.profile_choice profile={p} />
                 </label>
               </form>
-              <details :if={retry.refused != []} id={@id <> "-refused"} class="group/fold">
+              <details
+                :if={retry.refused != []}
+                id={@id <> "-refused"}
+                phx-mounted={JS.ignore_attributes("open")}
+                class="group/fold"
+              >
                 <summary class="flex min-h-(--o-control-sm) cursor-pointer list-none items-center gap-1.5 text-meta font-semibold text-ink-2 [&::-webkit-details-marker]:hidden">
                   <.icon
                     name="hero-chevron-right-micro"
