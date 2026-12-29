@@ -62,6 +62,27 @@ defmodule OnticWeb.Components.ScheduleComponents do
     """
   end
 
+  attr :linked?, :boolean, default: false, doc: "rows of linked machines stand on the page too"
+
+  @doc "Which zone each clock on the page is in, when a schedule's time is not the reader's."
+  def zone_note(assigns) do
+    assigns = assign(assigns, words: zone_words())
+
+    ~H"""
+    <p :if={@words || @linked?} id="schedules-zones" class="mb-4 px-1 text-body-sm text-graphite">
+      {@words} <span :if={@linked?}>A linked machine's schedule keeps that machine's time.</span>
+    </p>
+    """
+  end
+
+  defp zone_words do
+    host = Ontic.Ops.LocalZone.name()
+    reader = Stamp.preferences().zone
+
+    if reader && reader != host,
+      do: "Schedules run on #{host} time. Next runs are shown in #{reader} time."
+  end
+
   slot :inner_block, required: true
   slot :timing, required: true
   slot :actions
@@ -962,10 +983,10 @@ defmodule OnticWeb.Components.ScheduleComponents do
           <% {:ok, phrase, runs} -> %>
             <span class="font-semibold text-ink">{phrase}</span>
             <span
-              :if={Stamp.preferences().zone && Stamp.preferences().zone != Ontic.Ops.LocalZone.name()}
+              :if={words = zone_words()}
               class="text-meta text-graphite wrap-anywhere"
             >
-              Schedule in {Ontic.Ops.LocalZone.name()}. Next runs in {Stamp.preferences().zone}.
+              {words}
             </span>
             <span class="text-ink-2">Next: {Enum.join(runs, " · ")}</span>
           <% {:error, message} -> %>

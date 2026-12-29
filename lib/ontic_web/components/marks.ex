@@ -380,6 +380,10 @@ defmodule OnticWeb.Components.Marks do
     default: nil,
     doc: "nil leaves the harness out, as where a picker shows it"
 
+  attr :cut, :boolean,
+    default: false,
+    doc: "tags in a row with no room to wrap: the harness's name ends in an ellipsis"
+
   attr :model, :string, default: nil
   attr :effort, :string, default: nil
   attr :profile, :string, default: nil
@@ -397,10 +401,14 @@ defmodule OnticWeb.Components.Marks do
       id={@id}
       aria-label="Runs on"
       data-runs-on="tags"
-      class={["flex min-w-0 flex-wrap items-center gap-1.5", @class]}
+      class={["flex min-w-0 items-center gap-1.5", !@cut && "flex-wrap", @class]}
     >
-      <li :if={@harness} class={tag_class()} data-slot="harness">
-        <.harness_name harness={@harness} mark="size-3" class="gap-1" />
+      <li :if={@harness} class={[tag_class(), @cut && "min-w-0 shrink!"]} data-slot="harness">
+        <.harness_name :if={!@cut} harness={@harness} mark="size-3" class="gap-1" />
+        <.harness_mark :if={@cut} harness={@harness} class="mr-1 size-3 shrink-0" />
+        <span :if={@cut} class={["truncate", harness_color(@harness)]}>
+          {Harness.label(@harness)}
+        </span>
       </li>
       <li :if={@model} class={[tag_class(), "text-ink-2"]} data-slot="model">
         {model_words(@harness, @model, @effort, @profile)}

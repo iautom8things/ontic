@@ -46,6 +46,22 @@ defmodule OnticWeb.SchedulesLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.schedules_page"
+  test "a reader in another zone reads which zone each clock is in", %{conn: conn, pm: pm} do
+    routine!(pm)
+    refute has_element?(open(conn), "#schedules-zones")
+
+    host = Ontic.Ops.LocalZone.name()
+    reader = if host == "Asia/Tokyo", do: "Europe/Paris", else: "Asia/Tokyo"
+    view = conn |> put_connect_params(%{"browser_zone" => reader}) |> open()
+
+    assert has_element?(
+             view,
+             "#schedules-zones",
+             "Schedules run on #{host} time. Next runs are shown in #{reader} time."
+           )
+  end
+
+  @tag spec: "ontic.web.shell.req.schedules_page"
   test "filters keep the last rows until the answer, and a miss offers only Clear filters",
        %{conn: conn, pm: pm} do
     schedule = routine!(pm)

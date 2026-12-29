@@ -1479,6 +1479,7 @@ defmodule OnticWeb.SchedulesLive do
           name={name}
           text={text}
         />
+        <.zone_note linked?={Enum.any?(@linked, &match?({_name, %{rows: %{routines: [_ | _]}}}, &1))} />
         <.async_result :let={page} assign={@page}>
           <:loading>
             <p id="schedules-loading" class="flex items-center gap-2 px-1 text-body-sm text-graphite">

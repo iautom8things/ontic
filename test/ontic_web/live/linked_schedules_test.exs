@@ -137,6 +137,7 @@ defmodule OnticWeb.LinkedSchedulesTest do
     assert has_element?(view, routine, "Morning brief")
     assert has_element?(view, routine <> " a[href='/instances/annex/chat/#{@thread}']", "Sent")
     refute has_element?(view, "#routine-edit-annex--#{@routine}")
+    assert has_element?(view, "#schedules-zones", "keeps that machine's time")
     refute has_element?(view, "#routine-history-annex--#{@routine}")
     refute render(view) =~ "Diary"
 
