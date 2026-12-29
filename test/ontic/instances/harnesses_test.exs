@@ -159,6 +159,11 @@ defmodule Ontic.Instances.HarnessesTest do
     refute Executables.program_installed?(:codex)
   end
 
+  test "a program that is nowhere on the machine is named by its harness" do
+    Ontic.TestEnv.put(:service_path, Ontic.TestTmp.dir!("empty-bin"))
+    assert Executables.candidate(:grok) == {:error, {:no_executable, :grok}}
+  end
+
   test "Ontic's own model and helpers stop at a program that is off, and say so" do
     host!([:claude, :codex], [:claude, :codex])
     pick = %{harness: :codex, model: "gpt", profile: "work", saved?: true}

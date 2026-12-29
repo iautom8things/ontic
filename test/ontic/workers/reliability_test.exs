@@ -449,6 +449,20 @@ defmodule Ontic.Workers.ReliabilityTest do
     assert worker!("bw-r2").setup_log =~ "No space left"
   end
 
+  test "a harness that is not installed is named, with the machine and a way out", %{
+    bearer: bearer
+  } do
+    launch = Ontic.Env.get(Ontic.Runtime.Launch, [])
+    put_env(Ontic.Runtime.Launch, Keyword.delete(launch, :grok))
+
+    assert {:tool_error, message} =
+             call!(bearer, "workers.start", %{"ticket_ref" => "bw-r1", "harness" => "grok"})
+
+    assert message =~ "Grok does not run on #{Ontic.Instances.name()}."
+    assert message =~ "pick another harness"
+    refute message =~ "no_executable"
+  end
+
   test "launch_error surfaces actionable reason when worktree is already busy", %{
     t: t,
     bearer: bearer,

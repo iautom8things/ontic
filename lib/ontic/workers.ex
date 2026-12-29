@@ -1145,6 +1145,12 @@ defmodule Ontic.Workers do
     do:
       "The #{Harness.label(harness)} executable at #{path} was not found. Install it or pick another harness."
 
+  defp launch_error({tag, _harness}, harness, _profile, _worker)
+       when tag in [:no_executable, :native_unavailable],
+       do:
+         "#{Harness.label(harness)} does not run on #{Ontic.Instances.name()}. " <>
+           "Install it there and sign in, or pick another harness."
+
   defp launch_error({:exec, exec_reason}, harness, profile, _worker) do
     Logger.warning("worker session exec failed on #{harness}/#{profile}: #{inspect(exec_reason)}")
 
