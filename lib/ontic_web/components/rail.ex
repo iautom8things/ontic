@@ -120,6 +120,7 @@ defmodule OnticWeb.Rail do
   alias OnticWeb.{
     DomainFocus,
     Glyphs,
+    HoldStill,
     InstancesComponents,
     LinkedRows,
     Nav,
@@ -130,6 +131,7 @@ defmodule OnticWeb.Rail do
     RailMenu,
     RailTree,
     RailSelect,
+    RailStill,
     RailTriage,
     ShellCache,
     ShellComponents
@@ -274,9 +276,10 @@ defmodule OnticWeb.Rail do
 
   @impl Phoenix.LiveComponent
   def update(%{focus: focus}, socket),
-    do: {:ok, socket |> assign(:focus, focus) |> drop_filters() |> seed_usage_rings()}
+    do: {:ok, socket |> assign(:focus, focus) |> drop_filters() |> seed_usage_rings() |> settle()}
 
-  def update(%{mode: mode}, socket), do: {:ok, assign(socket, :mode, RailModeCookie.mode(mode))}
+  def update(%{mode: mode}, socket),
+    do: {:ok, socket |> assign(:mode, RailModeCookie.mode(mode)) |> settle()}
 
   def update(%{load: load}, socket), do: {:ok, assign(socket, :load, load)}
 
@@ -349,6 +352,7 @@ defmodule OnticWeb.Rail do
      |> assign_new(:ctx_sheet, fn -> nil end)
      |> assign_new(:mode, &Shell.rail_mode/0)
      |> assign_new(:anchor, fn -> nil end)
+     |> assign_new(:held, fn -> nil end)
      |> assign_new(:seen, &MapSet.new/0)
      |> then(&if(Map.has_key?(&1.assigns, :peers), do: &1, else: put_fleet(&1)))
      |> assign_new(:places, fn -> places(connected?(socket), preload) end)
@@ -421,6 +425,10 @@ defmodule OnticWeb.Rail do
   end
 
   @impl Phoenix.LiveComponent
+  # The list keeps the places it was drawn in while the owner uses it.
+  def handle_event("hold_still", %{"on" => on?}, socket) when is_boolean(on?),
+    do: {:noreply, assign(socket, :held, if(on?, do: drawn(socket.assigns).list))}
+
   def handle_event("toggle_settings", _params, socket),
     do: {:noreply, update(socket, :settings_open, &(!&1))}
 
@@ -434,7 +442,7 @@ defmodule OnticWeb.Rail do
   end
 
   def handle_event("toggle_more", _params, socket),
-    do: {:noreply, update(socket, :more?, &(!&1))}
+    do: {:noreply, socket |> update(:more?, &(!&1)) |> settle()}
 
   def handle_event("prefetch_thread", %{"slug" => slug}, socket)
       when is_binary(slug) and slug != "" do
@@ -468,13 +476,14 @@ defmodule OnticWeb.Rail do
     do: {:noreply, RailTriage.mark_replies(params, socket)}
 
   def handle_event("set_view", %{"view" => view}, socket),
-    do: {:noreply, assign(socket, :view, view(view))}
+    do: {:noreply, socket |> assign(:view, view(view)) |> settle()}
 
   def handle_event("pick_machine", %{"name" => name}, socket),
-    do: {:noreply, update(socket, :machine, &if(&1 == name, do: nil, else: name))}
+    do: {:noreply, socket |> update(:machine, &if(&1 == name, do: nil, else: name)) |> settle()}
 
   # `machine_empty/1`'s button names none.
-  def handle_event("pick_machine", _none, socket), do: {:noreply, assign(socket, :machine, nil)}
+  def handle_event("pick_machine", _none, socket),
+    do: {:noreply, socket |> assign(:machine, nil) |> settle()}
 
   # A second tap, or no project, brings every thread back.
   def handle_event("filter_project", params, socket) do
@@ -482,7 +491,12 @@ defmodule OnticWeb.Rail do
     project = if project != socket.assigns.project, do: project
 
     {:noreply,
-     socket |> put_project(project) |> drop_filters() |> refresh_tucked() |> ask_away(true)}
+     socket
+     |> put_project(project)
+     |> drop_filters()
+     |> refresh_tucked()
+     |> ask_away(true)
+     |> settle()}
   end
 
   def handle_event("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
@@ -1006,42 +1020,10 @@ defmodule OnticWeb.Rail do
       Enum.filter(assigns.peer_projects, &Remote.in_focus?(&1.domain, assigns.focus))
 
     peer_keys = Enum.map(peer_projects, & &1.key)
-    open = open_thread(assigns.nav_active)
-    index = Map.get(assigns, :thread_groups, ThreadGroups.empty())
     wall = DomainFocus.wall(assigns.focus)
-
-    members =
-      if assigns.rows?,
-        do: peer_members(index.remote, assigns.peer_agents, assigns.peers),
-        else: []
-
-    members_shown = Enum.filter(members, &shown_member?(&1, assigns.focus, open))
-
-    peers =
-      if assigns.rows?,
-        do: peer_rows(assigns.peer_agents, members, assigns.focus, open),
-        else: []
-
-    sections = sections(assigns, open)
-    machines = machines(assigns, sections)
-    picked = MachineStrip.picked(assigns.machine, machines)
+    %{open: open, machines: machines, picked: picked, list: list} = drawn(assigns)
+    list = RailStill.keep(list, assigns.held, assigns.unfolded)
     ring_machine = machine_of(open, assigns.peers) || if(picked != instance_name(), do: picked)
-
-    list =
-      list(sections,
-        mode: assigns.mode,
-        view: assigns.view,
-        machine: picked,
-        project: assigns.project,
-        index: index,
-        members: held_peers(members_shown, assigns, open),
-        peers: held_peers(peers, assigns, open),
-        known: if(assigns.rows?, do: known(assigns.threads, assigns.peer_agents), else: %{}),
-        pins?: "pins" in assigns.folds,
-        focus: assigns.focus,
-        open: open,
-        all?: assigns.more?
-      )
 
     places =
       Enum.map(assigns.places, fn place ->
@@ -1330,6 +1312,7 @@ defmodule OnticWeb.Rail do
                edge fades out instead of being cut mid-glyph. Each gradient runs
                from its edge: clear there, opaque past the fade. The paddings
                match them, so rows at rest sit clear of both fades. --%>
+          <HoldStill.watch id="rail-hold" list="rail-scroll" target={@myself} />
           <nav
             id="rail-scroll"
             phx-hook=".Drafts"
@@ -2729,6 +2712,50 @@ defmodule OnticWeb.Rail do
     </.button>
     """
   end
+
+  # The list as it stands now, whether or not the owner holds it still.
+  defp drawn(assigns) do
+    open = open_thread(assigns.nav_active)
+    index = Map.get(assigns, :thread_groups, ThreadGroups.empty())
+
+    members =
+      if assigns.rows?,
+        do: peer_members(index.remote, assigns.peer_agents, assigns.peers),
+        else: []
+
+    members_shown = Enum.filter(members, &shown_member?(&1, assigns.focus, open))
+
+    peers =
+      if assigns.rows?,
+        do: peer_rows(assigns.peer_agents, members, assigns.focus, open),
+        else: []
+
+    sections = sections(assigns, open)
+    machines = machines(assigns, sections)
+    picked = MachineStrip.picked(assigns.machine, machines)
+
+    list =
+      list(sections,
+        mode: assigns.mode,
+        view: assigns.view,
+        machine: picked,
+        project: assigns.project,
+        index: index,
+        members: held_peers(members_shown, assigns, open),
+        peers: held_peers(peers, assigns, open),
+        known: if(assigns.rows?, do: known(assigns.threads, assigns.peer_agents), else: %{}),
+        pins?: "pins" in assigns.folds,
+        focus: assigns.focus,
+        open: open,
+        all?: assigns.more?
+      )
+
+    %{open: open, machines: machines, picked: picked, list: list}
+  end
+
+  # What the owner picks here takes its place at once, and is then held.
+  defp settle(%{assigns: %{held: nil}} = socket), do: socket
+  defp settle(socket), do: assign(socket, :held, drawn(socket.assigns).list)
 
   # This machine's rows by group as {key, rows}, under the domain focus. In
   # flow each group keeps Shell's attention order, and the open thread's

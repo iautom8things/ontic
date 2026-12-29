@@ -79,7 +79,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias OnticWeb.Components.HomeOpsComponents
   alias OnticWeb.InstancesComponents
   alias OnticWeb.{DomainFocus, ObjectComponents, SnoozeMenu, ThreadComponents, ThreadLive}
-  alias OnticWeb.QuickAct
+  alias OnticWeb.{HoldStill, QuickAct}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
@@ -1024,11 +1024,12 @@ defmodule OnticWeb.ThreadLive.Home do
     %{home_shelves: shelves, home_order: order} = socket.assigns
 
     if in_use?(rows, socket) do
-      at = order |> Enum.with_index() |> Map.new()
+      {drawn, new} =
+        rows
+        |> Enum.map(&%{&1 | shelf: Map.get(shelves, &1.id, :new)})
+        |> HoldStill.split(order, & &1.id)
 
-      rows
-      |> Enum.map(&%{&1 | shelf: Map.get(shelves, &1.id, :new)})
-      |> Enum.sort_by(&Map.get(at, &1.id, map_size(at)))
+      drawn ++ new
     else
       rows
     end
@@ -1465,7 +1466,7 @@ defmodule OnticWeb.ThreadLive.Home do
        |> sync_waiting_stream()}
 
   # The list says when the owner begins to use it and when they are done.
-  defp handle_event("home_held", %{"on" => on?}, socket) when is_boolean(on?) do
+  defp handle_event("hold_still", %{"on" => on?}, socket) when is_boolean(on?) do
     socket = assign(socket, home_held: on?)
     {:halt, if(on?, do: socket, else: settle_order(socket))}
   end
@@ -2999,49 +3000,7 @@ defmodule OnticWeb.ThreadLive.Home do
               this.js().setAttribute(this.el, "inert", "")
               this.still = setTimeout(() => this.js().removeAttribute(this.el, "inert"), 400)
             },
-            // While the owner uses the list its rows keep their places: the mouse is on it, a
-            // field in it has the caret, or a finger touched it in the last 30 seconds.
-            hold() {
-              const typing = document.activeElement
-              const on = !document.hidden && (this.mouse || this.finger ||
-                (this.el.contains(typing) && typing.matches("input, textarea")))
-              if (!!on === !!this.held) return
-              this.held = !!on
-              // LiveView locks the element that pushes until the reply, and a locked list that
-              // is drawn again meanwhile stands empty. So another element pushes.
-              this.js().push(document.getElementById("waiting-held"), "home_held", {value: {on: this.held}})
-            },
-            touched() {
-              clearTimeout(this.lifted)
-              this.finger = true
-              this.lifted = setTimeout(() => { this.finger = false; this.hold() }, 30000)
-              this.hold()
-            },
-            // The server forgot it with the connection.
-            reconnected() {
-              this.held = false
-              this.hold()
-            },
-            destroyed() {
-              clearTimeout(this.lifted)
-              document.removeEventListener("visibilitychange", this.seen)
-              document.removeEventListener("scroll", this.scrolled, true)
-            },
             mounted() {
-              // A finger enters where it lands and leaves as it lifts, so only a mouse stays.
-              this.el.addEventListener("pointerenter", ({pointerType}) => {
-                if (pointerType !== "mouse") return this.touched()
-                this.mouse = true
-                this.hold()
-              })
-              this.el.addEventListener("pointerleave", () => { this.mouse = false; this.hold() })
-              this.el.addEventListener("focusin", () => this.hold())
-              this.el.addEventListener("focusout", () => setTimeout(() => this.hold()))
-              // They read on while they scroll, wherever the finger is.
-              this.scrolled = () => { if (this.finger) this.touched() }
-              document.addEventListener("scroll", this.scrolled, {capture: true, passive: true})
-              this.seen = () => this.hold()
-              document.addEventListener("visibilitychange", this.seen)
               this.el.addEventListener("phx:push", ({target, detail}) => {
                 if (!["att_remote", "att_approve", "att_deny", "att_thumbs"].includes(detail.event)) return
                 const row = target.closest("[data-peer-row]")
@@ -3055,7 +3014,7 @@ defmodule OnticWeb.ThreadLive.Home do
             }
           }
         </script>
-        <span id="waiting-held" hidden></span>
+        <HoldStill.watch id="waiting-hold" list="waiting-index" />
         <%!-- Waiting rows open their object cards in place; they carry no row context menu. --%>
         <ul
           :if={@waiting_stream}

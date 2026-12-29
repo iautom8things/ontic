@@ -130,6 +130,57 @@ defmodule OnticWeb.RailFlowTest do
     end
   end
 
+  describe "While the owner uses the list" do
+    @tag spec: "ontic.web.shell.req.hold_still"
+    test "no row changes its place, what is new stands last, and it settles when they are done",
+         %{conn: conn, a: a, b: b} do
+      s = ToolsHelpers.seed!()
+
+      for {path, box, one} <- [{"/projects", "rail", a}, {"/threads", "threads", b}] do
+        {:ok, view, _html} = live(conn, path)
+        render_async(view)
+        still = &render_hook(element(view, "##{box}-hold"), "hold_still", %{"on" => &1})
+        before = drawn(view, box)
+        assert [_, _, _ | _] = before
+        still.(true)
+
+        start!(one.session, 2)
+        finish!(one.session, DateTime.utc_now())
+        {:ok, made} = Ontic.Threads.create(s.triage, %{title: "Made just now"}, by: :owner)
+        session = ToolsHelpers.session!(s.pm, %{thread_id: made.id, status: :waiting})
+        tick(view, one.session)
+        tick(view, session)
+
+        # The reply shows where its row stands, and the new thread waits below.
+        assert has_element?(view, "#thread-row-#{one.slug}-unread")
+        refute has_element?(view, "##{box}-needs-you #thread-row-#{one.slug}")
+        assert drawn(view, box) == before ++ [made.id]
+        assert has_element?(view, "##{box}-new #thread-row-#{made.id}")
+
+        still.(false)
+        refute has_element?(view, "##{box}-new")
+        assert has_element?(view, "##{box}-needs-you #thread-row-#{one.slug}")
+        assert hd(drawn(view, box)) == made.id
+      end
+    end
+
+    @tag spec: "ontic.web.shell.req.hold_still"
+    test "what they pick there takes its place at once", %{conn: conn, a: a, b: b, c: c} do
+      {:ok, view, _html} = live(conn, "/projects")
+      render_hook(element(view, "#rail-hold"), "hold_still", %{"on" => true})
+      start!(a.session, 2)
+      finish!(a.session, DateTime.utc_now())
+      tick(view, a.session)
+      assert order(view, "quiet", [a, b, c]) == ids([c, b, a])
+      view |> element("#rail-filter-all") |> render_click()
+      assert order(view, "needs-you", [a]) == ids([a])
+      start!(b.session, 2)
+      finish!(b.session, DateTime.utc_now())
+      tick(view, b.session)
+      assert order(view, "needs-you", [a, b]) == ids([a])
+    end
+  end
+
   describe "Keep threads in place" do
     @tag spec: ["ontic.web.shell.req.keep_in_place", "ontic.web.shell.req.rail_days"]
     test "fixed mode holds across renders and day buckets, and Settings switches it live",
@@ -193,6 +244,16 @@ defmodule OnticWeb.RailFlowTest do
       view |> element("#rail-mode-toggle") |> render_click()
       assert has_element?(view, "#rail[data-mode=fixed] #rail-threads")
     end
+  end
+
+  defp drawn(view, box) do
+    rows =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("##{box}-needs-you [data-thread-row], ##{box}-quiet [data-thread-row]")
+
+    for "thread-row-" <> slug <- LazyHTML.attribute(rows, "id"), do: slug
   end
 
   defp agent!(name) do

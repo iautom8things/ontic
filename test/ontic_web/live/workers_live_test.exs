@@ -478,6 +478,58 @@ defmodule OnticWeb.WorkersLiveTest do
     assert retried.handoff_from_id == id
   end
 
+  @tag spec: ["ontic.web.shell.req.hold_still", "ontic.workers.turns_ended_early"]
+  test "while the owner uses the lists a worker keeps its place, and a new one waits last", %{
+    conn: conn,
+    s: s
+  } do
+    add = fn ref, ended ->
+      session = worker_session!(ref, Map.put(ended, :project_id, s.triage.id))
+
+      insert_worker!(%{
+        ticket_ref: ref,
+        repo: "/tmp/triage",
+        domain: :work,
+        project_id: s.triage.id,
+        status: :started,
+        session_id: session.id
+      })
+
+      session
+    end
+
+    quota = %{status: :ended, end_reason: :quota, ended_at: DateTime.utc_now()}
+    add.("bw-2x8", quota)
+    [first, _second] = for ref <- ["bw-7q2", "bw-9k1"], do: add.(ref, %{status: :idle})
+
+    {:ok, view, _html} = live(conn, ~p"/workers")
+    render_async(view, 5_000)
+    still = &render_hook(element(view, "#workers-hold"), "hold_still", %{"on" => &1})
+    cards = fn -> ids(view, "#workers-lists section[id^=worker-]") end
+    before = cards.()
+    assert ["worker-bw-2x8", _, _] = before
+
+    still.(true)
+    first |> Ecto.Changeset.change(quota) |> Repo.update!()
+    add.("bw-3m8", quota)
+    send(view.pid, :reload)
+    render_async(view, 5_000)
+    assert cards.() == before ++ ["worker-bw-3m8"]
+    assert has_element?(view, "#workers-new #worker-bw-3m8")
+
+    # What they act on moves at once.
+    view |> element("#worker-bw-2x8-dismiss") |> render_click()
+    refute has_element?(view, "#workers-early")
+    assert has_element?(view, "#workers #worker-bw-7q2")
+
+    still.(false)
+    render_async(view, 5_000)
+    refute has_element?(view, "#workers-new")
+    assert has_element?(view, "#workers-early #worker-bw-3m8")
+    assert has_element?(view, "#workers-early #worker-bw-7q2")
+    refute has_element?(view, "#workers #worker-bw-7q2")
+  end
+
   @tag spec: ["ontic.workers.turns_ended_early", "ontic.workers.stop"]
   test "Dismiss moves a quota-ended worker out of Turns that ended early, and its thread reads off",
        %{conn: conn, s: s} do

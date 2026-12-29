@@ -45,7 +45,8 @@ defmodule OnticWeb.ThreadsLive do
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
   alias Ontic.ThreadGroups
-  alias OnticWeb.{DomainFocus, MachineStrip, Rail, RailMenu, RailSelect, RailTriage, ShellCache}
+  alias OnticWeb.{DomainFocus, HoldStill, MachineStrip, Rail, RailMenu, RailSelect, RailStill}
+  alias OnticWeb.{RailTriage, ShellCache}
   alias OnticWeb.Live.Shell
 
   import OnticWeb.ShellComponents, only: [focus_note: 1, page_bar: 1, thread_row: 1]
@@ -87,6 +88,7 @@ defmodule OnticWeb.ThreadsLive do
         peer_agents: [],
         peers: [],
         list: empty_list(),
+        held: nil,
         empty?: false,
         hidden: 0
       )
@@ -168,7 +170,7 @@ defmodule OnticWeb.ThreadsLive do
        |> sync_view_state()}
 
   def handle_info({:shell_rail_mode, _mode}, socket),
-    do: {:noreply, sync_view_state(socket)}
+    do: {:noreply, socket |> settle() |> sync_view_state()}
 
   def handle_info({:host_load_changed, load}, socket),
     do: {:noreply, socket |> assign(:load, load) |> put_machines()}
@@ -183,11 +185,18 @@ defmodule OnticWeb.ThreadsLive do
   end
 
   def handle_info({:domain_focus_changed, _focus}, socket),
-    do: {:noreply, sync_view_state(socket)}
+    do: {:noreply, socket |> settle() |> sync_view_state()}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
+  # The list keeps the places it was drawn in while the owner uses it.
   @impl Phoenix.LiveView
+  def handle_event("hold_still", %{"on" => true}, socket),
+    do: {:noreply, assign(socket, :held, socket.assigns.list)}
+
+  def handle_event("hold_still", _off, socket),
+    do: {:noreply, socket |> assign(:held, nil) |> sync_view_state()}
+
   def handle_event("wide", _params, socket),
     do: {:noreply, push_navigate(socket, to: ~p"/", replace: true)}
 
@@ -224,23 +233,25 @@ defmodule OnticWeb.ThreadsLive do
     do: {:noreply, socket |> Rail.go_to_pin(params) |> sync_view_state()}
 
   def handle_event("set_view", %{"view" => view}, socket),
-    do: {:noreply, socket |> assign(:view, Rail.view(view)) |> sync_view_state()}
+    do: {:noreply, socket |> assign(:view, Rail.view(view)) |> settle() |> sync_view_state()}
 
   def handle_event("pick_machine", %{"name" => name}, socket) do
     {:noreply,
      socket
      |> update(:machine, &if(&1 == name, do: nil, else: name))
+     |> settle()
      |> sync_view_state()}
   end
 
   def handle_event("pick_machine", _none, socket),
-    do: {:noreply, socket |> assign(:machine, nil) |> sync_view_state()}
+    do: {:noreply, socket |> assign(:machine, nil) |> settle() |> sync_view_state()}
 
   def handle_event("toggle_more", _params, socket) do
     socket =
       socket
       |> update(:more?, &(!&1))
       |> assign(:threads_limit, @page_size)
+      |> settle()
 
     {:noreply,
      if(Map.has_key?(socket.assigns, :threads), do: sync_view_state(socket), else: socket)}
@@ -285,6 +296,8 @@ defmodule OnticWeb.ThreadsLive do
         all?: assigns.more?
       )
 
+    held = if assigns.held == :next, do: list, else: assigns.held
+    list = RailStill.keep(list, held, assigns.unfolded)
     {paged_days, remaining} = paginate_days(list.days, assigns[:threads_limit] || @page_size)
 
     empty? =
@@ -294,6 +307,7 @@ defmodule OnticWeb.ThreadsLive do
     socket
     |> assign(
       list: list,
+      held: held,
       empty?: empty?,
       hidden: hidden + length(away),
       threads_has_more?: remaining > 0,
@@ -303,6 +317,10 @@ defmodule OnticWeb.ThreadsLive do
   end
 
   defp sync_view_state(socket), do: socket
+
+  # What the owner picks here takes its place at once, and is then held.
+  defp settle(%{assigns: %{held: nil}} = socket), do: socket
+  defp settle(socket), do: assign(socket, :held, :next)
 
   defp put_machines(%{assigns: assigns} = socket) do
     {threads, _hidden} = focus(assigns.threads, assigns.domain_focus)
@@ -434,6 +452,7 @@ defmodule OnticWeb.ThreadsLive do
           <MachineStrip.folded id="threads-machines" machines={@machines} picked={@picked} />
         </div>
         <.row_menus id="threads-menus" rows={RailMenu.rows()} data-tap-only>
+          <HoldStill.watch id="threads-hold" list="threads-list" />
           <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
             <div class="o-triage-row">
               <.thread_row
