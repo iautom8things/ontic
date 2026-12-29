@@ -53,6 +53,24 @@ defmodule Ontic.Harness.History.SearchTest do
     assert Search.run(window, "messages.send").matches == []
   end
 
+  @tag spec: "ontic.web.threads.req.thread_find"
+  test "finds a question from the ask window by its words and by what it is about, not by the rest" do
+    subject = %{"about" => "pull request acme/ledger #41"}
+    text = OnticWeb.AskSheet.message("Why is it red?", subject, "a1 Red lamp")
+
+    window = fn nil ->
+      %{messages: [%{role: :user, message_id: "ask", text: text}], cursor: nil}
+    end
+
+    shown = "Why is it red? About pull request acme/ledger #41"
+
+    for query <- ["red", "#41"],
+        do: assert([%{snippet: ^shown}] = Search.run(window, query).matches)
+
+    assert Search.run(window, "Red lamp").matches == []
+    assert Search.run(window, "listed by Ontic").matches == []
+  end
+
   # Thirty turns, so the reader's ten-prompt pages make three.
   defp transcript do
     turns =

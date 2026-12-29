@@ -30,6 +30,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
 
   alias Ontic.Agents
   alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Threads.Asked
   alias OnticWeb.Live.Shell
 
   # How much of the message Ask in side chat names.
@@ -73,7 +74,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
 
     author =
       if params["kind"] == "you",
-        do: %{kind: :you, text: text, by: "owner", label: "You"},
+        do: %{kind: :you, text: Asked.question(text), by: "owner", label: "You"},
         else: %{
           kind: :run,
           text: OnticWeb.Markdown.copy_text(text),
@@ -118,7 +119,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   defp message(assigns, "you", id, shown) do
     text =
       case assigns.long_prompts do
-        %{^id => %{text: text}} -> text
+        %{^id => %{text: text}} -> Asked.question(text)
         _short -> shown
       end
 

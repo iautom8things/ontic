@@ -21,6 +21,7 @@ defmodule OnticWeb.ThreadComponents do
   alias Ontic.Harness.Models
   alias Ontic.Runtime.{Launch, Profiles}
   alias Ontic.Stamp
+  alias Ontic.Threads.Asked
 
   alias OnticWeb.{
     Entities,
@@ -3240,11 +3241,15 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   def entry(%{entry: %{type: :you}} = assigns) do
+    asked = Asked.split(assigns.entry.text)
+
     assigns =
       assign(assigns,
+        asked: asked,
         brief: Ontic.Diagnose.fold(assigns.entry.text),
         context: assigns.entry[:annotation],
-        prose: tight(assigns.entry[:prose] || assigns.entry.text)
+        prose:
+          tight(assigns.entry[:prose] || if(asked, do: asked.question, else: assigns.entry.text))
       )
 
     ~H"""
@@ -3302,6 +3307,7 @@ defmodule OnticWeb.ThreadComponents do
           @entry.queued && "opacity-70"
         ]}
       >{@prose}</p>
+      <.asked_about :if={@asked} id={@entry.id <> "-about"} asked={@asked} />
       <.image_list id={@entry.id <> "-images"} images={@entry[:attachments] || []} align_end side />
       <.disclosure_button
         :if={@context}
@@ -3722,6 +3728,41 @@ defmodule OnticWeb.ThreadComponents do
   defp day(%DateTime{} = at), do: Calendar.strftime(Ontic.Stamp.local(at), "%b %-d")
   defp day(%NaiveDateTime{} = at), do: Calendar.strftime(Ontic.Stamp.local(at), "%b %-d")
   defp day(_at), do: ""
+
+  @doc """
+  What a question from the ask window was about, in one quiet line under it. The line opens
+  what Ontic sent the agent along with the question.
+  """
+  attr :id, :string, required: true
+  attr :asked, Asked, required: true
+
+  def asked_about(assigns) do
+    ~H"""
+    <.disclosure_button
+      id={@id <> "-toggle"}
+      controls={@id}
+      class="group max-w-full min-w-0"
+    >
+      <.icon
+        name="hero-chevron-right-micro"
+        class="size-3.5 shrink-0 text-icon group-aria-expanded:rotate-90"
+      />
+      <span class="min-w-0 truncate font-regular text-graphite">
+        <span data-asked-about>{@asked.about}</span>{shows(@asked)}
+      </span>
+    </.disclosure_button>
+    <p
+      id={@id}
+      data-asked
+      phx-no-format
+      class="hidden max-w-(--o-layout-bubble) rounded-md bg-well px-3 py-2 text-meta whitespace-pre-wrap text-graphite wrap-anywhere"
+    >{@asked.rest}</p>
+    """
+  end
+
+  defp shows(%Asked{shows: :row}), do: ", with what its row shows"
+  defp shows(%Asked{shows: :page}), do: ", with its rows"
+  defp shows(%Asked{shows: nil}), do: nil
 
   @doc "Images below a prompt or at the place where an agent showed them."
   attr :entry, :map, required: true
@@ -11062,7 +11103,7 @@ defmodule OnticWeb.ThreadComponents do
           const others = new Highlight()
           const entry = document.getElementById(this.current)
           if (this.query) {
-            const bodies = "[data-entry=you] [data-bubble], [data-entry=agent] .md-prose, " +
+            const bodies = "[data-entry=you] :is([data-bubble], [data-asked-about]), [data-entry=agent] .md-prose, " +
               "[data-entry=sent][open] [data-sent-body], [data-system-body]"
             for (const message of this.entries.querySelectorAll(bodies)) {
               const group = entry?.contains(message) ? current : others

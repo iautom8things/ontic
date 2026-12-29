@@ -515,4 +515,21 @@ defmodule OnticWeb.ThreadComponentsTest do
       assert Enum.count(doc["#compact-open-cb-1 .hero-chevron-right-micro"]) == 1
     end
   end
+
+  @tag spec: "ontic.web.shell.req.ask_about"
+  test "a question from the ask window shows the question, and one line opens the rest" do
+    subject = %{"about" => "pull request acme/ledger #41", "facts" => ["State: Checks failing"]}
+    text = OnticWeb.AskSheet.message("Why is it red?", subject, "a1 Checks failing")
+    entry = %{id: "you-1", type: :you, text: text, queued: false, at: @at}
+    doc = doc(entry)
+
+    said = fn selector -> doc |> LazyHTML.query(selector) |> LazyHTML.text() |> String.trim() end
+
+    assert said.("[data-bubble]") == "Why is it red?"
+
+    assert said.("#you-1-about-toggle") ==
+             "About pull request acme/ledger #41, with what its row shows"
+
+    assert said.("#you-1-about.hidden") =~ "listed by Ontic"
+  end
 end
