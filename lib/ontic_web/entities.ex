@@ -16,7 +16,7 @@ defmodule OnticWeb.Entities do
   alias Ontic.{Helpers, Repo, Threads}
   alias Ontic.Agents.Version
   alias Ontic.Domains.ProfileDomain
-  alias OnticWeb.{DomainFocus, Markdown}
+  alias OnticWeb.{DomainFocus, Markdown, PageLinks}
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
@@ -26,7 +26,7 @@ defmodule OnticWeb.Entities do
   @type key :: {:project | :agent | :chat | :session | :uuid, String.t()}
 
   @type entity :: %{
-          required(:kind) => :project | :agent | :thread | :session,
+          required(:kind) => :project | :agent | :thread | :session | :page,
           required(:name) => String.t(),
           required(:href) => String.t(),
           optional(:id) => String.t(),
@@ -39,6 +39,7 @@ defmodule OnticWeb.Entities do
 
   @type links :: %{
           optional(:focus) => DomainFocus.focus(),
+          optional(:instance) => String.t(),
           vocab: %{String.t() => :project | :agent},
           known: %{key() => entity() | nil}
         }
@@ -48,6 +49,13 @@ defmodule OnticWeb.Entities do
   @doc "No vocabulary and nothing known: prose with no links."
   @spec none() :: links()
   def none, do: %{vocab: %{}, known: %{}}
+
+  @doc """
+  The links of a thread or session that the linked machine `instance` runs. What its agents
+  link by hand is that machine's. This one does not know its names, so no bare slug links.
+  """
+  @spec linked(String.t()) :: links()
+  def linked(instance), do: Map.put(none(), :instance, instance)
 
   @doc """
   The slugs prose may link: every project and every chat agent but the
@@ -133,6 +141,8 @@ defmodule OnticWeb.Entities do
   session. A key nothing matches is kept as nil.
   """
   @spec resolve(links(), [key()]) :: links()
+  def resolve(%{instance: _} = links, _keys), do: links
+
   def resolve(links, keys) do
     case Enum.reject(Enum.uniq(keys), &Map.has_key?(links.known, &1)) do
       [] -> links
@@ -158,6 +168,27 @@ defmodule OnticWeb.Entities do
 
   def lookup(nil, _, _, _), do: :unknown
 
+  def lookup(%{instance: instance}, kind, key, _focus) do
+    case kind do
+      :page ->
+        page(PageLinks.on(key, instance))
+
+      :project ->
+        %{kind: :project, name: key, href: PageLinks.there(instance, "/projects/" <> key)}
+
+      :chat ->
+        page(PageLinks.there(instance, "/chat/" <> key))
+
+      :session ->
+        page(PageLinks.there(instance, "/sessions/" <> key))
+
+      _agent_or_uuid ->
+        :unknown
+    end
+  end
+
+  def lookup(_links, :page, href, _focus), do: page(href)
+
   def lookup(%{known: known}, kind, key, focus) do
     if entity = known[{kind, key}] do
       domain =
@@ -171,6 +202,9 @@ defmodule OnticWeb.Entities do
       :unknown
     end
   end
+
+  defp page(nil), do: :unknown
+  defp page(href), do: %{kind: :page, name: href, href: href}
 
   defp scope(nil, domain, _space), do: domain
   defp scope(_, domain, space), do: {domain, space}

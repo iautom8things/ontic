@@ -1976,6 +1976,7 @@ defmodule OnticWeb.SessionLive do
           :if={turn.said?}
           id={"t-#{turn.seq}"}
           turn={turn}
+          links={Entities.linked(@instance)}
           by={turn.by}
           from={turn.from}
           mark={Linked.mark(@session["mark"])}

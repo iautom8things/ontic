@@ -97,6 +97,10 @@ defmodule OnticWeb.LinkedArtifacts do
     end
   end
 
+  defp item("p-" <> _ = ref, domains, opts) do
+    if key = Artifacts.node_key(ref), do: item(key, domains, opts)
+  end
+
   defp item(_key, _domains, _opts), do: nil
 
   # What `Ontic.Artifacts.library/1` may answer for the domains a link serves. One domain asks

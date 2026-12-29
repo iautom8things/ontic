@@ -152,6 +152,7 @@ defmodule Ontic.Tools.ThreadToolsTest do
 
     assert result.caption == "One pixel"
     assert result.shown =~ "Do not describe"
+    assert OnticWeb.PageLinks.href(result.link) == "/files/a/" <> result.image.id
     assert {:ok, ^bytes, "image/png"} = Ontic.Attachments.read(result.image.id, true)
     File.write!(Path.join(repo, "large.png"), bytes <> :binary.copy(<<0>>, 8_000_000))
     assert {:error, error} = Tools.call(ctx, "thread_show_image", %{"path" => "large.png"})

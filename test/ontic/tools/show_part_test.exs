@@ -19,8 +19,10 @@ defmodule Ontic.Tools.ShowPartTest do
     for mark <- ["bar", "line"] do
       input = ThreadCost.chart(mark, ThreadCost.points(4, 3), true)
 
-      assert {:ok, %{shown: shown, part_ref: "p-" <> _ = ref, source: nil}} =
+      assert {:ok, %{shown: shown, part_ref: "p-" <> _ = ref, source: nil, link: link}} =
                Tools.call(ctx, "thread_show_part", input)
+
+      assert OnticWeb.PageLinks.href(link) == "/artifacts?item=" <> ref
 
       assert shown ==
                "Shown to Owner as #{ref}: a chart, 3 series, 12 points. Do not describe what it shows."

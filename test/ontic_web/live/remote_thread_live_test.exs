@@ -618,6 +618,48 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_push_event(view, "thread-find:reveal", %{id: "entry-msg-a-0"})
   end
 
+  @tag spec: "ontic.web.threads.req.entity_links"
+  test "what a message of annex links opens on annex", %{conn: conn} do
+    annex_thread!(fn _act -> {404, ""} end)
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+
+    links = [
+      {"/projects/triage", "/instances/annex/projects/triage"},
+      {"/chat/triage-pm", "/instances/annex/chat/triage-pm"},
+      {"/sessions/" <> @thread_id, "/instances/annex/sessions/" <> @thread_id},
+      {"/artifacts?item=p-0011aabb", "/artifacts?item=annex--p-0011aabb"},
+      {"/artifacts?q=draws", "/artifacts?machine=annex&q=draws"},
+      {"/prs?state=ready", "/prs?instance=annex&state=ready"},
+      {"/schedules", "/schedules"},
+      {"/files/a/work-1.png", "/instances/annex/files/a/work-1.png"}
+    ]
+
+    text =
+      Enum.map_join(links, " ", fn {url, _href} -> "[it](#{url})" end) <>
+        " [its agent](/agents/triage-pm) and triage-pm"
+
+    emit(stream, "entries", %{
+      "entries" => [
+        %{
+          "id" => "msg-a-1",
+          "type" => "agent",
+          "text" => text,
+          "head" => true,
+          "done" => true,
+          "at" => "2026-12-09T09:00:05Z"
+        }
+      ]
+    })
+
+    message = view |> element("#msg-a-1-text") |> render() |> LazyHTML.from_fragment()
+
+    assert message |> LazyHTML.query("a") |> LazyHTML.attribute("href") ==
+             Enum.map(links, &elem(&1, 1))
+
+    # This machine has a page for neither, so the words stand with the path.
+    assert message |> LazyHTML.text() =~ "its agent (/agents/triage-pm) and triage-pm"
+  end
+
   @tag spec: "ontic.web.threads.req.linked_turn"
   test "?turn= asks annex where the turn is and lands on it", %{conn: conn} do
     session = Ecto.UUID.generate()

@@ -339,7 +339,18 @@ defmodule OnticWeb.ArtifactsLive do
   def handle_async(:more, {:exit, _reason}, socket), do: {:noreply, assign(socket, more?: false)}
 
   def handle_async(:item, {:ok, {key, row}}, %{assigns: %{item: key}} = socket) do
-    if row, do: {:noreply, read(socket, row)}, else: {:noreply, assign(socket, preview: nil)}
+    case row do
+      nil ->
+        {:noreply, assign(socket, preview: nil, gone: unlisted(key))}
+
+      %{key: ^key} ->
+        {:noreply, read(socket, row)}
+
+      # A link names a shown part by its ref, and the page by its row's key.
+      %{key: own} ->
+        {:noreply,
+         push_patch(socket, to: address(socket.assigns, %{"item" => own}), replace: true)}
+    end
   end
 
   def handle_async(:item, {:exit, _reason}, socket),
@@ -365,6 +376,12 @@ defmodule OnticWeb.ArtifactsLive do
 
   # What came back for an artifact that is no longer open.
   def handle_async(_task, _stale, socket), do: {:noreply, socket}
+
+  defp unlisted("p-" <> _),
+    do:
+      "This is not listed. What an agent shows is here once its turn has ended, until it is put away."
+
+  defp unlisted(_key), do: nil
 
   # A machine the filters left meanwhile stays out.
   defp put_linked(socket, name, page) do
