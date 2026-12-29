@@ -1084,6 +1084,7 @@ defmodule OnticWeb.Peer.ReadController do
       "checks_state" => w.checks_state && Atom.to_string(w.checks_state),
       "review_state" => w.review_state && Atom.to_string(w.review_state),
       "mergeable" => w.mergeable && Atom.to_string(w.mergeable),
+      "head_sha" => w.head_sha,
       "wake_on" => w.wake_on || [],
       "is_draft" => d["is_draft"] == true,
       "merge_state" => merge_state,

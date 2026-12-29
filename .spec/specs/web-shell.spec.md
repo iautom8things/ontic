@@ -574,6 +574,9 @@ decisions:
 - id: ontic.web.shell.req.prs_federation
   priority: must
   statement: "Peer snapshots (`GET /peer/v1/snapshot`) include domain-filtered `pr_watches` containing only safe enums, counts, timestamps, and Ontic watcher metadata (never untrusted GitHub PR titles, branch names, check names, or raw error strings) and `capabilities.pr_watches: true`. `Ontic.Fleet.Remote.pr_watches/1` normalizes and groups peer PR watches with `instance`, `down`, and `domain`, and `Ontic.Fleet.Remote.operate_pr_watch/3` calls operator-only, domain-checked `POST /peer/v1/operator/pr_watches/{check_now,stop,watch}` endpoints. `/prs` (`OnticWeb.PrsLive` and `OnticWeb.PrWatchView`) federates peer PR watches with `<.instance_tag>`, an `Offline` lamp with disabled remote actions when a peer is down, the owner's name, mark and link to its live thread there (`target_slug`; from an older peer the owner's own row in the snapshot, else its machine's page), plain words such as `This agent is gone` for an owner that no longer exists (`target_gone`), never an unknown mark, a Machine `<.segmented>` filter (`All`, `Local`, and enabled peers), and live refresh on `:fleet_refreshed` from `OnticWeb.Live.Shell`. `OnticWeb.Components.WatchPrSheet` provides one reusable in-place Watch PR sheet shared across `/prs`, Thread Inspector Ledger, and Project Work without navigating away."
+- id: ontic.web.shell.req.ask_about
+  priority: must
+  statement: "`OnticWeb.AskSheet` is the one window that asks an agent about a thing on a page. `ask_button/1` takes a subject (what it is, its title, link, state, owner and project), and each row of `/prs` draws one, on the desk and on the phone. The window opens by its button, as a bottom sheet on the phone that leaves the row in sight. Its field takes focus, shows a question that fits the row's state in grey, and an empty field sends that question. Enter sends as in the composer, Escape closes, and unsent text is there again for the same subject. The message is the owner's own: their words, then the subject, its link and its state as the page showed it at the click, with a title from outside cut to one quoted line. It goes as a message typed in the owner's thread does, here or on a linked machine, waits for a machine out of reach (`OnticWeb.ThreadLive.Kept`), and starts one new thread in the project when no agent is left. Then the window says that it was sent and links to the thread with `View the response`, or says why it was not and keeps the text."
 - id: ontic.web.shell.req.linked_edits
   priority: must
   statement: "The owner edits the wake triggers of a pull request watch and cancels a flow of a linked machine from `/prs` and `/workers` here. `POST /peer/v1/operator/pr_watches/wake_on` and `POST /peer/v1/operator/flows/cancel` (`OnticWeb.Peer.EditController`) take the operator key only. A watch or a flow in a domain that key does not serve reads as one that is not there. A flow belongs to the domain of its project, and only without a project to its own. A flow that is over answers 409. The controls are drawn only while that machine is in reach and its snapshot says `capabilities.owner_edits: true`. A refusal stands in the sheet or in an error toast, never as a success."
@@ -1222,6 +1225,7 @@ decisions:
     - ontic.web.shell.req.memory_place
     - ontic.web.shell.req.prs_page
     - ontic.web.shell.req.prs_federation
+    - ontic.web.shell.req.ask_about
     - ontic.web.shell.req.linked_edits
     - ontic.web.shell.req.fleet_queue
     - ontic.web.shell.req.fleet_parity

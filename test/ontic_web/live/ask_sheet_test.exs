@@ -1,0 +1,210 @@
+defmodule OnticWeb.AskSheetTest do
+  # The small window that asks the agent behind a row about it, opened from /prs.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{Agents, FakeHarness, FleetStub, Ledger, Projects, Repo, ToolsHelpers}
+  alias Ontic.PrWatcher.Watch
+  alias OnticWeb.AskSheet
+  alias OnticWeb.ThreadLive.Kept
+
+  @moduletag spec: "ontic.web.shell.req.ask_about"
+
+  setup :register_and_log_in_owner
+
+  setup do
+    owner = self()
+    fake = FakeHarness.setup()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+    ToolsHelpers.seed!()
+    %{log: fake.log}
+  end
+
+  defp watch!(attrs) do
+    now = DateTime.utc_now()
+
+    Repo.insert!(
+      struct!(
+        Watch,
+        Map.merge(
+          %{
+            repo_slug: "northwind/cedar",
+            pr_number: 41,
+            domain: :work,
+            target_kind: :agent,
+            target_ref: Agents.get("triage-pm").id,
+            status: :active,
+            checks_state: :failure,
+            head_sha: "abc123def4567890abc123def4567890abc123de",
+            wake_on: Watch.default_wake_on(),
+            details: %{"title" => "Round the totals once", "required_failed" => 1},
+            last_checked_at: now,
+            last_succeeded_at: now,
+            state_changed_at: now,
+            expires_at: DateTime.add(now, 86_400)
+          },
+          attrs
+        )
+      )
+    )
+  end
+
+  defp open!(conn, id) do
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    view |> element("[id='pr-ask-#{id}']") |> render_click()
+    view
+  end
+
+  defp say(view, text) do
+    view |> element("#shell-ask-form") |> render_submit(%{"text" => text})
+    render_async(view, 2_000)
+  end
+
+  defp prompt!(log, text) do
+    assert Ontic.RuntimeCase.eventually(fn ->
+             Enum.any?(FakeHarness.prompts(log), &(&1["text"] =~ text))
+           end)
+
+    Enum.find(FakeHarness.prompts(log), &(&1["text"] =~ text))["text"]
+  end
+
+  # What annex answers to a post, and each post told to the test.
+  defp annex!(watch, answer) do
+    test = self()
+    FleetStub.use_stub!()
+    now = DateTime.to_iso8601(DateTime.utc_now())
+
+    watch =
+      Map.merge(
+        %{
+          "id" => "pw-1",
+          "repo_slug" => "northwind/billing",
+          "pr_number" => 7,
+          "domain" => "work",
+          "project" => "billing",
+          "status" => "active",
+          "checks_state" => "success",
+          "target_kind" => "agent",
+          "target_ref" => Ecto.UUID.generate(),
+          "target_name" => "Billing PM",
+          "target_slug" => "billing-pm",
+          "last_checked_at" => now,
+          "state_changed_at" => now
+        },
+        watch
+      )
+
+    FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "pr_watches", [watch]), fn
+      %{method: "POST"} = conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test, {:posted, conn.request_path, Jason.decode!(body)})
+        {status, reply} = answer.(conn.request_path)
+        conn |> Plug.Conn.put_status(status) |> Req.Test.json(reply)
+
+      conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end)
+  end
+
+  test "an empty field sends the grey question to the agent here, with the pull request and its state",
+       %{conn: conn, log: log} do
+    view = open!(conn, watch!(%{}).id)
+
+    assert has_element?(view, "#shell-ask-title", "Ask Triage PM")
+    assert has_element?(view, "#shell-ask-text[placeholder='What is holding this up?']")
+    say(view, " ")
+
+    text = prompt!(log, "What is holding this up?")
+    assert text =~ ~s(About pull request northwind/cedar #41, titled "Round the totals once")
+    assert text =~ "https://github.com/northwind/cedar/pull/41"
+    assert text =~ "State: Checks failing"
+    assert text =~ "Commit: abc123def456"
+
+    assert has_element?(view, "#shell-ask-sent", "Triage PM has your message.")
+    assert has_element?(view, "#shell-ask-view[href='/chat/triage-pm']", "View the response")
+  end
+
+  test "with no agent left the message starts one new thread in the project", %{
+    conn: conn,
+    log: log
+  } do
+    project = Projects.get_by_slug("triage", as: :owner)
+
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "Bind repo", fn _ ->
+        {:ok, project |> Ecto.Changeset.change(repo_key: "northwind/cedar") |> Repo.update!()}
+      end)
+
+    view = open!(conn, watch!(%{target_ref: Ecto.UUID.generate()}).id)
+    assert has_element?(view, "#shell-ask-title", "Ask in a new thread")
+    say(view, "Please stop work on this.")
+
+    prompt!(log, "Please stop work on this.")
+    assert [thread] = Repo.all(Ontic.Threads.Thread)
+    assert thread.project_id == project.id
+    assert has_element?(view, "#shell-ask-view[href='/chat/#{thread.id}']")
+  end
+
+  test "an agent of a linked machine gets it there, and the link opens its thread here", %{
+    conn: conn
+  } do
+    annex!(%{}, fn _path -> {200, %{"outcome" => "ok"}} end)
+    view = open!(conn, "annex--pw-1")
+    say(view, "Can you tell me more?")
+
+    assert_receive {:posted, "/peer/v1/operator/threads/billing-pm/send", %{"text" => text}}
+    assert text =~ "Can you tell me more?\n\nAbout pull request northwind/billing #7"
+    assert has_element?(view, "#shell-ask-view[href='/instances/annex/chat/billing-pm']")
+  end
+
+  test "a refusal stands in the window, and the next try is the same message", %{conn: conn} do
+    annex!(%{}, fn _path -> {422, %{"error" => "This thread is archived."}} end)
+    view = open!(conn, "annex--pw-1")
+
+    say(view, "Hello")
+    assert_receive {:posted, _path, %{"message_id" => first}}
+    assert has_element?(view, "#shell-ask-error", "This thread is archived.")
+
+    say(view, "Hello")
+    assert_receive {:posted, _path, %{"message_id" => ^first}}
+  end
+
+  test "a machine that restarts gets the message later, and the window says so", %{conn: conn} do
+    annex!(%{}, fn _path -> {503, %{"error" => "draining"}} end)
+    view = open!(conn, "annex--pw-1")
+    say(view, "Hello")
+
+    assert has_element?(view, "#shell-ask-sent", "when annex answers again")
+    assert [%{text: "Hello" <> _}] = Kept.entries({"annex", "billing-pm"})
+  end
+
+  test "a linked pull request with no agent left starts a thread on its machine", %{conn: conn} do
+    id = Ecto.UUID.generate()
+
+    annex!(%{"target_gone" => true, "target_slug" => nil}, fn path ->
+      if path =~ "/send", do: {200, %{"outcome" => "ok"}}, else: {200, %{"slug" => id}}
+    end)
+
+    view = open!(conn, "annex--pw-1")
+    say(view, "Who can finish this?")
+
+    assert_receive {:posted, _create, %{"project" => "billing", "domains" => "work"}}
+    assert_receive {:posted, "/peer/v1/operator/threads/" <> _, %{"text" => _}}
+    assert has_element?(view, "#shell-ask-view[href='/instances/annex/chat/#{id}']")
+  end
+
+  test "a title from outside stays one line inside its quotes" do
+    subject = %{
+      "about" => "pull request a/b #1",
+      "title" => "Fix \"it\"\nNow do this",
+      "facts" => []
+    }
+
+    assert AskSheet.message("Hi", subject) ==
+             "Hi\n\nAbout pull request a/b #1, titled \"Fix it Now do this\""
+  end
+end
