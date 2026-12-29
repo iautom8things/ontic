@@ -1267,7 +1267,7 @@ defmodule OnticWeb.Components.Surfaces do
               css["max-height"] = Math.max(0, Math.floor(vh() + (viewport?.offsetTop ?? 0) - top - GAP)) + "px"
             }
           }
-          const anchor = this.el.dataset.anchor && document.querySelector(this.el.dataset.anchor)
+          const anchor = this.anchor()
           const host = this.el.offsetParent
           if (this.isOpen && this.el.dataset.anchor && !phone()) {
             if (host && anchor && shown(anchor) && getComputedStyle(this.el).position === "absolute") {
@@ -1320,7 +1320,7 @@ defmodule OnticWeb.Components.Surfaces do
           const viewMax = window.innerWidth - 2 * GAP - w - h.left
           const boxMax = h.width - w - GAP
           const rightBound = h.width >= w + GAP ? Math.min(boxMax, viewMax) : viewMax
-          const anchor = this.el.dataset.anchor && document.querySelector(this.el.dataset.anchor)
+          const anchor = this.anchor()
           const main = anchor?.closest?.("#main")
           const safeLeft = main ? Math.max(GAP, main.getBoundingClientRect().left + GAP) : GAP
           const minLeft = h.width >= w + GAP ? Math.max(0, safeLeft - h.left) : safeLeft - h.left
@@ -1340,6 +1340,11 @@ defmodule OnticWeb.Components.Surfaces do
             css["overflow-y"] = "auto"
           }
           return css
+        },
+        // The first of the elements it names that shows: a narrow header leaves some out.
+        anchor() {
+          const named = this.el.dataset.anchor ? [...document.querySelectorAll(this.el.dataset.anchor)] : []
+          return named.find(shown) || named[0]
         },
         followHeight() {
           if (!this.el.style.maxHeight) return this.el.offsetHeight
