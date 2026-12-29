@@ -130,6 +130,9 @@ decisions:
 - id: ontic.look.req.prose_literal_gap
   priority: must
   statement: "mix ontic.lint.literals also refuses, as prose_literal_gap, a vertical margin, gap or row-gap in an app.css rule whose selector holds .md-prose or #entries unless it is 0, auto or reads a --o-gap- token, and a vertical margin or space-y utility (m, mt, mb, my, space-y) on a tag carrying data-entry= unless it reads a --o-gap- token. Each finding names the file, the line, the rule and the value; sideways margins and column gaps pass, and the repo's own tree passes."
+- id: ontic.look.req.has_any_element
+  priority: must
+  statement: "mix ontic.lint.literals also refuses, as has_any_element, an app.css rule with :has() that any element could match, since Chromium then restyles a large part of the page whenever an element comes or goes. The part that carries :has() and the last part of the rule each name a class, an id, an attribute or a tag outside :is() and :where(), and the first is not html, body or a bare :root. Nested rules and custom variants are read with the rules around them, and the finding names the file, the line and the rule. mix ontic.lint.controls refuses group-has-* and peer-has-* classes, which Tailwind writes in that form."
 - id: ontic.look.req.pair_floors
   priority: must
   statement: "Ontic.Look.Pairs declares every color pair the look draws, each with its kind and floor: text at 4.5:1 (ink, ink-2 and graphite on canvas, shelf, raised, tray and well; turn-ink, live-ink and stuck-ink on canvas, raised and their washes; on-turn on turn; on-bubble on bubble; the harness colors and the four space tints on canvas, shelf, raised and well; the colors app.css derives, with ink on a hovered and a pressed button over the five surfaces; canvas on ink, the lit segment's and the current tab's text and dot; canvas on live-ink and stuck-ink, a graded segment lit right or wrong; the safe set), non-text at 3:1 (annotate on its canvas halo, edge on the five surfaces; switch-on and switch-edge on canvas, shelf and raised; knob on switch-on; focus and icon on the five surfaces; mark, live and stuck on canvas, shelf and raised; the kind tints on canvas and raised; the current tab's ink pill on the tab bar, glass over canvas; live-ink and stuck-ink on well, a graded segment's fill on its track), floating fills opaque (canvas, shelf, raised, safe-ink), and the hue gaps. Every seed color token is in a pair or in `Ontic.Look.Pairs.decoration/0` with its reason, app.css derives each color `Ontic.Look.Pairs.derived/0` names with the same expression, and in the seed every pair keeps its floor in light and dark; a failing run lists every pair under its floor. The six syn-* syntax colors each keep 4.5:1 on well in both themes."
@@ -530,5 +533,6 @@ decisions:
     - ontic.look.req.style_guide
     - ontic.look.req.prose_rhythm
     - ontic.look.req.prose_literal_gap
+    - ontic.look.req.has_any_element
     - ontic.look.req.presets
 ```

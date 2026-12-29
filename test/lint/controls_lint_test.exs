@@ -21,7 +21,7 @@ defmodule Ontic.Lint.ControlsLintTest do
   # popover width, failures and empty lists, UI_CRAFT_A's
   # page frame, and UI_CRAFT_B2's selects and times.
   @on ~w(worker_pr_track role_switch native_select native_time harness_label glyphs_pick agent_icon state_words sparkles
-         icon_only_button button_by_hand hit_override focus_outline_none button_color_class
+         icon_only_button button_by_hand group_has hit_override focus_outline_none button_color_class
          hover_without_enabled safe_button z_index sheet_by_hand js_duration outside_closer
          spinner_by_hand uppercase turn_as_text alpha_fill_floating toast_undo_copy
          current_by_hand toasts_fixed_bottom clock_only waiting_as_stuck popover_width

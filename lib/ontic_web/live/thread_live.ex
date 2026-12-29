@@ -12079,7 +12079,8 @@ defmodule OnticWeb.ThreadLive do
                   :for={{dom_id, entry} <- @streams.entries}
                   id={dom_id}
                   class="min-w-0"
-                  data-row
+                  data-row={row_kind(entry)}
+                  data-copy={entry[:reply_run] != nil}
                   data-pr-entry={
                     if entry[:pr_watch_ids] || entry[:pr_watch_id] || entry[:pr_key], do: entry.id
                   }

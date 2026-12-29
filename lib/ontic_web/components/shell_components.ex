@@ -768,6 +768,7 @@ defmodule OnticWeb.ShellComponents do
       ><span aria-hidden="true">{ask_word(@ask.kind)}</span><span class="sr-only">{@ask.kind} {@ask.text}</span></span><span
         :if={@at}
         class={["whitespace-pre tabular-nums", if(@brief, do: "truncate", else: "shrink-0"), @why && "@max-sm:hidden max-desk:hidden"]}
+        data-when
       ><span :if={!@hidden?} class={@said? && "max-desk:hidden"} aria-hidden="true">{" · "}</span><span data-stamp>{Ontic.Stamp.stamp(@at)}</span></span><span
         :if={@done}
         class="min-w-0 truncate whitespace-pre tabular-nums"

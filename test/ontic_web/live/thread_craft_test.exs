@@ -255,6 +255,6 @@ defmodule OnticWeb.ThreadCraftTest do
     [_, rule] = String.split(css, "@media (hover: hover) and (pointer: fine) {", parts: 2)
 
     assert rule =~
-             "#entries > :has(.o-copy-row):has(~ * .o-copy-row) .o-copy-row {\n    opacity: 0;"
+             "#entries > [data-copy]:not(:nth-last-child(1 of [data-copy])) .o-copy-row {\n    opacity: 0;"
   end
 end

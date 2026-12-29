@@ -291,6 +291,7 @@ defmodule OnticWeb.ThreadComponents do
           </ShellComponents.lamp>
           <span
             :if={@guard_words && @guard_words != ""}
+            data-pill-dot
             aria-hidden="true"
             class="max-desk:hidden panel:@max-3xl:hidden"
           >
@@ -322,6 +323,7 @@ defmodule OnticWeb.ThreadComponents do
           </button>
           <span
             :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
+            data-pill-dot
             aria-hidden="true"
             class="max-desk:hidden panel:@max-3xl:hidden"
           >
@@ -3371,6 +3373,19 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   ## Entries
+
+  @doc """
+  What a row of `#entries` holds, for its `data-row`: app.css sets the gap
+  between two rows by it. The server says it, since a rule that looks into
+  rows with `:has()` restyles them all when one word of an answer arrives.
+  """
+  @spec row_kind(map()) :: String.t()
+  def row_kind(%{type: :you}), do: "you"
+  def row_kind(%{type: :agent, head?: true}), do: "agent-head"
+  def row_kind(%{type: :agent}), do: "agent"
+  def row_kind(%{type: type}) when type in [:day, :new], do: "divider"
+  def row_kind(%{type: :switch}), do: "switch-divider"
+  def row_kind(_entry), do: "other"
 
   @doc """
   One entry of the thread's stream, by its type. `href` turns a call id
@@ -9586,7 +9601,7 @@ defmodule OnticWeb.ThreadComponents do
         >
           <template id="preparing-slot">
             <li class="flex items-center gap-2 rounded-lg border border-edge bg-raised px-2">
-              <div class="grid min-w-0 flex-1 gap-1">
+              <div data-words class="grid min-w-0 flex-1 gap-1">
                 <span class="truncate text-meta font-semibold text-ink"></span>
                 <span class="text-caption text-graphite" role="status">Preparing</span>
                 <progress aria-label="Preparing"></progress>
@@ -9615,7 +9630,7 @@ defmodule OnticWeb.ThreadComponents do
                 draft
               />
               <.icon :if={image.mime == "image/svg+xml"} name="hero-document" class="size-5 shrink-0" />
-              <div class="grid min-w-0 gap-0.5">
+              <div data-words class="grid min-w-0 gap-0.5">
                 <span data-image-name class="truncate text-meta font-semibold text-ink">
                   {image.name}
                 </span>
@@ -9635,7 +9650,7 @@ defmodule OnticWeb.ThreadComponents do
               data-uploading-image
               class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-edge bg-raised p-1.5"
             >
-              <div class="grid min-w-0 flex-1 gap-1">
+              <div data-words class="grid min-w-0 flex-1 gap-1">
                 <p class="truncate text-meta font-semibold text-ink">{entry.client_name}</p>
                 <.upload_percent :if={upload_errors(@image_upload, entry) == []} entry={entry} />
                 <p
