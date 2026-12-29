@@ -328,7 +328,7 @@ defmodule OnticWeb.LinkedSchedules do
           schedule: %{schedule | id: Remote.key(name, id)},
           agent: %{
             name: text(row["agent"]),
-            slug: row["agent_slug"],
+            slug: slug(row["agent_slug"]),
             mark: Remote.mark_of(row["mark"]) || :unknown
           },
           last: row["last"] && struct_of(%Schedules.Run{}, row["last"], @sent),
@@ -389,6 +389,9 @@ defmodule OnticWeb.LinkedSchedules do
 
   defp asks(%{"name" => "" <> _ = name, "slug" => "" <> _ = slug}), do: %{name: name, slug: slug}
   defp asks(_nobody), do: nil
+
+  defp slug("" <> _ = slug) when slug != "", do: slug
+  defp slug(_none), do: nil
 
   defp text(value) when is_binary(value), do: value
   defp text(_none), do: "Unknown agent"
