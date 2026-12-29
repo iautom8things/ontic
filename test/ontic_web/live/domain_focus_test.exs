@@ -8,7 +8,7 @@ defmodule OnticWeb.DomainFocusTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, Holds, Ledger, Projects, Repo, Threads, ToolsHelpers}
+  alias Ontic.{Agents, FleetStub, Holds, Ledger, Projects, Repo, Threads, ToolsHelpers}
   alias Ontic.Pending.Item
   alias OnticWeb.DomainFocus
 
@@ -275,6 +275,127 @@ defmodule OnticWeb.DomainFocusTest do
       end)
 
     item
+  end
+
+  @tag spec: ["ontic.web.shell.req.palette_scope", "ontic.web.shell.req.domain_focus"]
+  test "Search says that it keeps to Work, counts what that hides and shows it on a tap", ctx do
+    [work, personal] = twins!(ctx)
+    DomainFocus.set(:work)
+    {:ok, view, _html} = live(ctx.conn, ~p"/instances")
+
+    # Before a word is typed.
+    assert has_element?(view, "#palette-scope [data-domain=work]", "Work")
+    assert has_element?(view, "#palette-scope-switch", "Search all")
+
+    search(view, "zeppelin")
+    assert has_element?(view, "#palette-options a[href='/chat/#{work.id}']")
+    refute has_element?(view, "#palette-options a[href='/chat/#{personal.id}']")
+    assert has_element?(view, "#palette-scope-switch", "1 more in Personal")
+    assert has_element?(view, "#palette-searched", "Messages in Personal were not searched.")
+
+    view |> element("#palette-scope-switch") |> render_click()
+    settle(view)
+
+    for %{id: id} <- [work, personal],
+        do: assert(has_element?(view, "#palette-options a[href='/chat/#{id}']"))
+
+    assert has_element?(view, "#palette-scope[data-wide]", "All domains")
+    assert has_element?(view, "#palette-scope-switch", "Show Work only")
+    refute has_element?(view, "#palette-searched", "Personal")
+    # The sidebar stays where it was.
+    assert DomainFocus.get() == :work
+    assert has_element?(view, "#domain-switch-work[aria-checked=true]")
+
+    # What the page sends when Search closes.
+    render_hook(view, "palette-scope", %{"all" => false})
+    settle(view)
+    refute has_element?(view, "#palette-options a[href='/chat/#{personal.id}']")
+    assert has_element?(view, "#palette-scope-switch", "1 more in Personal")
+
+    # Nothing here holds the words, and something there does.
+    search(view, "garden #{ctx.u}")
+    assert has_element?(view, "#palette-no-results", "No matches in Work.")
+    assert view |> element("#palette-scope-switch") |> render() =~ ~r/\d more in Personal/
+
+    DomainFocus.set(:all)
+    settle(view)
+    refute has_element?(view, "#palette-scope")
+  end
+
+  @tag spec: "ontic.web.shell.req.palette_scope"
+  test "a machine for work only, and a link for work only, hint at nothing personal in Search",
+       ctx do
+    twins!(ctx)
+    FleetStub.use_stub!()
+
+    agents =
+      for domain <- ~w(work personal) do
+        %{
+          "slug" => domain <> "-pm",
+          "name" => "Zeppelin " <> domain,
+          "domain" => domain,
+          "presence" => "off"
+        }
+      end
+
+    link! = fn domains ->
+      peer = %{status: :online, allowed_domains: domains, snapshot: %{"agents" => agents}}
+      FleetStub.peer!("annex", peer)
+      {:ok, view, _html} = live(ctx.conn, ~p"/instances")
+      search(view, "zeppelin")
+      view
+    end
+
+    DomainFocus.set(:work)
+    assert has_element?(link!.([:work, :personal]), "#palette-scope-switch", "2 more in Personal")
+    assert has_element?(link!.([:work]), "#palette-scope-switch", "1 more in Personal")
+
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work])
+    view = link!.([:work, :personal])
+    assert has_element?(view, "#palette-scope [data-domain=work]")
+    assert has_element?(view, "#palette-scope-switch", "Search all")
+    refute has_element?(view, "#palette-scope", "ersonal")
+    refute has_element?(view, "#palette-searched", "ersonal")
+  end
+
+  @tag spec: ["ontic.web.shell.req.palette_scope", "ontic.domains.req.spaces"]
+  test "Search in a space counts what stands outside it, of both domains", ctx do
+    on_exit(fn -> Ontic.Spaces.forget_for_test() end)
+    [_work, personal] = twins!(ctx)
+    {:ok, space} = Ontic.Spaces.create(:personal, "Homelab")
+    {:ok, _} = Ontic.Spaces.move_project(ctx.personal.project.id, space.id)
+    {:ok, other} = Projects.create(:owner, %{name: "Zeppelin shed", domain: :personal})
+    DomainFocus.set({:space, space.slug})
+
+    {:ok, view, _html} = live(ctx.conn, ~p"/instances")
+    search(view, "zeppelin")
+    assert has_element?(view, "#palette-scope [data-space=#{space.slug}]", "Homelab")
+    assert has_element?(view, "#palette-options a[href='/chat/#{personal.id}']")
+    refute has_element?(view, "#palette-options a[href='/projects/#{other.slug}']")
+    assert has_element?(view, "#palette-scope-switch", "2 more outside Homelab")
+
+    view |> element("#palette-scope-switch") |> render_click()
+    settle(view)
+    assert has_element?(view, "#palette-options a[href='/projects/#{other.slug}']")
+  end
+
+  # The same words on both sides of the wall.
+  defp twins!(ctx) do
+    for side <- [ctx.work, ctx.personal] do
+      {:ok, thread} = Threads.create(side.project, %{title: "Zeppelin mooring"}, by: :owner)
+      thread
+    end
+  end
+
+  defp search(view, words) do
+    view |> form("#palette-form", %{"q" => words}) |> render_change()
+    settle(view)
+  end
+
+  defp settle(view) do
+    render(view)
+    render_async(view, 5_000)
+    render(view)
   end
 
   @tag spec: "ontic.web.shell.req.domain_switch"
