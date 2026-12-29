@@ -456,6 +456,23 @@ defmodule OnticWeb.PartComponents do
         const heights = () => {
           try { return new Map(JSON.parse(localStorage.getItem(HEIGHTS)) || []) } catch { return new Map() }
         }
+        // A widget can grow many times a second while it draws. All widgets are saved
+        // together, once none has changed for a second or when the page is left.
+        const unsaved = new Map()
+        let saving
+        const saveHeights = () => {
+          clearTimeout(saving)
+          const all = heights()
+          const changed = [...unsaved].filter(([key, height]) => all.get(key) !== height)
+          unsaved.clear()
+          if (!changed.length) return
+          for (const [key, height] of changed) {
+            all.delete(key)
+            all.set(key, height)
+          }
+          try { localStorage.setItem(HEIGHTS, JSON.stringify([...all].slice(-KEPT))) } catch {}
+        }
+        window.addEventListener("pagehide", saveHeights)
         const pageTheme = () => {
           const t = document.documentElement.dataset.theme
           if (t === "light" || t === "dark") return t
@@ -498,7 +515,7 @@ defmodule OnticWeb.PartComponents do
             this.frame.style.colorScheme = this.theme
             this.lights()
             this.src = this.frame.getAttribute("src")
-            const last = heights().get(this.sizeKey())
+            const key = this.sizeKey(), last = unsaved.get(key) || heights().get(key)
             if (last) this.frame.style.height = last + "px"
             this.frame.addEventListener("load", () => {
               this.disconnectFrame()
@@ -540,12 +557,10 @@ defmodule OnticWeb.PartComponents do
           },
           sizeKey() { return this.el.dataset.ref + " " + this.el.clientWidth },
           size(height) {
+            unsaved.set(this.sizeKey(), height)
             this.frame.style.height = height + "px"
-            const all = heights(), key = this.sizeKey()
-            if (all.get(key) === height) return
-            all.delete(key)
-            all.set(key, height)
-            try { localStorage.setItem(HEIGHTS, JSON.stringify([...all].slice(-KEPT))) } catch {}
+            clearTimeout(saving)
+            saving = setTimeout(saveHeights, 1000)
           },
           disconnectFrame() {
             clearTimeout(this.timer)
