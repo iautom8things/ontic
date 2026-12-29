@@ -25,7 +25,12 @@ async page => {
       await answer.waitFor()
       await tab.waitForTimeout(500)
     }
-    const press = locator => phone ? locator.tap() : locator.click()
+    // A thread opens at what waits in it, which can leave the answer half under the header.
+    const show = locator => locator.evaluate(node => node.scrollIntoView({block: "center"}))
+    const press = async locator => {
+      await show(locator)
+      await (phone ? locator.tap() : locator.click())
+    }
     const step = async (name, run) => {
       try {
         await open()
@@ -82,6 +87,36 @@ async page => {
       if (title !== (at ? "Paint the pier" : "Check the import")) throw Error("The drawer says " + title)
       await tab.screenshot({path: await proof + "/answer-ticket-" + (at ? "linked" : "here") + "-" + width + ".png"})
     })
+    if (phone) {
+      // The ticket stands right under the link. Each tap lands on the edge that faces the other.
+      const over = answer.locator("p", {hasText: "follows the"})
+      const boxes = async () => {
+        const link = over.getByRole("link", {name: "plan"}), chip = over.locator("button[data-ticket]")
+        await show(chip)
+        const [a, b] = [await link.boundingBox(), await chip.boundingBox()]
+        const x = (Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2
+        if (x < b.x || x > b.x + b.width || b.y < a.y + a.height / 2 || b.y > a.y + a.height + 12)
+          throw Error("The ticket does not stand under the link")
+        return {a, b, x}
+      }
+      await step("a link right over a ticket", async () => {
+        const {a, x} = await boxes()
+        await tab.touchscreen.tap(x, a.y + a.height - 3)
+        await tab.waitForURL(origin + at + "/projects/triage")
+      })
+      await step("a ticket right under a link", async () => {
+        const {b, x} = await boxes()
+        await tab.touchscreen.tap(x, b.y + 5)
+        await tab.locator("#ticket-drawer-description").waitFor()
+      })
+      await step("the 44 px of a ticket alone in its line", async () => {
+        const chip = answer.locator("li > button[data-ticket]")
+        await show(chip)
+        const box = await chip.boundingBox()
+        await tab.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + 20)
+        await tab.locator("#ticket-drawer-description").waitFor()
+      })
+    }
     if (!at) {
       await step("the evidence", async () => {
         await press(tab.locator("#entries a[id^=run-][id$=-evidence]").last())

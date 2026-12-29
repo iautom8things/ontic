@@ -243,7 +243,7 @@ defmodule Ontic.PhoneProbes do
               if(n == 7, do: fence, else: "") <>
               if(n == 12,
                 do:
-                  "\n\nThe [plan](/projects/triage) follows the [guide](https://example.com/guide).",
+                  "\n\nThe [plan](/projects/triage) follows the [guide](https://example.com/guide).\\\nont-ab12 waits for it.\n\n- ont-ab12",
                 else: ""
               ) <> evidence,
             at
@@ -1519,7 +1519,7 @@ defmodule Ontic.PhoneProbes do
                   "type" => "agent",
                   "at" => "2026-12-09T07:21:00Z",
                   "text" =>
-                    "The [plan](/projects/triage) follows the [guide](https://example.com/guide).\n\nSee ont-gh78.",
+                    "The [plan](/projects/triage) follows the [guide](https://example.com/guide).\\\nont-gh78 waits for it.\n\n- ont-gh78",
                   "tickets" => [
                     %{"id" => "ont-gh78", "board" => "harbour", "title" => "Paint the pier"}
                   ],
