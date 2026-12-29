@@ -27,6 +27,7 @@ defmodule Ontic.Fleet.Store do
   @fleet :ontic_fleet
   @idem :ontic_fleet_idem
   @pages :ontic_fleet_pages
+  @before ~w(cursor earlier_turns)
   @page_most 200
   @idem_ttl_ms to_timeout(minute: 10)
   @sweep_ms to_timeout(minute: 1)
@@ -176,12 +177,12 @@ defmodule Ontic.Fleet.Store do
   end
 
   defp join(
-         %{"entries" => old, "cursor" => cursor},
+         %{"entries" => old, "cursor" => _cursor} = kept,
          %{"entries" => [%{"id" => id} | _] = new} = page
        ) do
     case Enum.split_while(old, &(&1["id"] != id)) do
       {[_ | _] = older, [_ | _]} when length(older) + length(new) <= @page_most ->
-        %{page | "entries" => older ++ new} |> Map.put("cursor", cursor)
+        %{page | "entries" => older ++ new} |> begins_as(kept)
 
       _apart ->
         page
@@ -196,7 +197,7 @@ defmodule Ontic.Fleet.Store do
     update_page(name, slug, fn kept ->
       with %{"entries" => entries, "cursor" => ^cursor} <- kept,
            true <- length(older) + length(entries) <= @page_most do
-        Map.merge(kept, %{"entries" => older ++ entries, "cursor" => page["cursor"]})
+        %{kept | "entries" => older ++ entries} |> begins_as(page)
       else
         _apart -> kept
       end
@@ -222,11 +223,16 @@ defmodule Ontic.Fleet.Store do
 
     # Cut at the top, it no longer meets its cursor, so no page joins it.
     if length(all) > @page_most,
-      do: page |> Map.delete("cursor") |> Map.put("entries", Enum.take(all, -50)),
+      do: %{page | "entries" => Enum.take(all, -50)} |> begins_as(%{}),
       else: %{page | "entries" => all}
   end
 
   defp with_entries(none, _entries), do: none
+
+  # What a page says of what comes before it goes with its first entry.
+  defp begins_as(page, other) do
+    page |> Map.drop(@before) |> Map.merge(Map.take(other, @before))
+  end
 
   @doc "Drops the kept page of every thread not in `threads`, `{name, slug}` each."
   @spec keep_pages(MapSet.t({String.t(), String.t()})) :: :ok

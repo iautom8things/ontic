@@ -1,125 +1,82 @@
-// Run with playwright-cli run-code at 1440 px in a local thread with
-// peer, system and human prompts plus a helper answer and council result.
-// Reload restores the original entries.
+// Run with playwright-cli run-code at 1440 px in a local thread that has a
+// prompt of the owner and a reply. A reload restores the original entries.
 async page => {
-  const rail = page.locator("#thread-rail [data-track]")
-  const ticks = rail.locator("[data-i]")
-  const rows = page.locator("#turn-index-rows button[data-i]:not([data-i=earlier]):not([data-i=last])")
-  try {
-    await page.locator("#entries [data-entry=sent]").first().waitFor()
-    const checkPreview = async (item, {author, at, preview, mark}) => {
-      const glyph = item.locator("[data-slot=mark] [data-mark]")
-      if (!await glyph.isVisible() || await glyph.getAttribute("data-mark") !== mark)
-        throw new Error("Missing or wrong sender mark for " + author)
-      const text = await item.innerText()
-      if (!author || !at || !preview || !text.includes(author) || !text.includes(preview) ||
-          await item.locator("[data-slot=at]").innerText() !== at)
-        throw new Error("Missing sender, time or preview for " + author)
-    }
-    const card = page.locator("#thread-rail [data-peek]")
-    const outcomes = []
-    for (const kind of ["answered", "council"]) {
-      const el = await page.locator(`#entries [data-entry=system][data-helper=${kind}]`).first().elementHandle()
-      const expected = await el.evaluate(el => {
-        const {author, stamp: at, preview} = el.dataset
-        return {author, at, preview, mark: el.querySelector("[data-mark]").dataset.mark}
-      })
-      outcomes.push({kind, row: await el.evaluateHandle(el => el.parentElement), expected})
-    }
-    const toggle = page.locator("#turn-index-toggle")
-    await toggle.click()
-    for (const {expected} of outcomes) {
-      await checkPreview(rows.filter({hasText: expected.preview}).first(), expected)
-    }
-    await page.keyboard.press("Escape")
-
-    for (const {kind, row, expected} of outcomes) {
-      // Reinsert the server's row as a stream append, leaving the hook mounted.
-      await page.evaluate(() => {
-        const entries = document.getElementById("entries")
-        const human = entries.querySelector("[data-entry=you]").parentElement
-        const notice = document.createElement("div")
-        notice.innerHTML = '<p data-entry="system">Session restarted</p>'
-        notice.style.minHeight = "200vh"
-        entries.replaceChildren(human, notice)
-      })
-      await rail.waitFor({state: "hidden"})
-      await page.evaluate(row => document.getElementById("entries").append(row), row)
-      await rail.waitFor()
-      if (await ticks.count() !== 2) throw new Error("Expected one prompt and one " + kind)
-      await ticks.nth(1).hover()
-      await card.waitFor()
-      await checkPreview(card, expected)
-      const edges = await ticks.locator("i").evaluateAll(els => els.map(el => el.getBoundingClientRect().left))
-      if (edges[0] !== edges[1]) throw new Error("Tick edges do not align")
-      await toggle.click()
-      if (await rows.count() !== 2) throw new Error("Unexpected notice in the index")
-      await checkPreview(rows.nth(1), expected)
-      await rows.nth(1).click()
-      await page.waitForFunction(kind => document.activeElement.querySelector(`[data-helper=${kind}]`), kind)
-    }
-    await page.reload()
-    await page.locator("#entries [data-entry=sent]").first().waitFor()
-    const deliveries = await page.evaluate(() => {
-      const entries = document.getElementById("entries")
-      const prompts = ["[data-sender=peer]", "[data-sender=system]", "[data-entry=you]"]
-        .map(selector => entries.querySelector(selector).parentElement)
-      const copies = Array.from({length: 101}, (_, i) => {
-        const copy = prompts[i === 49 ? 2 : i % 2].cloneNode(true)
-        copy.id = "rail-test-" + i
+  const rail = page.locator("#thread-rail"), marks = rail.locator("[data-marks] > i")
+  const track = rail.locator("[data-track]"), card = rail.locator("[data-peek]"), number = rail.locator("[data-earlier-turns]")
+  const same = (what, is, want) => { if (is !== want) throw new Error(`${what}: ${is}, not ${want}`) }
+  // n turns, a switch in the middle, a card that waits at the end, and deliveries that get no mark.
+  const fill = (n, before) => page.evaluate(([n, before]) => {
+    const entries = document.getElementById("entries")
+    const row = kind => entries.querySelector(`:scope > * > [data-entry=${kind}]`).parentElement
+    window.railRows ||= [row("you").cloneNode(true), row("agent").cloneNode(true)]
+    const rows = [], add = html => { const el = document.createElement("div"); el.innerHTML = html; rows.push(el) }
+    for (let i = 0; i < n; i++) {
+      for (const [kind, proto] of [["you", window.railRows[0]], ["agent", window.railRows[1]]]) {
+        const copy = proto.cloneNode(true)
         copy.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"))
-        return copy
-      })
-      copies[100].querySelector("[data-entry=sent]").removeAttribute("data-author")
-      const divider = document.createElement("div")
-      divider.innerHTML = '<div data-entry="switch-divider" data-label="Codex" data-harness="codex"></div>'
-      const hold = document.createElement("div")
-      hold.innerHTML = '<section id="rail-test-hold" data-pill="Approve" data-status="pending"></section>'
-      entries.replaceChildren(...copies, divider, hold)
+        copy.id = `rail-${kind}-${i}`
+        const text = copy.querySelector(kind === "you" ? "[data-bubble]" : ".md-prose")
+        text.textContent = (kind === "you" ? "Question " : "Answer ") + i
+        rows.push(copy)
+      }
+      add('<div data-entry="sent"><p data-sent-body>A worker is done</p></div>')
+      if (n > 5 && i === n >> 1) add('<div data-entry="switch-divider" data-label="Codex" data-harness="codex"></div>')
+    }
+    if (n > 5) add('<section id="rail-hold" tabindex="-1" data-pill="Approve" data-status="pending">Approve</section>')
+    document.getElementById("show-earlier")?.parentElement.remove()
+    document.getElementById("thread-body").dataset.earlierTurns = before
+    entries.replaceChildren(...rows)
+  }, [n, before])
+  const scroll = share => page.evaluate(share => { const m = document.getElementById("main"); m.scrollTop = share * (m.scrollHeight - m.clientHeight) }, share)
+  try {
+    await page.locator("#entries [data-entry=agent]").first().waitFor()
+    for (const [n, before] of [[5, 0], [80, 0], [500, 0], [30, 470]]) {
+      await fill(n, before)
+      await page.mouse.move(1400, 450)
+      await scroll(0.5)
+      await track.waitFor()
+      await page.waitForTimeout(400)
+      const count = await marks.count(), box = await track.boundingBox()
+      if (count > 22 || box.height > 200) throw new Error(`${n} turns: ${count} marks over ${box.height} px`)
+      same("waiting cards", await marks.locator("xpath=self::*[@data-kind='hold']").count(), n > 5 ? 1 : 0)
+      const here = await page.evaluate(() => document.querySelector("#thread-rail [data-current]") !== null)
+      same("a turn in view", here, true)
+      if (n > 5) {
+        const name = await number.getAttribute("aria-label")
+        if (!/^\d+ earlier turns$/.test(name) || parseInt(name) < before) throw new Error("Wrong number: " + name)
+      } else same("a number over 5 turns", await number.isVisible(), false)
 
-      return copies.slice(0, 2).map(row => {
-        const sent = row.querySelector("[data-entry=sent]")
-        const text = sent.querySelector("[data-sent-body]").textContent.replace(/\s+/g, " ").trim()
-        const mark = sent.querySelector("summary [data-mark]").dataset.mark
-        return {author: sent.dataset.author, at: sent.dataset.stamp, preview: text.slice(0, 40), mark}
-      })
-    })
-    await rail.waitFor()
-    await ticks.nth(79).waitFor()
-    if (await ticks.count() !== 80) throw new Error("Expected exactly 80 ticks")
-    for (const kind of ["you", "switch", "hold"]) {
-      if (await ticks.locator(`[data-kind=${kind}]`).count() !== 1)
-        throw new Error("Missing tick for " + kind)
+      // What the card names is what a click opens, near and far.
+      for (const from of [-30, 20]) {
+        const {x, y, height} = await track.boundingBox(), at = y + height / 2 + from
+        await page.mouse.move(x + 14, at - 3)
+        await page.mouse.move(x + 14, at, {steps: 3})
+        await page.waitForTimeout(250)
+        const title = (await card.locator("[data-slot=title]").innerText()).trim()
+        same("marks under the pointer", await rail.locator("[data-hot]").count(), 1)
+        if (title.startsWith("Question")) same("the answer", (await card.locator("[data-slot=text]").innerText()).trim(), title.replace("Question", "Answer"))
+        await page.mouse.down()
+        await page.mouse.up()
+        await page.waitForFunction(title => document.activeElement?.textContent.includes(title), title)
+        await page.mouse.move(1400, 450)
+        await card.waitFor({state: "hidden"})
+      }
     }
 
-    for (const [i, delivery] of deliveries.entries()) {
-      await rail.locator(`[data-i="${i}"]`).hover()
-      await card.waitFor()
-      await checkPreview(card, delivery)
-    }
+    // The first rows leave a long page, and the turns that stay keep their numbers.
+    await scroll(1)
+    await page.waitForTimeout(300)
+    const last = await number.getAttribute("aria-label")
+    await page.evaluate(() => { for (const el of [...document.getElementById("entries").children].slice(0, 30)) el.remove() })
+    await page.waitForTimeout(300)
+    same("the number after rows left", await number.getAttribute("aria-label"), last)
 
-    await rail.locator('[data-i="100"]').hover()
-    await card.waitFor()
-    if (await card.locator("[data-slot=title]").innerText() !== "Ontic")
-      throw new Error("Missing author must not look like a pending hold")
-    await toggle.click()
-    await rows.nth(102).waitFor()
-    if (await rows.count() !== 103 || await rows.locator("[data-mark]").count() !== 100)
-      throw new Error("The jump menu must include every delivery with its sender mark")
-    for (const [i, delivery] of deliveries.entries()) await checkPreview(rows.nth(i), delivery)
-    if (!(await rows.nth(100).innerText()).includes("Ontic")) throw new Error("Missing neutral author")
-    await rows.nth(33).click()
-    await page.waitForFunction(() => document.activeElement.id === "rail-test-33")
-
-    await page.evaluate(() => {
-      const entries = document.getElementById("entries")
-      const first = entries.firstElementChild
-      first.style.minHeight = "200vh"
-      entries.replaceChildren(first)
-    })
-    await rail.waitFor({state: "hidden"})
-    await toggle.click()
-    if (await rows.count() !== 1) throw new Error("A lone prompt still belongs in the jump menu")
+    // The jump menu holds the same turns.
+    await page.locator("#thread-more-toggle").click()
+    await page.locator("#turn-index-toggle").click()
+    const rows = page.locator("#turn-index-rows button[data-i]:not([data-i=earlier]):not([data-i=last])")
+    await rows.first().waitFor()
+    same("rows for deliveries", await rows.filter({hasText: "A worker is done"}).count(), 0)
   } finally {
     await page.reload()
   }

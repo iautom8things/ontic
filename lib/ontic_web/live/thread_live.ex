@@ -2145,6 +2145,8 @@ defmodule OnticWeb.ThreadLive do
       newer_cursor: Map.get(page, :newer_cursor),
       has_newer?: has_newer?,
       before: before,
+      earlier_turns:
+        Thread.earlier_turns(chain, before, Thread.earlier_handoff_sessions(sessions, session)),
       prompts: Map.get(page, :prompts, 0),
       state: state,
       links: links,
@@ -2321,6 +2323,7 @@ defmodule OnticWeb.ThreadLive do
           newer_cursor: Map.get(load, :newer_cursor),
           has_newer?: Map.get(load, :has_newer?, false),
           before: load.before,
+          earlier_turns: load.earlier_turns,
           prompts: Map.get(load, :prompts, 0),
           first_at: Enum.find_value(load.entries, & &1[:at]),
           earlier_deploys: load.earlier_deploys,
@@ -4642,6 +4645,7 @@ defmodule OnticWeb.ThreadLive do
          current
          | cursor: page.cursor,
            before: page.before,
+           earlier_turns: page.earlier_turns,
            first_at: Enum.find_value(entries, current.first_at, & &1[:at]),
            earlier_deploys: page.earlier_deploys
        },
@@ -4684,6 +4688,7 @@ defmodule OnticWeb.ThreadLive do
          | session: prev_session,
            cursor: page.cursor,
            before: page.before,
+           earlier_turns: page.earlier_turns,
            earlier_sessions: rest_sessions,
            first_at: Enum.find_value(entries, current.first_at, & &1[:at])
        },
@@ -7056,6 +7061,7 @@ defmodule OnticWeb.ThreadLive do
               session: session,
               cursor: cursor,
               before: before,
+              earlier_sessions: earlier_sessions,
               ancestors: ancestors,
               earlier_deploys: deploys,
               receipt_ids: receipt_ids
@@ -7128,6 +7134,7 @@ defmodule OnticWeb.ThreadLive do
 
        {Map.merge(page, %{
           before: before,
+          earlier_turns: Thread.earlier_turns(chain, before, earlier_sessions),
           earlier_deploys: earlier,
           request: request,
           request_cursor: cursor
@@ -7162,7 +7169,7 @@ defmodule OnticWeb.ThreadLive do
        prev_session = Thread.session(prev_id)
 
        if prev_session == nil do
-         {current_session, %{cursor: nil, before: 0}, [], %{}, %{},
+         {current_session, %{cursor: nil, before: 0, earlier_turns: 0}, [], %{}, %{},
           %{focus: domain_focus, links: entity_links, receipts: %{}}, rest_sessions}
        else
          prev_sessions = Thread.resume_sessions(prev_session)
@@ -7221,7 +7228,13 @@ defmodule OnticWeb.ThreadLive do
              []
            end
 
-         {prev_session, Map.put(page, :before, before), entries ++ divider, links, hold_entries,
+         page =
+           Map.merge(page, %{
+             before: before,
+             earlier_turns: Thread.earlier_turns(chain, before, rest_sessions)
+           })
+
+         {prev_session, page, entries ++ divider, links, hold_entries,
           %{focus: domain_focus, links: resolved_links, receipts: turn_receipts}, rest_sessions}
        end
      end)}
@@ -11536,6 +11549,7 @@ defmodule OnticWeb.ThreadLive do
                 )
               }
               data-has-newer={@history_page && @history_page[:has_newer?] && "true"}
+              data-earlier-turns={@history_page && @history_page[:earlier_turns]}
               data-rejoining={to_string(@rejoining?)}
               data-top={@live_action == :home && "true"}
               class="mx-auto flex w-full max-w-(--o-layout-column) flex-1 flex-col px-4 pt-3 pb-2 desk:px-6"
