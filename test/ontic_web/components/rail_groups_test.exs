@@ -5,7 +5,7 @@ defmodule OnticWeb.RailGroupsTest do
 
   @moduletag :web_pages
 
-  alias OnticWeb.Rail
+  alias OnticWeb.RailRows
 
   @tag spec: "ontic.web.shell.req.live_rail"
   test "a second entry with the same key is left out, and the log names the key once" do
@@ -29,7 +29,7 @@ defmodule OnticWeb.RailGroupsTest do
     }
 
     draw = fn ->
-      render_component(&Rail.entries/1,
+      render_component(&RailRows.entries/1,
         id: "rail-recent",
         entries: [{:row, row}, {:row, %{row | label: "The other"}}],
         link: fn path -> [navigate: path] end
@@ -78,7 +78,7 @@ defmodule OnticWeb.RailGroupsTest do
     busy = member.("cl-5", :working, ref: "cl-5")
 
     draw = fn members, open ->
-      render_component(&Rail.group_tree/1,
+      render_component(&RailRows.group_tree/1,
         group: %{id: "g1", name: "quarry PM", collapsed: false, members: members},
         link: fn path -> [navigate: path] end,
         open: open
@@ -137,15 +137,15 @@ defmodule OnticWeb.RailGroupsTest do
     end
 
     html =
-      (render_component(&Rail.helper_row/1,
+      (render_component(&RailRows.helper_row/1,
          row: Map.merge(helper, %{presence: :working, harness: :codex}),
          link: [navigate: "/chat/h-1"]
        ) <>
-         render_component(&Rail.helper_row/1,
+         render_component(&RailRows.helper_row/1,
            row: Map.merge(helper, %{slug: "h-2", presence: :working, harness: nil}),
            link: [navigate: "/chat/h-2"]
          ) <>
-         render_component(&Rail.branch/1,
+         render_component(&RailRows.branch/1,
            row: %{
              key: "pm",
              slug: "pm",
