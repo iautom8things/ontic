@@ -3917,3 +3917,9 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 body:not(:has(#ink g)) [data-ink-clear] { display: none; }
 .ink-more { position: fixed; white-space: nowrap; translate: -50% 0; padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 3.5); border: 1.5px solid; border-radius: var(--radius-full); font-size: var(--text-body); cursor: pointer; }
 [data-ink-answer] [class^="ontic-ink-"] { color: var(--color-ink-agent); font-weight: 600; text-decoration: underline wavy 1px; text-underline-offset: 4px; cursor: pointer; }
+/* The phone's ask window beside marks: about 45 percent of the screen, and nearly all of it
+   once dragged up. What is not the answer takes 48 steps. */
+@media (max-width: 760px) {
+  .o-sheet[data-rise="low"] [data-ink-answer] { max-height: calc(45dvh - var(--spacing) * 48); }
+  .o-sheet[data-rise="high"] [data-ink-answer] { max-height: calc(92dvh - var(--spacing) * 48); }
+}

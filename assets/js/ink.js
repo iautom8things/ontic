@@ -195,16 +195,19 @@ function taken() {
   return rects
 }
 
+// Words nearer to another mark than to their own read as that one's.
+const strays = (r, ring, rings) => rings.some(q => gap(r, q) < gap(r, ring) * 2 + 24)
+
 // Beside the part and inside its own row, so it never reads as another row's. It covers no
 // text and nothing that acts: without room there is no label, since the answer says the words.
-function room(ring, w, h, row, full) {
+function room(ring, w, h, row, full, rings) {
   const field = main().getBoundingClientRect(), reach = 170
   const left = Math.max(field.left, row.left) + 8, right = Math.min(innerWidth, field.right, row.right) - 8 - w
   let best = null, least = Infinity
   for (let y = ring.top - 70 - h; y <= ring.bottom + 70; y += 6)
     for (let x = Math.max(left, ring.left - reach - w); x <= Math.min(right, ring.right + reach); x += 12) {
       const r = {left: x, top: y, right: x + w, bottom: y + h}, air = around(r, 5, 2)
-      if (r.top < row.top || r.bottom > row.bottom || overlap(air, ring) || full.some(q => overlap(air, q))) continue
+      if (r.top < row.top || r.bottom > row.bottom || overlap(air, ring) || full.some(q => overlap(air, q)) || strays(r, ring, rings)) continue
       const cost = gap(r, ring) * 3 + Math.abs(y + h / 2 - (ring.top + ring.bottom) / 2)
       if (cost < least) { least = cost; best = r }
     }
@@ -261,9 +264,9 @@ class Mark {
     // The answer says it, so a screen reader hears it once.
     this.label.setAttribute("aria-hidden", "true")
     sheet().append(this.label)
-    const others = [...marks.values()].filter(m => m !== this).flatMap(m => m.places())
+    const others = [...marks.values()].filter(m => m !== this).map(m => m.places())
     const row = this.part.row.getBoundingClientRect()
-    const spot = room(around(box, 10, 8), this.label.offsetWidth, this.label.offsetHeight, row, [...taken(), ...others])
+    const spot = room(around(box, 10, 8), this.label.offsetWidth, this.label.offsetHeight, row, [...taken(), ...others.flat()], others.map(at => at[0]).filter(Boolean))
     if (!spot) { this.label.remove(); return this.label = null }
     this.off = [spot.left - box.left, spot.top - box.top]
     if (!still) this.label.animate([{clipPath: "inset(-20px 100% -20px -20px)"}, {clipPath: "inset(-20px)"}], {duration: clamp(this.text.length * 14, 120, 300), delay: wait, fill: "backwards"})
@@ -354,6 +357,12 @@ function mark(name, text, wait = 0) {
   marks.set(name, made)
   const ms = made.draw(box, calm() ? 0 : wait, calm())
   made.follow()
+  // The words of an earlier mark can stand by this one now.
+  const [ring] = made.places()
+  for (const other of marks.values()) {
+    const at = other !== made && other.label && other.part.box()
+    if (at && strays(other.places()[1], other.places()[0], [ring])) { other.write(at, 0, true); other.follow() }
+  }
   tick ||= requestAnimationFrame(follow)
   return ms + 90
 }
@@ -403,6 +412,7 @@ function answered(more = 8) {
   }
   // They move while the answer grows, and then the window can cover one.
   if (marks.size) aside(answer.closest(".o-sheet"))
+  if (marks.size) low(answer.closest(".o-sheet"))
   if (missing && more) tries = setTimeout(answered, 500, more - 1)
   clearTimeout(fades)
   // The agent can look something up in the middle of its answer.
@@ -426,7 +436,7 @@ export const Ink = {
       fades = setTimeout(fade, STAYS)
     }
     for (const type of ["pointerover", "click"]) this.el.addEventListener(type, this.again)
-    held = el => this.js().ignoreAttributes(el, ["style", "data-held"])
+    held = (el, names) => this.js().ignoreAttributes(el, names)
   },
   destroyed() { this.seen.disconnect(); clearTimeout(fades); clearTimeout(tries); clear(0); drawn = new Set(); beyond() },
 }
@@ -452,6 +462,14 @@ function aside(el) {
   const host = el.offsetParent.getBoundingClientRect()
   el.dataset.held = ""
   Object.assign(el.style, {left: best.left - host.left + "px", top: best.top - host.top + "px", right: "auto", maxHeight: innerHeight - best.top - 12 + "px", overflowY: "auto"})
-  held(el)
+  held(el, ["style", "data-held"])
   if (!calm()) el.animate([{translate: now.left - best.left + "px " + (now.top - best.top) + "px"}, {translate: "0 0"}], {duration: 260, easing: "cubic-bezier(.2, .7, .2, 1)"})
+}
+
+// The phone's window starts low beside marks, so a marked row stands above it. A drag at its
+// bar takes it up (.Overlay).
+function low(el) {
+  if (!phone() || !el || el.dataset.rise) return
+  el.dataset.rise = "low"
+  held(el, ["data-rise"])
 }
