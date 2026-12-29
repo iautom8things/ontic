@@ -630,11 +630,13 @@ defmodule OnticWeb.Components.Marks do
   The same rack and monospace nameplate identify local and peer machines.
   `variant={:pill}` is the quiet label for a line that repeats down a list, such as a
   thread row's, where a column of ink plates would outweigh the names. A name too long
-  for its line is cut at the end and reads whole in the tooltip.
+  for its line is cut at the end and reads whole in the tooltip, or with `whole` goes on
+  on a second line.
   """
   attr :name, :string, required: true
   attr :id, :string, default: nil
   attr :variant, :atom, default: :plate, values: [:plate, :pill]
+  attr :whole, :boolean, default: false
   attr :class, :any, default: nil
 
   def instance_tag(assigns) do
@@ -656,7 +658,7 @@ defmodule OnticWeb.Components.Marks do
         name="hero-server-stack-micro"
         class={["shrink-0", if(@variant == :plate, do: "size-3.5", else: "size-3 text-icon")]}
       />
-      <span class="truncate">{@name}</span>
+      <span class={if(@whole, do: "min-w-0 wrap-anywhere", else: "truncate")}>{@name}</span>
     </span>
     """
   end

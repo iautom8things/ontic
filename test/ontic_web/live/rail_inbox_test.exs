@@ -306,7 +306,7 @@ defmodule OnticWeb.RailInboxTest do
       checks =
         "checks"
         |> child("thread:juniper", presence: :working, pinned?: true, pinned_at: ago(1))
-        |> Map.put(:starter_name, "Juniper")
+        |> Map.merge(%{starter_name: "Juniper", handle: "dex"})
 
       checks = Map.update!(checks, :place, &Map.put(&1, :opened_by, "thread:juniper"))
       list = list(%{"quiet" => [juniper, checks]})
@@ -320,6 +320,7 @@ defmodule OnticWeb.RailInboxTest do
       assert juniper.active.threads == 1
       doc = block(juniper, unfolded: MapSet.new(["thread:juniper"]))
       assert ids(doc, "[data-pin-of='thread-row-checks']") == ["pin-of-thread-row-checks"]
+      assert doc |> LazyHTML.query("[data-pin-of]") |> LazyHTML.text() =~ "@dex "
       assert ids(doc, "a[data-thread-row]") == ["thread-row-juniper"]
 
       # Its starter is gone: the last name as text. Under a lead by default: no name.

@@ -127,6 +127,7 @@ defmodule OnticWeb.RailTree do
       pin_of: row.key,
       dom: row[:id] || "thread-row-" <> row.slug,
       label: row.label,
+      handle: row[:handle],
       presence: :off,
       ref: row[:ref],
       helpers: []
