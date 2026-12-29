@@ -1530,6 +1530,25 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     @tag spec: "ontic.web.shell.req.mark_replies"
+    test "a reply that came after the page was drawn stays unread, and the page sends one time" do
+      [first, newest, later] = [ago(3), ago(2), ago(1)]
+      drawn = for {slug, at} <- [{"a", first}, {"b", newest}], do: reply(slug, at)
+      html = render_component(&OnticWeb.Rail.mark_replies/1, prefix: "rail", replies: drawn)
+      assert html =~ DateTime.to_iso8601(newest)
+      refute html =~ DateTime.to_iso8601(first)
+
+      # "a" got another reply before the tap arrived, and "c" its first.
+      now = [reply("a", later), reply("b", newest), reply("c", later)]
+      until = DateTime.to_iso8601(newest)
+
+      assert RailTriage.drawn_replies(%{needs: %{replies: now}}, until) ==
+               %{"rows" => [%{"slug" => "b", "instance" => nil, "at" => until}]}
+
+      for {needs, until} <- [{nil, until}, {%{replies: now}, nil}, {%{replies: now}, "soon"}],
+          do: assert(RailTriage.drawn_replies(%{needs: needs}, until) == %{"rows" => []})
+    end
+
+    @tag spec: "ontic.web.shell.req.mark_replies"
     test "the act read stops at the time it is given, and unread takes back only that" do
       s = ToolsHelpers.seed!()
       {:ok, thread} = Threads.create(s.triage, %{title: "Fix login"}, by: :owner)
@@ -1701,6 +1720,8 @@ defmodule OnticWeb.RailInboxTest do
 
     view
   end
+
+  defp reply(slug, at), do: %{slug: slug, instance: nil, at: at}
 
   defp replies(rows), do: RailTriage.read_replies([], for(row <- rows, do: {row, row["at"]}))
 

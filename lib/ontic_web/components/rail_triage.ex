@@ -419,7 +419,26 @@ defmodule OnticWeb.RailTriage do
   end
 
   @doc """
-  Reads the replies a `mark_replies` event names (ontic.web.shell.req.mark_replies). This
+  The replies `list` shows in Needs you that came until `until`, the newest one on the page
+  they tapped. One that came between that page and the tap stays unread.
+  """
+  @spec drawn_replies(map(), String.t() | nil) :: map()
+  def drawn_replies(list, until) do
+    with %{replies: replies} <- list.needs,
+         {:ok, until, _offset} <- DateTime.from_iso8601(until || "") do
+      rows =
+        for %{at: at} = row <- replies, DateTime.compare(at, until) != :gt do
+          %{"slug" => row.slug, "instance" => row.instance, "at" => DateTime.to_iso8601(at)}
+        end
+
+      %{"rows" => rows}
+    else
+      _none -> %{"rows" => []}
+    end
+  end
+
+  @doc """
+  Reads the replies `drawn_replies/2` names (ontic.web.shell.req.mark_replies). This
   machine's go at once, another machine's over the link, and one toast with Undo says how
   many. A machine that does not take it keeps its replies unread, and the page says so.
   """

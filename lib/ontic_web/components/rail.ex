@@ -494,10 +494,12 @@ defmodule OnticWeb.Rail do
   def handle_event("dismiss_all", params, socket),
     do: {:noreply, RailTriage.dismiss_all(params, socket)}
 
-  def handle_event("mark_replies", params, socket),
-    do:
-      {:noreply,
-       params |> RailTriage.mark_replies(socket) |> update(:held, &RailStill.reading(&1, params))}
+  def handle_event("mark_replies", %{"until" => until}, socket) do
+    rows = RailTriage.drawn_replies(shown(socket.assigns).list, until)
+
+    {:noreply,
+     rows |> RailTriage.mark_replies(socket) |> update(:held, &RailStill.reading(&1, rows))}
+  end
 
   def handle_event("set_view", %{"view" => view}, socket),
     do: {:noreply, socket |> assign(:view, view(view)) |> settle()}
@@ -665,6 +667,47 @@ defmodule OnticWeb.Rail do
     )
   end
 
+  # The rows under Projects, this machine's first. Each says all that its markup reads, so a
+  # row that stays the same is not sent again.
+  defp project_rows(assigns, peer_projects) do
+    %{nav_active: active, twins: twins, wall: wall} = assigns
+
+    here =
+      for %{key: slug} = child <- assigns.projects.children do
+        project = {child[:domain], slug}
+        current? = active == {:projects, slug} or twins[active] == project
+
+        # Under a focus the chip says what the strip already says, so only an open project
+        # from across the wall keeps it.
+        project_row(assigns, project, current?, %{
+          id: "nav-projects-" <> slug,
+          path: child.path,
+          label: child.label,
+          domain: if(child[:domain] != wall, do: child[:domain]),
+          instance: nil
+        })
+      end
+
+    there =
+      for %{key: key} = peer <- peer_projects do
+        project_row(assigns, {peer.domain, peer.slug}, active == {:projects, "peer:" <> key}, %{
+          id: "peer-project-" <> key,
+          path: peer.path,
+          label: peer.slug,
+          domain: nil,
+          instance: peer.instance
+        })
+      end
+
+    here ++ there
+  end
+
+  defp project_row(assigns, project, current?, row) do
+    on? = assigns.project == project
+    filter? = on? or (current? and is_map_key(assigns.filterable, project))
+    Map.merge(row, %{project: project, current?: current?, on?: on?, filter?: filter?})
+  end
+
   # The name of each project the focus shows under Projects, by its domain and slug. One on
   # several machines is one project, as in the tree.
   defp filterable(%{focus: focus} = assigns) do
@@ -786,8 +829,7 @@ defmodule OnticWeb.Rail do
 
     peer_keys = Enum.map(peer_projects, & &1.key)
     wall = DomainFocus.wall(assigns.focus)
-    %{open: open, machines: machines, picked: picked, list: list} = drawn(assigns)
-    list = RailStill.keep(list, assigns.held, assigns.unfolded)
+    %{open: open, machines: machines, picked: picked, list: list} = shown(assigns)
     ring_machine = machine_of(open, assigns.peers) || if(picked != instance_name(), do: picked)
 
     places =
@@ -825,10 +867,11 @@ defmodule OnticWeb.Rail do
         blank?:
           open != nil and Enum.any?(Map.get(assigns.threads, "blank", []), &(&1.slug == open)),
         filterable: filterable(assigns),
-        shown_peer_projects: peer_projects,
         shown_places: places,
         projects: Enum.find(places, &(&1.key == :projects))
       )
+
+    assigns = assign(assigns, :project_rows, project_rows(assigns, peer_projects))
 
     ~H"""
     <aside
@@ -1253,42 +1296,21 @@ defmodule OnticWeb.Rail do
 
         <.projects_pane
           projects={@projects}
-          empty?={@projects.children == [] and @shown_peer_projects == [] and connected?(@socket)}
+          empty?={@project_rows == [] and connected?(@socket)}
         >
           <.project_row
-            :for={child <- @projects.children}
-            id={"nav-projects-" <> child.key}
-            path={child.path}
-            project={{child[:domain], child.key}}
-            label={child.label}
-            current={
-              @nav_active == {:projects, child.key} or
-                @twins[@nav_active] == {child[:domain], child.key}
-            }
-            filter={@project}
-            filterable={@filterable}
+            :for={row <- @project_rows}
+            id={row.id}
+            path={row.path}
+            project={row.project}
+            label={row.label}
+            current={row.current?}
+            on?={row.on?}
+            filter?={row.filter?}
             target={@myself}
           >
-            <%!-- Under a focus the chip says what the strip already says,
-                   so only an open project from across the wall keeps it. --%>
-            <.domain_tag
-              :if={child[:domain] && child.domain != @wall}
-              domain={child.domain}
-              class={rail_tag()}
-            />
-          </.project_row>
-          <.project_row
-            :for={project <- @shown_peer_projects}
-            id={"peer-project-" <> project.key}
-            path={project.path}
-            project={{project.domain, project.slug}}
-            label={project.slug}
-            current={@nav_active == {:projects, "peer:" <> project.key}}
-            filter={@project}
-            filterable={@filterable}
-            target={@myself}
-          >
-            <.instance_tag name={project.instance} variant={:pill} />
+            <.domain_tag :if={row.domain} domain={row.domain} class={rail_tag()} />
+            <.instance_tag :if={row.instance} name={row.instance} variant={:pill} />
           </.project_row>
         </.projects_pane>
       </.row_menus>
@@ -1659,9 +1681,13 @@ defmodule OnticWeb.Rail do
 
   @doc """
   The button at the end of the Needs you heading that reads every reply at once
-  (`OnticWeb.RailTriage.mark_replies/2`). One reply is read by opening it.
+  (`OnticWeb.RailTriage.mark_replies/2`). One reply is read by opening it. The page sends
+  back only when the newest reply it shows came. The server knows the rows it drew.
   """
   def mark_replies(assigns) do
+    until = assigns.replies |> Enum.map(& &1.at) |> Enum.max(DateTime, fn -> nil end)
+    assigns = assign(assigns, :until, until)
+
     ~H"""
     <.button
       :if={match?([_, _ | _], @replies)}
@@ -1673,7 +1699,7 @@ defmodule OnticWeb.Rail do
       phx-click={
         JS.push(
           "mark_replies",
-          [value: %{rows: @replies}] ++ if(@target, do: [target: @target], else: [])
+          [value: %{until: @until}] ++ if(@target, do: [target: @target], else: [])
         )
       }
     >
@@ -1808,6 +1834,12 @@ defmodule OnticWeb.Rail do
       {if(@all?, do: "Show fewer", else: "Show #{@more} more")}
     </.button>
     """
+  end
+
+  # The list as the page shows it: `drawn/1` in the places it is held in.
+  defp shown(assigns) do
+    drawn = drawn(assigns)
+    %{drawn | list: RailStill.keep(drawn.list, assigns.held, assigns.unfolded)}
   end
 
   # The list as it stands now, whether or not the owner holds it still.
