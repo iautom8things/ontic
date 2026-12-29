@@ -1321,7 +1321,14 @@ defmodule OnticWeb.ThreadLive.Home do
     agents = for %Row{data: %{item: %{refs: %{"agent_id" => id}}}} = row <- rows, do: {row.id, id}
     outdated = agents |> Enum.map(&elem(&1, 1)) |> Enum.uniq() |> Runtime.outdated_agents()
 
-    Map.new(agents, fn {row_id, agent_id} -> {row_id, %{outdated?: agent_id in outdated}} end)
+    ids = Enum.map(agents, &elem(&1, 1))
+    here = from a in Agents.Agent, where: a.id in ^ids and is_nil(a.archived_at)
+    slugs = Map.new(Repo.all(from a in here, select: {a.id, a.slug}))
+
+    Map.new(agents, fn {row_id, agent_id} ->
+      path = if slug = slugs[agent_id], do: "/chat/" <> slug
+      {row_id, %{outdated?: agent_id in outdated, path: path}}
+    end)
   end
 
   defp detail_rows(_kind, _rows), do: %{}
@@ -3900,8 +3907,8 @@ defmodule OnticWeb.ThreadLive.Home do
     """
   end
 
-  # An agent's question is answered in its thread, never on Home
-  # (ontic.web.threads.req.question_card): the row links there.
+  # The folded row of an agent's question links to its thread. Its card takes the answer
+  # (ontic.web.threads.req.question_card).
   defp row_action(%{row: %Row{action: :answer}} = assigns) do
     assigns = assign(assigns, link: OnticWeb.ObjectComponents.question_link(assigns.row))
 
