@@ -1057,13 +1057,6 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert %{"thread" => %{"next_switch" => next}, "status" => "ended"} = read.()
     assert %{"harness" => "claude", "model" => ^model, "effort" => _, "service_tier" => _} = next
 
-    # When it was picked, also once the agent changed in another way.
-    picked_at = DateTime.to_iso8601(Agents.current_version(Agents.get(env_slug())).inserted_at)
-    assert next["at"] == picked_at
-    picked = Agents.get(env_slug())
-    {:ok, _} = Agents.update(:owner, picked, %{instructions: "Be brief."}, picked.version)
-    assert read.()["thread"]["next_switch"]["at"] == picked_at
-
     call("operator-key", :post, url <> "/switch", %{"pick" => back})
     assert %{"next_switch" => nil} = await_sse("thread", ~s("next_switch":null))
     assert read.()["thread"]["next_switch"] == nil

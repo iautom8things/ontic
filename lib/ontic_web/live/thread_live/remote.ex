@@ -88,7 +88,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   import OnticWeb.Components.ThreadContextComponents, only: [inspector_context: 1]
   import OnticWeb.Components.ThreadTrustComponents, only: [inspector_ledger: 1]
 
-  alias Ontic.{Agents, Attention, Domains, Repo, Runtime, Stamp, Threads}
+  alias Ontic.{Attention, Domains, Repo, Runtime, Stamp, Threads}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
@@ -646,18 +646,10 @@ defmodule OnticWeb.ThreadLive.Remote do
         picked
       end
 
-    if Threads.switched?(last, picked),
-      do: picked |> login_for(only) |> Map.put(:at, picked_at(thread, last))
+    if Threads.switched?(last, picked), do: login_for(picked, only)
   end
 
   defp next_switch(_thread, _last, _only), do: nil
-
-  # When the pick was made. None when nobody kept it, or when the last session began after it
-  # and ran on another all the same, as Retry on another login does.
-  defp picked_at(thread, last) do
-    at = if thread.record, do: thread.record.picked_at, else: Agents.picked_at(thread.agent)
-    if at && (is_nil(last.started_at) or DateTime.after?(at, last.started_at)), do: at
-  end
 
   defp permission(%Thread{version: %{permission: _} = version}),
     do: to_string(version.permission)
@@ -1649,14 +1641,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # The saved pick no session runs on yet stands as one divider at the end, once nothing runs
   # and the thread holds a message (ontic.web.threads.req.switch_dividers). That machine says
-  # which pick it is and when it was made, or none, and an older one leaves out the time or
-  # says nothing.
+  # which pick it is, or none, and an older one says nothing. It has no time, since it has not
+  # happened yet.
   defp put_switch(%{assigns: %{remote: %{pending_switch: was} = remote}} = socket) do
     json =
       if remote.status in [nil, :ended] and remote.said != %{}, do: remote.thread[:next_switch]
 
     key = if was, do: was.key, else: "live-#{System.unique_integer([:positive])}"
-    divider = json && switch(json, time(json["at"]), key)
+    divider = json && switch(json, nil, key)
 
     cond do
       divider != nil ->
@@ -1703,10 +1695,17 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp ran(%{assigns: %{remote: remote}} = socket),
     do: put(socket, thread: Map.put(remote.thread, :next_switch, nil))
 
-  # A session that slept wakes on the pick, and the line this page drew for it stays.
-  defp woke(%{assigns: %{remote: %{pending_switch: %{}, status: status}}} = socket)
-       when status not in [nil, :ended],
-       do: socket |> put(pending_switch: nil) |> ran()
+  # A session that slept wakes on the pick, and the line this page drew for it stays, with
+  # the time it woke.
+  defp woke(
+         %{assigns: %{remote: %{pending_switch: %{key: key}, status: status} = remote}} = socket
+       )
+       when status not in [nil, :ended] do
+    socket
+    |> stream_insert(:entries, switch(remote.thread.next_switch, DateTime.utc_now(), key))
+    |> put(pending_switch: nil)
+    |> ran()
+  end
 
   defp woke(socket), do: socket
 

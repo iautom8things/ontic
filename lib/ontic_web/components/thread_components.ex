@@ -3091,7 +3091,8 @@ defmodule OnticWeb.ThreadComponents do
   # Where the thread moved to another harness, model or effort
   # (ontic.web.threads.req.switch_dividers): soft hairlines in the new
   # harness's color fade in toward its mark, the model and effort, and the
-  # time it took over, when it is known, as quiet history rather than a control.
+  # time it took over, as quiet history rather than a control. One that is
+  # still to come has no time.
   def entry(%{entry: %{type: :switch} = entry} = assigns) do
     label = switch_label(entry)
     said = ["Switched to #{harness_text(entry.harness)}", label, entry.at && Stamp.at(entry.at)]

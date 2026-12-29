@@ -1432,52 +1432,42 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.switch_dividers"
-  test "the line of a pick says when it was picked, and an older annex's says no time", %{
-    conn: conn
-  } do
-    # The page's last message is from December 9.
+  test "the line of a switch to come has no time and no day, and gets its time once it happens",
+       %{conn: conn} do
     ended = %{"session_id" => "s-1", "status" => "ended"}
     pick = next_switch(%{"harness" => "codex"})
-    at = "2026-12-11T09:01:00Z"
-    {:ok, picked_at, _} = DateTime.from_iso8601(at)
-    stamp = Ontic.Stamp.stamp(picked_at)
+    annex!(page(Map.put(ended, "thread", picked_thread(nil))))
+    {view, stream} = open!(conn)
 
-    line = fn view ->
+    line = fn ->
       doc = view |> render() |> LazyHTML.from_fragment()
       line = LazyHTML.query(doc, "#entries [data-entry=switch-divider]")
-      days = LazyHTML.query(doc, "#entries > div[id*=day]")
 
       %{
-        text: LazyHTML.text(line),
         stamp: LazyHTML.attribute(line, "data-stamp"),
         said: LazyHTML.attribute(line, "aria-label"),
-        days: LazyHTML.attribute(days, "id")
+        days: doc |> LazyHTML.query("#entries > div[id*=day]") |> LazyHTML.attribute("id")
       }
     end
 
-    annex!(page(Map.put(ended, "thread", picked_thread(nil))))
-    {view, stream} = open!(conn)
-    before = line.(view).days
+    days = line.().days
 
-    # A time that is missing or cannot be read is no time, and brings no day.
-    for json <- [pick, Map.put(pick, "at", nil), Map.put(pick, "at", "soon")] do
+    # Also when that machine sends a time.
+    for json <- [pick, Map.put(pick, "at", "2026-12-11T09:01:00Z")] do
       emit(stream, "thread", picked_thread(json))
-      assert %{stamp: [], said: [said], text: text, days: ^before} = line.(view)
-      assert said == "Switched to Codex, Claude Opus"
-      refute text =~ "·"
+      assert line.() == %{stamp: [], said: ["Switched to Codex, Claude Opus"], days: days}
     end
 
-    emit(stream, "thread", picked_thread(Map.put(pick, "at", at)))
-    assert %{stamp: [^stamp], text: text, said: [said], days: days} = line.(view)
-    assert text =~ stamp
-    assert said =~ Ontic.Stamp.at(picked_at)
-    assert [day] = days -- before
-    assert day =~ "2026-12-11"
+    # The session that slept wakes on the pick.
+    emit(stream, "status", %{"session_id" => "s-1", "status" => "running"})
+    assert %{stamp: [_time], days: ^days} = line.()
 
-    # The same each time the page is read again.
-    again = Map.put(ended, "thread", picked_thread(Map.put(pick, "at", at)))
-    emit(stream, "page", page(again))
-    assert line.(view).stamp == [stamp]
+    # Or the next one takes over.
+    emit(stream, "page", page(Map.put(ended, "thread", picked_thread(pick))))
+    assert %{stamp: []} = line.()
+    emit(stream, "entries", %{"entries" => [switch_json("s-2", %{"harness" => "codex"})]})
+    {:ok, at, _} = DateTime.from_iso8601("2026-12-09T09:01:00Z")
+    assert line.().stamp == [Ontic.Stamp.stamp(at)]
   end
 
   @tag spec: "ontic.web.threads.req.switch_dividers"
