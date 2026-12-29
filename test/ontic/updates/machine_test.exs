@@ -48,6 +48,18 @@ defmodule Ontic.Updates.MachineTest do
     assert {:ok, %{waiting: nil}} = Updater.parse(put_in(json["waiting"]["commit"], "--help"))
   end
 
+  test "a build that waits has its version from the updater's words" do
+    said = fn text ->
+      waiting = %{"why" => "ready", "text" => text}
+      {:ok, status} = Updater.parse(%{"runs" => %{"commit" => "b"}, "waiting" => waiting})
+      status.waiting.version
+    end
+
+    assert said.("0.2.51 is ready to install.") == "0.2.51"
+    assert said.("0.2.51 is skipped: it did not start.") == "0.2.51"
+    assert said.("GitHub is still building 1a2b3c4.") == nil
+  end
+
   test "an action is one word to the updater, and what it says next goes out at once" do
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Updates.topic())
     dir = UpdaterStub.install!()

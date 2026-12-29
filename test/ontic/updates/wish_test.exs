@@ -35,6 +35,11 @@ defmodule Ontic.Updates.WishTest do
     assert {%{"stage" => "asks"}, nil} = step(entry, asks(@newer, ["bin/b"]), 90)
   end
 
+  test "the commit the owner approved counts also for a machine on an older build that lists more files" do
+    more = asks(@seen, ["bin/a", "bin/b", "bin/c"])
+    assert {%{"stage" => "updating"}, {:approve, @seen}} = step(%{}, more)
+  end
+
   test "release files that were not on the page are never approved" do
     assert {%{"stage" => "asks"}, nil} = step(%{}, asks(@newer, ["bin/b", "bin/c"]))
     assert {%{"stage" => "asks"}, nil} = step(%{}, asks(@newer, []))

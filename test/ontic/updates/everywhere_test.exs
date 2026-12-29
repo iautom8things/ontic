@@ -163,7 +163,7 @@ defmodule Ontic.Updates.EverywhereTest do
   end
 
   test "an update that failed without a tap shows until Retry", %{dir: dir} do
-    skipped = %{waiting: %{why: "skipped", version: "0.2.51", text: "Skipped."}}
+    skipped = %{waiting: %{why: "skipped", text: "0.2.51 is skipped: it did not start."}}
     UpdaterStub.says!(dir, "status", Map.merge(UpdaterStub.failure(), skipped))
     Machine.ask()
     assert eventually(fn -> match?(%{ok: false}, Machine.status().last) end)

@@ -202,6 +202,8 @@ defmodule Ontic.Updates.Wish do
   end
 
   # The build the owner saw: this one, or another with every file that this one changes.
+  # The same commit counts on purpose also where a machine on an older build lists more files.
+  # The owner approved that commit, whichever build it replaces.
   defp seen(%{commit: commit, files: files}, changes) do
     seen =
       Enum.find(changes, &(&1["commit"] == commit)) ||
