@@ -93,7 +93,7 @@ defmodule OnticWeb.SettingsLiveTest do
   end
 
   @tag spec: "ontic.web.shell.req.settings_page"
-  test "narrow windows lead with every other settings page and Log out", %{conn: conn} do
+  test "narrow windows lead with the settings pages and end with Log out", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/settings")
 
     assert ids(view, "#settings-list a") ==
@@ -103,12 +103,21 @@ defmodule OnticWeb.SettingsLiveTest do
                do: "settings-list-#{page.key}"
              )
 
-    assert ids(view, "#settings-list, #settings-list-logout, #settings-page h2") ==
-             ~w(settings-list settings-list-logout preferences-h limits-h servers-h)
+    assert ids(
+             view,
+             "#settings-list, #settings-page h2, #settings-version, #settings-list-logout"
+           ) ==
+             ~w(settings-list preferences-h limits-h servers-h settings-version settings-list-logout)
 
     assert has_element?(view, ~s(#settings-list[class~="panel:hidden"]))
     assert has_element?(view, ~s(#settings-nav.hidden[class~="panel:grid"]))
-    assert has_element?(view, "#settings-list-logout[href='/logout']", "Log out")
+
+    assert has_element?(
+             view,
+             ~s([class~="panel:hidden"] > #settings-list-logout[href="/logout"][data-method=delete]),
+             "Log out"
+           )
+
     assert has_element?(view, ~s(#limits[class~="@container"] [class~="@sm:grid-cols-2"]))
     assert has_element?(view, "#limits-concurrency", "Council members count as helpers")
     assert has_element?(view, "#limits-automation", "Ontic logs extra watches")
@@ -212,8 +221,8 @@ defmodule OnticWeb.SettingsLiveTest do
     for page <- Nav.settings() do
       {:ok, view, _html} = live(conn, page.path)
 
-      assert ids(view, "#settings-nav a[id^=settings-nav-]") ==
-               Enum.map(keys, &"settings-nav-#{&1}")
+      assert ids(view, "#settings-nav a") ==
+               Enum.map(keys, &"settings-nav-#{&1}") ++ ["settings-logout"]
 
       assert ids(view, "#settings-nav [aria-current=page]") == ["settings-nav-#{page.key}"]
       assert has_element?(view, "#settings-nav-#{page.key} .#{page.icon_mini}")

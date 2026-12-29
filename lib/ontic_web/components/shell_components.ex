@@ -2190,9 +2190,8 @@ defmodule OnticWeb.ShellComponents do
   end
 
   @doc """
-  The settings pages as a list, where the side nav has no room: /settings
-  on the phone and on a narrow window, each #settings-list-<key>, with
-  Log out below the list.
+  Where the side nav has no room, /settings lists the other settings pages
+  above Preferences, each with the id #settings-list-<key>.
   """
   def settings_list(assigns) do
     ~H"""
@@ -2213,21 +2212,19 @@ defmodule OnticWeb.ShellComponents do
         <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
       </.link>
     </nav>
-    <div class="border-t border-line pt-2 panel:hidden">
-      <.settings_logout id="settings-list-logout" />
-    </div>
     """
   end
 
+  @doc "Log out at the end of the Settings side nav or the narrow Settings page."
   attr :id, :string, required: true
 
-  defp settings_logout(assigns) do
+  def settings_logout(assigns) do
     ~H"""
     <.nav_row
       id={@id}
       href={~p"/logout"}
       method="delete"
-      class="max-panel:min-h-(--o-hit) max-panel:gap-3 max-panel:px-4"
+      class="max-panel:min-h-(--o-hit) max-panel:gap-3 max-panel:px-4 max-desk:px-0"
     >
       <.icon
         name="hero-arrow-right-start-on-rectangle-mini"
