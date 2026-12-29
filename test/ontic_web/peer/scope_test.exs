@@ -634,6 +634,28 @@ defmodule OnticWeb.Peer.ScopeTest do
     end
   end
 
+  @tag spec: "ontic.attention.remote_quota_retry"
+  test "a turn that hit its quota names its login only to a link that may see it", c do
+    session = on_personal_login!(c.work)
+
+    detail = fn ->
+      allow!(["work"])
+      snapshot = call(:get, "/peer/v1/snapshot") |> json_response(200)
+      row = Enum.find(snapshot["waiting"], &(&1["id"] == "quota-" <> session.id))
+      assert hidden?(Jason.encode!(row))
+      row["detail"]
+    end
+
+    assert %{"harness" => "claude", "end_reason" => "quota"} = unnamed = detail.()
+    refute is_map_key(unnamed, "profile") or is_map_key(unnamed, "domain")
+
+    fields = [profile: "work", reset_at: ~U[2026-12-30 06:00:00.000000Z]]
+    session |> Ecto.Changeset.change(fields) |> Repo.update!()
+
+    assert %{"profile" => "work", "domain" => "work", "reset_at" => "2026-12-30T06:" <> _} =
+             detail.()
+  end
+
   test "where a thread can go on names nothing of the other domain", c do
     on_personal_login!(c.work)
     path = "/peer/v1/operator/threads/#{c.work.thread.id}"

@@ -676,10 +676,8 @@ defmodule OnticWeb.ThreadLive.Home do
             fn -> Status.uncited(Status.owner(now)) end
           ])
 
-        rows =
-          drawn
-          |> visible_rows(limit, group_by, projects_map)
-          |> Enum.reject(&(&1.source == :peer))
+        shown = visible_rows(drawn, limit, group_by, projects_map)
+        rows = Enum.reject(shown, &(&1.source == :peer))
 
         {linked, cards} = Enum.split_with(rows, &(&1.kind in @handover_link_kinds))
         expanded = Enum.filter(cards, &open?(&1, open))
@@ -691,7 +689,7 @@ defmodule OnticWeb.ThreadLive.Home do
           uncited: Enum.sort_by(uncited_map, &(-elem(&1, 1))),
           handover: if(map_size(uncited_map) > 0, do: handover_path()),
           details: details_map,
-          visible_rows: rows
+          visible_rows: rows ++ linked_turns(shown)
         }
       end)
     else
@@ -976,8 +974,17 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp failing_sheet(_source, _state), do: nil
 
-  @doc "What the object of a local row draws beside the row, read now."
+  @doc "What the object of a local row, or of a linked quota turn, draws beside the row, read now."
   @spec detail(Row.t()) :: map()
+  def detail(%Row{source: :peer, kind: :quota, data: %{instance: instance, meta: meta}}) do
+    with "" <> _ = slug <- meta[:chat_slug],
+         {:ok, %{"allowed" => rows}} <- Remote.thread_act(instance, slug, "retry_list") do
+      %{retry: %{allowed: OnticWeb.ThreadLive.Remote.retry_rows(rows), refused: []}}
+    else
+      _no_answer -> %{retry: :unknown}
+    end
+  end
+
   def detail(%Row{kind: :quota, data: %{session: session, agent: agent}}),
     do: %{retry: retry_list(agent, session)}
 
@@ -1001,11 +1008,12 @@ defmodule OnticWeb.ThreadLive.Home do
     group_by = (lead && lead[:group_by]) || socket.assigns.home_group_by
     row_projects = (lead && lead[:row_projects]) || %{}
 
-    rows =
+    shown =
       state.rows
       |> in_place(socket)
       |> visible_rows(socket.assigns.home_waiting_limit, group_by, row_projects)
-      |> Enum.reject(&(&1.source == :peer))
+
+    rows = Enum.reject(shown, &(&1.source == :peer))
 
     {linked, cards} = Enum.split_with(rows, &(&1.kind in @handover_link_kinds))
     expanded = Enum.filter(cards, &open?(&1, open))
@@ -1018,21 +1026,29 @@ defmodule OnticWeb.ThreadLive.Home do
 
     socket = assign(socket, home_details: details)
 
-    start_quota_retries(socket, rows)
+    start_quota_retries(socket, rows ++ linked_turns(shown))
   end
+
+  # A machine out of reach is asked once it answers.
+  defp linked_turns(rows),
+    do: for(%Row{source: :peer, kind: :quota, data: %{down: false}} = row <- rows, do: row)
 
   defp start_quota_retries(socket, rows) do
     visit = socket.assigns.home_visit
 
-    for %Row{kind: :quota, data: %{session: s, agent: agent}} <- rows,
-        not Map.has_key?(socket.assigns.home_retries, s.id),
+    for %Row{kind: :quota} = row <- rows,
+        id = turn_id(row),
+        not Map.has_key?(socket.assigns.home_retries, id),
         reduce: socket do
       socket ->
         socket
-        |> update(:home_retries, &Map.put(&1, s.id, nil))
-        |> start_async({:att_retry, visit, s.id}, fn -> retry_list(agent, s) end)
+        |> update(:home_retries, &Map.put(&1, id, nil))
+        |> start_async({:att_retry, visit, id}, fn -> detail(row).retry end)
     end
   end
+
+  defp turn_id(%Row{source: :peer, id: id}), do: id
+  defp turn_id(%Row{data: %{session: session}}), do: session.id
 
   # A stream sends every row again on each reset, so `:if_changed` leaves out one that would
   # draw the same. After a tap the reset always goes out, since the browser may have hidden
@@ -1954,6 +1970,9 @@ defmodule OnticWeb.ThreadLive.Home do
        when kind in [:failed_routine, :failed_command, :failed_commitment],
        do: remote(socket, row, if(kind == :failed_commitment, do: "retry", else: "run"))
 
+  defp act("att_retry", %Row{source: :peer, kind: :quota} = row, %{"pair" => pair}, socket),
+    do: remote(socket, row, "retry", pair: pair, slug: row.data.meta[:chat_slug])
+
   defp act("att_thumbs", %Row{source: :peer} = row, _params, socket),
     do: remote(socket, row, "thumbs_up")
 
@@ -2525,9 +2544,13 @@ defmodule OnticWeb.ThreadLive.Home do
   What a decision on a row of `kind` did on the machine `instance`, by its `outcome` there:
   in the words of the button that sent it, as this machine's own rows say it.
   """
-  @spec remote_text(String.t(), String.t(), atom(), String.t()) :: String.t()
+  @spec remote_text(String.t() | {:retried, String.t()}, String.t(), atom(), String.t()) ::
+          String.t()
   def remote_text(outcome, _decision, _kind, instance) when outcome in @older,
     do: remote_text(outcome, instance)
+
+  def remote_text({:retried, login}, _decision, _kind, instance),
+    do: "Running it again on #{login}, on #{instance}."
 
   def remote_text(_outcome, "deny", :routine_proposal, instance),
     do: remote_text("dismiss", instance)
@@ -3607,8 +3630,8 @@ defmodule OnticWeb.ThreadLive.Home do
     """
   end
 
-  defp row_detail(%Row{kind: :quota, data: %{session: session}}, _details, retries),
-    do: %{retry: retries[session.id]}
+  defp row_detail(%Row{kind: :quota} = row, _details, retries),
+    do: %{retry: retries[turn_id(row)]}
 
   defp row_detail(row, details, _retries), do: Map.get(details, row.id, %{})
 

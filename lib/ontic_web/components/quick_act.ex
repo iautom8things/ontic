@@ -394,6 +394,7 @@ defmodule OnticWeb.QuickAct do
         "att_remote" -> params["decision"] in Remote.offered(row)
         "att_approve" -> "approve" in Remote.offered(row)
         "att_deny" -> "deny" in Remote.offered(row)
+        "att_retry" -> row.kind == :quota
         _other -> false
       end
   end
@@ -485,6 +486,9 @@ defmodule OnticWeb.QuickAct do
       {:error, reason} -> said(socket, :error, Home.message(reason))
     end
   end
+
+  defp act("att_retry", params, %{row: row} = item, socket),
+    do: send_peer(socket, item, "retry", pair: params["pair"], slug: row.data.meta[:chat_slug])
 
   defp act("att_retry", params, %{home: row}, socket) do
     case Home.retry(row, params["pair"]) do
@@ -737,13 +741,20 @@ defmodule OnticWeb.QuickAct do
   defp read_detail(%{assigns: %{items: items, at: at, details: details}} = socket) do
     case Enum.find(items, &(&1.id == at)) do
       %{home: row} when not is_map_key(details, at) ->
-        socket
-        |> assign(:details, Map.put(details, at, %{}))
-        |> start_async({:detail, at}, fn -> Home.detail(row) end)
+        read_detail(socket, at, row)
+
+      %{row: %Row{kind: :quota, data: %{down: false}} = row} when not is_map_key(details, at) ->
+        read_detail(socket, at, row)
 
       _other ->
         socket
     end
+  end
+
+  defp read_detail(socket, at, row) do
+    socket
+    |> assign(:details, Map.put(socket.assigns.details, at, %{}))
+    |> start_async({:detail, at}, fn -> Home.detail(row) end)
   end
 
   ## What waits
@@ -1029,6 +1040,7 @@ defmodule OnticWeb.QuickAct do
             pinned={@pinned?}
             name={@names[@item.id]}
             decision={@sent[@item.id]}
+            detail={@details[@item.id] || %{}}
             down={@item.row.data.down}
             events_to={@myself}
           />

@@ -3315,6 +3315,7 @@ defmodule OnticWeb.ObjectComponents do
       fold={@fold}
       project={@project}
       combine={@detail[:combine]}
+      detail={@detail}
     />
     """
   end
@@ -3951,72 +3952,26 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  def home_object(%{row: %Row{kind: :quota}} = assigns) do
-    session = assigns.row.data.session
-
+  def home_object(%{row: %Row{kind: :quota, data: data}} = assigns) do
     assigns =
       assign(assigns,
         id: assigns.within <> "object-" <> assigns.row.id,
-        session: session,
-        retry: assigns.detail[:retry]
+        session: data.session,
+        retry: assigns.detail[:retry],
+        path: data[:path]
       )
 
     ~H"""
-    <.object_card id={@id} raised data-kind={@row.kind}>
-      <:mark><.row_who who={@row.who} /></:mark>
-      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
-      <:lamp>
-        <.lamp kind="stuck" id={@id <> "-lamp"}>
-          {Presence.word(:stuck)}
-        </.lamp>
-      </:lamp>
-      <:body>
-        <.quota_reason id={@id <> "-reason"} session={@session} />
-        <p class="text-meta text-graphite">
-          Retry starts a new session and passes it what the turn was doing.
-        </p>
-        <p :if={@retry == nil} class="flex items-center gap-2 text-meta text-graphite">
-          <.spinner /> Checking which profiles have headroom
-        </p>
-        <p :if={@retry && @retry.allowed == []} class="text-meta text-graphite">
-          No other profile can run this agent.
-        </p>
-      </:body>
-      <:actions
-        :for={{p, idx} <- Enum.with_index((@retry && @retry.allowed) || [])}
-        id={@id <> "-retry-" <> Row.dom_id([p.harness, p.profile])}
-        type="button"
-        intent={if idx == 0, do: :secondary, else: :tertiary}
-        phx-click="att_retry"
-        phx-target={@events_to}
-        phx-value-row={@row.id}
-        phx-value-pair={"#{p.harness}:#{p.profile}"}
-        disabled={@down}
-      >
-        <.icon name="hero-arrow-path-mini" class="size-4" /> Retry on {p.label}
-        <.badge :if={p.headroom} tone={:quiet}>{round(p.headroom)}% left</.badge>
-      </:actions>
-      <:actions
-        :if={@row.data[:path]}
-        id={@id <> "-open"}
-        intent={:tertiary}
-        navigate={@row.data.path}
-      >
-        Open thread
-      </:actions>
-      <:actions
-        id={@id <> "-mark"}
-        type="button"
-        intent={:tertiary}
-        phx-click="att_ack"
-        phx-target={@events_to}
-        phx-value-row={@row.id}
-        phx-value-how="mark"
-        disabled={@down}
-      >
-        Mark handled
-      </:actions>
-    </.object_card>
+    <.quota_card
+      id={@id}
+      row={@row}
+      fold={@fold}
+      session={@session}
+      retry={@retry}
+      path={@path}
+      off?={@down}
+      events_to={@events_to}
+    />
     """
   end
 
@@ -4667,19 +4622,103 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  # A turn that hit its quota, of this machine or of a linked one (`instance`). `retry` is nil
+  # while the logins are read, and `:unknown` when a linked machine does not say.
+  attr :id, :string, required: true
+  attr :row, Row, required: true
+  attr :fold, :boolean, default: false
+  attr :session, :map, required: true, doc: "what ended, or nil from an older release"
+  attr :retry, :any, required: true
+  attr :path, :string, required: true
+  attr :off?, :boolean, required: true
+  attr :events_to, :any, required: true
+  attr :instance, :string, default: nil
+  attr :thread, :map, default: nil
+  attr :project, :string, default: nil
+  attr :note, :string, default: nil
+  attr :mark?, :boolean, default: true
+
+  defp quota_card(assigns) do
+    allowed = if is_map(assigns.retry), do: assigns.retry.allowed, else: []
+    assigns = assign(assigns, allowed: allowed)
+
+    ~H"""
+    <.object_card id={@id} raised={not @off? or @instance == nil} data-kind={@row.kind}>
+      <:mark><.row_who who={@row.who} /></:mark>
+      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:lamp>
+        <.project_tag :if={@instance && @project} id={@id <> "-project"} name={@project} />
+        <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
+        <.lamp kind="stuck" id={@id <> "-lamp"}>
+          {Presence.word(:stuck)}
+        </.lamp>
+      </:lamp>
+      <:body>
+        <.quota_reason :if={@session} id={@id <> "-reason"} session={@session} />
+        <p :if={@retry != :unknown} class="text-meta text-graphite">
+          Retry starts a new session and passes it what the turn was doing.
+        </p>
+        <p :if={@retry == nil} class="flex items-center gap-2 text-meta text-graphite">
+          <.spinner /> Checking which profiles have headroom
+        </p>
+        <p :if={is_map(@retry) and @allowed == []} class="text-meta text-graphite">
+          No other profile can run this agent.
+        </p>
+        <.remote_note :if={@instance} id={@id <> "-note"} note={@note} />
+      </:body>
+      <:actions
+        :for={{p, idx} <- Enum.with_index(@allowed)}
+        id={@id <> "-retry-" <> Row.dom_id([p.harness, p.profile])}
+        type="button"
+        intent={if idx == 0, do: :secondary, else: :tertiary}
+        phx-click="att_retry"
+        phx-target={@events_to}
+        phx-value-row={@row.id}
+        phx-value-pair={"#{p.harness}:#{p.profile}"}
+        disabled={@off?}
+      >
+        <.icon name="hero-arrow-path-mini" class="size-4" /> Retry on {p.label}
+        <.badge :if={p.headroom} tone={:quiet}>{round(p.headroom)}% left</.badge>
+      </:actions>
+      <:actions
+        :if={@path}
+        id={@id <> "-open"}
+        intent={:tertiary}
+        navigate={@path}
+      >
+        Open thread
+      </:actions>
+      <:actions
+        :if={@mark?}
+        id={@id <> if(@instance, do: "-mark_handled", else: "-mark")}
+        type="button"
+        intent={:tertiary}
+        phx-click={if @instance, do: "att_remote", else: "att_ack"}
+        phx-target={@events_to}
+        phx-value-row={@row.id}
+        phx-value-how={unless @instance, do: "mark"}
+        phx-value-decision={if @instance, do: "mark_handled"}
+        disabled={@off?}
+      >
+        Mark handled
+      </:actions>
+    </.object_card>
+    """
+  end
+
   attr :id, :string, required: true
   attr :session, :map, required: true
 
   # What ended the turn, naming the harness and profile by their marks.
   defp quota_reason(%{session: %{end_reason: :quota}} = assigns) do
     ~H"""
-    <p id={@id} class="text-body-sm text-ink" phx-no-format><.harness_name harness={@session.harness} /> <.profile_tag profile={@session.profile} domain={@session.domain} /> {reset_line(@session)}</p>
+    <p id={@id} class="text-body-sm text-ink" phx-no-format><.harness_name harness={@session.harness} /><%= if @session.profile do %> <.profile_tag profile={@session.profile} domain={@session.domain} /><% end %> {reset_line(@session)}</p>
     """
   end
 
   defp quota_reason(assigns) do
     ~H"""
-    <p id={@id} class="text-body-sm text-ink" phx-no-format>Sign in to <.harness_name harness={@session.harness} /> <.profile_tag profile={@session.profile} domain={@session.domain} /> again, or retry on another profile below.</p>
+    <p id={@id} class="text-body-sm text-ink" phx-no-format>Sign in to <.harness_name harness={@session.harness} /><%= if @session.profile do %> <.profile_tag profile={@session.profile} domain={@session.domain} /><% end %> again, or retry on another profile below.</p>
     """
   end
 
@@ -5061,6 +5100,7 @@ defmodule OnticWeb.ObjectComponents do
 
   attr :pinned, :boolean, default: false, doc: "a decision's choices stand outside the card"
   attr :combine, :string, default: nil, doc: "a conflict's text while Combine is open"
+  attr :detail, :map, default: %{}, doc: "a quota turn's logins (`ThreadLive.Home.detail/1`)"
 
   def remote_object(%{row: %Row{kind: :ask, data: %{hold: %Hold{}}}} = assigns) do
     assigns = remote_assigns(assigns)
@@ -5312,6 +5352,46 @@ defmodule OnticWeb.ObjectComponents do
         Keep both
       </:actions>
     </.object_card>
+    """
+  end
+
+  def remote_object(%{row: %Row{kind: :quota} = row} = assigns) do
+    assigns = remote_assigns(assigns)
+
+    assigns =
+      assign(assigns,
+        id: assigns.within <> "object-" <> row.id,
+        session: row.data[:ended],
+        thread: row.data[:thread],
+        mark?: "mark_handled" in Remote.offered(row),
+        # A machine out of reach was not asked, so nothing is being checked.
+        retry: assigns.detail[:retry] || if(assigns.down, do: :unknown),
+        path:
+          if(slug = row.data.meta[:chat_slug],
+            do: Remote.thread_path(row.data.instance, slug),
+            else: row.data[:thread][:path]
+          )
+      )
+
+    acts? = assigns.mark? or match?(%{allowed: [_ | _]}, assigns.retry)
+    assigns = assign(assigns, note: assigns.note || if(not acts?, do: blind_note(row)))
+
+    ~H"""
+    <.quota_card
+      id={@id}
+      row={@row}
+      fold={@fold}
+      session={@session}
+      retry={@retry}
+      path={@path}
+      off?={@off?}
+      events_to={@events_to}
+      instance={@instance}
+      thread={@thread}
+      project={@project}
+      note={@note}
+      mark?={@mark?}
+    />
     """
   end
 
@@ -5770,8 +5850,7 @@ defmodule OnticWeb.ObjectComponents do
   defp or_nothing(text), do: text
 
   # Where a peer's row opens: a page that shows it, or none. A ticket opens
-  # on its link, a question or a quota-ended
-  # turn in its thread, a change or a note in its agent's thread, and only a
+  # on its link, a question in its thread, a change or a note in its agent's thread, and only a
   # card about the machine itself on /instances. The project page of another
   # machine shows none of these, so no row opens it. A row whose decisions it
   # can take now needs no other link.
@@ -5783,7 +5862,7 @@ defmodule OnticWeb.ObjectComponents do
       kind == :bw and meta[:link] ->
         %{label: "Open ticket", to: meta.link, external?: true}
 
-      kind in [:question, :quota] and meta[:chat_slug] ->
+      kind == :question and meta[:chat_slug] ->
         %{label: on, to: Remote.thread_path(instance, meta.chat_slug), external?: false}
 
       kind in [:agent_changed, :note] ->

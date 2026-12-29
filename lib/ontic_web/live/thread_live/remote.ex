@@ -1981,7 +1981,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp change_ended(socket, _fields), do: socket
 
-  defp retry_rows(rows) do
+  @doc "The logins of another machine's `retry_list`, as the Retry buttons read them."
+  @spec retry_rows(term()) :: [map()]
+  def retry_rows(rows) do
     for %{"profile" => profile} = row <- List.wrap(rows),
         harness = atom(row["harness"], [:claude, :codex, :antigravity, :grok]) do
       %{

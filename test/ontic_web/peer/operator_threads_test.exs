@@ -929,10 +929,17 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert call("operator-key", :post, url <> "/act/retry", outside).status == 422
 
     [%{"harness" => harness, "profile" => profile} | _] = narrowed
+    retry = %{"pair" => "#{harness}:#{profile}", "session_id" => id}
+
+    # Home names the turn its card stands for, and that turn alone runs again.
+    earlier = call("operator-key", :post, url <> "/act/retry", %{retry | "session_id" => "s-0"})
+    assert json_response(earlier, 422)["error"] =~ "not stuck any more"
 
     assert %{"on" => _} =
-             call("operator-key", :post, url <> "/act/retry", %{"pair" => "#{harness}:#{profile}"})
-             |> json_response(200)
+             call("operator-key", :post, url <> "/act/retry", retry) |> json_response(200)
+
+    again = call("operator-key", :post, url <> "/act/retry", retry)
+    assert json_response(again, 422)["error"] =~ "not stuck any more"
 
     assert %{"retryable" => false, "next" => "Started again on" <> _} =
              await_sse("ended", "Started again")
