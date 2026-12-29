@@ -255,6 +255,44 @@ defmodule Ontic.OwnServers.AntigravityTest do
   end
 
   @tag spec: "ontic.runtime.own_servers.local"
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "a server with a key in another spelling is not local, and the others stay local", ctx do
+    Ontic.TestEnv.put(Ontic.Mcpd, base_url: "http://127.0.0.1:4100")
+    here = %{"url" => "http://localhost:4200/mcp"}
+    run = %{"command" => "true"}
+    away = "https://mail.example.test/mcp"
+
+    # In a variable or a header any name is one of the owner's.
+    named =
+      Map.merge(run, %{"env" => %{"URL" => "x", "Command" => "y"}, "headers" => %{"Env" => "z"}})
+
+    launch = launch(ctx, [])
+
+    for {file, name} <- [
+          {"config/mcp_config.json", "web"},
+          {"config/plugins/kit/mcp_config.json", "kit_web"}
+        ],
+        {odd, first} <- [
+          {%{"URL" => away}, here},
+          {%{"serverURL" => away}, here},
+          {%{"\u017ferverUrl" => away}, here},
+          {%{"HTTPURL" => away}, here},
+          {%{"Command" => "other"}, run},
+          {%{"ARGS" => ["--all"]}, run},
+          {%{"Header\u017f" => %{}}, here},
+          {%{"Disabled" => false}, run}
+        ] do
+      other = String.replace(name, "web", "named")
+      two = %{"web" => Map.merge(first, odd), "named" => named}
+      path = put!(ctx.home, file, %{"mcpServers" => two})
+      sources = ctx.home |> Antigravity.plan(ctx.cwd) |> source()
+      assert {odd, sources} == {odd, %{name => nil, other => "user"}}
+      assert {odd, launch |> Antigravity.digests() |> Map.keys()} == {odd, [{other, "user"}]}
+      File.rm!(path)
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
   test "a loopback URL opens no other wall: a name of the outbox, one two have, the project's",
        ctx do
     Ontic.TestEnv.put(Ontic.Mcpd, base_url: "http://127.0.0.1:4100")

@@ -118,6 +118,34 @@ defmodule Ontic.OwnServers.ClaudeTest do
     assert %{skip: ["more", "notes"]} = plan(home, tree)
   end
 
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "a server of the folder alone is found in each kind of worktree and through a link", ctx do
+    %{home: home, repo: repo, root: root} = ctx
+    git!(repo, ~w(commit -q --allow-empty -m one))
+
+    [tree, loose, bare, of_bare, link] =
+      for name <- ~w(tree loose b.git of_bare link), do: Path.join(root, name)
+
+    git!(repo, ["worktree", "add", "-q", tree])
+    git!(repo, ["worktree", "add", "-q", loose])
+    File.write!(Path.join(loose, ".git"), "gitdir: ../repo/.git/worktrees/loose\n")
+    git!(root, ["clone", "-q", "--bare", repo, bare])
+    git!(bare, ["worktree", "add", "-q", "-b", "two", of_bare])
+    File.ln_s!(repo, link)
+    File.mkdir_p!(Path.join(tree, "deep"))
+
+    # Claude 2.1.358 writes them under the main checkout, or under the bare repository.
+    for {key, folders} <- [
+          {repo, [repo, tree, Path.join(tree, "deep"), loose, link]},
+          {bare, [of_bare]}
+        ],
+        folder <- folders do
+      put!(root, "home/.claude.json", %{projects: %{key => servers(["mail"])}})
+      assert {folder, Map.keys(Claude.digests(home, folder))} == {folder, [{"mail", "local"}]}
+    end
+  end
+
   @tag spec: "ontic.runtime.own_servers.claude_hooks"
   test "a hook that calls a tool turns Claude's own hooks off, wherever it stands", ctx do
     skill = "---\nname: x\nhooks:\n  Stop:\n    - hooks:\n        - type: mcp_tool\n---\nText"

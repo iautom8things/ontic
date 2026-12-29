@@ -15,6 +15,8 @@ defmodule Ontic.OwnServers.Antigravity do
       slack, jira or mcpd-questions has no source either, nor does a name that two of them have.
     * One of the project stays out. agy keeps no approval of a single server, and it asks
       nobody before it starts them.
+    * One with a key such as command or url in another spelling is not local. agy takes it
+      in any case, and the last one counts. In env and headers any spelling is a name.
     * One nobody can place is the owner's with no source, so each call to it asks.
 
   agy gives a name to the owner's server first, then to the project's, and last to the one
@@ -38,7 +40,7 @@ defmodule Ontic.OwnServers.Antigravity do
   alias Jason.OrderedObject
   alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Mcpd.{HTTP, Policy}
-  alias Ontic.OwnServers.Digest
+  alias Ontic.OwnServers.{Digest, SettingsFile}
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Runtime.Launch
 
@@ -46,6 +48,8 @@ defmodule Ontic.OwnServers.Antigravity do
   @project ~w(.agents .agent _agents _agent)
   @urls ~w(url serverUrl httpUrl)
   @loopback ~w(127.0.0.1 localhost ::1)
+  # What agy reads of a server, folded as agy folds a key.
+  @keys Map.new(Digest.keys() ++ ["disabled"], &{:string.casefold(&1), &1})
   @manifests ~w(plugin.json .antigravity-plugin/plugin.json .gemini-plugin/plugin.json)
 
   @type server :: %{name: String.t(), source: String.t() | nil}
@@ -260,12 +264,20 @@ defmodule Ontic.OwnServers.Antigravity do
 
     for {key, %{} = servers} <- file, servers_key?(key), {name, definition} <- servers do
       on? = enabled? and not match?(%{"disabled" => true}, definition)
-      source = if prefix == "" or plugin_local?(name, definition), do: "user"
+      local? = spelled?(definition) and (prefix == "" or plugin_local?(name, definition))
+      source = if local?, do: "user"
       %{name: prefix <> name, source: source, on?: on?, definition: definition}
     end
   end
 
   defp servers_key?(key), do: :string.casefold(key) == "mcpservers"
+
+  # Whether each key agy reads is spelled as agy writes it. String.downcase/1 misses letters
+  # that agy takes for another, such as the long s.
+  defp spelled?(%{} = definition),
+    do: Enum.all?(Map.keys(definition), &(Map.get(@keys, :string.casefold(&1), &1) == &1))
+
+  defp spelled?(_definition), do: true
 
   # The gate knows an outbox server by its whole name, which a plugin's prefix hides.
   defp plugin_local?(name, %{} = definition) do
@@ -360,8 +372,8 @@ defmodule Ontic.OwnServers.Antigravity do
   # Of a key given twice Jason keeps the first and other parsers the last, so such a file is
   # not read at all.
   defp json(path) do
-    with {:ok, object} <- object(path), false <- twice?(object) do
-      {:ok, plain(object)}
+    with {:ok, object} <- object(path), {:ok, file} <- SettingsFile.plain(object) do
+      {:ok, file}
     else
       _unreadable -> {:unreadable, path}
     end
@@ -379,16 +391,4 @@ defmodule Ontic.OwnServers.Antigravity do
       _unreadable -> :error
     end
   end
-
-  defp twice?(%OrderedObject{values: values}) do
-    {keys, inner} = Enum.unzip(values)
-    Enum.uniq(keys) != keys or twice?(inner)
-  end
-
-  defp twice?(list) when is_list(list), do: Enum.any?(list, &twice?/1)
-  defp twice?(_text_or_number), do: false
-
-  defp plain(%OrderedObject{values: values}), do: Map.new(values, fn {k, v} -> {k, plain(v)} end)
-  defp plain(list) when is_list(list), do: Enum.map(list, &plain/1)
-  defp plain(text_or_number), do: text_or_number
 end

@@ -168,6 +168,22 @@ defmodule Ontic.RuntimeCase do
     %{project: env, agent: env_pm}
   end
 
+  @doc """
+  Writes `servers` as the owner's own where Claude has them for the live session `id`, with
+  those of `here` for its folder alone. Answers how each is set up.
+  """
+  def claude_servers!(id, servers, here \\ %{}) do
+    session = Ontic.Repo.get!(Ontic.Sessions.Session, id)
+    {:ok, %{home: home}} = Ontic.Runtime.Profiles.fetch(:claude, session.profile)
+    project = Ontic.Repo.get!(Ontic.Projects.Project, session.project_id)
+    {:ok, cwd} = Ontic.Runtime.Launch.cwd(session, project)
+    File.mkdir_p!(home)
+
+    state = %{"mcpServers" => servers, "projects" => %{cwd => %{"mcpServers" => here}}}
+    File.write!(Path.join(home, ".claude.json"), Jason.encode!(state))
+    Ontic.OwnServers.Claude.digests(home, cwd)
+  end
+
   @doc "Whether an OS process is alive."
   def os_alive?(pid) do
     {_, status} = System.cmd("kill", ["-0", to_string(pid)], stderr_to_stdout: true)

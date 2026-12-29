@@ -26,7 +26,7 @@ defmodule Ontic.OwnServers.Codex do
   """
   alias Ontic.Harness.Codex
   alias Ontic.Harness.Models.Refresh
-  alias Ontic.OwnServers.Digest
+  alias Ontic.OwnServers.{Digest, SettingsFile, Toml}
   alias Ontic.Runtime.{ChildEnv, CodexProject, HookPlan, Launch}
 
   # Codex looks up each remote server's login for its list.
@@ -38,7 +38,7 @@ defmodule Ontic.OwnServers.Codex do
           optional(:names) => [String.t()],
           optional(:local) => [String.t()],
           optional(:digests) => Ontic.OwnServers.Allowances.digests(),
-          optional(:settings) => String.t() | nil,
+          optional(:settings) => %{(:shared | String.t()) => String.t()} | nil,
           optional(:calls) => HookPlan.calls()
         }
 
@@ -91,31 +91,65 @@ defmodule Ontic.OwnServers.Codex do
 
   @doc """
   How each local server is set up (`Ontic.OwnServers.Digest`), as Codex said at the start.
-  Asking it again would start a program, so once the owner's config.toml says anything else
-  that could be about a server, there is none for the rest of the session.
+  Asking it again would start a program. So Ontic compares what the owner's config.toml says
+  of each server with what it said then, and one it says anything else of has none.
   """
   @spec digests(Launch.t()) :: Ontic.OwnServers.Allowances.digests()
-  def digests(%Launch{own_servers: %{digests: digests, settings: "" <> _ = settings}} = launch),
-    do: if(settings(launch) == settings, do: digests, else: %{})
+  def digests(%Launch{own_servers: %{digests: digests, settings: %{} = settings}} = launch) do
+    now = settings(launch)
+
+    if now != nil and now[:shared] == settings[:shared],
+      do: Map.filter(digests, fn {{name, _source}, _} -> now[name] == settings[name] end),
+      else: %{}
+  end
 
   def digests(_launch), do: %{}
 
-  # Codex itself notes here which folders it trusts, and that says nothing about a server.
-  @trust ~r/^\[projects\.[^\n]*\]\n(?:trust_level = "[a-z]+"\n?)?/m
-
-  # A hash alone, since the file can hold secrets.
+  # What config.toml sets of each server, and under `:shared` what it sets elsewhere that could
+  # be about any: a profile and the servers of one. Codex and the owner change the rest at any
+  # time, such as the model. Hashes alone, since the file can hold secrets.
   defp settings(%{profile_home: "" <> _ = home}) do
-    case Ontic.Ops.Disk.read(Path.join(home, "config.toml"), timeout: 2_000) do
-      {:ok, text} ->
-        text = text |> String.replace(@trust, "") |> String.replace(~r/\n\s*\n/, "\n")
-        :sha256 |> :crypto.hash(String.trim(text)) |> Base.encode16()
+    path = Path.join(home, "config.toml")
 
-      {:error, _reason} ->
+    look = fn ->
+      with {:ok, text} <- toml(path), :error <- Toml.values(text), do: :unreadable
+    end
+
+    with :unreadable <- SettingsFile.settled(look), {:ok, text} <- toml(path) do
+      # Nobody can tell its servers apart, so any change counts for each.
+      %{shared: hash(text)}
+    else
+      {:ok, values} ->
+        values
+        |> Enum.group_by(fn {path, _value} -> about(path) end)
+        |> Map.delete(:no_server)
+        |> Map.new(fn {about, values} ->
+          {about, values |> Enum.sort_by(&elem(&1, 0)) |> hash()}
+        end)
+
+      _none_or_unreadable ->
         nil
     end
   end
 
   defp settings(_launch), do: nil
+
+  defp about(["mcp_servers", name | _]), do: name
+  defp about(["profile" | _]), do: :shared
+  defp about(path), do: if("mcp_servers" in path, do: :shared, else: :no_server)
+
+  defp hash(term), do: :sha256 |> :crypto.hash(:erlang.term_to_binary(term)) |> Base.encode16()
+
+  # An empty file can be one that is being written. A disk that does not answer in time is
+  # not asked again.
+  defp toml(path) do
+    case Ontic.Ops.Disk.read(path, timeout: 2_000) do
+      {:ok, ""} -> :unreadable
+      {:ok, text} -> {:ok, text}
+      {:error, :eio} -> :unreadable
+      {:error, _none_or_no_answer} -> :none
+    end
+  end
 
   # jq before 1.7 rounds a large number, and a yes for one would hold for the next.
   defp intact do

@@ -32,13 +32,17 @@ defmodule Ontic.OwnServers.ThreadAllowTest do
   end
 
   defp own!(id) do
-    setup = for {name, "" <> source} <- @sources, into: %{}, do: {{name, source}, "as-" <> name}
+    # Only a local server has a setup. The connector's stands for one Ontic got wrong.
+    run = &%{"command" => &1}
+    local = claude_servers!(id, Map.new(~w(mail slack), &{&1, run.(&1)}), %{"notes" => run.("n")})
+    setup = Map.put(local, {"calendar", "claudeai"}, "as-calendar")
 
     row = %{
       harness: :claude,
       own_servers?: true,
       own_reads: %{},
       own_sources: @sources,
+      own_reported: @sources,
       own_holder: Allowances.holder(Repo.get!(Session, id)),
       own_digests: setup,
       own_same: setup

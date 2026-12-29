@@ -685,6 +685,17 @@ defmodule Ontic.Runtime.Session do
   def handle_info(:own_servers_off, s),
     do: s |> say_error(own_servers_off(@hook_changed)) |> noreply()
 
+  # Without it, a server that asks in Run free looks like a fault
+  # (ontic.runtime.own_servers.changed_notice).
+  def handle_info({:own_servers_changed, names}, s) do
+    text =
+      "Calls to #{Enum.join(names, ", ")} ask you again, also on Run free: the settings changed " <>
+        "since this session started, or Ontic cannot read them. That ends when they are as " <>
+        "they were, or with a new session."
+
+    s |> say(text, :info) |> noreply()
+  end
+
   def handle_info(_message, s), do: noreply(s)
 
   defp finish_idle_check(s, token, busy?) do
@@ -1474,7 +1485,10 @@ defmodule Ontic.Runtime.Session do
     end
   end
 
-  defp guard(s), do: {:ok, s}
+  defp guard(s) do
+    look_again(s)
+    {:ok, s}
+  end
 
   defp guard_hook(%{launch: launch} = s) do
     hook = Hook.renew(launch.hook)
@@ -1493,12 +1507,18 @@ defmodule Ontic.Runtime.Session do
     end
   end
 
-  # agy does not say when it reads its servers again. So Ontic looks at them before each turn,
-  # when something wakes agy within one, and before Run free lets what waits run.
-  defp look_again(%{launch: %{harness: :antigravity, own_servers: %{on?: true}} = launch} = s),
-    do: Allowances.checked(s.session.id, launch)
+  # No program says that the settings of its servers changed. So Ontic looks at them before each
+  # turn, when something wakes agy within one, and before Run free lets what waits run. With the
+  # switch off it reads nothing.
+  defp look_again(s, reported \\ %{})
 
-  defp look_again(_s), do: :ok
+  defp look_again(%{launch: %{own_servers: %{on?: true}} = launch} = s, reported) do
+    changed = Allowances.checked(s.session.id, launch, reported)
+    if changed != [], do: send(self(), {:own_servers_changed, changed})
+    :ok
+  end
+
+  defp look_again(_s, _reported), do: :ok
 
   # A timer or a background command that ended wakes agy within its prompt, and then it reads
   # its hooks again. It says so just before. For a loop it says nothing, so there only
@@ -1558,8 +1578,10 @@ defmodule Ontic.Runtime.Session do
       "again. A new session has your servers again."
   end
 
-  defp say_error(s, text),
-    do: input(s, {:event, {:notice, %{text: text, severity: :error}}, DateTime.utc_now()})
+  defp say_error(s, text), do: say(s, text, :error)
+
+  defp say(s, text, severity),
+    do: input(s, {:event, {:notice, %{text: text, severity: severity}}, DateTime.utc_now()})
 
   defp drop_own_servers(%{launch: launch} = s) do
     {:write, [], hstate} = s.module.command(:drop_own_servers, s.hstate)
@@ -1912,7 +1934,7 @@ defmodule Ontic.Runtime.Session do
     own = for %{own?: true} = server <- status.servers, do: server
     reads = Map.new(own, &{&1.name, &1.reads})
     sources = Map.new(own, &{&1.name, &1[:source]})
-    Allowances.checked(s.session.id, s.launch, %{own_reads: reads, own_sources: sources})
+    look_again(s, %{own_reads: reads, own_sources: sources})
   end
 
   defp put_own_servers(_s, _status), do: :ok

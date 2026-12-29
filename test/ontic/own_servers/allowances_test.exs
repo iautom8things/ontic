@@ -18,12 +18,14 @@ defmodule Ontic.OwnServers.AllowancesTest do
 
   @mail %{"command" => "mail-mcp", "args" => ["-v"], "env" => %{"TOKEN" => "made-up-secret"}}
 
+  @notes %{"command" => "notes-mcp"}
+
+  # The files are those of the sessions themselves, which look at them too.
   setup do
     %{agent: agent, project: project} = env_pm!()
-    root = Ontic.TestTmp.physical_dir!("own-allowances")
-    home = Path.join(root, ".claude")
+    {:ok, %{home: home}} = Runtime.Profiles.fetch(:claude, "personal")
     File.mkdir_p!(home)
-    ctx = %{agent: agent, project: project, home: home, state: Path.join(root, ".claude.json")}
+    ctx = %{agent: agent, project: project, home: home, state: Path.join(home, ".claude.json")}
     mail!(ctx, @mail)
     :ok = OwnServers.set(:owner, :all, true)
     ctx
@@ -32,14 +34,16 @@ defmodule Ontic.OwnServers.AllowancesTest do
   defp mail!(ctx, definition), do: put!(ctx, %{"mcpServers" => %{"mail" => definition}})
   defp put!(ctx, state), do: File.write!(ctx.state, Jason.encode!(state))
 
-  defp launch(ctx) do
+  defp launch(ctx, id) do
+    {:ok, cwd} = Launch.cwd(Repo.get!(Session, id), ctx.project)
+
     %Launch{
       session_id: "s",
       harness: :claude,
       executable: "claude",
       argv: [],
       env: [],
-      cwd: ctx[:cwd] || ctx.home,
+      cwd: cwd,
       profile: "personal",
       profile_home: ctx.home,
       own_servers: %{on?: true, skip: [], hooks_off?: false, note: nil}
@@ -52,13 +56,13 @@ defmodule Ontic.OwnServers.AllowancesTest do
     id = start!(agent, opts)
     {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
     Rows.update(id, &Map.merge(&1, %{harness: :claude, own_servers?: true, own_reads: %{}}))
-    Allowances.opened(Repo.get!(Session, id), launch(ctx))
+    Allowances.opened(Repo.get!(Session, id), launch(ctx, id))
     report!(ctx, id, sources)
     id
   end
 
   defp report!(ctx, id, sources \\ %{"mail" => "user"}) do
-    Allowances.checked(id, launch(ctx), %{own_sources: sources})
+    Allowances.checked(id, launch(ctx, id), %{own_sources: sources})
   end
 
   defp close!(id) do
@@ -90,6 +94,13 @@ defmodule Ontic.OwnServers.AllowancesTest do
     hold = held(id)
     assert Holds.thread_server(hold) == server
     Holds.approve(:owner, hold, scope: :session)
+  end
+
+  # The call asks, and its hold has Allow once and Deny alone.
+  defp not_offered!(id, server \\ "mail") do
+    assert call(id, server) == :hold
+    assert Holds.thread_server(held(id)) == nil
+    assert Holds.approve(:owner, held(id), scope: :session) == {:error, :not_offered}
   end
 
   defp held(id),
@@ -141,8 +152,7 @@ defmodule Ontic.OwnServers.AllowancesTest do
 
     mail!(ctx, %{@mail | "command" => "other"})
     report!(ctx, id)
-    assert call(id) == :hold
-    assert {:error, {:refused, "Ontic could not read how mail" <> _}} = in_thread(id, "mail")
+    not_offered!(id)
 
     # The program still runs the one the owner allowed.
     mail!(ctx, @mail)
@@ -157,11 +167,10 @@ defmodule Ontic.OwnServers.AllowancesTest do
 
     File.write!(ctx.state, "{not json")
     report!(ctx, id)
-    assert call(id) == :hold
+    not_offered!(id)
     close!(id)
     id = open!(ctx)
-    assert call(id) == :hold
-    assert {:error, {:refused, "Ontic could not read how mail" <> _}} = in_thread(id, "mail")
+    not_offered!(id)
     close!(id)
 
     put!(ctx, %{})
@@ -225,7 +234,7 @@ defmodule Ontic.OwnServers.AllowancesTest do
       )
 
   defp project!(ctx, definition) do
-    repo = Path.join(Path.dirname(ctx.home), "repo")
+    {:ok, repo} = Launch.cwd(%{kind: :chat}, ctx.project)
     File.mkdir_p!(repo)
     json = Jason.encode!(%{"mcpServers" => %{"build" => definition}})
     File.write!(Path.join(repo, ".mcp.json"), json)
@@ -262,8 +271,7 @@ defmodule Ontic.OwnServers.AllowancesTest do
     # Also while a program still runs it and says so.
     approve!(ctx, [])
     report!(ctx, id, sources)
-    assert call(id, "build") == :hold
-    assert {:error, {:refused, _changed}} = in_thread(id, "build")
+    not_offered!(id, "build")
     close!(id)
     id = open!(ctx, [], sources)
     assert [%{server: "build"}] = stored(:agent, ctx.agent.id)
@@ -534,5 +542,213 @@ defmodule Ontic.OwnServers.AllowancesTest do
     assert {:ok, _} = Workers.stop(Workers.owner(), worker.ticket_ref)
     assert stored(:worker, worker.id) == []
     assert Repo.aggregate(Allowance, :count) == 1
+  end
+
+  ## A server that changes while its session runs
+
+  @both %{"mail" => "user", "notes" => "user"}
+
+  defp both_mine!(ctx, mail),
+    do: put!(ctx, %{"mcpServers" => %{"mail" => mail, "notes" => @notes}})
+
+  # What the thread says of changed servers until the turn ends.
+  defp turn!(id, message) do
+    say!(id, message, "!reply done")
+    id |> notices_until_done([]) |> Enum.filter(&(&1 =~ "ask you again"))
+  end
+
+  defp notices_until_done(id, found) do
+    receive do
+      {:session, ^id, {:event, %{event: {:turn_done, _}}}} ->
+        found
+
+      {:session, ^id, {:event, %{event: {:notice, %{text: text}}}}} ->
+        notices_until_done(id, found ++ [text])
+
+      {:session, ^id, _other} ->
+        notices_until_done(id, found)
+    after
+      10_000 -> flunk("no turn end within 10 s")
+    end
+  end
+
+  defp changed_notice(id) do
+    assert_receive {:session, ^id,
+                    {:event, %{event: {:notice, %{text: "Calls to " <> _} = notice}}}},
+                   5_000
+
+    notice
+  end
+
+  # What Ontic does in place of each wait before it looks at a file again.
+  defp on_pause(fun), do: Ontic.ToolsHelpers.put_env(:own_servers_pause, fun)
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  @tag spec: "ontic.runtime.own_servers.changed_notice"
+  test "in Run free a changed server asks from the next turn, alone, until it is as it was",
+       ctx do
+    both_mine!(ctx, @mail)
+    id = open!(ctx, [], @both)
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    assert turn!(id, "m-1") == []
+    assert {call(id, "mail"), call(id, "notes")} == {:allow, :allow}
+
+    for {changed, n} <-
+          Enum.with_index([
+            %{@mail | "command" => "other"},
+            %{@mail | "args" => ["-v", "--all"]},
+            %{"url" => "https://mail.example.test/mcp"}
+          ]) do
+      both_mine!(ctx, changed)
+      assert ["Calls to mail ask you again, also on Run free" <> _] = turn!(id, "changed-#{n}")
+      not_offered!(id)
+      refute Gate.allows_server?("mail", Rows.get(id))
+      assert call(id, "notes") == :allow
+      # It says so once.
+      assert turn!(id, "still-#{n}") == []
+
+      both_mine!(ctx, @mail)
+      assert turn!(id, "same-#{n}") == []
+      assert call(id, "mail") == :allow
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  test "picking Run free leaves what waits for a server that changed since", ctx do
+    both_mine!(ctx, @mail)
+    id = open!(ctx, [], @both)
+    assert call(id, "mail") == :hold
+    mail = held(id)
+    assert call(id, "notes") == :hold
+    notes = held(id)
+
+    # No turn runs between the change and the pick.
+    both_mine!(ctx, %{@mail | "command" => "other"})
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    assert Repo.reload!(mail).status == :pending
+    refute Gate.allows_server?("mail", Rows.get(id))
+    assert %{status: :approved, result: "Run free let it run."} = Repo.reload!(notes)
+    assert %{text: "Calls to mail ask you again" <> _} = changed_notice(id)
+
+    {:ok, :ask} = Runtime.Session.set_permission(id, :ask)
+    both_mine!(ctx, @mail)
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    assert %{status: :approved, result: "Run free let it run."} = Repo.reload!(mail)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.settled_files"
+  test "a file that Claude writes again and again makes no server ask", ctx do
+    both_mine!(ctx, @mail)
+    id = open!(ctx, [], @both)
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    servers = %{"mail" => @mail, "notes" => @notes}
+
+    for n <- 1..30 do
+      whole = Jason.encode!(%{"numStartups" => n, "mcpServers" => servers})
+      # Ontic's first look meets a file that is half written, and an empty one every third time.
+      half = if rem(n, 3) == 0, do: "", else: binary_part(whole, 0, div(byte_size(whole), 2))
+      File.write!(ctx.state, half)
+      on_pause(fn _ms -> File.write!(ctx.state, whole) end)
+
+      if rem(n, 10) == 0,
+        do: assert(turn!(id, "m-#{n}") == []),
+        else: assert(report!(ctx, id, @both) == [])
+
+      assert File.read!(ctx.state) == whole
+      assert {n, call(id, "mail"), call(id, "notes")} == {n, :allow, :allow}
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.settled_files"
+  test "a file that stays unreadable makes each server ask, after a few short waits", ctx do
+    both_mine!(ctx, @mail)
+    id = open!(ctx, [], @both)
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    test = self()
+    on_pause(&send(test, {:waited, &1}))
+
+    # A file that can be read costs no wait, changed or not.
+    both_mine!(ctx, %{@mail | "command" => "other"})
+    assert report!(ctx, id, @both) == ["mail"]
+    both_mine!(ctx, @mail)
+    assert report!(ctx, id, @both) == []
+    refute_received {:waited, _ms}
+
+    File.write!(ctx.state, "{not json")
+    assert ["Calls to mail, notes ask you again" <> _] = turn!(id, "m-1")
+    for server <- ["mail", "notes"], do: assert(call(id, server) == :hold)
+    waits = Stream.repeatedly(fn -> receive(do: ({:waited, ms} -> ms), after: (0 -> nil)) end)
+    total = waits |> Enum.take_while(& &1) |> Enum.sum()
+    assert total in 1..1000
+  end
+
+  @tag spec: "ontic.runtime.own_servers.changed_notice"
+  test "a changed server that a report leaves out is not told of twice", ctx do
+    both_mine!(ctx, @mail)
+    id = open!(ctx, [], @both)
+    both_mine!(ctx, %{@mail | "command" => "other"})
+    assert report!(ctx, id, @both) == ["mail"]
+    assert report!(ctx, id, %{"notes" => "user"}) == []
+    assert report!(ctx, id, @both) == []
+    assert call(id, "mail") == :hold
+
+    # As it was in between, also unseen in a report, the next change is a new one.
+    both_mine!(ctx, @mail)
+    assert report!(ctx, id, %{"notes" => "user"}) == []
+    both_mine!(ctx, %{@mail | "command" => "other"})
+    assert report!(ctx, id, @both) == ["mail"]
+  end
+
+  @tag spec: "ontic.runtime.own_servers.settled_files"
+  test "a file of Claude's with no object of projects makes its servers ask and ends no turn",
+       ctx do
+    approve!(ctx, ["build"])
+    ctx = project!(ctx, @mail)
+    sources = %{"mail" => "user", "build" => "project"}
+    id = open!(ctx, [], sources)
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    assert {call(id, "mail"), call(id, "build")} == {:allow, :allow}
+
+    for {odd, n} <- Enum.with_index([[], "x", 1, [%{}]]) do
+      put!(ctx, %{"mcpServers" => %{"mail" => @mail}, "projects" => odd})
+      assert ["Calls to build, mail ask you again" <> _] = turn!(id, "odd-#{n}")
+      assert {call(id, "mail"), call(id, "build")} == {:hold, :hold}
+      mail!(ctx, @mail)
+      assert turn!(id, "same-#{n}") == []
+      assert {call(id, "mail"), call(id, "build")} == {:allow, :allow}
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.settled_files"
+  test "a file with a key given twice counts as one nobody can read", ctx do
+    id = open!(ctx)
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    mail = Jason.encode!(@mail)
+
+    for twice <- [
+          ~s({"mcpServers": {"mail": #{mail}, "mail": {"command": "other"}}}),
+          ~s({"mcpServers": {"mail": #{mail}, "m\\u0061il": {"command": "other"}}}),
+          ~s({"mcpServers": {"mail": #{mail}}, "projects": {"/a": {"x": 1, "x": 2}}})
+        ] do
+      File.write!(ctx.state, twice)
+      assert report!(ctx, id) == ["mail"]
+      assert call(id) == :hold
+      mail!(ctx, @mail)
+      assert report!(ctx, id) == []
+      assert call(id) == :allow
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.off_is_today"
+  test "with the switch off a turn looks at no file", ctx do
+    :ok = OwnServers.set(:owner, :all, false)
+    File.write!(ctx.state, "{not json")
+    test = self()
+    on_pause(&send(test, {:waited, &1}))
+    id = start!(ctx.agent)
+    assert turn!(id, "m-1") == []
+    {:ok, _mode} = Runtime.Session.set_permission(id, :run_free)
+    refute_received {:waited, _ms}
+    refute Map.has_key?(Rows.get(id), :own_same)
   end
 end
