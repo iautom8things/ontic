@@ -202,6 +202,7 @@ defmodule OnticWeb.RailMenu do
 
         Map.merge(LinkedRows.menu(peer, open?), %{
           kind: :peer,
+          label: peer.label,
           instance: peer.instance,
           slug: peer.slug,
           handle: peer.instance <> "/" <> peer.slug,

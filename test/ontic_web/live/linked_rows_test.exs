@@ -241,6 +241,28 @@ defmodule OnticWeb.LinkedRowsTest do
     end
   end
 
+  @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.row_quick"]
+  test "Archive on its row asks first, and Undo brings it back", %{conn: conn} do
+    annex!(@done)
+    view = open!(conn)
+    act = &"/peer/v1/operator/threads/#{@id}/act/#{&1}"
+    {archive, unarchive} = {act.("archive"), act.("unarchive")}
+
+    view
+    |> with_target("#rail")
+    |> render_hook("ctx_row", %{"row" => @row, "do" => "archive"})
+
+    assert has_element?(view, "#rail-ctx-archive-form", "Archive “Fix the tunnel”?")
+    refute_received {:asked, ^archive, _}
+
+    view |> element("#rail-ctx-archive-form") |> render_submit()
+    render_async(view)
+    assert_received {:asked, ^archive, _}
+    assert soon(fn -> not has_element?(view, "#" <> @row) end)
+    view |> element("#toast-info-undo") |> render_click()
+    assert_receive {:asked, ^unarchive, _}
+  end
+
   @tag spec: "ontic.web.shell.req.linked_rows"
   test "a refusal puts the row back and says why", %{conn: conn} do
     annex!({422, %{error: "This thread is gone."}})
