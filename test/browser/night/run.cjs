@@ -1779,7 +1779,8 @@ const checks = [
     must(!await says.isVisible(), "It speaks before it knows")
     const main = () => page.locator("#main").boundingBox()
     const before = await main()
-    await says.waitFor({timeout: 6000})
+    // The check after "From before" was good, so the next one comes a minute later.
+    await says.waitFor({timeout: 70000})
     must(JSON.stringify(await main()) === JSON.stringify(before), "The line moved the page")
     await page.screenshot({path: path.join(proof, "drafts-failing.png")})
     await threads.filter({hasText: "Store money as cents"}).first().click()

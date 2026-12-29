@@ -335,11 +335,11 @@ async page => {
           }
           const scroll = async () => { s.scrollTop -= 2; await new Promise(requestAnimationFrame) }
           try {
-            await wait(400)
+            await wait(1200)
             writes = 0
             for (let i = 0; i < 30; i++) await scroll()
             const during = writes
-            await wait(400)
+            await wait(1200)
             const after = writes
             await scroll()
             window.dispatchEvent(new Event("pagehide"))

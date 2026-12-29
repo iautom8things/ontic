@@ -12,6 +12,7 @@ const TOLD = "ontic:drafts-told"
 const TAB = "ontic:tab"
 const OURS = /^ontic:(draft|stash|chips):(?!.*:restore$)/
 const CHECK_AFTER = 2000
+const CHECK_EVERY = 60000
 const PAUSE = 400
 
 // The Operator was called Diagnose, so what they typed to it before lies under that name,
@@ -130,8 +131,10 @@ export const thisTab = () => {
 }
 
 // Whether localStorage still has a write 2 seconds later. The key is this page's alone, so
-// nothing another tab writes and no draft that was sent can look like a loss.
-let state = "fine", checking = null
+// nothing another tab writes and no draft that was sent can look like a loss. A check writes
+// to disk itself, so after a good one the next waits a minute, and then runs if any draft was
+// written since.
+let state = "fine", checking = null, resting = false, again = false
 try { if (sessionStorage.getItem(TOLD)) state = "told" } catch { /* storage blocked */ }
 
 const fail = () => {
@@ -149,8 +152,8 @@ const endCheck = () => {
 
 const checkWrites = () => {
   if (state !== "fine") return
-  // A write under way in a check gets one of its own after it.
-  if (checking) { checking.again = true; return }
+  if (checking || resting) { again = true; return }
+  again = false
   const mark = Date.now() + "-" + Math.random().toString(36).slice(2)
   const key = "ontic:check:" + mark
   localStorage.setItem(key, mark)
@@ -162,9 +165,12 @@ const checkWrites = () => {
       checking.timer = setTimeout(() => { endCheck(); fail() }, 200)
       return
     }
-    const {again} = checking
     endCheck()
-    try { if (again) checkWrites() } catch { fail() }
+    resting = true
+    setTimeout(() => {
+      resting = false
+      try { if (again) checkWrites() } catch { fail() }
+    }, CHECK_EVERY)
   }, CHECK_AFTER)
   checking = {key, timer}
 }

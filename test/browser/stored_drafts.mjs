@@ -80,7 +80,8 @@ function browser() {
     return {page, sessionStorage}
   }
   const written = key => writes.filter(name => name === key).length
-  return {world, tab, pass, localStorage, written, keys: () => [...seen.keys()]}
+  const checks = () => writes.filter(name => name.startsWith("ontic:check:")).length
+  return {world, tab, pass, localStorage, written, checks, keys: () => [...seen.keys()]}
 }
 
 const DRAFT = "ontic:draft:harbor", HELD = DRAFT + ":held", STASH = "ontic:stash:harbor", CHIPS = "ontic:chips:harbor"
@@ -174,15 +175,28 @@ test("lost writes say so once, about 2 seconds later, until it is dismissed", ()
   assert.equal(next.lines.count, 0)
 })
 
-test("a loss that begins while a check runs is found without another keystroke", () => {
-  const {world, tab, pass} = browser()
+for (const at of [100, 3000]) {
+  test("a loss that begins " + at + " ms after a check began is found within a minute, without another keystroke", () => {
+    const {world, tab, pass} = browser()
+    const page = tab().page()
+    page.keepDraft(DRAFT, {id: "m-1", text: "Pier"})
+    pass(at)
+    world.lose = true
+    page.keepDraft(DRAFT, kept[DRAFT])
+    pass(65000)
+    assert.equal(page.lines.count, 1)
+  })
+}
+
+test("drafts written for ten minutes are checked once a minute, and quiet ones not at all", () => {
+  const {tab, pass, checks} = browser()
   const page = tab().page()
-  page.keepDraft(DRAFT, {id: "m-1", text: "Pier"})
-  pass(100)
-  world.lose = true
-  page.keepDraft(DRAFT, kept[DRAFT])
-  pass(5000)
-  assert.equal(page.lines.count, 1)
+  for (let n = 0; n < 200; n++) { page.keepDraft(DRAFT, {id: "m-1", text: "Pier " + n}); pass(3000) }
+  assert.ok(checks() >= 9 && checks() <= 11, checks() + " checks")
+  pass(70000)
+  const before = checks()
+  pass(600000)
+  assert.equal(checks(), before)
 })
 
 test("a write that throws says so at once, breaks nothing and keeps the text in the tab", () => {
@@ -243,7 +257,7 @@ test("another tab that empties localStorage raises no alarm, and nothing it empt
     // The check still finds a real loss.
     world.lose = true
     page.keepDraft(DRAFT, kept[DRAFT])
-    pass(2500)
+    pass(65000)
     assert.equal(page.lines.count, 1)
   }
 })
