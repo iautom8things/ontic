@@ -9670,7 +9670,10 @@ defmodule OnticWeb.ThreadComponents do
               if (!touch()) setTimeout(() => this.input.focus({preventScroll: true}))
             })
             this.handleEvent("composer:sent", ({message_id}) => this.accept(message_id))
-            this.handleEvent("composer:refused", ({message_id}) => this.finish(message_id, true))
+            this.handleEvent("composer:refused", ({message_id}) => {
+              this.opened(message_id)
+              this.finish(message_id, true)
+            })
             this.handleEvent("composer:restore", ({thread, text}) => {
               if (thread === this.thread && text) this.recover({text, reason: "Cancelled"})
             })
@@ -10085,6 +10088,7 @@ defmodule OnticWeb.ThreadComponents do
             if (!this.inFlight) this.showingStop = undefined
             this.stopAfter = 0
             this.inFlight = null
+            this.opening = null
             this.thread = this.el.dataset.thread
             this.edit = null
             this.historyIdx = -1
@@ -10312,6 +10316,7 @@ defmodule OnticWeb.ThreadComponents do
           accept(id) {
             if (this.draft.id === id) this.clear()
             this.finish(id)
+            this.opened(id)
             this.dropRecoveries(item => item.id === id)
           },
           dropRecoveries(matches) {
@@ -10478,12 +10483,15 @@ defmodule OnticWeb.ThreadComponents do
           },
           open(event, payload) {
             const id = this.opening = payload.message_id
-            this.pushEvent(event, payload, () => {
-              if (this.opening === id) this.opening = null
-              if (this.draft.id !== id) return
-              delete this.draft.opening
-              this.store()
-            })
+            this.pushEvent(event, payload, reply => { if (!reply?.wait) this.opened(id) })
+          },
+          // A linked machine takes as long as its files do, and answers with draft:sent or
+          // composer:refused.
+          opened(id) {
+            if (this.opening === id) this.opening = null
+            if (this.draft.id !== id) return
+            delete this.draft.opening
+            this.store()
           },
           // The answer to one of those was lost with the connection or the page.
           askOpened() {

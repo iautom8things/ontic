@@ -88,6 +88,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Session, as: LiveSession
   alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Threads.Child
   alias Ontic.Threads.Thread, as: ThreadRecord
   alias Ontic.Workers.{Commitment, OwnerInstruction, Proposal}
@@ -116,6 +117,7 @@ defmodule OnticWeb.ThreadLive do
     Home,
     Kept,
     LinkedWorkers,
+    NewChild,
     Quota,
     Remote,
     Thread
@@ -4607,6 +4609,33 @@ defmodule OnticWeb.ThreadLive do
   def handle_async({:remote, _action, _key} = name, result, socket),
     do: Remote.handle_async(name, result, socket)
 
+  # A thread that a linked machine opened from `slug`, wherever the page is by now.
+  def handle_async({:child, slug, mid}, {:ok, {instance, sent, {:ok, child}}}, socket) do
+    socket =
+      if sent == :asked and draft_slug(socket) == slug, do: drop_chips(socket), else: socket
+
+    refs = if sent == :asked, do: [], else: sent
+    path = Fleet.thread_path(instance, child.slug)
+    {:noreply, opened(socket, slug, mid, refs, child.title, path)}
+  end
+
+  def handle_async({:child, slug, mid}, result, socket) do
+    words =
+      case result do
+        {:ok, {_instance, :asked, {:error, :not_found}}} ->
+          nil
+
+        {:ok, {instance, _sent, {:error, reason}}} ->
+          Remote.act_words(reason, instance)
+
+        {:exit, _reason} ->
+          "The new thread did not open. Your message is still here. Send it again."
+      end
+
+    socket = if draft_slug(socket) == slug, do: not_opened(socket, words), else: socket
+    {:noreply, push_event(socket, "composer:refused", %{message_id: mid})}
+  end
+
   def handle_async({:thread_lead, slug}, {:ok, :ok}, %{assigns: %{slug: slug}} = socket) do
     socket = reload_thread(socket)
     name = socket.assigns.thread.project.name
@@ -5400,6 +5429,36 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  # The first message of a new thread under this one, which stays open
+  # (ontic.web.threads.req.send_in_new_thread).
+  def handle_event("send_new", %{"text" => typed, "message_id" => mid}, socket)
+      when is_binary(typed) and is_binary(mid) and mid != "",
+      do: send_new(socket, typed, mid)
+
+  # The connection broke before the answer: whether that thread is there.
+  def handle_event(
+        "sent_new",
+        %{"message_id" => mid},
+        %{assigns: %{remote: %{instance: instance, slug: slug}}} = socket
+      )
+      when is_binary(mid) do
+    {:reply, %{wait: true},
+     start_async(socket, {:child, draft_slug(socket), mid}, fn ->
+       {instance, :asked, Fleet.child(instance, slug, mid)}
+     end)}
+  end
+
+  def handle_event("sent_new", %{"message_id" => mid}, socket) when is_binary(mid) do
+    case Child.of(mid) do
+      nil ->
+        {:noreply, socket}
+
+      child ->
+        socket = drop_chips(socket)
+        {:noreply, opened(socket, draft_slug(socket), mid, [], child.title, "/chat/" <> child.id)}
+    end
+  end
+
   def handle_event("msg_ctx_pick", %{"do" => pick}, socket)
       when is_map_key(socket.assigns, :remote) and is_map(socket.assigns.remote) and
              pick in ["forward", "diagnose"],
@@ -5650,27 +5709,6 @@ defmodule OnticWeb.ThreadLive do
     Thread.invalidate_prefetch(socket.assigns.slug)
     again? = params["again"] in [true, "true"]
     send_draft(socket, typed, mid, draft_chips(socket), again: again?)
-  end
-
-  # The first message of a new thread under this one, which stays open
-  # (ontic.web.threads.req.send_in_new_thread).
-  def handle_event("send_new", %{"text" => typed, "message_id" => mid}, socket)
-      when is_binary(typed) and is_binary(mid) and mid != "" do
-    {:noreply, send_new(socket, typed, mid)}
-  end
-
-  # The connection broke before the answer: whether that thread is there.
-  def handle_event("sent_new", %{"message_id" => mid}, socket) when is_binary(mid) do
-    case Child.of(mid) do
-      nil ->
-        {:noreply, socket}
-
-      # What the browser put back since went along.
-      child ->
-        slug = draft_slug(socket)
-        socket = if draft_chips(socket) == [], do: socket, else: put_chips(socket, [], slug)
-        {:noreply, opened(socket, child, mid)}
-    end
   end
 
   def handle_event("toggle_diff", _params, socket) do
@@ -8032,6 +8070,10 @@ defmodule OnticWeb.ThreadLive do
 
   defp drop_sent_chips(socket, _slug, _mid), do: socket
 
+  # What the browser put back after a reconnect went along with the message.
+  defp drop_chips(socket),
+    do: if(draft_chips(socket) == [], do: socket, else: put_chips(socket, []))
+
   defp pm_owner_instruction(socket, typed, mid) do
     a = socket.assigns
 
@@ -8141,104 +8183,71 @@ defmodule OnticWeb.ThreadLive do
     text = Composer.compose(chips, typed)
 
     cond do
-      not opens_threads?(socket.assigns.thread) ->
-        socket
-
       decision(typed) || sentence(typed) || Ontic.Commands.side_chat(typed) ->
-        assign(socket,
-          composer_error: "That command works in this thread only. Choose Send.",
-          composer_failure: nil
-        )
+        {:noreply, not_opened(socket, "That command works in this thread only. Choose Send.")}
 
       String.trim(text) == "" and refs == [] ->
-        socket
+        {:noreply, socket}
 
       uploading?(socket) ->
-        assign(socket, image_error: "Wait for your attachments to finish uploading, then send.")
+        words = "Wait for your attachments to finish uploading, then send."
+        {:noreply, assign(socket, image_error: words)}
 
       true ->
         socket = if chips == [], do: socket, else: track_chips(socket, mid, chips)
         title = if String.trim(typed) == "", do: text, else: typed
-
-        case Child.open(
-               mid,
-               parent(socket.assigns.thread),
-               title,
-               &keep_first(&1, mid, text, refs)
-             ) do
-          {:ok, child} ->
-            socket
-            |> forget_uploaded()
-            |> remove_images(draft_slug(socket), refs)
-            |> opened(child, mid)
-
-          {:error, reason} ->
-            assign(socket, composer_error: not_opened(reason), composer_failure: nil)
-        end
+        socket |> forget_uploaded() |> open_child(mid, title, text, refs)
     end
   end
 
-  defp opens_threads?(%Thread{kind: :chat, agent: %{}, version: %{}}), do: true
-  defp opens_threads?(_thread), do: false
+  # That machine opens it, which takes as long as its files do. The composer waits for
+  # `draft:sent` or `composer:refused` (`wait`).
+  defp open_child(%{assigns: %{remote: %{} = remote}} = socket, mid, title, text, refs) do
+    %{instance: instance, slug: slug} = remote
 
-  # What the menu says before they choose: the child of a thread in a worktree gets its own.
-  defp new_thread_note(%Thread{record: record}) do
-    if Child.own_worktree?(record),
-      do: "In its own worktree, from main. It does not see changes made here.",
-      else: true
+    cond do
+      NewChild.note(remote.thread[:new_thread]) == false ->
+        {:noreply, socket}
+
+      remote.offline ->
+        {:noreply, not_opened(socket, Remote.offline_line(instance))}
+
+      true ->
+        message = %{"text" => text, "title" => title, "message_id" => mid}
+
+        {:reply, %{wait: true},
+         start_async(socket, {:child, draft_slug(socket), mid}, fn ->
+           {instance, refs, Fleet.open_child(instance, slug, message, refs)}
+         end)}
+    end
   end
 
-  defp parent(%Thread{agent: agent, project: project, record: record, version: version} = thread) do
-    picks = thread |> current_runs() |> Map.put(:permission, version.permission)
-    %{agent: agent, project: project, record: record, picks: picks}
-  end
-
-  # Its attachments go along, since a session takes only those of its own thread.
-  defp keep_first(child, mid, text, refs) do
-    scope = child.id |> Thread.load() |> Thread.image_scope(nil)
-
-    shared =
-      Enum.reduce_while(refs, [], fn ref, shared ->
-        case Attachments.share(ref, scope) do
-          {:ok, ref} -> {:cont, [ref | shared]}
-          {:error, _reason} -> {:halt, :error}
-        end
-      end)
-
-    if shared == :error do
-      {:error, "An attachment is not there any more. Remove it and attach it again."}
+  defp open_child(%{assigns: %{thread: thread}} = socket, mid, title, text, refs) do
+    with offer when offer != nil <- NewChild.offer(thread),
+         {:ok, child} <- NewChild.open(thread, mid, title, text, refs) do
+      {:noreply, opened(socket, draft_slug(socket), mid, refs, child.title, "/chat/" <> child.id)}
     else
-      Kept.keep(child.id, mid, text, Enum.reverse(shared), opens: true)
-      :ok
+      nil -> {:noreply, socket}
+      {:error, words} -> {:noreply, not_opened(socket, words)}
     end
   end
 
-  defp not_opened(words) when is_binary(words), do: words
-  defp not_opened({:refused, words}), do: words
+  defp not_opened(%{assigns: %{remote: %{}}} = socket, words), do: Remote.put_error(socket, words)
 
-  defp not_opened(reason) do
-    Logger.warning("a thread did not open from another one: #{Thread.reason_word(reason)}")
-    "The new thread did not open. Your message is still here. Send it again."
-  end
+  defp not_opened(socket, words),
+    do: assign(socket, composer_error: words, composer_failure: nil)
 
   # The composer empties now that the thread and its message are stored.
-  defp opened(socket, child, mid) do
-    slug = draft_slug(socket)
-    Process.send_after(self(), {:child_toast_over, child.id}, @child_toast)
+  defp opened(socket, slug, mid, refs, title, path) do
+    Process.send_after(self(), {:child_toast_over, path}, @child_toast)
 
     socket
+    |> remove_images(slug, refs)
     |> drop_sent_chips(slug, mid)
-    |> assign(
-      composer_error: nil,
-      composer_failure: nil,
-      image_error: nil,
-      home_toast: %{text: opened_words(child), opened: child.id}
-    )
+    |> then(&if(draft_slug(&1) == slug, do: not_opened(&1, nil), else: &1))
+    |> assign(image_error: nil, home_toast: %{text: NewChild.opened(title), opened: path})
     |> push_event("draft:sent", %{thread: slug, message_id: mid})
   end
-
-  defp opened_words(%{title: nil}), do: "Sent in a new thread."
-  defp opened_words(%{title: title}), do: "Sent in “#{ThreadRecord.display_title(title)}”"
 
   defp file_refs(chips) do
     for %{kind: :file, meta: ref} <- chips,
@@ -8647,8 +8656,8 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:commitments_changed, _project_id, _thread_id}, socket),
     do: {:noreply, socket |> load_thread_trust() |> maybe_refresh_context_tab()}
 
-  def handle_info({:child_toast_over, id}, socket) do
-    if match?(%{opened: ^id}, socket.assigns.home_toast),
+  def handle_info({:child_toast_over, path}, socket) do
+    if match?(%{opened: ^path}, socket.assigns.home_toast),
       do: {:noreply, assign(socket, home_toast: nil)},
       else: {:noreply, socket}
   end
@@ -11442,6 +11451,20 @@ defmodule OnticWeb.ThreadLive do
 
   def last_sent_missing(_none), do: "You have not sent a message in this thread."
 
+  @doc "Names the thread that Send in a new thread opened, here or on a linked machine."
+  attr :toast, :map, default: nil
+
+  def opened_toast(assigns) do
+    ~H"""
+    <.toast :if={@toast[:opened]} id="child-toast" dismiss="att_dismiss">
+      {@toast.text}
+      <:action id="child-toast-open" click={"att_dismiss" |> JS.push() |> JS.patch(@toast.opened)}>
+        Open
+      </:action>
+    </.toast>
+    """
+  end
+
   @doc """
   The button that goes to the newest message and counts the ones that came below what they
   have seen. It stands in the composer's band beside Last turn (`#last-sent`), so it covers no
@@ -11539,15 +11562,7 @@ defmodule OnticWeb.ThreadLive do
       <:toast>
         <%!-- The page's one toast slot carries Archive thread's toast too. --%>
         <Home.att_toast :if={!@home_toast[:thread_id] && !@home_toast[:opened]} toast={@home_toast} />
-        <.toast :if={@home_toast[:opened]} id="child-toast" dismiss="att_dismiss">
-          {@home_toast.text}
-          <:action
-            id="child-toast-open"
-            click={"att_dismiss" |> JS.push() |> JS.patch("/chat/" <> @home_toast.opened)}
-          >
-            Open
-          </:action>
-        </.toast>
+        <.opened_toast toast={@home_toast} />
         <.toast
           :if={@home_toast[:thread_id]}
           id="thread-toast"
@@ -12151,7 +12166,7 @@ defmodule OnticWeb.ThreadLive do
               open_asks={QuickAct.open_thread(@thread.key, @slug)}
               collapse_on_scroll
               slash
-              new_thread={opens_threads?(@thread) && new_thread_note(@thread)}
+              new_thread={NewChild.note(NewChild.offer(@thread))}
             >
               <:return><.return_live running={@status == :running} /></:return>
               <:question>

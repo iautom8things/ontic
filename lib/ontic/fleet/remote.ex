@@ -2803,6 +2803,49 @@ defmodule Ontic.Fleet.Remote do
   @file_ms to_timeout(second: 30)
 
   @doc """
+  Opens a thread under the peer's thread `slug` with `message` (`text`, `title` and
+  `message_id`) and the files `refs` (`OnticWeb.Peer.ChildController`), and answers its slug and
+  title. The same message id again answers the thread that is there.
+  """
+  @spec open_child(String.t(), String.t(), map(), [map()]) ::
+          {:ok, %{slug: String.t(), title: String.t() | nil}} | {:error, term()}
+  def open_child(instance, slug, message, refs) do
+    with {:ok, files} <- put_files(instance, slug, refs),
+         {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(
+        url: below_thread(slug, ["children"]),
+        json: Map.put(message, "attachments", files),
+        receive_timeout: @file_ms
+      )
+      |> answer()
+      |> child_of()
+    end
+  end
+
+  @doc "The thread that message `message_id` opened on the peer, or `{:error, :not_found}`."
+  @spec child(String.t(), String.t(), String.t()) ::
+          {:ok, %{slug: String.t(), title: String.t() | nil}} | {:error, term()}
+  def child(instance, slug, message_id) do
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.get(url: below_thread(slug, ["children", message_id]), receive_timeout: @decide_ms)
+      |> answer()
+      |> child_of()
+    end
+  end
+
+  defp child_of({:ok, %{"slug" => slug} = json}) do
+    case Ontic.UUID.cast_text(slug) do
+      {:ok, id} -> {:ok, %{slug: id, title: json["title"]}}
+      :error -> invalid_thread_reply()
+    end
+  end
+
+  defp child_of({:ok, _other}), do: invalid_thread_reply()
+  defp child_of(error), do: error
+
+  @doc """
   Sends the files `refs` (`Ontic.Attachments`) to the peer's thread, each as the body
   of its own `POST .../files` and never through memory whole, and answers what a
   `:send` then names as its `attachments`. The peer stores a file by its content, so a

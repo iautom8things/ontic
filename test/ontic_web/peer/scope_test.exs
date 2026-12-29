@@ -147,8 +147,14 @@ defmodule OnticWeb.Peer.ScopeTest do
   # What a call of a route with `rule` names in `world`: its path's parts and its parameters.
   defp named(:thread, w),
     do:
-      {%{"slug" => w.thread.id, "id" => "c-1", "key" => "n-1", "act" => "settle", "seq" => "1"},
-       %{}}
+      {%{
+         "slug" => w.thread.id,
+         "id" => "c-1",
+         "key" => "n-1",
+         "act" => "settle",
+         "seq" => "1",
+         "message_id" => "m-1"
+       }, %{}}
 
   defp named(:worker, w), do: {%{}, %{"ticket_ref" => w.worker.ticket_ref}}
   defp named(:session, w), do: {%{"id" => w.session.id}, %{}}

@@ -279,6 +279,27 @@ defmodule Ontic.Attachments do
   end
 
   @doc """
+  The files another machine names for a message, as `receive_file/3` answered them: only those
+  `scope` took, by what is stored and never by a path that was sent.
+  """
+  @spec taken(term(), {atom() | String.t(), String.t()}) :: [map()]
+  def taken(sent, scope) when is_list(sent) do
+    for %{"id" => id, "name" => name} = file when is_binary(id) and is_binary(name) <- sent,
+        in_scope?(%{id: id}, scope),
+        {:ok, path, mime} <- [locate(id, false)],
+        do: %{
+          id: id,
+          path: path,
+          mime: mime,
+          name: Path.basename(name),
+          width: file["width"],
+          height: file["height"]
+        }
+  end
+
+  def taken(_none, _scope), do: []
+
+  @doc """
   The attachment `ref` for `{domain, thread}` too, with its thumbnail, as the first message
   of a thread opened from another one needs it. A stored file never changes, so it is linked
   where the disk can, and gigabytes take no time.
