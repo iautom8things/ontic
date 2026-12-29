@@ -472,6 +472,246 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
+  @settle_icons ~w(hero-check-circle-mini hero-arrow-uturn-left-mini)
+
+  attr :thread, :map, required: true
+  attr :linked, :string, default: nil, doc: "the page's path when the thread runs elsewhere"
+  attr :artifacts, :boolean, default: false, doc: "a linked machine that answers its Artifacts"
+  attr :open, :atom, default: nil, doc: "`:info` or `:artifacts` while that one is open"
+
+  @doc """
+  The thread's commands at the right edge of the desk (ontic.web.threads.req.edge_commands).
+  They come out when the pointer rests at the edge or the grip takes focus. While the
+  Inspector, a panel or Jump to a turn is open they stay, and that one stands to their left.
+  Each presses its row in More, which keeps every command. The phone has More alone.
+  """
+  def thread_commands(assigns) do
+    assigns = assign(assigns, :commands, edge_commands(assigns))
+
+    ~H"""
+    <div id="thread-commands" phx-hook=".ThreadCommands" class="o-commands max-desk:hidden">
+      <button
+        id="thread-commands-grip"
+        type="button"
+        data-control
+        aria-label="Thread commands"
+        aria-controls="thread-commands-strip"
+        class="o-commands-grip layer-header"
+      >
+      </button>
+      <div
+        id="thread-commands-strip"
+        role="group"
+        aria-label="Thread commands"
+        class="o-commands-strip grid gap-0.5 rounded-lg border border-line bg-raised p-1.5 shadow-pop"
+      >
+        <.icon_button
+          :for={command <- @commands}
+          id={"edge-" <> command.id}
+          icon={command.icon}
+          label={command.label}
+          expanded={command[:expanded]}
+          data-open={command[:expanded]}
+          phx-click={command[:press] && JS.dispatch("click", to: "#" <> command.press)}
+          data-copy={command[:copy]}
+          data-copy-here={command[:copy] && true}
+        >
+          <:badge>
+            <span aria-hidden="true" data-copy-label={command[:copy] && true} class="o-commands-tip">
+              {command.label}
+            </span>
+          </:badge>
+        </.icon_button>
+      </div>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".ThreadCommands">
+        // It opens for a pointer that rests at the edge, not for one that passes, drags the scroll
+        // bar or stands on the header or the composer. ROOM is what the strip takes at the right
+        // side while something stands beside it (--o-side-end). In a window with no room for both,
+        // what opens has the side alone.
+        const EDGE = 28, REST_MS = 160, LEAVE_MS = 350, ROOM = 76
+        const root = document.documentElement
+        export default {
+          mounted() {
+            this.strip = this.el.querySelector("#thread-commands-strip")
+            this.grip = this.el.querySelector("#thread-commands-grip")
+            this.wide = matchMedia("(min-width: 80rem)")
+            this.listeners = new AbortController()
+            const on = (target, name, act) => target.addEventListener(name, act, {signal: this.listeners.signal, passive: true})
+            on(document, "pointermove", e => this.move(e))
+            // Safari shows a focus that comes back after a click as one of the keyboard's, so the
+            // last press says which it is. The capture hears it before a sheet stops it.
+            window.addEventListener("keydown", () => { this.keys = true }, {signal: this.listeners.signal, capture: true})
+            on(document, "pointerdown", e => {
+              this.keys = false
+              this.calm()
+              this.over = this.cover()
+              if (this.out && !this.el.contains(e.target)) this.closeSoon()
+            })
+            on(root, "pointerleave", () => { this.calm(); this.closeSoon() })
+            on(this.el, "focusin", () => { if (this.keyed()) this.show(true) })
+            on(this.el, "focusout", () => this.closeSoon())
+            on(this.grip, "click", () => { this.show(true); this.strip.querySelector("button").focus() })
+            this.strip.addEventListener("click", e => this.uncover(e), {signal: this.listeners.signal, capture: true})
+            on(this.wide, "change", () => this.sync())
+            on(this.el, "keydown", e => {
+              if (e.key !== "Escape" || e.defaultPrevented || !this.out || this.held) return
+              e.stopPropagation()
+              this.grip.focus({preventScroll: true})
+              this.show(false)
+            })
+            // What takes the side: a panel and Jump to a turn mark the page, the Inspector marks
+            // the thread, and the diff is a sheet of the page's overlays.
+            this.thread = document.getElementById("thread")
+            this.watch = new MutationObserver(() => this.sync())
+            this.watch.observe(root, {attributes: true, attributeFilter: ["data-side", "data-turn-index"]})
+            this.watch.observe(this.thread, {attributes: true, attributeFilter: ["data-inspector-open"]})
+            const overlays = document.getElementById("page-overlays")
+            if (overlays) this.watch.observe(overlays, {childList: true, subtree: true})
+            this.sync()
+          },
+          updated() { this.draw() },
+          destroyed() {
+            this.listeners.abort()
+            this.watch.disconnect()
+            this.calm()
+            clearTimeout(this.leaving)
+            root.style.removeProperty("--o-side-end")
+          },
+          taken() {
+            return "side" in root.dataset || "turnIndex" in root.dataset || "inspectorOpen" in this.thread.dataset ||
+              !!document.getElementById("diff-sheet")?.classList.contains("o-inspector")
+          },
+          // The list and a panel stand over the Inspector, which waits under them.
+          cover() { return "turnIndex" in root.dataset ? "turns" : "side" in root.dataset ? "panel" : null },
+          // The command of what is open closes it, and the command of what waits shows it again.
+          // A press outside the list has closed it before the click, so what covered at the press counts.
+          uncover(e) {
+            const button = e.target.closest("button"), over = e.detail ? this.over : this.cover()
+            if (!over || !button || !(button.id === "edge-turns" ? over === "turns" : "open" in button.dataset)) return
+            e.stopPropagation()
+            if (over === "turns") this.js().setAttribute(document.getElementById("turn-index"), "data-state", "closed")
+            if (button.id !== "edge-turns") window.dispatchEvent(new CustomEvent("ontic:side-open"))
+          },
+          sync() {
+            const taken = this.taken(), held = taken && this.wide.matches
+            this.gone = taken && !held
+            if (held !== !!this.held) {
+              this.held = held
+              if (held) root.style.setProperty("--o-side-end", ROOM + "px")
+              else root.style.removeProperty("--o-side-end")
+              if (held) this.show(true)
+              else this.closeSoon()
+            }
+            this.draw()
+          },
+          move(e) {
+            if (e.pointerType !== "mouse") return
+            const at = e.target
+            const near = e.clientX >= innerWidth - EDGE && !e.buttons && at.closest?.("#main") && !at.closest("#thread-top, #composer-dock")
+            if (near || (this.out && this.el.contains(at))) {
+              clearTimeout(this.leaving)
+              this.leaving = null
+              if (!this.out) this.resting ||= setTimeout(() => this.show(true), REST_MS)
+            } else {
+              this.calm()
+              if (this.out && !this.leaving) this.closeSoon()
+            }
+          },
+          keyed() { return !!this.keys && this.el.contains(document.activeElement) },
+          calm() {
+            clearTimeout(this.resting)
+            this.resting = null
+          },
+          closeSoon() {
+            clearTimeout(this.leaving)
+            this.leaving = setTimeout(() => {
+              this.leaving = null
+              if (!this.held && !this.keyed() && !this.strip.matches(":hover")) this.show(false)
+            }, LEAVE_MS)
+          },
+          show(out) {
+            this.calm()
+            clearTimeout(this.leaving)
+            this.leaving = null
+            this.out = out
+            this.draw()
+          },
+          draw() {
+            this.el.toggleAttribute("data-out", !!this.out && !this.gone)
+            this.el.toggleAttribute("data-gone", !!this.gone)
+            const over = this.cover()
+            for (const button of this.strip.querySelectorAll("[aria-expanded]")) {
+              const open = String(button.id === "edge-turns" ? over === "turns" : !over && "open" in button.dataset)
+              if (button.getAttribute("aria-expanded") !== open) button.setAttribute("aria-expanded", open)
+            }
+          },
+        }
+      </script>
+    </div>
+    """
+  end
+
+  # The commands of More that the edge offers, under the conditions More has for each.
+  defp edge_commands(%{thread: thread, linked: linked} = assigns) do
+    settle = thread |> tuck_items("thread-snooze") |> Enum.find(&(&1.icon in @settle_icons))
+
+    Enum.filter(
+      [
+        %{
+          id: "turns",
+          press: "turn-index-toggle",
+          icon: "hero-queue-list-mini",
+          label: "Jump to a turn",
+          expanded: false
+        },
+        Map.get(thread, :version) &&
+          %{
+            id: "find",
+            press: "thread-find-toggle",
+            icon: "hero-document-magnifying-glass-mini",
+            label: "Find in this thread"
+          },
+        (assigns.artifacts || Map.get(thread, :agent)) &&
+          %{
+            id: "artifacts",
+            press: "artifacts-toggle",
+            icon: "hero-window-mini",
+            label: "Artifacts",
+            expanded: assigns.open == :artifacts
+          },
+        if(linked, do: Map.get(thread, :watch), else: thread.kind in [:chat, :worker]) &&
+          %{
+            id: "watch-pr",
+            press: "thread-watch-pr",
+            icon: "hero-code-bracket-square-mini",
+            label: "Watch PR"
+          },
+        %{
+          id: "copy-link",
+          copy: linked || "/chat/" <> thread.slug,
+          icon: "hero-link-mini",
+          label: "Copy link"
+        },
+        %{
+          id: "annotate",
+          press: "thread-more-annotate",
+          icon: "hero-camera-mini",
+          label: "Annotate page"
+        },
+        settle && %{id: "settle", press: settle.id, icon: settle.icon, label: settle.label},
+        (Map.get(thread, :version) || linked) &&
+          %{
+            id: "info",
+            press: if(linked, do: "more-thread-info", else: "thread-info"),
+            icon: "hero-information-circle",
+            label: "Session info",
+            expanded: assigns.open == :info
+          }
+      ],
+      & &1
+    )
+  end
+
   @doc """
   Last turn in the thread's header: goes to the owner's own last message. The page's
   .ThreadScroll hook does it. On the phone it is the arrow alone.

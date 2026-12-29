@@ -42,6 +42,41 @@ defmodule OnticWeb.ThreadCraftTest do
     doc |> LazyHTML.query(selector) |> LazyHTML.attribute("class") |> Enum.join(" ")
   end
 
+  # What a command at the edge presses is a control of the page, most of them More's.
+  defp edge(view) do
+    d = view |> render() |> doc()
+
+    for button <- LazyHTML.query(d, "#thread-commands-strip button") do
+      [id] = LazyHTML.attribute(button, "id")
+      [label] = LazyHTML.attribute(button, "aria-label")
+      assert text(button, ".o-commands-tip") |> String.trim() == label
+
+      with [press] <- LazyHTML.attribute(button, "phx-click") do
+        [["dispatch", %{"event" => "click", "to" => to}]] = Jason.decode!(press)
+        assert has_element?(view, to), "#{id} presses #{to}"
+      end
+
+      id
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.edge_commands"
+  test "the thread's commands stand at the right edge, and the open one is lit", %{conn: conn} do
+    view = page(conn, ~p"/chat/triage-pm")
+
+    assert ["edge-turns", "edge-find", "edge-artifacts", "edge-watch-pr", "edge-copy-link" | rest] =
+             edge(view)
+
+    assert ["edge-annotate" | rest] = rest
+    assert List.last(rest) == "edge-info"
+    assert has_element?(view, "#thread-commands.max-desk\\:hidden #thread-commands-grip")
+    assert has_element?(view, "#edge-copy-link[data-copy='/chat/triage-pm'][data-copy-here]")
+
+    view |> element("#thread-info") |> render_click()
+    assert has_element?(view, "#edge-info[aria-expanded=true][data-open]")
+    assert has_element?(view, "#edge-artifacts[aria-expanded=false]:not([data-open])")
+  end
+
   @tag spec: [
          "ontic.web.threads.req.empty_thread",
          "ontic.web.threads.req.phone_nav",

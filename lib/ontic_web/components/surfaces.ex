@@ -2325,6 +2325,8 @@ defmodule OnticWeb.Components.Surfaces do
         const CHAT = 400, LEAST = 360, STEP = 16
         // In a lower window, as on a phone on its side, the chat would show a line or two.
         const LOW = 480
+        // What the commands take, as .ThreadCommands sets it.
+        const STRIP = 76
         const KEY = "ontic:side-width", VAR = "--o-side-width"
         // What opens the Inspector, which shares the right side with the panel.
         const INSPECTOR = "#inspector-toggle, #ledger-attention, #usage-rings, #toolbar-rings, #thread-guard, #thread-autonomy-pill"
@@ -2388,12 +2390,17 @@ defmodule OnticWeb.Components.Surfaces do
             if (item) return !!ref && (item === ref || item.endsWith("--" + ref))
             return url.pathname === this.figure.querySelector("img[data-side-src]")?.dataset.sideSrc
           },
-          fits() { return !!this.main && this.main.clientWidth >= CHAT + LEAST },
+          // The thread's commands keep their place at the edge while it is open (.ThreadCommands).
+          space() {
+            const strip = document.getElementById("thread-commands") && matchMedia("(min-width: 80rem)").matches
+            return this.main.clientWidth - (strip ? STRIP : 0)
+          },
+          fits() { return !!this.main && this.space() >= CHAT + LEAST },
           // Asked only as it opens: a keyboard on the screen lowers the window too.
           opens() { return this.fits() && window.innerHeight >= LOW },
           // 0 is no choice of theirs: half of the room.
           size(px) {
-            const room = this.main.clientWidth
+            const room = this.space()
             const width = Math.round(Math.min(room - CHAT, Math.max(LEAST, px || room / 2)))
             root.style.setProperty(VAR, width + "px")
             this.el.querySelector("[data-side-grip]").setAttribute("aria-valuenow", width)

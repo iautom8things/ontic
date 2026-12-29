@@ -182,6 +182,26 @@ defmodule OnticWeb.LinkedTabsTest do
     assert has_element?(view, "#ledger-pr-detail-#{c.pr.id}", "Dig the tunnel")
   end
 
+  @tag spec: "ontic.web.threads.req.edge_commands"
+  test "a linked thread has the commands at the right edge", c do
+    annex!()
+    {:ok, view, _html} = live(c.conn, @path)
+
+    for {id, press} <- [
+          {"turns", "turn-index-toggle"},
+          {"watch-pr", "thread-watch-pr"},
+          {"annotate", "thread-more-annotate"},
+          {"info", "more-thread-info"}
+        ] do
+      assert has_element?(view, "#thread-commands-strip #edge-#{id}[phx-click*='##{press}']"), id
+      assert has_element?(view, "#thread-more ##{press}"), press
+    end
+
+    assert has_element?(view, "#edge-copy-link[data-copy='#{@path}']")
+    view |> element("#more-thread-info") |> render_click()
+    assert has_element?(view, "#edge-info[aria-expanded=true]")
+  end
+
   test "Watch PR asks annex to watch for this thread, and a refusal stays in the sheet", c do
     annex!()
     {:ok, view, _html} = live(c.conn, @path)

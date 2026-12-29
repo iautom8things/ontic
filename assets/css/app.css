@@ -3693,7 +3693,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 @media (min-width: 70rem) {
   #thread[data-inspector-open],
   body:has(#diff-sheet.o-inspector) #thread {
-    margin-inline-end: var(--o-layout-drawer);
+    margin-inline-end: calc(var(--o-layout-drawer) + var(--o-side-end, 0px));
   }
 
   .o-scrim:has(+ .o-inspector) {
@@ -3701,8 +3701,81 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 
   .o-inspector {
+    inset-inline-end: var(--o-side-end, 0px);
     box-shadow: none;
   }
+}
+
+/* From here the thread's commands stand beside it, and their tips show over it. */
+@media (min-width: 80rem) {
+  .o-inspector {
+    @apply layer-header;
+  }
+}
+
+/* The thread's commands at the right edge (ThreadComponents.thread_commands/1). The grip and the
+   strip stand clear of the scroll bar. */
+.o-commands-strip,
+.o-commands-grip {
+  position: fixed;
+  inset-inline-end: calc(var(--o-sp-4) - 2px);
+  inset-block-start: 50%;
+  translate: 0 -50%;
+}
+
+.o-commands-strip {
+  @apply layer-menu;
+  visibility: hidden;
+  opacity: 0;
+  translate: var(--o-sp-4) -50%;
+  transition-property: translate, opacity, visibility;
+  transition-duration: var(--o-dur-quick);
+  transition-timing-function: var(--o-ease-out);
+
+  .o-commands[data-out] & {
+    visibility: visible;
+    opacity: 1;
+    translate: 0 -50%;
+  }
+}
+
+.o-commands-tip {
+  position: absolute;
+  inset-inline-end: calc(100% + var(--o-sp-3));
+  inset-block-start: 50%;
+  translate: 0 -50%;
+  padding: var(--o-sp-1) var(--o-sp-2);
+  border-radius: var(--o-radius-sm);
+  background-color: var(--o-ink);
+  color: var(--o-canvas);
+  font-size: var(--o-fs-caption);
+  font-weight: var(--o-weight-semibold);
+  line-height: var(--o-lh-caption);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+
+  /* A lit command has what it opened beside it. */
+  :is(button:hover, button:focus-visible):not([aria-expanded="true"]) > & { opacity: 1; }
+}
+
+.o-commands-grip {
+  display: grid;
+  place-items: center;
+  inline-size: var(--o-sp-3);
+  block-size: var(--o-sp-8);
+  cursor: pointer;
+
+  &::after {
+    content: "";
+    inline-size: var(--o-sp-1);
+    block-size: 100%;
+    border-radius: var(--o-radius-full);
+    background-color: var(--o-edge);
+  }
+
+  .o-commands[data-out] & { opacity: 0; pointer-events: none; }
+  .o-commands[data-gone] & { visibility: hidden; }
 }
 
 /* What an agent showed, in the panel on the right (Surfaces.side_panel/1): the figure stays
@@ -3873,10 +3946,15 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
 /* While Jump to a turn is open it stands in the Inspector's column and the thread makes room, so
    it covers no message. The hook sets the mark (.ThreadRail). What takes that side already keeps
-   its own margin, and the list opens over it. Under 1280px the thread would get too narrow. */
+   its own margin, and the list takes its place meanwhile. Under 1280px the thread would get too narrow. */
 @media (min-width: 80rem) {
   :where(:root[data-turn-index]) #thread {
     margin-inline-end: calc(var(--o-layout-drawer) + var(--o-side-end, 0px));
+  }
+
+  /* One thing at a time stands there: what was open waits under the list. */
+  :root[data-turn-index] :is(.o-inspector, .o-side[data-side=""] > figure) {
+    visibility: hidden;
   }
 
   :root[data-turn-index] #turn-index {
