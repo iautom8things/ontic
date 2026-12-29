@@ -259,22 +259,36 @@ defmodule OnticWeb.Inspector do
     assigns =
       assigns
       |> assign(:active, Logins.pair(assigns.active))
-      |> update(:profiles, fn profiles, %{active: active} ->
-        Enum.sort_by(profiles, &(Logins.pair(&1) != active))
-      end)
+      |> assign(:parted, parted(assigns.profiles, Logins.pair(assigns.active)))
 
+    # The open thread's login stands first, over a hairline. The others keep their order.
+    ~H"""
+    <%= for p <- @parted do %>
+      <span :if={p == :line} class="h-px w-6 bg-line" aria-hidden="true"></span>
+      <.ring_button :if={p != :line} p={p} placement={@placement} active={@active} />
+    <% end %>
+    """
+  end
+
+  defp parted(profiles, active) do
+    case Enum.split_with(profiles, &(Logins.pair(&1) == active)) do
+      {[_ | _] = own, [_ | _] = others} -> own ++ [:line | others]
+      {own, others} -> own ++ others
+    end
+  end
+
+  defp ring_button(assigns) do
     ~H"""
     <.button
-      :for={p <- @profiles}
-      id={if @placement == :more, do: "more-ring-" <> key(p), else: "toolbar-ring-" <> key(p)}
+      id={if @placement == :more, do: "more-ring-" <> key(@p), else: "toolbar-ring-" <> key(@p)}
       intent={:tertiary}
       class={[current_bar(:row), "size-(--o-hit) shrink-0 p-0!"]}
-      aria-current={@active == Logins.pair(p) && "true"}
-      {ring_action(@placement, p)}
-      title={summary(p)}
-      aria-label={summary(p)}
+      aria-current={@active == Logins.pair(@p) && "true"}
+      {ring_action(@placement, @p)}
+      title={summary(@p)}
+      aria-label={summary(@p)}
     >
-      <.ring profile={p} />
+      <.ring profile={@p} />
     </.button>
     """
   end
@@ -410,6 +424,11 @@ defmodule OnticWeb.Inspector do
     end
   end
 
+  # The two rings' radii. With them the outer label, the inner label and the mark stack at
+  # noon with at least 1.5 px between them, and the mark clears the inner track.
+  @outer 41
+  @inner 28
+
   defp slots(p) do
     windows =
       p.windows
@@ -417,7 +436,7 @@ defmodule OnticWeb.Inspector do
       |> Enum.reject(&(&1.state == :error or (&1.state == :ok and is_nil(&1.used))))
       |> Pace.closest_first()
 
-    for {names, radius} <- [{["7d", "30d"], 40}, {["5h"], 25}],
+    for {names, radius} <- [{["7d", "30d"], @outer}, {["5h"], @inner}],
         w = Enum.find(windows, &(&1.window in names)),
         do: {w, radius}
   end
@@ -428,19 +447,29 @@ defmodule OnticWeb.Inspector do
       <svg viewBox="-5 -5 110 110" fill="none" class="absolute inset-0 size-full">
         <.track :for={{w, r} <- slots(@profile)} w={w} r={r} />
       </svg>
-      <.harness_mark harness={@profile.harness} class="size-3 translate-y-1" />
+      <.harness_mark harness={@profile.harness} class="size-2.5 translate-y-0.75" />
     </span>
     """
   end
 
   defp track(%{w: w, r: r} = assigns) do
     level = if w.state == :inactive, do: :idle, else: Pace.level(w) || :room
-    gap = if r == 25, do: 64, else: 44
+    # The inner tick stops at its track's inside edge, which leaves the mark its room.
+    {gap, baseline, tick_length} = if r == @inner, do: {64, 41, 9}, else: {44, 19.5, 12}
     sweep = 360 - 2 * gap
     used = if level == :used_up, do: 100, else: clamp(w.used)
     stop = gap + sweep * used / 100
     tick = if level != :idle && is_number(w.elapsed), do: gap + sweep * clamp(w.elapsed) / 100
-    assigns = assign(assigns, level: level, gap: gap, stop: stop, tick: tick)
+
+    assigns =
+      assign(assigns,
+        level: level,
+        gap: gap,
+        baseline: baseline,
+        stop: stop,
+        tick: tick,
+        tick_length: tick_length
+      )
 
     ~H"""
     <g data-window={@w.window} data-level={@level} stroke="currentColor" class="text-edge">
@@ -467,13 +496,13 @@ defmodule OnticWeb.Inspector do
         <path
           :for={{color, width} <- [{"text-canvas", 7}, {"text-ink", 3}]}
           class={color}
-          d={"M50 #{50-@r-6}v12"}
+          d={"M50 #{50 - @r - 6}v#{@tick_length}"}
           stroke-width={width}
         />
       </g>
       <text
         x="50"
-        y={if @r == 40, do: 21, else: 46}
+        y={@baseline}
         text-anchor="middle"
         fill="currentColor"
         stroke="none"
@@ -497,9 +526,12 @@ defmodule OnticWeb.Inspector do
   defp arc(r, a, b),
     do: "M#{point(r, a)} A#{r} #{r} 0 #{if b - a > 180, do: 1, else: 0} 1 #{point(r, b)}"
 
+  # The inner teeth end where the outer tick starts.
   defp teeth(r, a, b) do
+    tip = if r == @inner, do: r + 7, else: r + 8
+
     for angle <- (a + 6)..(trunc(b) - 6)//14, into: "" do
-      "M#{point(r + 2, angle - 5)} L#{point(r + 8, angle)} L#{point(r + 2, angle + 5)}Z"
+      "M#{point(r + 2, angle - 5)} L#{point(tip, angle)} L#{point(r + 2, angle + 5)}Z"
     end
   end
 end

@@ -63,6 +63,40 @@ async page => {
         return box.height
       }))
     check(sizes.length && Math.min(...sizes) >= 9, "Small labels " + sizes)
+    // The outer label, the inner label and the mark stack at noon, clear of each other and of
+    // the inner track. A label's own box has the font's room in it, so this reads its ink.
+    const crowded = await el("#toolbar-rings span:has(> svg text):visible, #usage-rings span:has(> svg text):visible").evaluateAll(rings =>
+      rings.flatMap(ring => {
+        const logo = ring.querySelector("svg[data-harness]").getBoundingClientRect()
+        const pen = document.createElement("canvas").getContext("2d")
+        const boxes = [...ring.querySelectorAll("text")].map(label => {
+          const css = getComputedStyle(label)
+          pen.font = css.fontWeight + " " + css.fontSize + " " + css.fontFamily
+          pen.textAlign = "center"
+          const name = label.textContent.trim()
+          const ink = pen.measureText(name)
+          const matrix = label.getScreenCTM()
+          const at = new DOMPoint(label.x.baseVal[0].value, label.y.baseVal[0].value).matrixTransform(matrix)
+          return {name,
+            left: at.x - ink.actualBoundingBoxLeft * matrix.a, right: at.x + ink.actualBoundingBoxRight * matrix.a,
+            top: at.y - ink.actualBoundingBoxAscent * matrix.d, bottom: at.y + ink.actualBoundingBoxDescent * matrix.d}
+        }).sort((a, b) => a.top - b.top)
+        const stack = [...boxes, {name: "mark", left: logo.left, right: logo.right, top: logo.top, bottom: logo.bottom}]
+        const faults = stack.slice(1).filter((box, i) => box.top - stack[i].bottom < 1)
+          .map(box => box.name + " sits on what is above it")
+        if (logo.width < 10) faults.push("mark under 10 px")
+        for (const path of ring.querySelectorAll("[data-window='5h'] path")) {
+          const inverse = path.getScreenCTM().inverse()
+          for (let x = logo.left; x <= logo.right; x += 0.5)
+            for (let y = logo.top; y <= logo.bottom; y += 0.5)
+              if (path.isPointInStroke(new DOMPoint(x, y).matrixTransform(inverse))) {
+                faults.push("mark touches the inner track")
+                x = y = Infinity
+              }
+        }
+        return faults
+      }))
+    check(!crowded.length, "Crowded ring: " + crowded.join(", "))
     await ring.focus()
     check(/\d+[hd] \d+% used/.test(await ring.getAttribute("title")) &&
       await ring.getAttribute("title") === await ring.getAttribute("aria-label"), "Missing percentage")

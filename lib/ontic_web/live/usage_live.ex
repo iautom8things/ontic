@@ -7,16 +7,18 @@ defmodule OnticWeb.UsageLive do
 
   The head says once when the limits were checked. Closest to a limit
   comes first with up to three windows ranked by `Ontic.Usage.Pace`, then each
-  signed-in profile's windows sit side by side from `sm` up, and the
+  signed-in profile's windows in columns that line up down the board, and the
   profiles agent-usage could not read fold into one closing line. Native
   activity follows once the limits are read or have failed, so no part
-  moves when the other lands.
+  moves when the other lands. Both parts lay out by their own width, not the
+  window's, since a wide sidebar leaves a desktop page as narrow as a phone's.
 
   Both reads start on the connected mount through `assign_async/3`, so the
   first paint runs no query and no command, and agent-usage never holds
   the page. Refresh limits measures again past the 60 second cache, and
-  stays disabled with a spinner until the new limits land; a range
-  pick or a focus change reads the summary again.
+  stays disabled with a spinner until the new limits land. A range pick keeps
+  the last numbers up, dimmed, until the new ones land. A focus change clears
+  them at once, since they belong to another domain.
   """
   use OnticWeb, :live_view
 
@@ -47,7 +49,7 @@ defmodule OnticWeb.UsageLive do
   @impl Phoenix.LiveView
   def handle_event("range", %{"range" => range}, socket) do
     case Map.fetch(@ranges, range) do
-      {:ok, range} -> {:noreply, socket |> assign(:range, range) |> load_summary()}
+      {:ok, range} -> {:noreply, socket |> assign(range: range, ctx: nil) |> load_summary()}
       :error -> {:noreply, socket}
     end
   end
@@ -143,7 +145,7 @@ defmodule OnticWeb.UsageLive do
 
   @impl Phoenix.LiveView
   def handle_info({:domain_focus_changed, _focus}, socket),
-    do: {:noreply, load_summary(socket)}
+    do: {:noreply, socket |> assign(:ctx, nil) |> load_summary(reset: true)}
 
   def handle_info({:ledger_changed, %{tables: tables}}, socket) do
     {:noreply, if("profile_domains" in tables, do: load_windows(socket, []), else: socket)}
@@ -154,10 +156,18 @@ defmodule OnticWeb.UsageLive do
   defp load_windows(socket, opts),
     do: OnticWeb.Live.Shell.assign_windows(socket, :windows, fn -> Logins.windows(opts) end)
 
-  defp load_summary(socket) do
+  # The summary names the range it was read for, so its words never run ahead of
+  # its numbers while the next range is on its way.
+  defp load_summary(socket, opts \\ []) do
     %{range: range, domain_focus: focus} = socket.assigns
     focus = OnticWeb.DomainFocus.wall(focus)
-    assign_async(socket, :summary, fn -> {:ok, %{summary: Summary.load(range, focus)}} end)
+
+    assign_async(
+      socket,
+      :summary,
+      fn -> {:ok, %{summary: range |> Summary.load(focus) |> Map.put(:range, range)}} end,
+      opts
+    )
   end
 
   @impl Phoenix.LiveView
@@ -236,8 +246,19 @@ defmodule OnticWeb.UsageLive do
       <:failed :let={reason}>
         <.failure id="usage-windows-failed" failure={problem("Reading the limits", reason)}>
           Could not read the limits.
+          <:retry><.refresh_limits id="usage-windows-retry" /></:retry>
         </.failure>
       </:failed>
+      <%!-- A refresh that fails keeps the last good limits, and the head still
+           says when those were checked. --%>
+      <.failure
+        :if={@windows.failed}
+        id="usage-refresh-failed"
+        failure={problem("Refreshing the limits", @windows.failed)}
+      >
+        Could not refresh the limits.
+        <:retry><.refresh_limits id="usage-refresh-retry" /></:retry>
+      </.failure>
       <p
         :if={unknown_limits?(harnesses)}
         id="usage-unknown"
@@ -250,9 +271,9 @@ defmodule OnticWeb.UsageLive do
         :if={not unknown_limits?(harnesses)}
         id="usage-windows"
         aria-labelledby="usage-windows-title"
-        class="mt-8 grid gap-2"
+        class="@container mt-8 grid gap-2"
       >
-        <h2 id="usage-windows-title" class="px-1 text-meta font-semibold text-graphite">Limits</h2>
+        <h2 id="usage-windows-title" class="px-1 text-lead font-semibold text-ink">Limits</h2>
         <ul id="usage-limits" class="divide-y divide-line rounded-xl border border-line bg-raised">
           <%= for entry <- harnesses do %>
             <li
@@ -278,6 +299,14 @@ defmodule OnticWeb.UsageLive do
         <.signed_out_line profiles={Enum.flat_map(harnesses, &signed_out(&1.profiles))} />
       </section>
     </.async_result>
+    """
+  end
+
+  attr :id, :string, required: true
+
+  defp refresh_limits(assigns) do
+    ~H"""
+    <.button id={@id} size="sm" phx-click="refresh">Refresh limits</.button>
     """
   end
 
@@ -322,7 +351,7 @@ defmodule OnticWeb.UsageLive do
             <span class="ml-auto flex items-baseline gap-2">
               <.state_word window={window} />
               <span class="text-title font-semibold text-ink tabular-nums">
-                {Pace.percent(window)}%
+                {Pace.percent(window)}%<span class="ml-1 text-meta font-regular text-ink-2">used</span>
               </span>
             </span>
           </div>
@@ -373,56 +402,64 @@ defmodule OnticWeb.UsageLive do
       )
 
     # The state word sits once, on the window it belongs to, never again
-    # on the profile's head line.
+    # on the profile's head line. The 5 hour windows and the longer ones each
+    # keep a column of their own, so the pace ticks line up down the board.
     ~H"""
     <li
       id={@id}
       data-profile-row
       tabindex="0"
       aria-current={@current && "true"}
-      class={[current_bar(:row), "grid gap-3 px-4 py-3"]}
+      class={[
+        current_bar(:row),
+        "grid gap-x-4 gap-y-3 px-4 py-3 @xl:grid-cols-2 @3xl:grid-cols-11"
+      ]}
     >
       <.reveal :if={@current} id="usage-reveal" target={@id} key={@id} />
-      <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <div class="flex flex-wrap content-start items-center gap-x-2 gap-y-1 @xl:col-span-2 @3xl:col-span-3">
         <.harness_name harness={@profile.harness} />
         <.profile_tag profile={@profile.profile} domain={@profile.domain} />
         <.row_menu_button id={@id <> "-more"} class="ml-auto desk:hidden" />
       </div>
       <p
         :if={is_nil(@profile.error) and @limits == [] and @credits == []}
-        class="text-meta text-graphite"
+        class={[limits_width(), "text-meta text-graphite"]}
       >
         {Ontic.Agents.Presence.word(:idle)}
       </p>
-      <div :if={@limits != []} class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-        <div
-          :for={window <- @limits}
-          id={window_id(@id, window)}
-          data-state={window.state}
-          class="grid content-start gap-1.5"
-        >
-          <div class="flex items-baseline gap-2 text-body-sm">
-            <span class="font-semibold text-ink">
-              {window_title(window)}
-            </span>
-            <span class="text-ink-2 tabular-nums">{used_words(window)}</span>
-            <span class="ml-auto"><.state_word window={window} /></span>
-          </div>
-          <.meter
-            :if={is_number(window.used) and window.state != :error}
-            id={window_id(@id, window) <> "-meter"}
-            label={window_name(window.window) <> " used"}
-            value={Pace.percent(window)}
-            mark={window.state == :ok && window.elapsed}
-            tone={Pace.tone(window)}
-          />
-          <p class="text-meta text-graphite">{window_line(window)}</p>
+      <div
+        :for={window <- @limits}
+        id={window_id(@id, window)}
+        data-state={window.state}
+        class={[
+          "grid content-start gap-1.5 @3xl:col-span-4",
+          if(window.window == "5h",
+            do: "@xl:col-start-1 @3xl:col-start-4",
+            else: "@xl:col-start-2 @3xl:col-start-8"
+          )
+        ]}
+      >
+        <div class="flex flex-wrap items-baseline gap-x-2 text-body-sm">
+          <span class="font-semibold text-ink">
+            {window_title(window)}
+          </span>
+          <span class="text-ink-2 tabular-nums">{used_words(window)}</span>
+          <span class="ml-auto"><.state_word window={window} /></span>
         </div>
+        <.meter
+          :if={is_number(window.used) and window.state != :error}
+          id={window_id(@id, window) <> "-meter"}
+          label={window_name(window.window) <> " used"}
+          value={Pace.percent(window)}
+          mark={window.state == :ok && window.elapsed}
+          tone={Pace.tone(window)}
+        />
+        <p class="text-meta text-graphite">{window_line(window)}</p>
       </div>
       <p
         :for={extra <- @credits}
         :if={extra.detail != ""}
-        class="text-meta text-graphite"
+        class={[limits_width(), "border-t border-line pt-2 text-meta text-graphite tabular-nums"]}
       >
         <span class="font-semibold text-ink-2">{sentence(extra.limit)}</span>
         <span>{extra.detail}</span>
@@ -430,6 +467,9 @@ defmodule OnticWeb.UsageLive do
     </li>
     """
   end
+
+  # Under both columns of windows.
+  defp limits_width, do: "@xl:col-span-2 @3xl:col-span-8 @3xl:col-start-4"
 
   attr :profiles, :list, required: true
 
@@ -461,136 +501,178 @@ defmodule OnticWeb.UsageLive do
 
   defp activity(assigns) do
     ~H"""
-    <section id="usage-activity" aria-labelledby="usage-activity-title" class="mt-8 grid gap-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 px-1">
-        <h2 id="usage-activity-title" class="text-meta font-semibold text-graphite">
-          Activity on this machine
-        </h2>
+    <section
+      id="usage-activity"
+      aria-labelledby="usage-activity-title"
+      class="@container mt-8 grid grid-cols-1 gap-3"
+    >
+      <%!-- The note has room of its own at every width, beside the range where it is
+           narrow, so it comes and goes without moving a thing. --%>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-1 @lg:flex-nowrap">
+        <div class="flex min-w-0 items-center gap-2 @max-lg:w-full">
+          <h2 id="usage-activity-title" class="shrink-0 text-lead font-semibold text-ink">
+            Activity
+          </h2>
+          <.instance_tag name={Ontic.Instances.name()} variant={:pill} />
+        </div>
         <.segmented
           id="usage-range"
           label="Range"
           name="range"
           value={@range}
           on_pick="range"
-          wrap
+          class="shrink-0 @lg:order-last @lg:ml-auto"
           options={[
             %{value: :day, label: "24h"},
             %{value: :week, label: "7d"},
             %{value: :month, label: "30d"}
           ]}
         />
-      </div>
-      <.async_result :let={summary} assign={@summary}>
-        <:loading>
-          <p
-            id="usage-activity-loading"
-            class="flex items-center gap-2 px-1 text-body-sm text-graphite"
-          >
-            <.spinner /> Adding up the turns
-          </p>
-        </:loading>
-        <:failed :let={reason}>
-          <.failure id="usage-activity-failed" failure={problem("Adding up the turns", reason)}>
-            Could not add up the turns.
-          </.failure>
-        </:failed>
         <p
-          :if={summary.by_profile == []}
-          id="usage-activity-empty"
-          class="px-1 text-body-sm text-graphite"
+          :if={checking?(@summary)}
+          id="usage-activity-busy"
+          role="status"
+          class="flex shrink-0 items-center gap-2 text-meta text-graphite"
         >
-          No turns on this machine in the last {range_label(@range)}.
+          <.spinner /> Adding up {range_label(@range)}
         </p>
-        <div :if={summary.by_profile != []} class="grid gap-3">
-          <div class="grid gap-px overflow-hidden rounded-xl border border-line bg-line">
-            <%!-- On the phone Tokens takes its own row under Cost and Turns, so
-                 its breakdown toggle keeps its words. --%>
-            <dl id="usage-totals" class="grid grid-cols-2 gap-px sm:grid-cols-3">
-              <.total id="usage-total-cost" label="Cost" value={cost(summary.totals)} />
-              <.total
-                id="usage-total-tokens"
-                label="Tokens"
-                value={tokens(summary.totals, :all)}
-                class="order-last col-span-2 sm:order-none sm:col-span-1"
-              >
-                <.disclosure_button
-                  :if={summary.totals.reported?}
-                  id="usage-tokens-toggle"
-                  controls="usage-tokens-breakdown"
-                  display="grid"
-                  class="-ml-2.5 justify-self-start"
-                />
-              </.total>
-              <.total id="usage-total-turns" label="Turns" value={count(summary.totals.turns)} />
-            </dl>
-            <dl
-              :if={summary.totals.reported?}
-              id="usage-tokens-breakdown"
-              class="hidden grid-cols-2 gap-px sm:grid-cols-4"
-            >
-              <.total label="Uncached input" value={tokens(summary.totals, :input)} small />
-              <.total label="Cache read" value={tokens(summary.totals, :cache_read)} small />
-              <.total label="Cache write" value={tokens(summary.totals, :cache_write)} small />
-              <.total label="Output" value={tokens(summary.totals, :output)} small />
-            </dl>
-          </div>
+      </div>
+      <%!-- A failed range leaves no older numbers under the picked one. --%>
+      <.failure
+        :if={@summary.failed}
+        id="usage-activity-failed"
+        failure={problem("Adding up #{range_label(@range)} of turns", @summary.failed)}
+      >
+        Could not add up {range_label(@range)}.
+        <:retry>
+          <.button id="usage-activity-retry" size="sm" phx-click="range" phx-value-range={@range}>
+            Retry
+          </.button>
+        </:retry>
+      </.failure>
+      <.spent
+        :if={@summary.ok? and is_nil(@summary.failed)}
+        summary={@summary.result}
+        pending={checking?(@summary)}
+      />
+    </section>
+    """
+  end
 
-          <h3 class="mt-2 px-1 text-meta font-semibold text-graphite">By harness and profile</h3>
-          <ul
-            id="usage-by-profile"
-            class="divide-y divide-line rounded-xl border border-line bg-raised"
-          >
-            <li
-              :for={row <- summary.by_profile}
-              id={profile_row_id(row)}
-              tabindex="0"
-              class={[spend_row(), "relative max-desk:pr-16"]}
+  attr :summary, :map, required: true
+  attr :pending, :boolean, required: true
+
+  # Totals, rows and pauses of one read. They dim together while the next range
+  # adds up and change together when it lands.
+  defp spent(assigns) do
+    ~H"""
+    <div
+      id="usage-spent"
+      class={["grid grid-cols-1 gap-3", @pending && "opacity-50"]}
+      aria-busy={to_string(@pending)}
+      inert={@pending}
+    >
+      <p
+        :if={@summary.by_profile == []}
+        id="usage-activity-empty"
+        class="px-1 text-body-sm text-graphite"
+      >
+        No turns in the last {range_label(@summary.range)}.
+      </p>
+      <%= if @summary.by_profile != [] do %>
+        <div class="grid gap-px overflow-hidden rounded-xl border border-line bg-line">
+          <%!-- Where it is narrow Tokens takes its own row under Cost and Turns, so
+               its breakdown toggle keeps its words. --%>
+          <dl id="usage-totals" class="grid grid-cols-2 gap-px @lg:grid-cols-3">
+            <.total
+              id="usage-total-cost"
+              label={cost_label(@summary)}
+              value={cost(@summary.totals)}
+            />
+            <.total
+              id="usage-total-tokens"
+              label="Tokens"
+              value={tokens(@summary.totals, :all)}
+              class="order-last col-span-2 @lg:order-none @lg:col-span-1"
             >
-              <span class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                <.harness_name :if={row.harness} harness={row.harness} />
-                <.profile_tag :if={row.profile} profile={row.profile} domain={row.domain} />
-              </span>
-              <.spend row={row} />
-              <.row_menu_button
-                id={profile_row_id(row) <> "-more"}
-                class="absolute! top-1/2 right-2 -translate-y-1/2 desk:hidden"
+              <.disclosure_button
+                :if={@summary.totals.reported?}
+                id="usage-tokens-toggle"
+                controls="usage-tokens-breakdown"
+                display="grid"
+                class="-ml-2.5 justify-self-start"
               />
-            </li>
-          </ul>
-
-          <h3 class="mt-2 px-1 text-meta font-semibold text-graphite">By project</h3>
-          <ul
-            id="usage-by-project"
-            class="divide-y divide-line rounded-xl border border-line bg-raised"
+            </.total>
+            <.total id="usage-total-turns" label="Turns" value={count(@summary.totals.turns)} />
+          </dl>
+          <dl
+            :if={@summary.totals.reported?}
+            id="usage-tokens-breakdown"
+            class="hidden grid-cols-2 gap-px @xl:grid-cols-4"
           >
-            <li :for={row <- summary.by_project} id={"usage-by-project-" <> (row.slug || "none")}>
-              <.link
-                :if={row.slug}
-                navigate={"/projects/" <> row.slug}
-                class={[spend_row(), "min-h-(--o-row) hover:bg-hover"]}
-              >
-                <span class="flex min-w-0 flex-1 items-center gap-2 text-body-sm font-semibold">
-                  <span class="grid size-(--o-av-20) shrink-0 place-items-center" aria-hidden="true">
-                    <Glyphs.kind_glyph kind={:project} class="size-3.5" />
-                  </span>
-                  <span class="min-w-0 truncate text-ink">{row.name}</span>
-                  <.domain_tag :if={row.domain} domain={row.domain} />
-                </span>
-                <.spend row={row} />
-              </.link>
-              <div :if={!row.slug} class={spend_row()}>
-                <span class="flex min-w-0 flex-1 items-center gap-2 text-body-sm font-semibold">
-                  <span class="text-ink-2">No project</span>
-                </span>
-                <.spend row={row} />
-              </div>
-            </li>
-          </ul>
+            <.total label="Uncached input" value={tokens(@summary.totals, :input)} small />
+            <.total label="Cache read" value={tokens(@summary.totals, :cache_read)} small />
+            <.total label="Cache write" value={tokens(@summary.totals, :cache_write)} small />
+            <.total label="Output" value={tokens(@summary.totals, :output)} small />
+          </dl>
         </div>
 
-        <.pauses pauses={summary.pauses} range={@range} />
-      </.async_result>
-    </section>
+        <.spend_head title="By harness and profile" />
+        <ul
+          id="usage-by-profile"
+          class="divide-y divide-line rounded-xl border border-line bg-raised"
+        >
+          <li
+            :for={row <- @summary.by_profile}
+            id={profile_row_id(row)}
+            tabindex="0"
+            class={[spend_row(), "relative max-desk:pr-16"]}
+          >
+            <span class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <.harness_name :if={row.harness} harness={row.harness} />
+              <.profile_tag :if={row.profile} profile={row.profile} domain={row.domain} />
+            </span>
+            <.spend row={row} />
+            <.row_menu_button
+              id={profile_row_id(row) <> "-more"}
+              class="absolute! top-1/2 right-2 -translate-y-1/2 desk:hidden"
+            />
+          </li>
+        </ul>
+
+        <.spend_head title="By project" />
+        <ul
+          id="usage-by-project"
+          class="divide-y divide-line rounded-xl border border-line bg-raised"
+        >
+          <li :for={row <- @summary.by_project} id={"usage-by-project-" <> (row.slug || "none")}>
+            <.link
+              :if={row.slug}
+              navigate={"/projects/" <> row.slug}
+              class={[spend_row(), "min-h-(--o-row) hover:bg-hover max-desk:@xl:pr-16"]}
+            >
+              <span class="flex min-w-0 flex-1 items-center gap-2 text-body-sm font-semibold">
+                <span class="grid size-(--o-av-20) shrink-0 place-items-center" aria-hidden="true">
+                  <Glyphs.kind_glyph kind={:project} class="size-3.5" />
+                </span>
+                <span class="min-w-0 truncate text-ink">{row.name}</span>
+                <.domain_tag :if={row.domain} domain={row.domain} />
+              </span>
+              <.spend row={row} />
+            </.link>
+            <div :if={!row.slug} class={[spend_row(), "min-h-(--o-row) max-desk:@xl:pr-16"]}>
+              <span class="flex min-w-0 flex-1 items-center gap-2 text-body-sm font-semibold">
+                <span class="size-(--o-av-20) shrink-0" aria-hidden="true"></span>
+                <span class="text-ink-2">No project</span>
+              </span>
+              <.spend row={row} />
+            </div>
+          </li>
+        </ul>
+      <% end %>
+
+      <.pauses pauses={@summary.pauses} range={@summary.range} />
+    </div>
     """
   end
 
@@ -623,37 +705,59 @@ defmodule OnticWeb.UsageLive do
     """
   end
 
+  attr :title, :string, required: true
+
+  # A list's name over it, and the names of its three columns once they have
+  # room to line up.
+  defp spend_head(assigns) do
+    ~H"""
+    <div class="-mb-1 mt-2 flex items-baseline gap-4 border-r border-transparent pr-4 pl-1 text-meta text-graphite max-desk:@xl:pr-16">
+      <h3 class="min-w-0 flex-1 font-semibold">{@title}</h3>
+      <span class={["hidden @xl:block", turns_column()]} aria-hidden="true">Turns</span>
+      <span class={["hidden @xl:block", sum_column()]} aria-hidden="true">Tokens</span>
+      <span class={["hidden @xl:block", sum_column()]} aria-hidden="true">Cost</span>
+    </div>
+    """
+  end
+
   attr :row, :map, required: true
 
-  # On the desk the turns, tokens and cost sit in fixed columns that line
-  # up down the card; on the phone they take a line of their own under the
-  # name.
+  # Three columns under their names, or one line of named figures under the
+  # row's own name where the list is narrow. Each figure carries its name for a
+  # screen reader either way.
   defp spend(assigns) do
     ~H"""
-    <span class="flex flex-wrap items-baseline gap-x-2 text-body-sm tabular-nums sm:contents">
-      <span data-turns class="text-graphite sm:w-22 sm:shrink-0 sm:text-right">
-        {plural(@row.turns, "turn")}
+    <span class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-meta whitespace-nowrap tabular-nums @xl:contents @xl:text-body-sm">
+      <span data-turns class={["text-ink-2", turns_column()]}>
+        <.figure_name name="Turns" /> {count(@row.turns)}
       </span>
-      <span aria-hidden="true" class="text-graphite sm:hidden">·</span>
-      <%= if @row.reported? do %>
-        <span data-tokens class="text-ink sm:w-28 sm:shrink-0 sm:text-right">
-          {tokens(@row, :all)} tokens
-        </span>
-        <span :if={@row.cost_usd} aria-hidden="true" class="text-graphite sm:hidden">·</span>
-        <span data-cost class="font-semibold text-ink sm:w-22 sm:shrink-0 sm:text-right">
-          {@row.cost_usd && cost(@row)}
-        </span>
-      <% else %>
-        <span data-tokens class="text-graphite sm:w-54 sm:shrink-0 sm:text-right">
-          Tokens and cost not reported
-        </span>
-      <% end %>
+      <span data-tokens class={[sum_column(), if(@row.reported?, do: "text-ink", else: quiet())]}>
+        <.figure_name name="Tokens" /> {tokens(@row, :all)}
+      </span>
+      <span
+        data-cost
+        class={[sum_column(), if(@row.cost_usd, do: "font-semibold text-ink", else: quiet())]}
+      >
+        <.figure_name name="Cost" /> {cost(@row)}
+      </span>
     </span>
     """
   end
 
+  attr :name, :string, required: true
+
+  defp figure_name(assigns) do
+    ~H"""
+    <span class="font-regular text-graphite @xl:sr-only">{@name}</span>
+    """
+  end
+
+  defp turns_column, do: "@xl:w-16 @xl:shrink-0 @xl:text-right"
+  defp sum_column, do: "@xl:w-24 @xl:shrink-0 @xl:text-right"
+  defp quiet, do: "text-graphite @xl:text-meta"
+
   defp spend_row,
-    do: "flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-4"
+    do: "flex flex-col gap-1 px-4 py-2.5 @xl:flex-row @xl:items-center @xl:gap-4"
 
   attr :pauses, :list, required: true
   attr :range, :atom, required: true
@@ -662,7 +766,7 @@ defmodule OnticWeb.UsageLive do
     ~H"""
     <section id="usage-pauses" aria-labelledby="usage-pauses-title" class="mt-5 grid gap-2">
       <h3 id="usage-pauses-title" class="px-1 text-meta font-semibold text-graphite">
-        Quota pauses on this machine
+        Quota pauses
       </h3>
       <p :if={@pauses == []} id="usage-pauses-empty" class="px-1 text-body-sm text-graphite">
         No quota pauses in the last {range_label(@range)}.
@@ -755,7 +859,7 @@ defmodule OnticWeb.UsageLive do
 
   defp span_name("5h"), do: "the 5 hours"
   defp span_name("7d"), do: "the week"
-  defp span_name(_other), do: "the window"
+  defp span_name(_other), do: "the time"
 
   defp closest_row_id(profile, window),
     do:
@@ -773,8 +877,8 @@ defmodule OnticWeb.UsageLive do
   end
 
   # Under a window's meter: how much of it has gone and when it resets,
-  # "21% of the week gone · resets Thu 9:00 AM". The percent used
-  # sits once, above the meter.
+  # "21% of the week gone · resets Thu 9:00 AM". The percent used sits once,
+  # above the meter. Where the line is short it breaks before "resets".
   defp window_line(%{state: :inactive}), do: "Starts with the next turn"
 
   defp window_line(window) do
@@ -789,7 +893,10 @@ defmodule OnticWeb.UsageLive do
       if is_number(window.elapsed),
         do: "#{round(window.elapsed)}% of #{span_name(window.window)} gone"
 
-    reset = with %DateTime{} = at <- window.ends_at, do: "resets " <> Stamp.stamp(at)
+    reset =
+      with %DateTime{} = at <- window.ends_at,
+           do: String.replace("resets " <> Stamp.stamp(at), " ", "\u00A0")
+
     Enum.reject([gone, reset], &is_nil/1)
   end
 
@@ -807,21 +914,35 @@ defmodule OnticWeb.UsageLive do
     String.upcase(first) <> rest
   end
 
-  defp plural(1, noun), do: "1 " <> noun
-  defp plural(n, noun), do: count(n) <> " " <> noun <> "s"
-
   defp tokens(%{reported?: false}, _key), do: "Not reported"
   defp tokens(row, :all), do: count(row.input + row.cache_read + row.cache_write + row.output)
   defp tokens(row, key), do: count(Map.fetch!(row, key))
 
-  defp count(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 1)}M"
-  defp count(n) when n >= 10_000, do: "#{round(n / 1_000)}k"
-  defp count(n), do: Integer.to_string(n)
+  # The unit is picked after rounding, so nothing reads 1000k or 1000.0M.
+  defp count(n) when n < 10_000, do: Integer.to_string(n)
+
+  defp count(n) do
+    cond do
+      round(n / 1_000) < 1_000 -> "#{round(n / 1_000)}k"
+      round(n / 100_000) < 10_000 -> decimals(n / 1_000_000, 1) <> "M"
+      true -> decimals(n / 1_000_000_000, 2) <> "B"
+    end
+  end
+
+  defp decimals(n, places), do: :erlang.float_to_binary(n / 1, decimals: places)
 
   defp cost(%{cost_usd: cost}) when is_number(cost),
-    do: "$" <> :erlang.float_to_binary(cost / 1, decimals: 2)
+    do: "$" <> decimals(cost, 2)
 
   defp cost(_row), do: "Not reported"
+
+  # A total that leaves some rows out says so. A profile's own sum hides a project
+  # that reported no cost, so both lists count.
+  defp cost_label(%{totals: %{cost_usd: cost}, by_profile: profiles, by_project: projects}) do
+    if cost && Enum.any?(profiles ++ projects, &is_nil(&1.cost_usd)),
+      do: "Reported cost",
+      else: "Cost"
+  end
 
   defp dom_id(profile), do: InstancesComponents.usage_anchor(profile.harness, profile.profile)
 

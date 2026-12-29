@@ -11,10 +11,14 @@ defmodule OnticWeb.UsageStrip do
   when one out of reach was last heard. A linked machine with no rings shows no Usage
   icon, since that opens this machine's page. An account signed in under two profiles
   is one ring and one login in the count (`Ontic.Logins.one_reading_each/2`).
+
+  The rings keep one order, by program and then account, whatever order the readings
+  came in and whichever of an account's profiles stands for it. The open thread's login
+  alone leaves its place, for the first one.
   """
   use OnticWeb, :live_component
 
-  import Ontic.Logins, only: [one_reading_each: 2]
+  alias Ontic.Logins
 
   @impl Phoenix.LiveComponent
   def mount(socket),
@@ -33,7 +37,7 @@ defmodule OnticWeb.UsageStrip do
   @impl Phoenix.LiveComponent
   def render(%{placement: :more} = assigns) do
     # More's rings open this machine's Usage page, so it shows none of theirs.
-    rings = if assigns.linked, do: [], else: one_reading_each(assigns.profiles, assigns.active)
+    rings = if assigns.linked, do: [], else: in_order(assigns.profiles, assigns.active)
     assigns = assign(assigns, :rings, rings)
 
     ~H"""
@@ -51,11 +55,12 @@ defmodule OnticWeb.UsageStrip do
 
   def render(assigns) do
     {rings, opens, active} = whose(assigns)
-    assigns = assign(assigns, rings: one_reading_each(rings, active), opens: opens, lit: active)
+    assigns = assign(assigns, rings: in_order(rings, active), opens: opens, lit: active)
 
     ~H"""
     <%!-- The box draws nothing, so the bar itself shares out a low window: the
-         rings give way first, down to one, and then the places. --%>
+         rings give way first, down to one, and then the places. The room left over
+         goes under the rings, so one login more or less moves none above it. --%>
     <div class="contents">
       <.cap
         :if={@cap?}
@@ -66,13 +71,13 @@ defmodule OnticWeb.UsageStrip do
       <div
         id={@id}
         class={[
-          "flex w-full flex-col items-center",
-          !@cap? && "mt-auto",
+          "mb-auto flex w-full flex-col items-center",
           if(@rings == [],
             do: "shrink-0",
             else:
-              "max-h-84 min-h-14 shrink-9999 gap-1 overflow-y-auto overscroll-contain border-y border-line py-1.5 scrollbar-hidden *:shrink-0"
-          )
+              "min-h-14 shrink-9999 gap-1 overflow-y-auto overscroll-contain border-line py-1.5 scrollbar-hidden *:shrink-0"
+          ),
+          @rings != [] && if(@cap?, do: "border-b", else: "border-y")
         ]}
       >
         <.icon_button
@@ -92,6 +97,18 @@ defmodule OnticWeb.UsageStrip do
       </div>
     </div>
     """
+  end
+
+  # Each account once, by program and then account. A login with no known account goes by
+  # its own name, after the others of its program.
+  defp in_order(readings, active) do
+    readings
+    |> Logins.one_reading_each(active)
+    |> Enum.sort_by(fn reading ->
+      {harness, profile} = Logins.pair(reading)
+      key = reading[:key]
+      {Enum.find_index(harness_keys(), &(&1 == harness)), is_nil(key), key || profile}
+    end)
   end
 
   # The rings, what a tap on one opens, and the login the open thread runs on.
@@ -138,7 +155,7 @@ defmodule OnticWeb.UsageStrip do
       title={@title}
       aria-label={@title}
       data-machine-cap={@name}
-      class="mt-auto w-13.5 shrink-0 rounded-sm bg-well px-0.5 py-1 text-center inset-ring inset-ring-line-strong text-caption text-ink-2"
+      class="w-full shrink-0 border-t border-line px-px pt-1.5 text-center text-caption text-ink-2"
     >
       <span class={["block text-code leading-tight wrap-anywhere", @font]}>{@name}</span>
       <span
