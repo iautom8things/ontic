@@ -260,6 +260,20 @@ defmodule OnticWeb.SettingsLiveTest do
     assert controls.("#rail-preferences") == controls.("#more-preferences")
     assert has_element?(view, "#more-schedules[href='/schedules']")
 
+    # Appearance names what is set and holds the three controls behind it.
+    for prefix <- ["", "more-"] do
+      assert has_element?(view, "##{prefix}appearance[aria-expanded=false]", "Ontic · 12-hour")
+      inside = "##{prefix}appearance-choices.hidden"
+
+      for id <- ~w(theme-segment night-look clock-toggle),
+          do: assert(has_element?(view, "#{inside} ##{prefix}#{id}"))
+
+      for id <- ~w(alerts-switch activity-segment rail-mode-toggle),
+          do: refute(has_element?(view, "#{inside} ##{prefix}#{id}"))
+    end
+
+    assert hd(controls.("#rail-preferences")) == "alerts-switch"
+
     for prefix <- ["", "more-"],
         do: assert(has_element?(view, "##{prefix}alerts-open[data-intent=secondary]"))
 
