@@ -18,11 +18,15 @@ defmodule OnticWeb.AskSheet do
   here, `Ontic.Fleet.Remote.thread_action/4` to a linked machine, and
   `OnticWeb.ThreadLive.Kept` while that machine is out of reach. The unsent text stays in the
   browser for each subject. The component is on every page as `#shell-ask`.
+
+  The answer shows under the message as it is written (`OnticWeb.AskAnswer`), by the process
+  that sent it. Closing the window ends only that: the thread has both.
   """
   use OnticWeb, :live_component
 
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.{Projects, Threads}
+  alias OnticWeb.{AskAnswer, Markdown}
   alias OnticWeb.ThreadLive.{Delivery, Kept, Thread}
 
   @id "shell-ask"
@@ -64,6 +68,25 @@ defmodule OnticWeb.AskSheet do
   def mount(socket), do: {:ok, assign(socket, subject: nil)}
 
   @impl Phoenix.LiveComponent
+  def update(%{told: {mid, told}}, %{assigns: %{subject: %{}, message_id: mid}} = socket),
+    do: {:ok, told(socket, told)}
+
+  # The window closed or shows another subject. The message is in its thread either way.
+  def update(%{told: {mid, _told}}, socket), do: {:ok, cancel_async(socket, {:send, mid})}
+  def update(assigns, socket), do: {:ok, assign(socket, assigns)}
+
+  defp told(socket, {:sent, to, words}) do
+    socket
+    |> assign(state: {:sent, words, path(to)}, to: to)
+    |> push_event("ask:sent", %{about: socket.assigns.subject["about"]})
+  end
+
+  defp told(socket, {:refused, to, words}),
+    do: assign(socket, state: :writing, to: to, form_error: words)
+
+  defp told(socket, {:answer, answer}), do: assign(socket, answer: answer)
+
+  @impl Phoenix.LiveComponent
   def handle_event(
         "open",
         %{"subject" => %{"about" => about} = subject, "from" => from, "beside" => beside},
@@ -71,48 +94,52 @@ defmodule OnticWeb.AskSheet do
       )
       when is_binary(about) do
     {:noreply,
-     assign(socket,
+     socket
+     |> leave()
+     |> assign(
        subject: subject,
        from: from,
        beside: beside,
        to: subject["to"] || %{},
        message_id: Ecto.UUID.generate(),
+       said: nil,
+       answer: nil,
        state: :writing,
        form_error: nil
      )}
   end
 
-  def handle_event("close", _params, socket), do: {:noreply, assign(socket, subject: nil)}
+  def handle_event("close", _params, socket),
+    do: {:noreply, socket |> leave() |> assign(subject: nil)}
 
   def handle_event("send", %{"text" => typed}, %{assigns: %{state: :writing}} = socket) do
     %{subject: subject, to: to, message_id: mid} = socket.assigns
-    text = message(typed, subject)
+    page = self()
+    tell = &send_update(page, __MODULE__, id: @id, told: {mid, &1})
 
     {:noreply,
      socket
-     |> assign(state: :sending, form_error: nil)
-     |> start_async({:send, mid}, fn -> send_to(to, subject, mid, text) end)}
+     |> assign(state: :sending, said: said(typed, subject), form_error: nil)
+     |> start_async({:send, mid}, fn ->
+       send_to(to, subject, mid, message(typed, subject), tell)
+     end)}
   end
 
   def handle_event("send", _params, socket), do: {:noreply, socket}
 
-  # The window may show another subject by now. The message is in its thread either way.
+  # A message under way still goes out, and its process ends once it says so.
+  defp leave(%{assigns: %{subject: %{}, state: {:sent, _words, _path}}} = socket),
+    do: cancel_async(socket, {:send, socket.assigns.message_id})
+
+  defp leave(socket), do: socket
+
   @impl Phoenix.LiveComponent
-  def handle_async({:send, mid}, result, %{assigns: %{message_id: mid}} = socket) do
-    case result do
-      {:ok, {:sent, to, words}} ->
-        {:noreply,
-         socket
-         |> assign(state: {:sent, words, path(to)}, to: to)
-         |> push_event("ask:sent", %{about: socket.assigns.subject["about"]})}
-
-      {:ok, {:refused, to, words}} ->
-        {:noreply, assign(socket, state: :writing, to: to, form_error: words)}
-
-      {:exit, _reason} ->
-        {:noreply,
-         assign(socket, state: :writing, form_error: "That did not finish. Send it again.")}
-    end
+  def handle_async(
+        {:send, mid},
+        {:exit, _reason},
+        %{assigns: %{message_id: mid, state: :sending}} = socket
+      ) do
+    {:noreply, assign(socket, state: :writing, form_error: "That did not finish. Send it again.")}
   end
 
   def handle_async({:send, _mid}, _result, socket), do: {:noreply, socket}
@@ -122,7 +149,6 @@ defmodule OnticWeb.AskSheet do
   @doc "The message as its owner gets it: the words, then what they are about."
   @spec message(String.t(), map()) :: String.t()
   def message(typed, subject) do
-    said = if String.trim(typed) == "", do: subject["hint"], else: String.trim(typed)
     title = line(subject["title"])
 
     about = [
@@ -131,8 +157,11 @@ defmodule OnticWeb.AskSheet do
       Enum.map_join(List.wrap(subject["facts"]), "\n", &line/1)
     ]
 
-    said <> "\n\n" <> (about |> Enum.reject(&(&1 == "")) |> Enum.join("\n"))
+    said(typed, subject) <> "\n\n" <> (about |> Enum.reject(&(&1 == "")) |> Enum.join("\n"))
   end
+
+  defp said(typed, subject),
+    do: if(String.trim(typed) == "", do: subject["hint"], else: String.trim(typed))
 
   # A title comes from outside, so it stays one short line inside its quotes.
   defp line(text) when is_binary(text) do
@@ -146,31 +175,42 @@ defmodule OnticWeb.AskSheet do
 
   # The owner is gone or never was, so a new thread in the project takes the message. It is
   # the receiver from then on, and a second try does not start another.
-  defp send_to(%{"slug" => slug} = to, _subject, mid, text) when is_binary(slug),
-    do: deliver(to, mid, text)
+  defp send_to(%{"slug" => slug} = to, _subject, mid, text, tell) when is_binary(slug) do
+    feed = AskAnswer.open(place(to))
+    {told, now?} = deliver(to, mid, text)
+    tell.(told)
+    if now?, do: AskAnswer.follow(feed, mid, &tell.({:answer, &1}))
+  end
 
-  defp send_to(to, subject, mid, text) do
+  defp send_to(to, subject, mid, text, tell) do
     case start(to["instance"], subject) do
       {:ok, slug} ->
-        deliver(Map.merge(to, %{"slug" => slug, "name" => "A new thread"}), mid, text)
+        to = Map.merge(to, %{"slug" => slug, "name" => "A new thread"})
+        send_to(to, subject, mid, text, tell)
 
       {:error, words} ->
-        {:refused, to, words}
+        tell.({:refused, to, words})
     end
   end
 
+  defp place(%{"instance" => instance, "slug" => slug}) when is_binary(instance),
+    do: {instance, slug}
+
+  defp place(%{"slug" => slug}), do: slug
+
+  # What the window says of it, and whether the answer can come now.
   defp deliver(%{"instance" => instance, "slug" => slug} = to, mid, text)
        when is_binary(instance) do
-    place = {instance, slug}
-
-    if Remote.down?(Store.get(instance) || %{}) or Kept.waiting?(place) do
-      keep(to, place, mid, text)
+    if Remote.down?(Store.get(instance) || %{}) or Kept.waiting?({instance, slug}) do
+      keep(to, mid, text)
     else
       case Remote.thread_action(instance, slug, :send, %{"text" => text, "message_id" => mid}) do
-        {:ok, _answer} -> {:sent, to, "#{name(to)} has your message."}
-        {:error, why} when why in [:offline, :timeout, :updating] -> keep(to, place, mid, text)
-        {:error, {why, words}} when why in [:refused, :closed] -> {:refused, to, words}
-        {:error, _other} -> {:refused, to, "#{instance} did not take it. Send it again."}
+        # That machine keeps it while it updates.
+        {:ok, %{"outcome" => "kept"}} -> {later(to), false}
+        {:ok, _answer} -> {has(to), true}
+        {:error, why} when why in [:offline, :timeout, :updating] -> keep(to, mid, text)
+        {:error, {why, words}} when why in [:refused, :closed] -> {{:refused, to, words}, false}
+        {:error, _other} -> {{:refused, to, "#{instance} did not take it. Send it again."}, false}
       end
     end
   end
@@ -178,19 +218,20 @@ defmodule OnticWeb.AskSheet do
   defp deliver(%{"slug" => slug} = to, mid, text) do
     with %Thread{} = thread <- Thread.load(slug),
          {:ok, outcome, _session} <- Delivery.send(thread, mid, text) do
-      if outcome == :kept,
-        do: {:sent, to, "#{name(to)} gets your message after the update."},
-        else: {:sent, to, "#{name(to)} has your message."}
+      if outcome == :kept, do: {later(to), false}, else: {has(to), true}
     else
-      nil -> {:refused, to, "This thread is gone. Close the window and open it again."}
-      {:error, words} -> {:refused, to, words}
+      nil -> {{:refused, to, "This thread is gone. Close the window and open it again."}, false}
+      {:error, words} -> {{:refused, to, words}, false}
     end
   end
 
+  defp has(to), do: {:sent, to, "#{name(to)} has your message."}
+  defp later(to), do: {:sent, to, "#{name(to)} gets your message after the update."}
+
   # The same message id, so a machine that took it and answered late does not get it twice.
-  defp keep(%{"instance" => instance} = to, place, mid, text) do
-    Kept.keep(place, mid, text)
-    {:sent, to, "#{name(to)} gets your message when #{instance} answers again."}
+  defp keep(%{"instance" => instance} = to, mid, text) do
+    Kept.keep(place(to), mid, text)
+    {{:sent, to, "#{name(to)} gets your message when #{instance} answers again."}, false}
   end
 
   defp start(instance, %{"project" => project, "domain" => domain})
@@ -247,7 +288,12 @@ defmodule OnticWeb.AskSheet do
         aria-labelledby={@id <> "-title"}
         close={JS.push("close", target: @myself)}
       >
-        <header class="flex min-w-0 items-start gap-2">
+        <header
+          id={@id <> "-head"}
+          phx-hook=".AskRow"
+          data-beside={@beside}
+          class="flex min-w-0 items-start gap-2"
+        >
           <div class="grid min-w-0 flex-1 gap-0.5">
             <h2 id={@id <> "-title"} class="truncate text-body-sm font-semibold text-ink">
               {if @to["slug"], do: "Ask " <> (@to["name"] || "the agent"), else: "Ask in a new thread"}
@@ -268,8 +314,20 @@ defmodule OnticWeb.AskSheet do
         </header>
         <%= case @state do %>
           <% {:sent, words, path} -> %>
-            <div id={@id <> "-sent"} role="status" class="grid gap-3">
-              <p class="text-body-sm text-ink">{words}</p>
+            <div id={@id <> "-sent"} class="grid min-w-0 gap-3">
+              <p
+                id={@id <> "-said"}
+                class="line-clamp-3 text-body-sm whitespace-pre-line text-ink wrap-anywhere"
+                phx-no-format
+              >{@said}</p>
+              <p
+                :if={@answer == nil or @answer.texts == []}
+                role="status"
+                class="text-meta text-graphite"
+              >
+                {words}
+              </p>
+              <.answer :if={@answer} id={@id <> "-answer"} answer={@answer} />
               <.button id={@id <> "-view"} navigate={path} size="sm" class="justify-self-start">
                 View the response
               </.button>
@@ -282,7 +340,6 @@ defmodule OnticWeb.AskSheet do
               phx-target={@myself}
               phx-hook=".AskForm"
               data-about={@subject["about"]}
-              data-beside={@beside}
               class="grid gap-3"
             >
               <div id={@id <> "-field"} phx-update="ignore">
@@ -339,23 +396,78 @@ defmodule OnticWeb.AskSheet do
               if (!button.disabled) this.el.requestSubmit(button)
             })
             this.handleEvent("ask:sent", ({about}) => dropDraft("ontic:draft:ask:" + about))
-            requestAnimationFrame(() => this.showRow())
           },
-          // The phone's sheet comes up from the bottom, and the row it is about stays above it,
-          // the last one of a page too.
-          showRow() {
-            const row = document.getElementById(this.el.dataset.beside), sheet = this.el.closest(".o-sheet")
+        }
+      </script>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".AskRow">
+        export default {
+          mounted() {
+            this.sheet = this.el.closest(".o-sheet")
             this.main = document.getElementById("main")
-            if (!row || !sheet || !this.main || getComputedStyle(sheet).position !== "fixed") return
-            const under = row.getBoundingClientRect().bottom - (innerHeight - sheet.offsetHeight) + 8
+            this.sizes = new ResizeObserver(() => this.showRow())
+            this.sizes.observe(this.sheet)
+          },
+          // The phone's sheet comes up from the bottom and grows with the answer. The row it is
+          // about stays above it, the last one of a page too.
+          showRow() {
+            const row = document.getElementById(this.el.dataset.beside)
+            if (!row || !this.main || getComputedStyle(this.sheet).position !== "fixed") return
+            const under = row.getBoundingClientRect().bottom - (innerHeight - this.sheet.offsetHeight) + 8
             if (under <= 0) return
-            this.main.style.paddingBottom = sheet.offsetHeight + "px"
+            this.main.style.paddingBottom = this.sheet.offsetHeight + "px"
             this.main.scrollBy({top: under})
           },
-          destroyed() { if (this.main) this.main.style.paddingBottom = "" },
+          destroyed() {
+            this.sizes.disconnect()
+            if (this.main) this.main.style.paddingBottom = ""
+          },
         }
       </script>
     </div>
     """
   end
+
+  attr :id, :string, required: true
+  attr :answer, :map, required: true
+
+  defp answer(assigns) do
+    assigns = assign(assigns, words: state_words(assigns.answer))
+
+    ~H"""
+    <div id={@id} data-state={@answer.state} class="grid min-w-0 gap-2">
+      <div
+        :if={@answer.texts != []}
+        id={@id <> "-text"}
+        tabindex="0"
+        aria-label="The answer"
+        data-ink-answer
+        class="grid max-h-72 min-w-0 gap-3 overflow-y-auto overscroll-contain border-t border-line pt-3"
+      >
+        <div :for={text <- @answer.texts} class="md-prose min-w-0 text-body-sm wrap-anywhere">
+          {raw(Markdown.to_html(text))}
+        </div>
+      </div>
+      <p :if={@words} role="status" class="flex min-w-0 items-center gap-2 text-meta text-graphite">
+        <span
+          :if={@answer.state == :working}
+          class="o-live-dot size-2 shrink-0 rounded-round bg-live shadow-glow-live"
+          aria-hidden="true"
+        >
+        </span>
+        <span class="min-w-0 truncate">{@words}</span>
+      </p>
+    </div>
+    """
+  end
+
+  defp state_words(%{state: :queued}), do: "It reads this after the step it is on."
+
+  defp state_words(%{state: :working, now: now}) when now in [nil, ""],
+    do: Ontic.Agents.Presence.word(:working)
+
+  defp state_words(%{state: :working, now: now}), do: now
+  defp state_words(%{state: :waiting}), do: "It waits for you in its thread."
+  defp state_words(%{state: :stopped}), do: "It stopped without an answer. Its thread says why."
+  defp state_words(%{state: :lost}), do: "The rest of the answer is in its thread."
+  defp state_words(%{state: :done}), do: nil
 end
