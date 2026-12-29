@@ -45,6 +45,7 @@ async function run(browser) {
       await page.addInitScript(dir => { window.__onticProofDir = window.composerProof = dir }, proof)
       if (sheets) await page.exposeFunction("deleteWave7Dependency", () => act("delete-dependency"))
       if (name === "wave18_item_link.js") await act("seed-item-links")
+      if (name === "wave21_live_replies.js") await act("seed-live-replies")
       if (name === last) await act("seed-projects")
       if (name === "wave6_lists_drafts.js") {
         await page.goto(base + "/workers?instance=" + encodeURIComponent(instance))

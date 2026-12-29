@@ -330,7 +330,7 @@ defmodule OnticWeb.LinkedTabsTest do
         [module, name] <- [Regex.run(~r/^(OnticWeb\..+)(\.\w+)$/, hook, capture: :all_but_first)],
         source = Module.concat([module]).module_info(:compile)[:source],
         [event] <-
-          Regex.scan(~r/pushEvent\("([^"]+)"/, OnticWeb.HookSource.read!(source, name),
+          Regex.scan(~r/push(?:Event|Aside)\("([^"]+)"/, OnticWeb.HookSource.read!(source, name),
             capture: :all_but_first
           ),
         uniq: true,

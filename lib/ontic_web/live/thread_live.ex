@@ -12055,6 +12055,7 @@ defmodule OnticWeb.ThreadLive do
         </div>
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".ThreadScroll">
+        import {pushAside} from "@/js/push_aside.js"
         const NEAR = 8
         const PILL_SHOW_DELAY_MS = 150
         const COL_GUARD_MS = 250
@@ -12132,7 +12133,7 @@ defmodule OnticWeb.ThreadLive do
                   if (node.dataset?.prEntry && !document.getElementById(node.id)) ids.push(node.dataset.prEntry)
                 }
               }
-              if (ids.length) this.pushEvent("pr_entries_removed", {
+              if (ids.length) pushAside("pr_entries_removed", {
                 ids, thread: this.el.dataset.thread, history: Number(this.el.dataset.historySeq)
               })
               this.sent = undefined
@@ -12233,11 +12234,11 @@ defmodule OnticWeb.ThreadLive do
               if (e.detail?.contains(this.el)) this.preUpdate = this.measure()
             }
             const touched = () => { this.placed = false; this.stopHunt(); if (this.seeking) this.stopSeek() }
-            const toggleDiff = () => this.pushEvent("toggle_diff", {})
-            const toggleInspector = () => this.pushEvent("toggle_inspector", {})
+            const toggleDiff = () => pushAside("toggle_diff", {})
+            const toggleInspector = () => pushAside("toggle_inspector", {})
             const openImportCli = e => {
               e.preventDefault()
-              this.pushEvent("open_import_cli", {})
+              pushAside("open_import_cli", {})
             }
             this.listeners = [
               [s, "thread:send", e => {
@@ -12416,7 +12417,7 @@ defmodule OnticWeb.ThreadLive do
               this.readingEarlier = true
               this.earlierAnchor = this.visibleAnchor()
               this.markEarlierBusy(btn)
-              this.pushEvent("show_earlier", {})
+              pushAside("show_earlier", {})
             }
           },
           watchEarlier() {
@@ -12768,7 +12769,7 @@ defmodule OnticWeb.ThreadLive do
             if (!btn || !this.lost(this.seeking) || this.pages >= this.seeking.pages) return this.stopSeek()
             this.seekFrom = from
             this.markEarlierBusy(btn)
-            this.pushEvent("show_earlier", {})
+            pushAside("show_earlier", {})
           },
           stopSeek() {
             const saved = this.seeking
@@ -12971,7 +12972,7 @@ defmodule OnticWeb.ThreadLive do
           // this never lands on another one.
           jumpSent() {
             if (this.hunt || !this.el.querySelector("#entries")) return
-            if (this.older()) return this.pushEvent("last_sent_missing", {why: "newer"})
+            if (this.older()) return pushAside("last_sent_missing", {why: "newer"})
             const row = this.sentRow()
             if (row) return this.toSent(row)
             this.release()
@@ -12994,14 +12995,14 @@ defmodule OnticWeb.ThreadLive do
             if (btn && (btn.disabled || from === this.hunt.from)) return
             if (!btn || this.hunt.left === 0) {
               this.stopHunt()
-              return this.pushEvent("last_sent_missing", {why: btn ? "far" : "none"})
+              return pushAside("last_sent_missing", {why: btn ? "far" : "none"})
             }
             this.hunt.left--
             this.hunt.from = from
             this.readingEarlier = true
             this.earlierAnchor = this.visibleAnchor()
             this.markEarlierBusy(btn)
-            this.pushEvent("show_earlier", {})
+            pushAside("show_earlier", {})
           },
           stopHunt() {
             if (!this.hunt) return
