@@ -785,8 +785,8 @@ liveSocket.channel = (topic, params) => {
 
 // <16ms optimistic nav/tab highlight, optimistic controls (segmented, switch,
 // tile switch, pressed toggles, filter chips) and smooth optimistic dismiss
-// for immediate triage actions. Runs on document capture so window-capture
-// guards (LeaveGuard, ShiftGuard) veto first.
+// for immediate triage actions. Preview controls only on a LiveView push,
+// so a cancelled click or a browser-only command leaves no preview behind.
 const optimisticNavNodes = new Set()
 let optimisticNavTimer = null
 const clearOptimisticNav = () => {
@@ -845,83 +845,91 @@ function markOptimisticNav(link) {
   optimisticNavTimer = setTimeout(clearOptimisticNav, 4000)
 }
 
-function applyOptimisticControl(target) {
-  const radio = target.closest?.('[data-optimistic-group] > [role="radio"][data-control]')
-  if (radio && !radio.disabled) {
-    const group = radio.parentElement
-    for (const option of group.querySelectorAll(':scope > [role="radio"]')) {
-      const lit = option === radio
-      option.setAttribute("aria-checked", String(lit))
-      option.dataset.optimisticChecked = String(lit)
+// A patch removes our marker and owns the new ARIA value. If LiveView
+// skipped the control, undo only the latest preview, after the reply's patch.
+const pendingControls = new WeakMap()
+function previewControl(el, state, value, loadingComplete) {
+  const marker = `data-optimistic-${state}`
+  const aria = state === "checked" || state === "pressed" ? `aria-${state}` : null
+  const prior = el.hasAttribute(marker) ? pendingControls.get(el) : null
+  const original = prior?.original ?? (aria && el.getAttribute(aria))
+  const pending = {original}
+  pendingControls.set(el, pending)
+  el.setAttribute(marker, String(value))
+  if (aria) el.setAttribute(aria, String(value))
+
+  loadingComplete.then(() => requestAnimationFrame(() => {
+    if (pendingControls.get(el) !== pending) return
+    pendingControls.delete(el)
+    if (!el.hasAttribute(marker)) return
+    el.removeAttribute(marker)
+    if (aria) el.setAttribute(aria, original)
+  }))
+}
+
+function applyOptimisticControl(target, {event, eventType, loadingComplete}) {
+  // The linked agent editor also pushes pick_permission.
+  if (target.closest("[data-no-optimistic]") || event === "pick_permission") return
+
+  if (eventType === "change") {
+    const chip = target.closest("[data-filter-chip]:not([data-sort])")
+    if (chip && target.matches('input[type="radio"]')) {
+      previewControl(chip, "set", target.value !== "" && !target.matches(":first-child"), loadingComplete)
+    }
+    return
+  }
+  if (eventType !== "click") return
+
+  if (target.matches('[data-optimistic-group] > [role="radio"][data-control]')) {
+    for (const option of target.parentElement.querySelectorAll(':scope > [role="radio"]')) {
+      previewControl(option, "checked", option === target, loadingComplete)
     }
     return
   }
 
-  const sw = target.closest?.('button[role="switch"][data-control]')
-  if (sw && !sw.disabled) {
-    const next = sw.getAttribute("aria-checked") !== "true"
-    sw.setAttribute("aria-checked", String(next))
-    sw.dataset.optimisticChecked = String(next)
+  if (target.matches('button[role="switch"][data-control]')) {
+    previewControl(target, "checked", target.getAttribute("aria-checked") !== "true", loadingComplete)
     return
   }
 
-  const filterChip = target.closest?.("[data-filter-chip]")
-  if (filterChip && !("sort" in filterChip.dataset)) {
-    if (target.closest('[id$="-clear"]')) {
-      filterChip.dataset.optimisticSet = "false"
-      return
-    }
-    const item = target.closest('[role="menuitemradio"]')
-    if (item) {
-      const menu = item.closest('[role="menu"]')
-      const first = menu?.querySelector('[role="menuitemradio"]')
-      filterChip.dataset.optimisticSet = String(item !== first && item.dataset.value !== "")
-      return
-    }
-  }
-
-  const toggle = target.closest?.('button[aria-pressed][phx-click]')
-  if (toggle && !toggle.disabled && (toggle.hasAttribute("data-intent") || toggle.hasAttribute("data-control"))) {
-    const click = toggle.getAttribute("phx-click") || ""
-    const pushes = !click.startsWith("[") || click.includes('["push"')
-    if (pushes) {
-      const next = toggle.getAttribute("aria-pressed") !== "true"
-      toggle.setAttribute("aria-pressed", String(next))
-      toggle.dataset.optimisticPressed = String(next)
-    }
-  }
-
-  const actionBtn = target.closest?.("button[phx-click], [data-optimistic-dismiss]")
-  if (actionBtn && !actionBtn.disabled) {
-    const attr = actionBtn.getAttribute("data-optimistic-dismiss")
-    const click = actionBtn.getAttribute("phx-click") || ""
-    const isDismissAction = attr !== null || DISMISS_ACTIONS.has(click)
-    if (isDismissAction) {
-      const dismissTarget =
-        attr && attr !== "" && attr !== "true"
-          ? document.querySelector(attr)
-          : actionBtn.closest("[data-optimistic-dismiss-target], [id^='object-'], [id^='waiting-row-'], [data-att-object], [data-hold]")
-      if (dismissTarget) {
-        dismissTarget.dataset.optimisticDismiss = "true"
-        setTimeout(() => {
-          if (dismissTarget.isConnected) delete dismissTarget.dataset.optimisticDismiss
-        }, 3500)
+  if (target.matches("button[aria-pressed]:is([data-intent], [data-control])")) {
+    // Only these groups have one choice. Worker status can also be cleared.
+    const group = target.parentElement
+    const single = group.matches('[role="group"]') && (
+      group.matches("#library-kinds, #artifacts-filter, #artifact-versions, #workers-stats") ||
+      event === "filter_harness"
+    )
+    const next = target.getAttribute("aria-pressed") !== "true"
+    if (single) {
+      const selected = next || event !== "pick_status"
+      for (const option of group.querySelectorAll(":scope > button[aria-pressed]")) {
+        previewControl(option, "pressed", option === target && selected, loadingComplete)
       }
+    } else {
+      previewControl(target, "pressed", next, loadingComplete)
     }
+  }
+
+  const attr = target.getAttribute("data-optimistic-dismiss")
+  if (attr !== null || DISMISS_ACTIONS.has(event)) {
+    const row = attr && attr !== "true"
+      ? document.querySelector(attr)
+      : target.closest("[data-optimistic-dismiss-target], [id^='object-'], [id^='waiting-row-'], [data-att-object], [data-hold]")
+    if (row) previewControl(row, "dismiss", true, loadingComplete)
   }
 }
+
+document.addEventListener("phx:push", ({target, detail}) => {
+  if (target === detail.loadingElements[0]) applyOptimisticControl(target, detail)
+})
 
 document.addEventListener("click", event => {
   if (event.defaultPrevented || event.button !== 0) return
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const link = event.target?.closest?.("a[data-phx-link]")
-  if (link) {
-    if (link.closest(NAV_SCOPE) || link.classList.contains("current:before:bg-ink")) {
-      markOptimisticNav(link)
-    }
-    return
+  if (link && (link.closest(NAV_SCOPE) || link.classList.contains("current:before:bg-ink"))) {
+    markOptimisticNav(link)
   }
-  applyOptimisticControl(event.target)
 }, true)
 
 // Sidebar Shift-Guard (ported from t3code): tracks [data-thread-row] offsetTop

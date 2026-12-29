@@ -2300,6 +2300,7 @@ defmodule OnticWeb.ThreadComponents do
         id={@id}
         on={@on}
         label="Run free"
+        data-no-optimistic
         phx-click="pick_permission"
         phx-value-permission={if @on, do: "ask", else: "run_free"}
       />
