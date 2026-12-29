@@ -78,7 +78,7 @@ defmodule OnticWeb.AskSheetTest do
   end
 
   # What annex answers to a post, and each post told to the test.
-  defp annex!(watch, answer, stream \\ &Plug.Conn.send_resp(&1, 404, "")) do
+  defp annex!(watch, answer, stream \\ nil, more \\ %{}) do
     test = self()
     FleetStub.use_stub!()
     now = DateTime.to_iso8601(DateTime.utc_now())
@@ -103,7 +103,9 @@ defmodule OnticWeb.AskSheetTest do
         watch
       )
 
-    FleetStub.online!("annex", Map.put(FleetStub.snapshot(), "pr_watches", [watch]), fn
+    snapshot = FleetStub.snapshot() |> Map.put("pr_watches", [watch]) |> Map.merge(more)
+
+    FleetStub.online!("annex", snapshot, fn
       %{method: "POST"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         send(test, {:posted, conn.request_path, Jason.decode!(body)})
@@ -111,7 +113,7 @@ defmodule OnticWeb.AskSheetTest do
         conn |> Plug.Conn.put_status(status) |> Req.Test.json(reply)
 
       conn ->
-        if conn.request_path =~ ~r"/threads/.+/stream",
+        if stream && conn.request_path =~ ~r"/threads/.+/stream",
           do: stream.(conn),
           else: Plug.Conn.send_resp(conn, 404, "")
     end)
@@ -306,6 +308,61 @@ defmodule OnticWeb.AskSheetTest do
     text = prompt!(log, "Is this one stuck?")
     assert text =~ "About worker bw-hang"
     assert text =~ "Read its last output before you answer. Its thread is bw-hang."
+  end
+
+  test "a pull request whose worker runs goes to the Operator, and an idle one answers", %{
+    conn: conn,
+    log: log
+  } do
+    session = worker_session!("bw-round", %{status: :running})
+
+    insert_worker!(%{
+      ticket_ref: "bw-round",
+      title: "Round the total",
+      status: :started,
+      repo: "/tmp/repo",
+      board: "/tmp/board",
+      domain: :work,
+      session_id: session.id
+    })
+
+    pr = watch!(%{target_kind: :worker, target_ref: "bw-round"})
+    view = open!(conn, pr.id)
+    assert has_element?(view, "#shell-ask-title", "Ask Ontic Operator")
+    say(view, "Is this one stuck?")
+    text = prompt!(log, "Is this one stuck?")
+    assert text =~ "About pull request northwind/cedar #41"
+    assert text =~ "Read its last output before you answer. Its thread is bw-round."
+
+    {:ok, page, _html} = live(conn, ~p"/schedules")
+    render_async(page)
+    page |> element("[id='pr-watch-ask-#{pr.id}']") |> render_click()
+    assert has_element?(page, "#shell-ask-title", "Ask Ontic Operator")
+
+    Repo.update!(Ecto.Changeset.change(session, status: :idle))
+    assert has_element?(open!(conn, pr.id), "#shell-ask-title", "Ask Round the total")
+  end
+
+  test "a linked pull request whose worker runs goes to the Operator of that machine", %{
+    conn: conn
+  } do
+    owner = %{"target_kind" => "worker", "target_ref" => "bw-far", "target_slug" => "bw-far"}
+
+    annex!(owner, fn _path -> {200, %{"outcome" => "ok"}} end, nil, %{
+      "workers" => [
+        %{"ref" => "bw-far", "title" => "Bill once", "state" => "running", "domain" => "work"}
+      ],
+      "agents" => [
+        %{"name" => "Ontic Operator", "slug" => Ontic.Operator.slug(), "domain" => "work"}
+      ]
+    })
+
+    view = open!(conn, "annex--pw-1")
+    assert has_element?(view, "#shell-ask-title", "Ask Ontic Operator")
+    say(view, "Is this one stuck?")
+    path = "/peer/v1/operator/threads/#{Ontic.Operator.slug()}/send"
+    assert_receive {:posted, ^path, %{"text" => text}}
+    assert text =~ "Its thread is bw-far."
   end
 
   test "the Operator's session starts with the window and ends with it when nothing was asked",

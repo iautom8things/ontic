@@ -2041,6 +2041,7 @@ defmodule OnticWeb.PrWatchView do
       hint: ask_hint(group.lamp.code),
       facts: ask_facts(group),
       to: %{name: owner.name, slug: owner.slug, instance: owner[:instance]},
+      worker: owner[:ref] && %{ref: owner.ref, instance: owner[:instance]},
       project: group.project_slug,
       domain: group.domain
     }

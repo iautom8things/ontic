@@ -7,14 +7,11 @@ defmodule OnticWeb.AskTicket do
   A list draws many tickets, so a row says only which ticket it is. `receiver/1` finds the
   agent when the window opens.
   """
-  alias Ontic.{Bw, Repo}
+  alias Ontic.Bw
   alias Ontic.Bw.{Store, TicketKey}
   alias Ontic.Fleet.{Remote, Tickets}
-  alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
   alias OnticWeb.{AskOperator, TicketComponents}
-
-  @running ~w(starting running)
 
   @doc "The subject for `ticket` on `board`, with `blockers`, the ids it waits for."
   @spec subject(map(), map(), [String.t()]) :: map()
@@ -53,9 +50,8 @@ defmodule OnticWeb.AskTicket do
 
   defp here(board, id) do
     case TicketKey.worker(board.path, id) do
-      %Worker{session_id: "" <> _ = session, ticket_ref: ref} = worker ->
-        worker = to(worker.title || id, ref)
-        if running?(session), do: AskOperator.for_worker(%{"ref" => ref}) || worker, else: worker
+      %Worker{session_id: "" <> _, ticket_ref: ref} = worker ->
+        AskOperator.for_worker(%{"ref" => ref}) || to(worker.title || id, ref)
 
       _not_here ->
         if worker = Remote.live_worker(id, board: board.path),
@@ -79,18 +75,9 @@ defmodule OnticWeb.AskTicket do
   end
 
   defp there(%{ref: ref, instance: machine} = worker) do
-    asked =
-      worker.state in @running && AskOperator.for_worker(%{"ref" => ref, "instance" => machine})
-
-    asked || to(worker.title, ref, machine)
+    AskOperator.for_worker(%{"ref" => ref, "instance" => machine}) ||
+      to(worker.title, ref, machine)
   end
-
-  defp running?(session),
-    do:
-      match?(
-        %Session{status: status} when status in [:starting, :running],
-        Repo.get(Session, session)
-      )
 
   defp to(name, slug), do: %{"name" => name, "slug" => slug}
   defp to(name, slug, machine), do: Map.put(to(name, slug), "instance", machine)
