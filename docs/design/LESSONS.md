@@ -287,9 +287,9 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 ### 2026-12-11. Another machine's tickets and DMs sat on Home as dead cards
 
 - What went wrong: Home showed annex's needs-owner tickets, Slack DMs, questions and notes as bricks with a title and no button, no ticket id and no way to open or clear them, and a DM's title read raw Slack markup ("*Today*-<!date^1796965200^{date_long}|2026-12-11>").
-- Rule: a waiting object always offers a control that acts or opens, another machine's included, and a ticket's id goes muted after its title (State, Copy). Slack text reads as plain words.
-- Component: `ObjectComponents.remote_object/1` with Open ticket, Open in Slack or Open on <machine> beside Mark handled, Got it, Keep the change or Restore, from the meta `Ontic.Fleet.Remote.rows/1` reads; `Ontic.Attention.SlackText.plain/1` for Slack previews.
-- Check: test/ontic_web/remote_object_test.exs renders every kind a peer sends, with its detail and bare, and fails on one with no control; test/ontic/attention/slack_text_test.exs reads each Slack token.
+- Rule: a waiting object always offers a control that acts or opens, another machine's included, and a ticket's id goes muted after its title (State, Copy).
+- Component: `ObjectComponents.remote_object/1` with Open ticket, Open in Slack or Open on <machine> beside Mark handled, Got it, Keep the change or Restore, from the meta `Ontic.Fleet.Remote.rows/1` reads. Unread Slack messages are no row since 2026-12-29.
+- Check: test/ontic_web/remote_object_test.exs renders every kind a peer sends, with its detail and bare, and fails on one with no control.
 
 ### 2026-12-11. Diagnose on a reply sent a blank brief full of unrelated work
 
