@@ -488,6 +488,34 @@ defmodule Ontic.Agents.PresenceTest do
     end
 
     @tag spec: "ontic.web.shell.req.unread_dot"
+    test "a reply in an older session counts when the newest one holds none after the visit", c do
+      newer = ToolsHelpers.session!(c.pm, %{status: :idle, turn: 0})
+      turn!(c, newer, 1, -60, %{by: :owner})
+      turn!(c, newer, 2, -10, agent())
+      turn!(c, c.session, 1, -20, %{by: :owner})
+      Ontic.Sessions.visit(c.pm, DateTime.add(c.now, -40, :minute))
+      assert row!(c.pm.slug).unread?
+
+      Ontic.Sessions.visit(c.pm, DateTime.add(c.now, -12, :minute))
+      refute row!(c.pm.slug).unread?
+    end
+
+    @tag spec: "ontic.web.shell.req.unread_dot"
+    test "an unread reply in the newest session leaves the older ones unread by the query", c do
+      turn!(c, c.session, 1, -60, %{by: :owner})
+      newer = ToolsHelpers.session!(c.pm, %{status: :idle, turn: 0})
+      agents = turn!(c, newer, 1, -20, agent())
+      assert {%{unread?: true}, sessions} = replies_read(c.pm.slug)
+      assert c.session.id in sessions
+
+      Repo.delete!(agents)
+      turn!(c, newer, 1, -10, %{by: :owner})
+      assert {%{unread?: true}, sessions} = replies_read(c.pm.slug)
+      assert newer.id in sessions
+      refute c.session.id in sessions
+    end
+
+    @tag spec: "ontic.web.shell.req.unread_dot"
     test "their unread reply stays unread while the next turn they or their routine asked for runs",
          c do
       turn!(c, c.session, 1, -60, %{by: :owner})
@@ -730,6 +758,37 @@ defmodule Ontic.Agents.PresenceTest do
       row = said!(c, session, at, message)
       turn_row!(c, session, seq, at, by: row.by, via: row.via)
     end
+
+    # The row, and the sessions its replies were looked for in.
+    defp replies_read(slug) do
+      test = self()
+      id = {__MODULE__, make_ref()}
+
+      :telemetry.attach(
+        id,
+        [:ontic, :repo, :query],
+        fn _, _, meta, _ ->
+          if meta.query =~ "UNION ALL" and test in [self() | Process.get(:"$callers", [])],
+            do: send(test, {id, meta.params})
+        end,
+        nil
+      )
+
+      row = row!(slug)
+      :telemetry.detach(id)
+      {row, id |> params() |> List.flatten() |> Enum.map(&uuid/1)}
+    end
+
+    defp params(id) do
+      receive do
+        {^id, params} -> [params | params(id)]
+      after
+        0 -> []
+      end
+    end
+
+    defp uuid(<<raw::binary-size(16)>>), do: Ecto.UUID.load!(raw)
+    defp uuid(param), do: param
 
     defp turn_row!(c, session, seq, at, attrs) do
       started = DateTime.add(c.now, at, :minute)

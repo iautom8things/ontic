@@ -656,7 +656,8 @@ defmodule Ontic.Agents.Presence do
   # A turn of its own accord goes on with the one before it, and so does one after a restart.
   @goes_on ~w(recovery deploy)
 
-  # When the last turn that answered the owner ended, in any session of a thread. The visits
+  # When a turn that answered the owner ended, in any session of a thread: the last one, or
+  # one after their visit, which says as much for the unread dot. The visits
   # and the answer are by the id of the thread's newest session. They were in a turn when they or their routine sent a message it
   # read, or when they answered its question. What an agent sends asks for no reply to them,
   # also over the owner's route, where the message names its `starter`.
@@ -692,15 +693,31 @@ defmodule Ontic.Agents.Presence do
     newest = for {newest, ids} <- threads, id <- ids, into: %{}, do: {id, newest}
     counts = newest |> Map.keys() |> in_chunks(&newest_seqs/1) |> Map.new()
 
-    {long, short} =
-      threads
-      |> Enum.flat_map(fn {_newest, ids} -> newest_turns(ids, counts, @look_back) end)
-      |> Enum.split_with(fn {_id, from} -> from > 1 end)
+    looked =
+      for {id, ids} <- threads,
+          turns = newest_turns(ids, counts, @look_back),
+          turns != [],
+          do: {id, turns}
 
-    (in_chunks(Enum.map(short, &elem(&1, 0)), &replies_in(&1, nil)) ++
-       Enum.flat_map(long, fn {id, from} -> replies_in([id], from) end))
+    # One reply after the visit is all it takes, and most stand in the newest session.
+    first = looked |> Enum.map(fn {_id, [turns | _older]} -> turns end) |> replies_from()
+
+    found =
+      for {id, at} <- first, after?(at, visits[newest[id]]), into: MapSet.new(), do: newest[id]
+
+    older =
+      for {id, [_first | older]} <- looked, id not in found, turns <- older, do: turns
+
+    (first ++ replies_from(older))
     |> Enum.group_by(fn {id, _at} -> newest[id] end, fn {_id, at} -> at end)
     |> Map.new(fn {id, ats} -> {id, Enum.max(ats, DateTime)} end)
+  end
+
+  defp replies_from(turns) do
+    {long, short} = Enum.split_with(turns, fn {_id, from} -> from > 1 end)
+
+    in_chunks(Enum.map(short, &elem(&1, 0)), &replies_in(&1, nil)) ++
+      Enum.flat_map(long, fn {id, from} -> replies_in([id], from) end)
   end
 
   # SQLite refuses a statement with more than 32,766 values.

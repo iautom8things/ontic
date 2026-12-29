@@ -338,6 +338,97 @@ defmodule OnticWeb.LiveRailTest do
       end
     end
 
+    @tag spec: "ontic.web.shell.req.unread_dot"
+    test "a reply that ends while the threads are read shows its dot on every open page", %{
+      conn: conn
+    } do
+      ToolsHelpers.seed!()
+      pm = Agents.get("triage-pm")
+
+      [one, two] =
+        for title <- ["First crate", "Second crate"] do
+          {:ok, thread} = Threads.create_standalone(%{agent: pm, title: title}, by: :owner)
+          thread
+        end
+
+      now = DateTime.utc_now()
+      visit = DateTime.add(now, -10, :minute)
+
+      session =
+        ToolsHelpers.session!(pm, %{status: :idle, turn: 0, thread_id: two.id})
+        |> Ecto.Changeset.change(last_visit_at: visit)
+        |> Repo.update!()
+
+      Ontic.TestEnv.put(:shell_cache_enabled, true)
+      {:ok, home, _html} = live(conn, ~p"/")
+      {:ok, chat, _html} = live(conn, ~p"/chat/#{one.id}")
+      dot = "#thread-row-#{two.id}-unread"
+
+      for view <- [home, chat] do
+        render_async(view)
+        refute has_element?(view, dot)
+      end
+
+      # Each page's next read stops once it knows the last turns, before the reply is there.
+      test = self()
+      pids = [home.pid, chat.pid]
+      id = {__MODULE__, make_ref()}
+
+      :telemetry.attach(
+        id,
+        [:ontic, :repo, :query],
+        fn _, _, meta, _ ->
+          page = Enum.find(pids, &(&1 in Process.get(:"$callers", [])))
+
+          if page && meta.query =~ ~s("stop_reason") do
+            send(test, {:read, page, self()})
+
+            receive do
+              :go -> :ok
+            after
+              5_000 -> :ok
+            end
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+      for pid <- pids, do: send(pid, {:thread_changed, {:thread, two.id}})
+      readers = for pid <- pids, do: assert_receive({:read, ^pid, _reader}, 5_000)
+
+      Repo.insert!(%Ontic.Sessions.Turn{
+        session_id: session.id,
+        seq: 1,
+        by: :owner,
+        started_at: DateTime.add(now, -2, :minute),
+        ended_at: DateTime.add(now, -1, :minute)
+      })
+
+      for pid <- pids do
+        send(pid, {:thread_changed, {:thread, two.id}})
+        _ = :sys.get_state(pid)
+      end
+
+      :telemetry.detach(id)
+      for {:read, _page, reader} <- readers, do: send(reader, :go)
+
+      for view <- [home, chat],
+          do: assert(Ontic.RuntimeCase.eventually(fn -> has_element?(view, dot) end, 5_000))
+    end
+
+    @tag spec: "ontic.web.shell.req.live_rail"
+    test "Home takes Your agents from the sidebar's read and reads no thread itself", %{
+      conn: conn
+    } do
+      ToolsHelpers.seed!()
+      {:ok, home, _html} = live(conn, ~p"/")
+      render_async(home)
+      settle(home)
+      read = queries(home, fn -> send(home.pid, :home_agents_changed) end)
+      for source <- ~w(holds sessions threads), do: refute(is_map_key(read, source))
+    end
+
     # Everything the view's process sends to the browser while `fun` runs.
     defp sent(view, fun) do
       :erlang.trace(view.pid, true, [:send])

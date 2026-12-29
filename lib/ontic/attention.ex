@@ -266,10 +266,6 @@ defmodule Ontic.Attention do
   @spec count(keyword()) :: non_neg_integer()
   def count(opts \\ []), do: state(opts).count
 
-  @doc "The current presence rows for Home's Your agents list."
-  @spec agent_states() :: [map()]
-  def agent_states, do: Agents.list() |> Presence.threads() |> presence_rows()
-
   @live_worker_states ~w(starting running waiting queued)
 
   @doc """
