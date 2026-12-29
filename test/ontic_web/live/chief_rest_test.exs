@@ -11,7 +11,12 @@ defmodule OnticWeb.ChiefRestTest do
   alias Ontic.Fleet.Store
 
   setup :register_and_log_in_owner
-  setup do: %{s: ToolsHelpers.seed!()}
+
+  setup do
+    # Or Home waits for this machine in every test after this one.
+    on_exit(fn -> Store.replace([]) end)
+    %{s: ToolsHelpers.seed!()}
+  end
 
   defp linked!(chief?, status \\ :online) do
     Store.put(%{
