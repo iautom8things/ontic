@@ -8826,9 +8826,9 @@ defmodule OnticWeb.ThreadComponents do
     >
       <%!-- Reserve the row above the field for Last turn and the question.
            When both kinds of questions wait, the ask pill gets its own row.
-           Beside a question a narrow row has no room for the way to the newest
-           message, so it stands on the ask pill's row, which is there only
-           while one of them shows. --%>
+           A narrow row has no room for the way to the newest message beside
+           either, so the ask pill gets its own row there too, and beside a
+           question that button does as well. --%>
       <%!-- The band also takes Quote from the selection's bar and opens a
            message's menu (.SelectionQuote). --%>
       <div
@@ -8840,27 +8840,22 @@ defmodule OnticWeb.ThreadComponents do
           @in_thread && @keep_row && "mb-2 min-h-(--o-hit) desk:min-h-(--o-control)"
         ]}
       >
-        <div class={[
-          "contents basis-full items-center gap-3",
-          "@max-2xl:group-has-[[data-question]:not([hidden])]/band:has-[[data-pill-text]:not([hidden])]:flex",
-          "@max-2xl:group-has-[[data-question]:not([hidden])]/band:has-[[data-return]:not([inert])]:flex"
-        ]}>
-          <div
-            id="ask-pill"
-            phx-hook=".AskPill"
-            phx-update="ignore"
-            data-waiting={@asks_open}
-            data-open={@open_asks}
-            class={[
-              "hidden min-w-0 flex-1 justify-center has-[button]:flex",
-              "group-has-[[data-question]:not([hidden])]/band:basis-full",
-              !@in_thread && "pb-2"
-            ]}
-          >
-            <template><.ask_pill /></template>
-          </div>
-          {render_slot(@return)}
+        <div
+          id="ask-pill"
+          phx-hook=".AskPill"
+          phx-update="ignore"
+          data-waiting={@asks_open}
+          data-open={@open_asks}
+          class={[
+            "hidden min-w-0 flex-1 justify-center has-[button]:flex",
+            "group-has-[[data-question]:not([hidden])]/band:basis-full",
+            "@max-2xl:group-has-[[data-return]:not([inert])]/band:basis-full",
+            !@in_thread && "pb-2"
+          ]}
+        >
+          <template><.ask_pill /></template>
         </div>
+        {render_slot(@return)}
         {render_slot(@question)}
         <.last_sent :if={@in_thread} />
       </div>
@@ -8904,12 +8899,16 @@ defmodule OnticWeb.ThreadComponents do
             if (thread) this.mo.observe(thread, {childList: true, subtree: true, attributes: true, attributeFilter: ["data-status"]})
             this.scroller.addEventListener("scroll", this.queue, {passive: true})
             window.addEventListener("resize", this.queue)
+            // A dock that grows can hide the object they had in view.
+            this.ro = new ResizeObserver(this.queue)
+            this.ro.observe(this.el.closest("[data-band=bottom]"))
             this.draw()
           },
           updated() { this.queue() },
           destroyed() {
             clearTimeout(this.timer)
             this.mo.disconnect()
+            this.ro.disconnect()
             this.scroller.removeEventListener("scroll", this.queue)
             window.removeEventListener("resize", this.queue)
             if (this.frame) cancelAnimationFrame(this.frame)

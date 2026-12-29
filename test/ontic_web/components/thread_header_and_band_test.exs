@@ -116,9 +116,13 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
     assert attr(doc, "#dock-band", "class") =~ "desk:gap-x-5"
     assert attr(doc, "#ask-pill", "class") =~ "basis-full"
 
+    # With the question put off, the way to the newest message still leaves a narrow row to it.
+    assert attr(doc, "#ask-pill", "class") =~
+             "@max-2xl:group-has-[[data-return]:not([inert])]/band:basis-full"
+
     assert attr(
              doc,
-             "#dock-band > :has(> #ask-pill) + #question-line + #last-sent > button",
+             "#dock-band > #ask-pill + #question-line + #last-sent > button",
              "aria-label"
            ) == "Last turn"
 

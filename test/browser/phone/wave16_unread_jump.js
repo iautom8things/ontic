@@ -166,6 +166,37 @@ async page => {
         const end = await look()
         check(end.gap <= 2 && end.words === null, end)
       })
+      // The question was put off with Later. What waits in this thread still reads whole.
+      await step("the ask pill keeps its words beside a long count", async check => {
+        await wheel(-700)
+        await add(12)
+        await news("12 new messages")
+        await tab.evaluate(() => {
+          const row = document.createElement("section")
+          row.id = "asked-here"
+          row.dataset.status = "pending"
+          row.dataset.pill = "Allow git push"
+          row.innerHTML = "<button>Allow</button>"
+          document.querySelector("#entries").append(row)
+        })
+        await tab.locator("#ask-pill-button").waitFor()
+        await tab.waitForTimeout(400)
+        const now = await look()
+        const ask = await tab.evaluate(() => {
+          const button = document.querySelector("#ask-pill-button"), label = button.querySelector("[data-pill-text]")
+          const {top, bottom, left, right} = button.getBoundingClientRect()
+          return {top, bottom, left, right, shown: label.clientWidth, needs: label.scrollWidth}
+        })
+        inDock(check, now)
+        check(!now.asked && now.sent && ask.shown > 0 && ask.shown >= ask.needs, {now, ask})
+        const tall = width === 390 ? 44 : 28
+        check(ask.bottom - ask.top >= tall && ask.right - ask.left >= 44, ask)
+        for (const box of [now.pill, now.sent])
+          check(ask.bottom <= box.top || ask.right <= box.left || box.right <= ask.left, {now, ask})
+        await tab.evaluate(() => document.querySelector("#asked-here").remove())
+        await tab.locator("#ask-pill-button").waitFor({state: "detached"})
+        await wheel(20000)
+      })
       await step("go to my last message", async check => {
         const before = await look()
         check(before.sent && !before.mine, before)

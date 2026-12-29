@@ -11256,7 +11256,7 @@ defmodule OnticWeb.ThreadLive do
       data-return
       data-running={to_string(@running)}
       inert
-      class="group/return pointer-events-auto ml-auto grid shrink-0 inert:hidden @2xl:order-1"
+      class="group/return ml-auto grid shrink-0 justify-items-end inert:hidden @max-2xl:group-has-[[data-question]:not([hidden])]/band:basis-full @2xl:order-1"
     >
       <.button
         id="return-live"
@@ -11265,7 +11265,7 @@ defmodule OnticWeb.ThreadLive do
         size="sm"
         aria-label="Jump to latest message"
         title="Jump to latest message"
-        class="min-w-(--o-hit)"
+        class="pointer-events-auto min-w-(--o-hit)"
       >
         <span
           data-live-dot
