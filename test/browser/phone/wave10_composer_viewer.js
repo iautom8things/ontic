@@ -51,6 +51,7 @@ async page => {
       const drawer = el("#ticket-drawer")
       await drawer.waitFor()
       if (phone) {
+        await drawer.evaluate(e => Promise.all(e.getAnimations().map(a => a.finished)))
         const grab = await drawer.locator("[data-sheet-grab]").boundingBox()
         await tab.mouse.move(180, grab.y + 20)
         await tab.mouse.down()
