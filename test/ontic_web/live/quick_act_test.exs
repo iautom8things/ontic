@@ -791,7 +791,12 @@ defmodule OnticWeb.QuickActTest do
 
     view |> element(row <> "-back") |> render_click()
     holds_changed(view)
-    assert eventually(fn -> has_element?(view, "#object-decision-#{hold.ref}") end, 2_000)
+    # Its number stands on the card, without a machine's name since it waits here.
+    assert eventually(
+             fn -> has_element?(view, "#object-decision-#{hold.ref} b", ~r/ #{hold.ref}\s*$/) end,
+             2_000
+           )
+
     refute has_element?(view, "#waiting-snoozed")
   end
 

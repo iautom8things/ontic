@@ -1167,7 +1167,7 @@ defmodule OnticWeb.ObjectComponents do
         snooze={@snooze}
       >
         <span class="wrap-anywhere">{Holds.cross_domain_question(@hold)}</span>
-        <.ref_after ref={@hold.ref} />
+        <.ref_after ref={hold_ref(@hold, @instance)} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
@@ -1519,7 +1519,8 @@ defmodule OnticWeb.ObjectComponents do
         hold={@hold}
         snooze={@snooze}
       >
-        Hold: <span class="wrap-anywhere">{@what}</span> <.ref_after ref={@hold.ref} />
+        Hold: <span class="wrap-anywhere">{@what}</span>
+        <.ref_after ref={hold_ref(@hold, @instance)} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
@@ -1689,7 +1690,7 @@ defmodule OnticWeb.ObjectComponents do
         hold={@hold}
         snooze={@snooze}
       >
-        <span class="wrap-anywhere">{@topic}</span> <.ref_after ref={@hold.ref} />
+        <span class="wrap-anywhere">{@topic}</span> <.ref_after ref={hold_ref(@hold, @instance)} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
@@ -2005,7 +2006,7 @@ defmodule OnticWeb.ObjectComponents do
         hold={@hold}
         snooze={@snooze}
       >
-        <span class="wrap-anywhere">{@name}</span> <.ref_after ref={@hold.ref} />
+        <span class="wrap-anywhere">{@name}</span> <.ref_after ref={hold_ref(@hold, @instance)} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
@@ -2460,7 +2461,7 @@ defmodule OnticWeb.ObjectComponents do
         hold={@view.hold}
         snooze={@snooze}
       >
-        Sign off: {draft_pill(@hold)} <.ref_after ref={@hold.ref} />
+        Sign off: {draft_pill(@hold)} <.ref_after ref={hold_ref(@hold, @instance)} />
         <:lamp>
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
@@ -3756,7 +3757,7 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <.object_card id={@id} raised data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
-      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:title><.object_title id={@id} row={@row} fold={@fold} ref={@data.hold.ref} /></:title>
       <:lamp>
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.lamp kind="turn">Decision</.lamp>
@@ -3803,7 +3804,7 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <.object_card id={@id} raised data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
-      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:title><.object_title id={@id} row={@row} fold={@fold} ref={@data.hold.ref} /></:title>
       <:lamp>
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.peer_place id={@id} instance={here(@data.hold)} thread={@data[:asked_in]} />
@@ -3840,7 +3841,7 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <.object_card id={@id} raised data-kind={@row.kind}>
       <:mark><.row_who who={@row.who} /></:mark>
-      <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
+      <:title><.object_title id={@id} row={@row} fold={@fold} ref={@data.hold.ref} /></:title>
       <:lamp>
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.peer_place id={@id} instance={here(@data.hold)} thread={@data[:asked_in]} />
@@ -5447,6 +5448,17 @@ defmodule OnticWeb.ObjectComponents do
   defp tray_stack_class,
     do:
       "flex min-w-0 flex-1 flex-col items-start gap-1 desk:flex-row desk:flex-wrap desk:items-center desk:gap-x-2"
+
+  @doc """
+  A hold's number as a card shows it. Each machine counts its own, so the number of a linked one
+  carries that machine's name.
+  """
+  @spec hold_ref(map(), String.t() | nil) :: String.t() | nil
+  def hold_ref(%{ref: "" <> _ = ref}, "" <> _ = instance) do
+    if instance == Ontic.Instances.name(), do: ref, else: instance <> "/" <> ref
+  end
+
+  def hold_ref(%{ref: ref}, _here), do: ref
 
   @doc "An id after the words that name its thing, muted and kept whole, as in a hold's tray."
   attr :ref, :string, required: true

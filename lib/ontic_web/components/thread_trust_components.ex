@@ -1966,7 +1966,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     assigns =
       assign(assigns,
         title: title,
-        ref: non_empty(hold.ref),
+        ref: OnticWeb.ObjectComponents.hold_ref(hold, assigns.linked),
         meta: hold_meta(hold, title),
         question: non_empty(hold.payload["question"] || hold.payload["prompt"]),
         detail: hold_detail(hold, title)
