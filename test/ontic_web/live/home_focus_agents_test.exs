@@ -125,11 +125,11 @@ defmodule OnticWeb.HomeFocusAgentsTest do
     n = Attention.count()
 
     view = home(conn)
-    assert view |> render() |> lead() =~ ~r/ #{n} things? needs? you\.$/
+    assert view |> render() |> lead() =~ ~r/\b#{n} things? needs? you\.$/
 
     report!("The timer runs")
     :ok = Attention.broadcast()
     render_async(view)
-    assert view |> render() |> lead() =~ ~r/ #{n + 1} things need you\.$/
+    assert view |> render() |> lead() =~ ~r/\b#{n + 1} things need you\.$/
   end
 end

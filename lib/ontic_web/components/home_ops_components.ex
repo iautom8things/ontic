@@ -4,8 +4,9 @@ defmodule OnticWeb.Components.HomeOpsComponents do
 
     * `live_ops_strip/1` - Live Operations strip (`#home-live-ops`) placed above
       `#home-lead`, aligned to the lane's left text edge. Collapses to a quiet
-      one-line summary when nothing is running.
-    * `fleet_health_pills/1` - Compact `<.instance_tag>` pills for local and
+      one-line summary when nothing is running, and pulses only while an agent,
+      a worker or a flow runs.
+    * `fleet_health_pills/1` - Compact, quiet `<.instance_tag>` pills for local and
       peer hosts with status lamps and active worker/flow counts, linking to
       `/instances?tab=machines`.
     * `batch_triage_controls/1` - One-click safe batch buttons inside
@@ -31,11 +32,14 @@ defmodule OnticWeb.Components.HomeOpsComponents do
   attr :class, :any, default: nil
 
   def live_ops_strip(assigns) do
-    quiet? = assigns.ops.quiet? and assigns.working == 0
+    ops = assigns.ops
+    quiet? = ops.quiet? and assigns.working == 0
+    flows = ops.active_flows.running + ops.active_flows.remote
 
     assigns =
       assign(assigns,
         quiet?: quiet?,
+        runs?: assigns.working + ops.running_workers.count + flows > 0,
         show_fleet?: length(assigns.ops.hosts) > 1 or not quiet?
       )
 
@@ -85,6 +89,19 @@ defmodule OnticWeb.Components.HomeOpsComponents do
           class="o-edge-fade flex min-w-0 flex-nowrap items-center gap-x-1 overflow-x-auto overscroll-x-contain py-1 desk:flex-wrap desk:gap-y-1 desk:overflow-visible desk:px-3 desk:py-2"
         >
           <span
+            :if={!@runs?}
+            id="live-ops-idle"
+            class="inline-flex shrink-0 items-center gap-1.5 pr-1.5 text-caption font-medium whitespace-nowrap text-ink-2"
+          >
+            <i
+              aria-hidden="true"
+              class="size-1.75 shrink-0 rounded-round ring-1 ring-graphite ring-inset"
+            >
+            </i>
+            No agent runs
+          </span>
+          <span
+            :if={@runs?}
             class="inline-flex shrink-0 items-center gap-1.5 pr-1.5 text-caption font-semibold whitespace-nowrap text-live-ink"
             aria-hidden="true"
           >
@@ -187,7 +204,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         class="inline-flex min-h-(--o-hit) max-w-full shrink-0 items-center gap-1.5 rounded-md px-1.5 text-caption whitespace-nowrap text-ink-2 transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink desk:min-h-(--o-control-sm)"
       >
         <.host_lamp status={host.status} />
-        <.instance_tag name={host.name} />
+        <.instance_tag name={host.name} variant={:pill} />
         <span
           :if={host.status == :online && host_activity(host)}
           class="tabular-nums text-graphite"
@@ -234,23 +251,35 @@ defmodule OnticWeb.Components.HomeOpsComponents do
   attr :stale_count, :integer, default: 0
   attr :show_stale?, :boolean, default: false
 
-  def batch_triage_controls(assigns) do
-    any? =
-      assigns.thumbs_up_count > 1 or assigns.ack_count > 1 or
-        (assigns.show_stale? and assigns.stale_count > 1)
+  attr :kept, :list,
+    default: nil,
+    doc: "the buttons that stand whatever their count, while an answered card keeps its place"
 
-    assigns = assign(assigns, :any?, any?)
+  def batch_triage_controls(assigns) do
+    %{thumbs_up_count: thumbs, ack_count: ack, stale_count: stale} = assigns
+
+    shown =
+      assigns.kept ||
+        for {key, true} <- [
+              thumbs_up: thumbs > 1,
+              ack: ack > 1,
+              stale: assigns.show_stale? and stale > 1
+            ],
+            do: key
+
+    assigns = assign(assigns, :shown, shown)
 
     ~H"""
     <div
-      :if={@any?}
+      :if={@shown != []}
       id="waiting-batch-controls"
       class="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2"
     >
       <.button
-        :if={@thumbs_up_count > 1}
+        :if={:thumbs_up in @shown}
         id="att-batch-thumbs"
         type="button"
+        disabled={@thumbs_up_count == 0}
         size="sm"
         intent={:secondary}
         phx-click="att_batch_thumbs"
@@ -258,9 +287,10 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         <.icon name="hero-hand-thumb-up-mini" class="size-4" /> Thumbs up all {@thumbs_up_count}
       </.button>
       <.button
-        :if={@ack_count > 1}
+        :if={:ack in @shown}
         id="att-batch-ack"
         type="button"
+        disabled={@ack_count == 0}
         size="sm"
         intent={:secondary}
         phx-click="att_batch_ack"
@@ -268,9 +298,10 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         <.icon name="hero-check-mini" class="size-4" /> Mark {@ack_count} handled
       </.button>
       <.button
-        :if={@show_stale? and @stale_count > 1}
+        :if={@show_stale? and :stale in @shown}
         id="att-batch-stale"
         type="button"
+        disabled={@stale_count == 0}
         size="sm"
         intent={:secondary}
         phx-click="att_batch_stale"

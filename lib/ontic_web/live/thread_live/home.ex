@@ -143,6 +143,7 @@ defmodule OnticWeb.ThreadLive.Home do
       home_answered_until: nil,
       home_order: [],
       home_shelves: %{},
+      home_batch: [],
       home_held: false
     )
   end
@@ -283,7 +284,9 @@ defmodule OnticWeb.ThreadLive.Home do
             _ -> :ops
           end
 
-        assign(socket, home_coalesce_dirty: dirty)
+        socket = assign(socket, home_coalesce_dirty: dirty)
+        # The page already holds the new rows, so an answered card takes its place now.
+        if mode == :full, do: sync_waiting_stream(socket), else: socket
     end
   end
 
@@ -415,7 +418,6 @@ defmodule OnticWeb.ThreadLive.Home do
         lead =
           socket.assigns.home_lead
           |> Map.merge(%{
-            live_ops: feed.live_ops,
             row_projects: feed.row_projects,
             uncited: feed.uncited,
             handover: feed.handover
@@ -611,7 +613,8 @@ defmodule OnticWeb.ThreadLive.Home do
         |> put_peers(socket.assigns.home_lead, state.rows)
         |> Map.merge(%{
           guard: guard,
-          live_ops: nil,
+          # Drawn above the lead line, so it comes with it and never moves it down later.
+          live_ops: Attention.live_operations(focus: focus, now: now),
           group_by: group_by,
           row_projects: %{}
         })
@@ -630,9 +633,8 @@ defmodule OnticWeb.ThreadLive.Home do
       |> put_focus()
       |> sync_waiting_stream()
       |> start_async({:home_feed, visit}, fn ->
-        {live_ops, projects_map, uncited_map} =
+        {projects_map, uncited_map} =
           Repo.read_many([
-            fn -> Attention.live_operations(focus: focus, now: now) end,
             fn -> row_projects(state.rows) end,
             fn -> Status.uncited(Status.owner(now)) end
           ])
@@ -648,7 +650,6 @@ defmodule OnticWeb.ThreadLive.Home do
         details_map = Map.merge(handover_paths(linked), details(expanded, combine))
 
         %{
-          live_ops: live_ops,
           row_projects: projects_map,
           uncited: Enum.sort_by(uncited_map, &(-elem(&1, 1))),
           handover: if(map_size(uncited_map) > 0, do: handover_path()),
@@ -1026,18 +1027,34 @@ defmodule OnticWeb.ThreadLive.Home do
         }
       end
 
+    # While an answered card stands, the batch buttons stand too, so nothing above it moves.
+    kept? = kept != %{}
+    batch = if kept?, do: socket.assigns.home_batch, else: batch_buttons(state, lead)
+
     socket
     |> assign(
+      home_batch: batch,
       home_order: Enum.map(rows, & &1.id),
       home_shelves: Map.new(rows, &{&1.id, &1.shelf}),
       # An empty list has no pointer on it, and cannot say when one leaves.
       home_held: socket.assigns.home_held and rows != [],
-      home_lead: Map.merge(lead, %{kept?: kept != %{}, row_projects: row_projects})
+      home_lead: Map.merge(lead, %{kept?: kept?, batch: batch, row_projects: row_projects})
     )
     |> stream(:home_waiting, items, reset: true)
   end
 
   defp sync_waiting_stream(socket), do: socket
+
+  # The batch buttons the index shows now. Clear stale stands beside the backlog line instead
+  # while there is one.
+  defp batch_buttons(state, lead) do
+    counts = Attention.batch_candidates(state.rows, state: state)
+
+    for key <- [:thumbs_up, :ack, :stale],
+        length(counts[key]) > 1,
+        key != :stale or is_nil(lead.backlog),
+        do: key
+  end
 
   # While the owner uses the list, every row keeps the place it was drawn in, and one that
   # is new waits at the end (ontic.attention.held_up_first).
@@ -1386,24 +1403,19 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   @doc """
-  The lead line's greeting for `now` on this machine's clock, which is
-  the owner's: Morning before noon, Afternoon before 18:00, then Evening. The
-  local hour comes from the OS, not the file server, so a busy file server
-  never holds up home. `now` may carry any offset.
+  The lead line's greeting for `now` in the time zone the owner picked, else their
+  browser's: Morning before noon, Afternoon before 18:00, then Evening. Nil while neither
+  is known, so the line never greets by this machine's clock and corrects itself later.
+  `now` may carry any offset.
   """
-  @spec greeting(DateTime.t()) :: String.t()
+  @spec greeting(DateTime.t()) :: String.t() | nil
   def greeting(%DateTime{} = now) do
-    {_date, {hour, _minute, _second}} =
-      now
-      |> DateTime.shift_zone!("Etc/UTC")
-      |> DateTime.to_naive()
-      |> NaiveDateTime.to_erl()
-      |> :calendar.universal_time_to_local_time()
-
-    cond do
-      hour < 12 -> "Morning"
-      hour < 18 -> "Afternoon"
-      true -> "Evening"
+    if Stamp.preferences().zone do
+      case Stamp.local(now).hour do
+        hour when hour < 12 -> "Morning"
+        hour when hour < 18 -> "Afternoon"
+        _hour -> "Evening"
+      end
     end
   end
 
@@ -2802,9 +2814,15 @@ defmodule OnticWeb.ThreadLive.Home do
           <%!-- The one bold line in Ontic: the greeting and what waits on
                them, the count in turn ink, right above the one box. The space
                before the words stands in their span, since LiveViewTest's
-               render/1 leaves out a space that stands alone between tags. --%>
-          <p :if={@waits > 0} id="home-lead" class="text-large font-bold tracking-tight text-ink">
-            {@lead.greeting}. <span id="home-count" class="text-turn-ink">{@waits}</span>
+               render/1 leaves out a space that stands alone between tags. The line
+               stays while an answered card does, so nothing under it moves. --%>
+          <p
+            :if={@waits > 0 or @lead[:kept?]}
+            id="home-lead"
+            class="text-large font-bold tracking-tight text-ink"
+          >
+            {if @lead.greeting, do: @lead.greeting <> "."}
+            <span id="home-count" class="text-turn-ink">{@waits}</span>
             <span class="text-ink-2">{" " <> things(@waits)}.</span>
           </p>
           <.index
@@ -2818,6 +2836,7 @@ defmodule OnticWeb.ThreadLive.Home do
             batch_thumbs_count={@batch_thumbs_count}
             batch_ack_count={@batch_ack_count}
             batch_stale_count={@batch_stale_count}
+            batch_kept={if @lead[:kept?], do: @lead[:batch]}
             show_stale_in_index?={is_nil(@lead.backlog)}
             attention={@attention}
             details={@details}
@@ -2938,7 +2957,7 @@ defmodule OnticWeb.ThreadLive.Home do
         <div class="grid min-w-0 flex-1 grid-cols-1 gap-2">
           <.your_agents agents={@agents} limit={@agents_limit} />
           <.home_guard_line
-            :if={@rows != [] && @lead[:guard] && @lead.guard.total > 0}
+            :if={(@rows != [] or @lead[:kept?]) && @lead[:guard] && @lead.guard.total > 0}
             guard={@lead.guard}
             now={@now}
           />
@@ -2955,6 +2974,7 @@ defmodule OnticWeb.ThreadLive.Home do
   attr :batch_thumbs_count, :integer, default: 0
   attr :batch_ack_count, :integer, default: 0
   attr :batch_stale_count, :integer, default: 0
+  attr :batch_kept, :list, default: nil
   attr :show_stale_in_index?, :boolean, default: false
   attr :attention, Attention, required: true
   attr :details, :map, required: true
@@ -3009,6 +3029,7 @@ defmodule OnticWeb.ThreadLive.Home do
         ack_count={@batch_ack_count}
         stale_count={@batch_stale_count}
         show_stale?={@show_stale_in_index?}
+        kept={@batch_kept}
       />
       <.row_menus id="waiting-menus" rows="#waiting-index > [id^=waiting-row-]">
         <script :type={Phoenix.LiveView.ColocatedHook} name=".RemoteDecision">

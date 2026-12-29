@@ -469,19 +469,23 @@ defmodule OnticWeb.HomeTest do
   end
 
   @tag spec: "ontic.attention.local_greeting"
-  test "the lead line greets by the hour on this machine's clock" do
-    at = fn hour ->
-      {today, _time} = :calendar.local_time()
-      [utc | _] = :calendar.local_time_to_universal_time_dst({today, {hour, 3, 0}})
-      utc |> NaiveDateTime.from_erl!() |> DateTime.from_naive!("Etc/UTC")
+  test "the lead line greets by the hour in the reader's zone, and not at all without one" do
+    # 16:03 in New York, 21:03 in London and 06:03 the next day in Tokyo.
+    utc = ~U[2026-12-15 21:03:00Z]
+    refute Home.greeting(utc)
+
+    for {sent, word} <- [
+          {%{"browser_zone" => "America/New_York"}, "Afternoon"},
+          {%{"browser_zone" => "Europe/London"}, "Evening"},
+          {%{"browser_zone" => "Asia/Tokyo"}, "Morning"},
+          # The zone they picked goes before the browser's.
+          {%{"zone" => "Asia/Tokyo", "browser_zone" => "Europe/London"}, "Morning"}
+        ] do
+      Ontic.Stamp.configure(sent)
+      assert Home.greeting(utc) == word
     end
 
-    assert Home.greeting(at.(11)) == "Morning"
-    assert Home.greeting(at.(13)) == "Afternoon"
-    assert Home.greeting(at.(19)) == "Evening"
-
     # The same instant written at UTC+05:00 greets the same.
-    utc = at.(11)
     wall = utc |> DateTime.add(5, :hour) |> DateTime.to_naive()
 
     %DateTime{} = shifted = DateTime.from_naive!(wall, "Etc/UTC")
