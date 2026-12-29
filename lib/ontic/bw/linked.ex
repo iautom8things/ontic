@@ -10,8 +10,9 @@ defmodule Ontic.Bw.Linked do
   """
   alias Ontic.{Bw, Instances}
   alias Ontic.Bw.{Changes, Listing, Normalize, Store, Workbench}
-  alias Ontic.Projects.Repository
+  alias Ontic.Projects.{Lead, Repository}
   alias Ontic.Repos.GitMeta
+  alias Ontic.Workers.Tickets
 
   require Logger
 
@@ -50,11 +51,17 @@ defmodule Ontic.Bw.Linked do
     found = Listing.read(chosen, filters(params))
     offset = params["offset"] |> int(0) |> max(0)
     limit = params["limit"] |> int(@page) |> max(0) |> min(@page_max)
+    rows = Enum.slice(found.rows, offset, limit)
+    drawn = MapSet.new(rows, & &1.board.slug)
 
     {:ok,
      %{
-       "boards" => Enum.map(boards, &board_json/1),
-       "rows" => found.rows |> Enum.slice(offset, limit) |> Enum.map(&row_json/1),
+       "boards" =>
+         for board <- boards do
+           json = board_json(board)
+           if board.slug in drawn, do: Map.put(json, "lead", lead(board)), else: json
+         end,
+       "rows" => Enum.map(rows, &row_json/1),
        "total" => found.total,
        "closed" => found.closed,
        "types" => found.types,
@@ -133,6 +140,18 @@ defmodule Ontic.Bw.Linked do
       refusal ->
         {:error, refusal}
     end
+  end
+
+  @doc """
+  The PM of the project `board` belongs to, by the name and the slug of its chat, or nil. A
+  lead of the other domain keeps its name here.
+  """
+  @spec lead(map()) :: map() | nil
+  def lead(board) do
+    with %{} = project <- Tickets.board_project(board.path),
+         %{name: name, slug: slug} <- Lead.chat_for(project, [board.domain]),
+         do: %{"name" => name, "slug" => slug},
+         else: (_none -> nil)
   end
 
   @doc "The repositories of the boards here in `domain`, as `held` names them."

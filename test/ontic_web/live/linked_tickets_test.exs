@@ -47,6 +47,7 @@ defmodule OnticWeb.LinkedTicketsTest do
   end
 
   @board %{"slug" => "triage", "name" => "triage", "domain" => "work", "state" => "ready"}
+  @lead %{"name" => "Triage PM", "slug" => "triage-pm"}
 
   defp cedar(%{request_path: "/peer/v1/operator/tickets"} = conn) do
     %{"domain" => "work", "offset" => from, "limit" => limit} = params = conn.query_params
@@ -56,7 +57,7 @@ defmodule OnticWeb.LinkedTicketsTest do
     found = Enum.filter(all, &String.contains?(&1["title"], params["q"] || ""))
 
     Req.Test.json(conn, %{
-      "boards" => [@board],
+      "boards" => [Map.put(@board, "lead", @lead)],
       "rows" => Enum.slice(found, String.to_integer(from), String.to_integer(limit)),
       "total" => length(found),
       "closed" => 4,
@@ -130,6 +131,26 @@ defmodule OnticWeb.LinkedTicketsTest do
       |> LazyHTML.query("#ticket-rows > li")
       |> Enum.count()
 
+  @tag spec: "ontic.web.shell.req.ask_about"
+  test "with no PM a linked ticket asks that machine's Operator, at whichever slug it has" do
+    asked = fn name, agents ->
+      FleetStub.online!(name, %{"agents" => agents}, &cedar/1)
+      OnticWeb.AskTicket.receiver(%{"board" => name <> "--triage", "id" => "tr-1"})
+    end
+
+    operator = %{"slug" => "operator", "name" => "Ontic Operator"}
+    assert %{"slug" => "operator", "instance" => "cedar"} = asked.("cedar", [operator])
+
+    # The owner had an agent of their own there, so the Operator kept its old slug.
+    own = %{"slug" => "operator", "name" => "Phone operator"}
+    old = %{"slug" => "diagnose", "name" => "Ontic Operator"}
+
+    assert asked.("birch", [own, old]) ==
+             %{"slug" => "diagnose", "name" => "Ontic Operator", "instance" => "birch"}
+
+    assert asked.("aspen", []) == %{}
+  end
+
   @tag spec: "ontic.web.shell.req.linked_tickets"
   test "a linked board lists, filters and pages beside the ones here", %{conn: conn} do
     online!(%{"tickets" => true})
@@ -142,6 +163,12 @@ defmodule OnticWeb.LinkedTicketsTest do
     assert has_element?(view, "#ticket-row-cedar--triage-tr-120", "triage on cedar")
     assert count(view) == 50
     assert render(view) =~ "4 closed tickets hidden"
+
+    # Its PM is over there, and so is the message.
+    view |> element("#ticket-cedar--triage-tr-120-ask") |> render_click()
+    assert has_element?(view, "#shell-ask-title", "Ask Triage PM")
+    assert has_element?(view, "#shell-ask-sheet", "About ticket tr-120 on cedar")
+    view |> element("#shell-ask-close") |> render_click()
 
     view |> element("#show-more-tickets") |> render_click()
     render_async(view)

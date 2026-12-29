@@ -1,3 +1,5 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
 defmodule OnticWeb.TicketsLiveTest do
   # async: false -- drives global Bw.Store poll/write tasks
   use OnticWeb.ConnCase, async: false
@@ -7,6 +9,7 @@ defmodule OnticWeb.TicketsLiveTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 2]
   import Ontic.ToolsHelpers, only: [put_env: 2]
+  import Ontic.WorkersHelpers, only: [insert_worker!: 1, worker_session!: 2]
 
   alias Ontic.Bw.Store
   alias Ontic.Stamp
@@ -73,6 +76,47 @@ defmodule OnticWeb.TicketsLiveTest do
     Store.reset!()
     on_exit(&Store.reset!/0)
     :ok
+  end
+
+  @tag spec: "ontic.web.shell.req.ask_about"
+  test "a ticket asks its worker, else the PM of its project, else the Operator", %{conn: conn} do
+    board =
+      Ontic.TestTmp.physical_dir!("ticket-ask") |> Path.join("work") |> Ontic.TestTmp.board!()
+
+    loose =
+      Ontic.TestTmp.physical_dir!("ticket-loose") |> Path.join("odd") |> Ontic.TestTmp.board!()
+
+    put_env(Ontic.Bw, boards: [board, loose], impl: BareBw)
+    Store.put_for_test(%{path: board, domain: :work}, [ticket("tk-ask"), ticket("tk-wait")])
+    Store.put_for_test(%{path: loose, domain: :work}, [ticket("odd-1")])
+
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{name: "Harbor", domain: :work, workdir: board})
+
+    {:ok, pm} = Ontic.Projects.Lead.ensure(:owner, project)
+    session = worker_session!("tk-ask", %{status: :ended, end_reason: :finished})
+
+    insert_worker!(%{
+      ticket_ref: "tk-ask",
+      title: "Sharpen the saw",
+      board: board,
+      repo: board,
+      status: :started,
+      domain: :work,
+      session_id: session.id
+    })
+
+    {:ok, view, _html} = live(conn, "/tickets")
+    render_async(view)
+
+    for {key, name} <- [
+          {"work-tk-ask", "Sharpen the saw"},
+          {"work-tk-wait", pm.name},
+          {"odd-odd-1", Ontic.Operator.agent().name}
+        ] do
+      view |> element("#ticket-#{key}-ask") |> render_click()
+      assert has_element?(view, "#shell-ask-title", "Ask #{name}")
+    end
   end
 
   @tag spec: ["ontic.workers.worker_object", "ontic.web.shell.req.ticket_browser"]

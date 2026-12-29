@@ -193,6 +193,9 @@ defmodule OnticWeb.ThreadTicketChipsTest do
     render_async(view)
     assert has_element?(view, "#ticket-drawer #ticket-drawer-title", "Delivery")
 
+    # A tap in the window that asks about the ticket leaves the ticket open.
+    assert has_element?(view, "#ticket-drawer[data-keep*='#shell-ask-sheet'] #ticket-drawer-ask")
+
     assert has_element?(
              view,
              "#ticket-drawer-description a[href='#{@issues}/app-h12.json']",

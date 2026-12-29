@@ -28,7 +28,7 @@ defmodule OnticWeb.AskSheet do
 
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.{Projects, Threads}
-  alias OnticWeb.{AskAnswer, Markdown}
+  alias OnticWeb.{AskAnswer, AskTicket, Markdown}
   alias OnticWeb.ThreadLive.{Delivery, Kept, Thread}
 
   @id "shell-ask"
@@ -70,7 +70,7 @@ defmodule OnticWeb.AskSheet do
 
   # A list draws one of these for each row, so what is not there is not sent either.
   defp said_only(subject) do
-    subject |> Map.update!(:to, &present/1) |> present()
+    subject |> Map.replace_lazy(:to, &present/1) |> present()
   end
 
   defp present(map), do: Map.reject(map, fn {_key, value} -> value == nil end)
@@ -152,7 +152,7 @@ defmodule OnticWeb.AskSheet do
       subject: subject,
       from: from,
       beside: beside,
-      to: subject["to"] || %{},
+      to: subject["to"] || AskTicket.receiver(subject["ticket"]),
       message_id: Ecto.UUID.generate(),
       said: nil,
       answer: nil,

@@ -2,12 +2,13 @@ defmodule OnticWeb.TicketComponents do
   @moduledoc false
   use OnticWeb, :html
 
+  import OnticWeb.AskSheet, only: [ask_button: 1]
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.Bw.Store
   alias Ontic.Repos.{Catalog, GitMeta}
   alias Ontic.Stamp
-  alias OnticWeb.{DomainFocus, Glyphs, Markdown}
+  alias OnticWeb.{AskTicket, DomainFocus, Glyphs, Markdown}
 
   @description_cap 12 * 1024
 
@@ -186,6 +187,7 @@ defmodule OnticWeb.TicketComponents do
         found: found,
         missing?: detail.ok? and detail.result == :missing,
         title: if(found, do: ticket_title(found.ticket), else: assigns.drawer.title),
+        blockers: found && unresolved_blockers(found.board.path, found.ticket),
         description: found && description_preview(found.ticket["description"] || "", false)
       )
 
@@ -198,6 +200,7 @@ defmodule OnticWeb.TicketComponents do
       resizable
       detents={[:medium, :large]}
       key={@drawer.id}
+      keep="#shell-ask-sheet, #shell-ask-sheet-scrim"
       pad={false}
       role="dialog"
       aria-labelledby="ticket-drawer-title"
@@ -272,7 +275,7 @@ defmodule OnticWeb.TicketComponents do
           <.ticket_metadata
             ticket={@found.ticket}
             board={@found.board}
-            blockers={unresolved_blockers(@found.board.path, @found.ticket)}
+            blockers={@blockers}
             show_ref
             glyph={false}
           />
@@ -284,7 +287,10 @@ defmodule OnticWeb.TicketComponents do
           ><.ticket_prose id="ticket-drawer-description" text={@description} focus={@focus} boards={@drawer.boards} link={false} /></div>
         <% end %>
       </div>
-      <footer :if={@found} class="shrink-0 border-t border-line px-4 pt-2 pb-safe-sheet">
+      <footer
+        :if={@found}
+        class="flex shrink-0 items-center justify-between gap-2 border-t border-line px-4 pt-2 pb-safe-sheet"
+      >
         <.button
           id="ticket-drawer-open"
           navigate={~p"/tickets/#{@found.board.slug}/#{@found.ticket["id"]}"}
@@ -292,6 +298,14 @@ defmodule OnticWeb.TicketComponents do
         >
           Open ticket
         </.button>
+        <.ask_button
+          id="ticket-drawer-ask"
+          subject={
+            @found.ticket
+            |> AskTicket.subject(@found.board, @blockers)
+            |> Map.put(:goes, "Its state goes along.")
+          }
+        />
       </footer>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".TicketScroll">
         export default {
@@ -1295,6 +1309,12 @@ defmodule OnticWeb.TicketComponents do
           <.ticket_lamp ticket={@card.ticket} blockers={@card.blockers} />
         </span>
       </.link>
+      <.ask_button
+        id={@prefix <> @card.key <> "-ask"}
+        subject={AskTicket.subject(@card.ticket, @card.board, @card.blockers)}
+        beside={@id}
+        class="mt-1 self-start desk:mt-0 desk:self-center"
+      />
       <.icon_button
         id={@prefix <> "show-" <> @card.key}
         icon="hero-arrow-right"

@@ -42,6 +42,7 @@ defmodule Ontic.Fleet.Tickets do
           changes?: boolean(),
           dependencies?: boolean(),
           way: way(),
+          lead: map() | nil,
           state: String.t()
         }
 
@@ -233,6 +234,7 @@ defmodule Ontic.Fleet.Tickets do
         changes?: machine.changes?,
         dependencies?: machine.dependencies?,
         way: machine.way,
+        lead: json["lead"],
         state: json["state"]
       }
     end
