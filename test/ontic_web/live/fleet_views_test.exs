@@ -184,6 +184,62 @@ defmodule OnticWeb.FleetViewsTest do
     assert has_element?(view, "#toast-info", "Restored on annex.")
   end
 
+  @tag spec: "ontic.attention.remote_undo"
+  test "Keep the change on a peer shows Undo when that machine names the change", %{conn: conn} do
+    test = self()
+    detail = %{"restore" => true}
+
+    item = %{
+      "id" => "item-change",
+      "group" => "decide",
+      "kind" => "agent_changed",
+      "source" => "ontic",
+      "title" => "Chief changed the agent's permission",
+      "at" => "2026-12-09T09:05:00Z",
+      "detail" => detail,
+      "digest" => Ontic.Fleet.Remote.digest(detail)
+    }
+
+    snapshot =
+      FleetStub.snapshot()
+      |> Map.put("waiting", [item])
+      |> Map.put("capabilities", %{"home_actions" => true})
+
+    settle = "#object-peer-annex--item-change-settle"
+
+    change = Ecto.UUID.generate()
+    # An older release names no change.
+    names = start_supervised!({Agent, fn -> %{} end})
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      params = Jason.decode!(body)
+      send(test, {:sent, params["decision"], params["change"]})
+      Req.Test.json(conn, Map.put(Agent.get(names, & &1), "outcome", "decided"))
+    end)
+
+    {:ok, view, _} = live(conn, "/")
+    view |> element(settle) |> render_click()
+    render_async(view)
+    assert has_element?(view, "#toast-info", "Kept the change on annex.")
+    refute has_element?(view, "#att-toast")
+    assert_received {:sent, "settle", nil}
+
+    Agent.update(names, fn _none -> %{"change" => change} end)
+    {:ok, view, _} = live(conn, "/")
+    view |> element(settle) |> render_click()
+    render_async(view)
+    assert_received {:sent, "settle", nil}
+    assert has_element?(view, "#att-toast", "Kept the change on annex.")
+
+    view |> element("#att-toast-undo", "Undo") |> render_click()
+    render_async(view)
+    assert_received {:sent, "undo", ^change}
+    refute has_element?(view, "#att-toast")
+    assert has_element?(view, "#toast-info", "Undone. It's back under Waiting on you.")
+    assert has_element?(view, settle <> ":not([disabled])")
+  end
+
   @tag spec: "ontic.attention.shared_once"
   @tag spec: "ontic.attention.scn.unread_slack_stays_in_slack"
   test "a ticket two peers see counts once, their Slack rows count nowhere, and clearing it brings no copy up",

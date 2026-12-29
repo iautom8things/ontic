@@ -2124,13 +2124,15 @@ defmodule Ontic.Fleet.Remote do
   `"note_lost"` when it did not arrive.
 
   Answers `{:ok, outcome}` (`"decided"`, or `"already"` when the peer had
-  settled it), or `{:error, reason}`: `:offline`, `:timeout`, `:updating`
+  settled it). With `undo?: true`, a Skip, a Thumbs up or a kept change that the peer can take
+  back answers `{:ok, {:undoable, change}}`, and `decision: "undo"` with that `:change` takes it
+  back. An older release names no change. Else or `{:error, reason}`: `:offline`, `:timeout`, `:updating`
   when the peer has no such route yet, `:gone`, `:short_name`,
   `:no_mcpd`, or `{:refused, text}`. A Restore carries `confirm_run_free`,
   which a machine on an older release still asks for.
   """
   @spec decide_approval(String.t(), {atom(), String.t()}, keyword()) ::
-          {:ok, String.t()} | {:error, term()}
+          {:ok, String.t() | {:undoable, String.t()}} | {:error, term()}
   def decide_approval(instance, {kind, _id} = target, opts) do
     older = older_words(kind, opts, opts[:note])
     peer = Store.get(instance)
@@ -2193,7 +2195,8 @@ defmodule Ontic.Fleet.Remote do
         "answers" => opts[:answers],
         "choice" => opts[:choice],
         "run_now" => opts[:run_now],
-        "until" => opts[:until]
+        "until" => opts[:until],
+        "change" => opts[:change]
       }
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
@@ -2201,11 +2204,13 @@ defmodule Ontic.Fleet.Remote do
     timeout = if kind == :proposal, do: @note_ms, else: @decide_ms
 
     with {:ok, req} <- Peer.rpc(instance),
-         {:ok, %{"outcome" => outcome}} <-
+         {:ok, %{"outcome" => outcome} = reply} <-
            req
            |> Req.post(url: path, json: body, receive_timeout: timeout)
            |> answer() do
-      {:ok, outcome}
+      if opts[:undo?] && is_binary(reply["change"]),
+        do: {:ok, {:undoable, reply["change"]}},
+        else: {:ok, outcome}
     else
       {:ok, _other} -> {:error, {:refused, "It answered in a way Ontic could not read."}}
       error -> error
