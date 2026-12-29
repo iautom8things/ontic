@@ -1178,7 +1178,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
         _words ->
           words = Words.new(find.query)
-          &(is_binary(&1[:text]) and Words.match(&1.text, words))
+          &(is_binary(&1[:text]) and Words.match(said(&1), words))
       end
 
     case {entries |> Enum.reverse() |> Enum.find(holds?), cursor} do
@@ -1194,6 +1194,10 @@ defmodule OnticWeb.ThreadLive.Remote do
         socket |> put(find: nil) |> put_flash(:error, "Could not find that message here.")
     end
   end
+
+  # What the thread shows of a message, without what Ontic sent along with a question.
+  defp said(%{type: :you, text: text}), do: Asked.words(text)
+  defp said(%{text: text}), do: text
 
   # Lands on a match of Find: in place when this page drew it, else once the older pages
   # that lead to it are here.

@@ -3741,7 +3741,9 @@ defmodule OnticWeb.ThreadComponents do
         name="hero-chevron-right-micro"
         class="size-3.5 shrink-0 text-icon group-aria-expanded:rotate-90"
       />
-      <span class="min-w-0 truncate font-regular text-graphite">{@asked.about}{shows(@asked)}</span>
+      <span class="min-w-0 truncate font-regular text-graphite">
+        <span data-asked-about>{@asked.about}</span>{shows(@asked)}
+      </span>
     </.disclosure_button>
     <p
       id={@id}
@@ -11095,7 +11097,7 @@ defmodule OnticWeb.ThreadComponents do
           const others = new Highlight()
           const entry = document.getElementById(this.current)
           if (this.query) {
-            const bodies = "[data-entry=you] [data-bubble], [data-entry=agent] .md-prose, " +
+            const bodies = "[data-entry=you] :is([data-bubble], [data-asked-about]), [data-entry=agent] .md-prose, " +
               "[data-entry=sent][open] [data-sent-body], [data-system-body]"
             for (const message of this.entries.querySelectorAll(bodies)) {
               const group = entry?.contains(message) ? current : others

@@ -54,15 +54,19 @@ defmodule Ontic.Harness.History.SearchTest do
   end
 
   @tag spec: "ontic.web.threads.req.thread_find"
-  test "finds the question from the ask window, and nothing Ontic sent along with it" do
-    text =
-      OnticWeb.AskSheet.message("Why is it red?", %{"about" => "worker acme-7"}, "a1 Red lamp")
+  test "finds a question from the ask window by its words and by what it is about, not by the rest" do
+    subject = %{"about" => "pull request acme/ledger #41"}
+    text = OnticWeb.AskSheet.message("Why is it red?", subject, "a1 Red lamp")
 
     window = fn nil ->
       %{messages: [%{role: :user, message_id: "ask", text: text}], cursor: nil}
     end
 
-    assert [%{snippet: "Why is it red?"}] = Search.run(window, "red").matches
+    shown = "Why is it red? About pull request acme/ledger #41"
+
+    for query <- ["red", "#41"],
+        do: assert([%{snippet: ^shown}] = Search.run(window, query).matches)
+
     assert Search.run(window, "Red lamp").matches == []
     assert Search.run(window, "listed by Ontic").matches == []
   end

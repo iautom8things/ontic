@@ -42,7 +42,7 @@ defmodule Ontic.Harness.History.Search do
   alias Ontic.Harness.History.{Claude, Codex, OffsetIndex}
   alias Ontic.Search.Words
   alias Ontic.Sessions.Session
-  alias Ontic.Threads.{Asked, Said}
+  alias Ontic.Threads.Said
 
   @max 200
   @budget_ms 1_500
@@ -1023,7 +1023,7 @@ defmodule Ontic.Harness.History.Search do
   defp prose(:assistant, text, _image?), do: text
 
   defp prose(:user, text, image?) do
-    with {_writer, words} <- text |> Asked.question() |> Said.by(),
+    with {_writer, words} <- Said.by(text),
          do: if(image?, do: shown(:user, words), else: String.replace(words, @context, ""))
   end
 
