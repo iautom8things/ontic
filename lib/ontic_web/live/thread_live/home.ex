@@ -304,8 +304,8 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   # Shell coalesces presence announcements and consumes them before Home's
-  # info hook. Read Your agents only when the thread list actually changed,
-  # avoiding a spurious second-pass bottom shift when Chief of Staff's initial
+  # info hook, with Your agents from the same read. Home follows only when the thread
+  # list actually changed, avoiding a spurious second-pass bottom shift when Chief of Staff's initial
   # history load settles `:status`.
   defp refresh_agents_after_render(%{assigns: %{home_on: true} = assigns} = socket) do
     if not changed?(assigns, :attention) and changed?(assigns, :threads) do
@@ -330,10 +330,8 @@ defmodule OnticWeb.ThreadLive.Home do
   defp handle_info(:flush_home_refresh, socket),
     do: {:halt, assign(socket, home_coalesce_timer: nil, home_coalesce_dirty: nil)}
 
-  defp handle_info(:home_agents_changed, %{assigns: %{home_on: true}} = socket) do
-    socket = update(socket, :attention, &%{&1 | agents: Attention.agent_states()})
-    {:halt, socket |> put_focus() |> coalesce_refresh(:ops)}
-  end
+  defp handle_info(:home_agents_changed, %{assigns: %{home_on: true}} = socket),
+    do: {:halt, socket |> put_focus() |> coalesce_refresh(:ops)}
 
   defp handle_info(:home_agents_changed, socket), do: {:halt, socket}
 
