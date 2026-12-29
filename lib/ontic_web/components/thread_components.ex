@@ -10390,10 +10390,16 @@ defmodule OnticWeb.ThreadComponents do
             if (!pending.size) return
             const ready = this.prepareUpload()
             const thread = this.thread
-            this.pushEvent("allow_files", {}, () => {
-              if (this.el.isConnected && thread === this.thread) this.startUpload("files", pending)
+            // LiveView holds the files' field back while a picture beside it is on its way.
+            const start = tries => {
+              const here = this.el.isConnected && thread === this.thread
+              if (here && tries && !document.querySelector('#composer-image-upload input[name="files"]')) {
+                return setTimeout(start, 100, tries - 1)
+              }
+              if (here) this.startUpload("files", pending)
               ready()
-            })
+            }
+            this.pushEvent("allow_files", {}, () => start(50))
           },
           // The picture as image input, or null when it is empty or over the budget.
           async prepareImage(file) {
