@@ -9,7 +9,7 @@ defmodule Ontic.Repo.Migrations.CreateUpdateWishes do
   def change do
     create table(:update_wishes) do
       add :version, :text, null: false
-      add :changes, :map, null: false
+      add :changes, {:array, :map}, null: false
       add :machines, :map, null: false
       add :asked_by, :text
       add :ended_at, :utc_datetime_usec

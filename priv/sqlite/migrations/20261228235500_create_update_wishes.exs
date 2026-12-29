@@ -19,7 +19,7 @@ defmodule Ontic.Repo.Sqlite.Migrations.CreateUpdateWishes do
     """)
 
     execute(
-      "CREATE UNIQUE INDEX update_wishes_open_index ON update_wishes ((ended_at IS NULL)) WHERE ended_at IS NULL"
+      "CREATE UNIQUE INDEX update_wishes_open_index ON update_wishes (((ended_at IS NULL))) WHERE (ended_at IS NULL)"
     )
   end
 

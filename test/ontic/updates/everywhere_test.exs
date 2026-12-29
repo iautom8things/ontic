@@ -231,7 +231,8 @@ defmodule Ontic.Updates.EverywhereTest do
     assert eventually(fn -> Machine.status().waiting == nil end)
     server = UpdaterStub.everywhere!()
     send(server, :tick)
-    assert Everywhere.here()["looked"]
+    # A start is no look.
+    assert %{"looked" => nil} = Everywhere.here()
     assert UpdaterStub.asked(c.dir) == []
 
     before = DateTime.add(DateTime.utc_now(), -10, :minute)
@@ -248,6 +249,16 @@ defmodule Ontic.Updates.EverywhereTest do
     send(server, :tick)
     Everywhere.state()
     assert UpdaterStub.asked(c.dir) == ["check"]
+  end
+
+  test "news of another machine does not put off the next look" do
+    link!("annex", there("0.2.50"))
+    server = UpdaterStub.everywhere!()
+    shows!(&(&1.show == :offer))
+    timer = :sys.get_state(server).timer
+    changed("annex")
+    assert eventually(fn -> :sys.get_state(server).soon == nil end)
+    assert :sys.get_state(server).timer == timer
   end
 
   test "what is new is named from the oldest build that runs to the newest", %{dir: dir} do

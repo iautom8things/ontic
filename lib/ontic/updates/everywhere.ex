@@ -167,7 +167,8 @@ defmodule Ontic.Updates.Everywhere do
       settled: nil,
       timer: nil,
       soon: nil,
-      looked: DateTime.utc_now(),
+      looked: nil,
+      started: DateTime.utc_now(),
       told: nil,
       read: nil
     }
@@ -225,6 +226,7 @@ defmodule Ontic.Updates.Everywhere do
 
   @impl GenServer
   def handle_info(:tick, state) do
+    state = %{state | timer: nil}
     # The updater begins a moment after it was asked.
     if state.shown.show == :going, do: Machine.ask()
     # The database can have been away when this server started.
@@ -277,10 +279,17 @@ defmodule Ontic.Updates.Everywhere do
   defp later_if(%{timer: _} = state), do: later(state)
   defp later_if(answer), do: answer
 
+  # News of another machine comes often. It may bring the next tick forward and never puts it off.
   defp later(state) do
-    if state.timer, do: Process.cancel_timer(state.timer)
     pace = if state.shown.show in [:going, :done], do: @busy, else: @idle
-    %{state | timer: Process.send_after(self(), :tick, pace)}
+    left = state.timer && Process.read_timer(state.timer)
+
+    if left && left <= pace do
+      state
+    else
+      if state.timer, do: Process.cancel_timer(state.timer)
+      %{state | timer: Process.send_after(self(), :tick, pace)}
+    end
   end
 
   ## The owner's tap
@@ -405,7 +414,7 @@ defmodule Ontic.Updates.Everywhere do
     entry = (state.wish && state.wish.machines[Instances.name()]) || %{}
 
     here = %{
-      "looked" => DateTime.to_iso8601(state.looked),
+      "looked" => state.looked && DateTime.to_iso8601(state.looked),
       "version" => state.wish && state.wish.version,
       "stage" => entry["stage"] || if(state.wish && entry != %{}, do: "next"),
       "why" => entry["why"]
@@ -649,7 +658,7 @@ defmodule Ontic.Updates.Everywhere do
 
   defp look?(state, machines, status, now) do
     newest = FleetPicture.newest(machines)
-    mine = DateTime.diff(now, state.looked)
+    mine = DateTime.diff(now, state.looked || state.started)
 
     if Wish.newer?(newest, FleetPicture.knows(status)) do
       newest != state.told or mine >= @look_again
