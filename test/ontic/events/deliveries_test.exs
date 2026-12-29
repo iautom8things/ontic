@@ -189,21 +189,27 @@ defmodule Ontic.Events.DeliveriesTest do
   end
 
   @tag spec: "ontic.events.outside_text"
-  test "a message holds 1,500 bytes from outside and says how many events are left out" do
+  test "a message holds 1,500 bytes from outside, shared by its texts, then without them" do
+    say = &%Record{at: ~U[2026-12-29 09:00:00Z], kind: "note", outside: false, text: &1, url: &2}
     long = String.duplicate("é\n", 300)
-    at = ~U[2026-12-29 09:00:00.000000Z]
 
-    records =
-      for n <- 1..51 do
-        %Record{at: at, kind: "message.created", outside: false, text: long, url: "link-#{n}"}
-      end
+    text = Message.text("some-id", :wake, for(n <- 1..3, do: say.(long, "link-#{n}")))
+    assert byte_size(text) in 1_300..1_600
+    assert [_ontics, one, two, three] = String.split(text, "\n\n")
 
-    text = Message.text("some-id", :wake, records)
+    for {block, n} <- [{one, 1}, {two, 2}, {three, 3}],
+        do: assert(block =~ ~r/> é\.\.\.\n> link-#{n}\z/)
+
+    assert Enum.all?(String.split(one, "\n"), &String.starts_with?(&1, "> "))
+
+    # Short ones fit as they are.
+    refute Message.text("some-id", :wake, for(n <- 1..9, do: say.("hello", "link-#{n}"))) =~ "..."
+
+    text = Message.text("some-id", :wake, for(n <- 1..51, do: say.(long, "link-#{n}")))
     assert byte_size(text) < 1_800
     refute text =~ "é"
     assert [_, left] = Regex.run(~r/\n(\d+) more did not fit/, text)
     assert String.to_integer(left) + length(String.split(text, "> link-")) - 1 == 51
-    assert Message.text("some-id", :wake, Enum.take(records, 1)) =~ "> é\n"
   end
 
   @tag spec: "ontic.events.wake"
@@ -234,6 +240,24 @@ defmodule Ontic.Events.DeliveriesTest do
     assert [%{text: text}] = inbox(ctx)
     assert text =~ "2026-12-29 09:00 UTC"
 
+    happens(ctx, [])
+    assert {Repo.aggregate(Record, :count), deliveries()} == {0, []}
+  end
+
+  @tag spec: ["ontic.events.wake", "ontic.events.records"]
+  test "a message whose job is gone, or that waits for two weeks, is given up", ctx do
+    happens(ctx, [event("a")])
+
+    Repo.update_all(from(j in Oban.Job, where: j.worker == ^inspect(EventWake)),
+      set: [state: "discarded"]
+    )
+
+    happens(ctx, [event("b")])
+    assert [%{status: :failed, reason: "It could not" <> _}, %{status: :waiting}] = deliveries()
+
+    # The new one has its job and still goes, until it is too old.
+    old = &Repo.update_all(&1, set: [inserted_at: DateTime.add(DateTime.utc_now(), -15, :day)])
+    Enum.each([Record, Delivery], old)
     happens(ctx, [])
     assert {Repo.aggregate(Record, :count), deliveries()} == {0, []}
   end

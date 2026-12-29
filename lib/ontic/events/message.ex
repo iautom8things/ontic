@@ -8,6 +8,7 @@ defmodule Ontic.Events.Message do
 
   @most_bytes 1_500
   @text_bytes 700
+  @least_bytes 80
 
   @doc "The service's name in the header, which is Ontic's word and never the service's."
   @spec service(Source.t()) :: String.t()
@@ -34,14 +35,22 @@ defmodule Ontic.Events.Message do
       "in one message. #{count} events, without their text:"
   end
 
-  # Without the texts more events fit.
+  # The texts that do not all fit get an equal share each. Too many for that leave theirs out.
+  defp blocks(:digest, records), do: records |> Enum.map(&block(&1, 0)) |> fitting()
+
   defp blocks(:wake, records) do
-    blocks = Enum.map(records, &block(:wake, &1))
-    if bytes(blocks) <= @most_bytes, do: blocks, else: blocks(:digest, records)
+    whole = Enum.map(records, &block(&1, @text_bytes))
+    facts = Enum.map(records, &block(&1, 0))
+    share = div(@most_bytes - bytes(facts), max(Enum.count(records, &told?/1), 1)) - 1
+
+    cond do
+      bytes(whole) <= @most_bytes -> whole
+      share >= @least_bytes -> Enum.map(records, &block(&1, min(share, @text_bytes)))
+      true -> fitting(facts)
+    end
   end
 
-  defp blocks(:digest, records) do
-    blocks = Enum.map(records, &block(:digest, &1))
+  defp fitting(blocks) do
     sizes = blocks |> Enum.map(&byte_size/1) |> Enum.scan(&+/2)
     Enum.take(blocks, Enum.count(sizes, &(&1 <= @most_bytes)))
   end
@@ -49,19 +58,31 @@ defmodule Ontic.Events.Message do
   defp bytes(blocks), do: blocks |> Enum.map(&byte_size/1) |> Enum.sum()
 
   # Of an author who may be from outside the agent gets the facts and the link alone.
-  defp block(kind, %Record{} = record) do
+  defp told?(record), do: not record.outside and quoted(record.text) != ""
+
+  defp block(%Record{} = record, text_bytes) do
     at = Calendar.strftime(record.at, "%Y-%m-%d %H:%M UTC")
     who = if record.outside, do: "someone outside", else: record.actor
     facts = [at, record.kind, record.resource && "in #{record.resource}", who && "by #{who}"]
+    facts = facts |> Enum.reject(&is_nil/1) |> Enum.map_join(", ", &one_line/1)
 
     text =
-      if kind == :wake and not record.outside,
-        do: String.byte_slice(record.text || "", 0, @text_bytes)
+      if text_bytes > 0 and told?(record),
+        do: record.text |> quoted() |> cut(text_bytes),
+        else: ""
 
-    [facts |> Enum.reject(&is_nil/1) |> Enum.map_join(", ", &one_line/1), text, record.url]
-    |> Enum.flat_map(&lines/1)
-    |> Enum.map_join("\n", &("> " <> &1))
+    [quoted(facts), text, quoted(record.url)] |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
   end
+
+  defp quoted(text), do: text |> lines() |> Enum.map_join("\n", &("> " <> &1))
+
+  defp cut(quoted, bytes) when byte_size(quoted) <= bytes, do: quoted
+
+  # It never ends on the mark of a line that is gone.
+  defp cut(quoted, bytes),
+    do:
+      Regex.replace(~r/\s*>?\s*\z/u, String.byte_slice(quoted, 0, bytes - 3), "", global: false) <>
+        "..."
 
   defp lines(nil), do: []
 

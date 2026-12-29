@@ -21,6 +21,7 @@ defmodule Ontic.Events.Deliveries do
   @wakes_an_hour 12
   @hour 3_600
   @moving_seconds 30
+  @lost_days 14
   @open [:waiting, :sending]
   @for_good [:gone, :archived, :not_found, :not_resumable, :stopped]
 
@@ -198,6 +199,42 @@ defmodule Ontic.Events.Deliveries do
       on: d.id == m.delivery_id,
       where: d.status in ^@open,
       select: m.record_id
+  end
+
+  @doc """
+  Gives up on what nobody sends any more: its job is gone, as after a crash at the last try, or
+  it waited for two weeks.
+  """
+  @spec give_up_lost() :: :ok
+  def give_up_lost do
+    worker = inspect(EventWake)
+    now = DateTime.utc_now()
+    late = DateTime.add(now, -@lost_days, :day)
+
+    job =
+      from j in Oban.Job,
+        where:
+          j.worker == ^worker and j.state in ~w(available scheduled executing retryable) and
+            fragment("?->>'delivery_id'", j.args) == type(parent_as(:delivery).id, :string)
+
+    lost =
+      from d in Delivery,
+        as: :delivery,
+        where: d.status in ^@open and (d.inserted_at < ^late or not exists(job)),
+        select: d.id
+
+    case Repo.all(lost) do
+      [] ->
+        :ok
+
+      ids ->
+        from(d in Delivery, where: d.id in ^ids and d.status in ^@open)
+        |> Repo.update_all(
+          set: [status: :failed, reason: "It could not be delivered.", updated_at: now]
+        )
+
+        :ok
+    end
   end
 
   @doc "Deletes the deliveries from before `old` that are over."

@@ -268,6 +268,8 @@ defmodule Ontic.Events do
 
   # Those that start now have heard nothing until the last page of this read is saved.
   defp read_locked(source) do
+    # Before the new events, so that none of them joins a message that nobody sends.
+    :ok = Deliveries.give_up_lost()
     starting = for s <- fit(source), s.status == :starting, do: s.id
     answer = if waits?(source), do: :ok, else: pages(source, starting)
     prune()
