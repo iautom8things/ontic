@@ -22,8 +22,8 @@ defmodule OnticWeb.HoldStill do
     <span id={@id} phx-hook=".HoldStill" data-list={@list} phx-target={@target} hidden></span>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".HoldStill">
       export default {
-        // The owner uses the list while the mouse is on it, a field in it has the caret, or
-        // a finger touched it in the last 30 seconds.
+        // The owner uses the list while the mouse on it moved in the last 2 minutes, a field in
+        // it has the caret, or a finger touched it in the last 30 seconds.
         hold() {
           const list = document.getElementById(this.el.dataset.list)
           const typing = document.activeElement
@@ -39,6 +39,13 @@ defmodule OnticWeb.HoldStill do
           this.lifted = setTimeout(() => { this.finger = false; this.hold() }, 30000)
           this.hold()
         },
+        // A mouse that rests holds nothing for good, since its owner may be away.
+        moused(on) {
+          clearTimeout(this.resting)
+          this.mouse = on
+          if (on) this.resting = setTimeout(() => this.moused(false), 120000)
+          this.hold()
+        },
         // The server forgot it with the connection.
         reconnected() {
           this.held = false
@@ -46,6 +53,7 @@ defmodule OnticWeb.HoldStill do
         },
         destroyed() {
           clearTimeout(this.lifted)
+          clearTimeout(this.resting)
           this.listeners.abort()
         },
         mounted() {
@@ -55,15 +63,19 @@ defmodule OnticWeb.HoldStill do
             document.addEventListener(event, act, {capture: true, passive: true, signal: this.listeners.signal})
           // The list can be drawn anew, so the page is watched and not the list.
           on("pointerover", ({pointerType, target}) => {
-            if (pointerType !== "mouse") return inside(target) && this.touched()
-            this.mouse = inside(target)
-            this.hold()
+            if (pointerType !== "mouse" && inside(target)) this.touched()
           })
+          // The browser also tells of a mouse that rests, when what is under it changes.
+          on("pointermove", ({pointerType, target, screenX, screenY}) => {
+            const at = screenX + " " + screenY
+            if (pointerType !== "mouse" || at === this.at) return
+            this.at = at
+            this.moused(inside(target))
+          })
+          on("wheel", ({target}) => this.moused(inside(target)))
           // The mouse left the window.
           on("pointerout", ({relatedTarget}) => {
-            if (relatedTarget) return
-            this.mouse = false
-            this.hold()
+            if (!relatedTarget) this.moused(false)
           })
           on("focusin", () => this.hold())
           on("focusout", () => setTimeout(() => this.hold()))
