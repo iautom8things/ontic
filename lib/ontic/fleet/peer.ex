@@ -49,6 +49,7 @@ defmodule Ontic.Fleet.Peer do
   alias Ontic.Repo
 
   @topic "fleet"
+  @artifacts_topic "fleet:artifacts"
   @backoff [2_000, 5_000, 15_000, 30_000, 60_000]
   @grace_ms to_timeout(second: 30)
   # Two heartbeats of 15 s that did not come, and 5 s for a slow line.
@@ -62,6 +63,13 @@ defmodule Ontic.Fleet.Peer do
   @doc "The topic peers announce changes on: `{:fleet_changed, name, kind}`."
   @spec topic() :: String.t()
   def topic, do: Ontic.Env.test_topic(@topic)
+
+  @doc """
+  The topic for `{:linked_artifacts_changed, name}`: what agents made on the peer `name`
+  changed, or may have while no stream was open. Pages that show it read it again.
+  """
+  @spec artifacts_topic() :: String.t()
+  def artifacts_topic, do: Ontic.Env.test_topic(@artifacts_topic)
 
   @doc "The largest snapshot a peer may send, in bytes."
   @spec snapshot_max() :: pos_integer()
@@ -196,6 +204,7 @@ defmodule Ontic.Fleet.Peer do
       buffer: "",
       fetch: nil,
       again?: false,
+      artifacts?: false,
       online?: false,
       attempt: 0,
       grace: nil,
@@ -266,6 +275,10 @@ defmodule Ontic.Fleet.Peer do
 
     state =
       if Enum.any?(events, &(&1 in ["ready", "outbox"])), do: drain(state, :pull), else: state
+
+    if "artifacts" in events, do: artifacts_changed(state)
+    # Whatever changed before the stream opened went unheard. The snapshot comes first.
+    state = %{state | artifacts?: state.artifacts? or "ready" in events}
 
     if Enum.any?(events, &(&1 in ["ready", "invalidate"])),
       do: {:noreply, fetch(state)},
@@ -597,6 +610,8 @@ defmodule Ontic.Fleet.Peer do
     state = agree(state, snapshot)
 
     state = state |> seen(now) |> announce(:snapshot) |> back_online(was_online?)
+    if state.artifacts?, do: artifacts_changed(state)
+    state = %{state | artifacts?: false}
     if state.again?, do: {:noreply, fetch(state)}, else: {:noreply, state}
   end
 
@@ -757,6 +772,11 @@ defmodule Ontic.Fleet.Peer do
     if before && Map.take(before, shown) != Map.take(Store.get(state.name) || %{}, shown),
       do: announce(state, :status),
       else: state
+  end
+
+  defp artifacts_changed(state) do
+    message = {:linked_artifacts_changed, state.name}
+    Phoenix.PubSub.broadcast(Ontic.PubSub, artifacts_topic(), message)
   end
 
   defp announce(state, kind) do

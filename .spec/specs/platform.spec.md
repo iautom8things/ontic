@@ -965,7 +965,10 @@ decisions:
     A peer opens its channel, follows GET /peer/v1/events and
     reads GET /peer/v1/snapshot on ready and on each invalidate, one read
     at a time: ticks during a read ask for exactly one more read after
-    it. A snapshot over 256 KiB, or one it cannot read, makes it
+    it. An artifacts event asks for no snapshot: the pages that show
+    artifacts of that machine hear it (Peer.artifacts_topic/0), and so
+    they do after each ready. A snapshot over 256 KiB, or one it cannot
+    read, makes it
     degraded; a 401 or 403 makes it auth_error at once. A channel that
     drops after the peer was online keeps it online for a 30 s grace
     window while it reconnects, so a restart inside the window shows

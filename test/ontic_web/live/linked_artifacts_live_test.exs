@@ -46,7 +46,7 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
   end
 
   # `pages` answers a list by its cursor.
-  defp annex!(pages, capabilities \\ %{"artifacts" => true}) do
+  defp annex!(pages, capabilities \\ %{"artifacts" => true}, item_json \\ &garden_plan/0) do
     test = self()
     item = "/peer/v1/artifacts/n-" <> @id
 
@@ -63,15 +63,26 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
           end
 
         ^item ->
-          Req.Test.json(conn, %{
-            row: sent("Garden plan", 5),
-            preview: %{kind: "markdown", source: "# Beds for spring"}
-          })
+          Req.Test.json(conn, item_json.())
 
         _other ->
           Plug.Conn.send_resp(conn, 404, "")
       end
     end)
+  end
+
+  defp garden_plan do
+    row = sent("Garden plan", 5)
+    %{row: row, preview: %{kind: "markdown", source: "# Beds for spring"}}
+  end
+
+  # As `Ontic.Fleet.Peer` tells it.
+  defp changed!(view) do
+    topic = Ontic.Fleet.Peer.artifacts_topic()
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:linked_artifacts_changed, "annex"})
+    # The list, then the open one.
+    settle(view)
+    settle(view)
   end
 
   defp open!(conn, path \\ "/artifacts") do
@@ -171,6 +182,92 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
     view = open!(conn, "/artifacts?item=annex--n-" <> Ecto.UUID.generate())
     refute has_element?(view, "#artifact-name")
     assert has_element?(view, "#library-item-gone")
+  end
+
+  test "an open one that is made again there takes its new version, and so does the list", %{
+    conn: conn
+  } do
+    made = start_supervised!({Agent, fn -> {5, "Six long rows"} end})
+
+    annex!(
+      fn nil -> %{rows: [sent("Garden plan", made |> Agent.get(& &1) |> elem(0))], next: nil} end,
+      %{"artifacts" => true},
+      fn ->
+        {minutes, text} = Agent.get(made, & &1)
+        %{row: sent("Garden plan", minutes), preview: %{kind: "markdown", source: text}}
+      end
+    )
+
+    own = own!("Between", 3)
+    view = open!(conn, "/artifacts?item=" <> @key)
+    assert has_element?(view, "#artifact-inside", "Six long rows")
+    assert order(view) == [own, @key]
+
+    Agent.update(made, fn _ -> {1, "Two rows"} end)
+    changed!(view)
+    assert has_element?(view, "#artifact-inside", "Two rows")
+    assert order(view) == [@key, own]
+  end
+
+  test "a page in a frame from there waits for its New version button", %{conn: conn} do
+    made = start_supervised!({Agent, fn -> 5 end})
+
+    annex!(
+      fn nil -> %{rows: [sent("Garden plan", Agent.get(made, & &1))], next: nil} end,
+      %{"artifacts" => true},
+      fn ->
+        minutes = Agent.get(made, & &1)
+        row = sent("Garden plan", minutes, %{provider: "file", content_type: "html"})
+        %{row: row, preview: %{kind: "html", source: "<input>"}}
+      end
+    )
+
+    view = open!(conn, "/artifacts?item=" <> @key)
+    frame = "#artifact-#{@key}-iframe"
+    assert has_element?(view, frame)
+
+    Agent.update(made, fn _ -> 1 end)
+    changed!(view)
+    assert has_element?(view, "#artifact-newer[hidden] #artifact-new-version")
+    assert has_element?(view, frame)
+
+    view |> element("#artifact-new-version") |> render_click()
+    settle(view)
+    refute has_element?(view, "#artifact-new-version")
+    assert has_element?(view, "iframe[id^='artifact-#{@key}-']:not(#{frame})")
+  end
+
+  test "a read again keeps the older rows that are loaded, and a failed one changes nothing", %{
+    conn: conn
+  } do
+    made = start_supervised!({Agent, fn -> :first end})
+
+    annex!(fn
+      nil ->
+        case Agent.get(made, & &1) do
+          :first -> %{rows: [sent("Garden plan", 5)], next: "more"}
+          :second -> %{rows: [sent("Compost", 1, %{key: "n-3"})], next: "less"}
+          :late -> :late
+        end
+
+      "more" ->
+        %{rows: [sent("Seed list", 7, %{key: "n-2"})], next: nil}
+    end)
+
+    view = open!(conn)
+    view |> element("#library-more") |> render_click()
+    settle(view)
+    assert order(view) == [@key, "annex--n-2"]
+
+    Agent.update(made, fn _ -> :second end)
+    changed!(view)
+    assert order(view) == ["annex--n-3", @key, "annex--n-2"]
+    refute has_element?(view, "#library-more")
+
+    Agent.update(made, fn _ -> :late end)
+    changed!(view)
+    assert order(view) == ["annex--n-3", @key, "annex--n-2"]
+    refute has_element?(view, "#library-linked")
   end
 
   test "Machine shows one machine alone, and the filters go to it", %{conn: conn} do

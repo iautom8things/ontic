@@ -63,6 +63,31 @@ defmodule Ontic.Fleet.PeerTest do
   end
 
   @tag spec: "ontic.platform.fleet_peer"
+  test "it tells the pages when artifacts there changed, and after each time its stream opens", %{
+    name: name
+  } do
+    FleetStub.peer!(name)
+    test = self()
+
+    FleetStub.serve(fn conn ->
+      send(test, :snapshot_read)
+      FleetStub.snapshot_json(conn)
+    end)
+
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Peer.artifacts_topic())
+    pid = start!(name)
+    assert_receive {:events_opened, gen}
+    assert_receive {:linked_artifacts_changed, ^name}
+    assert %{status: :online} = Store.get(name)
+    assert_receive :snapshot_read
+
+    send(pid, {:fleet_stream, gen, "event: artifacts\ndata: {}\n\n"})
+    assert_receive {:linked_artifacts_changed, ^name}
+    refute_received :snapshot_read
+    refute_received {:linked_artifacts_changed, _}
+  end
+
+  @tag spec: "ontic.platform.fleet_peer"
   test "past the grace window a peer that stays out of reach reads Offline with why", %{
     name: name
   } do

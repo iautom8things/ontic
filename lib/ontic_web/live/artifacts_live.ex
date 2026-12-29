@@ -71,6 +71,7 @@ defmodule OnticWeb.ArtifactsLive do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, "nodes:global")
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thumbs.topic())
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Peer.artifacts_topic())
       :timer.send_interval(@minute_ms, :minute)
     end
 
@@ -253,9 +254,9 @@ defmodule OnticWeb.ArtifactsLive do
   end
 
   # A frame there goes by the domain alone, since its thread is not here.
-  defp opened(key) do
+  defp opened(key, opts \\ []) do
     with {:ok, row, shows} <- LinkedArtifacts.open(key),
-         do: {:ok, row, drawn(%{row | thread: nil}, shows)}
+         do: {:ok, row, drawn(%{row | thread: nil}, shows, opts)}
   end
 
   # Reading a page can take seconds, so it never holds this one.
@@ -295,19 +296,27 @@ defmodule OnticWeb.ArtifactsLive do
 
   defp renew(socket, _rows), do: socket
 
-  # What stands there stays until the new version is read, so the scroll stays too.
+  # What stands there stays until the new version is read, so the scroll stays too. When its
+  # machine does not send it, the old one stays.
+  defp take(%{assigns: %{item: item}} = socket, %{instance: _} = row) do
+    socket
+    |> assign(newer: nil)
+    |> start_async(:linked_newer, fn -> {item, opened(row.key, again: true)} end)
+  end
+
   defp take(%{assigns: %{item: item}} = socket, row) do
     socket
     |> assign(item: row.key, row: row, newer: nil)
     |> start_async(:preview, fn ->
       {row.key, drawn(row, Artifacts.preview(row, &Thread.stored_call/2), again: true)}
     end)
-    |> then(fn socket ->
-      if row.key == item,
-        do: socket,
-        else: push_patch(socket, to: address(socket.assigns, %{"item" => row.key}), replace: true)
-    end)
+    |> readdressed(item)
   end
+
+  defp readdressed(%{assigns: %{item: item}} = socket, item), do: socket
+
+  defp readdressed(%{assigns: %{item: item}} = socket, _was),
+    do: push_patch(socket, to: address(socket.assigns, %{"item" => item}), replace: true)
 
   @impl Phoenix.LiveView
   def handle_async(:page, {:ok, page}, socket),
@@ -328,6 +337,29 @@ defmodule OnticWeb.ArtifactsLive do
       when reason != {:shutdown, :cancel} do
     why = "The artifacts of #{name} could not be read."
     handle_async({:linked, name}, {:ok, {:error, why}}, socket)
+  end
+
+  # What it showed stays when this read fails.
+  def handle_async({:linked_again, name}, {:ok, {:ok, fresh}}, socket) do
+    case socket.assigns.linked[name] do
+      nil ->
+        {:noreply, socket}
+
+      was ->
+        page = was |> LinkedArtifacts.again(fresh) |> Map.merge(%{reading?: false, why: nil})
+        {:noreply, socket |> put_linked(name, page) |> renew(page.rows)}
+    end
+  end
+
+  def handle_async(:linked_newer, {:ok, {item, answer}}, %{assigns: %{item: item}} = socket) do
+    case answer do
+      {:ok, row, {:ok, preview}} ->
+        socket = assign(socket, item: row.key, row: row, preview: AsyncResult.ok(preview))
+        {:noreply, readdressed(socket, item)}
+
+      _failed ->
+        {:noreply, socket}
+    end
   end
 
   def handle_async({:linked_more, name}, answer, %{assigns: %{more?: true}} = socket) do
@@ -430,6 +462,17 @@ defmodule OnticWeb.ArtifactsLive do
     else
       Process.send_after(self(), :refresh, @coalesce_ms)
       {:noreply, put_private(socket, :refreshing?, true)}
+    end
+  end
+
+  # The link says that something changed there, and the page asks for what.
+  def handle_info({:linked_artifacts_changed, name}, socket) do
+    if is_map_key(socket.assigns.linked, name) do
+      opts = query(socket)
+      read = fn -> LinkedArtifacts.read(name, opts[:focus], opts) end
+      {:noreply, start_async(socket, {:linked_again, name}, read)}
+    else
+      {:noreply, socket}
     end
   end
 
