@@ -652,7 +652,7 @@ defmodule OnticWeb.Studio.Source do
   defp next(%{status: status}, _verdict) when status in [:waiting, :running], do: {:stop, nil}
   defp next(_experiment, _verdict), do: nil
 
-  @doc "The same tasks over releases or versions. None until a set of tasks runs again after a release."
-  @spec trends() :: [map()]
-  def trends, do: []
+  @doc "What each agent did on each task over time (`OnticWeb.Studio.Trends`)."
+  @spec trends() :: [OnticWeb.Studio.Trends.trend()]
+  def trends, do: OnticWeb.Studio.Trends.list(&Map.fetch!(counts(&1, nil), "today"))
 end

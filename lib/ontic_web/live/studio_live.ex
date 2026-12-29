@@ -4,7 +4,7 @@ defmodule OnticWeb.StudioLive do
 
   Two questions, each with a list of its own, and never one table: does a text
   change what an agent does here (in your setup), and which program is best at a
-  task (clean room). Over time shows one text on the same tasks across releases.
+  task (clean room). Over time shows an agent on one task, test after test.
 
   An experiment shows its verdict with what could still hide, then every run as a
   mark. A pair opens on its own address, so Back returns to the matrix.
@@ -13,6 +13,7 @@ defmodule OnticWeb.StudioLive do
 
   import OnticWeb.ShellComponents, only: [lamp: 1, page: 1, page_head: 1]
   import OnticWeb.StudioComponents
+  import OnticWeb.StudioTrends
   import OnticWeb.ThreadComponents, only: [folder: 1]
 
   alias Ontic.Evals.Experiments

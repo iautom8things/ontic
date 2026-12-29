@@ -68,6 +68,16 @@ defmodule OnticWeb.StudioLiveTest do
     assert has_element?(view, "#experiment-greeting [data-verdict]", "No difference seen")
   end
 
+  @tag spec: "ontic.studio.trends"
+  test "Over time draws a card for each task, and says why one has no line", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/evals?of=time")
+    assert has_element?(view, "#trend-release polyline")
+    assert has_element?(view, "#trend-release a[href='/evals/c'][aria-label*='18 of 20 passed']")
+    assert has_element?(view, "#trend-triage [data-hollow]")
+    assert has_element?(view, "#trend-triage-few", "No line yet")
+    refute has_element?(view, "#studio-experiments")
+  end
+
   @tag spec: "ontic.studio.results"
   test "the two questions never share a list", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/evals")
