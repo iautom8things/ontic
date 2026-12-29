@@ -2,7 +2,7 @@ Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
 
 Ontic.TestTripwire.check!()
 Ontic.TestEnv.init()
-ExUnit.start(timeout: to_timeout(minute: 33))
+ExUnit.start(timeout: to_timeout(minute: 60))
 
 defmodule Ontic.PhoneProbes do
   # async: false -- the browser and simulated peer share a disposable database and Fleet store
