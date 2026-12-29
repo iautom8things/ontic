@@ -43,6 +43,13 @@ defmodule Ontic.Evals.Elsewhere do
 
   defp places(_older), do: nil
 
+  @doc """
+  How long a trial of `ms` holds its place on another machine: until this one looks the next time
+  and takes the result.
+  """
+  @spec until_fetched(number()) :: pos_integer()
+  def until_fetched(ms), do: max(ceil(ms / (@look_s * 1000)), 1) * @look_s * 1000
+
   @doc "Why `experiment` cannot start on its machine now, or nil."
   @spec refusal(Experiment.t()) :: String.t() | nil
   def refusal(%Experiment{machine: machine} = experiment) do
