@@ -40,7 +40,8 @@ defmodule Ontic.Threads.Thread do
   which can be archived or gone. `opener` stands for it where no thread here can: an agent's
   own chat, a worker or a conversation on another machine (`Ontic.Threads.Starter`). `owner_last_wrote_at` is
   when the owner last wrote in the thread, which starting it counts as, and nil when
-  they never did. None is cast.
+  they never did. None is cast. `parent_news` is the start of the message the owner opened it with
+  (`Ontic.Threads.Child`), gone once the conversation it came from has read it, and not cast either.
   """
   use Ontic, :schema
 
@@ -86,6 +87,8 @@ defmodule Ontic.Threads.Thread do
     field :opener, :string
     field :starter_name, :string
     field :owner_last_wrote_at, :utc_datetime_usec
+    # What it was asked, until the conversation the owner opened it from has read it.
+    field :parent_news, :string
     timestamps()
   end
 

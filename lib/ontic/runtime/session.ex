@@ -1432,6 +1432,7 @@ defmodule Ontic.Runtime.Session do
       Ontic.Context.TruthSet.prompt(s.session, original, s.truth_snapshot, skills)
 
     prompt = Ontic.Context.SiblingThreads.add(prompt, s.session, skills)
+    prompt = Ontic.Context.ChildThreads.add(prompt, s.session, s.core.turn_seq, skills)
     prompt = Ontic.Context.LeadElsewhere.add(prompt, s.session, s.core.turn_seq, skills)
     prompt = Ontic.Family.tell(prompt, s.session, s.core.turn_seq, skills)
 

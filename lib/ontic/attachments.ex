@@ -277,6 +277,41 @@ defmodule Ontic.Attachments do
   end
 
   @doc """
+  The attachment `ref` for `{domain, thread}` too, with its thumbnail, as the first message
+  of a thread opened from another one needs it. A stored file never changes, so it is linked
+  where the disk can, and gigabytes take no time.
+  """
+  @spec share(map(), {atom() | String.t(), String.t()}) :: {:ok, map()} | {:error, term()}
+  def share(%{id: id} = ref, {domain, thread}) do
+    with {:ok, from} <- stored_path(id),
+         {:ok, dir} <- store_dir(domain, thread),
+         file = Path.basename(from),
+         to = Path.join(dir, file),
+         :ok <- link_once(from, to) do
+      if stored?(from <> ".thumb.jpg"), do: link_once(from <> ".thumb.jpg", to <> ".thumb.jpg")
+      {:ok, %{ref | id: "#{domain}-#{thread}-#{file}", path: to}}
+    end
+  end
+
+  defp link_once(from, to) do
+    cond do
+      stored?(to) -> :ok
+      File.ln(from, to) == :ok -> :ok
+      true -> copy(from, to)
+    end
+  end
+
+  defp copy(from, to) do
+    temp = to <> "." <> Ecto.UUID.generate()
+
+    try do
+      with :ok <- File.cp(from, temp), do: File.rename(temp, to)
+    after
+      File.rm(temp)
+    end
+  end
+
+  @doc """
   The reference of a file already stored under `id`, named `name`, as
   `put_file/4` returned it, or `:error` when no such file is stored. A chip
   restored after a reload reads its file through it, with the `scan` it had.

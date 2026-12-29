@@ -355,7 +355,9 @@ defmodule Ontic.Threads.Tree do
         on: p.id == t.project_id,
         left_join: d in ProfileDomain,
         on: d.harness == t.harness and d.profile == t.profile,
-        where: is_nil(t.archived_at) or t.started_by == :agent,
+        where:
+          is_nil(t.archived_at) or t.started_by == :agent or not is_nil(t.parent_thread_id) or
+            not is_nil(t.opener),
         select:
           {t.id,
            %{

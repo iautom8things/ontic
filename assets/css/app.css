@@ -2378,8 +2378,15 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
 }
 
 #composer:not([data-running="true"][data-sendable="false"][data-uploading="false"]) #composer-stop,
-#composer[data-running="true"][data-sendable="false"][data-uploading="false"] #composer-send {
+#composer[data-running="true"][data-sendable="false"][data-uploading="false"] :is(#composer-send, #composer-more) {
   display: none;
+}
+
+/* The menu beside Send opens over the card, from the right edge of its arrow. */
+#composer-more .o-menu {
+  inset-inline: auto 0;
+  width: max-content;
+  max-width: min(var(--o-layout-pop), 80vw);
 }
 
 /* The composer's quick switches (ontic.web.threads.req.composer_switch)
@@ -2505,6 +2512,9 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   }
 }
 
+/* Where Return adds a line (app.js's data-phone-keys) no key sends. */
+:root[data-phone-keys] #composer-more kbd { display: none; }
+
 /* On the phone the card reads as two rows: what they write with Send or
    Stop beside it, then #composer-tools, one row that never wraps. The
    switches give way first, the model's short name truncating, so the quota
@@ -2520,8 +2530,13 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
     padding-top: var(--o-sp-1_5);
   }
 
-  #composer-card:has(> #composer-tools > :not(input)) :is(#composer-send, #composer-stop) {
+  #composer-card:has(> #composer-tools > :not(input)) :is(#composer-send, #composer-more, #composer-stop) {
     order: -1;
+  }
+
+  /* The arrow beside Send takes its own width, and the gap less than the others. */
+  #composer-card:has(> #composer-tools > :not(input)):has(> #composer-more) #composer-field {
+    flex-basis: calc(100% - var(--o-hit) - var(--o-sp-2) - var(--o-sp-6) - var(--o-sp-0_5));
   }
 
   /* The switches take what the gauge, commands and Attach leave, so they
