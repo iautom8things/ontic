@@ -51,7 +51,7 @@ defmodule Ontic.Messages do
   alias Ontic.Domains.{Crossing, ProfileDomain}
   alias Ontic.Fleet.Outbox
   alias Ontic.Holds.Hold
-  alias Ontic.Messages.{Files, OneDomain, Relay}
+  alias Ontic.Messages.{Chief, Files, OneDomain, Relay}
   alias Ontic.Projects.{Lead, Project, Shared}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
@@ -610,8 +610,20 @@ defmodule Ontic.Messages do
       when domain in [:work, :personal],
       do: Ontic.Swarms.Linked.received(message)
 
+  # It comes under the link's domain, with nothing but its text and whose it is.
+  def receive_remote(%{from_chief: true, instance: instance} = message) do
+    with :ok <- Chief.takes(instance, message[:files]) do
+      message
+      |> Map.take([:instance, :message_id, :to, :text, :via, :sender_session_id, :sender_name])
+      |> Map.merge(%{domain: :work, by_chief: true, introduce?: true})
+      |> receive_remote()
+    end
+  end
+
   def receive_remote(%{instance: instance, domain: domain} = message)
       when domain in [:work, :personal] do
+    introduce? = message[:introduce?] == true
+
     with {:ok, text} <- remote_text(message[:text]),
          {:ok, message_id} <- remote_id(message[:message_id]),
          {:ok, sid} <- remote_session(message[:sender_session_id]),
@@ -626,6 +638,8 @@ defmodule Ontic.Messages do
         # Older personal senders did not distinguish the two labels.
         work_sender_name: if(domain == :work or is_binary(personal), do: message[:sender_name])
       }
+
+      text = if introduce?, do: Chief.introduced(text, instance), else: text
 
       sender = %{
         instance: instance,
@@ -646,8 +660,18 @@ defmodule Ontic.Messages do
               end
 
               answer =
-                Relay.pass_on(sender, domain, to, text, message_id, land) ||
-                  receive_new(from, domain, to, text, message_id, land, files?)
+                cond do
+                  chat = closed_chief(instance, domain, to) ->
+                    chief? = message[:by_chief] == true
+                    receive_for_chief(from, sender, chief?, chat, text, message_id, files?)
+
+                  introduce? ->
+                    receive_new(from, domain, to, text, message_id, land, files?)
+
+                  true ->
+                    Relay.pass_on(sender, domain, to, text, message_id, land) ||
+                      receive_new(from, domain, to, text, message_id, land, files?)
+                end
 
               if done?(answer), do: Files.landed(instance, message_id)
               answer
@@ -669,10 +693,49 @@ defmodule Ontic.Messages do
 
   defp text_or_nil(text), do: if(is_binary(text) and text != "", do: text)
 
-  defp receive_new(from, domain, to, text, message_id, land, files?) do
-    actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
-    caller = %{actor: actor, scope: Bw.scope(actor), to: to}
+  # A chat of the chief of staff here, when a link for work alone is closed to it. Another chief
+  # of staff may write there, and an agent that it wrote to may answer.
+  defp closed_chief(instance, :work, to) do
+    with {_mode, [:work]} <- Outbox.pull_policy(instance),
+         {:ok, chat} <- exact(Chief.slug(to)),
+         true <- Chief.chat?(chat) and reach(at_last(chat), :work) == :closed do
+      chat
+    else
+      _other -> nil
+    end
+  end
 
+  defp closed_chief(_instance, _domain, _to), do: nil
+
+  defp receive_for_chief(from, sender, chief?, chat, text, message_id, files?) do
+    caller = remote_caller(from, :work, "The chief of staff")
+    may_reach = &if(Chief.chat?(&1), do: :ok, else: {:error, Chief.no_answer()})
+
+    with true <- chief? or Chief.answers?(sender, target_id(chat)),
+         :ok <- takes_files(files?, "The chief of staff"),
+         nil <- moved(chat, target_id(chat)),
+         {:ok, answer} <- deliver(from, chat, text, message_id, :work, caller, may_reach) do
+      check_remote_loop(answer.to, from)
+
+      {:ok,
+       %{
+         session_id: answer.to.session,
+         target_name: told_name(answer.to.agent, answer.to.session, from.instance),
+         delivery: answer.delivery
+       }}
+    else
+      {:error, _why} = error -> error
+      _closed_or_moved -> {:error, Chief.no_answer()}
+    end
+  end
+
+  defp remote_caller(from, domain, to) do
+    actor = {:remote_agent, from.instance, "agent", from.session_id, domain}
+    %{actor: actor, scope: Bw.scope(actor), to: to}
+  end
+
+  defp receive_new(from, domain, to, text, message_id, land, files?) do
+    caller = remote_caller(from, domain, to)
     may_reach = &may_reach(from.instance, domain, to, &1)
 
     with {:ok, requested} <- resolve_for(from.instance, domain, to, files?) do
@@ -709,6 +772,7 @@ defmodule Ontic.Messages do
     session = only && Repo.get(Session, session_id)
 
     with %Session{agent_id: "" <> _ = agent, thread_id: "" <> _ = id} <- session,
+         false <- Chief.chat?(session),
          true <- agent in Shared.unnamed(only, [agent]),
          %Thread{project_id: "" <> _ = project} = thread <- Threads.get(id),
          do: Threads.label(thread, Repo.get!(Project, project).name),

@@ -167,6 +167,7 @@ defmodule OnticWeb.AgentRouter do
     post "/workers/stop", AgentController, :stop, log: false
     post "/workers/message", AgentController, :message, log: false
     post "/messages/deliver", AgentController, :deliver, log: false
+    post "/messages/from-chief", AgentController, :from_chief, log: false
     post "/messages/file", AgentController, :file, log: false
 
     # Threads an agent there opens here or lists, and the sessions it reads

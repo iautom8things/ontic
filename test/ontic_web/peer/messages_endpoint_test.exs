@@ -100,13 +100,47 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
   test "a machine that is not listed here gets work alone, and a personal message stays here", %{
     s: s
   } do
-    sender = ToolsHelpers.session!(s.chief) |> Ontic.Tools.Context.for_session()
+    sender =
+      s.chief |> ToolsHelpers.session!(%{kind: :helper}) |> Ontic.Tools.Context.for_session()
 
     assert {:error, "The link to annex is for work only" <> _} =
              Ontic.Messages.send(sender, "annex/env-pm", "Forward", "messages.send")
 
     assert %{"messages" => []} =
              call(:get, "/peer/v1/outbox/pending", "operator-key") |> json_response(200)
+  end
+
+  @tag spec: "ontic.domains.req.chief_messages"
+  test "the chief of staff there writes with the work key, and its own chat here stays closed", %{
+    s: s
+  } do
+    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: ["work"]}
+    File.write!(Ontic.Instances.peers_path(), Jason.encode!([entry]))
+    File.chmod!(Ontic.Instances.peers_path(), 0o600)
+    route = "/peer/v1/agent/messages/from-chief"
+    pm = ToolsHelpers.session!(s.pm)
+
+    assert %{"session_id" => id} =
+             call(:post, route, "work-key", message(%{"to" => pm.id})) |> json_response(200)
+
+    assert id == pm.id
+
+    assert %{"error" => _} =
+             call(:post, route, "personal-key", message(%{})) |> json_response(422)
+
+    # Who may answer it still reads nothing of it.
+    {:ok, thread} = Ontic.Threads.create_standalone(%{title: "Quillfeather plans"})
+    chat = ToolsHelpers.session!(s.chief, %{thread_id: thread.id})
+    read = call(:get, "/peer/v1/agent/sessions/#{chat.id}", "work-key")
+    assert %{"error" => _} = json_response(read, 422)
+    threads = call(:get, "/peer/v1/agent/threads", "work-key")
+    assert json_response(threads, 200)
+    refute threads.resp_body =~ "Quillfeather"
+
+    # The key goes with the link.
+    :ok = Ontic.Fleet.Links.remove("annex")
+    assert call(:post, route, "work-key", message(%{"to" => pm.id})).status == 401
+    assert [_only_one] = inbox(pm.id)
   end
 
   @tag spec: "ontic.tools.remote_messages"
