@@ -106,7 +106,8 @@ defmodule OnticWeb.StudioStartTest do
     {:ok, view, _html} = live(c.conn, "/evals/#{id}?start=1")
     # The new text takes a line away, so that question comes first.
     view |> element("#studio-asks-form") |> render_change(%{answer: "no"})
-    assert has_element?(view, "#studio-machine-cedar input[disabled]")
+    refute has_element?(view, "#studio-machine-cedar")
+    assert has_element?(view, "#studio-machines-off", "cedar is offline.")
     assert {:error, "cedar is offline."} = Source.place(id, "cedar")
 
     view |> form("#studio-machines", machine: "annex") |> render_change()

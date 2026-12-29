@@ -492,7 +492,7 @@ defmodule OnticWeb.StudioComponents do
           target={nil}
         />
       </div>
-      <div :if={@left_out != []} id={@id <> "-left-out"} class="border-t border-line px-4 py-2.5">
+      <div :if={@left_out != []} id={@id <> "-left-out"} class="px-4 py-2.5">
         <h4 class="text-meta font-semibold text-ink-2">Stayed on {@machine}</h4>
         <ul class="mt-1 grid gap-1 text-meta">
           <li :for={left <- @left_out} class="wrap-anywhere">

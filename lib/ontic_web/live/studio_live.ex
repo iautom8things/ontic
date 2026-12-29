@@ -781,16 +781,23 @@ defmodule OnticWeb.StudioLive do
           <.radio_list id="studio-machine" legend="Where it runs">
             <.radio_card
               :for={machine <- @experiment.machines}
+              :if={machine.picked or !machine.why}
               id={"studio-machine-#{machine.name}"}
               name="machine"
               value={machine.name}
               label={machine.name}
-              description={machine.why || (machine.here && "This machine")}
+              description={machine.here && "This machine"}
               checked={machine.picked}
-              disabled={machine.why != nil}
               in_list
             />
           </.radio_list>
+          <ul
+            :if={Enum.any?(@experiment.machines, & &1.why)}
+            id="studio-machines-off"
+            class="mt-2 grid gap-0.5 text-meta text-graphite"
+          >
+            <li :for={%{why: "" <> why} <- @experiment.machines} class="wrap-anywhere">{why}</li>
+          </ul>
         </form>
         <section :if={!@asks || @protected != nil} class="grid gap-2 px-4">
           <h3 class="text-meta font-semibold text-ink-2">What it takes</h3>

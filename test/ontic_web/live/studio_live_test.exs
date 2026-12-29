@@ -172,8 +172,8 @@ defmodule OnticWeb.StudioLiveTest do
     {:ok, view, _html} = live(conn, ~p"/evals/elsewhere?start=1")
     assert has_element?(view, "#studio-machine-laptop", "This machine")
     assert has_element?(view, "#studio-machine-buildbox input[checked]")
-    assert has_element?(view, "#studio-machine-cedar input[disabled]")
-    assert has_element?(view, "#studio-machine-cedar", "cedar is offline")
+    refute has_element?(view, "#studio-machine-cedar")
+    assert has_element?(view, "#studio-machines-off", "cedar is offline.")
     assert has_element?(view, "#studio-takes", "once for the program on buildbox")
 
     view |> form("#studio-machines", machine: "laptop") |> render_change()
