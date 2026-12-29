@@ -825,8 +825,11 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(view, "#source-sheet-error", birch <> ": bw failed")
 
     # The board still fails: the note and its Retry stay. Then it answers, and both go.
+    # The fake bw holds its answer until the page has said that it asks.
+    :sys.suspend(Ontic.AttentionFakes.Bw)
     view |> element("#home-bw-retry", "Retry bw") |> render_click()
     assert has_element?(view, "#home-bw-retry[disabled]", "Asking bw")
+    :sys.resume(Ontic.AttentionFakes.Bw)
     render_async(view)
     assert has_element?(view, "#home-bw-retry:not([disabled])", "Retry bw")
 
