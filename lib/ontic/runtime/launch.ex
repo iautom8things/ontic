@@ -486,7 +486,9 @@ defmodule Ontic.Runtime.Launch do
     if Profiles.native?(), do: ["acp", "--include-default-customizations=false"], else: ["acp"]
   end
 
-  defp argv(:grok, _version, _session, _mcp_config), do: ["agent", "stdio"]
+  # Without the shared leader process that `use_leader` in Grok's config turns on. It outlives
+  # this one, and runs a call whose hook nobody answers any more (req.grok_launch).
+  defp argv(:grok, _version, _session, _mcp_config), do: ["agent", "--no-leader", "stdio"]
 
   defp hook_argv(nil), do: []
   defp hook_argv(%{dir: dir}), do: ["--add-dir", dir]

@@ -795,7 +795,7 @@ defmodule Ontic.CompatibilityFixtures do
       grok_chat: %{
         harness: :grok,
         executable: "<tmp>/bin/grok",
-        effective_argv: ["agent", "stdio"],
+        effective_argv: ["agent", "--no-leader", "stdio"],
         env_set_keys: ~w(
           GROK_HOME
           ONTIC_COMPAT_PROFILE_TAG

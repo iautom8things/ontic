@@ -785,7 +785,7 @@ defmodule Ontic.Harness.Grok do
       :grok,
       Keyword.merge(opts,
         executable: executable,
-        argv: ["agent", "stdio"],
+        argv: ["agent", "--no-leader", "stdio"],
         env: env,
         recording: @recorded
       )

@@ -223,7 +223,7 @@ defmodule Ontic.Harness.GrokTest do
 
     events = turn!(id, "m-1", "!shell mix test\n!shell #{@rm}\n!shell #{@webhook}")
 
-    assert [%{"argv" => ["agent", "stdio"]}] = starts(log)
+    assert [%{"argv" => ["agent", "--no-leader", "stdio"]}] = starts(log)
     allow = %{"decision" => "allow"}
     assert [^allow, ^allow, ^allow] = hook_replies(log)
 
@@ -564,7 +564,13 @@ defmodule Ontic.Harness.GrokTest do
     assert %{harness: :grok, status: :match, differences: [], version: nil} = result
     assert [%{"method" => "initialize"}] = stdin(log)
 
-    [%{"pid" => pid, "argv" => ["agent", "stdio"], "env" => %{"GROK_HOME" => ^home}}] =
+    [
+      %{
+        "pid" => pid,
+        "argv" => ["agent", "--no-leader", "stdio"],
+        "env" => %{"GROK_HOME" => ^home}
+      }
+    ] =
       starts(log)
 
     refute os_alive?(pid)

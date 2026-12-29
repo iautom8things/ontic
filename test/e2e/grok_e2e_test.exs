@@ -236,7 +236,7 @@ defmodule Ontic.E2E.GrokE2ETest do
   test "a run-free Grok worker answers with its instructions through Ontic's /mcp, its rm outside the worktree runs with no hold, an mcpd post never reaches mcpd, and its profile's servers are named foreign",
        ctx do
     id = start!(agent!(ctx, []), kind: :worker, ticket_ref: "ont-42", worktree: ctx.worktree)
-    assert args(id) =~ "agent stdio"
+    assert args(id) =~ "agent --no-leader stdio"
     refute args(id) =~ "--always-approve"
 
     events =

@@ -139,7 +139,7 @@ defmodule Ontic.Harness.ACP.Canary do
   @doc "Whether Grok's default account is signed in. Opens no interactive login."
   @spec signed_in?(Path.t(), list()) :: boolean()
   def signed_in?(executable, env) do
-    argv = ["agent", "stdio"]
+    argv = ["agent", "--no-leader", "stdio"]
     opts = [executable: executable, argv: argv, env: env, timeout: 8000, cached_login: true]
     match?({:ok, _reply}, probe(opts))
   end
