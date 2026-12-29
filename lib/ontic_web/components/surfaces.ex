@@ -734,6 +734,9 @@ defmodule OnticWeb.Components.Surfaces do
         }
         const at = history.state?.onticSheet
         const keep = at ? entries.indexOf(at) : -1
+        // In Safari the sheet that opened this one, as More does with the diff, can close
+        // only after this one took its entry. Its own entry then stands between.
+        if (released.has(at) && entries.length) return history.back()
         // An entry whose sheet is gone, after a navigation or a reload, holds
         // the page it covered: Back and Forward stay on it.
         if (at && keep < 0) return
