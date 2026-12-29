@@ -159,9 +159,9 @@ async page => {
         await tab.setViewportSize({width: 844, height: 390})
         await measure(390)
         const landscape = await measure(240)
-        check(landscape.open && !landscape.history && landscape.field <= 72 &&
+        check(landscape.open && !landscape.history && landscape.lines === 3 &&
           landscape.shell.height === 240 && !landscape.overflow,
-          "Landscape draft exceeds 30% of visible height", landscape)
+          "A long draft does not show three lines in landscape", landscape)
         aside(landscape, "in landscape")
         await tab.setViewportSize({width, height: 844})
         unchanged(await measure(844))

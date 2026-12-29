@@ -183,8 +183,9 @@ async page => {
           await tab.waitForTimeout(2500)
         }
         // A slow machine draws the ask pill long after the place is restored.
-        const cdp = await tab.context().newCDPSession(tab)
-        await cdp.send("Emulation.setCPUThrottlingRate", {rate: 12})
+        // Only Chromium can play one.
+        const cdp = process.env.ONTIC_BROWSER === "webkit" ? null : await tab.context().newCDPSession(tab)
+        await cdp?.send("Emulation.setCPUThrottlingRate", {rate: 12})
         await tab.evaluate(() => { document.querySelector("#thread-body").probe = true })
         await scrollTo(await row("-mark"), 100)
         await tab.waitForTimeout(100)
@@ -202,7 +203,7 @@ async page => {
         const after = await at(reading)
         check(near(before, after), {reading, before, after})
         check(await tab.evaluate(() => document.querySelector("#thread-body").probe), "the page reloaded")
-        await cdp.send("Emulation.setCPUThrottlingRate", {rate: 1})
+        await cdp?.send("Emulation.setCPUThrottlingRate", {rate: 1})
       })
 
       await step("a patch with no container", async () => {

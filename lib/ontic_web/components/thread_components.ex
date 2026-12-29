@@ -9837,9 +9837,12 @@ defmodule OnticWeb.ThreadComponents do
             this.syncStashNote()
             this.input.addEventListener("input", () => {
               this.historyIdx = -1
+              const field = this.input, pasted = field.value.length > this.grower.dataset.value.length + 1
               this.save({typing: true})
               this.grow()
               this.syncButtons()
+              // Safari leaves the end of a long paste below the field's edge. Past the end is the end.
+              if (pasted && field.selectionEnd === field.value.length) field.scrollTop = 1e6
             })
             this.input.addEventListener("keydown", e => {
               if (e.isComposing || e.keyCode === 229) return

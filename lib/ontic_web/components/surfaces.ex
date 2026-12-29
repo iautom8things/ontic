@@ -895,7 +895,9 @@ defmodule OnticWeb.Components.Surfaces do
           quietly(this.host, () => {
             if (this.host.open) this.host.close()
             const now = document.activeElement
-            if (back && (!now || now === document.body)) back.focus({preventScroll: true})
+            // Safari leaves focus in the closed palette when it came from a widget's frame.
+            const lost = !now || now === document.body || this.host.contains(now)
+            if (back && lost) back.focus({preventScroll: true})
           })
           const [from, , to] = this.picked || []
           if (from?.isConnected && to.isConnected) {
