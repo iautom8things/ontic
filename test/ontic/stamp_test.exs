@@ -17,6 +17,22 @@ defmodule Ontic.StampTest do
   # Monday, December 7 2026, at noon on homebox's clock.
   defp now, do: local(~D[2026-12-07], ~T[12:00:00])
 
+  @tag spec: "ontic.web.shell.req.schedules_page"
+  test "two zones have the same clock only when they agree through the whole year" do
+    winter = ~U[2026-12-29 10:00:00Z]
+
+    for {a, b, same?} <- [
+          {"Etc/UTC", "UTC", true},
+          {"America/New_York", "US/Eastern", true},
+          {LocalZone.name(), LocalZone.name(), true},
+          # Same in winter, an hour apart in summer.
+          {"Etc/UTC", "Europe/London", false},
+          {"America/Phoenix", "America/Denver", false},
+          {"Europe/Paris", "Asia/Tokyo", false}
+        ],
+        do: assert(Stamp.same_clock?(a, b, winter) == same?, "#{a} and #{b}")
+  end
+
   @tag spec: "ontic.web.shell.req.stamps"
   test "deadlines, labels, sentence phrases and spans format consistently, on 12 hours unless they picked 24" do
     Stamp.configure(%{"zone" => "America/New_York", "clock" => nil})

@@ -79,7 +79,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
     host = Ontic.Ops.LocalZone.name()
     reader = Stamp.preferences().zone
 
-    if reader && reader != host,
+    if reader && !Stamp.same_clock?(host, reader),
       do: "Schedules run on #{host} time. Next runs are shown in #{reader} time."
   end
 
