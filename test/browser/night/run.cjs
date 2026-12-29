@@ -1437,6 +1437,84 @@ const checks = [
     })
     must(Math.abs(below) <= 1, "On the way up the text moved by " + below + " px")
   }},
+  {name: "scrolling down, nothing takes the reader back", async run({page, open}) {
+    await open("Read the shelf lists")
+    await wait(1200)
+    await page.mouse.move(900, 450)
+    // How far the text under the eye went, at each paint. An IntersectionObserver measures after
+    // the observers that correct the place.
+    await page.evaluate(() => {
+      const main = document.querySelector("#main")
+      let row = null, at = 0
+      window.way_ = []
+      const look = () => {
+        const next = document.elementFromPoint(900, main.clientHeight / 2)?.closest("#entries > *") || row
+        const observer = new IntersectionObserver(seen => {
+          observer.disconnect()
+          const top = el => seen.find(one => one.target === el)?.boundingClientRect.top
+          if (row?.isConnected && top(row) !== undefined) way_.push(Math.round(at - top(row)))
+          row = next
+          at = top(next)
+        })
+        for (const el of new Set([next, row])) if (el?.isConnected) observer.observe(el)
+        requestAnimationFrame(look)
+      }
+      look()
+      window.pad_ = document.createElement("div")
+      pad_.style.height = "120px"
+    })
+    const dock = tall => page.evaluate(tall => tall ? document.querySelector("#composer-dock").prepend(pad_) : pad_.remove(), tall)
+    const up = async () => {
+      for (let n = 0; n < 6; n++) {
+        await page.mouse.wheel(0, -400)
+        await wait(60)
+      }
+      await wait(900)
+    }
+    // 1,200 px down, with `act` in the middle of it.
+    const down = async (what, act, slack = 2) => {
+      await page.evaluate(() => { way_.length = 0 })
+      const turns = (async () => {
+        for (let n = 0; n < 40; n++) {
+          await page.mouse.wheel(0, 30)
+          await wait(16)
+        }
+      })()
+      await wait(300)
+      await act()
+      await turns
+      await wait(700)
+      const way = await page.evaluate(() => way_), sum = way.reduce((all, one) => all + one, 0)
+      must(!way.some(one => one < -3), what + " took them back by " + -Math.min(...way) + " px")
+      must(Math.abs(sum - 1200) <= slack, what + ", and of 1200 px the text went " + sum)
+    }
+    await up()
+    await dock(true)
+    await wait(300)
+    await down("The dock got lower", () => dock(false))
+    await up()
+    // A patch as LiveView does it, slow and with a row above that gets 1 px taller.
+    await down("A slow patch came", () => page.evaluate(() => {
+      const hook = Object.values(liveSocket.main.viewHooks).find(hook => hook.rowSizes)
+      const box = document.createElement("div"), start = performance.now()
+      window.dispatchEvent(new CustomEvent("ontic:patch", {detail: document.body}))
+      box.style.height = "1px"
+      document.querySelector("#entries").firstElementChild.append(box)
+      while (performance.now() - start < 300);
+      hook.beforeUpdate()
+      hook.updated()
+    }), 3)
+    // Close to the end the browser pulls a page that gets shorter in by itself. That counts once.
+    await page.evaluate(() => { const main = document.querySelector("#main"); main.scrollTop = main.scrollHeight - main.clientHeight - 40 })
+    await wait(600)
+    await page.evaluate(() => { way_.length = 0 })
+    await dock(true)
+    await wait(300)
+    await dock(false)
+    await wait(400)
+    const left = await page.evaluate(() => way_.reduce((all, one) => all + one, 0))
+    must(Math.abs(left) <= 2, "After the dock came and went the text stands " + left + " px off")
+  }},
   {name: "going up reads on to the start of the thread", async run({page, open}) {
     // So high that the first page of the linked thread does not fill it, and nothing scrolls.
     await page.setViewportSize({width: 1440, height: 3000})
