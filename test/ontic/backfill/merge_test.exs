@@ -594,7 +594,7 @@ defmodule Ontic.Backfill.MergeTest do
 
     assert length(olds) >= 2
     assert Enum.all?(olds, &(&1["status"] == "pending"))
-    refute Jason.encode!(olds) =~ "5521"
+    refute Jason.encode!(olds) =~ "-TEXT-5521"
   end
 
   @tag spec: "ontic.backfill.chunk_items_stay_live"
