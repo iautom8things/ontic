@@ -4184,7 +4184,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     fit beside the four buttons. --%>
     <header
       id="thread-header"
-      class="flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-1 py-2 backdrop-blur-lg desk:gap-3 desk:px-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
+      class="flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-1 py-2 backdrop-blur-lg desk:gap-3 desk:pr-6 desk:pl-14 phone-side:pl-6 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
     >
       <.link
         navigate="/threads"
@@ -4344,7 +4344,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="header-diff-toggle"
         icon="hero-code-bracket-square"
         label="Diff"
-        title="Diff (⌘D)"
+        title="Diff (⌘⇧D)"
         phx-click="toggle_diff"
         class="max-desk:hidden"
       />

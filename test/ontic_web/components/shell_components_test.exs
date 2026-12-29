@@ -523,6 +523,8 @@ defmodule OnticWeb.ShellComponentsTest do
     keys = OnticWeb.HookSource.read!("lib/ontic_web/components/shell_components.ex", ".Keys")
     assert keys =~ ~s|document.documentElement.dataset.cmdHeld = "true"|
     assert keys =~ ~s|window.dispatchEvent(new CustomEvent("ontic:toggle-diff"))|
+    assert keys =~ ~s|window.dispatchEvent(new CustomEvent("ontic:toggle-sidebar"))|
+    assert keys =~ ~s|dispatchEvent(new CustomEvent("ontic:toggle-draft"))|
     assert keys =~ ~s|window.dispatchEvent(new CustomEvent("ontic:toggle-inspector"))|
     assert keys =~ ~s|new CustomEvent("ontic:composer-action"|
     assert keys =~ ~s|new CustomEvent("ontic:open-import-cli", {cancelable: true})|

@@ -38,6 +38,10 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#palette-options a[href='/look']", "Look")
     refute has_element?(view, "#palette-actions", "Change the look")
     assert has_element?(view, "#palette-actions button", "Flip the theme")
+    # The browser knows whether the sidebar is away, so both rows are here and one shows.
+    for label <- ["Hide sidebar", "Show sidebar"],
+        do: assert(has_element?(view, "#palette-actions button", label))
+
     refute has_element?(view, "[data-request]:not([hidden])")
 
     search_palette(view, "triag")
@@ -223,6 +227,8 @@ defmodule OnticWeb.PaletteTest do
     assert has_element?(view, "#shortcuts section h3", "Here")
     assert has_element?(view, "#shortcuts dt", "Jump to the message field, or search")
     assert has_element?(view, "#shortcuts dt", "Toggle diff")
+    assert has_element?(view, "#shortcuts dt", "Hide or show the sidebar")
+    assert has_element?(view, "#shortcuts dt", "Put the draft aside or bring it back")
     assert has_element?(view, "#shortcuts dt", "Toggle inspector")
     assert has_element?(view, "#shortcuts dt", "Jump to a thread in the rail")
     assert has_element?(view, "#shortcuts dt", "Next waiting thread")

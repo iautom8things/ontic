@@ -2423,6 +2423,44 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   #rail-projects { height: auto; }
 }
 
+/* The desk's sidebar, away (ontic.web.shell.req.hide_sidebar). The page's column moves over the
+   rail, which keeps its place and its width, so nothing in it is laid out again and the handle
+   finds the size it had. The toolbar left of it stays. The .Sidebar hook slides the rail,
+   never the column: a transform there would carry off what a page fixes to the window.
+   Its button takes the page's top left corner, so a page with no room left of it starts after it. */
+:root {
+  --o-sidebar-shown: var(--o-layout-side);
+}
+
+@media (width >= 47.5625rem) and (not ((pointer: coarse) and (height < 500px))) {
+  :root[data-sidebar="hidden"] {
+    --o-sidebar-shown: 0px;
+
+    #rail-frame {
+      margin-inline-end: calc(-1 * var(--o-layout-side));
+    }
+
+    #rail > :not(#rail-toolbar) {
+      visibility: hidden;
+    }
+  }
+
+  #rail > :not(#rail-toolbar) {
+    transition: visibility var(--o-dur-enter);
+  }
+
+  #main :is([data-page="read"], [data-page="work"], [data-page="wide"]) {
+    padding-inline-start: max(
+      var(--o-sp-8),
+      var(--o-sp-14) - max(0px, (100% - var(--page-width)) / 2)
+    );
+  }
+
+  [data-page="read"] { --page-width: var(--o-layout-narrow); }
+  [data-page="work"] { --page-width: var(--o-layout-page); }
+  [data-page="wide"] { --page-width: var(--o-layout-wide); }
+}
+
 /* On its side a phone shows the toolbar alone, whose #rail-open brings the
    threads back beside the page (ontic.web.shell.req.phone_side). */
 @media (pointer: coarse) and (height < 500px) {

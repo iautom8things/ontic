@@ -98,6 +98,133 @@ defmodule OnticWeb.ShellComponents do
   end
 
   @doc """
+  The button that hides and shows the desk's sidebar
+  (ontic.web.shell.req.hide_sidebar), at the left end of every page's head.
+  It works in the browser alone: the `.Sidebar` hook marks the document root
+  (`data-sidebar`), keeps the choice in localStorage (ontic:sidebar), which
+  assets/js/boot.js puts back before the first paint, and slides the rail. While the sidebar is
+  away the button carries what waits on the owner (`waiting`), the number of the rail's Home row.
+  It stands one layer over a thread's sticky header, which starts after it. `toggle_sidebar/1`
+  and Cmd+S do the same.
+  """
+  attr :waiting, :integer, default: 0
+
+  def sidebar_button(assigns) do
+    ~H"""
+    <.icon_button
+      id="sidebar-toggle"
+      icon="hero-bars-3-center-left"
+      label="Hide sidebar"
+      title="Hide sidebar"
+      phx-hook=".Sidebar"
+      phx-mounted={JS.ignore_attributes(["aria-label", "title"])}
+      class="absolute top-2.5 left-2.5 layer-menu max-desk:hidden phone-side:hidden"
+    >
+      <:badge>
+        <span
+          id="sidebar-count"
+          class="pointer-events-none absolute -top-2 -right-2 inline-flex not-in-data-[sidebar=hidden]:hidden"
+        >
+          <.badge :if={@waiting > 0} size={:sm}>{@waiting}</.badge>
+        </span>
+      </:badge>
+    </.icon_button>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Sidebar">
+      const root = document.documentElement
+      const mac = () => /mac|iphone|ipad|ios/i.test(navigator.userAgentData?.platform || navigator.platform || "")
+      const hidden = () => root.dataset.sidebar === "hidden"
+      export default {
+        mounted() {
+          this.toggle = () => this.flip()
+          this.el.addEventListener("click", this.toggle)
+          window.addEventListener("ontic:toggle-sidebar", this.toggle)
+          this.count = this.el.querySelector("#sidebar-count")
+          this.counted = new MutationObserver(() => this.say())
+          this.counted.observe(this.count, {childList: true, characterData: true, subtree: true})
+          this.say()
+        },
+        updated() { this.say() },
+        destroyed() {
+          this.counted.disconnect()
+          window.removeEventListener("ontic:toggle-sidebar", this.toggle)
+        },
+        say() {
+          const what = hidden() ? "Show sidebar" : "Hide sidebar"
+          const n = hidden() && this.count.textContent.trim()
+          const name = n ? what + ", " + n + " waiting on you" : what
+          const title = what + (mac() ? " (⌘ S)" : " (Ctrl+S)")
+          if (this.el.getAttribute("aria-label") !== name) this.el.setAttribute("aria-label", name)
+          if (this.el.title !== title) this.el.title = title
+        },
+        flip() {
+          // The phone has no sidebar and draws no button.
+          if (!this.el.getClientRects().length) return
+          const rail = document.getElementById("rail")
+          const away = !hidden()
+          const back = this.place()
+          if (away) root.dataset.sidebar = "hidden"
+          else delete root.dataset.sidebar
+          try {
+            if (away) localStorage.setItem("ontic:sidebar", "hidden")
+            else localStorage.removeItem("ontic:sidebar")
+          } catch (_) {}
+          // What held the keyboard in the sidebar is out of sight now.
+          if (away && rail?.contains(document.activeElement) && !document.activeElement.closest("#rail-toolbar")) this.el.focus()
+          back()
+          this.say()
+          this.slide(rail, away)
+        },
+        // The page takes its new width at once, so a long thread is laid out one time, and the
+        // rail slides under its toolbar, over the page. With reduced motion nothing moves.
+        slide(rail, away) {
+          for (const motion of this.sliding || []) motion.cancel()
+          const width = rail?.offsetWidth || 0
+          const css = getComputedStyle(root)
+          const time = css.getPropertyValue("--o-dur-enter").trim()
+          const ms = parseFloat(time) * (time.endsWith("ms") ? 1 : 1000)
+          if (!width || !(ms > 0) || matchMedia("(prefers-reduced-motion: reduce)").matches) return
+          const timing = {duration: ms, easing: css.getPropertyValue("--o-ease-out").trim() || "ease-out"}
+          const play = (el, shown, gone) => el.animate(away ? [shown, gone] : [gone, shown], timing)
+          const bar = document.getElementById("rail-toolbar")
+          const edge = right => ({clipPath: "inset(0 " + right + "px 0 " + -bar.offsetWidth + "px)"})
+          const lifted = {zIndex: 1}
+          // A wrapper with no box of its own does not move, so what it holds does.
+          const boxes = el => getComputedStyle(el).display === "contents" ? [...el.children].flatMap(boxes) : [el]
+          this.sliding = [
+            play(rail, edge(0), edge(width)),
+            play(rail.parentElement, lifted, lifted),
+            play(bar, lifted, lifted),
+            ...[...rail.children].filter(el => el !== bar).flatMap(boxes)
+              .map(el => play(el, {transform: "none"}, {transform: "translateX(" + -width + "px)"}))
+          ]
+        },
+        // Keeps what they read where it stands while its lines break anew. A thread does so itself.
+        place() {
+          const main = document.getElementById("main")
+          if (!main || main.scrollTop <= 0 || document.getElementById("entries")) return () => {}
+          const box = main.getBoundingClientRect()
+          const row = [...main.querySelectorAll("h1, h2, h3, p, li, tr, pre, article")].find(el => {
+            const at = el.getBoundingClientRect()
+            return at.height > 0 && at.top >= box.top && at.top < box.bottom
+          })
+          if (!row) return () => {}
+          const top = row.getBoundingClientRect().top
+          main.style.overflowAnchor = "none"
+          return () => {
+            main.scrollTop += row.getBoundingClientRect().top - top
+            requestAnimationFrame(() => { main.style.overflowAnchor = "" })
+          }
+        }
+      }
+    </script>
+    """
+  end
+
+  @doc "Hides or shows the desk's sidebar, as `sidebar_button/1` does."
+  @spec toggle_sidebar(JS.t()) :: JS.t()
+  def toggle_sidebar(js \\ %JS{}), do: JS.dispatch(js, "ontic:toggle-sidebar", to: "body")
+
+  @doc """
   One thread row, the rail's and /threads' alike
   (ontic.web.threads.req.thread_lists, ontic.web.shell.req.presence_ring):
   the agent's mark with its presence ring and harness badge, 40 px on
@@ -940,6 +1067,7 @@ defmodule OnticWeb.ShellComponents do
   """
   attr :id, :string, default: nil
   attr :tone, :atom, default: :turn, values: [:turn, :quiet]
+  attr :size, :atom, default: :md, values: [:sm, :md]
   slot :inner_block, required: true
 
   def badge(assigns) do
@@ -948,7 +1076,8 @@ defmodule OnticWeb.ShellComponents do
       id={@id}
       data-tone={@tone}
       class={[
-        "inline-grid h-5 min-w-5 shrink-0 place-items-center rounded-md px-1.5 text-caption leading-flat font-bold tabular-nums",
+        "inline-grid shrink-0 place-items-center rounded-md text-caption leading-flat font-bold tabular-nums",
+        if(@size == :sm, do: "h-4 min-w-4 px-1", else: "h-5 min-w-5 px-1.5"),
         if(@tone == :turn, do: "bg-turn text-on-turn", else: "bg-well text-ink")
       ]}
     >
@@ -1749,6 +1878,12 @@ defmodule OnticWeb.ShellComponents do
             if (!event.repeat) window.dispatchEvent(new CustomEvent("ontic:snap"))
             return
           }
+          if (this.sidebarKey(event, key)) {
+            this.setCmdHeld(false)
+            event.preventDefault()
+            if (!event.repeat) window.dispatchEvent(new CustomEvent("ontic:toggle-sidebar"))
+            return
+          }
           if (this.ticketsKey(event, key) && !paletteOpen) {
             this.setCmdHeld(false)
             event.preventDefault()
@@ -1768,8 +1903,15 @@ defmodule OnticWeb.ShellComponents do
               }
             }
           }
-          // Power shortcuts (Cmd+D, Cmd+Shift+I, Cmd+Shift+M/E/A, Cmd+Alt+Down).
-          if (mod && !event.shiftKey && !event.altKey && lower === "d" && !paletteOpen && !document.getElementById("palette-ctx")) {
+          // Cmd+D puts the draft of the open thread aside or brings it back, from anywhere.
+          if (mod && !event.shiftKey && !event.altKey && lower === "d" && !paletteOpen) {
+            this.setCmdHeld(false)
+            event.preventDefault()
+            if (!event.repeat) document.getElementById("composer-input")?.dispatchEvent(new CustomEvent("ontic:toggle-draft"))
+            return
+          }
+          // Power shortcuts (Cmd+Shift+D, Cmd+Shift+I, Cmd+Shift+M/E/A, Cmd+Alt+Down).
+          if (mod && event.shiftKey && !event.altKey && lower === "d" && !paletteOpen && !document.getElementById("palette-ctx")) {
             this.setCmdHeld(false)
             event.preventDefault()
             if (!event.repeat) window.dispatchEvent(new CustomEvent("ontic:toggle-diff"))
@@ -1901,6 +2043,11 @@ defmodule OnticWeb.ShellComponents do
         // moves the cursor back a letter.
         ticketsKey(event, key) {
           if (key.toLowerCase() !== "b" || event.shiftKey || event.altKey) return false
+          return mac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+        },
+        // Cmd+S on Apple keyboards, Ctrl+S elsewhere, from a field too.
+        sidebarKey(event, key) {
+          if (key.toLowerCase() !== "s" || event.shiftKey || event.altKey) return false
           return mac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
         },
         // Cmd+Shift+S on Apple keyboards, Ctrl+Shift+S elsewhere.
@@ -2062,7 +2209,9 @@ defmodule OnticWeb.ShellComponents do
          {"⌘ 1 to ⌘ 9", "Jump to a thread in the rail"},
          {"⌘ K", "Search Ontic"},
          {"⌘ B", "Open tickets"},
-         {"⌘ D", "Toggle diff"},
+         {"⌘ S", "Hide or show the sidebar"},
+         {"⌘ D", "Put the draft aside or bring it back"},
+         {"⌘ ⇧ D", "Toggle diff"},
          {"⌘ ⇧ I", "Toggle inspector"},
          {"⌘ ⇧ M / E / A", "Switch model, effort or permission"},
          {"⌘ ⌥ ↓ / ] w", "Next waiting thread"},

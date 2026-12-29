@@ -70,7 +70,7 @@ defmodule OnticWeb.Components.Surfaces do
       data-dock={@dock}
       phx-hook=".DockStack"
       class={[
-        "pointer-events-none fixed inset-x-0 bottom-7 layer-toast flex flex-col items-center gap-2 px-4 desk:pl-(--o-layout-side) desk:ml-(--o-sp-14)",
+        "pointer-events-none fixed inset-x-0 bottom-7 layer-toast flex flex-col items-center gap-2 px-4 desk:pl-(--o-sidebar-shown) desk:ml-(--o-sp-14)",
         "max-desk:top-13 max-desk:bottom-auto"
       ]}
     >
