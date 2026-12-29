@@ -11,7 +11,15 @@ defmodule OnticWeb.DrawerToggle do
   def mount(socket),
     do:
       {:ok,
-       assign(socket, open: false, count: 0, more: false, size: "md", look: :icon, class: nil)}
+       assign(socket,
+         open: false,
+         count: 0,
+         more: false,
+         size: "md",
+         look: :icon,
+         quiet: false,
+         class: nil
+       )}
 
   @impl Phoenix.LiveComponent
   def render(%{id: "diff-trigger", look: :button} = assigns) do
@@ -69,7 +77,7 @@ defmodule OnticWeb.DrawerToggle do
         id="artifacts-toggle"
         type="button"
         size={@size}
-        intent={if @more, do: :tertiary, else: :secondary}
+        intent={if @more or @quiet, do: :tertiary, else: :secondary}
         phx-click={
           if @more,
             do:
@@ -82,7 +90,8 @@ defmodule OnticWeb.DrawerToggle do
         aria-expanded={to_string(@open)}
         class={@class}
       >
-        <.icon name="hero-window-mini" class="size-4 text-icon" /> Artifacts
+        <.icon name="hero-window-mini" class="size-4 text-icon" />
+        <span class={@quiet && "max-desk:sr-only"}>Artifacts</span>
         <ShellComponents.badge :if={@count > 0} id="artifacts-count" tone={:quiet}>
           {@count}
         </ShellComponents.badge>

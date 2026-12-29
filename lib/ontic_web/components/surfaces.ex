@@ -590,7 +590,7 @@ defmodule OnticWeb.Components.Surfaces do
       // the server renders over it (entries and enter, below).
       const open = []
       const GAP = 8
-      const ITEMS = "[role^=menuitem]"
+      const ITEMS = "[role^=menuitem]:not(:disabled)"
       const ACTS = "[data-intent]:not([data-intent=tertiary])"
       const phone = () => window.matchMedia("(width < 47.5625rem)").matches
       const coarse = () => window.matchMedia("(hover: none) and (pointer: coarse)").matches
@@ -1701,6 +1701,7 @@ defmodule OnticWeb.Components.Surfaces do
     attr :checked, :boolean
     attr :value, :string, doc: "carried as data-value"
     attr :class, :any
+    attr :disabled, :boolean, doc: "a button item that cannot be picked now"
     attr :stay, :boolean, doc: "a pick keeps the menu open, as one that opens a page of it"
 
     attr :page, :string,
@@ -1878,7 +1879,8 @@ defmodule OnticWeb.Components.Surfaces do
       data-copy-menu={@item[:copy]}
       data-copy-here={@item[:copy_here]}
       data-control
-      class={@classes}
+      disabled={@item[:disabled]}
+      class={[@classes, "disabled:cursor-not-allowed disabled:opacity-50"]}
     >
       <.menu_item_body item={@item} checked={@checked} />
     </button>

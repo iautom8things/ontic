@@ -951,7 +951,8 @@ const checks = [
     await go("/projects/payments-api")
     await page.locator("#project-threads", {hasText: "Load test for the sale"}).waitFor()
     await page.locator("#project-threads", {hasText: "Restore test of the backup"}).waitFor()
-    await page.locator("#lead-place a", {hasText: "Open chat on buildbox"}).filter({visible: true}).click()
+    await page.locator("#lead-place button", {hasText: "buildbox"}).first().click()
+    await page.locator("#lead-place a", {hasText: "Open chat"}).filter({visible: true}).click()
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
   }},
   {name: "a linked thread the owner leads from becomes the project's lead", async run({other, page, go, palette}) {
@@ -972,13 +973,14 @@ const checks = [
     await page.locator("#thread-lead").waitFor({state: "detached"})
 
     await go("/projects/garden")
-    await page.locator("#lead-place", {hasText: "buildbox has a PM for this project too."}).waitFor()
+    await page.locator("#lead-place", {hasText: "buildbox"}).waitFor()
     for (const width of [390, 760, 1440]) {
       await page.setViewportSize({width, height: 900})
       await wait(400)
       await page.screenshot({path: path.join(proof, "lead-thread-" + width + ".png")})
     }
-    await page.locator("#lead-place a", {hasText: "Open chat on buildbox"}).filter({visible: true}).click()
+    await page.locator("#lead-place button", {hasText: "buildbox"}).first().click()
+    await page.locator("#lead-place a", {hasText: "Open chat"}).filter({visible: true}).click()
     await page.waitForURL(lead)
     await go("/")
     await palette("Garden lead")
