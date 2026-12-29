@@ -2368,6 +2368,28 @@ defmodule OnticWeb.ThreadLiveTest do
     end
   end
 
+  @tag spec: "ontic.web.shell.req.replied_rows"
+  test "a chat whose newest turn failed reads Failed in the sidebar, on Threads and on Home until seen",
+       %{conn: conn, s: s} do
+    id = start!(s.pm)
+    :ok = Runtime.send_message(id, "m-failed", "Read the inbox")
+    await_event(id, {:turn_done, _})
+    await_status(id, :idle)
+    Repo.update_all(from(t in Turn, where: t.session_id == ^id), set: [stop_reason: "turn_error"])
+
+    agent = "#agent-state-" <> Ontic.Attention.Row.dom_id(["triage-pm"])
+    home = page(conn, ~p"/")
+    assert has_element?(home, agent <> "[data-presence=idle] [data-word]", "Failed")
+    assert has_element?(home, "#rail #thread-row-triage-pm [data-word]", "Failed")
+    threads = page(conn, ~p"/threads")
+    assert has_element?(threads, "#threads #thread-row-triage-pm [data-word]", "Failed")
+
+    Ontic.Sessions.visit(s.pm, DateTime.utc_now())
+    home = page(conn, ~p"/")
+    assert has_element?(home, agent <> " [data-word]", "Idle")
+    refute has_element?(home, "#rail #thread-row-triage-pm [data-word]", "Failed")
+  end
+
   @tag spec: "ontic.web.shell.req.presence_words"
   @tag spec: "ontic.web.shell.req.presence_ring"
   test "the rail, /threads, Your agents and the thread header word one agent's presence the same way",

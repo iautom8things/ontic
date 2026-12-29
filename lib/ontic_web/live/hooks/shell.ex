@@ -1929,6 +1929,7 @@ defmodule OnticWeb.Live.Shell do
           optional(:tokens) => pos_integer(),
           optional(:finished_at) => DateTime.t() | nil,
           optional(:no_answer?) => boolean(),
+          optional(:failed?) => boolean(),
           optional(:domain) => :work | :personal | nil,
           optional(:pm) => String.t() | nil,
           optional(:thread_id) => String.t() | nil,
@@ -2107,6 +2108,7 @@ defmodule OnticWeb.Live.Shell do
       unread?: thread.unread?,
       finished_at: thread.finished_at,
       no_answer?: thread[:no_answer?] == true,
+      failed?: thread[:failed?] == true,
       repo_project?: thread.repo_project?,
       rail_pinned?: thread.rail_pinned?
     }

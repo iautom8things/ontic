@@ -623,6 +623,9 @@ defmodule Ontic.Attention do
         harness: agent.harness,
         path: agent.path,
         last_active_at: agent.last_active_at,
+        unread?: agent.unread_reply? == true,
+        no_answer?: agent.no_answer?,
+        failed?: agent.failed?,
         repo_project?: false,
         rail_pinned?: false,
         instance: agent.instance,
@@ -1924,6 +1927,9 @@ defmodule Ontic.Attention do
         harness: t.harness,
         path: "/chat/" <> t.slug,
         last_active_at: t.last_active_at,
+        unread?: t[:unread?] == true,
+        no_answer?: t[:no_answer?] == true,
+        failed?: t[:failed?] == true,
         repo_project?: t.repo_project?,
         rail_pinned?: t.rail_pinned?,
         delegated_workers: Map.get(t, :delegated_workers, []),
@@ -1944,7 +1950,6 @@ defmodule Ontic.Attention do
       helpers: t[:helpers] || [],
       own_presence: t[:own_presence] || t.presence,
       end_reason: t.session && t.session.end_reason,
-      unread?: t[:unread?] == true,
       thread_id: t[:thread_id],
       open?:
         t.presence != :off or t[:thread_id] != nil or t[:finished_at] != nil or

@@ -416,6 +416,15 @@ defmodule Ontic.Agents.PresenceTest do
         assert row!(pm.slug).no_answer? == silent?
       end
 
+      for {stop, failed?} <- [
+            {"turn_error", true},
+            {"context_exhausted", true},
+            {"end_turn", false}
+          ] do
+        Repo.update_all(Ontic.Sessions.Turn, set: [stop_reason: stop])
+        assert row!(pm.slug).failed? == failed?
+      end
+
       # A new turn running moves the time to its start, not the last end.
       running = ToolsHelpers.turn!(session, 2)
       assert %{last_active_at: at, finished_at: ^ended, unread?: false} = row!(pm.slug)

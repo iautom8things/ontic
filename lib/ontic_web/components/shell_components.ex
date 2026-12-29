@@ -548,7 +548,8 @@ defmodule OnticWeb.ShellComponents do
   one ended after its word, the kind of thing a waiting one asks (`[data-ask]`,
   what it asks on hover and for screen readers) in place of the word and the
   time, and a worker's PR (`[data-pr]`) and checks. A thread at rest with an unread reply reads
-  Replied and the time its last turn ended, or No answer when that turn gave none.
+  Replied and the time its last turn ended, Failed when that turn ended with an
+  error, or No answer when it gave none.
   """
   def row_meta(assigns) do
     row = assigns.row
@@ -559,18 +560,15 @@ defmodule OnticWeb.ShellComponents do
 
     assigns =
       assign(assigns,
-        word:
-          cond do
-            replied? and row[:no_answer?] == true -> "No answer"
-            replied? -> "Replied"
-            true -> row.sub
-          end,
+        word: if(replied?, do: Presence.no_reply(row) || "Replied", else: row.sub),
         ask: ask,
         checks: row[:checks],
         hidden?: quiet? or ask != nil,
         # On a phone a time on 12 hours fits beside a machine's name without the word. The dot
-        # on the row says that a reply is there.
-        said?: replied? and assigns.beside == :wrap and Ontic.Stamp.preferences().twelve?,
+        # on the row says that a reply is there, so Failed and No answer keep their word.
+        said?:
+          replied? and is_nil(Presence.no_reply(row)) and assigns.beside == :wrap and
+            Ontic.Stamp.preferences().twelve?,
         # Beside a machine's name what works now needs no time.
         at:
           if(
