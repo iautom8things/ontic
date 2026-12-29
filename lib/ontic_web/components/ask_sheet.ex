@@ -405,6 +405,7 @@ defmodule OnticWeb.AskSheet do
         width={:panel}
         anchor={~s([id="#{@beside}"])}
         follow
+        whole
         trigger={~s([id="#{@from}"])}
         focus={"##{@id}-text"}
         search={false}
