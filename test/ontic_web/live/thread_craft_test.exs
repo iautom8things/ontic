@@ -79,7 +79,7 @@ defmodule OnticWeb.ThreadCraftTest do
     refute has_element?(view, "#composer-threads")
     assert classes(d, "#composer-dock") =~ "bg-canvas"
     refute classes(d, "#dock-band") =~ "absolute"
-    assert has_element?(view, "#composer-dock > #dock-band > #ask-pill")
+    assert has_element?(view, "#composer-dock > #dock-band #ask-pill")
     assert has_element?(view, "#turn-index-toggle .hero-queue-list-mini")
 
     heading = "#composer-model-picker-menu p[role=presentation]"

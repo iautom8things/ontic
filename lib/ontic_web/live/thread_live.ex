@@ -6817,15 +6817,17 @@ defmodule OnticWeb.ThreadLive do
       ) do
     permission = if value == "run_free", do: :run_free, else: :ask
 
-    if socket.assigns.session_id do
-      {:noreply, live_permission(socket, permission)}
+    with id when is_binary(id) <- socket.assigns.session_id,
+         {:ok, mode} <- Ontic.Runtime.Session.set_permission(id, permission) do
+      {:noreply, assign(socket, mode: mode)}
     else
-      {:noreply,
-       put_flash(
-         socket,
-         :info,
-         "Diagnose is not running. Send it a message first, then change this."
-       )}
+      _not_live ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Diagnose is not running. Send it a message first, then change this."
+         )}
     end
   end
 
@@ -11240,43 +11242,39 @@ defmodule OnticWeb.ThreadLive do
   def last_sent_missing(_none), do: "You have not sent a message in this thread."
 
   @doc """
-  The button that floats over the thread's end. It goes to the newest message and counts the
-  ones that came below what they have seen. The `.ThreadScroll` hook shows, counts and places
-  it, and shows Last turn in the composer's band (`#last-sent`).
+  The button that goes to the newest message and counts the ones that came below what they
+  have seen. It stands in the composer's band beside Last turn (`#last-sent`), so it covers no
+  message. The `.ThreadScroll` hook shows and counts both.
   """
   attr :running, :boolean, required: true
 
   def return_live(assigns) do
     ~H"""
-    <div class="sticky bottom-(--o-dock-h) layer-sticky mx-auto h-0 w-full max-w-(--o-layout-column)">
-      <div
-        id="thread-return"
-        phx-update="ignore"
-        data-running={to_string(@running)}
-        inert
-        class="group absolute right-3 bottom-2 grid rounded-full bg-raised shadow-raise transition-opacity duration-(--o-dur-quick) inert:pointer-events-none inert:opacity-0 motion-reduce:transition-none desk:right-6"
+    <div
+      id="thread-return"
+      phx-update="ignore"
+      data-return
+      data-running={to_string(@running)}
+      inert
+      class="group/return pointer-events-auto ml-auto grid shrink-0 inert:hidden @2xl:order-1"
+    >
+      <.button
+        id="return-live"
+        type="button"
+        intent={:secondary}
+        size="sm"
+        aria-label="Jump to latest message"
+        title="Jump to latest message"
+        class="min-w-(--o-hit)"
       >
-        <.icon_button
-          id="return-live"
-          icon="hero-arrow-down"
-          label="Jump to latest message"
-          tone={:secondary}
-          round
-          class="size-(--o-hit)! rounded-full! transition-none! data-count:flex data-count:w-auto! data-count:items-center data-count:gap-1.5 data-count:pr-3 data-count:pl-4"
-        >
-          <:badge>
-            <span
-              data-words
-              class="order-first text-meta font-semibold whitespace-nowrap text-ink tabular-nums empty:hidden"
-            >
-            </span>
-          </:badge>
-        </.icon_button>
         <span
+          data-live-dot
           aria-hidden="true"
-          class="pointer-events-none absolute top-1 right-1 hidden size-2 rounded-round bg-live ring-2 ring-raised group-data-[running=true]:block"
+          class="hidden size-2 rounded-round bg-live group-data-[running=true]/return:block"
         />
-      </div>
+        <span data-words class="whitespace-nowrap tabular-nums empty:hidden"></span>
+        <.icon name="hero-arrow-down-mini" class="size-4" />
+      </.button>
     </div>
     """
   end
@@ -11915,8 +11913,6 @@ defmodule OnticWeb.ThreadLive do
               <div id="update-room" aria-hidden="true" class="shrink-0"></div>
               <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
             </div>
-            <.return_live running={@status == :running} />
-
             <.composer
               :if={@thread}
               slug={@slug}
@@ -11944,6 +11940,7 @@ defmodule OnticWeb.ThreadLive do
               collapse_on_scroll
               slash
             >
+              <:return><.return_live running={@status == :running} /></:return>
               <:question>
                 <QuickAct.question_line
                   attention={@attention}
@@ -12177,6 +12174,7 @@ defmodule OnticWeb.ThreadLive do
         import {pushAside} from "@/js/push_aside.js"
         const NEAR = 8
         const PILL_SHOW_DELAY_MS = 150
+        const SAVE_DELAY_MS = 150
         const COL_GUARD_MS = 250
         const SCROLL_KEY = "ontic:scroll:"
         const MESSAGE = "[data-entry=you], [data-entry=sent], [data-entry=agent], [data-entry=system][data-helper]"
@@ -12240,9 +12238,6 @@ defmodule OnticWeb.ThreadLive do
                 })
               : null
             this.observedEarlier = null
-            this.pill = document.getElementById("thread-return")
-            this.pill.onpointerdown = e => e.preventDefault()
-            this.pill.onclick = () => this.onSend(true)
             this.sends = new Set()
             this.mo = new MutationObserver(records => {
               const ids = []
@@ -12373,6 +12368,7 @@ defmodule OnticWeb.ThreadLive do
               [window, "ontic:toggle-diff", toggleDiff, true],
               [window, "ontic:toggle-inspector", toggleInspector, true],
               [window, "ontic:open-import-cli", openImportCli, false],
+              [window, "pagehide", () => this.flushScroll(), true],
             ]
             for (const [target, type, fun, passive] of this.listeners) {
               target.addEventListener(type, fun, passive ? {passive: true} : false)
@@ -12432,7 +12428,19 @@ defmodule OnticWeb.ThreadLive do
               const oldest = this.scrollMemory.keys().next().value
               this.scrollMemory.delete(oldest)
             }
-            try { this.store(key).setItem(SCROLL_KEY + key, JSON.stringify(state)) } catch {}
+            // The store's writes block the page, so a scroll keeps the place in memory and
+            // the store gets it once they pause.
+            if (this.unsaved !== key) this.flushScroll()
+            this.unsaved = key
+            clearTimeout(this.saveTimer)
+            this.saveTimer = setTimeout(() => this.flushScroll(), SAVE_DELAY_MS)
+          },
+          flushScroll() {
+            clearTimeout(this.saveTimer)
+            const key = this.unsaved
+            if (!key) return
+            this.unsaved = null
+            try { this.store(key).setItem(SCROLL_KEY + key, JSON.stringify(this.scrollMemory.get(key))) } catch {}
           },
           // This machine keeps no visits to a linked thread, so its place outlives the tab.
           store(key) { return key.startsWith("peer:") ? localStorage : sessionStorage },
@@ -12699,6 +12707,7 @@ defmodule OnticWeb.ThreadLive do
           destroyed() {
             this.gone = true
             this.saveScroll()
+            this.flushScroll()
             this.dropSeek()
             cancelAnimationFrame(this.frame)
             clearTimeout(this.pillShowTimer)
@@ -12923,9 +12932,11 @@ defmodule OnticWeb.ThreadLive do
           watch() {
             const dock = this.dock = document.getElementById("composer-dock")
             const worker = document.getElementById("thread-worker")
+            // Its line can go as the ask pill's comes, and the dock is then as tall as before.
+            const pill = document.getElementById("thread-return")
             const col = this.col = document.getElementById("thread-col")
             const pinned = document.querySelectorAll("#pending-approvals, #pinned-item, [data-waiting-actions]")
-            for (const el of [...this.el.children, this.scroller, col, dock, worker, ...pinned]) {
+            for (const el of [...this.el.children, this.scroller, col, dock, pill, worker, ...pinned]) {
               if (!el || el === this.spacer || this.seen.has(el)) continue
               this.seen.add(el)
               this.ro.observe(el, {box: "border-box"})
@@ -13011,7 +13022,7 @@ defmodule OnticWeb.ThreadLive do
               return 0
             }
             const known = this.newest?.isConnected ? this.newest : this.tail.map(id => document.getElementById(id)).find(Boolean)
-            const line = (this.dock || this.pill).getBoundingClientRect().top - 16
+            const line = (this.dock ? this.dock.getBoundingClientRect().top : this.scroller.getBoundingClientRect().bottom) - 16
             let seen = known, next = known ? known.nextElementSibling : rows.firstElementChild
             while (next && next.getBoundingClientRect().top < line) {
               seen = next
@@ -13027,7 +13038,6 @@ defmodule OnticWeb.ThreadLive do
             const button = this.pill.querySelector("button")
             const words = n ? n + (n === 1 ? " new message" : " new messages") : ""
             button.querySelector("[data-words]").textContent = words
-            button.toggleAttribute("data-count", n > 0)
             button.setAttribute("aria-label", (words && words + ". ") + "Jump to latest message")
           },
           viewingHome() {
@@ -13038,24 +13048,20 @@ defmodule OnticWeb.ThreadLive do
             return this.viewingHome() ||
               (!this.unread && this.gap() <= this.scroller.clientHeight + (pill.inert ? 12 : -12))
           },
-          positionPill(pill) {
-            const box = pill.getBoundingClientRect()
-            const bottom = (this.dock || pill.parentElement).getBoundingClientRect().top + pill.offsetTop + box.height
-            let edge = bottom
-            const actions = document.querySelectorAll(
-              ":is(#pending-approvals, #pinned-item, [data-waiting-actions], [data-status=pending]) :is(button, a, input, textarea, select, [role=button])"
-            )
-            const boxes = Array.from(actions, el => el.getBoundingClientRect())
-              .filter(r => r.width && r.height && r.right > box.left && r.left < box.right)
-              .sort((a, b) => b.top - a.top)
-            for (const r of boxes) {
-              if (r.top < edge + 8 && r.bottom > edge - box.height - 8) edge = r.top - 8
+          // It stands in the composer, which can come after the rows.
+          returnButton() {
+            const pill = document.getElementById("thread-return")
+            if (pill && pill !== this.pill) {
+              pill.onpointerdown = e => e.preventDefault()
+              pill.onclick = () => this.onSend(true)
+              this.unread = null
             }
-            pill.style.transform = edge === bottom ? "" : "translateY(" + (edge - bottom) + "px)"
+            return this.pill = pill
           },
           drawPill(immediate = false) {
-            if (!this.pill) return
-            this.count(this.tally())
+            const count = this.tally()
+            if (this.returnButton()) this.count(count)
+            else this.unread = count
             if (this.marked && this.follows() && !this.gliding && !this.restoring) this.dropMark()
             this.drawReturn(immediate)
             this.drawSent()
@@ -13135,33 +13141,27 @@ defmodule OnticWeb.ThreadLive do
           },
           drawReturn(immediate) {
             const pill = this.pill
+            if (!pill) return
             const hidden = this.pillHidden(pill)
-            if (hidden) {
+            if (hidden || immediate) {
               clearTimeout(this.pillShowTimer)
               this.pillShowTimer = null
-              if (!pill.inert) pill.inert = true
+              if (pill.inert !== hidden) this.showReturn(!hidden)
               return
             }
-            if (!pill.inert) {
-              this.positionPill(pill)
-              return
-            }
-            if (immediate) {
-              clearTimeout(this.pillShowTimer)
-              this.pillShowTimer = null
-              pill.inert = false
-              this.positionPill(pill)
-              return
-            }
+            if (!pill.inert) return
             if (!this.pillShowTimer) {
               this.pillShowTimer = setTimeout(() => {
                 this.pillShowTimer = null
-                if (!this.gone && this.pill && !this.pillHidden(this.pill)) {
-                  this.pill.inert = false
-                  this.positionPill(this.pill)
-                }
+                if (!this.gone && this.pill && !this.pillHidden(this.pill)) this.showReturn(true)
               }, PILL_SHOW_DELAY_MS)
             }
+          },
+          // Beside a question a narrow row gives it a line of its own. The dock grows for it, and the
+          // rows they read stay where they are.
+          showReturn(shown) {
+            this.pill.inert = !shown
+            if (this.mode !== "end") this.height = this.readingHeight()
           },
           // The end is the end of the messages. The room under them, to scroll the last one
           // clear of the Update button, is below it, so nothing moves when that comes.

@@ -220,7 +220,7 @@ defmodule OnticWeb.UpdateButton do
             this.sizes = new ResizeObserver(this.queue)
             this.tree = new MutationObserver(this.queue)
             this.tree.observe(document.body, {childList: true, subtree: true})
-            for (const on of ["resize", "ontic:layers"]) window.addEventListener(on, this.queue)
+            for (const on of ["resize", "ontic:layers", "animationend"]) window.addEventListener(on, this.queue)
             window.visualViewport?.addEventListener("resize", this.queue)
             document.getElementById("main")?.addEventListener("scroll", this.queue, {passive: true})
             this.place()
@@ -229,7 +229,7 @@ defmodule OnticWeb.UpdateButton do
           destroyed() {
             this.sizes.disconnect()
             this.tree.disconnect()
-            for (const on of ["resize", "ontic:layers"]) window.removeEventListener(on, this.queue)
+            for (const on of ["resize", "ontic:layers", "animationend"]) window.removeEventListener(on, this.queue)
             window.visualViewport?.removeEventListener("resize", this.queue)
             if (this.frame) cancelAnimationFrame(this.frame)
           },

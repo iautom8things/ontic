@@ -118,7 +118,7 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
 
     assert attr(
              doc,
-             "#dock-band > #ask-pill + #question-line + #last-sent > button",
+             "#dock-band > :has(> #ask-pill) + #question-line + #last-sent > button",
              "aria-label"
            ) == "Last turn"
 
