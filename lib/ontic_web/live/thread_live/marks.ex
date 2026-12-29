@@ -1,0 +1,275 @@
+defmodule OnticWeb.ThreadLive.Marks do
+  @moduledoc """
+  What the history strip shows of the owner's turns, a page at a time
+  (ontic.web.threads.req.turn_marks): when each was, its first words, and the artifacts made
+  and the questions asked before the owner wrote again. A page reads the prompts it names and nothing between them,
+  so a long thread costs no more than a short one.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Artifacts, Repo, Stamp}
+  alias Ontic.Holds.Hold
+  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Threads
+  alias Ontic.Threads.Said
+  alias OnticWeb.ThreadComponents
+  alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
+
+  @page 30
+  @words 80
+
+  @typedoc """
+  One turn of the owner. `n` is its number from 0. `place` is where its prompt stands in what
+  its conversation stores, as `Thread.window_around/3` takes it, and `current?` whether that is
+  the conversation the thread goes on in, so not one from before a switch. `switch` is what the
+  thread switched to before this turn, and `asked` whether an agent put a question to the owner
+  after it.
+  """
+  @type mark :: %{
+          n: non_neg_integer(),
+          session_id: String.t(),
+          seq: pos_integer() | nil,
+          place: pos_integer(),
+          current?: boolean(),
+          at: DateTime.t() | nil,
+          words: String.t(),
+          artifacts: [%{key: String.t(), name: String.t()}],
+          switch: %{harness: String.t(), label: String.t()} | nil,
+          asked: boolean()
+        }
+
+  @doc """
+  Up to `count` marks from number `from` on, and how many there are. With `from` nil, the
+  newest. `session` is the thread's newest one.
+
+  For another machine, `domains` are those its link serves. It hears of no artifact of another
+  domain, and of no turn from before a switch, since the pages it reads end there too.
+  """
+  @spec page(Thread.t(), Session.t() | nil, integer() | nil, pos_integer(), :all | [atom()]) ::
+          %{total: non_neg_integer(), marks: [mark()]}
+  def page(%Thread{} = thread, session, from \\ nil, count \\ @page, domains \\ :all) do
+    every = turns(session)
+    turns = for turn <- every, domains == :all or turn.current?, do: turn
+    theirs = for %{by: :owner} = turn <- turns, do: turn
+    total = length(theirs)
+    from = max(from || total - count, 0)
+    shown = theirs |> Enum.with_index(&Map.put(&1, :n, &2)) |> Enum.slice(from, count)
+
+    prompts = prompts(shown)
+    artifacts = if shown == [], do: %{}, else: artifacts(rows(thread, domains), turns)
+    switches = switches(shown, theirs, every)
+    asked = asked(shown, theirs)
+
+    marks =
+      for turn <- shown do
+        {words, at} = Map.get(prompts, {turn.conversation, turn.place}, {"", nil})
+
+        turn
+        |> Map.take([:n, :session_id, :seq, :place, :current?])
+        |> Map.merge(%{words: words, at: turn.at || at})
+        |> Map.put(:artifacts, Map.get(artifacts, turn.n, []))
+        |> Map.put(:switch, switches[turn.n])
+        |> Map.put(:asked, turn.n in asked)
+      end
+
+    %{total: total, marks: marks}
+  end
+
+  @doc """
+  A page as the strip takes it, with its times in the reader's words. `path` is the address
+  the strip asked from, so an answer that comes after they left is told apart. A page of
+  another machine has string keys, and an older one says nothing of switches and questions.
+  """
+  @spec told(map(), String.t() | nil) :: map()
+  def told(%{"total" => total, "marks" => marks}, path) do
+    marks =
+      for %{"n" => n, "words" => words, "at" => at, "artifacts" => artifacts} = mark <- marks,
+          do: %{
+            n: n,
+            words: words,
+            at: time(at),
+            artifacts: for(%{"name" => name} <- artifacts, do: %{name: name}),
+            switch: switch(mark["switch"]),
+            asked: mark["asked"] == true
+          }
+
+    told(%{total: total, marks: marks}, path)
+  end
+
+  def told(%{total: total, marks: marks}, path) do
+    marks =
+      for mark <- marks do
+        %{
+          n: mark.n,
+          words: mark.words,
+          ago: Stamp.ago(mark.at),
+          stamp: Stamp.stamp(mark.at),
+          artifacts: Enum.map(mark.artifacts, & &1.name),
+          switch: mark.switch,
+          asked: mark.asked
+        }
+      end
+
+    %{path: path, total: total, marks: marks}
+  end
+
+  defp switch(%{"harness" => harness, "label" => label}), do: %{harness: harness, label: label}
+  defp switch(_none), do: nil
+
+  # The first turn of the owner in each session that runs otherwise than the one before it.
+  defp switches([], _theirs, _every), do: %{}
+
+  defp switches(_shown, theirs, every) do
+    ids = every |> Enum.map(& &1.session_id) |> Enum.uniq()
+    fields = [:id, :harness, :profile, :model, :effort, :service_tier, :started_at]
+
+    sessions =
+      from s in Session, where: s.id in ^ids, order_by: s.started_at, select: map(s, ^fields)
+
+    for run <- sessions |> Repo.all() |> Threads.changes(), into: %{} do
+      {Enum.find_index(theirs, &(&1.session_id == run.id)),
+       %{harness: to_string(run.harness), label: ThreadComponents.switch_label(run)}}
+    end
+  end
+
+  # The numbers of the turns shown after which an agent asked the owner something, answered or not.
+  defp asked([], _theirs), do: []
+
+  defp asked(shown, theirs) do
+    ids = shown |> Enum.map(& &1.session_id) |> Enum.uniq()
+
+    holds =
+      from h in Hold,
+        where: h.session_id in ^ids and h.kind in [:ask, :question, :decision_ask],
+        select: h.inserted_at
+
+    for at <- Repo.all(holds),
+        n = Enum.find_index(Enum.reverse(theirs), &(&1.at && DateTime.compare(&1.at, at) != :gt)),
+        do: length(theirs) - 1 - n
+  end
+
+  # Every turn of the thread, the oldest first. Those that store a prompt carry its place in
+  # their conversation: a session and the ones it resumed write into one store, and one that
+  # took over from another starts its own.
+  defp turns(nil), do: []
+
+  defp turns(session) do
+    sessions = Thread.resume_sessions(session)
+    conversations = conversations(sessions)
+
+    rows =
+      Repo.all(
+        from t in Turn,
+          where: t.session_id in ^Map.keys(conversations),
+          order_by: [asc: t.started_at, asc: t.seq],
+          select: %{session_id: t.session_id, seq: t.seq, at: t.started_at, by: t.by}
+      )
+
+    {turns, _places} =
+      Enum.map_reduce(rows, %{}, fn row, places ->
+        conversation = conversations[row.session_id]
+        stored = if row.by == :agent, do: 0, else: 1
+        places = Map.update(places, conversation, stored, &(&1 + stored))
+
+        at = %{
+          conversation: conversation,
+          place: places[conversation],
+          current?: conversation == session.id
+        }
+
+        {Map.merge(row, at), places}
+      end)
+
+    if turns == [], do: unrecorded(session), else: turns
+  end
+
+  # A conversation that Ontic did not run has no turns on record, so there each prompt counts,
+  # as in `Thread.earlier_turns/3`.
+  defp unrecorded(session) do
+    for place <- 1..Thread.prompt_total(session)//1 do
+      %{
+        session_id: session.id,
+        seq: nil,
+        at: nil,
+        by: :owner,
+        conversation: session.id,
+        place: place,
+        current?: true
+      }
+    end
+  end
+
+  # Each session's conversation, named by the newest session that writes in it.
+  defp conversations(sessions) do
+    by_id = Map.new(sessions, &{&1.id, &1})
+
+    for session <- sessions, reduce: %{} do
+      named ->
+        named = Map.put_new(named, session.id, session.id)
+
+        case session do
+          %{handoff_from_id: nil, parent_session_id: parent} when is_map_key(by_id, parent) ->
+            Map.put_new(named, parent, named[session.id])
+
+          _starts_its_own ->
+            named
+        end
+    end
+  end
+
+  # Each turn's prompt as it is stored: its first words and its time.
+  defp prompts(shown) do
+    for {conversation, turns} <- Enum.group_by(shown, & &1.conversation),
+        session = Thread.session(conversation),
+        {place, prompt} <- Thread.prompts_at(session, Enum.map(turns, & &1.place)),
+        into: %{},
+        do: {{conversation, place}, {first_words(prompt.text), time(prompt[:at])}}
+  end
+
+  defp first_words(text) when is_binary(text) do
+    {_writer, words} = Said.read(text)
+
+    words
+    |> String.slice(0, 4 * @words)
+    |> String.split()
+    |> Enum.join(" ")
+    |> String.slice(0, @words)
+  end
+
+  defp first_words(_none), do: ""
+
+  defp time("" <> _ = text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} -> at
+      _unreadable -> nil
+    end
+  end
+
+  defp time(at), do: at
+
+  # An artifact stands at the last turn of the owner before it was made, also when an agent's
+  # own turn made it.
+  defp artifacts(rows, turns) do
+    {numbers, _last} =
+      Enum.map_reduce(turns, -1, fn turn, last ->
+        last = if turn.by == :owner, do: last + 1, else: last
+        {{{turn.session_id, turn.seq}, last}, last}
+      end)
+
+    numbers = Map.new(numbers)
+
+    for row <- rows,
+        n = numbers[made_in(row)],
+        reduce: %{} do
+      found ->
+        artifact = %{key: row.key, name: row.name}
+        Map.update(found, n, [artifact], &[artifact | &1])
+    end
+  end
+
+  defp rows(thread, :all), do: Artifacts.list({:thread, thread.key})
+  defp rows(thread, domains), do: RemoteArtifacts.rows(thread, domains)
+
+  defp made_in(%{created_session_id: id, created_turn_seq: seq}) when is_binary(id), do: {id, seq}
+  defp made_in(row), do: {row[:session_id], row[:turn_seq]}
+end

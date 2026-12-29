@@ -11297,7 +11297,7 @@ defmodule OnticWeb.ThreadComponents do
         <div
           data-track
           aria-hidden="true"
-          class="o-rail-track pointer-events-auto absolute w-10"
+          class="o-rail-track pointer-events-auto absolute w-10 rounded-md"
         >
         </div>
         <div data-marks aria-hidden="true" class="absolute top-1/2"></div>
@@ -11309,36 +11309,33 @@ defmodule OnticWeb.ThreadComponents do
           class="pointer-events-auto absolute top-1/2 block h-auto w-12 px-1 text-start font-regular whitespace-normal tabular-nums"
         >
         </.button>
-        <%!-- Sized to its words up to 20rem; a switch's model and effort
-             never wrap, and an empty slot takes no room. --%>
+        <%!-- The middle row is the turn a click on the strip goes to. --%>
         <div
-          data-peek
+          data-roll
           hidden
           aria-hidden="true"
-          class="absolute top-1/2 layer-menu w-max max-w-80 rounded-lg border border-line bg-raised px-3 py-2 shadow-raise"
+          class="o-rail-roll pointer-events-auto absolute top-1/2 layer-menu h-75 w-96 cursor-pointer overflow-hidden rounded-xl border border-line bg-raised shadow-pop"
         >
-          <p class="flex min-w-0 items-start gap-1.5 text-meta">
-            <span
-              data-slot="mark"
-              class="flex min-h-(--o-lh-meta) shrink-0 items-center empty:hidden"
-            >
-            </span>
-            <b
-              data-slot="title"
-              class="line-clamp-2 min-w-0 flex-1 font-semibold text-ink wrap-anywhere data-[kind=hold]:text-turn-ink data-[kind=switch]:whitespace-nowrap"
-            >
-            </b>
-            <span
-              data-slot="at"
-              class="ml-2 shrink-0 text-caption leading-meta text-graphite tabular-nums"
-            >
-            </span>
-          </p>
-          <p
-            data-slot="text"
-            class="mt-1 line-clamp-3 text-meta text-ink-2 wrap-anywhere empty:hidden"
+          <div
+            :for={place <- -3..3}
+            data-row
+            data-middle={place == 0}
+            class="absolute inset-x-2.5 top-1/2 grid h-15 content-center gap-px rounded-md px-3 data-middle:h-22 data-middle:bg-well"
           >
-          </p>
+            <p class="flex min-w-0 items-start gap-1.5 text-meta">
+              <span
+                data-slot="mark"
+                class="flex min-h-(--o-lh-meta) shrink-0 items-center empty:hidden"
+              >
+              </span>
+              <b
+                data-slot="title"
+                class="line-clamp-1 min-w-0 flex-1 font-semibold text-ink wrap-anywhere in-data-middle:line-clamp-2 data-[kind=hold]:text-turn-ink"
+              >
+              </b>
+            </p>
+            <span data-slot="at" class="truncate text-caption text-graphite tabular-nums"></span>
+          </div>
         </div>
       </div>
     </div>
@@ -11358,19 +11355,16 @@ defmodule OnticWeb.ThreadComponents do
       // Reveal hook (#rail-reveal), which lands, focuses and flashes it. From a
       // row the focus stays in the index, which stays open for the next pick.
       //
-      // The strip is a ruler with a lens. Around its anchor NEAR landmarks a side
-      // stand one step apart. Beyond them the distance grows with the logarithm,
-      // so a step there spans ever more landmarks and only every 2nd, 4th, 8th
-      // is drawn, by its place in the whole thread, so none changes as they read
-      // on. At rest the anchor is the turn in view and the ruler ends FAR steps
-      // later. Under the pointer it reaches every landmark: what stands under it
-      // is what a click opens, and where it rests the lens opens.
-      const NEAR = 5, FAR = 4, STEP = 8, OPEN_STEP = 12, REST_MS = 90
+      // The strip is a drum: the marks stand at even angles, so those far from the middle draw
+      // close and faint. At rest its middle is the turn in view. While the pointer is on it the
+      // wheel turns the drum alone, faster as they go on, and the roll beside it shows the turns
+      // around its middle, which is where a click goes. Afterwards it turns back. What the page
+      // does not hold comes from the server, PAGE turns at a time.
+      const SEEN = 9.4, ANGLE = 0.16, RADIUS = 88, TICK = 20, PAGE = 30, REST_MS = 120, LEAVE_MS = 260
       // How many older pages a mark may load to reach its turn, and for how long.
       const FETCH_PAGES = 12, FETCH_MS = 20000
       const LANDMARK = ":scope > [data-entry=you], :scope > [data-entry=switch-divider], section[data-pill][data-status=pending]"
-      const away = (x, step) => step * (x <= NEAR ? x : NEAR + Math.log(1 + x - NEAR))
-      const back = (y, step) => y <= step * NEAR ? y / step : NEAR + Math.expm1(y / step - NEAR)
+      const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches
       const words = el => (el?.textContent || "").replace(/\s+/g, " ").trim()
       export default {
         mounted() {
@@ -11385,14 +11379,19 @@ defmodule OnticWeb.ThreadComponents do
           this.track = this.el.querySelector("[data-track]")
           this.layer = this.el.querySelector("[data-marks]")
           this.count = this.el.querySelector("[data-earlier-turns]")
-          this.peekCard = this.el.querySelector("[data-peek]")
+          this.roll = this.el.querySelector("[data-roll]")
           this.waiting = this.el.querySelector("[data-rail-wait]")
           if (!this.main || !this.body || !this.entries || !this.protos) return
           this.marks = []
           this.ticks = new Map()
-          this.lens = null
+          this.spare = []
+          this.count.replaceChildren(this.number = document.createTextNode(""))
           this.places = new Map()
           this.current = -1
+          // Where the drum stands and where it turns to, as places in the marks.
+          this.pos = this.aim = 0
+          this.turning = false
+          this.forget()
           this.room = false
           this.shown = false
           this.widths = new Map()
@@ -11421,19 +11420,28 @@ defmodule OnticWeb.ThreadComponents do
           // The picked row stays the current one until they scroll the page or close the index.
           const moved = e => {
             this.stop()
-            if (!this.lens) this.unpeek()
             if (!this.sheet?.contains(e.target)) this.picked = null
           }
           this.listeners = [
             ...["wheel", "touchstart"].map(type => [window, type, moved]),
-            [this.main, "scroll", this.queue], [this.track, "pointermove", e => this.point(e)],
-            [this.rail, "pointerleave", () => this.unpeek()],
-            [this.track, "click", e => { const i = this.under(e); if (i !== null) this.jump(i) }],
+            [this.main, "scroll", this.queue],
+            ...[this.track, this.roll].flatMap(el => [
+              [el, "pointerenter", e => this.wait(e)],
+              [el, "pointermove", e => this.wait(e)],
+              [el, "pointerleave", () => this.closeSoon()],
+            ]),
+            [this.track, "click", () => this.jump(this.middle())],
+            [this.roll, "click", e => { const row = e.target.closest("[data-row]"); if (row) this.jump(+row.dataset.i) }],
             [this.count, "click", () => this.first()],
             [this.rows, "click", choose],
             [window, "phx:page-loading-start", e => { if (["patch", "redirect"].includes(e.detail?.kind)) this.close() }],
           ]
           for (const [target, type, fun] of this.listeners) target?.addEventListener(type, fun, {passive: true})
+          // It turns the drum and not the thread, so it is not passive.
+          this.wheel = e => this.spin(e)
+          for (const el of [this.track, this.roll]) el.addEventListener("wheel", this.wheel, {passive: false})
+          this.handleEvent("turn-marks", page => this.learn(page))
+          this.handleEvent("turn-elsewhere", asked => this.readBack(asked))
           this.build()
         },
         destroyed() {
@@ -11444,6 +11452,9 @@ defmodule OnticWeb.ThreadComponents do
           for (const [target, type, fun] of this.listeners || []) target?.removeEventListener(type, fun)
           if (this.frame) cancelAnimationFrame(this.frame)
           if (this.dirty) cancelAnimationFrame(this.dirty)
+          for (const el of [this.track, this.roll]) el?.removeEventListener("wheel", this.wheel)
+          cancelAnimationFrame(this.moving)
+          clearTimeout(this.leaving)
           clearTimeout(this.resting)
           this.stop()
           delete document.documentElement.dataset.turnIndex
@@ -11470,14 +11481,14 @@ defmodule OnticWeb.ThreadComponents do
           const edge = b.left + (parseFloat(getComputedStyle(this.body).paddingLeft) || 0)
           this.band = this.top ? this.top.getBoundingClientRect().bottom : m.top
           // The track hugs the hung mark's column, 12 px clear of it, so it
-          // reads as the thread's own map; its card follows it. The track
+          // reads as the thread's own map; its roll follows it. The track
           // is 28 px wide (w-7), read as a constant since it may be hidden.
           const x = Math.max(4, Math.round(edge - this.el.getBoundingClientRect().left - 36 - 12 - 28))
           this.track.style.left = x - 4 + "px"
           this.layer.style.left = x + "px"
           this.waiting.style.left = x + "px"
           this.count.style.left = x - 4 + "px"
-          this.peekCard.style.left = x + 36 + "px"
+          this.roll.style.left = x + 44 + "px"
           this.room = edge - m.left - 36 >= 32
           this.queue()
         },
@@ -11485,7 +11496,9 @@ defmodule OnticWeb.ThreadComponents do
           if (on === this.shown) return
           this.shown = on
           this.rail.hidden = !on
-          on ? this.draw() : this.unpeek()
+          if (!on) return this.rest()
+          this.draw()
+          this.ask(Math.max(this.current, 0))
         },
         landmarks() {
           const marks = []
@@ -11507,6 +11520,7 @@ defmodule OnticWeb.ThreadComponents do
           return marks
         },
         build() {
+          if (this.path !== location.pathname) this.forget()
           this.marks = this.landmarks()
           let marks = this.marks
           this.held.disconnect()
@@ -11524,100 +11538,194 @@ defmodule OnticWeb.ThreadComponents do
           this.places = new Map(yours.map(m => [m.el.id, m.before]))
           // A turn the page does not hold has its mark too, in its place, so the spine shows the
           // whole thread at once and none of it moves when that turn comes.
-          this.marks = marks = [...Array.from({length: this.unloaded}, (_, n) => ({kind: "you", before: n, text: "", at: ""})), ...marks]
-          const short = !this.peekCard.hidden && this.peeked?.before === this.short && !marks[this.short]?.el
+          // While they read an older part, so do the ones after it.
+          const newer = this.body.dataset.hasNewer === "true"
+          const after = newer && this.total ? Math.max(0, this.total - turns) : 0
+          const bare = (n, from) => Array.from({length: n}, (_, i) => ({kind: "you", before: from + i, text: "", at: ""}))
+          this.loaded = marks.length
+          this.marks = marks = [...bare(this.unloaded, 0), ...marks, ...bare(after, turns)]
           this.current = -1
-          this.unpeek()
+          // The newest turns can have more to tell by now.
+          this.asked.delete(this.page((this.total ?? turns) - 1))
+          if (newer && this.total === null) this.ask(this.unloaded)
           if (this.open()) this.fill()
           this.queue()
           if (this.fetching) this.fetch()
-          else if (short) this.peek(this.short)
+          else if (this.turning) this.turn(this.aim, true)
         },
-        // Where the ruler stands: at rest around the turn in view, centered as a whole,
-        // and under the pointer around the lens.
-        ruler() {
-          const last = this.marks.length - 1
-          if (this.lens) {
-            const {at, y, half} = this.lens
-            // A side with little room draws its far part closer.
-            const side = (n, room) => {
-              const full = away(n, OPEN_STEP), near = away(Math.min(n, NEAR), OPEN_STEP)
-              return full <= room || full === near ? 1 : Math.max(0.2, (room - near) / (full - near))
-            }
-            return {at, y, step: OPEN_STEP, up: side(at, half + y), down: side(last - at, half - y), end: Infinity}
+        // What the server told of the turns, by their number. Another thread starts anew.
+        forget() {
+          this.path = location.pathname
+          this.said = new Map()
+          this.asked = new Set()
+          this.total = null
+        },
+        page(n) { return Math.max(0, n - n % PAGE) },
+        // Asks for the turns around landmark i once.
+        ask(i) {
+          for (const at of [i - 3, i + 3]) {
+            const n = this.marks[Math.max(0, Math.min(this.marks.length - 1, at))]?.before
+            if (n === undefined || this.asked.has(this.page(n))) continue
+            this.asked.add(this.page(n))
+            this.pushEvent("turn_marks", {from: this.page(n), path: this.path})
           }
-          const at = Math.max(this.current, 0), end = STEP * (NEAR + FAR)
-          const y = (Math.min(end, away(at, STEP)) - Math.min(end, away(last - at, STEP))) / 2
-          return {at, y, step: STEP, up: 1, down: 1, end}
         },
-        // Where landmark i stands on it, from the strip's middle.
-        place(r, i) {
-          const x = Math.abs(i - r.at), near = r.step * NEAR, side = i < r.at ? r.up : r.down
-          const d = away(x, r.step)
-          return {x, d, y: r.y + (i < r.at ? -1 : 1) * (d <= near ? d : near + (d - near) * side)}
+        learn({path, total, marks}) {
+          if (path !== this.path) return
+          const known = this.total
+          this.total = total
+          for (const m of marks) this.said.set(m.n, m)
+          if (known !== total && this.body.dataset.hasNewer === "true") this.rebuild()
+          if (this.shown) this.draw()
         },
-        // Draws the marks. It writes transforms and opacity alone and reads no layout.
+        middle() { return Math.max(0, Math.min(this.marks.length - 1, Math.round(this.pos))) },
+        // Draws the marks and the roll. It writes transforms and opacity and reads no layout. It runs
+        // on every frame of a turn, so it keeps its elements and writes the rest only when it changes:
+        // a node or an attribute that changes here can restyle the whole page through a :has() rule.
         draw() {
-          const marks = this.marks, r = this.ruler(), hot = this.lens?.hot ?? -1
-          const near = r.step * NEAR, seen = new Set(), fixed = []
-          let top = 0, bottom = 0
-          const put = (i, y, width, alpha) => {
-            const m = marks[i], key = m.kind === "you" ? m.before : m.el
+          const marks = this.marks, hot = this.turning ? this.middle() : -1, seen = new Set()
+          const put = (i, turn) => {
+            const m = marks[i], key = m.kind === "you" ? m.before : m.el, now = i === this.current
+            const said = m.kind === "you" ? this.said.get(m.before) : null
+            // A question goes before an artifact. A switch on the page has a mark of its own.
+            const asked = !!said?.asked, made = !asked && !!said?.artifacts.length
+            const harness = m.harness || (!m.el && said?.switch?.harness), diamond = asked || m.kind === "hold"
             let tick = this.ticks.get(key)
             if (!tick) {
-              tick = document.createElement("i")
-              tick.dataset.kind = m.kind
-              if (m.harness) tick.dataset.harness = m.harness
+              tick = this.spare.pop() || this.layer.appendChild(document.createElement("i"))
+              if (tick.dataset.kind !== m.kind) tick.dataset.kind = m.kind
               this.ticks.set(key, tick)
-              this.layer.append(tick)
             }
             seen.add(key)
-            top = Math.min(top, y)
-            bottom = Math.max(bottom, y)
-            tick.toggleAttribute("data-current", i === this.current)
+            tick.toggleAttribute("data-current", now)
             tick.toggleAttribute("data-hot", i === hot)
-            tick.style.opacity = alpha.toFixed(2)
-            tick.style.transform = `translateY(${(Math.round(y * 2) / 2)}px) ` + (m.kind === "hold" ? "rotate(45deg)" : `scaleX(${(width / 20).toFixed(3)})`)
+            if (!harness) delete tick.dataset.harness
+            else if (tick.dataset.harness !== harness) tick.dataset.harness = harness
+            tick.toggleAttribute("data-artifact", made)
+            tick.toggleAttribute("data-asked", asked)
+            const deep = Math.cos(turn), near = hot < 0 ? 0 : Math.exp(-(((i - hot) / 1.6) ** 2))
+            const length = now ? 26 : (harness ? 14 : 11) + 10 * near
+            const scale = made || diamond ? 0.6 + 0.4 * deep : length * (0.55 + 0.45 * deep) / TICK
+            tick.style.opacity = m.kind === "hold" || now || i === hot ? 1 : Math.max(0.12, deep ** 1.4).toFixed(2)
+            tick.style.transform = `translateY(${(RADIUS * Math.sin(turn)).toFixed(1)}px) ${diamond ? "rotate(45deg) scale" : made ? "scale" : "scaleX"}(${scale.toFixed(2)})`
           }
-          marks.forEach((m, i) => {
-            if (m.kind === "you") return
-            const p = this.place(r, i)
-            if (p.d <= r.end) fixed.push(p.y)
-            else if (m.kind === "hold") fixed.push(r.y + (i < r.at ? -r.end : r.end))
-          })
-          for (const way of [-1, 1]) {
-            for (let i = r.at + (way > 0 ? 0 : -1); i >= 0 && i < marks.length; i += way) {
-              const p = this.place(r, i), kind = marks[i].kind
-              const past = p.d > r.end
-              if (past && kind !== "hold") continue
-              const span = Math.max(1, 1 + p.x - NEAR), n = marks[i].before
-              const level = kind !== "you" || n === 0 ? Infinity : n & -n
-              const shown = Math.min(1, Math.max(0, 2 * Math.log2(level / span) + 1))
-              if (i !== this.current && i !== hot) {
-                // Far out a prompt leaves the room to a switch or to what waits.
-                if (!shown || (kind !== "hold" && p.d > near && fixed.some(y => y !== p.y && Math.abs(y - p.y) < STEP))) continue
-              }
-              const far = p.d <= near ? 0 : Math.min(1, (p.d - near) / (STEP * FAR))
-              const more = way < 0 ? this.unsure || away(r.at, r.step) > r.end : away(marks.length - 1 - r.at, r.step) > r.end
-              const rest = kind === "switch" ? 14 - 5 * far : 10 - 5 * far
-              const lens = this.lens ? 10 * Math.exp(-(((i - hot) / 2) ** 2)) : 0
-              const width = i === this.current ? Math.max(18, rest + lens) : rest + lens
-              const alpha = kind === "hold" || i === this.current || i === hot ? 1 : shown * (1 - far * (more ? 0.8 : 0.5))
-              put(i, past ? r.y + way * r.end : p.y, width, alpha)
-            }
+          const first = Math.max(0, Math.ceil(this.pos - SEEN)), last = Math.min(marks.length - 1, Math.floor(this.pos + SEEN))
+          for (let i = first; i <= last; i++) put(i, (i - this.pos) * ANGLE)
+          // What waits on them always shows, at the drum's end when it is far.
+          for (let i = this.unloaded; i < this.unloaded + this.loaded; i++)
+            if (marks[i].kind === "hold" && (i < first || i > last)) put(i, Math.sign(i - this.pos) * Math.PI / 2)
+          for (const [key, tick] of this.ticks) if (!seen.has(key)) {
+            tick.style.opacity = 0
+            for (const name of ["data-kind", "data-current", "data-hot"]) tick.removeAttribute(name)
+            this.spare.push(tick)
+            this.ticks.delete(key)
           }
-          for (const [key, tick] of this.ticks) if (!seen.has(key)) { tick.remove(); this.ticks.delete(key) }
-          if (!this.lens) this.track.style.height = bottom - top + 32 + "px"
           // The number stands where not every earlier turn has a mark of its own.
           // A switch or a hold stands in the turn above it.
-          const at = marks[Math.max(this.current, 0)], before = Math.max(0, (at?.before ?? 0) - (at?.kind === "you" ? 0 : 1))
-          this.count.hidden = !(this.unloaded || this.unsure || this.current > NEAR)
-          this.count.setAttribute("aria-busy", String(!!this.fetching))
+          const at = marks[hot < 0 ? Math.max(this.current, 0) : hot]
+          const before = Math.max(0, (at?.before ?? 0) - (at?.kind === "you" ? 0 : 1))
+          const set = (el, name, value) => { if (el[name] !== value) el[name] = value }
+          set(this.count, "hidden", !(this.unloaded || this.unsure || this.current > SEEN))
+          set(this.count, "ariaBusy", String(!!this.fetching))
           const turns = " earlier turn" + (before === 1 ? "" : "s")
-          this.count.textContent = this.fetching ? "Loading" : before + (this.unsure ? "+" : "") + turns
+          set(this.number, "data", this.fetching ? "Loading" : before + (this.unsure ? "+" : "") + turns)
           const name = "Show " + before + (this.unsure ? " or more" : "") + turns
           if (this.count.title !== name) { this.count.title = name; this.count.setAttribute("aria-label", name) }
-          this.count.style.transform = `translateY(calc(${Math.round(top) - 12}px - 100%))`
+          set(this.roll, "hidden", !this.turning)
+          if (this.turning) this.cards(hot)
+        },
+        // The turns around the drum's middle: their words, when, and what was made there.
+        cards(middle) {
+          this.roll.querySelectorAll("[data-row]").forEach((row, k) => {
+            const i = middle - 3 + k, m = this.marks[i]
+            row.hidden = !m
+            if (!m) return
+            const from = i - this.pos, far = Math.abs(from)
+            const y = Math.sign(from) * (Math.min(far, 1) * 76 + Math.max(0, far - 1) * 46)
+            row.dataset.i = i
+            row.style.opacity = k === 3 ? 1 : Math.max(0, 1.05 - 0.3 * far).toFixed(2)
+            row.style.transform = `translateY(calc(-50% + ${y.toFixed(1)}px)) scale(${(1 - 0.07 * Math.min(far, 3)).toFixed(3)})`
+            const {title, at} = this.card(m)
+            const key = m.kind + title + at
+            if (row.dataset.said === key) return
+            row.dataset.said = key
+            this.put(row, {...m, at}, title, "")
+          })
+        },
+        card(m) {
+          if (m.kind === "hold") return {title: words(this.proto("hold")), at: m.text}
+          if (m.kind === "switch") return {title: "Switched to " + m.text, at: m.at}
+          const said = this.said.get(m.before)
+          const when = said ? [said.ago, said.stamp, !m.el && said.switch && "Switched to " + said.switch.label, said.asked && "Asked you", ...said.artifacts].filter(Boolean).join(" · ") : m.at
+          return {
+            title: m.text || said?.words || (m.el ? "You" : "Turn " + (m.before + 1)),
+            at: this.short === m.before && !m.el ? "Read back to turn " + (this.unloaded + 1) + " so far. Click again to go on." : when,
+          }
+        },
+        // A pointer that rests on the strip opens the roll, one that crosses it does not.
+        wait(e) {
+          if (this.turning) return clearTimeout(this.leaving)
+          if (this.resting && Math.abs(e.movementX) < 2) return
+          clearTimeout(this.resting)
+          this.resting = setTimeout(() => this.enter(), REST_MS)
+        },
+        enter() {
+          clearTimeout(this.resting)
+          this.resting = null
+          if (!this.hovers.matches || !this.marks.length) return
+          clearTimeout(this.leaving)
+          if (!this.turning) this.turn(this.current < 0 ? this.pos : this.current)
+        },
+        closeSoon() {
+          clearTimeout(this.resting)
+          this.resting = null
+          clearTimeout(this.leaving)
+          if (!this.turning) return
+          this.leaving = setTimeout(() => this.rest(), LEAVE_MS)
+        },
+        // One notch turns one landmark. Notches in quick order turn ever more.
+        spin(e) {
+          if (!this.hovers.matches || e.ctrlKey || !e.deltaY || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return
+          e.preventDefault()
+          e.stopPropagation()
+          this.enter()
+          const now = performance.now()
+          this.speed = now - (this.spun || 0) < 120 ? Math.min(6, this.speed + 0.35) : 1
+          this.spun = now
+          // A trackpad sends many small moves, so they add up to a notch.
+          const lines = e.deltaMode ? 40 : 1
+          this.turned = (Math.sign(this.turned || 0) === Math.sign(e.deltaY) ? this.turned : 0) + e.deltaY * lines / 40
+          const notches = Math.trunc(this.turned)
+          if (!notches) return
+          this.turned -= notches
+          this.turn(this.aim + Math.sign(notches) * Math.round(Math.min(3, Math.abs(notches)) * this.speed))
+        },
+        turn(i, atOnce = false) {
+          this.turning = true
+          this.rail.setAttribute("data-open", "")
+          this.rollTo(i, atOnce)
+          this.ask(this.aim)
+        },
+        // The roll closes, and the drum turns back to the turn in view.
+        rest() {
+          clearTimeout(this.leaving)
+          this.turning = false
+          this.turned = 0
+          this.rail.removeAttribute("data-open")
+          this.roll.hidden = true
+          if (this.current >= 0) this.rollTo(this.current)
+        },
+        rollTo(i, atOnce = false) {
+          this.aim = Math.max(0, Math.min(this.marks.length - 1, i))
+          cancelAnimationFrame(this.moving)
+          const step = () => {
+            this.pos += (this.aim - this.pos) * 0.28
+            if (Math.abs(this.aim - this.pos) < 0.02) this.pos = this.aim
+            if (this.shown) this.draw()
+            if (this.pos !== this.aim) this.moving = requestAnimationFrame(step)
+          }
+          if (atOnce || !this.shown || still()) this.pos = this.aim
+          step()
         },
         open() { return this.sheet?.dataset.state === "open" },
         // The landmark in view: the last whose top is above the reading
@@ -11625,10 +11733,11 @@ defmodule OnticWeb.ThreadComponents do
         sync() {
           const s = this.main
           const scrollable = s.scrollHeight - s.clientHeight > 2
-          this.waiting.hidden = !(this.room && this.body.dataset.loading === "true" && !this.marks.length)
+          const waits = this.room && this.body.dataset.loading === "true" && !this.marks.length
+          if (this.waiting.hidden === waits) this.waiting.hidden = !waits
           this.show(this.room && scrollable && this.marks.length + (this.unsure ? 1 : 0) >= 2)
           if ((!this.shown && !this.open()) || !this.marks.length) return
-          const marks = this.marks, n = marks.length, first = this.unloaded
+          const marks = this.marks, first = this.unloaded, n = first + this.loaded
           if (first === n) return this.light(n - 1)
           if (!marks[first].el.isConnected) return this.rebuild()
           const picked = this.picked ? marks.findIndex(m => m.el?.id === this.picked) : -1
@@ -11656,69 +11765,13 @@ defmodule OnticWeb.ThreadComponents do
         light(i) {
           if (i === this.current) return
           this.current = i
-          if (this.shown) this.draw()
+          // Far away it stands there at once.
+          if (this.turning) this.draw()
+          else this.rollTo(i, Math.abs(i - this.pos) > SEEN)
           if (this.open()) this.mark()
-        },
-        // The landmark under the pointer, by what is drawn there.
-        under(e) {
-          if (!this.marks.length || !this.middle) return null
-          const r = this.ruler(), d = e.clientY - this.middle - r.y, up = d < 0, near = r.step * NEAR
-          let y = Math.abs(d)
-          if (y > near) y = near + (y - near) / (up ? r.up : r.down)
-          const i = Math.round(r.at + (up ? -1 : 1) * Math.min(back(y, r.step), this.marks.length))
-          return Math.max(0, Math.min(this.marks.length - 1, i))
-        },
-        // The lens opens on the mark under the pointer and keeps it there. Farther out it
-        // follows once the pointer rests, so a move across the strip crosses the thread.
-        point(e) {
-          if (!this.hovers.matches) return
-          const box = this.track.getBoundingClientRect()
-          this.middle = box.top + box.height / 2
-          const hot = this.under(e)
-          if (hot === null) return
-          const y = e.clientY - this.middle
-          const open = () => { this.lens = {at: hot, y, half: this.rail.clientHeight / 2 - 56, hot}; this.draw() }
-          clearTimeout(this.resting)
-          if (!this.lens) {
-            open()
-            this.track.style.height = "100%"
-          } else {
-            if (Math.abs(hot - this.lens.at) > NEAR) this.resting = setTimeout(open, REST_MS)
-            if (hot !== this.lens.hot) { this.lens.hot = hot; this.draw() }
-          }
-          this.peek(hot, y)
-        },
-        // The card beside it: their words, the first lines of the answer and the time.
-        peek(i, y) {
-          const m = this.marks[i], card = this.peekCard
-          if (card.hidden || this.peeked !== m) {
-            this.peeked = m
-            if (!m.el) this.put(card, m, "Turn " + (m.before + 1), this.short === m.before
-              ? "Read back to turn " + (this.unloaded + 1) + " so far. Click again to go on."
-              : "Not loaded yet. A click goes there.")
-            else if (m.kind === "you") this.put(card, m, m.text || "You", m.answer ??= this.answer(m))
-            else this.put(card, m, m.kind === "switch" ? m.text : words(this.proto("hold")), m.kind === "switch" ? "" : m.text)
-            card.hidden = false
-          }
-          const half = card.offsetHeight / 2, room = this.rail.clientHeight / 2
-          const at = this.place(this.ruler(), i).y
-          card.style.transform = `translateY(${Math.round(Math.max(-room, Math.min(room - 2 * half, at - half)))}px)`
-        },
-        unpeek() {
-          clearTimeout(this.resting)
-          if (this.peekCard) this.peekCard.hidden = true
-          if (!this.lens) return
-          this.lens = null
-          this.draw()
-        },
-        // The last reply before anybody writes again.
-        answer(m) {
-          let reply = null
-          for (let row = m.el.nextElementSibling; row; row = row.nextElementSibling) {
-            if (row.querySelector(":scope > :is([data-entry=you], [data-entry=sent])")) break
-            reply = row.querySelector(":scope > [data-entry=agent] .md-prose") || reply
-          }
-          return words(reply).slice(0, 240)
+          // The squares show at rest too, so the turns around it are read once.
+          const n = this.marks[i].before
+          if (this.shown && (this.total === null || !this.said.has(Math.min(n, this.total - 1)))) this.ask(i)
         },
         // Their first turn on the page, and the ones before it when there are more.
         first() {
@@ -11736,8 +11789,7 @@ defmodule OnticWeb.ThreadComponents do
           const head = el.querySelector("[data-slot=title]")
           if (head) { head.textContent = title; head.hidden = !title; head.dataset.kind = m.kind }
           const body = el.querySelector("[data-slot=text]")
-          body.textContent = text
-          body.hidden = !text
+          if (body) { body.textContent = text; body.hidden = !text }
           el.querySelector("[data-slot=at]").textContent = m.at
         },
         // The index opens: fill its rows and light the turn in view.
@@ -11821,29 +11873,43 @@ defmodule OnticWeb.ThreadComponents do
           this.short = null
           if (m && !m.el) {
             this.close()
-            this.unpeek()
-            this.fetching = {turn: m.before, left: FETCH_PAGES, until: Date.now() + FETCH_MS, timer: setInterval(() => this.fetch(), 150)}
-            return this.fetch()
+            return this.go(m.before)
           }
           if (!m?.el.isConnected || !m.el.id) return
-          this.unpeek()
+          this.rest()
           window.dispatchEvent(new CustomEvent("ontic:reveal"))
           window.dispatchEvent(new CustomEvent("phx:rail:reveal", {detail: {id: m.el.id}}))
+        },
+        // The server loads the page around that turn and lands on it. Where it cannot, the older
+        // pages come one after the other.
+        go(turn) {
+          this.fetching = {turn, asked: true, timer: setTimeout(() => this.stop(), FETCH_MS)}
+          this.rest()
+          window.dispatchEvent(new CustomEvent("ontic:reveal"))
+          this.pushEvent("go_to_turn", {n: turn})
+        },
+        readBack({n: turn}) {
+          if (!this.fetching?.asked || this.fetching.turn !== turn) return
+          this.stop()
+          if (turn >= this.unloaded) return
+          this.fetching = {turn, left: FETCH_PAGES, until: Date.now() + FETCH_MS, timer: setInterval(() => this.fetch(), 150)}
+          this.fetch()
         },
         // Loads one older page after the other until the turn they chose is here, then goes to it.
         // A failed page says so itself, beside its Retry.
         fetch() {
-          const {turn, from, left, until} = this.fetching
+          const {turn, from, left, until, asked} = this.fetching
           const i = this.marks.findIndex(m => m.kind === "you" && m.el && m.before === turn)
+          if (asked) return i >= 0 ? this.stop() : undefined
           if (i >= 0) return this.jump(i)
           const button = document.getElementById("show-earlier"), first = this.entries.firstElementChild?.id
           if (!button || document.getElementById("retry-earlier")) return this.stop()
           if (Date.now() > until || (left === 0 && first !== from && !button.disabled)) {
-            // Far up it takes more than one click, and the card beside the mark says so.
+            // Far up it takes more than one click, and its card says so where they still point.
             this.stop()
             this.short = turn
-            this.peeked = null
-            return this.peek(turn)
+            if (this.track.matches(":hover")) this.turn(turn, true)
+            return
           }
           if (left > 0 && first !== from && !button.disabled) {
             Object.assign(this.fetching, {from: first, left: left - 1})

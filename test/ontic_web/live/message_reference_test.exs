@@ -67,6 +67,23 @@ defmodule OnticWeb.MessageReferenceTest do
     render_async(view)
     assert has_element?(view, "#entry-you-s-u-30")
 
+    # The history strip reads turns the page lacks, and goes to one with one load around it.
+    render_hook(view, "turn_marks", %{"from" => 1, "path" => "/chat/a"})
+    render_async(view)
+    assert_push_event(view, "turn-marks", %{path: "/chat/a", total: 30, marks: marks})
+    assert %{n: 1, words: "Turn 2 asks", artifacts: [], stamp: "" <> _, ago: "" <> _} = hd(marks)
+
+    assert length(marks) == 29
+    refute has_element?(view, "#entry-you-s-u-5")
+    render_hook(view, "go_to_turn", %{"n" => 4})
+    render_async(view)
+    assert eventually(fn -> assigns(view).turn_target == nil end, 5_000)
+    render_async(view)
+    assert_push_event(view, "thread-turn:reveal", %{id: "entry-you-s-u-5"})
+    render_hook(view, "go_to_turn", %{"n" => 30})
+    render_async(view)
+    assert_push_event(view, "turn-elsewhere", %{n: 30})
+
     # A session this thread's history no longer reads opens the session reader.
     other =
       row!(agent, %{
@@ -90,17 +107,19 @@ defmodule OnticWeb.MessageReferenceTest do
     key = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
     Ontic.FleetStub.write_key!("annex", key)
 
-    ask = fn seq, params ->
+    read = fn path, params ->
       build_conn()
       |> put_req_header("x-ontic-peer", "annex")
       |> put_req_header("authorization", "Bearer " <> key)
       |> dispatch(
         OnticWeb.AgentEndpoint,
         :get,
-        "/peer/v1/operator/threads/#{env_slug()}/turns/#{seq}",
+        "/peer/v1/operator/threads/#{env_slug()}/#{path}",
         params
       )
     end
+
+    ask = &read.("turns/#{&1}", &2)
 
     link = fn domains ->
       entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
@@ -116,6 +135,10 @@ defmodule OnticWeb.MessageReferenceTest do
       assert ask.(seq, %{}) |> json_response(200) == %{"entry" => id}
       assert id in sent_ids(thread, nil)
     end
+
+    # The history strip there reads the owner's turns from the same thread.
+    marks = read.("marks", %{"from" => "28"}) |> json_response(200)
+    assert %{"total" => 30, "marks" => [%{"n" => 28, "words" => "Turn 29 asks"}, _last]} = marks
 
     # A session the thread no longer goes on from has its own page.
     before = ~U[2026-12-08 07:00:00.000000Z]

@@ -118,6 +118,7 @@ defmodule OnticWeb.ThreadLive do
     Home,
     Kept,
     LinkedWorkers,
+    Marks,
     NewChild,
     Quota,
     Remote,
@@ -239,6 +240,8 @@ defmodule OnticWeb.ThreadLive do
   @stream_limit 120
   # What a window around a turn may fill of it. The rest is for day lines and what comes next.
   @fill 100
+  # How many of the owner's turns the history strip gets at once.
+  @marks 30
   # What the page keeps once they read back, or more when they loaded more.
   @read_back_limit 1_000
   @max_private_cache 24
@@ -285,6 +288,7 @@ defmodule OnticWeb.ThreadLive do
       thread_coalesce_dirty: %{},
       session_id: nil,
       resume_chain: [],
+      store_chain: [],
       session: nil,
       status: nil,
       mode: nil,
@@ -539,6 +543,14 @@ defmodule OnticWeb.ThreadLive do
 
   defp open_turn(socket, _turn, _session), do: socket
 
+  # Reads the marks of the thread's newest session, whatever page they read. The first read of a
+  # long thread takes a moment, so it runs beside the page.
+  defp marks(socket, from, count) do
+    thread = socket.assigns.thread
+    newest = List.first(socket.assigns.resume_chain)
+    fn -> Marks.page(thread, Thread.session(newest), from, count) end
+  end
+
   defp uuid(id) when is_binary(id) do
     case Ecto.UUID.cast(id) do
       {:ok, id} -> id
@@ -559,13 +571,13 @@ defmodule OnticWeb.ThreadLive do
         |> assign(turn_target: nil)
         |> put_flash(:error, "That turn is not in this thread's history.")
 
-      row.session_id not in chain ->
+      row.session_id not in socket.assigns.store_chain ->
         socket
         |> assign(turn_target: nil)
         |> push_navigate(to: "/sessions/#{row.session_id}#t-#{row.seq}")
 
       true ->
-        place = prompt_place(row, chain)
+        place = target[:place] || prompt_place(row, socket.assigns.store_chain)
         id = turn_entry(socket, place)
         gone? = id != nil and dropped?(socket, id)
 
@@ -2036,6 +2048,7 @@ defmodule OnticWeb.ThreadLive do
       |> Enum.filter(&is_binary/1)
       |> Enum.uniq()
 
+    store = Thread.store_chain(sessions)
     top? = page.cursor == nil
     has_newer? = Map.get(page, :has_newer?, false)
     working = live? and info.status in [:running, :waiting]
@@ -2043,12 +2056,12 @@ defmodule OnticWeb.ThreadLive do
     {before, history, running, holds, ship_receipts, raw_restarts, failed, queued, switches,
      helpers} =
       Repo.read_many([
-        fn -> window_offset(session, page, chain) end,
+        fn -> window_offset(session, page, store) end,
         fn ->
           history = prompt_senders(page.messages, chain)
           if has_newer?, do: history, else: history ++ unstored_prompt(session, info)
         end,
-        fn -> if has_newer?, do: nil, else: running_prompt(session, info, chain) end,
+        fn -> if has_newer?, do: nil, else: running_prompt(session, info, store) end,
         fn ->
           # An ask another of the thread's sessions holds stays in the thread
           # while the rail counts it (STYLE.md, State).
@@ -2172,7 +2185,7 @@ defmodule OnticWeb.ThreadLive do
       has_newer?: has_newer?,
       before: before,
       earlier_turns:
-        Thread.earlier_turns(chain, before, Thread.earlier_handoff_sessions(sessions, session)),
+        Thread.earlier_turns(store, before, Thread.earlier_handoff_sessions(sessions, session)),
       prompts: Map.get(page, :prompts, 0),
       state: state,
       links: links,
@@ -2389,6 +2402,7 @@ defmodule OnticWeb.ThreadLive do
         history_seq: socket.assigns.history_seq + 1,
         last_visit: load.from,
         resume_chain: load.chain,
+        store_chain: Thread.store_chain(load.sessions),
         session: session,
         status: (live? && info.status) || nil,
         mode: (live? && Map.get(info, :mode)) || nil,
@@ -4464,7 +4478,7 @@ defmodule OnticWeb.ThreadLive do
     %{hold: hold, step: step} = target
     id = Entries.hold_entry(hold).id
     here? = shown?(socket, id)
-    turn = if step == :first, do: item_turn(hold, socket.assigns.resume_chain)
+    turn = if step == :first, do: item_turn(hold, socket.assigns.store_chain)
 
     cond do
       step == :stay ->
@@ -4475,7 +4489,7 @@ defmodule OnticWeb.ThreadLive do
         reveal_item(socket, id)
 
       turn != nil and (page.cursor != nil or dropped?(socket, id)) ->
-        place = prompt_place(turn, socket.assigns.resume_chain)
+        place = prompt_place(turn, socket.assigns.store_chain)
         reload_for_item(socket, :around, to_turn: place)
 
       # Its call is in no message, so it stands after the newest one.
@@ -4653,6 +4667,29 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_async({:part_snap, id}, _result, socket),
     do: {:noreply, push_event(socket, "part:snap_failed", %{part: id})}
+
+  def handle_async(
+        {:turn_marks, slug, _from, path},
+        {:ok, page},
+        %{assigns: %{slug: slug}} = socket
+      ),
+      do: {:noreply, push_event(socket, "turn-marks", Marks.told(page, path))}
+
+  # A failed read leaves the strip with what the page holds.
+  def handle_async({:turn_marks, _slug, _from, _path}, _result, socket), do: {:noreply, socket}
+
+  def handle_async({:go_to_turn, slug, n}, result, %{assigns: %{slug: slug}} = socket) do
+    case result do
+      {:ok, %{marks: [%{current?: true, seq: seq} = mark]}} when is_integer(seq) ->
+        target = %{seq: seq, session: mark.session_id, place: mark.place, reloaded?: false}
+        {:noreply, socket |> assign(turn_target: target) |> turn_landed()}
+
+      _another_store ->
+        {:noreply, push_event(socket, "turn-elsewhere", %{n: n})}
+    end
+  end
+
+  def handle_async({:go_to_turn, _left, _n}, _result, socket), do: {:noreply, socket}
 
   def handle_async({:find, ref}, {:ok, result}, %{assigns: %{find: %{searching: ref}}} = socket) do
     socket =
@@ -7244,11 +7281,12 @@ defmodule OnticWeb.ThreadLive do
      |> assign(earlier_loading: request, earlier_failure: nil)
      |> start_async({:earlier, request}, fn ->
        chain = [session.id | Enum.map(ancestors, & &1.id)]
+       store = Thread.store_chain(session)
        page = Thread.window(session, if(cursor != :end, do: cursor), nil)
 
        before =
          if cursor == :end,
-           do: window_offset(session, page, chain),
+           do: window_offset(session, page, store),
            else: max(before - page.prompts, 0)
 
        deploys = if cursor == :end, do: known_deploys(deploys, chain), else: deploys
@@ -7298,7 +7336,7 @@ defmodule OnticWeb.ThreadLive do
 
        {Map.merge(page, %{
           before: before,
-          earlier_turns: Thread.earlier_turns(chain, before, earlier_sessions),
+          earlier_turns: Thread.earlier_turns(store, before, earlier_sessions),
           earlier_deploys: earlier,
           request: request,
           request_cursor: cursor
@@ -7338,8 +7376,9 @@ defmodule OnticWeb.ThreadLive do
        else
          prev_sessions = Thread.resume_sessions(prev_session)
          chain = Enum.map(prev_sessions, & &1.id)
+         store = Thread.store_chain(prev_sessions)
          page = Thread.window(prev_session, nil, nil)
-         before = window_offset(prev_session, page, chain)
+         before = window_offset(prev_session, page, store)
          top? = page.cursor == nil
 
          {history, holds, switches, failed} =
@@ -7395,7 +7434,7 @@ defmodule OnticWeb.ThreadLive do
          page =
            Map.merge(page, %{
              before: before,
-             earlier_turns: Thread.earlier_turns(chain, before, rest_sessions)
+             earlier_turns: Thread.earlier_turns(store, before, rest_sessions)
            })
 
          {prev_session, page, entries ++ divider, links, hold_entries,
@@ -7405,6 +7444,20 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_event("show_earlier", _params, socket), do: {:noreply, socket}
+
+  # The history strip asks for the owner's turns a page at a time, also those the page lacks
+  # (ontic.web.threads.req.turn_marks).
+  def handle_event("turn_marks", params, socket) do
+    from = if is_integer(params["from"]), do: params["from"]
+    asked = {:turn_marks, socket.assigns.slug, from, params["path"]}
+    {:noreply, start_async(socket, asked, marks(socket, from, @marks))}
+  end
+
+  # A click there on a turn the page lacks loads the page around it. One from before a switch
+  # is in another store, so the strip reads back to it page by page.
+  def handle_event("go_to_turn", %{"n" => n}, socket) when is_integer(n) and n >= 0 do
+    {:noreply, start_async(socket, {:go_to_turn, socket.assigns.slug, n}, marks(socket, n, 1))}
+  end
 
   def handle_event("last_sent_missing", %{"why" => why}, socket),
     do: {:noreply, put_flash(socket, :info, last_sent_missing(why))}

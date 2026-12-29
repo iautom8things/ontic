@@ -226,7 +226,9 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   defp writer_json(:changed), do: "changed"
   defp writer_json(nil), do: nil
 
-  defp rows(thread, domains),
+  @doc "The thread's artifacts that a link serving `domains` may see."
+  @spec rows(Thread.t(), [atom()]) :: [Artifacts.row()]
+  def rows(thread, domains),
     do: {:thread, thread.key} |> Artifacts.list() |> seen(thread, domains)
 
   defp older(thread, domains) do

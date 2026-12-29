@@ -1062,6 +1062,36 @@ defmodule OnticWeb.ThreadLive.Thread do
     length(entries)
   end
 
+  @doc "How many prompts `session` stores."
+  @spec prompt_total(Session.t()) :: non_neg_integer()
+  def prompt_total(%Session{} = session) do
+    session = told_by(session)
+
+    case history_reader(session) do
+      {:ok, _reader} -> Search.prompt_total(session)
+      :history -> Enum.count(history(session), &(&1.role == :user))
+    end
+  end
+
+  @doc "The prompts at `places` of what `session` stores, without the turns between them."
+  @spec prompts_at(Session.t(), [pos_integer()]) :: %{pos_integer() => map()}
+  def prompts_at(%Session{} = session, places) do
+    session = told_by(session)
+
+    case history_reader(session) do
+      {:ok, _reader} ->
+        Search.prompts_at(session, places)
+
+      :history ->
+        prompts = Enum.filter(history(session), &(&1.role == :user))
+
+        for {prompt, place} <- Enum.with_index(prompts, 1),
+            place in places,
+            into: %{},
+            do: {place, prompt}
+    end
+  end
+
   @doc """
   Loads the next forward page of turns after `newer_cursor` toward the live tail
   via `Search.window_after/3`.
@@ -1896,6 +1926,26 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   @doc "The current session and the ancestors whose prompts share its history or handoff chain."
   def resume_chain(session), do: Enum.map(resume_sessions(session), & &1.id)
+
+  @doc """
+  The sessions that write into one store with `session`, itself first: the ones it resumed by
+  id. One that took over from another starts a store of its own, so a place among the stored
+  prompts counts in these alone. It also takes the thread's `resume_sessions/1`.
+  """
+  @spec store_chain(Session.t() | [map()] | nil) :: [String.t()]
+  def store_chain([newest | _] = sessions) do
+    by_id = Map.new(sessions, &{&1.id, &1})
+
+    Stream.unfold(newest, fn
+      nil -> nil
+      %{handoff_from_id: nil, parent_session_id: id} = one -> {one.id, by_id[id]}
+      one -> {one.id, nil}
+    end)
+    |> Enum.take(length(sessions))
+  end
+
+  def store_chain([]), do: []
+  def store_chain(session), do: session |> resume_sessions() |> store_chain()
 
   @doc """
   Sessions in a thread's continuity chain, newest first, walking BOTH

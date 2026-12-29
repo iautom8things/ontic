@@ -121,7 +121,7 @@ defmodule OnticWeb.ThreadRailTest do
            )
 
     # The marks are for the pointer. The number above them is a button for everybody.
-    for part <- ~w(track marks peek),
+    for part <- ~w(track marks roll),
         do: assert(has_element?(view, "#thread-rail [data-#{part}][aria-hidden=true]"))
 
     assert has_element?(view, "#thread-rail button[data-earlier-turns]")
@@ -189,7 +189,7 @@ defmodule OnticWeb.ThreadRailTest do
             ~r/getBoundingClientRect|getComputedStyle|offset(Top|Height)|scroll(Top|Height)|clientHeight/,
           do: name
 
-    assert Enum.sort(readers) == ~w(fill measure peek point showCurrent sync)
+    assert Enum.sort(readers) == ~w(fill measure showCurrent sync)
     assert hook =~ ~r/ontic:reveal.*phx:rail:reveal/s
 
     css = File.read!("assets/css/app.css")
@@ -234,6 +234,70 @@ defmodule OnticWeb.ThreadRailTest do
     assert Thread.earlier_turns(chain, 0, []) == 0
     # Ontic has no turns of a conversation it did not run.
     assert Thread.earlier_turns([Ecto.UUID.generate()], 7, []) == 7
+  end
+
+  @tag spec: ["ontic.web.threads.req.turn_spine", "ontic.web.threads.req.message_reference"]
+  test "a thread that took over from a session counts each of its turns once", %{conn: conn} do
+    FakeHarness.put_env(Ontic.Harness, modules: %{})
+    %{agent: agent} = env_pm!()
+
+    [_first, second] =
+      for {hour, turns, from} <- [{15, 3, nil}, {16, 14, :first}], reduce: [] do
+        made ->
+          time = fn n -> DateTime.new!(~D[2026-12-09], Time.new!(hour, n, 0, {0, 6})) end
+          at = &DateTime.to_iso8601(time.(&1))
+
+          {hsid, pointer} =
+            1..turns
+            |> Enum.flat_map(
+              &[prompt("Ask #{hour}-#{&1}", at.(&1)), said("m#{hour}-#{&1}", "Yes.", at.(&1))]
+            )
+            |> jsonl!()
+
+          session =
+            row!(agent, %{
+              harness_session_id: hsid,
+              pointer: pointer,
+              started_at: time.(0),
+              handoff_from_id: from && hd(made).id
+            })
+
+          for n <- 1..turns do
+            Repo.insert!(%Ontic.Sessions.Turn{
+              session_id: session.id,
+              seq: n,
+              by: :owner,
+              started_at: time.(n)
+            })
+          end
+
+          made ++ [session]
+      end
+
+    assert Thread.store_chain(second) == [second.id]
+
+    # The page holds the newest ten of 17.
+    {:ok, view, _html} = live(conn, ~p"/chat/#{env_slug()}?turn=2&session=#{second.id}")
+
+    assert eventually(
+             fn -> has_element?(view, "#entries [data-entry=you]", "Ask 16-2") end,
+             5_000
+           )
+
+    refute has_element?(view, "#thread-body[data-earlier-turns='7']")
+
+    {:ok, view, _html} = live(conn, ~p"/chat/#{env_slug()}")
+    assert eventually(fn -> has_element?(view, "#thread-body[data-earlier-turns='7']") end, 5_000)
+    render_hook(view, "go_to_turn", %{"n" => 3})
+
+    assert eventually(
+             fn -> has_element?(view, "#entries [data-entry=you]", "Ask 16-1") end,
+             5_000
+           )
+
+    render_hook(view, "go_to_turn", %{"n" => 1})
+    render_async(view)
+    assert_push_event(view, "turn-elsewhere", %{n: 1})
   end
 
   @tag spec: "ontic.web.threads.req.turn_spine"

@@ -52,6 +52,7 @@ defmodule Ontic.Harness.History.Search do
   @window_pages 200
   @chunk_size 256 * 1024
   @window_limit 16 * 1024 * 1024
+  @prompt_limit 4 * 1024 * 1024
   @default_radius 10
 
   @context ~r/<ontic-context>.*?(<\/ontic-context>\n*|\z)/s
@@ -1168,6 +1169,45 @@ defmodule Ontic.Harness.History.Search do
       when harness in [:claude, :codex, :grok, :antigravity] and is_map(pointer) do
     window_after_pointer(harness, effective_pointer(source), newer_cursor, opts)
   end
+
+  @doc "How many prompts the session stores."
+  @spec prompt_total(Session.t()) :: non_neg_integer()
+  def prompt_total(%Session{harness: harness} = session) do
+    with {:ok, path} <- locate_store(harness, effective_pointer(session)),
+         {:ok, _size, offsets} <- OffsetIndex.prompts(harness, path) do
+      tuple_size(offsets)
+    else
+      _ -> 0
+    end
+  end
+
+  @doc """
+  The prompts at `places`, 1-based from the start of the session, each read alone and none of
+  the turns between them. A prompt longer than 4 MB, such as one with large pictures, is left
+  out.
+  """
+  @spec prompts_at(Session.t(), [pos_integer()]) :: %{pos_integer() => map()}
+  def prompts_at(%Session{harness: harness} = session, places) do
+    pointer = effective_pointer(session)
+
+    with {:ok, path} <- locate_store(harness, pointer),
+         {:ok, _size, offsets} <- OffsetIndex.prompts(harness, path) do
+      for place <- places,
+          place in 1..tuple_size(offsets)//1,
+          {:ok, messages} <- [read_prompt(harness, pointer, elem(offsets, place - 1))],
+          message = Enum.find(messages, &(&1.role == :user)),
+          into: %{},
+          do: {place, message}
+    else
+      _ -> %{}
+    end
+  end
+
+  defp read_prompt(harness, pointer, {start, length}) when length <= @prompt_limit,
+    do: read_slice(harness, pointer, start, start + length)
+
+  defp read_prompt(_harness, _pointer, {_start, _length}), do: :too_long
+  defp read_prompt(:antigravity, pointer, step), do: AgyStore.read_range(pointer, step, step + 1)
 
   defp centered_for_pointer(harness, pointer, target, opts) do
     with {:ok, path} <- locate_store(harness, pointer),
