@@ -6,10 +6,19 @@ defmodule OnticWeb.StudioLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias OnticWeb.StudioExample
+
   setup :register_and_log_in_owner
 
+  # The example with only the experiments the test names, kept where the page can read it.
+  defmodule Some do
+    def put(experiments), do: Ontic.TestEnv.put(:studio_some, experiments)
+    def experiments, do: Application.get_env(:ontic, :studio_some, [])
+    def trends, do: []
+  end
+
   setup do
-    Ontic.TestEnv.put(:studio_source, OnticWeb.StudioExample)
+    Ontic.TestEnv.put(:studio_source, StudioExample)
     :ok
   end
 
@@ -17,7 +26,45 @@ defmodule OnticWeb.StudioLiveTest do
   test "with no experiment it says where one starts", %{conn: conn} do
     Ontic.TestEnv.put(:studio_source, OnticWeb.Studio.Source)
     {:ok, view, _html} = live(conn, ~p"/evals")
-    assert has_element?(view, "#studio-empty")
+    assert has_element?(view, "#studio-empty", "Choose an agent to try a change")
+    assert has_element?(view, "#studio-empty-agents[href='/agents']")
+    refute has_element?(view, "#studio-experiments")
+    refute has_element?(view, "#studio-question")
+  end
+
+  @tag spec: "ontic.studio.results"
+  test "a question with nothing to show has no tab, and the list keeps the one they read",
+       %{conn: conn} do
+    {setup, clean} = Enum.split_with(StudioExample.experiments(), &(&1.question == "setup"))
+    Ontic.TestEnv.put(:studio_source, Some)
+    Some.put(clean)
+
+    {:ok, view, _html} = live(conn, ~p"/evals")
+    assert has_element?(view, "#experiment-repo-tasks")
+    refute has_element?(view, "#studio-question")
+    refute has_element?(view, "#studio-empty")
+
+    Some.put(setup ++ clean)
+    send(view.pid, :list)
+    assert has_element?(view, "#studio-question-setup")
+    assert has_element?(view, "#experiment-repo-tasks")
+    refute has_element?(view, "#experiment-asks-first")
+  end
+
+  @tag spec: "ontic.studio.results"
+  test "a row that waits says so and shows no count", %{conn: conn} do
+    planned = StudioExample.experiment("planned")
+    waiting = Map.put(StudioExample.experiment("takes-away"), :status, :waiting)
+    Ontic.TestEnv.put(:studio_source, Some)
+    Some.put([planned, waiting, StudioExample.experiment("greeting")])
+
+    {:ok, view, _html} = live(conn, ~p"/evals")
+    assert has_element?(view, "#experiment-planned [data-pending=planned]", "Planned")
+    assert has_element?(view, "#experiment-takes-away [data-pending=waiting]", "Known cases")
+    refute has_element?(view, "#experiment-planned [data-counts]")
+    refute has_element?(view, "#experiment-takes-away [data-counts]")
+    assert has_element?(view, "#experiment-greeting [data-counts]", "19 of 20")
+    assert has_element?(view, "#experiment-greeting [data-verdict]", "No difference seen")
   end
 
   @tag spec: "ontic.studio.results"

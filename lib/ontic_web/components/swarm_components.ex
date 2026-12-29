@@ -161,7 +161,12 @@ defmodule OnticWeb.SwarmComponents do
           class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3 pb-3"
         >
           <div class="mx-auto grid w-full max-w-(--o-layout-column) min-w-0 grid-cols-1 content-start gap-5">
-            <.posts :if={@board.tab == "board"} board={@board} members={@swarm.members} />
+            <.posts
+              :if={@board.tab == "board"}
+              board={@board}
+              members={@swarm.members}
+              over?={@over?}
+            />
             <.members :if={@board.tab == "members"} members={@swarm.members} />
             <.artifacts
               :if={@board.tab == "artifacts"}
@@ -389,6 +394,7 @@ defmodule OnticWeb.SwarmComponents do
 
   attr :board, :map, required: true
   attr :members, :list, required: true
+  attr :over?, :boolean, required: true
 
   defp posts(assigns) do
     assigns = assign(assigns, harness: Map.new(assigns.members, &{&1.handle, &1.harness}))
@@ -405,9 +411,14 @@ defmodule OnticWeb.SwarmComponents do
     >
       Earlier posts
     </.button>
-    <p :if={@board.posts == []} id="swarm-empty" class="text-meta text-graphite">
-      Nothing is on the board yet.
-    </p>
+    <.empty_state :if={@board.posts == []} id="swarm-empty" icon="hero-chat-bubble-left-right">
+      {if @over?,
+        do: "This swarm ended without a post. Its members keep their threads.",
+        else: "No posts yet. Write the first one below."}
+      <:action :if={@over?}>
+        <.see_members />
+      </:action>
+    </.empty_state>
     <%= for post <- @board.posts do %>
       <div :if={post.from == :ontic} id={"swarm-post-#{post.n}"} data-post>
         <ThreadComponents.entry entry={%{id: "swarm-line-#{post.n}", type: :system, text: post.text}} />
@@ -547,21 +558,27 @@ defmodule OnticWeb.SwarmComponents do
           id={"swarm-member-" <> m.handle}
           class="flex min-w-0 items-center gap-1 max-desk:gap-2"
         >
+          <%!-- A member that still starts has no thread, so its row leads to Workers. --%>
           <.link
             navigate={m.path || "/workers"}
+            title={if m.path, do: "Open thread", else: "Open workers"}
             class="flex min-h-(--o-hit) min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-2 text-left text-meta hover:bg-hover"
           >
-            <.agent_mark mark={m.mark} size={24} />
+            <.agent_mark mark={m.mark} size={24} presence={m.presence} />
             <span class="grid min-w-0 flex-1 grid-cols-1">
-              <span class="truncate font-medium text-ink">@{m.handle} {m.title}</span>
-              <span class="truncate text-caption text-graphite">
-                <span class={m.presence == :waiting && "text-turn-ink"}>
-                  {word(m.presence)}
-                </span>
+              <span class="line-clamp-2 text-body-sm font-semibold wrap-anywhere text-ink">
+                {m.title}
+              </span>
+              <span class="flex min-w-0 flex-wrap gap-x-2 text-caption text-graphite">
+                <span class="min-w-0 wrap-anywhere">@{m.handle}</span>
+                <span class={["shrink-0", presence_ink(m.presence)]}>{word(m.presence)}</span>
               </span>
             </span>
             <.instance_tag :if={m.machine} name={m.machine} variant={:pill} />
             <.harness_slot harness={m.harness} />
+            <span aria-hidden="true" class="flex shrink-0 text-icon">
+              <.icon name="hero-chevron-right-micro" />
+            </span>
           </.link>
           <.icon_button
             :if={m.ref && !m.machine}
@@ -573,15 +590,13 @@ defmodule OnticWeb.SwarmComponents do
             phx-click="peek_worker"
             phx-value-ticket={m.ref}
           />
-          <.icon_button
-            :if={m.path}
-            id={"swarm-go-" <> m.handle}
-            icon="hero-arrow-right-micro"
-            label={"Open the thread of " <> m.title}
-            title="Open thread"
-            size="sm"
-            navigate={m.path}
-          />
+          <%!-- Keeps the chevrons in one column. --%>
+          <span
+            :if={!m.ref || m.machine}
+            aria-hidden="true"
+            class="w-(--o-control-sm) shrink-0 max-desk:w-(--o-hit)"
+          >
+          </span>
         </div>
       </div>
     </section>
@@ -602,28 +617,39 @@ defmodule OnticWeb.SwarmComponents do
   defp artifacts(%{found: %{failure: _failure}} = assigns) do
     ~H"""
     <.failure id="swarm-artifacts-failure" failure={@found.failure}>
-      Ontic could not read what the members changed. Open the board again to retry.
+      Ontic could not read what the members changed.
+      <:retry><.read_again /></:retry>
     </.failure>
     """
   end
 
   defp artifacts(assigns) do
     ~H"""
-    <p
+    <.empty_state
       :if={@found.changes == [] and @found.images == [] and @found.unread == []}
       id="swarm-artifacts-none"
-      class="text-meta text-graphite"
+      icon="hero-document-text"
     >
-      No member changed a file or made a picture yet.
-    </p>
-    <p
-      :for={member <- @found.unread}
-      id={"swarm-unread-" <> member.handle}
-      class="min-w-0 break-words px-1 text-meta text-graphite"
+      No changed files or pictures. A member's thread shows what it did.
+      <:action><.see_members /></:action>
+    </.empty_state>
+    <div
+      :if={@found.unread != []}
+      id="swarm-artifacts-unread"
+      class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-1"
     >
-      The files of <span class="font-semibold">@{member.handle}</span>
-      are on {member.unread}, and {member.unread} does not answer now.
-    </p>
+      <div class="grid min-w-0 grow basis-56 gap-1">
+        <p
+          :for={member <- @found.unread}
+          id={"swarm-unread-" <> member.handle}
+          class="min-w-0 break-words text-body-sm text-graphite"
+        >
+          The files of <span class="font-semibold">@{member.handle}</span>
+          are on {member.unread}, and {member.unread} does not answer now.
+        </p>
+      </div>
+      <.read_again />
+    </div>
     <section
       :for={change <- @found.changes}
       id={"swarm-changes-" <> change.handle}
@@ -668,6 +694,35 @@ defmodule OnticWeb.SwarmComponents do
     """
   end
 
+  # The page reads the worktrees each time Artifacts is picked, so both of these pick a tab.
+  defp read_again(assigns) do
+    ~H"""
+    <.button
+      id="swarm-artifacts-retry"
+      type="button"
+      size="sm"
+      phx-click="swarm_tab"
+      phx-value-tab="artifacts"
+    >
+      Retry
+    </.button>
+    """
+  end
+
+  defp see_members(assigns) do
+    ~H"""
+    <.button
+      id="swarm-see-members"
+      type="button"
+      size="sm"
+      phx-click="swarm_tab"
+      phx-value-tab="members"
+    >
+      See members
+    </.button>
+    """
+  end
+
   attr :member, :map, required: true
 
   defp member_state(assigns) do
@@ -677,6 +732,11 @@ defmodule OnticWeb.SwarmComponents do
     </ShellComponents.lamp>
     """
   end
+
+  defp presence_ink(:working), do: "text-live-ink"
+  defp presence_ink(:waiting), do: "text-turn-ink"
+  defp presence_ink(:stuck), do: "text-stuck-ink"
+  defp presence_ink(_quiet), do: nil
 
   # A machine that only connects to this one does not list what its workers do.
   defp word(:unknown), do: "No state"

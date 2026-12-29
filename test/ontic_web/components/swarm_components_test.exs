@@ -14,6 +14,8 @@ defmodule OnticWeb.SwarmComponentsTest do
       path: "/chat/" <> handle,
       harness: :claude,
       machine: nil,
+      ref: handle,
+      mark: :template,
       presence: presence
     }
   end
@@ -37,6 +39,28 @@ defmodule OnticWeb.SwarmComponentsTest do
       render_component(&SwarmComponents.card/1, [swarm: swarm, href: "/?swarm=s1"] ++ opts)
       |> LazyHTML.from_fragment()
 
+  defp board(swarm, fields) do
+    board =
+      Map.merge(
+        %{
+          id: "s1",
+          tab: "board",
+          posts: [],
+          earlier?: false,
+          found: nil,
+          opened: %{},
+          say: nil,
+          asks: nil,
+          refused: nil
+        },
+        fields
+      )
+
+    render_component(&SwarmComponents.board/1, swarm: swarm, board: board, close: "/")
+    |> LazyHTML.from_fragment()
+  end
+
+  defp count(html, selector), do: html |> LazyHTML.query(selector) |> Enum.count()
   defp text(html, selector), do: html |> LazyHTML.query(selector) |> LazyHTML.text()
 
   @tag spec: "ontic.web.threads.req.swarm_card"
@@ -97,27 +121,7 @@ defmodule OnticWeb.SwarmComponentsTest do
 
   @tag spec: "ontic.web.threads.req.swarm_board"
   test "Artifacts lists each member's files, and says when it could not read them" do
-    board =
-      &%{
-        id: "s1",
-        tab: "artifacts",
-        posts: [],
-        earlier?: false,
-        found: &1,
-        opened: %{},
-        say: nil,
-        asks: nil,
-        refused: nil
-      }
-
-    draw = fn found ->
-      render_component(&SwarmComponents.board/1,
-        swarm: swarm([]),
-        board: board.(found),
-        close: "/"
-      )
-      |> LazyHTML.from_fragment()
-    end
+    draw = &board(swarm([]), %{tab: "artifacts", found: &1})
 
     file = %{path: "lib/rates.ex", old: nil, status: :modified, added: 3, deleted: 1, hold: nil}
     change = %{handle: "rates", branch: "feat/daily-rates", files: [file]}
@@ -129,9 +133,65 @@ defmodule OnticWeb.SwarmComponentsTest do
     html = draw.(%{changes: [], unread: [%{handle: "api", unread: "cedar"}], images: []})
     assert text(html, "#swarm-unread-api") =~ "cedar does not answer now"
     assert text(html, "#swarm-artifacts-none") == ""
+    assert count(html, "#swarm-artifacts-retry[phx-value-tab=artifacts]") == 1
 
     html = draw.(OnticWeb.ThreadLive.Swarm.unread("s1", :killed))
     assert text(html, "#swarm-artifacts-failure") =~ "could not read what the members changed"
+    assert count(html, "#swarm-artifacts-failure #swarm-artifacts-retry") == 1
+    assert count(html, "#swarm-artifacts-failure-diagnose") == 1
     assert text(html, "#swarm-artifacts-none") == ""
+
+    html = draw.(nil)
+    assert count(html, "#swarm-artifacts-loading") == 1
+    assert text(html, "#swarm-artifacts-none") == ""
+
+    html = draw.(%{changes: [], unread: [], images: []})
+    assert count(html, "#swarm-artifacts-none #swarm-see-members") == 1
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
+  test "an empty board asks for a post only while its swarm runs" do
+    html = board(swarm([]), %{})
+    assert text(html, "#swarm-empty") =~ "Write the first one below"
+    assert count(html, "#swarm-form") == 1
+
+    html = board(swarm([], %{status: :finished}), %{})
+    assert text(html, "#swarm-empty") =~ "ended without a post"
+    refute text(html, "#swarm-empty") =~ "Write"
+    assert count(html, "#swarm-form") == 0
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
+  test "a member's row leads with its title, wears its state and opens one place" do
+    members = [
+      member("tax", :waiting),
+      member("import", :stuck),
+      member("rates", :working),
+      member("docs", :idle),
+      %{member("far", :unknown) | machine: "cedar"},
+      %{member("next", :idle) | path: nil, ref: nil}
+    ]
+
+    html = board(swarm(members), %{tab: "members"})
+
+    for {handle, state, ink} <- [
+          {"tax", "waiting", "text-turn-ink"},
+          {"import", "stuck", "text-stuck-ink"},
+          {"rates", "working", "text-live-ink"}
+        ] do
+      row = "#swarm-member-" <> handle
+      assert count(html, "#{row} [data-ring=#{state}]") == 1
+      assert count(html, "#{row} .#{ink}") == 1
+      assert text(html, row) =~ ~r/Work of #{handle}\s+@#{handle}/
+      assert count(html, "#{row} a[href='/chat/#{handle}']") == 1
+      assert count(html, "#{row} a") == 1
+      assert count(html, "#swarm-peek-" <> handle) == 1
+    end
+
+    assert count(html, "#swarm-member-docs [data-ring]") == 0
+    assert count(html, "#swarm-member-far [data-ring]") == 0
+    assert count(html, "#swarm-peek-far") == 0
+    assert count(html, "#swarm-member-next a[href='/workers']") == 1
+    assert count(html, "#swarm-peek-next") == 0
   end
 end

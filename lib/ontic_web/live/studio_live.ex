@@ -11,7 +11,7 @@ defmodule OnticWeb.StudioLive do
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
+  import OnticWeb.ShellComponents, only: [lamp: 1, page: 1, page_head: 1]
   import OnticWeb.StudioComponents
   import OnticWeb.ThreadComponents, only: [folder: 1]
 
@@ -47,9 +47,11 @@ defmodule OnticWeb.StudioLive do
   defp load(socket, :index, params) do
     {experiments, trends} = {source().experiments(), source().trends()}
 
-    # A question with nothing to show has no tab yet.
+    # A question with nothing to show has no tab yet. With nothing at all, setup is where
+    # the owner starts.
     found = Enum.map(experiments, & &1.question) ++ if(trends == [], do: [], else: ["time"])
-    questions = Enum.filter(@questions, &(&1.value == "setup" or &1.value in found))
+    found = if found == [], do: ["setup"], else: found
+    questions = Enum.filter(@questions, &(&1.value in found))
     question = pick(questions, params["of"])
 
     socket
@@ -352,48 +354,18 @@ defmodule OnticWeb.StudioLive do
         options={@questions}
         class="mb-5 desk:w-fit"
       />
-      <p :if={@question != "time"} class="mb-4 max-w-(--o-measure) text-body-sm text-ink-2">
-        {if @question == "setup",
-          do: "Does a text change what your agent does here?",
-          else:
-            "Which program is best at a task? Each run gets an empty room and never sees the answer."}
-      </p>
-
-      <ul :if={@question != "time"} id="studio-experiments" class="border-t border-line">
-        <li :for={experiment <- @experiments} class="border-b border-line">
-          <.link
-            id={"experiment-#{experiment.id}"}
-            navigate={~p"/evals/#{experiment.id}"}
-            class="flex flex-col gap-x-6 gap-y-1.5 py-3.5 hover:bg-hover desk:flex-row desk:items-center desk:px-3"
-          >
-            <span class="grid min-w-0 flex-1 gap-0.5">
-              <span class="line-clamp-2 text-body font-semibold text-ink">{experiment.title}</span>
-              <span class="text-meta text-graphite">
-                {experiment.subject} · {Stamp.stamp(experiment.at)}
-              </span>
-            </span>
-            <span class="flex flex-wrap gap-x-4 gap-y-1 text-meta">
-              <span
-                :for={side <- experiment.sides}
-                :if={elem(Studio.counts(experiment)[side.key], 1) > 0}
-                class="flex items-center gap-1.5"
-              >
-                <.side_name side={side} />
-                <.count count={Studio.counts(experiment)[side.key]} />
-              </span>
-            </span>
-            <span :if={experiment.verdict} class="desk:w-44">
-              <.verdict verdict={experiment.verdict} size="meta" />
-            </span>
-          </.link>
-        </li>
+      <ul :if={@experiments != []} id="studio-experiments" class="border-t border-line">
+        <.row :for={experiment <- @experiments} experiment={experiment} />
       </ul>
       <.empty_state
         :if={@question != "time" and @experiments == []}
         id="studio-empty"
         icon="hero-beaker"
       >
-        Try a change on an agent's page. What it did shows up here.
+        Choose an agent to try a change.
+        <:action>
+          <.button id="studio-empty-agents" navigate={~p"/agents"}>Open agents</.button>
+        </:action>
       </.empty_state>
 
       <div :if={@question == "time"} id="studio-trends" class="grid gap-4 desk:grid-cols-2">
@@ -402,6 +374,78 @@ defmodule OnticWeb.StudioLive do
     </.page>
     """
   end
+
+  attr :experiment, :map, required: true
+
+  # Each side and the verdict keep a column of their own, so counts compare down the list.
+  # Where the row is too narrow, they wrap under the title.
+  defp row(assigns) do
+    %{sides: sides} = assigns.experiment
+    counts = Studio.counts(assigns.experiment)
+
+    assigns =
+      assign(assigns,
+        counts: counts,
+        scored?: Enum.any?(sides, &(elem(counts[&1.key], 1) > 0)),
+        many?: length(sides) > 2
+      )
+
+    ~H"""
+    <li class="border-b border-line">
+      <.link
+        id={"experiment-#{@experiment.id}"}
+        navigate={~p"/evals/#{@experiment.id}"}
+        class="flex items-center gap-3 py-3.5 hover:bg-hover desk:px-3"
+      >
+        <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-6 gap-y-2">
+          <span class="grid min-w-0 grow basis-72 gap-0.5">
+            <span class="line-clamp-2 text-body-sm font-semibold text-ink">{@experiment.title}</span>
+            <span class="text-meta text-graphite">
+              {@experiment.subject} · {Stamp.stamp(@experiment.at)}
+            </span>
+          </span>
+          <span class="flex w-full max-w-136 flex-wrap items-center gap-x-6 gap-y-1.5 text-meta">
+            <span
+              :if={@scored?}
+              data-counts
+              class={[
+                "grid min-w-0 grow basis-72 grid-cols-2 gap-x-3 gap-y-1 panel:gap-x-6",
+                @many? && "max-panel:grid-cols-1"
+              ]}
+            >
+              <span
+                :for={side <- @experiment.sides}
+                class="flex min-w-0 items-center justify-between gap-2"
+              >
+                <.side_name :if={elem(@counts[side.key], 1) > 0} side={side} />
+                <.count :if={elem(@counts[side.key], 1) > 0} count={@counts[side.key]} />
+              </span>
+            </span>
+            <span :if={@experiment.verdict} class="w-40 shrink-0 panel:ml-auto">
+              <.verdict verdict={@experiment.verdict} size="meta" />
+            </span>
+            <span
+              :if={!@experiment.verdict && pending(@experiment[:status])}
+              class="w-40 shrink-0 panel:ml-auto"
+            >
+              <.lamp kind="quiet" variant={:text} data-pending={@experiment.status}>
+                {pending(@experiment.status)}
+              </.lamp>
+            </span>
+          </span>
+        </span>
+        <span aria-hidden="true" class="flex shrink-0 text-icon">
+          <.icon name="hero-chevron-right-micro" />
+        </span>
+      </.link>
+    </li>
+    """
+  end
+
+  # Why a row has no verdict yet. `stands/1` says it in full on the experiment's page.
+  defp pending(:planned), do: "Planned"
+  defp pending(:waiting), do: "Known cases first"
+  defp pending(_status), do: nil
 
   defp live?(%{tasks: tasks}),
     do:
