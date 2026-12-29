@@ -1822,7 +1822,7 @@ defmodule OnticWeb.ThreadLiveTest do
     id = start!(s.pm)
     await_event(id, {:session_started, _})
     view = page(conn, ~p"/chat/triage-pm")
-    {:ask, hold} = ask!(id, "git status", "req-1")
+    {:ask, hold} = ask!(id, "git push", "req-1")
     say(view, "!approval Bash", "m-1")
     await_event(id, {:approval_requested, _})
     button = "#ask-#{hold.ref}-allow-once"

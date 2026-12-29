@@ -28,7 +28,8 @@ defmodule Ontic.Runtime.Gate.Reads do
     # Output that goes nowhere, or to the other output, writes no file.
     text = Regex.replace(~r{(?<![\w>])[12&]?>\s*(?:/dev/null|&[12])(?![\w/.])}, command, " ")
 
-    with false <- String.contains?(text, [">", "<("]),
+    # The target of a redirect is no word of the command, so nothing here could check it.
+    with false <- String.contains?(text, [">", "<"]),
          {:ok, [_ | _] = commands} <- Shell.parse(text, env) do
       plain_all?(commands, cwd, env)
     else
@@ -41,22 +42,34 @@ defmodule Ontic.Runtime.Gate.Reads do
 
   defp plain_all?([%{words: words} | rest], cwd, env) do
     if Enum.all?(words, &(not &1.dynamic?)) do
-      [name | args] = texts = Enum.map(words, & &1.text)
+      [name | args] = Enum.map(words, & &1.text)
 
-      reads?(name, args, cwd, env) and not Enum.any?(texts, &secret?(&1, cwd, env)) and
+      reads?(name, args, cwd, env) and not Enum.any?(files(name, args), &secret?(&1, cwd, env)) and
         plain_all?(rest, if(name == "cd", do: cd(args, cwd, env), else: cwd), env)
     else
       false
     end
   end
 
+  # The first word of jq is its filter, no file.
+  defp files("jq", args) do
+    {flags, rest} = Enum.split_while(args, &String.starts_with?(&1, "-"))
+    flags ++ Enum.drop(rest, 1)
+  end
+
+  defp files(_name, args), do: args
+
   defp cd([], cwd, _env), do: cwd
-  defp cd([dir | _], cwd, env), do: Normalize.resolve(dir, cwd, env)
+  defp cd([dir | _], cwd, env), do: Normalize.resolve(dir, on_disk(cwd), env)
 
   defp reads?("git", args, _cwd, _env), do: git?(args)
   defp reads?("find", args, _cwd, _env), do: not Enum.any?(args, &(&1 in @find_acts))
   defp reads?("sed", ["-n", lines | _files], _cwd, _env), do: lines =~ ~r/\A[\d,$]+p\z/
   defp reads?("sort", args, _cwd, _env), do: Enum.all?(args, &(&1 =~ ~r/\A(?!-.*o|--)/))
+  # A jq program can print the environment, and one in a file is not read here.
+  defp reads?("jq", args, _cwd, _env),
+    do: not Enum.any?(args, &(&1 =~ ~r/\benv\b|\$ENV|\A-[a-zA-Z]*f|\A--from-file|\A-[a-zA-Z]*L/))
+
   defp reads?("rg", args, _cwd, _env), do: not Enum.any?(args, &String.starts_with?(&1, "--pre"))
 
   defp reads?("tree", args, _cwd, _env),
@@ -86,6 +99,10 @@ defmodule Ontic.Runtime.Gate.Reads do
 
   defp git?(_args), do: false
 
+  # Normalize writes /tmp, /var and /etc below /private, which Linux does not have.
+  defp on_disk("/private/" <> path), do: "/" <> path
+  defp on_disk(cwd), do: cwd
+
   # A pattern could match such a file, so a hidden name with one asks too.
   defp secret?("-" <> _ = flag, cwd, env) do
     case String.split(flag, "=", parts: 2) do
@@ -100,7 +117,7 @@ defmodule Ontic.Runtime.Gate.Reads do
 
     path =~ ~r{(\A|/)\.[^/]*[*?\[]} or path =~ ~r{(\A|/)[*?\[][^/]*(env|key|pem|secret)}i or
       Thread.secret_name?(path) or
-      case Normalize.resolve(word, cwd, env) do
+      case Normalize.resolve(word, on_disk(cwd), env) do
         nil -> true
         real -> Thread.secret?(real)
       end

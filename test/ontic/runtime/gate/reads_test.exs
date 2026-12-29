@@ -32,7 +32,8 @@ defmodule Ontic.Runtime.Gate.ReadsTest do
           "grep -rn 'def call' lib 2>/dev/null | wc -l",
           "find . -name '*.ex' 2>&1 | sort -u",
           "sed -n '1,80p' mix.exs",
-          "bash -lc 'pwd && ls'"
+          "bash -lc 'pwd && ls'",
+          "jq -r '.scripts | keys[]' package.json"
         ],
         do: assert(plain?.(command), command)
   end
@@ -61,6 +62,12 @@ defmodule Ontic.Runtime.Gate.ReadsTest do
           "ls | xargs rm",
           "cat .env",
           "cat notes.md",
+          "cat < .env",
+          "cat <<< $(cat .env)",
+          "jq . .env",
+          "jq -n env",
+          "jq -n '$ENV.API_KEY'",
+          "jq -nf print.jq",
           "cat .e*",
           "git show main:.env",
           "cd ~/.ssh && cat id_ed25519",
