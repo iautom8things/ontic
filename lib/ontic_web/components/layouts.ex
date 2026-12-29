@@ -64,6 +64,8 @@ defmodule OnticWeb.Layouts do
   def app(assigns) do
     ~H"""
     <.look_style look={@look} />
+    <%!-- First, so it is there before a hook of the page pushes (assets/js/push_aside.js). --%>
+    <span id="push-aside" phx-hook="PushAside" hidden></span>
     <div id="shell" class="flex h-dvh touch:px-safe">
       <.rail
         nav_active={@nav_active}

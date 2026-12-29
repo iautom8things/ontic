@@ -59,6 +59,9 @@ defmodule Ontic.PhoneProbes do
     acts = %{
       "delete-dependency" => seed_thread(tmp),
       "seed-item-links" => &seed_wave18/0,
+      "seed-live-replies" => &seed_wave21/0,
+      "live-reply" => fn -> live_reply!("Check it.") end,
+      "pr-reply" => fn -> live_reply!("PR watch: acme/shop#7 checks passed") end,
       "seed-projects" => &seed_wave19/0
     }
 
@@ -770,6 +773,61 @@ defmodule Ontic.PhoneProbes do
              })
            end}
         end)
+    end
+  end
+
+  # A thread whose agent is at work. The probe asks for its turns one by one.
+  defp seed_wave21 do
+    fake = Ontic.FakeHarness
+    fake.setup(keep_paths: true)
+    TestEnv.put(Ontic.Harness, modules: %{codex: fake, claude: Ontic.Harness.Claude})
+
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: "live-replies",
+        name: "Live replies",
+        kind: :chat,
+        harness: :codex,
+        model: Ontic.Harness.Models.default_model(:codex),
+        profile: "personal",
+        permission: :ask
+      })
+
+    {:ok, id} = Ontic.Runtime.start_session(Agents.get(agent.id), kind: :chat)
+    :persistent_term.put(:live_replies, id)
+  end
+
+  # A turn that Ontic starts with `text`: a call, then a reply that comes in pieces.
+  defp live_reply!(text) do
+    id = :persistent_term.get(:live_replies)
+    n = (Ontic.Runtime.info(id).turn_seq || 0) + 1
+    call = %{"call_id" => "live-#{n}"}
+    words = String.split("Row #{n} matches its notes and needs nothing more.", ~r/(?<= )/)
+
+    events =
+      [
+        Map.merge(call, %{"event" => "tool_started", "name" => "Bash", "summary" => "ls"}),
+        Map.merge(call, %{"event" => "tool_updated", "status" => "completed", "summary" => "ok"})
+      ] ++
+        Enum.flat_map(words, fn word ->
+          [
+            %{"event" => "text_delta", "message_id" => "live-#{n}", "text" => word},
+            %{"sleep" => 40}
+          ]
+        end) ++ [%{"event" => "message_done", "message_id" => "live-#{n}"}]
+
+    file = Path.join(TestTmp.dir!("live-replies"), "#{n}.jsonl")
+    File.write!(file, Enum.map_join(events, &(Jason.encode!(&1) <> "\n")))
+    via = "pr-watch-#{Ecto.UUID.generate()}-ok"
+    :ok = Ontic.Runtime.send_system(id, "#{text}\n!replay #{file}", "pr.watch", via)
+    replied!(id, n)
+  end
+
+  defp replied!(id, n, tries \\ 400) do
+    case Ontic.Runtime.info(id) do
+      %{status: :idle, turn_seq: ^n} -> :ok
+      _busy when tries > 0 -> Process.sleep(25) && replied!(id, n, tries - 1)
+      busy -> raise "turn #{n} did not end: #{inspect(Map.take(busy, [:status, :turn_seq]))}"
     end
   end
 
