@@ -28,6 +28,25 @@ defmodule Ontic.SwarmsTest do
     Repo.insert!(struct(%Post{swarm_id: swarm.id, n: n, by: :member, text: "Post #{n}"}, attrs))
   end
 
+  # The last word of a worktree's folder says what becomes of its read.
+  defmodule BrokenDiff do
+    @behaviour Ontic.Worktrees.Diff
+
+    @impl true
+    def list(root, scope, base, limit) do
+      case Path.basename(root) do
+        "crash" -> raise "no such ref"
+        "killed" -> Process.exit(self(), :kill)
+        "slow" -> receive(do: (:never -> :ok))
+        "refused" -> {:error, "Git could not read this worktree."}
+        _good -> Ontic.Worktrees.Diff.Stub.list(root, scope, base, limit)
+      end
+    end
+
+    @impl true
+    defdelegate patch(root, listing, entry), to: Ontic.Worktrees.Diff.Stub
+  end
+
   describe "records" do
     @tag spec: "ontic.swarms.records"
     test "a handle and a worker stand once in a swarm" do
@@ -148,6 +167,47 @@ defmodule Ontic.SwarmsTest do
 
       assert [%{handle: "api", branch: ^api, files: [%{path: "lib/a.ex", status: _}]}] =
                Swarms.changes(swarm.id)
+    end
+
+    @tag spec: "ontic.swarms.reads"
+    @tag :capture_log
+    test "a member whose changes cannot be read says so, and the others and the caller stay" do
+      swarm = swarm()
+      home = Ontic.TestTmp.dir!("broken-diff")
+
+      for name <- ~w(api crash killed slow refused) do
+        root = Path.join(home, name)
+        File.mkdir_p!(root)
+        insert_worker!(%{ticket_ref: root, status: :started, repo: "/repo", worktree: root})
+        member(swarm, name, :worker, root)
+      end
+
+      # Its worktree was put away, so nothing broke.
+      insert_worker!(%{
+        ticket_ref: "gone",
+        status: :started,
+        repo: "/repo",
+        worktree: home <> "/x/refused"
+      })
+
+      member(swarm, "gone", :worker, "gone")
+
+      put_env(Ontic.Worktrees.Diff,
+        impl: BrokenDiff,
+        answers: %{Path.join(home, "api") => %{branch: [%{path: "lib/a.ex"}]}}
+      )
+
+      put_env(Swarms, read_ms: 300)
+
+      # A linked task would end this process too.
+      found = Map.new(Swarms.changes(swarm.id), &{&1.handle, &1})
+      assert found |> Map.keys() |> Enum.sort() == ~w(api crash killed refused slow)
+      assert %{files: [%{path: "lib/a.ex"}]} = found["api"]
+      assert %{failed: :crash, error: error} = found["crash"]
+      assert error =~ "no such ref"
+      assert %{failed: :crash} = found["killed"]
+      assert %{failed: :slow} = found["slow"]
+      assert %{failed: "Git could not read this worktree."} = found["refused"]
     end
 
     @tag spec: "ontic.swarms.reads"

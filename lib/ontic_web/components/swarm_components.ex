@@ -618,7 +618,7 @@ defmodule OnticWeb.SwarmComponents do
     ~H"""
     <.failure id="swarm-artifacts-failure" failure={@found.failure}>
       Ontic could not read what the members changed.
-      <:retry><.read_again /></:retry>
+      <:retry><.read_again id="swarm-artifacts-retry" /></:retry>
     </.failure>
     """
   end
@@ -626,7 +626,7 @@ defmodule OnticWeb.SwarmComponents do
   defp artifacts(assigns) do
     ~H"""
     <.empty_state
-      :if={@found.changes == [] and @found.images == [] and @found.unread == []}
+      :if={Enum.all?([:changes, :images, :unread, :failed], &(@found[&1] == []))}
       id="swarm-artifacts-none"
       icon="hero-document-text"
     >
@@ -648,8 +648,17 @@ defmodule OnticWeb.SwarmComponents do
           are on {member.unread}, and {member.unread} does not answer now.
         </p>
       </div>
-      <.read_again />
+      <.read_again id="swarm-artifacts-retry" />
     </div>
+    <.failure
+      :for={member <- @found.failed}
+      id={"swarm-failed-" <> member.handle}
+      failure={member.failure}
+      class="px-1"
+    >
+      {failed_words(member)}
+      <:retry><.read_again id={"swarm-retry-" <> member.handle} /></:retry>
+    </.failure>
     <section
       :for={change <- @found.changes}
       id={"swarm-changes-" <> change.handle}
@@ -694,11 +703,22 @@ defmodule OnticWeb.SwarmComponents do
     """
   end
 
+  defp failed_words(%{why: :slow, handle: handle}),
+    do: "Reading what @#{handle} changed took too long."
+
+  defp failed_words(%{why: :crash, handle: handle}),
+    do: "Ontic could not read what @#{handle} changed."
+
+  defp failed_words(%{why: why, handle: handle}),
+    do: "Ontic could not read what @#{handle} changed. #{why}"
+
+  attr :id, :string, required: true
+
   # The page reads the worktrees each time Artifacts is picked, so both of these pick a tab.
   defp read_again(assigns) do
     ~H"""
     <.button
-      id="swarm-artifacts-retry"
+      id={@id}
       type="button"
       size="sm"
       phx-click="swarm_tab"

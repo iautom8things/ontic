@@ -281,6 +281,56 @@ defmodule OnticWeb.ThreadSwarmTest do
     assert error =~ "killed"
   end
 
+  defmodule CrashingDiff do
+    @behaviour Ontic.Worktrees.Diff
+
+    @impl true
+    def list(root, scope, base, limit) do
+      if Path.basename(root) == "rates", do: raise("no such ref")
+      Ontic.Worktrees.Diff.Stub.list(root, scope, base, limit)
+    end
+
+    @impl true
+    defdelegate patch(root, listing, entry), to: Ontic.Worktrees.Diff.Stub
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
+  @tag :capture_log
+  test "a member whose read crashes has its own failure, and the page and the others stay",
+       %{conn: conn, swarm: swarm} = context do
+    home = Ontic.TestTmp.dir!("swarm-crash")
+
+    roots =
+      for handle <- ~w(rates docs), into: %{} do
+        member!(context, handle, :idle)
+        root = Path.join(home, handle)
+        File.mkdir_p!(root)
+
+        {:ok, _change} =
+          Ontic.Ledger.transact(:owner, "Give the worker a worktree", fn _change ->
+            Worker
+            |> Repo.get_by!(ticket_ref: "pay-" <> handle)
+            |> Ecto.Changeset.change(worktree: root)
+            |> Repo.update()
+          end)
+
+        {root, %{branch: [%{path: "lib/#{handle}.ex", added: 1, deleted: 0}]}}
+      end
+
+    Ontic.TestEnv.put(Ontic.Worktrees.Diff, impl: CrashingDiff, answers: roots)
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm?swarm=#{swarm.id}&part=artifacts")
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-changes-docs", "docs.ex")
+    assert has_element?(view, "#swarm-failed-rates", "could not read what @rates changed")
+    assert has_element?(view, "#swarm-failed-rates-diagnose")
+
+    Ontic.TestEnv.put(Ontic.Worktrees.Diff, impl: Ontic.Worktrees.Diff.Stub, answers: roots)
+    view |> element("#swarm-retry-rates") |> render_click()
+    render_async(view, 5_000)
+    assert has_element?(view, "#swarm-changes-rates", "rates.ex")
+    refute has_element?(view, "#swarm-failed-rates")
+  end
+
   @tag spec: "ontic.web.threads.req.swarm_board"
   test "a post shows its pictures, and a changed file opens with its lines and closes",
        %{conn: conn, swarm: swarm} = context do

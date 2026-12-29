@@ -24,6 +24,7 @@ defmodule Ontic.Swarms do
   @line 200
   @max_text 8_000
   @max_goal 2_000
+  @read_ms to_timeout(second: 10)
 
   @typedoc """
   A member to start. `ticket_ref` names a bw ticket, or `task` holds a brief, which
@@ -201,34 +202,63 @@ defmodule Ontic.Swarms do
   @doc """
   What each member's branch changed so far, read from its worktree. A file that two
   members changed stands in both. A member whose linked machine gives no answer stands there
-  with `unread`, the name of that machine.
+  with `unread`, the name of that machine. One whose read broke stands there with `failed`: `:crash`,
+  `:slow` or the words of the refusal, and `error` for Diagnose. It never ends its caller.
   """
   @spec changes(String.t()) :: [
           %{handle: String.t(), branch: String.t(), files: [Diff.entry()]}
           | %{handle: String.t(), unread: String.t()}
+          | %{handle: String.t(), failed: :crash | :slow | String.t(), error: String.t()}
         ]
   def changes(id) do
-    # Each reads a worktree, or asks a linked machine.
-    for {:ok, found} when found != nil <-
-          Task.async_stream(rows(id), &change/1, max_concurrency: 4, timeout: :infinity),
-        do: found
+    members = rows(id)
+    limit = Keyword.get(Ontic.Env.get(__MODULE__, []), :read_ms, @read_ms)
+
+    # Each reads a worktree, or asks a linked machine. A linked task would take a page down.
+    Ontic.Repos.Tasks
+    |> Task.Supervisor.async_stream_nolink(members, &read/1,
+      max_concurrency: 4,
+      timeout: limit,
+      on_timeout: :kill_task
+    )
+    |> Enum.zip(members)
+    |> Enum.flat_map(fn
+      {{:ok, {:ok, nil}}, _member} -> []
+      {{:ok, {:ok, found}}, _member} -> [found]
+      {{:ok, {:error, why}}, member} -> [failed(member, why, why)]
+      {{:exit, :timeout}, member} -> [failed(member, :slow, "No answer after #{limit} ms.")]
+      {{:exit, why}, member} -> [failed(member, :crash, Exception.format_exit(why))]
+    end)
   end
 
-  @doc false
-  def change(%Member{role: :author, peer: peer, target_id: ref} = member)
-      when is_binary(peer) and is_binary(ref),
-      do: There.change(member)
+  defp failed(member, why, error), do: %{handle: member.handle, failed: why, error: error}
 
-  def change(%Member{role: :author, peer: nil, target_id: ref} = member) when is_binary(ref) do
-    with %Worker{worktree: path} = worker when is_binary(path) <- Workers.get(ref),
-         {:ok, %{files: [_ | _] = files}} <- Diff.files(path, :branch) do
-      %{handle: member.handle, branch: branch(worker), files: files}
+  @doc false
+  def change(member), do: with({:error, _why} <- read(member), do: nil, else: ({:ok, it} -> it))
+
+  defp read(%Member{role: :author, peer: peer, target_id: ref} = member)
+       when is_binary(peer) and is_binary(ref),
+       do: {:ok, There.change(member)}
+
+  defp read(%Member{role: :author, peer: nil, target_id: ref} = member) when is_binary(ref) do
+    with %Worker{worktree: path} = worker when is_binary(path) <- Workers.get(ref) do
+      case Diff.files(path, :branch) do
+        {:ok, %{files: [_ | _] = files}} ->
+          {:ok, %{handle: member.handle, branch: branch(worker), files: files}}
+
+        {:ok, _nothing} ->
+          {:ok, nil}
+
+        # A worktree that was put away left nothing to read.
+        {:error, why} ->
+          if File.dir?(path), do: {:error, why}, else: {:ok, nil}
+      end
     else
-      _nothing -> nil
+      _none -> {:ok, nil}
     end
   end
 
-  def change(%Member{}), do: nil
+  defp read(%Member{}), do: {:ok, nil}
 
   @doc """
   The lines that the author `handle` changed in `path` against its branch's base, as the

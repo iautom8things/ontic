@@ -125,15 +125,38 @@ defmodule OnticWeb.SwarmComponentsTest do
 
     file = %{path: "lib/rates.ex", old: nil, status: :modified, added: 3, deleted: 1, hold: nil}
     change = %{handle: "rates", branch: "feat/daily-rates", files: [file]}
-    html = draw.(%{changes: [change], unread: [], images: []})
+    html = draw.(%{changes: [change], unread: [], failed: [], images: []})
     assert text(html, "#swarm-changes-rates") =~ "feat/daily-rates"
     assert text(html, "#swarm-changes-rates") =~ "lib/rates.ex"
     assert text(html, "#swarm-changes-rates") =~ "+3"
 
-    html = draw.(%{changes: [], unread: [%{handle: "api", unread: "cedar"}], images: []})
+    html =
+      draw.(%{changes: [], unread: [%{handle: "api", unread: "cedar"}], failed: [], images: []})
+
     assert text(html, "#swarm-unread-api") =~ "cedar does not answer now"
     assert text(html, "#swarm-artifacts-none") == ""
     assert count(html, "#swarm-artifacts-retry[phx-value-tab=artifacts]") == 1
+
+    failed =
+      for {handle, why} <- [{"api", :crash}, {"docs", :slow}, {"tax", "Git could not read it."}],
+          do: %{
+            handle: handle,
+            why: why,
+            failure: OnticWeb.ThreadLive.Swarm.unread("s1", why).failure
+          }
+
+    html = draw.(%{changes: [change], unread: [], failed: failed, images: []})
+    assert text(html, "#swarm-changes-rates") =~ "lib/rates.ex"
+    assert text(html, "#swarm-failed-api") =~ "could not read what @api changed"
+    assert text(html, "#swarm-failed-docs") =~ "Reading what @docs changed took too long."
+    assert text(html, "#swarm-failed-tax") =~ "Git could not read it."
+    assert count(html, "#swarm-failed-api #swarm-retry-api[phx-value-tab=artifacts]") == 1
+    assert count(html, "#swarm-failed-api-diagnose") == 1
+
+    assert text(
+             draw.(%{changes: [], unread: [], failed: failed, images: []}),
+             "#swarm-artifacts-none"
+           ) == ""
 
     html = draw.(OnticWeb.ThreadLive.Swarm.unread("s1", :killed))
     assert text(html, "#swarm-artifacts-failure") =~ "could not read what the members changed"
@@ -145,7 +168,7 @@ defmodule OnticWeb.SwarmComponentsTest do
     assert count(html, "#swarm-artifacts-loading") == 1
     assert text(html, "#swarm-artifacts-none") == ""
 
-    html = draw.(%{changes: [], unread: [], images: []})
+    html = draw.(%{changes: [], unread: [], failed: [], images: []})
     assert count(html, "#swarm-artifacts-none #swarm-see-members") == 1
   end
 
