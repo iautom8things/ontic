@@ -240,6 +240,8 @@ defmodule OnticWeb.ThreadLive do
 
   @default_coalesce_ms if Mix.env() == :test, do: 0, else: 150
   @stream_limit 120
+  # How many pages with no message one click on Show earlier passes over. Each costs a read.
+  @pass_over 20
   # What a window around a turn may fill of it. The rest is for day lines and what comes next.
   @fill 100
   # How many of the owner's turns the history strip gets at once.
@@ -7354,7 +7356,7 @@ defmodule OnticWeb.ThreadLive do
         handle_event(
           "show_earlier",
           %{"on" => true},
-          socket |> keep_rows(@fill) |> from_the_end()
+          socket |> put_private(:passed_over, 0) |> keep_rows(@fill) |> from_the_end()
         )
 
   def handle_event(
@@ -10789,20 +10791,32 @@ defmodule OnticWeb.ThreadLive do
     Enum.uniq_by(deploys ++ receipts, & &1.id)
   end
 
-  # A page may hold nothing that is not shown already. Then the one before it comes too.
+  # A page may hold no message that is not shown already, such as that of a session that died
+  # before it answered. Then the one before it comes too, up to @pass_over of them a click.
   defp earlier_landed(socket, entries, cursor, session, opts) do
     page = socket.assigns.history_page
+    passed = socket.private.passed_over
+    entries = missing(socket, entries, cursor == :end)
 
-    case missing(socket, entries, cursor == :end) do
-      [] when page.cursor != nil or page.earlier_sessions != [] ->
-        {:noreply, socket} = handle_event("show_earlier", %{"on" => true}, socket)
-        socket
+    on? =
+      (page.cursor != nil or page.earlier_sessions != []) and passed < @pass_over and
+        not Enum.any?(entries, &(&1.type in [:you, :sent, :agent]))
 
-      entries ->
-        socket
-        |> keep_rows(2 * length(entries) + @fill)
-        |> update(:earlier_revision, &(&1 + 1))
-        |> prepend_entries(entries, cursor, session, opts)
+    socket =
+      if on? and entries == [],
+        do: socket,
+        else:
+          socket
+          |> keep_rows(2 * length(entries) + @fill)
+          |> update(:earlier_revision, &(&1 + 1))
+          |> prepend_entries(entries, cursor, session, opts)
+
+    if on? do
+      socket = put_private(socket, :passed_over, passed + 1)
+      {:noreply, socket} = handle_event("show_earlier", %{"on" => true}, socket)
+      socket
+    else
+      socket
     end
   end
 
