@@ -2146,6 +2146,16 @@ defmodule Ontic.Fleet.Remote do
   def updates(_peer), do: nil
 
   @doc """
+  What the peer says of the update of all machines (`Ontic.Updates.Everywhere.here/0`), or nil
+  from an older Ontic, which has to be asked step by step.
+  """
+  @spec update_there(map()) :: map() | nil
+  def update_there(%{enabled: true, snapshot: %{"updates" => %{"everywhere" => %{} = there}}}),
+    do: there
+
+  def update_there(_peer), do: nil
+
+  @doc """
   Whether the peer lets this machine update it. An older Ontic does not say, so it counts as
   yes until it refuses, and then as no while it runs that build.
   """
@@ -2175,16 +2185,19 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   Asks the updater of the peer `instance` for one of the owner's actions, as
   `POST /peer/v1/operator/updates`, never retried. Its answer takes the place of
-  what its last snapshot said, so a page shows at once what a tap did. `:not_from_here` is
+  what its last snapshot said, so a page shows at once what a tap did. `{:update, version,
+  changes}` is the whole update, which that machine then does itself
+  (ontic.web.shell.req.update_everywhere). `:not_from_here` is
   an older Ontic that takes none from this machine, kept for `updates_from_here?/1`.
   """
-  @spec operate_update(String.t(), Updater.action()) ::
+  @spec operate_update(String.t(), Updater.action() | {:update, String.t(), [map()]}) ::
           {:ok, Updater.status()} | {:error, term()}
   def operate_update(instance, action) do
     body =
       case action do
         {:approve, commit} -> %{ask: "approve", commit: commit}
         {:pause, hours} -> %{ask: "pause", hours: hours}
+        {:update, version, changes} -> %{ask: "update", version: version, changes: changes}
         word -> %{ask: word}
       end
 

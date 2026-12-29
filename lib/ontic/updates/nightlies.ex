@@ -54,8 +54,13 @@ defmodule Ontic.Updates.Nightlies do
   """
   @spec refresh(Updater.status()) :: {:ok, [build()]} | {:error, error()}
   def refresh(status) do
+    know([status.runs.version, status.waiting && status.waiting.version])
+  end
+
+  @doc "`known/0`, read from GitHub first when it lacks one of the versions `named`."
+  @spec know([String.t() | nil]) :: {:ok, [build()]} | {:error, error()}
+  def know(named) do
     known = known()
-    named = [status.runs.version, status.waiting && status.waiting.version]
 
     missing =
       Enum.reject(named, &(is_nil(&1) or Enum.any?(known, fn build -> build.version == &1 end)))

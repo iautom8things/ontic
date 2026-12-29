@@ -109,7 +109,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Agents.Presence
   alias Ontic.Runtime
   alias Ontic.Runtime.Inbox
-  alias Ontic.Updates.{Machine, Updater}
+  alias Ontic.Updates.{Everywhere, Machine, Updater, Wish}
   alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
@@ -382,6 +382,19 @@ defmodule OnticWeb.Peer.OperatorController do
   defp parse_positive_int(_), do: nil
 
   ## Updates
+
+  def update(conn, %{"ask" => "update"} = params) do
+    from = conn.assigns.peer_name
+
+    with %{} = seen <- Wish.read(params),
+         :ok <- Everywhere.take(from, seen, operator(conn).actor) do
+      Logger.info("peer #{from} asked for the update to #{seen.version}")
+      json(conn, ReadController.updates_json(Scope.one(conn)))
+    else
+      nil -> reply(conn, 422, %{error: "Name the build and its release files."})
+      {:error, reason} -> reply(conn, 409, %{error: UpdateComponents.problem(reason)})
+    end
+  end
 
   def update(conn, params) do
     with action when action != nil <- Updater.action(params),

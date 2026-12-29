@@ -15,6 +15,8 @@ defmodule OnticWeb.Peer.ScopeTest do
   import Ontic.ToolsHelpers, only: [put_env: 2, session!: 2]
 
   alias Ontic.{Agents, Attachments, Domains, FleetStub, Ledger, Projects, Repo, Threads}
+  alias Ontic.UpdaterStub
+  alias Ontic.Updates.Everywhere
   alias Ontic.Holds.Hold
   alias Ontic.PrWatcher.Watch
   alias Ontic.Workers.Worker
@@ -308,6 +310,49 @@ defmodule OnticWeb.Peer.ScopeTest do
       assert Ontic.Bw.boards({:domain, :personal}) == []
       assert {403, _, false} = update!()
     end
+
+    @tag spec: "ontic.web.shell.req.update_everywhere"
+    test "the owner's one tap for all machines passes over every link, and nothing else does" do
+      dir = UpdaterStub.install!(UpdaterStub.approval())
+      assert Ontic.RuntimeCase.eventually(fn -> Ontic.Updates.Machine.status() != nil end)
+      UpdaterStub.everywhere!()
+      allow!(["work"])
+      path = "/peer/v1/operator/updates"
+      %{commit: commit, files: files} = UpdaterStub.approval().waiting
+      change = %{"commit" => commit, "files" => files}
+      tap = %{"ask" => "update", "version" => "0.2.51", "changes" => [change]}
+
+      key = Process.get(:link_key)
+      FleetStub.write_key!("annex", "work-key", :agent_work)
+      Process.put(:link_key, "work-key")
+      assert call(:post, path, tap).status == 403
+      Process.put(:link_key, key)
+
+      for ask <- ~w(now restart check back approve pause resume on) do
+        params = %{"ask" => ask, "commit" => commit}
+        assert call(:post, path, params).status == 403, ask
+      end
+
+      # Release files that the owner did not see stay with the owner of this machine.
+      other = %{
+        tap
+        | "changes" => [%{change | "files" => ["bin/other"], "commit" => flip(commit)}]
+      }
+
+      assert call(:post, path, other).status == 200
+      assert Ontic.RuntimeCase.eventually(fn -> Everywhere.here()["stage"] == "asks" end)
+      assert UpdaterStub.asked(dir) == []
+
+      assert call(:post, path, %{tap | "changes" => "all"}).status == 422
+      answer = call(:post, path, tap) |> json_response(200)
+      assert %{"agents" => nil, "everywhere" => %{"version" => "0.2.51"}} = answer
+
+      assert Ontic.RuntimeCase.eventually(fn ->
+               UpdaterStub.asked(dir) == ["approve " <> commit]
+             end)
+    end
+
+    defp flip(commit), do: String.replace(commit, "a", "e")
   end
 
   test "a thread is read by its project, whoever it belongs to", c do

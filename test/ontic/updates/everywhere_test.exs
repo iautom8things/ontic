@@ -1,0 +1,264 @@
+defmodule Ontic.Updates.EverywhereTest do
+  use Ontic.DataCase, async: true
+
+  import Ontic.RuntimeCase, only: [eventually: 1]
+
+  alias Ontic.{FleetStub, Instances, Repo, UpdaterStub}
+  alias Ontic.Fleet.{Peer, Store}
+  alias Ontic.Updates.{Everywhere, Machine, Wish}
+
+  @moduletag :ops
+  @moduletag spec: "ontic.web.shell.req.update_everywhere"
+
+  @files UpdaterStub.approval().waiting.files
+
+  setup do
+    FleetStub.use_stub!()
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Everywhere.topic())
+    dir = UpdaterStub.install!(UpdaterStub.approval())
+    assert eventually(fn -> Machine.status() != nil end)
+    {:ok, dir: dir}
+  end
+
+  # A linked machine. It sends each request to the test and answers with what it said last.
+  defp link!(name, updates) do
+    test = self()
+
+    FleetStub.online!(name, %{"updates" => json(updates)}, fn conn ->
+      name = asked(conn)
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:asked, name, Jason.decode!(body)})
+      Req.Test.json(conn, Store.get(name).snapshot["updates"])
+    end)
+  end
+
+  # Every machine here has its own key, so the key says which one a request is for.
+  defp asked(conn) do
+    [sent] = Plug.Conn.get_req_header(conn, "authorization")
+    names = for peer <- Store.list(), do: peer.name
+    Enum.find(names, &String.ends_with?(sent, File.read!(Peer.key_path(&1))))
+  end
+
+  # The answer to a request takes the place of what the machine said, so that comes first.
+  defp says!(name, updates) do
+    server = Ontic.Env.get(:updates_everywhere)
+    assert eventually(fn -> :sys.get_state(server).tasks == %{} end)
+    Store.update(name, &put_in(&1.snapshot["updates"], json(updates)))
+    changed(name)
+  end
+
+  defp is!(name, status) do
+    Store.update(name, &%{&1 | status: status})
+    changed(name)
+  end
+
+  defp changed(name),
+    do: Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, name, :snapshot})
+
+  defp json(updates), do: updates |> Jason.encode!() |> Jason.decode!()
+
+  defp there(version, more \\ %{}) do
+    build = %{runs: %{version: version, commit: "b"}, automatic: "on"}
+    Map.merge(Map.merge(build, %{everywhere: %{}}), more)
+  end
+
+  defp ran, do: put_in(UpdaterStub.installed().runs.version, "0.2.51")
+
+  defp older(status), do: "0.2.50" |> there(status) |> Map.delete(:everywhere)
+
+  defp stage(state, name), do: Enum.find(state.machines, &(&1.name == name)).stage
+  defp me, do: Instances.name()
+
+  defp shows!(fun) do
+    assert eventually(fn -> fun.(Everywhere.state()) end), inspect(Everywhere.state())
+    Everywhere.state()
+  end
+
+  defp tap! do
+    seen = shows!(&(&1.show == :offer))
+    assert {:ok, state} = Everywhere.update_all(seen)
+    state
+  end
+
+  test "one tap updates three machines, and this one goes last", %{dir: dir} do
+    link!("annex", there("0.2.50"))
+    link!("shed", there("0.2.50"))
+    link!("loft", there("0.2.51"))
+    UpdaterStub.everywhere!()
+
+    seen = shows!(&(&1.show == :offer and length(&1.machines) == 4))
+    assert %{version: "0.2.51", total: 3, changes: [%{files: @files}]} = seen
+    assert stage(seen, "loft") == :current
+
+    UpdaterStub.says!(dir, "approve", UpdaterStub.quiet())
+    UpdaterStub.says!(dir, "restart", ran())
+    assert %{show: :going, done: 0, total: 3} = tap!()
+
+    for name <- ["annex", "shed"] do
+      assert_receive {:asked, ^name, %{"ask" => "update", "version" => "0.2.51"} = asked}, 2_000
+      assert asked["changes"] == [%{"commit" => UpdaterStub.commit(), "files" => @files}]
+    end
+
+    says!("annex", there("0.2.51"))
+    state = shows!(&(&1.done == 1))
+    assert stage(state, me()) == :next
+    assert UpdaterStub.asked(dir) == []
+
+    says!("shed", there("0.2.51"))
+    assert %{done: 3, total: 3, version: "0.2.51"} = shows!(&(&1.show == :done))
+    # The wait for quiet ends at once.
+    assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit(), "restart"]
+    refute_received {:asked, _name, _again}
+  end
+
+  test "a machine that is off takes the build when it is back, also after a restart here", c do
+    link!("annex", there("0.2.50"))
+    is!("annex", :offline)
+    first = UpdaterStub.everywhere!(:first)
+    UpdaterStub.says!(c.dir, "approve", ran())
+    tap!()
+
+    state = shows!(&(&1.show == :stopped))
+    assert %{stage: :offline, asked?: true} = Enum.find(state.machines, & &1.peer)
+    refute_received {:asked, _name, _body}
+
+    ref = Process.monitor(first)
+    stop_supervised!(:first)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    UpdaterStub.everywhere!()
+    is!("annex", :online)
+
+    assert_receive {:asked, "annex", %{"ask" => "update", "version" => "0.2.51"}}, 2_000
+    says!("annex", there("0.2.51"))
+    shows!(&(&1.show == :done))
+  end
+
+  test "with only machines that are off there is no button until one is back", %{dir: dir} do
+    UpdaterStub.says!(dir, "status", ran())
+    Machine.ask()
+    assert eventually(fn -> Machine.status().runs.version == "0.2.51" end)
+    link!("annex", there("0.2.50"))
+    is!("annex", :offline)
+    UpdaterStub.everywhere!()
+    assert %{show: nil} = shows!(&(length(&1.machines) == 2))
+    is!("annex", :online)
+    assert %{show: :offer, total: 1} = shows!(&(&1.show == :offer))
+  end
+
+  test "a machine that fails is named with its reason, and Retry asks it alone", %{dir: dir} do
+    UpdaterStub.says!(dir, "approve", ran())
+    link!("annex", there("0.2.50"))
+    UpdaterStub.everywhere!()
+    tap!()
+    assert_receive {:asked, "annex", _body}, 2_000
+
+    here = %{version: "0.2.51", stage: "failed", why: "0.2.51 did not answer."}
+    says!("annex", there("0.2.50", %{everywhere: here}))
+    state = shows!(&(&1.show == :stopped and stage(&1, me()) == :done))
+    assert %{stage: :failed, why: "0.2.51 did not answer."} = Enum.find(state.machines, & &1.peer)
+
+    assert {:ok, %{show: :going}} = Everywhere.retry("annex")
+    assert_receive {:asked, "annex", %{"ask" => "update"}}, 2_000
+    assert {:error, _words} = Everywhere.retry("nobody")
+  end
+
+  test "an update that failed without a tap shows until Retry", %{dir: dir} do
+    skipped = %{waiting: %{why: "skipped", version: "0.2.51", text: "Skipped."}}
+    UpdaterStub.says!(dir, "status", Map.merge(UpdaterStub.failure(), skipped))
+    Machine.ask()
+    assert eventually(fn -> match?(%{ok: false}, Machine.status().last) end)
+    UpdaterStub.everywhere!()
+
+    assert %{version: "0.2.51", machines: [%{stage: :failed, why: "0.2.51 did not" <> _}]} =
+             shows!(&(&1.show == :stopped))
+
+    UpdaterStub.says!(dir, "now", ran())
+    assert {:ok, %{show: :going}} = Everywhere.retry(me())
+    shows!(&(&1.show == :done))
+  end
+
+  test "two pages tap at once and every machine is asked once", %{dir: dir} do
+    link!("annex", there("0.2.50"))
+    UpdaterStub.everywhere!()
+    seen = shows!(&(&1.show == :offer))
+    taps = for _page <- 1..2, do: Task.async(fn -> Everywhere.update_all(seen) end)
+    assert [{:ok, %{show: :going}}, {:ok, %{show: :going}}] = Task.await_many(taps)
+
+    assert_receive {:asked, "annex", _body}, 2_000
+    refute_receive {:asked, "annex", _body}, 300
+    assert [%{version: "0.2.51", ended_at: nil}] = Repo.all(Wish)
+    assert UpdaterStub.asked(dir) == []
+  end
+
+  test "a machine on an older Ontic is asked step by step, and one that takes none is named", c do
+    UpdaterStub.says!(c.dir, "approve", ran())
+    link!("annex", older(UpdaterStub.approval()))
+    link!("shed", older(%{}))
+    Store.update("shed", &put_in(&1.snapshot["capabilities"], %{"updates" => false}))
+    UpdaterStub.everywhere!()
+    tap!()
+
+    commit = UpdaterStub.commit()
+    assert_receive {:asked, "annex", %{"ask" => "approve", "commit" => ^commit}}, 2_000
+    says!("annex", older(UpdaterStub.quiet()))
+    assert_receive {:asked, "annex", %{"ask" => "restart"}}, 2_000
+    says!("annex", older(ran()))
+
+    state = shows!(&(&1.show == :stopped))
+    assert stage(state, "annex") == :done
+    assert %{stage: :by_hand, why: "Approve updates on shed."} = List.last(state.machines)
+    refute_received {:asked, "shed", _body}
+  end
+
+  test "a machine that another one asked goes at once", %{dir: dir} do
+    link!("annex", there("0.2.50"))
+    UpdaterStub.everywhere!()
+    shows!(&(&1.show == :offer))
+    UpdaterStub.says!(dir, "approve", UpdaterStub.failure())
+    changes = [%{"commit" => UpdaterStub.commit(), "files" => @files}]
+    assert Everywhere.take("annex", %{version: "0.2.51", changes: changes}, :owner) == :ok
+
+    assert eventually(fn -> Everywhere.here()["stage"] == "failed" end)
+    assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]
+    assert %{"version" => "0.2.51", "why" => "0.2.51 did not" <> _} = Everywhere.here()
+    # The machine that asked goes last, by itself.
+    refute_received {:asked, "annex", _body}
+  end
+
+  test "a machine looks when nobody did for ten minutes, or when another one knows more", c do
+    UpdaterStub.says!(c.dir, "status", %{})
+    Machine.ask()
+    assert eventually(fn -> Machine.status().waiting == nil end)
+    server = UpdaterStub.everywhere!()
+    send(server, :tick)
+    assert Everywhere.here()["looked"]
+    assert UpdaterStub.asked(c.dir) == []
+
+    before = DateTime.add(DateTime.utc_now(), -10, :minute)
+    :sys.replace_state(server, &%{&1 | looked: before})
+    now = DateTime.to_iso8601(DateTime.utc_now())
+    link!("annex", there("0.2.50", %{everywhere: %{looked: now}}))
+    send(server, :tick)
+    Everywhere.state()
+    assert UpdaterStub.asked(c.dir) == []
+
+    says!("annex", there("0.2.51", %{everywhere: %{looked: now}}))
+    send(server, :tick)
+    assert eventually(fn -> UpdaterStub.asked(c.dir) == ["check"] end)
+    send(server, :tick)
+    Everywhere.state()
+    assert UpdaterStub.asked(c.dir) == ["check"]
+  end
+
+  test "what is new is named from the oldest build that runs to the newest", %{dir: dir} do
+    change = fn text -> %{group: "New", text: text, url: "https://github.com/a"} end
+
+    builds =
+      for {version, text} <- [{"0.2.52", "Later"}, {"0.2.51", "Newest"}, {"0.2.50", "Old"}],
+          do: %{version: version, at: nil, changes: [change.(text)]}
+
+    File.write!(Path.join(dir, "nightlies.json"), Jason.encode!(builds))
+    UpdaterStub.everywhere!()
+    assert %{news: ["Newest"]} = shows!(&(&1.show == :offer))
+  end
+end
