@@ -276,7 +276,8 @@
 /* What stands in the composer's band: a question that waits, or the way to
    the newest message. Not group-has-*: Tailwind ends that selector in *, and
    then a :has() makes every change on the page restyle all of it. A :has()
-   rule ends in a class, an attribute or an id, and outside :is(). */
+   stands on a class, an attribute or an id, the rule ends in one, and both
+   outside :is() (has_any_element of mix ontic.lint.literals). */
 @custom-variant band-question (#dock-band:has([data-question]:not([hidden])) &);
 @custom-variant band-return (#dock-band:has([data-return]:not([inert])) &);
 
@@ -307,7 +308,7 @@
   --o-update-row: calc(var(--o-hit) + var(--o-sp-1));
 }
 
-:root:has(#phone-update-button) {
+#shell:has(~ * > #phone-update-button) {
   --o-over-tabbar: var(--o-update-row);
 }
 
@@ -984,7 +985,8 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
 }
 
 /* A loose list, whose items hold paragraphs, steps a paragraph apart. */
-.md-prose :is(ul, ol):has(> li > p) > li + li {
+.md-prose ul:has(> li > p) > li + li,
+.md-prose ol:has(> li > p) > li + li {
   margin-top: var(--o-gap-para);
 }
 
@@ -1097,7 +1099,8 @@ a:has(> .md-url-icon):focus-visible::before {
     margin-top: var(--o-gap-para-phone);
   }
 
-  .md-prose :is(ul, ol):has(> li > p) > li + li {
+  .md-prose ul:has(> li > p) > li + li,
+  .md-prose ol:has(> li > p) > li + li {
     margin-top: var(--o-gap-para-phone);
   }
 
@@ -1785,7 +1788,8 @@ a:has(> .md-url-icon):focus-visible::before {
 /* A thread's rhythm (docs/design/STYLE.md, Threads and prose): a gap-*
    token between each pair of entries in #entries, so a list step is
    smaller than a paragraph break, which is smaller than the break before
-   work, an object or a divider, which is smaller than a turn. A turn opens
+   work, an object or a divider, which is smaller than a turn. data-row says
+   what a row holds (ThreadComponents.row_kind/1). A turn opens
    above each of the owner's bubbles; two bubbles in a row, and two of the
    agent's messages in a row, sit a paragraph apart. Entry markup carries
    no margin of its own (the prose_literal_gap rule of the literals lint). */
@@ -1794,26 +1798,26 @@ a:has(> .md-url-icon):focus-visible::before {
 }
 
 #entries:has(> *) + #thread-pending:not(:empty),
-#entries > * + [data-row]:has(> [data-entry=you]) {
+#entries > * + [data-row=you] {
   margin-top: var(--o-gap-turn);
 }
 
-#entries:has(> :last-child > [data-entry=you]) + #thread-pending:not(:empty),
+#entries:has(> [data-row=you]:last-child) + #thread-pending:not(:empty),
 #thread-pending > * + *,
-#entries > :has(> [data-entry=you]) + [data-row]:has(> [data-entry=you]),
-#entries > :has(> [data-entry=agent]) + [data-row]:has(> [data-entry=agent]:not([data-head])) {
+#entries > [data-row=you] + [data-row=you],
+#entries > [data-row|=agent] + [data-row=agent] {
   margin-top: var(--o-gap-para);
 }
 
 /* A switch divider (ontic.web.threads.req.switch_dividers) is a turn
    boundary: a turn's gap above it, a block's gap under it. */
-#entries > * + [data-row]:has(> [data-entry=switch-divider]) {
+#entries > * + [data-row=switch-divider] {
   margin-top: var(--o-gap-turn);
 }
 
-#entries:has(> :last-child > :is([data-entry=divider], [data-entry=switch-divider])) + #thread-pending:not(:empty),
-#entries > :has(> [data-entry=divider]) + [data-row],
-#entries > :has(> [data-entry=switch-divider]) + [data-row] {
+#entries:has(> :is([data-row=divider], [data-row=switch-divider]):last-child) + #thread-pending:not(:empty),
+#entries > [data-row=divider] + [data-row],
+#entries > [data-row=switch-divider] + [data-row] {
   margin-top: var(--o-gap-block);
 }
 
@@ -1823,24 +1827,24 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 
   #entries:has(> *) + #thread-pending:not(:empty),
-  #entries > * + [data-row]:has(> [data-entry=you]) {
+  #entries > * + [data-row=you] {
     margin-top: var(--o-gap-turn-phone);
   }
 
-  #entries:has(> :last-child > [data-entry=you]) + #thread-pending:not(:empty),
+  #entries:has(> [data-row=you]:last-child) + #thread-pending:not(:empty),
   #thread-pending > * + *,
-  #entries > :has(> [data-entry=you]) + [data-row]:has(> [data-entry=you]),
-  #entries > :has(> [data-entry=agent]) + [data-row]:has(> [data-entry=agent]:not([data-head])) {
+  #entries > [data-row=you] + [data-row=you],
+  #entries > [data-row|=agent] + [data-row=agent] {
     margin-top: var(--o-gap-para-phone);
   }
 
-  #entries > * + [data-row]:has(> [data-entry=switch-divider]) {
+  #entries > * + [data-row=switch-divider] {
     margin-top: var(--o-gap-turn-phone);
   }
 
-  #entries:has(> :last-child > :is([data-entry=divider], [data-entry=switch-divider])) + #thread-pending:not(:empty),
-  #entries > :has(> [data-entry=divider]) + [data-row],
-  #entries > :has(> [data-entry=switch-divider]) + [data-row] {
+  #entries:has(> :is([data-row=divider], [data-row=switch-divider]):last-child) + #thread-pending:not(:empty),
+  #entries > [data-row=divider] + [data-row],
+  #entries > [data-row=switch-divider] + [data-row] {
     margin-top: var(--o-gap-block-phone);
   }
 }
@@ -1853,13 +1857,13 @@ a:has(> .md-url-icon):focus-visible::before {
    shows while its reply or its row is hovered or holds focus; the latest
    turn's always shows, and so does every one on a touch screen. */
 @media (hover: hover) and (pointer: fine) {
-  #entries > :has(.o-copy-row):has(~ * .o-copy-row) .o-copy-row {
+  #entries > [data-copy]:not(:nth-last-child(1 of [data-copy])) .o-copy-row {
     opacity: 0;
     transition: opacity var(--o-dur-fast) var(--o-ease-out);
   }
 
-  #entries > :has(.o-copy-row):has(~ * .o-copy-row):is(:hover, :focus-within) .o-copy-row,
-  #entries > :hover + :has(.o-copy-row) .o-copy-row {
+  #entries > [data-copy]:not(:nth-last-child(1 of [data-copy])):is(:hover, :focus-within) .o-copy-row,
+  #entries > :hover + [data-copy]:not(:nth-last-child(1 of [data-copy])) .o-copy-row {
     opacity: 1;
   }
 }
@@ -2635,7 +2639,9 @@ a:has(> .md-url-icon):focus-visible::before {
     padding-top: var(--o-sp-1_5);
   }
 
-  #composer-card:has(> #composer-tools > :not(input)) :is(#composer-send, #composer-more, #composer-stop) {
+  #composer-card:has(> #composer-tools > :not(input)) #composer-send,
+  #composer-card:has(> #composer-tools > :not(input)) #composer-more,
+  #composer-card:has(> #composer-tools > :not(input)) #composer-stop {
     order: -1;
   }
 
@@ -2837,7 +2843,7 @@ a:has(> .md-url-icon):focus-visible::before {
    thread runs stays: it has no conversation yet, and they pick its project
    before they send. */
 :root[data-keyboard-open] :is(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above:not(:has(#new-where)), #command-test),
-:root[data-keyboard-open] :has(+ :is(#thread-autonomy-pill, #thread-guard)) {
+:root[data-keyboard-open] [data-pill-dot] {
   display: none;
 }
 
@@ -3201,7 +3207,7 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 /* Below 2xs the time and size stay in the accessible name and hover title. */
 @container (width < theme(--container-2xs)) {
   #rail-scroll a[data-thread-row] {
-    & [data-tokens], & > [data-meta], & [data-meta] > :has(> [data-stamp]) {
+    & [data-tokens], & > [data-meta], & [data-meta] > [data-when] {
       @apply sr-only;
     }
 
@@ -3705,7 +3711,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
    The Diff drawer takes the same column until its wide view. */
 @media (min-width: 70rem) {
   #thread[data-inspector-open],
-  body:has(#diff-sheet.o-inspector) #thread {
+  #shell:has(~ #page-overlays #diff-sheet.o-inspector) #thread {
     margin-inline-end: calc(var(--o-layout-drawer) + var(--o-side-end, 0px));
   }
 
@@ -4087,7 +4093,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   height: calc(var(--o-hit) + var(--o-sp-5));
 }
 
-#composer-shelf li > :is(div, span):has(> .truncate) {
+#composer-shelf li > [data-words] {
   flex: 1;
 }
 
@@ -4164,7 +4170,10 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 .ink-halo { fill: var(--ink-ground, var(--color-canvas)); stroke: var(--ink-ground, var(--color-canvas)); stroke-width: 1.5; }
 .ink > p, .ink-more { rotate: -1.2deg; color: var(--color-ink-agent); font-family: var(--font-hand); font-weight: 600; background: var(--color-canvas); }
 .ink > p { position: absolute; left: 0; top: 0; width: max-content; font-size: var(--text-lead); line-height: 1.2; border-radius: var(--radius-md); }
-body:not(:has(#ink g)) [data-ink-clear] { display: none; }
+/* Only the phone has a Clear button. */
+@media (width < 47.5625rem) {
+  #shell:not(:has(#ink g)) ~ * [data-ink-clear] { display: none; }
+}
 .ink-more { position: fixed; white-space: nowrap; translate: -50% 0; padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 3.5); border: 1.5px solid; border-radius: var(--radius-full); font-size: var(--text-body); cursor: pointer; }
 [data-ink-answer] [class^="ontic-ink-"] { color: var(--color-ink-agent); font-weight: 600; text-decoration: underline wavy 1px; text-underline-offset: 4px; cursor: pointer; }
 /* The phone's ask window beside marks: about 45 percent of the screen, and nearly all of it

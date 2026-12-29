@@ -1850,7 +1850,7 @@ defmodule OnticWeb.Components.Controls do
           class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-edge bg-raised py-1 pr-1 pl-2.5"
         >
           <.chip_mark chip={chip} mark={@mark} />
-          <span class="grid min-w-0 gap-0.5">
+          <span data-words class="grid min-w-0 gap-0.5">
             <span class="truncate text-meta font-semibold text-ink">{chip.label}</span>
             <span class="flex min-w-0 items-center gap-2 text-caption text-graphite">
               <span class="truncate">{chip_detail(chip)}</span>
@@ -1874,7 +1874,7 @@ defmodule OnticWeb.Components.Controls do
           class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-edge bg-raised py-1 pr-1 pl-2.5"
         >
           <.icon name="hero-document" class="size-4 shrink-0 text-icon" />
-          <span class="grid min-w-0 gap-1">
+          <span data-words class="grid min-w-0 gap-1">
             <span class="truncate text-meta font-semibold text-ink">{entry.client_name}</span>
             <.upload_percent :if={upload_errors(@upload, entry) == []} entry={entry} />
             <span

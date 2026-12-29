@@ -161,6 +161,16 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       good: ~s|<button phx-click="more" class="rounded-sm px-2 text-ink-2 hover:bg-hover">|
     },
     %{
+      id: :group_has,
+      on: true,
+      pattern: ~r/\b(?:group|peer)-(?:not-)?has-/,
+      allowed: [],
+      use:
+        "peer-*, or a @custom-variant that ends in & (band-question in app.css). Tailwind ends group-has-* in *, and then every element that comes or goes restyles the whole page",
+      bad: ~s|<label class="group"><input /><i class="group-has-checked:bg-ink"></i></label>|,
+      good: ~s|<label><input class="peer" /><i class="peer-checked:bg-ink"></i></label>|
+    },
+    %{
       id: :hit_override,
       on: true,
       pattern: ~r/max-desk:(?:min-h|size)-\(--o-hit\)/,

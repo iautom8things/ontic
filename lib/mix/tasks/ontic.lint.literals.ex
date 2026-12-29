@@ -25,6 +25,15 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
   `data-entry`, unless it reads a `--o-gap-` token. Sideways margins and
   the gaps inside a row are the row's own and pass.
 
+  It also refuses a CSS rule with `:has()` that any element could match
+  (has_any_element), in a nested rule and a `@custom-variant` too. One such
+  rule makes Chromium restyle a large part of the page whenever an element
+  comes or goes. Two parts of the rule name a class, an id, an attribute or a
+  tag, and not inside `:is()` or `:where()`: the one that carries `:has()`,
+  which is not `html`, `body` or a bare `:root` either, and the last one.
+  `mix ontic.lint.controls` refuses Tailwind's `group-has-*`, which has the
+  same fault.
+
   It also counts the Postgres-only SQL each lib file holds against
   test/lint/postgres_sql.txt, one "COUNT PATH" a line. More than the listed
   count is refused, and so is less until the line says so, which keeps the
@@ -80,7 +89,7 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
 
     check_postgres_sql!(root, files)
 
-    case Enum.flat_map(files, &(findings(root, &1) ++ gap_findings(&1, read(root, &1)))) do
+    case Enum.flat_map(files, &file_findings(&1, root)) do
       [] ->
         Mix.shell().info(
           "ontic.lint.literals: #{length(files)} files, no literal colors or bracket values, and every thread gap reads a gap token"
@@ -97,6 +106,11 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
   end
 
   defp read(root, file), do: root |> Path.join(file) |> File.read!()
+
+  defp file_findings(file, root) do
+    text = read(root, file)
+    findings(root, file) ++ gap_findings(file, text) ++ has_findings(file, text)
+  end
 
   defp findings(root, file) do
     root
@@ -137,7 +151,7 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
 
   # Each innermost rule block, comments blanked so offsets keep their lines.
   defp css_gaps(text) do
-    text = Regex.replace(~r{/\*.*?\*/}s, text, fn c -> String.replace(c, ~r/[^\n]/, " ") end)
+    text = blank_comments(text)
 
     for [_, {s_start, s_len}, {b_start, b_len}] <-
           Regex.scan(~r/([^{}]+)\{([^{}]*)\}/, text, return: :index),
@@ -154,6 +168,9 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
       {line_at(text, b_start + d_start), "#{prop}: #{value} in #{selector}"}
     end
   end
+
+  defp blank_comments(text),
+    do: Regex.replace(~r{/\*.*?\*/}s, text, fn c -> String.replace(c, ~r/[^\n]/, " ") end)
 
   defp gap_value?(value) do
     value
@@ -185,6 +202,98 @@ defmodule Mix.Tasks.Ontic.Lint.Literals do
 
   defp line_at(text, offset),
     do: text |> binary_part(0, offset) |> :binary.matches("\n") |> length() |> Kernel.+(1)
+
+  ## has_any_element
+
+  defp has_findings(file, text) do
+    if String.ends_with?(file, ".css") do
+      for {line, selector} <- selectors(blank_comments(text)),
+          String.contains?(selector, ":has("),
+          any_element?(selector),
+          do:
+            "#{file}:#{line}: has_any_element #{selector} " <>
+              "(name both ends, as .card:has(:checked) .card-mark does)"
+    else
+      []
+    end
+  end
+
+  # Each selector with its line, a nested one with the rules around it in place of &.
+  defp selectors(css) do
+    {found, _open} =
+      ~r/([^{};]*)([{};])/
+      |> Regex.scan(css, return: :index)
+      |> Enum.flat_map_reduce([[""]], fn [_, {at, size}, {stop, 1}], [around | outer] = open ->
+        head = binary_part(css, at, size)
+        line = line_at(css, at + size - byte_size(String.trim_leading(head)))
+        head = String.trim(head)
+        own = rule(head, around)
+
+        case binary_part(css, stop, 1) do
+          "{" -> {Enum.map(own, &{line, &1}), [own | open]}
+          "}" -> {[], outer}
+          ";" -> {if(variant?(head), do: Enum.map(own, &{line, &1}), else: []), open}
+        end
+      end)
+
+    found
+  end
+
+  defp variant?(head), do: String.starts_with?(head, "@custom-variant")
+
+  # A utility and a variant stand for the class they make.
+  defp rule("@utility " <> name, _around), do: ["." <> name]
+
+  defp rule("@custom-variant " <> variant, _around) do
+    case Regex.run(~r/^\S+\s*\((.*)\)$/s, variant) do
+      [_, selectors] -> rule(selectors, [".variant"])
+      nil -> [".variant"]
+    end
+  end
+
+  defp rule("@" <> _at_rule, around), do: around
+
+  defp rule(head, around) do
+    for parent <- around, selector <- split(head, [","]) do
+      cond do
+        String.contains?(selector, "&") -> String.replace(selector, "&", parent)
+        parent == "" -> selector
+        true -> parent <> " " <> selector
+      end
+    end
+  end
+
+  defp any_element?(selector) do
+    parts = split(selector, [" ", "\n", ">", "+", "~"])
+    carriers = Enum.filter(parts, &String.contains?(&1, ":has("))
+
+    Enum.any?([List.last(parts) | carriers], &(bare(&1) =~ ~r/^(?:html|body|\*)?$/))
+  end
+
+  # What is left without :has(), :is(), :not() and every other pseudo-class.
+  defp bare(compound) do
+    case Regex.replace(~r/::?[\w-]+(?:\([^()]*\))?/, compound, "") do
+      ^compound -> compound
+      shorter -> bare(shorter)
+    end
+  end
+
+  # Splits at each of `at` that stands in no bracket.
+  defp split(text, at) do
+    {parts, last, _depth} =
+      text
+      |> String.graphemes()
+      |> Enum.reduce({[], "", 0}, fn char, {parts, part, depth} ->
+        cond do
+          depth == 0 and char in at -> {[part | parts], "", 0}
+          char in ["(", "["] -> {parts, part <> char, depth + 1}
+          char in [")", "]"] -> {parts, part <> char, depth - 1}
+          true -> {parts, part <> char, depth}
+        end
+      end)
+
+    [last | parts] |> Enum.reverse() |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+  end
 
   ## Postgres-only SQL
 

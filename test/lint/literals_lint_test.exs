@@ -86,6 +86,46 @@ defmodule Ontic.Lint.LiteralsLintTest do
     refute message =~ "--o-gap-head-after"
   end
 
+  @tag spec: "ontic.look.req.has_any_element"
+  test "refuses a :has() rule that any element could match" do
+    root =
+      tree(%{
+        "assets/css/app.css" => """
+        @custom-variant open-card (.card:has([open]) *);
+        @custom-variant card-open (.card:has([open]) &);
+        .row:has(input) > * { color: red; }
+        /* .row:has(input) > * */
+        .row:has(input) > .mark, .row:has(input) :is(.a, .b) { color: red; }
+        @media (width < 10px) {
+          .row:has(input) {
+            color: red;
+            & > :has(> [data-x]) { color: red; }
+            & > a::before { color: red; }
+          }
+        }
+        #list > * + [data-row]:has(> b), .list:not(:has(li > *)) { color: red; }
+        .plain > * { color: red; }
+        body:has(#ink) .mark, :root:has(#ink) .mark, :root[data-x]:has(#ink) .mark { color: red; }
+        #list > :has(> b) + .row, #list > li:has(> b) + .row { color: red; }
+        """
+      })
+
+    message = assert_raise(Mix.Error, fn -> lint(root) end).message
+
+    assert Regex.scan(~r/app\.css:(\d+): has_any_element (.+) \(name/, message,
+             capture: :all_but_first
+           ) ==
+             [
+               ["1", ".variant .card:has([open]) *"],
+               ["3", ".row:has(input) > *"],
+               ["5", ".row:has(input) :is(.a, .b)"],
+               ["9", ".row:has(input) > :has(> [data-x])"],
+               ["15", "body:has(#ink) .mark"],
+               ["15", ":root:has(#ink) .mark"],
+               ["16", "#list > :has(> b) + .row"]
+             ]
+  end
+
   @tag spec: ["ontic.look.req.lint_literals", "ontic.look.req.prose_literal_gap"]
   test "passes the repo's own lib and assets/css" do
     assert capture_io(fn -> Literals.run([]) end) =~ "no literal colors or bracket values"
