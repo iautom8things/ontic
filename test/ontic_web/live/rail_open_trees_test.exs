@@ -90,7 +90,7 @@ defmodule OnticWeb.RailOpenTreesTest do
 
   @tag spec: "ontic.web.shell.req.rail_trees"
   test "what a browser should not send opens nothing", c do
-    for sent <- ["chat:x", %{"0" => "chat:x"}, [1, nil, %{}], nil] do
+    for sent <- ["chat:x", %{"0" => "chat:x"}, [1, nil, %{}], [String.duplicate("x", 129)], nil] do
       {:ok, view, _html} =
         c.conn |> put_connect_params(%{"open_trees" => sent}) |> live("/workers")
 

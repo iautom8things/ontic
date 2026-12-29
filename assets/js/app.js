@@ -328,11 +328,13 @@ window.addEventListener("phx:rail-project", ({detail: {project}}) => {
 
 // The branches this browser keeps unfolded, under the keys Rail.tree_folds/1 writes. They go
 // with each page's join, so the server draws them open at once. Phoenix also calls `params`
-// with no page, for the socket's address, where a long list would not fit.
+// with no page, for the socket's address, where a long list would not fit. No row has a key
+// over 128 characters.
 const treePrefix = "ontic:tree:"
 const openTrees = () => {
   try {
-    return Object.keys(localStorage).filter(key => key.startsWith(treePrefix)).map(key => key.slice(treePrefix.length))
+    return Object.keys(localStorage).filter(key => key.startsWith(treePrefix))
+      .map(key => key.slice(treePrefix.length)).filter(key => key.length <= 128)
   } catch { return [] }
 }
 

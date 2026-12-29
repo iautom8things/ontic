@@ -2255,8 +2255,13 @@ defmodule OnticWeb.Rail do
 
   def tree_event(_event, _params, socket), do: socket
 
-  # At most 200 keys, as the browser sent them.
-  defp kept_trees(keys), do: keys |> Enum.filter(&is_binary/1) |> Enum.take(200) |> MapSet.new()
+  # At most 200 keys of up to 128 characters, as the browser sent them.
+  defp kept_trees(keys) do
+    keys
+    |> Enum.filter(&(is_binary(&1) and String.length(&1) <= 128))
+    |> Enum.take(200)
+    |> MapSet.new()
+  end
 
   @doc "What `tree_folds/1` knows one mount by."
   @spec tree_epoch() :: String.t()
@@ -2294,7 +2299,7 @@ defmodule OnticWeb.Rail do
           try {
             for (let i = 0; i < localStorage.length; i++) {
               const name = localStorage.key(i)
-              if (name.startsWith(PREFIX)) keys.push(name.slice(PREFIX.length))
+              if (name.startsWith(PREFIX) && name.length <= PREFIX.length + 128) keys.push(name.slice(PREFIX.length))
             }
           } catch (_) {}
           this.epoch = this.el.dataset.epoch

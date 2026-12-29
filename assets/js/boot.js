@@ -6,10 +6,11 @@ import {keepEarlyTaps} from "./early_tap.js"
 try {
   const root = document.documentElement
   const width = Number(localStorage.getItem("ontic:rail-width"))
-  if (width > 0) {
-    // The bounds of Rail.width_handle/1: the 56 px toolbar and the rail take at most 45 percent.
-    const most = Math.min(480, window.innerWidth * 0.45 - 56)
-    root.style.setProperty("--o-layout-side", Math.round(Math.max(260, Math.min(width, most))) + "px")
+  if (width > 0 && Number.isFinite(width)) {
+    // The bounds of Rail.width_handle/1: the toolbar, which the look sizes, and the rail take at
+    // most 45 percent.
+    const most = Math.round(window.innerWidth * 0.45)
+    root.style.setProperty("--o-layout-side", `max(260px, min(${Math.round(width)}px, 480px, ${most}px - var(--o-sp-14)))`)
   }
   const share = Number(localStorage.getItem("ontic:rail-projects"))
   if (share > 0 && share <= 100) root.style.setProperty("--o-rail-projects", share + "%")
