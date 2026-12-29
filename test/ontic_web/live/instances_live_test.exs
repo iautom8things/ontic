@@ -507,7 +507,8 @@ defmodule OnticWeb.InstancesLiveTest do
 
     pending = AsyncResult.loading()
     change_read(view, &Phoenix.Component.assign(&1, :limits, pending))
-    assert has_element?(view, "#profiles-limits-loading", "Loading limits")
+    assert has_element?(view, "#profiles-actions #profiles-limits-loading", "Loading limits")
+    assert has_element?(view, "#profiles-actions #add-profile")
     failed = AsyncResult.failed(pending, {:exit, :timeout})
     change_read(view, &Phoenix.Component.assign(&1, :limits, failed))
     refute has_element?(view, "#profiles-limits-loading")

@@ -1265,10 +1265,24 @@ defmodule OnticWeb.InstancesComponents do
       phx-hook="LeaveGuard"
       data-leave="Leave and lose your note changes?"
     >
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-1">
-        <p id="profiles-work-only" class="min-w-0 flex-1 text-meta text-graphite">
-          <span :if={@work_only}>This machine serves work only.</span>
-        </p>
+      <div id="profiles-actions" class="flex flex-wrap items-center gap-x-3 gap-y-2 px-1">
+        <div class="grid min-h-lh min-w-0 flex-1 items-center text-meta text-graphite">
+          <p
+            :if={@work_only}
+            id="profiles-work-only"
+            class={["col-start-1 row-start-1", @limits && @limits.loading && "invisible"]}
+          >
+            This machine serves work only.
+          </p>
+          <p
+            :if={@limits && @limits.loading}
+            id="profiles-limits-loading"
+            role="status"
+            class="col-start-1 row-start-1 flex items-center gap-2"
+          >
+            <.spinner size="sm" /> Loading limits
+          </p>
+        </div>
         <.button
           :if={@add_harnesses != []}
           id="add-profile"
@@ -1295,14 +1309,6 @@ defmodule OnticWeb.InstancesComponents do
         image_gen={@image_gen}
         editing={@image_gen_edit}
       />
-      <p
-        :if={@limits && @limits.loading}
-        id="profiles-limits-loading"
-        role="status"
-        class="flex items-center gap-2 text-meta text-graphite"
-      >
-        <.spinner size="sm" /> Loading limits
-      </p>
       <.failure
         :if={@limits_error}
         id="profiles-limits-failure"
@@ -2165,7 +2171,7 @@ defmodule OnticWeb.InstancesComponents do
           phx-value-harness={@row.harness}
           phx-value-profile={@row.name}
           options={[%{value: :personal, label: "Personal"}, %{value: :work, label: "Work"}]}
-          class="mr-auto shrink-0"
+          class="shrink-0 max-desk:mr-auto"
           size="sm"
         />
         <.button
