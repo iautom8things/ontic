@@ -1302,11 +1302,21 @@ defmodule OnticWeb.ProjectLiveTest do
       {:ok, view, _} = live(conn, edit)
       assert has_element?(view, "#project-pm-machine-menu [data-value='#{here}']")
       assert has_element?(view, "#project-pm-machine-menu [data-value=cedar]")
+      assert has_element?(view, "#project-pm-machine-button", "Not picked yet")
+      assert has_element?(view, "#project-pm-move", "Each machine keeps its own PM until")
+      assert has_element?(view, "#project-submit[disabled]")
+
+      # This machine can be picked too, though its PM runs already.
+      mine = %{"project" => %{"name" => project.name}, "pm_machine" => here}
+      render_change(view, "validate", mine)
+      assert has_element?(view, "#project-pm-move", "The PM on #{here} runs the project.")
+      assert has_element?(view, "#project-submit:not([disabled])")
+      render_change(view, "validate", %{mine | "pm_machine" => ""})
       assert has_element?(view, "#project-submit[disabled]")
 
       form = %{"project" => %{"name" => project.name}, "pm_machine" => "cedar"}
       render_change(view, "validate", form)
-      assert has_element?(view, "#project-pm-move", "The PM on cedar takes over.")
+      assert has_element?(view, "#project-pm-move", "The PM on cedar runs the project.")
       assert has_element?(view, "#project-submit:not([disabled])")
 
       # A second tap while cedar answers asks nothing more.
@@ -1324,6 +1334,8 @@ defmodule OnticWeb.ProjectLiveTest do
       assert %{machine: "cedar"} = Projects.LeadPin.read(project)
 
       {:ok, view, _} = live(conn, edit)
+      render_change(view, "validate", %{form | "pm_machine" => here})
+      assert has_element?(view, "#project-pm-move", "The PM on #{here} takes over.")
       render_submit(view, "save", %{form | "pm_machine" => here})
       {_path, flash} = assert_redirect(view)
       assert flash["info"] == "Saved. The PM runs on #{here} now."

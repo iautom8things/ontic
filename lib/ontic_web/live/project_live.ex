@@ -106,6 +106,7 @@ defmodule OnticWeb.ProjectLive do
         lead_busy: false,
         pm_machines: [],
         pm_on: nil,
+        pm_today: nil,
         lead_chat: nil,
         led_there: nil
       )
@@ -164,12 +165,14 @@ defmodule OnticWeb.ProjectLive do
 
       project when action == :edit ->
         socket = Leading.put(socket, project)
+        today = Leading.picked(project)
 
         {:ok,
          socket
          |> assign(
            pm_machines: Leading.machines(project, socket.assigns),
-           pm_on: Leading.runs_on(project)
+           pm_today: today,
+           pm_on: today
          )
          |> form(project)}
 
@@ -1735,18 +1738,18 @@ defmodule OnticWeb.ProjectLive do
     |> then(&if(is_nil(&1.assigns.project), do: SetUp.draft(&1, changeset), else: &1))
   end
 
-  # Whether Edit project has another machine picked for the PM.
+  # Whether Edit project has a machine picked for the PM that does not run it by a pick yet.
   defp moves_pm?(%{project: nil}), do: false
 
-  defp moves_pm?(%{pm_on: machine, pm_machines: machines}),
-    do: machine in machines and machine != hd(machines)
+  defp moves_pm?(%{pm_on: machine, pm_today: today, pm_machines: machines}),
+    do: machine in machines and machine != today
 
-  defp pick_machine(%{assigns: %{pm_machines: machines}} = socket, event),
-    do:
-      if(event["pm_machine"] in machines,
-        do: assign(socket, pm_on: event["pm_machine"]),
-        else: socket
-      )
+  defp pick_machine(%{assigns: %{pm_machines: machines, pm_today: today}} = socket, event) do
+    case event["pm_machine"] do
+      "" when today == nil -> assign(socket, pm_on: nil)
+      machine -> if machine in machines, do: assign(socket, pm_on: machine), else: socket
+    end
+  end
 
   # A folded kind as words after its count: "14 people", "3 pull requests",
   # "2 other links".
@@ -4166,15 +4169,23 @@ defmodule OnticWeb.ProjectLive do
             id="project-pm-machine"
             name="pm_machine"
             label="The PM runs on"
+            prompt={if(is_nil(@pm_today), do: "Not picked yet")}
             value={@pm_on}
             options={for(machine <- @pm_machines, do: {machine, machine})}
           />
           <p
-            :if={@pm_machines != [] and @pm_on != hd(@pm_machines)}
+            :if={@pm_machines != [] and (is_nil(@pm_today) or @pm_on != @pm_today)}
             id="project-pm-move"
             class="-mt-1 mb-2 text-meta text-graphite"
           >
-            The PM on {@pm_on} takes over. The one on {hd(@pm_machines)} then starts nothing on its own.
+            <%= cond do %>
+              <% is_nil(@pm_on) -> %>
+                Each machine keeps its own PM until you pick one.
+              <% is_nil(@pm_today) -> %>
+                The PM on {@pm_on} runs the project. Any other one then starts nothing on its own.
+              <% true -> %>
+                The PM on {@pm_on} takes over. The one on {@pm_today} then starts nothing on its own.
+            <% end %>
           </p>
           <.picker
             field={@form[:parent_id]}
