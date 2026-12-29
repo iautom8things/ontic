@@ -715,7 +715,7 @@ defmodule Ontic.Fleet.Remote do
   presence, why, dismiss?, own_presence, harness, mark, session_id, last_active_at, created_at, waiting,
   down, open, pinned, pinned_at, pins?, acts?, shared?, project, project_slug, of_project, repo_key, no_repo?, lead?, domain,
   started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
-  finished_at, active_descendants, completed_24h, completed_7d}`, where `acts?` says that its
+  finished_at, helpers, completed_24h, completed_7d}`, where `acts?` says that its
   machine takes the sidebar's actions (`row_act/4`), `pins?` that it takes a pin for this row
   (`pinned_at` is nil from an older Ontic, also on a pinned one), `shared?` that its project is of a domain
   the link does not serve and the owner opened it to this machine
@@ -791,9 +791,36 @@ defmodule Ontic.Fleet.Remote do
         domain: domain(peer, agent),
         path: thread_path(peer.name, slug)
       }
+      |> Map.put(:helpers, helpers(peer, agent))
       |> Map.merge(tree(agent, get_in(snapshot, ["capabilities", "thread_tree"]) == true))
     end
   end
+
+  # Its helpers that work or wait, a council's members together. An older Ontic names none.
+  defp helpers(peer, agent) do
+    for %{"id" => id, "label" => label} = helper <- List.wrap(agent["helpers"]),
+        is_binary(id) and is_binary(label),
+        presence = atom(helper["presence"], [:working, :waiting]) do
+      harness = atom(helper["harness"], @harnesses)
+
+      %{
+        key: key(peer.name, id),
+        id: id,
+        title: present(helper["title"]),
+        label: label,
+        harness: harness,
+        runs: present(helper["runs"]),
+        presence: presence,
+        # A council's row draws the mark of each member's harness.
+        council: harness && council(helper["council"])
+      }
+    end
+  end
+
+  defp council(%{"id" => id, "topic" => topic}) when is_binary(id) and is_binary(topic),
+    do: %{id: id, topic: topic}
+
+  defp council(_none), do: nil
 
   # What the newest item that can be answered here asks, in the words a row of this machine has.
   defp ask(held) do
@@ -865,7 +892,6 @@ defmodule Ontic.Fleet.Remote do
       no_answer?: agent["no_answer"] == true,
       failed?: agent["failed"] == true,
       finished_at: time(agent["finished_at"]),
-      active_descendants: count.("active_descendants"),
       completed_24h: count.("completed_24h"),
       completed_7d: count.("completed_7d")
     }

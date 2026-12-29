@@ -416,6 +416,8 @@ defmodule OnticWeb.Peer.ReadController do
     sessions = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
 
     for agent <- agents do
+      agent = if agent.key in unseen, do: calm_helpers(agent), else: agent
+
       if agent.key in unseen and agent.presence == :waiting do
         presence = sessions[agent.session_id] |> unasked() |> Presence.of()
         %{agent | presence: presence} |> Map.put(:own_presence, presence)
@@ -423,6 +425,11 @@ defmodule OnticWeb.Peer.ReadController do
         agent
       end
     end
+  end
+
+  defp calm_helpers(agent) do
+    working = &if(&1.presence == :waiting, do: %{&1 | presence: :working}, else: &1)
+    Map.update(agent, :helpers, [], fn helpers -> Enum.map(helpers, working) end)
   end
 
   defp unasked(%Session{status: :waiting} = session), do: %{session | status: :running}
@@ -757,11 +764,31 @@ defmodule OnticWeb.Peer.ReadController do
       "failed" => agent.unread? and Tree.theirs?(info) and agent.failed?,
       # When its last turn ended, only where Mark unread there would show.
       "finished_at" => if(Tree.theirs?(info), do: agent[:finished_at]),
+      # An older Ontic draws this number. A newer one counts the helpers and threads it is sent.
       "active_descendants" => counts.active,
+      "helpers" => helpers_json(agent, key_focus),
       "completed_24h" => counts.day,
       "completed_7d" => counts.week
     }
-    |> Map.reject(fn {_field, value} -> value in [nil, false, 0] end)
+    |> Map.reject(fn {_field, value} -> value in [nil, false, 0, []] end)
+  end
+
+  # Those that work or wait, by what they run and their title, never their brief or login.
+  defp helpers_json(agent, key_focus) do
+    for %{presence: presence} = helper <- agent[:helpers] || [],
+        presence in [:working, :waiting],
+        login_visible?(helper.domain, key_focus) do
+      %{
+        "id" => helper.id,
+        "title" => helper.title,
+        "label" => helper.label,
+        "harness" => helper.harness,
+        "runs" => helper.runs,
+        "presence" => presence,
+        "council" =>
+          with(%{id: id, topic: topic} <- helper.council, do: %{"id" => id, "topic" => topic})
+      }
+    end
   end
 
   # Under the project's lead it can stand for want of its own, which may be one to hide.

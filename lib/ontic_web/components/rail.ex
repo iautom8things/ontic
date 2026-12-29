@@ -3048,7 +3048,6 @@ defmodule OnticWeb.Rail do
     starters =
       for row <- here, key <- row[:away_workers] || [], into: %{}, do: {key, row.place.key}
 
-    rows_there = MapSet.new(there, &(&1[:place] || %{})[:key])
     started_there = started_there(here, there)
 
     for row <- here ++ there do
@@ -3066,8 +3065,7 @@ defmodule OnticWeb.Rail do
           do:
             Map.merge(place, %{
               up: [starter | place[:up] || []],
-              opened_by: starter,
-              counted_by: starter_machine(starter)
+              opened_by: starter
             }),
           else: place
 
@@ -3077,18 +3075,15 @@ defmodule OnticWeb.Rail do
           do: Map.update(place, :leads, [], &(&1 ++ List.wrap(leads[row.project_slug]))),
           else: place
 
-      unseen = Enum.count(row[:away_workers] || [], &(&1 not in rows_there))
-
-      row =
-        row |> Map.merge(place) |> Map.merge(%{say_working?: true, unseen_workers: unseen})
+      row = row |> Map.merge(place) |> Map.put(:say_working?, true)
 
       # What agents write to each other is no reply to the owner.
       row = if row[:theirs?] == false, do: Map.put(row, :unread?, false), else: row
-      # Another machine counts what works and what was done in every domain it may show, so
-      # under a focus neither number shows.
+      # Another machine counts what was done in every domain it may show, so under a focus
+      # that number does not show.
       cond do
         focus in [nil, :all] -> Map.put(row, :domain, nil)
-        row[:instance] -> Map.drop(row, [:done, :descendants])
+        row[:instance] -> Map.delete(row, :done)
         true -> row
       end
     end
@@ -3840,7 +3835,7 @@ defmodule OnticWeb.Rail do
       sub: Presence.word(:off),
       count: 0,
       ask: nil,
-      descendants: nil,
+      helpers: [],
       unread?: false,
       offline: true
     })
@@ -3924,8 +3919,6 @@ defmodule OnticWeb.Rail do
          lead?: leads[{agent.instance, slug}] == peer_key(agent),
          by_agent?: agents?,
          opened_by: from_here(away(agent[:opener])) || agent[:starter] || named(by_name, agent),
-         # That machine counts the workers it started elsewhere among what works below.
-         counted_by: starter_machine(agent[:starter]),
          leads: List.wrap(leads[{agent.instance, slug}]),
          home:
            if(agents? and slug != nil,
@@ -3940,10 +3933,6 @@ defmodule OnticWeb.Rail do
   # it tells.
   defp named(by_name, agent),
     do: by_name[{agent.instance, agent[:parent_slug], agent[:starter_name]}]
-
-  defp starter_machine(starter) do
-    if away(starter), do: starter |> String.split(":", parts: 2) |> hd()
-  end
 
   defp peer_key(%{peer_key: key, instance: name}) when is_binary(key), do: name <> ":" <> key
   defp peer_key(agent), do: agent.instance <> ":slug:" <> agent.slug
@@ -4001,9 +3990,18 @@ defmodule OnticWeb.Rail do
         if(agent[:completed_7d],
           do: %{day: agent[:completed_24h] || 0, week: agent.completed_7d}
         ),
-      descendants: agent[:active_descendants],
+      helpers: for(helper <- agent[:helpers] || [], do: peer_helper(helper, agent)),
       place: places[agent.key] || %{key: peer_key(agent)}
     }
+  end
+
+  # The same row a helper here has (`helper_row/1`). It opens its thread on that machine.
+  defp peer_helper(helper, agent) do
+    Map.merge(helper, %{
+      slug: "peer:" <> helper.key,
+      path: Remote.thread_path(agent.instance, helper.id),
+      mark: agent.mark || :unknown
+    })
   end
 
   @doc """

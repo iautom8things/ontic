@@ -141,7 +141,18 @@ defmodule Ontic.Fleet.RemoteTest do
       "unread_reply" => true,
       "no_answer" => true,
       "failed" => true,
-      "active_descendants" => 2
+      "helpers" => [
+        %{
+          "id" => "h1",
+          "title" => "Read the report",
+          "label" => "Codex",
+          "harness" => "codex",
+          "presence" => "working",
+          "council" => %{"id" => "c1", "topic" => "Which report?"}
+        },
+        %{"id" => "h2", "label" => "Claude", "presence" => "idle"},
+        "not a helper"
+      ]
     }
 
     put_snapshot!("annex", %{snapshot: %{"agents" => [agent]}})
@@ -158,7 +169,7 @@ defmodule Ontic.Fleet.RemoteTest do
            ] =
              Remote.agents()
 
-    assert {old.active_descendants, old.completed_24h, old.completed_7d} == {nil, nil, nil}
+    assert {old.helpers, old.completed_24h, old.completed_7d} == {[], nil, nil}
 
     caps = %{"thread_tree" => true}
 
@@ -171,7 +182,12 @@ defmodule Ontic.Fleet.RemoteTest do
 
     assert new.owner_last_wrote_at == ~U[2026-12-09 09:00:00.000000Z] and new.unread_reply?
     assert new.no_answer? and new.failed?
-    assert {new.active_descendants, new.completed_24h, new.completed_7d} == {2, 0, 0}
+    assert {new.completed_24h, new.completed_7d} == {0, 0}
+
+    assert [%{id: "h1", key: "annex--h1", harness: :codex, presence: :working} = helper] =
+             new.helpers
+
+    assert helper.council == %{id: "c1", topic: "Which report?"}
   end
 
   @tag spec: "ontic.web.shell.req.federated_views"
