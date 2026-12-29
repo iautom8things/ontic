@@ -524,6 +524,65 @@ defmodule OnticWeb.ProjectLiveTest do
     assert flash["error"] =~ "cedar did not answer in time."
   end
 
+  @tag spec: "ontic.web.project.req.set_up_from_form"
+  test "New project asks where the PM runs, and that machine makes the only one", %{conn: conn} do
+    linked!("cedar")
+    {:ok, view, _} = live(conn, ~p"/projects/new")
+    slug = "plum-#{System.unique_integer([:positive])}"
+    here = Ontic.Instances.name()
+    assert has_element?(view, "#project-pm-machine-button", here)
+    fields = %{project: %{name: slug, domain: "work"}, pm_machine: "cedar"}
+
+    view
+    |> form("#project-form", fields)
+    |> render_change(%{"_target" => ["project", "name"]})
+
+    assert_receive {:asked, peer, "GET", %{"slug" => ^slug}}, 2000
+    send(peer, {:answer, %{state: :can}})
+    render_async(view)
+    assert has_element?(view, "#project-new-pm-note", "Creates #{slug} PM on cedar")
+    refute has_element?(view, "#new-project-set-up-cedar")
+
+    view |> form("#project-form", fields) |> render_submit()
+    assert_receive {:asked, peer, "POST", %{"slug" => ^slug, "pin" => nil}}
+    project = Projects.get_by_slug(slug, as: :owner)
+    refute project.lead_agent_id
+    assert has_element?(view, "#project-submit[disabled]", "Setting up on cedar")
+
+    there = %{slug: slug, name: slug, lead: %{slug: "plum-pm", name: "Plum PM"}}
+    send(peer, {:answer, %{project: there}})
+    assert_receive {:asked, peer, "POST", %{"slug" => ^slug, "take" => true}}
+    send(peer, {:answer, %{pin: pin(1, "cedar")}})
+    {path, flash} = assert_redirect(view)
+    assert path == "/projects/" <> slug
+    assert flash["info"] =~ "Its PM runs on cedar."
+    project = Projects.get_by_slug(slug, as: :owner)
+    refute project.lead_agent_id
+    assert project.lead_pin["machine"] == "cedar"
+  end
+
+  @tag spec: "ontic.web.project.req.set_up_from_form"
+  test "New project says why the PM did not start on the picked machine", %{conn: conn} do
+    linked!("cedar")
+    {:ok, view, _} = live(conn, ~p"/projects/new")
+    slug = "plum-#{System.unique_integer([:positive])}"
+    fields = %{project: %{name: slug, domain: "work"}, pm_machine: "cedar"}
+    view |> form("#project-form", fields) |> render_change()
+    view |> form("#project-form", fields) |> render_submit()
+    assert_receive {:asked, peer, "POST", %{"slug" => ^slug}}
+    send(peer, :time_out)
+    {path, flash} = assert_redirect(view)
+    assert path == "/projects/" <> slug
+    assert flash["error"] =~ "its PM did not start on cedar. cedar did not answer in time."
+    refute Projects.get_by_slug(slug, as: :owner).lead_agent_id
+  end
+
+  @tag spec: "ontic.web.project.req.set_up_from_form"
+  test "New project does not ask where the PM runs with one machine", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/projects/new")
+    refute has_element?(view, "#project-pm-machine")
+  end
+
   ## Fixtures
 
   defp place_project! do
