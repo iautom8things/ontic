@@ -122,6 +122,21 @@ defmodule OnticWeb.ProjectLive.Leading do
     end
   end
 
+  @doc """
+  `runs_on/1`, or nil while the owner has to pick: this machine and a linked one each keep a PM
+  for the project, or two were picked apart.
+  """
+  @spec picked(map()) :: String.t() | nil
+  def picked(project) do
+    open? =
+      case LeadPin.parse(project.lead_pin) do
+        nil -> project.lead_agent_id != nil and Remote.of_project(project).leads != []
+        pin -> pin.tied != nil
+      end
+
+    if not open?, do: runs_on(project)
+  end
+
   @doc "The machines Edit project offers for the PM, today's first, or none when there is one only."
   @spec machines(map(), map()) :: [String.t()]
   def machines(project, %{lead_pins: pins, lead_away: away}) do
