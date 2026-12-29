@@ -374,6 +374,7 @@ defmodule OnticWeb.ThreadComponents do
             id="thread-runs-phone"
             variant={:tags}
             harness={@thread.runs.harness}
+            cut
             class="max-[22.5rem]:hidden desk:hidden"
           />
           <.runs_on
