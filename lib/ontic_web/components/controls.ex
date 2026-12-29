@@ -347,8 +347,8 @@ defmodule OnticWeb.Components.Controls do
   An option with a `harness` wears that harness's mark and color, and
   both go canvas when it is lit. Every option is at least 44 px wide on
   the phone, so a short label such as All keeps its hit area. `wrap` lets
-  the options flow onto more rows on a narrow screen, for a filter of up
-  to five marked options.
+  the options flow onto more rows on a narrow screen, for five marked
+  options or for every linked machine.
 
   A tap sends `on_pick` with the option's value as `phx-value-<name>`;
   other attributes, such as phx-target and phx-value-*, go on every

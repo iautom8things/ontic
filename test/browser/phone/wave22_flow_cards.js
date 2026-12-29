@@ -21,9 +21,11 @@ async (page, {act}) => {
         const got = await line(scope, mark).catch(error => error.message.split("\n")[0])
         want(got.includes(text), mark + " reads " + JSON.stringify(got) + ", not " + JSON.stringify(text))
       }
-      const shot = name => tab.locator("#workers-flows").screenshot({
-        path: proof + "/wave22-" + name + "-" + colorScheme + "-" + width + ".png"
-      })
+      const shot = async name => {
+        for (const part of ["flows", "finished-flows"]) await tab.locator("#workers-" + part).screenshot({
+          path: proof + "/wave22-" + part + "-" + name + "-" + colorScheme + "-" + width + ".png"
+        })
+      }
       const wide = () => tab.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       // Every box in the card, before and after a tick.
       const heights = scope => scope.evaluate(el =>
@@ -40,6 +42,7 @@ async (page, {act}) => {
 
       await tab.goto(new URL("/workers", page.url()).href)
       await tab.waitForSelector(".phx-connected #workers-flows")
+      await tab.waitForSelector(".phx-connected #workers-finished-flows")
       const [runs, done, failed] = [card("Plan the import"), card("Review the login"), card("Check the search")]
       await says(runs, "goal", "Find what the nightly import can drop")
       await says(runs, "now", "Trace the nightly report")
@@ -61,7 +64,7 @@ async (page, {act}) => {
       await tick(runs)
       want(await wide() <= 0, "open cards reach past the page")
       for (const mark of ["takeaway", "goal", "outcome"])
-        for (const box of await tab.locator("#workers-flows [data-flow-" + mark + "]:visible").all())
+        for (const box of await tab.locator("#workers-held [data-flow-" + mark + "]:visible").all())
           want((await box.boundingBox()).height <= 50, mark + " takes more than two lines")
       for (const [name, one] of [["running", runs], ["done", done], ["failed", failed]])
         await one.screenshot({path: proof + "/wave22-" + name + "-" + colorScheme + "-" + width + ".png"})

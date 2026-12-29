@@ -130,6 +130,77 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
     refute has_element?(view, jump, "failed")
   end
 
+  @tag spec: ["ontic.web.shell.req.hold_still", "ontic.workers.req.flows_pubsub_and_ui"]
+  test "while the owner uses the lists a flow that ends says so in its place, and a new one waits last",
+       %{conn: conn} do
+    project = fresh_project!(:work)
+
+    start = fn title ->
+      {:ok, run} =
+        Flows.start_run(%{
+          title: title,
+          mode: :sequential,
+          domain: :work,
+          project_id: project.id,
+          steps: [%{name: "check", stage_index: 0, prompt: "Check"}]
+        })
+
+      "#workers-flow-#{run.id}"
+    end
+
+    [fails, cancelled, runs] = for title <- ~w(Fails Cancelled Runs), do: start.(title)
+    "#workers-flow-" <> fails_id = fails
+
+    set = fn fields ->
+      Ontic.Repo.update_all(from(r in Flows.Run, where: r.id == ^fails_id), set: fields)
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Flows.topic(), {:flow_changed, fails_id})
+    end
+
+    began = DateTime.add(DateTime.utc_now(), -95)
+    set.(status: :running, started_at: began)
+
+    {:ok, view, _html} = live(conn, ~p"/workers?project=#{project.slug}")
+    render_async(view)
+    still = &render_hook(element(view, "#workers-hold"), "hold_still", %{"on" => &1})
+    shown? = fn selector -> eventually(fn -> has_element?(view, selector) end, 5_000) end
+
+    assert has_element?(view, fails <> "-clock")
+
+    still.(true)
+    set.(status: :failed, error: "The disk is full", finished_at: DateTime.add(began, 91))
+    new = start.("New")
+
+    # It says how it ended in the card it had: no line more or less, and Cancel flow is off.
+    assert shown?.("#workers-new #{new}")
+    assert has_element?(view, "#workers-flows #{fails}[data-flow-status=failed]", "Failed")
+    assert has_element?(view, fails, "1:31")
+    refute has_element?(view, fails <> "-clock")
+    refute has_element?(view, fails <> "-outcome")
+    assert has_element?(view, fails <> "-now")
+    assert has_element?(view, fails <> "-cancel[disabled]")
+    assert has_element?(view, "#workers-flows-active", "2 active")
+    refute has_element?(view, "#workers-finished-flows-jump")
+
+    # A press on Cancel that was on its way when it ended moves nothing.
+    render_hook(view, "cancel_flow", %{"id" => fails_id})
+    assert has_element?(view, "#toast-error-text", "That flow already finished.")
+    assert has_element?(view, "#workers-flows #{fails}[data-flow-status=failed]")
+    assert Flows.get_run(fails_id).status == :failed
+
+    # One they cancel moves at once, and the others stay.
+    view |> element(cancelled <> "-cancel") |> render_click()
+    assert shown?.("#workers-finished-flows #{cancelled}[data-flow-status=cancelled]")
+    assert has_element?(view, "#workers-flows #{fails}[data-flow-status=failed]")
+
+    still.(false)
+    assert shown?.("#workers-finished-flows #{fails}[data-flow-status=failed]")
+    assert has_element?(view, fails <> "-outcome", "The disk is full")
+    assert has_element?(view, "#workers-flows #{new}")
+    assert has_element?(view, "#workers-flows #{runs}")
+    refute has_element?(view, "#workers-new")
+    assert has_element?(view, "#workers-finished-flows-jump", "2 finished flows, 1 failed")
+  end
+
   @tag spec: ["ontic.workers.federated_list", "ontic.workers.req.flows_pubsub_and_ui"]
   test "the fourth enabled peer can be picked and its live work precedes finished flows",
        %{conn: conn} do

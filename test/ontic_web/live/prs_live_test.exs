@@ -765,6 +765,26 @@ defmodule OnticWeb.PrsLiveTest do
              Enum.sort(Watch.default_wake_on())
   end
 
+  @tag spec: "ontic.web.shell.req.prs_page"
+  test "every enabled machine can be picked, however many are linked", %{conn: conn} do
+    alias Ontic.FleetStub
+
+    FleetStub.use_stub!()
+    FleetStub.peer!("birch", %{enabled: false})
+    for name <- ~w(cedar harborbox linden willow yarrow), do: FleetStub.peer!(name)
+
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    refute has_element?(view, "#prs-instance-filter-birch")
+
+    for name <- ~w(cedar harborbox linden willow),
+        do: assert(has_element?(view, "#prs-instance-filter-#{name}"))
+
+    view |> element("#prs-instance-filter-yarrow") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#prs-instance-filter-yarrow[aria-checked=true]")
+  end
+
   @tag spec: ["ontic.web.shell.req.prs_page", "ontic.web.shell.req.prs_federation"]
   test "federates peer PR watches with Machine segmented filter, instance tags, offline lamp, and remote RPC actions",
        %{conn: conn} do
