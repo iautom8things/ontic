@@ -58,17 +58,17 @@ defmodule OnticWeb.ThreadQuotaTest do
 
     assert has_element?(
              view,
-             "#thread-inspector h3 svg.text-harness-codex use[href='#o-harness-codex']"
+             "#thread-inspector h4 svg.text-harness-codex use[href='#o-harness-codex']"
            )
 
-    assert has_element?(view, "#thread-inspector h3", "Claude · failed")
+    assert has_element?(view, "#thread-inspector h4", "Claude · failed")
     assert has_element?(view, "#thread-inspector p", "Unavailable")
     assert has_element?(view, "#thread-inspector p", "5h · Idle")
 
     assert has_element?(
              view,
              "#thread-inspector p",
-             "Extra credits · Blocked · $598.71/$2,000.00"
+             "Extra usage: $598.71 of $2,000.00 used · blocked"
            )
 
     assert length(ids(view, "#thread-inspector [role=meter]")) == 1
@@ -87,6 +87,58 @@ defmodule OnticWeb.ThreadQuotaTest do
   end
 
   @tag spec: "ontic.web.shell.req.usage_pace"
+  test "the thread's login leads Usage, and its extra usage is one line in words", %{
+    conn: conn,
+    harness: h,
+    profile: p
+  } do
+    credit =
+      Map.merge(row(h, p, "-", nil, nil, nil), %{
+        "limit" => "extra credits",
+        "state" => "blocked",
+        "detail" => "credit balance empty; $79.85/$2,000.00 of cap used"
+      })
+
+    usage!([
+      row(:codex, "other", "7d", 45, 50, nil),
+      row(h, p, "7d", 12, 50, nil),
+      credit
+    ])
+
+    {:ok, view, _} = live(conn, "/chat/triage-pm")
+    render_async(view)
+    view |> element("#inspector-toggle") |> render_click()
+    view |> element("#inspector-tabs-usage") |> render_click()
+    view |> element("#usage-domain-all") |> render_click()
+
+    own = OnticWeb.Inspector.key(%{harness: h, profile: p})
+    other = OnticWeb.Inspector.key(%{harness: :codex, profile: "other"})
+
+    assert ids(view, "#thread-inspector section[id^=profile-]") == [
+             "profile-#{own}",
+             "profile-#{other}"
+           ]
+
+    assert has_element?(
+             view,
+             "section[aria-labelledby=usage-own-title] #profile-#{own}",
+             "7d 12%"
+           )
+
+    assert has_element?(view, "section[aria-labelledby=usage-others-title] #profile-#{other}")
+
+    assert has_element?(
+             view,
+             "#profile-#{own} p",
+             "Extra usage: $79.85 of $2,000.00 used · credit balance empty"
+           )
+
+    # One row of tabs: the scope is a menu in the other logins' heading.
+    assert has_element?(view, "#usage-domain-button[aria-haspopup=menu]", "All")
+    refute has_element?(view, "#thread-inspector [role=radiogroup]#usage-domain")
+  end
+
+  @tag spec: "ontic.web.shell.req.usage_pace"
   test "Personal focus clears a Work pin and blocks Work and All until focus widens", %{
     conn: conn,
     harness: h,
@@ -102,7 +154,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     view |> element("#inspector-tabs-usage") |> render_click()
     view |> element("#usage-domain-work") |> render_click()
     assert has_element?(view, "#usage-rings [data-level=near]")
-    assert has_element?(view, "#thread-inspector h3", work)
+    assert has_element?(view, "#thread-inspector h4", work)
 
     OnticWeb.DomainFocus.set(:personal)
     assert_push_event(view, "usage-domain", %{pin: "auto"})
@@ -113,7 +165,7 @@ defmodule OnticWeb.ThreadQuotaTest do
       assert has_element?(view, "#usage-rings [data-level=used_up]")
       assert has_element?(view, "#composer-quota[data-level=used_up]")
       refute has_element?(view, "#usage-rings [data-level=near]")
-      refute has_element?(view, "#thread-inspector h3", work)
+      refute has_element?(view, "#thread-inspector h4", work)
 
       refute has_element?(
                view,
@@ -155,9 +207,9 @@ defmodule OnticWeb.ThreadQuotaTest do
       end
 
       assert has_element?(view, "#toolbar-rings [aria-current=true]") == unmarked?
-      assert has_element?(view, "#thread-inspector h3", "Claude · default") == unmarked?
+      assert has_element?(view, "#thread-inspector h4", "Claude · default") == unmarked?
       # Under Personal the panel follows its work thread, so it lists neither.
-      assert has_element?(view, "#thread-inspector h3", "Claude · personal") == (focus == :all)
+      assert has_element?(view, "#thread-inspector h4", "Claude · personal") == (focus == :all)
     end
 
     OnticWeb.DomainFocus.set(:work)
@@ -600,7 +652,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     view |> element("#usage-domain-all") |> render_click()
     assert view |> ids("#thread-inspector section[id^=profile-]") |> length() == 2
 
-    assert has_element?(view, "#profile-#{key.(p)} [data-signed-in]", "as another")
+    assert has_element?(view, "#usage-details-#{key.(p)}.hidden", "as another")
 
     # Home has no thread, so the account's first named profile stands for it.
     render_patch(view, "/")

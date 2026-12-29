@@ -49,6 +49,26 @@ defmodule Ontic.UsageWindowsTest do
   end
 
   @tag spec: "ontic.harness.claude.req.usage_windows"
+  test "extra usage reads as what was used of the monthly limit, and says when it cannot be used" do
+    for {state, detail, words} <- [
+          {:ok, "$79.85/$2,000.00", "Extra usage: $79.85 of $2,000.00 used"},
+          {:blocked, "credit balance empty; $79.85/$2,000.00 of cap used",
+           "Extra usage: $79.85 of $2,000.00 used · credit balance empty"},
+          {:blocked, "$5.00/$50.00; org_level_disabled",
+           "Extra usage: $5.00 of $50.00 used · org level disabled"},
+          {:blocked, "1,200/1,200 credits", "Extra usage: 1,200 of 1,200 credits used · blocked"},
+          {:inactive, "$0.00/$50.00", "Extra usage: $0.00 of $50.00 used · off"},
+          {:ok, "$79.85/-", "Extra usage: $79.85 used"},
+          {:blocked, "credit balance empty; -/- of cap used", "No extra credits"},
+          {:blocked, "credit balance empty", "No extra credits"},
+          {:inactive, "$12 left", "Extra credits: $12 left"},
+          {:ok, "", "Extra credits: not reported"}
+        ] do
+      assert Usage.credit_words(%{state: state, detail: detail}) == words
+    end
+  end
+
+  @tag spec: "ontic.harness.claude.req.usage_windows"
   @tag spec: "ontic.harness.acp.req.failures_and_usage"
   test "live Gemini windows share a reading and the raw profile supplies the reset", %{dir: dir} do
     now = DateTime.utc_now()

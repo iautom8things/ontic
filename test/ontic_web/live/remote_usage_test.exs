@@ -166,7 +166,9 @@ defmodule OnticWeb.RemoteUsageTest do
     # Another login's ring opens it in the panel. The phone's one ring stays the thread's.
     view |> element("#toolbar-rings [title*='40%']") |> render_click()
     assert has_element?(view, "#thread-inspector section[aria-current=true]", "7d 40%")
-    assert has_element?(view, "#thread-inspector", "7d 13%")
+    # The linked thread's own login leads there too.
+    assert has_element?(view, "section[aria-labelledby=usage-own-title]", "7d 13%")
+    assert has_element?(view, "section[aria-labelledby=usage-others-title]", "7d 40%")
     view |> element("#thread-info") |> render_click()
     assert has_element?(view, "#usage-rings [aria-label*='13%']")
 

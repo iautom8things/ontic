@@ -11489,6 +11489,7 @@ defmodule OnticWeb.ThreadLive do
             :if={@inspector == "usage"}
             now={@usage_now}
             profiles={@visible_profiles}
+            active={@thread && @thread.runs && {@thread.runs[:harness], @thread.runs[:profile]}}
             pin={@usage_pin}
             selected={@selected_profile}
             reveal={@usage_reveal}

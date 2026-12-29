@@ -172,6 +172,48 @@ defmodule Ontic.Usage do
 
   defp credit?(window), do: String.downcase(window.limit) == "extra credits"
 
+  @doc """
+  One line on a login's extra usage, such as "Extra usage: $79.85 of $2,000.00 used · credit
+  balance empty". agent-usage writes what was used this month before the slash and the monthly
+  spend limit after it. The limit is no balance: with an empty one nothing more can be used,
+  however far off the limit is.
+  """
+  @spec credit_words(window()) :: String.t()
+  def credit_words(%{detail: detail, state: state}) do
+    {notes, amounts} =
+      detail
+      |> String.split(";", trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.split_with(&(not String.contains?(&1, "/")))
+
+    note =
+      case {notes, state} do
+        {[_ | _], _state} -> Enum.map_join(notes, ", ", &String.replace(&1, "_", " "))
+        {[], :blocked} -> "blocked"
+        {[], :inactive} -> "off"
+        {[], _open} -> nil
+      end
+
+    case amounts
+         |> List.first("")
+         |> String.replace_suffix(" of cap used", "")
+         |> String.split("/") do
+      [used, limit] when used != "-" and limit != "-" ->
+        with_note("Extra usage: #{used} of #{limit} used", note)
+
+      [used, _none] when used != "-" ->
+        with_note("Extra usage: #{used} used", note)
+
+      _no_amount ->
+        if note == "credit balance empty",
+          do: "No extra credits",
+          else: "Extra credits: #{note || "not reported"}"
+    end
+  end
+
+  defp with_note(words, nil), do: words
+  defp with_note(words, note), do: words <> " · " <> note
+
   defp oldest_reading(rows) do
     rows
     |> Enum.map(&time(&1["cache_fetched_at"]))

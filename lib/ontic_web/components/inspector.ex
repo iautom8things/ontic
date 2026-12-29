@@ -114,71 +114,84 @@ defmodule OnticWeb.Inspector do
       %{label: "Usage", value: "usage"}
     ]
 
-  defp options(labels), do: Enum.map(labels, &%{label: &1, value: String.downcase(&1)})
-
   attr :profiles, :list, required: true
-  attr :pin, :string, default: nil
+
+  attr :active, :any,
+    default: nil,
+    doc: "the login the open thread runs on, as {harness, profile}: it leads the list"
+
+  attr :pin, :string, default: nil, doc: "the scope picked, or nil where there is none to pick"
   attr :selected, :string, default: nil
   attr :reveal, :integer, default: 0
 
   attr :now, :any, required: true
 
+  @scopes [{"auto", "Follow thread"}, {"personal", "Personal"}, {"work", "Work"}, {"all", "All"}]
+
+  @doc """
+  The Usage tab: the thread's own login first and large, then the others in short rows. The
+  scope stands in the others' heading, so no second row of tabs lies under Inspector's. Who
+  is signed in, and where, opens from a login's More.
+  """
   def usage(assigns) do
+    active = assigns.active && Logins.pair(assigns.active)
+    {own, others} = Enum.split_with(assigns.profiles, &(Logins.pair(&1) == active))
+    assigns = assign(assigns, own: own, others: others, scopes: @scopes)
+
     ~H"""
-    <div data-reveal-scope class="grid min-w-0 content-start gap-3 overflow-y-auto px-3 pb-safe-sheet">
-      <.segmented
-        :if={@pin}
-        id="usage-domain"
-        label="Usage domain"
-        size="sm"
-        value={@pin}
-        name="pin"
-        on_pick="usage_domain"
-        options={[%{value: "auto", label: "Follow thread"} | options(~w(Personal Work All))]}
-      />
-      <.empty_state :if={@profiles == []} id="usage-empty" icon="hero-chart-pie">
-        No limits reported for this domain.
-      </.empty_state>
-      <section
-        :for={profile <- @profiles}
-        id={"profile-" <> key(profile)}
-        aria-current={key(profile) == @selected && "true"}
-        class={[current_bar(:row), "grid min-w-0 gap-2 px-2 py-1 text-meta text-graphite"]}
-      >
-        <.reveal
-          :if={key(profile) == @selected}
-          id="usage-reveal"
-          target={"profile-" <> key(profile)}
-          key={"#{@selected}-#{@reveal}"}
-        />
-        <h3 class="flex items-center gap-2 text-body font-semibold text-ink">
-          <.harness_mark harness={profile.harness} class="size-4" />
-          <span class="min-w-0 truncate" title={name(profile)}>{name(profile)}</span>
-          <.domain_tag
-            :if={profile.domain}
-            domain={profile.domain}
-            class="ml-auto shrink-0 text-caption"
-          />
-        </h3>
-        <p :if={profile[:account]} class="wrap-anywhere">{profile.account}</p>
-        <p :if={signed_in(profile)} data-signed-in class="wrap-anywhere">{signed_in(profile)}</p>
-        <% limits = Ontic.Usage.visible_limits(profile) %>
-        <% credits = Ontic.Usage.credits(profile) %>
-        <p :if={profile.error}>Unavailable</p>
-        <p :if={is_nil(profile.error) and limits == [] and credits == []}>
-          {Ontic.Agents.Presence.word(:idle)}
-        </p>
-        <.usage_window
-          :for={{w, i} <- Enum.with_index(limits)}
-          id={"usage-#{key(profile)}-#{i}"}
-          w={w}
+    <div data-reveal-scope class="grid min-w-0 content-start gap-5 overflow-y-auto px-3 pb-safe-sheet">
+      <section :if={@own != []} aria-labelledby="usage-own-title" class="grid min-w-0 gap-1">
+        <h3 id="usage-own-title" class="px-2 text-meta font-semibold text-graphite">This thread</h3>
+        <.login
+          :for={profile <- @own}
+          profile={profile}
+          selected={@selected}
+          reveal={@reveal}
           now={@now}
-          divider={i > 0 and i == length(profile.windows)}
+          own
         />
-        <p :for={credit <- credits} class="wrap-anywhere tabular-nums">
-          Extra credits{if credit.state == :blocked, do: " · Blocked"}{if credit.detail != "",
-            do: " · " <> credit.detail}
+      </section>
+      <section aria-labelledby="usage-others-title" class="grid min-w-0 gap-1">
+        <div
+          :if={@pin || @others != []}
+          class="flex min-h-(--o-control-sm) items-center justify-between gap-2 px-2"
+        >
+          <h3 id="usage-others-title" class="text-meta font-semibold text-graphite">
+            {if @own == [], do: "Logins", else: "Other logins"}
+          </h3>
+          <.menu :if={@pin} id="usage-domain" label="Usage domain" class="shrink-0">
+            <:trigger
+              label={"Usage domain: " <> scope(@pin)}
+              class="inline-flex min-h-(--o-control-sm) items-center gap-1 rounded-md px-2 text-meta font-semibold text-ink-2 enabled:hover:bg-hover max-desk:min-h-(--o-hit)"
+              chevron="hero-chevron-down-micro"
+            >
+              {scope(@pin)}
+            </:trigger>
+            <:item
+              :for={{value, label} <- @scopes}
+              id={"usage-domain-" <> value}
+              checked={value == @pin}
+              on_pick={JS.push("usage_domain", value: %{pin: value})}
+            >
+              {label}
+            </:item>
+          </.menu>
+        </div>
+        <.empty_state :if={@profiles == []} id="usage-empty" icon="hero-chart-pie">
+          No limits reported for this domain.
+        </.empty_state>
+        <p :if={@others == [] and @own != [] and @pin} class="px-2 text-meta text-graphite">
+          None in this domain.
         </p>
+        <div class="grid min-w-0 divide-y divide-line">
+          <.login
+            :for={profile <- @others}
+            profile={profile}
+            selected={@selected}
+            reveal={@reveal}
+            now={@now}
+          />
+        </div>
       </section>
       <%!-- The Usage page holds this machine's numbers alone. --%>
       <.button
@@ -189,6 +202,83 @@ defmodule OnticWeb.Inspector do
         Open Usage
       </.button>
     </div>
+    """
+  end
+
+  defp scope(pin), do: @scopes |> List.keyfind(pin, 0, hd(@scopes)) |> elem(1)
+
+  attr :profile, :map, required: true
+  attr :selected, :string, default: nil
+  attr :reveal, :integer, default: 0
+  attr :now, :any, required: true
+  attr :own, :boolean, default: false, doc: "the thread's own login, one limit to a line"
+
+  defp login(%{profile: profile} = assigns) do
+    assigns =
+      assign(assigns,
+        key: key(profile),
+        limits: Ontic.Usage.visible_limits(profile),
+        credits: profile |> Ontic.Usage.credits() |> Enum.map(&Ontic.Usage.credit_words/1),
+        details: Enum.reject([profile[:account], signed_in(profile)], &is_nil/1)
+      )
+
+    ~H"""
+    <section
+      id={"profile-" <> @key}
+      aria-current={@key == @selected && "true"}
+      class={[current_bar(:row), "grid min-w-0 gap-2 px-2 py-3 text-meta text-graphite"]}
+    >
+      <.reveal
+        :if={@key == @selected}
+        id="usage-reveal"
+        target={"profile-" <> @key}
+        key={"#{@selected}-#{@reveal}"}
+      />
+      <div class="flex min-w-0 items-center gap-2">
+        <h4 class="flex min-w-0 items-center gap-2 text-body font-semibold text-ink">
+          <.harness_mark harness={@profile.harness} class="size-4" />
+          <span class="min-w-0 truncate" title={name(@profile)}>{name(@profile)}</span>
+        </h4>
+        <.domain_tag
+          :if={@profile.domain}
+          domain={@profile.domain}
+          class="ml-auto shrink-0 text-caption"
+        />
+        <.disclosure_button
+          :if={@details != []}
+          id={"usage-details-button-" <> @key}
+          controls={"usage-details-" <> @key}
+          class={["shrink-0 px-1!", !@profile.domain && "ml-auto"]}
+        >
+          <.icon name="hero-ellipsis-horizontal" class="size-4" />
+          <span class="sr-only">Details of {name(@profile)}</span>
+        </.disclosure_button>
+      </div>
+      <div
+        :if={@details != []}
+        id={"usage-details-" <> @key}
+        class="hidden rounded-md bg-well px-2.5 py-2 text-caption text-ink-2"
+      >
+        <p :for={detail <- @details} class="wrap-anywhere">{detail}</p>
+      </div>
+      <p :if={@profile.error}>Unavailable</p>
+      <p :if={is_nil(@profile.error) and @limits == [] and @credits == []}>
+        {Ontic.Agents.Presence.word(:idle)}
+      </p>
+      <div
+        :if={@limits != []}
+        class={["grid min-w-0 gap-x-4 gap-y-3", !@own && length(@limits) > 1 && "grid-cols-2"]}
+      >
+        <.usage_window
+          :for={{w, i} <- Enum.with_index(@limits)}
+          id={"usage-#{@key}-#{i}"}
+          w={w}
+          now={@now}
+          own={@own}
+        />
+      </div>
+      <p :for={line <- @credits} class="wrap-anywhere text-caption tabular-nums">{line}</p>
+    </section>
     """
   end
 
@@ -213,23 +303,37 @@ defmodule OnticWeb.Inspector do
 
     ~H"""
     <div
-      class={["grid min-w-0 gap-1 tabular-nums", @divider && "border-t border-line pt-2"]}
+      class={[
+        "grid min-w-0 content-start gap-1.5 text-caption tabular-nums",
+        !@own && @w.limit != "default" && "col-span-full"
+      ]}
       data-state={@w.state}
     >
       <%= if @w.state in [:inactive, :error] or (is_nil(@w.used) and @w.state != :blocked) do %>
         <p>{@label} · {if @w.state == :inactive, do: state(@w), else: "Unavailable"}</p>
       <% else %>
         <div
-          class="flex flex-wrap items-baseline justify-between gap-x-1 text-caption"
+          class="flex flex-wrap items-baseline justify-between gap-x-1"
           data-level={Pace.level(@w)}
         >
           <span class={[
             "wrap-anywhere font-semibold",
             if(Pace.tone(@w) == :stuck, do: "text-stuck-ink", else: "text-ink")
           ]}>
-            {@label} {@used}%{if @status, do: " · " <> @status}
+            {@label} {@used}%{if @own && @status, do: " · " <> @status}
           </span>
-          <span :if={@w.ends_at} class="ml-auto">{Ontic.Stamp.deadline(@w.ends_at, @now)}</span>
+          <span
+            :if={!@own && @status}
+            class={[
+              "font-semibold",
+              if(Pace.tone(@w) == :stuck, do: "text-stuck-ink", else: "text-ink")
+            ]}
+          >
+            {@status}
+          </span>
+          <span :if={@own && @w.ends_at} class="ml-auto">
+            {Ontic.Stamp.deadline(@w.ends_at, @now)}
+          </span>
         </div>
         <.meter
           id={@id}
@@ -237,7 +341,9 @@ defmodule OnticWeb.Inspector do
           value={@used}
           mark={@w.elapsed}
           tone={Pace.tone(@w)}
+          size={if @own, do: :md, else: :sm}
         />
+        <span :if={!@own && @w.ends_at}>{Ontic.Stamp.deadline(@w.ends_at, @now)}</span>
       <% end %>
     </div>
     """
