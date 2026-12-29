@@ -111,7 +111,8 @@ defmodule Ontic.Schedules do
   @spec default_agent([Agent.t()]) :: Agent.t() | nil
   def default_agent(agents) do
     chief =
-      if Instances.seed_set() == :home, do: Enum.find(agents, &(&1.slug == "chief-of-staff"))
+      if Instances.seed_set() == :home,
+        do: Enum.find(agents, &(&1.slug == "chief-of-staff" and &1.archived_at == nil))
 
     lead =
       Repo.one(

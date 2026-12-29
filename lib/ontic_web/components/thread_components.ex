@@ -104,6 +104,10 @@ defmodule OnticWeb.ThreadComponents do
   attr :home, :boolean, default: false, doc: "Home, whose phone header ends with Search"
   attr :chief, :map, default: nil, doc: "the chief of staff Home links to, nil without one"
 
+  attr :operator, :string,
+    default: nil,
+    doc: "the Operator's address, which Home links to while the chief of staff here rests"
+
   def thread_header(assigns) do
     assigns =
       assign(assigns,
@@ -469,6 +473,17 @@ defmodule OnticWeb.ThreadComponents do
       >
         <.icon name="hero-chat-bubble-left-mini" class="size-4 shrink-0" />
         <span class="truncate max-desk:sr-only">Ask {@chief.name}</span>
+      </.button>
+      <.button
+        :if={@home && @operator}
+        id="home-ask-operator"
+        patch={@operator}
+        intent={:secondary}
+        size="sm"
+        class="max-w-1/2 min-w-0 max-desk:shrink-0 max-desk:px-3"
+      >
+        <.icon name="hero-chat-bubble-left-mini" class="size-4 shrink-0" />
+        <span class="truncate max-desk:sr-only">Ask Operator</span>
       </.button>
       <ShellComponents.search_button :if={@home} id="page-search" />
     </header>

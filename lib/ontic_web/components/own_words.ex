@@ -79,6 +79,9 @@ defmodule OnticWeb.Components.OwnWords do
         </template>
         <p data-problem role="alert" class="text-meta text-ink empty:hidden"></p>
       </div>
+      <p :if={@hold.resting} id={@id <> "-rests"} class="text-meta text-ink-2">
+        This Chief of staff rests. It reads your answer when you bring it back.
+      </p>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".OwnWords">
         import {dropDraft, readDraft, typeDraft} from "@/js/stored_drafts.js"
 

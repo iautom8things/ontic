@@ -18,11 +18,13 @@ defmodule Ontic.Jobs.PromiseWake do
   require Logger
 
   alias Ontic.{Repo, Watches}
+  alias Ontic.Agents.Rest
   alias Ontic.Holds.Notify
   alias Ontic.Runtime.Inbox
   alias Ontic.Watches.Deliver
   alias Ontic.Workers.{Commitment, Promise}
 
+  @rest_seconds 600
   @incomplete ~w(available scheduled executing retryable)
   @permanent_errors [:gone, :archived, :no_thread, :not_found]
 
@@ -120,10 +122,16 @@ defmodule Ontic.Jobs.PromiseWake do
         :ok
 
       %Promise{due_at: due_at} = promise ->
-        if DateTime.compare(due_at, now) == :gt do
-          {:snooze, max(DateTime.diff(due_at, now, :second), 1)}
-        else
-          deliver_and_mark(promise, now)
+        cond do
+          DateTime.compare(due_at, now) == :gt ->
+            {:snooze, max(DateTime.diff(due_at, now, :second), 1)}
+
+          # Its chief of staff rests, and hears it when it is back.
+          Rest.resting?(promise.agent_id) or Rest.resting?({:thread, promise.thread_id}) ->
+            {:snooze, @rest_seconds}
+
+          true ->
+            deliver_and_mark(promise, now)
         end
     end
   end

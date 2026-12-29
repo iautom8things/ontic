@@ -135,6 +135,7 @@ defmodule Ontic.Attention do
         fn ->
           Repo.all(from h in Hold, where: ^Hold.waiting(), order_by: [asc: h.inserted_at])
           |> Enum.map(&Hold.current/1)
+          |> Agents.Rest.mark()
         end,
         fn ->
           Repo.all(
@@ -1766,10 +1767,14 @@ defmodule Ontic.Attention do
     end
   end
 
+  # What paused with a chief of staff that rests asks nothing. Its own page lists it.
   defp paused_or_held_watches do
+    resting = Ontic.Agents.Rest.paused_watches()
+
     Repo.all(
       from w in Ontic.Watches.Watch,
         where: w.status == :paused or (w.status == :active and w.held == :budget),
+        where: w.id not in ^resting,
         order_by: [asc: w.updated_at]
     )
   end

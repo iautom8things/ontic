@@ -39,6 +39,7 @@ defmodule Ontic.Jobs.ScheduleTick do
   require Logger
 
   alias Ontic.{Repo, Schedules, Watches}
+  alias Ontic.Agents.Rest
   alias Ontic.Evals.Sweeps
   alias Ontic.Ops.Quiet
   alias Ontic.Schedules.{Reconcile, Run, Schedule, Target}
@@ -187,9 +188,15 @@ defmodule Ontic.Jobs.ScheduleTick do
   defp skip_reason(schedule, _manual, _now), do: refusal(schedule)
 
   defp refusal(%Schedule{agent_id: agent_id}) do
-    case Schedules.place(agent_id) do
-      {:ok, _place} -> nil
-      {:error, {:refused, rule}} -> rule
+    agent = Schedules.agent(agent_id)
+
+    if Rest.machine(agent) do
+      Rest.refusal(agent)
+    else
+      case Schedules.place(agent_id) do
+        {:ok, _place} -> nil
+        {:error, {:refused, rule}} -> rule
+      end
     end
   end
 

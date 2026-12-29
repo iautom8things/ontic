@@ -92,6 +92,8 @@ defmodule Ontic.Holds.Hold do
     field :snoozed_until, :utc_datetime_usec
     field :answer, :map
     field :answer_at, :utc_datetime_usec
+    # Its chief of staff rests and reads the answer later (`Ontic.Agents.Rest.mark/1`).
+    field :resting, :boolean, virtual: true, default: false
     timestamps()
   end
 

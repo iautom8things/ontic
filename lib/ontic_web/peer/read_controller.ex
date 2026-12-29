@@ -276,6 +276,8 @@ defmodule OnticWeb.Peer.ReadController do
         # A card here takes the owner's own words as the answer, and a note after it.
         "own_words" => true,
         "approval_notes" => true,
+        # Whether a chief of staff works here, so the owner can use it in place of the one there.
+        "chief_here" => Ontic.Agents.Rest.here?(),
         "thread_tree" => true,
         "start_ids" => true,
         "swarms" => true,
@@ -645,6 +647,7 @@ defmodule OnticWeb.Peer.ReadController do
       "snoozed_until" => snoozed_until(row),
       "answer" => answer(row),
       "answer_at" => answer_at(row),
+      "resting" => match?(%{hold: %{resting: true}}, row.data),
       "mark" => pick_json(row.who[:pick]),
       "detail" => detail,
       "digest" => detail && Remote.digest(detail)
