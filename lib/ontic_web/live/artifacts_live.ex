@@ -34,7 +34,8 @@ defmodule OnticWeb.ArtifactsLive do
       provider: 1,
       provider_harness: 1,
       row_menu: 1,
-      turn_link: 1
+      turn_link: 1,
+      version_count: 1
     ]
 
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
@@ -186,8 +187,9 @@ defmodule OnticWeb.ArtifactsLive do
   defp rows(_unread), do: []
 
   defp find(socket, key) do
+    # An older version there comes without its thread, so it is asked for whole.
     linked = for {_name, page} <- socket.assigns.linked, row <- page.rows, do: row
-    Enum.find(rows(socket) ++ linked, &(&1.key == key))
+    Artifacts.find(rows(socket), key) || Enum.find(linked, &(&1.key == key))
   end
 
   # The pages of every machine as one list, the newest first. A machine with more to read has
@@ -760,6 +762,7 @@ defmodule OnticWeb.ArtifactsLive do
             preview={@preview}
             linked={@row[:instance]}
             go_to_turn
+            to_version={&JS.patch(address(assigns, %{"item" => &1}))}
           />
           <p
             :if={!@row && @preview}
@@ -1046,6 +1049,7 @@ defmodule OnticWeb.ArtifactsLive do
             class="relative cursor-pointer"
             phx-click={JS.patch(@path)}
           />
+          <.version_count row={@row} />
           <.instance_tag :if={@row[:instance]} name={@row.instance} variant={:pill} />
         </p>
         <.turn_link

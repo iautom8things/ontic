@@ -62,6 +62,7 @@ defmodule Ontic.PhoneProbes do
       "seed-live-replies" => &seed_wave21/0,
       "live-reply" => fn -> live_reply!("Check it.") end,
       "pr-reply" => fn -> live_reply!("PR watch: acme/shop#7 checks passed") end,
+      "seed-artifact-versions" => fn -> seed_wave23(tmp) end,
       "seed-projects" => &seed_wave19/0
     }
 
@@ -1006,6 +1007,50 @@ defmodule Ontic.PhoneProbes do
       end
 
     %{"rows" => rows, "next" => if(from + 48 <= 60, do: to_string(from + 48))}
+  end
+
+  # What one worker left before scratch pages were told apart: its report and the copies it
+  # looked at. Beside them a page it showed three times, corrected twice.
+  defp seed_wave23(tmp) do
+    agent = Agents.get("triage-pm")
+
+    session =
+      Ontic.Repo.insert!(%Ontic.Sessions.Session{
+        agent_id: agent.id,
+        agent_version_id: Agents.current_version(agent).id,
+        kind: :worker,
+        ticket_ref: "release-speed",
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        domain: :personal,
+        status: :ended,
+        started_at: DateTime.utc_now()
+      })
+
+    made = fn name, title, minutes, props ->
+      path = Path.join(tmp, name)
+      File.write!(path, page(title, "#1d4ed8"))
+      at = DateTime.utc_now() |> DateTime.add(-minutes, :minute) |> DateTime.to_iso8601()
+      own = %{"path" => path, "session_id" => session.id, "last_published_at" => at}
+      Map.merge(own, props)
+    end
+
+    for {{title, name}, i} <-
+          Enum.with_index([
+            {"Poller review", "a.html"},
+            {"Poller review (corrected)", "b.html"},
+            {"Poller review (totals corrected)", "c.html"}
+          ]) do
+      host = %{"provider" => "claude_artifact", "content_type" => "html", "title" => title}
+      artifact!(title, made.(name, "Poller review", 40 - 20 * i, host))
+    end
+
+    for name <- ~w(light dark m p0 p1 p2 p3 pd0),
+        do: artifact!(name <> ".html", made.(name <> ".html", "Release speed", 2, %{}))
+
+    # A temporary folder holds this one too, so it counts as linked.
+    artifact!("speed.html", made.("speed.html", "Release speed", 1, %{"linked" => true}))
   end
 
   defp artifact!(name, props) do

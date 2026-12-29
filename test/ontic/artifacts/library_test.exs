@@ -7,6 +7,7 @@ defmodule Ontic.Artifacts.LibraryTest do
 
   alias Ontic.{Agents, Artifacts, Ledger, Ontology, Projects, Repo, Spaces, Threads}
   alias Ontic.{ToolsHelpers, Turns}
+  alias Ontic.Artifacts.Membership
   alias Ontic.Ontology.Node
   alias Ontic.Sessions.Session
 
@@ -104,6 +105,122 @@ defmodule Ontic.Artifacts.LibraryTest do
 
       for key <- ["n-" <> held.id, "n-" <> gone.id, "n-nope", "p-1"],
           do: refute(Artifacts.get(key))
+    end
+  end
+
+  # What the nodes of before hold: one session's report with its test copies, and a widget
+  # shown three times.
+  defp stored!(session, later) do
+    at = &"2026-12-28T1#{&1}:00:00.000000Z"
+    made = &%{"session_id" => &1.id, "last_published_at" => at.(&2)}
+    file = &%{"provider" => "file", "content_type" => "html", "path" => &1}
+
+    copies = for name <- ~w(light dark m p0 p1), do: {name <> ".html", "/tmp/shot/#{name}.html"}
+
+    for {name, path} <- [{"report.html", "/srv/app/plans/report.html"} | copies],
+        do:
+          name
+          |> node!(Map.merge(file.(path), made.(session, 1)))
+          |> Membership.record(session, 1)
+
+    for {title, session, hour} <- [
+          {"The review", session, 2},
+          {"The review (corrected)", session, 3},
+          {"The review (totals corrected)", later, 4}
+        ] do
+      widget = %{"provider" => "widget", "content_type" => "html", "title" => title}
+      node = node!(title, Map.merge(widget, made.(session, hour)))
+      Membership.record(node, session, hour)
+      node
+    end
+  end
+
+  describe "one tile for each artifact" do
+    @tag spec: "ontic.artifacts.versions"
+    @tag spec: "ontic.artifacts.scratch"
+    test "stored test copies and older versions leave the pages, the count and the scopes", %{
+      seeded: s
+    } do
+      session = session!(s.chief)
+      # The chat goes on in a second session.
+      [one, two, three] = stored!(session, session!(s.chief))
+      newest = "The review (totals corrected)"
+
+      first = Artifacts.library(limit: 1)
+      second = Artifacts.library(limit: 1, cursor: first.next_cursor)
+
+      assert {[%{name: ^newest} = row], 2} = {first.rows, first.total}
+      assert {["report.html"], nil} = {Enum.map(second.rows, & &1.name), second.next_cursor}
+      assert Enum.map(row.versions, & &1.key) == for(n <- [three, two, one], do: "n-" <> n.id)
+      refute is_map_key(hd(second.rows), :versions)
+
+      assert found(q: "review") == [newest]
+      assert found(q: "/tmp/shot") == []
+      assert found(source: "disk") == ["report.html"]
+
+      scope = {:thread, {:chat, s.chief.id}}
+      assert Enum.map(Artifacts.list(scope), & &1.name) == [newest, "report.html"]
+      assert Artifacts.count(scope) == 2
+
+      # Nothing was changed, and an older one still opens with the others beside it.
+      assert %{name: "The review", versions: [_, _, _]} = Artifacts.get("n-" <> one.id)
+      assert [%{name: "The review"}] = Artifacts.library(id: one.id).rows
+      assert Repo.reload!(one).props == one.props
+    end
+
+    @tag spec: "ontic.artifacts.versions"
+    test "a version the reader may not see neither stands for one they may nor is counted", %{
+      seeded: s
+    } do
+      session = session!(s.chief)
+      [one, two, three] = stored!(session, session)
+      without = fn gone -> &Enum.reject(&1, fn node -> node.id in gone end) end
+
+      assert [%{name: "The review (corrected)", versions: [_, _]} | _] =
+               Artifacts.library(keep: without.([three.id])).rows
+
+      assert [%{name: "The review"} = alone | _] =
+               Artifacts.library(keep: without.([two.id, three.id])).rows
+
+      refute is_map_key(alone, :versions)
+      assert alone.key == "n-" <> one.id
+    end
+
+    @tag spec: "ontic.artifacts.versions"
+    test "an artifact asked by its id is told apart in its own conversation, or not at all", %{
+      seeded: s
+    } do
+      session = session!(s.chief)
+      [one, _two, three] = stored!(session, session)
+      other = session!(s.pm)
+      props = %{"title" => "The review (final)", "session_id" => other.id}
+      Membership.record(node!("Elsewhere", props), other, 1)
+
+      assert [%{versions: [%{key: key}, _, _]}] = Artifacts.library(id: one.id).rows
+      assert key == "n-" <> three.id
+      assert [row] = Artifacts.library(id: one.id, versions: false).rows
+      refute is_map_key(row, :versions)
+      assert Artifacts.library(id: "nope").rows == []
+    end
+
+    @tag spec: "ontic.artifacts.scratch"
+    test "a scratch page linked by hand or by an agent stays", %{seeded: s} do
+      session = session!(s.pm)
+      props = %{"path" => "/tmp/a/queue.html"}
+      node!("By hand", props)
+      made = Map.merge(props, %{"path" => "/tmp/b/queue.html", "session_id" => session.id})
+      related = node!("Related", made)
+      node!("Left behind", %{made | "path" => "/tmp/c/queue.html"})
+
+      {:ok, _} =
+        Ontology.assert({:system, :test}, %{
+          subject_id: s.triage.node_id,
+          predicate: "relates_to",
+          object_id: related.id,
+          project_id: s.triage.id
+        })
+
+      assert found([]) == ["By hand", "Related"]
     end
   end
 

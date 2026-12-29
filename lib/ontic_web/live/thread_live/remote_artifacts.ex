@@ -77,7 +77,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   defp row(thread, "p-" <> _ = key, domains),
     do: thread |> older(domains) |> Enum.find(&(&1.key == key))
 
-  defp row(thread, key, domains), do: thread |> rows(domains) |> Enum.find(&(&1.key == key))
+  defp row(thread, key, domains), do: thread |> rows(domains) |> Artifacts.find(key)
 
   defp thread_row_json(row, thread),
     do: row_json(row, thread.slug, thread.project && thread.project.id)
@@ -91,7 +91,17 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
       updated: Artifacts.updated?(row),
       domain: WidgetController.domain(slug, project_id, row.domain)
     })
+    |> Map.merge(versions_json(row, slug, project_id))
   end
+
+  defp versions_json(%{versions: versions}, slug, project_id) do
+    rows =
+      for version <- versions, do: version |> Map.delete(:versions) |> row_json(slug, project_id)
+
+    %{versions: rows}
+  end
+
+  defp versions_json(_row, _slug, _project_id), do: %{}
 
   defp shown(%{kind: :part, entry: entry}) do
     case PartComponents.validate(entry) do
@@ -147,7 +157,8 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   defp read_rows(of, params) do
     case Fleet.read_thread(of.instance, of.slug, ["artifacts"], params) do
       {:ok, %{"rows" => rows}} when is_list(rows) ->
-        for json <- rows, row = row(json), do: %{row | session_id: of.instance <> "/" <> of.slug}
+        owner = of.instance <> "/" <> of.slug
+        for json <- rows, row = row(json), do: each_version(row, &%{&1 | session_id: owner})
 
       {:ok, _other} ->
         {:error, @unreadable}
@@ -156,6 +167,13 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
         {:error, Remote.act_words(reason, of.instance)}
     end
   end
+
+  @doc "`row` and each of its versions, changed by `change`."
+  @spec each_version(Artifacts.row(), (Artifacts.row() -> Artifacts.row())) :: Artifacts.row()
+  def each_version(%{versions: versions} = row, change),
+    do: %{change.(row) | versions: Enum.map(versions, change)}
+
+  def each_version(row, change), do: change.(row)
 
   @doc "The row `row_json/3` sent, or nil for one that cannot be read."
   @spec row(term()) :: Artifacts.row() | nil
@@ -176,6 +194,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
           session_id: nil,
           thread: nil
         })
+        |> Map.merge(versions(json["versions"]))
 
       _error ->
         nil
@@ -183,6 +202,16 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   end
 
   def row(_unreadable), do: nil
+
+  # An older Ontic sends each version as a row of its own.
+  defp versions([_, _ | _] = sent) do
+    case for json <- sent, is_map(json), row = row(Map.delete(json, "versions")), do: row do
+      [_, _ | _] = versions -> %{versions: versions}
+      _unreadable -> %{}
+    end
+  end
+
+  defp versions(_none), do: %{}
 
   # A link of any other kind is never drawn as one.
   defp web_link(%{url: url} = row) do

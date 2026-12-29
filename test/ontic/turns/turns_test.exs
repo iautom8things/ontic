@@ -135,7 +135,7 @@ defmodule Ontic.Turns.TurnsTest do
     test "each artifact a turn made becomes a node linked to the project, agent and conversation",
          %{seeded: s, dir: dir, vault: vault} do
       id = start!(s.pm)
-      html = Path.join(dir, "poller-timeline.html")
+      html = "/srv/poller/poller-timeline.html"
       note = Path.join(vault, "field-notes/bw-9k1.md")
 
       say!(id, "m-1", """
@@ -182,7 +182,7 @@ defmodule Ontic.Turns.TurnsTest do
     end
 
     @tag spec: "ontic.ontology.req.artifacts_linked_at_turn_end"
-    test "a work login in a personal project keeps what it made, once", %{seeded: s, dir: dir} do
+    test "a work login in a personal project keeps what it made, once", %{seeded: s} do
       {:ok, project} =
         Ontic.Projects.create(:owner, %{
           name: "Quillfeather",
@@ -192,7 +192,7 @@ defmodule Ontic.Turns.TurnsTest do
 
       session = Repo.get!(Session, start!(s.pm))
       session = %{session | project_id: project.id, domain: :work}
-      path = Path.join(dir, "garden-plan.html")
+      path = "/srv/garden/garden-plan.html"
 
       events = [
         {:tool_started, %{call_id: "c-1", name: "Write", kind: :edit, title: path, input: %{}}},
@@ -209,7 +209,7 @@ defmodule Ontic.Turns.TurnsTest do
 
     @tag spec: "ontic.ontology.req.put_away_stays_away"
     test "a link that was put away stays away when a turn makes the artifact again",
-         %{seeded: s, dir: dir} do
+         %{seeded: s} do
       {:ok, project} =
         Ontic.Projects.create(:owner, %{
           name: "Away",
@@ -217,7 +217,7 @@ defmodule Ontic.Turns.TurnsTest do
           domain: :work
         })
 
-      path = Path.join(dir, "poller-timeline.html")
+      path = "/srv/poller/poller-timeline.html"
 
       {:ok, node} =
         Ontic.Ontology.create_node(:owner, %{
@@ -324,9 +324,9 @@ defmodule Ontic.Turns.TurnsTest do
 
     @tag spec: "ontic.ontology.req.artifacts_linked_at_turn_end"
     @tag spec: "ontic.ontology.scn.rewritten_artifact_one_node"
-    test "a file written again and linked by the agent keeps one node", %{seeded: s, dir: dir} do
+    test "a file written again and linked by the agent keeps one node", %{seeded: s} do
       id = start!(s.pm)
-      html = Path.join(dir, "poller-timeline.html")
+      html = "/srv/poller/poller-timeline.html"
 
       say!(id, "m-1", "!tool Write #{html}\n!tool_done\n!reply drew it")
       await_event(id, {:turn_done, _})
@@ -349,12 +349,13 @@ defmodule Ontic.Turns.TurnsTest do
     end
 
     # A completed call as the session hands it to the turn check.
-    defp call!(session, seq, name, input, output) do
+    defp call!(session, seq, name, input, output, answer \\ "") do
       id = "call-#{seq}-#{System.unique_integer([:positive])}"
 
       events = [
         {:tool_started, %{call_id: id, name: name, kind: :mcp}},
-        {:tool_updated, %{call_id: id, status: :completed, summary: ""}}
+        {:tool_updated, %{call_id: id, status: :completed, summary: ""}},
+        {:text_delta, %{message_id: "a-#{seq}", text: answer}}
       ]
 
       output = if is_binary(output), do: output, else: Jason.encode!(output)
@@ -397,6 +398,78 @@ defmodule Ontic.Turns.TurnsTest do
                "session_id" => ^sid,
                "turn_seq" => 3
              } = Repo.get!(Node, node_id).props
+    end
+
+    @tag spec: "ontic.artifacts.scratch"
+    @tag spec: "ontic.artifacts.scenario.test_copies"
+    test "a page's test copies link nothing until the answer links to one", %{seeded: s, dir: dir} do
+      session = Repo.get!(Session, start!(s.pm))
+      copy = Path.join(dir, "dark.html")
+      File.write!(copy, "<p>Dark</p>")
+      write = &call!(session, &1, "Write", %{"file_path" => &2}, "", &3)
+
+      assert [%{name: "report.html"}] = write.(1, "/srv/plans/report.html", "")
+      assert [] = write.(2, copy, "I looked at `#{copy}` too.")
+      assert [] = write.(3, copy, "[Gone](/tmp/#{Ecto.UUID.generate()}.html)")
+
+      # Linked by a turn that did not write it, and written again by one that does not link it.
+      assert [%{id: id, path: ^copy}] =
+               write.(4, "/tmp/other.html", "See [the dark page](#{copy}).")
+
+      assert [%{id: ^id}] = write.(5, copy, "Fixed.")
+      assert %{"linked" => true, "turn_seq" => 5} = Repo.get!(Node, id).props
+    end
+
+    @tag spec: "ontic.artifacts.linked_facts"
+    @tag spec: "ontic.artifacts.scratch"
+    test "a work login in a personal project finds the pages it made there before", %{
+      seeded: s,
+      dir: dir
+    } do
+      {:ok, project} =
+        Ontic.Projects.create(:owner, %{
+          name: "Garden",
+          slug: "garden-#{System.unique_integer([:positive])}",
+          domain: :personal
+        })
+
+      session = Repo.get!(Session, start!(s.pm))
+      session = %{session | project_id: project.id, domain: :work}
+      uuid = Ecto.UUID.generate()
+      write = &call!(session, &1, "Write", %{"file_path" => &2}, "", &3)
+
+      # A relative publish joins the file, from a folder the shell moved to.
+      [%{id: id}] = write.(1, "/srv/#{uuid}/plans/beds.html", "")
+      publish = %{"command" => "exoterm artifacts publish beds.html"}
+      url = "https://exoterm.dev/artifacts/#{uuid}"
+      assert [%{id: ^id, url: ^url}] = call!(session, 2, "Bash", publish, url)
+
+      # And a scratch page it linked before stays one.
+      page = Path.join(dir, "beds.html")
+      File.write!(page, "<p>Beds</p>")
+      assert [%{id: linked}] = write.(3, page, "[Beds](#{page})")
+      assert [%{id: ^linked}] = write.(4, page, "Done.")
+      assert %Node{domain: :personal} = Repo.get!(Node, linked)
+    end
+
+    @tag spec: "ontic.artifacts.linked_facts"
+    test "a page published from a folder the shell moved to joins the file this session wrote", %{
+      seeded: s
+    } do
+      session = Repo.get!(Session, start!(s.pm))
+      uuid = Ecto.UUID.generate()
+      file = "/srv/#{uuid}/plans/report.html"
+      publish = %{"command" => "exoterm artifacts publish report.html --title Speed"}
+      url = "https://exoterm.dev/artifacts/#{uuid}"
+
+      [%{id: id}] = call!(session, 1, "Write", %{"file_path" => file}, "")
+      assert [%{id: ^id, path: ^file, url: ^url}] = call!(session, 2, "Bash", publish, url)
+
+      # With two such files, or none, it stands without one.
+      call!(session, 3, "Write", %{"file_path" => "/srv/#{uuid}/old/report.html"}, "")
+      other = "https://exoterm.dev/artifacts/#{Ecto.UUID.generate()}"
+      assert [%{path: nil, url: ^other}] = call!(session, 4, "Bash", publish, other)
+      refute is_map_key(Repo.get!(Node, id).props, "typed")
     end
   end
 end

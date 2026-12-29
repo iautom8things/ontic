@@ -153,6 +153,64 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     assert conn |> ArtifactsController.show(%{"key" => "n-" <> both.id}) |> response(404)
   end
 
+  @tag spec: "ontic.artifacts.versions"
+  test "a version made in the other domain too leaves the older one here, with no count", c do
+    made = &%{props: %{"title" => &1, "session_id" => c.work.session.id}}
+    old = node!("Plan", [c.work.session], made.("Plan"))
+    next = node!("Plan (corrected)", [c.work.session], made.("Plan (corrected)"))
+
+    assert [%{"name" => "Plan (corrected)", "versions" => [_, %{"key" => key}]}] = list()["rows"]
+    assert key == "n-" <> old.id
+    assert %{"row" => %{"name" => "Plan"}} = call("/" <> key) |> json_response(200)
+
+    Membership.record(next, c.personal.session, 1)
+    assert [%{"name" => "Plan"} = row] = list()["rows"]
+    refute is_map_key(row, "versions")
+  end
+
+  @tag spec: "ontic.artifacts.versions"
+  test "a correction whose own page is hidden joins the one before it, among what shows", c do
+    props = &%{"title" => &1, "session_id" => c.work.session.id}
+    made = &node!(&1, [c.work.session], %{props: props.(&2)})
+    [a, b, last] = [made.("A", "Plan"), made.("B", "Plan"), made.("C", "Plan (corrected)")]
+
+    assert %{"versions" => [_, %{"key" => key}]} = hd(list()["rows"])
+    assert key == "n-" <> b.id
+
+    Membership.record(b, c.personal.session, 1)
+    assert [%{"key" => shown, "versions" => [_, %{"key" => key}]}] = list()["rows"]
+    assert {shown, key} == {"n-" <> last.id, "n-" <> a.id}
+    refute inspect(list()) =~ b.id
+  end
+
+  test "makers are read together, however many artifacts and threads a page has", c do
+    make = fn n ->
+      {:ok, thread} = Threads.create(c.work.project, %{title: "Plan #{n}"}, by: :owner)
+      ran = %{domain: :work, thread_id: thread.id, project_id: c.work.project.id}
+      session = session!(c.work.agent, ran)
+      node!("Note #{n}", [session], %{props: %{"session_id" => session.id}})
+    end
+
+    make.(1)
+    one = queries(fn -> assert [_] = LinkedArtifacts.page_json(%{}, [:work])["rows"] end)
+    nodes = Enum.map(2..12, make)
+    many = queries(fn -> assert length(LinkedArtifacts.page_json(%{}, [:work])["rows"]) == 12 end)
+    assert many == one
+
+    # One picture reads its own artifact, not the library.
+    assert queries(fn -> LinkedArtifacts.thumb("n-" <> hd(nodes).id, "light", [:work]) end) <= one
+  end
+
+  defp queries(fun) do
+    {id, test} = {make_ref(), self()}
+    count = :counters.new(1, [])
+    tick = fn _, _, _, _ -> if self() == test, do: :counters.add(count, 1, 1) end
+    :ok = :telemetry.attach(id, [:ontic, :repo, :query], tick, nil)
+    fun.()
+    :telemetry.detach(id)
+    :counters.get(count, 1)
+  end
+
   test "a filter or a search tells nothing of the other domain", c do
     node!("Work report", [c.work.session])
     node!("Diary", [c.personal.session])

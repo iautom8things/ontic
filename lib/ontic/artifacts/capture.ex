@@ -51,9 +51,11 @@ defmodule Ontic.Artifacts.Capture do
   @doc """
   The artifacts a completed call made: `started` and `done` are its events,
   `raw` its raw call (`%{input:, output:}`) or nil once it left the cache.
+  `folder` is where the session works, which a published relative path starts
+  from. Such an artifact also holds the path as it was typed, as `:typed`.
   """
-  @spec from_call(map(), map(), map() | nil) :: [artifact()]
-  def from_call(%{name: name} = started, done, raw) do
+  @spec from_call(map(), map(), map() | nil, String.t() | nil) :: [artifact()]
+  def from_call(%{name: name} = started, done, raw, folder \\ nil) do
     input = with %{input: %{} = input} <- raw, do: input, else: (_ -> %{})
     output = with %{output: "" <> output} <- raw, do: output, else: (_ -> "")
 
@@ -64,6 +66,7 @@ defmodule Ontic.Artifacts.Capture do
       command: text(input["command"]) || text(input["cmd"]) || text(started[:summary]) || "",
       path:
         absolute(input["file_path"] || input["TargetFile"] || started[:path] || started[:summary]),
+      folder: absolute(input["workdir"] || input["cwd"]) || folder,
       input: input,
       output: output,
       url: urls(output) |> List.first() || urls(done[:summary] || "") |> List.first(),
@@ -105,6 +108,17 @@ defmodule Ontic.Artifacts.Capture do
     for {"/" <> _ = path, text} <- added(input), page = written(path, text), do: page
   end
 
+  defp made(%{path: nil, input: %{"file_path" => "" <> typed}} = call, kind)
+       when kind in [:claude, :exoterm] do
+    case from_folder(typed, call.folder) do
+      nil ->
+        made(%{call | input: Map.delete(call.input, "file_path")}, kind)
+
+      path ->
+        with %{} = page <- made(%{call | path: path}, kind), do: Map.put(page, :typed, typed)
+    end
+  end
+
   defp made(%{action: action, path: path, url: url} = call, :claude)
        when action in ["publish", "update"] and (path != nil or url != nil) do
     %{
@@ -142,8 +156,8 @@ defmodule Ontic.Artifacts.Capture do
   end
 
   # The CLI prints each page's URL, or the artifact as JSON.
-  defp made(%{command: command, output: output}, :shell) do
-    case Regex.scan(@exoterm_cli, command, capture: :all_but_first) do
+  defp made(%{command: command, output: output} = call, :shell) do
+    case runs(command, call.folder) do
       [] ->
         nil
 
@@ -160,7 +174,7 @@ defmodule Ontic.Artifacts.Capture do
         runs = if length(runs) == length(pages), do: runs, else: []
 
         for {[url, id], i} <- Enum.with_index(pages) do
-          args = runs |> Enum.at(i, [nil, ""]) |> List.last()
+          {args, folder} = Enum.at(runs, i, {"", nil})
 
           file =
             Regex.run(~r/[^\s"']+\.(?:html?|md|markdown)\b/i, args) |> List.wrap() |> List.first()
@@ -168,7 +182,8 @@ defmodule Ontic.Artifacts.Capture do
           %{
             provider: "exoterm",
             content_type: exoterm_type(flag(args, "type"), file),
-            path: absolute(file),
+            path: from_folder(file, folder),
+            typed: if(absolute(file) == nil and from_folder(file, folder), do: file),
             url: url,
             external_id: id,
             title: text(json["title"]) || flag(args, "title") || (file && Path.basename(file)),
@@ -290,6 +305,20 @@ defmodule Ontic.Artifacts.Capture do
 
   defp source(_ref, _json), do: nil
 
+  @doc """
+  The pages on disk an answer links to in Markdown. A path that only stands in the
+  text is no link: agents name the files they tested with. A place in a page
+  (`#results`) links to the page.
+  """
+  @spec linked(String.t()) :: [String.t()]
+  def linked(answer) do
+    ~r{\]\(<?(?:file://)?(/[^)>\n?#]+\.html?)(?:[?#][^)>\n]*)?>?(?:\s+"[^"\n]*")?\)}i
+    |> Regex.scan(answer, capture: :all_but_first)
+    |> List.flatten()
+    |> Enum.map(&URI.decode/1)
+    |> Enum.uniq()
+  end
+
   ## One artifact, made again
 
   @doc "Whether two artifact maps are the same artifact, made twice."
@@ -344,6 +373,28 @@ defmodule Ontic.Artifacts.Capture do
 
   defp absolute("/" <> _ = path), do: if(String.contains?(path, "\n"), do: nil, else: path)
   defp absolute(_other), do: nil
+
+  # A path as a call typed it. One the shell still had to fill in is unknown.
+  defp from_folder("/" <> _ = path, _folder), do: absolute(path)
+
+  defp from_folder("" <> typed, "/" <> _ = folder) do
+    if String.contains?(typed, ["\n", "$", "*", "`"]), do: nil, else: Path.expand(typed, folder)
+  end
+
+  defp from_folder(_typed, _folder), do: nil
+
+  # Each publish of a command: its arguments, and the folder it stands in by then.
+  defp runs(command, folder) do
+    for [{at, _}, _kind, {from, size}] <- Regex.scan(@exoterm_cli, command, return: :index),
+        do: {binary_part(command, from, size), shell_folder(binary_part(command, 0, at), folder)}
+  end
+
+  # Where a shell stands once the `cd`s of `before` have run.
+  defp shell_folder(before, folder) do
+    ~r/(?:^|[;&(\n])\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))/
+    |> Regex.scan(before, capture: :all_but_first)
+    |> Enum.reduce(folder, fn to, folder -> to |> List.last() |> from_folder(folder) end)
+  end
 
   defp html?(path), do: String.downcase(Path.extname(path)) in [".html", ".htm"]
   defp image?(path), do: String.downcase(Path.extname(path)) in @image_exts

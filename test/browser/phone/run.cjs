@@ -46,6 +46,7 @@ async function run(browser) {
       if (sheets) await page.exposeFunction("deleteWave7Dependency", () => act("delete-dependency"))
       if (name === "wave18_item_link.js") await act("seed-item-links")
       if (name === "wave21_live_replies.js") await act("seed-live-replies")
+      if (name === "wave23_artifact_versions.js") await act("seed-artifact-versions")
       if (name === last) await act("seed-projects")
       if (name === "wave6_lists_drafts.js") {
         await page.goto(base + "/workers?instance=" + encodeURIComponent(instance))
