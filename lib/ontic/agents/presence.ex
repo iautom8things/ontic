@@ -811,8 +811,10 @@ defmodule Ontic.Agents.Presence do
         group_by: t.session_id,
         select: %{session_id: t.session_id, at: min(t.started_at)}
 
+    # Unnamed, so Postgres plans it for these sessions. The one plan it would keep for any
+    # sessions took 5.5 s instead of 40 ms with 600 unread threads.
     Repo.all(
-      from t in turns,
+      from(t in turns,
         join: l in subquery(last),
         on: l.session_id == t.session_id,
         left_join: n in subquery(next),
@@ -820,6 +822,8 @@ defmodule Ontic.Agents.Presence do
         where: t.ended_at >= l.at and (is_nil(n.at) or t.started_at < n.at),
         group_by: t.session_id,
         select: {t.session_id, type(max(t.ended_at), :utc_datetime_usec)}
+      ),
+      prepare: :unnamed
     )
   end
 
