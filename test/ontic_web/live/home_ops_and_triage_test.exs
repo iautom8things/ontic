@@ -113,6 +113,30 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
     item
   end
 
+  # The ids of the waiting rows in each answer the traced view has sent.
+  defp sent_rows(pid) do
+    ref = :erlang.trace_delivered(pid)
+    assert_receive {:trace_delivered, ^pid, ^ref}
+    sent_rows(pid, [])
+  end
+
+  defp sent_rows(pid, answers) do
+    receive do
+      {:trace, ^pid, :send, message, _to} ->
+        ids =
+          ~r/id=\\?"(waiting-row-[^"\\]+)/
+          |> Regex.scan(inspect(message, limit: :infinity, printable_limit: :infinity),
+            capture: :all_but_first
+          )
+          |> Enum.concat()
+          |> Enum.uniq()
+
+        sent_rows(pid, if(ids == [], do: answers, else: [ids | answers]))
+    after
+      0 -> Enum.reverse(answers)
+    end
+  end
+
   defp unreviewed_fact!(project, value) do
     {:ok, node} =
       Ontology.create_node(:owner, %{
@@ -475,6 +499,30 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
 
       # Project tag omits redundancy when already grouped by project
       refute has_element?(view, "#object-item-#{n1.id}-project")
+    end
+
+    @tag spec: "ontic.attention.home_ticks"
+    test "the list opens with its project names, and what comes later sends no other row again",
+         %{conn: conn, project_a: project} do
+      named = item!(:unguarded_session, "Alpha notice", %{}, project_id: project.id)
+      plain = item!(:unguarded_session, "Beta notice", %{}, [])
+
+      {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+      :erlang.trace(view.pid, true, [:send])
+      render_patch(view, ~p"/")
+      render_async(view)
+
+      assert has_element?(
+               view,
+               "#object-item-#{named.id}-project[data-project='#{project.name}']"
+             )
+
+      [named_row, plain_row] = for item <- [named, plain], do: "waiting-row-item-#{item.id}"
+
+      assert [first | later] = sent_rows(view.pid)
+      assert named_row in first and plain_row in first
+      refute named_row in List.flatten(later)
+      refute plain_row in List.flatten(later)
     end
 
     @tag spec: "ontic.attention.approval_place"

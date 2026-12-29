@@ -54,6 +54,7 @@ defmodule OnticWeb.ThreadLive.Home do
       put_flash: 3,
       start_async: 3,
       stream: 4,
+      stream_insert: 3,
       stream_configure: 3
     ]
 
@@ -422,7 +423,6 @@ defmodule OnticWeb.ThreadLive.Home do
         lead =
           socket.assigns.home_lead
           |> Map.merge(%{
-            row_projects: feed.row_projects,
             uncited: feed.uncited,
             handover: feed.handover
           })
@@ -434,7 +434,7 @@ defmodule OnticWeb.ThreadLive.Home do
           home_feed: AsyncResult.ok(true)
         )
         |> start_quota_retries(feed.visible_rows)
-        |> sync_waiting_stream()
+        |> sync_waiting_stream(:if_changed)
       else
         socket
       end
@@ -639,6 +639,9 @@ defmodule OnticWeb.ThreadLive.Home do
       group_by = socket.assigns.home_group_by
       drawn = in_place(state.rows, socket)
 
+      # Read before the list is drawn: names that come later send their rows a second time.
+      row_projects = row_projects(state.rows)
+
       base_lead =
         %{
           greeting: greeting(now),
@@ -653,7 +656,7 @@ defmodule OnticWeb.ThreadLive.Home do
           # Drawn above the lead line, so it comes with it and never moves it down later.
           live_ops: Attention.live_operations(focus: focus, now: now),
           group_by: group_by,
-          row_projects: %{}
+          row_projects: row_projects
         })
 
       socket
@@ -670,13 +673,8 @@ defmodule OnticWeb.ThreadLive.Home do
       |> put_focus()
       |> sync_waiting_stream()
       |> start_async({:home_feed, visit}, fn ->
-        {projects_map, uncited_map} =
-          Repo.read_many([
-            fn -> row_projects(state.rows) end,
-            fn -> Status.uncited(Status.owner(now)) end
-          ])
-
-        shown = visible_rows(drawn, limit, group_by, projects_map)
+        uncited_map = Status.uncited(Status.owner(now))
+        shown = visible_rows(drawn, limit, group_by, row_projects)
         rows = Enum.reject(shown, &(&1.source == :peer))
 
         {linked, cards} = Enum.split_with(rows, &(&1.kind in @handover_link_kinds))
@@ -685,7 +683,6 @@ defmodule OnticWeb.ThreadLive.Home do
         details_map = Map.merge(handover_paths(linked), details(expanded, combine))
 
         %{
-          row_projects: projects_map,
           uncited: Enum.sort_by(uncited_map, &(-elem(&1, 1))),
           handover: if(map_size(uncited_map) > 0, do: handover_path()),
           details: details_map,
@@ -1050,9 +1047,9 @@ defmodule OnticWeb.ThreadLive.Home do
   defp turn_id(%Row{source: :peer, id: id}), do: id
   defp turn_id(%Row{data: %{session: session}}), do: session.id
 
-  # A stream sends every row again on each reset, so `:if_changed` leaves out one that would
-  # draw the same. After a tap the reset always goes out, since the browser may have hidden
-  # or locked a row by itself.
+  # A stream sends every row again on each reset, so `:if_changed` sends only the rows that
+  # draw differently, each in its place, as long as all stand in the same order. After a tap
+  # the reset always goes out, since the browser may have hidden or locked a row by itself.
   defp sync_waiting_stream(socket, mode \\ :always)
 
   defp sync_waiting_stream(
@@ -1100,7 +1097,9 @@ defmodule OnticWeb.ThreadLive.Home do
     kept? = kept != %{}
     batch = if kept?, do: socket.assigns.home_batch, else: batch_buttons(state, lead)
     drawn = drawn(socket, items, {group_by, row_projects})
-    same? = mode == :if_changed and drawn == socket.assigns.home_drawn
+
+    # A reset that waits for this render would lose the place of a row sent after it.
+    was = if not changed?(socket.assigns, :home_drawn), do: socket.assigns.home_drawn
 
     socket
     |> assign(
@@ -1112,10 +1111,38 @@ defmodule OnticWeb.ThreadLive.Home do
       home_held: socket.assigns.home_held and rows != [],
       home_lead: Map.merge(lead, %{kept?: kept?, batch: batch, row_projects: row_projects})
     )
-    |> then(&if(same?, do: &1, else: stream(&1, :home_waiting, items, reset: true)))
+    |> stream_waiting(mode, items, was, drawn)
   end
 
   defp sync_waiting_stream(socket, _mode), do: socket
+
+  defp stream_waiting(socket, :if_changed, items, %{items: was_items} = was, drawn) do
+    if Enum.map(items, & &1.id) == Enum.map(was_items, & &1.id) and shared(was) == shared(drawn) do
+      for {item, was_item} <- Enum.zip(items, was_items),
+          own(item, drawn) != own(was_item, was),
+          reduce: socket,
+          do: (socket -> stream_insert(socket, :home_waiting, item))
+    else
+      stream(socket, :home_waiting, items, reset: true)
+    end
+  end
+
+  defp stream_waiting(socket, _mode, items, _was, _drawn),
+    do: stream(socket, :home_waiting, items, reset: true)
+
+  # What only one row is drawn from: its item, its details and its project's name.
+  defp own(item, %{grouping: {_group_by, row_projects}, kept: %{home_details: details}}),
+    do: {item, details[item.id], row_projects[item.id]}
+
+  # What every row is drawn from. While one row has an action, all leave room for it.
+  defp shared(%{items: items, grouping: {group_by, _row_projects}, kept: kept} = drawn) do
+    %{
+      drawn
+      | items: Enum.any?(items, & &1.row.action),
+        grouping: group_by,
+        kept: Map.delete(kept, :home_details)
+    }
+  end
 
   # Everything a row of the index is drawn from (`index/1`).
   defp drawn(%{assigns: assigns}, items, grouping) do
