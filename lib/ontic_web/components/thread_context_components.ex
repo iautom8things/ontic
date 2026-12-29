@@ -193,7 +193,11 @@ defmodule OnticWeb.Components.ThreadContextComponents do
       </section>
 
       <%!-- Carries across sessions --%>
-      <div id="context-carries" class="grid min-w-0 grid-cols-1 gap-5 border-t border-line pt-4">
+      <div
+        :if={@snapshot}
+        id="context-carries"
+        class="grid min-w-0 grid-cols-1 gap-5 border-t border-line pt-4"
+      >
         <div class="flex items-center justify-between gap-2">
           <h3 class="text-meta font-semibold text-ink">Carries across sessions</h3>
         </div>
@@ -498,10 +502,14 @@ defmodule OnticWeb.Components.ThreadContextComponents do
           <.context_token text={@value} />
         </p>
         <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-graphite">
-          <.lamp :if={!@confirmed?} kind="turn" variant={:text}>
-            {if @row.agent_changed, do: "Changed", else: "Unreviewed"}
-          </.lamp>
-          <.lamp :if={@confirmed?} kind="done" variant={:text}>Confirmed</.lamp>
+          <%= cond do %>
+            <% @confirmed? -> %>
+              <.lamp kind="done" variant={:text}>Confirmed</.lamp>
+            <% @row.agent_changed -> %>
+              <.lamp kind="turn" variant={:text}>Changed</.lamp>
+            <% true -> %>
+              <.lamp kind="quiet" variant={:text}>Unreviewed</.lamp>
+          <% end %>
           <span class="font-mono">{@row.ref}</span>
         </div>
       </div>

@@ -273,6 +273,8 @@ defmodule OnticWeb.QuickActTest do
 
     {:ok, view, _html} = live(conn, "/threads")
     view |> element("#act-threads-home") |> render_click()
+    assert has_element?(view, "#shell-quick-act-title", "Alpha")
+    assert has_element?(view, "#shell-quick-act-place", "1 of 2")
     assert has_element?(view, "#act-decision-ask-" <> one.ref)
     view |> element("#shell-quick-act-close") |> render_click()
 
@@ -783,6 +785,7 @@ defmodule OnticWeb.QuickActTest do
     refute has_element?(view, "#object-decision-#{hold.ref}")
 
     view |> element(row <> "-open") |> render_click()
+    assert has_element?(view, "#shell-quick-act-title", "Release desk")
     card = "#{@dialog} #act-decision-ask-#{hold.ref}"
     assert has_element?(view, card <> "[data-status=snoozed]", "Ship the parser now or wait?")
     refute has_element?(view, card <> "[data-folded]")
