@@ -1301,8 +1301,8 @@ defmodule OnticWeb.Components.Surfaces do
           const below = hi - (a.bottom + GAP), above = a.top - GAP - lo
           const up = tall > below && above > below
           // With data-whole it covers its anchor before it hides a part of itself.
-          const over = "whole" in this.el.dataset && tall > Math.max(above, below)
-          const room = Math.max(6 * GAP, Math.floor(over ? hi - lo : up ? above : below))
+          const cover = "whole" in this.el.dataset && tall > Math.max(above, below)
+          const room = Math.max(6 * GAP, Math.floor(cover ? hi - lo : up ? above : below))
           const height = Math.min(tall, room)
           const viewMax = window.innerWidth - 2 * GAP - w - h.left
           const boxMax = h.width - w - GAP
@@ -1319,7 +1319,7 @@ defmodule OnticWeb.Components.Surfaces do
           const css = {
             left: Math.round(left) + "px",
             right: "auto",
-            top: Math.round(over ? (up ? lo : hi - height) - h.top : up ? Math.max(lo - h.top, a.top - h.top - GAP - height) : a.bottom - h.top + GAP) + "px",
+            top: Math.round(cover ? (up ? lo : hi - height) - h.top : up ? Math.max(lo - h.top, a.top - h.top - GAP - height) : a.bottom - h.top + GAP) + "px",
             "margin-top": "0"
           }
           if (tall > room) {
