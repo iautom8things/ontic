@@ -1364,6 +1364,8 @@ defmodule Ontic.Fleet.Remote do
         review_threads_truncated: item["review_threads_truncated"] == true,
         has_error: item["has_error"] == true,
         last_checked_at: time(item["last_checked_at"]),
+        checks_count: non_neg(item["checks_count"]),
+        checks_since: time(item["checks_since"]),
         last_succeeded_at: time(item["last_succeeded_at"]),
         state_changed_at: time(item["state_changed_at"]),
         next_check_at: time(item["next_check_at"]),

@@ -110,26 +110,38 @@ defmodule OnticWeb.Components.ScheduleComponents do
   attr :at, :any, required: true, doc: "when it was made, nil when not told"
   attr :now, DateTime, required: true
 
-  defp origin(assigns) do
-    assigns =
-      assign(assigns,
-        name:
-          case assigns.project do
-            %{name: name} -> name
-            nil -> "No project"
-            :unknown -> nil
-          end
-      )
+  defp origin(%{project: project, at: at} = assigns) do
+    name =
+      case project do
+        %{name: name} -> name
+        nil -> "No project"
+        :unknown -> nil
+      end
+
+    parts = [name, at && created_words(at, assigns.now)]
+    assigns = assign(assigns, words: parts |> Enum.reject(&is_nil/1) |> Enum.join(" · "))
 
     ~H"""
-    <span :if={@name || @at} data-origin>
-      {@name}{if @name && @at, do: " · "}<span :if={@at} title={Stamp.exact(@at)}>{created_words(@at, @now)}</span>
-    </span>
+    <span :if={@words != ""} data-origin title={@at && Stamp.exact(@at)}>{@words}</span>
     """
   end
 
   defp created_words(at, now),
     do: "Created #{at |> Stamp.local_date() |> Stamp.date(now)}, #{age(DateTime.diff(now, at))}"
+
+  attr :did, :string, required: true, doc: "Ran or Checked"
+  attr :times, :integer, required: true, doc: "nil when an older Ontic does not tell"
+  attr :since, :any, required: true, doc: "from when it counts, nil for since it was made"
+  attr :now, DateTime, required: true
+
+  defp times(assigns) do
+    ~H"""
+    <span :if={@times not in [nil, 0]} data-times>
+      {@did} {if @times == 1, do: "once", else: "#{@times} times"}{if @since,
+        do: " since " <> (@since |> Stamp.local_date() |> Stamp.date(@now))}
+    </span>
+    """
+  end
 
   defp age(seconds) when seconds < 60, do: "just now"
   defp age(seconds) when seconds < 3600, do: "#{div(seconds, 60)} min ago"
@@ -214,6 +226,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
           <:timing>
             <.cadence cron={@s.cron} />
             <.next_run id={"routine-next-" <> @s.id} routine={@s} now={@now} />
+            <.times did="Ran" times={@s.runs_count} since={@s.runs_since} now={@now} />
           </:timing>
           <:actions>
             <.button
@@ -392,6 +405,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
               paused_by={@command.paused_by}
               now={@now}
             />
+            <.times did="Ran" times={@r.runs_count} since={@r.runs_since} now={@now} />
           </:timing>
         </.row_details>
         <span class={[
@@ -760,6 +774,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 />)
               </span>
             </span>
+            <.times did="Checked" times={@w.checks_count} since={@w.checks_since} now={@now} />
           </:timing>
         </.row_details>
         <div class="-ml-2.5 flex flex-wrap items-center gap-2">

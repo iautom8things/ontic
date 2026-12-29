@@ -269,7 +269,10 @@ defmodule Ontic.Jobs.ScheduleTick do
         {:error, reason} -> {:failed, Sweeps.why(reason)}
       end
 
-    update_run(run, status: status, error: error, finished_at: now)
+    if status == :sent,
+      do: sent(run, error: error, finished_at: now),
+      else: update_run(run, status: status, error: error, finished_at: now)
+
     status
   end
 
@@ -284,8 +287,7 @@ defmodule Ontic.Jobs.ScheduleTick do
 
     case result do
       {:ok, target} ->
-        update_run(run,
-          status: :sent,
+        sent(run,
           error: nil,
           thread_id: thread_of(target),
           session_id: Deliver.live(target),
@@ -327,6 +329,18 @@ defmodule Ontic.Jobs.ScheduleTick do
   defp permanent_error?(reason) when reason in [:gone, :archived], do: true
   defp permanent_error?({:refused, _}), do: true
   defp permanent_error?(_), do: false
+
+  # A run is sent once, however often its tick tried, so here it counts.
+  defp sent(run, changes) do
+    {:ok, _run} =
+      Repo.transaction(fn ->
+        Repo.update_all(from(s in Schedule, where: s.id == ^run.schedule_id),
+          inc: [runs_count: 1]
+        )
+
+        update_run(run, [status: :sent] ++ changes)
+      end)
+  end
 
   defp update_run(run, changes), do: run |> Ecto.Changeset.change(changes) |> Repo.update!()
 

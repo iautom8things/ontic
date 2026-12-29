@@ -255,7 +255,9 @@ defmodule Ontic.PrWatcherTest do
     end)
 
     assert Poller.run(@account, now) == %{checked: 1, woke: 0}
-    assert %{status: :paused, error: "GitHub can't find this PR" <> _} = Repo.reload!(watch)
+    # Ontic asked twice, once without an answer.
+    assert %{status: :paused, checks_count: 2, error: "GitHub can't find this PR" <> _} =
+             Repo.reload!(watch)
 
     worker!("bw-7q2")
     other = opened!("bw-7q2")

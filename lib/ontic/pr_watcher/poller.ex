@@ -183,6 +183,8 @@ defmodule Ontic.PrWatcher.Poller do
   defp batch_unique(keys, grouped, token, now) do
     prs = Enum.map(keys, fn {slug, number} = key -> {key, slug, number} end)
     chunk_watches = Enum.flat_map(keys, &Map.fetch!(grouped, &1))
+    ids = Enum.map(chunk_watches, & &1.id)
+    Repo.update_all(from(w in Watch, where: w.id in ^ids), inc: [checks_count: 1])
 
     case GitHub.fetch_with_meta(prs, token) do
       {:ok, results, rate_limit} ->

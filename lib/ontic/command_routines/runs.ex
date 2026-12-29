@@ -55,9 +55,17 @@ defmodule Ontic.CommandRoutines.Runs do
       |> Map.merge(fields)
 
     case Repo.insert_all(Run, [row], on_conflict: :nothing, returning: true) do
-      {1, [run]} -> {:ok, run}
+      {1, [run]} -> {:ok, counted(run)}
       {0, _none} -> if run = open(routine.id), do: {:running, run}, else: :taken
     end
+  end
+
+  # A new try is the same run. A test of a draft is none of the routine's.
+  defp counted(%Run{routine_id: id, trigger: trigger} = run) do
+    if id && trigger != "test",
+      do: Repo.update_all(from(r in Routine, where: r.id == ^id), inc: [runs_count: 1])
+
+    run
   end
 
   @doc "Routine `id`'s open run, or nil."

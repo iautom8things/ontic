@@ -38,6 +38,9 @@ defmodule Ontic.CommandRoutines.Routine do
     field :paused_by, :string
     field :pause_note, :string
     field :next_run_at, :utc_datetime_usec
+    # Runs begun, tests apart, since it was made or since `runs_since`.
+    field :runs_count, :integer, default: 0
+    field :runs_since, :utc_datetime_usec
     field :last_success_at, :utc_datetime_usec
     field :failing_since, :utc_datetime_usec
     field :failed_runs, :integer, default: 0

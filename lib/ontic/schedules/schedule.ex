@@ -25,6 +25,9 @@ defmodule Ontic.Schedules.Schedule do
     field :delivery, Ecto.Enum, values: [:own_thread, :main_chat], default: :own_thread
     field :enabled, :boolean, default: true
     field :next_run_at, :utc_datetime_usec
+    # Prompts handed over, since it was made or since `runs_since`.
+    field :runs_count, :integer, default: 0
+    field :runs_since, :utc_datetime_usec
     field :thread_id, Ecto.UUID
     field :deleted_at, :utc_datetime_usec
     timestamps()
