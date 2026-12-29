@@ -451,6 +451,28 @@ defmodule OnticWeb.PartComponents do
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WidgetFrame">
         const MIN = 96, MAX = 1600
+        // The height each widget last had at a width, so the next visit draws it as tall at once.
+        const HEIGHTS = "ontic:widget-heights", KEPT = 200
+        const heights = () => {
+          try { return new Map(JSON.parse(localStorage.getItem(HEIGHTS)) || []) } catch { return new Map() }
+        }
+        // A widget can grow many times a second while it draws. All widgets are saved
+        // together, once none has changed for a second or when the page is left.
+        const unsaved = new Map()
+        let saving
+        const saveHeights = () => {
+          clearTimeout(saving)
+          const all = heights()
+          const changed = [...unsaved].filter(([key, height]) => all.get(key) !== height)
+          unsaved.clear()
+          if (!changed.length) return
+          for (const [key, height] of changed) {
+            all.delete(key)
+            all.set(key, height)
+          }
+          try { localStorage.setItem(HEIGHTS, JSON.stringify([...all].slice(-KEPT))) } catch {}
+        }
+        window.addEventListener("pagehide", saveHeights)
         const pageTheme = () => {
           const t = document.documentElement.dataset.theme
           if (t === "light" || t === "dark") return t
@@ -493,13 +515,15 @@ defmodule OnticWeb.PartComponents do
             this.frame.style.colorScheme = this.theme
             this.lights()
             this.src = this.frame.getAttribute("src")
+            const key = this.sizeKey(), last = unsaved.get(key) || heights().get(key)
+            if (last) this.frame.style.height = last + "px"
             this.frame.addEventListener("load", () => {
               this.disconnectFrame()
               if (!this.frame.hasAttribute("src")) return
               const timer = this.timer = setTimeout(() => this.gone(), 2000)
               this.line = connect(this.frame, this.theme, {
                 ready: () => clearTimeout(timer),
-                height: d => { if (!this.dialog.matches(":modal") && typeof d.value === "number") this.frame.style.height = Math.min(MAX, Math.max(MIN, Math.round(d.value))) + "px" },
+                height: d => { if (!this.dialog.matches(":modal") && typeof d.value === "number") this.size(Math.min(MAX, Math.max(MIN, Math.round(d.value)))) },
                 pick: d => this.picked(d),
                 pick_cancel: () => this.picking(false),
                 search: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:search")) },
@@ -530,6 +554,13 @@ defmodule OnticWeb.PartComponents do
             this.figure?.removeEventListener("click", this.onAct)
             window.removeEventListener("ontic:look", this.onLook)
             this.disconnectFrame()
+          },
+          sizeKey() { return this.el.dataset.ref + " " + this.el.clientWidth },
+          size(height) {
+            unsaved.set(this.sizeKey(), height)
+            this.frame.style.height = height + "px"
+            clearTimeout(saving)
+            saving = setTimeout(saveHeights, 1000)
           },
           disconnectFrame() {
             clearTimeout(this.timer)

@@ -4102,7 +4102,10 @@ defmodule OnticWeb.ThreadComponents do
       )
 
     ~H"""
-    <div class={if @draft, do: "size-12 shrink-0", else: "min-w-0 max-w-full"}>
+    <div
+      class={if @draft, do: "size-12 shrink-0", else: "o-picture min-w-0"}
+      style={!@draft && "--w: #{@width}px; --ratio: #{@width / @height}"}
+    >
       <.side_panel :if={@side} id={@id} title={@image.name}>
         <figure id={@id <> "-figure"} class="min-w-0">
           <.side_grip for={@id <> "-figure"} />
@@ -4248,6 +4251,7 @@ defmodule OnticWeb.ThreadComponents do
       type="button"
       class={[
         "max-w-full overflow-hidden p-0 px-0!",
+        !@draft && "w-full",
         @side && "[.o-side[data-side]_&]:hidden"
       ]}
       aria-label={"Open #{@image.name}"}
@@ -4264,7 +4268,7 @@ defmodule OnticWeb.ThreadComponents do
         class={
           if @draft,
             do: "size-12 rounded-md object-cover",
-            else: "h-auto max-w-full rounded-md object-contain max-desk:max-h-60 max-desk:w-auto"
+            else: "h-auto w-full rounded-md object-contain"
         }
       />
     </.button>

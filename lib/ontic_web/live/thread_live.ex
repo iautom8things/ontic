@@ -12540,6 +12540,8 @@ defmodule OnticWeb.ThreadLive do
             this.hunt = null
             this.seen = new Set()
             this.ro = new ResizeObserver(entries => this.changed(entries))
+            this.tall = new Map()
+            this.rowSizes = new ResizeObserver(() => this.holdAbove())
             this.earlierIO = typeof IntersectionObserver !== "undefined"
               ? new IntersectionObserver(entries => this.onEarlierIntersect(entries), {
                   root: s === document.scrollingElement ? null : s,
@@ -12662,7 +12664,9 @@ defmodule OnticWeb.ThreadLive do
             // Home resets its waiting stream on every refresh, so by
             // beforeUpdate the list is empty and the page measures short.
             const patch = e => {
-              if (e.detail?.contains(this.el)) this.preUpdate = this.measure()
+              if (!e.detail?.contains(this.el)) return
+              this.holdAbove()
+              this.preUpdate = this.measure()
             }
             const touched = () => { this.placed = false; this.stopHunt(); if (this.seeking) this.stopSeek() }
             const toggleDiff = () => pushAside("toggle_diff", {})
@@ -12712,6 +12716,7 @@ defmodule OnticWeb.ThreadLive do
             } else {
               this.open()
             }
+            this.noteRows()
           },
           setReady(ready) {
             const entries = this.el.querySelector("#entries")
@@ -12928,6 +12933,10 @@ defmodule OnticWeb.ThreadLive do
             this.rejoining = null
           },
           updated() {
+            this.redrawn()
+            this.noteRows()
+          },
+          redrawn() {
             this.resumeStream()
             this.col = document.getElementById("thread-col")
             this.watchEarlier()
@@ -13056,6 +13065,7 @@ defmodule OnticWeb.ThreadLive do
             this.stopHunt()
             for (const pill of [this.pill, this.sentPill]) if (pill) pill.onpointerdown = pill.onclick = null
             this.ro.disconnect()
+            this.rowSizes.disconnect()
             this.mo.disconnect()
             this.earlierIO?.disconnect()
             for (const [target, type, fun] of this.listeners) target.removeEventListener(type, fun)
@@ -13284,6 +13294,34 @@ defmodule OnticWeb.ThreadLive do
             }
             for (const el of this.seen) if (!el.isConnected) { this.ro.unobserve(el); this.seen.delete(el) }
           },
+          // Every row and its height, with the ones that came or went.
+          noteRows() {
+            const rows = this.el.querySelector("#entries")?.children || []
+            const before = this.tall
+            this.tall = new Map()
+            for (const row of rows) {
+              if (!before.delete(row)) this.rowSizes.observe(row)
+              this.tall.set(row, row.getBoundingClientRect().height)
+            }
+            for (const row of before.keys()) this.rowSizes.unobserve(row)
+          },
+          // A widget or a picture above the reader that gets another height moves the page by as
+          // much, so what they read stays. On their way up they come from below, so all from the
+          // middle of the view down stays. A page that comes in has its own way (restore).
+          holdAbove() {
+            const up = Date.now() - (this.upwardAt || 0) < UPWARD_MS
+            const edge = up ? this.edge() + this.readingHeight() / 2 : this.edge()
+            let moved = 0
+            for (const [row, was] of this.tall) {
+              if (!row.isConnected) continue
+              const {top, height} = row.getBoundingClientRect()
+              if (top - moved + was <= edge) moved += height - was
+              this.tall.set(row, height)
+            }
+            if (Math.abs(moved) < 0.5 || this.mode !== "free" || this.restoring || this.seeking) return
+            this.scroller.scrollTop += moved
+            this.last = this.scroller.scrollTop
+          },
           readingHeight() {
             return this.scroller.clientHeight - (this.dock?.offsetHeight || 0)
           },
@@ -13306,6 +13344,7 @@ defmodule OnticWeb.ThreadLive do
               } else if (this.held <= Date.now()) {
                 this.restore(this.colAnchor)
               }
+              this.noteRows()
               this.drawPill()
               return
             }
