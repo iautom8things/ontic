@@ -17,6 +17,11 @@ defmodule Ontic.Runtime.PaceTest do
   @external_resource @spec_reply_path
   @spec_reply File.read!(@spec_reply_path)
 
+  # Prose with what looks like a sentence's end and is none.
+  @prose_reply_path Path.expand("../../fixtures/pace/prose_reply.md", __DIR__)
+  @external_resource @prose_reply_path
+  @prose_reply File.read!(@prose_reply_path)
+
   defp at(ms), do: DateTime.add(@t0, ms, :millisecond)
 
   defp running(opts \\ []) do
@@ -89,6 +94,53 @@ defmodule Ontic.Runtime.PaceTest do
   defp ms(%DateTime{} = t), do: DateTime.diff(t, @t0, :millisecond)
   defp joined(releases), do: Enum.map_join(releases, & &1.text)
 
+  # Every release but the last ends as a reader would stop: at a line's end or a sentence's.
+  # It looks at the text alone, so a change of the pace's own rules cannot hide from it.
+  defp cut_short(releases) do
+    for %{text: text} <- Enum.drop(releases, -1),
+        not Regex.match?(~r/(?:\n|(?:[.!?]|。|！|？)[*)"'`]*\s?)\z/, text),
+        do: text
+  end
+
+  defp write(program, text) do
+    timed = PacedReply.recorded(program, text)
+    {_last, end_ms} = List.last(timed)
+    clock = running() |> feed_all(for {d, ms} <- timed, do: delta("m1", d, ms))
+    done = event({:message_done, %{message_id: "m1", role: :assistant}}, end_ms + 50)
+    {clock |> feed(done) |> releases(), end_ms + 50}
+  end
+
+  # The owner asked for this twice: text that comes a few words at a time is hard to read.
+  # This fails when prose goes out in pieces below a sentence, whatever brought it back.
+  @tag spec: "ontic.runtime.session.req.paced_text"
+  @tag spec: "ontic.runtime.session.scenario.paced_sentences"
+  test "prose never goes out in pieces below a sentence, however a program writes" do
+    for program <- PacedReply.programs() do
+      {releases, end_ms} = write(program, @prose_reply)
+      assert joined(releases) == @prose_reply
+      assert cut_short(releases) == [], "#{program} cut a sentence"
+      assert length(releases) * 1_000 / end_ms <= 3.5, "#{program} changes the page too often"
+    end
+  end
+
+  @tag spec: "ontic.runtime.session.req.paced_text"
+  @tag spec: "ontic.runtime.session.scenario.paced_sentences"
+  test "a pause cuts no sentence in two, and a finished one does not wait for more" do
+    clock =
+      running()
+      |> feed_all([
+        delta("m1", "The lock was free. The file was", 0),
+        delta("m1", " twice as large.", 1_000)
+      ])
+      |> run_to(at(6_000))
+
+    assert Enum.map(releases(clock), &{&1.text, ms(&1.at)}) == [
+             {"The lock was free. ", 0},
+             # Nothing after its mark proves the end, so a short silence does.
+             {"The file was twice as large.", 1_700}
+           ]
+  end
+
   describe "the bench reply at 240 characters a second" do
     setup do
       timed = PacedReply.timed()
@@ -100,7 +152,7 @@ defmodule Ontic.Runtime.PaceTest do
 
     @tag spec: "ontic.runtime.session.req.paced_text"
     @tag spec: "ontic.runtime.session.scenario.paced_bench_reply"
-    test "goes out a block at a time, at most every 60 ms, whole and in order", %{
+    test "goes out by blocks and sentences, whole and in order", %{
       clock: clock,
       timed: timed,
       end_ms: end_ms
@@ -116,7 +168,9 @@ defmodule Ontic.Runtime.PaceTest do
       # Still coalesces raw deltas significantly while streaming smoothly.
       assert length(releases) * 3 < length(timed)
 
-      # The floor: no two releases under 60 ms apart, but for the done flush.
+      assert cut_short(releases) == []
+
+      # The floor of lines: no two releases under 60 ms apart, but for the done flush.
       for [a, b] <- Enum.chunk_every(releases, 2, 1, :discard), b.seq != done - 1 do
         assert DateTime.diff(b.at, a.at, :millisecond) >= 60, "#{inspect(a)} then #{inspect(b)}"
       end
@@ -132,7 +186,9 @@ defmodule Ontic.Runtime.PaceTest do
         if scan.fence,
           do: assert(String.ends_with?(sent, "\n"), "mid-line in fence: #{inspect(r.text)}")
 
-        refute scan.title?, "a title went out alone: #{inspect(r.text)}"
+        refute Regex.match?(~r/(?:\A|\n)#+ [^\n]*\n*\z/, r.text),
+               "a title went out alone: #{inspect(r.text)}"
+
         sent
       end)
     end
@@ -140,7 +196,7 @@ defmodule Ontic.Runtime.PaceTest do
 
   @tag spec: "ontic.runtime.session.req.paced_text"
   @tag spec: "ontic.runtime.session.scenario.paced_idle_flush"
-  test "a 2 s pause after half a paragraph lets it out 120 ms after its last delta" do
+  test "a long pause after half a sentence lets it out 1.5 s after its last delta" do
     clock =
       running()
       |> feed_all([
@@ -153,11 +209,11 @@ defmodule Ontic.Runtime.PaceTest do
     assert [%{text: "The poller is healthy.\n\n"} = first, second] = releases(clock)
     assert ms(first.at) == 0
     assert second.text == "The backlog cleared at 09:42"
-    assert ms(second.at) == 220
+    assert ms(second.at) == 1_600
     assert Pace.held(clock.s.pace) == 0
     refute Map.has_key?(clock.timers, {:pace, "m1"})
 
-    # More of the same paragraph waits 60 ms from the idle release.
+    # More of the same paragraph waits 700 ms from the idle release.
     clock = feed_all(clock, [delta("m1", ".\n\nNext.\n\n", 2_300)])
     assert [_, _, %{text: ".\n\nNext.\n\n"}] = releases(clock)
   end
@@ -201,7 +257,7 @@ defmodule Ontic.Runtime.PaceTest do
     @describetag spec: "ontic.runtime.session.scenario.paced_end_paths"
 
     # Holds half a paragraph, then ends the turn by `input`, or with none
-    # lets the hang and cancel timers fire before the 120 ms idle flush would.
+    # lets the hang and cancel timers fire before the idle flush would.
     defp held_then(clock, input) do
       clock =
         feed_all(clock, [delta("m1", "Done.\n\nThe last para", 0), delta("m1", "graph", 40)])
@@ -223,33 +279,27 @@ defmodule Ontic.Runtime.PaceTest do
 
   @tag spec: "ontic.runtime.session.req.paced_text"
   @tag spec: "ontic.runtime.session.scenario.paced_per_message"
-  test "a subagent's held text never holds the parent back, and a paused parent goes out at +120 ms" do
-    child = for i <- 0..11, do: delta("child", "line #{i} of the child ", 40 + i * 25)
+  test "a subagent's held text never holds the parent back, and a long sentence goes by its clauses" do
+    child = for i <- 0..29, do: delta("child", "line #{i} of the child, ", 40 + i * 100)
 
     clock =
       running()
-      |> feed_all(
-        [
-          delta("parent", "Checking the queue.\n\nThe queue holds", 0),
-          delta("parent", " 12 rec", 40)
-        ] ++
-          Enum.take(child, 3) ++
-          [delta("parent", "ords.\n\nAnd the dead", 100)] ++ Enum.drop(child, 3)
-      )
+      |> feed_all([
+        delta("parent", "Checking the queue.\n\nThe queue holds", 0),
+        delta("parent", " 12 records.\n\nAnd the dead", 30) | child
+      ])
 
-    parent = releases(clock, "parent")
-
-    assert Enum.map(parent, &{&1.text, ms(&1.at)}) == [
+    assert Enum.map(releases(clock, "parent"), &{&1.text, ms(&1.at)}) == [
              {"Checking the queue.\n\n", 0},
-             {"The queue holds 12 records.\n\n", 100},
-             {"And the dead", 220}
+             {"The queue holds 12 records.\n\n", 700},
+             {"And the dead", 1_530}
            ]
 
-    # The child wrote with no release point, so only its own hold let it out:
-    # 250 ms after its first delta (at 290 ms), up to its last space.
-    assert [%{text: child} = out] = releases(clock, "child")
-    assert ms(out.at) == 290
-    assert child == Enum.map_join(0..10, &"line #{&1} of the child ")
+    # The child wrote no end of a sentence, so its hold let it out: 2 s after its first
+    # delta (at 2,040 ms), up to its last comma.
+    assert [%{text: child} = out | _] = releases(clock, "child")
+    assert ms(out.at) == 2_040
+    assert child == Enum.map_join(0..19, &"line #{&1} of the child, ")
     assert Pace.held(clock.s.pace, "child") > 0
   end
 
@@ -268,7 +318,7 @@ defmodule Ontic.Runtime.PaceTest do
       %{clock: clock, timed: timed, releases: Enum.zip(releases, sent)}
     end
 
-    test "grows a line at a time from 250 ms after the fence opens, at most every 60 ms", %{
+    test "grows by lines from soon after the fence opens, at most every 60 ms", %{
       clock: clock,
       timed: timed,
       releases: releases
@@ -289,7 +339,7 @@ defmodule Ontic.Runtime.PaceTest do
         assert DateTime.diff(b.at, a.at, :millisecond) >= 60, "#{inspect(a)} then #{inspect(b)}"
       end
 
-      # No release ends mid-line inside a fence, and no byte waits past 500 ms (250 ms hold + title/line).
+      # No release ends mid-line inside a fence, and no byte of it waits past 500 ms (250 ms hold + title/line).
       Enum.reduce(paced, 0, fn {r, sent}, before ->
         prefix = binary_part(@spec_reply, 0, sent)
         scan = MarkdownBlocks.advance(MarkdownBlocks.new(), prefix)

@@ -22,6 +22,39 @@ defmodule Ontic.PacedReply do
     for <<chunk::binary-size(size) <- text>>, into: [], do: chunk
   end
 
+  # How each program wrote in a recorded turn (test/fixtures): the characters of a delta and
+  # the milliseconds before the next. Grok's recordings hold one delta a message, so its
+  # gap is a guess.
+  @recorded %{
+    claude:
+      {[20, 4, 12, 34, 12, 13, 3, 8, 28, 15, 23, 23, 14, 18, 20, 9, 4, 1, 3, 13, 6, 20, 12],
+       [16, 21, 24, 20, 22, 20, 21, 23, 20, 28, 18, 19, 23, 21, 23, 95, 1, 0, 13, 20, 20, 20, 20]},
+    codex:
+      {[1, 3, 4, 4, 6, 2, 4, 6, 3, 7, 4, 7, 4, 5, 4, 4, 7, 1],
+       [0, 1, 232, 1, 9, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 131, 0, 240]},
+    antigravity:
+      {[49, 55, 47, 45, 109, 62, 101, 43, 66, 54, 92],
+       [140, 150, 140, 150, 150, 130, 130, 180, 150, 200, 150]},
+    grok: {[73, 36, 4, 69, 10, 24], [150]}
+  }
+
+  @doc "The programs of `recorded/2`."
+  def programs, do: Map.keys(@recorded)
+
+  @doc "`text` as `program` would write it: deltas with the milliseconds each arrives at."
+  def recorded(program, text) do
+    {sizes, gaps} = @recorded[program]
+    recorded(text, Stream.cycle(sizes), Stream.cycle(gaps), 0)
+  end
+
+  defp recorded("", _sizes, _gaps, _ms), do: []
+
+  defp recorded(text, sizes, gaps, ms) do
+    {delta, rest} = String.split_at(text, sizes |> Enum.take(1) |> hd())
+    next = ms + (gaps |> Enum.take(1) |> hd())
+    [{delta, ms} | recorded(rest, Stream.drop(sizes, 1), Stream.drop(gaps, 1), next)]
+  end
+
   @doc """
   A fake harness `!replay` file of message `id`: `text` in 24-byte text
   deltas, then its message_done unless `done: false`. With `rate:` (characters
