@@ -2943,20 +2943,20 @@ defmodule OnticWeb.InstancesComponents do
         id="mcp-error"
         failure={
           %{
-            what: "Reading mcpd's mounts",
+            what: "Reading the MCP servers mcpd serves",
             error: inspect(@host.mounts_error),
             modules: ["Ontic.HostCatalog.Mcp"]
           }
         }
       >
-        Could not read the list of mounts mcpd serves.
+        Ontic could not read which MCP servers mcpd serves, so none of them show here. Ask Operator to find the cause.
       </.failure>
       <.empty_state
         :if={@host.checked_at != nil and @host.mounts == [] and !@host.mounts_error}
         id="mcp-empty"
         icon="hero-server-stack"
       >
-        mcpd serves no mounts on this machine yet.
+        mcpd serves no MCP servers on this machine yet.
       </.empty_state>
       <.drift_head
         :if={@host.mounts != []}
@@ -2971,7 +2971,7 @@ defmodule OnticWeb.InstancesComponents do
         id="mcp-no-drift"
         class="px-1 text-body-sm text-graphite"
       >
-        Your other machines have every mount here.
+        Your other machines have every MCP server listed here.
       </p>
       <.row_menus id="mcp-menus" rows="#mounts > li">
         <ul

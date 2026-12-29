@@ -542,6 +542,7 @@ defmodule OnticWeb.Components.Marks do
   A profile's tag, `[data-profile]`: its name tinted by its domain, after
   the domain's mark. A profile with no known domain reads neutral. With `account`, the
   name of the account it is signed in to, the tag reads that instead, as every picker does.
+  `default` says on hover that it is the program's own login.
   With `short` it reads the account's organization, or its email without one, and its
   title still says the whole name.
   """
@@ -559,7 +560,7 @@ defmodule OnticWeb.Components.Marks do
     <span
       data-profile={@profile}
       data-domain={@domain}
-      title={@account}
+      title={@account || (@profile == "default" && "The program's own login. No profile is picked.")}
       class={[
         tag_class(),
         "gap-1",

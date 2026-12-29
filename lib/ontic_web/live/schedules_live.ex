@@ -43,6 +43,7 @@ defmodule OnticWeb.SchedulesLive do
   alias Ontic.Workers.Worker
   alias OnticWeb.{AskPage, CadenceForm, CommandSheet, DomainFocus, LinkedSchedules}
   alias OnticWeb.Components.{CommandComponents, ScheduleComponents}
+  alias OnticWeb.ProjectLive.Linked
   alias Phoenix.LiveView.AsyncResult
 
   @no_filters %{"domain" => "", "project" => "", "state" => "", "agent" => ""}
@@ -283,6 +284,7 @@ defmodule OnticWeb.SchedulesLive do
   def read(focus, watch_page \\ 1, filters \\ %{}, pr_page \\ 1, linked \\ @no_rows) do
     filters = Map.merge(@no_filters, filters)
     projects = projects_read()
+    linked = one_project(linked, projects)
 
     {watches, {chat_agents, agents}, schedules, commands, prs, maintenance} =
       Repo.read_many([
@@ -370,6 +372,36 @@ defmodule OnticWeb.SchedulesLive do
   end
 
   defp project_view(%{slug: slug, name: name}), do: %{key: slug, slug: slug, name: name}
+
+  # A linked machine's row of a project that this machine has too, by the rule of the sidebar,
+  # takes the name and the filter of the one here, so one pick shows both machines.
+  defp one_project(linked, projects) do
+    rows = Enum.concat([linked.routines, linked.watches, linked.prs])
+
+    here =
+      Linked.here(for %{project: %{instance: at, slug: slug}} <- rows, uniq: true, do: {at, slug})
+
+    names = Map.new(projects, &{&1.slug, &1.name})
+
+    if here == %{} do
+      linked
+    else
+      Map.new(linked, fn {kind, rows} -> {kind, Enum.map(rows, &as_here(&1, here, names))} end)
+    end
+  end
+
+  defp as_here(%{project: %{instance: at, slug: slug} = project} = row, here, names) do
+    case here do
+      %{{^at, ^slug} => own} ->
+        project = project |> Map.delete(:instance) |> Map.merge(%{key: own, name: names[own]})
+        %{row | project: project}
+
+      _only_there ->
+        row
+    end
+  end
+
+  defp as_here(row, _here, _names), do: row
 
   defp agents_read do
     chat_agents = Schedules.agents()
@@ -590,8 +622,8 @@ defmodule OnticWeb.SchedulesLive do
   defp state_ok?(row, "paused"), do: not routine(row).enabled
   defp state_ok?(row, _attention), do: failing?(row)
 
-  # The projects of these rows by name, a linked one with its machine's name, then No project
-  # where a row has none.
+  # The projects of these rows by name, one that only a linked machine has with that machine's
+  # name, then No project where a row has none.
   defp project_choices(rows) do
     projects = for %{project: %{} = project} <- rows, uniq: true, do: project
 

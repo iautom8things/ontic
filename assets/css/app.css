@@ -977,7 +977,7 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   text-decoration-color: currentColor;
 }
 
-.md-prose .md-url-icon {
+.md-url-icon {
   display: inline-block;
   width: var(--o-sp-3_5);
   height: var(--o-sp-3_5);
@@ -988,7 +988,7 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
 
 /* Where a link to the web goes, under it on hover and keyboard focus. Where the
    browser cannot anchor, it stands under the line, at the text's left edge. */
-.md-prose a:has(> .md-url-icon)::before {
+a:has(> .md-url-icon)::before {
   content: attr(href);
   content: attr(href) / "";
   display: none;
@@ -1019,18 +1019,18 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   from { opacity: 0; }
 }
 
-.md-prose a:has(> .md-url-icon):focus-visible::before {
+a:has(> .md-url-icon):focus-visible::before {
   display: block;
 }
 
 @media (hover: hover) {
-  .md-prose a:has(> .md-url-icon):hover::before {
+  a:has(> .md-url-icon):hover::before {
     display: block;
   }
 }
 
 @supports (position-area: bottom) {
-  .md-prose a:has(> .md-url-icon):is(:hover, :focus-visible) {
+  a:has(> .md-url-icon):is(:hover, :focus-visible) {
     anchor-name: --link-out;
 
     &::before {

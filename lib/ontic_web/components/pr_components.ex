@@ -1156,14 +1156,7 @@ defmodule OnticWeb.Components.PrComponents do
         <%!-- Title, repo ref, and one leading status lamp --%>
         <div class="grid min-w-0 flex-1 gap-1">
           <div class="flex min-w-0 items-start justify-between gap-2">
-            <a
-              href={@group.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="line-clamp-2 min-w-0 flex-1 text-body font-semibold text-ink wrap-anywhere hover:underline"
-            >
-              {@group.title}
-            </a>
+            <.title_link group={@group} class="flex-1 text-body" />
             <div class="-mt-1 -mr-1.5 flex shrink-0 items-center panel:hidden">
               <.ask_button id={"pr-ask-phone-" <> @group.id} subject={@ask} beside={@row} />
               <.row_menu_button id={"pr-menu-phone-" <> @group.id} />
@@ -1257,14 +1250,7 @@ defmodule OnticWeb.Components.PrComponents do
     ~H"""
     <li id={"#{@id_prefix}-#{@group.id}"} data-pr-row class="grid min-w-0 gap-1.5 py-3">
       <div class="grid min-w-0 gap-0.5">
-        <a
-          href={@group.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="line-clamp-2 min-w-0 text-body-sm font-semibold text-ink wrap-anywhere hover:underline"
-        >
-          {@group.title}
-        </a>
+        <.title_link group={@group} class="text-body-sm" />
         <span class="truncate font-mono text-caption text-graphite">{@group.ref}</span>
       </div>
 
@@ -1319,14 +1305,7 @@ defmodule OnticWeb.Components.PrComponents do
       />
       <div class="grid min-w-0 gap-2 desk:flex desk:items-start desk:gap-3">
         <div class="grid min-w-0 flex-1 gap-0.5">
-          <a
-            href={@group.href}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="line-clamp-2 min-w-0 text-body font-semibold text-ink wrap-anywhere hover:underline"
-          >
-            {@group.title}
-          </a>
+          <.title_link group={@group} class="text-body" />
           <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-graphite">
             <span class="truncate font-mono">{@group.ref}</span>
             <.lamp
@@ -2342,6 +2321,29 @@ defmodule OnticWeb.Components.PrComponents do
         <% end %>
       </div>
     </section>
+    """
+  end
+
+  attr :group, :map, required: true
+  attr :class, :string, required: true
+
+  # The title leaves Ontic for GitHub, so it wears the mark of such a link and shows its address
+  # on hover and focus, as in a reply (app.css, `.md-url-icon`). A long title is cut, never the mark.
+  defp title_link(assigns) do
+    ~H"""
+    <a
+      href={@group.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      class={["flex min-w-0 items-start font-semibold text-ink hover:underline", @class]}
+    >
+      <span class="line-clamp-2 min-w-0 wrap-anywhere">{@group.title}</span>
+      <span
+        class="hero-arrow-top-right-on-square-micro md-url-icon mt-0.5 shrink-0"
+        aria-hidden="true"
+      >
+      </span>
+    </a>
     """
   end
 
