@@ -62,10 +62,14 @@ defmodule Ontic.Fleet.Transport.SshTunnel do
 
   @impl Transport
   def req_options(%{socket: socket}, :rpc),
-    do: [unix_socket: socket, finch: Ontic.Fleet.Finch, receive_timeout: @rpc_receive_ms]
+    do: [unix_socket: socket, finch: [name: Ontic.Fleet.Finch], receive_timeout: @rpc_receive_ms]
 
   def req_options(%{socket: socket}, :stream),
-    do: [unix_socket: socket, finch: Ontic.Fleet.StreamFinch, receive_timeout: @stream_receive_ms]
+    do: [
+      unix_socket: socket,
+      finch: [name: Ontic.Fleet.StreamFinch],
+      receive_timeout: @stream_receive_ms
+    ]
 
   @impl Transport
   def handle_message(%{os_pid: os_pid}, {:stderr, os_pid, data}), do: {:stderr, data}
