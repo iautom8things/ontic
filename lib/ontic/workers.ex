@@ -42,7 +42,7 @@ defmodule Ontic.Workers do
 
   Nothing here removes a worktree, deletes a branch, runs gh or asks
   GitHub anything. `Ontic.Jobs.WorktreeSweep` puts away worktrees nobody
-  uses, and a worker's comes back when it starts again.
+  uses and those of merged work, and a worker's comes back when it starts again.
   """
   import Ontic.Repo.Dialect, only: [overlaps: 2]
 

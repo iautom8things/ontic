@@ -414,7 +414,8 @@ if config_env() == :prod do
              {"*/5 * * * *", Ontic.Jobs.AttentionRefresh},
              {"*/5 * * * *", Ontic.Jobs.SharedSync},
              {"10 4 * * *", Ontic.Jobs.House, args: %{task: "sweep"}},
-             {"40 4 * * *", Ontic.Jobs.WorktreeSweep}
+             {"40 4 * * *", Ontic.Jobs.WorktreeSweep},
+             {"20,50 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "merged"}}
            ],
        timezone: Ontic.Ops.LocalZone.name()}
     ]

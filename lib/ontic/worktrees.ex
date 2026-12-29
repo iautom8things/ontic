@@ -10,7 +10,8 @@ defmodule Ontic.Worktrees do
     * `wt rm <path> --json` puts one away, files included, for 14 days;
     * `wt undo <path> --json` brings back what was put away from a path, on
       the branch it had, or on its commit when it had none;
-    * `wt sweep --json` lists the clean ones nobody has used for 3 days.
+    * `wt sweep --json` lists the clean ones nobody has used for 3 days, or
+      for `--days`.
 
   Each prints one JSON list of worktrees. Without `wt`, a new worktree is
   `git worktree add` from the remote's default branch, in the folder
@@ -31,8 +32,8 @@ defmodule Ontic.Worktrees do
   (ontic.workers.setup_never_blocks). When git has the worktree, the start
   goes on and is told the problem. No function here deletes a branch.
 
-  A start, a removal and the daily sweep take the same lock on the path, and
-  the last two leave a worktree in which a session is live, so no session's
+  A start, a removal and both sweeps take the same lock on the path, and
+  all but the start leave a worktree in which a session is live, so no session's
   folder ever moves under it (ontic.worktrees.put_away).
 
   `create/4` is the behaviour's one callback, so tests can put a fake in its
@@ -69,6 +70,9 @@ defmodule Ontic.Worktrees do
   @tail_bytes 64 * 1024
   @setup_log_bytes 4096
   @stopped "The setup stopped before it finished."
+  @merged_for to_timeout(hour: 2)
+  # The same 2 hours for `wt sweep`, which cuts the days it gets to whole hours.
+  @merged_days "0.0834"
 
   @doc """
   The worktree of `branch` in `repo`: the registered one, or a new one
@@ -282,6 +286,68 @@ defmodule Ontic.Worktrees do
          do: Logger.warning("worktree sweep of #{repo} failed: #{failure.log}")
 
     :ok
+  end
+
+  @doc """
+  Puts away each worker's worktree whose pull request merged over 2 hours ago
+  (ontic.worktrees.put_away_merged). The worker's row and its PR watch say what
+  merged, so nothing here asks GitHub. `wt sweep` says which of them are clean,
+  not locked, with no process inside and no commit or checkout for 2 hours.
+  Under the lock each one must then still be at the commit that merged, with no
+  changed or untracked file and no live session. Whatever does not answer, or
+  answers something else, leaves the worktree to `sweep/1`.
+  """
+  @spec sweep_merged(DateTime.t()) :: :ok
+  def sweep_merged(now \\ DateTime.utc_now()) do
+    now
+    |> merged()
+    |> Enum.filter(fn {path, _commit} -> File.dir?(path) and not live_in?(path) end)
+    |> Enum.group_by(fn {path, _commit} -> linked(path) end)
+    |> Enum.each(fn
+      {{:ok, common}, merged} -> sweep_merged_in(Path.dirname(common), merged)
+      {{:error, _not_a_worktree}, _merged} -> :ok
+    end)
+  end
+
+  # Each worker's worktree with the last commit of its merged pull request. A folder
+  # that a thread is bound to as well is the thread's.
+  defp merged(now) do
+    Ontic.Repo.all(
+      from w in Ontic.Workers.Worker,
+        join: p in Ontic.PrWatcher.Watch,
+        on:
+          p.target_kind == :worker and p.target_ref == w.ticket_ref and
+            p.pr_number == w.pr_number,
+        left_join: t in Ontic.Threads.Thread,
+        on: t.worktree == w.worktree,
+        where: p.status == :merged and not is_nil(p.head_sha),
+        where: w.merged_at <= ^DateTime.add(now, -@merged_for, :millisecond),
+        where: not is_nil(w.worktree) and is_nil(t.id),
+        select: {w.worktree, p.head_sha}
+    )
+  end
+
+  defp sweep_merged_in(repo, merged) do
+    case wt(["sweep", "--days", @merged_days], repo) do
+      {:ok, unused} ->
+        unused = MapSet.new(unused, & &1["path"])
+
+        for {path, commit} <- merged, path in unused do
+          locked(path, fn -> put_away_merged(path, commit) end)
+        end
+
+        :ok
+
+      {:error, failure} ->
+        Logger.warning("sweep of merged worktrees in #{repo} failed: #{failure.log}")
+    end
+  end
+
+  defp put_away_merged(path, commit) do
+    with %{commit: ^commit, files: []} <- Ontic.Worktrees.Status.work_in(path),
+         :ok <- take_away(path, false) do
+      Logger.info("put away the worktree #{path}: its pull request merged at #{commit}")
+    end
   end
 
   @doc """
