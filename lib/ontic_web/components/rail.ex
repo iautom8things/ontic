@@ -1567,6 +1567,7 @@ defmodule OnticWeb.Rail do
         }
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Drafts">
+        import {pushAside} from "@/js/push_aside.js"
         export default {
           mounted() {
             this.prefetchTimers = new Map()
@@ -1622,7 +1623,7 @@ defmodule OnticWeb.Rail do
             const now = Date.now()
             if (now - (this.prefetchedAt.get(slug) || 0) < 10000) return
             this.prefetchedAt.set(slug, now)
-            this.pushEventTo(this.el, "prefetch_thread", {slug})
+            pushAside("prefetch_thread", {slug}, this.el)
           },
           updated() {
             for (const row of this.el.querySelectorAll("a[id^=thread-row-], a[id^=peer-thread-], a[data-project-row]")) {
@@ -1674,6 +1675,7 @@ defmodule OnticWeb.Rail do
         }
       </script>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".RailMode">
+        import {pushAside} from "@/js/push_aside.js"
         // Keep threads in place lives in the rail_mode cookie, which the
         // server reads on each page load and the .Preferences hook writes.
         // A page that opened by navigating keeps the mode the window
@@ -1682,7 +1684,7 @@ defmodule OnticWeb.Rail do
           mounted() {
             const saved = this.saved()
             if (saved && saved !== this.el.dataset.mode) {
-              this.pushEventTo(this.el, "set_rail_mode", {mode: saved})
+              pushAside("set_rail_mode", {mode: saved}, this.el)
             }
             this.onImportCli = event => {
               // Yield to ThreadLive's listener when already on a thread page.

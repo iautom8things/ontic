@@ -1793,6 +1793,7 @@ defmodule OnticWeb.SessionLive do
         close={@path}
       />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".TurnAnchor">
+        import {pushAside} from "@/js/push_aside.js"
         export default {
           mounted() {
             this.onNavigate = () => requestAnimationFrame(() => this.land())
@@ -1852,7 +1853,7 @@ defmodule OnticWeb.SessionLive do
               this.landed = null
               if (this.requested !== hash) {
                 this.requested = hash
-                this.pushEvent("jump", {seq: match[1]})
+                pushAside("jump", {seq: match[1]})
               }
               return
             }

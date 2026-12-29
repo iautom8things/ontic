@@ -649,6 +649,7 @@ defmodule OnticWeb.ArtifactsLive do
             </.row_menus>
           </div>
           <script :type={Phoenix.LiveView.ColocatedHook} name=".ArtifactTiles">
+            import {pushAside} from "@/js/push_aside.js"
             // Asks for the pictures of the tiles on screen, in the page's theme, once for
             // each stamp of each one.
             const root = document.documentElement
@@ -700,7 +701,7 @@ defmodule OnticWeb.ArtifactsLive do
                     this.asked.set(el.dataset.thumb + now, el.dataset.thumbStamp)
                     return el.dataset.thumb
                   })
-                if (keys.length || now !== this.theme) this.pushEvent("thumbs", {theme: now, keys})
+                if (keys.length || now !== this.theme) pushAside("thumbs", {theme: now, keys})
                 this.theme = now
               }
             }

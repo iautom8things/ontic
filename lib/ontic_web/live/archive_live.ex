@@ -686,6 +686,7 @@ defmodule OnticWeb.ArchiveLive do
         </div>
       </.page>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".ArchiveAnchor">
+        import {pushAside} from "@/js/push_aside.js"
         // A followed #r-<uuid> (from a source's Open or a record number):
         // asks the page for that record's page when it is not loaded, then
         // scrolls it into view and marks it with data-hit. On prepend
@@ -737,7 +738,7 @@ defmodule OnticWeb.ArchiveLive do
             if (!record) {
               if (this.asked === hash) return
               this.asked = hash
-              this.pushEvent("jump", {uuid: hash.slice(3)}, () => requestAnimationFrame(() => this.land(true)))
+              pushAside("jump", {uuid: hash.slice(3)}).then(() => requestAnimationFrame(() => this.land(true)), () => {})
               return
             }
             this.landed = hash

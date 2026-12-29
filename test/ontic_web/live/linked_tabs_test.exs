@@ -320,7 +320,8 @@ defmodule OnticWeb.LinkedTabsTest do
     end
   end
 
-  # What the hooks in `html` send to the page itself. A hook's name holds its module.
+  # What the hooks in `html` send to the page itself, so not what one sends to the component
+  # around `this.el`. A hook's name holds its module.
   defp pushes(html) do
     for hook <-
           html
@@ -330,7 +331,9 @@ defmodule OnticWeb.LinkedTabsTest do
         [module, name] <- [Regex.run(~r/^(OnticWeb\..+)(\.\w+)$/, hook, capture: :all_but_first)],
         source = Module.concat([module]).module_info(:compile)[:source],
         [event] <-
-          Regex.scan(~r/push(?:Event|Aside)\("([^"]+)"/, OnticWeb.HookSource.read!(source, name),
+          Regex.scan(
+            ~r/push(?:Event|Aside)\("([^"]+)"(?!.*, this\.el\))/,
+            OnticWeb.HookSource.read!(source, name),
             capture: :all_but_first
           ),
         uniq: true,

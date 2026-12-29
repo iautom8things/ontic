@@ -954,10 +954,11 @@ defmodule OnticWeb.DiffDrawer do
       </.async_result>
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".DiffReview">
+      import {pushAside} from "@/js/push_aside.js"
       export default {
         mounted() {
           this.phone = matchMedia("(width < 761px)")
-          this.viewport = () => this.pushEventTo(this.el, "viewport", {phone: this.phone.matches})
+          this.viewport = () => pushAside("viewport", {phone: this.phone.matches}, this.el)
           this.phone.addEventListener("change", this.viewport)
           this.viewport()
           this.requested = new Set()
@@ -969,7 +970,7 @@ defmodule OnticWeb.DiffDrawer do
                   if (!path || this.requested.has(path)) continue
                   this.requested.add(path)
                   this.io.unobserve(entry.target)
-                  this.pushEventTo(this.el, "load_file_lazy", {path})
+                  pushAside("load_file_lazy", {path}, this.el)
                 }
               }, {root: this.el, rootMargin: "600px 0px"})
             : null
