@@ -19,7 +19,8 @@ defmodule Ontic.Agents.Rest do
   alias Ontic.CommandRoutines.Routine
   alias Ontic.Events.Subscription
   alias Ontic.Fleet.Store
-  alias Ontic.Holds.Hold
+  alias Ontic.Holds.{Hold, Notify}
+  alias Ontic.Jobs.PromiseWake
   alias Ontic.Schedules.Schedule
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
@@ -186,6 +187,18 @@ defmodule Ontic.Agents.Rest do
     if machine(chief), do: ids(chief.rest, "watches"), else: []
   end
 
+  @doc "Marks the holds of a chief that rests, so their cards say when it reads the answer."
+  @spec mark([Hold.t()]) :: [Hold.t()]
+  def mark([]), do: []
+
+  def mark(holds) do
+    chief = Agents.get(@slug)
+
+    if machine(chief),
+      do: Enum.map(holds, &%{&1 | resting: &1.agent_id == chief.id}),
+      else: holds
+  end
+
   defp ids(rest, key), do: Map.get(rest || %{}, key, [])
 
   @doc """
@@ -297,10 +310,40 @@ defmodule Ontic.Agents.Rest do
     # One whose source is gone ends here with its reason, as it does on the page.
     for s <- paused.events, do: Events.resume({s.target_type, s.target_id}, s.id)
     for watch <- paused.watches, do: go_on_watching(watch, now)
+    hear(agent, now)
+  end
+
+  # What waited for it runs now: a watch that its last turn set, a promise that fell due and an
+  # answer of the owner. Each waits in a job of its own.
+  defp hear(agent, now) do
+    held = holds(agent)
+
+    for %{next_run_at: at} = watch when at != nil <- held.watches,
+        DateTime.compare(at, now) != :gt,
+        do: {:ok, _job} = Watches.schedule(watch, now)
+
+    for promise <- held.promises, do: PromiseWake.schedule(promise, now)
+
+    jobs =
+      for %{args: %{"session_id" => id}} = job <- answers(),
+          match?(%Session{agent_id: agent_id} when agent_id == agent.id, Repo.get(Session, id)),
+          do: job.id
+
+    Repo.update_all(from(j in Oban.Job, where: j.id in ^jobs), set: [scheduled_at: now])
     :ok
   end
 
-  # A timer that fell due meanwhile runs now. The tick ends a watch past its end.
+  # An answer whose seconds to take it back still run was not tried yet, and keeps them.
+  defp answers do
+    Repo.all(
+      from j in Oban.Job,
+        where: j.worker == ^inspect(Notify) and j.state == "scheduled",
+        where: not is_nil(j.attempted_at)
+    )
+  end
+
+  # A timer that fell due meanwhile runs now, also past its end, as every timer does. A
+  # repeating watch past its end is over, and its tick says so.
   defp go_on_watching(watch, now) do
     at = Enum.max([watch.next_run_at || now, now], DateTime)
 

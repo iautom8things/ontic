@@ -157,7 +157,9 @@ defmodule Ontic.Jobs.WatchTick do
         put_off(watch, DateTime.add(now, @drain_wait, :second))
 
       Rest.resting?({watch.target_type, watch.target_id}) ->
-        put_off(watch, DateTime.add(now, @rest_wait, :second))
+        # It stays due, so it runs as soon as its chief is back.
+        schedule_or_log(watch, DateTime.add(now, @rest_wait, :second))
+        :deferred
 
       slots_full?(watch) ->
         put_off(watch, DateTime.add(now, @worker_wait, :second))

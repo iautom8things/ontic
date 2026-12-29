@@ -227,7 +227,7 @@ defmodule OnticWeb.ChiefRest do
     >
       <p class="mx-auto mb-2 flex max-w-(--o-layout-column) flex-wrap items-center gap-x-3 gap-y-2 rounded-obj border border-line bg-tray px-4 py-2.5 text-body-sm text-ink-2">
         <span class="min-w-0 flex-1 basis-56">
-          This one rests. You use the {@agent.name} on {@machine}.
+          This one rests. You use the {@agent.name} on {@machine}. An answer you give here is read when you bring this one back.
         </span>
         <.button intent={:secondary} size="sm" navigate={"/agents/" <> @agent.slug}>
           Open its page

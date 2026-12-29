@@ -647,6 +647,7 @@ defmodule OnticWeb.Peer.ReadController do
       "snoozed_until" => snoozed_until(row),
       "answer" => answer(row),
       "answer_at" => answer_at(row),
+      "resting" => match?(%{hold: %{resting: true}}, row.data),
       "mark" => pick_json(row.who[:pick]),
       "detail" => detail,
       "digest" => detail && Remote.digest(detail)

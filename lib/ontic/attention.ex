@@ -135,6 +135,7 @@ defmodule Ontic.Attention do
         fn ->
           Repo.all(from h in Hold, where: ^Hold.waiting(), order_by: [asc: h.inserted_at])
           |> Enum.map(&Hold.current/1)
+          |> Agents.Rest.mark()
         end,
         fn ->
           Repo.all(

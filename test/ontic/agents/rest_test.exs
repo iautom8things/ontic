@@ -8,10 +8,12 @@ defmodule Ontic.Agents.RestTest do
 
   alias Ontic.{Agents, Attention, CommandRoutines, Repo, Runtime, Schedules, Tools, ToolsHelpers}
   alias Ontic.Agents.Rest
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.{PromiseWake, ScheduleTick, WatchTick}
+  alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
+  alias Ontic.Watches
   alias Ontic.Watches.Watch
   alias Ontic.Workers.Promise
 
@@ -113,6 +115,8 @@ defmodule Ontic.Agents.RestTest do
     snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, :work)
     snapshot["capabilities"]["chief_here"]
   end
+
+  defp drain!, do: Oban.drain_queue(queue: :watches, with_scheduled: DateTime.utc_now())
 
   defp sessions(agent),
     do: Repo.aggregate(from(s in Session, where: s.agent_id == ^agent.id), :count)
@@ -245,6 +249,10 @@ defmodule Ontic.Agents.RestTest do
     assert Repo.reload!(timer).status == :active
     assert [job] = jobs(WatchTick, "watch_id", timer.id)
     assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) < 5
+
+    # Its end passed hours ago, and still it runs, once.
+    assert WatchTick.run(timer.id, DateTime.utc_now()) == :delivered
+    assert %{status: :done, runs_count: 1} = Repo.reload!(timer)
   end
 
   @tag spec: "ontic.agents.chief_rest"
@@ -271,19 +279,53 @@ defmodule Ontic.Agents.RestTest do
   test "a due promise and the owner's answer wait for it", %{chief: chief} do
     session = ToolsHelpers.session!(chief, %{status: :ended, end_reason: :idle})
     promise = promise!(session, DateTime.add(DateTime.utc_now(), -60))
-    {:ok, _rested} = Rest.start(:owner, chief, "annex")
+    later = promise!(session, DateTime.add(DateTime.utc_now(), 86_400))
+    {:ok, rested} = Rest.start(:owner, chief, "annex")
+    watch = watch!(session, %{next_run_at: DateTime.utc_now(), label: "Set in the last turn"})
+    {:ok, _job} = PromiseWake.schedule(promise)
+    {:ok, _job} = PromiseWake.schedule(later)
+    {:ok, _job} = Watches.schedule(watch, DateTime.utc_now())
+    :ok = Notify.deliver_or_enqueue(session.id, "Yes, ship it.", "holds", "answer-1")
 
-    assert {:snooze, _seconds} = PromiseWake.wake(promise.id)
+    # Each tries, starts nothing and waits.
+    assert %{snoozed: 2, failure: 0} = drain!()
     assert Repo.reload!(promise).reminded_at == nil
+    assert Repo.reload!(watch).runs_count == 0
+    assert sessions(chief) == 1
+    assert %{success: 0, snoozed: 0} = drain!()
 
-    args = %{
-      "session_id" => session.id,
-      "text" => "Yes, ship it.",
-      "via" => "holds",
-      "message_id" => "answer-1"
-    }
+    # All of them reach it at once, and what is not due yet keeps its time.
+    {:ok, _back} = Agents.unarchive(:owner, rested)
+    assert %{success: 3, snoozed: 0, failure: 0} = drain!()
+    assert Repo.reload!(promise).reminded_at
+    assert Repo.reload!(later).reminded_at == nil
+    assert Repo.reload!(watch).runs_count == 1
+    assert Repo.exists?(from r in Inbox.Row, where: r.message_id == "answer-1")
+  end
 
-    assert {:snooze, _seconds} = Notify.perform(%Oban.Job{args: args})
+  @tag spec: "ontic.agents.chief_rest"
+  test "the card of its question says when it reads the answer", %{chief: chief, pm: pm} do
+    ask_hold!(ToolsHelpers.session!(chief), 9001)
+    ask_hold!(ToolsHelpers.session!(pm), 9002)
+
+    resting = fn ->
+      for %{data: %{hold: h}} <- Attention.state(cards: [], fleet: false).rows,
+          h.resting,
+          do: h.ref
+    end
+
+    assert resting.() == []
+
+    {:ok, rested} = Rest.start(:owner, chief, "annex")
+    assert resting.() == ["h-9001"]
+
+    # A linked machine draws the same line.
+    waiting = OnticWeb.Peer.ReadController.build_snapshot()["waiting"]
+    linked!("annex", %{snapshot: %{"waiting" => waiting |> Jason.encode!() |> Jason.decode!()}})
+    assert ["h-9001"] = for(%{data: %{hold: h}} <- Remote.rows(), h.resting, do: h.ref)
+
+    {:ok, _back} = Agents.unarchive(:owner, rested)
+    assert resting.() == []
   end
 
   @tag spec: "ontic.agents.chief_rest"
