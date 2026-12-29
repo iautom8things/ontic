@@ -1072,6 +1072,27 @@ const checks = [
     }
     await page.evaluate(() => localStorage.removeItem("ontic:rail-width"))
   }},
+  {name: "nothing in the head of a thread lies over its buttons", async run({page, open}) {
+    for (const title of ["Read the old books", "Read the bank's books"]) {
+      await open(title)
+      for (const width of [1024, 1152, 1280, 1366, 1440, 1512]) {
+        await page.setViewportSize({width, height: 900})
+        await wait(300)
+        const wrong = await page.locator("#thread-header").evaluate(head => {
+          const box = el => el.getBoundingClientRect()
+          const buttons = [...head.querySelectorAll("#permission-switch, #inspector-toggle, #thread-info, #thread-more-toggle")].map(box)
+          const line = head.querySelector("#thread-state").parentElement
+          for (const el of line.querySelectorAll("li, a, button, span")) {
+            const own = box(el), list = el.closest("ul")
+            // A tag that found no room stands on a line that is cut off.
+            if (!own.width || (list && box(list).bottom < own.top + 4)) continue
+            if (buttons.some(b => own.left < b.right - 1 && own.right > b.left + 1 && own.top < b.bottom && own.bottom > b.top)) return el.textContent.trim()
+          }
+        })
+        must(!wrong, wrong + " lies over a button: " + title + " at " + width + " px")
+      }
+    }
+  }},
   {name: "Attach, Send and its arrow stay together at the right end of the message field", async run({page, open}) {
     for (const title of ["Read the old books", "Read the bank's books"]) {
       await open(title)

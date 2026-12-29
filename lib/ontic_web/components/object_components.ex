@@ -2057,7 +2057,11 @@ defmodule OnticWeb.ObjectComponents do
           else: "grid grid-cols-1 gap-2 desk:flex desk:flex-wrap desk:items-center desk:justify-end"
       }
     >
-      <.dismiss_decision :if={!@pinned} {dismiss(assigns)} class="max-desk:w-full desk:mr-auto" />
+      <.dismiss_decision
+        :if={!@pinned}
+        {dismiss(assigns)}
+        class="max-desk:order-last max-desk:w-full desk:mr-auto"
+      />
       <.button
         id={@id <> "-send"}
         type="button"
