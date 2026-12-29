@@ -177,6 +177,21 @@ defmodule Ontic.Updates.EverywhereTest do
     shows!(&(&1.show == :done))
   end
 
+  test "an update that was taken goes on when its status cannot be read", %{dir: dir} do
+    UpdaterStub.everywhere!()
+    UpdaterStub.says!(dir, "approve", ran())
+    UpdaterStub.breaks!(dir)
+    tap!()
+    assert eventually(fn -> UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()] end)
+    server = Ontic.Env.get(:updates_everywhere)
+    assert eventually(fn -> :sys.get_state(server).tasks == %{} end)
+    assert %{show: :going} = Everywhere.state()
+
+    UpdaterStub.mends!(dir)
+    Machine.ask()
+    shows!(&(&1.show == :done))
+  end
+
   test "two pages tap at once and every machine is asked once", %{dir: dir} do
     link!("annex", there("0.2.50"))
     UpdaterStub.everywhere!()

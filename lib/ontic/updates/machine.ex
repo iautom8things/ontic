@@ -53,26 +53,46 @@ defmodule Ontic.Updates.Machine do
   An approval names the build the owner read. The updater compares its release
   files with those of the build that waits now: a newer build with the same files
   goes in, and one that changed them again asks again. An approval of something
-  that no longer asks changes nothing.
+  that no longer asks changes nothing. An error is the updater's refusal of the action itself,
+  never a status that could not be read after it.
   """
   @spec run(Updater.action()) :: {:ok, Updater.status()} | {:error, term()}
   def run(action) do
     # Named first, so an answer that comes late never reaches another server.
     server = server()
 
-    with {:ok, before} <- Updater.status() do
+    with {:ok, before} <- read(server) do
       if match?({:approve, _}, action) and not asks?(before) do
         put_status(server, before, nil)
       else
         case Updater.run(action) do
           :ok ->
-            with {:ok, status} <- Updater.status(),
+            with {:ok, status} <- read(server),
                  do: put_status(server, status, {action, before})
 
           error ->
             with {:ok, _status} <- put_status(server, before, nil), do: error
         end
       end
+    end
+  end
+
+  # The status can fail for a moment, as when a build is removed while the updater reads it.
+  # That is no answer to an action, so it is asked again, and then the last good one counts.
+  defp read(server, tries \\ 3) do
+    case {Updater.status(), tries} do
+      {{:ok, status}, _tries} ->
+        {:ok, status}
+
+      {{:error, :no_updater} = error, _tries} ->
+        error
+
+      {error, 1} ->
+        if status = GenServer.call(server, :status), do: {:ok, status}, else: error
+
+      {_error, tries} ->
+        Process.sleep(300)
+        read(server, tries - 1)
     end
   end
 

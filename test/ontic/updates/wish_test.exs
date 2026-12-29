@@ -45,6 +45,23 @@ defmodule Ontic.Updates.WishTest do
     assert {%{"stage" => "asks"}, nil} = step(%{}, asks(@newer, []))
   end
 
+  test "a refusal counts only when the updater did not begin" do
+    # An older Ontic refuses also what its updater took.
+    {entry, {:approve, @seen}} = step(%{}, asks(@seen, ["bin/a"]))
+    entry = Wish.said(entry, "The updater refused: Could not open file.")
+    assert {%{"stage" => "updating"}, nil} = step(entry, asks(@seen, ["bin/a"]), 5)
+
+    assert {%{"stage" => "failed", "why" => "The updater refused" <> _}, nil} =
+             step(entry, asks(@seen, ["bin/a"]), 90)
+
+    assert {%{"stage" => "updating"}, nil} = step(entry, status(%{"work" => "installing"}), 90)
+
+    {entry, :now} = step(%{}, status(%{}))
+    entry = Wish.said(entry, "An update is already under way.")
+    assert {%{"stage" => "updating"}, nil} = step(entry, status(%{}), 5)
+    assert {%{"stage" => "failed"}, nil} = step(entry, status(%{}), 90)
+  end
+
   test "an updater that fails, never begins or never ends is a failure" do
     failed = %{"ok" => false, "at" => "2026-12-20T09:00:00Z", "text" => "It did not answer."}
     before = status(%{"last" => failed})
