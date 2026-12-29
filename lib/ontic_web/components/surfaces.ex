@@ -1511,7 +1511,10 @@ defmodule OnticWeb.Components.Surfaces do
             const startY = event.clientY
             const startH = this.el.getBoundingClientRect().height
             const detents = (this.el.dataset.detents || "").split(" ").filter(Boolean).length > 0
-            const most = detents ? vh() * this.tall() : startH
+            // The ask window beside marks on the page: low at first, high once dragged up
+            // (assets/js/ink.js, app.css).
+            const rise = this.el.dataset.rise
+            const most = detents || rise ? vh() * this.tall() : startH
             const height = e => Math.min(most, Math.max(0, startH - (e.clientY - startY)))
             this.el.style.transition = "none"
             // Keep recent motion only. A pause before lifting cancels a flick.
@@ -1539,7 +1542,13 @@ defmodule OnticWeb.Components.Surfaces do
               end()
               const h = height(e)
               const velocity = sample(e)
-              const upFlick = detents && velocity < -0.5
+              const upFlick = (detents || rise) && velocity < -0.5
+              const higher = upFlick || h > startH + 40, lower = velocity > 0.5 || h < startH - 40
+              if ((rise === "low" && higher) || (rise === "high" && lower)) {
+                this.el.dataset.rise = higher ? "high" : "low"
+                this.el.style.height = ""
+                return this.layout()
+              }
               if (velocity > 0.5 || (!upFlick && h < (detents ? vh() * 0.32 : startH / 2))) return this.close()
               if (detents) this.detent = !upFlick && this.medium() && h / vh() <= 0.78 ? 0.64 : this.tall()
               this.el.style.height = ""
