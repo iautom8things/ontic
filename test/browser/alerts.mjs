@@ -1,0 +1,79 @@
+// node --test test/browser/alerts.mjs: the .Alerts hook over a made-up page.
+import assert from "node:assert/strict"
+import {readFileSync} from "node:fs"
+import {test} from "node:test"
+
+const file = readFileSync(new URL("../../lib/ontic_web/components/alerts_components.ex", import.meta.url), "utf8")
+const source = file.split('ColocatedHook} name=".Alerts">')[1].split("</script>")[0]
+const load = Function("window", "document", "localStorage", "location", "Notification", "setTimeout",
+  source.replace("export const", "const").replace("export default", "return"))
+
+const ON = {on: true, waiting: true, stuck: true, quiet: false, from: "22:00", to: "07:00"}
+
+// One page. `answer` is what the browser does with a notification, and `app` is Ontic.app's bridge.
+function page({answer = "show", app = false, permission = "granted"} = {}) {
+  const sent = [], pushed = [], server = {}
+  let click
+  class Notification {
+    static permission = permission
+    constructor(title, {tag}) {
+      if (answer === "throw") throw new TypeError("Illegal constructor")
+      sent.push({id: tag, title})
+      queueMicrotask(() => this["on" + answer]?.())
+    }
+  }
+  const window = {Notification}
+  if (app) window.webkit = {messageHandlers: {onticNotify: {postMessage: alert => { sent.push(alert) }}}}
+  const stored = new Map([["ontic.alerts", JSON.stringify(ON)]])
+  const document = {hidden: false, hasFocus: () => page.focused, addEventListener: (_name, run) => { click = run }}
+  const localStorage = {getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value)}
+  const hook = Object.create(load(window, document, localStorage, {pathname: "/settings"}, Notification, run => queueMicrotask(run)))
+  hook.pushEventTo = (_el, name, params) => pushed.push([name, params])
+  hook.handleEvent = (name, run) => { server[name] = run }
+  const page = {sent, pushed, server, hook, focused: true}
+  page.results = () => pushed.filter(([name]) => name === "alerts_tested").map(([, {result}]) => result)
+  page.test = async () => {
+    click({target: {closest: selector => selector === "#alerts-test"}})
+    await new Promise(setImmediate)
+  }
+  hook.mounted()
+  return page
+}
+
+test("a test alert shows while Ontic is in front, and a second one is not a silent copy", async t => {
+  t.mock.timers.enable({apis: ["Date"], now: 1_000_000})
+  for (const app of [true, false]) {
+    const it = page({app})
+    await it.test()
+    t.mock.timers.tick(700)
+    await it.test()
+    assert.equal(it.sent.length, 2)
+    assert.notEqual(it.sent[0].id, it.sent[1].id)
+    assert.deepEqual(it.results(), app ? ["app", "app"] : ["shown", "shown"])
+  }
+})
+
+test("the page hears why a test alert did not show", async () => {
+  for (const [world, result] of [
+    [{answer: "error"}, "held"],
+    [{answer: "nothing"}, "held"],
+    [{answer: "throw"}, "unsupported"],
+    [{permission: "denied"}, "denied"],
+  ]) {
+    const it = page(world)
+    await it.test()
+    assert.deepEqual(it.results(), [result])
+  }
+})
+
+test("after a reconnect the server gets the settings again, and what came meanwhile alerts", () => {
+  const it = page()
+  const old = {id: "row:1", kind: "waiting", title: "Old", body: "", path: "/"}
+  it.server.alerts_attention({items: [old]})
+  it.focused = false
+  it.pushed.length = 0
+  it.hook.reconnected()
+  assert.deepEqual(it.pushed, [["alerts_load", {settings: ON, permission: "granted"}]])
+  it.server.alerts_attention({items: [old, {...old, id: "row:2", title: "New"}]})
+  assert.deepEqual(it.sent, [{id: "row:2", title: "New"}])
+})

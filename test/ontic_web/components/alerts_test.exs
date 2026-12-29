@@ -82,6 +82,39 @@ defmodule OnticWeb.AlertsTest do
     assert_push_event(view, "alerts_attention", %{items: _items})
   end
 
+  @node System.find_executable("node")
+
+  @tag spec: "ontic.web.shell.req.alerts", skip: is_nil(@node) && "needs node"
+  test "the hook sends a test at once, says what became of it and survives a reconnect" do
+    {out, status} =
+      System.cmd(@node, ["--test", "test/browser/alerts.mjs"], stderr_to_stdout: true)
+
+    assert status == 0, out
+  end
+
+  @tag spec: "ontic.web.shell.req.alerts"
+  test "the sheet says what became of a test alert", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/instances")
+    load(view, %{"on" => true}, "granted")
+    refute view |> element("#alerts-test-result") |> render() =~ "sent"
+
+    for {result, line} <- [
+          {"app", "open System Settings, Notifications, Ontic"},
+          {"shown", "Sent at "},
+          {"held", "held it back"},
+          {"denied", "Not sent. Notifications are blocked for this site."},
+          {"unsupported", "Not sent. This browser can&#39;t show alerts."}
+        ] do
+      view |> element("#alerts") |> render_hook("alerts_tested", %{"result" => result})
+      assert view |> element("#alerts-test-result[role=status]") |> render() =~ line
+    end
+
+    # The next time the sheet opens it says nothing of an old test.
+    view |> element("#alerts-close") |> render_click()
+    open(view)
+    refute view |> element("#alerts-test-result") |> render() =~ "Not sent"
+  end
+
   @tag spec: "ontic.web.shell.req.alerts"
   test "a thread that gets stuck alerts from any page, under any focus", %{conn: conn} do
     Ontic.ToolsHelpers.seed!()
