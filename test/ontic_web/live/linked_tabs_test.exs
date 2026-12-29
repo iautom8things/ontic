@@ -290,7 +290,8 @@ defmodule OnticWeb.LinkedTabsTest do
     "send" => %{"text" => "Dig on", "message_id" => "m-hook"},
     "copy_reply" => %{"id" => "run-a-0"},
     "last_sent_missing" => %{"why" => "none"},
-    "msg_ctx_open" => %{"kind" => "you", "id" => "m-hook"}
+    "msg_ctx_open" => %{"kind" => "you", "id" => "m-hook"},
+    "palette-scope" => %{"all" => false}
   }
 
   @tag spec: "ontic.web.threads.req.thread_acts"
