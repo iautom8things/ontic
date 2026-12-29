@@ -366,15 +366,49 @@ defmodule Ontic.Updates.EverywhereTest do
     assert :sys.get_state(server).timer == timer
   end
 
-  test "what is new is named from the oldest build that runs to the newest", %{dir: dir} do
-    change = fn text -> %{group: "New", text: text, url: "https://github.com/a"} end
-
+  defp publishes!(dir) do
     builds =
-      for {version, text} <- [{"0.2.52", "Later"}, {"0.2.51", "Newest"}, {"0.2.50", "Old"}],
-          do: %{version: version, at: nil, changes: [change.(text)]}
+      for n <- 53..49//-1 do
+        change = %{group: "New", text: "Change #{n}", url: "https://github.com/a"}
+        %{version: "0.2.#{n}", at: nil, changes: [change]}
+      end
 
     File.write!(Path.join(dir, "nightlies.json"), Jason.encode!(builds))
+  end
+
+  test "what is new goes from the build here to the one on offer, not from a machine further behind",
+       %{dir: dir} do
+    publishes!(dir)
+    link!("annex", there("0.2.48"))
     UpdaterStub.everywhere!()
-    assert %{news: ["Newest"]} = shows!(&(&1.show == :offer))
+
+    assert %{version: "0.2.51", news: ["Change 51"]} =
+             shows!(&(&1.show == :offer and length(&1.machines) == 2))
+
+    link!("shed", there("0.2.53"))
+    changed("shed")
+    assert %{news: ["Change 53", "Change 52", "Change 51"]} = shows!(&(&1.version == "0.2.53"))
+  end
+
+  test "a newer build on offer shows its own news while the update before it is still open", c do
+    publishes!(c.dir)
+    link!("annex", there("0.2.50"))
+    UpdaterStub.everywhere!()
+    UpdaterStub.says!(c.dir, "approve", ran())
+    tap!()
+    here = %{version: "0.2.51", stage: "failed", why: "0.2.51 did not answer."}
+    says!("annex", there("0.2.50", %{everywhere: here}))
+
+    assert %{version: "0.2.51", news: ["Change 51"]} =
+             shows!(&(&1.show == :stopped and stage(&1, me()) == :done))
+
+    link!(
+      "shed",
+      there("0.2.51", %{waiting: %{why: "ready", text: "0.2.52 is ready to install."}})
+    )
+
+    changed("shed")
+    assert %{version: "0.2.52", news: ["Change 52"]} = shows!(&(&1.show == :offer))
+    assert [%{version: "0.2.51", ended_at: nil}] = Repo.all(Wish)
   end
 end
