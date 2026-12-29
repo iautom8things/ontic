@@ -267,7 +267,9 @@ defmodule Ontic.Runtime.Recovery.Report do
   defp words(:worktree_busy), do: "Another session works in its worktree."
   defp words(:worktree_pending), do: "Its worktree is still being made."
   defp words(:worktree_failed), do: "Its worktree could not be made."
-  defp words(reason), do: "Its harness did not start: #{inspect(reason, limit: 5)}."
+
+  defp words(reason),
+    do: "Its harness did not start. " <> Ontic.Reason.words(reason, "The start after a restart")
 
   defp now_ms, do: System.monotonic_time(:millisecond)
 

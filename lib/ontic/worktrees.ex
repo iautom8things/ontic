@@ -902,13 +902,13 @@ defmodule Ontic.Worktrees do
         Process.demonitor(runner_mon, [:flush])
 
         {:error,
-         failure("#{label} could not start: #{inspect(reason)}",
+         failure("#{label} could not start. " <> Ontic.Reason.words(reason, label),
            why: "It could not run #{label}."
          )}
 
       {:DOWN, ^runner_mon, :process, ^runner, reason} ->
         {:error,
-         failure("#{label} stopped unexpectedly: #{inspect(reason)}",
+         failure("#{label} stopped. " <> Ontic.Reason.words(reason, label),
            why: "It could not run #{label}."
          )}
 
@@ -1146,7 +1146,9 @@ defmodule Ontic.Worktrees do
 
   defp how(:cancelled, _timeout), do: {"was cancelled", @stopped}
   defp how(:timeout, timeout), do: {"did not finish within #{timeout} ms", nil}
-  defp how(reason, _timeout), do: {"stopped: #{inspect(reason)}", @stopped}
+
+  defp how(reason, _timeout),
+    do: {"stopped: " <> Ontic.Reason.words(reason, "A command in a worktree"), @stopped}
 
   defp lines(text) do
     text

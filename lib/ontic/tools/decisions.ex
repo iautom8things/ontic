@@ -95,7 +95,8 @@ defmodule Ontic.Tools.Decisions do
         {:error, message}
 
       {:error, reason} ->
-        {:error, "Could not open decision ask (#{inspect(reason)})."}
+        {:error,
+         "Could not ask for that decision. " <> Ontic.Reason.words(reason, "decisions.ask")}
     end
   end
 

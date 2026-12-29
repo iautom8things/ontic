@@ -134,7 +134,11 @@ defmodule OnticWeb.WorkerCards do
         put_flash(socket, :error, "That pull request watch was already stopped.")
 
       {:error, reason} ->
-        put_flash(socket, :error, "Could not stop watching #{ref}'s PR: #{inspect(reason)}")
+        put_flash(
+          socket,
+          :error,
+          "Ontic still watches #{ref}'s PR. " <> Ontic.Reason.words(reason, "Ending a PR watch")
+        )
     end
   end
 

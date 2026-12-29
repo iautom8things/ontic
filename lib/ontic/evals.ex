@@ -764,7 +764,7 @@ defmodule Ontic.Evals do
       )
       |> case do
         {:ok, {_change, saved}} -> {:ok, saved}
-        {:error, reason} -> {:error, inspect(reason)}
+        {:error, reason} -> {:error, Ontic.Reason.words(reason, "Saving an eval")}
       end
     end
   end

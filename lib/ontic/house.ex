@@ -155,8 +155,11 @@ defmodule Ontic.House do
           |> Repo.insert_or_update()
         end)
         |> case do
-          {:ok, {_change, _row}} -> {:ok, pick()}
-          {:error, reason} -> {:error, "The pick did not save: #{inspect(reason)}"}
+          {:ok, {_change, _row}} ->
+            {:ok, pick()}
+
+          {:error, reason} ->
+            {:error, "The pick did not save. " <> Ontic.Reason.words(reason, "Saving the pick")}
         end
     end
   end
@@ -563,7 +566,7 @@ defmodule Ontic.House do
         {:ok, updated}
 
       {:error, reason} ->
-        {:error, "The thread did not save: #{inspect(reason)}"}
+        {:error, "The thread did not save. " <> Ontic.Reason.words(reason, "Saving a thread")}
     end
   end
 
@@ -605,8 +608,12 @@ defmodule Ontic.House do
       run(pick, "describe_project", project.id, system(:project), project_input(project), fn
         %{"description" => description} ->
           case Projects.update({:system, :house}, project, %{description: description}) do
-            {:ok, updated} -> {:ok, updated}
-            other -> {:error, "The project did not save: #{inspect(other)}"}
+            {:ok, updated} ->
+              {:ok, updated}
+
+            other ->
+              {:error,
+               "The project did not save. " <> Ontic.Reason.words(other, "Saving a project")}
           end
 
         _answer ->

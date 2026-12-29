@@ -806,14 +806,16 @@ defmodule Ontic.Helpers do
             _ = Runtime.end_session(id)
 
             {:error,
-             "The helper started, but its brief could not be delivered: #{inspect(reason)}."}
+             "The helper started, but did not take its brief. " <>
+               Ontic.Reason.words(reason, "A helper's brief")}
         end
 
       {:error, {:refused, why}} ->
         {:error, why}
 
       {:error, reason} ->
-        {:error, "The helper did not start: #{inspect(reason)}."}
+        {:error,
+         "The helper did not start. " <> Ontic.Reason.words(reason, "The start of a helper")}
     end
   end
 
@@ -1100,7 +1102,7 @@ defmodule Ontic.Helpers do
           seat
 
         {{:exit, reason}, run} ->
-          why = "#{label(run.model, run.effort)} crashed during launch (#{inspect(reason)})"
+          why = "#{label(run.model, run.effort)} crashed while it started: #{council_why(reason)}"
           %{run: run, result: {:error, why}, id: nil}
       end)
 
@@ -1127,6 +1129,10 @@ defmodule Ontic.Helpers do
     end
   end
 
+  # The seats' reasons are joined, so each comes without its period.
+  defp council_why(reason),
+    do: reason |> Ontic.Reason.words("A council member") |> String.trim_trailing(".")
+
   defp seat_error(%{result: {:error, why}}), do: why
   defp seat_error(_seat), do: nil
 
@@ -1151,7 +1157,7 @@ defmodule Ontic.Helpers do
         %{run: run, result: {:error, String.trim_trailing(why, ".")}, id: nil}
 
       {:error, reason} ->
-        why = "#{label(run.model, run.effort)} did not start (#{inspect(reason)})"
+        why = "#{label(run.model, run.effort)} did not start: #{council_why(reason)}"
         %{run: run, result: {:error, why}, id: nil}
     end
   end
@@ -1217,7 +1223,7 @@ defmodule Ontic.Helpers do
               finish_council_member(council.id, id, {:ended, :error})
 
               why =
-                "#{label(seat.run.model, seat.run.effort)} did not accept the brief (#{inspect(reason)})"
+                "#{label(seat.run.model, seat.run.effort)} did not take the brief: #{council_why(reason)}"
 
               %{seat | id: nil, result: {:error, why}}
           end

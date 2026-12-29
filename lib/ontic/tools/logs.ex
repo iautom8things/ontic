@@ -203,14 +203,17 @@ defmodule Ontic.Tools.Logs do
               {:ok, ""}
 
             {:error, reason} ->
-              {:error, "Could not read #{Path.basename(path)}: #{inspect(reason)}."}
+              {:error,
+               "Could not read #{Path.basename(path)}. " <>
+                 Ontic.Reason.words(reason, "Reading a log")}
           end
         after
           File.close(io)
         end
 
       {:error, reason} ->
-        {:error, "Could not open #{Path.basename(path)}: #{inspect(reason)}."}
+        {:error,
+         "Could not open #{Path.basename(path)}. " <> Ontic.Reason.words(reason, "Opening a log")}
     end
   end
 

@@ -280,7 +280,7 @@ defmodule Ontic.Fleet.Peer do
   end
 
   def handle_info({:DOWN, ref, :process, _pid, why}, %{fetch: %Task{ref: ref}} = state),
-    do: fetched(%{state | fetch: nil}, {:error, :down, inspect(why)})
+    do: fetched(%{state | fetch: nil}, {:error, :down, down(why)})
 
   def handle_info({ref, result}, %{drain: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
@@ -565,9 +565,11 @@ defmodule Ontic.Fleet.Peer do
         {:error, :degraded, Answer.words(response)}
 
       {:error, exception} ->
-        {:error, :down, Exception.message(exception)}
+        {:error, :down, down(exception)}
     end
   end
+
+  defp down(why), do: "Its Ontic could not be read: #{Ontic.Reason.connection(why)}."
 
   defp fetched(state, {:ok, snapshot}) do
     was_online? = state.online?

@@ -631,7 +631,7 @@ defmodule Ontic.Harness.ACP do
 
   defp error_stop(error) do
     said =
-      [message(error), error_data(error["data"])]
+      [error["message"] || inspect(error), error_data(error["data"])]
       |> Enum.reject(&(&1 in [nil, ""]))
       |> Enum.join(" ")
 
@@ -1759,7 +1759,7 @@ defmodule Ontic.Harness.ACP do
   defp code(_error), do: nil
 
   defp message(%{"message" => message}) when is_binary(message), do: message
-  defp message(error), do: inspect(error)
+  defp message(error), do: Ontic.Reason.wordless(error, "An ACP harness")
 
   defp label(state), do: Ontic.Harness.label(state.harness)
 

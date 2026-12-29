@@ -1078,7 +1078,8 @@ defmodule Ontic.Workers do
             _ = Runtime.end_session(id)
 
             message =
-              "The worker session started, but its kickoff instructions could not be delivered (#{inspect(reason)}). Try again."
+              "The worker started, but did not take its instructions. " <>
+                Ontic.Reason.words(reason, "A worker's first message") <> " Try again."
 
             failed =
               write!(@system, "#{worker.ticket_ref} did not start", worker, fn _ ->
@@ -1152,9 +1153,8 @@ defmodule Ontic.Workers do
            "Install it there and sign in, or pick another harness."
 
   defp launch_error({:exec, exec_reason}, harness, profile, _worker) do
-    Logger.warning("worker session exec failed on #{harness}/#{profile}: #{inspect(exec_reason)}")
-
-    "Could not start #{Harness.label(harness)} (#{profile}): process launch failed (#{inspect(exec_reason)})."
+    "#{Harness.label(harness)} did not start on #{profile}. " <>
+      Ontic.Reason.words(exec_reason, "The launch of #{harness}/#{profile}")
   end
 
   defp launch_error({:unknown_profile, _h, prof}, harness, _profile, _worker),
@@ -1168,10 +1168,9 @@ defmodule Ontic.Workers do
 
   # The card shows words; the raw reason goes to the log, which Diagnose reads.
   defp launch_error(reason, harness, profile, _worker) do
-    Logger.warning("worker session did not start: #{inspect(reason)}")
-
-    "The session did not start on #{Harness.label(harness)}, #{profile} (#{inspect(reason)}). " <>
-      "Try again, or pick another harness."
+    "The session did not start on #{Harness.label(harness)}, #{profile}. " <>
+      Ontic.Reason.words(reason, "The start of a worker") <>
+      " Try again, or pick another harness."
   end
 
   defp conflicting_worktree_session(nil, _ticket_ref), do: nil
@@ -1400,7 +1399,8 @@ defmodule Ontic.Workers do
               "promoting queued worker #{worker.ticket_ref} raised: #{Exception.message(error)}"
             )
 
-            message = "Worker failed to start (#{inspect(error.__struct__)})."
+            message =
+              "The worker did not start. " <> Ontic.Reason.words(error, "The start of a worker")
 
             failed =
               write!(@system, "#{worker.ticket_ref} did not start", worker, fn _ ->
@@ -2076,7 +2076,10 @@ defmodule Ontic.Workers do
                 "worker provisioning for #{worker.ticket_ref} crashed: #{Exception.message(error)}"
               )
 
-              msg = "Ontic could not make the worktree (#{inspect(error.__struct__)})."
+              msg =
+                "Ontic could not make the worktree. " <>
+                  Ontic.Reason.words(error, "Making a worktree")
+
               record_start_failure(worker, msg, nil, true)
           end
 
@@ -2118,7 +2121,9 @@ defmodule Ontic.Workers do
 
         {:DOWN, ^worker_mon, :process, ^worker_pid, reason} ->
           reclaim_stranded_start(worker.ticket_ref, reason)
-          {:error, "Worker setup stopped unexpectedly (#{inspect(reason)})."}
+
+          {:error,
+           "The worker's setup stopped. " <> Ontic.Reason.words(reason, "A worker's setup")}
       after
         wait_ms ->
           Process.demonitor(worker_mon, [:flush])
@@ -3270,7 +3275,8 @@ defmodule Ontic.Workers do
         {:error, message}
 
       {:error, reason} ->
-        {:error, "#{ticket_ref} could not wake: #{inspect(reason)}."}
+        {:error,
+         "#{ticket_ref} could not wake. " <> Ontic.Reason.words(reason, "Waking #{ticket_ref}")}
 
       _not_running ->
         {:error, "#{ticket_ref} is not running."}

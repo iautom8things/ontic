@@ -170,8 +170,12 @@ defmodule Ontic.ImageGen do
       |> Repo.insert_or_update()
     end)
     |> case do
-      {:ok, {_change, _row}} -> {:ok, setting()}
-      {:error, reason} -> {:error, "The setting did not save: #{inspect(reason)}"}
+      {:ok, {_change, _row}} ->
+        {:ok, setting()}
+
+      {:error, reason} ->
+        {:error,
+         "The setting did not save. " <> Ontic.Reason.words(reason, "Saving the image setting")}
     end
   end
 

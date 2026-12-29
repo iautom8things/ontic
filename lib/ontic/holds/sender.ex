@@ -81,9 +81,14 @@ defmodule Ontic.Holds.Sender do
   def dispatch_auto(%Hold{kind: :draft, backend: backend} = hold, _opts)
       when backend != "mcpd" do
     case Ontic.Holds.Delivery.approve(hold, {:system, :autonomy}) do
-      {:ok, _} -> {:ok, Repo.get!(Hold, hold.id)}
-      {:error, reason} when is_binary(reason) -> {:error, reason}
-      {:error, reason} -> {:error, "Auto-delivery failed: #{inspect(reason)}."}
+      {:ok, _} ->
+        {:ok, Repo.get!(Hold, hold.id)}
+
+      {:error, reason} when is_binary(reason) ->
+        {:error, reason}
+
+      {:error, reason} ->
+        {:error, "It was not sent. " <> Ontic.Reason.words(reason, "Sending #{hold.ref}")}
     end
   end
 
@@ -142,7 +147,9 @@ defmodule Ontic.Holds.Sender do
           {:queued, Repo.get!(Hold, live_hold.id)}
       end
     else
-      {:error, reason} -> {:error, "Could not dispatch #{hold.ref}: #{inspect(reason)}."}
+      {:error, reason} ->
+        {:error,
+         "#{hold.ref} was not sent. " <> Ontic.Reason.words(reason, "Sending #{hold.ref}")}
     end
   end
 

@@ -2080,7 +2080,7 @@ defmodule Ontic.Attention do
   rescue
     error -> {:error, Exception.message(error)}
   catch
-    kind, reason -> {:error, "#{kind}: #{inspect(reason)}"}
+    _kind, reason -> {:error, Ontic.Reason.words(reason, "Reading what waits")}
   end
 
   @doc """

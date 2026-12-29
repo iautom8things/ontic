@@ -96,5 +96,5 @@ defmodule Ontic.Tools.Patch do
         "Restore them from Git before you retry. The originals are in a folder named .ontic-patch-* in the Git folder or beside the checkout."
 
   defp error_message(reason),
-    do: "Ontic couldn't apply this patch (#{inspect(reason)})."
+    do: "Ontic couldn't apply this patch. " <> Ontic.Reason.words(reason, "Applying a patch")
 end

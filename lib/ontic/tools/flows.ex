@@ -134,7 +134,7 @@ defmodule Ontic.Tools.Flows do
         {:error, message}
 
       {:error, reason} ->
-        {:error, "Could not start flow (#{inspect(reason)})."}
+        {:error, "Could not start the flow. " <> Ontic.Reason.words(reason, "flows.run")}
     end
   end
 
@@ -219,7 +219,8 @@ defmodule Ontic.Tools.Flows do
         {:error, "Ontic could not screen that cancellation reason for secrets. Try again."}
 
       {:error, other} ->
-        {:error, "Could not cancel flow run #{run_id} (#{inspect(other)})."}
+        {:error,
+         "Could not cancel flow run #{run_id}. " <> Ontic.Reason.words(other, "flows.cancel")}
     end
   end
 

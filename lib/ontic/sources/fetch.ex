@@ -492,7 +492,7 @@ defmodule Ontic.Sources.Fetch do
         {:error, why}
 
       {:error, why} ->
-        {:error, inspect(why)}
+        {:error, Ontic.Reason.words(why, "Reading a source")}
     end
   end
 

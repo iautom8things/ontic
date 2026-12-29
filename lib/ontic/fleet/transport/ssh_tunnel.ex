@@ -48,7 +48,7 @@ defmodule Ontic.Fleet.Transport.SshTunnel do
           await_socket(handle, System.monotonic_time(:millisecond) + ready_ms(), "")
 
         {:error, reason} ->
-          {:error, :offline, "ssh did not start: #{inspect(reason)}"}
+          {:error, :offline, "ssh did not start. " <> Ontic.Reason.words(reason, "Starting ssh")}
       end
     end
   end

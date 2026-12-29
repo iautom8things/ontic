@@ -542,7 +542,7 @@ defmodule Ontic.Sources do
       else
         false -> {:error, "The citation belongs to another board or instance."}
         {:error, why} when is_binary(why) -> {:error, why}
-        {:error, why} -> {:error, inspect(why)}
+        {:error, why} -> {:error, Ontic.Reason.words(why, "Reading a cited ticket")}
       end
     end)
   end

@@ -95,8 +95,8 @@ defmodule Ontic.Swarms.Wakes do
       :ok -> settle(mention, :woken, nil)
       {:error, {:over, why}} -> settle(mention, :skipped, why)
       {:error, :moving} -> {:snooze, 2 * @wait}
-      {:error, reason} when reason in @for_good -> settle(mention, :failed, inspect(reason))
-      {:error, reason} when last_try? -> settle(mention, :failed, inspect(reason))
+      {:error, reason} when reason in @for_good -> settle(mention, :failed, why(reason))
+      {:error, reason} when last_try? -> settle(mention, :failed, why(reason))
       {:error, reason} -> {:error, reason}
     end
   end
@@ -156,6 +156,8 @@ defmodule Ontic.Swarms.Wakes do
   end
 
   defp stop_again(_coordinator), do: :ok
+
+  defp why(reason), do: Ontic.Reason.words(reason, "Waking a member")
 
   defp settle(mention, state, reason) do
     from(t in Mention, where: t.id == ^mention.id and t.state == :waiting)

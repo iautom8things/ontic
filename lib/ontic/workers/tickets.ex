@@ -154,8 +154,8 @@ defmodule Ontic.Workers.Tickets do
   defp describe_failures(failed) do
     Enum.map_join(failed, "; ", fn
       {:ok, {board, {:error, message}}} -> "#{board}: #{message}"
-      {:ok, {board, other}} -> "#{board}: #{inspect(other)}"
-      other -> inspect(other)
+      {:ok, {board, other}} -> "#{board}: " <> Ontic.Reason.words(other, "Reading #{board}")
+      other -> Ontic.Reason.words(other, "Reading a board")
     end)
   end
 
