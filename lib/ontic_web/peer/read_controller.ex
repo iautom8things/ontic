@@ -997,7 +997,7 @@ defmodule OnticWeb.Peer.ReadController do
     if watches == [] do
       []
     else
-      target_ctx = load_pr_target_context(watches)
+      target_ctx = load_pr_target_context(watches, one)
 
       watches
       |> Enum.map(&pr_watch_json(&1, target_ctx))
@@ -1008,7 +1008,7 @@ defmodule OnticWeb.Peer.ReadController do
     end
   end
 
-  defp load_pr_target_context(watches) do
+  defp load_pr_target_context(watches, one) do
     agent_ids = for w <- watches, w.target_kind == :agent, uniq: true, do: w.target_ref
     thread_ids = for w <- watches, w.target_kind == :thread, uniq: true, do: w.target_ref
     worker_refs = for w <- watches, w.target_kind == :worker, uniq: true, do: w.target_ref
@@ -1023,7 +1023,25 @@ defmodule OnticWeb.Peer.ReadController do
               select: %{id: t.id, title: t.title, agent_id: t.agent_id, project_id: t.project_id}
           )
 
-    all_agent_ids = Enum.uniq(agent_ids ++ Enum.map(threads, & &1.agent_id))
+    workers =
+      if worker_refs == [],
+        do: [],
+        else:
+          Repo.all(
+            from w in Worker,
+              where: w.ticket_ref in ^worker_refs,
+              select: %{
+                ticket_ref: w.ticket_ref,
+                title: w.title,
+                project_id: w.project_id,
+                started_by_agent_id: w.started_by_agent_id,
+                icon_shape: w.icon_shape,
+                icon_hue: w.icon_hue
+              }
+          )
+
+    asked = for %{started_by_agent_id: "" <> _ = id} <- workers, do: id
+    all_agent_ids = Enum.uniq(agent_ids ++ Enum.map(threads, & &1.agent_id) ++ asked)
 
     agents =
       if all_agent_ids == [],
@@ -1043,22 +1061,6 @@ defmodule OnticWeb.Peer.ReadController do
               }
           )
 
-    workers =
-      if worker_refs == [],
-        do: [],
-        else:
-          Repo.all(
-            from w in Worker,
-              where: w.ticket_ref in ^worker_refs,
-              select: %{
-                ticket_ref: w.ticket_ref,
-                title: w.title,
-                project_id: w.project_id,
-                icon_shape: w.icon_shape,
-                icon_hue: w.icon_hue
-              }
-          )
-
     projects =
       Repo.all(
         from p in Project,
@@ -1067,6 +1069,7 @@ defmodule OnticWeb.Peer.ReadController do
 
     %{
       agents: Map.new(agents, &{&1.id, &1}),
+      unnamed: Shared.unnamed(one, all_agent_ids),
       threads: Map.new(threads, &{&1.id, &1}),
       workers: Map.new(workers, &{&1.ticket_ref, &1}),
       projects_by_id: Map.new(projects, &{&1.id, &1}),
@@ -1108,6 +1111,7 @@ defmodule OnticWeb.Peer.ReadController do
       # What the page of the thread here is called by, and nil once its owner is gone.
       "target_slug" => target_slug,
       "target_gone" => is_nil(target_slug),
+      "target_agent" => pr_agent_json(w, ctx),
       "status" => w.status && Atom.to_string(w.status),
       "checks_state" => w.checks_state && Atom.to_string(w.checks_state),
       "review_state" => w.review_state && Atom.to_string(w.review_state),
@@ -1138,6 +1142,20 @@ defmodule OnticWeb.Peer.ReadController do
       "inserted_at" => w.inserted_at,
       "updated_at" => w.updated_at
     }
+  end
+
+  # The agent, that of the thread, or the one that started the worker, unless the link may not
+  # see its own project.
+  defp pr_agent_json(%{target_kind: kind, target_ref: ref}, ctx) do
+    id =
+      case kind do
+        :agent -> ref
+        :thread -> get_in(ctx.threads, [ref, :agent_id])
+        :worker -> get_in(ctx.workers, [ref, :started_by_agent_id])
+      end
+
+    if (agent = ctx.agents[id]) && id not in ctx.unnamed,
+      do: %{"slug" => agent.slug, "name" => agent.name}
   end
 
   defp resolve_pr_target(%{target_kind: :agent, target_ref: id}, ctx) do
