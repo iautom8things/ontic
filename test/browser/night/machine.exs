@@ -196,17 +196,24 @@ defmodule Ontic.Night.Seed do
   end
 
   # A thread whose session ended: `turns` as {question, answer}, begun `days` ago and `:step`
-  # minutes apart, one unless given. Several answers stand with a call before each.
+  # minutes apart, one unless given. Several answers stand with a call before each. With
+  # `:into` it is one more session of that thread.
   def past!(project, title, days, turns, root, opts \\ []) do
     {:ok, thread} =
-      if project,
-        do:
+      cond do
+        opts[:into] ->
+          {:ok, opts[:into]}
+
+        project ->
           Threads.create(
             project,
             %{title: title, harness: "claude"},
             Keyword.drop(opts, [:calls, :step])
-          ),
-        else: Threads.create_standalone(%{title: title})
+          )
+
+        true ->
+          Threads.create_standalone(%{title: title})
+      end
 
     id = Ecto.UUID.generate()
     started = DateTime.add(DateTime.utc_now(), -days, :day)
@@ -253,7 +260,7 @@ defmodule Ontic.Night.Seed do
         ended_at: at.(length(turns) + 1)
       })
 
-    for n <- 1..length(turns) do
+    for n <- 1..length(turns)//1 do
       Repo.insert!(%Turn{
         session_id: session.id,
         seq: n,
@@ -585,6 +592,19 @@ else
   # One thread for each check that opens it, since the page keeps what a visit read.
   for title <- ["Read the bank's books", "Read the depot's books", "Read the shelf lists"],
       do: Seed.past!(payments, title, 3, wordy, root)
+
+  # Three sessions with a store each. The middle one ended before it stored a turn.
+  stock =
+    for n <- 1..7,
+        do:
+          {"Question #{n} about the stock?",
+           for(k <- 1..5, do: "Shelf #{k} of row #{n} is right.")}
+
+  {before, later} = Enum.split(stock, 4)
+
+  counts = Seed.past!(payments, "Count the winter stock", 5, before, root)
+  Seed.past!(payments, "Count the winter stock", 4, [], root, into: counts)
+  Seed.past!(payments, "Count the winter stock", 3, later, root, into: counts)
 
   # So long that one click on a mark does not read back to its first turns.
   logs =

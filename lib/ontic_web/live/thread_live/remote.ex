@@ -95,10 +95,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.{Reach, Store}
-  alias Ontic.Projects.Shared
+  alias Ontic.Projects.{Project, Shared}
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
-  alias Ontic.Sessions.Turn
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Asked
 
   alias OnticWeb.{
@@ -184,7 +184,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   @doc """
   A page of the local thread `thread` as another machine reads it: at
   most `:limit` entries (50 unless given, never over 200) before the
-  `:before` cursor, newest last. `:only` is the one domain the asking link serves: nothing
+  `:before` cursor, newest last. Its first page leads on to the conversation before, as Show
+  earlier on this machine does. `:only` is the one domain the asking link serves: nothing
   of the other domain is named to it. Answers the JSON map (`thread`,
   `entries`, `cursor`, the opaque cursor of the page before it or nil,
   `status` and `mode`), the `Entries` state its live events go on from,
@@ -196,9 +197,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     {window, upto} = decode_cursor(opts[:before])
     id = Runtime.lookup(thread.key)
     only = opts[:only]
-    read = read(thread, id, window, only, opts[:opened] == true)
-
-    entries = read.entries |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)
+    {window, read, entries} = drawn(thread, id, window, only, opts[:opened] == true)
     upto = min(upto || length(entries), length(entries))
     from = max(upto - limit, 0)
 
@@ -229,17 +228,77 @@ defmodule OnticWeb.ThreadLive.Remote do
     {json, read.state, id}
   end
 
-  # The owner's turns before this page: those the window lacks, and those of it that a page
-  # further back sends. None before the thread's first page. Where the thread took over from
-  # another session its pages end too, so there this says nothing.
-  defp earlier_turns(%{session: session}, nil, _cut) do
-    sessions = Thread.resume_sessions(session)
-    if Thread.earlier_handoff_sessions(sessions, session) == [], do: 0
+  # The window with what it draws, or the first one before it that draws something: a session
+  # can end before it stores a turn.
+  defp drawn(thread, id, window, only, opened?) do
+    read = read(thread, id, window, only, opened?)
+    entries = read.entries |> Enum.map(&asked(&1, id)) |> Enum.flat_map(&entry_json/1)
+
+    if window != nil and entries == [] and read.cursor != nil,
+      do: drawn(thread, id, read.cursor, only, opened?),
+      else: {window, read, entries}
   end
 
+  # The owner's turns before this page: those the window lacks, those of the conversations
+  # before, and those of it that a page further back sends. None before the thread's first page.
+  # Where a conversation before stays on this machine, the pages end and this says nothing.
+  defp earlier_turns(%{all?: all?}, nil, _cut), do: if(all?, do: 0)
+
   defp earlier_turns(read, _cursor, cut) do
-    Thread.earlier_turns(read.store, read.before, []) +
+    Thread.earlier_turns(read.store, read.before, List.flatten(read.earlier)) +
       Enum.count(cut, &(&1["type"] == "you" and &1["from"] == nil))
+  end
+
+  @doc """
+  The conversations before the one that `session` writes in, the newest first, each as the
+  sessions that wrote it, and whether these are all. `sessions` is its
+  `Thread.resume_sessions/1`. For a link that serves `only` one domain they end before the first
+  with a session of the other one. A session is of its project, also when the thread moved to
+  another since, and without one of its login. In a thread the owner opened to such a link they
+  end before the first that ran outside the opened project.
+  """
+  @spec earlier(Thread.t(), [map()], Session.t() | nil, atom(), boolean()) ::
+          {[[String.t()]], boolean()}
+  def earlier(thread, sessions, session, only, opened? \\ false) do
+    all =
+      for id <- Thread.earlier_handoff_sessions(sessions, session),
+          one = Enum.find(sessions, &(&1.id == id)),
+          do: Thread.store_chain([one | sessions])
+
+    crossing = if only, do: crossing(thread, List.flatten(all), only, opened?)
+    told = Enum.take_while(all, fn ids -> only == nil or Enum.all?(ids, &(&1 in crossing)) end)
+    {told, length(told) == length(all)}
+  end
+
+  @doc """
+  The sessions that end the conversations `page/2` reads, the newest first, for a link that
+  serves `only` one domain. Each is read as it is asked for.
+  """
+  @spec conversations(Thread.t(), String.t() | nil, atom()) :: Enumerable.t()
+  def conversations(thread, id, only) do
+    newest = session(thread, id)
+    {earlier, _all?} = earlier(thread, Thread.resume_sessions(newest), newest, only)
+    Stream.concat(List.wrap(newest), Stream.map(earlier, &Thread.session(hd(&1))))
+  end
+
+  defp crossing(_thread, [], _only, _opened?), do: []
+
+  defp crossing(thread, ids, only, opened?) do
+    project = thread.project && thread.project.id
+
+    rows =
+      Repo.all(
+        from s in Session,
+          left_join: p in Project,
+          on: p.id == s.project_id,
+          where: s.id in ^ids,
+          select: {s.id, s.project_id, s.domain, p.domain}
+      )
+
+    for {id, project_id, login, domain} <- rows,
+        (project_id != nil and project_id == project) or
+          (not opened? and (domain || login) == only and login == only),
+        do: id
   end
 
   @doc "The object of the turn that ended `thread` early, or nil while nothing did."
@@ -297,20 +356,25 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @doc """
   The turns in the history window `window` of `thread`, the running one last,
-  the window before it, and the state that knows what still runs.
+  the window before it, and the state that knows what still runs. `only` as in `page/2`.
   """
-  @spec runs(Thread.t(), String.t() | nil, term()) :: {[map()], term(), Entries.t()}
-  def runs(thread, id, window) do
-    read = read(thread, id, window)
+  @spec runs(Thread.t(), String.t() | nil, term(), atom()) :: {[map()], term(), Entries.t()}
+  def runs(thread, id, window, only) do
+    read = read(thread, id, window, only)
     finished = for %{type: :run} = run <- read.entries, do: run
     {finished ++ List.wrap(Entries.open_run(read.state)), read.cursor, read.state}
   end
 
   # What the thread holds: the stored window at `window` (nil for the
   # newest) and, for the newest, the live session's ring and queued
-  # messages, as ThreadLive's own history read builds them.
+  # messages, as ThreadLive's own history read builds them. `{:session, id, cursor}` is a window
+  # of an earlier conversation, by the newest session that wrote it.
   defp read(thread, id, window, only \\ nil, opened? \\ false) do
-    session = session(thread, id)
+    newest = session(thread, id)
+    sessions = Thread.resume_sessions(newest)
+    {earlier, all?} = earlier(thread, sessions, newest, only, opened?)
+    {session, at, earlier} = conversation(newest, window, earlier)
+    sessions = Enum.drop_while(sessions, &(session == nil or &1.id != session.id))
 
     info =
       with true <- window == nil and is_binary(id) and session != nil,
@@ -324,12 +388,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     live? = is_map(info)
 
     page =
-      case window do
-        {:turn, _place} -> Thread.window_around(session, window, @limit)
-        _cursor -> Thread.window(session, window, nil)
+      case at do
+        {:turn, _place} -> Thread.window_around(session, at, @limit)
+        _cursor -> Thread.window(session, at, nil)
       end
 
-    sessions = Thread.resume_sessions(session)
     chain = Enum.map(sessions, & &1.id)
     store = Thread.store_chain(sessions)
     before = ThreadLive.window_offset(session, page, store)
@@ -356,13 +419,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     # The thread may have been in a project of the other domain before. The folder of a move
     # with no project can name one too, so an opened thread shows none.
     dividers =
-      for divider <- Ontic.Threads.dividers(session, chain, top?),
+      for divider <- Ontic.Threads.dividers(session, store, top?),
           not opened? and (only == nil or divider[:domain] in [nil, only]),
           do: login_for(divider, only)
 
     entries =
       entries
-      |> Entries.place_failed(Thread.failed_turns(session), top?, window == nil)
+      |> Entries.place_failed(Thread.failed_turns(session), top?, at == nil)
       |> Entries.place_switches(dividers, top?)
 
     working = live? and info.status in [:running, :waiting]
@@ -385,16 +448,37 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     %{
       entries: entries ++ queued ++ if(window == nil, do: kept(thread, only), else: []),
-      session: session,
-      cursor: page.cursor,
+      session: newest,
+      cursor: further(window, page.cursor, earlier),
       store: store,
+      earlier: earlier,
+      all?: all?,
       before: before,
       state: if(live?, do: %{state | seq: max(state.seq, info.seq)}, else: state),
-      status: if(live?, do: info.status, else: session && session.status == :ended && :ended),
+      status: if(live?, do: info.status, else: newest && newest.status == :ended && :ended),
       turn_at: if(working, do: ThreadLive.turn_start(ring)),
       mode: live? && Map.get(info, :mode)
     }
   end
+
+  # The session whose store `window` reads, its cursor there, and the conversations before it.
+  # A cursor comes from the other machine, so it opens only what that one may read.
+  defp conversation(_newest, {:session, id, cursor}, earlier) do
+    case Enum.drop_while(earlier, &(hd(&1) != id)) do
+      [_found | before] -> {Thread.session(id), cursor, before}
+      [] -> {nil, nil, []}
+    end
+  end
+
+  defp conversation(newest, window, earlier), do: {newest, window, earlier}
+
+  # The window before this one: in the same store, else the end of the conversation before.
+  defp further(_window, nil, [[id | _] | _]), do: {:session, id, nil}
+
+  defp further({:session, id, _at}, cursor, _earlier) when cursor != nil,
+    do: {:session, id, cursor}
+
+  defp further(_window, cursor, _earlier), do: cursor
 
   # A switch keeps its login to itself where the link may not hear of it.
   defp login_for(%{harness: harness, profile: profile} = switch, only),

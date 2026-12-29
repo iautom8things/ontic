@@ -1446,6 +1446,27 @@ const checks = [
     await page.locator("#thread-rail [data-rail-wait]").waitFor()
     must(await page.locator("#thread-rail [data-rail]").isHidden(), "Two strips at once")
   }},
+  {name: "a linked thread reads back over its earlier sessions to its first turn", async run({page, open}) {
+    await open("Count the winter stock")
+    const marks = page.locator("#thread-rail [data-marks] > i[data-kind]")
+    await until(async () => await marks.count() === 7, "The strip has " + await marks.count() + " marks for 7 turns")
+    const asked = () => page.locator("#entries [data-entry=you]").evaluateAll(all =>
+      all.map(el => +el.innerText.match(/Question (\d+)/)[1]).join(" "))
+    must(await asked() === "5 6 7", "It opens with " + await asked())
+    must(!await page.locator("#thread-start").count(), "It calls that the start")
+
+    // What stands under their eyes stays there while older messages come in above.
+    await page.locator("#main").evaluate(el => { el.scrollTop = 0 })
+    const top = () => page.locator("#entries > *", {hasText: "Question 5 about"}).evaluate(el => Math.round(el.getBoundingClientRect().top))
+    const before = await top()
+    await page.locator("#show-earlier").click()
+    await until(async () => await asked() === "1 2 3 4 5 6 7", "It reads back to turn " + (await asked()).split(" ")[0])
+    await wait(500)
+    must(Math.abs(await top() - before) < 60, "Question 5 moved from " + before + " to " + await top())
+    must(await page.locator("#thread-start").count(), "It does not say that the thread starts there")
+    must(!await page.locator("#show-earlier").count(), "The start has a button for more")
+    must(await marks.count() === 7, "The strip has " + await marks.count() + " marks now")
+  }},
   {name: "a click far up goes to that turn, however long the thread", async run({page, open}) {
     await open("Read the harbour logs")
     const box = await page.locator("#thread-rail [data-track]").boundingBox()

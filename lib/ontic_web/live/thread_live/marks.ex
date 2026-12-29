@@ -13,7 +13,7 @@ defmodule OnticWeb.ThreadLive.Marks do
   alias Ontic.Threads
   alias Ontic.Threads.Said
   alias OnticWeb.ThreadComponents
-  alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
+  alias OnticWeb.ThreadLive.{Remote, RemoteArtifacts, Thread}
 
   @page 30
   @words 80
@@ -43,13 +43,13 @@ defmodule OnticWeb.ThreadLive.Marks do
   newest. `session` is the thread's newest one.
 
   For another machine, `domains` are those its link serves. It hears of no artifact of another
-  domain, and of no turn from before a switch, since the pages it reads end there too.
+  domain, and of the turns alone that its pages reach (`Remote.earlier/5`).
   """
   @spec page(Thread.t(), Session.t() | nil, integer() | nil, pos_integer(), :all | [atom()]) ::
           %{total: non_neg_integer(), marks: [mark()]}
   def page(%Thread{} = thread, session, from \\ nil, count \\ @page, domains \\ :all) do
     every = turns(session)
-    turns = for turn <- every, domains == :all or turn.current?, do: turn
+    turns = reached(every, thread, session, domains)
     theirs = for %{by: :owner} = turn <- turns, do: turn
     total = length(theirs)
     from = max(from || total - count, 0)
@@ -74,6 +74,15 @@ defmodule OnticWeb.ThreadLive.Marks do
 
     %{total: total, marks: marks}
   end
+
+  defp reached([_ | _] = every, thread, session, [_ | _] = domains) do
+    only = with [one] <- Enum.uniq(domains), do: one, else: (_both -> nil)
+    {earlier, _all?} = Remote.earlier(thread, Thread.resume_sessions(session), session, only)
+    conversations = [session.id | Enum.map(earlier, &hd/1)]
+    Enum.filter(every, &(&1.conversation in conversations))
+  end
+
+  defp reached(every, _thread, _session, _all), do: every
 
   @doc """
   A page as the strip takes it, with its times in the reader's words. `path` is the address
