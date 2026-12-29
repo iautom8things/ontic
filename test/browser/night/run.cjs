@@ -157,7 +157,7 @@ async function machineAndStateWhole(row) {
   await until(() => row.evaluate(e => e.dataset.presence === "waiting"), "The row does not wait", 20000)
   for (const name of ["harbor", "homebox", "buildserver1"]) {
     const cut = await row.evaluate((e, name) => {
-      const tag = e.querySelector("[data-instance] .truncate")
+      const tag = e.querySelector("[data-instance] > span:last-child")
       tag.textContent = name
       const meta = e.querySelector("[data-meta]")
       return [tag, meta].filter(x => x.scrollWidth > x.clientWidth + 1).map(x => x.textContent)
