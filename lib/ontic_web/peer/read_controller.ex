@@ -66,6 +66,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias OnticWeb.Peer.{OperatorController, PutAway, Scope, ScribeNote}
 
   @coalesce_ms 200
+  @artifacts_ms 500
   @heartbeat_ms to_timeout(second: 15)
   @load_ms to_timeout(second: 30)
   @off_threads 200
@@ -1405,6 +1406,7 @@ defmodule OnticWeb.Peer.ReadController do
     Enum.each(local_topics(), &Phoenix.PubSub.subscribe(Ontic.PubSub, &1))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Outbox.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, Watch.topic())
+    Phoenix.PubSub.subscribe(Ontic.PubSub, "nodes:global")
     gone = Watch.gone_since()
 
     conn =
@@ -1428,7 +1430,8 @@ defmodule OnticWeb.Peer.ReadController do
             outbox_retry: retry,
             peer: peer,
             band: HostLoad.current().band,
-            load: nil
+            load: nil,
+            artifacts: nil
           })
 
         Line.close(peer)
@@ -1502,6 +1505,11 @@ defmodule OnticWeb.Peer.ReadController do
         cancel_outbox_retry(timers.outbox_retry)
         send_event(conn, "event: outbox\ndata: {}\n\n", %{timers | outbox_retry: nil})
 
+      # What agents made here changed. The event says no more than that, and the reading
+      # machine asks only while a page shows it (`OnticWeb.LinkedArtifacts`).
+      :peer_artifacts ->
+        send_event(conn, "event: artifacts\ndata: {}\n\n", %{timers | artifacts: nil})
+
       # The reading machine says so on its pages. Back, it reads all there is again.
       {:database, :gone} ->
         send_event(conn, database(Watch.gone_since()), timers)
@@ -1535,11 +1543,22 @@ defmodule OnticWeb.Peer.ReadController do
         stream(conn, queue_flush(%{timers | load: nil}))
 
       message ->
+        timers = if artifacts?(message), do: queue_artifacts(timers), else: timers
+
         if local_change?(message),
           do: stream(conn, queue_flush(timers)),
           else: stream(conn, timers)
     end
   end
+
+  defp artifacts?({:ledger_changed, %{tables: tables}}), do: "nodes" in tables
+  defp artifacts?(_other), do: false
+
+  # Once per burst.
+  defp queue_artifacts(%{artifacts: nil} = timers),
+    do: %{timers | artifacts: Process.send_after(self(), :peer_artifacts, @artifacts_ms)}
+
+  defp queue_artifacts(timers), do: timers
 
   defp database(nil), do: "event: database\ndata: {}\n\n"
 

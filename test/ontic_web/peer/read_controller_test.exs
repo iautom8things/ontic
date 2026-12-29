@@ -554,6 +554,16 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     send(pid, :peer_flush)
     assert_receive {:fleet_stream, 1, "event: invalidate\ndata: {}\n\n"}
 
+    # A burst of changes to artifacts goes out as one event that says no more than that.
+    for _burst <- 1..3 do
+      notice = %{change_id: Ecto.UUID.generate(), tables: ["nodes"]}
+      Phoenix.PubSub.broadcast(Ontic.PubSub, "nodes:global", {:ledger_changed, notice})
+    end
+
+    assert_receive {:fleet_stream, 1, "event: artifacts\ndata: {}\n\n"}, 2_000
+    refute_receive {:fleet_stream, 1, "event: artifacts" <> _}, 600
+    refute_received {:flush_timer, _, _, _}
+
     # A new CPU band goes out at once; a load that only moves waits its turn.
     load =
       &Phoenix.PubSub.broadcast(

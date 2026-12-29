@@ -239,6 +239,23 @@ defmodule OnticWeb.LinkedArtifacts do
     end
   end
 
+  @doc """
+  `was`, the pages of a machine that are loaded, with its first page read again as `fresh`.
+  Older rows that are loaded stay below it, and so does the place where Show more goes on.
+  """
+  @spec again(map(), page()) :: map()
+  def again(was, %{next_cursor: nil} = fresh), do: Map.merge(was, fresh)
+
+  def again(was, %{rows: rows} = fresh) do
+    known = MapSet.new(rows ++ Enum.flat_map(rows, &(&1[:versions] || [])), & &1.key)
+    last = List.last(rows).at
+
+    case Enum.reject(was.rows, &(&1.key in known or DateTime.compare(&1.at, last) == :gt)) do
+      [] -> Map.merge(was, fresh)
+      older -> %{was | rows: rows ++ older}
+    end
+  end
+
   @doc "Reads one artifact by the key `read/3` gave its row: the row and what it shows."
   @spec open(String.t()) ::
           {:ok, Artifacts.row(), {:ok, map()} | {:error, String.t()}} | {:error, String.t()} | nil

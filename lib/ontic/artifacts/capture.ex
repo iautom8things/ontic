@@ -31,6 +31,10 @@ defmodule Ontic.Artifacts.Capture do
   @codex_sites ~r/^mcp__codex_apps__sites__?(save_site_version|save_version_and_deploy_private|deploy_site_version)$/
   # Claude's, Grok's and Antigravity's names for writing a whole file.
   @writes ~w(Write write write_file write_to_file)
+  # Their names for changing a part of one.
+  @edits ~w(Edit MultiEdit edit edit_file search_replace replace_file_content
+            multi_replace_file_content)
+  @changed ~r/^\*\*\* Update File: (.+)$/m
   # A patch's text, as the harnesses that send no list of changes hand it.
   @added ~r/^\*\*\* Add File: (.+)\n((?:\+.*\n?)*)/m
   @hosted ~w(exoterm claude_artifact codex_site)
@@ -78,6 +82,43 @@ defmodule Ontic.Artifacts.Capture do
     |> List.wrap()
     |> Enum.map(&compact/1)
   end
+
+  @doc """
+  The pages and notes on disk a completed call wrote or changed. Alone it makes no artifact,
+  but one that stands already is made again by it (`Ontic.Turns`).
+  """
+  @spec changed(map(), map() | nil, String.t() | nil) :: [String.t()]
+  def changed(%{name: name} = started, raw, folder) do
+    input = with %{input: %{} = input} <- raw, do: input, else: (_ -> %{})
+
+    typed =
+      cond do
+        name in @writes or name in @edits ->
+          [input["file_path"] || input["TargetFile"] || input["path"] || started[:path]]
+
+        kind(name) == :patch ->
+          patched(input)
+
+        true ->
+          []
+      end
+
+    for one <- typed, path = from_folder(one, folder), html?(path) or markdown?(path), do: path
+  end
+
+  defp patched(%{"changes" => changes}) when is_list(changes),
+    do: for(%{"path" => path} <- changes, do: path)
+
+  defp patched(input) do
+    case text(input["patch"]) || text(input["input"]) || text(input["command"]) do
+      nil -> []
+      patch -> for [_, path] <- Regex.scan(@changed, patch), do: String.trim(path)
+    end
+  end
+
+  @doc "The first words of a page or note, by which it is searched."
+  @spec summary(String.t(), String.t()) :: String.t() | nil
+  def summary(path, text), do: if(html?(path), do: html_excerpt(text), else: excerpt(text))
 
   defp kind(name) when name in @writes, do: :write
   defp kind("apply_patch"), do: :patch

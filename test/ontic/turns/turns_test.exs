@@ -400,6 +400,59 @@ defmodule Ontic.Turns.TurnsTest do
              } = Repo.get!(Node, node_id).props
     end
 
+    @tag spec: "ontic.artifacts.linked_facts"
+    test "a turn that only changes a part of an artifact's file makes it again", %{
+      seeded: s,
+      dir: dir
+    } do
+      session = Repo.get!(Session, start!(s.pm))
+      note = Path.join(dir, "note.md")
+      File.write!(note, "Two rows")
+
+      props = %{
+        "path" => note,
+        "provider" => "field_note",
+        "content_type" => "markdown",
+        "title" => "Berths",
+        "summary" => "Six rows",
+        "session_id" => Ecto.UUID.generate(),
+        "last_published_at" => "2026-12-02T10:00:00.000000Z"
+      }
+
+      {:ok, %{id: id}} =
+        Ontic.Ontology.create_node({:system, :test}, %{
+          kind: "artifact",
+          name: "Berths",
+          domain: session.domain,
+          props: props
+        })
+
+      edit = %{"file_path" => note, "old_string" => "Six", "new_string" => "Two"}
+      assert [%{id: ^id}] = call!(session, 1, "Edit", edit, "")
+      sid = session.id
+
+      assert %{
+               "title" => "Berths",
+               "provider" => "field_note",
+               "summary" => "Two rows",
+               "session_id" => ^sid,
+               "turn_seq" => 1,
+               "updated" => true,
+               "last_published_at" => at
+             } = Repo.get!(Node, id).props
+
+      assert at > props["last_published_at"]
+
+      patch = %{"changes" => [%{"path" => note, "kind" => %{"type" => "update"}, "diff" => ""}]}
+      assert [%{id: ^id}] = call!(session, 2, "apply_patch", patch, "")
+
+      # An edit of any other file still makes none.
+      other = Path.join(dir, "other.md")
+      File.write!(other, "Plain")
+      assert [] = call!(session, 3, "Edit", %{"file_path" => other}, "")
+      assert [] = call!(session, 4, "Read", %{"file_path" => note}, "")
+    end
+
     @tag spec: "ontic.artifacts.scratch"
     @tag spec: "ontic.artifacts.scenario.test_copies"
     test "a page's test copies link nothing until the answer links to one", %{seeded: s, dir: dir} do

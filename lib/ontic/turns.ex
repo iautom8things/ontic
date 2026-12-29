@@ -253,8 +253,38 @@ defmodule Ontic.Turns do
           path not in paths and Versions.scratch_path?(path) and not kept?(path, session.domain),
           do: linked(%{provider: "file", content_type: "html", path: path})
 
-    Enum.reject(found, &(Versions.scratch?(&1) and not kept?(&1.path, session.domain))) ++ earlier
+    Enum.reject(found, &(Versions.scratch?(&1) and not kept?(&1.path, session.domain))) ++
+      earlier ++ changed(events, calls, folder, paths, session.domain)
   end
+
+  # A file that is an artifact already is made again when the turn only changed a part of it.
+  # A published page stays as it was published, and a widget as it was shown.
+  defp changed(events, calls, folder, found, domain) do
+    done = for {:tool_updated, %{call_id: id, status: :completed}} <- events, do: id
+
+    changed =
+      for {:tool_started, %{call_id: id} = started} <- events,
+          id in done,
+          path <- Capture.changed(started, calls[id], folder),
+          uniq: true,
+          do: path
+
+    for path <- changed -- found,
+        File.regular?(path),
+        kept?(path, domain),
+        %{provider: provider} = was = known(artifact_node(%{"path" => path}, domain)),
+        provider in ["file", "field_note"],
+        do: was |> Map.put(:path, path) |> resummed(path)
+  end
+
+  defp resummed(%{summary: _} = artifact, path) do
+    case File.read(path) do
+      {:ok, text} -> Map.put(artifact, :summary, Capture.summary(path, text))
+      {:error, _reason} -> artifact
+    end
+  end
+
+  defp resummed(artifact, _path), do: artifact
 
   defp linked(artifact), do: Map.put(artifact, :linked, true)
 
