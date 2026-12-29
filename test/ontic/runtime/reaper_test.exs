@@ -286,7 +286,7 @@ defmodule Ontic.Runtime.ReaperTest do
   end
 
   @tag spec: "ontic.runtime.session.req.end_cleanup"
-  test "in a checkout only the session's own programs match, and in Ontic's folders its orphans too" do
+  test "in a checkout only the session's own programs match, and on Linux its orphans in Ontic's folders too" do
     checkout = Ontic.TestTmp.dir!("checkout-cwd")
     state = Ontic.Paths.workdir("managed-mac")
     File.mkdir_p!(state)
@@ -295,13 +295,16 @@ defmodule Ontic.Runtime.ReaperTest do
       Map.new(500..502, &{&1, %{ppid: 1, pgid: &1, uid: 501, command: "/usr/bin/python3"}})
 
     # 500 and 501 name no session, and 502 names this one.
-    snapshot = {procs, %{502 => "s"}, [{500, checkout}, {501, state}]}
+    dirs = [{500, checkout}, {501, state}]
+    pids = &pids(Reaper.scan_snapshot({&1, %{502 => "s"}, dirs}, "s", &2, nil, :claude))
 
-    pids =
-      &Enum.map(Reaper.scan_snapshot(snapshot, "s", &1, nil, :claude), fn p -> p.pid end)
+    linux = Map.new(procs, fn {pid, proc} -> {pid, Map.put(proc, :start, 42)} end)
+    assert pids.(linux, checkout) == [502]
+    assert pids.(linux, state) == [501, 502]
 
-    assert pids.(checkout) == [502]
-    assert pids.(state) == [501, 502]
+    # On macOS 501 may be a program the owner started there and detached.
+    assert pids.(procs, checkout) == [502]
+    assert pids.(procs, state) == [502]
   end
 
   @tag spec: "ontic.runtime.session.req.end_cleanup"
