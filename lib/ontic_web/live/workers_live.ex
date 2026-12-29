@@ -2381,6 +2381,7 @@ defmodule OnticWeb.WorkersLive do
         </.button>
       </.page>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".WorkerDraft">
+        import {pushAside} from "@/js/push_aside.js"
         export default {
           mounted() {
             this.handleEvent("worker-started", ({key}) => {
@@ -2405,7 +2406,7 @@ defmodule OnticWeb.WorkersLive do
               const saved = JSON.parse(sessionStorage.getItem(key))
               if (saved && !form.elements.ticket_ref?.value) {
                 draft = saved
-                this.pushEvent("restore_setup", {key, draft})
+                pushAside("restore_setup", {key, draft})
               }
             } catch {}
             const save = mode => {

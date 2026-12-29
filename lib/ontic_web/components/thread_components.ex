@@ -3138,10 +3138,6 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  @doc "What the owner typed or spoke, with several empty lines in a row drawn as one."
-  @spec tight(String.t()) :: String.t()
-  def tight(text), do: String.replace(text, ~r/\n(?:[ \t\r]*\n){2,}/, "\n\n")
-
   def entry(%{entry: %{type: :you}} = assigns) do
     assigns =
       assign(assigns,
@@ -3588,6 +3584,10 @@ defmodule OnticWeb.ThreadComponents do
     </div>
     """
   end
+
+  @doc "What the owner typed or spoke, with several empty lines in a row drawn as one."
+  @spec tight(String.t()) :: String.t()
+  def tight(text), do: String.replace(text, ~r/\n(?:[ \t\r]*\n){2,}/, "\n\n")
 
   @doc """
   How a chip in prose reads: its outside source and day ("Slack
