@@ -433,6 +433,28 @@ defmodule Ontic.Runtime.RuntimeTest do
     end
   end
 
+  @tag spec: "ontic.runtime.session.req.handoff"
+  @tag fake_opts: [fake: [resumable: false]]
+  test "a session that ended with no turn takes nothing from the next one", %{seeded: s, log: log} do
+    s1 = start!(s.pm)
+    say!(s1, "m-1", "!tool Bash\n!exit 1")
+    await_status(s1, :ended)
+
+    unused = start!(s.pm)
+    assert Runtime.end_unused(unused) == :ok
+    await_status(unused, :ended)
+
+    s3 = start!(s.pm)
+    say!(s3, "m-2", "what happened")
+    await_status(s3, :idle)
+    assert List.last(FakeHarness.prompts(log))["text"] =~ "Your previous session ended as crashed"
+    assert Repo.get!(Session, s3).handoff_from_id == s1
+
+    # One that took a message stays.
+    assert Runtime.end_unused(s3) == :ok
+    assert Repo.get!(Session, s3).status == :idle
+  end
+
   @idle_limits %{idle_ms: 3_600_000, idle_recheck_ms: 3_600_000}
 
   describe "idle_timer" do

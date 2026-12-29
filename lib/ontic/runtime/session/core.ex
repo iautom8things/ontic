@@ -278,6 +278,7 @@ defmodule Ontic.Runtime.Session.Core do
           | {:own_servers, {boolean(), boolean()}}
           | :ensure_idle
           | {:end, atom()}
+          | :end_unused
   @type input ::
           {:started, DateTime.t()}
           | {:patch_access, message(), boolean(), DateTime.t()}
@@ -1087,6 +1088,11 @@ defmodule Ontic.Runtime.Session.Core do
   defp on_command(acc, :close, now), do: end_session(acc, :finished, now)
   defp on_command(acc, :switch_harness, now), do: end_session(acc, :harness_switched, now)
   defp on_command(acc, {:end, reason}, now), do: end_session(acc, reason, now)
+
+  defp on_command({%{turn: nil, turn_seq: 0, queue: []}, _} = acc, :end_unused, now),
+    do: end_session(acc, :idle, now)
+
+  defp on_command(acc, :end_unused, _now), do: acc
 
   ## Timers
 

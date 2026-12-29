@@ -836,6 +836,13 @@ defmodule Ontic.Runtime do
   end
 
   @doc """
+  Ends a session that never ran a turn and has no message, as an idle one ends. One that
+  somebody wrote to stays, also when the message comes at the same time.
+  """
+  @spec end_unused(String.t()) :: :ok | {:error, :not_live}
+  def end_unused(session_id), do: call(session_id, {:command, :end_unused})
+
+  @doc """
   Rotates a live (or dormant non-ended) session cleanly without losing world
   memory, queued inbox deliveries, or active watches / PR watches:
 
@@ -2096,6 +2103,11 @@ defmodule Ontic.Runtime do
         where: ^owner_filter(agent, kind, opts[:thread_id]),
         where: ^ticket_filter(ticket),
         where: ^thread_filter(opts[:thread_id]),
+        # One that ended with no turn (`end_unused/1`) holds no conversation, so the next
+        # goes on from what was there before it.
+        where:
+          is_nil(s.end_reason) or s.end_reason != :idle or s.source != "ontic" or
+            s.id in subquery(from t in Ontic.Sessions.Turn, select: t.session_id),
         order_by: [desc: s.inserted_at],
         limit: 1
     )

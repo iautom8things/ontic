@@ -8,9 +8,11 @@ defmodule OnticWeb.AskSheetTest do
 
   import Ontic.WorkersHelpers, only: [insert_worker!: 1, worker_session!: 2]
   import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 1]
 
   alias Ontic.{Agents, FakeHarness, FleetStub, Ledger, Projects, Repo, ToolsHelpers}
   alias Ontic.PrWatcher.Watch
+  alias Ontic.Sessions.Session
   alias OnticWeb.AskSheet
   alias OnticWeb.ThreadLive.Kept
 
@@ -68,7 +70,7 @@ defmodule OnticWeb.AskSheetTest do
   end
 
   defp prompt!(log, text) do
-    assert Ontic.RuntimeCase.eventually(fn ->
+    assert eventually(fn ->
              Enum.any?(FakeHarness.prompts(log), &(&1["text"] =~ text))
            end)
 
@@ -189,7 +191,7 @@ defmodule OnticWeb.AskSheetTest do
     assert AskSheet.receiver("PM", nil) == nil
   end
 
-  test "a question about Pull requests takes the rows its filters leave to the Chief of staff", %{
+  test "a question about Pull requests takes the rows its filters leave to the Operator", %{
     conn: conn,
     log: log
   } do
@@ -200,7 +202,7 @@ defmodule OnticWeb.AskSheetTest do
     render_async(view)
     view |> element("#prs-ask") |> render_click()
     render_async(view)
-    assert has_element?(view, "#shell-ask-title", "Ask Chief of staff")
+    assert has_element?(view, "#shell-ask-title", "Ask Ontic Operator")
     assert has_element?(view, "#shell-ask-sheet", "The 1 row of this page goes along.")
     say(view, "")
 
@@ -280,6 +282,79 @@ defmodule OnticWeb.AskSheetTest do
 
     assert text =~ "- Pull request watch: northwind/cedar #41; "
     assert text =~ "Checks: failure"
+  end
+
+  test "a worker that runs is not asked, the Operator is", %{conn: conn, log: log} do
+    session = worker_session!("bw-hang", %{status: :running})
+
+    insert_worker!(%{
+      ticket_ref: "bw-hang",
+      title: "Fix the total",
+      status: :started,
+      repo: "/tmp/repo",
+      board: "/tmp/board",
+      domain: :work,
+      session_id: session.id
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/workers?filter=all")
+    render_async(view)
+    view |> element("#worker-bw-hang-ask") |> render_click()
+    assert has_element?(view, "#shell-ask-title", "Ask Ontic Operator")
+    say(view, "Is this one stuck?")
+
+    text = prompt!(log, "Is this one stuck?")
+    assert text =~ "About worker bw-hang"
+    assert text =~ "Read its last output before you answer. Its thread is bw-hang."
+  end
+
+  test "the Operator's session starts with the window and ends with it when nothing was asked",
+       %{conn: conn, log: log} do
+    operator = Ontic.Operator.agent()
+    awake = fn -> Ontic.Sessions.live_id(operator) end
+    watch!(%{})
+
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    ask = fn -> view |> element("#prs-ask") |> render_click() && render_async(view) end
+
+    ask.()
+    assert eventually(awake)
+    unused = awake.()
+    view |> element("#shell-ask-close") |> render_click()
+    assert eventually(fn -> awake.() == nil end)
+    assert Repo.get!(Session, unused).end_reason == :idle
+    assert Ontic.Runtime.Records.last_turn(unused) == nil
+    assert FakeHarness.prompts(log) == []
+
+    # The question goes to the session that the window started, and that one stays.
+    ask.()
+    assert eventually(awake)
+    asked = awake.()
+    say(view, "Which can I close?")
+    prompt!(log, "Which can I close?")
+    view |> element("#shell-ask-close") |> render_click()
+    assert Ontic.Runtime.end_unused(asked) == :ok
+    assert awake.() == asked
+
+    # A window that opens on a session that ran before leaves it alone.
+    ask.()
+    view |> element("#shell-ask-close") |> render_click()
+    assert Ontic.Sessions.live_id(operator) == asked
+  end
+
+  test "a page that goes away with an open window leaves no session", %{conn: conn} do
+    operator = Ontic.Operator.agent()
+    watch!(%{})
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    view |> element("#prs-ask") |> render_click()
+    render_async(view)
+    assert eventually(fn -> Ontic.Sessions.live_id(operator) end)
+
+    Process.flag(:trap_exit, true)
+    Process.exit(view.pid, :kill)
+    assert eventually(fn -> Ontic.Sessions.live_id(operator) == nil end)
   end
 
   test "with no agent left the message starts one new thread in the project", %{

@@ -7,16 +7,14 @@ defmodule OnticWeb.AskPage do
   assets/js/ink.js), so the answer draws around the states it speaks about and the other rows
   step back (ontic.web.shell.req.ink).
 
-  The rows can be personal and of every project, so only this machine's Chief of staff gets
+  The rows can be personal and of every project, so only this machine's Operator gets
   them, who may see all of it.
   """
   use OnticWeb, :html
 
-  alias Ontic.Agents
-  alias OnticWeb.AskSheet
+  alias OnticWeb.{AskOperator, AskSheet}
 
   @most 60
-  @receiver "chief-of-staff"
 
   attr :id, :string, required: true
 
@@ -54,7 +52,7 @@ defmodule OnticWeb.AskPage do
       "goes" => goes(count, total),
       "facts" => [heading(count, total), marked()],
       "rows" => for({id, text} <- sent, do: %{"id" => id, "text" => text}),
-      "to" => receiver()
+      "to" => AskOperator.receiver() || %{}
     }
 
     Phoenix.LiveView.send_update(AskSheet, id: "shell-ask", open: {subject, from})
@@ -81,13 +79,6 @@ defmodule OnticWeb.AskPage do
 
   defp rows(1), do: "1 row"
   defp rows(count), do: "#{count} rows"
-
-  defp receiver do
-    case Agents.get(@receiver) do
-      %{name: name, slug: slug} -> %{"name" => name, "slug" => slug}
-      nil -> %{}
-    end
-  end
 
   @doc "One row as text: what is said of it, a part that is not there left out."
   @spec line([String.t() | nil]) :: String.t()

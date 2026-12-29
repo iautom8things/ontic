@@ -12,6 +12,8 @@ defmodule OnticWeb.AskSheet do
     * `facts`: its state in short lines, as the page shows it now
     * `to`: its owner as `%{name: _, slug: _}`, and `instance` for one of a linked machine
     * `project` and `domain`: where a new thread starts when `to` has no slug
+    * `running`: the `ref` and `instance` of a worker that runs, so the Operator is asked
+      before `to` (`OnticWeb.AskOperator`)
 
   Everything travels with the click, so the message says what the owner saw when they opened the
   window. On send the parts of its row go along, each under a name (`partsOf` in assets/js/ink.js).
@@ -28,7 +30,7 @@ defmodule OnticWeb.AskSheet do
 
   alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.{Projects, Threads}
-  alias OnticWeb.{AskAnswer, AskTicket, Markdown}
+  alias OnticWeb.{AskAnswer, AskOperator, AskTicket, Markdown}
   alias OnticWeb.ThreadLive.{Delivery, Kept, Thread}
 
   @id "shell-ask"
@@ -95,7 +97,7 @@ defmodule OnticWeb.AskSheet do
   ## The window
 
   @impl Phoenix.LiveComponent
-  def mount(socket), do: {:ok, assign(socket, subject: nil)}
+  def mount(socket), do: {:ok, assign(socket, subject: nil, waker: nil)}
 
   @impl Phoenix.LiveComponent
   def update(%{told: {mid, told}}, %{assigns: %{subject: %{}, message_id: mid}} = socket),
@@ -134,10 +136,11 @@ defmodule OnticWeb.AskSheet do
     page = self()
     tell = &send_update(page, __MODULE__, id: @id, told: {mid, &1})
     text = message(typed, subject, params["parts"])
+    AskOperator.keep(socket.assigns.waker)
 
     {:noreply,
      socket
-     |> assign(state: :sending, said: said(typed, subject), form_error: nil)
+     |> assign(state: :sending, waker: nil, said: said(typed, subject), form_error: nil)
      |> start_async({:send, mid}, fn ->
        send_to(to, subject, mid, text, tell)
      end)}
@@ -146,13 +149,16 @@ defmodule OnticWeb.AskSheet do
   def handle_event("send", _params, socket), do: {:noreply, socket}
 
   defp open(socket, subject, from, beside) do
+    {note, to} = subject |> receiver_of() |> Map.pop("note")
+    socket = leave(socket)
+
     socket
-    |> leave()
     |> assign(
-      subject: subject,
+      subject: Map.update(subject, "facts", List.wrap(note), &(List.wrap(&1) ++ List.wrap(note))),
       from: from,
       beside: beside,
-      to: subject["to"] || AskTicket.receiver(subject["ticket"]),
+      to: to,
+      waker: AskOperator.wake(to),
       message_id: Ecto.UUID.generate(),
       said: nil,
       answer: nil,
@@ -161,11 +167,24 @@ defmodule OnticWeb.AskSheet do
     )
   end
 
-  # A message under way still goes out, and its process ends once it says so.
-  defp leave(%{assigns: %{subject: %{}, state: {:sent, _words, _path}}} = socket),
-    do: cancel_async(socket, {:send, socket.assigns.message_id})
+  defp receiver_of(subject) do
+    AskOperator.for_worker(subject["running"]) || subject["to"] ||
+      AskTicket.receiver(subject["ticket"])
+  end
 
-  defp leave(socket), do: socket
+  # A message under way still goes out, and its process ends once it says so.
+  defp leave(socket) do
+    AskOperator.drop(socket.assigns.waker)
+    socket = assign(socket, waker: nil)
+
+    case socket.assigns do
+      %{subject: %{}, state: {:sent, _words, _path}, message_id: mid} ->
+        cancel_async(socket, {:send, mid})
+
+      _unsent ->
+        socket
+    end
+  end
 
   @impl Phoenix.LiveComponent
   def handle_async(
