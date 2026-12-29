@@ -4412,22 +4412,7 @@ defmodule OnticWeb.ProjectLive do
           new_thread={@new_thread}
           crumbs={@crumbs}
           upload_ref={@uploads.transcript.ref}
-        >
-          <.stats_row
-            :if={not @loading? and @reviewing?}
-            stats={@stats}
-            base={"/projects/" <> @project.slug}
-          />
-          <details :if={
-            not @loading? and not @reviewing? and @tab == "overview" and
-              Enum.any?(Facts.reviews(), &(@stats[&1] > 0))
-          }>
-            <summary class="cursor-pointer py-3 text-meta font-semibold text-ink-2">
-              Review sources and changes
-            </summary>
-            <.stats_row stats={@stats} base={"/projects/" <> @project.slug} />
-          </details>
-        </.project_head>
+        />
         <.lead_place
           :if={is_nil(@project.archived_at)}
           others={SetUp.leads(assigns)}
@@ -4438,6 +4423,8 @@ defmodule OnticWeb.ProjectLive do
           pick?={@lead != nil and @lead_chat == nil and @led_there == nil}
         />
         <.upload_list upload={@uploads.transcript} />
+        <%!-- What a tab loads stands under the tabs, so they never move under the pointer. --%>
+        <.project_tabs base={"/projects/" <> @project.slug} tab={@tab} handover={@handover?} />
         <.project_threads
           :if={@tab == "overview" && not @loading?}
           lead={@lead}
@@ -4450,7 +4437,21 @@ defmodule OnticWeb.ProjectLive do
           show_archived={@show_archived}
           show_all={@show_all_threads}
         />
-        <.project_tabs base={"/projects/" <> @project.slug} tab={@tab} handover={@handover?} />
+        <div :if={not @loading? and @reviewing?} class="mb-4">
+          <.stats_row stats={@stats} base={"/projects/" <> @project.slug} />
+        </div>
+        <details
+          :if={
+            not @loading? and not @reviewing? and @tab == "overview" and
+              Enum.any?(Facts.reviews(), &(@stats[&1] > 0))
+          }
+          class="mb-4"
+        >
+          <summary class="min-h-(--o-hit) cursor-pointer py-3 text-meta font-semibold text-ink-2">
+            Review sources and changes
+          </summary>
+          <.stats_row stats={@stats} base={"/projects/" <> @project.slug} />
+        </details>
 
         <%= cond do %>
           <% @loading? -> %>
