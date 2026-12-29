@@ -287,6 +287,42 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
     end
   end
 
+  @tag spec: "ontic.attention.remote_undo"
+  test "Skip, Thumbs up and Keep the change name their change, and Undo takes it back once" do
+    attrs = %{project_id: project!().id}
+    report = item!(:report, "The week in short", %{}, attrs)
+    step = item!(:grade_run, "Grade the acceptance run", %{}, attrs)
+    changed = item!(:agent_changed, "The model of an agent changed", %{}, attrs)
+
+    for {kind, item, decision} <- [
+          {"report", report, "thumbs_up"},
+          {"handover", step, "settle"},
+          {"agent_changed", changed, "settle"}
+        ] do
+      id = "item-" <> item.id
+      answer = json_response(send_decision(kind, id, body(id, decision)), 200)
+      assert %{"outcome" => "decided", "change" => change} = answer
+      assert Pending.get(item.id).settled_change_id == change
+
+      undo = fn -> json_response(send_decision(kind, id, undo(change)), 200) end
+      assert undo.() == %{"outcome" => "decided"}
+      assert Pending.get(item.id).status == :open
+      assert undo.() == %{"outcome" => "already"}
+    end
+
+    # What the owner settled on this machine itself is not theirs to take back from there.
+    {:ok, %{settled_change_id: change}} = Attention.skip(step.id)
+    id = "item-" <> step.id
+
+    assert %{"outcome" => "already"} =
+             json_response(send_decision("handover", id, undo(change)), 200)
+
+    assert Pending.get(step.id).status == :settled
+  end
+
+  defp undo(change),
+    do: %{"decision" => "undo", "change" => change, "idempotency_key" => Ecto.UUID.generate()}
+
   @tag spec: "ontic.attention.remote_home_actions"
   test "Approve on the sources step approves the list they saw, and no newer one" do
     project = project!()

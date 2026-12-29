@@ -122,6 +122,8 @@ defmodule OnticWeb.ThreadLive.Home do
       home_names: %{},
       home_combine: %{},
       home_toast: nil,
+      # What a linked machine can take back, by its change.
+      home_undos: %{},
       home_retries: %{},
       home_details: %{},
       home_lead: nil,
@@ -512,6 +514,39 @@ defmodule OnticWeb.ThreadLive.Home do
       {:halt, socket}
     end
   end
+
+  # The card says so until the machine's next snapshot brings it back.
+  defp handle_async({:undo_there, change_id}, result, %{assigns: %{home_undos: undos}} = socket)
+       when is_map_key(undos, change_id) do
+    {%{id: id, instance: instance} = there, undos} = Map.pop(undos, change_id)
+
+    socket =
+      case result do
+        {:ok, {:ok, "decided"}} ->
+          socket
+          |> assign(home_undos: undos)
+          |> decision_state(id, nil)
+          |> label(id, "Undone.")
+          |> put_flash(:info, "Undone. It's back under Waiting on you.")
+
+        {:ok, {:error, reason}} when reason not in [:gone, :not_found] ->
+          socket
+          |> assign(home_undos: Map.put(undos, change_id, %{there | sent?: false}))
+          |> put_flash(:error, remote_refusal(reason, "undo", instance))
+
+        {:exit, _} ->
+          socket
+          |> assign(home_undos: Map.put(undos, change_id, %{there | sent?: false}))
+          |> put_flash(:error, "#{instance} did not answer. Try again.")
+
+        _changed_since ->
+          socket |> assign(home_undos: undos) |> put_flash(:error, message(:changed_since))
+      end
+
+    {:halt, sync_waiting_stream(socket)}
+  end
+
+  defp handle_async({:undo_there, _change_id}, _result, socket), do: {:halt, socket}
 
   defp handle_async({:decision, ref, id, instance, decision}, result, socket) do
     # The row id includes the peer, and the reply belongs to this request until
@@ -1836,6 +1871,22 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
+  defp tap("att_undo", %{"change" => id}, %{assigns: %{home_undos: undos}} = socket)
+       when is_map_key(undos, id) do
+    %{instance: instance, target: target, sent?: sent?} = there = undos[id]
+    socket = assign(socket, home_toast: nil)
+
+    if sent? do
+      socket
+    else
+      socket
+      |> assign(home_undos: Map.put(undos, id, %{there | sent?: true}))
+      |> start_async({:undo_there, id}, fn ->
+        Remote.decide_approval(instance, target, decision: "undo", change: id)
+      end)
+    end
+  end
+
   defp tap("att_undo", %{"change" => change_id}, socket) do
     case undo(change_id) do
       :ok ->
@@ -2330,7 +2381,8 @@ defmodule OnticWeb.ThreadLive.Home do
         opts = [
           decision: decision,
           confirm: Remote.confirm(row, socket.assigns.home_names[row.id]),
-          digest: data.digest
+          digest: data.digest,
+          undo?: socket.assigns.home_on
         ]
 
         opts = opts ++ answer
@@ -2364,7 +2416,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp decision_reply(
          socket,
-         %Row{id: id, kind: kind, data: %{instance: instance}},
+         %Row{id: id, kind: kind, data: %{instance: instance} = data},
          decision,
          reply
        ) do
@@ -2376,6 +2428,16 @@ defmodule OnticWeb.ThreadLive.Home do
 
       {:ok, {:kept, answer}} ->
         socket |> decision_state(id, nil) |> put_kept(id, answer)
+
+      {:ok, {:undoable, change_id}} ->
+        text = remote_text("decided", decision, kind, instance)
+        there = %{id: id, instance: instance, target: {kind, data.remote_id}, sent?: false}
+
+        socket
+        |> update(:home_undos, &Map.put(&1, change_id, there))
+        |> decision_state(id, :settled)
+        |> label(id, text, change_id)
+        |> toast(text, change_id)
 
       {:ok, outcome} ->
         text = remote_text(outcome, decision, kind, instance)

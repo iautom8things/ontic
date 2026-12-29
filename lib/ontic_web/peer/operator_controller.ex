@@ -24,7 +24,8 @@ defmodule OnticWeb.Peer.OperatorController do
   `Ontic.Attention.ack/2`), `settle` (a note, a conflict or an agent's
   change, through `Ontic.Attention.settle/2`) and `restore` (an agent's
   change, through `Ontic.Attention.agent_change/3`)
-  (ontic.attention.remote_home_actions).
+  (ontic.attention.remote_home_actions). Skip, Thumbs up and Keep the change name their
+  `change` in the answer, and `undo` with it takes it back (ontic.attention.remote_undo).
 
   A repeated `idempotency_key` answers what the first request answered,
   from `Ontic.Fleet.Store`'s 10-minute cache, and runs nothing again. Past
@@ -95,7 +96,19 @@ defmodule OnticWeb.Peer.OperatorController do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Attachments, Attention, Holds, Pending, Repo, Schedules, Sources, Watches, Workers}
+  alias Ontic.{
+    Attachments,
+    Attention,
+    Holds,
+    Ledger,
+    Pending,
+    Repo,
+    Schedules,
+    Sources,
+    Watches,
+    Workers
+  }
+
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.{About, Hold, Words}
@@ -115,7 +128,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
   alias OnticWeb.Peer.{Piece, ReadController, Scope, ScribeNote}
-  alias OnticWeb.ThreadLive.{Act, Delivery, Entries, TurnEnd}
+  alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteUsage}
@@ -1466,6 +1479,21 @@ defmodule OnticWeb.Peer.OperatorController do
       else: outcome({:error, :decided})
   end
 
+  # The owner takes back a Skip, a Thumbs up or a kept change that they sent from `peer`.
+  defp decide(peer, _kind, "item-" <> id, %{"decision" => "undo", "change" => change_id}, _) do
+    by = "peer:" <> peer
+
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %Pending.Item{status: :settled, settled_change_id: ^change_id} <- Pending.get(id),
+         %{actor_kind: :owner, actor_id: ^by} <- Repo.get(Ledger.Change, change_id),
+         :ok <- Attention.undo(change_id, actor: {:owner, by}) do
+      outcome({:ok, :undone})
+    else
+      {:error, reason} -> outcome({:error, {:refused, Home.message(reason)}})
+      _settled_again -> outcome({:error, :settled})
+    end
+  end
+
   # They add words to an answer they gave.
   defp decide(peer, "decision_ask", "decision-" <> ref, %{"decision" => "words"} = params, _) do
     note = text(params["note"]) || ""
@@ -1485,14 +1513,23 @@ defmodule OnticWeb.Peer.OperatorController do
          :ok <- named(row, decision, params),
          :ok <- seen(row, decision, params, opened?),
          :ok <- mcpd_ready(row, decision) do
-      row
-      |> run(decision, actor, peer, params)
-      |> outcome()
+      done = run(row, decision, actor, peer, params)
+      done |> outcome() |> with_undo(row.kind, decision, done)
     else
       {:already, _status} -> {200, %{outcome: "already"}}
       error -> outcome(error)
     end
   end
+
+  # The change that Undo takes back, for the decisions that show Undo on this machine's own Home.
+  defp with_undo({200, body}, _kind, "thumbs_up", {:ok, %{change_id: id}}),
+    do: {200, Map.put(body, :change, id)}
+
+  defp with_undo({200, body}, kind, "settle", {:ok, %{settled_change_id: id}})
+       when kind in [:handover, :proposal, :agent_changed],
+       do: {200, Map.put(body, :change, id)}
+
+  defp with_undo(reply, _kind, _decision, _done), do: reply
 
   # A question that was snoozed after the other machine drew it still takes its answer.
   defp open_row(id) do
