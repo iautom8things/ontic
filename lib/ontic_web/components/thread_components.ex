@@ -181,7 +181,7 @@ defmodule OnticWeb.ThreadComponents do
           <.icon_button
             :if={@thread && @thread.record}
             id="thread-rename"
-            class="max-desk:hidden"
+            class="max-desk:hidden @max-sm:hidden"
             icon="hero-pencil-mini"
             label="Rename thread"
             size="xs"
@@ -414,7 +414,7 @@ defmodule OnticWeb.ThreadComponents do
         title="Open preview"
         href={"/chat/#{@thread.slug}/preview"}
         target="_blank"
-        class="max-desk:hidden"
+        class="max-desk:hidden @max-sm:hidden"
       />
       <.last_sent :if={@thread} />
       <.button
@@ -443,6 +443,7 @@ defmodule OnticWeb.ThreadComponents do
         phx-click={
           JS.push("inspect_tab", value: %{tab: "ledger"}, loading: "#thread-inspector-opening")
         }
+        class="desk:@max-lg:-mx-1"
       >
         <.icon
           name={
@@ -894,7 +895,7 @@ defmodule OnticWeb.ThreadComponents do
           :if={@thread.record}
           id="thread-rename-phone"
           intent={:tertiary}
-          class="w-full justify-start! gap-2 desk:hidden"
+          class="w-full justify-start! gap-2"
           phx-click={close_sheet("thread-more") |> open_sheet("thread-rename-sheet")}
         >
           <.icon name="hero-pencil-mini" class="size-4" /> Rename thread
@@ -1062,8 +1063,8 @@ defmodule OnticWeb.ThreadComponents do
     <.sheet
       :if={@thread && @thread.record}
       id="thread-rename-sheet"
-      trigger="#thread-rename"
-      anchor="#thread-rename"
+      trigger="#thread-rename, #thread-more-toggle"
+      anchor="#thread-rename, #thread-more-toggle"
       follow
       align={:start}
       focus="#thread-title-input"

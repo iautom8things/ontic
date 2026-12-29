@@ -1199,7 +1199,9 @@ const checks = [
       must(!lost.length, "Out of reach at " + height + " px: " + lost.join(", "))
     }
   }},
-  {name: "half a screen keeps the thread wide and its header flat", async run({page, open, go}) {
+  {name: "half a screen keeps the thread wide and its header flat", async run({page, ask, open, go}) {
+    // The header is fullest with the count of what waits in the project.
+    const {hold} = await ask({ask: "Checkout on narrow screens", question: "Which screen is the narrowest?"})
     await go("/")
     await page.evaluate(() => localStorage.setItem("ontic:rail-width", "480"))
     const high = () => page.locator("#thread-header").evaluate(el => el.offsetHeight)
@@ -1212,9 +1214,11 @@ const checks = [
       const flat = await high()
       await page.setViewportSize({width: 780, height: 900})
       await wait(300)
+      if (title === "Store money as cents") must(await page.locator("#ledger-attention").isVisible(), "The count is not in the header")
       const wide = await page.locator("#main").evaluate(el => el.offsetWidth)
       must(wide > 390, "The thread has " + wide + " of 780 px")
       must(await high() <= flat, "The header of " + title + " grew from " + flat + " to " + await high() + " px")
+      await page.screenshot({path: path.join(proof, "half-screen-" + title.split(" ")[0] + ".png")})
       const words = (await page.locator("#thread-title").boundingBox())?.width || 0
       must(words >= 90, "The title of " + title + " has " + words + " px")
     }
@@ -1225,6 +1229,21 @@ const checks = [
     await page.keyboard.press("Escape")
     await page.setViewportSize({width: 1440, height: 900})
     await diff.waitFor()
+
+    // On a thread of this machine Rename gives its room too.
+    await page.setViewportSize({width: 780, height: 900})
+    await open("Store money as cents", {bare: true})
+    const rename = page.locator("#thread-rename")
+    await page.locator("#thread-more-toggle").click()
+    await page.locator("#thread-rename-phone").click()
+    await page.locator("#thread-title-input").waitFor()
+    must(!await rename.isVisible(), "Rename takes the room of the title")
+    await page.screenshot({path: path.join(proof, "half-screen-rename.png")})
+    await page.keyboard.press("Escape")
+    await page.locator("#thread-rename-sheet").waitFor({state: "hidden"})
+    await page.setViewportSize({width: 1440, height: 900})
+    await rename.waitFor()
+    await ask({withdraw: "Checkout on narrow screens", hold})
   }},
   {name: "a row says its whole name, no run time and no last message", async run({page, go, threads}) {
     await go("/")
