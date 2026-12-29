@@ -166,6 +166,89 @@ defmodule OnticWeb.PerfBackendTest do
     assert reused == counts
   end
 
+  # Postgres keeps one plan for any values once a statement has run a few times on a
+  # connection, and that plan can be a hundred times slower than the first ones were.
+  if Application.compile_env(:ontic, :db, :postgres) == :postgres do
+    import Ecto.Query, only: [from: 2]
+    alias Ontic.Sessions.Turn
+
+    @tag timeout: 180_000
+    test "Presence.threads/1 stays fast with hundreds of unread threads, however often it is read" do
+      {project, _pm} = fresh_project!(:work)
+      many_unread_threads!(project, 900, 60)
+      for table <- ~w(threads sessions turns), do: Repo.query!("ANALYZE #{table}")
+
+      read = fn -> Agents.list() |> Presence.threads() |> length() end
+      for _first <- 1..5, do: assert(read.() >= 900)
+
+      # The bad plan slows every later read, a busy machine only some.
+      {ms, query} = Enum.min(for _later <- 1..3, do: slowest_repo_query(read))
+      assert ms < 1_000, "#{ms} ms: #{String.slice(query, 0, 300)}"
+    end
+
+    defp many_unread_threads!(project, threads, turns) do
+      {:ok, thread} = Threads.create(project, %{title: "Crate"}, by: :owner)
+      attrs = %{thread_id: thread.id, project_id: project.id, status: :ended, end_reason: :idle}
+      session = thread.agent_id |> Agents.get() |> ToolsHelpers.session!(attrs)
+      turn = Repo.one!(from t in Turn, where: t.session_id == ^session.id)
+      now = DateTime.utc_now()
+
+      ids = for _ <- 1..threads, do: {Ecto.UUID.generate(), Ecto.UUID.generate()}
+      insert_copies!(thread, for({id, _session} <- ids, do: %{id: id}))
+      insert_copies!(session, for({id, session} <- ids, do: %{id: session, thread_id: id}))
+
+      # Work that is not in the list. With it Postgres expects few turns for any one session.
+      others = for _ <- 1..(threads * 6), do: Ecto.UUID.generate()
+      other = %{session | kind: :worker, thread_id: nil}
+      insert_copies!(other, for(id <- others, do: %{id: id}))
+
+      talks = for({_id, session} <- ids, do: {session, turns}) ++ for(id <- others, do: {id, 10})
+
+      insert_copies!(
+        turn,
+        for {session, turns} <- talks, n <- 1..turns do
+          at = DateTime.add(now, n - turns, :minute)
+          %{id: Ecto.UUID.generate(), session_id: session, seq: n, started_at: at, ended_at: at}
+        end
+      )
+    end
+
+    defp insert_copies!(%schema{} = record, changes) do
+      row = Map.take(record, schema.__schema__(:fields))
+
+      for chunk <- Enum.chunk_every(changes, 500),
+          do: Repo.insert_all(schema, Enum.map(chunk, &Map.merge(row, &1)))
+    end
+
+    defp slowest_repo_query(fun) do
+      handler_id = "perf-backend-slowest-#{System.unique_integer([:positive])}"
+      caller = self()
+
+      :telemetry.attach(
+        handler_id,
+        [:ontic, :repo, :query],
+        fn _event, %{query_time: time}, %{query: query}, pid ->
+          if self() == pid or pid in Process.get(:"$callers", []) do
+            send(pid, {handler_id, System.convert_time_unit(time, :native, :millisecond), query})
+          end
+        end,
+        caller
+      )
+
+      fun.()
+      :telemetry.detach(handler_id)
+      Enum.max(times(handler_id))
+    end
+
+    defp times(id) do
+      receive do
+        {^id, ms, query} -> [{ms, query} | times(id)]
+      after
+        0 -> []
+      end
+    end
+  end
+
   test "Presence.threads/1 aggregates agent, thread, and worker guard counts and thread move asks accurately" do
     {project, pm} = fresh_project!(:work)
     {:ok, thread} = Threads.create(project, %{title: "Guard check"}, by: :owner)
