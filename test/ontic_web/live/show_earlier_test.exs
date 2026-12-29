@@ -149,9 +149,11 @@ defmodule OnticWeb.ShowEarlierTest do
     opened = said(view)
     assert opened == Enum.take(texts, -length(opened))
     assert length(opened) < 130
+    refute has_element?(view, "#thread-start")
 
     to_top(view, texts)
     assert said(view) == texts
+    assert has_element?(view, "#thread-start", "Start of thread")
   end
 
   @tag spec: "ontic.web.threads.req.turn_spine"

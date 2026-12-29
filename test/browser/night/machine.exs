@@ -582,7 +582,17 @@ else
     end
 
   Seed.past!(payments, "Move to the new bank", 5, long, root, step: 420)
-  Seed.past!(payments, "Read the bank's books", 3, wordy, root)
+  # One thread for each check that opens it, since the page keeps what a visit read.
+  for title <- ["Read the bank's books", "Read the depot's books"],
+      do: Seed.past!(payments, title, 3, wordy, root)
+
+  # So long that one click on a mark does not read back to its first turns.
+  logs =
+    for n <- 1..12,
+        do:
+          {"Question #{n} about the logs?", for(k <- 1..70, do: "Log #{k} of day #{n} is right.")}
+
+  Seed.past!(payments, "Read the harbour logs", 3, logs, root)
   Seed.past!(payments, "Backup policy", 6, List.insert_at(talk.(60), 4, keep), root)
   # The same traps on the other side of the link.
   # Its folder has a file that is not committed, for the diff seen from the other machine.

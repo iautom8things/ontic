@@ -208,7 +208,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "thread" => thread_json(thread, read.session, only),
       "entries" => Enum.slice(entries, from, upto - from),
       "cursor" => cursor,
-      "earlier_turns" => cursor && earlier_turns(read, Enum.take(entries, from)),
+      "earlier_turns" => earlier_turns(read, cursor, Enum.take(entries, from)),
       "session_id" => id || (read.session && read.session.id),
       "status" => read.status && to_string(read.status),
       "mode" => read.mode && to_string(read.mode),
@@ -221,8 +221,14 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # The owner's turns before this page: those the window lacks, and those of it that a page
-  # further back sends.
-  defp earlier_turns(read, cut) do
+  # further back sends. None before the thread's first page. Where the thread took over from
+  # another session its pages end too, so there this says nothing.
+  defp earlier_turns(%{session: session}, nil, _cut) do
+    sessions = Thread.resume_sessions(session)
+    if Thread.earlier_handoff_sessions(sessions, session) == [], do: 0
+  end
+
+  defp earlier_turns(read, _cursor, cut) do
     Thread.earlier_turns(read.chain, read.before, []) +
       Enum.count(cut, &(&1["type"] == "you" and &1["from"] == nil))
   end
@@ -3931,6 +3937,10 @@ defmodule OnticWeb.ThreadLive.Remote do
                   <.spinner :if={@remote.earlier} size="sm" /> Show earlier
                 </.button>
               </div>
+              <ThreadComponents.thread_start :if={
+                @remote.loaded and !@remote.closed and @remote.cursor == nil and
+                  @remote.earlier_turns == 0 and @remote.rows != []
+              } />
               <%!-- A message's menu is one listener on the page, as on a thread here. --%>
               <div
                 id="entries"

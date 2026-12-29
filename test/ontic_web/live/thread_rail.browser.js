@@ -43,7 +43,7 @@ async page => {
       same("a turn in view", here, true)
       if (n > 5) {
         const name = await number.getAttribute("aria-label")
-        if (!/^\d+ earlier turns$/.test(name) || parseInt(name) < before) throw new Error("Wrong number: " + name)
+        if (!/^Show \d+ earlier turns$/.test(name) || parseInt(name.slice(5)) < before) throw new Error("Wrong number: " + name)
       } else same("a number over 5 turns", await number.isVisible(), false)
 
       // What the card names is what a click opens, near and far.

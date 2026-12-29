@@ -382,7 +382,7 @@ async page => {
     }, key)
     check(await row.getAttribute("id") === expected, "Wrong profile highlighted")
     await shots("usage")
-    results.push({width, sizes, key})
+    results.push({width, key})
   }
   return results
 }

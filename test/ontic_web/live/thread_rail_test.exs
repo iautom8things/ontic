@@ -265,6 +265,24 @@ defmodule OnticWeb.ThreadRailTest do
     {page, _state, _id} = Remote.page(thread, limit: 2, before: page["cursor"])
     assert page["earlier_turns"] == 1
     {page, _state, _id} = Remote.page(thread, limit: 9)
+    assert {page["cursor"], page["earlier_turns"]} == {nil, 0}
+  end
+
+  @tag spec: "ontic.web.threads.req.earlier_history"
+  test "a linked machine's page is no start of the thread where it took over from a session" do
+    FakeHarness.put_env(Ontic.Harness, modules: %{})
+    %{agent: agent} = env_pm!()
+    first = row!(agent, %{started_at: ~U[2026-12-09 16:00:00.000000Z]})
+    {hsid, pointer} = jsonl!([prompt("Go on.", "2026-12-09T17:01:00Z")])
+
+    row!(agent, %{
+      harness_session_id: hsid,
+      pointer: pointer,
+      handoff_from_id: first.id,
+      started_at: ~U[2026-12-09 17:00:00.000000Z]
+    })
+
+    {page, _state, _id} = Remote.page(Thread.load(env_slug()), limit: 9)
     assert {page["cursor"], page["earlier_turns"]} == {nil, nil}
   end
 

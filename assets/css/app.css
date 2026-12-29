@@ -3450,9 +3450,12 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 }
 
 .o-rail [data-earlier-turns] {
+  display: block;
+  padding-inline: var(--o-sp-1) 0;
   color: var(--o-graphite);
   font-size: var(--o-fs-caption);
   font-weight: var(--o-weight-regular);
+  line-height: 1.2;
   transition: transform var(--o-dur-quick) var(--o-ease-out);
 
   &:hover, &:focus-visible { color: var(--o-ink); }
