@@ -229,6 +229,10 @@ defmodule Ontic.Evals.Elsewhere do
         {:ok, %{"state" => "ended", "result" => %{} = result} = answer} ->
           write_down(trial, result, answer["carried"])
 
+        {:ok, %{"state" => "ended"}} ->
+          :ok = TrialRunner.record!(trial, TrialRun.nothing(:error), [])
+          confirm(trial)
+
         {:ok, %{"state" => state}} when state in ["stopped", "taken"] ->
           TrialRunner.record!(trial, TrialRun.nothing(:ended_by_owner), [])
 
@@ -236,12 +240,22 @@ defmodule Ontic.Evals.Elsewhere do
         {:ok, %{"state" => "unknown"}} ->
           lost(trial)
 
-        _runs_or_no_answer ->
+        {:ok, _runs} ->
           {:snooze, @look_s}
+
+        _no_answer ->
+          unanswered(trial)
       end
     else
       away(trial)
     end
+  end
+
+  # A run takes an hour at most, so nobody answers for one this old any more.
+  defp unanswered(trial) do
+    if DateTime.diff(DateTime.utc_now(), trial.started_at, :hour) >= 24,
+      do: TrialRunner.record!(trial, TrialRun.nothing(:network), []),
+      else: {:snooze, @away_s}
   end
 
   defp write_down(%{experiment: experiment} = trial, result, carried) do

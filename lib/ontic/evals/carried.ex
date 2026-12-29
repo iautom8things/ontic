@@ -11,62 +11,60 @@ defmodule Ontic.Evals.Carried do
   alias Ontic.Tools.Thread
 
   @texts ["reply.md", "calls.jsonl", "changes.diff", "changes.missing"]
-  @text_bytes 1024 * 1024
-  @file_bytes 256 * 1024
-  @files_bytes 2 * 1024 * 1024
+  @bytes %{"texts" => 512 * 1024, "files" => 256 * 1024}
+  # As JSON. A new tunnel gives one answer 135 seconds.
+  @all_bytes 2 * 1024 * 1024
   @files 50
+  @named 100
 
   @doc "The evidence in `folder` as it may leave this machine."
   @spec pack(Path.t()) :: map()
   def pack(folder) do
-    {texts, left} =
-      for name <- @texts,
-          {:ok, text} <- [File.read(Path.join(folder, name))],
-          reduce: {%{}, []} do
-        {texts, left} ->
-          {text, hidden} = if name == "changes.diff", do: shown(text), else: {text, []}
+    root = Path.join(folder, "files")
+    texts = for name <- @texts, File.exists?(Path.join(folder, name)), do: {"texts", folder, name}
+    files = for path <- regular(root), do: {"files", root, path}
+    none = {%{"texts" => %{}, "files" => %{}}, [], @all_bytes}
 
-          case screened(text, @text_bytes) do
-            {:ok, text} -> {Map.put(texts, name, text), left ++ hidden}
-            {:error, why} -> {texts, left ++ hidden ++ [left(name, why)]}
-          end
-      end
+    {packed, left, _room} =
+      Enum.reduce(texts ++ files, none, fn {kind, root, path}, {packed, left, room} ->
+        with :ok <- allowed(kind, path, map_size(packed["files"])),
+             {:ok, text} <- read(Path.join(root, path), @bytes[kind]),
+             {text, hidden} =
+               if({kind, path} == {"texts", "changes.diff"}, do: shown(text), else: {text, []}),
+             {:ok, text, bytes} <- screened(text, room) do
+          {put_in(packed, [kind, path], text), left ++ hidden, room - bytes}
+        else
+          {:error, why} -> {packed, left ++ [left(path, why)], room}
+        end
+      end)
 
-    {files, left} = files(Path.join(folder, "files"), left)
-    %{"texts" => texts, "files" => files, "left_out" => Enum.uniq(left)}
+    Map.put(packed, "left_out", left |> Enum.uniq() |> named())
   end
 
   defp left(path, why), do: %{"path" => path, "why" => why}
 
-  defp files(root, left) do
-    {files, left, _bytes} =
-      for path <- regular(root), reduce: {%{}, left, 0} do
-        {files, left, bytes} ->
-          room = min(@file_bytes, @files_bytes - bytes)
-
-          with {:ok, text} <- file(root, path, map_size(files), room) do
-            {Map.put(files, path, text), left, bytes + byte_size(text)}
-          else
-            {:error, why} -> {files, left ++ [left(path, why)], bytes}
-          end
-      end
-
-    {files, left}
+  defp named(left) do
+    case Enum.split(left, @named) do
+      {left, []} -> left
+      {left, more} -> left ++ [left("#{length(more)} more", "The list is too long.")]
+    end
   end
+
+  defp allowed("files", path, count) do
+    cond do
+      secret?(path) -> {:error, "It may hold secrets."}
+      count >= @files -> {:error, "There are too many files."}
+      true -> :ok
+    end
+  end
+
+  defp allowed("texts", _name, _count), do: :ok
 
   # A link the agent made is no file of the room.
   defp regular(root) do
     for path <- Path.wildcard(Path.join(root, "**"), match_dot: true),
         match?({:ok, %{type: :regular}}, File.lstat(path)),
         do: Path.relative_to(path, root)
-  end
-
-  defp file(root, path, count, bytes) do
-    cond do
-      secret?(path) -> {:error, "It may hold secrets."}
-      count >= @files -> {:error, "There are too many files."}
-      true -> with {:ok, text} <- read(Path.join(root, path), bytes), do: screened(text, bytes)
-    end
   end
 
   defp read(path, bytes) do
@@ -78,11 +76,16 @@ defmodule Ontic.Evals.Carried do
 
   defp secret?(path), do: Thread.secret_name?("/room/" <> path)
 
-  defp screened(text, bytes) do
-    cond do
-      byte_size(text) > bytes -> {:error, "It is too large."}
-      not String.valid?(text) or String.contains?(text, <<0>>) -> {:error, "It is no text."}
-      true -> screen(text)
+  # The text as it may leave, with the bytes it takes on the way.
+  defp screened(text, room) do
+    with true <- String.valid?(text) and not String.contains?(text, <<0>>),
+         {:ok, text} <- screen(text),
+         bytes when bytes <= room <- text |> Jason.encode!() |> byte_size() do
+      {:ok, text, bytes}
+    else
+      false -> {:error, "It is no text."}
+      {:error, why} -> {:error, why}
+      _larger -> {:error, "It is too large."}
     end
   end
 
@@ -115,7 +118,7 @@ defmodule Ontic.Evals.Carried do
 
   @doc """
   Writes what `pack/1` made into `folder` and answers the digest of its texts, or nil when it
-  is no evidence. A path that leads out of the folder is left out.
+  is no evidence. A path that leads out of the folder or cannot be written is left out.
   """
   @spec keep!(Path.t(), term()) :: String.t() | nil
   def keep!(folder, %{"texts" => %{} = texts, "files" => %{} = files} = carried) do
@@ -126,8 +129,7 @@ defmodule Ontic.Evals.Carried do
 
     for {path, text} <- files, is_binary(text), {:ok, path} <- [Path.safe_relative(path)] do
       path = Path.join([folder, "files", path])
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, text)
+      with :ok <- File.mkdir_p(Path.dirname(path)), do: File.write(path, text)
     end
 
     beside = Map.take(carried, ["left_out", "unanswered"])

@@ -10,11 +10,13 @@ defmodule OnticWeb.Peer.EvalsController do
     * `GET /peer/v1/agent/evals/runs/:id` - its `state`, and once it ended its `result` and what
       it left as `carried`.
     * `POST /peer/v1/agent/evals/runs/:id/taken` - the result is over there, so it goes here.
-    * `POST /peer/v1/agent/evals/stop` - stops the trials `ids` of `experiment_id`.
+    * `POST /peer/v1/agent/evals/stop` - stops the trials `ids` of `experiment_id`, 500 at most.
   """
   use OnticWeb, :controller
 
   alias Ontic.Evals.Guests
+
+  @most_ids 500
 
   def start(conn, params) do
     case Guests.start(from(conn), params) do
@@ -28,6 +30,12 @@ defmodule OnticWeb.Peer.EvalsController do
   def taken(conn, %{"id" => id}) do
     :ok = Guests.taken(from(conn), id)
     json(conn, %{ok: true})
+  end
+
+  def stop(conn, %{"ids" => [_ | _] = ids}) when length(ids) > @most_ids do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> json(%{error: "A stop names #{@most_ids} runs at most."})
   end
 
   def stop(conn, %{"experiment_id" => experiment_id, "ids" => ids}) when is_list(ids) do

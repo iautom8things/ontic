@@ -339,6 +339,73 @@ defmodule Ontic.Evals.ElsewhereTest do
     assert %{path: ".env", why: "It may hold secrets."} in Carried.left_out(here)
   end
 
+  test "the largest result comes through whole, and what is over the limit is named", c do
+    task!(c.folder)
+    {_, trial} = started!(c)
+    assert {:snooze, _} = TrialRunner.perform(trial.id)
+    :ok = Guests.perform(trial.id)
+
+    folder = Ontic.TestTmp.dir!("large")
+    File.mkdir_p!(Path.join(folder, "files"))
+    # Each of these bytes takes six on the way.
+    File.write!(Path.join(folder, "reply.md"), String.duplicate("\e", 200 * 1024))
+    File.write!(Path.join(folder, "calls.jsonl"), String.duplicate("a", 600 * 1024))
+
+    for n <- 1..200,
+        do: File.write!(Path.join(folder, "files/#{n}.md"), String.duplicate("b ", 90 * 1024))
+
+    packed = Carried.pack(folder)
+    bytes = packed |> Jason.encode!() |> byte_size()
+    assert bytes in (1700 * 1024)..(2100 * 1024)
+    assert length(packed["left_out"]) == 101
+    assert %{"path" => "calls.jsonl", "why" => "It is too large."} in packed["left_out"]
+
+    there = Path.join([Ontic.Paths.state_dir(), "evals", "guests", trial.id, "carried.json"])
+    File.write!(there, Jason.encode!(packed))
+    assert :ok = TrialRunner.perform(trial.id)
+    assert %{status: :ended, ending: :finished} = Repo.reload!(trial)
+    kept = Room.trial_dir(trial)
+    assert File.stat!(Path.join(kept, "reply.md")).size == 200 * 1024
+    assert length(File.ls!(Path.join(kept, "files"))) == map_size(packed["files"])
+  end
+
+  test "a result that cannot be read ends the run, and so does a day without an answer", c do
+    task!(c.folder)
+    {experiment, trial} = started!(c)
+    assert {:snooze, _} = TrialRunner.perform(trial.id)
+    :ok = Guests.perform(trial.id)
+    Repo.get!(Guest, trial.id) |> Ecto.Changeset.change(result: nil) |> Repo.update!()
+    assert :ok = TrialRunner.perform(trial.id)
+    assert %{status: :ended, end_reason: "error"} = Repo.reload!(trial)
+
+    [next | _] = Enum.filter(Experiments.trials(experiment.id), &(&1.status == :waiting))
+    assert {:snooze, _} = TrialRunner.perform(next.id)
+    carry!(fn _path, _conn -> :lost end)
+    assert {:snooze, _} = TrialRunner.perform(next.id)
+
+    Repo.reload!(next)
+    |> Ecto.Changeset.change(started_at: DateTime.add(DateTime.utc_now(), -1, :day))
+    |> Repo.update!()
+
+    assert :ok = TrialRunner.perform(next.id)
+    assert %{status: :ended, end_reason: "network"} = Repo.reload!(next)
+  end
+
+  test "a machine that only connects here takes no run, and nothing is sent", c do
+    task!(c.folder)
+    planned = experiment!(c)
+    link!(["personal"], %{enabled: false, they_connect: true, ssh_target: nil})
+    assert {:error, {:off, why}} = Experiments.start(planned, "owner")
+    assert why =~ "cannot open a connection to annex"
+    refute_received {:sent, _, _, _}
+  end
+
+  test "a stop names 500 runs at most", c do
+    ids = for _ <- 1..501, do: Ecto.UUID.generate()
+    assert {:snooze, _} = Elsewhere.stop("annex", c.agent.id, ids)
+    assert Repo.aggregate(Guest, :count) == 0
+  end
+
   test "a result goes after 14 days, and all of it when the link is removed", c do
     now = DateTime.utc_now()
 
