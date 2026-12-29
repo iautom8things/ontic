@@ -748,14 +748,17 @@ defmodule OnticWeb.RailInboxTest do
         peer_rows([
           peer_agent("annex", "ev-1", :working, ref: "ev-1"),
           peer_agent("depot", "ev-2", :working, ref: "ev-2"),
-          peer_agent("depot", "ev-3", :waiting, waiting: 1)
+          peer_agent("depot", "ev-3", :waiting, waiting: 1),
+          peer_agent("depot", "ev-4", :stuck, []),
+          # A reply waits for nobody, so it does not count.
+          peer_agent("depot", "ev-5", :idle, unread_reply?: true)
         ])
 
       there = list(sections, peers: peers, machine: "annex", open: "open")
       assert Enum.map(there.days, &slugs/1) == [~w(peer:annex--ev-1)]
       assert slugs(there.elsewhere) == ["open"]
       # A question on a machine the filter hides is never lost.
-      assert %{entries: [], elsewhere: [{"depot", 1}]} = there.needs
+      assert %{entries: [], elsewhere: [{"depot", 2}]} = there.needs
 
       none = list(sections, machine: "annex", open: "pm")
       assert Rail.list_empty?(none)

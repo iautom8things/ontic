@@ -40,9 +40,9 @@ defmodule OnticWeb.ProjectLive.Linked do
     do: open(instance, slug, socket)
 
   def mount(%{"instance" => instance, "slug" => slug}, socket) do
-    case here(instance, slug) do
-      %{slug: own} -> {:ok, push_navigate(socket, to: ~p"/projects/#{own}")}
-      nil -> open(instance, slug, socket)
+    case here([{instance, slug}]) do
+      %{{^instance, ^slug} => own} -> {:ok, push_navigate(socket, to: ~p"/projects/#{own}")}
+      _none -> open(instance, slug, socket)
     end
   end
 
@@ -66,14 +66,28 @@ defmodule OnticWeb.ProjectLive.Linked do
      |> read()}
   end
 
-  # The same project on this machine, by the rule `Remote.of_project/2` finds the linked ones.
-  defp here(instance, slug) do
-    entry = instance |> Store.get() |> entry(slug)
+  @doc """
+  The projects of linked machines, as `{machine, slug}`, that this machine has too, each with
+  its slug here, by the rule `Remote.of_project/2` finds the linked ones. The page of such a
+  one leads to the page here, and the rail gives it no row of its own.
+  """
+  @spec here([{String.t(), String.t()}]) :: %{{String.t(), String.t()} => String.t()}
+  def here(projects) do
+    entries =
+      for {machine, slug} = key <- projects, entry = machine |> Store.get() |> entry(slug) do
+        {key, entry}
+      end
 
-    if entry do
+    if entries == [] do
+      %{}
+    else
       open = Enum.filter(Projects.list(as: :owner), &is_nil(&1.archived_at))
       repositories = Repository.all(open)
-      Enum.find(open, &same?(&1, repositories[&1.id], entry))
+
+      for {key, entry} <- entries,
+          own = Enum.find(open, &same?(&1, repositories[&1.id], entry)),
+          into: %{},
+          do: {key, own.slug}
     end
   end
 
