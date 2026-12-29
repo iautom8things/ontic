@@ -13,17 +13,20 @@ defmodule Ontic.Runtime.Reaper do
       macOS hides the environment of SIP-protected binaries such as
       /bin/zsh, /bin/sh and /bin/sleep, even for the user's own processes
       (S0e), so this alone misses them.
-    * the cwd: an orphan of the same user whose cwd is in Ontic's own state
-      directory, from one `lsof -d cwd` call on macOS (procfs on Linux). An
-      orphan whose environment names another session is left alone. One that
-      names none stays too, with a line in the log, when nobody can tell whose
-      it is: another session works in the same folder, or a process that is not
-      the session's is in its process group. A checkout is a folder the owner
-      works in too, so there only the environment counts, and a server they
-      started in the same folder keeps running. On macOS a leftover that hides its environment stays too.
+    * the cwd, on Linux: an orphan of the same user whose cwd is in Ontic's own
+      state directory. An orphan whose environment names another session is left
+      alone. One that names none stays too, with a line in the log, when nobody
+      can tell whose it is: another session works in the same folder, or a
+      process that is not the session's is in its process group. A checkout is a
+      folder the owner works in too, so there only the environment counts, and a
+      server they started in the same folder keeps running.
 
-  A child that left the group and hides its environment can work in a checkout too. When a
-  session ends in order, `below/2` notes what runs under its harness before the harness is
+  macOS has no cgroups, so nothing tells an orphan of a session from a program the owner
+  started in that folder and detached. There an orphan stays, and one `lsof -d cwd` call
+  finds it for the log.
+
+  A child that left the group can hide its environment, in a checkout and on macOS too. When
+  a session ends in order, `below/2` notes what runs under its harness before the harness is
   stopped, and `reap/3` ends what is left of that, wherever it works.
 
   Linux limits cwd matches to orphans with no terminal. An orphan's parent is
@@ -449,11 +452,15 @@ defmodule Ontic.Runtime.Reaper do
       strangers =
         for {pid, %{pgid: group}} <- procs, pid not in own, into: MapSet.new(), do: group
 
-      MapSet.split_with(orphans, &(procs[&1].pgid not in strangers))
+      MapSet.split_with(orphans, &(marked?(procs[&1]) and procs[&1].pgid not in strangers))
     else
       {MapSet.new(), orphans}
     end
   end
+
+  # Proc lists only orphans of Ontic's own cgroup, and only it reads a start time. An orphan
+  # from ps on macOS carries no mark, so it may be the owner's.
+  defp marked?(proc), do: is_map_key(proc, :start)
 
   defp in_folder(cwd, dirs) when is_binary(cwd) and cwd != "/" do
     # The OS reports a cwd with its symlinks resolved (/var is /private/var

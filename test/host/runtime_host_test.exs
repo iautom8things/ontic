@@ -15,6 +15,8 @@ defmodule Ontic.Host.RuntimeHostTest do
   @moduletag :host
   @moduletag timeout: 180_000
 
+  @macos :os.type() == {:unix, :darwin}
+
   defp alive_in_group?(pgid) do
     {out, 0} = System.cmd("ps", ["-A", "-o", "pgid="])
     out |> String.split() |> Enum.member?(to_string(pgid))
@@ -150,11 +152,50 @@ defmodule Ontic.Host.RuntimeHostTest do
     {_res, captured} = with_log(fn -> :ok = Runtime.end_session(id) end)
 
     assert eventually(fn -> not os_alive?(child) end)
-    assert captured =~ "reaped pid #{child} (sleep) left by session #{id}"
+
+    assert captured =~
+             "reaped pid #{child} (#{if @macos, do: "/bin/"}sleep) left by session #{id}"
 
     # The loose one let go of the harness before, so it looks like the foreign one.
     assert os_alive?(loose)
     assert os_alive?(foreign)
+  end
+
+  @tag spec: "ontic.runtime.session.req.end_cleanup"
+  test "in a thread's own folder a hidden child ends, and on a Mac the owner's detached program lives",
+       %{seeded: s, log: log} do
+    {:ok, thread} = Ontic.Threads.create(s.triage, %{})
+    id = start!(s.pm, thread_id: thread.id)
+    cwd = Repo.get!(Session, id).cwd
+    assert Reaper.managed_cwd?(cwd)
+
+    # As from a shell of the owner that has closed since.
+    start = "(/bin/sleep 600 >/dev/null 2>&1 & echo $!)"
+    {out, 0} = System.cmd("sh", ["-c", start], cd: cwd, env: [{"ONTIC_SESSION", nil}])
+    detached = out |> String.trim() |> String.to_integer()
+
+    say!(id, "m-1", "!hidden_child child #{cwd}")
+    await_status(id, :idle)
+    assert eventually(fn -> length(FakeHarness.entries(log, "child")) == 1 end)
+    [%{"pid" => child}] = FakeHarness.entries(log, "child")
+
+    on_exit(fn ->
+      pids = Enum.map([detached, child], &to_string/1)
+      System.cmd("kill", ["-9" | pids], stderr_to_stdout: true)
+    end)
+
+    assert os_alive?(detached) and os_alive?(child)
+    {_res, captured} = with_log(fn -> :ok = Runtime.end_session(id) end)
+
+    assert eventually(fn -> not os_alive?(child) end)
+
+    assert captured =~
+             "reaped pid #{child} (#{if @macos, do: "/bin/"}sleep) left by session #{id}"
+
+    if @macos do
+      assert os_alive?(detached)
+      assert captured =~ "Ontic left pid #{detached}"
+    end
   end
 
   @tag spec: "ontic.runtime.session.req.leftovers_dry_run"
@@ -211,15 +252,17 @@ defmodule Ontic.Host.RuntimeHostTest do
     # While another session works in the folder, nobody can tell whose the orphan is.
     {found, captured} = with_log(fn -> Reaper.reap(id, cwd) end)
     assert Enum.map(found, & &1.pid) == [tagged]
-    assert captured =~ "Ontic left pid #{sip_orphan} (sleep) running"
+    assert captured =~ "Ontic left pid #{sip_orphan} "
     assert eventually(fn -> not os_alive?(tagged) end)
     assert Enum.all?([sip_orphan, other, sheltered], &os_alive?/1)
 
     System.cmd("kill", ["-9", to_string(other)])
     assert eventually(fn -> not os_alive?(other) end)
 
-    assert Enum.map(Reaper.reap(id, cwd), & &1.pid) == [sip_orphan]
-    assert eventually(fn -> not os_alive?(sip_orphan) end)
+    # macOS has no mark that tells it from a program the owner started there and detached.
+    ended = if @macos, do: [], else: [sip_orphan]
+    assert Enum.map(Reaper.reap(id, cwd), & &1.pid) == ended
+    assert eventually(fn -> os_alive?(sip_orphan) == @macos end)
     assert os_alive?(sheltered)
 
     # Unmanaged user repo cwd never lsof-reaps unrelated ppid==1 orphans on macOS or Linux.
@@ -266,7 +309,7 @@ defmodule Ontic.Host.RuntimeHostTest do
   @tag spec: "ontic.helpers.own_workdir"
   @tag spec: "ontic.runtime.session.req.project_threads"
   @tag spec: "ontic.runtime.session.req.end_cleanup"
-  test "ending a helper or thread session reaps only its own SIP-hidden child and leaves siblings running",
+  test "on Linux ending a helper or thread session reaps only its own orphan, and siblings go on",
        %{seeded: s} do
     pm = start!(s.pm)
     helper = Agents.get("helper")
@@ -283,7 +326,8 @@ defmodule Ontic.Host.RuntimeHostTest do
     [in_pm, in_helper, in_thread] = Enum.map([pm, helper_a, thread_a], orphan_in)
 
     on_exit(fn ->
-      System.cmd("kill", ["-9", to_string(in_pm), to_string(in_thread)], stderr_to_stdout: true)
+      pids = Enum.map([in_pm, in_helper, in_thread], &to_string/1)
+      System.cmd("kill", ["-9" | pids], stderr_to_stdout: true)
     end)
 
     assert eventually(fn -> Enum.all?([in_pm, in_helper, in_thread], &os_alive?/1) end)
@@ -292,7 +336,7 @@ defmodule Ontic.Host.RuntimeHostTest do
     :ok = Runtime.end_session(helper_a)
     assert_receive {:DOWN, ^h_ref, :process, ^h_pid, _}, 20_000
 
-    assert eventually(fn -> not os_alive?(in_helper) end)
+    assert eventually(fn -> os_alive?(in_helper) == @macos end)
     assert os_alive?(in_pm)
     assert os_alive?(in_thread)
     assert Runtime.whereis(pm) && Runtime.whereis(thread_a)
@@ -301,7 +345,7 @@ defmodule Ontic.Host.RuntimeHostTest do
     :ok = Runtime.end_session(thread_a)
     assert_receive {:DOWN, ^t_ref, :process, ^t_pid, _}, 20_000
 
-    assert eventually(fn -> not os_alive?(in_thread) end)
+    assert eventually(fn -> os_alive?(in_thread) == @macos end)
     assert os_alive?(in_pm)
     assert Runtime.whereis(pm)
   end
