@@ -734,8 +734,12 @@ defmodule OnticWeb.Live.Shell do
 
   defp handle_info({:shell_usage, profiles}, socket), do: {:halt, put_usage(socket, profiles)}
 
+  # The focus hides threads and changes none, so the last read draws it at once. What changed
+  # since that read comes with the next one.
   defp handle_info({:domain_focus_changed, focus}, socket) do
-    presence = thread_presence()
+    {{presence, _tuck_counts}, fresh?} = ShellCache.last_threads()
+    presence = watched(presence, socket)
+    socket = if fresh?, do: socket, else: refresh_threads(socket)
     OnticWeb.Rail.refocus(focus)
     send_update(OnticWeb.NewThread, id: "shell-new-thread", machines: nil)
     send_update(DomainFocus, id: "more-domain-focus", focus: focus)

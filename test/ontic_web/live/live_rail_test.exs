@@ -429,6 +429,41 @@ defmodule OnticWeb.LiveRailTest do
       for source <- ~w(holds sessions threads), do: refute(is_map_key(read, source))
     end
 
+    @tag spec: "ontic.web.shell.req.live_rail"
+    test "a new focus draws the threads of the last read, and one that changed since follows", %{
+      conn: conn
+    } do
+      ToolsHelpers.seed!()
+      pm = Agents.get("triage-pm")
+      {:ok, thread} = Threads.create_standalone(%{agent: pm, title: "First crate"}, by: :owner)
+      previous = OnticWeb.DomainFocus.get()
+      on_exit(fn -> OnticWeb.DomainFocus.set(previous) end)
+      OnticWeb.DomainFocus.set(:all)
+
+      Ontic.TestEnv.put(:shell_cache_enabled, true)
+      OnticWeb.ShellCache.read_threads()
+      {:ok, view, _html} = live(conn, ~p"/usage")
+      render_async(view)
+      row = "#thread-row-#{thread.id}"
+      assert has_element?(view, row, "First crate")
+
+      # The page is not told, but the last read is known to be out of date.
+      Repo.update_all(from(t in Threads.Thread, where: t.id == ^thread.id),
+        set: [title: "Moved box"]
+      )
+
+      OnticWeb.ShellCache.invalidate()
+
+      read = queries(view, fn -> OnticWeb.DomainFocus.set(:work) end)
+      for source <- ~w(holds lines), do: refute(is_map_key(read, source))
+      assert has_element?(view, row, "First crate")
+
+      assert Ontic.RuntimeCase.eventually(
+               fn -> has_element?(view, row, "Moved box") end,
+               5_000
+             )
+    end
+
     # Everything the view's process sends to the browser while `fun` runs.
     defp sent(view, fun) do
       :erlang.trace(view.pid, true, [:send])
