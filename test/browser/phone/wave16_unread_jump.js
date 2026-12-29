@@ -16,7 +16,15 @@ async page => {
       }
       await shot(name.replaceAll(" ", "-"))
     }
-    const wheel = async dy => { await tab.mouse.wheel(0, dy); await tab.waitForTimeout(400) }
+    const wheel = async dy => {
+      await tab.mouse.wheel(0, dy)
+      await tab.waitForTimeout(400)
+      // WebKit goes a long way in many small steps, and a click in the middle would go under.
+      await tab.evaluate(async () => {
+        const s = document.querySelector("#main")
+        for (let last = null; last !== s.scrollTop;) { last = s.scrollTop; await new Promise(done => setTimeout(done, 100)) }
+      })
+    }
     const look = () => tab.evaluate(() => {
       const box = el => { const r = el?.getBoundingClientRect(); return r && {top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right)} }
       const s = document.querySelector("#main")

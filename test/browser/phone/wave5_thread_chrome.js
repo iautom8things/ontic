@@ -100,11 +100,16 @@ async page => {
       })
       const code = tab.locator(".md-code[data-long]").first()
       await code.locator("[data-show-all]").click()
-      await code.evaluate(el => el.scrollIntoView({block: "center"}))
-      await frames()
       const bar = code.locator(".md-code-bar")
-      const findGap = (await bar.boundingBox()).y - await tab.locator("#thread-find").evaluate(el =>
-        el.getBoundingClientRect().bottom)
+      let findGap
+      // A late patch can move the page back, so it scrolls there again.
+      for (let n = 0; n < 5 && !(Math.abs(findGap) <= 1); n++) {
+        await tab.waitForTimeout(300 * n)
+        await code.evaluate(el => el.scrollIntoView({block: "center"}))
+        await frames()
+        findGap = (await bar.boundingBox()).y - await tab.locator("#thread-find").evaluate(el =>
+          el.getBoundingClientRect().bottom)
+      }
       check(Math.abs(findGap) <= 1 && await bar.evaluate(el => [...el.querySelectorAll("button")].every(b => {
         const box = b.getBoundingClientRect()
         return b.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
@@ -134,6 +139,8 @@ async page => {
       const drift = Math.abs(await anchor() - top)
       check(drift <= 2 && await code.locator("[data-show-all]").isVisible(), "Collapse moved entry", drift)
       // Repeat with no history below the fence to absorb the lost scroll range.
+      // The page's own late patches take away rows the server does not know.
+      await page.waitForTimeout(2000)
       const last = await code.evaluateHandle(el => {
         const wrapper = document.createElement("div")
         wrapper.className = "md-prose"

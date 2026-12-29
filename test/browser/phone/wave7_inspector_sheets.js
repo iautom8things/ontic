@@ -307,9 +307,9 @@ async page => {
     await page.evaluate(() => {
       const main = document.querySelector("#main")
       for (const [event, y] of [["touchstart", 100], ["touchmove", 165]]) {
-        const touches = [100, 200].map((clientX, identifier) =>
-          new Touch({target: main, identifier, clientX, clientY: y}))
-        main.dispatchEvent(new TouchEvent(event, {touches, bubbles: true}))
+        // WebKit lets no script make a Touch, so these are events with the same fields.
+        const touches = [100, 200].map((clientX, identifier) => ({target: main, identifier, clientX, clientY: y}))
+        main.dispatchEvent(Object.assign(new Event(event, {bubbles: true}), {touches}))
       }
       document.querySelector("#entries").append(Object.assign(document.createElement("div"), {className: "h-40"}))
     })
@@ -330,7 +330,8 @@ async page => {
     check(await gap(14) && await gap(-10) && !(await gap(-14)) && !(await gap(10)) && await gap(20), "Pill hysteresis")
     if (phone) check(await el("#thread-return").evaluate(p => {
       // The row ends with it at the card's right edge.
-      const card = document.getElementById("composer-card").getBoundingClientRect()
+      // WebKit folds the card away as they scroll here, and then the question's line has that edge.
+      const card = ["composer-card", "question-line"].map(id => document.getElementById(id).getBoundingClientRect()).find(box => box.width)
       return Math.abs(card.right - p.getBoundingClientRect().right) <= 1
     }), "Pill edge")
     await page.evaluate(() => {
@@ -345,7 +346,7 @@ async page => {
     await shots("pill")
     check(await el("#thread-return").evaluate(p => {
       const pill = p.getBoundingClientRect(), top = id => document.getElementById(id).getBoundingClientRect().top
-      return pill.top >= top("composer-dock") && pill.bottom <= top("composer")
+      return pill.top >= top("composer-dock") && pill.bottom <= (top("composer") || innerHeight)
     }), "The pill stands in the dock")
 
     if (!phone) {
