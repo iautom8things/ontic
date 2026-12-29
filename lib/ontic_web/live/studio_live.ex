@@ -354,6 +354,17 @@ defmodule OnticWeb.StudioLive do
         options={@questions}
         class="mb-5 desk:w-fit"
       />
+      <p
+        :if={@question != "time"}
+        id="studio-asks"
+        class="mb-4 max-w-(--o-measure) text-meta text-graphite"
+      >
+        {if @question == "setup",
+          do: "Does a text change what your agent does here?",
+          else:
+            "Which program is best at a task? Each run gets an empty room and never sees the answer."}
+      </p>
+
       <ul :if={@experiments != []} id="studio-experiments" class="border-t border-line">
         <.row :for={experiment <- @experiments} experiment={experiment} />
       </ul>

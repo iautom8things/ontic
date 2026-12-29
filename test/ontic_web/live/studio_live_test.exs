@@ -72,8 +72,16 @@ defmodule OnticWeb.StudioLiveTest do
     {:ok, view, _html} = live(conn, ~p"/evals")
     assert has_element?(view, "#experiment-asks-first")
     refute has_element?(view, "#experiment-repo-tasks")
+    assert has_element?(view, "#studio-asks", "Does a text change what your agent does here?")
 
     view |> element("#studio-question-clean") |> render_click()
+
+    assert has_element?(
+             view,
+             "#studio-asks",
+             "Which program is best at a task? Each run gets an empty room and never sees the answer."
+           )
+
     assert has_element?(view, "#experiment-repo-tasks")
     refute has_element?(view, "#experiment-asks-first")
   end
