@@ -40,6 +40,7 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
     {:ok, view, _html} = live(conn, ~p"/workers?project=#{project.slug}")
     render_async(view)
     refute has_element?(view, "#workers-flows")
+    refute has_element?(view, "#workers-finished-flows-jump")
 
     # Start a flow for this project -> live PubSub mounts #workers-flows immediately.
     {:ok, run} =
@@ -124,6 +125,9 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
     assert has_element?(view, "#workers-flow-#{run.id}-dag")
     refute has_element?(view, "#workers-flows")
     refute has_element?(view, "#workers-flows-active")
+    jump = "#workers-finished-flows-jump[href='#workers-finished-flows']"
+    assert has_element?(view, jump, "1 finished flow")
+    refute has_element?(view, jump, "failed")
   end
 
   @tag spec: ["ontic.workers.federated_list", "ontic.workers.req.flows_pubsub_and_ui"]
@@ -155,6 +159,8 @@ defmodule OnticWeb.Live.WorkersFlowsTest do
     render_async(view)
     assert has_element?(view, "#workers-instance-willow[aria-checked=true]")
     assert has_element?(view, "#workers-flows-active", "2 active")
+    assert has_element?(view, "#workers-finished-flows-jump", "3 finished flows, 1 failed")
+    assert has_element?(view, "#workers-finished-flows-jump .text-stuck-ink", "1 failed")
 
     assert has_element?(view, "#workers-flows ~ #workers-lists #worker-willow--berths")
     assert has_element?(view, "#workers-lists ~ #workers-finished-flows", "Finished flows")

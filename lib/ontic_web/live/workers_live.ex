@@ -234,6 +234,9 @@ defmodule OnticWeb.WorkersLive do
   defp more_text(1, name), do: "1 more worker on #{name} isn't shown here."
   defp more_text(n, name), do: "#{n} more workers on #{name} aren't shown here."
 
+  defp finished_flow_text(1), do: "1 finished flow"
+  defp finished_flow_text(n), do: "#{n} finished flows"
+
   defp lead(%{lead_agent_id: id}) when is_binary(id) do
     case Agents.get(id) do
       %{name: name} -> name
@@ -488,7 +491,11 @@ defmodule OnticWeb.WorkersLive do
       end)
       |> Enum.split_with(& &1.active?)
 
-    assign(socket, active_flows: active, finished_flows: finished)
+    assign(socket,
+      active_flows: active,
+      finished_flows: finished,
+      failed_flow_count: Enum.count(finished, &(&1.status == :failed))
+    )
   end
 
   defp project_id(socket), do: socket.assigns.project && socket.assigns.project.id
@@ -2193,6 +2200,21 @@ defmodule OnticWeb.WorkersLive do
           class="mb-4"
         />
 
+        <a
+          :if={@finished_flows != []}
+          id="workers-finished-flows-jump"
+          href="#workers-finished-flows"
+          class="mb-3 inline-flex items-center gap-1.5 rounded-md text-meta font-medium text-ink-2 hover:text-ink hover:underline max-desk:min-h-(--o-hit)"
+        >
+          <span>
+            {finished_flow_text(length(@finished_flows))}<span
+              :if={@failed_flow_count > 0}
+              class="text-stuck-ink"
+            >, {@failed_flow_count} failed</span>
+          </span>
+          <.icon name="hero-arrow-down-mini" class="size-3.5 text-icon" />
+        </a>
+
         <.flows_section
           flows={@active_flows}
           expanded={@expanded_flows}
@@ -2383,8 +2405,9 @@ defmodule OnticWeb.WorkersLive do
         <section
           :if={@finished_flows != []}
           id="workers-finished-flows"
+          tabindex="-1"
           aria-labelledby="workers-finished-flows-title"
-          class="mt-6 grid min-w-0 grid-cols-1 gap-3"
+          class="mt-6 grid min-w-0 scroll-mt-16 grid-cols-1 gap-3"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h2
