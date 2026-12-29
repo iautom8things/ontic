@@ -1,7 +1,7 @@
 defmodule Ontic.Diagnose do
   @moduledoc """
-  Diagnose, the button on every failure state that sends the seeded
-  Diagnose agent to find the cause (ontic.web.shell.req.diagnose_thread).
+  Ask Operator, the button on every failure state that sends the Operator
+  (`Ontic.Operator`) to find the cause (ontic.web.shell.req.diagnose_thread).
 
   A failure is the map a page builds where it shows one:
 
@@ -21,9 +21,9 @@ defmodule Ontic.Diagnose do
   and where Ontic's repo and logs are. `message_id/1` names the failure,
   so the same failure always sends under the same message id, and
   `sent?/2` finds that id in the sessions the agent's thread carries on: a
-  second Diagnose on the same failure opens the same thread and sends
+  second tap on the same failure opens the same thread and sends
   nothing new. After End session, or any end the next session starts fresh
-  after, the conversation is gone, so Diagnose sends the brief again.
+  after, the conversation is gone, so the next tap sends the brief again.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -34,7 +34,6 @@ defmodule Ontic.Diagnose do
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.Session
 
-  @slug "diagnose"
   @error_cap 1_500
   @activity_window 30 * 60
   @activity_cap 8
@@ -59,14 +58,6 @@ defmodule Ontic.Diagnose do
           optional(:page) => String.t() | nil,
           optional(:host) => String.t() | nil
         }
-
-  @doc "The Diagnose agent's slug."
-  @spec slug() :: String.t()
-  def slug, do: @slug
-
-  @doc "Where the Diagnose agent's thread lives."
-  @spec path() :: String.t()
-  def path, do: "/chat/" <> @slug
 
   @doc """
   Ontic's repo, read only: `config :ontic, Ontic.Diagnose, repo:` (prod
@@ -115,7 +106,7 @@ defmodule Ontic.Diagnose do
   end
 
   @doc """
-  Whether the conversation `agent`'s thread carries on took message
+  Whether the conversation `agent`'s own chat carries on took message
   `message_id`: its newest chat session, unless that ended so the next
   one starts fresh, and the sessions it resumed by id.
   """
@@ -124,7 +115,7 @@ defmodule Ontic.Diagnose do
     sessions =
       Repo.all(
         from s in Session,
-          where: s.agent_id == ^agent_id and s.kind == :chat,
+          where: s.agent_id == ^agent_id and s.kind == :chat and is_nil(s.thread_id),
           order_by: [desc: s.inserted_at],
           select: map(s, [:id, :parent_session_id, :status, :end_reason])
       )
@@ -213,7 +204,7 @@ defmodule Ontic.Diagnose do
   defp scoping?({label, _id}), do: label in ~w(session parent thread)
 
   @doc """
-  Ontic's first message to the Diagnose agent for `failure`. `activity`
+  Ontic's first message to the Operator for `failure`. `activity`
   defaults to `activity/1` at the failure's time.
   """
   @spec brief(map(), [map()] | nil) :: String.t()
@@ -272,7 +263,7 @@ defmodule Ontic.Diagnose do
   end
 
   defp when_line(nil),
-    do: "the page does not say; Diagnose was tapped at #{stamp(DateTime.utc_now())}"
+    do: "the page does not say; Ask Operator was tapped at #{stamp(DateTime.utc_now())}"
 
   defp when_line(at), do: stamp(at)
 

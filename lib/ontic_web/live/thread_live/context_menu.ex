@@ -6,9 +6,9 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   actions: Quote in reply, Copy message, Copy reference (the link to the
   message's turn in the session that ran it,
   ontic.web.threads.req.message_reference), Send to another agent, Ask in
-  side chat, and Diagnose on a message where a session ran it and the
-  host keeps personal work, which puts the message and its reference on
-  Diagnose's composer for them to finish
+  side chat, and Ask Operator about this on a message where a session ran it,
+  which puts the message and its reference on the Operator's composer for
+  them to finish
   (ontic.web.threads.req.message_diagnose). ThreadLive holds it as `msg_ctx` and the Send sheet
   as `forward_msg`, both nil until they open them, so a thread at rest
   carries none of it.
@@ -189,7 +189,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
   def reference_path(_ctx, _assigns), do: nil
 
   @doc """
-  The quote chip Diagnose on a message puts on Diagnose's composer: the
+  The quote chip Ask Operator puts on the Operator's composer: the
   message, its author's mark, a label naming the author, the time and the
   thread, in that order so a cut label keeps the time ("Claude at 02:42 in
   Release prep"), and its reference, which the send puts above the quote so the
@@ -602,7 +602,7 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         icon="hero-magnifying-glass-mini"
         on_pick={JS.push("msg_ctx_pick", value: %{do: "diagnose"})}
       >
-        {if @ctx.kind == :you, do: "Diagnose this message", else: "Diagnose this reply"}
+        Ask Operator about this
       </:item>
     </.context_menu>
     """

@@ -397,7 +397,7 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       good:
         ~s|<.sheet id="info" close="close_info" width={:panel}>\n  <dl class="grid"></dl>\n</.sheet>|
     },
-    # A failure drawn as a red line by hand, with no Diagnose. A form's or
+    # A failure drawn as a red line by hand, with no Ask Operator. A form's or
     # an upload's refusal, and the refusal line a page draws when it has no
     # failure to diagnose, name a rule and keep their red line.
     %{
@@ -407,7 +407,7 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       with: ~r/\btext-stuck-ink\b/,
       unless: ~r/\bupload_errors\(|@(?:image|form)_error\b|error && !@\w*failure\b/,
       allowed: [@controls],
-      use: "<.failure failure=...>, which draws the message, Retry and Diagnose",
+      use: "<.failure failure=...>, which draws the message, Retry and Ask Operator",
       bad:
         ~s|<p :if={@read_error} role="alert" class="text-body-sm text-stuck-ink">{@read_error}</p>|,
       good:

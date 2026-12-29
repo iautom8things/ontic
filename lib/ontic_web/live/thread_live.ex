@@ -70,6 +70,7 @@ defmodule OnticWeb.ThreadLive do
     Holds,
     Messages,
     Ontology,
+    Operator,
     Repo,
     Runtime,
     Sessions,
@@ -684,16 +685,16 @@ defmodule OnticWeb.ThreadLive do
 
   defp open_find(socket, _query), do: socket
 
-  # A failure's Diagnose lands here with the failure signed
+  # A failure's Ask Operator lands here with the failure signed
   # (ontic.web.shell.req.diagnose_thread). The page sends Ontic's brief the
   # way the composer sends a message, starting the session when none is
-  # live, under the failure's own message id: a second Diagnose on the same
+  # live, under the failure's own message id: a second tap on the same
   # failure opens the thread, resumes its session and sends nothing new.
   # The failure leaves the URL, so a reload sends nothing.
   defp diagnose(socket, nil), do: socket
 
-  defp diagnose(%{assigns: %{thread: %{kind: :chat, slug: slug, agent: agent}}} = socket, token) do
-    if connected?(socket) and slug == Diagnose.slug() do
+  defp diagnose(%{assigns: %{thread: %{operator?: true, agent: agent}}} = socket, token) do
+    if connected?(socket) do
       socket = push_patch(socket, to: socket.assigns.path, replace: true)
 
       case OnticWeb.Live.Diagnose.verify(token) do
@@ -707,7 +708,7 @@ defmodule OnticWeb.ThreadLive do
           end
 
         :error ->
-          put_flash(socket, :error, "That Diagnose link is out of date. Tap Diagnose again.")
+          put_flash(socket, :error, "That link is out of date. Tap Ask Operator again.")
       end
     else
       socket
@@ -6883,13 +6884,13 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  # Diagnose starts every session running free, so its switch moves the
+  # The Operator starts every session running free, so its switch moves the
   # live session alone and never its definition
   # (ontic.web.shell.req.diagnose_run_free).
   def handle_event(
         :apply_permission,
         %{"permission" => value},
-        %{assigns: %{thread: %{kind: :chat, slug: "diagnose"}}} = socket
+        %{assigns: %{thread: %{operator?: true}}} = socket
       ) do
     permission = if value == "run_free", do: :run_free, else: :ask
 
@@ -6902,7 +6903,7 @@ defmodule OnticWeb.ThreadLive do
          put_flash(
            socket,
            :error,
-           "Diagnose is not running. Send it a message first, then change this."
+           "The Operator is not running. Send it a message first, then change this."
          )}
     end
   end
@@ -7914,17 +7915,17 @@ defmodule OnticWeb.ThreadLive do
 
   ## A message's menu
 
-  # Send to another agent and Diagnose, from a thread here or on a linked machine.
+  # Send to another agent and Ask Operator, from a thread here or on a linked machine.
   defp pick_message("forward", %{assigns: %{msg_ctx: %{} = ctx}} = socket),
     do: {:noreply, assign(socket, forward_msg: ContextMenu.forward(ctx, shown_thread(socket)))}
 
-  # Diagnose on a message sends nothing: the message rides as a quote on
-  # Diagnose's composer, wearing its author's mark and carrying its
-  # reference, and Diagnose opens with an empty field, so they ask their own
+  # Ask Operator on a message sends nothing: the message rides as a quote on
+  # the Operator's composer, wearing its author's mark and carrying its
+  # reference, and its chat opens with an empty field, so they ask their own
   # question and send it (ontic.web.threads.req.message_diagnose).
   defp pick_message("diagnose", %{assigns: %{msg_ctx: %{session: sid} = ctx}} = socket)
        when is_binary(sid) or is_map_key(ctx, :reference) do
-    slug = Diagnose.slug()
+    slug = Operator.slug()
 
     {:ok, chip} =
       Composer.Chip.new("quote", ContextMenu.diagnose_quote(ctx, shown_thread(socket)))
@@ -7935,7 +7936,7 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> assign(msg_ctx: nil)
      |> put_chips(chips, slug)
-     |> push_patch(to: Diagnose.path())}
+     |> push_patch(to: "/chat/" <> slug)}
   end
 
   defp pick_message(_pick, socket), do: {:noreply, socket}
@@ -11411,7 +11412,7 @@ defmodule OnticWeb.ThreadLive do
 
   defp placeholder(%{slug: "chief-of-staff"}), do: "Ask the chief of staff"
   defp placeholder(%{kind: :helper, name: name}), do: "Ask " <> name
-  defp placeholder(%{slug: "diagnose"}), do: "Reply to Diagnose"
+  defp placeholder(%{operator?: true}), do: "Ask the Operator"
   defp placeholder(%{kind: :worker}), do: "Message this worker"
   defp placeholder(thread), do: "Message #{Thread.the(thread)}"
 
@@ -12103,7 +12104,7 @@ defmodule OnticWeb.ThreadLive do
                 ctx={@msg_ctx}
                 thread={@thread}
                 slug={@slug}
-                diagnose?={@msg_ctx[:session] != nil && !Ontic.Instances.work_default?()}
+                diagnose?={@msg_ctx[:session] != nil}
               />
               <.archived_line
                 :if={@thread && @thread.record && @thread.record.archived_at}

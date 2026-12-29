@@ -132,19 +132,19 @@ defmodule OnticWeb.MessageContextMenuTest do
   end
 
   @tag spec: ["ontic.web.threads.req.message_diagnose", "ontic.web.threads.req.message_reference"]
-  test "Diagnose on a reply puts it and its reference on Diagnose's composer and sends nothing",
+  test "Ask Operator on a reply puts it and its reference on the Operator's composer and sends nothing",
        %{conn: conn, s: s} do
-    diagnose = Ontic.Agents.get(Ontic.Diagnose.slug())
+    diagnose = Ontic.Operator.agent()
     {view, run} = replied(conn, s, "Ship the poller fix today.")
     session = :sys.get_state(view.pid).socket.assigns.session_id
 
     open_menu(view, %{"kind" => "run", "id" => run})
-    view |> element("#msg-ctx-diagnose", "Diagnose this reply") |> render_click()
+    view |> element("#msg-ctx-diagnose", "Ask Operator about this") |> render_click()
 
-    assert_patch(view, "/chat/diagnose")
+    assert_patch(view, "/chat/operator")
     # The field stays theirs: the reference rides on the quote chip, which
-    # wears Triage PM's mark, not Diagnose's.
-    refute_push_event(view, "composer:prefill", %{thread: "diagnose"})
+    # wears Triage PM's mark, not the Operator's.
+    refute_push_event(view, "composer:prefill", %{thread: "operator"})
 
     assert has_element?(
              view,
@@ -155,7 +155,7 @@ defmodule OnticWeb.MessageContextMenuTest do
     refute has_element?(view, "#composer-chips", "/chat/")
     refute has_element?(view, "#msg-ctx-menu")
 
-    [chip] = :sys.get_state(view.pid).socket.assigns.chips["diagnose"]
+    [chip] = :sys.get_state(view.pid).socket.assigns.chips["operator"]
     reference = "/chat/triage-pm?turn=1&session=#{session}"
     assert chip.meta.ref == reference
     assert chip.meta.mark == Ontic.Agents.Icon.mark_for(Ontic.Agents.get("triage-pm"))
@@ -164,7 +164,7 @@ defmodule OnticWeb.MessageContextMenuTest do
     assert Ontic.Composer.compose([chip], "Why so slow?") =~
              ~r/\A\[Triage PM at \d{1,2}:\d\d\x{A0}[AP]M\]\(#{Regex.escape(reference)}\)\n> Ship the poller fix today\.\n\nWhy so slow\?\z/u
 
-    # Nothing went to Diagnose: no session, no brief, no ledger dump.
+    # Nothing went to the Operator: no session, no brief, no ledger dump.
     assert Ontic.Runtime.lookup({:chat, diagnose.id}) == nil
 
     refute Ontic.Repo.exists?(

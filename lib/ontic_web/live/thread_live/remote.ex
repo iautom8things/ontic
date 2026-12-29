@@ -4004,7 +4004,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 :if={@msg_ctx}
                 ctx={@msg_ctx}
                 thread={@remote.thread}
-                diagnose?={!Ontic.Instances.work_default?()}
+                diagnose?
               />
               <div :if={@holds != []} id="remote-holds" class="grid gap-3 pt-(--o-gap-block)">
                 <.home_object

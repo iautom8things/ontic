@@ -38,6 +38,8 @@ function browser() {
     getItem: key => seen.get(key) ?? null,
     setItem: (key, value) => { writes.push(key); change(key, value) },
     removeItem: key => change(key, null),
+    key: n => [...seen.keys()][n] ?? null,
+    get length() { return seen.size },
   }
   const tab = () => {
     const mine = new Map()
@@ -481,4 +483,22 @@ test("a waiting draft whose shared copy the browser lost is kept, and shared one
   assert.equal(here.page().readDraft(DRAFT).text, "Pier")
   pass(800)
   assert.equal(tab().page().readDraft(DRAFT).text, "Pier")
+})
+
+test("what they typed to Diagnose is there for the Operator, once", () => {
+  const {tab, localStorage} = browser()
+  const at = name => "ontic:at:ontic:draft:" + name
+  for (const name of ["diagnose", "peer:harbor/diagnose"]) {
+    localStorage.setItem("ontic:draft:" + name, JSON.stringify({id: "m-1", text: "Why did the build stop?"}))
+    localStorage.setItem(at(name), 5)
+  }
+  localStorage.setItem("ontic:history:diagnose", JSON.stringify(["Is it fixed?"]))
+  const page = tab().page()
+  for (const name of ["operator", "peer:harbor/operator"]) {
+    assert.equal(page.readDraft("ontic:draft:" + name).text, "Why did the build stop?")
+  }
+  assert.equal(localStorage.getItem("ontic:history:operator"), JSON.stringify(["Is it fixed?"]))
+  // Sent, so the old copy never comes back.
+  page.dropDraft("ontic:draft:operator")
+  assert.equal(tab().page().readDraft("ontic:draft:operator"), null)
 })

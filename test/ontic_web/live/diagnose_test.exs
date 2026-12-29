@@ -15,7 +15,7 @@ defmodule OnticWeb.DiagnoseTest do
   import Ontic.BackfillHelper
   import Ontic.RuntimeCase, only: [eventually: 2]
 
-  alias Ontic.{Agents, Backfill, Diagnose, FakeHarness, Paths, Repo, Runtime}
+  alias Ontic.{Agents, Backfill, Diagnose, FakeHarness, Operator, Paths, Repo, Runtime}
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.Session
 
@@ -59,7 +59,7 @@ defmodule OnticWeb.DiagnoseTest do
     {:ok, tab, _html} = live(conn, "/projects/#{triage.slug}?tab=handover")
     render_async(tab)
 
-    assert {:error, {:live_redirect, %{to: "/chat/diagnose?diagnose=" <> _ = to}}} =
+    assert {:error, {:live_redirect, %{to: "/chat/operator?diagnose=" <> _ = to}}} =
              tab |> element("#backfill-error-diagnose") |> render_click()
 
     {:ok, thread, _html} = live(conn, to)
@@ -96,28 +96,28 @@ defmodule OnticWeb.DiagnoseTest do
     assert ledger =~ "> next line"
     assert Enum.all?(String.split(ledger, "\n"), &String.starts_with?(&1, "> "))
 
-    agent = Agents.get(Diagnose.slug())
+    agent = Operator.agent()
 
     # A deployed definition that asks still starts each session running free.
     {:ok, %{agent: agent}} = Agents.update(:owner, agent, %{permission: :ask}, agent.version)
     {:ok, id} = Runtime.start_session(agent, kind: :chat)
     assert Runtime.info(id).mode == :run_free
 
-    {:ok, thread, _html} = live(conn, "/chat/diagnose")
+    {:ok, thread, _html} = live(conn, "/chat/operator")
     wait(fn -> :sys.get_state(thread.pid).socket.assigns.session_id == id end)
     render_click(thread, "pick_permission", %{"permission" => "ask"})
     assert Runtime.info(id).mode == :ask
-    assert Agents.get(Diagnose.slug()).version == agent.version
+    assert Operator.agent().version == agent.version
 
     :ok = Runtime.end_session(id)
     wait(fn -> Runtime.lookup({:chat, agent.id}) == nil end)
-    {:ok, thread, _html} = live(conn, "/chat/diagnose")
+    {:ok, thread, _html} = live(conn, "/chat/operator")
     wait(fn -> :sys.get_state(thread.pid).socket.assigns.loading_history == nil end)
 
     assert render_click(thread, "pick_permission", %{"permission" => "ask"}) =~
-             "Diagnose is not running."
+             "The Operator is not running."
 
-    assert Agents.get(Diagnose.slug()).version == agent.version
+    assert Operator.agent().version == agent.version
   end
 
   @tag spec: [
@@ -147,13 +147,13 @@ defmodule OnticWeb.DiagnoseTest do
              "Ledger lines"
 
     run = failed_start!(triage)
-    agent = Agents.get(Diagnose.slug())
+    agent = Operator.agent()
 
     {:ok, tab, _html} = live(conn, "/projects/#{triage.slug}?tab=handover")
     render_async(tab)
     assert has_element?(tab, "#backfill-error-message", "The archive could not be read")
     assert has_element?(tab, "#backfill-error #start-backfill", "Retry")
-    assert has_element?(tab, "#backfill-error #backfill-error-diagnose", "Diagnose")
+    assert has_element?(tab, "#backfill-error #backfill-error-diagnose", "Ask Operator")
 
     thread = diagnose!(conn, triage)
     wait(fn -> match?([_], FakeHarness.prompts(log)) end)
@@ -189,5 +189,13 @@ defmodule OnticWeb.DiagnoseTest do
              Enum.sort_by(briefs(agent), &(&1 != {session_id, mid}))
 
     assert other != session_id
+  end
+
+  @tag spec: "ontic.web.shell.req.diagnose_thread"
+  test "the old address leads to the Operator with whatever the link carried", %{conn: conn} do
+    assert {:error, {:live_redirect, %{to: "/chat/operator?find=crane"}}} =
+             live(conn, "/chat/diagnose?find=crane")
+
+    assert {:error, {:live_redirect, %{to: "/agents/operator"}}} = live(conn, "/agents/diagnose")
   end
 end

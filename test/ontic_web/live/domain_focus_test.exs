@@ -102,7 +102,7 @@ defmodule OnticWeb.DomainFocusTest do
     assert has_element?(agents, "#more-domain-focus-work[aria-checked=true]")
     assert has_element?(agents, "#agent-row-" <> ctx.work.pm.slug)
     assert has_element?(agents, "#agent-row-chief-of-staff")
-    assert has_element?(agents, "#agent-row-diagnose")
+    assert has_element?(agents, "#agent-row-operator")
     refute has_element?(agents, "#agent-row-" <> ctx.personal.pm.slug)
     assert has_element?(agents, "#rail " <> work_row)
     refute has_element?(agents, "#rail " <> personal_row)

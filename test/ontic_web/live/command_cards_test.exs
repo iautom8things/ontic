@@ -367,7 +367,7 @@ defmodule OnticWeb.CommandCardsTest do
       assert has_element?(view, object <> "-told", "#{agent.name} was told on")
       assert has_element?(view, object <> "-log[href='#{Run.path(run)}']", "Open the log")
       assert has_element?(view, object <> "-run[phx-click=att_retry]", "Run now")
-      assert has_element?(view, object <> "-failure-diagnose", "Diagnose")
+      assert has_element?(view, object <> "-failure-diagnose", "Ask Operator")
       refute has_element?(view, object <> "-send")
 
       assert view |> element(object <> "-dismiss", "Dismiss") |> render_click() =~

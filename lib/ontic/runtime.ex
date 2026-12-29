@@ -1375,8 +1375,8 @@ defmodule Ontic.Runtime do
 
         permission =
           cond do
-            Ontic.Runtime.Profiles.clean_env?(harness) and kind == :chat and
-                agent.slug == "diagnose" ->
+            Ontic.Runtime.Profiles.clean_env?(harness) and own_chat?(kind, thread) and
+                Ontic.Operator.operator?(agent) ->
               :ask
 
             native_policy? and kind == :helper and not is_nil(resume) ->
@@ -1387,8 +1387,8 @@ defmodule Ontic.Runtime do
                 Agents.current_version(Agents.get(agent.id)).permission
 
             true ->
-              opts[:permission] || diagnose_permission(agent, kind) || pick(thread, :permission) ||
-                worker_pick || permission(resume, version)
+              opts[:permission] || operator_permission(agent, kind, thread) ||
+                pick(thread, :permission) || worker_pick || permission(resume, version)
           end
 
         # The row of a thread, or of a worker the owner picked for, keeps the
@@ -1528,13 +1528,14 @@ defmodule Ontic.Runtime do
     end
   end
 
-  # On legacy hosts Diagnose starts running free, whatever its definition or an
+  # On legacy hosts the Operator starts running free, whatever its definition or an
   # earlier session's switch said (ontic.web.shell.req.diagnose_run_free);
   # The owner's switch turns it off for the live session alone.
-  defp diagnose_permission(%Agent{slug: "diagnose"}, :chat),
-    do: :run_free
+  defp operator_permission(agent, kind, thread),
+    do: if(own_chat?(kind, thread) and Ontic.Operator.operator?(agent), do: :run_free)
 
-  defp diagnose_permission(_agent, _kind), do: nil
+  # An agent's own chat, which has no thread row and no picks.
+  defp own_chat?(kind, thread), do: kind == :chat and is_nil(thread)
 
   defp worker_permission(:worker, ref) when is_binary(ref), do: Ontic.Workers.permission(ref)
 

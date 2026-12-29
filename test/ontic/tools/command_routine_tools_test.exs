@@ -496,14 +496,14 @@ defmodule Ontic.Tools.CommandRoutineToolsTest do
   end
 
   @tag spec: "ontic.command_routines.req.tools"
-  test "PMs hold all of them and Diagnose the two reads" do
+  test "PMs and the Operator hold all of them" do
     names = fn slug ->
       for %{name: "routines." <> _ = name} <-
             slug |> Agents.get() |> Agents.current_version() |> Tools.granted(),
           do: name
     end
 
-    assert names.("diagnose") == ["routines.list", "routines.read"]
+    assert names.("operator") == names.("triage-pm")
 
     assert names.("project-manager") ==
              ~w(routines.propose routines.propose_command routines.list routines.read routines.control)

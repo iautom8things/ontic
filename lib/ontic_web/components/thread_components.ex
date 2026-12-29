@@ -2977,7 +2977,6 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  defp ask(%Thread{slug: "diagnose"}), do: "Diagnose"
   defp ask(thread), do: Thread.the(thread)
 
   @doc "Says that nothing comes before the first message on the page."
@@ -3209,7 +3208,7 @@ defmodule OnticWeb.ThreadComponents do
       class="flex flex-col items-end gap-1"
       data-queued={@entry.queued && "true"}
     >
-      <%!-- Diagnose's brief is the agent's input: folded to what failed and the error --%>
+      <%!-- A failure's brief is the agent's input: folded to what failed and the error --%>
       <details
         :if={@brief}
         id={@entry.id <> "-brief"}
@@ -3224,7 +3223,7 @@ defmodule OnticWeb.ThreadComponents do
           <span class="flex items-start gap-1.5 text-body-sm font-semibold wrap-anywhere">
             <.icon name="hero-magnifying-glass-mini" class="mt-0.5 size-4 shrink-0" />
             <span id={@entry.id <> "-brief-what"} data-bubble class="min-w-0">
-              Diagnose: {@brief.what}
+              Failure: {@brief.what}
             </span>
           </span>
           <span

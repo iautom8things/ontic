@@ -485,7 +485,7 @@ defmodule OnticWeb.InstancesLiveTest do
     refute has_element?(view, "#mcp-tab")
     refute has_element?(view, "#instances-loading")
     assert has_element?(view, "#instances-failure", "Could not load harnesses")
-    assert has_element?(view, "#instances-failure-diagnose", "Diagnose")
+    assert has_element?(view, "#instances-failure-diagnose", "Ask Operator")
     view |> element("#instances-retry", "Retry") |> render_click()
     render_async(view)
     assert has_element?(view, "#mcp-tab")
@@ -512,7 +512,7 @@ defmodule OnticWeb.InstancesLiveTest do
     failed = AsyncResult.failed(pending, {:exit, :timeout})
     change_read(view, &Phoenix.Component.assign(&1, :limits, failed))
     refute has_element?(view, "#profiles-limits-loading")
-    assert has_element?(view, "#profiles-limits-failure-diagnose", "Diagnose")
+    assert has_element?(view, "#profiles-limits-failure-diagnose", "Ask Operator")
     assert has_element?(view, "#profiles-claude [data-profile=k3]", "Studio")
     assert has_element?(view, "#profiles-claude", "Signed in, profile k3")
     view |> element("#profiles-limits-retry") |> render_click()
@@ -621,7 +621,7 @@ defmodule OnticWeb.InstancesLiveTest do
 
     assert has_element?(view, "#outbox-row-#{failed.id}[data-outbox-status=failed]")
     assert has_element?(view, "#outbox-failure-#{failed.id}", "Peer rejected delivery (403).")
-    assert has_element?(view, "#outbox-failure-#{failed.id}-diagnose", "Diagnose")
+    assert has_element?(view, "#outbox-failure-#{failed.id}-diagnose", "Ask Operator")
 
     assert has_element?(view, "#remote-watch-#{remote_watch.id} [data-instance=annex]")
     assert has_element?(view, "#remote-watch-#{remote_watch.id}", "bw-rem-77")

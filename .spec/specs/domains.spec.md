@@ -149,7 +149,7 @@ decisions:
   statement: "`sources.read` and `sources.refresh` fetch a Jira source only for a session on a work profile, Claude work or Codex work, or on the default profile when `Ontic.Runtime.Profiles.profileless?/0` is true and the profile belongs to the work domain. Other profiles are refused before Ontic calls mcpd. Every Jira read Ontic makes through mcpd, `jira_search` and `jira_get_issue` from these tools and from the backfill, sends `X-Mcpd-Profile: ontic-work` on each request, because mcpd's jira mount answers only the profiles its config lists. The name comes from `Ontic.Mcpd.Client.work_profile/0`, the one place `Ontic.Holds.Sender` takes it from too. A Slack read sends no profile, since mcpd does not fence the slack mount. Slack, bw and upload reads through `sources.read` are not limited by this rule."
 - id: ontic.domains.req.work_host_no_project
   priority: must
-  statement: "On a host whose instance serves work only (`Ontic.Instances.work_default?/0`), no project counts as work wherever a default is picked: `default?/2`, `snapshot/1` and `default_runtime/1`. So the work seed set's Diagnose and helper template, which have no project, start on the host's work profile. The owner may still run anything on a personal login there."
+  statement: "On a host whose instance serves work only (`Ontic.Instances.work_default?/0`), no project counts as work wherever a default is picked: `default?/2`, `snapshot/1` and `default_runtime/1`. So the work seed set's the Operator and helper template, which have no project, start on the host's work profile. The owner may still run anything on a personal login there."
 - id: ontic.domains.req.board_domain_no_project
   priority: must
   statement: "A ticket worker on no project takes its board's domain. `Workers.start/3` picks the default login for that domain before any worktree, queue row or bearer, so a work-board ticket on no project starts on a work profile and a personal-board one on a personal profile. It stores the domain on the worker row for the launch and any resume, and `workers.status` with work_only lists the worker when the board is work. The /workers setup picker reads the same domain for such a ticket."
@@ -369,7 +369,7 @@ decisions:
     - "the chief sends Triage PM a message, and Triage PM sends one back"
   then:
     - "each arrives at once, with no hold, and leaves one line in the ledger"
-    - "a message the chief sends Diagnose, also personal, arrives at once and leaves none"
+    - "a message the chief sends the Operator, also personal, arrives at once and leaves none"
 ```
 
 

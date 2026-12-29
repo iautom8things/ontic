@@ -118,9 +118,9 @@ defmodule Ontic.Tools.ThreadTidyTest do
 
   test "any chat with no project settles and brings back threads and agents' chats", ctx do
     custom = ctx(session!(agent!()))
-    diagnose = ctx(session!(Agents.get("diagnose")))
+    operator = ctx(session!(Agents.get("operator")))
 
-    for caller <- [ctx.chief, plain("work"), diagnose, custom] do
+    for caller <- [ctx.chief, plain("work"), operator, custom] do
       for %{id: id} <- [ctx.filed, ctx.loose], key <- [id, "thread:" <> id] do
         assert {:ok, %{settled: true}} = settle(caller, %{"thread" => key})
         assert Threads.get(id).settled_at

@@ -374,7 +374,7 @@ url = git@github.com:team/fork.git
 
     # The turn that ended early carries Diagnose beside Retry, and the
     # toast names the pair annex took.
-    assert has_element?(view, "#worker-annex--bw-e1-diagnose", "Diagnose")
+    assert has_element?(view, "#worker-annex--bw-e1-diagnose", "Ask Operator")
     view |> element("#worker-annex--bw-e1-retry") |> render_click()
     assert_receive {:posted, "/peer/v1/operator/workers/retry", %{"ticket_ref" => "bw-e1"}}
     render_async(view)

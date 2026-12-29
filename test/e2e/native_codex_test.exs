@@ -65,7 +65,7 @@ defmodule Ontic.E2E.NativeCodexTest do
              )
 
     assert "plain" in created
-    assert {:ok, diagnosis} = Runtime.start_session(Agents.get("diagnose"))
+    assert {:ok, diagnosis} = Runtime.start_session(Agents.get("operator"))
     assert %{mode: :ask} = Runtime.Gate.Rows.get(diagnosis)
     assert :ok = Runtime.end_session(diagnosis)
     assert {:ok, thread} = Ontic.Threads.create_standalone(%{agent: "plain"}, by: :owner)

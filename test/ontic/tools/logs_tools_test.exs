@@ -21,7 +21,7 @@ defmodule Ontic.Tools.LogsToolsTest do
   end
 
   defp ctx,
-    do: "diagnose" |> Agents.get() |> Ontic.ToolsHelpers.session!() |> Tools.Context.for_session()
+    do: "operator" |> Agents.get() |> Ontic.ToolsHelpers.session!() |> Tools.Context.for_session()
 
   defp read(args), do: Tools.call(ctx(), "logs.read", args)
 
@@ -29,7 +29,7 @@ defmodule Ontic.Tools.LogsToolsTest do
   test "logs.read refuses paths and symlinks outside the log directory and is granted only to logs.* holders",
        %{dir: dir, outside: outside} do
     assert "logs.read" in Enum.map(
-             Tools.granted(Agents.current_version(Agents.get("diagnose"))),
+             Tools.granted(Agents.current_version(Agents.get("operator"))),
              & &1.name
            )
 

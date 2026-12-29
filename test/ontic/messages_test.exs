@@ -296,7 +296,7 @@ defmodule Ontic.MessagesTest do
 
   @tag spec: "ontic.runtime.session.req.agent_message_delivery"
   test "unaddressable names, self, and blank text explain what to change", %{seeded: s} do
-    {:ok, _} = Agents.update(:owner, Agents.get("diagnose"), %{name: s.pm.name}, 1)
+    {:ok, _} = Agents.update(:owner, Agents.get("operator"), %{name: s.pm.name}, 1)
     sender = seed_caller(s.chief)
 
     for {to, text, reason} <- [
@@ -304,7 +304,7 @@ defmodule Ontic.MessagesTest do
           {"helper", "b", "Helper runs only inside a task. Name its session id."},
           {"project-manager", "a", "PM is a template. Name a project's PM instead."},
           {"TRIAGE PM", "c",
-           "Several agents go by TRIAGE PM: triage-pm, diagnose. Name one by its slug."},
+           "Several agents go by TRIAGE PM: triage-pm, operator. Name one by its slug."},
           {"Other PM", "d",
            "No visible agent, thread, or session goes by Other PM. Call status.threads to search visible threads, or ask Owner for the thread id if it lives in the other domain."},
           {sender.session.id, "e", "That is this session."},
@@ -422,7 +422,7 @@ defmodule Ontic.MessagesTest do
 
   @tag spec: "ontic.tools.reply_to_asker"
   test "a reply that names nobody goes to the one that wrote last", %{seeded: s} do
-    first = ToolsHelpers.session!(Agents.get("diagnose"))
+    first = ToolsHelpers.session!(Agents.get("operator"))
     last = ToolsHelpers.session!(s.pm)
     b = start_chat(s.chief)
     say!(b, "owner", "!hang")
@@ -488,7 +488,7 @@ defmodule Ontic.MessagesTest do
   test "concurrent sends serialize through a single resume and keep each sender's delivery order",
        %{seeded: s, log: log} do
     old = s.pm |> start_chat() |> end_session()
-    senders = [seed_caller(s.chief), seed_caller(Agents.get("diagnose"))]
+    senders = [seed_caller(s.chief), seed_caller(Agents.get("operator"))]
     supervisor = start_supervised!(Task.Supervisor)
 
     tasks =

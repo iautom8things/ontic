@@ -32,7 +32,7 @@ defmodule OnticWeb.WorkHostLiveTest do
     profile = if Ontic.Runtime.Profiles.profileless?(), do: "default", else: "work"
 
     assert Enum.sort(for a <- Agents.list(), do: a.slug) ==
-             ~w(diagnose helper plain project-manager worker)
+             ~w(helper operator plain project-manager worker)
 
     assert Projects.list(as: :owner) == []
     assert Ontic.Repo.aggregate(Ontic.Pending.Item, :count) == 0

@@ -1,5 +1,5 @@
 // playwright-cli run-code on a signed-in lane /workers?instance=<local>.
-// Seed three chats including Triage PM and Diagnose, and six Triage workers
+// Seed three chats including Triage PM and the Operator, and six Triage workers
 // (four running, one waiting, one stuck), plus a peer with a working Triage PM.
 // Worker counts read the six seeded bw- refs, since wave11 starts an adhoc
 // worker on Triage first. Screenshots go to the working directory.
@@ -75,7 +75,7 @@ async page => {
       await unfold(a)
       if (phone) {
         const worker = "#threads-list a[id^=thread-row-bw-]"
-        for (const id of ["chief-of-staff", "triage-pm", "diagnose"]) {
+        for (const id of ["chief-of-staff", "triage-pm", "operator"]) {
           check(await find("#threads-list #thread-row-" + id).count() === 1, "Expected one row for " + id)
         }
         for (const presence of ["waiting", "stuck"]) await visible("#threads-needs-you a[id^=thread-row-bw-][data-presence=" + presence + "]")
@@ -84,11 +84,11 @@ async page => {
         await mark(a)
         await shot("threads")
         await mark(peer)
-        await press("#thread-row-diagnose")
+        await press("#thread-row-operator")
       } else {
         await visible(a + "[aria-current=page]")
-        await press("#thread-row-diagnose")
-        await visible("#thread-row-diagnose[aria-current=page]")
+        await press("#thread-row-operator")
+        await visible("#thread-row-operator[aria-current=page]")
         await mark(a)
         await mark(peer)
         await shot("rail")

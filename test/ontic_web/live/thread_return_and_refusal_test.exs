@@ -40,11 +40,11 @@ defmodule OnticWeb.ThreadReturnAndRefusalTest do
 
   @tag spec: "ontic.web.shell.req.diagnose_run_free"
   test "a refused permission reads as an error, never as a success", %{conn: conn} do
-    if !Ontic.Agents.get("diagnose") do
+    if !Ontic.Agents.get("operator") do
       {:ok, _} =
         Ontic.Agents.create(:owner, %{
-          slug: "diagnose",
-          name: "Diagnose",
+          slug: "operator",
+          name: "Ontic Operator",
           kind: :chat,
           harness: :claude,
           model: "opus",
@@ -52,10 +52,10 @@ defmodule OnticWeb.ThreadReturnAndRefusalTest do
         })
     end
 
-    view = open(conn, ~p"/chat/diagnose")
+    view = open(conn, ~p"/chat/operator")
     render_click(view, "pick_permission", %{"permission" => "ask"})
 
-    assert has_element?(view, "#toast-error[role=alert]", "Diagnose is not running.")
+    assert has_element?(view, "#toast-error[role=alert]", "The Operator is not running.")
     refute has_element?(view, "#toast-info")
   end
 

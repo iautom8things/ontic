@@ -63,7 +63,7 @@ defmodule OnticWeb.ThreadsLiveTest do
     render_async(view)
 
     assert %{
-             "quiet" => [%{slug: "diagnose"}, %{slug: "triage-pm"}, %{slug: "chief-of-staff"}],
+             "quiet" => [%{slug: "operator"}, %{slug: "triage-pm"}, %{slug: "chief-of-staff"}],
              "working" => [%{slug: "bw-9k1"}]
            } = OnticWeb.Live.Shell.threads()
 
@@ -108,7 +108,7 @@ defmodule OnticWeb.ThreadsLiveTest do
 
     render_async(view)
     assert has_element?(view, "#threads-failed [role=alert]", "could not load")
-    assert has_element?(view, "#threads-failed-diagnose", "Diagnose")
+    assert has_element?(view, "#threads-failed-diagnose", "Ask Operator")
     refute has_element?(view, "#threads-empty")
     refute has_element?(view, "#threads-loading")
 

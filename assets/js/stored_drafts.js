@@ -14,6 +14,19 @@ const OURS = /^ontic:(draft|stash|chips):(?!.*:restore$)/
 const CHECK_AFTER = 2000
 const PAUSE = 400
 
+// The Operator was called Diagnose, so what they typed to it before lies under that name,
+// here and for a linked machine. It is copied once: a write or a clear since then wins.
+const RENAMED = /^(ontic:(?:at:ontic:)?(?:draft|stash|chips|history):(?:peer:[^/]+\/)?)diagnose(?=$|:)/
+try {
+  const copies = [localStorage, sessionStorage].flatMap(store =>
+    Array.from({length: store.length}, (_, n) => store.key(n)).flatMap(key => {
+      const next = key.replace(RENAMED, "$1operator")
+      const known = next === key || store.getItem(next) !== null || localStorage.getItem(TIME + next) !== null
+      return known ? [] : [[store, next, store.getItem(key)]]
+    }))
+  for (const [store, key, value] of copies) store.setItem(key, value)
+} catch { /* storage blocked */ }
+
 const own = key => {
   try { return JSON.parse(sessionStorage.getItem(key) || "null") } catch { return null }
 }

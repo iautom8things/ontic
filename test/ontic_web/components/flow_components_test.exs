@@ -144,7 +144,7 @@ defmodule OnticWeb.Components.FlowComponentsTest do
     assert html =~ "Open thread"
     assert html =~ "Cancel flow"
     assert html =~ "Timed out checking TLS ciphers"
-    assert html =~ "Diagnose"
+    assert html =~ "Ask Operator"
     assert html =~ "data-since="
     # Never pairs block with line-clamp.
     refute html =~ ~r/line-clamp-\d[^"]*block|block[^"]*line-clamp-\d/

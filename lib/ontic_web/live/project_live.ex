@@ -3547,7 +3547,7 @@ defmodule OnticWeb.ProjectLive do
     do: "This folder is not the top folder of a git repo. Review the top folder."
 
   defp board_message(reason) when reason in [:seed_failed, :companion_failed],
-    do: "bw could not make a board for this repo. Diagnose finds out why."
+    do: "bw could not make a board for this repo. The Operator finds out why."
 
   defp board_message({:domain_mismatch, _project} = reason), do: repo_message({:error, reason})
   defp board_message(:domain_mismatch), do: repo_message({:error, :domain_mismatch})
