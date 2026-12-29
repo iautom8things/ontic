@@ -65,7 +65,7 @@ defmodule Ontic.Agents.SeedsTest do
   @tag spec: "ontic.agents.seed_backfill_extractor"
   @tag spec: "ontic.agents.seed_diagnose"
   @tag spec: "ontic.web.shell.req.diagnose_run_free"
-  test "worker, backfill-extractor, and diagnose seed with their roles, tools, and run-free defaults" do
+  test "worker, backfill-extractor, and the Operator seed with their roles, tools, and run-free defaults" do
     {worker, worker_v} = current("worker")
     assert %{kind: :worker_template, name: "Worker"} = worker
     assert worker_v.permission == :run_free
@@ -80,17 +80,17 @@ defmodule Ontic.Agents.SeedsTest do
     assert families(extractor_v.tools) -- ["archive", "candidates"] == []
     assert extractor_v.tools != []
 
-    {diagnose, diagnose_v} = current("diagnose")
-    assert %{kind: :chat, name: "Diagnose", project_id: nil} = diagnose
-    assert diagnose_v.harness == :claude
-    assert diagnose_v.permission == :run_free
-    assert diagnose_v.builtin_tools
-    assert Domains.domain_of({diagnose_v.harness, diagnose_v.profile}) == :personal
-    assert Ontic.Tools.grants?(diagnose_v.tools, "thread.show_part")
+    {operator, operator_v} = current("operator")
+    assert %{kind: :chat, name: "Ontic Operator", project_id: nil} = operator
+    assert operator_v.harness == :claude
+    assert operator_v.permission == :run_free
+    assert operator_v.builtin_tools
+    assert Domains.domain_of({operator_v.harness, operator_v.profile}) == :personal
+    assert Ontic.Tools.grants?(operator_v.tools, "thread.show_part")
 
-    {:ok, _} = Agents.update(:owner, "diagnose", %{permission: :ask}, 1)
+    {:ok, _} = Agents.update(:owner, "operator", %{permission: :ask}, 1)
     Ontology.Seeds.run!()
-    assert %{n: 3, permission: :run_free} = elem(current("diagnose"), 1)
+    assert %{n: 3, permission: :run_free} = elem(current("operator"), 1)
   end
 
   @tag spec: "ontic.agents.seed_project_manager_template"

@@ -76,8 +76,8 @@ defmodule Ontic.Platform.CompatibilitySeedsTest do
     assert Map.keys(first) |> Enum.sort() == ~w(
       backfill-extractor
       chief-of-staff
-      diagnose
       helper
+      operator
       plain
       project-manager
       triage-pm
@@ -90,7 +90,7 @@ defmodule Ontic.Platform.CompatibilitySeedsTest do
     assert first["triage-pm"].profile == "work"
     assert first["triage-pm"].permission == :run_free
     assert first["backfill-extractor"].builtin_tools == false
-    assert first["diagnose"].permission == :run_free
+    assert first["operator"].permission == :run_free
     assert first["plain"].permission == :run_free
 
     # Persisted self instance row (queried directly so missing seeds cannot self-heal)
@@ -139,7 +139,7 @@ defmodule Ontic.Platform.CompatibilitySeedsTest do
     assert :ok = Ontology.Seeds.run!()
     first = seeded_agent_summary()
 
-    assert Map.keys(first) |> Enum.sort() == ~w(diagnose helper plain project-manager worker)
+    assert Map.keys(first) |> Enum.sort() == ~w(helper operator plain project-manager worker)
     assert Enum.all?(Map.values(first), &(&1.profile == "work"))
     assert Projects.get_by_slug("triage") == nil
     assert Pending.list_open(DateTime.utc_now(), kind: :handover_step) == []

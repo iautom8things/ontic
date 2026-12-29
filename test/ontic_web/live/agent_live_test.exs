@@ -216,7 +216,7 @@ defmodule OnticWeb.AgentLiveTest do
       assert ids(view, "#agents-page section") == ["agents-chat", "agents-templates"]
 
       assert ids(view, "#agents-chat [id^=agent-row-]") ==
-               ["agent-row-chief-of-staff", "agent-row-triage-pm", "agent-row-diagnose"]
+               ["agent-row-chief-of-staff", "agent-row-triage-pm", "agent-row-operator"]
 
       assert ids(view, "#agents-templates [id^=agent-row-]") ==
                [

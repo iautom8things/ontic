@@ -163,7 +163,7 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     assert result.extractor_activated? == false
 
     assert Enum.sort(result.created) ==
-             ~w(chief-of-staff diagnose helper plain project-manager worker)
+             ~w(chief-of-staff helper operator plain project-manager worker)
 
     assert result.existing == []
 
@@ -175,7 +175,7 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     agents = Agents.list()
 
     assert Enum.map(agents, & &1.slug) |> Enum.sort() ==
-             ~w(chief-of-staff diagnose helper plain project-manager worker)
+             ~w(chief-of-staff helper operator plain project-manager worker)
 
     for agent <- agents do
       v = Agents.current_version(agent)
@@ -202,18 +202,18 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     assert Backfill.profile_label(bf_project) == "No extractor"
     assert {:error, :no_extractor} = Extractor.start(nil, %Chunk{project_id: bf_project.id})
 
-    # Second activation AND subsequent Ontology.Seeds.run!/0 write nothing and never flip diagnose to :run_free
+    # Second activation AND subsequent Ontology.Seeds.run!/0 write nothing and never flip the Operator to :run_free
     changes_before = Repo.aggregate(Ontic.Ledger.Change, :count)
 
     assert {:ok, %{created: [], existing: existing}} =
              Agents.Seeds.activate_starter(harness: :codex, profile: "default")
 
     assert Enum.sort(existing) ==
-             ~w(chief-of-staff diagnose helper plain project-manager worker)
+             ~w(chief-of-staff helper operator plain project-manager worker)
 
     assert :ok = Ontology.Seeds.run!()
     assert Repo.aggregate(Ontic.Ledger.Change, :count) == changes_before
-    assert Agents.current_version(Agents.get("diagnose")).permission == :ask
+    assert Agents.current_version(Agents.get("operator")).permission == :ask
 
     # Owner edits survive repeated seeds and re-activation
     chief = Agents.get("chief-of-staff")
@@ -268,7 +268,7 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     assert result.created == ["backfill-extractor"]
 
     assert Enum.sort(result.existing) ==
-             ~w(chief-of-staff diagnose helper plain project-manager worker)
+             ~w(chief-of-staff helper operator plain project-manager worker)
 
     extractor = Agents.get("backfill-extractor")
     v = Agents.current_version(extractor)
@@ -339,7 +339,7 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     assert for(slug <- ~w(worker helper project-manager), do: permission.(slug)) ==
              ~w(run_free run_free run_free)a
 
-    assert for(slug <- ~w(chief-of-staff plain diagnose), do: permission.(slug)) ==
+    assert for(slug <- ~w(chief-of-staff plain operator), do: permission.(slug)) ==
              ~w(ask ask ask)a
 
     lead = fn slug ->
@@ -441,14 +441,14 @@ defmodule Ontic.Ontology.StarterSeedsTest do
   end
 
   @tag spec: "ontic.web.shell.req.diagnose_thread"
-  test "a new install makes Diagnose with its first agents, on a login that is ready" do
+  test "a new install makes the Operator with its first agents, on a login that is ready" do
     ready_starter!()
     login = Ontic.HostCatalog.snapshot()
     Ontic.HostCatalog.put_for_test(%{readiness: %{harnesses: %{codex: %{ready: false}}}})
     assert {:error, :no_agent} = Ontic.Threads.with_first_agent(&{:ok, &1})
     Ontic.HostCatalog.put_for_test(login)
     assert {:ok, %{slug: "plain"}} = Ontic.Threads.with_first_agent(&{:ok, &1})
-    assert %{archived_at: nil} = Agents.get("diagnose")
+    assert %{archived_at: nil} = Agents.get("operator")
   end
 
   @tag spec: "ontic.attention.no_agent"

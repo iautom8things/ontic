@@ -1,11 +1,11 @@
-// Run with playwright-cli run-code in a signed-in preview with idle Diagnose.
+// Run with playwright-cli run-code in a signed-in preview with an idle Operator.
 async page => {
   const visit = async path => {
     await page.goto(new URL(path, page.url()).href)
     await page.waitForSelector(".phx-connected")
   }
   const expect = (ok, message) => { if (!ok) throw new Error(message) }
-  await visit("/chat/diagnose")
+  await visit("/chat/operator")
   await page.locator("#thread-more-toggle").click()
   const permission = page.locator("#permission-switch")
   await permission.waitFor()
@@ -14,7 +14,7 @@ async page => {
     await permission.click()
     expect(await permission.evaluate(el => el.classList.contains("phx-click-loading") &&
       el.ariaChecked === "false" && !el.hasAttribute("data-optimistic-checked")), "pending permission")
-    await page.getByText("Diagnose is not running.", {exact: false}).first().waitFor()
+    await page.getByText("The Operator is not running.", {exact: false}).first().waitFor()
     expect(await permission.getAttribute("aria-checked") === "false", "refused permission")
   } finally {
     await page.evaluate(() => window.liveSocket.disableLatencySim())

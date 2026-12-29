@@ -99,14 +99,14 @@ defmodule OnticWeb.Components.Controls do
   @doc """
   A failure state (ontic.web.shell.req.failure_states): what failed in
   stuck-ink behind an icon, so it never rests on color alone, then the
-  page's Retry when it has one, and Diagnose. The inner block is the
+  page's Retry when it has one, and Ask Operator. The inner block is the
   message; `:title` names the thing that failed above it, for a row.
 
-  `failure` is what Diagnose sends the Diagnose agent: `:what`,
+  `failure` is what Ask Operator sends the Operator: `:what`,
   `:error`, `:at`, `:records` and `:modules` (`Ontic.Diagnose`).
   A failure object that draws its own message and Retry puts `diagnose/1`
   beside them instead. With `linked`, another machine did not answer: nothing
-  here broke, so it carries no red and no Diagnose.
+  here broke, so it carries no red and no Ask Operator.
   """
   attr :id, :string, required: true
   attr :failure, :map, required: true
@@ -152,7 +152,7 @@ defmodule OnticWeb.Components.Controls do
   end
 
   @doc """
-  Diagnose: sends the Diagnose agent to find the cause of `failure` and
+  Ask Operator: sends the Operator to find the cause of `failure` and
   opens its thread with the agent already working
   (ontic.web.shell.req.diagnose_thread). The button carries the failure
   signed, so the page that drew it is the only author of what the agent
@@ -174,7 +174,7 @@ defmodule OnticWeb.Components.Controls do
       phx-value-failure={@token}
       class={@class}
     >
-      <.icon name="hero-magnifying-glass-mini" class="size-4" /> Diagnose
+      <.icon name="hero-magnifying-glass-mini" class="size-4" /> Ask Operator
     </.button>
     """
   end

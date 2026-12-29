@@ -226,7 +226,7 @@ defmodule OnticWeb.ThreadSideChatTest do
 
     assert eventually(fn -> has_element?(view, "#side-chat-error[data-failure]") end, 5_000)
     assert has_element?(view, "#side-chat-error-message[role=alert]", "could not start")
-    assert has_element?(view, "#side-chat-error-diagnose", "Diagnose")
+    assert has_element?(view, "#side-chat-error-diagnose", "Ask Operator")
   end
 
   defp page(conn, path) do

@@ -270,7 +270,8 @@ defmodule Ontic.ThreadGroups do
         {:ok, {:peer, peer, peer_key}}
 
       agent_id =
-          Repo.one(from a in Agent, where: a.slug == ^key and a.kind == :chat, select: a.id) ->
+          Repo.one(from a in Agent, where: a.slug == ^key and a.kind == :chat, select: a.id) ||
+            (key == "diagnose" && Map.get(Ontic.Operator.renamed() || %{}, :id)) ->
         {:ok, {:agent, agent_id}}
 
       id && Repo.exists?(from t in Thread, where: t.id == ^id) ->

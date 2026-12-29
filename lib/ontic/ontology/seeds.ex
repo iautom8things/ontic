@@ -73,12 +73,15 @@ defmodule Ontic.Ontology.Seeds do
   @never_loop ~w(blocked_by part_of supersedes)
 
   @doc """
-  Runs every step in one transaction. Concurrent runs take turns on an
+  Runs every step in one transaction, after `Ontic.Agents.Seeds.become_operator/0` in one
+  of its own, so an old Diagnose it cannot change never stops a start. Concurrent runs take turns on an
   advisory lock, so a run that waited finds every row in place and writes
   nothing.
   """
   @spec run!() :: :ok
   def run! do
+    Agents.Seeds.become_operator()
+
     {:ok, :ok} =
       Repo.transaction(fn ->
         Repo.advisory_lock!("ontic_seeds")

@@ -165,8 +165,8 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
   test "the messaging grant reaches existing definitions once" do
     seed_old_pm!(["messages.*"])
     triage = Projects.get_by_slug("triage")
-    slugs = ~w(chief-of-staff triage-pm worker diagnose helper backfill-extractor)
-    with_messages = ~w(chief-of-staff triage-pm worker diagnose)
+    slugs = ~w(chief-of-staff triage-pm worker helper backfill-extractor)
+    with_messages = ~w(chief-of-staff triage-pm worker)
 
     for definition <- Agents.Seeds.definitions(triage.id), definition.slug != "triage-pm" do
       {:ok, _} =
@@ -191,25 +191,6 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
     {:ok, _} = Agents.update(:owner, pm, %{tools: tools -- ["messages.*"]}, pm.version)
     Agents.Seeds.run!(triage.id)
     refute "messages.*" in Agents.current_version(Agents.get("triage-pm")).tools
-  end
-
-  @tag spec: ["ontic.agents.seed_diagnose", "ontic.command_routines.req.tools"]
-  test "a deployed Diagnose gains the two routine reads once" do
-    Instances.local!()
-    Domains.seed!()
-    reads = ~w(routines.list routines.read)
-    diagnose = Enum.find(Agents.Seeds.definitions(nil), &(&1.slug == "diagnose"))
-
-    {:ok, _} =
-      Agents.create({:system, :seeds}, %{diagnose | tools: diagnose.tools -- reads})
-
-    Ontology.Seeds.run!()
-    agent = Agents.get("diagnose")
-    assert Agents.current_version(agent).tools == diagnose.tools
-
-    {:ok, _} = Agents.update(:owner, agent, %{tools: diagnose.tools -- reads}, agent.version)
-    Ontology.Seeds.run!()
-    assert Agents.current_version(Agents.get("diagnose")).tools == diagnose.tools -- reads
   end
 
   @tag spec: "ontic.agents.plain_reads"

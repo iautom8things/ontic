@@ -384,6 +384,9 @@ defmodule OnticWeb.Entities do
   end
 
   defp agent_by_slug(slug) do
+    # Agents.get/1 also finds the Operator under its old slug, which old replies link.
+    slug = if agent = slug == "diagnose" && Ontic.Agents.get(slug), do: agent.slug, else: slug
+
     if agent = Repo.one(from a in agent_query(), where: a.slug == ^slug) do
       %{agent | kind: :chat}
     end

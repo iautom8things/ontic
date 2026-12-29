@@ -127,7 +127,7 @@ defmodule Ontic.Tools.ThreadToolsTest do
   @tag spec: "ontic.tools.house_lines"
   test "show_image copies images while refusing secrets, and seeded agents hold show_file with house lines",
        %{ctx: ctx, repo: repo} do
-    for slug <- ~w(triage-pm chief-of-staff diagnose helper) do
+    for slug <- ~w(triage-pm chief-of-staff operator helper) do
       version = slug |> Agents.get() |> Agents.current_version()
       assert "thread.show_file" in Enum.map(Tools.granted(version), & &1.name), slug
 

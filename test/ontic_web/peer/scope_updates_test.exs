@@ -93,7 +93,7 @@ defmodule OnticWeb.Peer.ScopeUpdatesTest do
   for {only, other} <- [personal: :work, work: :personal] do
     test "a #{other} session without a thread refuses a link for #{only}, but not Ontic's own" do
       serves!(unquote(only))
-      own = agent!("diagnose")
+      own = agent!("operator")
       chat = session!(own, unquote(other))
       session!(own, unquote(other), %{kind: :helper, parent_session_id: chat.id})
       agent = agent!("gardener")

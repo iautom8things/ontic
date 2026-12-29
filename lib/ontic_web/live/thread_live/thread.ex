@@ -7,7 +7,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   only; `OnticWeb.ThreadLive` acts.
 
   A chat agent's thread is `/chat/<slug>`,
-  keyed `{:chat, agent_id}`. A worker's thread is `/chat/<ticket ref>`,
+  keyed `{:chat, agent_id}`. `operator?` marks the Operator's own chat. A worker's thread is `/chat/<ticket ref>`,
   keyed `{:worker, ticket_ref}`. A helper's thread is `/chat/<session id>`,
   keyed `{:session, id}`, as the helper's session registers: it wears its
   parent agent's mark, reads its title or model label and links
@@ -72,7 +72,8 @@ defmodule OnticWeb.ThreadLive.Thread do
     :helper_title,
     :parent,
     :record,
-    :cwd
+    :cwd,
+    operator?: false
   ]
 
   @type t :: %__MODULE__{}
@@ -91,13 +92,19 @@ defmodule OnticWeb.ThreadLive.Thread do
   """
   @spec load(String.t()) :: t() | nil
   def load(slug) when is_binary(slug) do
-    case chat_record(slug) do
+    case chat_record(slug) || renamed(slug) do
       {agent, version, project, domain} -> chat(agent, version, project, domain)
       nil -> worker(slug) || helper(slug) || project_thread(slug)
     end
   end
 
   def load(_slug), do: nil
+
+  # The Operator under the slug it had as Diagnose.
+  defp renamed("diagnose"),
+    do: if(agent = Ontic.Operator.renamed(), do: chat_record(agent.id))
+
+  defp renamed(_slug), do: nil
 
   defp chat_record(slug) do
     {key, value} =
@@ -134,7 +141,8 @@ defmodule OnticWeb.ThreadLive.Thread do
       mark: Icon.mark_for(agent),
       runs: runs,
       key: {:chat, agent.id},
-      name: agent.name
+      name: agent.name,
+      operator?: Ontic.Operator.operator?(agent)
     }
   end
 
@@ -278,6 +286,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   """
   @spec the(t()) :: String.t()
   def the(%__MODULE__{slug: "chief-of-staff"}), do: "the chief of staff"
+  def the(%__MODULE__{operator?: true}), do: "the Operator"
   def the(%__MODULE__{kind: :worker, ref: ref}), do: ref
 
   def the(%__MODULE__{name: name} = thread),

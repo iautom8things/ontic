@@ -767,7 +767,7 @@ defmodule OnticWeb.ProjectLive.Acceptance do
               reason in ["ended_by_owner", "error"],
        do: ""
 
-  defp why_line(_reason), do: " Diagnose can find out why."
+  defp why_line(_reason), do: " The Operator can find out why."
 
   @doc "How a failed run's reason reads."
   @spec reason_text(String.t() | nil) :: String.t()

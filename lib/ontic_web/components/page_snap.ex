@@ -1,7 +1,7 @@
 defmodule OnticWeb.PageSnap do
   @moduledoc """
   Annotate page (ontic.web.shell.req.page_annotator): the owner snaps the page
-  they are on, draws on it and puts it on Diagnose's composer or a thread's,
+  they are on, draws on it and puts it on the Operator's composer or a thread's,
   with no screenshot of their own. `OnticWeb.Layouts.app/1` renders this one
   component on every page, run by the PageSnap hook in
   assets/js/page_snap.js. At rest it holds its hook, the picker's ring and
@@ -109,7 +109,7 @@ defmodule OnticWeb.PageSnap do
         cond do
           decision && (params["deciding"] == true or thread == nil) -> "decision"
           thread -> "thread"
-          true -> "diagnose"
+          true -> "operator"
         end,
       targets: nil,
       q: "",
@@ -130,7 +130,7 @@ defmodule OnticWeb.PageSnap do
 
   # The threads are read when they ask for another one, never on open.
   def handle_event("to", %{"to" => to}, %{assigns: %{snap: %{} = snap}} = socket)
-      when to in ["decision", "thread", "new", "diagnose", "other"] do
+      when to in ["decision", "thread", "new", "operator", "other"] do
     {:noreply, assign(socket, snap: find(%{snap | to: to}))}
   end
 
@@ -165,13 +165,13 @@ defmodule OnticWeb.PageSnap do
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
   defp find(%{to: "other", targets: nil} = snap) do
-    targets = Enum.reject(ContextMenu.send_targets(snap.thread), &diagnose?/1)
+    targets = Enum.reject(ContextMenu.send_targets(snap.thread), &operator?/1)
     light(%{snap | targets: targets})
   end
 
   defp find(snap), do: snap
 
-  defp diagnose?(target), do: target.slug == Ontic.Diagnose.slug()
+  defp operator?(target), do: target.slug == Ontic.Operator.slug()
 
   # Other words look for another thread, so what they had picked goes.
   defp search(%{q: q} = snap, q), do: snap
@@ -234,7 +234,7 @@ defmodule OnticWeb.PageSnap do
   defp goes_to(%{to: "decision", decision: %{id: id}}), do: "decision:" <> id
   defp goes_to(%{to: "thread", thread: thread}), do: thread
   defp goes_to(%{to: "new"}), do: "new"
-  defp goes_to(%{to: "diagnose"}), do: Ontic.Diagnose.slug()
+  defp goes_to(%{to: "operator"}), do: Ontic.Operator.slug()
 
   defp goes_to(%{picked: slug, targets: targets}) do
     case Enum.find(targets || [], &(&1.slug == slug)) do
@@ -280,9 +280,9 @@ defmodule OnticWeb.PageSnap do
 
   defp decision(_none), do: nil
 
-  # Where they came from leads. On Diagnose's own page this thread is Diagnose.
+  # Where they came from leads. On the Operator's own page this thread is the Operator.
   defp destinations(%{decision: decision, thread: thread} = snap) do
-    diagnose = Ontic.Diagnose.slug()
+    operator = Ontic.Operator.slug()
 
     Enum.filter(
       [
@@ -291,7 +291,7 @@ defmodule OnticWeb.PageSnap do
         decision && !snap.deciding? && {"decision", "Answer the decision"},
         {"new", "New thread"},
         {"other", "Another thread"},
-        thread != diagnose && {"diagnose", "Diagnose"}
+        thread != operator && {"operator", "Operator"}
       ],
       & &1
     )

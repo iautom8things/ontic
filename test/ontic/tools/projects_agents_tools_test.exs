@@ -72,7 +72,7 @@ defmodule Ontic.Tools.ProjectsAgentsToolsTest do
           Ontic.Tools.grants?(held, "agents.get"),
           do: definition.slug
 
-    assert holders == ["chief-of-staff"]
+    assert holders == ["chief-of-staff", "operator"]
   end
 
   @tag spec: "ontic.tools.owner_fields_held"

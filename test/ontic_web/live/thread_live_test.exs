@@ -1068,7 +1068,7 @@ defmodule OnticWeb.ThreadLiveTest do
 
     FakeHarness.put_env(FakeHarness, history: fn -> exit(:read_failed) end)
     view = page(conn, ~p"/chat/triage-pm")
-    assert has_element?(view, "#history-failure-diagnose", "Diagnose")
+    assert has_element?(view, "#history-failure-diagnose", "Ask Operator")
 
     stored = OnticWeb.ThreadCost.turns(21)
     FakeHarness.put_env(FakeHarness, history: stored)
@@ -1096,7 +1096,7 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, ~s(#show-earlier[aria-busy="true"][disabled] [data-spinner]))
     send(reader, :fail_earlier)
     settle(view)
-    assert has_element?(view, "#earlier-failure-diagnose", "Diagnose")
+    assert has_element?(view, "#earlier-failure-diagnose", "Ask Operator")
     assert has_element?(view, "#entries [id^=entry-you-s-b12-]")
 
     FakeHarness.put_env(FakeHarness, history: stored)
@@ -1455,7 +1455,7 @@ defmodule OnticWeb.ThreadLiveTest do
       end)
 
     assert has_element?(view, lost <> "-message", "Your next message starts a new one.")
-    assert has_element?(view, lost <> "-diagnose[phx-click=diagnose]", "Diagnose")
+    assert has_element?(view, lost <> "-diagnose[phx-click=diagnose]", "Ask Operator")
 
     # Diagnose's brief carries the page's words; the exit reason goes to the log.
     [token] =

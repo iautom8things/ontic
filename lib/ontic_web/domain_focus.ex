@@ -14,11 +14,11 @@ defmodule OnticWeb.DomainFocus do
 
   An item's domain comes from `lookup/1` and `domain_of/2`: an agent's
   project, else none for Ontic's own agents with no project (the chief of
-  staff and Diagnose, `Ontic.Agents.Seeds`), else personal when its
+  staff and the Operator, `Ontic.Agents.Seeds`), else personal when its
   current profile is personal; a worker's
   or session's stored domain; a hold or pending item's project, session or
   agent; a bw ticket's board. An item with no domain (the chief of staff,
-  Diagnose and their holds, items and sessions, a cross-domain hold, an
+  the Operator and their holds, items and sessions, a cross-domain hold, an
   mcpd card, a Slack mention) shows under every focus.
   The pages read the lookup only while the focus is not All, so the default
   focus costs no query.
@@ -55,7 +55,7 @@ defmodule OnticWeb.DomainFocus do
   @focuses [:all, :work, :personal]
 
   # Ontic's own agents outside any project belong to no domain.
-  @own_agents ~w(chief-of-staff diagnose)
+  @own_agents ["chief-of-staff" | Ontic.Operator.slugs()]
 
   # The marks `OnticWeb.Marks.domain_tag/1` draws.
   @marks %{work: "hero-briefcase-micro", personal: "hero-home-micro"}

@@ -40,4 +40,4 @@ on.
 Codex runs with every other server of your own Codex settings switched off. Claude
 reads only the servers Ontic gives it. If Antigravity or Grok loads another server
 from its own settings, the thread says so and the gate denies its tools.
-Diagnose starts in Ask me, even on a Run free definition.
+The Operator starts in Ask me, even on a Run free definition.

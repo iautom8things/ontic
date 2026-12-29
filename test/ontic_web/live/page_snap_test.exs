@@ -169,7 +169,7 @@ defmodule OnticWeb.PageSnapTest do
     end
 
     @tag spec: "ontic.web.shell.req.page_annotator"
-    test "the thread they are in leads, then a new one, one they find or Diagnose", %{
+    test "the thread they are in leads, then a new one, one they find or the Operator", %{
       conn: conn,
       s: s
     } do
@@ -190,8 +190,8 @@ defmodule OnticWeb.PageSnapTest do
       refute has_element?(view, "#annotator-about")
       assert goes_to(view) == s.pm.slug
 
-      pick(view, "diagnose")
-      assert goes_to(view) == "diagnose"
+      pick(view, "operator")
+      assert goes_to(view) == "operator"
 
       # A new thread has no message to add to yet.
       pick(view, "new")
@@ -202,7 +202,7 @@ defmodule OnticWeb.PageSnapTest do
       assert has_element?(view, "#annotator-body[data-send-off]")
       # The open thread and Diagnose have their own places.
       refute has_element?(view, "#annotator-target-#{s.pm.slug}")
-      refute has_element?(view, "#annotator-target-diagnose")
+      refute has_element?(view, "#annotator-target-operator")
 
       view |> element("#annotator-find") |> render_change(%{"q" => "chief"})
       view |> element("#annotator-target-chief-of-staff") |> render_click()
@@ -517,9 +517,9 @@ defmodule OnticWeb.PageSnapTest do
 
   describe "the handoff to another thread" do
     @tag spec: "ontic.web.shell.req.page_snap_handoff"
-    test "Diagnose opens with the picture, the page and their comment ready to send, running free",
+    test "the Operator opens with the picture, the page and their comment ready to send, running free",
          %{conn: conn, log: log} do
-      path = send_snap(conn, "diagnose")
+      path = send_snap(conn, "operator")
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(view, "#composer [data-draft-image]", "Schedules snapshot.png")
@@ -527,7 +527,7 @@ defmodule OnticWeb.PageSnapTest do
       assert has_element?(view, "[data-chip=page]", "390 px, dark (reloaded)")
 
       assert_push_event(view, "composer:prefill", %{
-        thread: "diagnose",
+        thread: "operator",
         text: "Set all three up at once."
       })
 
@@ -571,5 +571,5 @@ defmodule OnticWeb.PageSnapTest do
     end
   end
 
-  defp diagnose, do: Ontic.Agents.get("diagnose")
+  defp diagnose, do: Ontic.Agents.get("operator")
 end

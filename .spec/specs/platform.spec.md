@@ -1073,7 +1073,7 @@ decisions:
     fails. On a Mac, "No route to host" and an unknown name that ends in .local
     read the same whether the machine is off or macOS keeps Ontic off the local
     network, so the words name both and say where to allow it: System Settings,
-    Privacy & Security, Local Network. Diagnose gets the line as ssh wrote it.
+    Privacy & Security, Local Network. The Operator gets the line as ssh wrote it.
   priority: must
   stability: evolving
 - id: ontic.platform.open_line
@@ -1104,12 +1104,12 @@ decisions:
   statement: >-
     Ontic.Ontology.Seeds shall seed this host's seed set. The home set
     seeds the chief of staff, worker, helper, project-manager,
-    backfill-extractor, diagnose and plain agents. When the host defaults
+    backfill-extractor, operator and plain agents. When the host defaults
     name a project to seed (Ontic.Instances.Config.host/0), it also seeds
     that project, the project manager that leads it and its handover items.
     The public defaults name none; the tests' name triage and triage-pm. The
     work set seeds the instance row, the profile domains and the kinds, and
-    only the worker, helper and project-manager templates, Diagnose and the
+    only the worker, helper and project-manager templates, the Operator and the
     plain chat agent a New thread talks to, each on the host's work profile
     (default where the harnesses run without profiles, else work):
     no triage project, no handover items, no chief of staff, no triage-pm

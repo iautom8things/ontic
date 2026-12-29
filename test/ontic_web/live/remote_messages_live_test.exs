@@ -175,7 +175,7 @@ defmodule OnticWeb.RemoteMessagesLiveTest do
              "Offline 24h"
            )
 
-    assert has_element?(reloaded, "#sent-three-diagnose", "Diagnose")
+    assert has_element?(reloaded, "#sent-three-diagnose", "Ask Operator")
     refute has_element?(reloaded, "[id$=-evidence]")
 
     reader = page(conn, ~p"/sessions/#{receiver}")

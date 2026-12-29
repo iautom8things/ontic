@@ -1,6 +1,6 @@
 defmodule Ontic.Messages.CrossDomainTest do
   # The chief of staff runs on Claude personal and the Triage PM on Claude
-  # work, so a message between them crosses domains; Diagnose runs
+  # work, so a message between them crosses domains; the Operator runs
   # personal beside the chief.
   use Ontic.RuntimeCase, async: true
 
@@ -169,7 +169,7 @@ defmodule Ontic.Messages.CrossDomainTest do
   @tag spec: "ontic.domains.req.cross_domain_notice"
   test "same-domain messages (including across personal projects) deliver directly with no hold",
        %{seeded: s, log: log} do
-    receiver = start_chat(Agents.get("diagnose"))
+    receiver = start_chat(Agents.get("operator"))
     sender = seed_caller(s.chief)
 
     assert {:ok, %{delivery: "started a turn", message_id: "msg-" <> _}} =

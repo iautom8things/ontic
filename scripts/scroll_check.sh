@@ -19,7 +19,7 @@
 #
 #   THREAD   chat slug (triage-pm)
 #   OTHER    the slug the switch check moves to, a thread longer than a
-#            screen (diagnose)
+#            screen (operator)
 #   WIDTHS   the widths to check (1440 390)
 #   CHECKS   the checks to run (reader composer pill switch typing)
 #
@@ -55,7 +55,7 @@ base="${1%/}"
 out="$2"
 state="$3"
 thread="${THREAD:-triage-pm}"
-other="${OTHER:-diagnose}"
+other="${OTHER:-operator}"
 widths="${WIDTHS:-1440 390}"
 checks="${CHECKS:-reader composer pill switch typing}"
 poke="${POKE_URL:-}"

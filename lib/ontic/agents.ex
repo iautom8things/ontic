@@ -433,10 +433,15 @@ defmodule Ontic.Agents do
     |> Repo.insert!()
   end
 
-  @doc "The agent by id or slug, or nil."
+  @doc "The agent by id or slug, or nil. `diagnose`, the Operator's old slug, still finds it."
   @spec get(String.t()) :: Agent.t() | nil
-  def get(id_or_slug) when is_binary(id_or_slug), do: Repo.get_by(Agent, [lookup_key(id_or_slug)])
+  def get(id_or_slug) when is_binary(id_or_slug),
+    do: Repo.get_by(Agent, [lookup_key(id_or_slug)]) || renamed(id_or_slug)
+
   def get(_), do: nil
+
+  defp renamed("diagnose"), do: Ontic.Operator.renamed()
+  defp renamed(_ref), do: nil
 
   defp lookup_key(ref) do
     case Ontic.UUID.cast_text(ref) do

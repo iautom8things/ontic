@@ -32,7 +32,7 @@ defmodule OnticWeb.Components.FailureTest do
   end
 
   @tag spec: "ontic.web.shell.req.failure_states"
-  test "a failure draws its title, the message as an alert, the page's Retry, then Diagnose" do
+  test "a failure draws its title, the message as an alert, the page's Retry, then Ask Operator" do
     assigns = %{failure: @failure}
 
     html =
@@ -60,14 +60,14 @@ defmodule OnticWeb.Components.FailureTest do
   end
 
   @tag spec: ["ontic.web.shell.req.diagnose_thread", "ontic.web.threads.req.entries_and_chips"]
-  test "a thread draws Diagnose's brief folded to what failed and the error, the rest behind Show brief" do
+  test "a thread draws a failure's brief folded to what failed and the error, the rest behind Show brief" do
     brief = Diagnose.brief(@failure, [])
     entry = %{id: "you-s-1", type: :you, text: brief, at: nil, queued: false}
     doc = (&ThreadComponents.entry/1) |> render_component(%{entry: entry}) |> doc()
 
     assert has?(doc, "details#you-s-1-brief[data-brief]")
     refute has?(doc, "details#you-s-1-brief[open]")
-    assert text(doc, "#you-s-1-brief-what") == "Diagnose: " <> @failure.what
+    assert text(doc, "#you-s-1-brief-what") == "Failure: " <> @failure.what
     assert text(doc, "#you-s-1-brief-error") == @failure.error
     assert text(doc, "#you-s-1-brief-text") == brief
 

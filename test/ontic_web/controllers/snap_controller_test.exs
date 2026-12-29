@@ -155,13 +155,13 @@ defmodule OnticWeb.SnapControllerTest do
       png = fn -> upload(SnapStub.png()) end
 
       ok = post(conn, ~p"/snaps", snap(%{"png" => png.(), "comment" => " Louder. "}))
-      assert %{"path" => "/chat/diagnose?snap=" <> token} = json_response(ok, 200)
+      assert %{"path" => "/chat/operator?snap=" <> token} = json_response(ok, 200)
       token = URI.decode_www_form(token)
 
-      assert {:ok, %{slug: "diagnose", image: image, chip: chip, comment: "Louder."}} =
+      assert {:ok, %{slug: "operator", image: image, chip: chip, comment: "Louder."}} =
                PageSnap.take(token)
 
-      agent = Ontic.Agents.get("diagnose")
+      agent = Ontic.Agents.get("operator")
       domain = Ontic.Domains.domain_of({:claude, Ontic.Agents.current_version(agent).profile})
       assert Attachments.in_scope?(image, {domain, agent.id})
       assert chip.kind == :page and chip.meta.path == "/schedules"

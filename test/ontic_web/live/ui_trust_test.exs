@@ -129,7 +129,7 @@ defmodule OnticWeb.UITrustTest do
     assert has_element?(view, "#agent-watches", "Sweep 6")
     assert has_element?(view, "#pr-watch-#{pr.id}")
     assert has_element?(view, "#pr-watch-failure-#{pr.id}", "GitHub SSO authorization required")
-    assert has_element?(view, "#pr-watch-failure-#{pr.id}-diagnose", "Diagnose")
+    assert has_element?(view, "#pr-watch-failure-#{pr.id}-diagnose", "Ask Operator")
     assert has_element?(view, "#pr-watch-open-#{pr.id}", "Open thread")
   end
 
