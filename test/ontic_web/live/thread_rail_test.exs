@@ -189,8 +189,8 @@ defmodule OnticWeb.ThreadRailTest do
             ~r/getBoundingClientRect|getComputedStyle|offset(Top|Height)|scroll(Top|Height)|clientHeight/,
           do: name
 
-    assert Enum.sort(readers) == ~w(mark measure peek point sync)
-    assert hook =~ ~r/close\(\).*ontic:reveal.*phx:rail:reveal/s
+    assert Enum.sort(readers) == ~w(fill measure peek point showCurrent sync)
+    assert hook =~ ~r/ontic:reveal.*phx:rail:reveal/s
 
     css = File.read!("assets/css/app.css")
     [_, spine] = String.split(css, ".o-rail {", parts: 2)

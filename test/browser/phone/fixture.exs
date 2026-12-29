@@ -66,6 +66,7 @@ defmodule Ontic.PhoneProbes do
       "seed-projects" => &seed_wave19/0,
       "start-new-threads" => &start_wave25/0,
       "drop-new-threads" => &drop_wave25/0,
+      "seed-turns" => &seed_wave26/0,
       "seed-flows" => &seed_wave22/0,
       "tick-flows" => &tick_wave22/0,
       "drop-flows" => fn -> Ontic.Repo.delete_all(Ontic.Flows.Run) end
@@ -679,6 +680,66 @@ defmodule Ontic.PhoneProbes do
       end
 
       System.put_env("ONTIC_IMPORT_LOG_#{width}", session.id)
+    end
+  end
+
+  # A long talk with many turns of the owner. Two of them always share a minute.
+  defp seed_wave26 do
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: "garden-plan",
+        name: "Garden plan",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    at = &DateTime.add(~U[2026-12-09 07:00:00.000000Z], div(&1, 2) * 20, :minute)
+
+    asks = [
+      "Which beds get the most sun in spring?",
+      "Move the beans next to the corn.",
+      "How far apart do the tomatoes go?",
+      "Write a list of seeds to buy for the north side.",
+      "What can I plant after the garlic?",
+      "Leave room for a path to the shed."
+    ]
+
+    records =
+      for n <- 1..36 do
+        stamp = DateTime.to_iso8601(at.(n))
+        ask = "#{Enum.at(asks, rem(n, 6))} Bed #{n}."
+        note = String.duplicate("Bed #{n} has room for two more rows. ", 14)
+        [prompt(ask, stamp), said("garden-#{n}", note, stamp)]
+      end
+
+    {id, pointer} = write!(List.flatten(records))
+
+    session =
+      ToolsHelpers.session!(agent, %{
+        turn: 0,
+        harness: :claude,
+        profile: "personal",
+        domain: :personal,
+        status: :ended,
+        end_reason: :idle,
+        harness_session_id: id,
+        pointer: pointer,
+        started_at: at.(0),
+        ended_at: at.(37),
+        last_visit_at: at.(38)
+      })
+
+    for n <- 1..36 do
+      Ontic.Repo.insert!(%Ontic.Sessions.Turn{
+        session_id: session.id,
+        seq: n,
+        by: :owner,
+        started_at: at.(n),
+        ended_at: at.(n)
+      })
     end
   end
 
