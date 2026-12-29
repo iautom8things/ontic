@@ -3671,6 +3671,9 @@ defmodule OnticWeb.ObjectComponents do
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.lamp kind="turn">Your call</.lamp>
       </:lamp>
+      <:body :if={@detail[:changes] not in [nil, []]}>
+        <.change_lines id={@id <> "-changes"} changes={@detail.changes} />
+      </:body>
       <:actions
         :if={@detail[:path]}
         id={@id <> "-open"}
@@ -5543,6 +5546,9 @@ defmodule OnticWeb.ObjectComponents do
   # else only says they read it.
   defp remote_button({"settle", _label, intent}, :agent_changed, _meta),
     do: {"settle", "Keep the change", intent}
+
+  defp remote_button({"restore", label, _intent}, :agent_changed, _meta),
+    do: {"restore", label, :tertiary}
 
   defp remote_button({"settle", _label, intent}, kind, _meta) when kind in [:handover, :proposal],
     do: {"settle", "Skip", intent}

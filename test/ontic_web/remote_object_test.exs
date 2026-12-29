@@ -308,6 +308,11 @@ defmodule OnticWeb.RemoteObjectTest do
              do: LazyHTML.attribute(b, "phx-value-decision")
            ) == [["restore"], ["settle"]]
 
+    # Keep the change has the border, as on the card of this machine.
+    id = "#object-peer-annex--x-agent_changed"
+    assert Enum.any?(LazyHTML.query(rich, id <> "-restore[data-intent=tertiary]"))
+    assert Enum.any?(LazyHTML.query(rich, id <> "-settle:not([data-intent=tertiary])"))
+
     assert LazyHTML.text(LazyHTML.query(rich, "#object-peer-annex--x-agent_changed-settle")) =~
              "Keep the change"
 
