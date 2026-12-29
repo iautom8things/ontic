@@ -166,6 +166,50 @@ defmodule OnticWeb.ThreadLive.OlderPartTest do
     assert {"data-continuity-from", second.id} in attrs
   end
 
+  @tag spec: "ontic.web.threads.req.earlier_history"
+  test "one click passes over the sessions that stored nothing, up to its limit", c do
+    [first, _last] = after_empty!(c, 4)
+    view = open!(c)
+    assert questions(view) == [31]
+
+    render_hook(view, "show_earlier", %{})
+    settle(view)
+    assert questions(view) == Enum.to_list(21..31)
+    # Each line where a session took over is there, up to the one after the first.
+    froms =
+      view |> entries("[data-continuity-from]") |> LazyHTML.attribute("data-continuity-from")
+
+    assert length(froms) == 5 and hd(froms) == first.id
+
+    # One read each, so a click ends after 20 of them and the next goes on.
+    Repo.delete_all(Turn)
+    Repo.delete_all(Session)
+    after_empty!(c, 23)
+    view = open!(c)
+    render_hook(view, "show_earlier", %{})
+    settle(view)
+    assert questions(view) == [31]
+    assert has_element?(view, "#show-earlier:not([disabled])")
+    render_hook(view, "show_earlier", %{})
+    settle(view)
+    assert questions(view) == Enum.to_list(21..31)
+  end
+
+  # Thirty turns, then `n` sessions that died before they answered, then one turn more.
+  defp after_empty!(c, n) do
+    first = stored!(c, 0, 1..30)
+
+    previous =
+      Enum.reduce(1..n, first, fn k, previous ->
+        c
+        |> stored!(k, [], %{handoff_from_id: previous.id, end_reason: :crashed})
+        |> Ecto.Changeset.change(pointer: nil, harness_session_id: nil)
+        |> Repo.update!()
+      end)
+
+    [first, stored!(c, n + 1, 31..31, %{handoff_from_id: previous.id})]
+  end
+
   test "a click goes back to the newest conversation, and a reload opens it", c do
     three!(c)
     view = open!(c)
