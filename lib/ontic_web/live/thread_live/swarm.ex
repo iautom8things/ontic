@@ -221,7 +221,12 @@ defmodule OnticWeb.ThreadLive.Swarm do
   end
 
   @doc "What the members changed in their worktrees and the pictures they made. It reads files."
-  @spec found(t()) :: %{changes: [map()], unread: [map()], images: [{String.t(), [map()]}]}
+  @spec found(t()) :: %{
+          changes: [map()],
+          unread: [map()],
+          failed: [map()],
+          images: [{String.t(), [map()]}]
+        }
   def found(view) do
     shown =
       for %{from: from, shows: [_ | _] = shows} <- Swarms.posts(view.id, limit: @found_in),
@@ -237,21 +242,32 @@ defmodule OnticWeb.ThreadLive.Swarm do
           shown != [] or made != [],
           do: {handle, %{shown: shown, made: made}}
 
-    {unread, changes} = Enum.split_with(Swarms.changes(view.id), &is_map_key(&1, :unread))
-    %{changes: changes, unread: unread, images: images}
+    {failed, read} = Enum.split_with(Swarms.changes(view.id), &is_map_key(&1, :failed))
+    {unread, changes} = Enum.split_with(read, &is_map_key(&1, :unread))
+
+    failed =
+      for %{handle: handle, failed: why, error: error} <- failed do
+        what = "Reading what the swarm member @#{handle} changed"
+        %{handle: handle, why: why, failure: failure(view.id, what, error)}
+      end
+
+    %{changes: changes, unread: unread, failed: failed, images: images}
   end
 
   @doc "What `found/1` gives when it stopped: the failure that Diagnose takes."
   @spec unread(String.t(), term()) :: %{failure: map()}
   def unread(id, reason) do
+    what = "Reading what the members of a swarm changed"
+    %{failure: failure(id, what, Exception.format_exit(reason))}
+  end
+
+  defp failure(id, what, error) do
     %{
-      failure: %{
-        what: "Reading what the members of a swarm changed",
-        error: Exception.format_exit(reason),
-        at: DateTime.utc_now(),
-        records: [{"swarm", id}],
-        modules: ["OnticWeb.ThreadLive.Swarm", "Ontic.Swarms"]
-      }
+      what: what,
+      error: error,
+      at: DateTime.utc_now(),
+      records: [{"swarm", id}],
+      modules: ["OnticWeb.ThreadLive.Swarm", "Ontic.Swarms"]
     }
   end
 
