@@ -7,7 +7,7 @@ defmodule OnticWeb.ThreadsLiveTest do
   import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, Repo}
+  alias Ontic.{Agents, FleetStub, Repo}
   alias OnticWeb.{Nav, ThreadsLive}
 
   setup [:register_and_log_in_owner, :rail_by_attention]
@@ -49,6 +49,9 @@ defmodule OnticWeb.ThreadsLiveTest do
     s = Ontic.ToolsHelpers.seed!()
 
     html = conn |> get(~p"/threads") |> html_response(200) |> LazyHTML.from_document()
+    refute Enum.empty?(LazyHTML.query(html, "#threads-filter-inbox[aria-checked=true]"))
+    refute Enum.empty?(LazyHTML.query(html, "#threads-filter-all[aria-checked=false]"))
+    refute Enum.empty?(LazyHTML.query(html, "#threads-home"))
     assert Enum.empty?(LazyHTML.query(html, "#threads-empty"))
 
     Ontic.ToolsHelpers.session!(s.worker, %{kind: :worker, ticket_ref: "bw-9k1", status: :running})
@@ -70,6 +73,52 @@ defmodule OnticWeb.ThreadsLiveTest do
     refute has_element?(view, "#thread-row-worker")
     refute has_element?(view, "#thread-row-backfill-extractor")
     refute has_element?(view, "#threads-empty")
+  end
+
+  @tag spec: ["ontic.web.shell.req.machine_strip", "ontic.web.shell.req.inbox"]
+  test "with a linked machine Home arrives with the fold the browser restores", %{conn: conn} do
+    FleetStub.use_stub!()
+    FleetStub.peer!("annex")
+
+    html = conn |> get(~p"/threads") |> html_response(200) |> LazyHTML.from_document()
+    refute Enum.empty?(LazyHTML.query(html, "#threads-filter"))
+    assert Enum.empty?(LazyHTML.query(html, "#threads-home"))
+
+    {:ok, view, _} = live(conn, ~p"/threads")
+    render_async(view)
+    assert has_element?(view, "#threads-machines-fold")
+    assert has_element?(view, "#threads-home")
+  end
+
+  @tag spec: ["ontic.web.threads.req.thread_lists", "ontic.web.shell.req.inbox"]
+  test "a failed read offers Retry and Diagnose instead of an empty list", %{conn: conn} do
+    require Phoenix.LiveView
+    Ontic.TestEnv.put(:shell_cache_enabled, true)
+    {:ok, view, _} = live(conn, ~p"/threads")
+    render_async(view)
+
+    :sys.replace_state(view.pid, fn state ->
+      socket =
+        state.socket
+        |> Phoenix.Component.assign(threads: %{}, threads_loading?: true)
+        |> Phoenix.LiveView.start_async(:load_threads, fn -> exit(:shutdown) end)
+
+      %{state | socket: socket}
+    end)
+
+    render_async(view)
+    assert has_element?(view, "#threads-failed [role=alert]", "could not load")
+    assert has_element?(view, "#threads-failed-diagnose", "Diagnose")
+    refute has_element?(view, "#threads-empty")
+    refute has_element?(view, "#threads-loading")
+
+    view |> element("#threads-filter-all") |> render_click()
+    refute has_element?(view, "#threads-empty")
+    view |> element("#threads-failed button", "Retry") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#threads-failed")
+    assert has_element?(view, "#threads-filter-all[aria-checked=true]")
+    assert has_element?(view, "#threads-quiet #thread-row-triage-pm")
   end
 
   @tag spec: ["ontic.web.threads.req.thread_lists", "ontic.web.shell.req.rail_days"]

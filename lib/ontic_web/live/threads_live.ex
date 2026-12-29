@@ -9,8 +9,8 @@ defmodule OnticWeb.ThreadsLive do
   shows every thread by day, and Keep threads in place puts every row but those in Needs you under its
   day, which More's switch moves here too. Each row is \`#thread-row-<slug>\`, with what
   works under it counted beside it and drawn once its tree is unfolded
-  (`OnticWeb.Rail.branch/1`). With no thread
-  it reads "No threads yet." A desktop-width page
+  (`OnticWeb.Rail.branch/1`). An empty list reads "No threads yet."
+  A failed read offers Retry and Diagnose. A desktop-width page
   has the rail, so the list moves on to / (the .Wide hook asks once it
   knows the width). The Shell hook puts new rows on \`@threads\` when a
   thread changes, so a row moves with no reload
@@ -62,8 +62,9 @@ defmodule OnticWeb.ThreadsLive do
       |> assign(
         threads: socket.assigns[:threads] || %{},
         loaded?: loaded?,
-        threads_loading?: loaded?,
-        loading_history: if(loaded?, do: true, else: nil),
+        threads_loading?: false,
+        threads_failure: nil,
+        loading_history: nil,
         more?: false,
         threads_limit: @page_size,
         threads_has_more?: false,
@@ -72,6 +73,8 @@ defmodule OnticWeb.ThreadsLive do
         machine: nil,
         picked: nil,
         load: HostLoad.current(),
+        # Only the browser knows whether it will restore the strip expanded.
+        defer_home?: Enum.any?(Store.list(), &(&1[:enabled] != false)),
         machines: %{online: [], offline: [], database: []},
         tuck_counts: %{settled_count: 0, snoozed_count: 0},
         folds: MapSet.new(),
@@ -94,15 +97,7 @@ defmodule OnticWeb.ThreadsLive do
       )
       |> init_day_stream()
 
-    socket =
-      if loaded? do
-        focus = socket.assigns[:domain_focus] || :all
-        start_async(socket, :load_threads, fn -> fetch_threads_data(focus) end)
-      else
-        socket
-      end
-
-    {:ok, socket}
+    {:ok, if(loaded?, do: load_threads(socket), else: socket)}
   end
 
   defp init_day_stream(%{private: %{lifecycle: _}} = socket) do
@@ -113,19 +108,25 @@ defmodule OnticWeb.ThreadsLive do
 
   defp init_day_stream(socket), do: socket
 
-  defp fetch_threads_data(focus) do
+  defp load_threads(socket) do
+    socket
+    |> assign(threads_loading?: true, threads_failure: nil, loading_history: true)
+    |> start_async(:load_threads, &fetch_threads_data/0)
+  end
+
+  defp fetch_threads_data do
     if ShellCache.enabled?() do
+      # Reuse the shell's mount snapshot. Shell.threads/0 reads and groups presence.
       snapshot =
         ShellCache.get_or_load(
-          include_presence: true,
+          include_presence: false,
           include_entities: false,
-          include_toolbar_domains: false,
+          include_toolbar_domains: true,
           typed_attention: false
         )
 
       {Shell.threads(), snapshot.thread_groups, snapshot.tuck_counts}
     else
-      _ = focus
       Ontic.Repo.read_many([&Shell.threads/0, &ThreadGroups.index/0, &Presence.tucked_counts/0])
     end
   end
@@ -147,10 +148,19 @@ defmodule OnticWeb.ThreadsLive do
     {:noreply, socket}
   end
 
-  def handle_async(:load_threads, {:exit, _reason}, socket) do
+  def handle_async(:load_threads, {:exit, reason}, socket) do
+    failure =
+      Ontic.Diagnose.failure(
+        what: "Reading the thread list",
+        error: inspect(reason),
+        at: DateTime.utc_now(),
+        modules: ["OnticWeb.ThreadsLive", "OnticWeb.Live.Shell", "Ontic.Agents.Presence"],
+        page: "/threads"
+      )
+
     {:noreply,
      socket
-     |> assign(threads_loading?: false, loading_history: nil)
+     |> assign(threads_loading?: false, threads_failure: failure, loading_history: nil)
      |> sync_view_state()}
   end
 
@@ -199,6 +209,8 @@ defmodule OnticWeb.ThreadsLive do
 
   def handle_event("wide", _params, socket),
     do: {:noreply, push_navigate(socket, to: ~p"/", replace: true)}
+
+  def handle_event("retry_threads", _params, socket), do: {:noreply, load_threads(socket)}
 
   def handle_event("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
 
@@ -446,7 +458,7 @@ defmodule OnticWeb.ThreadsLive do
           noun="thread"
           class="px-2 pb-2"
         />
-        <div :if={not @threads_loading? and @loaded?} class="grid gap-2 px-2 pb-2">
+        <div class="grid gap-2 px-2 pb-2">
           <.segmented
             id="threads-filter"
             label="Threads to show"
@@ -455,12 +467,19 @@ defmodule OnticWeb.ThreadsLive do
             on_pick="set_view"
             options={[%{value: :inbox, label: "Inbox"}, %{value: :all, label: "All"}]}
           />
-          <MachineStrip.folded id="threads-machines" machines={@machines} picked={@picked} />
+          <div class="min-h-(--o-hit)">
+            <MachineStrip.folded
+              :if={not @threads_loading? and @loaded?}
+              id="threads-machines"
+              machines={@machines}
+              picked={@picked}
+            />
+          </div>
         </div>
         <.row_menus id="threads-menus" rows={RailMenu.rows()} data-tap-only>
           <HoldStill.watch id="threads-hold" list="threads-list" />
           <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
-            <div class="o-triage-row">
+            <div :if={not @defer_home? or (@loaded? and not @threads_loading?)} class="o-triage-row">
               <.thread_row
                 id="threads-home"
                 row={@home}
@@ -485,8 +504,22 @@ defmodule OnticWeb.ThreadsLive do
             >
               <.spinner size="sm" /> Loading
             </div>
+            <.failure
+              :if={@threads_failure}
+              id="threads-failed"
+              failure={@threads_failure}
+              class="px-2.5 pt-6"
+            >
+              Ontic could not load your threads.
+              <:retry>
+                <.button intent={:secondary} size="sm" phx-click="retry_threads">Retry</.button>
+              </:retry>
+            </.failure>
             <p
-              :if={@loaded? and not @threads_loading? and @empty? and @hidden == 0}
+              :if={
+                @loaded? and not @threads_loading? and is_nil(@threads_failure) and @empty? and
+                  @hidden == 0
+              }
               id="threads-empty"
               class="px-2.5 pt-6 text-body text-graphite"
             >
