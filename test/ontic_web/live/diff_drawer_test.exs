@@ -314,6 +314,15 @@ defmodule OnticWeb.DiffDrawerTest do
     assert has_element?(view, "#diff-sheet")
     refute has_element?(view, "#thread-inspector")
 
+    # So it does for the Diff in More, which stood behind it.
+    view |> element("#diff-drawer-toggle") |> render_click()
+    refute has_element?(view, "#diff-sheet")
+    view |> element("#inspector-toggle") |> render_click()
+    view |> element("#thread-more #diff-drawer-toggle") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-sheet")
+    refute has_element?(view, "#thread-inspector")
+
     # Expand all opens multiple files at once.
     view |> element("#diff-expand-all") |> render_click()
     render_async(view)

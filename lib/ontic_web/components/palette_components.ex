@@ -865,7 +865,8 @@ defmodule OnticWeb.PaletteComponents do
       results: %{},
       notes: %{},
       expanded: MapSet.new(),
-      ctx: nil,
+      # A menu they opened on a row of the browser's own stays while its search starts.
+      ctx: query && socket.assigns.ctx,
       more_failed: false
     )
   end
@@ -932,11 +933,14 @@ defmodule OnticWeb.PaletteComponents do
         [{"Waiting", requests(assigns)}, {"Here", here(assigns)}, {"Actions", actions()}]
 
     row =
-      Enum.find_value(sections, fn {group, rows} ->
-        rows
-        |> Enum.with_index()
-        |> Enum.find_value(fn {row, index} -> if palette_id(group, row, index) == id, do: row end)
-      end)
+      drawn_there(params) ||
+        Enum.find_value(sections, fn {group, rows} ->
+          rows
+          |> Enum.with_index()
+          |> Enum.find_value(fn {row, index} ->
+            if palette_id(group, row, index) == id, do: row
+          end)
+        end)
 
     ctx =
       case row do
@@ -974,6 +978,15 @@ defmodule OnticWeb.PaletteComponents do
   end
 
   def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, :ctx, nil)}
+
+  # A thread of the sidebar that the browser listed before the server had answered.
+  defp drawn_there(
+         %{"row" => "palette-local-thread-" <> _, "path" => "/" <> _, "label" => label} = params
+       )
+       when is_binary(label),
+       do: %{path: params["path"], label: label}
+
+  defp drawn_there(_params), do: nil
 
   @impl Phoenix.LiveComponent
   def handle_async({:more, label} = request, {:ok, {query, focus, task, {found, errors}}}, socket)

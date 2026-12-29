@@ -238,6 +238,25 @@ defmodule OnticWeb.PaletteTest do
     assert palette_hook =~ "data-first"
   end
 
+  @tag spec: "ontic.web.shell.req.row_menus"
+  test "a thread that the browser listed itself has its menu, also once its search starts",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+    row = %{"row" => "palette-local-thread-0", "label" => "Login fix", "x" => 700, "y" => 180}
+    open = &(view |> with_target("#palette-content") |> render_hook("ctx_open", &1))
+
+    open.(Map.put(row, "path", "https://example.com"))
+    refute has_element?(view, "#palette-ctx-portal")
+
+    open.(Map.put(row, "path", "/chat/login-fix"))
+    assert view |> element("#palette-ctx-portal") |> render() =~ "Open Login fix"
+    render_hook(view, "palette-search", %{"q" => "login"})
+    assert view |> element("#palette-ctx-portal") |> render() =~ "Copy link"
+
+    render_hook(view, "palette-search", %{"q" => ""})
+    refute has_element?(view, "#palette-ctx-portal")
+  end
+
   @tag spec: "ontic.web.shell.req.merged_wording"
   test "the palette calls a merged worker Merged", %{conn: conn} do
     {:ok, _} =
