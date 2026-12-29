@@ -2041,4 +2041,62 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#entries > :first-child#entry-you-m-old", "An older question")
     refute has_element?(view, "#show-earlier")
   end
+
+  @tag spec: "ontic.web.threads.req.remote_first_page"
+  test "a stream that comes back leaves the older messages they loaded, however many", %{
+    conn: conn
+  } do
+    said = fn id, minute ->
+      at = DateTime.add(~U[2026-12-09 00:00:00Z], minute, :minute)
+      %{"id" => id, "type" => "agent", "text" => "Said #{id}", "head" => true, "at" => at}
+    end
+
+    # More than what is kept of a thread.
+    older = for n <- 1..240, do: said.("old-#{n}", n)
+    # The other machine's newest page, which changes while the link is down.
+    {:ok, newest} =
+      Agent.start_link(fn -> [said.("a", 300), said.("b", 301), said.("c", 302)] end)
+
+    test = self()
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      case conn.private.req_private do
+        %{ontic_thread: {owner, ref}} ->
+          page = page(%{"entries" => Agent.get(newest, & &1), "cursor" => "older"})
+          send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+          send(test, {:stream, self()})
+
+          receive do
+            :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+          end
+
+        _read ->
+          Req.Test.json(conn, %{"entries" => older, "cursor" => nil})
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/triage-pm")
+    assert_receive {:stream, stub}
+    assert has_element?(view, "#thread-body[data-earlier='0']")
+    view |> element("#show-earlier") |> render_click()
+    render_async(view)
+    # So the page knows that older messages came, and scrolling up can ask for the next ones.
+    assert has_element?(view, "#thread-body[data-earlier='1']")
+
+    Agent.update(newest, fn [a, _b, c] -> [a, %{c | "text" => "Said again"}, said.("d", 303)] end)
+    send(stub, :close_stream)
+    assert_receive {:stream, _stub}, 2_000
+
+    ids =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#entries > [id^=entry-]:not([id^=entry-day-])")
+      |> LazyHTML.attribute("id")
+
+    assert ids == for(%{"id" => id} <- older, do: "entry-" <> id) ++ ~w(entry-a entry-c entry-d)
+    assert has_element?(view, "#entry-c", "Said again")
+    # The start of the thread is still on the page.
+    refute has_element?(view, "#show-earlier")
+  end
 end

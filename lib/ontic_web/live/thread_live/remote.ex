@@ -923,6 +923,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       # Find in this thread while it is open, and what each entry this page drew says.
       search: nil,
       said: %{},
+      # The rows of those entries, oldest first.
+      rows: [],
+      # How often older messages came, for the page to keep the reader's place.
+      earlier_revision: 0,
       # When the agent said the newest message this page drew.
       newest: nil,
       # Whether the place menu is open.
@@ -1131,10 +1135,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       else: look_back(socket, id, search.query)
   end
 
-  defp drew(%{assigns: %{remote: %{said: said, newest: newest}}} = socket, entries) do
+  defp drew(socket, entries, where \\ :below) do
+    %{said: said, newest: newest, rows: rows} = socket.assigns.remote
     times = for %{type: :agent, at: %DateTime{} = at} <- entries, do: at
+    new = for entry <- entries, id = "entry-" <> entry.id, not is_map_key(said, id), do: id
 
     put(socket,
+      rows: if(where == :above, do: new ++ rows, else: rows ++ new),
       said: Enum.into(entries, said, &{"entry-" <> &1.id, {&1[:text], &1[:at]}}),
       newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end)
     )
@@ -1144,7 +1151,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp draw_kept(socket, nil), do: socket
 
   defp draw_kept(socket, page) do
-    {lined, first, last} = (page["entries"] || []) |> decode_entries(socket) |> with_days()
+    entries = (page["entries"] || []) |> decode_entries(socket)
+    {lined, first, last} = with_days(entries)
 
     socket
     |> put(
@@ -1156,7 +1164,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_limits()
     |> refresh_worker()
     |> put(first_day: first, last_day: last)
-    |> drew(lined)
+    |> drew(entries)
     |> stream(:entries, lined, reset: true)
   end
 
@@ -1518,17 +1526,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     # Only that machine's own answer says whether a turn still waits for Retry.
     {ended, page} = Map.pop(page, "ended")
     {side, page} = Map.pop(page, "side")
+    told = page |> Map.get("entries", []) |> decode_entries(socket)
     page = Store.put_page(instance, slug, page)
-    entries = page |> Map.get("entries", []) |> decode_entries(socket)
-    {lined, first, last} = with_days(entries)
 
     socket
     |> put(
-      first_day: first,
-      last_day: last,
       thread: thread(page["thread"], socket.assigns.remote.thread),
-      cursor: page["cursor"],
-      earlier_turns: page["earlier_turns"],
       loaded: true,
       fresh: true,
       landed: true,
@@ -1543,13 +1546,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_limits()
     |> refresh_worker()
     |> status(page, time(page["turn_at"]))
-    |> put(said: %{}, newest: nil)
-    |> drew(entries)
-    |> stream(:entries, lined, reset: true)
+    |> draw_page(page, told)
     |> put_ended(ended)
     |> put_switch()
     |> put_kept()
-    |> look(entries)
+    |> look(told)
     |> land_item()
     |> read_tab()
   end
@@ -1787,6 +1788,46 @@ defmodule OnticWeb.ThreadLive.Remote do
 
       _ ->
         socket
+    end
+  end
+
+  # Draws the newest page that machine `told`, `page` with what is kept above it. Where it meets
+  # the rows drawn already, those above it stay, also when they read further back than what is
+  # kept: a stream that comes back takes no row from under them.
+  defp draw_page(%{assigns: %{remote: %{rows: rows, said: said} = remote}} = socket, page, told) do
+    first = with [entry | _] <- told, do: "entry-" <> entry.id
+
+    case Enum.split_while(rows, &(&1 != first)) do
+      {[_ | _] = above, [_ | _] = below} ->
+        ids = Enum.map(told, &("entry-" <> &1.id))
+        gone = below -- ids
+        ended = for %{id: id} <- [remote.ended], do: "entry-" <> id
+
+        socket =
+          Enum.reduce(
+            gone ++ ended,
+            socket,
+            &Phoenix.LiveView.stream_delete_by_dom_id(&2, :entries, &1)
+          )
+
+        told
+        |> Enum.reduce(socket, fn entry, socket ->
+          if is_map_key(said, "entry-" <> entry.id),
+            do: stream_insert(socket, :entries, entry),
+            else: add(socket, entry)
+        end)
+        |> put(rows: above ++ (below -- gone), said: Map.drop(said, gone))
+        |> drew(told)
+
+      _apart ->
+        entries = page |> Map.get("entries", []) |> decode_entries(socket)
+        {lined, first, last} = with_days(entries)
+
+        socket
+        |> put(first_day: first, last_day: last, said: %{}, rows: [], newest: nil)
+        |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"])
+        |> drew(entries)
+        |> stream(:entries, lined, reset: true)
     end
   end
 
@@ -3038,8 +3079,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     {:noreply,
      socket
-     |> drew(entries)
+     |> drew(entries, :above)
      |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
+     |> put(earlier_revision: remote.earlier_revision + 1)
      |> look(entries)}
   end
 
@@ -3573,7 +3615,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               id="thread-body"
               phx-hook="OnticWeb.ThreadLive.ThreadScroll"
               data-thread={"peer:" <> @remote.key}
-              data-earlier="0"
+              data-earlier={@remote.earlier_revision}
               data-history-seq={
                 cond do
                   @remote.landed -> "2"

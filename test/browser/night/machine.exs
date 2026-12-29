@@ -7,7 +7,7 @@
 # then takes one JSON command per line: {"hold": TITLE, "command": TEXT},
 # {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
 # {"withdraw": TITLE, "hold": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
-# {"say": TITLE, "text": TEXT} or {"stuck": TITLE}, a new thread whose session crashed, or
+# {"say": TITLE, "text": TEXT}, {"hang_up": true} or {"stuck": TITLE}, a new thread whose session crashed, or
 # {"end": TITLE}, whose session ends, and answers each with a JSON line. {"link": DOMAINS} makes the link
 # serve these alone, and with "host" this machine too. {"private": true} adds the personal projects
 # Larkspur and Quillfeather, and {"share": true} opens the first one to the link.
@@ -195,7 +195,8 @@ defmodule Ontic.Night.Seed do
     Projects.get_by_slug("garden", as: :owner)
   end
 
-  # A thread whose session ended: `turns` as {question, answer}, begun `days` ago.
+  # A thread whose session ended: `turns` as {question, answer}, begun `days` ago and `:step`
+  # minutes apart, one unless given. Several answers stand with a call before each.
   def past!(project, title, days, turns, root, opts \\ []) do
     {:ok, thread} =
       if project,
@@ -203,20 +204,31 @@ defmodule Ontic.Night.Seed do
           Threads.create(
             project,
             %{title: title, harness: "claude"},
-            Keyword.delete(opts, :calls)
+            Keyword.drop(opts, [:calls, :step])
           ),
         else: Threads.create_standalone(%{title: title})
 
     id = Ecto.UUID.generate()
     started = DateTime.add(DateTime.utc_now(), -days, :day)
-    at = &DateTime.add(started, &1, :minute)
+    at = &DateTime.add(started, &1 * (opts[:step] || 1), :minute)
 
     records =
       for {{question, answer}, n} <- Enum.with_index(turns, 1) do
         stamp = DateTime.to_iso8601(at.(n))
         calls = if n == length(turns), do: opts[:calls] || [], else: []
         ran = for {name, input, output} <- calls, do: ran(name, input, output, stamp)
-        [prompt(question, stamp), ran, said("m#{n}-#{id}", answer, stamp)]
+
+        between =
+          &if(&1 > 1,
+            do: ran("Read", %{"file_path" => "/srv/notes/#{&1}.md"}, "ok", stamp),
+            else: []
+          )
+
+        said =
+          for {text, k} <- answer |> List.wrap() |> Enum.with_index(1),
+              do: [between.(k), said("m#{n}-#{k}-#{id}", text, stamp)]
+
+        [prompt(question, stamp), ran, said]
       end
 
     home = Path.join([root, "homes", "claude-#{thread.profile}"])
@@ -366,6 +378,18 @@ defmodule Ontic.Night.Seed do
     {:ok, thread} = Threads.create(project, %{title: title, harness: "codex"}, by: :owner)
     {:ok, _} = Runtime.start_session(Agents.get(thread.agent_id), thread_id: thread.id)
     %{}
+  end
+
+  # Ends the stream of each linked thread that is open here, as a short break of the link does.
+  def run(%{"hang_up" => true}) do
+    ended =
+      for pid <- Process.list(),
+          {:dictionary, words} <- [Process.info(pid, :dictionary)],
+          match?({Phoenix.LiveView, _, _}, words[:"$process_label"]),
+          %{socket: %{assigns: %{remote: %{ref: ref}}}} when ref != nil <- [:sys.get_state(pid)],
+          do: send(pid, {:remote_thread, ref, {:closed, :ended}})
+
+    %{ended: length(ended)}
   end
 
   def run(%{"holds" => true}),
@@ -536,6 +560,20 @@ else
     {"How long do we keep the backups?",
      "Keep the nightly copies for ninety days, then only the monthly one."}
 
+  long =
+    for n <- 1..16 do
+      parts =
+        for k <- 1..14,
+            do:
+              String.duplicate(
+                "Part #{k} of answer #{n} compares the rows with the bank file, line by line. ",
+                30
+              )
+
+      {"Question #{n} about the bank move?", parts}
+    end
+
+  Seed.past!(payments, "Move to the new bank", 5, long, root, step: 420)
   Seed.past!(payments, "Backup policy", 6, List.insert_at(talk.(60), 4, keep), root)
   # The same traps on the other side of the link.
   # Its folder has a file that is not committed, for the diff seen from the other machine.
