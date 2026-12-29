@@ -64,7 +64,7 @@ defmodule OnticWeb.ProjectLive do
   alias Ontic.Workers.Tickets
   alias OnticWeb.{FactComponents, Glyphs}
   alias OnticWeb.Components.FactAuthorSheet
-  alias OnticWeb.ProjectLive.{Facts, Form, Leading, Linked, SetUp, Tabs, Truth}
+  alias OnticWeb.ProjectLive.{Facts, Form, Leading, Linked, Machines, SetUp, Tabs, Truth}
   alias OnticWeb.ProjectLive.Backfill, as: BackfillTab
   alias OnticWeb.ProjectLive.Handover, as: HandoverTab
   alias OnticWeb.ThreadLive.Thread, as: ThreadView
@@ -4408,19 +4408,10 @@ defmodule OnticWeb.ProjectLive do
           project={@project}
           lead={@lead}
           chat={@lead_chat}
-          there={Leading.there(@led_there, SetUp.leads(assigns))}
+          machines={Machines.read(assigns)}
           new_thread={@new_thread}
           crumbs={@crumbs}
           upload_ref={@uploads.transcript.ref}
-        />
-        <.lead_place
-          :if={is_nil(@project.archived_at)}
-          others={SetUp.leads(assigns)}
-          starting={@starting}
-          places={SetUp.rows(assigns)}
-          leading={Leading.read(assigns, SetUp.leads(assigns))}
-          there={Leading.there(@led_there, SetUp.leads(assigns))}
-          pick?={@lead != nil and @lead_chat == nil and @led_there == nil}
         />
         <.upload_list upload={@uploads.transcript} />
         <%!-- What a tab loads stands under the tabs, so they never move under the pointer. --%>

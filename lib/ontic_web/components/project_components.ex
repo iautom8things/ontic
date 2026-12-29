@@ -9,7 +9,7 @@ defmodule OnticWeb.ProjectComponents do
   use OnticWeb, :html
 
   import OnticWeb.ShellComponents,
-    only: [badge: 1, lamp: 1, last_heard: 1, page_bar: 1, thread_row: 1]
+    only: [badge: 1, lamp: 1, page_bar: 1, thread_row: 1]
 
   alias OnticWeb.{DomainFocus, Glyphs, Rail, RailTree}
 
@@ -390,17 +390,14 @@ defmodule OnticWeb.ProjectComponents do
   def kind_label(other), do: to_string(other)
 
   @doc """
-  The project header: crumbs with Edit beside them on the desktop, the
-  title, a line about the project, and the actions. The one ink button is
-  Chat with the lead, or on a repo project with none, Chat with its PM,
-  which makes the PM. Pin to sidebar, beside the crumbs at every width,
-  is a toggle: unpinned it shows an outline bookmark and "Pin to sidebar"
-  ("Pin" on the phone), pinned a solid bookmark, the ink fill and "Pinned".
-  The Handover page's byte budget has no room for a second
-  copy in the phone menu. On the phone, Upload, Refresh and Edit project
-  sit in
-  #project-more, a `Surfaces.menu/1` that closes after a pick, on Escape
-  or on a tap outside it, never on a toast.
+  The project header (ontic.web.project.req.machine_strip): the crumbs with Artifacts, Pin and
+  More, the title and a line about the project, New thread and Chat, then the PM with the
+  machines it can run on (`project_pm/1`).
+
+  The one ink button is Chat with the PM, or on a project with none, the same button, which
+  makes the PM. New thread names the machine it starts on once there is more than one
+  (`new_thread_split/1`). Edit, Upload files, Reload project and Archive sit in #project-more, a
+  `Surfaces.menu/1`.
   """
   attr :project, :map, required: true
   attr :lead, :map, default: nil
@@ -409,25 +406,22 @@ defmodule OnticWeb.ProjectComponents do
     default: nil,
     doc: "the conversation that leads here, `Ontic.Projects.Lead.chat/2`"
 
-  attr :there, :map,
-    default: nil,
-    doc: "the machine that leads instead of this one, `OnticWeb.ProjectLive.Leading.there/2`"
-
+  attr :machines, :map, required: true, doc: "from `OnticWeb.ProjectLive.Machines.read/1`"
   attr :new_thread, :map, default: nil, doc: "the open New thread popover's pairs, or nil"
   attr :crumbs, :list, required: true
   attr :upload_ref, :string, required: true
 
   def project_head(assigns) do
+    assigns = assign(assigns, there: assigns.machines.there, start: assigns.machines.new_thread)
+
     ~H"""
-    <%!-- On the phone the bar names the project and goes back to Projects,
-         with New thread as its add action. Pin and More sit at the top
-         right beside the description, and Chat with the lead leads the one
-         row of actions, so the project's threads and tabs start near the
-         top (docs/design/STYLE.md, Phone rows). --%>
+    <%!-- On the phone the bar names the project and goes back to Projects. Its add action
+         starts a thread while there is one machine. With more, the button below names the
+         machine, so the bar has none (docs/design/STYLE.md, Phone rows). --%>
     <.page_bar crumbs={@crumbs} title={@project.name}>
       <:trailing>
         <.icon_button
-          :if={@lead}
+          :if={@start && @start.main && is_nil(@start.tag)}
           id="new-thread-bar"
           icon="hero-plus"
           label="New thread"
@@ -437,14 +431,8 @@ defmodule OnticWeb.ProjectComponents do
         />
       </:trailing>
     </.page_bar>
-    <header id="project-head" class="relative mb-4">
-      <%!-- An archived project's row also holds its lamp and Restore, too
-           wide to sit beside the description, so it keeps its own line. --%>
-      <div class={[
-        "mb-2 flex min-h-8 items-center gap-2",
-        is_nil(@project.archived_at) &&
-          "max-desk:absolute max-desk:top-0 max-desk:right-0 max-desk:mb-0"
-      ]}>
+    <header id="project-head" class="mb-4">
+      <div class="flex min-h-8 items-center gap-1">
         <nav
           id="crumbs"
           aria-label="Breadcrumb"
@@ -461,91 +449,80 @@ defmodule OnticWeb.ProjectComponents do
             <% end %>
           <% end %>
         </nav>
-        <.link
-          navigate={"/projects/#{@project.slug}/edit"}
-          id="edit-project"
-          class="inline-flex min-h-7 items-center gap-1.5 rounded-md px-2 text-meta font-medium text-ink-2 hover:bg-hover hover:text-ink max-desk:hidden"
-        >
-          <.icon name="hero-pencil-mini" class="size-3.5 text-icon" /> Edit
-        </.link>
-        <.button
-          :if={is_nil(@project.archived_at)}
-          id="head-pin"
-          size="xs"
-          pressed={@project.rail_pinned}
-          phx-click="pin-toggle"
-          class="max-desk:ml-auto max-desk:min-w-(--o-hit) max-desk:px-0"
-        >
-          <%= if @project.rail_pinned do %>
-            <.icon name="hero-bookmark-mini" class="size-3.5" />
-            <span class="max-desk:sr-only">Pinned</span>
-          <% else %>
-            <.icon name="hero-bookmark" class="size-3.5" />
-            <span class="max-desk:sr-only">Pin<span class="max-desk:hidden"> to sidebar</span></span>
-          <% end %>
-        </.button>
+        <p class="min-w-0 truncate text-body-sm text-graphite desk:hidden">{about(@project)}</p>
         <.lamp
           :if={not is_nil(@project.archived_at)}
           id="project-archived-lamp"
           kind="quiet"
           variant={:text}
+          class="ml-2"
         >
           Archived
         </.lamp>
-        <.button
-          :if={not is_nil(@project.archived_at)}
-          id="head-restore-project"
-          type="button"
-          intent={:recovery}
-          size="xs"
-          phx-click="unarchive-project"
-          class="max-desk:ml-auto"
-        >
-          Restore
-        </.button>
-        <.menu id="project-more" label="Project actions">
-          <:trigger icon="hero-ellipsis-horizontal" label="More actions" />
-          <:item id="menu-upload" icon="hero-arrow-up-tray-mini" for={@upload_ref} class="desk:hidden">
-            Upload files
-          </:item>
-          <:item id="menu-refresh" icon="hero-arrow-path-mini" on_pick="refresh" class="desk:hidden">
-            Refresh
-          </:item>
-
-          <:item
-            id="menu-edit"
-            icon="hero-pencil-mini"
-            navigate={"/projects/#{@project.slug}/edit"}
-            class="desk:hidden"
-          >
-            Edit project
-          </:item>
-          <:item
-            :if={is_nil(@project.archived_at)}
-            id="menu-archive"
-            icon="hero-archive-box-mini"
-            on_pick="archive-project"
-          >
-            Archive project
-          </:item>
-          <:item
+        <div class="ml-auto flex shrink-0 items-center gap-0.5">
+          <.button
             :if={not is_nil(@project.archived_at)}
-            id="menu-restore"
-            icon="hero-arrow-uturn-left-mini"
-            on_pick="unarchive-project"
+            id="head-restore-project"
+            type="button"
+            intent={:recovery}
+            size="xs"
+            phx-click="unarchive-project"
           >
-            Restore project
-          </:item>
-        </.menu>
+            Restore
+          </.button>
+          <.live_component
+            module={OnticWeb.DrawerToggle}
+            id="artifacts-trigger"
+            look={:button}
+            quiet
+          />
+          <.icon_button
+            :if={is_nil(@project.archived_at)}
+            id="head-pin"
+            icon={if @project.rail_pinned, do: "hero-bookmark-solid", else: "hero-bookmark"}
+            label={if @project.rail_pinned, do: "Unpin from sidebar", else: "Pin to sidebar"}
+            title={if @project.rail_pinned, do: "Unpin from sidebar", else: "Pin to sidebar"}
+            phx-click="pin-toggle"
+          />
+          <.menu id="project-more" label="Project actions">
+            <:trigger icon="hero-ellipsis-horizontal" label="More actions" />
+            <:item
+              id="edit-project"
+              icon="hero-pencil-mini"
+              navigate={"/projects/#{@project.slug}/edit"}
+            >
+              Edit project
+            </:item>
+            <:item id="menu-upload" icon="hero-arrow-up-tray-mini" for={@upload_ref}>
+              Upload files
+            </:item>
+            <:item id="menu-refresh" icon="hero-arrow-path-mini" on_pick="refresh">
+              Reload project
+            </:item>
+            <:item
+              :if={is_nil(@project.archived_at)}
+              id="menu-archive"
+              icon="hero-archive-box-mini"
+              on_pick="archive-project"
+            >
+              Archive project
+            </:item>
+            <:item
+              :if={not is_nil(@project.archived_at)}
+              id="menu-restore"
+              icon="hero-arrow-uturn-left-mini"
+              on_pick="unarchive-project"
+            >
+              Restore project
+            </:item>
+          </.menu>
+        </div>
       </div>
 
       <%!-- The actions wrap under the title once the title would keep less
            than 20rem, so it never breaks a word to a line. --%>
-      <div class="flex flex-col gap-4 desk:flex-row desk:flex-wrap desk:items-end desk:justify-between">
-        <div class={[
-          "min-w-0 desk:flex-1 desk:basis-80",
-          is_nil(@project.archived_at) && "max-desk:min-h-11 max-desk:pr-28"
-        ]}>
+      <div class="flex flex-col gap-3.5 desk:flex-row desk:flex-wrap desk:items-end desk:justify-between desk:gap-4">
+        <div class="min-w-0 desk:flex-1 desk:basis-80">
           <h1
             id="project-title"
             class="wrap-anywhere text-large font-bold tracking-tight max-desk:sr-only"
@@ -561,97 +538,395 @@ defmodule OnticWeb.ProjectComponents do
           </p>
           <p
             id="project-about"
-            class="mt-1.5 max-w-(--o-measure) wrap-anywhere text-body-sm text-graphite"
+            class={[
+              "mt-1.5 max-w-(--o-measure) wrap-anywhere text-body-sm text-graphite",
+              is_nil(@project.handover_from) && "max-desk:hidden"
+            ]}
           >
-            {about(@project)}{cond do
-              @there ->
-                ", PM on #{@there.machine}."
-
-              @chat ->
-                ". PM: #{@chat.name}."
-
-              @lead ->
-                "."
-
-              @project.repo_key ->
-                ", no PM yet."
-
-              true ->
-                ", no PM yet."
-            end}
+            <span class="max-desk:hidden">{about(@project)}.</span>
             <span :if={@project.handover_from}>Takes over from {@project.handover_from}.</span>
           </p>
         </div>
-        <div class="flex max-w-full flex-wrap gap-2 max-desk:flex-nowrap">
-          <.live_component
-            module={OnticWeb.DrawerToggle}
-            id="artifacts-trigger"
-            look={:button}
-            class="max-desk:order-last max-desk:shrink-0"
-          />
-          <.button as="label" for={@upload_ref} id="head-upload" class="max-desk:hidden">
-            <.icon name="hero-arrow-up-tray-mini" class="size-4" /> Upload files
-          </.button>
-          <.button id="head-refresh" phx-click="refresh" class="max-desk:hidden">
-            <.icon name="hero-arrow-path-mini" class="size-4" /> Refresh
-          </.button>
-          <%!-- The popover opens under the box it renders in, so it sits here. --%>
-          <div :if={@lead} class="relative max-desk:contents">
-            <.button
-              intent={:secondary}
-              id="new-thread"
-              phx-click="open_new_thread"
-              aria-expanded={to_string(@new_thread != nil)}
-              aria-controls="new-thread-sheet"
-              class="max-desk:hidden"
-            >
-              <.icon name="hero-plus-mini" class="size-4" /> New thread
-            </.button>
-            <.new_thread_sheet :if={@new_thread} project={@project} lead={@lead} picker={@new_thread} />
-          </div>
+        <div class="flex max-w-full gap-2">
+          <.new_thread_split
+            :if={@start}
+            start={@start}
+            starting={@machines.starting}
+            open={@new_thread != nil}
+          >
+            <.new_thread_sheet
+              :if={@new_thread && @lead}
+              project={@project}
+              lead={@lead}
+              picker={@new_thread}
+            />
+          </.new_thread_split>
           <.button
             :if={@chat}
             intent={:primary}
             id="chat-lead"
             navigate={"/chat/" <> @chat.slug}
-            class="max-w-full whitespace-normal! wrap-anywhere max-desk:min-w-0 max-desk:flex-1"
+            class="max-desk:min-w-0 max-desk:flex-1"
           >
-            <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
-            Chat with {@chat.name}
+            <span>Chat<span class="sr-only"> with {@chat.name}</span></span>
           </.button>
           <.button
             :if={@there && @there.path}
             intent={:primary}
             id="chat-lead-there"
             navigate={@there.path}
-            class="max-w-full whitespace-normal! wrap-anywhere max-desk:min-w-0 max-desk:flex-1"
+            class="max-desk:min-w-0 max-desk:flex-1"
           >
-            <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
-            Chat with {@there.name} on {@there.machine}
+            <span>Chat<span class="sr-only"> with {@there.name} on {@there.machine}</span></span>
           </.button>
           <.form
             :if={!@lead and !@there and is_nil(@project.archived_at)}
             for={%{}}
             id="start-pm-form"
             phx-submit="start-pm"
-            class="max-w-full max-desk:min-w-0 max-desk:flex-1"
+            class="max-desk:min-w-0 max-desk:flex-1"
           >
             <.button
               intent={:primary}
               type="submit"
               id="chat-lead"
               phx-disable-with="Opening chat"
-              class="max-w-full whitespace-normal! wrap-anywhere max-desk:w-full"
+              class="max-desk:w-full"
             >
-              <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0" />
-              Chat with {pm_name(@project.name)}
+              <span>Chat<span class="sr-only"> with {pm_name(@project.name)}</span></span>
             </.button>
           </.form>
         </div>
       </div>
+      <.project_pm :if={is_nil(@project.archived_at)} view={@machines} />
     </header>
     """
   end
+
+  attr :start, :map, required: true, doc: "`new_thread` of `OnticWeb.ProjectLive.Machines`"
+  attr :starting, :list, required: true
+  attr :open, :boolean, required: true
+  slot :inner_block, doc: "the popover that opens under it"
+
+  # New thread. The first half starts at once on the machine its tag names, and the arrow
+  # lists the others. A host that cannot take one leaves the list alone, with the reason.
+  defp new_thread_split(assigns) do
+    ~H"""
+    <div
+      id="new-thread-split"
+      class={["relative flex shrink-0 items-stretch", is_nil(@start.tag) && "max-desk:contents"]}
+    >
+      <.button
+        :if={@start.main}
+        id="new-thread"
+        phx-click={if @start.main.here?, do: "open_new_thread", else: "new-thread-there"}
+        phx-value-instance={!@start.main.here? && @start.main.name}
+        disabled={!@start.main.here? and @start.main.name in @starting}
+        aria-expanded={@start.main.here? && to_string(@open)}
+        aria-controls={@start.main.here? && "new-thread-sheet"}
+        class={[
+          @start.others != [] && "rounded-r-none",
+          is_nil(@start.tag) && "max-desk:hidden"
+        ]}
+      >
+        <.new_thread_words tag={@start.tag} />
+      </.button>
+      <.menu
+        :if={@start.others != []}
+        id="new-thread-on"
+        label="Start the thread on"
+        title
+        class="flex"
+      >
+        <:trigger
+          label={if @start.main, do: "New thread on another machine", else: "New thread"}
+          chevron="hero-chevron-down-mini"
+          class={[
+            "inline-flex items-center gap-1.5 border border-control-edge text-meta font-medium text-ink-2 contrast-more:border-edge hover:border-edge hover:bg-hover hover:text-ink aria-expanded:bg-hover aria-expanded:text-ink",
+            if(@start.main,
+              do: "rounded-r-md border-l-0 px-2 max-desk:min-w-(--o-hit) max-desk:justify-center",
+              else: "min-h-(--o-control) rounded-md px-3.5 max-desk:min-h-(--o-hit)"
+            )
+          ]}
+        >
+          <.new_thread_words :if={is_nil(@start.main)} tag={@start.tag} />
+        </:trigger>
+        <:item
+          :for={machine <- @start.others}
+          id={"new-thread-on-" <> dom(machine)}
+          icon="hero-server-stack-mini"
+          disabled={machine.name in @starting}
+          on_pick={start_thread(machine)}
+        >
+          {machine.name}<span :if={machine.here?} class="text-graphite"> · this machine</span>
+        </:item>
+        <:note :if={@start.why}>{@start.why}</:note>
+      </.menu>
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  attr :tag, :string, required: true
+
+  defp new_thread_words(assigns) do
+    ~H"""
+    <.icon name="hero-plus-mini" class="size-4" />
+    <span class={@tag && "max-desk:sr-only"}>
+      New thread<span :if={@tag} class="sr-only"> on</span>
+    </span>
+    <.instance_tag :if={@tag} name={@tag} variant={:pill} class="max-w-32" />
+    """
+  end
+
+  defp start_thread(%{here?: true}), do: "open_new_thread"
+
+  defp start_thread(%{name: name}),
+    do: JS.push("new-thread-there", value: %{instance: name})
+
+  attr :view, :map, required: true
+
+  # The PM, where it runs, and one strip with every machine that has the project. A tap on a
+  # machine opens what it offers. With one machine there is no strip.
+  defp project_pm(assigns) do
+    ~H"""
+    <section id="project-pm" aria-label="PM" class="mt-4 grid min-w-0 gap-2">
+      <p class="flex flex-wrap items-baseline gap-x-2 text-body-sm text-graphite">
+        <b class="text-body font-semibold wrap-anywhere text-ink">{@view.pm || "No PM yet"}</b>
+        <span :if={!@view.busy? and @view.says != ""} id="lead-pin" class="text-pretty wrap-anywhere">
+          {@view.says}
+        </span>
+        <span :if={@view.busy?} id="lead-busy" role="status" class="inline-flex items-center gap-1.5">
+          <.spinner size="sm" /> Moving the PM
+        </span>
+      </p>
+      <div
+        :if={@view.machines != []}
+        id="lead-place"
+        role="group"
+        aria-label="Machines"
+        class="relative flex flex-wrap rounded-lg border border-line-strong"
+      >
+        <.machine
+          :for={{machine, i} <- Enum.with_index(@view.machines)}
+          machine={machine}
+          first={i == 0}
+          many={length(@view.machines) > 3}
+          busy={@view.busy?}
+          starting={machine.name in @view.starting}
+        />
+        <.menu
+          :if={@view.places != []}
+          id="project-places"
+          label="Not set up yet"
+          title
+          class="shrink-0 max-desk:static"
+        >
+          <:trigger
+            label={"#{length(@view.places)} more, not set up yet"}
+            hide_chevron
+            class={["h-full min-w-(--o-hit) px-3 text-graphite", segment(), divider()]}
+          >
+            +{length(@view.places)}
+          </:trigger>
+          <:item
+            :for={place <- Enum.filter(@view.places, & &1.button?)}
+            id={"set-up-" <> place.instance}
+            icon="hero-plus-mini"
+            disabled={place.busy?}
+            stay
+            on_pick={JS.push("set-up-project", value: %{instance: place.instance})}
+          >
+            <span class="grid min-w-0 py-1.5">
+              <span>Set up on {place.instance}</span>
+              <span
+                id={"project-place-" <> place.instance}
+                class="text-caption text-pretty text-graphite"
+              >
+                {if place.busy?, do: "Setting it up", else: place.say}
+              </span>
+            </span>
+          </:item>
+          <:note :for={place <- Enum.reject(@view.places, & &1.button?)}>
+            <span id={"project-place-" <> place.instance}>{place.say}</span>
+          </:note>
+        </.menu>
+      </div>
+      <div
+        :if={@view.notice}
+        id="lead-notice"
+        class={[
+          "flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg py-2.5 pr-2.5 pl-3.5 text-body-sm text-ink",
+          if(@view.notice.kind == :tied, do: "bg-turn-wash", else: "bg-well")
+        ]}
+      >
+        <p
+          id={if @view.notice.kind == :pick, do: "lead-pick", else: "lead-notice-text"}
+          class="min-w-0 grow basis-60 text-pretty wrap-anywhere"
+        >
+          {@view.notice.text}
+        </p>
+        <div :if={@view.notice.hosts != []} class="flex gap-2 max-desk:w-full">
+          <.button
+            :for={machine <- @view.notice.hosts}
+            id={"notice-host-" <> dom(machine)}
+            phx-click={make_host(machine)}
+            disabled={@view.busy?}
+            class="max-desk:flex-1"
+          >
+            {if @view.notice.kind == :tied, do: "Use ", else: "Make "}{if machine.here?,
+              do: "this machine",
+              else: machine.name}{if @view.notice.kind == :gone, do: " host"}
+          </.button>
+        </div>
+      </div>
+    </section>
+    """
+  end
+
+  attr :machine, :map, required: true
+  attr :first, :boolean, required: true
+  attr :many, :boolean, required: true, doc: "more than fit one line of a phone"
+  attr :busy, :boolean, required: true
+  attr :starting, :boolean, required: true
+
+  defp machine(%{machine: machine} = assigns) do
+    assigns =
+      assign(assigns,
+        id: "lead-row-" <> dom(machine),
+        key: dom(machine),
+        room: [
+          "min-w-0 grow max-desk:static",
+          if(assigns.many, do: "basis-36", else: "basis-0")
+        ],
+        class: ["w-full", segment(), !assigns.first && divider()],
+        menu?: machine.make? or machine.chat != nil or machine.thread? or machine.older?
+      )
+
+    ~H"""
+    <.menu :if={@menu?} id={@id} label={facts(@machine, " · ")} title class={@room}>
+      <:trigger label={facts(@machine, ", ")} hide_chevron class={@class}>
+        <.machine_words machine={@machine} many={@many} />
+        <.icon
+          name="hero-chevron-down-micro"
+          class="ml-auto size-4 shrink-0 text-icon max-desk:hidden"
+        />
+      </:trigger>
+      <:item
+        :if={@machine.make?}
+        id={if @machine.here?, do: "take-lead", else: "make-lead-" <> @key}
+        icon="hero-check-mini"
+        disabled={@busy}
+        on_pick={make_host(@machine)}
+      >
+        Make host
+      </:item>
+      <:item
+        :if={@machine.chat}
+        id={"lead-chat-" <> @key}
+        icon="hero-chat-bubble-left-right-mini"
+        navigate={@machine.chat}
+      >
+        Open chat
+      </:item>
+      <:item
+        :if={@machine.thread?}
+        id={"lead-new-thread-" <> @key}
+        icon="hero-plus-mini"
+        disabled={@starting}
+        on_pick={start_thread(@machine)}
+      >
+        New thread
+      </:item>
+      <:note :if={@machine.older?}>
+        <span id={"lead-older-" <> @key}>
+          {@machine.name} has an older Ontic. It keeps its own PM until it is updated.
+        </span>
+      </:note>
+    </.menu>
+    <div :if={!@menu?} id={@id} class={@room}>
+      <div class={@class}><.machine_words machine={@machine} many={@many} /></div>
+    </div>
+    """
+  end
+
+  attr :machine, :map, required: true
+  attr :many, :boolean, required: true
+
+  defp machine_words(assigns) do
+    ~H"""
+    <%!-- The bar marks the host. In the turn color it asks the owner to pick one of two. --%>
+    <span
+      :if={@machine.host? or @machine.tied?}
+      class={[
+        "absolute inset-y-2 left-0 w-1 rounded-r-full",
+        if(@machine.tied?, do: "bg-turn", else: "bg-ink")
+      ]}
+      aria-hidden="true"
+    >
+    </span>
+    <span
+      :if={mark = !@many && (@machine.host? or @machine.tied?) && @machine.pm && @machine.pm.mark}
+      class="flex max-desk:hidden"
+    >
+      <.agent_mark mark={mark} size={24} presence={if !@machine.down?, do: @machine.pm.presence} />
+    </span>
+    <span class={[
+      "min-w-0 truncate",
+      if(@machine.host? or @machine.tied?, do: "font-semibold text-ink", else: "font-medium"),
+      @machine.down? && !@machine.host? && "max-desk:text-stuck-ink"
+    ]}>
+      {@machine.name}
+    </span>
+    <span
+      :if={@machine.pm && @machine.pm[:unread_reply?]}
+      id={"lead-unread-" <> dom(@machine)}
+      class="flex shrink-0 items-center"
+      data-unread
+    >
+      <span class="size-2 rounded-full bg-ink" aria-hidden="true"></span>
+      <span class="sr-only">New reply</span>
+    </span>
+    <span
+      :if={@machine.state}
+      class={[
+        "min-w-0 shrink-9999 truncate font-regular max-desk:sr-only",
+        if(@machine.down?, do: "text-stuck-ink", else: "text-graphite")
+      ]}
+    >
+      {if @many && @machine.state == "This machine", do: "Here", else: @machine.state}
+    </span>
+    <span :if={@machine.pm && @machine.pm[:harness]} class="flex shrink-0 max-desk:hidden">
+      <.harness_mark harness={@machine.pm.harness} />
+    </span>
+    """
+  end
+
+  defp segment do
+    "relative flex h-(--o-row) items-center gap-2 rounded-lg px-3 text-left text-body-sm text-ink-2 " <>
+      "enabled:hover:bg-hover aria-expanded:bg-hover max-desk:h-(--o-hit) max-desk:justify-center max-desk:px-2.5"
+  end
+
+  defp divider,
+    do: "before:absolute before:inset-y-2.5 before:-left-px before:w-px before:bg-line-strong"
+
+  defp facts(machine, between) do
+    [
+      machine.name,
+      machine.state,
+      if(machine.host?, do: "PM host"),
+      machine.pm && machine.pm[:name],
+      if(machine.pm && machine.pm[:unread_reply?], do: "New reply")
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(between)
+  end
+
+  defp make_host(%{here?: true}), do: JS.push("take-lead")
+  defp make_host(%{name: name}), do: JS.push("make-lead", value: %{instance: name})
+
+  # The menus find their parts by selector, and a machine's name may hold a dot.
+  defp dom(%{key: key}), do: String.replace(key, ~r/[^\w-]/u, "-")
 
   @doc """
   The project's threads on every linked machine (ontic.web.project.req.threads),
@@ -830,218 +1105,6 @@ defmodule OnticWeb.ProjectComponents do
   end
 
   @doc """
-  The leads that linked machines have for the project, each a row with its state, its chat and
-  New thread there, which thread to pick when none leads here yet, and a row for each linked
-  machine that can set the project up or says why not.
-  """
-  attr :others, :list,
-    default: [],
-    doc: "the leads linked machines have for it, `OnticWeb.ProjectLive.SetUp.leads/1`"
-
-  attr :starting, :any, default: [], doc: "the machines that start a thread now"
-
-  attr :pick?, :boolean,
-    default: false,
-    doc: "whether no conversation leads here yet: the plain chat agent has none of its own"
-
-  attr :places, :list, default: [], doc: "from `OnticWeb.ProjectLive.SetUp.rows/1`"
-  attr :leading, :map, default: nil, doc: "from `OnticWeb.ProjectLive.Leading.read/2`"
-  attr :there, :map, default: nil, doc: "as in `project_head/1`, which opens the chat there"
-
-  def lead_place(assigns) do
-    ~H"""
-    <section
-      :if={@others != [] or @pick? or @leading}
-      id="lead-place"
-      class="group/leads mb-4 grid gap-2 text-body-sm text-ink-2"
-    >
-      <.lead_place_line :if={@others != []} others={@others} there={@there} />
-      <div class={[
-        "min-w-0 max-w-(--o-measure) text-pretty wrap-anywhere",
-        if(@pick?, do: folded(@others), else: "max-desk:hidden")
-      ]}>
-        <p :if={@others != [] and !@there} class="max-desk:hidden">
-          <b class="font-semibold text-ink">{machines(@others)} a PM for this project too.</b>
-        </p>
-        <p :if={@pick?} id="lead-pick">
-          It has no PM here yet. Open the thread that should be it, then More, and pick Make this thread the PM.
-        </p>
-      </div>
-      <div
-        :if={@leading && (@leading.says != [] or @leading.here?)}
-        id="lead-pin"
-        class={["flex flex-wrap items-center gap-x-3 gap-y-2", folded(@others)]}
-      >
-        <p class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
-          {Enum.join(@leading.says, " ")}
-        </p>
-        <.button
-          :if={@leading.here?}
-          id="take-lead"
-          size="sm"
-          phx-click="take-lead"
-          disabled={@leading.busy?}
-          class="desk:ml-auto"
-        >
-          Run the PM here
-        </.button>
-      </div>
-      <ul :if={@others != []} class={["grid gap-2", folded(@others)]}>
-        <li
-          :for={lead <- @others}
-          id={"lead-row-" <> lead.key}
-          class="flex flex-wrap items-center gap-x-3 gap-y-2"
-        >
-          <div class="flex min-w-0 grow basis-56 items-center gap-2.5">
-            <.agent_mark
-              :if={lead.mark}
-              mark={lead.mark}
-              size={24}
-              presence={if !lead.down, do: lead.presence}
-            />
-            <span class="min-w-0 truncate font-semibold text-ink">{lead.name}</span>
-            <.instance_tag name={lead.instance} variant={:pill} />
-            <.last_heard :if={lead.down} at={nil} />
-            <span :if={!lead.down and lead.presence} class="shrink-0 text-graphite">
-              {Ontic.Agents.Presence.word(lead.presence)}
-            </span>
-            <span
-              :if={lead.unread_reply?}
-              id={"lead-unread-" <> lead.key}
-              class="flex shrink-0 items-center"
-              data-unread
-            >
-              <span class="size-2 rounded-full bg-ink" aria-hidden="true"></span>
-              <span class="sr-only">New reply</span>
-            </span>
-            <.harness_mark :if={lead.harness} harness={lead.harness} />
-          </div>
-          <%!-- An older Ontic does not say what the project is called there. --%>
-          <.button
-            :if={lead.project_slug && !lead.down}
-            id={"lead-new-thread-" <> lead.key}
-            size="sm"
-            phx-click="new-thread-there"
-            phx-value-instance={lead.instance}
-            disabled={lead.instance in @starting}
-          >
-            New thread on {lead.instance}
-          </.button>
-          <.button
-            :if={@leading && !lead.down && lead.instance in @leading.can}
-            id={"make-lead-" <> lead.key}
-            size="sm"
-            phx-click="make-lead"
-            phx-value-instance={lead.instance}
-            disabled={@leading.busy?}
-          >
-            Run the PM on {lead.instance}
-          </.button>
-          <.button
-            :if={!@there or @there.path != lead.path}
-            id={"lead-chat-" <> lead.key}
-            size="sm"
-            navigate={lead.path}
-          >
-            Open chat on {lead.instance}
-          </.button>
-          <p
-            :if={@leading && lead.instance in @leading.older}
-            id={"lead-older-" <> lead.key}
-            class="basis-full text-pretty wrap-anywhere text-graphite"
-          >
-            {lead.instance} has an older Ontic. It keeps its own PM until it is updated.
-          </p>
-        </li>
-      </ul>
-    </section>
-    <ul
-      :if={@places != []}
-      id="project-places"
-      class="mb-4 grid gap-2 text-body-sm text-graphite"
-    >
-      <li
-        :for={place <- @places}
-        id={"project-place-" <> place.instance}
-        class="flex flex-wrap items-center gap-x-3 gap-y-2"
-      >
-        <p class="min-w-0 max-w-(--o-measure) grow basis-56 text-pretty wrap-anywhere">
-          {place.say}
-        </p>
-        <.button
-          :if={place.button?}
-          id={"set-up-" <> place.instance}
-          size="sm"
-          phx-click="set-up-project"
-          phx-value-instance={place.instance}
-          disabled={place.busy?}
-        >
-          Set up on {place.instance}
-        </.button>
-      </li>
-    </ul>
-    """
-  end
-
-  # On the phone the leads of other machines are one line that opens the rest. The chat of
-  # an only lead stays beside it, and wraps out of the line's height when it does not fit.
-  attr :others, :list, required: true
-  attr :there, :map, required: true
-
-  defp lead_place_line(assigns) do
-    assigns =
-      assign(assigns,
-        chat:
-          case assigns.others do
-            [lead] -> if !assigns.there || assigns.there.path != lead.path, do: lead
-            _ -> nil
-          end
-      )
-
-    ~H"""
-    <div class="flex h-(--o-hit) flex-wrap items-center justify-between gap-x-2 overflow-y-clip desk:hidden">
-      <button
-        id="lead-more"
-        type="button"
-        aria-expanded="false"
-        aria-controls="lead-place"
-        phx-click={
-          JS.toggle_attribute({"aria-expanded", "true", "false"})
-          |> JS.toggle_attribute({"data-open", "true"}, to: "#lead-place")
-        }
-        class="group flex min-h-(--o-hit) min-w-0 cursor-pointer items-center gap-1.5 text-left font-semibold text-ink"
-      >
-        <span class="min-w-0 truncate">{machines(@others)} a PM{if !@there, do: " too"}</span>
-        <span
-          :if={Enum.any?(@others, & &1.unread_reply?)}
-          class="flex shrink-0 items-center group-aria-expanded:hidden"
-          data-unread
-        >
-          <span class="size-2 rounded-full bg-ink" aria-hidden="true"></span>
-          <span class="sr-only">New reply</span>
-        </span>
-        <.icon
-          name="hero-chevron-down-micro"
-          class="size-3.5 shrink-0 text-icon group-aria-expanded:rotate-180"
-        />
-      </button>
-      <.button
-        :if={@chat}
-        id="lead-more-chat"
-        size="xs"
-        navigate={@chat.path}
-        class="group-data-open/leads:hidden"
-      >
-        Open chat<span class="sr-only"> on {@chat.instance}</span>
-      </.button>
-    </div>
-    """
-  end
-
-  defp folded([]), do: nil
-  defp folded(_others), do: "max-desk:group-not-data-open/leads:hidden"
-
-  @doc """
   What each linked machine has of the project the form would make: a tick that sets it up
   there too, or one line with its lead or the reason.
   """
@@ -1098,8 +1161,8 @@ defmodule OnticWeb.ProjectComponents do
     <.sheet
       id="new-thread-sheet"
       close="close_new_thread"
-      anchor="#new-thread"
-      trigger="#new-thread, #new-thread-bar"
+      anchor="#new-thread-split"
+      trigger="#new-thread, #new-thread-bar, #new-thread-on-button, #lead-row-here-button"
       role="dialog"
       aria-labelledby="new-thread-title"
     >
