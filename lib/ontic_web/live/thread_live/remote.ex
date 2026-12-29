@@ -63,6 +63,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       remote_switch: 1,
       work_row: 1,
       subagent_strip: 1,
+      thread_commands: 1,
       thread_more: 1,
       thread_sheets: 1,
       tuck: 1,
@@ -3932,6 +3933,18 @@ defmodule OnticWeb.ThreadLive.Remote do
           <.thread_find :if={@remote.search} find={@remote.search} />
         </div>
         <.thread_rail />
+        <.thread_commands
+          thread={@remote.thread}
+          linked={Fleet.thread_path(@remote.instance, @remote.slug)}
+          artifacts={@artifacts?}
+          open={
+            cond do
+              @remote.info -> :info
+              match?(%{name: "artifacts"}, @remote.tab) -> :artifacts
+              true -> nil
+            end
+          }
+        />
         <section
           :if={@remote.offline}
           id="remote-offline"
@@ -4459,7 +4472,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     <.sheet
       id="session-info"
       close="close_info"
-      keep="#thread-info"
+      keep="#thread-info, #edge-info"
       anchor="#thread-info"
       follow
       class="max-desk:max-h-11/12 max-desk:overflow-y-auto"

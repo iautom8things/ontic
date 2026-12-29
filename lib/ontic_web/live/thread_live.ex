@@ -11930,6 +11930,11 @@ defmodule OnticWeb.ThreadLive do
         <%!-- The turn spine in the margin left of the lane, where it fits
              (ontic.web.threads.req.turn_spine). --%>
         <.thread_rail :if={@thread} />
+        <.thread_commands
+          :if={@thread}
+          thread={@thread}
+          open={(@info_open && :info) || (@inspector == "artifacts" && :artifacts) || nil}
+        />
         <%!-- An item no row of Home draws stands above the page
              (ontic.web.threads.req.deep_links). --%>
         <div
