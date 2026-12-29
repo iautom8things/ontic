@@ -195,7 +195,9 @@ defmodule OnticWeb.AskSheet do
     ]
 
     said(typed, subject) <>
-      "\n\n" <> (about |> Enum.reject(&(&1 == "")) |> Enum.join("\n")) <> row(parts)
+      "\n\n" <>
+      (about |> Enum.reject(&(&1 == "")) |> Enum.join("\n")) <>
+      if(rows = subject["rows"], do: rows(rows, parts), else: row(parts))
   end
 
   defp said(typed, subject),
@@ -231,6 +233,36 @@ defmodule OnticWeb.AskSheet do
   end
 
   defp row(_none), do: ""
+
+  # The rows of a page (`OnticWeb.AskPage`). `parts` says "a7 3" for the state of the third.
+  # copy: agent
+  defp rows(rows, parts) do
+    names =
+      for part <- String.split(parts || "", "\n"),
+          [_all, name, number] <- [Regex.run(@part, part)],
+          into: %{},
+          do: {number, name}
+
+    lines =
+      for {%{"text" => text}, number} <- Enum.with_index(rows, 1) do
+        name = names["#{number}"]
+        "- " <> if(name, do: name <> ": ", else: "") <> line(text)
+      end
+
+    """
+
+    #{Enum.join(lines, "\n")}
+
+    Your answer shows in a small window beside the page, so keep it to a few short sentences and name each row by its name. This list is often enough. When you must look something up, write a few words that say so before your first tool call.
+    """ <> if(names == %{}, do: "", else: point())
+  end
+
+  # copy: agent
+  defp point do
+    """
+    To point at a row, link the few words that say what it needs or shows to its name in the list, such as: Night plan [waits for your review](#a1). Each link is at most four words and never the row's name. Link every row that answers the question, the most urgent first, and no other. The page draws around the state of the first three and dims the rows you do not link.
+    """
+  end
 
   # A title comes from outside, so it stays one short line inside its quotes.
   defp line(text) when is_binary(text) do
@@ -418,6 +450,7 @@ defmodule OnticWeb.AskSheet do
               phx-target={@myself}
               phx-hook=".AskForm"
               data-beside={@beside}
+              data-states={@subject["rows"] && Jason.encode!(Enum.map(@subject["rows"], & &1["id"]))}
               data-about={@subject["about"]}
               class="grid gap-3"
             >
@@ -458,7 +491,7 @@ defmodule OnticWeb.AskSheet do
       </.sheet>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".AskForm">
         import {dropDraft, readDraft, typeDraft} from "@/js/stored_drafts.js"
-        import {partsOf} from "@/js/ink.js"
+        import {partsOf, statesOf} from "@/js/ink.js"
 
         export default {
           mounted() {
@@ -480,8 +513,8 @@ defmodule OnticWeb.AskSheet do
             })
             // As the row stands now, since it can have changed while they typed.
             this.el.addEventListener("submit", () => {
-              const row = document.getElementById(this.el.dataset.beside)
-              this.el.elements.parts.value = row ? partsOf(row) : ""
+              const {beside, states} = this.el.dataset, row = document.getElementById(beside)
+              this.el.elements.parts.value = states ? statesOf(JSON.parse(states)) : row ? partsOf(row) : ""
             })
           },
         }

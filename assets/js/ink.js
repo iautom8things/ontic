@@ -17,7 +17,7 @@ const gap = (a, b) => Math.hypot(Math.max(0, a.left - b.right, b.left - a.right)
 // What a piece of text says, whatever its numbers are now: "3 min ago" stays the same part.
 const gist = el => words(el.textContent).replace(/\d+/g, "#")
 const SMALL = new Set("a an and are at be by for has have in is it its of on still that the this to was were".split(" "))
-const bare = text => words(text).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word && !SMALL.has(word))
+const bare = text => words(text).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word && !SMALL.has(word)).map(word => word.replace(/s$/, ""))
 const around = (r, x, y = x) => ({left: r.left - x, top: r.top - y, right: r.right + x, bottom: r.bottom + y})
 
 // ---- The parts of a row
@@ -67,12 +67,28 @@ export function partsOf(row) {
     const text = words(el.textContent).slice(0, 160)
     if (said.has(text)) continue
     said.add(text)
-    let name = names.get(el)
-    if (!name || parts.get(name).gist !== gist(el)) { name = "a" + ++count; names.set(el, name) }
-    parts.set(name, new Part(el, row))
-    lines.push(name + " " + text)
+    lines.push(named(el, row) + " " + text)
   }
   return lines.join("\n")
+}
+
+function named(el, row) {
+  let name = names.get(el)
+  if (!name || parts.get(name).gist !== gist(el)) { name = "a" + ++count; names.set(el, name) }
+  parts.set(name, new Part(el, row))
+  return name
+}
+
+// For a question about the whole page: the state of each of its rows under a name, with the
+// row's number in the list that goes along. A row that is not drawn yet has none.
+let listed = []
+export function statesOf(ids) {
+  listed = []
+  ids.forEach((id, i) => {
+    const row = document.getElementById(id), el = row && [...row.querySelectorAll("[data-ink-fact]")].find(shown)
+    if (el) listed.push({name: named(el, row), id, line: i + 1})
+  })
+  return listed.map(row => row.name + " " + row.line).join("\n")
 }
 
 // ---- The pen
@@ -162,7 +178,9 @@ function stroke(group, points, roll, wait, still) {
 // ---- Where a label finds room
 
 function taken() {
-  const rects = [], range = document.createRange()
+  const range = document.createRange(), field = main().getBoundingClientRect(), middle = field.left + field.width / 2
+  // Where "1 above" and "1 below" can come.
+  const rects = [ceiling(), floor() - 64].map(top => ({left: middle - 60, top, right: middle + 60, bottom: top + 64}))
   const walk = document.createTreeWalker(main(), NodeFilter.SHOW_TEXT)
   const near = r => r.width > 1 && r.bottom > 0 && r.top < innerHeight
   for (let n = walk.nextNode(), i = 0; n && i < 2500; n = walk.nextNode(), i++) {
@@ -177,8 +195,8 @@ function taken() {
   return rects
 }
 
-// Beside the part, in its own row when that has room. It covers no text and nothing that
-// acts: without room there is no label, since the answer says the words already.
+// Beside the part and inside its own row, so it never reads as another row's. It covers no
+// text and nothing that acts: without room there is no label, since the answer says the words.
 function room(ring, w, h, row, full) {
   const field = main().getBoundingClientRect(), reach = 170
   const left = Math.max(field.left, row.left) + 8, right = Math.min(innerWidth, field.right, row.right) - 8 - w
@@ -186,9 +204,8 @@ function room(ring, w, h, row, full) {
   for (let y = ring.top - 70 - h; y <= ring.bottom + 70; y += 6)
     for (let x = Math.max(left, ring.left - reach - w); x <= Math.min(right, ring.right + reach); x += 12) {
       const r = {left: x, top: y, right: x + w, bottom: y + h}, air = around(r, 5, 2)
-      if (overlap(air, ring) || full.some(q => overlap(air, q))) continue
-      const inside = r.top >= row.top && r.bottom <= row.bottom
-      const cost = gap(r, ring) * 3 + Math.abs(y + h / 2 - (ring.top + ring.bottom) / 2) + (inside ? 0 : 160)
+      if (r.top < row.top || r.bottom > row.bottom || overlap(air, ring) || full.some(q => overlap(air, q))) continue
+      const cost = gap(r, ring) * 3 + Math.abs(y + h / 2 - (ring.top + ring.bottom) / 2)
       if (cost < least) { least = cost; best = r }
     }
   return best
@@ -235,9 +252,9 @@ class Mark {
   write(box, wait, still) {
     this.label?.remove()
     this.label = null
-    // The page says it already, or the label only says the marked words again.
-    const said = bare(this.part.el.textContent), says = bare(this.text)
-    if (says.every(word => said.includes(word)) || said.every(word => says.includes(word))) return
+    // The row says it already, or the label only says the marked words again.
+    const said = bare(this.part.el.textContent), says = bare(this.text), whole = bare(this.part.row.textContent)
+    if (says.every(word => whole.includes(word)) || said.every(word => says.includes(word))) return
     this.label = document.createElement("p")
     this.label.textContent = this.text
     this.label.style.backgroundColor = this.ground
@@ -309,14 +326,23 @@ function beyond() {
       more.dataset.keep = ""
       more.addEventListener("click", () => {
         const [next] = [...marks.values()].filter(m => m.past === way).sort((a, b) => way * (a.places()[0].top - b.places()[0].top))
-        next?.part.find()?.scrollIntoView({block: "center", behavior: calm() ? "auto" : "smooth"})
+        const at = next?.places()[0]
+        clearTimeout(fades)
+        fades = setTimeout(fade, STAYS)
+        if (at) main().scrollBy({top: (at.top + at.bottom - ceiling() - floor()) / 2, behavior: calm() ? "auto" : "smooth"})
       })
       document.body.append(more)
     }
     more.textContent = far.length + (way > 0 ? " below" : " above")
     const field = main().getBoundingClientRect()
-    more.style.left = field.left + field.width / 2 + "px"
     more.style[way > 0 ? "bottom" : "top"] = 14 + (way > 0 ? innerHeight - floor() : ceiling()) + "px"
+    // In the middle, or beside a mark that stands there.
+    const inks = [...marks.values()].filter(m => !m.past).flatMap(m => m.places())
+    for (const at of [more.at || .5, .5, .8, .2]) {
+      more.at = at
+      more.style.left = field.left + field.width * at + "px"
+      if (!inks.some(r => overlap(more.getBoundingClientRect(), r))) break
+    }
   }
 }
 
@@ -332,7 +358,20 @@ function mark(name, text, wait = 0) {
   return ms + 90
 }
 
-const clear = ms => { for (const one of [...marks.values()]) one.end(ms) }
+const clear = ms => { for (const one of [...marks.values()]) one.end(ms); dim([]) }
+
+// The rows an answer about the page leaves out step back while its ink stands. A style sheet
+// does it, since a patch writes the classes of a row again.
+const dimmer = document.createElement("style")
+let dimmed = ""
+function dim(ids) {
+  const rows = ids.map(id => "#" + CSS.escape(id)).join()
+  if (rows === dimmed) return
+  const all = [dimmed, rows].filter(Boolean).join()
+  dimmed = rows
+  dimmer.isConnected || document.head.append(dimmer)
+  dimmer.textContent = (calm() ? "" : all + " { transition: opacity .25s }\n") + (rows && rows + " { opacity: .4 }")
+}
 
 // Nobody misses ink that ended while they were in another window.
 function fade() {
@@ -362,10 +401,15 @@ function answered(more = 8) {
     else missing = true
     wait += ms
   }
+  // They move while the answer grows, and then the window can cover one.
+  if (marks.size) aside(answer.closest(".o-sheet"))
   if (missing && more) tries = setTimeout(answered, 500, more - 1)
   clearTimeout(fades)
   // The agent can look something up in the middle of its answer.
-  if (!["working", "waiting"].includes(answer.closest("[data-state]")?.dataset.state)) fades = setTimeout(fade, STAYS)
+  if (["working", "waiting"].includes(answer.closest("[data-state]")?.dataset.state)) return
+  fades = setTimeout(fade, STAYS)
+  const linked = new Set([...answer.querySelectorAll("[class^=ontic-ink-]")].map(nameOf))
+  if (marks.size && listed.some(row => linked.has(row.name))) dim(listed.filter(row => !linked.has(row.name)).map(row => row.id))
 }
 
 export const Ink = {
@@ -382,6 +426,32 @@ export const Ink = {
       fades = setTimeout(fade, STAYS)
     }
     for (const type of ["pointerover", "click"]) this.el.addEventListener(type, this.again)
+    held = el => this.js().ignoreAttributes(el, ["style", "data-held"])
   },
   destroyed() { this.seen.disconnect(); clearTimeout(fades); clearTimeout(tries); clear(0); drawn = new Set(); beyond() },
+}
+
+// With marks on several rows the window can stand over one. Then it steps aside, and only
+// then. It says so with data-held, so .Overlay leaves its place alone.
+let held = () => {}
+function aside(el) {
+  if (!el || phone() || getComputedStyle(el).position !== "absolute") return
+  const now = el.getBoundingClientRect(), {width: w, height: h} = now
+  const inks = [...marks.values()].filter(m => !m.past).flatMap(m => m.places())
+  const over = r => inks.reduce((sum, q) => sum + overlap(r, q), 0)
+  if (over(now) < 1) return
+  const field = main().getBoundingClientRect()
+  let best = null, least = Infinity
+  // Room below for the words that still come.
+  for (let y = 12; y <= innerHeight - Math.max(h, 280) - 12; y += 16)
+    for (let x = field.left + 12; x <= innerWidth - w - 12; x += 32) {
+      const r = {left: x, top: y, right: x + w, bottom: y + h}, cost = over(r) * 40 + Math.hypot(x - now.left, y - now.top)
+      if (cost < least) { least = cost; best = r }
+    }
+  if (!best || over(best) > over(now) * .7) return
+  const host = el.offsetParent.getBoundingClientRect()
+  el.dataset.held = ""
+  Object.assign(el.style, {left: best.left - host.left + "px", top: best.top - host.top + "px", right: "auto", maxHeight: innerHeight - best.top - 12 + "px", overflowY: "auto"})
+  held(el)
+  if (!calm()) el.animate([{translate: now.left - best.left + "px " + (now.top - best.top) + "px"}, {translate: "0 0"}], {duration: 260, easing: "cubic-bezier(.2, .7, .2, 1)"})
 }

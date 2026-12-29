@@ -819,7 +819,10 @@ defmodule OnticWeb.SchedulesLive do
     AskPage.open("schedules-ask", %{
       name: "Schedules",
       hint: "Which of these can go, and why?",
-      rows: Enum.map(routines ++ watches ++ prs, &ScheduleComponents.row_text(&1, now)),
+      rows:
+        Enum.map(routines, &{routine_dom_id(&1), ScheduleComponents.row_text(&1, now)}) ++
+          Enum.map(watches, &{"watch-" <> &1.watch.id, ScheduleComponents.row_text(&1, now)}) ++
+          Enum.map(prs, &{"pr-watch-" <> &1.watch.id, ScheduleComponents.row_text(&1, now)}),
       total: total
     })
 
