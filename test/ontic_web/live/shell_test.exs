@@ -147,7 +147,15 @@ defmodule OnticWeb.ShellTest do
       {:ok, thread} =
         Ontic.Threads.create_standalone(%{agent: pm, title: "Morning desk"}, by: :owner)
 
-      rename = fn title ->
+      # A page that still reads the threads would read the new title for all of them, so the
+      # open pages end their reads first.
+      rename = fn title, open ->
+        for view <- open do
+          assert Ontic.RuntimeCase.eventually(fn ->
+                   :sys.get_state(view.pid).socket.private[:ontic_threads] == nil
+                 end)
+        end
+
         Ontic.Repo.update_all(Ontic.Threads.Thread, set: [title: title])
         OnticWeb.ShellCache.invalidate()
       end
@@ -158,21 +166,23 @@ defmodule OnticWeb.ShellTest do
         assert Ontic.RuntimeCase.eventually(fn -> render_async(view) && row?.(view, title) end)
       end
 
-      {:ok, view, _html} = live(conn, "/prs")
-      assert row?.(view, "Morning desk")
+      {:ok, first, _html} = live(conn, "/prs")
+      assert row?.(first, "Morning desk")
 
-      rename.("Midday desk")
-      {:ok, _view, html} = live(conn, "/prs")
+      rename.("Midday desk", [first])
+      {:ok, second, html} = live(conn, "/prs")
       assert html =~ "Morning desk"
       refute html =~ "Midday desk"
 
       {:ok, view, _html} = live(conn, "/chat/triage-pm")
       soon.(view, "Midday desk")
 
-      rename.("Night desk")
-      render_patch(view, "/")
+      # The page as the move answers it. The new read lands in it soon after.
+      rename.("Night desk", [first, second, view])
+      html = render_patch(view, "/")
+      assert html =~ "Midday desk"
+      refute html =~ "Night desk"
       assert has_element?(view, "#home-lead")
-      assert row?.(view, "Midday desk")
       soon.(view, "Night desk")
     end
 
