@@ -191,6 +191,51 @@ defmodule Ontic.Runtime.ReaperTest do
     assert pids(Reaper.linux_leftovers(root, "s", mine, nil)) == [830_003, 830_006]
   end
 
+  @tag spec: "ontic.runtime.session.req.hang_timer"
+  test "a session works on what it started in this turn, on Linux and on macOS" do
+    # Up for 10,000 s. The turn began 100 s ago.
+    since = DateTime.add(DateTime.utc_now(), -100)
+
+    # {pid, parent, state, age in seconds, environment, name}
+    all = [
+      {840_001, 1, "S", 900, "ONTIC_SESSION=s", "claude"},
+      {840_002, 840_001, "S", 899, "", "mcp-server"},
+      {840_003, 840_001, "S", 50, "", "zsh"},
+      {840_004, 840_003, "R", 49, "", "mix"},
+      {840_005, 840_001, "Z", 40, "", "git"},
+      {840_006, 840_001, "S", 30, "ONTIC_SESSION=other", "codex"},
+      {840_007, 1, "S", 20, "ONTIC_SESSION=s", "k6"},
+      {840_008, 1, "S", 20, "", "stranger"}
+    ]
+
+    root = Ontic.TestTmp.dir!("proc")
+    File.mkdir!(Path.join(root, "self"))
+    File.write!(Path.join(root, "uptime"), "10000.50 9000.00\n")
+
+    for {pid, parent, state, age, env, name} <- all do
+      base = Path.join(root, to_string(pid))
+      File.mkdir!(base)
+      start = (10_000 - age) * 100
+      zeros = String.duplicate("0 ", 14)
+
+      File.write!(
+        Path.join(base, "stat"),
+        "#{pid} (#{name}) #{state} #{parent} #{pid} 0 0 #{zeros}#{start}"
+      )
+
+      File.write!(Path.join(base, "environ"), env)
+    end
+
+    Ontic.TestEnv.put(Reaper, proc_root: root)
+    assert Reaper.working("s", 840_001, since) == {:ok, ["k6", "mix", "zsh"]}
+    assert Reaper.working("s", 840_001, DateTime.add(since, 90)) == {:ok, []}
+    File.rm!(Path.join(root, "uptime"))
+    assert Reaper.working("s", 840_001, since) == :error
+
+    assert Enum.map(["00:49", "15:00", "01:00:01", "2-03:04:05"], &Reaper.elapsed/1) ==
+             [49, 900, 3601, 183_845]
+  end
+
   test "F5 never selects macOS .app bundles or their descendants even with leaked ONTIC_SESSION" do
     procs = %{
       5 => %{

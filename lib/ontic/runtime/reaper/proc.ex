@@ -13,6 +13,21 @@ defmodule Ontic.Runtime.Reaper.Proc do
     end
   end
 
+  # The kernel counts a start in hundredths of a second since boot, on every machine.
+  @ticks 100
+
+  @doc "The user's processes, each with its age in seconds, and the sessions they name."
+  def aged(root) do
+    with {:ok, text} <- File.read(Path.join(root, "uptime")),
+         {up, _rest} <- Float.parse(text),
+         {procs, envs, _cwds} when procs != %{} <- snapshot(root, false) do
+      {:ok, Map.new(procs, fn {pid, p} -> {pid, Map.put(p, :age, up - p.start / @ticks)} end),
+       envs}
+    else
+      _ -> :error
+    end
+  end
+
   defp processes(root, names, uid) do
     Enum.reduce(names, {%{}, %{}}, fn name, {procs, envs} = acc ->
       dir = Path.join(root, name)
@@ -130,8 +145,8 @@ defmodule Ontic.Runtime.Reaper.Proc do
   # field 22 and distinguishes a reused PID before dispatching a signal.
   defp stat(dir, name) do
     with {:ok, text} <- File.read(Path.join(dir, "stat")),
-         [^name, command, fields] <-
-           Regex.run(~r/\A(\d+) \((.*)\) \S (.*)\z/s, text, capture: :all_but_first),
+         [^name, command, state, fields] <-
+           Regex.run(~r/\A(\d+) \((.*)\) (\S) (.*)\z/s, text, capture: :all_but_first),
          [parent, group, _sid, tty | _] = parts <- String.split(fields),
          {ppid, ""} <- Integer.parse(parent),
          {pgid, ""} <- Integer.parse(group),
@@ -144,6 +159,7 @@ defmodule Ontic.Runtime.Reaper.Proc do
          pgid: pgid,
          tty: tty,
          start: start,
+         zombie?: state == "Z",
          command: command(dir, command)
        }}
     else

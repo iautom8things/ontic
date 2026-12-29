@@ -125,16 +125,19 @@ defmodule Ontic.Runtime.Session.Core do
       crons are live re-arms the hour. Live children or leftover processes
       re-arm it for 5 minutes. Hang (20 minutes, 60 while a tool call is
       open or work is live) is re-armed by each turn event except job
-      updates and paused while the turn waits on the owner. A hang firing
+      updates and paused while the turn waits on the owner. A firing whose
+      look at the processes found a command the turn started that still runs
+      re-arms it for 5 minutes, up to 2 hours without an event. Any other
       cancels the turn: a chat or worker turn the harness ends within the
       cancel wait (30 seconds) stops as hung and the session stays live, and one it
       does not end ends the session as hung. An extractor, eval or helper
-      session ends as hung at once. Each arming carries a token, so a
+      session ends as hung at once. The prompt after a turn that stopped as
+      hung tells the agent who stopped it. Each arming carries a token, so a
       firing from an earlier arming does nothing.
 
   Runtime passes the workspace idle and hang times at launch. Overrides
   come from `config :ontic, Ontic.Runtime.Session` (`:idle_ms`,
-  `:idle_recheck_ms`, `:hang_ms`, `:tool_hang_ms`, `:cancel_wait_ms`, `:pace`,
+  `:idle_recheck_ms`, `:hang_ms`, `:tool_hang_ms`, `:work_look_ms`, `:work_hang_ms`, `:cancel_wait_ms`, `:pace`,
   `:pace_ms`, `:pace_idle_ms`, `:pace_hold_ms`), with the defaults above, and can
   be set per session.
   """
@@ -155,6 +158,8 @@ defmodule Ontic.Runtime.Session.Core do
     idle_recheck_ms: 5 * 60_000,
     hang_ms: 20 * 60_000,
     tool_hang_ms: 60 * 60_000,
+    work_hang_ms: 120 * 60_000,
+    work_look_ms: 5 * 60_000,
     cancel_wait_ms: 30_000,
     steer_wait_ms: 10_000,
     pace: true,
@@ -279,6 +284,7 @@ defmodule Ontic.Runtime.Session.Core do
           | {:exit, %{status: integer(), reason: Event.failure()}, DateTime.t()}
           | {:timer, timer(), pos_integer(), DateTime.t()}
           | {:timer, :idle, pos_integer(), DateTime.t(), boolean()}
+          | {:timer, :hang, pos_integer(), DateTime.t(), {:ok, [String.t()]} | :error}
           | {:line_over_cap, DateTime.t()}
           | {:line_over_cap, pos_integer() | nil, DateTime.t()}
   @type record ::
@@ -597,6 +603,13 @@ defmodule Ontic.Runtime.Session.Core do
 
   def handle(s, {:timer, :idle, token, now, busy?}),
     do: fire_timer(s, :idle, token, now, {:idle, busy?})
+
+  # What the session saw when it looked for what the silent turn started.
+  def handle(s, {:timer, :hang, token, now, found}),
+    do: fire_timer(s, :hang, token, now, {:hang, found})
+
+  def handle(s, {:timer, :hang, token, now}),
+    do: handle(s, {:timer, :hang, token, now, :error})
 
   def handle(s, {:timer, name, token, now}), do: fire_timer(s, name, token, now, name)
 
@@ -1089,10 +1102,21 @@ defmodule Ontic.Runtime.Session.Core do
     end
   end
 
-  defp fire({%{turn: nil}, _} = acc, :hang, _now), do: acc
+  defp fire({%{turn: nil}, _} = acc, {:hang, _found}, _now), do: acc
 
-  defp fire({s, effects}, :hang, now) do
-    acc = {s, [{:harness, :cancel} | effects]}
+  # A command of the turn still runs, so it gets a little more time, up to work_hang_ms
+  # without an event.
+  defp fire(
+         {%{turn: %{silent_ms: silent}, limits: %{work_look_ms: more, work_hang_ms: most}} = s,
+          effects},
+         {:hang, {:ok, [_ | _]}},
+         _now
+       )
+       when silent + more <= most,
+       do: {put_turn(s, :silent_ms, silent + more), effects} |> arm(:hang, more)
+
+  defp fire({s, effects}, {:hang, found}, now) do
+    acc = {put_turn(s, :left, found), [{:harness, :cancel} | effects]}
 
     if s.kind in [:extractor, :eval, :helper],
       do: end_session(acc, :hung, now),
@@ -1225,6 +1249,8 @@ defmodule Ontic.Runtime.Session.Core do
         thought_budget: @thought_budget,
         tools: %{},
         step?: false,
+        # How long the turn is silent once its hang timer fires.
+        silent_ms: 0,
         usage: %{},
         cancel: nil,
         message_id: msg && msg.message_id,
@@ -1412,7 +1438,8 @@ defmodule Ontic.Runtime.Session.Core do
            work: live_work,
            finished_work: finished_work,
            calls: calls,
-           pace: %Pace{}
+           pace: %Pace{},
+           context: hang_note(s.context, turn, stop)
        }, effects}
     end)
     |> end_unset_loop(now)
@@ -1433,6 +1460,32 @@ defmodule Ontic.Runtime.Session.Core do
       end
     end)
   end
+
+  # The harness tells its agent that the user stopped it, and the agent then waits for them.
+  # So the next prompt says who it was.
+  defp hang_note(context, turn, :hung) do
+    minutes = max(div(turn.silent_ms, 60_000), 1)
+
+    left =
+      case turn[:left] do
+        {:ok, []} -> []
+        {:ok, names} -> ["These commands you started may still run: #{Enum.join(names, ", ")}."]
+        _not_seen -> ["A command you started may still run."]
+      end
+
+    note =
+      Enum.join(
+        [
+          "Ontic stopped your last turn after #{minutes} minutes without activity.",
+          "The owner did not stop it, also if a tool result says that the user did."
+        ] ++ left ++ ["You may go on with your work."],
+        " "
+      )
+
+    if context, do: note <> "\n\n" <> context, else: note
+  end
+
+  defp hang_note(context, _turn, _stop), do: context
 
   defp maybe_arm_steer_wait({%{steering: pending} = s, _} = acc) when map_size(pending) > 0 do
     if Map.has_key?(s.timers, :steer_wait),
@@ -1868,13 +1921,13 @@ defmodule Ontic.Runtime.Session.Core do
   # Re-arms the hang timer while a turn runs and is not waiting on the owner or
   # already cancelled (whether by hang, stop, or send_now). A reply that ended for a
   # call waits for it also when the harness hides the call, as Code Mode does.
-  defp rearm_hang({%{turn: %{cancel: nil}, status: :running} = s, _} = acc) do
+  defp rearm_hang({%{turn: %{cancel: nil}, status: :running} = s, effects}) do
     ms =
       if s.turn.tools == %{} and s.work == %{} and not s.turn.step?,
         do: s.limits.hang_ms,
         else: s.limits.tool_hang_ms
 
-    arm(acc, :hang, ms)
+    arm({put_turn(s, :silent_ms, ms), effects}, :hang, ms)
   end
 
   defp rearm_hang(acc), do: acc

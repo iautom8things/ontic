@@ -622,6 +622,66 @@ defmodule Ontic.Runtime.Session.CoreTest do
     end
 
     @tag spec: "ontic.runtime.session.req.hang_timer"
+    test "a silent turn whose command still runs goes on for 2 hours, and the next prompt says who stopped it" do
+      {s, _} =
+        run(running(), [
+          {:event, {:text_delta, %{message_id: "a", text: "x"}}, at(10, 0)}
+        ])
+
+      look = fn s, now, found ->
+        Core.handle(s, {:timer, :hang, token_of(s, :hang), now, found})
+      end
+
+      s =
+        for n <- 0..19, reduce: s do
+          s ->
+            first = token_of(s, :hang)
+            {s, effects} = look.(s, at(10, 20 + n), {:ok, ["mix"]})
+            assert arms(effects, :hang) == [5 * 60_000]
+            assert cancels(effects) == []
+            # The look that came too late, or a second answer, changes nothing.
+            assert Core.handle(s, {:timer, :hang, first, at(10, 20 + n), :error}) == {s, []}
+            s
+        end
+
+      {s, effects} = look.(s, at(12, 0), {:ok, ["beam.smp", "mix"]})
+      assert cancels(effects) == [:cancel]
+      {s, _} = Core.handle(s, {:event, {:turn_done, %{stop: :cancelled}}, at(12, 0)})
+
+      said = fn s, id ->
+        {s, effects} = Core.handle(s, {:message, msg(id), at(12, 1)})
+        [context] = for {:harness, {:prompt, prompt}} <- effects, do: prompt.context
+        {s, context}
+      end
+
+      {s, note} = said.(s, "m-next")
+      assert note =~ "Ontic stopped your last turn after 120 minutes without activity."
+      assert note =~ "The owner did not stop it"
+      assert note =~ "may still run: beam.smp, mix."
+
+      {s, _} = Core.handle(s, {:event, {:turn_done, %{stop: :end_turn}}, at(12, 2)})
+      assert {_s, nil} = said.(s, "m-after")
+
+      # An event starts the count again, and with no command found the turn stops at once.
+      for {found, left} <- [{{:ok, []}, "activity. The owner"}, {:error, "A command you started"}] do
+        {s, _} =
+          run(running(), [{:event, {:text_delta, %{message_id: "a", text: "x"}}, at(10, 0)}])
+
+        {s, _} = look.(s, at(10, 20), {:ok, ["mix"]})
+
+        {s, effects} =
+          Core.handle(s, {:event, {:text_delta, %{message_id: "a", text: "y"}}, at(10, 21)})
+
+        assert List.last(arms(effects, :hang)) == 20 * 60_000
+        {s, effects} = look.(s, at(10, 41), found)
+        assert cancels(effects) == [:cancel]
+        {s, _} = Core.handle(s, {:event, {:turn_done, %{stop: :cancelled}}, at(10, 41)})
+        {_s, note} = said.(s, "m-next")
+        assert note =~ "after 20 minutes" and note =~ left
+      end
+    end
+
+    @tag spec: "ontic.runtime.session.req.hang_timer"
     @tag spec: "ontic.runtime.session.scenario.hang_ends_extractor"
     @tag spec: "ontic.helpers.no_answer"
     test "an extractor's or a helper's hang emits a cancel and ends it as hung" do
