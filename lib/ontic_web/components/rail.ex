@@ -2265,7 +2265,7 @@ defmodule OnticWeb.Rail do
 
   def tree_event(_event, _params, socket), do: socket
 
-  # At most 200 keys of up to 128 characters, as the browser sent them.
+  # At most 200 keys of up to 128 characters. The browser sends the last unfolded first.
   defp kept_trees(keys) do
     keys
     |> Enum.filter(&(is_binary(&1) and String.length(&1) <= 128))
@@ -2283,9 +2283,9 @@ defmodule OnticWeb.Rail do
   attr :target, :any, default: nil
 
   @doc """
-  Keeps in this browser which branches are unfolded, one key per row
-  (ontic.web.shell.req.rail_tree). The server draws no folded row. The rail gets the keys with
-  the connect (`OnticWeb.Live.Shell.open_trees/0`), and the page tells it only when one is
+  Keeps in this browser which branches are unfolded, one key per row, with the hook in
+  assets/js/open_trees.js (ontic.web.shell.req.rail_trees). The server draws no folded row.
+  The rail gets the keys with the connect (`OnticWeb.Live.Shell.open_trees/0`), and the page tells it only when one is
   missing, as on /threads. It keeps each change from then on. A new `epoch` says that the
   server mounted again, so the page looks once more.
   """
@@ -2294,43 +2294,12 @@ defmodule OnticWeb.Rail do
     <div
       id={@id}
       hidden
-      phx-hook=".Trees"
+      phx-hook="Trees"
       data-trees-target={@target}
       data-unfolded={Jason.encode!(Enum.sort(@unfolded))}
       data-epoch={@epoch}
     >
     </div>
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".Trees">
-      const PREFIX = "ontic:tree:"
-      export default {
-        mounted() { this.tell() },
-        tell() {
-          const keys = []
-          try {
-            for (let i = 0; i < localStorage.length; i++) {
-              const name = localStorage.key(i)
-              if (name.startsWith(PREFIX) && name.length <= PREFIX.length + 128) keys.push(name.slice(PREFIX.length))
-            }
-          } catch (_) {}
-          this.epoch = this.el.dataset.epoch
-          this.kept = new Set(this.shown())
-          if (keys.some(key => !this.kept.has(key))) {
-            if (this.el.dataset.treesTarget) this.pushEventTo(this.el, "open_trees", {keys})
-            else this.pushEvent("open_trees", {keys})
-          }
-        },
-        shown() { return JSON.parse(this.el.dataset.unfolded) },
-        updated() {
-          if (this.el.dataset.epoch !== this.epoch) return this.tell()
-          const now = new Set(this.shown())
-          try {
-            for (const key of now) if (!this.kept.has(key)) localStorage.setItem(PREFIX + key, "1")
-            for (const key of this.kept) if (!now.has(key)) localStorage.removeItem(PREFIX + key)
-          } catch (_) {}
-          this.kept = now
-        },
-      }
-    </script>
     """
   end
 

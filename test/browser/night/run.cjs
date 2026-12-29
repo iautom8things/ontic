@@ -557,6 +557,66 @@ const checks = [
     await page.evaluate(slug => localStorage.removeItem("ontic:draft:" + slug), below)
     must(new URL(page.url()).pathname === "/", "A click on the tree opened " + page.url())
   }},
+  {name: "a busy branch stays unfolded in a browser that kept many", async run({page, go, threads}) {
+    await go("/")
+    // Written as Ontic did before it kept the time, and far more than the server takes, since
+    // the browser lists them in no order.
+    await page.evaluate(() => {
+      for (let n = 0; n < 900; n++) localStorage.setItem("ontic:tree:thread:0000-" + n, "1")
+    })
+    await go("/")
+    const top = threads.filter({hasText: "Load test"})
+    const child = threads.filter({hasText: "Queue length under load"})
+    await top.waitFor()
+    const id = await top.getAttribute("id")
+    await page.locator("#tree-count-" + id).click()
+    await child.waitFor({timeout: 4000})
+    for (const to of ["/workers", "/", "/workers"]) {
+      await page.locator(`a[href="${to}"]:visible`).first().click()
+      await page.waitForURL(url => url.pathname === to)
+      await connected(page, true)
+      await wait(500)
+      must(await child.count() === 1, "The branch folds on " + to)
+    }
+    await go("/workers")
+    await child.waitFor({timeout: 4000})
+    const kept = await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("ontic:tree:")).length)
+    must(kept <= 200, "The browser keeps " + kept)
+  }},
+  {name: "a branch stays unfolded when the browser loses what it stores", async run({page, go, threads}) {
+    // As WebKit does when it cannot write its file: no error, and the key is gone.
+    await page.addInitScript(() => {
+      const set = Storage.prototype.setItem
+      Storage.prototype.setItem = function (...pair) { if (this !== localStorage) set.apply(this, pair) }
+    })
+    await go("/")
+    const top = threads.filter({hasText: "Load test"})
+    const child = threads.filter({hasText: "Queue length under load"})
+    await top.waitFor()
+    await page.locator("#tree-count-" + await top.getAttribute("id")).click()
+    await child.waitFor({timeout: 4000})
+    await page.locator('a[href="/workers"]:visible').first().click()
+    await page.waitForURL(url => url.pathname === "/workers")
+    await child.waitFor({timeout: 4000})
+    await go("/workers")
+    await child.waitFor({timeout: 4000})
+  }},
+  {name: "a branch folded in one tab stays folded in the other after a reload", async run({page, go, threads}) {
+    await go("/")
+    const child = threads.filter({hasText: "Queue length under load"})
+    const fold = "#tree-fold-" + await threads.filter({hasText: "Load test"}).getAttribute("id")
+    await page.locator(fold).click()
+    await child.waitFor({timeout: 4000})
+    const other = await page.context().newPage()
+    await other.goto(page.url())
+    await other.locator(fold + "[aria-expanded=true]").click()
+    await other.locator(fold + "[aria-expanded=false]").waitFor({timeout: 4000})
+    await wait(500)
+    await other.close()
+    await go("/")
+    await page.locator(fold + "[aria-expanded=false]").waitFor({timeout: 4000})
+    must(await child.count() === 0, "The branch is open again")
+  }},
   {name: "a lost connection keeps the trees unfolded", cuttable: true, async run({page, go, threads, line}) {
     await go("/")
     const top = threads.filter({hasText: "Load test"})

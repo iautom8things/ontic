@@ -35,6 +35,14 @@ defmodule OnticWeb.RailOpenTreesTest do
 
     {:ok, project} = Projects.update(:owner, project, %{lead_agent_id: pm.id})
     session = ToolsHelpers.session!(pm, %{project_id: project.id})
+
+    helper =
+      ToolsHelpers.session!(pm, %{
+        kind: :helper,
+        parent_session_id: session.id,
+        root_session_id: session.id
+      })
+
     ref = slug <> "-w1"
 
     insert_worker!(%{
@@ -48,7 +56,14 @@ defmodule OnticWeb.RailOpenTreesTest do
     })
 
     worker_session!(ref, %{project_id: project.id})
-    %{fold: "#tree-fold-thread-row-" <> pm.slug, child: "#rail #thread-row-" <> ref, pm: pm}
+
+    %{
+      fold: "#tree-fold-thread-row-" <> pm.slug,
+      count: "#tree-count-thread-row-" <> pm.slug,
+      child: "#rail #thread-row-" <> ref,
+      helper: "#rail #thread-row-" <> helper.id,
+      pm: pm
+    }
   end
 
   defp kept(view) do
@@ -86,6 +101,56 @@ defmodule OnticWeb.RailOpenTreesTest do
       refute has_element?(view, c.child)
       assert kept(view) == []
     end
+  end
+
+  @tag spec: "ontic.web.shell.req.rail_trees"
+  test "a branch with a running worker and helper stays open from page to page and after a reload",
+       c do
+    {:ok, view, _html} = live(c.conn, "/settings")
+    assert has_element?(view, c.count <> "[title='1 worker, 1 helper']")
+    view |> element(c.count) |> render_click()
+    [key] = kept(view)
+
+    conn = put_connect_params(c.conn, %{"open_trees" => [key]})
+    {:ok, view, _html} = live(conn, "/settings")
+
+    view =
+      for path <- ["/workers", "/", "/workers"], reduce: view do
+        view ->
+          {:ok, view, html} = live_redirect(view, to: path)
+          drawn = LazyHTML.from_fragment(html)
+
+          for row <- [c.child, c.helper],
+              do: assert([_row] = drawn |> LazyHTML.query(row) |> Enum.to_list())
+
+          assert has_element?(view, c.count <> "[aria-expanded=true]")
+          view
+      end
+
+    # What runs changes and draws the rail again.
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Ontic.Agents.Presence.topic(),
+      {:thread_changed, {:chat, c.pm.id}}
+    )
+
+    assert has_element?(view, c.child)
+    assert kept(view) == [key]
+
+    {:ok, reloaded, _html} = live(conn, "/workers")
+    for row <- [c.child, c.helper], do: assert(has_element?(reloaded, row))
+  end
+
+  @tag spec: "ontic.web.shell.req.rail_trees"
+  test "a browser that keeps more than 200 branches opens the ones it sends first", c do
+    key = "chat:" <> c.pm.id
+    old = for n <- 1..250, do: "thread:old-#{n}"
+
+    {:ok, view, _html} =
+      c.conn |> put_connect_params(%{"open_trees" => [key | old]}) |> live("/workers")
+
+    assert has_element?(view, c.child)
+    assert length(kept(view)) == 200
   end
 
   @tag spec: "ontic.web.shell.req.rail_trees"
