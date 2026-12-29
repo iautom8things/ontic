@@ -12,7 +12,7 @@ defmodule OnticWeb.RailInboxTest do
   alias Ontic.{Agents, FleetStub, Repo, Sessions, Threads, ToolsHelpers}
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
-  alias OnticWeb.{MachineStrip, Rail, RailList, RailPeers, RailTriage}
+  alias OnticWeb.{MachineStrip, RailList, RailPeers, RailRows, RailTriage}
   alias OnticWeb.ThreadLive.Act
 
   setup :register_and_log_in_owner
@@ -159,7 +159,7 @@ defmodule OnticWeb.RailInboxTest do
     end
 
     defp block(row, opts \\ []) do
-      (&Rail.thread_block/1)
+      (&RailRows.thread_block/1)
       |> render_component([row: row, link: &[navigate: &1]] ++ opts)
       |> LazyHTML.from_fragment()
     end
@@ -759,7 +759,7 @@ defmodule OnticWeb.RailInboxTest do
         assert length(line.rows) == 3
 
         doc =
-          (&Rail.entry/1)
+          (&RailRows.entry/1)
           |> render_component(entry: {:failures, line}, open: open, link: &[navigate: &1])
           |> LazyHTML.from_fragment()
 
@@ -767,7 +767,7 @@ defmodule OnticWeb.RailInboxTest do
       end
 
       doc =
-        (&Rail.entry/1)
+        (&RailRows.entry/1)
         |> render_component(
           entry: {:failures, %{why: "quota ran out", rows: same}},
           link: &[navigate: &1]

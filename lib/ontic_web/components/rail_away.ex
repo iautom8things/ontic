@@ -12,7 +12,7 @@ defmodule OnticWeb.RailAway do
 
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote
-  alias OnticWeb.{Rail, RailList, RailPeers}
+  alias OnticWeb.{RailList, RailPeers, RailRows}
 
   @folds ~w(snoozed older)
 
@@ -274,7 +274,7 @@ defmodule OnticWeb.RailAway do
           target={@target}
         />
         <div :if={"snoozed" in @folds} id={@prefix <> "-snoozed-rows"}>
-          <Rail.thread_block
+          <RailRows.thread_block
             :for={row <- @snoozed}
             row={row}
             link={@link}
@@ -308,7 +308,7 @@ defmodule OnticWeb.RailAway do
         />
         <div :if={"older" in @folds} id={@prefix <> "-older-rows"}>
           <%= for entry <- @aside do %>
-            <Rail.entry
+            <RailRows.entry
               entry={entry}
               link={@link}
               open={@open}
@@ -319,7 +319,7 @@ defmodule OnticWeb.RailAway do
               selecting={@selecting}
             />
           <% end %>
-          <Rail.thread_block
+          <RailRows.thread_block
             :for={row <- @put_down}
             row={row}
             link={@link}
@@ -397,7 +397,7 @@ defmodule OnticWeb.RailAway do
 
     ~H"""
     <div id={@id}>
-      <Rail.thread_block
+      <RailRows.thread_block
         :for={row <- @rows}
         row={row}
         link={@link}

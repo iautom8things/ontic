@@ -560,7 +560,7 @@ defmodule OnticWeb.ShellComponents do
 
   @doc """
   The room in a row's link for the green count beside it
-  (`OnticWeb.Rail.tree_buttons/1`, ontic.web.shell.req.worker_count), left of
+  (`OnticWeb.RailRows.tree_buttons/1`, ontic.web.shell.req.worker_count), left of
   the harness column. Nothing while nothing works below the row.
   """
   attr :row, :map, required: true

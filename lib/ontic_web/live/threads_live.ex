@@ -9,7 +9,7 @@ defmodule OnticWeb.ThreadsLive do
   shows every thread by day, and Keep threads in place puts every row but those in Needs you under its
   day, which More's switch moves here too. Each row is \`#thread-row-<slug>\`, with what
   works under it counted beside it and drawn once its tree is unfolded
-  (`OnticWeb.Rail.branch/1`). An empty list reads "No threads yet."
+  (`OnticWeb.RailRows.branch/1`). An empty list reads "No threads yet."
   A failed read offers Retry and Diagnose. A desktop-width page
   has the rail, so the list moves on to / (the .Wide hook asks once it
   knows the width). The Shell hook puts new rows on \`@threads\` when a
@@ -28,7 +28,7 @@ defmodule OnticWeb.ThreadsLive do
   ontic.web.threads.req.row_dots), the one a right click opens in the rail.
 
   Thread groups gather their rows under one heading, as in the rail
-  (`OnticWeb.Rail.group_tree/1`, ontic.web.threads.req.thread_groups): the
+  (`OnticWeb.RailRows.group_tree/1`, ontic.web.threads.req.thread_groups): the
   page reads the groups when it connects, the Shell hook reads them again
   with each new set of rows, and a group's fold, Rename and Ungroup work
   here as there.
@@ -56,6 +56,7 @@ defmodule OnticWeb.ThreadsLive do
     RailList,
     RailMenu,
     RailPeers,
+    RailRows,
     RailSelect,
     RailStill
   }
@@ -681,7 +682,7 @@ defmodule OnticWeb.ThreadsLive do
 
   defp rows(assigns) do
     ~H"""
-    <Rail.entries
+    <RailRows.entries
       id={"threads-" <> @section.key}
       entries={@section.entries}
       link={&[navigate: &1]}

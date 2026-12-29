@@ -294,7 +294,7 @@ defmodule OnticWeb.RailPeers do
     }
   end
 
-  # The same row a helper here has (`OnticWeb.Rail.helper_row/1`). It opens its thread on that machine.
+  # The same row a helper here has (`OnticWeb.RailRows.helper_row/1`). It opens its thread on that machine.
   defp peer_helper(helper, agent) do
     Map.merge(helper, %{
       slug: "peer:" <> helper.key,

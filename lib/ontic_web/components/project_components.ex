@@ -11,7 +11,7 @@ defmodule OnticWeb.ProjectComponents do
   import OnticWeb.ShellComponents,
     only: [badge: 1, lamp: 1, page_bar: 1, thread_row: 1]
 
-  alias OnticWeb.{DomainFocus, Glyphs, Rail, RailList, RailTree}
+  alias OnticWeb.{DomainFocus, Glyphs, RailList, RailRows, RailTree}
 
   # How many quiet threads show before Show N more.
   @quiet_shown 5
@@ -974,7 +974,7 @@ defmodule OnticWeb.ProjectComponents do
             instance={if @machines?, do: row[:instance] || Ontic.Instances.name()}
             offline={row[:offline] == true}
           />
-          <Rail.tree_buttons row={Map.drop(row, [:helpers])} dom={row.id} />
+          <RailRows.tree_buttons row={Map.drop(row, [:helpers])} dom={row.id} />
         </li>
       </ul>
       <.button
