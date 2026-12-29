@@ -1857,13 +1857,13 @@ a:has(> .md-url-icon):focus-visible::before {
    shows while its reply or its row is hovered or holds focus; the latest
    turn's always shows, and so does every one on a touch screen. */
 @media (hover: hover) and (pointer: fine) {
-  #entries > [data-copy]:not(:nth-last-child(1 of [data-copy])) .o-copy-row {
+  #entries > [data-copy-row]:not(:nth-last-child(1 of [data-copy-row])) .o-copy-row {
     opacity: 0;
     transition: opacity var(--o-dur-fast) var(--o-ease-out);
   }
 
-  #entries > [data-copy]:not(:nth-last-child(1 of [data-copy])):is(:hover, :focus-within) .o-copy-row,
-  #entries > :hover + [data-copy]:not(:nth-last-child(1 of [data-copy])) .o-copy-row {
+  #entries > [data-copy-row]:not(:nth-last-child(1 of [data-copy-row])):is(:hover, :focus-within) .o-copy-row,
+  #entries > :hover + [data-copy-row]:not(:nth-last-child(1 of [data-copy-row])) .o-copy-row {
     opacity: 1;
   }
 }

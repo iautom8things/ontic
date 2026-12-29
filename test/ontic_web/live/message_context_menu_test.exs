@@ -70,6 +70,9 @@ defmodule OnticWeb.MessageContextMenuTest do
     # More lights ink from aria-expanded, which .Overlay sets from data-opener.
     assert has_element?(view, more <> "[aria-haspopup=menu][aria-expanded=false]")
     assert has_element?(view, ".o-copy-row.max-desk\\:gap-5 " <> more)
+    # app.js copies on a click anywhere in a [data-copy], so the row must not be one.
+    assert has_element?(view, "#entries > [data-copy-row] " <> more)
+    refute has_element?(view, "#entries > [data-copy]")
 
     open_menu(view, %{"kind" => "run", "id" => run})
     assert has_element?(view, "#msg-ctx-menu[phx-hook$=Overlay][data-x='240'][data-y='360']")

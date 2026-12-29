@@ -12273,7 +12273,7 @@ defmodule OnticWeb.ThreadLive do
                   id={dom_id}
                   class="min-w-0"
                   data-row={row_kind(entry)}
-                  data-copy={entry[:reply_run] != nil}
+                  data-copy-row={entry[:reply_run] != nil}
                   data-pr-entry={
                     if entry[:pr_watch_ids] || entry[:pr_watch_id] || entry[:pr_key], do: entry.id
                   }
