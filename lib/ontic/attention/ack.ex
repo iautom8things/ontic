@@ -12,7 +12,6 @@ defmodule Ontic.Attention.Ack do
     system_only: [:kind, :key, :marker],
     topics: ["attention"]
 
-  alias Ontic.Attention.Slack
   alias Ontic.Repo
 
   @type t :: %__MODULE__{}
@@ -38,8 +37,23 @@ defmodule Ontic.Attention.Ack do
   def settles?(acks, kind, key, marker) do
     case Map.fetch(acks, {kind, key}) do
       :error -> false
-      {:ok, acked} when kind == :slack -> not Slack.newer?(marker, acked)
+      {:ok, acked} when kind == :slack -> ts(marker) <= ts(acked)
       {:ok, acked} -> acked == marker
+    end
+  end
+
+  # Slack ts strings compare as seconds, then the fraction. An empty marker is the oldest.
+  defp ts(marker) do
+    case String.split(to_string(marker), ".", parts: 2) do
+      [secs, frac] -> {int(secs), int(String.pad_trailing(frac, 6, "0"))}
+      [secs] -> {int(secs), 0}
+    end
+  end
+
+  defp int(text) do
+    case Integer.parse(text) do
+      {n, _rest} -> n
+      :error -> 0
     end
   end
 end

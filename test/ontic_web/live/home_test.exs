@@ -311,14 +311,6 @@ defmodule OnticWeb.HomeTest do
         &(Repo.get!(Session, &1["session"]).agent_id == agent.id)
       )
 
-  defp flush(acc \\ []) do
-    receive do
-      message -> flush([message | acc])
-    after
-      0 -> Enum.reverse(acc)
-    end
-  end
-
   ## The index and one tap
 
   @tag spec: "ontic.web.shell.req.home_hero"
@@ -457,13 +449,11 @@ defmodule OnticWeb.HomeTest do
 
     # The reveal rides the patch that opens the object in its row, so the
     # page scrolls to it open.
-    for kind <- [:bw, :slack] do
-      id = row(kind).id
-      refute has_element?(view, "#object-#{id}")
-      view |> element("#waiting-row-#{id}-open") |> render_click()
-      assert has_element?(view, "#waiting-row-#{id}[data-open=true] #object-#{id}")
-      assert_push_event(view, "att_reveal", %{id: "object-" <> ^id})
-    end
+    id = row(:bw).id
+    refute has_element?(view, "#object-#{id}")
+    view |> element("#waiting-row-#{id}-open") |> render_click()
+    assert has_element?(view, "#waiting-row-#{id}[data-open=true] #object-#{id}")
+    assert_push_event(view, "att_reveal", %{id: "object-" <> ^id})
 
     refute has_element?(view, "#home-lamp[phx-click]")
   end
@@ -495,7 +485,7 @@ defmodule OnticWeb.HomeTest do
     assert Home.greeting(plus_five) == "Morning"
   end
 
-  ## bw and Slack
+  ## bw
 
   @tag spec: "ontic.tools.bw_configured_boards"
   test "Home offers both board domains and Add as work lets the PM retry", %{conn: conn, s: s} do
@@ -672,10 +662,9 @@ defmodule OnticWeb.HomeTest do
     assert {:error, :no_pm} = Attention.hand_to_pm(row(:bw))
   end
 
-  @tag spec: "ontic.attention.scn.hand_to_pm_slack"
-  @tag spec: "ontic.attention.scn.no_gated_write"
+  @tag spec: "ontic.attention.scn.unread_slack_stays_in_slack"
   @tag spec: "ontic.attention.acks_through_ledger"
-  test "a bw row carries Mark handled and opens to Open, Hand to PM and Mark handled; Hand to PM on Slack sends a pointer and nothing to Slack",
+  test "a bw row opens to Open, Hand to PM and Mark handled, Hand to PM sends a pointer, and unread Slack is no row, count or batch",
        %{conn: conn, log: log} do
     triage = board()
 
@@ -686,7 +675,10 @@ defmodule OnticWeb.HomeTest do
     fake_bw!(%{triage => [bw_ticket]}, listed: [{triage, :work}])
 
     mcpd!(fn ->
-      [conversation("D0ZURI", "im", "1765184500.000100", text: "can you look at the poller")]
+      [
+        conversation("D0ZURI", "im", "1765184500.000100", text: "can you look at the poller"),
+        conversation("C0CASE", "channel", "1765184400.000200")
+      ]
     end)
 
     Attention.refresh()
@@ -694,7 +686,13 @@ defmodule OnticWeb.HomeTest do
     view = home(conn)
     bw = "#object-" <> row(:bw).id
     index = "#waiting-row-" <> row(:bw).id
-    slack = "#object-" <> row(:slack).id
+
+    # Two unread conversations and one ticket are one thing that waits.
+    assert [%Row{kind: :bw}] = Attention.state().rows
+    assert has_element?(view, "#nav-home-count", "1")
+    assert has_element?(view, "#home-lead", "1 thing needs you.")
+    refute has_element?(view, "[id^='waiting-row-slack']")
+    refute has_element?(view, "button[phx-click=att_batch_ack]")
 
     assert has_element?(view, index <> "-open", ~r/^\s*breaker thresholds\s+bw-2x8/)
     assert has_element?(view, index <> "-open .font-mono", "bw-2x8")
@@ -719,23 +717,19 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(view, bw <> "-checked", ~r/^Checked /i)
     assert has_element?(view, bw <> "-github[href='https://bw.test/bw-2x8']", "Open on GitHub")
 
-    view |> open_row(row(:slack).id) |> element(slack <> "-hand") |> render_click()
+    view |> element(bw <> "-hand") |> render_click()
 
     pm = Ontic.Agents.get("triage-pm")
     wait(fn -> length(starts(log, pm)) == 1 end)
     wait(fn -> prompts(log, pm) != [] end)
     [prompt] = prompts(log, pm)
-    assert prompt["text"] =~ "conversation D0ZURI, newest message ts 1765184500.000100"
-    refute prompt["text"] =~ "poller"
+    assert prompt["text"] =~ "bw ticket bw-2x8 on the board #{triage}"
+    refute prompt["text"] =~ "breaker thresholds"
 
-    for {:mcpd, :tools_call, call} <- flush(), do: assert(call.name == "slack_unreads")
-    refute_received {:mcpd, :waiting, _pid, _call}
+    # Nothing here asks Slack, so nothing here can answer or mark it read.
+    refute_received {:mcpd, :tools_call, _call}
 
-    view |> element(bw <> "-mark") |> render_click()
-
-    assert [%Ack{kind: :bw, key: key}, %Ack{kind: :slack, key: "D0ZURI"}] =
-             Repo.all(from a in Ack, order_by: a.kind)
-
+    assert [%Ack{kind: :bw, key: key}] = Repo.all(Ack)
     assert key == triage <> "#bw-2x8"
     assert Attention.refresh().rows == []
     assert has_element?(view, "#home-lamp", "All clear")
@@ -833,7 +827,7 @@ defmodule OnticWeb.HomeTest do
   @tag spec: "ontic.attention.failing_source_lamp"
   @tag spec: "ontic.attention.scn.lamp_sheet_retry"
   @tag spec: "ontic.web.shell.req.current_state"
-  @tag spec: "ontic.attention.scn.slack_fails"
+  @tag spec: "ontic.attention.scn.bw_fails"
   @tag spec: "ontic.attention.scn.two_lamps_retry"
   test "each failing lamp opens a sheet that names the error, and Retry reads only that source",
        %{conn: conn} do
@@ -841,16 +835,10 @@ defmodule OnticWeb.HomeTest do
     fake_bw!(%{triage => [ticket("bw-2x8", "breaker thresholds", ["needs-owner"])]})
     raise_on!(triage)
 
-    {:ok, slack} = Agent.start_link(fn -> 0 end)
     {:ok, cards} = Agent.start_link(fn -> {503, %{"error" => "mcpd is restarting"}} end)
 
     mcpd!(
-      fn ->
-        Agent.update(slack, &(&1 + 1))
-
-        {:error,
-         "Error: Slack authentication unavailable: could not read secret 'op://Private/Slack Tokens/XOXC': error initializing client: authorization timeout."}
-      end,
+      fn -> {:error, "503 Service Unavailable"} end,
       %{cards: fn -> Agent.get(cards, & &1) end}
     )
 
@@ -858,33 +846,27 @@ defmodule OnticWeb.HomeTest do
     view = home(conn)
 
     assert has_element?(view, "button#lamp-bw", "bw not answering")
-    assert has_element?(view, "button#lamp-slack", "Slack not answering")
+    refute has_element?(view, "#lamp-slack")
     assert has_element?(view, "button#lamp-mcpd", "mcpd not answering")
     refute has_element?(view, "#source-sheet")
-
-    view |> element("#lamp-slack") |> render_click()
-    assert has_element?(view, "#source-sheet[data-source=slack]")
-    # The sheet floats over Home in the shared sheet: under the lamp on the
-    # desk, a bottom sheet on the phone, never in the page's flow.
-    assert has_element?(
-             view,
-             "section#source-sheet[role=dialog][phx-hook$=Overlay][data-anchor='#lamp-slack'][data-align=start]"
-           )
-
-    assert has_element?(view, "#lamp-slack[aria-haspopup=dialog][aria-controls=source-sheet]")
-    # The open toggle goes ink through aria-expanded, its stuck dot canvas
-    # with its text (stuck on ink is under 3:1 at night); the others stay quiet.
-    assert has_element?(view, "#lamp-slack[aria-expanded=true][class*='aria-expanded:bg-ink']")
-    assert has_element?(view, "#lamp-slack.group > i[class*='group-aria-expanded:bg-canvas']")
-    assert has_element?(view, "#lamp-bw[aria-expanded=false]")
-    assert has_element?(view, "#source-sheet-words", "1Password")
-    assert has_element?(view, "#source-sheet-error", "authorization timeout")
-    refute has_element?(view, "#source-sheet-error", "op://")
-    assert has_element?(view, "#source-sheet-answered", "has not answered")
 
     view |> element("#lamp-mcpd") |> render_click()
     assert has_element?(view, "#source-sheet[data-source=mcpd]")
     assert has_element?(view, "#source-sheet-error", "503")
+    # The sheet floats over Home in the shared sheet: under the lamp on the
+    # desk, a bottom sheet on the phone, never in the page's flow.
+    assert has_element?(
+             view,
+             "section#source-sheet[role=dialog][phx-hook$=Overlay][data-anchor='#lamp-mcpd'][data-align=start]"
+           )
+
+    assert has_element?(view, "#lamp-mcpd[aria-haspopup=dialog][aria-controls=source-sheet]")
+    # The open toggle goes ink through aria-expanded, its stuck dot canvas
+    # with its text (stuck on ink is under 3:1 at night); the others stay quiet.
+    assert has_element?(view, "#lamp-mcpd[aria-expanded=true][class*='aria-expanded:bg-ink']")
+    assert has_element?(view, "#lamp-mcpd.group > i[class*='group-aria-expanded:bg-canvas']")
+    assert has_element?(view, "#lamp-bw[aria-expanded=false]")
+    assert has_element?(view, "#source-sheet-answered", "has not answered")
 
     # mcpd answers again: its Retry polls the cards and the lamp clears.
     Agent.update(cards, fn _ -> %{"cards" => [], "draining" => false} end)
@@ -898,19 +880,16 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(view, "#source-sheet-words", "bw failed with an error.")
     assert has_element?(view, "#source-sheet-error", "the fake bw was told to fail")
 
-    # The board answers again: Retry reads bw alone and leaves Slack unasked.
+    # The board answers again: Retry reads bw and the lamp clears.
     Agent.update(Ontic.AttentionFakes.Bw, &Map.put(&1, :raise, []))
-    asked = Agent.get(slack, & &1)
     lists = length(list_reads())
 
     view |> element("#source-sheet-retry") |> render_click()
     render_async(view)
 
     assert length(list_reads()) > lists
-    assert Agent.get(slack, & &1) == asked
     refute has_element?(view, "#lamp-bw")
     refute has_element?(view, "#source-sheet")
-    assert has_element?(view, "#lamp-slack")
     assert has_element?(view, "#waiting-row-#{row(:bw).id}-mark")
   end
 
