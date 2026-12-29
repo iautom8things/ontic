@@ -28,9 +28,10 @@ defmodule OnticWeb.DiffComponents do
   def hold_words(:large), do: "Too large to show here"
 
   @doc """
-  A changed file's row: its status word, its path (old then new for a
-  rename or copy), and its added and removed counts, or why it is held.
-  A file that can open is a button that says whether it is open.
+  A changed file's row: its name over its folder (old then new for a rename or
+  copy), its status word unless it is a plain edit, and its added and removed
+  counts, or why it is held. A file that can open is a button that says whether
+  it is open.
   """
   attr :file, :map, required: true
   attr :index, :any, required: true
@@ -55,7 +56,7 @@ defmodule OnticWeb.DiffComponents do
     >
       <.icon
         name={if(@open, do: "hero-chevron-down-mini", else: "hero-chevron-right-mini")}
-        class="mt-0.5 size-4 shrink-0 text-icon"
+        class="mt-[3px] size-4 shrink-0 text-icon"
       />
       <.file_parts file={@file} />
     </button>
@@ -67,7 +68,7 @@ defmodule OnticWeb.DiffComponents do
     >
       <.icon
         name={if(@file.hold == :secret, do: "hero-eye-slash-mini", else: "hero-document-mini")}
-        class="mt-0.5 size-4 shrink-0 text-icon"
+        class="mt-[3px] size-4 shrink-0 text-icon"
       />
       <.file_parts file={@file} />
     </div>
@@ -76,29 +77,108 @@ defmodule OnticWeb.DiffComponents do
 
   attr :file, :map, required: true
 
-  @doc "A changed file's path, its state and its counts, on a place where it opens nothing."
+  @doc """
+  A changed file's name, its folder, its state and its counts, on a place where
+  it opens nothing. The name comes first and the folder stands under it, each
+  with break points of its own, so neither splits inside a word that fits. A
+  screen reader hears the whole path, and hover shows it.
+  """
   def file_parts(assigns) do
+    %{path: path, old: old} = assigns.file
+    {dir, name} = split_path(path)
+    {old_dir, old_name} = split_path(old || path)
+
+    assigns =
+      assign(assigns,
+        full: if(old in [nil, path], do: path, else: "#{old} → #{path}"),
+        name: name,
+        old_name: if(old_name != name, do: old_name),
+        dir: if(old_dir != dir, do: here(dir), else: dir),
+        old_dir: if(old_dir != dir, do: here(old_dir)),
+        plain_edit: plain_edit?(assigns.file)
+      )
+
     ~H"""
-    <span class="grid min-w-0 flex-1 gap-0.5">
-      <span class="min-w-0 font-mono text-meta wrap-anywhere text-ink">
-        <span :if={@file.old && @file.old != @file.path} class="text-graphite">
-          {@file.old} →
+    <span title={@full} class="relative grid min-w-0 flex-1 gap-0.5">
+      <span class="sr-only">{@full}</span>
+      <span
+        aria-hidden="true"
+        data-file-name
+        class="min-w-0 font-mono text-body-sm font-medium wrap-anywhere text-ink"
+      >
+        <span :if={@old_name} class="font-normal text-graphite">
+          <.breaks parts={name_parts(@old_name)} /> →
         </span>
-        {@file.path}
+        <.breaks parts={name_parts(@name)} />
       </span>
-      <span class="flex flex-wrap items-center gap-x-2 text-caption text-graphite">
-        <span data-status={@file.status}>{status_word(@file.status)}</span>
-        <span :if={@file.hold} data-hold-words>{hold_words(@file.hold)}</span>
-        <span :if={is_nil(@file.hold) && @file.added} class="font-mono text-diff-add-ink">
-          +{@file.added}
+      <span class="flex min-w-0 flex-wrap items-baseline gap-x-2 text-caption text-graphite">
+        <span
+          :if={@dir != ""}
+          aria-hidden="true"
+          data-file-dir
+          class="min-w-0 font-mono wrap-anywhere"
+        >
+          <span :if={@old_dir}><.breaks parts={dir_parts(@old_dir)} /> →</span>
+          <.breaks parts={dir_parts(@dir)} />
         </span>
-        <span :if={is_nil(@file.hold) && @file.deleted} class="font-mono text-diff-del-ink">
-          -{@file.deleted}
+        <span class="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span data-status={@file.status} class={@plain_edit && "sr-only"}>
+            {status_word(@file.status)}
+          </span>
+          <span :if={@file.hold} data-hold-words>{hold_words(@file.hold)}</span>
+          <span
+            :if={is_nil(@file.hold) && (@file.added || @file.deleted)}
+            data-file-counts
+            class="flex shrink-0 gap-x-2 font-mono whitespace-nowrap"
+          >
+            <span :if={@file.added} class="text-diff-add-ink">+{@file.added}</span>
+            <span :if={@file.deleted} class="text-diff-del-ink">-{@file.deleted}</span>
+          </span>
         </span>
       </span>
     </span>
     """
   end
+
+  attr :parts, :list, required: true
+
+  defp breaks(assigns) do
+    ~H"""
+    <span phx-no-format><%= for part <- @parts do %>{part}<wbr /><% end %></span>
+    """
+  end
+
+  # {"lib/app/", "file.ex"}, or {"", "mix.exs"} at the root. A nested repo git
+  # lists as a folder ("vendor/lib/") keeps its slash on its name.
+  defp split_path(path) do
+    case Regex.run(~r{\A(.*/)?([^/]+/?)\z}s, path) do
+      [_, dir, name] -> {dir, name}
+      nil -> {"", path}
+    end
+  end
+
+  # The root of the worktree, where a move names both folders.
+  defp here(""), do: "./"
+  defp here(dir), do: dir
+
+  # A name breaks after _, after a dot and between the words of CamelCase. It
+  # never breaks right before its extension (__init__.py), nor after the _ or the
+  # dot it starts with (.formatter.exs).
+  defp name_parts(name) do
+    String.split(
+      name,
+      ~r{(?<=[^_.]_|[^_.]__)(?=[^_.])|(?<=[^.]\.)(?=[^.].*\.)|(?<=[a-z0-9])(?=[A-Z])},
+      trim: true
+    )
+  end
+
+  defp dir_parts(dir), do: String.split(dir, ~r{(?<=/)}, trim: true)
+
+  # The counts, or why it is held, already say that the file was edited.
+  defp plain_edit?(%{status: :modified} = file),
+    do: (file.hold || file.added || file.deleted) != nil
+
+  defp plain_edit?(_file), do: false
 
   @doc "Dense text for phone reading, or buttons for picking a screened excerpt."
   attr :reading, :boolean, default: false
