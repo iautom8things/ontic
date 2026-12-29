@@ -105,6 +105,29 @@ defmodule OnticWeb.MarkdownTest do
   end
 
   @tag spec: "ontic.web.threads.req.rendered_markdown"
+  test "each link to the web wears one mark and keeps its address, and no other link does" do
+    marks = fn text ->
+      for a <- LazyHTML.query(doc(text), "a"),
+          do: {LazyHTML.text(a), Enum.count(LazyHTML.query(a, ".md-url-icon"))}
+    end
+
+    assert marks.("[Orders #43](https://e.test/pull/43)") == [{"Orders #43", 1}]
+
+    assert marks.("[**Refund** `cents`](HTTP://e.test/47 \"The refund\")") == [
+             {"Refund cents", 1}
+           ]
+
+    assert marks.("https://www.e.test/a and [x](https://e.test/b)") == [{"e.test/a", 1}, {"x", 1}]
+    assert marks.("| a |\n|---|\n| [x](https://e.test) |") == [{"x", 1}]
+    assert marks.("[the team](mailto:team@e.test)") == [{"the team", 0}]
+    assert marks.("[x](javascript:alert(1)) and [y](/settings)") == []
+
+    a = LazyHTML.query(doc(~s{[x](https://e.test/?a=1&b="2" "Titled")}), "a")
+    assert LazyHTML.attribute(a, "href") == ["https://e.test/?a=1&b=%222%22"]
+    assert LazyHTML.attribute(a, "title") == ["Titled"]
+  end
+
+  @tag spec: "ontic.web.threads.req.rendered_markdown"
   test "raw HTML in agent text shows as text, and a javascript: link keeps only its words" do
     d =
       doc("""

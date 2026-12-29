@@ -861,6 +861,7 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
    inline grows the line box: inline code is unfilled and unpadded, a
    reference has a fill and no padding, and a fact reads as text. */
 .md-prose {
+  position: relative;
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: var(--o-fs-prose);
@@ -966,6 +967,64 @@ html[data-cmd-held="true"] [data-thread-row] .o-jump-slot[data-cmd-jump]::after 
   margin-left: var(--o-sp-0_5);
   vertical-align: -0.15em;
   color: var(--o-graphite);
+}
+
+/* Where a link to the web goes, under it on hover and keyboard focus. Where the
+   browser cannot anchor, it stands under the line, at the text's left edge. */
+.md-prose a:has(> .md-url-icon)::before {
+  content: attr(href);
+  content: attr(href) / "";
+  display: none;
+  position: absolute;
+  width: max-content;
+  max-width: min(100%, var(--o-measure));
+  padding: var(--o-sp-1) var(--o-sp-2);
+  border: 1px solid var(--o-line);
+  border-radius: var(--o-radius-sm);
+  background: var(--o-raised);
+  box-shadow: var(--o-shadow-pop);
+  color: var(--o-ink);
+  font-family: var(--o-font-sans);
+  font-size: var(--o-fs-caption);
+  line-height: var(--o-lh-caption);
+  font-weight: var(--o-weight-medium);
+  font-style: normal;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  animation: link-out 80ms 200ms backwards;
+  @apply layer-sticky;
+}
+
+/* A pointer that only crosses a link covers no text. */
+@keyframes link-out {
+  from { opacity: 0; }
+}
+
+.md-prose a:has(> .md-url-icon):focus-visible::before {
+  display: block;
+}
+
+@media (hover: hover) {
+  .md-prose a:has(> .md-url-icon):hover::before {
+    display: block;
+  }
+}
+
+@supports (position-area: bottom) {
+  .md-prose a:has(> .md-url-icon):is(:hover, :focus-visible) {
+    anchor-name: --link-out;
+
+    &::before {
+      position: fixed;
+      position-anchor: --link-out;
+      position-area: bottom span-right;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      margin-block: var(--o-sp-1);
+      max-width: min(calc(100vw - var(--o-sp-8)), var(--o-measure));
+    }
+  }
 }
 
 /* Inline code: unfilled mono, a little smaller than the prose. Past 24
