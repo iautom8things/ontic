@@ -1794,6 +1794,61 @@ a:has(> .md-url-icon):focus-visible::before {
   border-bottom: 0;
 }
 
+/* A paced reply's blocks: each has a wrapper that takes no space, so the gaps between
+   blocks are its children's. These rules stand here and not in a style element of the
+   thread, since Safari styles the whole page again when one comes or goes. */
+.md-prose > .reply-block > :not(.md-table, .md-code) {
+  max-width: var(--o-measure);
+}
+.reply-block > * + * {
+  margin-top: var(--o-gap-para);
+}
+.reply-block + .reply-block > :first-child {
+  margin-top: var(--o-gap-after, var(--o-gap-para));
+}
+.reply-block > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table),
+.reply-block > :is(.md-code, .md-table) + *,
+.reply-block + .reply-block > :first-child:is(.md-code, .md-table) {
+  margin-top: var(--o-gap-block);
+}
+/* What follows a block that ends in code or a table stands a block apart, a heading too. */
+.reply-block:has(> :is(.md-code, .md-table):last-child) + .reply-block {
+  --o-gap-after: var(--o-gap-block);
+}
+@media (width < 47.5625rem) {
+  .reply-block > * + * {
+    margin-top: var(--o-gap-para-phone);
+  }
+  .reply-block + .reply-block > :first-child {
+    margin-top: var(--o-gap-after, var(--o-gap-para-phone));
+  }
+  .reply-block > :not(h1, h2, h3, h4, h5, h6) + :is(.md-code, .md-table),
+  .reply-block > :is(.md-code, .md-table) + *,
+  .reply-block + .reply-block > :first-child:is(.md-code, .md-table) {
+    margin-top: var(--o-gap-block-phone);
+  }
+  .reply-block:has(> :is(.md-code, .md-table):last-child) + .reply-block {
+    --o-gap-after: var(--o-gap-block-phone);
+  }
+}
+.reply-block > :is(h1, h2, h3, h4, h5, h6):not(:first-child) {
+  margin-top: var(--o-gap-head);
+}
+.reply-block + .reply-block > :first-child:is(h1, h2, h3, h4, h5, h6) {
+  margin-top: var(--o-gap-after, var(--o-gap-head));
+}
+.reply-block > :is(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: var(--o-gap-head-after);
+}
+.md-prose > .reply-block { margin-top: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .md-prose[data-streaming] > .reply-block > *,
+  .md-prose[data-streaming] > .reply-block > :is(ul, ol) > li {
+    transition: opacity var(--o-dur-block-in) var(--o-ease-out);
+    @starting-style { opacity: 0; }
+  }
+}
+
 /* A thread's rhythm (docs/design/STYLE.md, Threads and prose): a gap-*
    token between each pair of entries in #entries, so a list step is
    smaller than a paragraph break, which is smaller than the break before

@@ -26,7 +26,7 @@ defmodule Ontic.Lint.ControlsLintTest do
          spinner_by_hand uppercase turn_as_text alpha_fill_floating toast_undo_copy
          current_by_hand toasts_fixed_bottom clock_only waiting_as_stuck popover_width
          failure_by_hand empty_by_hand page_frame stream_rows_without_menu iframe same_origin_frame
-         refusal_as_info)a
+         refusal_as_info style_element)a
 
   defp tree(files) do
     root = Ontic.TestTmp.dir!("controls")

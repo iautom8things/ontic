@@ -490,6 +490,22 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
         "put_flash(socket, :error, why): a refusal, or a tap that changed nothing, is no success",
       bad: ~s|def shown(socket, {:error, why}), do: put_flash(socket, :info, why)|,
       good: ~s|def shown(socket, {:error, why}), do: put_flash(socket, :error, why)|
+    },
+    # Safari styles the whole page again when a style element comes or goes with a part of it.
+    # The look's own stands on every page, and an error page has no app.css.
+    %{
+      id: :style_element,
+      on: true,
+      pattern: ~r/<style\b/,
+      allowed: [
+        @shell,
+        "lib/ontic_web/components/layouts/root.html.heex",
+        "lib/ontic_web/controllers/error_html.ex",
+        "lib/ontic_web/artifact_picture.ex"
+      ],
+      use: "rules in assets/css/app.css",
+      bad: ~s|<style phx-no-curly-interpolation>|,
+      good: ~s|<div class="reply-block">|
     }
   ]
 
