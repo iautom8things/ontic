@@ -416,7 +416,6 @@ defmodule OnticWeb.ProjectComponents do
   attr :new_thread, :map, default: nil, doc: "the open New thread popover's pairs, or nil"
   attr :crumbs, :list, required: true
   attr :upload_ref, :string, required: true
-  slot :inner_block
 
   def project_head(assigns) do
     ~H"""
@@ -650,7 +649,6 @@ defmodule OnticWeb.ProjectComponents do
           </.form>
         </div>
       </div>
-      {render_slot(@inner_block)}
     </header>
     """
   end
@@ -687,7 +685,7 @@ defmodule OnticWeb.ProjectComponents do
       :if={@rows != [] or @archived != []}
       id="project-threads"
       aria-labelledby="project-threads-h"
-      class="mt-4"
+      class="my-4"
     >
       <h2 id="project-threads-h" class="mb-1 px-2 text-meta font-semibold text-graphite">
         Threads
