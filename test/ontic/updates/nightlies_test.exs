@@ -53,6 +53,117 @@ defmodule Ontic.Updates.NightliesTest do
     assert Nightlies.known() == builds
   end
 
+  # One page of a feed as github.com writes it. A title is cut short there.
+  defp page(entries),
+    do: "<feed><id>tag:github.com,2008:x</id>\n" <> Enum.join(entries) <> "</feed>"
+
+  defp release(tag, sha, notes \\ "Built from") do
+    """
+    <entry><id>tag:github.com,2008:Repository/15/#{tag}</id><updated>2026-12-21T09:00:00Z</updated>
+    <content type="html">&lt;p&gt;#{notes} &lt;a href=&quot;https://github.com/o/r/commit/#{sha}&quot;&gt;x&lt;/a&gt;</content></entry>
+    """
+  end
+
+  defp commit(sha, message) do
+    """
+    <entry><id>tag:github.com,2008:Grit::Commit/#{sha}</id><title>#{String.slice(message, 0, 9)}…</title>
+    <content type="html">
+      &lt;pre style=&#39;width:81ex&#39;&gt;#{message}&lt;/pre&gt;
+    </content></entry>
+    """
+  end
+
+  defp sha(char), do: String.duplicate(char, 40)
+
+  # The list up to 0.2.52 is kept. Then these pages are what github.com has, by path.
+  defp feeds!(pages) do
+    Ontic.NightliesStub.github!()
+    {:ok, kept} = Nightlies.know(["0.2.52"])
+    test = self()
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      query = if conn.query_string == "", do: "", else: "?" <> conn.query_string
+      # The path without the owner and the name of the repository.
+      asked =
+        (conn.path_info |> Enum.reject(&(&1 == "repos")) |> Enum.drop(2) |> Enum.join("/")) <>
+          query
+
+      send(test, {:asked, conn.host, asked})
+
+      cond do
+        conn.host == "api.github.com" -> Plug.Conn.send_resp(conn, 500, "no")
+        page = pages[asked] -> Plug.Conn.send_resp(conn, 200, page)
+        true -> Plug.Conn.send_resp(conn, 404, "")
+      end
+    end)
+
+    kept
+  end
+
+  defp pages do
+    %{
+      "releases.atom" =>
+        page([
+          release("v0.2.55", sha("a")),
+          release("v0.2.55-darwin-x86_64", sha("a")),
+          release("stable-0.2.40", sha("e"), "A candidate, built from")
+        ]),
+      "releases.atom?after=stable-0.2.40" =>
+        page([release("v0.2.53", sha("c")), release("v0.2.52", sha("d"))]),
+      "commits/#{sha("a")}.atom" =>
+        page([
+          commit(
+            sha("a"),
+            "fix: a &amp;lt;b&amp;gt; &amp;amp;amp; it&amp;#39;s kept (#55)\n\nbody"
+          ),
+          commit(sha("b"), "chore: tidy")
+        ]),
+      "commits/#{sha("b")}.atom" =>
+        page([
+          commit(sha("b"), "chore: tidy"),
+          commit(sha("c"), "feat: more (#53)"),
+          commit(sha("d"), "feat: old (#52)")
+        ])
+    }
+  end
+
+  test "a new build comes from the feeds of github.com, and the API is not asked" do
+    kept = feeds!(pages())
+    assert {:ok, [newest, before | ^kept] = builds} = Nightlies.know(["0.2.55"])
+    assert %{version: "0.2.55", at: ~U[2026-12-21 09:00:00Z]} = newest
+    assert ["A <b> &amp; it's kept", "Tidy"] = Enum.map(newest.changes, & &1.text)
+    assert %{version: "0.2.53", changes: [%{group: "New", text: "More"}]} = before
+    assert Nightlies.known() == builds
+    refute_received {:asked, "api.github.com", _}
+  end
+
+  test "the API answers when the feeds lack something" do
+    all = pages()
+
+    lacking = [
+      %{},
+      # No page reaches back to the kept build.
+      Map.delete(all, "releases.atom?after=stable-0.2.40"),
+      Map.delete(all, "commits/#{sha("b")}.atom"),
+      # Written in another way than today.
+      Map.new(all, fn {path, _page} -> {path, "<html></html>"} end),
+      Map.new(all, fn {path, page} -> {path, String.replace(page, "Built from", "From")} end),
+      Map.new(all, fn {path, page} -> {path, String.replace(page, "&lt;pre", "&lt;p")} end)
+    ]
+
+    for pages <- lacking do
+      kept = feeds!(pages)
+      capture_log(fn -> assert Nightlies.know(["0.2.55"]) == {:error, {:status, 500}} end)
+      assert_received {:asked, "api.github.com", "releases" <> _}
+      assert Nightlies.known() == kept
+    end
+
+    # They are read, and the build asked for is not in them.
+    feeds!(all)
+    capture_log(fn -> assert {:error, _} = Nightlies.know(["0.2.56"]) end)
+    assert_received {:asked, "api.github.com", _}
+  end
+
   test "says why the list could not be read, and logs it" do
     status = status("0.2.51", nil, nil)
 
