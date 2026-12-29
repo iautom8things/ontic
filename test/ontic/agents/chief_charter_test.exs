@@ -27,6 +27,15 @@ defmodule Ontic.Agents.ChiefCharterTest do
     do:
       "You are the chief of staff. You keep #{name} ahead of what waits on them:\nstatus, projects and agents. You change the look when they ask. Cite ontology\nfacts with their [[f-...]] markers.\n"
 
+  # The third charter, which knew no pull requests, by what the fourth one changed.
+  @fourth [
+    {~r/^- `pr_status` is the Pull requests page.*\n/m, ""},
+    {"The other tools whose names start with `status_` answer for this machine only.",
+     "Your other status tools answer for this machine only."},
+    {"`pr_status` shows which watched pull requests are open or merged. Take the rest from the project's PM and say so.",
+     "Your tools do not show these states, so take them from the project's PM and say so."}
+  ]
+
   # The second charter, which said "lead" for a project's PM, by what the third one changed.
   # That it is the very text of those builds shows in its digest (`seeded?/1`).
   @third [
@@ -46,18 +55,21 @@ defmodule Ontic.Agents.ChiefCharterTest do
      "so take them from the project's lead and say so."}
   ]
 
-  defp second_charter(set, name) do
+  defp third_charter(set, name) do
     was = Ontic.Env.get(Ontic.Identity, [])
     Ontic.TestEnv.put(Ontic.Identity, if(name, do: [display_name: name], else: []))
-
-    text =
-      Enum.reduce(@third, ChiefCharter.text(set), fn {now, before}, text ->
-        assert text =~ now
-        String.replace(text, now, before)
-      end)
-
+    text = before(ChiefCharter.text(set), @fourth)
     Ontic.TestEnv.put(Ontic.Identity, was)
     text
+  end
+
+  defp second_charter(set, name), do: set |> third_charter(name) |> before(@third)
+
+  defp before(text, changes) do
+    Enum.reduce(changes, text, fn {now, before}, text ->
+      assert text =~ now
+      String.replace(text, now, before)
+    end)
   end
 
   # The first charter, which told the chief to find another machine's lead by hand.
@@ -70,13 +82,18 @@ defmodule Ontic.Agents.ChiefCharterTest do
   end
 
   # A chief as an earlier build seeded it: the old text, and no word on tools_off.
-  defp seed_old!(text, actor \\ {:system, :seeds}) do
+  defp seed_old!(text, actor \\ {:system, :seeds}, without \\ []) do
     Instances.local!()
     Domains.seed!()
     [chief | _] = Seeds.definitions(nil, :home)
 
     {:ok, %{agent: agent}} =
-      Agents.create(actor, chief |> Map.delete(:tools_off) |> Map.put(:instructions, text))
+      Agents.create(
+        actor,
+        chief
+        |> Map.delete(:tools_off)
+        |> Map.merge(%{instructions: text, tools: chief.tools -- without})
+      )
 
     agent
   end
@@ -216,6 +233,24 @@ defmodule Ontic.Agents.ChiefCharterTest do
   end
 
   @tag spec: "ontic.agents.seed_chief_of_staff"
+  test "a chief on the third charter gets pr.status and today's text, once" do
+    for name <- ["Rae", "Al"] do
+      truncate_seeds!()
+      seed_old!(third_charter(:home, name), {:system, :seeds}, ["pr.status"])
+      seed!()
+      assert version().instructions == ChiefCharter.text(:home)
+      assert "pr.status" in held()
+
+      # The owner takes it away, and it stays away.
+      change!(%{tools: version().tools -- ["pr.status"]})
+      seed!()
+      refute "pr.status" in held()
+    end
+
+    assert ChiefCharter.seeded?(third_charter(:starter, nil))
+  end
+
+  @tag spec: "ontic.agents.seed_chief_of_staff"
   test "a workers tool the owner switched on again after the first charter stays on" do
     seed_old!(first_charter(:home, "Rae"))
     change!(%{tools_off: @workers}, {:system, :seeds})
@@ -277,7 +312,8 @@ defmodule Ontic.Agents.ChiefCharterTest do
 
     # As the owner's first message made it on an earlier build, under no name.
     text = if text == :old, do: old(:starter, "the owner"), else: second_charter(:starter, nil)
-    older = %{Map.delete(fresh, :tools_off) | instructions: text}
+    older = Map.delete(fresh, :tools_off)
+    older = %{older | instructions: text, tools: older.tools -- ["pr.status"]}
     {:ok, _} = Agents.create(:owner, older)
     {:ok, _} = Seeds.activate_starter(:owner, harness: :codex, profile: "default")
     change!(%{model: "gpt-other"})
@@ -288,6 +324,7 @@ defmodule Ontic.Agents.ChiefCharterTest do
     assert version().model == "gpt-other"
     assert version().permission == :ask
     assert @workers -- held() == @workers
+    assert "pr.status" in held()
 
     before = changes()
     :ok = Ontology.Seeds.run!()

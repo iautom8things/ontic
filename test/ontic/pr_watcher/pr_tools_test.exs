@@ -359,4 +359,141 @@ defmodule Ontic.PrToolsTest do
     refute rendered =~ "passing-check"
     assert "pr.watch" in Enum.map(Ontic.Tools.Pr.tools(), & &1.name)
   end
+
+  describe "the chief of staff" do
+    setup :use_fleet
+
+    @tag spec: "ontic.tools.pr"
+    test "reads the Pull requests page: this machine, each linked one, and which it could not ask",
+         %{seeded: seeded} do
+      now = DateTime.utc_now()
+      pm = Ontic.Agents.get("triage-pm")
+
+      watch!(%{
+        pr_number: 7,
+        target_ref: pm.id,
+        checks_state: :failure,
+        review_state: :changes_requested,
+        details: %{
+          "title" => "INJECTED_PR_TITLE",
+          "required_failed" => 1,
+          "required_passed" => 2,
+          "checks" => [
+            %{"name" => "ci/unit", "state" => "failure", "required" => true, "advisory" => false}
+          ]
+        }
+      })
+
+      watch!(%{pr_number: 8, target_ref: pm.id, status: :merged, domain: :personal})
+
+      Ontic.FleetStub.online!(
+        "annex",
+        Map.put(Ontic.FleetStub.snapshot(), "pr_watches", [
+          %{
+            "id" => "pw-1",
+            "repo_slug" => "northwind/billing",
+            "pr_number" => 314,
+            "domain" => "work",
+            "target_kind" => "agent",
+            "target_ref" => "remote-pm",
+            "target_name" => "Billing PM",
+            "status" => "active",
+            "checks_state" => "failure",
+            "review_state" => "review_required",
+            "mergeable" => "mergeable",
+            "required_failed" => 1,
+            "required_passed" => 3,
+            "last_checked_at" => DateTime.to_iso8601(now),
+            "state_changed_at" => DateTime.to_iso8601(now)
+          }
+        ])
+      )
+
+      Ontic.FleetStub.peer!("buildbox")
+      Ontic.FleetStub.peer!("cedar", %{enabled: false})
+
+      session = session!(seeded.chief)
+      assert "pr.status" in Enum.map(Tools.granted(ctx(session).version), & &1.name)
+      assert {:ok, answer} = Tools.call(ctx(session), "pr.status", %{})
+
+      assert %{total_open: 2, total_ended: 1, prs: prs} = answer
+      by_pr = Map.new(prs, &{&1.pr, &1})
+
+      assert %{
+               machine: here,
+               url: "https://github.com/northwind/cedar/pull/7",
+               state: "Checks failing",
+               merged: false,
+               checks: %{failing: 1, passed: 2, failing_checks: [%{name: "ci/unit"}]},
+               review: "Changes requested",
+               owners: [%{name: owner, path: "/chat/triage-pm"}]
+             } = by_pr["northwind/cedar#7"]
+
+      assert here == Ontic.Instances.name()
+      assert owner == pm.name
+
+      assert %{
+               machine: "annex",
+               state: "Checks failing",
+               merged: false,
+               checks: %{failing: 1, passed: 3},
+               review: "Review required",
+               owners: [%{name: "Billing PM"}]
+             } = by_pr["northwind/billing#314"]
+
+      # A machine whose link is off is not part of the page.
+      assert [%{machine: "buildbox", why: "Out of reach. " <> _}] = answer.not_current
+      refute inspect(answer, limit: :infinity) =~ "INJECTED_PR_TITLE"
+
+      # The same rows as the page.
+      board = OnticWeb.PrsLive.read(:all)
+      assert Enum.sort(Map.keys(by_pr)) == board.bands |> on_page() |> Enum.sort()
+
+      # A merged one is listed when asked for, by its number too.
+      assert {:ok, %{prs: [%{pr: "northwind/cedar#8", merged: true, state: "Merged"}]}} =
+               Tools.call(ctx(session), "pr.status", %{"number" => 8})
+
+      assert {:ok, %{prs: all}} = Tools.call(ctx(session), "pr.status", %{"ended" => true})
+      assert length(all) == 3
+
+      # What annex last sent stays, and the answer says that it is old.
+      Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
+      assert {:ok, answer} = Tools.call(ctx(session), "pr.status", %{})
+      assert "northwind/billing#314" in Enum.map(answer.prs, & &1.pr)
+      assert "annex" in Enum.map(answer.not_current, & &1.machine)
+
+      # Any other agent reads this machine alone, as before.
+      assert {:ok, other} =
+               Tools.call(ctx(worker_on!("bw-own", "octocat/ontic")), "pr.status", %{})
+
+      assert Map.keys(other) == [:prs]
+      refute inspect(other) =~ "billing"
+    end
+
+    defp use_fleet(_context), do: Ontic.FleetStub.use_stub!()
+
+    defp on_page(bands),
+      do: for({_band, groups} <- bands, g <- groups, do: "#{g.repo_slug}##{g.pr_number}")
+
+    defp watch!(attrs) do
+      now = DateTime.utc_now()
+
+      defaults = %{
+        repo_slug: "northwind/cedar",
+        domain: :work,
+        target_kind: :agent,
+        status: :active,
+        mergeable: :mergeable,
+        wake_on: Watch.default_wake_on(),
+        details: %{},
+        last_checked_at: now,
+        last_succeeded_at: now,
+        state_changed_at: now,
+        next_check_at: DateTime.add(now, 45, :second),
+        expires_at: DateTime.add(now, 7, :day)
+      }
+
+      Repo.insert!(struct(Watch, Map.merge(defaults, attrs)))
+    end
+  end
 end

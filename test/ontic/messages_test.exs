@@ -52,8 +52,9 @@ defmodule Ontic.MessagesTest do
     assert {:ok, %{to: %{session: ^pm}}} = Messages.reply(caller(worker), "Reply")
     # Named in full it is the same one, and another name is none it read.
     assert {:ok, %{to: %{session: ^pm}}} = Messages.reply(caller(worker), "Reply", pm)
-    assert {:error, why} = Messages.reply(caller(worker), "Reply", "annex/" <> pm)
-    assert why =~ "No visible agent, thread, or session goes by annex/#{pm}."
+    # No test links a machine of this name. One left by another test would answer for itself.
+    assert {:error, why} = Messages.reply(caller(worker), "Reply", "unlinked/" <> pm)
+    assert why =~ "No visible agent, thread, or session goes by unlinked/#{pm}."
     refute Repo.exists?(from h in Ontic.Holds.Hold, where: h.kind == :cross_domain)
 
     assert {:ok, %{to: %{agent: "Triage PM"}}} =

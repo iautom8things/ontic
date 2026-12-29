@@ -288,6 +288,7 @@ defmodule Ontic.Agents.Seeds do
           "thread.*",
           "shared.*",
           "watches.*",
+          "pr.status",
           "decisions.*",
           "commitments.*",
           "routines.*"
@@ -460,6 +461,7 @@ defmodule Ontic.Agents.Seeds do
     {:seed_lead, "projects.list"},
     {:seed_lead, "watches.*"},
     {"chief-of-staff", "watches.*"},
+    {"chief-of-staff", "pr.status"},
     {"worker", "watches.*"},
     {:seed_lead, "pr.*"},
     {"worker", "pr.*"},
@@ -550,6 +552,7 @@ defmodule Ontic.Agents.Seeds do
           "thread.*",
           "shared.*",
           "watches.*",
+          "pr.status",
           "decisions.*",
           "commitments.*",
           "routines.*"
@@ -906,7 +909,8 @@ defmodule Ontic.Agents.Seeds do
 
   After Starter activation, boot adds only the missing Project manager
   template using the chief's runtime, and gives the plain agent `messages.*`
-  once, so a thread reaches the others of its project. It leaves every other agent alone,
+  once, so a thread reaches the others of its project, and the chief `pr.status`
+  once, so it sees the pull requests. It leaves every other agent alone,
   but for that charter.
   """
   @spec run!(String.t() | nil, Ontic.Instances.Config.seed_set()) :: :ok
@@ -927,7 +931,7 @@ defmodule Ontic.Agents.Seeds do
       {:ok, _} = Agents.create(@actor, attrs)
     end
 
-    add_later_grants!([{"plain", "messages.*"}])
+    add_later_grants!([{"plain", "messages.*"}, {"chief-of-staff", "pr.status"}])
     charter_project_managers!()
     charter_helper!()
     charter_chief!(:starter)

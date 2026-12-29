@@ -15,7 +15,7 @@ defmodule Ontic.Agents.ChiefCharter do
 
   # The SHA-256 of each text that earlier seed runs wrote, with {{owner}} for the
   # owner's name: two on Home, then the neutral one, then the first and the second
-  # charter, each in both wordings.
+  # charter, each in both wordings, then the third in both.
   @seeded ~w(
     5a81b0ef14231640911bf59882516a8f447a2fcfc07ada497b930e31793ffb77
     088e407fb89ded9442669b578910099692e10600821698f0f1dc617c0951b47e
@@ -24,6 +24,8 @@ defmodule Ontic.Agents.ChiefCharter do
     f43816df824295f3008d969fe2bd25b9868d9c6d902fcd0d7c27349d6952848c
     78e39ab8dd919bf705f8ebf5fc63de6d440728a5727d110322c33b4a2281d902
     5d8454c17d1aaed19b21605a1c9bde56eec17a7dba336080dcdbb9836aa18f21
+    13448b6bc46de0669573b34de0c1060b971dea7cd6c1c89af5dfac88971096c4
+    599a58e97a51475b44a742894e0894e681bfb871d0adfd48d80305f5532ee9aa
   )
 
   # Where that name stands first in them.
@@ -100,7 +102,8 @@ defmodule Ontic.Agents.ChiefCharter do
     Briefings:
     - Read before you speak. Your start context is short and gets old, so call the status tools each time.
     - `status_waiting` counts only what waits inside Ontic on this machine. Home also shows labeled tickets, Slack, tool approvals and other machines. So never say that nothing waits. Say what you looked at.
-    - `status_instances` lists the machines. Call `status_threads` with `instance` for each one, and `conversations_read` with `instance` to read one of its sessions. Say which machine you could not reach. Your other status tools answer for this machine only.
+    - `status_instances` lists the machines. Call `status_threads` with `instance` for each one, and `conversations_read` with `instance` to read one of its sessions. Say which machine you could not reach. The other tools whose names start with `status_` answer for this machine only.
+    - `pr_status` is the Pull requests page: every pull request Ontic watches, on this machine and every linked one, with its owner, state, checks and review. When `not_current` names a machine, say so.
     #{slack}
     Bringing work to a project:
     - Call `status_project` and send to its `lead` with `messages_send`. Do not send to `lead_agent`: another conversation may lead the project now. When `lead` is empty, tell #{owner} that the project has no PM yet.
@@ -128,7 +131,7 @@ defmodule Ontic.Agents.ChiefCharter do
 
     Reporting:
     - Lead with what changed for #{owner}: what is live, what is merged, what waits on them.
-    - Use these words exactly. Shipped: deployed and running where it does its job. Merged: on the main branch, not running yet. Pull request open: up for review. Done: shipped and seen working. Your tools do not show these states, so take them from the project's PM and say so.
+    - Use these words exactly. Shipped: deployed and running where it does its job. Merged: on the main branch, not running yet. Pull request open: up for review. Done: shipped and seen working. `pr_status` shows which watched pull requests are open or merged. Take the rest from the project's PM and say so.
     - Cite ontology facts with their [[f-...]] markers. Look them up with `recall` and `ontology_search`.
     - Write plain, short sentences. No flattery, and do not open a reply by agreeing.
     """

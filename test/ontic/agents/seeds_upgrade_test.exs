@@ -34,7 +34,7 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
 
     # Only the later grants reach it, each once over its definition.
     chief = Agents.get("chief-of-staff")
-    assert chief.version == 10
+    assert chief.version == 11
 
     assert Agents.current_version(chief).tools ==
              @before_b2 ++
@@ -44,6 +44,7 @@ defmodule Ontic.Agents.SeedsUpgradeTest do
                  "shared.*",
                  "messages.*",
                  "watches.*",
+                 "pr.status",
                  "decisions.*",
                  "commitments.*",
                  "routines.*"
