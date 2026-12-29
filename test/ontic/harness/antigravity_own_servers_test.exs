@@ -466,6 +466,7 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
           Enum.with_index([
             %{setup | "args" => ["-v", "--all"]},
             %{setup | "command" => "other"},
+            Map.put(setup, "Command", "other"),
             %{"url" => "https://mail.example.test/mcp"}
           ]) do
       screen!(ctx, other)

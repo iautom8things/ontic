@@ -8,8 +8,9 @@ defmodule Ontic.OwnServers.Allowances do
   (ontic.runtime.own_servers.same_setup).
 
   The gate reads `Ontic.Runtime.Gate.Rows` alone and compares the two there at each call.
-  `opened/2` and `checked/3` write how each server is set up, when a session opens and each
-  time its program reports. `load/1` writes what was allowed, after every change here.
+  `opened/2` and `checked/3` write how each server is set up, when a session opens, before
+  each turn and each time its program reports. `load/1` writes what was allowed, after
+  every change here.
   """
   import Ecto.Query
 
@@ -53,30 +54,46 @@ defmodule Ontic.OwnServers.Allowances do
 
   @doc """
   Looks again at how each server is set up, when the program reported them or before a turn.
-  One that changed since the session opened counts for nothing until a new session opens.
-  `reported` goes into the gate's row in the same write, so no call meets a new source with
-  what was allowed for the old one.
+  A local one that changed since the session opened, or that Ontic cannot read, has no source
+  until it is as it was or a new session opens. So it asks in Run free too. `reported` goes
+  into the gate's row in the same write, so no call meets a new source with what was allowed
+  for the old one.
 
-  Antigravity never says where a server is from. Ontic reads that from the same files, so one
-  that changed has no source either, and asks in Run free too.
+  Answers the servers that changed since the last look, for the owner to read why they ask.
   """
-  @spec checked(String.t(), Launch.t(), map()) :: :ok
+  @spec checked(String.t(), Launch.t(), map()) :: [String.t()]
   def checked(session_id, launch, reported \\ %{}) do
     now = digests(launch)
+    before = changed(session_id)
 
     Rows.update(session_id, fn row ->
-      same = Map.filter(row[:own_digests] || %{}, fn {key, digest} -> now[key] == digest end)
-      row |> Map.merge(reported) |> Map.put(:own_same, same) |> placed(launch)
+      same =
+        Map.filter(row[:own_digests] || %{}, fn {key, digest} ->
+          digest != nil and now[key] == digest
+        end)
+
+      row |> Map.merge(reported) |> Map.put(:own_same, same) |> placed(reported[:own_sources])
     end)
+
+    changed(session_id) -- before
   end
 
-  # Only a local server has a digest, so those in `own_same` are the ones still local.
-  defp placed(%{own_sources: sources, own_same: same} = row, %{harness: :antigravity}) do
-    local = same |> Map.keys() |> Map.new()
-    %{row | own_sources: Map.new(sources, fn {server, _was} -> {server, local[server]} end)}
+  # The row keeps what the program last said beside what counts, so a server that is as it was
+  # gets its source back.
+  defp placed(%{own_same: same} = row, reported) do
+    said = reported || row[:own_reported] || %{}
+
+    lost =
+      for {name, source} <- said, OwnServers.local?(source), same[{name, source}] == nil, do: name
+
+    Map.merge(row, %{
+      own_reported: said,
+      own_sources: Map.merge(said, Map.new(lost, &{&1, nil})),
+      own_changed: lost
+    })
   end
 
-  defp placed(row, _launch), do: row
+  defp changed(session_id), do: (Rows.get(session_id) || %{})[:own_changed] || []
 
   @doc "Puts what the owner allowed for the live session `session_id` where the gate reads it."
   @spec load(String.t()) :: :ok

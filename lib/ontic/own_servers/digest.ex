@@ -14,6 +14,10 @@ defmodule Ontic.OwnServers.Digest do
   # The folder, the command Claude or Codex runs for the headers, and the name of a variable.
   @texts ~w(cwd headersHelper http_headers_helper bearer_token_env_var)
 
+  @doc "Every key of a definition that the digest reads."
+  @spec keys() :: [String.t()]
+  def keys, do: ~w(command args env env_vars) ++ @urls ++ @headers ++ @texts
+
   @doc """
   The digest of a server from `source`, or nil when its setup cannot be read. Give every
   definition that could be the one the program takes: a change to any of them counts.

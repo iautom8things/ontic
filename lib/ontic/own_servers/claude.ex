@@ -20,9 +20,12 @@ defmodule Ontic.OwnServers.Claude do
       the servers off.
 
   A hook an agent writes while its session runs is not looked for.
+
+  Claude writes its .claude.json again and again. So the files that name servers or approve
+  them are read with `Ontic.OwnServers.SettingsFile.settled/1`.
   """
 
-  alias Ontic.OwnServers.Digest
+  alias Ontic.OwnServers.{Digest, SettingsFile}
 
   @managed [
     "/etc/claude-code",
@@ -42,7 +45,7 @@ defmodule Ontic.OwnServers.Claude do
     folders = cwd |> Path.expand() |> real() |> up()
 
     with {:managed, false} <- {:managed, managed_hook?(Keyword.get(opts, :managed, @managed))},
-         {:ok, skip} <- skipped(home, folders) do
+         {:ok, skip} <- skipped(home, folders, home |> state_files() |> Enum.map(&read/1)) do
       hooks_off? = hook?(home, folders)
       %{on?: true, skip: skip, hooks_off?: hooks_off?, note: note(skip, hooks_off?)}
     else
@@ -70,7 +73,7 @@ defmodule Ontic.OwnServers.Claude do
 
     with {:ok, states} <- all(state_files(home)),
          {:ok, projects} <- all(Enum.map(folders, &Path.join(&1, ".mcp.json"))),
-         {:ok, skip} <- skipped(home, folders) do
+         {:ok, skip} <- skipped(home, folders, states) do
       local = for state <- states, folder <- around, do: state |> project(folder) |> servers()
 
       for {source, files} <- [
@@ -88,7 +91,7 @@ defmodule Ontic.OwnServers.Claude do
   end
 
   defp all(paths) do
-    found = Enum.map(paths, &json/1)
+    found = Enum.map(paths, &settled/1)
 
     if :unreadable in found,
       do: :unreadable,
@@ -140,17 +143,19 @@ defmodule Ontic.OwnServers.Claude do
 
   ## The project's servers
 
-  defp skipped(home, folders) do
+  # `states` are Claude's own files, in the order of `state_files/1`.
+  defp skipped(home, folders, states) do
+    state = Enum.reduce(states, %{}, &Map.merge(&2, &1))
     {here, main} = checkouts(folders)
 
     Enum.reduce_while(folders, {:ok, []}, fn folder, {:ok, skip} ->
       path = Path.join(folder, ".mcp.json")
 
-      case json(path) do
+      case settled(path) do
         {:ok, found} ->
           first = counterpart(folder, here, main)
           same = if first == folder, do: found, else: read(Path.join(first, ".mcp.json"))
-          approved = approvals(home, up(first))
+          approved = approvals(home, up(first), state)
 
           new =
             for {name, definition} <- servers(found),
@@ -194,9 +199,7 @@ defmodule Ontic.OwnServers.Claude do
     end
   end
 
-  defp approvals(home, folders) do
-    state = state_file(home)
-
+  defp approvals(home, folders, state) do
     files =
       [read(Path.join(home, "settings.json"))] ++
         for(folder <- folders, own = own_settings(folder), do: own) ++
@@ -212,9 +215,6 @@ defmodule Ontic.OwnServers.Claude do
   defp names(file, key), do: for("" <> name <- List.wrap(file[key]), do: name)
 
   # Claude keeps its state beside its default home, or in a home that was named.
-  defp state_file(home),
-    do: home |> state_files() |> Enum.map(&read/1) |> Enum.reduce(&Map.merge(&2, &1))
-
   defp state_files(home),
     do: for(folder <- [Path.dirname(home), home], do: Path.join(folder, ".claude.json"))
 
@@ -385,19 +385,15 @@ defmodule Ontic.OwnServers.Claude do
   end
 
   defp read(path) do
-    case json(path) do
+    case settled(path) do
       {:ok, found} -> found
       _none -> %{}
     end
   end
 
-  defp json(path) do
-    with {:ok, text} <- File.read(path),
-         {:ok, %{} = found} <- Jason.decode(text) do
-      {:ok, found}
-    else
-      {:error, reason} when reason in [:enoent, :enotdir] -> :none
-      _unreadable -> :unreadable
-    end
-  end
+  defp settled(path), do: SettingsFile.settled(fn -> SettingsFile.read(path) end) |> usable()
+  defp json(path), do: path |> SettingsFile.read() |> usable()
+
+  defp usable(:twice), do: :unreadable
+  defp usable(found), do: found
 end

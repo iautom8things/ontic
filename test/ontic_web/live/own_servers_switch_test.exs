@@ -79,13 +79,14 @@ defmodule OnticWeb.OwnServersSwitchTest do
     :ok = OwnServers.set(:owner, :all, true)
     {:ok, id} = Ontic.Runtime.start_session(agent, [])
     sources = %{"mail" => "user", "calendar" => "claudeai"}
-    setup = %{{"mail", "user"} => "as-mail"}
+    setup = Ontic.RuntimeCase.claude_servers!(id, %{"mail" => %{"command" => "mail-mcp"}})
 
     row = %{
       mode: :ask,
       harness: :claude,
       own_servers?: true,
       own_sources: sources,
+      own_reported: sources,
       own_holder: {:agent, agent.id},
       own_digests: setup,
       own_same: setup
