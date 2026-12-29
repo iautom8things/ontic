@@ -245,6 +245,54 @@ defmodule OnticWeb.ThreadSwitchTest do
     assert dividers.(view) == ["Claude Opus · High"]
   end
 
+  @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.runtime.session.req.recovery"]
+  test "a session that wakes after a restart leaves its divider where it was", %{conn: conn} do
+    %{agent: agent} = env_pm!()
+    first = start!(agent)
+    :ok = Runtime.send_message(first, "m-1", "!reply Done")
+    await_status(first, :idle)
+    pick_effort(page(conn, ~p"/chat/#{env_slug()}"), "high")
+    assert eventually(fn -> Runtime.lookup({:chat, agent.id}) == nil end, 5_000)
+
+    id = start!(Agents.get(env_slug()))
+    :ok = Runtime.send_message(id, "m-2", "!reply On high")
+    await_status(id, :idle)
+    %{started_at: started} = session = Repo.get!(Session, id)
+
+    said = fn id, role, text, seconds ->
+      at = started |> DateTime.add(seconds) |> DateTime.to_iso8601()
+      %{message_id: id, role: role, text: text, tools: [], at: at}
+    end
+
+    history = [said.("p-2", :user, "Go on", 1), said.("a-2", :assistant, "On high", 2)]
+    FakeHarness.put_env(FakeHarness, history: history)
+
+    pid = Runtime.whereis(id)
+    :ok = DynamicSupervisor.terminate_child(Ontic.Runtime.SessionSupervisor, pid)
+    assert [{^id, :live}] = Ontic.Runtime.Recovery.run([session], fn _ -> flunk("it started") end)
+
+    drawn = fn view ->
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#entries [data-entry]")
+      |> LazyHTML.attribute("data-entry")
+      |> Enum.filter(&(&1 in ~w(switch-divider you agent)))
+    end
+
+    view = page(conn, ~p"/chat/#{env_slug()}")
+    assert drawn.(view) == ~w(switch-divider you agent)
+
+    view
+    |> element("#composer")
+    |> render_hook("send", %{"text" => "!reply Awake", "message_id" => "m-3"})
+
+    awake = fn -> has_element?(view, "#entries [data-entry=agent]", "Awake") end
+    assert eventually(awake, 5_000)
+    assert Runtime.lookup({:chat, agent.id}) == id
+    assert drawn.(view) == ~w(switch-divider you agent you agent)
+  end
+
   ## From storage
 
   defp jsonl!(records) do

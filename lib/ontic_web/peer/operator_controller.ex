@@ -589,6 +589,7 @@ defmodule OnticWeb.Peer.OperatorController do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
       side = if not opened?(conn), do: side_chat(thread)
+      since = DateTime.utc_now()
       before = Runtime.lookup(thread.key)
       if before, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(before))
 
@@ -627,6 +628,8 @@ defmodule OnticWeb.Peer.OperatorController do
           stream = %{
             thread: thread,
             id: id,
+            since: since,
+            seen: MapSet.new([page["session_id"]]),
             state: state,
             status: status,
             beat: beat,
@@ -890,11 +893,13 @@ defmodule OnticWeb.Peer.OperatorController do
     {queued, sent} =
       Map.split_with(s.queued, fn {mid, entry} -> entry["kept"] || mid in waiting end)
 
-    s = %{s | id: new, state: state, status: status, queued: queued}
-    sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
+    # Where the thread went on otherwise comes before the messages that waited for it. A session
+    # that only wakes, as after a restart, has its divider further up already.
+    switch = if new in s.seen, do: [], else: RemoteThread.took_over(new, Scope.one(conn), s.since)
+    seen = MapSet.put(s.seen, new)
 
-    # Where the thread went on otherwise comes before the messages that waited for it.
-    switch = RemoteThread.took_over(new, Scope.one(conn))
+    s = %{s | id: new, seen: seen, state: state, status: status, queued: queued}
+    sent = for {_mid, entry} <- sent, do: %{entry | "queued" => false}
 
     with {:ok, conn, s} <- maybe_entries(conn, s, switch ++ sent ++ changed),
          {:ok, conn} <- event(conn, "status", status_json(s, nil)),
