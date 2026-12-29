@@ -623,6 +623,72 @@ defmodule Ontic.Agents.PresenceTest do
         assert Enum.count(reads, &(&1 =~ ~r/session_id=\? AND seq>\?/)) >= 4, inspect(reads)
       end
 
+      @tag spec: "ontic.web.shell.req.unread_dot"
+      test "an install with thousands of unread sessions shows its threads, and reads no turn of a settled one",
+           c do
+        {:ok, thread} = Ontic.Threads.create_standalone(%{agent: c.pm}, by: :owner)
+        settled = %{copy(thread) | settled_at: c.now}
+        threads = [settled | for(_ <- 1..130, do: copy(thread))]
+        insert_all!(Ontic.Threads.Thread, threads)
+
+        sessions =
+          for thread <- threads,
+              n <- if(thread == settled, do: [1], else: 1..50),
+              do: %{
+                copy(c.session)
+                | thread_id: thread.id,
+                  last_visit_at: nil,
+                  inserted_at: DateTime.add(c.now, -n, :minute)
+              }
+
+        insert_all!(Session, sessions)
+
+        insert_all!(
+          Ontic.Sessions.Turn,
+          for session <- sessions do
+            %{
+              id: Ecto.UUID.generate(),
+              session_id: session.id,
+              seq: 1,
+              by: :owner,
+              started_at: session.inserted_at,
+              ended_at: session.inserted_at,
+              inserted_at: session.inserted_at,
+              updated_at: session.inserted_at
+            }
+          end
+        )
+
+        test = self()
+        id = {__MODULE__, make_ref()}
+
+        :telemetry.attach(
+          id,
+          [:ontic, :repo, :query],
+          fn _, _, meta, _ ->
+            if test in [self() | Process.get(:"$callers", [])],
+              do: send(test, {id, meta.query, meta.params})
+          end,
+          nil
+        )
+
+        shown = MapSet.new(Presence.threads(Agents.list()), & &1.slug)
+        :telemetry.detach(id)
+
+        assert Enum.all?(tl(threads), &(&1.id in shown))
+        refute settled.id in shown
+
+        read = for {sql, params} <- queries(id), sql =~ ~s("turns"), param <- params, do: param
+        assert Enum.at(sessions, 1).id in read
+        refute hd(sessions).id in read
+      end
+
+      defp copy(%schema{} = record),
+        do: record |> Map.take(schema.__schema__(:fields)) |> Map.put(:id, Ecto.UUID.generate())
+
+      defp insert_all!(schema, rows),
+        do: for(chunk <- Enum.chunk_every(rows, 200), do: Repo.insert_all(schema, chunk))
+
       defp queries(id) do
         receive do
           {^id, sql, params} -> [{sql, params} | queries(id)]

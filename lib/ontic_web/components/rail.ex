@@ -1579,13 +1579,11 @@ defmodule OnticWeb.Rail do
             this.sight = new ResizeObserver(() => this.put())
             this.sight.observe(this.box)
           },
-          beforeUpdate() { this.was = {place: this.place(), top: this.box.scrollTop} },
+          // The scroll listener has noted where the pane stands. Asking it here would make the
+          // browser lay out the whole page in the middle of a change.
+          beforeUpdate() { this.was = this.place() },
           updated() {
-            const {place, top} = this.was
-            if (place !== this.place()) {
-              places[place] = top
-              this.want(places[this.place()] || 0)
-            }
+            if (this.was !== this.place()) this.want(places[this.place()] || 0)
             this.put()
           },
           destroyed() { this.sight.disconnect() },

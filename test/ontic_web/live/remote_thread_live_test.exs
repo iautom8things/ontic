@@ -202,6 +202,27 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     end)
   end
 
+  @tag spec: ["ontic.web.threads.req.one_socket", "ontic.web.shell.req.live_rail"]
+  test "Home after a thread on annex keeps the sidebar that stands there", %{conn: conn} do
+    annex!()
+    {view, _stream} = open!(conn)
+
+    rail = fn ->
+      :sys.get_state(view.pid).components |> elem(1) |> get_in([OnticWeb.Rail, "rail"])
+    end
+
+    before = rail.()
+    assert is_integer(before)
+
+    render_patch(view, "/")
+    assert has_element?(view, "#home-lead")
+    assert rail.() == before
+
+    render_patch(view, "/instances/annex/chat/triage-pm")
+    assert has_element?(view, "#nav-home:not([aria-current])")
+    assert rail.() == before
+  end
+
   @tag spec: "ontic.web.threads.req.thread_acts"
   test "a thread on annex is renamed, settled and archived there, each with its Undo", %{
     conn: conn

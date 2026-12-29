@@ -117,7 +117,7 @@ defmodule OnticWeb.ThreadsLive do
 
   defp fetch_threads_data do
     if ShellCache.enabled?() do
-      # Reuse the shell's mount snapshot. Shell.threads/0 reads and groups presence.
+      # Reuse the shell's mount snapshot, and the threads as last read.
       snapshot =
         ShellCache.get_or_load(
           include_presence: false,
@@ -126,14 +126,19 @@ defmodule OnticWeb.ThreadsLive do
           typed_attention: false
         )
 
-      {Shell.threads(), snapshot.thread_groups, snapshot.tuck_counts}
+      {{presence, tuck_counts}, fresh?} = ShellCache.last_threads()
+      {Shell.threads(presence), snapshot.thread_groups, tuck_counts, fresh?}
     else
-      Ontic.Repo.read_many([&Shell.threads/0, &ThreadGroups.index/0, &Presence.tucked_counts/0])
+      [&Shell.threads/0, &ThreadGroups.index/0, &Presence.tucked_counts/0]
+      |> Ontic.Repo.read_many()
+      |> Tuple.insert_at(3, true)
     end
   end
 
   @impl Phoenix.LiveView
-  def handle_async(:load_threads, {:ok, {threads, groups, tuck_counts}}, socket) do
+  def handle_async(:load_threads, {:ok, {threads, groups, tuck_counts, fresh?}}, socket) do
+    socket = if fresh?, do: socket, else: Shell.refresh_threads(socket)
+
     socket =
       socket
       |> assign(
