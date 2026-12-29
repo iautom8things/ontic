@@ -363,11 +363,11 @@ defmodule Ontic.House do
   The owner sent `text` to session `session_id`. A thread chat counts a
   message that says something (`substantive?/2`) and queues
   `Ontic.Jobs.House`: naming while the thread's title is unset or came
-  from a first message, for its first #{@name_tries} such messages, and
-  describing after #{@describe_after} of them, then every #{@describe_every},
-  90 seconds after the last message. A queued job that is not running
-  yet moves back with each new message. Workers, helpers and side chats
-  are left out.
+  from a first message, for its first #{@name_tries} such messages and from that
+  message's own words, and describing after #{@describe_after} of them, then every
+  #{@describe_every}, 90 seconds after the last message. A queued job that is not
+  running yet moves back with each new message. Workers, helpers and side
+  chats are left out.
   """
   @spec message_sent(String.t(), String.t(), list()) :: :ok
   def message_sent(session_id, text, attachments \\ []) do
@@ -381,7 +381,7 @@ defmodule Ontic.House do
         )
 
       if thread.title_source in [nil, :first_message] and thread.substantive_turns <= @name_tries,
-        do: enqueue("name_thread", thread.id, 30)
+        do: queue_name(thread, text)
 
       if describe_due?(thread), do: enqueue("describe_thread", thread.id, 90)
     end
@@ -420,16 +420,38 @@ defmodule Ontic.House do
     :ok
   end
 
-  # Keep brief text out of Oban arguments and logs. Bind the input to the
+  # The message is there now, whatever the transcript holds later. One that only a file
+  # makes worth a name waits for the answer to it.
+  defp queue_name(thread, text) do
+    with {speaker, said} <- said(:user, text),
+         words = prose(said),
+         true <- substantive?(words) do
+      token = seal({thread.id, Threads.domain(thread), :thread, "#{speaker}: #{words}"})
+
+      %{task: "name_thread", id: thread.id, token: token}
+      |> Ontic.Jobs.House.new()
+      |> Oban.insert!()
+    else
+      _ -> enqueue("name_thread", thread.id, 30)
+    end
+  end
+
+  # Keep message and brief text out of Oban arguments and logs. Bind the input to the
   # original row, domain and fallback, including while a worker is queued.
   @brief_salt "house brief title"
+
+  defp seal({id, domain, fallback, text}) do
+    data = {id, domain, fallback, String.slice(text, 0, @name_chars)}
+    Phoenix.Token.encrypt(OnticWeb.Endpoint, @brief_salt, data)
+  end
+
+  defp unseal(token),
+    do: Phoenix.Token.decrypt(OnticWeb.Endpoint, @brief_salt, token, max_age: 2 * 86_400)
+
   @doc "Queue a helper by session id or a prompt worker by worker id."
   def queue_title(id, domain, fallback, brief) do
     if enabled?() and domain in [:work, :personal] do
-      data = {id, domain, fallback, String.slice(brief, 0, @name_chars)}
-      token = Phoenix.Token.encrypt(OnticWeb.Endpoint, @brief_salt, data)
-
-      %{task: "name_session", id: id, token: token}
+      %{task: "name_session", id: id, token: seal({id, domain, fallback, brief})}
       |> Ontic.Jobs.House.new()
       |> Oban.insert!()
     end
@@ -442,8 +464,7 @@ defmodule Ontic.House do
     pick = pick()
 
     with true <- enabled?(),
-         {:ok, {^id, domain, fallback, brief}} <-
-           Phoenix.Token.decrypt(OnticWeb.Endpoint, @brief_salt, token, max_age: 2 * 86_400),
+         {:ok, {^id, domain, fallback, brief}} <- unseal(token),
          :ok <- guard(pick, domain),
          %{} = row <- untitled(id, fallback) do
       run(pick, "name_session", id, system(:session), brief, fn
@@ -491,10 +512,10 @@ defmodule Ontic.House do
 
   @doc """
   Names `thread` with Ontic's model. Without `force: true` it writes only
-  over a title that is unset or came from a first message, and stops after
-  the thread's first #{@name_tries} messages that say something; Suggest a
-  name passes `force: true` to rename over any title. Answers `{:ok,
-  thread}`, `:skip` when there was nothing to do, or `{:error, reason}`.
+  over a title that is unset or came from a first message. It reads the message
+  that `token` holds, else the transcript. Suggest a name passes `force: true`
+  to rename over any title. Answers `{:ok, thread}`, `:skip` when there was
+  nothing to do, which the log gives a reason for, or `{:error, reason}`.
   """
   @spec name_thread(Thread.t(), keyword()) ::
           {:ok, Thread.t()} | :skip | {:error, :daily_cap | String.t()}
@@ -502,11 +523,24 @@ defmodule Ontic.House do
     force? = opts[:force] == true
 
     cond do
-      force? -> suggest(thread)
-      thread.title_source not in [nil, :first_message] -> :skip
-      thread.substantive_turns > @name_tries -> :skip
-      true -> run_on_thread(thread, :name)
+      force? ->
+        suggest(thread)
+
+      thread.title_source not in [nil, :first_message] ->
+        skip("name_thread", thread, "it has a title")
+
+      true ->
+        run_on_thread(thread, :name, "name_thread", opts[:token])
     end
+  end
+
+  @doc "Logs why `task` left `thread` as it is, without a word of its text."
+  @spec skip(String.t(), Thread.t() | String.t(), String.t()) :: :skip
+  def skip(task, %Thread{id: id}, why), do: skip(task, id, why)
+
+  def skip(task, id, why) do
+    Logger.info("Ontic's model left #{task} of #{id}: #{why}")
+    :skip
   end
 
   # Suggest a name says why it named nothing.
@@ -537,21 +571,33 @@ defmodule Ontic.House do
           {:ok, Thread.t()} | :skip | {:error, :daily_cap | String.t()}
   def describe_thread(%Thread{} = thread) do
     if thread.description_source in [nil, :ontic],
-      do: run_on_thread(thread, :describe),
-      else: :skip
+      do: run_on_thread(thread, :describe, "describe_thread"),
+      else: skip("describe_thread", thread, "it has a description")
   end
 
-  defp run_on_thread(thread, what, task \\ nil) do
+  defp run_on_thread(thread, what, task, token \\ nil) do
     pick = pick()
-    task = task || if(what == :name, do: "name_thread", else: "describe_thread")
+    domain = Threads.domain(thread)
 
-    with :ok <- guard(pick, Threads.domain(thread)),
-         {:ok, input} <- thread_input(thread, what) do
+    with {:serves, true} <- {:serves, serves?(pick, domain)},
+         {:ok, input} <-
+           if(token, do: sealed(token, thread.id, domain), else: thread_input(thread, what)) do
       run(pick, task, thread.id, system(what), input, fn answer ->
         with {:ok, attrs} <- thread_attrs(thread, what, answer) do
           save_thread(thread, what, attrs)
         end
       end)
+    else
+      {:serves, false} -> skip(task, thread, "its profile does not read #{domain} threads")
+      :skip -> skip(task, thread, "there is nothing to read yet")
+      :gone -> skip(task, thread, "its message is too old or from another domain")
+    end
+  end
+
+  defp sealed(token, id, domain) do
+    case unseal(token) do
+      {:ok, {^id, ^domain, :thread, text}} -> {:ok, text}
+      _ -> :gone
     end
   end
 

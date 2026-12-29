@@ -1337,18 +1337,7 @@ defmodule Ontic.Threads do
   # Session startup can outlast another send or a rename.
   defp persist(changeset, :first_message) do
     with {:ok, thread} <- Ecto.Changeset.apply_action(changeset, :update) do
-      untitled =
-        from t in Thread,
-          where: t.id == ^thread.id,
-          select: t
-
-      untitled =
-        case changeset.data.title do
-          nil -> from t in untitled, where: is_nil(t.title)
-          greeting -> from t in untitled, where: t.title == ^greeting
-        end
-
-      case Repo.update_all(untitled,
+      case Repo.update_all(from(t in still_titled(changeset.data), select: t),
              set: [
                title: thread.title,
                title_source: thread.title_source,
@@ -1361,7 +1350,27 @@ defmodule Ontic.Threads do
     end
   end
 
+  # The owner can rename a thread while Ontic's model still thinks, and then theirs stays.
+  # The first write holds the row until the title is in.
+  defp persist(%{data: read, changes: %{title: _new}} = changeset, :house) do
+    same = still_titled(read)
+
+    Repo.transaction(fn ->
+      case Repo.update_all(same, set: [updated_at: DateTime.utc_now()]) do
+        {1, _} -> Repo.update(changeset)
+        {0, _} -> read |> Repo.reload() |> current_thread()
+      end
+    end)
+    |> then(fn {:ok, saved} -> saved end)
+  end
+
   defp persist(changeset, _by), do: Repo.insert_or_update(changeset)
+
+  defp still_titled(%Thread{id: id, title: nil}),
+    do: from(t in Thread, where: t.id == ^id and is_nil(t.title))
+
+  defp still_titled(%Thread{id: id, title: title}),
+    do: from(t in Thread, where: t.id == ^id and t.title == ^title)
 
   defp current_thread(nil), do: {:error, :not_found}
   defp current_thread(thread), do: {:ok, thread}

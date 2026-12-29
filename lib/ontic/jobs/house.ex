@@ -30,17 +30,17 @@ defmodule Ontic.Jobs.House do
 
   def perform(%Oban.Job{args: %{"task" => task, "id" => id} = args}) do
     if House.runs_today() >= House.cap() do
-      {:snooze, House.until_midnight()}
+      wait(task, id)
     else
       case task do
         "name_session" -> House.name_session(id, args["token"])
+        "name_thread" -> with_thread(id, &House.name_thread(&1, token: args["token"]))
         _ -> run(task, id)
       end
-      |> done()
+      |> done(task, id)
     end
   end
 
-  defp run("name_thread", id), do: with_thread(id, &House.name_thread/1)
   defp run("describe_thread", id), do: with_thread(id, &House.describe_thread/1)
 
   defp run("describe_project", id) do
@@ -57,8 +57,13 @@ defmodule Ontic.Jobs.House do
     end
   end
 
-  defp done({:error, :daily_cap}), do: {:snooze, House.until_midnight()}
+  defp done({:error, :daily_cap}, task, id), do: wait(task, id)
 
   # A failure is already recorded where the settings card reads it.
-  defp done(_result), do: :ok
+  defp done(_result, _task, _id), do: :ok
+
+  defp wait(task, id) do
+    House.skip(task, id, "today's runs reached the limit, so it waits until midnight")
+    {:snooze, House.until_midnight()}
+  end
 end
