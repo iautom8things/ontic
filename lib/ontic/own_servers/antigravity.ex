@@ -8,9 +8,11 @@ defmodule Ontic.OwnServers.Antigravity do
   apart, by the names agy gives them: a server of a plugin is `<plugin's folder>_<server>`.
 
     * One of the owner's settings file is local (`Ontic.OwnServers.local?/1`).
-    * One of a plugin of the owner's is local when a command starts it. One with a URL counts
-      as a connector and carries no source. Neither does one the plugin calls slack, jira or
-      mcpd-questions, nor a name that two of them have.
+    * One of a plugin of the owner's is local when a command starts it, or when it has no
+      command and every URL it gives is http or https on 127.0.0.1, localhost or ::1. Any
+      other URL makes it a connector, which carries no source. So does one on the port of
+      mcpd, which passes calls on to outside accounts. One the plugin calls slack, jira or
+      mcpd-questions has no source either, nor does a name that two of them have.
     * One of the project stays out. agy keeps no approval of a single server, and it asks
       nobody before it starts them.
     * One nobody can place is the owner's with no source, so each call to it asks.
@@ -27,7 +29,7 @@ defmodule Ontic.OwnServers.Antigravity do
   hook is gone. `guarded?/1` looks before each turn.
   """
   alias Ontic.Harness.Antigravity.Hook
-  alias Ontic.Mcpd.Policy
+  alias Ontic.Mcpd.{HTTP, Policy}
   alias Ontic.OwnServers.Digest
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Runtime.Launch
@@ -35,6 +37,7 @@ defmodule Ontic.OwnServers.Antigravity do
   # The folders agy takes a project's settings from.
   @project ~w(.agents .agent _agents _agent)
   @urls ~w(url serverUrl httpUrl)
+  @loopback ~w(127.0.0.1 localhost ::1)
   @manifests ~w(plugin.json .antigravity-plugin/plugin.json .gemini-plugin/plugin.json)
 
   @type server :: %{name: String.t(), source: String.t() | nil}
@@ -252,12 +255,34 @@ defmodule Ontic.OwnServers.Antigravity do
   end
 
   # The gate knows an outbox server by its whole name, which a plugin's prefix hides.
-  defp plugin_local?(name, %{"command" => "" <> _ = command} = definition) do
-    command != "" and not Enum.any?(@urls, &is_map_key(definition, &1)) and
+  defp plugin_local?(name, %{} = definition) do
+    here?(definition, definition |> Map.take(@urls) |> Map.values()) and
       not (name |> Normalize.mcp_name() |> Policy.outbox?())
   end
 
   defp plugin_local?(_name, _definition), do: false
+
+  # A command starts it here, or it answers here at each of its URLs. One with both is neither.
+  defp here?(%{"command" => command}, urls),
+    do: urls == [] and is_binary(command) and command != ""
+
+  defp here?(_no_command, urls), do: urls != [] and Enum.all?(urls, &loopback?/1)
+
+  # URI.parse/1 reads "http://[::1].example.com" as ::1 and drops a port it cannot read, so
+  # URI.new/1 has to take the URL first.
+  defp loopback?("" <> _ = url) do
+    with {:ok, %URI{userinfo: nil}} <- URI.new(url),
+         %URI{scheme: scheme, host: "" <> _ = host, port: port} <- URI.parse(url) do
+      scheme in ~w(http https) and String.downcase(host) in @loopback and not mcpd_port?(port)
+    else
+      _elsewhere -> false
+    end
+  end
+
+  defp loopback?(_no_text), do: false
+
+  # Every loopback name reaches mcpd, so its port alone tells. Without one, any could be its.
+  defp mcpd_port?(port), do: URI.parse(HTTP.base_url()).port in [nil, port]
 
   # The owner's word in config.json counts before what the plugin says of itself.
   defp enabled?(config, plugin) do

@@ -416,6 +416,56 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     assert Enum.map(waiting(id), &Holds.thread_server/1) == [nil, nil]
   end
 
+  @tag spec: "ontic.runtime.own_servers.local"
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "a plugin's loopback server can be allowed in the thread until its URL changes", ctx do
+    put_env(Ontic.Mcpd, base_url: "http://127.0.0.1:4100")
+
+    web! = fn url ->
+      servers!(ctx.agy_home, "config/plugins/kit/mcp_config.json", %{"web" => %{"url" => url}})
+    end
+
+    url = "http://localhost:4200/mcp"
+    web!.(url)
+    id = on!(ctx, permission: :ask)
+    holder = {:agent, agent_id(id)}
+    turn!(id, "m-1", "!callmcp kit_web click")
+    assert [hold] = waiting(id)
+    assert Holds.thread_server(hold) == "kit_web"
+    {:ok, _} = Holds.approve(:owner, hold, scope: :session, via: :ontic)
+    until_turn_end(id, [])
+    quiet!(id, turn!(id, "m-2", "!callmcp kit_web click"))
+    assert List.last(outcomes(ctx.log)) == @allow
+
+    # Another host, port or path, also on loopback, asks again. The first one still counts.
+    for {other, n} <-
+          Enum.with_index([
+            "http://127.0.0.1:4200/mcp",
+            "http://localhost:4201/mcp",
+            "http://localhost:4200/other",
+            "https://mail.example.test/mcp"
+          ]) do
+      web!.(other)
+      turn!(id, "changed-#{n}", "!callmcp kit_web click")
+      assert {other, List.last(outcomes(ctx.log))} == {other, @deny}
+      web!.(url)
+      quiet!(id, turn!(id, "same-#{n}", "!callmcp kit_web click"))
+      assert List.last(outcomes(ctx.log)) == @allow
+    end
+
+    # The yes is still stored when the next session starts the changed server, and counts for
+    # nothing there.
+    agent = Repo.get!(Agents.Agent, agent_id(id))
+    :ok = Runtime.end_session(id)
+    assert eventually(fn -> Rows.get(id) == nil end)
+    web!.("http://localhost:4201/mcp")
+    id = start!(agent)
+    assert Allowances.allowed(holder) == ["kit_web"]
+    turn!(id, "m-3", "!callmcp kit_web click")
+    assert List.last(outcomes(ctx.log)) == @deny
+    assert Enum.any?(waiting(id), &(Holds.thread_server(&1) == "kit_web"))
+  end
+
   @tag spec: "ontic.runtime.own_servers.antigravity_start"
   test "the same plugin in the project's folder is denied in both modes", ctx do
     for mode <- [:ask, :run_free] do

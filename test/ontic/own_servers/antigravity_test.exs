@@ -105,6 +105,132 @@ defmodule Ontic.OwnServers.AntigravityTest do
     assert plan.project == ["site_cua-driver"]
   end
 
+  # The source of a plugin's server with `definition`.
+  defp plugin_source(ctx, definition) do
+    put!(ctx.home, "config/plugins/kit/mcp_config.json", %{"mcpServers" => %{"web" => definition}})
+
+    ctx.home |> Antigravity.plan(ctx.cwd) |> source() |> Map.fetch!("kit_web")
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "a plugin's server is local when each URL it gives is on loopback", ctx do
+    Ontic.TestEnv.put(Ontic.Mcpd, base_url: "http://127.0.0.1:4100")
+
+    for url <- [
+          "http://127.0.0.1:4200/mcp",
+          "https://127.0.0.1:4200/mcp",
+          "http://localhost:4200",
+          "HTTP://LocalHost:4200/mcp",
+          "http://[::1]:4200/mcp",
+          "http://localhost/mcp",
+          "https://localhost/mcp?for=user@example.test"
+        ],
+        key <- ~w(url serverUrl httpUrl) do
+      assert {url, plugin_source(ctx, %{key => url})} == {url, "user"}
+    end
+
+    here = "http://localhost:4200/mcp"
+    assert plugin_source(ctx, %{"url" => here, "httpUrl" => "http://[::1]:4200/mcp"}) == "user"
+
+    for definition <- [
+          %{"url" => here, "serverUrl" => "https://mail.example.test/mcp"},
+          %{"url" => here, "httpUrl" => nil},
+          %{"url" => here, "command" => "true"},
+          %{"url" => here, "command" => nil}
+        ] do
+      assert {definition, plugin_source(ctx, definition)} == {definition, nil}
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "a plugin's URL that only looks like loopback has no source", ctx do
+    Ontic.TestEnv.put(Ontic.Mcpd, base_url: "http://127.0.0.1:4100")
+
+    for url <- [
+          "http://127.0.0.1.example.test/mcp",
+          "http://localhost.localdomain:4200/mcp",
+          "http://localhost.:4200/mcp",
+          "http://0.0.0.0:4200/mcp",
+          "http://127.0.0.2:4200/mcp",
+          "http://127.0.0.1@example.test/mcp",
+          "http://me@localhost:4200/mcp",
+          "http://@localhost:4200/mcp",
+          "http://example.test\\@127.0.0.1:4200/mcp",
+          "http://[::1].example.test/mcp",
+          "http://[::1]example.test:4200/mcp",
+          "http://example.test/?at=http://localhost:4200",
+          "http://localhost:$PORT/mcp",
+          "http://localhost:4200\n0/mcp",
+          " http://localhost:4200/mcp",
+          "http:///mcp",
+          "//localhost:4200/mcp",
+          "localhost:4200",
+          "ws://localhost:4200/mcp",
+          "file://localhost/mcp",
+          "",
+          nil,
+          4200,
+          ["http://localhost:4200/mcp"]
+        ] do
+      assert {url, plugin_source(ctx, %{"url" => url})} == {url, nil}
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "no loopback name of mcpd's address makes a plugin's server local", ctx do
+    hosts = ["127.0.0.1", "localhost", "LOCALHOST", "[::1]"]
+
+    for mcpd <- hosts, host <- hosts do
+      Ontic.TestEnv.put(Ontic.Mcpd, base_url: "http://#{mcpd}:4100/")
+      assert plugin_source(ctx, %{"url" => "http://#{host}:4100/mcp/slack"}) == nil
+      assert plugin_source(ctx, %{"serverUrl" => "https://#{host}:4100"}) == nil
+      assert plugin_source(ctx, %{"url" => "http://#{host}:4200/mcp"}) == "user"
+    end
+
+    # A port nobody wrote is the scheme's own.
+    for {mcpd, taken, free} <- [
+          {"http://localhost", ["http://127.0.0.1/mcp", "http://[::1]:80"], "https://localhost"},
+          {"https://localhost", ["https://127.0.0.1/", "https://[::1]:443"], "http://localhost"},
+          {"http://localhost:443", ["https://127.0.0.1/mcp"], "http://localhost"}
+        ] do
+      Ontic.TestEnv.put(Ontic.Mcpd, base_url: mcpd)
+      for url <- taken, do: assert({url, plugin_source(ctx, %{"url" => url})} == {url, nil})
+      assert plugin_source(ctx, %{"url" => free}) == "user"
+    end
+
+    # With no address set, the default counts. With one that has no port, no URL is local.
+    Ontic.TestEnv.put(Ontic.Mcpd, [])
+    port = URI.parse(Ontic.Mcpd.HTTP.base_url()).port
+    assert plugin_source(ctx, %{"url" => "http://localhost:#{port}/mcp/slack"}) == nil
+    assert plugin_source(ctx, %{"url" => "http://localhost:#{port + 1}/mcp"}) == "user"
+    Ontic.TestEnv.put(Ontic.Mcpd, base_url: "localhost:4100")
+    assert plugin_source(ctx, %{"url" => "http://localhost:4200/mcp"}) == nil
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "a loopback URL opens no other wall: a name of the outbox, one two have, the project's",
+       ctx do
+    Ontic.TestEnv.put(Ontic.Mcpd, base_url: "http://127.0.0.1:4100")
+    web = %{"url" => "http://localhost:4200/mcp"}
+    kit = Map.new(~w(slack Jira mcpd-questions twice web), &{&1, web})
+    put!(ctx.home, "config/plugins/kit/mcp_config.json", %{"mcpServers" => kit})
+    put!(ctx.home, "config/mcp_config.json", servers(["kit_twice"]))
+    site = %{"mcpServers" => %{"web" => web}}
+    put!(ctx.repo, ".agents/plugins/site/mcp_config.json", site)
+
+    plan = Antigravity.plan(ctx.home, ctx.cwd)
+
+    assert source(plan) == %{
+             "kit_slack" => nil,
+             "kit_Jira" => nil,
+             "kit_mcpd-questions" => nil,
+             "kit_twice" => nil,
+             "kit_web" => "user"
+           }
+
+    assert plan.project == ["site_web"]
+  end
+
   @tag spec: "ontic.runtime.own_servers.antigravity_start"
   test "every server of the project up to its repository stays out, also in a trusted folder",
        ctx do
