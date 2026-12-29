@@ -575,6 +575,88 @@ defmodule OnticWeb.RailFiltersTest do
       {for(m <- strip.online, not m.local?, do: m.name), strip}
     end
 
+    @tag spec: ["ontic.attention.live_operations_strip", "ontic.web.shell.req.machine_strip"]
+    test "Home and the machine strip agree on worker counts and visible hosts in each focus",
+         %{conn: conn} do
+      ToolsHelpers.seed!()
+      FleetStub.use_stub!()
+      {:ok, garden} = Projects.create(:owner, %{name: "Garden", domain: :personal})
+
+      for {ref, project_id, domain} <- [
+            {"garden", garden.id, :work},
+            {"studio", nil, :personal},
+            {"office", nil, :work}
+          ] do
+        worker =
+          insert_worker!(%{ticket_ref: ref, repo: ref, status: :started, project_id: project_id})
+
+        assert is_nil(worker.domain)
+        worker_session!(ref, %{project_id: project_id, domain: domain})
+      end
+
+      peer!("annex", [:work], [])
+      peer!("porch", [:personal], [])
+      peer!("attic", [:work], [], %{status: :offline})
+      peer!("cellar", [:work], [], %{status: :degraded, database_gone: DateTime.utc_now()})
+      peer!("east", [:work], [agent("review", %{"presence" => "waiting"})])
+      peer!("west", [:work], [agent("build", %{"presence" => "stuck"})])
+
+      here = Ontic.Instances.name()
+      view = page(conn, "/")
+
+      for {wall, count, quiet} <- [
+            {:personal, 2, ["porch"]},
+            {:work, 1, ["annex"]},
+            {:all, 3, ["annex", "porch"]}
+          ] do
+        focus(view, wall)
+        html = render_async(view) |> LazyHTML.from_fragment()
+
+        names = fn selector, attr ->
+          html |> LazyHTML.query(selector) |> LazyHTML.attribute(attr) |> Enum.sort()
+        end
+
+        online = [here, "east", "west" | quiet]
+        assert names.("#rail-machines [data-machine]", "data-machine") == Enum.sort(online)
+        assert has_element?(view, "#rail-machines [data-offline]", "attic")
+        assert has_element?(view, "#rail-machines [data-database]", "cellar")
+
+        assert names.("#live-ops-fleet [data-host]", "data-host") ==
+                 Enum.sort(["attic", "cellar" | online])
+
+        assert has_element?(
+                 view,
+                 ~s(#rail-machines [data-machine="#{here}"] [title="#{count} working"])
+               )
+
+        assert has_element?(view, ~s(#live-ops-fleet [data-host="#{here}"]), "#{count} worker")
+
+        assert String.trim(rail_text(view, "#live-ops-workers [data-tone=quiet]")) ==
+                 to_string(count)
+      end
+    end
+
+    @tag spec: "ontic.attention.live_operations_strip"
+    test "before a session starts, Home counts a worker by project and an unknown worker only under All" do
+      ToolsHelpers.seed!()
+      {:ok, garden} = Projects.create(:owner, %{name: "Garden", domain: :personal})
+
+      insert_worker!(%{
+        ticket_ref: "plant",
+        repo: "garden",
+        status: :starting,
+        project_id: garden.id
+      })
+
+      insert_worker!(%{ticket_ref: "unknown", repo: "other", status: :queued})
+
+      for {focus, count} <- [work: 0, personal: 1, all: 2] do
+        ops = Ontic.Attention.live_operations(focus: focus, peers: [])
+        assert ops.running_workers.local == count
+        assert [%{workers: ^count}] = ops.hosts
+      end
+    end
+
     @tag spec: "ontic.web.shell.req.machine_strip"
     test "a quiet machine of the other domain leaves, and one that needs a look never does" do
       job = %{allowed_domains: [:work]}
