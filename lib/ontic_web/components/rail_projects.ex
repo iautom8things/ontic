@@ -226,8 +226,8 @@ defmodule OnticWeb.RailProjects do
   attr :project, :any, required: true, doc: "its domain and slug"
   attr :label, :string, required: true
   attr :current, :boolean, required: true
-  attr :filter, :any, default: nil, doc: "the project the list is filtered to"
-  attr :filterable, :map, required: true
+  attr :on?, :boolean, required: true, doc: "the list is filtered to it"
+  attr :filter?, :boolean, required: true, doc: "it holds the filter button"
   attr :target, :any, required: true
   slot :inner_block, doc: "its domain tag or its machine's"
 
@@ -238,10 +238,6 @@ defmodule OnticWeb.RailProjects do
   the link's own columns holds it.
   """
   def project_row(assigns) do
-    on? = assigns.filter == assigns.project
-    filter? = on? or (assigns.current and is_map_key(assigns.filterable, assigns.project))
-    assigns = assign(assigns, on?: on?, filter?: filter?)
-
     ~H"""
     <div class="relative" data-project>
       <.nav_row navigate={@path} id={@id} current={@current} class="gap-3">
