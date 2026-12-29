@@ -377,9 +377,28 @@ defmodule OnticWeb.PrWatchView do
       rate_limits: rate_limits(focus),
       local_instance: local_instance,
       peer_instances: peer_instances,
-      machine_options: machine_options
+      machine_options: machine_options,
+      not_current: Enum.flat_map(enabled_peers, &not_current(&1, focus))
     }
   end
+
+  # A linked machine whose pull requests here are old or missing, and why.
+  defp not_current(peer, focus) do
+    why = not_current_why(Remote.down?(peer), peer[:snapshot])
+
+    if why && Remote.in_focus?(Remote.domain(peer), focus),
+      do: [%{machine: peer.name, why: why, last_heard_at: peer[:last_seen_at]}],
+      else: []
+  end
+
+  defp not_current_why(false, %{"pr_watches" => _}), do: nil
+  defp not_current_why(false, %{}), do: "Its Ontic is too old to send its pull requests."
+  defp not_current_why(false, _none), do: "It has not sent its pull requests yet."
+
+  defp not_current_why(true, %{"pr_watches" => _}),
+    do: "Out of reach. Its rows are from when it was last heard."
+
+  defp not_current_why(true, _none), do: "Out of reach. Its pull requests are not known here."
 
   @doc """
   Lazily fetches full `details` JSONB (including the individual CI check runs)

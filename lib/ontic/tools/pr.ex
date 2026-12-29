@@ -5,7 +5,8 @@ defmodule Ontic.Tools.Pr do
   Ontic watches a pull request on GitHub for the calling session's own
   chat, thread or worker (`Ontic.PrWatcher`) and wakes it when checks
   fail, a reviewer requests changes or the PR conflicts, so no agent polls
-  GitHub itself. `pr.status` is a read.
+  GitHub itself. `pr.status` is a read. The chief of staff gets the whole Pull
+  requests page from it, linked machines included (`Ontic.Tools.PrBoard`).
   """
   @behaviour Ontic.Tools
 
@@ -13,7 +14,7 @@ defmodule Ontic.Tools.Pr do
 
   alias Ontic.{PrWatcher, Watches}
   alias Ontic.PrWatcher.Watch
-  alias Ontic.Tools.Context
+  alias Ontic.Tools.{Context, PrBoard}
 
   @impl Ontic.Tools
   def tools do
@@ -45,10 +46,14 @@ defmodule Ontic.Tools.Pr do
       ),
       tool(
         "pr.status",
-        "The PRs Ontic watches, newest first, and the ones it stopped in the last 30 days: status, PR state, checks, failing check names and GitHub run URLs, safe check counts and completeness flags (checks_total, checks_truncated, checks_capped, check_basis), review, reviewer logins, mergeable, merge state, draft/auto-merge flags, unresolved thread count and review_threads_truncated, when it last checked and whether the watch is yours. A read: it changes nothing and asks GitHub nothing.",
+        "The PRs Ontic watches, newest first, and the ones it stopped in the last 30 days: status, PR state, checks, failing check names and GitHub run URLs, safe check counts and completeness flags (checks_total, checks_truncated, checks_capped, check_basis), review, reviewer logins, mergeable, merge state, draft/auto-merge flags, unresolved thread count and review_threads_truncated, when it last checked and whether the watch is yours. The chief of staff gets what the Pull requests page shows instead, on this machine and every linked one: each open PR with its machine, its owners (the agents, threads or workers that watch it), state, checks, review, merge state and link. total_ended counts those merged, closed or stopped in the last 7 days, and not_current names each machine whose PRs are old or missing here, and why. A read: it changes nothing and asks GitHub nothing.",
         %{
           "number" => int("Only this PR number."),
-          "repo" => str("Only PRs in this repo (owner/name or GitHub URL).")
+          "repo" => str("Only PRs in this repo (owner/name or GitHub URL)."),
+          "ended" =>
+            bool(
+              "Chief of staff only: also list the ended ones, at most 50. A number lists them too."
+            )
         }
       )
     ]
@@ -98,23 +103,33 @@ defmodule Ontic.Tools.Pr do
     end
   end
 
-  # A work session reads no personal repo's PR (ontic.domains.req.scoped_reads).
   def call("pr.status", args, %Context{} = ctx) do
-    mine = mine(ctx)
-
     with {:ok, repo_slug, url_number} <- status_repo_filter(optional(args, "repo")) do
       number = integer(args, "number") || url_number
 
-      watches =
-        [work_only: Context.work?(ctx), mine: mine, now: ctx.now]
-        |> PrWatcher.list()
-        |> Enum.filter(fn w ->
-          (is_nil(number) or w.pr_number == number) and
-            (is_nil(repo_slug) or String.downcase(w.repo_slug) == repo_slug)
-        end)
+      match? = fn {slug, n} ->
+        (is_nil(number) or n == number) and
+          (is_nil(repo_slug) or String.downcase(slug) == repo_slug)
+      end
 
-      {:ok, %{prs: Enum.map(watches, &PrWatcher.describe(&1, mine))}}
+      {:ok, status(ctx, match?, args["ended"] == true or number != nil)}
     end
+  end
+
+  # The owner's own assistant reads across projects and machines, as the page does.
+  defp status(%Context{agent: %{slug: "chief-of-staff", project_id: nil}} = ctx, match?, ended?),
+    do: PrBoard.read(ctx, match?, ended?)
+
+  # A work session reads no personal repo's PR (ontic.domains.req.scoped_reads).
+  defp status(ctx, match?, _ended?) do
+    mine = mine(ctx)
+
+    watches =
+      [work_only: Context.work?(ctx), mine: mine, now: ctx.now]
+      |> PrWatcher.list()
+      |> Enum.filter(&match?.({&1.repo_slug, &1.pr_number}))
+
+    %{prs: Enum.map(watches, &PrWatcher.describe(&1, mine))}
   end
 
   defp wake_on_arg(args) do
