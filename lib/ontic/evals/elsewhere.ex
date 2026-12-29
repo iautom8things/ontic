@@ -122,7 +122,7 @@ defmodule Ontic.Evals.Elsewhere do
 
     cond do
       not online?(machine) -> away(trial)
-      running(machine) >= at_once(machine) -> {:snooze, @busy_s}
+      out(trial, machine) >= at_once(machine) -> {:snooze, @busy_s}
       true -> ask(trial)
     end
   end
@@ -135,9 +135,16 @@ defmodule Ontic.Evals.Elsewhere do
 
   defp online?(machine), do: match?(%{status: :online}, Store.get(machine))
 
-  defp running(machine) do
+  # The trials that run there, or may: one that was asked for and got no answer counts too, so
+  # a machine that does not answer hears of a few trials and not of all.
+  defp out(trial, machine) do
     Repo.aggregate(
-      from(t in Trial, where: t.status == :running and t.machine == ^machine),
+      from(t in Trial,
+        join: e in Experiment,
+        on: e.id == t.experiment_id,
+        where: t.machine == ^machine and t.id != ^trial.id,
+        where: t.status == :running or (t.status == :waiting and e.status == :running)
+      ),
       :count
     )
   end
@@ -148,7 +155,9 @@ defmodule Ontic.Evals.Elsewhere do
       :ok = hold(experiment, why)
       if trial.status == :running, do: lost(trial), else: :ok
     else
-      {:ok, _peer} -> {:snooze, @away_s}
+      {:ok, peer} ->
+        note(peer.name, "#{peer.name} is offline.")
+        {:snooze, @away_s}
     end
   end
 
@@ -214,7 +223,7 @@ defmodule Ontic.Evals.Elsewhere do
   end
 
   defp admitted({:ok, %{"admission" => word}}, trial) when word in ["accepted", "existing"] do
-    note(trial.experiment, nil)
+    note(trial.experiment.machine, nil)
     _ = TrialRunner.begin(trial, [])
     {:snooze, @look_s}
   end
@@ -225,48 +234,61 @@ defmodule Ontic.Evals.Elsewhere do
 
   # Busy, or no answer. The same trial is asked for again, and the page says why it waits.
   defp admitted(answer, trial) do
-    note(trial.experiment, why(answer))
+    note(trial.experiment.machine, why(answer))
     {:snooze, @busy_s}
   end
 
   defp why({word, why}) when word in [:error, :unsure] and is_binary(why), do: why
   defp why(_busy), do: nil
 
-  defp note(%{id: id, status_reason: before}, why) when before != why do
-    running = from e in Experiment, where: e.id == ^id and e.status == :running
-    Repo.update_all(running, set: [status_reason: why])
-    Experiments.tell(id, {:status, :running})
-  end
+  # Why everything that goes to `machine` waits, the experiments behind a known case too, or nil
+  # once it answers.
+  defp note(machine, why) do
+    open = from e in Experiment, where: e.machine == ^machine and e.status in [:waiting, :running]
 
-  defp note(_experiment, _same), do: :ok
+    other =
+      if why,
+        do: from(e in open, where: is_nil(e.status_reason) or e.status_reason != ^why),
+        else: from(e in open, where: not is_nil(e.status_reason))
+
+    for {id, status} <- Repo.all(from e in other, select: {e.id, e.status}) do
+      Repo.update_all(from(e in other, where: e.id == ^id), set: [status_reason: why])
+      Experiments.tell(id, {:status, status})
+    end
+
+    :ok
+  end
 
   defp look(trial) do
     if online?(trial.machine) do
       case each_domain(trial.machine, &get(&1, &2, "/evals/runs/" <> trial.id, trial.id)) do
-        {:ok, %{"state" => "ended", "result" => %{} = result} = answer} ->
-          write_down(trial, result, answer["carried"])
+        {:ok, answer} ->
+          note(trial.machine, nil)
+          answered(trial, answer)
 
-        {:ok, %{"state" => "ended"}} ->
-          :ok = TrialRunner.record!(trial, TrialRun.nothing(:error), [])
-          confirm(trial)
-
-        {:ok, %{"state" => state}} when state in ["stopped", "taken"] ->
-          TrialRunner.record!(trial, TrialRun.nothing(:ended_by_owner), [])
-
-        # That machine lost it, so nobody can tell how it ended.
-        {:ok, %{"state" => "unknown"}} ->
-          lost(trial)
-
-        {:ok, _runs} ->
-          {:snooze, @look_s}
-
-        _no_answer ->
+        no_answer ->
+          if why = why(no_answer), do: note(trial.machine, why)
           unanswered(trial)
       end
     else
       away(trial)
     end
   end
+
+  defp answered(trial, %{"state" => "ended", "result" => %{} = result} = answer),
+    do: write_down(trial, result, answer["carried"])
+
+  defp answered(trial, %{"state" => "ended"}) do
+    :ok = TrialRunner.record!(trial, TrialRun.nothing(:error), [])
+    confirm(trial)
+  end
+
+  defp answered(trial, %{"state" => state}) when state in ["stopped", "taken"],
+    do: TrialRunner.record!(trial, TrialRun.nothing(:ended_by_owner), [])
+
+  # That machine lost it, so nobody can tell how it ended.
+  defp answered(trial, %{"state" => "unknown"}), do: lost(trial)
+  defp answered(_trial, _runs), do: {:snooze, @look_s}
 
   # A run takes an hour at most, so nobody answers for one this old any more.
   defp unanswered(trial) do

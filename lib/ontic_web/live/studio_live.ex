@@ -679,9 +679,10 @@ defmodule OnticWeb.StudioLive do
     """
   end
 
-  # A run elsewhere has a reason while its machine gives no answer.
-  defp stands(%{status: :running, machine: "" <> _ = machine, reason: "" <> _}),
-    do: "It waits for #{machine}."
+  # What runs elsewhere has a reason while its machine gives no answer.
+  defp stands(%{status: status, machine: "" <> _ = machine, reason: "" <> _})
+       when status in [:waiting, :running],
+       do: "It waits for #{machine}."
 
   defp stands(%{status: :running, machine: "" <> _ = machine}), do: "It runs on #{machine} now."
   defp stands(%{status: status}), do: stands(status)

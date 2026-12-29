@@ -180,12 +180,45 @@ defmodule Ontic.Evals.ElsewhereTest do
     assert [_, _] = Repo.preload(trial, :checks, force: true).checks
   end
 
+  test "a machine that gives no answer hears of two runs, and the page says why until it does",
+       c do
+    task!(c.folder)
+    {experiment, _} = started!(c)
+    [first, second, third | _] = Experiments.trials(experiment.id)
+    behind = Repo.update!(Ecto.Changeset.change(experiment!(c), status: :waiting))
+    carry!(fn _path, _conn -> :lost end)
+    for trial <- [first, second, third, first], do: {:snooze, _} = TrialRunner.perform(trial.id)
+
+    assert Guest |> Repo.all() |> Enum.map(& &1.id) |> Enum.sort() ==
+             Enum.sort([first.id, second.id])
+
+    reasons = fn -> for e <- [experiment, behind], do: Experiments.get(e.id).status_reason end
+    assert [why, why] = reasons.()
+    assert why =~ "could not reach annex"
+
+    # The answers that got lost come with the next try.
+    carry!()
+    assert {:snooze, _} = TrialRunner.perform(first.id)
+    assert reasons.() == [nil, nil]
+
+    # So does the reason when it is gone while a run is there.
+    carry!(fn _path, _conn -> :lost end)
+    assert {:snooze, _} = TrialRunner.perform(first.id)
+    assert [_, "" <> _] = reasons.()
+    carry!()
+    assert {:snooze, _} = TrialRunner.perform(first.id)
+    assert reasons.() == [nil, nil]
+  end
+
   test "a machine that is off keeps the run waiting, and one that is unlinked holds it", c do
     task!(c.folder)
     {experiment, trial} = started!(c)
     online!(%{status: :offline})
     assert {:snooze, _} = TrialRunner.perform(trial.id)
     assert Repo.all(Guest) == []
+
+    assert %{status: :running, status_reason: "annex is offline."} =
+             Experiments.get(experiment.id)
 
     File.write!(Instances.peers_path(), "[]")
     assert :ok = TrialRunner.perform(trial.id)
