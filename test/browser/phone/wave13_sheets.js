@@ -68,6 +68,8 @@ async page => {
       else if (how === "Escape") await page.keyboard.press("Escape")
       else if (how === "outside") await page.mouse.click(195, 120)
       else {
+        // Its bar moves up with it, so a press on where the bar was lands on the sheet below it.
+        await el("#thread-inspector-opening").evaluate(e => Promise.all(e.getAnimations().map(a => a.finished)))
         const bar = await el("#thread-inspector-opening > [data-sheet-grab]").boundingBox()
         await page.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2)
         await page.mouse.down()
