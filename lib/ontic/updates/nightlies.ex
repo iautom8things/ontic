@@ -3,10 +3,15 @@ defmodule Ontic.Updates.Nightlies do
   What each published build of main changed, one line per merged pull request
   (ontic.web.shell.req.nightly_changes).
 
-  GitHub's public API is the source: its releases say which commit a build was
-  made from, and the commits between two of them are its changes. That needs no
-  login. The answer is kept in a file, so a machine without a network still shows
-  what it read before, and `refresh/1` asks again only for a build the file lacks.
+  GitHub is the source: its releases say which commit a build was made from, and
+  the commits between two of them are its changes. That needs no login. The answer
+  is kept in a file, so a machine without a network still shows what it read before,
+  and `refresh/1` asks again only for a build the file lacks.
+
+  New builds come from the feeds of github.com. Its API allows an address only 60
+  requests an hour without a login, which all machines of a house share. So the API
+  is asked for the first list, and when the feeds do not reach back to a kept build
+  or cannot be read.
   """
   require Logger
 
@@ -68,7 +73,9 @@ defmodule Ontic.Updates.Nightlies do
     if missing == [] or Ontic.Application.quiet?() do
       {:ok, known}
     else
-      with {:ok, builds} <- fetch(), :ok <- keep(builds), do: {:ok, builds}
+      with {:ok, builds} <- newer(known, missing) || fetch(),
+           :ok <- keep(builds),
+           do: {:ok, builds}
     end
   end
 
@@ -107,6 +114,102 @@ defmodule Ontic.Updates.Nightlies do
     end
   end
 
+  # The builds since the newest kept one, from the feeds, put before those. Nil when the
+  # feeds lack something, which the API may have.
+  defp newer([], _missing), do: nil
+
+  defp newer([last | _] = known, missing) do
+    with {:ok, releases} <- releases_since(last.version),
+         [%{commit: tip} | _] <- releases,
+         %{commit: base} = Enum.find(releases, &(&1.version == last.version)),
+         {:ok, commits} <- commits_since(base, tip),
+         new = commits |> builds(releases) |> Enum.filter(&newer_than?(&1.version, last.version)),
+         [] <- Enum.filter(missing, &newer_than?(&1, last.version)) -- Enum.map(new, & &1.version) do
+      {:ok, Enum.take(new ++ known, @kept)}
+    else
+      _lacking -> nil
+    end
+  end
+
+  defp newer_than?(a, b) do
+    with a when a != nil <- version(a), b when b != nil <- version(b), do: newer?(a, b)
+  end
+
+  defp releases_since(version) do
+    page = &("releases.atom" <> if(&1, do: "?after=#{&1["tag_name"]}", else: ""))
+
+    with {:ok, entries} <- feed(page, &release/1, &(&1["tag_name"] == "v" <> version)),
+         do: {:ok, releases(entries)}
+  end
+
+  defp commits_since(base, tip),
+    do: feed(&"commits/#{if &1, do: &1["sha"], else: tip}.atom", &commit/1, &(&1["sha"] == base))
+
+  # Reads pages of a feed until one has the entry that `last?` looks for. A page of commits
+  # begins with the last one of the page before.
+  defp feed(path, entry, last?, read \\ [], pages \\ 4)
+  defp feed(_path, _entry, _last?, _read, 0), do: :short
+
+  defp feed(path, entry, last?, read, pages) do
+    with {:ok, page} <- page(path.(List.last(read)), entry) do
+      read = Enum.uniq(read ++ page)
+      if Enum.any?(page, last?), do: {:ok, read}, else: feed(path, entry, last?, read, pages - 1)
+    end
+  end
+
+  defp page(path, entry) do
+    with {:ok, %{status: 200, body: body}} when is_binary(body) <-
+           request("https://github.com/#{@repo}/#{path}"),
+         [_head, _ | _] = parts <- String.split(body, "<entry>"),
+         entries = parts |> tl() |> Enum.map(entry),
+         false <- nil in entries do
+      {:ok, entries}
+    else
+      _unreadable -> :unreadable
+    end
+  rescue
+    _no_tls -> :unreadable
+  end
+
+  # Each entry in the shape the API gives it.
+  defp release(entry) do
+    with [_, tag] <- Regex.run(~r{<id>[^<]*/([^/<]+)</id>}, entry),
+         [_, at] <- Regex.run(~r{<updated>([^<]+)</updated>}, entry) do
+      # The notes of a build say its commit. A stable release says it too, and has no use here.
+      case Regex.run(~r|Built from .*?/commit/([0-9a-f]{40})|s, entry) do
+        [_, sha] -> %{"tag_name" => tag, "target_commitish" => sha, "published_at" => at}
+        nil -> if not Regex.match?(@release, tag), do: %{"tag_name" => tag}
+      end
+    else
+      nil -> nil
+    end
+  end
+
+  # The title of an entry is cut short. Its content has the whole message, as HTML inside XML.
+  defp commit(entry) do
+    with [_, sha] <- Regex.run(~r|<id>[^<]*Commit/([0-9a-f]{40})</id>|, entry),
+         [_, html] <- Regex.run(~r{&lt;pre [^\n]*?&gt;(.*?)&lt;/pre&gt;}s, entry) do
+      %{
+        "sha" => sha,
+        "commit" => %{"message" => html |> unescape() |> unescape() |> String.trim()}
+      }
+    else
+      nil -> nil
+    end
+  end
+
+  defp unescape(text) do
+    for {code, sign} <- [
+          {"&lt;", "<"},
+          {"&gt;", ">"},
+          {"&quot;", "\""},
+          {"&#39;", "'"},
+          {"&amp;", "&"}
+        ],
+        reduce: text,
+        do: (text -> String.replace(text, code, sign))
+  end
+
   defp fetch do
     with {:ok, releases} <- get("releases"),
          [%{commit: tip} | _] = releases <- releases(releases),
@@ -119,15 +222,7 @@ defmodule Ontic.Updates.Nightlies do
   end
 
   defp get(path, params \\ []) do
-    [
-      url: "https://api.github.com/repos/#{@repo}/#{path}",
-      params: [per_page: 100] ++ params,
-      retry: false,
-      receive_timeout: 10_000
-    ]
-    |> Keyword.merge(Ontic.Env.get(:req_options, []))
-    |> Req.get()
-    |> case do
+    case request("https://api.github.com/repos/#{@repo}/#{path}", [per_page: 100] ++ params) do
       {:ok, %{status: 200, body: body}} when is_list(body) -> {:ok, body}
       {:ok, response} -> failed(refused(response), "#{path}: status #{response.status}")
       {:error, error} -> failed(:connection, "#{path}: #{Exception.message(error)}")
@@ -135,6 +230,12 @@ defmodule Ontic.Updates.Nightlies do
   rescue
     # A client can raise while it sets up TLS.
     error -> failed(:connection, "#{path}: #{Exception.format_banner(:error, error)}")
+  end
+
+  defp request(url, params \\ []) do
+    [url: url, params: params, retry: false, receive_timeout: 10_000]
+    |> Keyword.merge(Ontic.Env.get(:req_options, []))
+    |> Req.get()
   end
 
   defp refused(%{status: status} = response) when status in [403, 429] do
