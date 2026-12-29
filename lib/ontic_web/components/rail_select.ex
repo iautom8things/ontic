@@ -184,7 +184,8 @@ defmodule OnticWeb.RailSelect do
         <p class="truncate font-medium text-ink">{elem(@note, 0)}</p>
         <p class="truncate text-ink-2" title={elem(@note, 1)}>{elem(@note, 1)}</p>
       </div>
-      <div class="flex items-center gap-1">
+      <%!-- The narrowest sidebar is 260 px. All four stay inside it, whatever the font. --%>
+      <div class="flex flex-wrap items-center gap-1 @max-sm:-mx-1 @max-sm:[&_button:not([role=menuitem])]:px-1.5 @max-xs:[&_button:not([role=menuitem])]:px-1 @max-2xs:[&_button:not([role=menuitem])]:text-caption">
         <p id={@id <> "-count"} role="status" class="sr-only">{@count} picked</p>
         <.button
           id={@id <> "-settle"}
