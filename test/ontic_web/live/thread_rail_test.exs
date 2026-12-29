@@ -125,6 +125,7 @@ defmodule OnticWeb.ThreadRailTest do
         do: assert(has_element?(view, "#thread-rail [data-#{part}][aria-hidden=true]"))
 
     assert has_element?(view, "#thread-rail button[data-earlier-turns]")
+    assert has_element?(view, "#thread-rail [data-rail-wait][hidden][aria-hidden=true]")
     assert has_element?(view, "#thread-body[data-earlier-turns='0']")
 
     assert has_element?(view, "#thread-rail [data-rail][hidden] [data-track]")
@@ -174,7 +175,7 @@ defmodule OnticWeb.ThreadRailTest do
     refute hook =~ "subtree:"
     assert hook =~ "observe(this.entries, {childList: true})"
     assert hook =~ "observe(this.body, {childList: true, attributes: true"
-    assert hook =~ ~s(attributeFilter: ["data-earlier-turns"])
+    assert hook =~ ~s(attributeFilter: ["data-earlier-turns", "data-loading"])
     assert hook =~ ~s(attributeFilter: ["data-status"])
     refute hook =~ ~r/"(input|keydown|keyup|beforeinput|compositionend)"/
 
