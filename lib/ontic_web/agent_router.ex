@@ -184,6 +184,13 @@ defmodule OnticWeb.AgentRouter do
     post "/threads", AgentController, :open_thread, log: false
     get "/sessions/:id", AgentController, :session, log: false
 
+    # What waits, runs and ended here, and how full each login is
+    # (ontic.tools.status_elsewhere).
+    get "/waiting", AgentController, :waiting, log: false
+    get "/worker-sessions", AgentController, :worker_sessions, log: false
+    get "/sessions", AgentController, :sessions, log: false
+    get "/usage", AgentController, :usage, log: false
+
     # The board of a swarm that has a member there (ontic.swarms.linked).
     get "/swarms/:id", SwarmController, :show, log: false
 

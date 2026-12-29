@@ -26,7 +26,13 @@ defmodule Ontic.Fleet.Line do
 
   @registry Ontic.Runtime.Registry
   @tickets Bw.Linked.kinds()
-  @kinds ~w(threads session recall swarm) ++ @tickets
+  @status %{
+    "waiting" => :waiting,
+    "worker-sessions" => :workers,
+    "sessions" => :sessions,
+    "usage" => :usage
+  }
+  @kinds ~w(threads session recall swarm) ++ Map.keys(@status) ++ @tickets
   @max_question 16 * 1024
   @max_answer 512 * 1024
 
@@ -41,6 +47,7 @@ defmodule Ontic.Fleet.Line do
   @spec question(:get | :post, String.t(), map()) :: {kind(), map()} | nil
   def question(:get, "/threads", params), do: {"threads", params}
   def question(:get, "/sessions/" <> id, _params), do: {"session", %{"id" => URI.decode(id)}}
+  def question(:get, "/" <> kind, params) when is_map_key(@status, kind), do: {kind, params}
   def question(:get, "/recall", params), do: {"recall", params}
   def question(:get, "/swarms/" <> id, params), do: {"swarm", Map.put(params, "id", id)}
   def question(_method, _path, _params), do: nil
@@ -199,6 +206,12 @@ defmodule Ontic.Fleet.Line do
     params
     |> Map.take(~w(q status project agent limit))
     |> Status.list_threads(DateTime.utc_now(), work_only: domain == :work, link: only(peer))
+  end
+
+  defp read(kind, peer, domain, params) when is_map_key(@status, kind) do
+    args = Map.take(params, ~w(q status project agent limit))
+    opts = [work_only: domain == :work, link: only(peer)]
+    Status.for_link(@status[kind], args, DateTime.utc_now(), opts)
   end
 
   defp read("session", peer, domain, %{"id" => id}) when is_binary(id) do

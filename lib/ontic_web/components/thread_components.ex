@@ -6758,7 +6758,7 @@ defmodule OnticWeb.ThreadComponents do
     Read Glob Grep LS NotebookRead TodoRead TodoWrite
     ontology.get ontology.search ontology.facts ontology.neighbors ontology.explain
     bw.list bw.show bw.history
-    status.agents status.project status.sessions status.since status.waiting status.workers
+    status.agents status.project status.sessions status.since status.usage status.waiting status.workers
     archive.search archive.read_chunk conversations.read watches.list pr.status look.tokens
   )
 

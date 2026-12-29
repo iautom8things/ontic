@@ -2072,6 +2072,11 @@ defmodule Ontic.Runtime do
   defp same_speaker?(previous, agent, :chat), do: previous.agent_id == agent.id
   defp same_speaker?(_previous, _agent, _kind), do: true
 
+  @doc "Whether the harness still has the conversation of the session `row`, so it can go on."
+  @spec can_resume?(Session.t()) :: boolean()
+  def can_resume?(%Session{harness: harness} = row),
+    do: natively_resumable?(row, Harness.module(harness))
+
   defp resumes?(row, module), do: natively_resumable?(row, module)
 
   # Standalone external files located outside any profile home (`pointer["home"]`

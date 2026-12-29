@@ -12,6 +12,7 @@ defmodule OnticWeb.Peer.OneDomainAgentsTest do
 
   alias Ontic.{Agents, FleetStub, Instances, Projects, Repo, Threads, WorkersHelpers}
   alias Ontic.Fleet.Line
+  alias Ontic.Holds.Hold
 
   setup do
     FleetStub.use_stub!()
@@ -137,6 +138,118 @@ defmodule OnticWeb.Peer.OneDomainAgentsTest do
       assert %{"error" => _} =
                call(only, :get, "/sessions/" <> closed.session.id) |> json_response(422)
     end
+  end
+
+  defp hold!(session, project_id) do
+    n = System.unique_integer([:positive]) + 800_000
+    agent = Agents.get(session.agent_id)
+
+    {:ok, {_change, hold}} =
+      Ontic.Ledger.transact({:system, :test}, "An ask", fn _change ->
+        {:ok,
+         Repo.insert!(%Hold{
+           n: n,
+           ref: Hold.ref(n),
+           kind: :ask,
+           target: "Which way, #{agent.name}?",
+           status: :pending,
+           agent_id: agent.id,
+           session_id: session.id,
+           project_id: project_id
+         })}
+      end)
+
+    hold
+  end
+
+  defp logins!(profiles) do
+    rows =
+      for profile <- profiles,
+          do: %{
+            "tool" => "claude",
+            "profile" => profile,
+            "window" => "7d",
+            "state" => "ok",
+            "used_percent" => 40,
+            "cache_fetched_at" => "2026-12-29T10:00:00Z"
+          }
+
+    file = Path.join(Ontic.TestTmp.dir!("agent-usage"), "out.json")
+    File.write!(file, Jason.encode!(rows))
+    bin = Path.expand("../../support/bin/agent-usage", __DIR__)
+    Ontic.TestEnv.put(Ontic.Usage, bin: bin, env: [{"FAKE_AGENT_USAGE_OUT", file}])
+  end
+
+  @tag spec: ["ontic.tools.status_elsewhere", "ontic.tools.status_usage"]
+  test "what waits, runs and ended there and its logins go out for the link's domain alone", c do
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "work"}, :work)
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "home"}, :personal)
+    logins!(["work", "home", "unmarked"])
+
+    for %{agent: agent, session: session, worker: ref} <- [c.work, c.personal] do
+      hold!(session, agent.project_id)
+
+      ended = %{status: :ended, end_reason: :quota, ended_at: DateTime.utc_now()}
+      session!(agent, Map.put(ended, :project_id, agent.project_id))
+
+      session!(Agents.get("worker"), %{
+        kind: :worker,
+        ticket_ref: ref,
+        project_id: agent.project_id,
+        harness: :claude,
+        profile: "work",
+        domain: :work
+      })
+    end
+
+    # A message between the two domains names an agent of each.
+    Ontic.ToolsHelpers.held_message!(c.work.session, c.personal.slug, "Hi.",
+      target: c.personal.session,
+      name: c.personal.agent.name
+    )
+
+    read = fn domain ->
+      Map.new(~w(waiting worker-sessions sessions usage), fn kind ->
+        answer = call(domain, :get, "/" <> kind)
+        body = json_response(answer, 200)
+        ask = %{"kind" => kind, "domain" => to_string(domain), "params" => %{}}
+        # The same over the stream that the other machine holds open.
+        assert {200, line} = Line.answer("annex", ask)
+        assert line |> Jason.decode!() |> Map.keys() == Map.keys(body)
+        {kind, {body, answer.resp_body <> line}}
+      end)
+    end
+
+    for {only, seen, closed, login} <- [
+          {:work, c.work, c.personal, "work"},
+          {:personal, c.personal, c.work, "home"}
+        ] do
+      link!([only])
+      said = read.(only)
+      for {_kind, {_body, text}} <- said, do: refute(text =~ ~r/#{closed.name}/i)
+
+      {waiting, _} = said["waiting"]
+      assert [%{"target" => "Which way, " <> _}] = waiting["holds"]
+      {workers, _} = said["worker-sessions"]
+      assert [%{"ticket" => ref} = worker] = workers["workers"]
+      assert ref == seen.worker
+      # The personal project's worker runs on the work login, which stays unnamed.
+      assert worker["profile"] == if(only == :work, do: "work")
+      {sessions, _} = said["sessions"]
+      assert [%{"end_reason" => "quota", "can_go_on" => "no"}] = sessions["ended"]
+      {usage, text} = said["usage"]
+      assert [%{"login" => ^login, "windows" => [%{"used_percent" => _}]}] = usage["logins"]
+      assert usage["only_marked"] == to_string(only)
+      for other <- ["home", "unmarked", "work"] -- [login], do: refute(text =~ ~s("#{other}"))
+    end
+
+    link!([:work, :personal])
+    said = read.(:personal)
+    assert {%{"logins" => [_, _, _]}, _} = said["usage"]
+    assert {%{"ended" => [_, _]}, _} = said["sessions"]
+    assert {%{"workers" => [_, _]}, _} = said["worker-sessions"]
+    # A work key over the same link still hears of no login that is not known to be of work.
+    assert {%{"logins" => [%{"login" => "work"}]}, _} = read.(:work)["usage"]
   end
 
   test "over a link for personal alone the work key reads nothing", c do

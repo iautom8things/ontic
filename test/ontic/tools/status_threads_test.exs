@@ -271,4 +271,54 @@ defmodule Ontic.Tools.StatusThreadsTest do
     assert {:error, "This machine has no peer named swept." <> _} =
              threads(pm, %{"instance" => "swept"})
   end
+
+  @tag spec: ["ontic.tools.status_elsewhere", "ontic.tools.status_usage"]
+  test "the other status tools read a named machine too, and say when it answered", %{s: s} do
+    FleetStub.use_stub!()
+    FleetStub.write_key!("annex", "personal-key", :agent_personal)
+    File.mkdir_p!(Path.dirname(Instances.peers_path()))
+    peer = %{name: "annex", ssh_target: "me@annex", allowed_domains: ["personal"]}
+    File.write!(Instances.peers_path(), Jason.encode!([peer]))
+    File.chmod!(Instances.peers_path(), 0o600)
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      row = %{"id" => "s-1", "path" => "/sessions/s-1"}
+
+      case {conn.method, conn.request_path} do
+        {"GET", "/peer/v1/agent/waiting"} ->
+          Req.Test.json(conn, %{"waiting" => 2})
+
+        {"GET", "/peer/v1/agent/worker-sessions"} ->
+          Req.Test.json(conn, %{"workers" => [row]})
+
+        {"GET", "/peer/v1/agent/sessions"} ->
+          Req.Test.json(conn, %{"live" => [], "ended" => [row]})
+
+        # An older Ontic has no such route.
+        {"GET", "/peer/v1/agent/usage"} ->
+          Plug.Conn.send_resp(conn, 404, "")
+      end
+    end)
+
+    chief = ctx(session!(s.chief))
+    ask = &Tools.call(chief, &1, %{"instance" => "annex"})
+
+    assert {:ok, %{"waiting" => 2, "instance" => "annex", "read_at" => %DateTime{} = at}} =
+             ask.("status.waiting")
+
+    assert DateTime.diff(DateTime.utc_now(), at) in 0..5
+    there = "/instances/annex/sessions/s-1"
+    assert {:ok, %{"workers" => [%{"path" => ^there}]}} = ask.("status.workers")
+    assert {:ok, %{"ended" => [%{"path" => ^there}]}} = ask.("status.sessions")
+
+    assert ask.("status.usage") ==
+             {:error, "annex runs an Ontic without that request yet. Update it there."}
+
+    pm = ctx(session!(s.pm))
+
+    for tool <- ~w(status.waiting status.workers status.sessions status.usage) do
+      assert {:error, "annex holds only personal " <> _} =
+               Tools.call(pm, tool, %{"instance" => "annex"})
+    end
+  end
 end

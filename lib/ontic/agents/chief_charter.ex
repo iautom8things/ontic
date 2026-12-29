@@ -15,7 +15,7 @@ defmodule Ontic.Agents.ChiefCharter do
 
   # The SHA-256 of each text that earlier seed runs wrote, with {{owner}} for the
   # owner's name: two on Home, then the neutral one, then the first and the second
-  # charter, each in both wordings, then the third in both.
+  # charter, each in both wordings, then the third and the fourth in both.
   @seeded ~w(
     5a81b0ef14231640911bf59882516a8f447a2fcfc07ada497b930e31793ffb77
     088e407fb89ded9442669b578910099692e10600821698f0f1dc617c0951b47e
@@ -26,6 +26,8 @@ defmodule Ontic.Agents.ChiefCharter do
     5d8454c17d1aaed19b21605a1c9bde56eec17a7dba336080dcdbb9836aa18f21
     13448b6bc46de0669573b34de0c1060b971dea7cd6c1c89af5dfac88971096c4
     599a58e97a51475b44a742894e0894e681bfb871d0adfd48d80305f5532ee9aa
+    7ccb8213cc518308cc1f52c025b4c2bd70fd2d5f97f7e7d3a3507494db4e6763
+    52baa5121366f1598b82b388ba64417b577b8a7e75d82c2d1cc333070c8b1ab7
   )
 
   # Where that name stands first in them.
@@ -102,7 +104,7 @@ defmodule Ontic.Agents.ChiefCharter do
     Briefings:
     - Read before you speak. Your start context is short and gets old, so call the status tools each time.
     - `status_waiting` counts only what waits inside Ontic on this machine. Home also shows labeled tickets, Slack, tool approvals and other machines. So never say that nothing waits. Say what you looked at.
-    - `status_instances` lists the machines. Call `status_threads` with `instance` for each one, and `conversations_read` with `instance` to read one of its sessions. Say which machine you could not reach. The other tools whose names start with `status_` answer for this machine only.
+    - `status_instances` lists the machines. Call `status_threads` with `instance` for each one, and `conversations_read` with `instance` to read one of its sessions. Say which machine you could not reach. `status_waiting`, `status_workers`, `status_sessions` and `status_usage` take `instance` too. The other tools whose names start with `status_` answer for this machine only.
     - `pr_status` is the Pull requests page: every pull request Ontic watches, on this machine and every linked one, with its owner, state, checks and review. When `not_current` names a machine, say so.
     #{slack}
     Bringing work to a project:
