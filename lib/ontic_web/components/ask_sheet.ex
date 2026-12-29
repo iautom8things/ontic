@@ -378,7 +378,7 @@ defmodule OnticWeb.AskSheet do
     #{lines}
 
     Your answer shows in a small window beside the artifact, so keep it to three short sentences. When you must look something up, write a few words that say so before your first tool call.
-    To point at a part, link a few words of your answer to its name, such as [the third row](#a1), and the page draws around that part. Each link is at most four words. One question gets one mark, and only a question about several parts gets two or three. When they ask for a change, make the same artifact again with it, so that the new version takes the place of this one. A later question may come without such a list. Then answer in words and do not mention it.\
+    To point at a part, link a few words of your answer to its name, such as [the third row](#a1), and the page draws around that part. Each link is at most four words. One question gets one mark, and only a question about several parts gets two or three. When they ask for a change, make the same artifact again with it, so that the new version takes the place of this one: write its own file again, or add (updated) to the title of a chart or widget that has no file. A later question may come without such a list. Then answer in words and do not mention it.\
     """
   end
 

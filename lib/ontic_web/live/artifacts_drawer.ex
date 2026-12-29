@@ -33,6 +33,8 @@ defmodule OnticWeb.ArtifactsDrawer do
     only: [
       copied: 1,
       drawn: 2,
+      drawn: 3,
+      framed?: 1,
       made_at: 1,
       place: 1,
       provider: 1,
@@ -59,6 +61,8 @@ defmodule OnticWeb.ArtifactsDrawer do
     shown: @page_rows,
     picked: nil,
     preview: nil,
+    read: nil,
+    newer: nil,
     ctx: nil
   }
 
@@ -116,7 +120,7 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp clear_preview(socket) do
     OnticWeb.WidgetController.prune(:artifact_preview)
-    assign(socket, picked: nil, preview: nil)
+    assign(socket, picked: nil, preview: nil, read: nil, newer: nil)
   end
 
   defp reset(socket), do: socket |> clear_preview() |> assign(@closed)
@@ -261,6 +265,11 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   def handle_event("pick", %{"key" => key}, socket), do: {:noreply, pick(socket, key)}
 
+  def handle_event("new_version", _params, %{assigns: %{newer: %{} = newer}} = socket),
+    do: {:noreply, take(socket, newer)}
+
+  def handle_event("new_version", _stale, socket), do: {:noreply, socket}
+
   def handle_event(
         "image_error",
         %{"key" => key, "src" => src},
@@ -322,9 +331,30 @@ defmodule OnticWeb.ArtifactsDrawer do
 
         socket
         |> clear_preview()
-        |> assign(picked: key, preview: AsyncResult.loading(), ctx: nil)
+        |> assign(picked: key, preview: AsyncResult.loading(), read: row, ctx: nil)
         |> start_async(:preview, fn -> {key, drawn(row, read(of, row))} end)
     end
+  end
+
+  # The picked artifact was made again. A frame says first whether somebody typed in it
+  # (`ArtifactComponents.preview/1`).
+  defp renew(%{assigns: %{read: %{} = row, preview: preview, rows: %{result: rows}}} = socket) do
+    case Artifacts.newer(row, rows) do
+      nil ->
+        socket
+
+      newer ->
+        if framed?(preview), do: assign(socket, newer: newer), else: take(socket, newer)
+    end
+  end
+
+  defp renew(socket), do: socket
+
+  # What stands there stays until the new version is read, so the scroll stays too.
+  defp take(%{assigns: %{of: of}} = socket, row) do
+    socket
+    |> assign(picked: row.key, read: row, newer: nil)
+    |> start_async(:preview, fn -> {row.key, drawn(row, read(of, row), again: true)} end)
   end
 
   defp read({:linked, of}, row), do: RemoteArtifacts.preview(of, row)
@@ -352,6 +382,7 @@ defmodule OnticWeb.ArtifactsDrawer do
      socket
      |> assign(rows: AsyncResult.ok(rows))
      |> drop_hidden_pick()
+     |> renew()
      |> start_async({:older, seq}, fn -> older_of(scope, rows) end)}
   end
 
@@ -368,7 +399,8 @@ defmodule OnticWeb.ArtifactsDrawer do
     {:noreply,
      socket
      |> assign(rows: AsyncResult.ok(rows), older?: false)
-     |> drop_hidden_pick()}
+     |> drop_hidden_pick()
+     |> renew()}
   end
 
   # What older sessions hold is extra: their rows are missing, not the list.
@@ -384,7 +416,7 @@ defmodule OnticWeb.ArtifactsDrawer do
     preview =
       case result do
         {:ok, preview} -> AsyncResult.ok(preview)
-        {:error, words} -> AsyncResult.failed(socket.assigns.preview, words)
+        {:error, words} -> AsyncResult.failed(AsyncResult.loading(), words)
       end
 
     {:noreply, assign(socket, preview: preview)}
@@ -635,10 +667,12 @@ defmodule OnticWeb.ArtifactsDrawer do
         >
           Pick an artifact to see it here.
         </.empty_state>
+        <%!-- While a new version waits, the old one keeps its facts, so nothing moves its frame. --%>
         <.picked
           :if={@row}
-          row={@row}
+          row={if @newer, do: @read, else: @row}
           preview={@preview}
+          newer={@newer != nil}
           scope={@scope}
           here={thread?(@of)}
           linked={if linked?(@of), do: elem(@of, 1).instance}
@@ -755,6 +789,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   attr :preview, AsyncResult, required: true
   attr :scope, :string, required: true
   attr :here, :boolean, required: true
+  attr :newer, :boolean, required: true
   attr :linked, :string, default: nil, doc: "the machine that has it, when it is another one"
   attr :myself, :any, required: true
 
@@ -830,6 +865,7 @@ defmodule OnticWeb.ArtifactsDrawer do
       <ArtifactComponents.preview
         row={@row}
         preview={@preview}
+        newer={@newer}
         scope={@scope}
         here={@here}
         linked={@linked}

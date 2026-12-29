@@ -293,6 +293,21 @@ defmodule Ontic.Artifacts do
       end)
   end
 
+  @doc """
+  The row that takes the place of `row`, read earlier, now that `rows` were read again, or nil
+  while nothing newer is there. One read at its newest version goes on to the version made
+  since, and an older version somebody chose stays.
+  """
+  @spec newer(row(), [row()]) :: row() | nil
+  def newer(row, rows) do
+    with %{} = now <- find(rows, row.key) do
+      [first | _] = now[:versions] || [now]
+      head? = hd(row[:versions] || [row]).key == row.key
+      next = if head?, do: first, else: now
+      if {next.key, next.at} != {row.key, row.at}, do: find(rows, next.key)
+    end
+  end
+
   ## One tile for each artifact
 
   # What the artifacts of `query` fold to. Versions are told among these alone, and only once

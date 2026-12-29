@@ -102,6 +102,8 @@ defmodule OnticWeb.AgentLive do
       Phoenix.PubSub.subscribe(Ontic.PubSub, HostCatalog.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Schedules.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Watches.topic())
+      # What its artifacts are stored on, for the pane.
+      Phoenix.PubSub.subscribe(Ontic.PubSub, "nodes:global")
       HostCatalog.look()
     end
 
@@ -1500,9 +1502,18 @@ defmodule OnticWeb.AgentLive do
   # pickers' lists take the new options.
   @impl Phoenix.LiveView
   def handle_info({:ledger_changed, %{tables: tables}}, socket) do
+    socket = if "nodes" in tables, do: artifacts_changed(socket), else: socket
+
     if "profile_domains" in tables,
       do: handle_info({:host_catalog, :updated}, socket),
       else: {:noreply, socket}
+  end
+
+  def handle_info(:artifacts_refresh, socket) do
+    if socket.assigns.live_action == :show and socket.assigns.agent,
+      do: OnticWeb.ArtifactsDrawer.refresh()
+
+    {:noreply, put_private(socket, :artifacts_refresh?, false)}
   end
 
   def handle_info({:host_catalog, :updated}, socket) do
@@ -1543,6 +1554,14 @@ defmodule OnticWeb.AgentLive do
   # The shell's hooks pass some of their messages on, such as
   # {:attention, :changed}; the page has nothing more to do for them.
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # Once per burst, as /artifacts does.
+  defp artifacts_changed(%{private: %{artifacts_refresh?: true}} = socket), do: socket
+
+  defp artifacts_changed(socket) do
+    Process.send_after(self(), :artifacts_refresh, 500)
+    put_private(socket, :artifacts_refresh?, true)
+  end
 
   defp push_catalog(
          %{assigns: %{live_action: action}} = socket,

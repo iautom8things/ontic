@@ -561,6 +561,46 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
   describe "other pages" do
     @tag spec: "ontic.artifacts.entries"
+    test "an open page on an agent's page and a project's page has its new version ready", ctx do
+      file = Path.join(Ontic.TestTmp.dir!("drawer"), "page.html")
+      session = session!(ctx.pm, ctx.other)
+
+      write = fn seq, text ->
+        File.write!(file, text)
+        made!(session, seq, "Write", %{"file_path" => file}, "", "[The page](#{file})")
+      end
+
+      key = write.(1, "<p>Six long rows</p>")
+
+      views =
+        for path <- ["/projects/triage", "/agents/triage-pm"] do
+          view = open!(ctx.conn, path)
+          pick!(view, key)
+          assert frame_document(ctx.conn, view) =~ "Six long rows"
+          refute has_element?(view, "#artifact-new-version")
+          view
+        end
+
+      assert write.(2, "<p>Two rows</p>") == key
+
+      for view <- views do
+        project_ids = [ctx.project.id]
+        notice = %{change_id: Ecto.UUID.generate(), tables: ["nodes"], project_ids: project_ids}
+        send(view.pid, {:ledger_changed, notice})
+
+        assert Ontic.RuntimeCase.eventually(fn ->
+                 render_async(view)
+                 has_element?(view, "#artifact-new-version")
+               end)
+
+        view |> element("#artifact-new-version") |> render_click()
+        render_async(view)
+        refute has_element?(view, "#artifact-new-version")
+        assert frame_document(ctx.conn, view) =~ "Two rows"
+      end
+    end
+
+    @tag spec: "ontic.artifacts.drawer"
     test "an agent's page and a project's page open theirs, and a menu's link opens it at once",
          ctx do
       key = exoterm!(session!(ctx.pm, ctx.other), 1, "ex-1", "Retry report")

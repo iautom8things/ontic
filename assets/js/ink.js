@@ -37,9 +37,12 @@ let count = 0
 class Part {
   constructor(el, row) {
     this.el = el; this.row = row; this.id = row.id; this.gist = gist(el); this.path = []
+    // An artifact's sheet leaves with its version, and with it what the answer pointed at.
+    this.sheet = row.closest("[data-ink-field]")?.querySelector(".ink")
     for (let n = el; n !== row; n = n.parentElement) this.path.unshift([...n.parentElement.children].indexOf(n))
   }
   find() {
+    if (this.sheet && !this.sheet.isConnected) return null
     if (this.el.isConnected && this.row.isConnected && this.row.id === this.id) return gist(this.el) === this.gist ? this.el : null
     const row = document.getElementById(this.id)
     let el = row
@@ -244,11 +247,11 @@ function ground(el) {
 class Mark {
   constructor(name, part, text) {
     Object.assign(this, {name, part, seed: Number(name.slice(1)) * 7919 + 11})
-    if (!sheet().firstChild) sheet().append(svg("svg", {"aria-hidden": "true"}))
+    if (!sheet().querySelector("svg")) sheet().append(svg("svg", {"aria-hidden": "true"}))
     this.group = svg("g", {})
     this.ground = ground(part.el)
     this.group.style.setProperty("--ink-ground", this.ground)
-    sheet().firstChild.append(this.group)
+    sheet().querySelector("svg").append(this.group)
     this.text = words(text).split(" ").slice(0, WORDS).join(" ")
   }
   // Draws it for the size its part has now.

@@ -519,6 +519,7 @@ defmodule OnticWeb.PartComponents do
             if (last) this.frame.style.height = last + "px"
             this.frame.addEventListener("load", () => {
               this.disconnectFrame()
+              delete this.frame.dataset.typed
               if (!this.frame.hasAttribute("src")) return
               const timer = this.timer = setTimeout(() => this.gone(), 2000)
               this.line = connect(this.frame, this.theme, {
@@ -526,6 +527,7 @@ defmodule OnticWeb.PartComponents do
                 height: d => { if (!this.dialog.matches(":modal") && typeof d.value === "number") this.size(Math.min(MAX, Math.max(MIN, Math.round(d.value)))) },
                 pick: d => this.picked(d),
                 pick_cancel: () => this.picking(false),
+                typed: () => { this.frame.dataset.typed = "" },
                 search: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:search")) },
                 snap: () => { if (document.activeElement === this.frame) window.dispatchEvent(new CustomEvent("ontic:snap")) },
               })

@@ -29,6 +29,7 @@ defmodule OnticWeb.ArtifactsLive do
   import OnticWeb.ArtifactComponents,
     only: [
       drawn: 2,
+      drawn: 3,
       failure: 2,
       made_at: 1,
       provider: 1,
@@ -86,6 +87,7 @@ defmodule OnticWeb.ArtifactsLive do
        item: nil,
        row: nil,
        preview: nil,
+       newer: nil,
        ctx: nil,
        now: DateTime.utc_now(),
        # Not `theme`: the root layout reads that name for the whole page.
@@ -229,7 +231,7 @@ defmodule OnticWeb.ArtifactsLive do
   defp open(socket, key) do
     focus = focus(socket.assigns.domain_focus)
     WidgetController.prune(:artifact_preview)
-    socket = assign(socket, item: key, row: nil, preview: nil, gone: nil)
+    socket = assign(socket, item: key, row: nil, preview: nil, newer: nil, gone: nil)
 
     cond do
       key == nil ->
@@ -277,9 +279,39 @@ defmodule OnticWeb.ArtifactsLive do
     end)
   end
 
+  # The open artifact was made again. A frame says first whether somebody typed in it
+  # (`ArtifactComponents.preview/1`).
+  defp renew(%{assigns: %{row: %{} = row, preview: preview}} = socket, rows) do
+    case Artifacts.newer(row, rows) do
+      nil ->
+        socket
+
+      newer ->
+        if ArtifactComponents.framed?(preview),
+          do: assign(socket, newer: newer),
+          else: take(socket, newer)
+    end
+  end
+
+  defp renew(socket, _rows), do: socket
+
+  # What stands there stays until the new version is read, so the scroll stays too.
+  defp take(%{assigns: %{item: item}} = socket, row) do
+    socket
+    |> assign(item: row.key, row: row, newer: nil)
+    |> start_async(:preview, fn ->
+      {row.key, drawn(row, Artifacts.preview(row, &Thread.stored_call/2), again: true)}
+    end)
+    |> then(fn socket ->
+      if row.key == item,
+        do: socket,
+        else: push_patch(socket, to: address(socket.assigns, %{"item" => row.key}), replace: true)
+    end)
+  end
+
   @impl Phoenix.LiveView
   def handle_async(:page, {:ok, page}, socket),
-    do: {:noreply, assign(socket, page: AsyncResult.ok(page))}
+    do: {:noreply, socket |> assign(page: AsyncResult.ok(page)) |> renew(page.rows)}
 
   def handle_async(:page, {:exit, reason}, socket),
     do: {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
@@ -361,7 +393,7 @@ defmodule OnticWeb.ArtifactsLive do
     preview =
       case result do
         {:ok, preview} -> AsyncResult.ok(preview)
-        {:error, words} -> AsyncResult.failed(socket.assigns.preview, words)
+        {:error, words} -> AsyncResult.failed(AsyncResult.loading(), words)
       end
 
     {:noreply, assign(socket, preview: preview)}
@@ -514,6 +546,11 @@ defmodule OnticWeb.ArtifactsLive do
     do: {:noreply, read(socket, row)}
 
   def handle_event("pick", _stale, socket), do: {:noreply, socket}
+
+  def handle_event("new_version", _params, %{assigns: %{newer: %{} = newer}} = socket),
+    do: {:noreply, take(socket, newer)}
+
+  def handle_event("new_version", _stale, socket), do: {:noreply, socket}
 
   def handle_event(
         "image_error",
@@ -780,6 +817,7 @@ defmodule OnticWeb.ArtifactsLive do
             :if={@row}
             row={@row}
             preview={@preview}
+            newer={@newer != nil}
             linked={@row[:instance]}
             go_to_turn
             to_version={&JS.patch(address(assigns, %{"item" => &1}))}
