@@ -6528,11 +6528,28 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
-  def handle_event("swarm_delete", _params, %{assigns: %{swarm_board: %{} = board}} = socket),
-    do: {:noreply, assign(socket, swarm_board: %{board | say: nil, deleting?: true})}
+  def handle_event("swarm_ask", %{"to" => to}, %{assigns: %{swarm_board: %{} = board}} = socket)
+      when to in ["stop", "delete"] do
+    {:noreply, assign(socket, swarm_board: ThreadSwarm.ask(board, String.to_existing_atom(to)))}
+  end
 
   def handle_event("swarm_keep", _params, %{assigns: %{swarm_board: %{} = board}} = socket),
-    do: {:noreply, assign(socket, swarm_board: %{board | deleting?: false})}
+    do: {:noreply, assign(socket, swarm_board: ThreadSwarm.ask(board, nil))}
+
+  # In the page's own process, so a page that closes ends no stop halfway.
+  def handle_event("swarm_stop_now", _params, %{assigns: %{swarm_board: %{} = board}} = socket) do
+    case ThreadSwarm.stop(board) do
+      {:ok, board} ->
+        {:noreply,
+         socket
+         |> assign(swarm_board: board)
+         |> refresh_swarms()
+         |> put_flash(:info, "Stopped the swarm.")}
+
+      {:error, board} ->
+        {:noreply, assign(socket, swarm_board: board)}
+    end
+  end
 
   def handle_event("swarm_delete_now", _params, %{assigns: %{swarm_board: %{} = board}} = socket) do
     case ThreadSwarm.delete(board) do

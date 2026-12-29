@@ -127,7 +127,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
   @page 50
   @found_in 500
 
-  @typedoc "The opened board: `found` is nil until the worktrees were read, `say` what a post or a delete got back, `deleting?` whether it asks before it goes."
+  @typedoc "The opened board: `found` is nil until the worktrees were read, `say` what a post got back, `asks` what the foot asks about and `refused` why that did not happen."
   @type board :: %{
           id: String.t(),
           tab: String.t(),
@@ -136,7 +136,8 @@ defmodule OnticWeb.ThreadLive.Swarm do
           found: map() | nil,
           opened: %{String.t() => :loading | String.t() | map()},
           say: String.t() | nil,
-          deleting?: boolean()
+          asks: :stop | :delete | nil,
+          refused: String.t() | nil
         }
 
   @doc "The board of the swarm `id` on `tab`, with what `before` had when it is the same one."
@@ -149,7 +150,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
         %{before | tab: tab}
 
       _other ->
-        %{id: id, tab: tab, found: nil, opened: %{}, say: nil, deleting?: false}
+        %{id: id, tab: tab, found: nil, opened: %{}, say: nil, asks: nil, refused: nil}
         |> Map.merge(page(id, limit: @page))
     end
   end
@@ -185,11 +186,24 @@ defmodule OnticWeb.ThreadLive.Swarm do
     end
   end
 
+  @doc "Has the foot of the board ask about `what`, or about nothing."
+  @spec ask(board(), :stop | :delete | nil) :: board()
+  def ask(board, what), do: %{board | asks: what, refused: nil}
+
+  @doc "Stops the swarm as the owner."
+  @spec stop(board()) :: {:ok, board()} | {:error, board()}
+  def stop(board) do
+    case Swarms.stop(Workers.owner(), board.id) do
+      {:ok, _stopped} -> {:ok, ask(board, nil)}
+      {:error, why} -> {:error, %{board | asks: nil, refused: why}}
+    end
+  end
+
   @doc "Deletes the board as the owner."
   @spec delete(board()) :: :ok | {:error, board()}
   def delete(board) do
     with {:error, why} <- Swarms.delete(Workers.owner(), board.id),
-         do: {:error, %{board | say: why, deleting?: false}}
+         do: {:error, %{board | asks: nil, refused: why}}
   end
 
   @doc "The row of a changed file on the board, by where it stands, whose it is and its path."

@@ -551,6 +551,37 @@ defmodule OnticWeb.ThreadSwarmTest do
   end
 
   @tag spec: "ontic.web.threads.req.swarm_board"
+  test "the owner stops a running swarm from its board, which can then be deleted",
+       %{conn: conn, swarm: swarm} = context do
+    for handle <- ~w(rates tax), do: member!(context, handle, :idle)
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm?swarm=#{swarm.id}")
+    render_async(view, 5_000)
+
+    view |> element("#swarm-stop") |> render_click()
+    assert has_element?(view, "#swarm-asks", "Its 2 members end work at once.")
+    assert has_element?(view, "#swarm-form")
+    view |> element("#swarm-keep") |> render_click()
+    assert Ontic.Swarms.get(swarm.id).status == :running
+
+    # A question about the stop never turns into one about the board.
+    view |> element("#swarm-stop") |> render_click()
+    swarm |> Ecto.Changeset.change(status: :finished) |> Repo.update!()
+    Phoenix.PubSub.broadcast(Ontic.PubSub, "swarm:" <> swarm.id, {:swarm_changed, swarm.id})
+    assert eventually(fn -> has_element?(view, "#swarm-delete") end)
+    refute has_element?(view, "#swarm-asks")
+    Repo.get!(Swarm, swarm.id) |> Ecto.Changeset.change(status: :running) |> Repo.update!()
+    Phoenix.PubSub.broadcast(Ontic.PubSub, "swarm:" <> swarm.id, {:swarm_changed, swarm.id})
+    assert eventually(fn -> has_element?(view, "#swarm-stop-now") end)
+
+    view |> element("#swarm-stop-now") |> render_click()
+    assert Ontic.Swarms.get(swarm.id).status == :stopped
+    for ref <- ~w(pay-rates pay-tax), do: assert(Repo.get_by!(Worker, ticket_ref: ref).stopped_at)
+    refute has_element?(view, "#swarm-form")
+    assert has_element?(view, "#swarm-delete")
+    refute has_element?(view, "#swarm-asks")
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
   test "the owner deletes a board that is over, after it said what goes",
        %{conn: conn, swarm: swarm} = context do
     member!(context, "rates", :idle)
@@ -569,7 +600,7 @@ defmodule OnticWeb.ThreadSwarmTest do
     for page <- [view, other], do: render_async(page, 5_000)
 
     view |> element("#swarm-delete") |> render_click()
-    assert has_element?(view, "#swarm-deletes", "Its 2 posts and its list of members go.")
+    assert has_element?(view, "#swarm-asks", "Its 2 posts and its list of members go.")
     view |> element("#swarm-keep") |> render_click()
     assert has_element?(view, "#swarm-delete")
     assert Ontic.Swarms.get(swarm.id)

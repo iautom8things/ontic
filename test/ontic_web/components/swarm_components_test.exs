@@ -98,7 +98,17 @@ defmodule OnticWeb.SwarmComponentsTest do
   @tag spec: "ontic.web.threads.req.swarm_board"
   test "Artifacts lists each member's files, and says when it could not read them" do
     board =
-      &%{id: "s1", tab: "artifacts", posts: [], earlier?: false, found: &1, opened: %{}, say: nil}
+      &%{
+        id: "s1",
+        tab: "artifacts",
+        posts: [],
+        earlier?: false,
+        found: &1,
+        opened: %{},
+        say: nil,
+        asks: nil,
+        refused: nil
+      }
 
     draw = fn found ->
       render_component(&SwarmComponents.board/1,
