@@ -9392,7 +9392,7 @@ defmodule OnticWeb.ThreadComponents do
         <.live_file_input :if={@file_upload} upload={@file_upload} />
       </form>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Composer">
-        import {dropDraft, dropSent, keepChips, keepDraft, readDraft, thisTab} from "@/js/stored_drafts.js"
+        import {dropDraft, dropSent, flushDrafts, keepChips, keepDraft, readDraft, thisTab, typeDraft} from "@/js/stored_drafts.js"
         // As ThreadComponents.tight/1 draws a prompt.
         const tight = text => text.trim().replace(/\n(?:[ \t\r]*\n){2,}/g, "\n\n")
         // The draft lives here, never on the server: assets/js/stored_drafts.js
@@ -9483,6 +9483,7 @@ defmodule OnticWeb.ThreadComponents do
             // They write until they press on the messages. A press on the rail
             // or the header takes them elsewhere, and Back returns the focus.
             this.input.addEventListener("focus", () => { this.writing = true })
+            this.input.addEventListener("blur", flushDrafts)
             // Noted as it moves: a field that has left the page has no caret.
             this.input.addEventListener("scroll", () => { this.caret = {...this.caret, scrollTop: this.input.scrollTop} })
             this.noteCaret = () => {
@@ -9507,6 +9508,8 @@ defmodule OnticWeb.ThreadComponents do
               const at = this.input.selectionStart
               this.input.setRangeText(this.recoveries[0].text, at, at, "end")
               this.input.dispatchEvent(new Event("input", {bubbles: true}))
+              // The copy it came from goes now.
+              flushDrafts()
               this.input.focus({preventScroll: true})
               this.dismiss()
             })
@@ -9555,7 +9558,7 @@ defmodule OnticWeb.ThreadComponents do
             this.syncStashNote()
             this.input.addEventListener("input", () => {
               this.historyIdx = -1
-              this.save()
+              this.save({typing: true})
               this.grow()
               this.syncButtons()
             })
@@ -10098,7 +10101,7 @@ defmodule OnticWeb.ThreadComponents do
             const chips = readDraft(this.chipsKey())
             if (Array.isArray(chips) && chips.length) this.pushEvent("chip-restore", {chips})
           },
-          save(submitted = false) {
+          save({submitted = false, typing = false} = {}) {
             const text = this.input.value
             // An id belongs to one text, so two tabs that change one draft send two messages.
             // An answer to a submitted draft can still arrive after an edit.
@@ -10117,15 +10120,15 @@ defmodule OnticWeb.ThreadComponents do
             if (this.lends) {
               try { sessionStorage.setItem("ontic:last-composer", JSON.stringify({thread: this.thread, lends: true, at: Date.now()})) } catch (_e) {}
             }
-            this.store()
+            this.store(typing)
           },
           // Only what changed here is written, so leaving a thread brings nothing back that
           // another tab sent meanwhile.
-          store() {
+          store(typing = false) {
             const draft = JSON.stringify(this.draft)
             if (draft === this.stored) return
             this.stored = draft
-            if (this.draft.text) keepDraft(this.key(), this.draft)
+            if (this.draft.text) (typing ? typeDraft : keepDraft)(this.key(), this.draft)
             else dropDraft(this.key())
           },
           take() {
@@ -10277,6 +10280,7 @@ defmodule OnticWeb.ThreadComponents do
             this.dropRecoveries(item => item.draft ? this.arrived(item) : this.delivered(item.id))
           },
           leave() {
+            flushDrafts()
             this.refuse(null)
             for (const [id, {item}] of [...this.pending]) {
               if (this.offline && item.held) continue
@@ -10316,7 +10320,7 @@ defmodule OnticWeb.ThreadComponents do
             if (this.sendButton.disabled || !sendable) return
             if (this.offline && (attached || command || !slot)) return
             this.refuse(null)
-            this.save(true)
+            this.save({submitted: true})
             const {text, id: message_id} = this.draft
             const trimmed = text.trim()
             const payload = this.payload(text, message_id)

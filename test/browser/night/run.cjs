@@ -275,8 +275,12 @@ async function holds({page, open, go, composer, key, line}, title = "Checkout on
   return {page, at, hold, arrives}
 }
 
+// Whoever goes to another tab leaves the field, and that shares its draft at once.
+const leaveField = page => page.locator("#composer-input").blur()
+
 // A second tab of the browser on the thread `page` shows.
 async function second(page) {
+  await leaveField(page)
   const other = await page.context().newPage()
   other.setDefaultTimeout(8000)
   await other.goto(page.url())
@@ -1319,6 +1323,7 @@ const checks = [
     await open(title)
     const at = new URL(page.url()).pathname
     await composer.fill("From before")
+    await leaveField(page)
     await loseWrites(page)
     await composer.fill("The ferry leaves at nine")
     must(!await says.isVisible(), "It speaks before it knows")
@@ -1465,6 +1470,7 @@ const checks = [
     must(await composer.inputValue() === "", "The old draft came back")
     // What the other tab changed itself stays.
     await composer.fill("Draw the berth")
+    await leaveField(page)
     await other.goto(page.url())
     await other.locator(".phx-connected").first().waitFor()
     await there.fill("Draw the berth on Monday")
@@ -1482,6 +1488,7 @@ const checks = [
     await there.fill("")
     await go(at)
     await composer.fill("Tar the hull")
+    await leaveField(page)
     await other.reload()
     await other.locator(".phx-connected").first().waitFor()
     await there.fill("Tar the hull on Tuesday")
@@ -1495,6 +1502,7 @@ const checks = [
     await there.fill("")
     // Typed here and never loaded, then changed and sent there: it is the same draft.
     await composer.fill("Ring the bell")
+    await leaveField(page)
     await other.reload()
     await other.locator(".phx-connected").first().waitFor()
     await there.fill("Ring the bell at noon")
@@ -1506,6 +1514,102 @@ const checks = [
     await until(async () => await composer.inputValue() === "", "The first tab still shows the draft that was sent", 3000)
     await go(at)
     must(await composer.inputValue() === "", "The draft that was sent came back")
+  }},
+  {name: "a draft is shared once they pause or leave, and never after it was sent", async run({page, open, go, composer, threads}) {
+    const title = "Checkout on narrow screens"
+    await open(title, {bare: true})
+    const at = new URL(page.url()).pathname
+    // `typed` types letter by letter with no pause, does `then` in the same moment and gives
+    // what was stored. With `stopped` the pause never ends, so only leaving can share a draft.
+    const watch = tab => tab.evaluate(() => {
+      const key = "ontic:draft:" + document.querySelector("#composer").dataset.thread
+      const read = (store, key) => JSON.parse(store.getItem(key) || "null")
+      const set = Storage.prototype.setItem, later = window.setTimeout
+      window.writes = 0
+      Storage.prototype.setItem = function (...pair) {
+        if (this === localStorage && pair[0] === key) window.writes++
+        return set.apply(this, pair)
+      }
+      window.setTimeout = (run, ms, ...rest) => window.stopped && ms === 400 ? 0 : later(run, ms, ...rest)
+      window.shared = () => read(localStorage, key)?.text ?? null
+      window.typed = (text, then) => {
+        const input = document.querySelector("#composer-input")
+        input.focus()
+        input.select()
+        window.writes = 0
+        let kept = true
+        for (const letter of text) {
+          document.execCommand("insertText", false, letter)
+          kept &&= read(sessionStorage, key)?.value?.text === input.value
+        }
+        const before = window.writes
+        then?.(input)
+        return {kept, before, after: window.writes, field: input.value, shared: window.shared()}
+      }
+    })
+    const same = (got, want, why) => must(JSON.stringify(got) === JSON.stringify(want), why + ": " + JSON.stringify(got))
+    await watch(page)
+
+    same(await page.evaluate(() => window.typed("Count the crates")),
+      {kept: true, before: 0, after: 0, field: "Count the crates", shared: null}, "Typing")
+    await page.waitForFunction(() => window.shared() === "Count the crates")
+    await wait(600)
+    must(await page.evaluate(() => window.writes) === 1, "The pause wrote more than once")
+
+    await page.evaluate(() => { window.stopped = true })
+    same(await page.evaluate(() => window.typed("Weigh them", input => input.blur())),
+      {kept: true, before: 0, after: 1, field: "Weigh them", shared: "Weigh them"}, "Leaving the field")
+    same(await page.evaluate(() => window.typed("Weigh them twice", () => {
+      Object.defineProperty(document, "visibilityState", {configurable: true, value: "hidden"})
+      document.dispatchEvent(new Event("visibilitychange"))
+      delete document.visibilityState
+    })), {kept: true, before: 0, after: 1, field: "Weigh them twice", shared: "Weigh them twice"}, "Hiding the page")
+
+    // A click by script leaves the focus where it is, so the thread alone changes.
+    const next = await threads.filter({hasText: "Store money as cents"}).first().getAttribute("id")
+    same(await page.evaluate(id => window.typed("Load the barge", () => document.getElementById(id).click()), next),
+      {kept: true, before: 0, after: 0, field: "Load the barge", shared: "Weigh them twice"}, "Opening another thread")
+    await page.waitForURL(url => url.pathname !== at)
+    await until(async () => await composer.inputValue() === "", "The text followed into another thread")
+    must(await page.evaluate(() => window.shared()) === "Load the barge", "Another thread did not share the draft")
+    await threads.filter({hasText: title}).first().locator("[data-draft]").waitFor()
+
+    await go(at)
+    must(await composer.inputValue() === "Load the barge", "The draft is gone")
+    await watch(page)
+    await page.evaluate(() => { window.stopped = true; window.typed("Load the barge at dawn") })
+    await page.reload()
+    await page.locator(".phx-connected").first().waitFor()
+    await watch(page)
+    must(await page.evaluate(() => window.shared()) === "Load the barge at dawn", "A reload did not share the draft")
+
+    // Sent in the moment it was typed.
+    const seen = sends(page, "Stow the ropes")
+    await go(at)
+    await watch(page)
+    await page.evaluate(() => window.typed("Stow the ropes", input =>
+      input.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}))))
+    await page.locator("[data-entry=you]", {hasText: "Stow the ropes"}).waitFor()
+    await wait(1200)
+    must(seen.length === 1, "It went out " + seen.length + " times")
+    must(await page.evaluate(() => window.shared()) === null, "What was sent is stored again")
+    await go(at)
+    must(await composer.inputValue() === "", "What was sent came back")
+
+    // Another tab sends its version while the change made here still waits.
+    await composer.fill("Rig the crane")
+    const {other, there} = await second(page)
+    must(await there.inputValue() === "Rig the crane", "The other tab misses the draft")
+    await watch(other)
+    await other.evaluate(() => { window.stopped = true; window.typed("Rig the crane at noon") })
+    must(await other.evaluate(() => window.shared()) === "Rig the crane", "The change did not wait")
+    await composer.press("Enter")
+    await other.waitForFunction(() => window.shared() === "Rig the crane at noon")
+    must(await there.inputValue() === "Rig the crane at noon", "It took what they typed in the other tab")
+    await other.reload()
+    await other.locator(".phx-connected").first().waitFor()
+    must(await there.inputValue() === "Rig the crane at noon", "A reload lost what they typed in the other tab")
+    must(!await page.locator("#drafts-failing").isVisible() && !await other.locator("#drafts-failing").isVisible(), "A false alarm")
   }},
   {name: "a tab that empties localStorage raises no alarm in the other", async run({page, open, composer}) {
     await open("Checkout on narrow screens", {bare: true})
@@ -1527,6 +1631,7 @@ const checks = [
     const other = await page.context().newPage()
     const there = other.locator("#composer-input")
     const visit = async () => {
+      await leaveField(page)
       await other.goto(page.url())
       await other.locator(".phx-connected").first().waitFor()
     }

@@ -12,6 +12,7 @@ const TOLD = "ontic:drafts-told"
 const TAB = "ontic:tab"
 const OURS = /^ontic:(draft|stash|chips):(?!.*:restore$)/
 const CHECK_AFTER = 2000
+const PAUSE = 400
 
 const own = key => {
   try { return JSON.parse(sessionStorage.getItem(key) || "null") } catch { return null }
@@ -28,16 +29,31 @@ export const readDraft = key => {
   return copy?.at > sharedAt(key) ? copy.value : shared(key)
 }
 
-// Whether the browser took it anywhere. It never throws, so a full store breaks no typing.
-export const keepDraft = (key, value) => {
-  const at = Math.max(Date.now(), sharedAt(key) + 1, (own(key)?.at || 0) + 1)
-  let kept = false
+const nextTime = key => Math.max(Date.now(), sharedAt(key) + 1, (own(key)?.at || 0) + 1)
+
+const keepOwn = (key, value, at) => {
   try {
     sessionStorage.setItem(key, JSON.stringify({at, value}))
-    kept = true
+    return true
   } catch {
     try { sessionStorage.removeItem(key) } catch { /* storage blocked */ }
+    return false
   }
+}
+
+// The drafts whose shared copy waits for a pause in the typing.
+const waiting = new Map()
+
+const stopWaiting = key => {
+  clearTimeout(waiting.get(key)?.timer)
+  waiting.delete(key)
+}
+
+// Whether the browser took it anywhere. It never throws, so a full store breaks no typing.
+export const keepDraft = (key, value) => {
+  stopWaiting(key)
+  const at = nextTime(key)
+  let kept = keepOwn(key, value, at)
   try {
     if (value === null) localStorage.removeItem(key)
     else localStorage.setItem(key, JSON.stringify(value))
@@ -48,7 +64,22 @@ export const keepDraft = (key, value) => {
   return kept
 }
 
+// For typing: this tab's copy at once, the shared one after a pause, because the browser
+// commits each change of localStorage to disk. A tab that keeps no copy shares it at once.
+export const typeDraft = (key, value) => {
+  stopWaiting(key)
+  if (!keepOwn(key, value, nextTime(key))) return keepDraft(key, value)
+  waiting.set(key, {value, timer: setTimeout(() => keepDraft(key, value), PAUSE)})
+  return true
+}
+
+// Shares what still waits. It gets a new time, so it outlives what another tab cleared meanwhile.
+export const flushDrafts = () => {
+  for (const [key, {value}] of [...waiting]) keepDraft(key, value)
+}
+
 export const dropDraft = key => {
+  stopWaiting(key)
   if (own(key)?.value || shared(key)) keepDraft(key, null)
 }
 
@@ -99,12 +130,18 @@ const checkWrites = () => {
   }, CHECK_AFTER)
   checking = {key, timer}
 }
-window.addEventListener("pagehide", endCheck)
+// The flush starts a check, so the check ends after it.
+window.addEventListener("pagehide", () => { flushDrafts(); endCheck() })
+window.addEventListener("beforeunload", flushDrafts)
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushDrafts()
+})
 
 // Another tab emptied localStorage, which is no loss: WebKit tells of none. This tab's copies
 // go too, or they would bring back what was emptied, and a check under way starts over.
 window.addEventListener("storage", event => {
   if (event.key !== null || event.storageArea !== localStorage) return
+  for (const key of [...waiting.keys()]) stopWaiting(key)
   try {
     const keys = Array.from({length: sessionStorage.length}, (_, n) => sessionStorage.key(n))
     for (const key of keys) if (OURS.test(key)) sessionStorage.removeItem(key)
