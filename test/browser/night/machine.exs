@@ -229,6 +229,7 @@ defmodule Ontic.Night.Seed do
         project_id: thread.project_id,
         harness: :claude,
         profile: thread.profile,
+        model: thread.model,
         domain: Ontic.Domains.domain_of({:claude, thread.profile}),
         turn: 0,
         status: :ended,
