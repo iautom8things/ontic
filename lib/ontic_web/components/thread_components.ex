@@ -2990,6 +2990,35 @@ defmodule OnticWeb.ThreadComponents do
 
   defp ask(thread), do: Thread.the(thread)
 
+  @doc """
+  Reads the page before. Its words and width stay the same while it reads, and
+  the spinner comes only when that takes long.
+  """
+  attr :busy, :boolean, required: true
+  attr :disabled, :boolean, default: false
+
+  def earlier_button(assigns) do
+    ~H"""
+    <.button
+      id="show-earlier"
+      type="button"
+      intent={:secondary}
+      class="relative"
+      phx-click="show_earlier"
+      disabled={@busy or @disabled}
+      aria-busy={to_string(@busy)}
+    >
+      <span
+        :if={@busy}
+        class="o-loading-delayed absolute inset-y-0 right-full mr-2 flex items-center"
+      >
+        <.spinner size="sm" />
+      </span>
+      Show earlier
+    </.button>
+    """
+  end
+
   @doc "Says that nothing comes before the first message on the page."
   def thread_start(assigns) do
     ~H"""

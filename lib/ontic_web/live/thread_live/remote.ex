@@ -3962,22 +3962,20 @@ defmodule OnticWeb.ThreadLive.Remote do
               >
                 {@remote.instance} does not share this thread with this machine.
               </.empty_state>
-              <div :if={@remote.cursor} class="flex justify-center pb-3">
-                <.button
-                  id="show-earlier"
-                  type="button"
-                  intent={:secondary}
-                  phx-click="show_earlier"
-                  disabled={@remote.earlier or not @remote.fresh}
-                  aria-busy={to_string(@remote.earlier)}
-                >
-                  <.spinner :if={@remote.earlier} size="sm" /> Show earlier
-                </.button>
+              <%!-- Always here, so nothing beside #entries comes or goes. LiveView would then take
+              #entries out and put it back, and the words they selected would be lost. --%>
+              <div id="thread-earlier">
+                <div :if={@remote.cursor} class="flex justify-center pb-3">
+                  <ThreadComponents.earlier_button
+                    busy={@remote.earlier}
+                    disabled={not @remote.fresh}
+                  />
+                </div>
+                <ThreadComponents.thread_start :if={
+                  @remote.loaded and !@remote.closed and @remote.cursor == nil and
+                    @remote.earlier_turns == 0 and @remote.rows != []
+                } />
               </div>
-              <ThreadComponents.thread_start :if={
-                @remote.loaded and !@remote.closed and @remote.cursor == nil and
-                  @remote.earlier_turns == 0 and @remote.rows != []
-              } />
               <%!-- A message's menu is one listener on the page, as on a thread here. --%>
               <div
                 id="entries"
