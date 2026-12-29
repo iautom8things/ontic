@@ -474,9 +474,9 @@ defmodule OnticWeb.ObjectComponents do
   ## An agent's question
 
   @doc """
-  Where Home's row and card for a question go: its thread, with the
-  question pinned under the header, where the owner answers it. nil when Ontic
-  cannot tell its thread.
+  Where Answer on Home's row and Open thread on its card for a question go: its
+  thread, with the question pinned under the header. nil when Ontic cannot tell
+  its thread.
   """
   @spec question_link(Row.t()) :: String.t() | nil
   def question_link(%Row{data: %{path: path, hold: %Hold{ref: ref}}}) when is_binary(path),
@@ -494,8 +494,7 @@ defmodule OnticWeb.ObjectComponents do
   secret answer, which Ontic never keeps. Submit answers stays off until
   every question has an answer; Dismiss refuses them all. Settled, the
   card reads what they answered, or that they dismissed it, or that the turn
-  ended first. With `link`, as on Home, it shows the questions and links
-  to the thread instead of taking answers.
+  ended first. On Home it also has Open thread.
   """
   attr :hold, Hold, required: true
   attr :who, :string, required: true
@@ -507,7 +506,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "what names a peer's hold to the snooze menu, nil for none"
 
   attr :prefix, :string, default: ""
-  attr :link, :string, default: nil, doc: "where they answer it, for a card that only shows it"
+  attr :link, :string, default: nil, doc: "the thread it came from, on Home"
   attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
   attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
   attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
@@ -529,6 +528,8 @@ defmodule OnticWeb.ObjectComponents do
         questions: Enum.with_index(questions),
         words: question_words(hold.status, questions),
         answers: hold.payload["answers"] || %{},
+        # In the thread itself the card has no name of it.
+        open: assigns.link || (assigns.remote && assigns.thread[:name] && assigns.thread.path),
         form: to_form(%{"hold" => hold.id}, as: :question, id: id <> "-form")
       )
 
@@ -561,21 +562,6 @@ defmodule OnticWeb.ObjectComponents do
         </:lamp>
       </.tray>
       <%= cond do %>
-        <% @pending? and @link != nil -> %>
-          <div class="grid grid-cols-1 gap-3 px-4 py-3.5">
-            <.question_asked id={@id} who={@who} hold={@hold} />
-            <p
-              :for={{q, i} <- @questions}
-              id={"#{@id}-q-#{i}"}
-              class="text-body font-semibold text-ink wrap-anywhere"
-            >
-              {About.words(q["question"], @hold)}
-            </p>
-            <.about_tiles id={@id} hold={@hold} remote={@remote} instance={@instance} down={@down} />
-            <div class="flex justify-end">
-              <.button id={@id <> "-answer"} navigate={@link} size="sm">Answer in the thread</.button>
-            </div>
-          </div>
         <% @pending? -> %>
           <.form
             for={@form}
@@ -678,7 +664,10 @@ defmodule OnticWeb.ObjectComponents do
             <.remote_note id={@id <> "-note"} note={@note} />
             <div
               id={@id <> "-controls"}
-              class="flex items-center gap-2 desk:justify-between"
+              class={[
+                "items-center gap-2",
+                if(@open, do: "grid grid-cols-1 desk:flex", else: "flex desk:justify-between")
+              ]}
             >
               <.button
                 id={@id <> "-dismiss"}
@@ -687,7 +676,10 @@ defmodule OnticWeb.ObjectComponents do
                 phx-target={@events_to}
                 {click(@remote, "dismiss", %{"phx-click" => "dismiss_question", "phx-value-hold" => @hold.id})}
                 disabled={@down}
-                class="min-w-0 max-desk:flex-1 desk:-ml-3.5"
+                class={[
+                  "min-w-0 desk:-ml-3.5",
+                  if(@open, do: "max-desk:order-last desk:mr-auto", else: "max-desk:flex-1")
+                ]}
               >
                 Dismiss
               </.button>
@@ -701,6 +693,9 @@ defmodule OnticWeb.ObjectComponents do
                 <%!-- No phx-disable-with: it would put one text in place of the two spans. --%>
                 <span data-picked>Submit answers</span>
                 <span data-words-only hidden>Send as my answer</span>
+              </.button>
+              <.button :if={@open} id={@id <> "-open"} intent={:tertiary} navigate={@open}>
+                Open thread
               </.button>
             </div>
           </.form>
@@ -2356,7 +2351,7 @@ defmodule OnticWeb.ObjectComponents do
             phx-target={@events_to}
             {click(@remote, "deny", %{"phx-click" => "deny_hold", "phx-value-id" => @hold.id})}
             disabled={@down}
-            class="max-desk:order-last max-desk:w-full"
+            class="max-desk:order-last max-desk:w-full desk:mr-auto desk:-ml-3.5"
           >
             Dismiss
           </.button>
@@ -2425,16 +2420,6 @@ defmodule OnticWeb.ObjectComponents do
           <.own_words id={@id} hold={@hold} remote={@remote} thread={@thread} note_only? />
           <div class="flex w-full flex-wrap items-center justify-end gap-2">
             <.button
-              :if={@path}
-              id={@id <> "-open"}
-              size={@size}
-              intent={:tertiary}
-              navigate={@path}
-              class={grow()}
-            >
-              Open thread
-            </.button>
-            <.button
               id={@id <> "-dismiss"}
               type="button"
               size={@size}
@@ -2442,7 +2427,7 @@ defmodule OnticWeb.ObjectComponents do
               phx-click={@deny}
               phx-target={@events_to}
               disabled={@down}
-              class={grow()}
+              class="max-desk:order-last max-desk:w-full desk:mr-auto desk:-ml-2.5"
               {@target}
             >
               Dismiss
@@ -2473,6 +2458,16 @@ defmodule OnticWeb.ObjectComponents do
               {@target}
             >
               Approve and run now
+            </.button>
+            <.button
+              :if={@path}
+              id={@id <> "-open"}
+              size={@size}
+              intent={:tertiary}
+              navigate={@path}
+              class={grow()}
+            >
+              Open thread
             </.button>
           </div>
         </div>
@@ -3408,7 +3403,11 @@ defmodule OnticWeb.ObjectComponents do
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
       prefix="object-"
+      down={@down}
       link={question_link(@row)}
+      project={@project}
+      instance={here(@row.data.hold)}
+      thread={@row.data[:asked_in]}
       fold={@fold && @row.id}
       snooze={SnoozeMenu.token(@row)}
     />
@@ -3672,6 +3671,14 @@ defmodule OnticWeb.ObjectComponents do
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
         <.lamp kind="turn">Your call</.lamp>
       </:lamp>
+      <:actions
+        :if={@detail[:path]}
+        id={@id <> "-open"}
+        intent={:tertiary}
+        navigate={@detail.path}
+      >
+        Open thread
+      </:actions>
       <:actions
         :if={@detail[:outdated?]}
         id={@id <> "-restart"}
@@ -4157,6 +4164,17 @@ defmodule OnticWeb.ObjectComponents do
         <.own_words id={@id} hold={@data.hold} note_only? />
       </:body>
       <:actions
+        id={@id <> "-deny"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_deny"
+        phx-value-row={@row.id}
+        disabled={@down}
+        class="max-desk:order-last desk:mr-auto desk:-ml-2.5"
+      >
+        Dismiss
+      </:actions>
+      <:actions
         id={@id <> "-approve"}
         type="button"
         intent={:secondary}
@@ -4165,17 +4183,6 @@ defmodule OnticWeb.ObjectComponents do
         disabled={@down}
       >
         Approve routine
-      </:actions>
-      <:actions
-        id={@id <> "-deny"}
-        type="button"
-        intent={:tertiary}
-        phx-click="att_deny"
-        phx-value-row={@row.id}
-        disabled={@down}
-        class="max-desk:order-last"
-      >
-        Dismiss
       </:actions>
       <:actions :if={@data[:path]} id={@id <> "-open"} intent={:tertiary} navigate={@data.path}>
         Open thread
@@ -5325,7 +5332,7 @@ defmodule OnticWeb.ObjectComponents do
     buttons =
       for {d, label, intent} <- @remote_buttons,
           d in decisions,
-          do: {d, remote_label(row.kind, d, label), intent}
+          do: remote_button({d, label, intent}, row.kind, meta)
 
     handover = if not assigns.off?, do: handover_open(row, meta)
 
@@ -5401,7 +5408,12 @@ defmodule OnticWeb.ObjectComponents do
         {@opens.label}
         <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
       </:actions>
-      <:actions :if={@opens && !@opens.external?} id={@id <> "-open"} navigate={@opens.to}>
+      <:actions
+        :if={@opens && !@opens.external?}
+        id={@id <> "-open"}
+        intent={@opens[:intent] || :secondary}
+        navigate={@opens.to}
+      >
         {@opens.label}
       </:actions>
       <:actions
@@ -5433,9 +5445,16 @@ defmodule OnticWeb.ObjectComponents do
 
   # Settling a change keeps it and a handover row skips it; settling anything
   # else only says they read it.
-  defp remote_label(:agent_changed, "settle", _label), do: "Keep the change"
-  defp remote_label(kind, "settle", _label) when kind in [:handover, :proposal], do: "Skip"
-  defp remote_label(_kind, _decision, label), do: label
+  defp remote_button({"settle", _label, intent}, :agent_changed, _meta),
+    do: {"settle", "Keep the change", intent}
+
+  defp remote_button({"settle", _label, intent}, kind, _meta) when kind in [:handover, :proposal],
+    do: {"settle", "Skip", intent}
+
+  defp remote_button({"approve", _label, _intent}, :proposal, meta),
+    do: {"approve", proposal_button(%{meta[:adds] => true}), :reversible}
+
+  defp remote_button(button, _kind, _meta), do: button
 
   # The questions, the archive and the grading are done from here, on the page of the linked
   # project.
@@ -5525,7 +5544,8 @@ defmodule OnticWeb.ObjectComponents do
         %{label: on, to: Remote.thread_path(instance, meta.chat_slug), external?: false}
 
       kind in [:agent_changed, :note] ->
-        if thread[:name], do: %{label: "Open thread", to: thread.path, external?: false}
+        if thread[:name],
+          do: %{label: "Open thread", to: thread.path, external?: false, intent: :tertiary}
 
       kind in [:update_approval, :update_failed] ->
         %{label: on, to: Remote.thread_path(instance), external?: false}

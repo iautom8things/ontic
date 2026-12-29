@@ -1672,8 +1672,9 @@ defmodule OnticWeb.Peer.OperatorController do
   def detail(%Row{kind: :proposal, data: %{item: %{refs: %{"scribe_proposal" => _}} = item}}),
     do: ScribeNote.detail(item)
 
-  # It takes Skip here. A machine on an older Ontic does not say so.
-  def detail(%Row{kind: :proposal}), do: %{"skip" => true}
+  # It takes Skip here, and `adds` names the button. A machine on an older Ontic says neither.
+  def detail(%Row{kind: :proposal, data: %{item: %{refs: refs}}}),
+    do: compact(%{"skip" => true, "adds" => Enum.find(~w(link_kind_key kind_key), &refs[&1])})
 
   def detail(%Row{kind: kind, data: %{update: update}})
       when kind in [:update_approval, :update_failed],

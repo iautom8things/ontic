@@ -7,6 +7,7 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   @moduletag :web_platform
 
   import Ecto.Query, only: [from: 2]
+  import Phoenix.LiveViewTest, only: [render_component: 2]
 
   alias Ontic.{Attention, FleetStub, Holds, Ledger, Ontology, Pending, Repo, Sources}
   alias Ontic.Fleet.Remote
@@ -201,7 +202,11 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
       item = item!(:proposal, "A proposal to skip", refs, %{offers: ["approve"]})
       id = "item-" <> item.id
       snapshot = ReadController.build_snapshot()
-      assert Remote.offered(linked_row(item.id, snapshot)) == ["approve", "settle"]
+      row = linked_row(item.id, snapshot)
+      assert Remote.offered(row) == ["approve", "settle"]
+      assert row.data.meta[:adds] == if(refs["kind_key"], do: "kind_key")
+      card = render_component(&OnticWeb.ObjectComponents.home_object/1, row: row)
+      assert card =~ if(refs["kind_key"], do: "Add this kind", else: "Approve")
 
       older =
         update_in(snapshot["waiting"], fn all -> Enum.map(all, &%{&1 | "detail" => nil}) end)

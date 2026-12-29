@@ -2129,7 +2129,7 @@ defmodule OnticWeb.HomeTest do
   end
 
   @tag spec: "ontic.web.threads.req.question_card"
-  test "an agent's question waits on Home as Answer, which opens its thread with the question pinned",
+  test "an agent's question is answered on Home, and its row opens the thread with it pinned",
        %{conn: conn, s: s} do
     session = session!(s.pm, %{})
 
@@ -2193,16 +2193,26 @@ defmodule OnticWeb.HomeTest do
              "Answer"
            )
 
-    # Its card shows the question and sends them to the thread; Home answers nothing.
-    view |> element("#waiting-row-#{id}-open") |> render_click()
-    assert has_element?(view, "#object-question-h-291-q-0", "Which color should the button be?")
+    # Its card takes the answer, as the card of a linked machine does.
+    card = "#object-question-h-291"
+    other = home(conn)
 
-    assert has_element?(
-             view,
-             ~s(#object-question-h-291-answer[href="/chat/triage-pm?item=h-291"])
-           )
+    for page <- [view, other] do
+      page |> element("#waiting-row-#{id}-open") |> render_click()
+      assert has_element?(page, card <> "-q-0", "Which color should the button be?")
+      assert has_element?(page, card <> "-q-1", "When should it ship?")
+      assert has_element?(page, card <> "-dismiss", "Dismiss")
+      open = ~s(#{card}-open[href="/chat/triage-pm?item=h-291"])
+      assert has_element?(page, open, "Open thread")
+    end
 
-    refute has_element?(view, "#object-question-h-291 form")
+    # Its session is gone, so Ontic withdraws it, and the card open elsewhere closes too.
+    view |> element(card <> "-form") |> render_submit(%{"note" => "Red, today"})
+    assert %Hold{status: :withdrawn} = Repo.get_by!(Hold, ref: "h-291")
+    Attention.broadcast()
+
+    for page <- [view, other],
+        do: assert(eventually(fn -> not has_element?(page, card <> "-form") end, 5_000))
   end
 
   @tag spec: "ontic.attention.restart_sessions"
@@ -2268,6 +2278,8 @@ defmodule OnticWeb.HomeTest do
              "#object-#{id}-restart[data-intent=tertiary]",
              "Restart its sessions"
            )
+
+    assert has_element?(view, "#object-#{id}-open[href='/chat/#{agent.slug}']", "Open thread")
 
     Ontic.Runtime.Records.end_row!(old, :restarted, DateTime.utc_now())
     send(view.pid, {:ledger_changed, %{tables: ["sessions"]}})

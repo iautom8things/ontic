@@ -562,6 +562,9 @@ defmodule Ontic.Fleet.Remote do
   # ticket's ref, board and link and its project, a chat
   # slug, a project and a path. Anything missing or malformed is left out,
   # so an older snapshot reads as an empty map.
+  defp meta(:proposal, %{"skip" => true, "adds" => adds}) when adds in ~w(kind_key link_kind_key),
+    do: %{skip?: true, adds: adds}
+
   defp meta(:proposal, %{"skip" => true}), do: %{skip?: true}
 
   defp meta(kind, %{} = detail) when kind in @home_kinds do
