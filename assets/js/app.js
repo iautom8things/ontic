@@ -853,11 +853,12 @@ function previewControl(el, state, value, loadingComplete) {
   const aria = state === "checked" || state === "pressed" ? `aria-${state}` : null
   const prior = el.hasAttribute(marker) ? pendingControls.get(el) : null
   const original = prior?.original ?? (aria && el.getAttribute(aria))
-  const pending = {original}
-  pendingControls.set(el, pending)
   el.setAttribute(marker, String(value))
   if (aria) el.setAttribute(aria, String(value))
+  if (!loadingComplete) return
 
+  const pending = {original}
+  pendingControls.set(el, pending)
   loadingComplete.then(() => requestAnimationFrame(() => {
     if (pendingControls.get(el) !== pending) return
     pendingControls.delete(el)
@@ -881,8 +882,12 @@ function applyOptimisticControl(target, {event, eventType, loadingComplete}) {
   if (eventType !== "click") return
 
   if (target.matches('[data-optimistic-group] > [role="radio"][data-control]')) {
+    // Focus arrives by broadcast after the empty click reply.
+    const settle = event === "set_domain_focus" ? null : loadingComplete
     for (const option of target.parentElement.querySelectorAll(':scope > [role="radio"]')) {
-      previewControl(option, "checked", option === target, loadingComplete)
+      const checked = option === target
+      if (!settle && option.getAttribute("aria-checked") === String(checked)) continue
+      previewControl(option, "checked", checked, settle)
     }
     return
   }

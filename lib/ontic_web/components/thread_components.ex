@@ -1807,6 +1807,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :harness, :atom, required: true
   attr :tiers, :list, required: true
   attr :tier, :string, default: nil
+  attr :linked, :boolean, default: false
 
   # On Claude the hint of the button says what Fast costs while it is off. The
   # phone has no hint, so turning it on shows the same line under the composer
@@ -1827,6 +1828,7 @@ defmodule OnticWeb.ThreadComponents do
           intent={:secondary}
           size="xs"
           pressed={@tier == tier.id}
+          data-no-optimistic={@linked}
           title={if @tier != tier.id, do: @cost}
           phx-click={
             if(@tier == tier.id,
@@ -2087,6 +2089,7 @@ defmodule OnticWeb.ThreadComponents do
       harness={@harness}
       tiers={@switch.tiers}
       tier={@switch.tier}
+      linked
     />
     """
   end

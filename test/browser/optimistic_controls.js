@@ -59,4 +59,41 @@ async page => {
   } finally {
     await page.evaluate(() => window.liveSocket.disableLatencySim())
   }
+
+  // Let the empty reply through, but hold the broadcast for two paints.
+  const tab = await page.context().newPage()
+  const held = []
+  let pause = false
+  await tab.routeWebSocket(/\/live\/websocket/, ws => {
+    const server = ws.connectToServer()
+    server.onMessage(message => {
+      if (pause && typeof message === "string" && JSON.parse(message)[3] === "diff") {
+        held.push(() => ws.send(message))
+      } else ws.send(message)
+    })
+  })
+  try {
+    await tab.setViewportSize({width: 1440, height: 900})
+    await tab.goto(new URL("/threads", page.url()).href)
+    const focus = tab.locator(".phx-connected #domain-switch")
+    const original = await focus.locator("[data-state=lit]").getAttribute("id")
+    const next = focus.locator("[data-state=unlit]:enabled").first()
+    const id = await next.getAttribute("id")
+    pause = true
+    await next.click()
+    await tab.locator(`#${id}:not(.phx-click-loading)`).waitFor()
+    const steady = await tab.locator("#" + id).evaluate(async tile => {
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      return tile.dataset.state === "unlit" && tile.ariaChecked === "true"
+    })
+    pause = false
+    held.forEach(send => send())
+    await tab.locator(`#${id}[data-state=lit]:not([data-optimistic-checked])`).waitFor()
+    await tab.locator("#" + original).click()
+    await tab.locator(`#${original}[data-state=lit]`).waitFor()
+    expect(steady, "focus must stay selected between the reply and the broadcast")
+  } finally {
+    await tab.close()
+  }
 }
