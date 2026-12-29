@@ -44,6 +44,11 @@ async (page, {requests}) => {
     const mark = async () => {
       await tab.getByText("rm -rf /srv/old-cases").filter({visible: true}).last().evaluate(e => { e.dataset.probe = "" })
     }
+    // The drawer puts the focus in its search field a moment after it shows, and that ends a selection.
+    const drawer = async () => {
+      await tab.keyboard.press("ControlOrMeta+b")
+      await el("#bw-quick-drawer :focus").waitFor()
+    }
     const surfaces = [
       ["agent message", "/chat/triage-pm", null, ["#entries [data-entry=agent] p"], "See ont-ab12", true],
       ["linked thread", "/instances/sparebox/chat/triage-pm", mark, ["[data-probe]"], "", false],
@@ -51,7 +56,7 @@ async (page, {requests}) => {
       ["settings", "/settings", null, ["#main h1"], "", false],
       ["pull requests", "/prs", null, ["#main h1"], "", false],
       ["ticket", "/tickets/local/ont-ab12", null, ["#main h1"], "", false],
-      ["ticket drawer", "/chat/triage-pm", () => tab.keyboard.press("ControlOrMeta+b"), ["#bw-quick-drawer h2"], "", false],
+      ["ticket drawer", "/chat/triage-pm", drawer, ["#bw-quick-drawer h2"], "", false],
       ...(phone ? [["diff", review, async () => {
         await press("#diff-drawer-toggle")
         await hit(el("#diff-file-0"))

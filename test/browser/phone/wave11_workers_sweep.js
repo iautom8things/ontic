@@ -29,7 +29,11 @@ async page => {
       await find(".phx-connected " + (phone ? "#start-worker-bar" : "#start-worker")).click()
       await setup("form").waitFor()
     }
-    const closed = () => setup("sheet").waitFor({state: "detached"})
+    // The sheet steps back in history as it closes, and that step would stop the next page.
+    const closed = async () => {
+      await setup("sheet").waitFor({state: "detached"})
+      await tab.waitForFunction(() => !history.state?.onticSheet)
+    }
     const title = "Check the import"
     const brief = "Check the dates against the original file. ".repeat(110) + "Report."
     const restored = async () => {
