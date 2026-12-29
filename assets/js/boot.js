@@ -13,6 +13,8 @@ try {
     const most = Math.round(window.innerWidth * 0.45)
     root.style.setProperty("--o-layout-side", `max(260px, min(${Math.round(width)}px, 480px, ${most}px - var(--o-sp-14)))`)
   }
+  // The desk's sidebar stays away until they bring it back (ontic.web.shell.req.hide_sidebar).
+  if (localStorage.getItem("ontic:sidebar") === "hidden") root.dataset.sidebar = "hidden"
   const share = Number(localStorage.getItem("ontic:rail-projects"))
   if (share > 0 && share <= 100) root.style.setProperty("--o-rail-projects", share + "%")
   if (localStorage.getItem("ontic:rail-projects-fold") === "folded") root.dataset.railProjects = "folded"

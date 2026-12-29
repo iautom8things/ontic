@@ -366,7 +366,7 @@ defmodule OnticWeb.LinkedFilesTest do
     render_async(view)
     assert has_element?(view, "#diff-file-0", "lib/c.ex")
 
-    # Cmd+D closes it and opens it again.
+    # Cmd+Shift+D closes it and opens it again.
     render_hook(view, "toggle_diff", %{})
     refute has_element?(view, "#diff-sheet")
 

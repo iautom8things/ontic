@@ -73,11 +73,15 @@ defmodule OnticWeb.Layouts do
         waiting={@waiting}
         threads={@threads}
       />
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div id="page-column" class="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
         <div id="top-stack" data-band="top" class="shrink-0 bg-canvas touch:pt-safe">
           <.reconnect_banner />
           <.default_look_banner :if={@look.default?} current_path={@current_path} />
           <.comeback_bar />
+        </div>
+        <%!-- It stands over main's top left corner, so it is in one place on every page. --%>
+        <div class="relative h-0">
+          <.sidebar_button waiting={@waiting} />
         </div>
         <main
           id="main"

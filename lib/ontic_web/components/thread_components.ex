@@ -118,7 +118,7 @@ defmodule OnticWeb.ThreadComponents do
          (docs/design/STYLE.md, Phone shell). --%>
     <header
       id="thread-header"
-      class="@container flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-2 py-1 backdrop-blur-lg desk:flex-wrap desk:gap-x-2 desk:px-4 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
+      class="@container flex min-h-(--o-row-lg) items-center border-b border-line bg-glass px-2 py-1 backdrop-blur-lg desk:flex-wrap desk:gap-x-2 desk:pr-4 desk:pl-14 phone-side:pl-4 max-desk:h-13 max-desk:min-h-0 max-desk:bg-canvas max-desk:py-0 max-desk:backdrop-blur-none"
     >
       <.link
         :if={!(@thread && @thread.parent)}
@@ -395,7 +395,7 @@ defmodule OnticWeb.ThreadComponents do
         id="header-diff-toggle"
         icon="hero-code-bracket-square"
         label="Diff"
-        title="Diff (⌘D)"
+        title="Diff (⌘⇧D)"
         phx-click="toggle_diff"
         class="max-desk:hidden"
       />
@@ -9334,7 +9334,7 @@ defmodule OnticWeb.ThreadComponents do
         </div>
         <div id="composer-stash-note" phx-update="ignore" hidden>
           <p class="px-1 text-caption text-graphite">
-            Stashed prompt ready · press ⌘S on an empty field to restore
+            Stashed prompt ready · press ⌘D on an empty field to restore
           </p>
         </div>
         <template id="composer-pending">
@@ -9719,12 +9719,6 @@ defmodule OnticWeb.ThreadComponents do
               if (e.isComposing || e.keyCode === 229) return
               const mod = e.metaKey || e.ctrlKey
               const running = this.el.dataset.running === "true"
-              // Cmd+S / Ctrl+S stashes non-empty text+chips or pops stash when empty.
-              if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
-                e.preventDefault()
-                this.toggleStash()
-                return
-              }
               // Option+Up while running pulls latest queued message back into composer.
               if (running && e.altKey && !mod && !e.shiftKey && e.key === "ArrowUp") {
                 e.preventDefault()
@@ -9775,6 +9769,8 @@ defmodule OnticWeb.ThreadComponents do
             // in the field for them to finish: the side chat's /btw leads
             // what they had typed, and a note follows it. A note for a thread
             // the page has not opened yet waits in that thread's draft.
+            // Cmd+D (the .Keys hook) stashes text and chips, or pops the stash when empty.
+            this.input.addEventListener("ontic:toggle-draft", () => this.toggleStash())
             this.input.addEventListener("ontic:prefill", e => this.prefill(e.detail.text, true))
             this.handleEvent("composer:prefill", ({thread, text}) => {
               if (thread === this.thread) return this.prefill(text, false)

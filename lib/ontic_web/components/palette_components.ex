@@ -1782,6 +1782,20 @@ defmodule OnticWeb.PaletteComponents do
       },
       %{label: "New ticket", icon: "hero-plus-mini", path: ~p"/tickets/new"},
       %{label: "Start a worker", icon: "hero-play-mini", path: ~p"/workers?start=worker"},
+      %{
+        label: "Hide sidebar",
+        icon: "hero-bars-3-center-left-mini",
+        action: "sidebar",
+        desk?: true,
+        sidebar: :shown
+      },
+      %{
+        label: "Show sidebar",
+        icon: "hero-bars-3-center-left-mini",
+        action: "sidebar",
+        desk?: true,
+        sidebar: :hidden
+      },
       %{label: "Flip the theme", icon: "hero-moon", action: "theme"}
     ] ++ machines()
   end
@@ -1903,12 +1917,23 @@ defmodule OnticWeb.PaletteComponents do
       data-request={@row[:asks]}
       data-verbs={@row[:verbs]}
       data-key={
-        @row[:path] || "#{@row[:action]} #{@row[:group] || @row[:machine] || @row[:request_id]}"
+        @row[:path] ||
+          "#{@row[:action]} #{@row[:group] || @row[:machine] || @row[:request_id] || @row[:sidebar]}"
       }
       role="option"
       aria-selected="false"
       hidden={@row[:request_id] != nil}
-      class={[current_bar(:row), "group", @row[:desk?] && "max-desk:hidden"]}
+      class={
+        [
+          current_bar(:row),
+          "group",
+          @row[:desk?] && "max-desk:hidden",
+          # The browser alone knows whether the sidebar is away.
+          @row[:sidebar] && "phone-side:hidden",
+          @row[:sidebar] == :shown && "in-data-[sidebar=hidden]:hidden",
+          @row[:sidebar] == :hidden && "not-in-data-[sidebar=hidden]:hidden"
+        ]
+      }
     >
       <.button
         navigate={@row[:path]}
@@ -1988,6 +2013,9 @@ defmodule OnticWeb.PaletteComponents do
 
       "theme" ->
         close_sheet("palette") |> JS.dispatch("ontic:flip-theme")
+
+      "sidebar" ->
+        close_sheet("palette") |> OnticWeb.ShellComponents.toggle_sidebar()
 
       "snap" ->
         close_sheet("palette") |> snap_page()

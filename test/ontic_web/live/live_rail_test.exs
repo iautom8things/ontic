@@ -101,6 +101,8 @@ defmodule OnticWeb.LiveRailTest do
 
     {:ok, view, _html} = live(conn, ~p"/threads")
     assert has_element?(view, "#nav-home-count", Integer.to_string(waiting))
+    # The button of a hidden sidebar carries the same number.
+    assert has_element?(view, "#sidebar-count", ~r/^\s*#{waiting}\s*$/)
     assert has_element?(view, "#nav-home [data-word]", ~r/^Waiting on you$/)
     assert has_element?(view, "#threads-home-count", Integer.to_string(waiting))
     assert has_element?(view, "#threads-home [data-word]", ~r/^Waiting on you$/)
@@ -252,6 +254,21 @@ defmodule OnticWeb.LiveRailTest do
                view,
                "#rail-toolbar #rail-open.hidden\\![aria-controls=rail][aria-expanded=false]"
              )
+    end
+
+    @tag spec: "ontic.web.shell.req.hide_sidebar"
+    test "one button for the sidebar stands before main, in one place on every page, and not on the phone",
+         %{conn: conn} do
+      for path <- ["/", "/workers", "/settings"] do
+        {:ok, view, _html} = live(conn, path)
+
+        assert has_element?(
+                 view,
+                 "#page-column #sidebar-toggle.max-desk\\:hidden.phone-side\\:hidden[phx-hook$='.Sidebar'][aria-label='Hide sidebar']"
+               )
+
+        refute has_element?(view, "#main #sidebar-toggle")
+      end
     end
 
     @tag spec: ["ontic.web.shell.req.inbox", "ontic.web.shell.req.rail_width"]
