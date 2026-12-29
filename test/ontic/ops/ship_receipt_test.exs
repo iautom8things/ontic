@@ -15,7 +15,9 @@ defmodule Ontic.Ops.ShipReceiptTest do
     state_dir = Path.join(dir, "state")
     ship_dir = Path.join(state_dir, "ship")
     File.mkdir_p!(Path.join(ship_dir, "attempts"))
-    put_env(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :state, state_dir))
+    # A machine's key left in the shared config folder would link it for every other test.
+    own = [state: state_dir, config: Path.join(dir, "config")]
+    put_env(Ontic.Paths, Keyword.merge(Ontic.Env.fetch!(Ontic.Paths), own))
     {:ok, ship_dir: ship_dir, state_dir: state_dir}
   end
 
