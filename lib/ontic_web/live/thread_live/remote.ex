@@ -2535,8 +2535,23 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("toggle_diff", _params, socket) do
-    if takes?(socket, "diff"), do: send_update(DiffDrawer, id: "diff-drawer", toggle: true)
-    {:noreply, socket}
+    %{remote: remote} = socket.assigns
+
+    cond do
+      !takes?(socket, "diff") ->
+        {:noreply, socket}
+
+      # The Inspector stands over the Diff in the same column, so it makes room.
+      remote.usage || remote.activity || remote.tab ->
+        send_update(DiffDrawer, id: "diff-drawer", open: true)
+        socket = put(socket, usage: false, tab: nil)
+        to = Fleet.thread_path(remote.instance, remote.slug)
+        {:noreply, if(remote.activity, do: push_patch(socket, to: to), else: socket)}
+
+      true ->
+        send_update(DiffDrawer, id: "diff-drawer", toggle: true)
+        {:noreply, socket}
+    end
   end
 
   def handle_event("stop", _params, socket), do: {:noreply, action(socket, :stop, %{})}
@@ -3414,6 +3429,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       dock={:composer}
     >
       <:overlays>
+        <.live_component
+          :if={@diff?}
+          module={DiffDrawer}
+          id="diff-drawer"
+          linked={@remote.instance}
+          thread={@remote.thread}
+        />
         <.sheet
           :if={@remote.usage}
           id="thread-inspector"
@@ -3454,13 +3476,6 @@ defmodule OnticWeb.ThreadLive.Remote do
           active={match?(%{name: "artifacts"}, @remote.tab)}
           only={tabs(@remote)}
           of={{:linked, Map.take(@remote, [:instance, :slug])}}
-        />
-        <.live_component
-          :if={@diff?}
-          module={DiffDrawer}
-          id="diff-drawer"
-          linked={@remote.instance}
-          thread={@remote.thread}
         />
         <.live_component
           :if={@remote.watching}

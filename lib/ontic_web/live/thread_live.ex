@@ -635,6 +635,12 @@ defmodule OnticWeb.ThreadLive do
 
   defp open_diff(socket, _diff), do: socket
 
+  # The Inspector stands over the Diff in the same column, so it makes room.
+  defp diff_in_place(socket, opts) do
+    send_update(OnticWeb.DiffDrawer, [id: "diff-drawer", open: true] ++ opts)
+    inspect_tab(socket, nil)
+  end
+
   # Cmd K's Open Artifacts lands with ?artifacts=1, which opens the
   # thread's Artifacts pane and leaves the URL.
   defp open_artifacts(%{assigns: %{thread: %{}}} = socket, "1") do
@@ -5633,34 +5639,31 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_event("toggle_diff", _params, socket) do
-    if socket.assigns.diff_available do
-      send_update(OnticWeb.DiffDrawer, id: "diff-drawer", toggle: true)
-    end
+    a = socket.assigns
 
-    {:noreply, socket}
+    cond do
+      !a.diff_available ->
+        {:noreply, socket}
+
+      inspecting?(a[:inspector], a.info_open, evidence_run(a.evidence, a.runs, a.progress)) ->
+        {:noreply, diff_in_place(socket, [])}
+
+      true ->
+        send_update(OnticWeb.DiffDrawer, id: "diff-drawer", toggle: true)
+        {:noreply, socket}
+    end
   end
 
   def handle_event("open_diff_turn", %{"files" => files}, socket) do
-    if socket.assigns.diff_available do
-      clean = decode_turn_files(files)
-
-      send_update(OnticWeb.DiffDrawer,
-        id: "diff-drawer",
-        open: true,
-        scope: :turn,
-        turn_files: clean
-      )
-    end
-
-    {:noreply, socket}
+    if socket.assigns.diff_available,
+      do: {:noreply, diff_in_place(socket, scope: :turn, turn_files: decode_turn_files(files))},
+      else: {:noreply, socket}
   end
 
   def handle_event("open_diff_turn", _params, socket) do
-    if socket.assigns.diff_available do
-      send_update(OnticWeb.DiffDrawer, id: "diff-drawer", open: true)
-    end
-
-    {:noreply, socket}
+    if socket.assigns.diff_available,
+      do: {:noreply, diff_in_place(socket, [])},
+      else: {:noreply, socket}
   end
 
   def handle_event("open_import_cli", _params, socket) do
