@@ -210,6 +210,37 @@ defmodule OnticWeb.ArtifactsDrawerTest do
     end
 
     @tag spec: "ontic.artifacts.drawer"
+    test "path titles lead with the filename and keep the full path for search and reading",
+         ctx do
+      session = session!(ctx.pm, ctx.thread)
+      titles = ["/notes/reports/first.md", "~/notes/second.md", "reports/third.md"]
+
+      files =
+        for {title, seq} <- Enum.with_index(titles, 1) do
+          {exoterm!(session, seq, "file-#{seq}", title), title}
+        end
+
+      report = exoterm!(session, 4, "report", "Harbor API report")
+      link = exoterm!(session, 5, "link", "https://example.org/harbor")
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+
+      for {key, title} <- files do
+        pick = "#artifact-pick-#{key}"
+        assert has_element?(view, "#{pick}[title='#{title}'] .sr-only", title)
+        assert has_element?(view, "#{pick} .text-ink", Path.basename(title))
+        refute has_element?(view, "#{pick} .text-ink", Path.dirname(title))
+        assert has_element?(view, "#{pick} .text-graphite", Path.dirname(title))
+      end
+
+      assert has_element?(view, "#artifact-pick-#{report} .text-ink", "Harbor API report")
+      assert has_element?(view, "#artifact-pick-#{link} .text-ink", "https://example.org/harbor")
+
+      view |> form("#artifacts-search", %{q: "/notes/reports"}) |> render_change()
+      assert has_element?(view, "#artifacts-rows .text-ink", "first.md")
+      refute has_row?(view, report)
+    end
+
+    @tag spec: "ontic.artifacts.drawer"
     test "search and the provider filter narrow it as they type", ctx do
       session = session!(ctx.pm, ctx.thread)
       report = exoterm!(session, 1, "ex-1", "Retry report")
@@ -219,6 +250,8 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
       view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
       assert has_row?(view, report) and has_row?(view, chart)
+      assert has_element?(view, "header.grid-cols-1 #artifacts-filter.flex-wrap")
+      assert has_element?(view, "#artifact-pick-#{report}[class*='max-desk:min-h-(--o-hit)']")
 
       view |> form("#artifacts-search", %{q: "chart"}) |> render_change()
       refute has_row?(view, report)
