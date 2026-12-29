@@ -896,6 +896,10 @@ defmodule OnticWeb.Peer.Scope do
     agreed([project: made.project_id, session: made.session_id, agent: made.agent_id], thread)
   end
 
+  # A stopped turn is its thread's. The agent that runs a project's thread may be in none.
+  def row_domain(%Row{data: %{session: %Session{} = session}}, _lookup),
+    do: session_domain(session)
+
   def row_domain(%Row{data: %{proposal: made}}, _lookup),
     do: agreed(project: made.project_id, session: made.session_id, agent: made.lead_id)
 
