@@ -1,12 +1,13 @@
 // A link to a card opens the thread at the card's own place, with what led to it above.
 async page => {
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
-  const misses = []
+  const misses = [], webkit = process.env.ONTIC_BROWSER === "webkit"
   for (const [width, height, first] of [[1440, 900, 1810], [390, 844, 1820]]) {
     const tab = await page.context().browser().newPage({
       viewport: {width, height}, storageState: await page.context().storageState()
     })
-    tab.on("pageerror", error => misses.push(width + " page error: " + error.message.slice(0, 200)))
+    // WebKit calls a size that is told one frame later an error.
+    tab.on("pageerror", error => error.message.startsWith("ResizeObserver loop") || misses.push(width + " page error: " + error.message.slice(0, 200)))
     const chat = "/chat/release-notes-" + width
     const step = async (name, run) => {
       try {
@@ -52,9 +53,13 @@ async page => {
     // Wheel up from the card: the page moves, and older messages come.
     const scrollsUp = async (check, id) => {
       const before = await look(id)
-      await tab.mouse.wheel(0, -300)
-      await tab.waitForTimeout(500)
-      const moved = await look(id)
+      // In WebKit older messages that come in end the wheel's scroll, so it may take some more.
+      let moved = before
+      for (let n = 0; n < (webkit ? 6 : 1) && moved.top <= before.top + 100; n++) {
+        await tab.mouse.wheel(0, -300)
+        await tab.waitForTimeout(500)
+        moved = await look(id)
+      }
       check(moved.top > before.top + 100, {before, moved})
       for (let n = 0; n < 12; n++) { await tab.mouse.wheel(0, -1500); await tab.waitForTimeout(250) }
       const after = await look(id)
