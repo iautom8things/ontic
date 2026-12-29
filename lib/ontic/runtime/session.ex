@@ -1481,8 +1481,7 @@ defmodule Ontic.Runtime.Session do
 
     cond do
       OwnServers.Antigravity.guarded?(launch) ->
-        # agy does not say when it reads its servers again, so Ontic looks at them here too.
-        Allowances.checked(s.session.id, launch)
+        look_again(s)
         {:ok, s}
 
       Hook.write(hook) == :ok ->
@@ -1494,14 +1493,29 @@ defmodule Ontic.Runtime.Session do
     end
   end
 
+  # agy does not say when it reads its servers again. So Ontic looks at them before each turn,
+  # when something wakes agy within one, and before Run free lets what waits run.
+  defp look_again(%{launch: %{harness: :antigravity, own_servers: %{on?: true}} = launch} = s),
+    do: Allowances.checked(s.session.id, launch)
+
+  defp look_again(_s), do: :ok
+
   # A timer or a background command that ended wakes agy within its prompt, and then it reads
   # its hooks again. It says so just before. For a loop it says nothing, so there only
   # `unasked_call/2` finds a call.
   defp woken(%{launch: %{harness: :antigravity, own_servers: %{on?: true}}} = s, {:job_done, job})
        when not is_map_key(job, :status) or job.status in [:completed, :failed] do
-    if s.finished? or OwnServers.Antigravity.guarded?(s.launch),
-      do: s,
-      else: stop_own_servers(s, @hook_changed)
+    cond do
+      s.finished? ->
+        s
+
+      OwnServers.Antigravity.guarded?(s.launch) ->
+        look_again(s)
+        s
+
+      true ->
+        stop_own_servers(s, @hook_changed)
+    end
   end
 
   defp woken(s, _event), do: s
@@ -1760,7 +1774,7 @@ defmodule Ontic.Runtime.Session do
   # hold of one is left to wait (ontic.runtime.own_servers.run_free).
   defp effect({:record, {:mode, mode}} = record, s) do
     free? = Gate.run_free?(%{mode: mode})
-    if not free?, do: Ontic.Holds.end_allowances(s.session.id)
+    if free?, do: look_again(s), else: Ontic.Holds.end_allowances(s.session.id)
     Rows.update(s.session.id, &Map.put(&1, :mode, mode))
     Records.apply!(s.session, elem(record, 1))
     if free?, do: Asks.run_free(s.session.id)

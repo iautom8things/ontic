@@ -8,11 +8,11 @@ defmodule Ontic.OwnServers.Antigravity do
   apart, by the names agy gives them: a server of a plugin is `<plugin's folder>_<server>`.
 
     * One of the owner's settings file is local (`Ontic.OwnServers.local?/1`).
-    * One of a plugin of the owner's is local when a command starts it, or when it has no
-      command and every URL it gives is http or https on 127.0.0.1, localhost or ::1. Any
-      other URL makes it a connector, which carries no source. So does one on the port of
-      mcpd, which passes calls on to outside accounts. One the plugin calls slack, jira or
-      mcpd-questions has no source either, nor does a name that two of them have.
+    * One of a plugin of the owner's is local when a command starts it, or when every URL it
+      gives is http or https on 127.0.0.1, localhost or ::1. One with both a command and a URL
+      is not local. Any other URL makes it a connector, which carries no source. So does one
+      on the port of mcpd, which passes calls on to outside accounts. One the plugin calls
+      slack, jira or mcpd-questions has no source either, nor does a name that two of them have.
     * One of the project stays out. agy keeps no approval of a single server, and it asks
       nobody before it starts them.
     * One nobody can place is the owner's with no source, so each call to it asks.
@@ -23,11 +23,15 @@ defmodule Ontic.OwnServers.Antigravity do
   `ontic` is taken and leaves a taken mount out, and `taken/1` looks again before each turn,
   since agy reads the project's servers only then.
 
+  A file that gives a key twice in one object counts as one nobody can read: Ontic and agy
+  could each take another of the two.
+
   agy tells nobody which tools only read, so every tool counts as one that does more.
 
   Every call asks because of `Ontic.Harness.Antigravity.Hook`, and agy runs a call when that
   hook is gone. `guarded?/1` looks before each turn.
   """
+  alias Jason.OrderedObject
   alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Mcpd.{HTTP, Policy}
   alias Ontic.OwnServers.Digest
@@ -145,15 +149,17 @@ defmodule Ontic.OwnServers.Antigravity do
 
   # The gate reads a name with "_" for its odd characters, so names count as it reads them.
   defp has?(path, prefix, name) do
-    case json(path) do
-      {:ok, %{"mcpServers" => %{} = servers}} ->
-        called = Normalize.mcp_name(name)
-        Enum.any?(Map.keys(servers), &(Normalize.mcp_name(prefix <> &1) == called))
+    case object(path) do
+      {:ok, %OrderedObject{values: values}} ->
+        # Each name counts, also in a file that gives a key twice.
+        names =
+          for {"mcpServers", %OrderedObject{values: servers}} <- values,
+              {server, _definition} <- servers,
+              do: Normalize.mcp_name(prefix <> server)
 
-      {:ok, _none} ->
-        false
+        Normalize.mcp_name(name) in names
 
-      _unreadable ->
+      :error ->
         String.starts_with?(name, prefix) and
           written?(path, String.replace_prefix(name, prefix, ""))
     end
@@ -268,21 +274,30 @@ defmodule Ontic.OwnServers.Antigravity do
 
   defp here?(_no_command, urls), do: urls != [] and Enum.all?(urls, &loopback?/1)
 
-  # URI.parse/1 reads "http://[::1].example.com" as ::1 and drops a port it cannot read, so
-  # URI.new/1 has to take the URL first.
-  defp loopback?("" <> _ = url) do
-    with {:ok, %URI{userinfo: nil}} <- URI.new(url),
-         %URI{scheme: scheme, host: "" <> _ = host, port: port} <- URI.parse(url) do
-      scheme in ~w(http https) and String.downcase(host) in @loopback and not mcpd_port?(port)
+  # Every loopback name reaches mcpd, so its port alone tells. While nobody can read its
+  # address, any port could be its.
+  defp loopback?(url) do
+    with {host, port} when host in @loopback <- address(url),
+         {_host, mcpd} <- address(HTTP.base_url()) do
+      port != mcpd
     else
       _elsewhere -> false
     end
   end
 
-  defp loopback?(_no_text), do: false
+  # The host and port of an http or https URL. URI.parse/1 reads "http://[::1].example.com" as
+  # ::1 and drops a port it cannot read, so URI.new/1 has to take the URL first.
+  defp address("" <> _ = url) do
+    with {:ok, %URI{scheme: scheme, userinfo: nil}} when scheme in ~w(http https) <- URI.new(url),
+         %URI{host: "" <> _ = host, port: port} when host != "" and port in 1..65_535 <-
+           URI.parse(url) do
+      {String.downcase(host), port}
+    else
+      _unread -> nil
+    end
+  end
 
-  # Every loopback name reaches mcpd, so its port alone tells. Without one, any could be its.
-  defp mcpd_port?(port), do: URI.parse(HTTP.base_url()).port in [nil, port]
+  defp address(_no_text), do: nil
 
   # The owner's word in config.json counts before what the plugin says of itself.
   defp enabled?(config, plugin) do
@@ -326,16 +341,38 @@ defmodule Ontic.OwnServers.Antigravity do
     end
   end
 
-  # agy leaves an empty file behind, and one it does not have is no error.
+  # Of a key given twice Jason keeps the first and other parsers the last, so such a file is
+  # not read at all.
   defp json(path) do
-    with {:ok, text} <- File.read(path),
-         {:text, false} <- {:text, String.trim(text) == ""},
-         {:ok, %{} = found} <- Jason.decode(text) do
-      {:ok, found}
+    with {:ok, object} <- object(path), false <- twice?(object) do
+      {:ok, plain(object)}
     else
-      {:text, true} -> {:ok, %{}}
-      {:error, reason} when reason in [:enoent, :enotdir] -> {:ok, %{}}
       _unreadable -> {:unreadable, path}
     end
   end
+
+  # agy leaves an empty file behind, and one it does not have is no error.
+  defp object(path) do
+    with {:ok, text} <- File.read(path),
+         {:text, false} <- {:text, String.trim(text) == ""},
+         {:ok, %OrderedObject{} = object} <- Jason.decode(text, objects: :ordered_objects) do
+      {:ok, object}
+    else
+      {:text, true} -> {:ok, %OrderedObject{}}
+      {:error, reason} when reason in [:enoent, :enotdir] -> {:ok, %OrderedObject{}}
+      _unreadable -> :error
+    end
+  end
+
+  defp twice?(%OrderedObject{values: values}) do
+    {keys, inner} = Enum.unzip(values)
+    Enum.uniq(keys) != keys or twice?(inner)
+  end
+
+  defp twice?(list) when is_list(list), do: Enum.any?(list, &twice?/1)
+  defp twice?(_text_or_number), do: false
+
+  defp plain(%OrderedObject{values: values}), do: Map.new(values, fn {k, v} -> {k, plain(v)} end)
+  defp plain(list) when is_list(list), do: Enum.map(list, &plain/1)
+  defp plain(text_or_number), do: text_or_number
 end

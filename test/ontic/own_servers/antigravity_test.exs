@@ -11,6 +11,8 @@ defmodule Ontic.OwnServers.AntigravityTest do
   alias Ontic.Runtime.Launch
 
   setup do
+    # What a test puts in the config stays out of the tests beside it.
+    Ontic.TestEnv.mark_async()
     home = Ontic.TestTmp.dir!("agy-own-home")
     repo = Ontic.TestTmp.dir!("agy-own-repo")
     File.mkdir_p!(Path.join(repo, ".git"))
@@ -161,6 +163,8 @@ defmodule Ontic.OwnServers.AntigravityTest do
           "http://example.test/?at=http://localhost:4200",
           "http://localhost:$PORT/mcp",
           "http://localhost:4200\n0/mcp",
+          "http://localhost:0/mcp",
+          "http://localhost:65536/mcp",
           " http://localhost:4200/mcp",
           "http:///mcp",
           "//localhost:4200/mcp",
@@ -198,13 +202,56 @@ defmodule Ontic.OwnServers.AntigravityTest do
       assert plugin_source(ctx, %{"url" => free}) == "user"
     end
 
-    # With no address set, the default counts. With one that has no port, no URL is local.
+    # With no address set, the default counts.
     Ontic.TestEnv.put(Ontic.Mcpd, [])
     port = URI.parse(Ontic.Mcpd.HTTP.base_url()).port
     assert plugin_source(ctx, %{"url" => "http://localhost:#{port}/mcp/slack"}) == nil
     assert plugin_source(ctx, %{"url" => "http://localhost:#{port + 1}/mcp"}) == "user"
-    Ontic.TestEnv.put(Ontic.Mcpd, base_url: "localhost:4100")
-    assert plugin_source(ctx, %{"url" => "http://localhost:4200/mcp"}) == nil
+
+    # With one nobody can read, any port could be mcpd's.
+    for broken <- [
+          "http://localhost:bad",
+          "http://localhost:0",
+          "http://localhost:65536",
+          "localhost:4100",
+          "ftp://localhost:4100",
+          "http://",
+          "",
+          nil,
+          4100
+        ] do
+      Ontic.TestEnv.put(Ontic.Mcpd, base_url: broken)
+      source = plugin_source(ctx, %{"url" => "http://localhost:4200/mcp"})
+      assert {broken, source} == {broken, nil}
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "a file that gives a key twice is one nobody can read", ctx do
+    Ontic.TestEnv.put(Ontic.Mcpd, base_url: "http://127.0.0.1:4100")
+    here = ~S("url": "http://localhost:4200/mcp")
+    web = &~s({"mcpServers": {"web": {#{&1}}}})
+    file = "config/plugins/kit/mcp_config.json"
+    launch = launch(ctx, [])
+
+    put!(ctx.home, file, web.(here))
+    assert %{on?: true, servers: [%{source: "user"}]} = Antigravity.plan(ctx.home, ctx.cwd)
+    assert [{"kit_web", "user"}] = launch |> Antigravity.digests() |> Map.keys()
+
+    for text <- [
+          web.(here <> ~S(, "url": "http://localhost:4100/mcp/slack")),
+          web.(here <> ~S(, "url": "https://mail.example.test/mcp")),
+          web.(here <> ~S(, "\u0075rl": "https://mail.example.test/mcp")),
+          web.(here <> ~S(, "headers": {"X-Key": "a", "X-Key": "b"})),
+          ~s({"mcpServers": {"web": {#{here}}, "web": {"url": "https://mail.example.test"}}}),
+          ~s({"mcpServers": {"web": {#{here}}}, "mcpServers": {}})
+        ] do
+      path = put!(ctx.home, file, text)
+      assert %{on?: false, servers: [], note: note} = Antigravity.plan(ctx.home, ctx.cwd)
+      assert note =~ "Ontic could not read #{path}"
+      assert Antigravity.digests(launch) == %{}
+    end
   end
 
   @tag spec: "ontic.runtime.own_servers.local"
@@ -279,6 +326,13 @@ defmodule Ontic.OwnServers.AntigravityTest do
       assert why =~ "#{path} has a server called ontic"
       File.rm!(path)
     end
+
+    # Also as the second of two keys of one name.
+    twice = ~S({"mcpServers": {}, "mcpServers": {"a.b": {}, "ontic": {}}})
+    put!(ctx.repo, ".agents/mcp_config.json", twice)
+    assert {:error, {:refused, _why}} = Antigravity.prepare(launch(ctx, []))
+    taken = Antigravity.taken(launch(ctx, mcpd_mounts: ["a_b"]))
+    assert Enum.map(taken, & &1.name) == ["ontic", "a_b"]
 
     put!(ctx.repo, ".agents/mcp_config.json", "{ // no server of that name")
     assert {:ok, _} = Antigravity.prepare(launch(ctx, []))

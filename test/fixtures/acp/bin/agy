@@ -23,6 +23,7 @@ the turn replies "ok" and ends:
   !timer                a schedule call that stays open while the agent goes on
   !rang                 that call completes, which wakes the agent
   !unhook               deletes the hook in the folder of --add-dir
+  !move FROM TO         moves a file, as something that changes the settings within a turn
   !usage IN OUT         a usage_update carrying token counts
   !error CODE MESSAGE   answers the prompt with that JSON-RPC error
   !silent               ends the turn with nothing more
@@ -277,6 +278,9 @@ class Agy:
         folder = os.path.join(sys.argv[sys.argv.index("--add-dir") + 1], ".agents")
         os.chmod(folder, 0o700)
         os.remove(os.path.join(folder, "hooks.json"))
+
+    def d_move(self, arg):
+        os.replace(*arg.split())
 
     def d_usage(self, arg):
         parts = (arg.split() + ["0", "0"])[:2]
