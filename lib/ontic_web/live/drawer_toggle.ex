@@ -21,10 +21,7 @@ defmodule OnticWeb.DrawerToggle do
         id="diff-drawer-toggle"
         intent={:tertiary}
         class="w-full justify-start gap-2"
-        phx-click={
-          close_sheet("thread-more")
-          |> JS.push(if(@open, do: "close", else: "open"), target: "#diff-drawer")
-        }
+        phx-click={close_sheet("thread-more") |> JS.push("toggle_diff")}
         aria-controls="diff-sheet"
         aria-expanded={to_string(@open)}
       >

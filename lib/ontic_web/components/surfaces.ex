@@ -2189,7 +2189,10 @@ defmodule OnticWeb.Components.Surfaces do
             if (!row || !row.id || !this.el.contains(row) || picked(row)) return
             event.preventDefault()
             if (!x && !y) { const r = row.getBoundingClientRect(); x = r.left + 16; y = r.bottom }
-            pushAside("ctx_open", {row: row.id, x: Math.round(x), y: Math.round(y)}, this.el)
+            // A row that the browser drew itself says what it is, since the server never saw it.
+            const {localMatch, key, label} = row.dataset
+            const own = localMatch ? {path: key, label} : {}
+            pushAside("ctx_open", {row: row.id, x: Math.round(x), y: Math.round(y), ...own}, this.el)
           }
           this.el.addEventListener("contextmenu", event => {
             if (event.defaultPrevented || (event.shiftKey && event.button === 2)) return
