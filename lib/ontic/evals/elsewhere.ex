@@ -80,7 +80,10 @@ defmodule Ontic.Evals.Elsewhere do
          nil <- connects(peer),
          nil <- if(Sides.walled?(experiment), do: "A clean room runs on this machine only."),
          nil <- unless(domain, do: "It mixes work and personal, so it runs on this machine only."),
-         nil <- unless(domain in peer.allowed_domains, do: "#{machine} is not linked for this.") do
+         nil <-
+           unless(domain in peer.allowed_domains,
+             do: "#{machine} is not linked for #{domain} agents."
+           ) do
       nil
     else
       {:error, why} -> why

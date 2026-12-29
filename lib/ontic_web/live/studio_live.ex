@@ -652,7 +652,7 @@ defmodule OnticWeb.StudioLive do
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0">
-          <p class="text-body text-ink">{stands(@experiment.status, @experiment[:machine])}</p>
+          <p class="text-body text-ink">{stands(@experiment)}</p>
           <p :if={@experiment[:reason]} id="studio-reason" class="text-body-sm text-ink-2">
             {@experiment.reason}
           </p>
@@ -679,18 +679,19 @@ defmodule OnticWeb.StudioLive do
     """
   end
 
-  defp stands(:running, "" <> _ = machine), do: "It runs on #{machine} now."
-  defp stands(:planned, _machine), do: "Planned. No run has started."
+  # A run elsewhere has a reason while its machine gives no answer.
+  defp stands(%{status: :running, machine: "" <> _ = machine, reason: "" <> _}),
+    do: "It waits for #{machine}."
 
-  defp stands(:waiting, _machine),
-    do: "The known cases run first. Then this one starts by itself."
+  defp stands(%{status: :running, machine: "" <> _ = machine}), do: "It runs on #{machine} now."
+  defp stands(%{status: status}), do: stands(status)
 
-  defp stands(:running, _here), do: "It runs now."
-  defp stands(:paused, _machine), do: "Paused. Finished runs are kept."
-  defp stands(:stopped, _machine), do: "Stopped. Finished runs are kept."
-
-  defp stands(:done, _machine),
-    do: "The first round is clear. A second, fresh one shows whether it holds."
+  defp stands(:planned), do: "Planned. No run has started."
+  defp stands(:waiting), do: "The known cases run first. Then this one starts by itself."
+  defp stands(:running), do: "It runs now."
+  defp stands(:paused), do: "Paused. Finished runs are kept."
+  defp stands(:stopped), do: "Stopped. Finished runs are kept."
+  defp stands(:done), do: "The first round is clear. A second, fresh one shows whether it holds."
 
   # What a start takes, with both texts, before anything runs.
   defp start_sheet(assigns) do
@@ -792,11 +793,11 @@ defmodule OnticWeb.StudioLive do
             />
           </.radio_list>
           <ul
-            :if={Enum.any?(@experiment.machines, & &1.why)}
+            :if={off(@experiment.machines) != []}
             id="studio-machines-off"
             class="mt-2 grid gap-0.5 text-meta text-graphite"
           >
-            <li :for={%{why: "" <> why} <- @experiment.machines} class="wrap-anywhere">{why}</li>
+            <li :for={why <- off(@experiment.machines)} class="wrap-anywhere">{why}</li>
           </ul>
         </form>
         <section :if={!@asks || @protected != nil} class="grid gap-2 px-4">
@@ -866,6 +867,9 @@ defmodule OnticWeb.StudioLive do
     </.sheet>
     """
   end
+
+  # Why machines cannot take the runs. What holds for all of them stands there once.
+  defp off(machines), do: for(%{why: "" <> _ = why} <- machines, uniq: true, do: why)
 
   attr :label, :string, required: true
   slot :inner_block, required: true

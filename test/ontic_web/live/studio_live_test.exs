@@ -14,6 +14,7 @@ defmodule OnticWeb.StudioLiveTest do
   defmodule Some do
     def put(experiments), do: Ontic.TestEnv.put(:studio_some, experiments)
     def experiments, do: Application.get_env(:ontic, :studio_some, [])
+    def experiment(id), do: Enum.find(experiments(), &(&1.id == id))
     def trends, do: []
   end
 
@@ -179,8 +180,25 @@ defmodule OnticWeb.StudioLiveTest do
     view |> form("#studio-machines", machine: "laptop") |> render_change()
     assert has_element?(view, "#studio-refusal", "This is an example.")
 
+    {:ok, view, _html} = live(conn, ~p"/evals/away")
+    assert has_element?(view, "#studio-standing", "It waits for buildbox.")
+    assert has_element?(view, "#studio-reason", "could not reach buildbox")
+
+    # A reason that names no machine holds for all of them, and stands there once.
+    room = "A clean room runs on this machine only."
+    here = %{name: "laptop", here: true, picked: true, why: nil}
+    others = for name <- ~w(buildbox cedar), do: %{here | name: name, picked: false, why: room}
+    walled = Map.put(StudioExample.experiment("elsewhere"), :machines, [here | others])
+    Ontic.TestEnv.put(:studio_source, Some)
+    Some.put([walled])
+    {:ok, view, _html} = live(conn, ~p"/evals/elsewhere?start=1")
+
+    assert view |> element("#studio-machines-off") |> render() |> String.split(room) |> length() ==
+             2
+
+    Ontic.TestEnv.put(:studio_source, StudioExample)
     {:ok, view, _html} = live(conn, ~p"/evals/asks-first/first/2?view=files")
-    assert has_element?(view, "#files-new-left-out", ".env")
+    assert has_element?(view, "#files-new-left-out", "Stayed on buildbox")
     refute has_element?(view, "#files-today-left-out")
   end
 

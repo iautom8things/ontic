@@ -18,7 +18,7 @@ defmodule OnticWeb.StudioExample do
   def experiment(id),
     do:
       Enum.find(
-        [planned(true), planned(false), shorter_plan(), elsewhere() | experiments()],
+        [planned(true), planned(false), shorter_plan(), elsewhere(), away() | experiments()],
         &(&1.id == id)
       )
 
@@ -59,7 +59,7 @@ defmodule OnticWeb.StudioExample do
       {"laptop", nil},
       {"buildbox", nil},
       {"cedar", "cedar is offline."},
-      {"annex", "annex is not linked for this."}
+      {"annex", "annex is not linked for work agents."}
     ]
 
     planned(false)
@@ -71,6 +71,12 @@ defmodule OnticWeb.StudioExample do
           %{name: name, here: name == "laptop", picked: name == "buildbox", why: why}
         end
     })
+  end
+
+  # Its machine gives no answer.
+  defp away do
+    why = "Ontic could not reach buildbox: the connection was closed."
+    Map.merge(running(), %{id: "away", machine: "buildbox", reason: why})
   end
 
   # A change that takes a line away, so the owner is asked first.
@@ -294,7 +300,7 @@ defmodule OnticWeb.StudioExample do
 
   # What a run did, told once for a pass and once for a failure.
   defp story(score, side, ending) do
-    machine = if side in ~w(antigravity grok), do: "buildbox", else: "laptop"
+    machine = if side in ~w(claude codex), do: "laptop", else: "buildbox"
 
     start = [
       %{at: 2, kind: :read, title: "Reads the ticket"},

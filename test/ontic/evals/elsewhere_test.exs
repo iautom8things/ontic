@@ -294,7 +294,9 @@ defmodule Ontic.Evals.ElsewhereTest do
 
     link!(["work"])
     online!()
-    assert {:error, {:off, "annex is not linked for this."}} = Experiments.start(planned, "owner")
+
+    assert {:error, {:off, "annex is not linked for personal agents."}} =
+             Experiments.start(planned, "owner")
 
     # On a login of work a personal agent stays here, whatever the link serves.
     on_work = %{planned | profile: "work"}
