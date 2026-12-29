@@ -906,10 +906,12 @@ const checks = [
     await open("Pump installed")
     const pane = page.locator("#thread-inspector")
     await page.locator("#inspector-toggle").click()
-    for (const [tab, says] of [["ledger", "Watch PR"], ["context", "External writes"], ["usage", "Signed in on buildbox"]]) {
+    for (const [tab, says] of [["ledger", "Watch PR"], ["context", "External writes"], ["usage", "This thread"]]) {
       await page.locator("#inspector-tabs-" + tab).click()
       await pane.getByText(says).first().waitFor()
     }
+    await pane.getByRole("button", {name: /^Details of/}).first().click()
+    await pane.getByText("Signed in on buildbox").first().waitFor()
     const pick = async item => {
       await page.locator("#thread-more-toggle").click()
       await page.locator(item).click()
@@ -1016,6 +1018,8 @@ const checks = [
       const box = row.getBoundingClientRect(), name = row.querySelector("[data-name]").getBoundingClientRect()
       return [box.top, box.height, name.left, name.width].join(" ")
     }).join("|"))
+    // Select scrolls with the list, and the working thread may stand far below it.
+    await page.locator("#rail-select").scrollIntoViewIfNeeded()
     await page.mouse.move(700, 5)
     // Select stands in the list, which scrolls.
     await page.locator("#rail-select").scrollIntoViewIfNeeded()
@@ -2315,6 +2319,9 @@ const checks = [
     await page.locator(".o-triage-row:visible", {hasText: "Larkspur lead"}).locator("[title^='Act on']").first().click()
     await page.locator("#shell-quick-act-sheet").getByRole("button", {name: "Deny"}).first().click()
     await until(async () => await status(push) === "denied", "Deny in the sheet did not arrive", 10000)
+    // The sheet steps back in history as it closes, and that step would stop the next page.
+    await page.locator("#shell-quick-act-sheet").waitFor({state: "hidden"})
+    await page.waitForFunction(() => !history.state?.onticSheet)
     await page.setViewportSize({width: 1440, height: 900})
     must(await status(kept) === "pending", "The closed project's question was answered")
     await page.goto(thread)
