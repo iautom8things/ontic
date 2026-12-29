@@ -552,7 +552,7 @@ defmodule OnticWeb.ProjectComponents do
             intent={:primary}
             id="chat-lead"
             navigate={"/chat/" <> @chat.slug}
-            class="max-desk:min-w-0 max-desk:flex-1"
+            class="max-desk:min-w-20 max-desk:flex-1"
           >
             <span>Chat<span class="sr-only"> with {@chat.name}</span></span>
           </.button>
@@ -561,7 +561,7 @@ defmodule OnticWeb.ProjectComponents do
             intent={:primary}
             id="chat-lead-there"
             navigate={@there.path}
-            class="max-desk:min-w-0 max-desk:flex-1"
+            class="max-desk:min-w-20 max-desk:flex-1"
           >
             <span>Chat<span class="sr-only"> with {@there.name} on {@there.machine}</span></span>
           </.button>
@@ -599,13 +599,13 @@ defmodule OnticWeb.ProjectComponents do
     assigns = assign(assigns, list?: assigns.start.others != [] or assigns.start.logins != [])
 
     ~H"""
-    <div id="new-thread-split" class={["flex shrink-0", !chooses?(@start) && "max-desk:hidden"]}>
+    <div id="new-thread-split" class={["flex min-w-0", !chooses?(@start) && "max-desk:hidden"]}>
       <.button
         :if={@start.main}
         id="new-thread"
         phx-click={start_thread(@start.main)}
         disabled={@start.main.name in @starting}
-        class={@list? && "rounded-r-none"}
+        class={["min-w-0 shrink", @list? && "rounded-r-none"]}
       >
         <.new_thread_words tag={@start.tag} />
       </.button>
@@ -614,7 +614,7 @@ defmodule OnticWeb.ProjectComponents do
         id="new-thread-on"
         label={if @start.others != [], do: "Start the thread on", else: "Start the thread with"}
         title
-        class="flex"
+        class="flex shrink-0"
       >
         <:trigger
           label={list_label(@start)}
@@ -669,11 +669,15 @@ defmodule OnticWeb.ProjectComponents do
 
   defp new_thread_words(assigns) do
     ~H"""
-    <.icon name="hero-plus-mini" class="size-4" />
-    <span class={@tag && "max-desk:sr-only"}>
-      New thread<span :if={@tag} class="sr-only"> on</span>
+    <%!-- One line high. With no room for both, the machine's name wraps out of sight and the
+         words stay. It is still in the button's name. --%>
+    <span class="flex h-5 min-w-0 flex-wrap content-start items-center justify-center gap-x-1.5 overflow-hidden">
+      <span class="flex h-5 items-center gap-1.5">
+        <.icon name="hero-plus-mini" class="size-4" />
+        <span>New thread<span :if={@tag} class="sr-only"> on</span></span>
+      </span>
+      <.instance_tag :if={@tag} name={@tag} variant={:pill} class="max-w-32" />
     </span>
-    <.instance_tag :if={@tag} name={@tag} variant={:pill} class="max-w-32" />
     """
   end
 
