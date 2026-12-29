@@ -9,6 +9,7 @@ defmodule Ontic.Workers.TeamTest do
   @moduletag :workers
 
   import Ecto.Query, only: [from: 2]
+  import ExUnit.CaptureLog, only: [capture_log: 1]
   import Ontic.WorkersHelpers
 
   alias Ontic.{FakeHarness, FleetStub, Messages, Repo, Runtime, ToolsHelpers, Workers}
@@ -129,7 +130,11 @@ defmodule Ontic.Workers.TeamTest do
       sender_name: "Lead"
     }
 
-    assert {:ok, %{delivery: "waits"}} = Messages.receive_remote(message)
+    # It has no session yet, so there is no pair to count.
+    said =
+      capture_log(fn -> assert {:ok, %{delivery: "waits"}} = Messages.receive_remote(message) end)
+
+    refute said =~ "message loop"
     assert {:ok, %{delivery: "duplicate"}} = Messages.receive_remote(message)
 
     assert {:cross_domain, :work, "bw-9k1"} =
