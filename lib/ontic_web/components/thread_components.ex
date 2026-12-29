@@ -1379,7 +1379,9 @@ defmodule OnticWeb.ThreadComponents do
       >
         <.harness_mark harness={@runs.harness} />
         <%!-- The mark already names the family, so the phone drops it: "Opus", "4 Neon". --%>
-        <span class="min-w-0 truncate whitespace-nowrap max-desk:hidden">{model_words(@runs)}</span>
+        <span data-switch-word class="min-w-0 truncate whitespace-nowrap max-desk:hidden">
+          {model_words(@runs)}
+        </span>
         <%!-- The short name is a word or two; on the phone's one tools row it
              still gives way first, so the row never wraps. --%>
         <span data-model-word class="min-w-0 truncate whitespace-nowrap desk:hidden">
@@ -1541,7 +1543,7 @@ defmodule OnticWeb.ThreadComponents do
              barbell's room, and Default drops the level it names; the
              label and the menu still name it. --%>
         <.effort_glyph level={@current || @default} class="size-3.5 text-icon max-desk:hidden" />
-        <span class="whitespace-nowrap max-desk:hidden">
+        <span data-switch-word class="whitespace-nowrap max-desk:hidden">
           {Models.effort_label(@current, @default)}
         </span>
         <span class="whitespace-nowrap desk:hidden" data-effort-word>
@@ -2040,7 +2042,9 @@ defmodule OnticWeb.ThreadComponents do
         chevron="hero-chevron-down-micro"
       >
         <.harness_mark :if={@harness} harness={@harness} />
-        <span class="min-w-0 truncate whitespace-nowrap">{@switch.label}</span>
+        <span data-switch-word={@harness != nil} class="min-w-0 truncate whitespace-nowrap">
+          {@switch.label}
+        </span>
       </:trigger>
       <:item
         :for={model <- @current}
@@ -2106,7 +2110,14 @@ defmodule OnticWeb.ThreadComponents do
         class={switch_trigger()}
         chevron="hero-chevron-down-micro"
       >
-        <span class="whitespace-nowrap">{Models.effort_label(@switch.effort)}</span>
+        <%!-- The barbell stands alone where the card has no room for the word (app.css). --%>
+        <.effort_glyph
+          level={@switch.effort || @switch.default_effort}
+          class="hidden size-3.5 text-icon"
+        />
+        <span data-effort-word data-switch-word class="whitespace-nowrap">
+          {Models.effort_label(@switch.effort)}
+        </span>
       </:trigger>
       <:item
         :for={level <- [nil | @switch.efforts]}
@@ -9359,7 +9370,7 @@ defmodule OnticWeb.ThreadComponents do
         <div :if={@above_card != []} id="composer-above" class="min-w-0 max-desk:-order-1">
           {render_slot(@above_card)}
         </div>
-        <div class="relative flex items-end gap-2">
+        <div id="composer-row" class="relative flex items-end gap-2">
           <.combobox
             :if={@slash}
             id="slash-menu"

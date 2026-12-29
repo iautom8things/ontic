@@ -1070,6 +1070,34 @@ const checks = [
     }
     await page.evaluate(() => localStorage.removeItem("ontic:rail-width"))
   }},
+  {name: "Attach, Send and its arrow stay together at the right end of the message field", async run({page, open}) {
+    for (const title of ["Read the old books", "Read the bank's books"]) {
+      await open(title)
+      const check = async (width, where) => {
+        await page.setViewportSize({width, height: 900})
+        await wait(300)
+        const wrong = await page.locator("#composer-card").evaluate(card => {
+          const box = el => document.querySelector(el).getBoundingClientRect()
+          const edge = card.getBoundingClientRect(), switches = box("#composer-switch")
+          const ends = ["#composer-add-image", "#composer-send", "#composer-more-button"].map(box)
+          const middle = b => (b.top + b.bottom) / 2
+          if (ends.some(b => Math.abs(middle(b) - middle(ends[0])) > 2)) return "They stand on two lines"
+          if (ends[0].right > ends[1].left || ends[1].right > ends[2].left + 1) return "They overlap"
+          if (edge.right - ends[2].right > 20 || ends[2].right > edge.right) return "They are not at the right end"
+          if (Math.abs(middle(switches) - middle(ends[0])) > 8) return "The menus stand on another line"
+          if (switches.right > ends[0].left) return "The menus lie under Attach"
+        })
+        must(!wrong, wrong + ": " + title + " at " + width + " px " + where)
+      }
+      for (const width of [800, 1100, 1280, 1440]) await check(width, "alone")
+      const activity = page.locator("#thread-top").getByText("Activity", {exact: true}).filter({visible: true}).first()
+      await activity.click()
+      await page.locator("#inspector-tabs-usage:visible").waitFor()
+      for (const width of [1512, 1440, 1280]) await check(width, "beside the Inspector")
+      await activity.click()
+      await page.locator("#inspector-tabs-usage:visible").waitFor({state: "detached"})
+    }
+  }},
   {name: "a row's menu opens from the keyboard", async run({page, go}) {
     await go("/")
     const row = page.locator("#rail a[id^=thread-row-]:visible").first()

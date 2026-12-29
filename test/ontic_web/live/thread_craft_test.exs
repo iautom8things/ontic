@@ -89,7 +89,9 @@ defmodule OnticWeb.ThreadCraftTest do
     assert text(d, "#composer-effort-picker-menu p:last-child") =~
              "Default runs at the model's own level."
 
-    assert text(d, "#composer-model-picker-button > span.max-desk\\:hidden:not([data-profile])") ==
+    assert String.trim(
+             text(d, "#composer-model-picker-button > span.max-desk\\:hidden:not([data-profile])")
+           ) ==
              "Claude Opus"
 
     assert text(d, "#composer-model-picker-button > span.desk\\:hidden:not([data-domain])")
