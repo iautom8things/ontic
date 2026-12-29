@@ -3766,7 +3766,11 @@ defmodule OnticWeb.ThreadLive.Remote do
             reveal={@remote.usage_reveal}
           />
         </.sheet>
-        <.remote_activity :if={@remote.activity} remote={@remote} links={assigns[:links]} />
+        <.remote_activity
+          :if={@remote.activity}
+          remote={@remote}
+          links={OnticWeb.Entities.linked(@remote.instance)}
+        />
         <.remote_tab :if={@remote.tab && @remote.tab.name != "artifacts"} remote={@remote} />
         <.live_component
           :if={@artifacts?}
@@ -3957,6 +3961,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                     :if={entry.type not in [:remote_run, :not_shown] and not waits?(entry)}
                     entry={entry}
                     facts={entry[:facts] || %{}}
+                    links={OnticWeb.Entities.linked(@remote.instance)}
                     thread={@remote.thread}
                     next_step={@remote.thread[:next_step] == true}
                   />

@@ -53,6 +53,34 @@ defmodule OnticWeb.MarkdownEntitiesTest do
   end
 
   @tag spec: "ontic.web.threads.req.entity_links"
+  test "a main page with its filters is a link, one Ontic does not have shows its path" do
+    for {url, href} <- [
+          {"/artifacts?q=agent+draws", "/artifacts?q=agent+draws"},
+          {"/artifacts?item=p-0011aabb", "/artifacts?item=p-0011aabb"},
+          {"/prs?state=ready&onload=x", "/prs?state=ready"},
+          {"/schedules", "/schedules"},
+          {"/tickets?board=payments&q=late", "/tickets?board=payments&q=late"},
+          {"/instances/annex/chat/triage-pm", "/instances/annex/chat/triage-pm"}
+        ] do
+      assert entities("[See it](#{url})") == [{:page, href, "See it"}], url
+    end
+
+    for {text, words} <- [
+          {"[The list](/reports?q=late)", "The list (/reports?q=late)"},
+          {"[Set it](/settings/none)", "Set it (/settings/none)"},
+          {"[core.ex](/srv/app/lib/core.ex)", "core.ex"},
+          {"[mix.exs](/mix.exs)", "mix.exs"},
+          {"[a](//evil.com/artifacts)", "a"}
+        ] do
+      assert entities(text) == [], text
+      assert html(text) =~ "<p>#{words}</p>", text
+    end
+
+    for url <- ["/artifacts?q=%00", "/artifacts/../login", "/artifacts#x"],
+        do: assert(entities("[a](#{url})") == [], url)
+  end
+
+  @tag spec: "ontic.web.threads.req.entity_links"
   test "agent HTML, forged slots, and unsafe or disallowed links stay escaped or unlinked" do
     for disallowed <- [
           "```\nnorthwind-cedar\n**kiln**\n```",

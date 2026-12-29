@@ -566,6 +566,7 @@ defmodule Ontic.Artifacts do
   @doc """
   One artifact by its row's key, whatever the filters, or nil once it is gone. One
   `focus` hides still reads, whole. One it shows names no thread `focus` hides.
+  `node_key/1` tells what else names one.
   """
   @spec get(String.t(), focus()) :: row() | nil
   def get(key, focus \\ :all)
@@ -581,7 +582,31 @@ defmodule Ontic.Artifacts do
     end
   end
 
-  def get(_key, _focus), do: nil
+  def get(key, focus) do
+    if node = node_key(key), do: get(node, focus)
+  end
+
+  @doc """
+  The row's key of the part `thread.show_part` answered as `p-...`, or nil until its turn has
+  ended and once it is gone. A row's own key stays itself.
+  """
+  @spec node_key(String.t()) :: String.t() | nil
+  def node_key("n-" <> _ = key), do: key
+
+  def node_key("p-" <> _ = ref) do
+    id =
+      Repo.one(
+        from n in active(),
+          where: json_text(n.props, "part_ref") == ^ref,
+          order_by: n.inserted_at,
+          limit: 1,
+          select: n.id
+      )
+
+    id && "n-" <> id
+  end
+
+  def node_key(_key), do: nil
 
   @doc "The projects and agents of `focus` with an artifact it shows, by name: `%{name: _, slug: _}`."
   @spec library_makers(focus()) :: %{projects: [map()], agents: [map()]}

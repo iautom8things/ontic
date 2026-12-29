@@ -4496,11 +4496,18 @@ defmodule OnticWeb.ThreadComponents do
       assign(assigns,
         i: i,
         label: entity_label(entity, key, label),
+        path: if(entity == nil and label != key, do: entity_path(kind, key)),
         entity: entity
       )
 
     ~H"""
-    <.entity_ref :if={@entity != :hidden} id={"#{@id}-entity-#{@i}"} entity={@entity} label={@label} />
+    <.entity_ref
+      :if={@entity != :hidden}
+      id={"#{@id}-entity-#{@i}"}
+      entity={@entity}
+      label={@label}
+      path={@path}
+    />
     """
   end
 
@@ -4529,6 +4536,9 @@ defmodule OnticWeb.ThreadComponents do
   defp entity_label(%{name: name}, key, key), do: name
   defp entity_label(_entity, _key, label), do: label
 
+  defp entity_path(:page, href), do: href
+  defp entity_path(kind, key), do: Ontic.Tools.Render.path(kind, key)
+
   @doc """
   A project, agent, thread or session named in prose
   (ontic.web.threads.req.entity_links). A project reads as the words the
@@ -4539,13 +4549,23 @@ defmodule OnticWeb.ThreadComponents do
   ring, its title, a text lamp while it waits on the owner or is stuck, and
   for a session that ended, when. Each opens its page in Ontic through
   `<.link navigate>`, never a new tab, with a 44 px ring on the phone. A
-  thing the page does not know reads as the words alone.
+  thing the page does not know reads as the words, with the `path` a link gave
+  beside them. Another page of Ontic is a plain link, and a file opens in a new
+  tab.
   """
   attr :id, :string, required: true
   attr :entity, :map, default: nil, doc: "what `OnticWeb.Entities` knows, nil for nothing"
   attr :label, :string, required: true
+  attr :path, :string, default: nil
 
-  def entity_ref(%{entity: nil} = assigns), do: ~H"{@label}"
+  def entity_ref(%{entity: nil, path: nil} = assigns), do: ~H"{@label}"
+  def entity_ref(%{entity: nil} = assigns), do: ~H"{@label} ({@path})"
+
+  def entity_ref(%{entity: %{kind: :page, href: href}} = assigns) do
+    if href =~ "/files/a/",
+      do: ~H|<a href={@entity.href} target="_blank" id={@id} data-entity="page">{@label}</a>|,
+      else: ~H|<.link navigate={@entity.href} id={@id} data-entity="page">{@label}</.link>|
+  end
 
   def entity_ref(%{entity: %{kind: kind}} = assigns) when kind in [:project, :agent] do
     ~H"""

@@ -79,6 +79,7 @@ defmodule OnticWeb.Markdown do
   import OnticWeb.CoreComponents, only: [button: 1, icon: 1]
 
   alias Ontic.MarkdownBlocks
+  alias OnticWeb.PageLinks
 
   @marker ~r/\[\[(f-\w+)\]\]/
   # The start of a marker still arriving at the end of a streaming prefix.
@@ -112,7 +113,7 @@ defmodule OnticWeb.Markdown do
           | {:entity, entity_kind(), String.t(), String.t(), non_neg_integer()}
           | {:uuid_ref, String.t(), String.t(), non_neg_integer()}
 
-  @type entity_kind :: :project | :agent | :chat | :session
+  @type entity_kind :: :project | :agent | :chat | :session | :page
 
   # A project's or agent's slug, as Ontic stores it.
   @entity_slug "[a-z0-9][a-z0-9-]{0,62}"
@@ -217,7 +218,8 @@ defmodule OnticWeb.Markdown do
   The page an internal link names, as `{kind, key}`, or nil: exactly
   `/projects/<slug>`, `/agents/<slug>`, `/chat/<slug or thread id>` or
   `/sessions/<session id>`, with a slug of lowercase letters, digits and
-  dashes.
+  dashes. Another page of Ontic is `{:page, href}`, its address checked and
+  built again by `OnticWeb.PageLinks.href/1`.
   """
   @spec internal(String.t() | nil) :: {entity_kind(), String.t()} | nil
   def internal(url) when is_binary(url) do
@@ -226,7 +228,7 @@ defmodule OnticWeb.Markdown do
       ["agents", slug] -> {:agent, slug}
       ["chat", key] -> {:chat, key}
       ["sessions", id] -> if Regex.match?(@session_id, id), do: {:session, id}
-      nil -> nil
+      nil -> if href = PageLinks.href(url), do: {:page, href}
     end
   end
 
@@ -604,7 +606,10 @@ defmodule OnticWeb.Markdown do
           {link, acc} = node(link, %{ctx | markers: nil, scan?: false}, acc)
           {[link], acc}
         else
-          Enum.flat_map_reduce(link.nodes, acc, &inline(&1, %{ctx | scan?: false}, &2))
+          {nodes, acc} =
+            Enum.flat_map_reduce(link.nodes, acc, &inline(&1, %{ctx | scan?: false}, &2))
+
+          {nodes ++ beside(link, ctx), acc}
         end
     end
   end
@@ -613,6 +618,16 @@ defmodule OnticWeb.Markdown do
     do: inline(%MDEx.Link{url: url, title: title, nodes: nodes}, ctx, acc)
 
   defp inline(other, ctx, acc), do: default_inline(other, ctx, acc)
+
+  # A page Ontic does not have reads as its words with the path beside them, so
+  # nobody looks for a link that is not there.
+  defp beside(%{url: url} = link, %{scan?: true}) do
+    if PageLinks.like_a_page?(url) and text_of_nodes(link.nodes) != url,
+      do: [%MDEx.Text{literal: " (#{url})"}],
+      else: []
+  end
+
+  defp beside(_link, _ctx), do: []
 
   defp default_inline(other, ctx, acc) do
     {other, acc} = node(other, ctx, acc)

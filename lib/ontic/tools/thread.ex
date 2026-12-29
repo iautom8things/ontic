@@ -131,7 +131,7 @@ defmodule Ontic.Tools.Thread do
       ),
       tool(
         "thread.show_image",
-        "Show #{Ontic.Identity.display_name()} an image from disk in this thread. Give its path and an optional caption.",
+        "Show #{Ontic.Identity.display_name()} an image from disk in this thread. Give its path and an optional caption. To name it later, write a Markdown link to the link you get back.",
         %{
           "path" => str("An image path, absolute or relative to your working folder."),
           "caption" => str("A short caption.")
@@ -144,7 +144,7 @@ defmodule Ontic.Tools.Thread do
           "A chart takes its data directly or from a JSON file: at most four series and 64 KB; bar charts show the first 12 bars and tables show the first 20 rows. " <>
           "A widget is your own HTML, CSS and JavaScript, inline or from an .html file, in a sandboxed frame that loads nothing from the network: inline every style and script, and put images and fonts in data: URIs. " <>
           "The frame follows the body's height, so never size anything by the viewport's height (no 100vh); #{Ontic.Identity.display_name()} can switch it between the reply's width and a 390 px phone and between light and dark, so style both themes against [data-theme=dark] on the root, or set inherit_theme for Ontic's own colors as CSS variables. " <>
-          "Set screenshot to get PNGs of the widget back in this result, the desktop width in light and the phone width in dark unless you name viewports and themes, and read them to check your design. Set draft to only check it: #{Ontic.Identity.display_name()} sees nothing until you call again without draft.",
+          "Set screenshot to get PNGs of the widget back in this result, the desktop width in light and the phone width in dark unless you name viewports and themes, and read them to check your design. Set draft to only check it: #{Ontic.Identity.display_name()} sees nothing until you call again without draft. To name the part later, write a Markdown link to the link you get back.",
         %{
           "kind" => enum(["chart", "html"], "The kind of part to show."),
           "spec" => spec_schema(),
@@ -280,6 +280,7 @@ defmodule Ontic.Tools.Thread do
        %{
          shown: "Shown to #{Ontic.Identity.display_name()}. Do not describe the image again.",
          image: Map.delete(image, :path),
+         link: Attachments.href(image),
          caption: if(is_binary(args["caption"]), do: String.slice(args["caption"], 0, 500))
        }}
     end
@@ -371,7 +372,12 @@ defmodule Ontic.Tools.Thread do
     shown =
       "Shown to #{Ontic.Identity.display_name()} as #{ref}: a chart, #{series} series, #{points} points. Do not describe what it shows."
 
-    %{shown: shown <> cap_notices(chart, points), part_ref: ref, source: chart.source}
+    %{
+      shown: shown <> cap_notices(chart, points),
+      part_ref: ref,
+      link: link(ref),
+      source: chart.source
+    }
   end
 
   # A draft shows nothing, so it carries no part_ref for the thread to draw.
@@ -389,9 +395,11 @@ defmodule Ontic.Tools.Thread do
           "Shown to #{Ontic.Identity.display_name()} as #{ref}: a widget, #{widget.title}. Do not describe what it shows."
 
     %{shown: shown <> notes, source: widget.source}
-    |> then(&if(widget.draft?, do: &1, else: Map.put(&1, :part_ref, ref)))
+    |> then(&if(widget.draft?, do: &1, else: Map.merge(&1, %{part_ref: ref, link: link(ref)})))
     |> then(&if(screenshots == [], do: &1, else: Map.put(&1, :screenshots, screenshots)))
   end
+
+  defp link(ref), do: "/artifacts?item=" <> ref
 
   defp screenshots(%{shots: []}), do: {[], ""}
 

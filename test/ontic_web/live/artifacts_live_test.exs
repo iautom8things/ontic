@@ -501,6 +501,31 @@ defmodule OnticWeb.ArtifactsLiveTest do
     end
 
     @tag spec: "ontic.artifacts.library_page"
+    test "the ref an agent got for a part opens its artifact, once its turn has ended", ctx do
+      view = open!(ctx.conn, "/artifacts?item=p-0011aabb")
+      assert has_element?(view, "#library-item-gone", "once its turn has ended")
+
+      props = %{
+        "provider" => "widget",
+        "content_type" => "html",
+        "part_ref" => "p-0011aabb",
+        "session_id" => session!(ctx.pm, ctx.thread).id
+      }
+
+      "n-" <> id = key = node!("Bench", props)
+      view = open!(ctx.conn, "/artifacts?item=p-0011aabb")
+      assert_patch(view, "/artifacts?item=#{key}")
+      render_async(view)
+      refute has_element?(view, "#library-item-gone")
+
+      # A linked machine asks by the same ref.
+      assert %{"row" => %{key: "n-" <> ^id}} =
+               OnticWeb.LinkedArtifacts.item_json("p-0011aabb", %{}, [:work])
+
+      refute OnticWeb.LinkedArtifacts.item_json("p-0011aabb", %{}, [:personal])
+    end
+
+    @tag spec: "ontic.artifacts.library_page"
     test "a right click opens a row's own actions", ctx do
       key = published!(session!(ctx.pm, ctx.thread), 2, "ex-1", "Retry report")
       view = open!(ctx.conn)

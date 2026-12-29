@@ -60,7 +60,7 @@ defmodule Ontic.Tools.Media do
          {:ok, made} <- run(backend, request(prompt, refs, args)),
          {:ok, image} <- keep(ctx.session, made) do
       caption = caption(args["caption"])
-      answer = %{path: image.path, caption: caption}
+      answer = %{path: image.path, link: Attachments.href(image), caption: caption}
 
       # copy: agent
       {:ok,
