@@ -202,6 +202,10 @@ defmodule OnticWeb.ThreadsLive do
 
   def handle_event("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
 
+  # The rows share the rail's hook, which reads ahead what the pointer is on. Not here, and it
+  # must not draw the list again.
+  def handle_event("prefetch_thread", _params, socket), do: {:noreply, socket}
+
   def handle_event("ctx_" <> _ = event, params, socket),
     do: {:noreply, RailMenu.handle(event, params, socket)}
 

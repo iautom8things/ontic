@@ -2174,6 +2174,7 @@ defmodule OnticWeb.Components.Surfaces do
       {render_slot(@inner_block)}
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".RowMenu">
+      import {pushAside} from "@/js/push_aside.js"
       // A row's context menu opens where the pointer is, or under the row
       // from the keyboard. Shift with a right click leaves the browser's own
       // menu. The page reads what the row needs when it opens.
@@ -2188,7 +2189,7 @@ defmodule OnticWeb.Components.Surfaces do
             if (!row || !row.id || !this.el.contains(row) || picked(row)) return
             event.preventDefault()
             if (!x && !y) { const r = row.getBoundingClientRect(); x = r.left + 16; y = r.bottom }
-            this.pushEventTo(this.el, "ctx_open", {row: row.id, x: Math.round(x), y: Math.round(y)})
+            pushAside("ctx_open", {row: row.id, x: Math.round(x), y: Math.round(y)}, this.el)
           }
           this.el.addEventListener("contextmenu", event => {
             if (event.defaultPrevented || (event.shiftKey && event.button === 2)) return
@@ -2208,10 +2209,11 @@ defmodule OnticWeb.Components.Surfaces do
               : more.closest(this.el.dataset.rows)
             if (!row || !row.id || !this.el.contains(row)) return
             const r = more.getBoundingClientRect()
-            this.pushEventTo(this.el, "ctx_open", {
+            const at = {
               row: row.id, opener: more.id, x: Math.round(r.left), y: Math.round(r.bottom + 4), up: Math.round(r.top - 4),
               page: more.dataset.menuPage
-            })
+            }
+            pushAside("ctx_open", at, this.el)
           })
         },
       }
