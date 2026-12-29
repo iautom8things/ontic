@@ -2416,8 +2416,11 @@ const checks = [
     await page.locator("#entries [data-entry=agent]").first().waitFor()
     const picture = said.locator("img[src*='/files/a/']").first()
     // A picture out of sight waits, and WebKit waits longer than Chromium.
-    await picture.scrollIntoViewIfNeeded()
-    await until(() => picture.evaluate(img => img.complete && img.naturalWidth > 0), "The picture does not load")
+    // A thread that goes on to its newest message can take it out of sight again.
+    await until(async () => {
+      await picture.scrollIntoViewIfNeeded()
+      return picture.evaluate(img => img.complete && img.naturalWidth > 0)
+    }, "The picture does not load")
     await page.screenshot({path: path.join(proof, "linked-attached.png")})
   }},
   {name: "phone stops a turn right after opening it", size: "phone", async run({page, open}) {
