@@ -1317,17 +1317,19 @@ defmodule OnticWeb.Rail do
 
       <RailTriage.quick_set />
       <RailMenu.menu ctx={@ctx_menu} sheet={@ctx_sheet} target={@myself} />
-      <%!-- What p and the palette press, also where the rail itself is hidden. --%>
-      <button
-        :if={@open_pin}
-        id="rail-pin-open"
-        type="button"
-        class="hidden"
-        phx-click="ctx_pin_open"
-        phx-target={@myself}
-      >
-        {if(@open_pin == "pin", do: "Pin to top", else: "Unpin")}
-      </button>
+      <%!-- What p and the palette press, also where the rail itself is hidden. Its place stays
+           on every page, so the patch does not take out the sheets and the handle after it. --%>
+      <div id="rail-pin" hidden>
+        <button
+          :if={@open_pin}
+          id="rail-pin-open"
+          type="button"
+          phx-click="ctx_pin_open"
+          phx-target={@myself}
+        >
+          {if(@open_pin == "pin", do: "Pin to top", else: "Unpin")}
+        </button>
+      </div>
       <MachineStrip.sheets id="rail-machines" machines={@machines} />
       <.width_handle />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".KeepScroll">
