@@ -424,10 +424,9 @@ defmodule OnticWeb.Inspector do
     end
   end
 
-  # The two rings' radii. With them the outer label, the inner label and the mark stack at
-  # noon with at least 1.5 px between them, and the mark clears the inner track.
-  @outer 41
-  @inner 28
+  # The two rings' radii: the week or the month outside, 5 hours inside.
+  @outer 43
+  @inner 30
 
   defp slots(p) do
     windows =
@@ -441,97 +440,87 @@ defmodule OnticWeb.Inspector do
         do: {w, radius}
   end
 
+  # Two calm rings around the program's mark, each filled from noon. Only a window that
+  # wants a look adds a sign, and the tooltip says each one in words.
   defp ring(assigns) do
     ~H"""
     <span class="relative grid size-11 shrink-0 place-items-center" aria-hidden="true">
-      <svg viewBox="-5 -5 110 110" fill="none" class="absolute inset-0 size-full">
+      <svg
+        viewBox="-11 -11 122 122"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="7"
+        stroke-linecap="round"
+        class="absolute inset-0 size-full"
+      >
         <.track :for={{w, r} <- slots(@profile)} w={w} r={r} />
       </svg>
-      <.harness_mark harness={@profile.harness} class="size-2.5 translate-y-0.75" />
+      <.harness_mark harness={@profile.harness} class="size-3" />
     </span>
     """
   end
 
-  defp track(%{w: w, r: r} = assigns) do
+  # Near its limit an arc is ink and ends in a dot. Ahead of pace it is ink with one gap,
+  # where the clock stands. Used up it is a full ring in stuck-ink.
+  defp track(%{w: w} = assigns) do
     level = if w.state == :inactive, do: :idle, else: Pace.level(w) || :room
-    # The inner tick stops at its track's inside edge, which leaves the mark its room.
-    {gap, baseline, tick_length} = if r == @inner, do: {64, 41, 9}, else: {44, 19.5, 12}
-    sweep = 360 - 2 * gap
     used = if level == :used_up, do: 100, else: clamp(w.used)
-    stop = gap + sweep * used / 100
-    tick = if level != :idle && is_number(w.elapsed), do: gap + sweep * clamp(w.elapsed) / 100
 
     assigns =
       assign(assigns,
         level: level,
-        gap: gap,
-        baseline: baseline,
-        stop: stop,
-        tick: tick,
-        tick_length: tick_length
+        stop: if(level != :idle, do: 3.6 * used, else: 0),
+        clock: if(level == :ahead, do: 3.6 * clamp(w.elapsed))
       )
 
     ~H"""
-    <g data-window={@w.window} data-level={@level} stroke="currentColor" class="text-edge">
-      <path
-        d={arc(@r, @gap, 360 - @gap)}
-        stroke-width="3"
-        stroke-dasharray={@level == :idle && "1 7"}
-        stroke-linecap="round"
+    <g data-window={@w.window} data-level={@level}>
+      <circle
+        cx="50"
+        cy="50"
+        r={@r}
+        class="text-line-strong"
+        stroke-width={@level == :idle && "3"}
+        stroke-dasharray={@level == :idle && "0.1 9"}
       />
+      <circle :if={@stop >= 360} cx="50" cy="50" r={@r} class={arc_color(@level)} />
       <path
-        :if={@level != :idle && @stop > @gap}
-        class={if @level == :used_up, do: "text-stuck-ink", else: "text-graphite"}
-        d={arc(@r, @gap, @stop)}
-        stroke-width="6"
-        stroke-dasharray={@level == :ahead && "8 4"}
+        :for={{from, to} <- pieces(@r, @stop, @clock)}
+        class={arc_color(@level)}
+        d={arc(@r, from, to)}
       />
-      <path
+      <circle
         :if={@level == :near}
-        class="text-graphite"
-        fill="currentColor"
-        d={teeth(@r, @gap, @stop)}
-      />
-      <g :if={@tick} transform={"rotate(#{@tick} 50 50)"}>
-        <path
-          :for={{color, width} <- [{"text-canvas", 7}, {"text-ink", 3}]}
-          class={color}
-          d={"M50 #{50 - @r - 6}v#{@tick_length}"}
-          stroke-width={width}
-        />
-      </g>
-      <text
-        x="50"
-        y={@baseline}
-        text-anchor="middle"
-        fill="currentColor"
+        cx={x(@r, @stop)}
+        cy={y(@r, @stop)}
+        r="8.5"
         stroke="none"
+        fill="currentColor"
         class="text-ink"
-        font-size="23"
-        font-weight="bold"
-      >
-        {@w.window}
-      </text>
+      />
     </g>
     """
   end
 
+  # The arc from noon, in two pieces around the clock when it runs ahead.
+  defp pieces(_r, stop, _clock) when stop <= 0 or stop >= 360, do: []
+  defp pieces(_r, stop, nil), do: [{0, stop}]
+
+  defp pieces(r, stop, clock) do
+    gap = 360 / r
+    for {from, to} <- [{0, clock - gap}, {clock + gap, stop}], to > from, do: {from, to}
+  end
+
+  defp arc_color(:used_up), do: "text-stuck-ink"
+  defp arc_color(:room), do: "text-graphite"
+  defp arc_color(_near_or_ahead), do: "text-ink"
+
   defp clamp(n), do: min(100, max(0, n || 0))
 
-  defp point(r, degrees) do
-    a = degrees * :math.pi() / 180
-    "#{Float.round(50 + r * :math.sin(a), 2)} #{Float.round(50 - r * :math.cos(a), 2)}"
-  end
+  defp x(r, degrees), do: Float.round(50 + r * :math.sin(degrees * :math.pi() / 180), 2)
+  defp y(r, degrees), do: Float.round(50 - r * :math.cos(degrees * :math.pi() / 180), 2)
 
   defp arc(r, a, b),
-    do: "M#{point(r, a)} A#{r} #{r} 0 #{if b - a > 180, do: 1, else: 0} 1 #{point(r, b)}"
-
-  # The inner teeth end where the outer tick starts.
-  defp teeth(r, a, b) do
-    tip = if r == @inner, do: r + 7, else: r + 8
-
-    for angle <- (a + 6)..(trunc(b) - 6)//14, into: "" do
-      "M#{point(r + 2, angle - 5)} L#{point(tip, angle)} L#{point(r + 2, angle + 5)}Z"
-    end
-  end
+    do:
+      "M#{x(r, a)} #{y(r, a)} A#{r} #{r} 0 #{if b - a > 180, do: 1, else: 0} 1 #{x(r, b)} #{y(r, b)}"
 end

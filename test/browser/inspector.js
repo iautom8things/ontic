@@ -19,7 +19,7 @@ async page => {
     await more.waitFor()
   }
   const rings = page.locator("#toolbar-rings:visible, #usage-rings:visible")
-  await rings.locator("text").first().waitFor()
+  await rings.locator("[data-window]").first().waitFor()
   const headroom = await rings.evaluate(strip => {
     const top = Math.max(0, strip.getBoundingClientRect().top)
     const tracks = strip.querySelectorAll('[data-window="7d"], [data-window="30d"]')

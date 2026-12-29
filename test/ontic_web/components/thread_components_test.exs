@@ -117,7 +117,7 @@ defmodule OnticWeb.ThreadComponentsTest do
   end
 
   @tag spec: ["ontic.web.shell.req.usage_pace", "ontic.web.threads.req.composer_quota"]
-  test "primary rings ignore blocked third-party weeks and an idle inner ring has no tick" do
+  test "primary rings ignore blocked third-party weeks and an idle inner ring has no arc" do
     idle = %{window: "5h", limit: "default", state: :inactive, used: 0, elapsed: 40}
     week = %{window: "7d", limit: "default", state: :ok, used: 26, elapsed: 40}
     blocked_3p = Map.merge(week, %{state: :blocked, used: 100, limit: "Third-party"})
@@ -156,28 +156,22 @@ defmodule OnticWeb.ThreadComponentsTest do
 
     agy_ring = LazyHTML.query(doc, "#toolbar-ring-antigravity-cGVyc29uYWw")
 
-    assert LazyHTML.query(agy_ring, "[data-window='7d'][data-level=room] text")
-           |> LazyHTML.text()
-           |> String.trim() == "7d"
-
+    assert Enum.count(LazyHTML.query(agy_ring, "[data-window='7d'][data-level=room] path")) == 1
     assert Enum.empty?(LazyHTML.query(agy_ring, "[data-level=used_up]"))
-    assert Enum.empty?(LazyHTML.query(agy_ring, "path.text-stuck-ink"))
-    assert Enum.count(LazyHTML.query(agy_ring, "[data-level=idle] path")) == 1
-    assert Enum.count(LazyHTML.query(agy_ring, "[data-level=idle] path[stroke-dasharray]")) == 1
-    assert Enum.empty?(LazyHTML.query(agy_ring, "[data-level=idle] g[transform]"))
+    assert Enum.empty?(LazyHTML.query(agy_ring, ".text-stuck-ink"))
+    assert Enum.count(LazyHTML.query(agy_ring, "[data-level=idle] circle[stroke-dasharray]")) == 1
+    assert Enum.empty?(LazyHTML.query(agy_ring, "[data-level=idle] path"))
 
     claude_ring = LazyHTML.query(doc, "#toolbar-ring-claude-d29yaw")
 
-    assert [track, fill] =
-             LazyHTML.query(claude_ring, "[data-level=used_up] > path")
-             |> LazyHTML.attribute("d")
+    # Used up is a full ring over its track, with no arc to end somewhere.
+    assert [track, full] =
+             LazyHTML.query(claude_ring, "[data-level=used_up] > circle")
+             |> LazyHTML.attribute("r")
 
-    assert track == fill
-
-    assert Enum.count(LazyHTML.query(claude_ring, "[data-level=used_up] path.text-stuck-ink")) ==
-             1
-
-    assert Enum.count(LazyHTML.query(claude_ring, "[data-level=used_up] g[transform]")) == 1
+    assert track == full
+    assert Enum.count(LazyHTML.query(claude_ring, "circle.text-stuck-ink")) == 1
+    assert Enum.empty?(LazyHTML.query(claude_ring, "path"))
   end
 
   defp doc(entry) do
