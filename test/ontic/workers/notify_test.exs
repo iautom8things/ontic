@@ -77,10 +77,15 @@ defmodule Ontic.Workers.NotifyTest do
     :ok = Runtime.send_message(id, "m-2", "!hang")
     await_status(id, :running)
     pid = Runtime.whereis(id)
-    assert eventually(fn -> is_map_key(:sys.get_state(pid).core.timers, :hang) end)
-    # The timer rings now, not in 20 minutes.
-    send(pid, {:timer, :hang, :sys.get_state(pid).core.timers.hang})
-    await_status(id, :idle)
+
+    # The timer rings now, not in 20 minutes. The start of the turn can set a new one in the
+    # meantime, and then the old one does nothing.
+    assert eventually(fn ->
+             with %{hang: timer} <- :sys.get_state(pid).core.timers,
+                  do: send(pid, {:timer, :hang, timer})
+
+             Runtime.info(id).status == :idle
+           end)
 
     assert eventually(fn -> length(notices(pm)) == 2 end)
     text = List.last(notices(pm)).text
