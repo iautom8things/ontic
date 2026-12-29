@@ -187,7 +187,8 @@ defmodule OnticWeb.TicketComponents do
         found: found,
         missing?: detail.ok? and detail.result == :missing,
         title: if(found, do: ticket_title(found.ticket), else: assigns.drawer.title),
-        blockers: found && unresolved_blockers(found.board.path, found.ticket),
+        blockers:
+          found && (found[:blockers] || unresolved_blockers(found.board.path, found.ticket)),
         description: found && description_preview(found.ticket["description"] || "", false)
       )
 

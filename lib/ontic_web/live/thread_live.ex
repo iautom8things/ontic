@@ -90,6 +90,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Runtime.Session, as: LiveSession
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Fleet.Remote, as: Fleet
+  alias Ontic.Fleet.Tickets
   alias Ontic.Threads.{Asked, Child}
   alias Ontic.Threads.Thread, as: ThreadRecord
   alias Ontic.Workers.{Commitment, OwnerInstruction, Proposal}
@@ -5549,6 +5550,9 @@ defmodule OnticWeb.ThreadLive do
   @message_events ~w(msg_ctx_close msg_forward_close msg_forward_change msg_forward_pick
                      msg_forward_send)
 
+  # The drawer of a ticket is this page's too, whichever machine has the board.
+  @ticket_events ~w(open_ticket back_ticket close_ticket)
+
   # Another machine's thread takes its own taps; Home's att_ taps reach
   # its waiting objects through Home's hook first.
   @impl Phoenix.LiveView
@@ -5606,7 +5610,8 @@ defmodule OnticWeb.ThreadLive do
       do: pick_message(pick, socket)
 
   def handle_event(event, params, %{assigns: %{remote: %{}}} = socket)
-      when event not in @composer_events and event not in @message_events,
+      when event not in @composer_events and event not in @message_events and
+             event not in @ticket_events,
       do: Remote.handle_event(event, params, socket)
 
   def handle_event(event, %{"ticket" => ref} = params, socket)
@@ -11364,7 +11369,35 @@ defmodule OnticWeb.ThreadLive do
     |> assign(ticket_cites: Map.merge(cites, named))
   end
 
-  defp show_ticket(socket, slug, id, history, direction \\ :forward) do
+  defp show_ticket(socket, slug, id, history, direction \\ :forward)
+
+  # A linked machine's thread names tickets of that machine, which is asked for them.
+  defp show_ticket(%{assigns: %{remote: %{}}} = socket, slug, id, history, direction) do
+    with {name, board} <- Tickets.split(slug),
+         %{} = machine <- Enum.find(Tickets.machines(), &(&1.name == name)) do
+      socket
+      |> close_ticket()
+      |> assign(
+        ticket: %{
+          board: slug,
+          path: nil,
+          id: id,
+          title: nil,
+          history: history,
+          direction: direction,
+          detail: AsyncResult.loading(),
+          boards: []
+        }
+      )
+      |> start_async({:ticket, slug, id}, fn ->
+        with {:ok, nil} <- Tickets.get(machine, board, id), do: :missing
+      end)
+    else
+      _unlinked -> socket
+    end
+  end
+
+  defp show_ticket(socket, slug, id, history, direction) do
     with %{path: path} = board <- visible_board(slug, socket.assigns.domain_focus),
          %{} = ticket <- Store.get_summary(path, id) do
       title = TicketComponents.ticket_title(ticket)
@@ -11401,6 +11434,8 @@ defmodule OnticWeb.ThreadLive do
     %{board: board, id: id} = socket.assigns.ticket
     socket |> cancel_async({:ticket, board, id}) |> assign(ticket: nil)
   end
+
+  defp refresh_boards(%{assigns: %{remote: %{}}} = socket), do: socket
 
   defp refresh_boards(socket) do
     with %{board: slug, path: path} <- socket.assigns.ticket,

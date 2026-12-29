@@ -6,6 +6,9 @@ defmodule OnticWeb.SessionLive.Linked do
   linked thread's do (`OnticWeb.ThreadLive.Remote.entry_json/1`), so a run
   of tool calls arrives as its label alone and cites carry their chips.
   """
+  use OnticWeb, :verified_routes
+
+  alias OnticWeb.Markdown
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.Thread
 
@@ -116,12 +119,25 @@ defmodule OnticWeb.SessionLive.Linked do
       command?: json["command"] == true,
       replied?: json["replied"] == true,
       reply_at: json["reply_at"],
-      entries: entries |> RemoteThread.decoded(instance) |> Enum.filter(&drawn?/1)
+      entries:
+        for(
+          entry <- RemoteThread.decoded(entries, instance),
+          drawn?(entry),
+          do: Map.update!(entry, :facts, &Map.new(&1, fn fact -> ticket_page(fact) end))
+        )
     }
   end
 
   defp turn(json, _instance),
     do: %{seq: json["seq"], said?: false, by: json["by"], started_at: json["started_at"]}
+
+  # This page has no drawer, so a ticket's chip leads to its page.
+  defp ticket_page({{:ticket, key} = name, ticket}) do
+    id = Markdown.ticket_id(key)
+    {name, Map.put(ticket, :href, ~p"/tickets/#{ticket.board}/#{id}")}
+  end
+
+  defp ticket_page(fact), do: fact
 
   # The page asks that machine for nothing more, so only what came with the turn is drawn.
   # A picture reads itself by its address.

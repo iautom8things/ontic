@@ -1,7 +1,8 @@
 // What stands in a finished answer takes its click: a link, a ticket, the evidence and Copy reply,
-// in a thread here and in one of a linked machine, which draws no tickets.
+// in a thread here and in one of a linked machine.
 async page => {
   const storageState = await page.context().storageState(), origin = new URL(page.url()).origin
+  const proof = page.evaluate(() => window.__onticProofDir || ".")
   const misses = []
   for (const width of [390, 1440]) for (const at of ["", "/instances/sparebox"]) {
     const phone = width === 390
@@ -44,11 +45,14 @@ async page => {
       await press(answer.getByRole("link", {name: "plan"}))
       await tab.waitForURL(origin + at + "/projects/triage")
     })
+    await step("a ticket", async () => {
+      await press(answer.locator("button[data-ticket]").first())
+      await tab.locator("#ticket-drawer-description").waitFor()
+      const title = await tab.locator("#ticket-drawer-title").innerText()
+      if (title !== (at ? "Paint the pier" : "Check the import")) throw Error("The drawer says " + title)
+      await tab.screenshot({path: await proof + "/answer-ticket-" + (at ? "linked" : "here") + "-" + width + ".png"})
+    })
     if (!at) {
-      await step("a ticket", async () => {
-        await press(answer.locator("button[data-ticket]").first())
-        await tab.locator("#ticket-drawer").waitFor()
-      })
       await step("the evidence", async () => {
         await press(tab.locator("#entries a[id^=run-][id$=-evidence]").last())
         await tab.locator("#evidence-drawer").waitFor()

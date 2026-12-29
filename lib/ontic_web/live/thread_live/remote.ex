@@ -94,7 +94,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
-  alias Ontic.Fleet.{Reach, Store}
+  alias Ontic.Fleet.{Reach, Store, Tickets}
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
@@ -111,7 +111,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     PlaceMenu,
     QuickAct,
     ThreadComponents,
-    ThreadGuard
+    ThreadGuard,
+    TicketComponents
   }
 
   alias OnticWeb.ThreadLive
@@ -943,11 +944,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp base(entry, type), do: %{"id" => entry.id, "type" => type, "at" => entry[:at]}
 
   @doc """
-  `entries` as JSON, each agent message with the facts it cites as their
-  chips read on this machine. `focus` is what the asking machine's key
-  serves (`:none` for nothing): a fact outside it is left out, and reads as
+  `entries` as JSON, each agent message with the facts it cites and the tickets it names, as
+  their chips read on this machine. `focus` is what the asking machine's key
+  serves (`:none` for nothing): a fact or a ticket outside it is left out, and reads as
   an unknown one there. So is the name of an agent of the other domain that wrote into the
-  thread. `known` holds the facts read so far, so a message
+  thread. `known` holds the facts and tickets read so far, so a message
   that grows word by word reads each once, and again when it is done.
   """
   @spec with_facts([map()], DomainFocus.focus() | :none, map()) :: {[map()], map()}
@@ -967,16 +968,38 @@ defmodule OnticWeb.ThreadLive.Remote do
     found = if focus == :none, do: %{}, else: Thread.facts(refs, nil, focus)
     known = Map.merge(known, Map.new(refs, &{&1, fact_json(found[&1])}))
 
+    keys =
+      for entry <- entries,
+          key <- named(entry),
+          entry["done"] or not is_map_key(known, {:ticket, key}),
+          uniq: true,
+          do: key
+
+    held = if focus == :none, do: %{}, else: TicketComponents.known_tickets(keys, focus: focus)
+    known = Map.merge(known, Map.new(keys, &{{:ticket, &1}, ticket_json(&1, held[&1])}))
+
     heard = entries |> Enum.flat_map(&peer_sender/1) |> heard(focus)
 
     entries =
       for entry <- entries do
         facts = for ref <- cited.(entry), fact = known[ref], into: %{}, do: {ref, fact}
+        tickets = for key <- named(entry), ticket = known[{:ticket, key}], do: ticket
         entry = Map.replace_lazy(entry, "sender", &Map.get(heard, &1, &1))
-        if facts == %{}, do: entry, else: Map.put(entry, "facts", facts)
+        entry = if facts == %{}, do: entry, else: Map.put(entry, "facts", facts)
+        if tickets == [], do: entry, else: Map.put(entry, "tickets", tickets)
       end
 
     {entries, known}
+  end
+
+  defp named(%{"type" => "agent", "text" => text}), do: OnticWeb.Markdown.ticket_keys(text)
+  defp named(_entry), do: []
+
+  defp ticket_json(_key, nil), do: nil
+
+  defp ticket_json(key, %{board: board, title: title}) do
+    ticket = %{"id" => OnticWeb.Markdown.ticket_id(key), "board" => board, "title" => title}
+    if is_tuple(key), do: Map.put(ticket, "repo", elem(key, 0)), else: ticket
   end
 
   defp peer_sender(%{"sender" => %{"by" => "peer"} = sender}), do: [sender]
@@ -2450,8 +2473,25 @@ defmodule OnticWeb.ThreadLive.Remote do
     for %{"id" => id, "type" => type} = json <- entries,
         is_binary(id),
         entry = decode(type, json, instance),
-        do: Map.put(entry, :facts, cited_facts(json["facts"]))
+        do:
+          Map.put(
+            entry,
+            :facts,
+            Map.merge(cited_facts(json["facts"]), named_tickets(json["tickets"], instance))
+          )
   end
+
+  # The tickets a message names, on the boards of `instance`. They ride with its facts.
+  defp named_tickets(tickets, instance) when is_list(tickets) do
+    for %{"id" => id, "board" => board, "title" => title} = ticket <- tickets,
+        is_binary(id) and is_binary(board) and is_binary(title),
+        into: %{} do
+      key = if is_binary(ticket["repo"]), do: {ticket["repo"], id}, else: id
+      {{:ticket, key}, %{board: Tickets.slug(instance, board), title: title}}
+    end
+  end
+
+  defp named_tickets(_none, _instance), do: %{}
 
   @doc "The facts another machine sent by ref (`fact_json/1`), for the chips here."
   @spec cited_facts(term()) :: %{String.t() => map()}
@@ -4189,6 +4229,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           remote={@remote}
           links={OnticWeb.Entities.linked(@remote.instance)}
         />
+        <TicketComponents.ticket_drawer :if={@ticket} drawer={@ticket} focus={@domain_focus} />
         <.remote_tab :if={@remote.tab && @remote.tab.name != "artifacts"} remote={@remote} />
         <.live_component
           :if={@artifacts?}

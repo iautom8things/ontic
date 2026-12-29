@@ -167,8 +167,13 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     page = page(%{"thread" => thread})
     base = "/peer/v1/operator/threads/" <> thread["slug"]
 
-    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+    snapshot = Map.put(FleetStub.snapshot(), "capabilities", %{"tickets" => true})
+
+    FleetStub.online!("annex", snapshot, fn conn ->
       case {conn.method, String.replace_prefix(conn.request_path, base, "")} do
+        {"GET", "/peer/v1/operator/tickets/one"} ->
+          Req.Test.json(conn, answer.({:ticket, Plug.Conn.fetch_query_params(conn).query_params}))
+
         {"GET", "/stream"} ->
           {owner, ref} = conn.private.req_private.ontic_thread
           send(test, {:stream, self(), owner, ref, conn.query_string})
@@ -679,6 +684,81 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     # This machine has a page for neither, so the words stand with the path.
     assert message |> LazyHTML.text() =~ "its agent (/agents/triage-pm) and triage-pm"
+  end
+
+  @tag spec: "ontic.web.threads.req.ticket_chips"
+  test "a ticket a message of annex names opens in the drawer, read from annex", %{conn: conn} do
+    annex_thread!(fn
+      {:ticket, %{"board" => "harbour", "id" => "ab-12x", "domain" => "work"}} ->
+        %{
+          "board" => %{
+            "slug" => "harbour",
+            "name" => "Harbour",
+            "domain" => "work",
+            "state" => "ready"
+          },
+          "ticket" => %{
+            "id" => "ab-12x",
+            "title" => "Paint the pier",
+            "status" => "open",
+            "description" => "The **north** side first."
+          },
+          "blockers" => ["ab-9z"]
+        }
+
+      {:ticket, _gone} ->
+        %{"ticket" => nil}
+    end)
+
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+
+    ticket = &%{"id" => &1, "board" => "harbour", "title" => "Paint the pier"}
+
+    emit(stream, "entries", %{
+      "entries" => [
+        %{
+          "id" => "msg-a-1",
+          "type" => "agent",
+          "text" => "See ab-12x, ab-77y and ab-5q.",
+          "tickets" => [ticket.("ab-12x"), ticket.("ab-77y")],
+          "head" => true,
+          "done" => true,
+          "at" => "2026-12-09T09:00:05Z"
+        }
+      ]
+    })
+
+    # annex did not send ab-5q, which the link may not read, so it stays a word.
+    refute has_element?(view, "#msg-a-1-text [data-ticket='ab-5q']")
+    view |> element("#msg-a-1-text button[data-ticket='ab-12x']") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#ticket-drawer-title", "Paint the pier")
+    assert has_element?(view, "#ticket-drawer-description strong", "north")
+    assert has_element?(view, "#ticket-drawer-open[href='/tickets/annex--harbour/ab-12x']")
+
+    view |> element("#msg-a-1-text button[data-ticket='ab-77y']") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#ticket-drawer-missing")
+    view |> element("#ticket-drawer-close") |> render_click()
+    refute has_element?(view, "#ticket-drawer")
+  end
+
+  @tag spec: "ontic.web.threads.req.ticket_chips"
+  test "in a session of annex the ticket leads to its page" do
+    said = %{
+      "id" => "msg-1",
+      "type" => "agent",
+      "text" => "See ab-12x.",
+      "tickets" => [%{"id" => "ab-12x", "board" => "harbour", "title" => "Paint the pier"}]
+    }
+
+    assert [%{entries: [%{facts: facts}]}] =
+             OnticWeb.SessionLive.Linked.turns(
+               %{"turns" => [%{"seq" => 1, "entries" => [said]}]},
+               "annex"
+             )
+
+    assert %{{:ticket, "ab-12x"} => %{href: "/tickets/annex--harbour/ab-12x"}} = facts
   end
 
   @tag spec: "ontic.web.threads.req.linked_turn"

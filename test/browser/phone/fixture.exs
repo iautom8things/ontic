@@ -1441,7 +1441,12 @@ defmodule Ontic.PhoneProbes do
     snapshot =
       FleetStub.snapshot()
       |> Map.merge(%{
-        "capabilities" => %{"thread_pictures" => true, "mcpd_cards" => true, "artifacts" => true}
+        "capabilities" => %{
+          "thread_pictures" => true,
+          "mcpd_cards" => true,
+          "artifacts" => true,
+          "tickets" => true
+        }
       })
       |> Map.merge(%{"workers" => [], "host_load" => Ontic.Ops.HostLoad.to_json(load)})
       |> Map.update!("agents", &Enum.take(&1, 1))
@@ -1514,7 +1519,10 @@ defmodule Ontic.PhoneProbes do
                   "type" => "agent",
                   "at" => "2026-12-09T07:21:00Z",
                   "text" =>
-                    "The [plan](/projects/triage) follows the [guide](https://example.com/guide).",
+                    "The [plan](/projects/triage) follows the [guide](https://example.com/guide).\n\nSee ont-gh78.",
+                  "tickets" => [
+                    %{"id" => "ont-gh78", "board" => "harbour", "title" => "Paint the pier"}
+                  ],
                   "head" => true,
                   "done" => true,
                   "reply" => true
@@ -1559,6 +1567,26 @@ defmodule Ontic.PhoneProbes do
         receive do
           {:DOWN, ^monitor, :process, ^owner, _} -> Plug.Conn.send_resp(conn, 200, "")
         end
+
+      %{request_path: "/peer/v1/operator/tickets/one"} = conn ->
+        board = %{
+          "slug" => "harbour",
+          "name" => "Harbour",
+          "domain" => "work",
+          "state" => "ready"
+        }
+
+        ticket = %{
+          "id" => "ont-gh78",
+          "title" => "Paint the pier",
+          "status" => "open",
+          "description" => "The north side first."
+        }
+
+        Req.Test.json(conn, %{"board" => board, "ticket" => ticket, "blockers" => []})
+
+      %{request_path: "/peer/v1/operator/tickets"} = conn ->
+        Req.Test.json(conn, %{"boards" => [], "rows" => [], "total" => 0, "closed" => 0})
 
       %{request_path: "/peer/v1/operator/updates"} = conn ->
         Req.Test.json(conn, Store.get("sparebox").snapshot["updates"])
