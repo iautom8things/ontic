@@ -286,7 +286,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   defp next_run(assigns) do
     ~H"""
-    <span id={@id} class="min-w-0 text-ink wrap-anywhere">
+    <span id={@id} data-ink-fact class="min-w-0 text-ink wrap-anywhere">
       {next_words(@routine, @paused_by, @now)}<span
         :if={@routine.enabled && @routine.next_run_at}
         class="ml-1.5 text-caption text-graphite"
@@ -492,7 +492,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   defp last_run(%{run: %{status: :sent}} = assigns) do
     ~H"""
-    <span id={@id}>
+    <span id={@id} data-ink-fact>
       <%= if @run.thread_id do %>
         <.link navigate={thread_path(@instance, @run.thread_id)} class="hover:underline">
           <.lamp kind="done" variant={:text}>Sent{when_words(@at, @run, @now)}</.lamp>
@@ -507,7 +507,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   defp last_run(%{run: %{status: :failed}} = assigns) do
     ~H"""
     <span id={@id} class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-      <.lamp kind="stuck" variant={:text}>Failed{when_words(@at, @run, @now)}</.lamp>
+      <.lamp data-ink-fact kind="stuck" variant={:text}>Failed{when_words(@at, @run, @now)}</.lamp>
       <span class="text-ink">{@run.error}</span>
       <.diagnose :if={@diagnose} id={@id <> "-diagnose"} failure={run_failure(@run)} />
     </span>
@@ -517,7 +517,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   defp last_run(%{run: %{status: :skipped}} = assigns) do
     ~H"""
     <span id={@id} class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-      <.lamp kind="quiet" variant={:text}>Skipped{when_words(@at, @run, @now)}</.lamp>
+      <.lamp data-ink-fact kind="quiet" variant={:text}>Skipped{when_words(@at, @run, @now)}</.lamp>
       <span class="text-ink">{skip_words(@run.error, @instance)}</span>
     </span>
     """
@@ -599,7 +599,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
             <span class="line-clamp-2 min-w-0 font-semibold text-ink wrap-anywhere">{@w.label}</span>
             <.instance_tag :if={@watch[:instance]} name={@watch.instance} variant={:pill} whole />
             <.domain_tag :if={@focus == :all and @w.domain} domain={@w.domain} />
-            <.lamp :if={@w.status == :paused} kind="turn" variant={:text}>Paused</.lamp>
+            <.lamp :if={@w.status == :paused} kind="turn" variant={:text} data-ink-fact>Paused</.lamp>
           </div>
           <.ask_button
             :if={@ask}
@@ -617,7 +617,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
             <span :if={@timing.cadence} class="text-meta font-semibold text-graphite">
               {@timing.cadence}
             </span>
-            <span class="text-ink">
+            <span class="text-ink" data-ink-fact>
               {@timing.detail}<span
                 :if={@w.status == :active && @w.next_run_at}
                 class="ml-1 text-caption whitespace-nowrap text-graphite"
@@ -775,7 +775,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
           <.instance_tag :if={@pr[:instance]} name={@pr.instance} variant={:pill} whole />
           <.domain_tag :if={@focus == :all and @w.domain} domain={@w.domain} />
         </div>
-        <.lamp :if={@errored? && @pr[:instance]} kind="stuck" variant={:text}>
+        <.lamp :if={@errored? && @pr[:instance]} kind="stuck" variant={:text} data-ink-fact>
           {pr_error_words(@w)}
         </.lamp>
         <.failure
@@ -790,14 +790,14 @@ defmodule OnticWeb.Components.ScheduleComponents do
           :if={!@errored? && (@failing? || @summary != "")}
           class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-body-sm text-ink-2"
         >
-          <.lamp :if={@failing?} kind="stuck" variant={:text}>Checks failing</.lamp>
-          <span :if={@summary != ""}>{@summary}</span>
+          <.lamp :if={@failing?} kind="stuck" variant={:text} data-ink-fact>Checks failing</.lamp>
+          <span :if={@summary != ""} data-ink-fact>{@summary}</span>
         </div>
         <.row_details>
           <span>{wakes(@w.wake_on)}</span>
           <.origin project={@pr.project} at={@w.inserted_at} now={@now} />
           <:timing>
-            <span :if={@w.last_checked_at} class="text-meta font-semibold text-graphite">
+            <span :if={@w.last_checked_at} class="text-meta font-semibold text-graphite" data-ink-fact>
               Last checked {Stamp.at(@w.last_checked_at, @now)}
             </span>
             <span :if={@w.status == :active && @w.next_check_at}>

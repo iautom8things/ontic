@@ -1178,7 +1178,7 @@ defmodule OnticWeb.Components.PrComponents do
           </div>
 
           <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pt-0.5">
-            <.lamp kind={@group.lamp.kind} variant={:text}>{@group.lamp.words}</.lamp>
+            <.lamp kind={@group.lamp.kind} variant={:text} data-ink-fact>{@group.lamp.words}</.lamp>
           </div>
         </div>
 

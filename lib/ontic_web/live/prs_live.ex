@@ -377,7 +377,7 @@ defmodule OnticWeb.PrsLive do
   def handle_async(:ask_page, {:ok, rows}, socket) do
     AskPage.open("prs-ask", %{
       name: "Pull requests",
-      hint: "What is blocked, and who should act?",
+      hint: "What needs me here?",
       rows: rows
     })
 
@@ -543,7 +543,7 @@ defmodule OnticWeb.PrsLive do
 
        Enum.map(
          bands.attention ++ bands.in_progress ++ bands.ready ++ bands.draft ++ board.ended,
-         &PrWatchView.row_text/1
+         &{"pr-row-" <> &1.id, PrWatchView.row_text(&1)}
        )
      end)}
   end

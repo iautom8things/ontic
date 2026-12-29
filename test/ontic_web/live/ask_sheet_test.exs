@@ -205,7 +205,7 @@ defmodule OnticWeb.AskSheetTest do
     say(view, "")
 
     text = prompt!(log, "About the Pull requests page")
-    assert [_words, page] = String.split(text, "What is blocked, and who should act?\n\n")
+    assert [_words, page] = String.split(text, "What needs me here?\n\n")
     assert page =~ ~r/^- northwind\/birch #900; Round the totals once; Project: .+; State: /m
     assert page =~ "Owner: Triage PM; Machine: "
     refute page =~ "northwind/cedar"
@@ -224,6 +224,34 @@ defmodule OnticWeb.AskSheetTest do
     text = prompt!(log, "Which can I close?")
     assert text =~ "the first 60 of 62 rows, with 2 left out:"
     assert length(Regex.scan(~r/^- northwind/m, text)) == 60
+  end
+
+  @tag spec: "ontic.web.shell.req.ink"
+  test "the state of a row on the page goes along under a name", %{conn: conn, log: log} do
+    for n <- [41, 42], do: watch!(%{pr_number: n})
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    view |> element("#prs-ask") |> render_click()
+    render_async(view)
+
+    [ids] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#shell-ask-form")
+      |> LazyHTML.attribute("data-states")
+
+    for id <- Jason.decode!(ids), do: assert(has_element?(view, "[id='#{id}'] [data-ink-fact]"))
+
+    view
+    |> element("#shell-ask-form")
+    |> render_submit(%{"text" => "Which first?", "parts" => "a7 2\nx9 1"})
+
+    render_async(view, 2_000)
+    text = prompt!(log, "Which first?")
+    assert [_a7] = Regex.scan(~r/^- a7: northwind/m, text)
+    assert text =~ ~r/^- northwind/m
+    assert text =~ "](#a1)"
   end
 
   test "a question about Schedules takes its routines and watches", %{conn: conn, log: log} do

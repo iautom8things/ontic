@@ -1225,6 +1225,8 @@ defmodule OnticWeb.Components.Surfaces do
         },
         layout() {
           if ("x" in this.el.dataset) return this.point()
+          // The ink moved it away from the rows it speaks about (assets/js/ink.js).
+          if ("held" in this.el.dataset && !phone()) return
           const headerClear = "headerClear" in this.el.dataset
           if (this.isOpen && "phoneOnly" in this.el.dataset && !phone()) return this.close()
           const css = {}

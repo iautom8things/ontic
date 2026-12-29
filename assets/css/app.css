@@ -3915,5 +3915,5 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 .ink > p, .ink-more { rotate: -1.2deg; color: var(--color-ink-agent); font-family: var(--font-hand); font-weight: 600; background: var(--color-canvas); }
 .ink > p { position: absolute; left: 0; top: 0; width: max-content; font-size: var(--text-lead); line-height: 1.2; border-radius: var(--radius-md); }
 body:not(:has(#ink g)) [data-ink-clear] { display: none; }
-.ink-more { position: fixed; translate: -50% 0; padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 3.5); border: 1.5px solid; border-radius: var(--radius-full); font-size: var(--text-body); cursor: pointer; }
+.ink-more { position: fixed; white-space: nowrap; translate: -50% 0; padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 3.5); border: 1.5px solid; border-radius: var(--radius-full); font-size: var(--text-body); cursor: pointer; }
 [data-ink-answer] [class^="ontic-ink-"] { color: var(--color-ink-agent); font-weight: 600; text-decoration: underline wavy 1px; text-underline-offset: 4px; cursor: pointer; }

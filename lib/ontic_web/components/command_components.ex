@@ -47,6 +47,7 @@ defmodule OnticWeb.Components.CommandComponents do
 
     ~H"""
     <span id={@id} class={["wrap-anywhere text-ink", @class]} phx-no-format><.lamp
+        data-ink-fact
         kind={@words.lamp}
         variant={:text}
         size="body"
