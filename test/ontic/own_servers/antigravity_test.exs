@@ -411,6 +411,20 @@ defmodule Ontic.OwnServers.AntigravityTest do
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "the owner's server keeps its name when the project has it under two spellings", ctx do
+    put!(ctx.home, "config/mcp_config.json", servers(["screen"]))
+    both = [{"mcpServers", "screen"}, {"MCPservers", "screen"}]
+    put!(ctx.repo, ".agents/mcp_config.json", spelled(both))
+    assert %{project: [], note: nil} = plan = Antigravity.plan(ctx.home, ctx.cwd)
+    assert source(plan) == %{"screen" => "user"}
+
+    put!(ctx.cwd, ".agents/mcp_config.json", spelled([{"mcpservers", "web"} | both]))
+    assert %{project: ["web"], note: note} = plan = Antigravity.plan(ctx.home, ctx.cwd)
+    assert source(plan) == %{"screen" => "user"}
+    refute note =~ "screen"
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
   test "the owner's servers stay off while their file spells mcpServers another way", ctx do
     for file <- ["config/mcp_config.json", "config/plugins/kit/mcp_config.json"],
         key <- @spellings,

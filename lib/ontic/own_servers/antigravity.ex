@@ -66,8 +66,9 @@ defmodule Ontic.OwnServers.Antigravity do
         |> on()
         |> Enum.map(fn {name, all} -> %{name: name, source: placed(all)} end)
 
-      project = Enum.map(project, & &1.name) -- Enum.map(own, & &1.name)
-      %{on?: true, servers: own, project: Enum.uniq(project), note: note(project)}
+      # Each name once, since `--` takes away only one of two.
+      project = (project |> Enum.map(& &1.name) |> Enum.uniq()) -- Enum.map(own, & &1.name)
+      %{on?: true, servers: own, project: project, note: note(project)}
     else
       {:unreadable, path} ->
         off("Your MCP servers stay off in this session: Ontic could not read #{path}.")
