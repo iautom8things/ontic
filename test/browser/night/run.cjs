@@ -1102,6 +1102,76 @@ const checks = [
       must(!cut, "Cut: " + await name.innerText())
     }
   }},
+  {name: "a mark of a long linked thread leads to its turn and through no other", async run({page, ask, open}) {
+    await open("Move to the new bank")
+    const rows = () => page.locator("#entries > *").count()
+    const more = async (press, why) => {
+      const had = await rows()
+      await press()
+      await until(async () => await rows() > had, why)
+      await wait(300)
+    }
+    const count = page.locator("#thread-rail [data-earlier-turns]")
+    await more(() => count.click(), "The number loads no older turn")
+    // Scrolling up reads on by itself, more than once.
+    for (const time of ["once", "twice"]) await more(async () => {
+      await page.mouse.move(900, 450)
+      const main = page.locator("#main")
+      await main.evaluate(el => { el.scrollTop = 600 })
+      await page.mouse.wheel(0, -500)
+    }, "Scrolling up does not load older messages " + time)
+    while (await page.locator("#show-earlier").count()) await more(() => count.click(), "The number loads no older turn")
+
+    // The turns that stand in the middle of the page, frame by frame.
+    await page.evaluate(() => {
+      const main = document.querySelector("#main"), seen = window.turnsSeen = []
+      const look = () => {
+        const box = main.getBoundingClientRect()
+        const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest("#entries > *")
+        let row = at
+        while (row && !row.querySelector("[data-entry=you]")) row = row.previousElementSibling
+        const turn = row ? +row.innerText.match(/Question (\d+)/)?.[1] : null
+        if (seen.at(-1) !== turn) seen.push(turn)
+        requestAnimationFrame(look)
+      }
+      look()
+    })
+    const card = page.locator("#thread-rail [data-peek] [data-slot=title]")
+    const press = async part => {
+      // At rest the strip is as tall as its marks, and under the pointer as the page.
+      const track = await page.locator("#thread-rail [data-track]").boundingBox()
+      await page.mouse.move(track.x + 15, track.y + track.height * part)
+      await card.waitFor()
+      await wait(150)
+      const turn = +(await card.innerText()).match(/Question (\d+)/)[1]
+      await page.mouse.down()
+      await page.mouse.up()
+      return turn
+    }
+    const top = turn => page.locator("#entries > *", {hasText: "Question " + turn + " about"}).evaluate(el =>
+      Math.round(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom))
+    for (const parts of [[0.85], [0.35], [0.8, 0.4, 0.6]]) {
+      const start = await page.evaluate(() => window.turnsSeen.splice(0, window.turnsSeen.length - 1) && window.turnsSeen[0])
+      const asked = []
+      for (const part of parts) asked.push(await press(part))
+      await page.mouse.move(900, 450)
+      await wait(900)
+      const seen = await page.evaluate(() => window.turnsSeen)
+      const others = seen.filter(turn => turn !== null && ![start, ...asked, ...asked.map(turn => turn - 1)].includes(turn))
+      must(!others.length, "From " + start + " to " + asked + " it went through " + seen)
+      const at = await top(asked.at(-1)), end = await page.locator("#main").evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop < 200)
+      must(Math.abs(at) < 60 || (end && at > 0), "Question " + asked.at(-1) + " stands at " + at)
+    }
+
+    // A short break of the link takes nothing they loaded, so they stay where they read.
+    const place = () => page.evaluate(() => [...document.querySelectorAll("#entries > *")]
+      .map(row => [row.id, Math.round(row.getBoundingClientRect().top)]).find(([, top]) => top > 0).join(" at "))
+    const had = await rows(), before = await place()
+    must((await ask({hang_up: true})).ended === 1, "No stream to end")
+    await wait(3000)
+    must(await rows() === had, "The break left " + await rows() + " of " + had + " rows")
+    must(await place() === before, "It moved from " + before + " to " + await place())
+  }},
   {name: "an old message names its day", async run({page, open, palette, go, rows, inView}) {
     const day = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun|[A-Z][a-z]{2} \d+,) \d+:\d+/
     await go("/")

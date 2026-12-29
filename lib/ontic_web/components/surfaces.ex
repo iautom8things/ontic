@@ -3103,7 +3103,8 @@ defmodule OnticWeb.Components.Surfaces do
   composer's dock, the tab bar), top first when it is taller than the band
   and not at all when it already sits inside, honoring the element's
   scroll-margin-top. A thread's turn always goes to the top, so its answer shows.
-  Once the scroll arrives it measures again and sets the place right, unless they
+  What is farther than two screens away stands there at once, with no glide through all that
+  lies between. Once the scroll arrives it measures again and sets the place right, unless they
   scrolled themselves. It focuses the element without scrolling and flashes
   its ring once the scroll arrives (.o-reveal in app.css). Before it
   scrolls it sends `ontic:reveal` on window, so a thread's .ThreadScroll
@@ -3181,7 +3182,7 @@ defmodule OnticWeb.Components.Surfaces do
           const scope = target.closest("[data-reveal-scope]")
           const scroller = scope || this.scroller(target)
           // A turn goes to the top, so what followed its prompt shows too.
-          const first = this.el.id === "thread-turn-reveal"
+          const first = ["thread-turn-reveal", "rail-reveal"].includes(this.el.id)
           const away = () => {
             const band = scope ? scope.getBoundingClientRect() : this.band(target, scroller)
             const box = target.getBoundingClientRect()
@@ -3229,7 +3230,10 @@ defmodule OnticWeb.Components.Surfaces do
           this.done = done
           scroller.addEventListener("scroll", onScroll, {passive: true})
           scroller.addEventListener("scrollend", arrive)
-          scroller.scrollBy({top: delta, behavior: still ? "auto" : "smooth"})
+          // A long way is no glide: every turn between would fly past, and the browser may
+          // not paint them in time and show none.
+          const far = Math.abs(delta) > 2 * window.innerHeight
+          scroller.scrollBy({top: delta, behavior: still || far ? "instant" : "smooth"})
         },
         flash(target) {
           // Find marks the words themselves, so a ring around them says it twice.
