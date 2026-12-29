@@ -639,7 +639,11 @@ defmodule OnticWeb.UsageLive do
     checked =
       if profile[:machine] && profile.fetched_at, do: "Checked " <> Stamp.at(profile.fetched_at)
 
-    Enum.reject([profile[:account], places, checked], &is_nil/1)
+    own =
+      if profile.profile == "default",
+        do: "#{harness_text(profile.harness)}'s own login. No profile is picked."
+
+    Enum.reject([profile[:account], own, places, checked], &is_nil/1)
   end
 
   # Under both columns of windows.

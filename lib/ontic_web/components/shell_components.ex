@@ -1398,8 +1398,9 @@ defmodule OnticWeb.ShellComponents do
   that scrolls when the phone is short: every place whose phone placement is
   :more as #more-<key>, Settings last, then the same preferences the
   rail's popover holds (#more-preferences, which renders its controls once
-  More first opens, so no page carries them at rest), the two ways into
-  Annotate page side by side and, under a hairline, Log out. It is a
+  More first opens, so no page carries them at rest), and the two ways into
+  Annotate page side by side. Log out is at the end of Settings alone, where no
+  thumb lands on it by accident. It is a
   `Surfaces.sheet/1` the browser holds (`desk={:none}`, so it never shows
   wider than 760 px): More opens it with `open_sheet/2`, picking an entry
   navigates and closes it, and Escape, a tap outside it or a drag down
@@ -1503,16 +1504,6 @@ defmodule OnticWeb.ShellComponents do
           >
             <.icon name="hero-cursor-arrow-rays-mini" class="size-4 shrink-0" /> Comment on a part
           </.button>
-        </div>
-        <div class="mt-3 border-t border-line pt-1">
-          <.tab_item
-            layout={:row}
-            href={~p"/logout"}
-            method="delete"
-            id="more-logout"
-            icon="hero-arrow-right-start-on-rectangle"
-            label="Log out"
-          />
         </div>
       </div>
     </.sheet>

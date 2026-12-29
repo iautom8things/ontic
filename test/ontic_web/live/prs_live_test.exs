@@ -851,6 +851,12 @@ defmodule OnticWeb.PrsLiveTest do
     # Both local and federated peer PR rows render, with Machine segmented filter and <.instance_tag>.
     assert has_element?(view, "#prs-instance-filter")
     assert has_element?(view, "#pr-row-#{local_watch.id}", "Local cedar PR")
+
+    assert has_element?(
+             view,
+             "#pr-row-#{local_watch.id} a[href^='https://github.com'] > .md-url-icon"
+           )
+
     assert has_element?(view, "#pr-row-annex--remote-pw-1 [data-instance=annex]")
     assert has_element?(view, "#pr-row-annex--remote-pw-1", "northwind/billing #314")
 

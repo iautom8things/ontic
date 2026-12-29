@@ -201,6 +201,9 @@ defmodule OnticWeb.ShellTest do
                "#settings-nav #settings-logout[href='/logout'][data-method=delete]"
              )
 
+      # On a phone it is in Settings alone, away from the buttons of the More sheet.
+      refute has_element?(view, "#more-sheet [href='/logout']")
+
       signed_out = conn |> recycle() |> delete(~p"/logout")
       assert redirected_to(signed_out) == ~p"/login"
       assert signed_out |> recycle() |> get(~p"/") |> redirected_to() == ~p"/login"

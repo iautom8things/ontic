@@ -47,6 +47,12 @@ defmodule OnticWeb.UsageLiveTest do
     assert has_element?(view, profile, "$12 left")
     assert has_element?(view, "#usage-antigravity-64656661756c74 > p", "Idle")
 
+    assert has_element?(
+             view,
+             "#usage-antigravity-64656661756c74",
+             "Antigravity's own login. No profile is picked."
+           )
+
     fixture = Path.join(Ontic.TestTmp.dir!("usage-live-3p"), "agent_usage.json")
     future = DateTime.add(DateTime.utc_now(), 3_600) |> DateTime.to_iso8601()
 

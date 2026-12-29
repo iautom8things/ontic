@@ -101,9 +101,9 @@ defmodule OnticWeb.LinkedSchedulesTest do
     "checks_since" => "2026-12-09T08:00:00.000000Z"
   }
 
-  defp annex!(capabilities, reply \\ {200, %{"done" => true}}) do
+  defp annex!(capabilities, reply \\ {200, %{"done" => true}}, leads \\ []) do
     test = self()
-    snapshot = %{"capabilities" => capabilities, "pr_watches" => [@pr]}
+    snapshot = %{"capabilities" => capabilities, "pr_watches" => [@pr], "leads" => leads}
 
     FleetStub.online!("annex", snapshot, fn
       %{method: "GET", request_path: "/peer/v1/operator/schedules"} = conn ->
@@ -219,6 +219,36 @@ defmodule OnticWeb.LinkedSchedulesTest do
     assert has_element?(view, "#routine-annex--#{@routine}")
     refute has_element?(view, "#command-annex--#{@command}")
     refute has_element?(view, "#watch-annex--#{@watch}")
+  end
+
+  test "a project of both machines is one choice and shows the rows of both", %{conn: conn} do
+    {:ok, own} =
+      Ontic.Projects.create(:owner, %{name: "Our garden", slug: "garden", domain: :work})
+
+    agent = Ontic.Agents.get("plain")
+    cron = "30 8 * * *"
+
+    {:ok, here} =
+      Ontic.Schedules.create(%{
+        "name" => "Water",
+        "prompt" => "Water it",
+        "agent_id" => agent.id,
+        "cron" => cron
+      })
+
+    here |> Ecto.Changeset.change(project_id: own.id, domain: :work) |> Ontic.Repo.update!()
+    lead = %{"slug" => "garden", "name" => "Garden", "domain" => "work", "no_repo" => true}
+    annex!(%{"schedules" => true}, {200, %{"done" => true}}, [lead])
+    view = open(conn)
+
+    assert has_element?(view, "#routine-annex--#{@routine} [data-origin]", "Our garden")
+    refute has_element?(view, "#schedules-filters", "(annex)")
+
+    view |> element("#schedules-filters") |> render_change(%{"project" => "garden"})
+    settle(view)
+    assert has_element?(view, "#routine-#{here.id}")
+    assert has_element?(view, "#routine-annex--#{@routine}")
+    refute has_element?(view, "#command-annex--#{@command}")
   end
 
   test "a tap goes to its machine and the page says what happened", %{conn: conn} do
