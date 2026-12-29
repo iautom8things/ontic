@@ -1,5 +1,5 @@
 defmodule OnticWeb.InstancesLiveTest do
-  # /instances against this test's own host catalog rows: the three URL tabs,
+  # /instances against this test's own host catalog rows: the four URL tabs,
   # Check now and the host_catalog topic, the skills groups, filter and
   # drawer, the mounts and their drawer, and the empty, loading, stalled and
   # failed states. mcpd's poller and the canary cache are global, so their
@@ -12,6 +12,8 @@ defmodule OnticWeb.InstancesLiveTest do
   import Ontic.RuntimeCase, only: [eventually: 1]
 
   alias Ontic.{Agents, HostCatalog, Projects}
+  alias OnticWeb.{InstancesComponents, InstancesLive}
+  alias Phoenix.LiveView.AsyncResult
 
   setup :register_and_log_in_owner
 
@@ -448,6 +450,106 @@ defmodule OnticWeb.InstancesLiveTest do
       assert has_element?(view, "#peer-instance-#{name}", "Switched off")
       refute has_element?(view, lamp)
     end
+  end
+
+  @tag spec: "ontic.web.shell.req.instances_page"
+  test "a cached tab ignores the previous read, including a late exit", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/instances")
+    render_async(view)
+    socket = :sys.get_state(view.pid).socket
+    request = {:load_tab, "profiles", make_ref()}
+    reading = Phoenix.Component.assign(socket, tab: "profiles", tab_request: request)
+    {:noreply, cached} = InstancesLive.handle_params(%{}, "", reading)
+
+    for result <- [{:ok, %{peers: [:stale]}}, {:exit, :timeout}] do
+      assert {:noreply, ^cached} = InstancesLive.handle_async(request, result, cached)
+      older = {:load_tab, "profiles", make_ref()}
+      assert {:noreply, ^reading} = InstancesLive.handle_async(older, result, reading)
+    end
+  end
+
+  @tag spec: "ontic.web.shell.req.instances_page"
+  test "a failed read hides partial data and retries only that tab", %{conn: conn} do
+    catalog!()
+    {:ok, view, html} = live(conn, ~p"/instances?tab=profiles")
+    assert html =~ "Loading profiles"
+    render_async(view)
+    request = {:load_tab, "mcp", make_ref()}
+
+    change_read(view, fn socket ->
+      socket = Phoenix.Component.assign(socket, tab: "mcp", tab_request: request)
+      {:noreply, failed} = InstancesLive.handle_async(request, {:exit, :timeout}, socket)
+      failed
+    end)
+
+    refute has_element?(view, "#mcp-tab")
+    refute has_element?(view, "#instances-loading")
+    assert has_element?(view, "#instances-failure", "Could not load harnesses")
+    assert has_element?(view, "#instances-failure-diagnose", "Diagnose")
+    view |> element("#instances-retry", "Retry") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#mcp-tab")
+    refute has_element?(view, "#instances-failure")
+    assert :sys.get_state(view.pid).socket.assigns.loaded_tabs == MapSet.new(~w(profiles mcp))
+  end
+
+  @tag spec: "ontic.web.shell.req.instances_profiles"
+  test "a limits failure leaves the login visible and can be retried separately", %{conn: conn} do
+    use_usage_fixture()
+    account = %{key: "studio", name: "Studio", signed_in?: true, at: DateTime.utc_now()}
+    catalog!(%{accounts: %{{:claude, "k3"} => account}})
+    {:ok, view, _} = live(conn, ~p"/instances?tab=profiles")
+    render_async(view)
+
+    partial = AsyncResult.ok([%{harness: :claude, error: "timed out", profiles: []}])
+    change_read(view, &Phoenix.Component.assign(&1, :limits, partial))
+    assert has_element?(view, "#profiles-limits-failure", "Could not read profile limits")
+
+    pending = AsyncResult.loading()
+    change_read(view, &Phoenix.Component.assign(&1, :limits, pending))
+    assert has_element?(view, "#profiles-actions #profiles-limits-loading", "Loading limits")
+    assert has_element?(view, "#profiles-actions #add-profile")
+    failed = AsyncResult.failed(pending, {:exit, :timeout})
+    change_read(view, &Phoenix.Component.assign(&1, :limits, failed))
+    refute has_element?(view, "#profiles-limits-loading")
+    assert has_element?(view, "#profiles-limits-failure-diagnose", "Diagnose")
+    assert has_element?(view, "#profiles-claude [data-profile=k3]", "Studio")
+    assert has_element?(view, "#profiles-claude", "Signed in, profile k3")
+    view |> element("#profiles-limits-retry") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#profiles-limits-failure")
+    assert has_element?(view, "#profiles-claude", "Studio")
+  end
+
+  # Supply the read result directly so these tests never race a real task.
+  defp change_read(view, change) do
+    :sys.replace_state(view.pid, fn state -> update_in(state.socket, change) end)
+    send(view.pid, :redraw)
+    render(view)
+  end
+
+  @tag spec: "ontic.web.shell.req.instances_profiles"
+  test "notes open on demand, cancel, save and clear", %{conn: conn} do
+    name = "login#{System.unique_integer([:positive])}"
+    catalog!(%{profiles: %{@profiles | claude: [name]}})
+    {:ok, view, _} = live(conn, ~p"/instances?tab=profiles")
+    render_async(view)
+    row = "#profile-" <> InstancesComponents.profile_key(:claude, name)
+
+    assert has_element?(view, row <> "-note[hidden]")
+    view |> element(row <> "-edit-note", "Add note") |> render_click()
+    refute has_element?(view, row <> "-note[hidden]")
+    view |> form(row <> "-note", note: "  Evening use  ") |> render_submit()
+    assert has_element?(view, row <> "-note[hidden]")
+    assert has_element?(view, row <> "-summary", "Evening use")
+    view |> element(row <> "-edit-note", "Edit note") |> render_click()
+    assert has_element?(view, row <> "-text[value='Evening use']")
+    view |> element(row <> "-cancel", "Cancel") |> render_click()
+    assert has_element?(view, row <> "-note[hidden]")
+    view |> element(row <> "-edit-note") |> render_click()
+    view |> form(row <> "-note", note: " ") |> render_submit()
+    assert has_element?(view, row <> "-edit-note", "Add note")
+    refute has_element?(view, row <> "-summary")
   end
 
   @tag spec: "ontic.web.shell.req.instances_profiles"

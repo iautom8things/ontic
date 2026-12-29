@@ -29,6 +29,9 @@ defmodule OnticWeb.InstancesComponents do
   def tab_path(tab, nil), do: @base <> "?" <> URI.encode_query(tab: tab)
   def tab_path(tab, item), do: @base <> "?" <> URI.encode_query(tab: tab, item: item)
 
+  defp section_class,
+    do: "border-line max-desk:border-t desk:rounded-xl desk:border desk:bg-raised"
+
   ## Machines
 
   @doc """
@@ -83,11 +86,11 @@ defmodule OnticWeb.InstancesComponents do
       )
 
     ~H"""
-    <article id="local-instance" class="rounded-xl border border-line bg-raised">
-      <header class="flex flex-wrap items-center gap-x-3 gap-y-2 p-4">
+    <article id="local-instance" class={section_class()}>
+      <header class="flex flex-wrap items-center gap-x-3 gap-y-2 py-4 desk:px-4">
         <.icon name="hero-computer-desktop" class="size-6 shrink-0 text-icon" />
-        <div class="min-w-0 flex-1 narrow:max-w-full narrow:min-w-min">
-          <h2 class="text-title font-semibold break-words text-ink">{@instance.name}</h2>
+        <div class="min-w-0 grow basis-44">
+          <h2 class="text-title font-semibold wrap-anywhere text-ink">{@instance.name}</h2>
           <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
             <span :if={@instance.self} id="instance-local-label" class="text-meta text-graphite">
               This machine
@@ -211,7 +214,7 @@ defmodule OnticWeb.InstancesComponents do
           </div>
         </.fact_row>
       </dl>
-      <footer class="grid grid-cols-1 gap-2 border-t border-line px-4 py-3">
+      <footer class="grid grid-cols-1 gap-2 border-t border-line py-3 desk:px-4">
         <.checked host={@host} />
       </footer>
     </article>
@@ -222,7 +225,7 @@ defmodule OnticWeb.InstancesComponents do
       class="mt-6 grid grid-cols-1 gap-2"
     >
       <h2 id="machine-updates-title" class="px-1 text-meta font-semibold text-graphite">Updates</h2>
-      <div class="divide-y divide-line rounded-xl border border-line bg-raised">
+      <div class={["divide-y divide-line", section_class()]}>
         <OnticWeb.UpdateComponents.update_row
           :if={@update}
           id="machine-update"
@@ -258,7 +261,7 @@ defmodule OnticWeb.InstancesComponents do
       </p>
       <ul
         :if={@peers != []}
-        class="divide-y divide-line rounded-xl border border-line bg-raised"
+        class={["divide-y divide-line", section_class()]}
       >
         <li :for={peer <- @peers} class="flex min-w-0 flex-wrap items-center">
           <.link
@@ -410,13 +413,13 @@ defmodule OnticWeb.InstancesComponents do
         <ul
           :if={@outbox != []}
           id="fleet-outbox-list"
-          class="divide-y divide-line rounded-xl border border-line bg-raised"
+          class={["divide-y divide-line", section_class()]}
         >
           <li
             :for={row <- @outbox}
             id={"outbox-row-" <> row.id}
             data-outbox-status={row.status}
-            class="grid min-w-0 grid-cols-1 gap-2 px-4 py-3"
+            class="grid min-w-0 grid-cols-1 gap-2 py-3 desk:px-4"
           >
             <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
               <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -508,7 +511,7 @@ defmodule OnticWeb.InstancesComponents do
         <ul
           :if={@remote_watches != []}
           id="remote-watches-list"
-          class="divide-y divide-line rounded-xl border border-line bg-raised"
+          class={["divide-y divide-line", section_class()]}
         >
           <li
             :for={watch <- @remote_watches}
@@ -1097,7 +1100,7 @@ defmodule OnticWeb.InstancesComponents do
 
   defp fact_row(assigns) do
     ~H"""
-    <div id={@id} class="flex flex-col gap-1 px-4 py-3 desk:flex-row desk:gap-4">
+    <div id={@id} class="flex flex-col gap-1 py-3 desk:flex-row desk:gap-4 desk:px-4">
       <dt class="flex shrink-0 items-center text-meta text-graphite desk:w-28">
         {if(@head != [], do: render_slot(@head), else: @label)}
       </dt>
@@ -1209,6 +1212,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :programs, :list, required: true, doc: "Ontic.Instances.Harnesses.states/0"
   attr :domains_here, :list, default: [:work], doc: "the domains this machine serves"
   attr :ctx, :map, default: nil, doc: "the open row menu (`profile_ctx/2`), nil at rest"
+  attr :editing_note, :any, default: nil
   attr :limits, :any, default: nil, doc: "an AsyncResult of Usage.windows/1, or nil"
   attr :profile_pins, :map, default: %{}
   attr :peers, :list, default: []
@@ -1250,15 +1254,35 @@ defmodule OnticWeb.InstancesComponents do
         cards: cards,
         unmarked: unmarked,
         one_domain: one_domain,
+        limits_error: limits_error(assigns.limits),
         windows: limits_by_profile(assigns.limits)
       )
 
     ~H"""
-    <div id="profiles-tab" class="relative grid grid-cols-1 gap-4">
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-1">
-        <p id="profiles-work-only" class="min-w-0 flex-1 text-meta text-graphite">
-          <span :if={@work_only}>This machine serves work only.</span>
-        </p>
+    <div
+      id="profiles-tab"
+      class="relative grid grid-cols-1 gap-4"
+      phx-hook="LeaveGuard"
+      data-leave="Leave and lose your note changes?"
+    >
+      <div id="profiles-actions" class="flex flex-wrap items-center gap-x-3 gap-y-2 px-1">
+        <div class="grid min-h-lh min-w-0 flex-1 items-center text-meta text-graphite">
+          <p
+            :if={@work_only}
+            id="profiles-work-only"
+            class={["col-start-1 row-start-1", @limits && @limits.loading && "invisible"]}
+          >
+            This machine serves work only.
+          </p>
+          <p
+            :if={@limits && @limits.loading}
+            id="profiles-limits-loading"
+            role="status"
+            class="col-start-1 row-start-1 flex items-center gap-2"
+          >
+            <.spinner size="sm" /> Loading limits
+          </p>
+        </div>
         <.button
           :if={@add_harnesses != []}
           id="add-profile"
@@ -1285,13 +1309,31 @@ defmodule OnticWeb.InstancesComponents do
         image_gen={@image_gen}
         editing={@image_gen_edit}
       />
+      <.failure
+        :if={@limits_error}
+        id="profiles-limits-failure"
+        failure={
+          %{
+            what: "Reading profile limits",
+            error: inspect(@limits_error),
+            modules: ["Ontic.Logins", "Ontic.Usage"]
+          }
+        }
+      >
+        Could not read profile limits.
+        <:retry>
+          <.button id="profiles-limits-retry" size="sm" phx-click="retry-limits">
+            Retry limits
+          </.button>
+        </:retry>
+      </.failure>
       <article
         :for={card <- @cards}
         id={"profiles-" <> Atom.to_string(card.harness)}
-        class="rounded-xl border border-line bg-raised"
+        class={section_class()}
       >
-        <header class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-          <h2 class="min-w-0 flex-1">
+        <header class="flex flex-wrap items-center gap-x-3 gap-y-2 desk:px-4 py-3">
+          <h2 class="min-w-0 wrap-anywhere">
             <.harness_name harness={card.harness} class="text-body" mark="size-4" />
           </h2>
           <.program_switch program={card} />
@@ -1304,14 +1346,14 @@ defmodule OnticWeb.InstancesComponents do
         <p
           :if={card.unknown?}
           id={"program-#{card.harness}-unknown"}
-          class="border-t border-line px-4 py-3 text-body-sm text-ink-2"
+          class="border-t border-line desk:px-4 py-3 text-body-sm text-ink-2"
         >
           Ontic cannot check this login. It starts only when you pick it. Tap On to let Ontic pick it too.
         </p>
         <p
           :if={card.on? and card.rows == [] and @host.checked_at != nil}
           id={"profiles-" <> Atom.to_string(card.harness) <> "-empty"}
-          class="border-t border-line px-4 py-3 text-body-sm text-graphite"
+          class="border-t border-line desk:px-4 py-3 text-body-sm text-graphite"
         >
           No profiles on this machine yet.
         </p>
@@ -1325,6 +1367,7 @@ defmodule OnticWeb.InstancesComponents do
               :for={row <- card.rows}
               :if={here?(row, @host)}
               row={row}
+              editing={@editing_note == {row.harness, row.name}}
               work_only={@work_only}
               pins={profile_pins(row, @profile_pins, @house, @image_gen)}
               window={@windows[{card.harness, row.name}]}
@@ -1364,7 +1407,7 @@ defmodule OnticWeb.InstancesComponents do
     ~H"""
     <p
       id={"program-#{@program.harness}-off-note"}
-      class="border-t border-line px-4 py-3 text-body-sm text-ink-2"
+      class="border-t border-line desk:px-4 py-3 text-body-sm text-ink-2"
     >
       Nothing new starts on it.
       <span :if={@program.installed? == false}>It is not installed on this machine.</span>
@@ -1377,7 +1420,7 @@ defmodule OnticWeb.InstancesComponents do
     ~H"""
     <div
       id={"program-#{@program.harness}-missing"}
-      class="grid grid-cols-1 gap-3 border-t border-line px-4 py-3"
+      class="grid grid-cols-1 gap-3 border-t border-line desk:px-4 py-3"
     >
       <p class="text-body-sm text-ink-2">
         Not installed on this machine. Ontic uses it once it is installed and signed in.
@@ -1434,9 +1477,9 @@ defmodule OnticWeb.InstancesComponents do
     <section
       id="unmarked-logins"
       aria-labelledby="unmarked-logins-title"
-      class="rounded-xl border border-line bg-raised"
+      class={section_class()}
     >
-      <header class="grid gap-0.5 px-4 py-3">
+      <header class="grid gap-0.5 desk:px-4 py-3">
         <h2 id="unmarked-logins-title" class="text-body font-semibold text-ink">
           {length(@rows)} {plural(length(@rows), "login has", "logins have")} no mark
         </h2>
@@ -1454,9 +1497,9 @@ defmodule OnticWeb.InstancesComponents do
         <li
           :for={row <- @rows}
           id={"unmarked-" <> profile_key(row.harness, row.name)}
-          class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5"
+          class="flex flex-wrap items-center gap-x-3 gap-y-2 desk:px-4 py-2.5"
         >
-          <span class="flex min-w-0 flex-1 items-center gap-2 text-body-sm font-semibold text-ink">
+          <span class="flex min-w-0 grow basis-56 items-center gap-2 text-body-sm font-semibold text-ink">
             <.harness_mark harness={row.harness} class="size-4 shrink-0" />
             <span class="min-w-0 wrap-anywhere">
               {(row.account && row.account.name) || row.name}
@@ -1518,8 +1561,8 @@ defmodule OnticWeb.InstancesComponents do
       )
 
     ~H"""
-    <article id="house-card" class="rounded-xl border border-line bg-raised">
-      <header class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+    <article id="house-card" class={section_class()}>
+      <header class="flex flex-wrap items-center gap-x-3 gap-y-2 desk:px-4 py-3">
         <h2 class="min-w-0 flex-1 text-body font-semibold text-ink">Ontic's model</h2>
         <.button
           id="house-change"
@@ -1533,10 +1576,10 @@ defmodule OnticWeb.InstancesComponents do
           Change
         </.button>
       </header>
-      <div class="grid grid-cols-1 gap-2 border-t border-line px-4 py-3">
+      <div class="grid grid-cols-1 gap-2 border-t border-line py-3 desk:px-4">
         <p id="house-pick" class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm">
           <.harness_mark harness={@pick.harness} class="size-4" />
-          <span class="font-semibold break-words text-ink">{@model}</span>
+          <span class="min-w-0 font-semibold wrap-anywhere text-ink">{@model}</span>
           <.profile_tag
             :if={@pick.profile}
             profile={@pick.profile}
@@ -1719,8 +1762,8 @@ defmodule OnticWeb.InstancesComponents do
       )
 
     ~H"""
-    <article id="image-gen-card" class="rounded-xl border border-line bg-raised">
-      <header class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+    <article id="image-gen-card" class={section_class()}>
+      <header class="flex flex-wrap items-center gap-x-3 gap-y-2 desk:px-4 py-3">
         <h2 class="min-w-0 flex-1 text-body font-semibold text-ink">Image generation</h2>
         <.button
           id="image-gen-change"
@@ -1734,7 +1777,7 @@ defmodule OnticWeb.InstancesComponents do
           Change
         </.button>
       </header>
-      <div class="grid grid-cols-1 gap-2 border-t border-line px-4 py-3">
+      <div class="grid grid-cols-1 gap-2 border-t border-line py-3 desk:px-4">
         <p
           id="image-gen-pick"
           class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm"
@@ -1956,6 +1999,20 @@ defmodule OnticWeb.InstancesComponents do
   defp account_key(%{account: %{key: key}}) when is_binary(key), do: key
   defp account_key(row), do: {:profile, row.name}
 
+  defp limits_error(%AsyncResult{loading: nil, failed: nil, result: entries})
+       when is_list(entries) do
+    # As on Usage, a missing meter means the limits are unknown.
+    errors =
+      for %{harness: h, error: error} <- entries,
+          error not in [nil, "agent-usage is not on PATH"],
+          do: {h, error}
+
+    if errors != [], do: errors
+  end
+
+  defp limits_error(%AsyncResult{failed: reason}), do: reason
+  defp limits_error(nil), do: nil
+
   defp limits_by_profile(%AsyncResult{ok?: true, result: harnesses}) when is_list(harnesses) do
     for %{profiles: profiles} <- harnesses,
         profile <- profiles,
@@ -1994,6 +2051,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :work_only, :boolean, required: true
   attr :pins, :list, required: true
   attr :row, :map, required: true
+  attr :editing, :boolean, required: true
   attr :window, :map, default: nil
 
   defp profile_row(assigns) do
@@ -2019,13 +2077,13 @@ defmodule OnticWeb.InstancesComponents do
     <li
       id={@id}
       data-profile-row
-      class="flex flex-wrap items-center gap-x-2 gap-y-2 px-4 py-3"
+      class="flex flex-wrap items-center gap-x-2 gap-y-2 desk:px-4 py-3"
     >
-      <div class="flex min-w-0 w-full desk:flex-1 flex-col gap-0.5">
-        <p class="flex min-w-0 items-center gap-1.5">
+      <div class="flex min-w-0 grow basis-64 flex-col gap-0.5">
+        <p class="flex min-w-0 flex-wrap items-center gap-1.5">
           <.domain_mark domain={@row.domain || :work} />
           <span
-            class="min-w-0 text-body-sm font-semibold wrap-anywhere text-ink"
+            class="min-w-0 grow basis-40 text-body-sm font-semibold wrap-anywhere text-ink"
             data-profile={@row.name}
           >
             {(@row.account && @row.account.name) || @row.name}
@@ -2082,66 +2140,103 @@ defmodule OnticWeb.InstancesComponents do
         <p :if={@pins != []} id={@id <> "-pins"} class="text-meta text-graphite">
           Pinned by {Enum.join(@pins, ", ")}
         </p>
+        <div :if={!@editing} class="flex flex-wrap items-center gap-x-2">
+          <p :if={@row.note} id={@id <> "-summary"} class="min-w-0 text-meta wrap-anywhere text-ink-2">
+            {@row.note}
+          </p>
+          <.button
+            id={@id <> "-edit-note"}
+            type="button"
+            intent={:tertiary}
+            size="sm"
+            class={is_nil(@row.note) && "-ml-3"}
+            aria-controls={@id <> "-note"}
+            aria-expanded="false"
+            phx-click="edit-note"
+            phx-value-harness={@row.harness}
+            phx-value-profile={@row.name}
+          >
+            {if @row.note, do: "Edit note", else: "Add note"}
+          </.button>
+        </div>
       </div>
-      <.segmented
-        :if={!@work_only}
-        id={@id <> "-domain"}
-        label={"Domain for " <> @row.name}
-        value={@row.domain}
-        name="domain"
-        on_pick="map-profile"
-        phx-value-harness={@row.harness}
-        phx-value-profile={@row.name}
-        options={[%{value: :personal, label: "Personal"}, %{value: :work, label: "Work"}]}
-        class="max-desk:mr-auto"
-        size="sm"
-      />
-      <.button
-        id={@id <> "-toggle"}
-        type="button"
-        intent={:secondary}
-        size="sm"
-        phx-click="profile-toggle"
-        phx-value-disabled={to_string(!@row.disabled)}
-        phx-value-harness={@row.harness}
-        phx-value-profile={@row.name}
-      >
-        {if @row.disabled, do: "Enable", else: "Disable"}
-      </.button>
-      <.icon_button
-        id={@id <> "-more"}
-        icon="hero-ellipsis-horizontal-mini"
-        label={"Open menu for " <> @row.name}
-        size="sm"
-        expanded={false}
-        data-row-menu
-        aria-haspopup="menu"
-      />
+      <div class="flex max-w-full grow flex-wrap items-center justify-end gap-2">
+        <.segmented
+          :if={!@work_only}
+          id={@id <> "-domain"}
+          label={"Domain for " <> @row.name}
+          value={@row.domain}
+          name="domain"
+          on_pick="map-profile"
+          phx-value-harness={@row.harness}
+          phx-value-profile={@row.name}
+          options={[%{value: :personal, label: "Personal"}, %{value: :work, label: "Work"}]}
+          class="shrink-0 max-desk:mr-auto"
+          size="sm"
+        />
+        <.button
+          id={@id <> "-toggle"}
+          type="button"
+          intent={:secondary}
+          size="sm"
+          phx-click="profile-toggle"
+          phx-value-disabled={to_string(!@row.disabled)}
+          phx-value-harness={@row.harness}
+          phx-value-profile={@row.name}
+        >
+          {if @row.disabled, do: "Enable", else: "Disable"}
+        </.button>
+        <.icon_button
+          id={@id <> "-more"}
+          icon="hero-ellipsis-horizontal-mini"
+          label={"Open menu for " <> @row.name}
+          size="sm"
+          expanded={false}
+          data-row-menu
+          aria-haspopup="menu"
+        />
+      </div>
       <.form
         for={@form}
         id={@id <> "-note"}
         phx-submit="profile-note"
         phx-value-harness={@row.harness}
         phx-value-profile={@row.name}
-        class="order-last flex w-full items-center gap-2"
+        hidden={!@editing}
+        class="order-last w-full"
       >
-        <div class="min-w-0 flex-1">
-          <.input
-            field={@form[:note]}
-            id={@id <> "-text"}
-            placeholder="Optional note"
-            aria-label={"Note for " <> @row.name}
-          />
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <div class="min-w-0 grow basis-full desk:basis-56">
+            <.input
+              field={@form[:note]}
+              id={@id <> "-text"}
+              data-saved={if @editing, do: @row.note || ""}
+              placeholder="Optional note"
+              aria-label={"Note for " <> @row.name}
+            />
+          </div>
+          <div :if={@editing} class="flex items-center gap-2">
+            <.button
+              id={@id <> "-cancel"}
+              type="reset"
+              size="sm"
+              intent={:tertiary}
+              phx-mounted={JS.focus(to: "#" <> @id <> "-text")}
+              phx-click="cancel-note"
+            >
+              Cancel
+            </.button>
+            <.button
+              id={@id <> "-save"}
+              type="submit"
+              size="sm"
+              intent={:secondary}
+              phx-disable-with="Saving"
+            >
+              Save note
+            </.button>
+          </div>
         </div>
-        <.button
-          id={@id <> "-save"}
-          type="submit"
-          size="sm"
-          intent={:tertiary}
-          phx-disable-with="Saving"
-        >
-          Save note
-        </.button>
       </.form>
     </li>
     """
@@ -2159,7 +2254,7 @@ defmodule OnticWeb.InstancesComponents do
     ~H"""
     <li
       id={"profiles-#{@harness}-missing"}
-      class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-meta text-graphite"
+      class="flex flex-wrap items-center gap-x-2 gap-y-1 desk:px-4 py-2.5 text-meta text-graphite"
     >
       <span>Not on this machine:</span>
       <button
@@ -2171,9 +2266,9 @@ defmodule OnticWeb.InstancesComponents do
         data-row-menu
         aria-haspopup="menu"
         aria-label={"Open menu for " <> row.name}
-        class="inline-flex min-h-(--o-hit) cursor-pointer items-center rounded-sm hover:bg-hover desk:min-h-0"
+        class="inline-flex min-h-(--o-hit) max-w-full cursor-pointer items-center rounded-sm hover:bg-hover desk:min-h-0"
       >
-        <.profile_tag profile={row.name} domain={row.domain} />
+        <.profile_tag profile={row.name} domain={row.domain} class="max-w-full wrap-anywhere" />
       </button>
     </li>
     """
@@ -2786,19 +2881,19 @@ defmodule OnticWeb.InstancesComponents do
     ~H"""
     <div id="mcp-tab" class="grid grid-cols-1 gap-4">
       <.checked :if={@host.checked_at == nil or @host.stalled} host={@host} />
-      <section :if={@harnesses != []} aria-labelledby="harnesses-h" class="grid gap-2">
+      <section :if={@harnesses != []} aria-labelledby="harnesses-h" class="grid grid-cols-1 gap-2">
         <h2 id="harnesses-h" class="px-1 text-meta font-semibold text-graphite">Harnesses</h2>
-        <ul id="harnesses" class="divide-y divide-line rounded-xl border border-line bg-raised">
+        <ul id="harnesses" class={["divide-y divide-line", section_class()]}>
           <li
             :for={harness <- @harnesses}
             id={"harness-#{harness}"}
-            class="flex min-h-(--o-row-lg) flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5"
+            class="flex min-h-(--o-row-lg) flex-wrap items-center gap-x-3 gap-y-1 py-2.5 desk:px-4"
           >
-            <.harness_name harness={harness} class="min-w-0 flex-1 text-body-sm" mark="size-4" />
+            <.harness_name harness={harness} class="text-body-sm" mark="size-4" />
             <div
               :if={Map.has_key?(@canaries, harness)}
               id={"canary-#{harness}"}
-              class="min-w-0 max-desk:basis-full"
+              class="min-w-0 wrap-anywhere max-desk:basis-full desk:ml-auto"
             >
               <.canary harness={harness} result={@canaries[harness]} />
             </div>
@@ -2815,7 +2910,7 @@ defmodule OnticWeb.InstancesComponents do
       <section
         :if={@own_servers != []}
         id="your-mcp-servers"
-        class="grid gap-2 rounded-xl border border-line bg-raised p-4"
+        class={["grid gap-2 py-4 desk:px-4", section_class()]}
       >
         <h2 class="text-body font-semibold text-ink">Your MCP servers</h2>
         {render_slot(@own_servers)}
@@ -2880,7 +2975,7 @@ defmodule OnticWeb.InstancesComponents do
         <ul
           :if={@shown != []}
           id="mounts"
-          class="divide-y divide-line rounded-xl border border-line bg-raised"
+          class={["divide-y divide-line", section_class()]}
         >
           <li :for={mount <- @shown} id={"mount-row-" <> mount.name} class="flex items-center">
             <.link
@@ -2947,7 +3042,7 @@ defmodule OnticWeb.InstancesComponents do
             Add a server that runs on this machine, and agents can read with its tools.
           </p>
         <% {:ok, servers} -> %>
-          <ul class="divide-y divide-line rounded-xl border border-line bg-raised">
+          <ul class={["divide-y divide-line", section_class()]}>
             <li :for={server <- servers}>
               <button
                 type="button"

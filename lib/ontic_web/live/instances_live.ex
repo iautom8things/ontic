@@ -68,8 +68,9 @@ defmodule OnticWeb.InstancesLive do
 
     socket =
       assign(socket,
-        loaded?: loaded?,
-        tab_loading?: loaded?,
+        tab_request: nil,
+        tab_failure: nil,
+        editing_note: nil,
         loaded_tabs: MapSet.new(),
         hidden: Ontic.Runtime.Launch.hidden_skills(),
         q: "",
@@ -125,28 +126,39 @@ defmodule OnticWeb.InstancesLive do
   @impl Phoenix.LiveView
   def handle_params(params, _uri, socket) do
     tab = if params["tab"] in @tabs, do: params["tab"], else: "machines"
-    socket = assign(socket, tab: tab, item: params["item"], ctx: nil)
-    socket = if tab == "mcp", do: assign(socket, :servers, Servers.list()), else: socket
+
+    # Even a cached destination supersedes any read still in flight.
+    socket =
+      assign(socket,
+        tab: tab,
+        item: params["item"],
+        ctx: nil,
+        tab_request: nil,
+        tab_failure: nil,
+        editing_note: nil
+      )
 
     socket =
       cond do
-        not connected?(socket) ->
-          socket
-
-        MapSet.member?(socket.assigns.loaded_tabs, tab) ->
-          socket
-          |> assign(tab_loading?: false)
-          |> maybe_load_limits()
-
-        true ->
-          socket
-          |> assign(tab_loading?: true)
-          |> maybe_load_limits()
-          |> start_async(:load_tab, fn -> {tab, fetch_tab_data(tab)} end)
+        not connected?(socket) -> socket
+        not MapSet.member?(socket.assigns.loaded_tabs, tab) -> load_tab(socket)
+        tab == "mcp" -> assign(socket, servers: Servers.list())
+        true -> socket
       end
 
-    {:noreply, socket}
+    {:noreply, maybe_load_limits(socket)}
   end
+
+  defp load_tab(%{assigns: %{tab: tab}} = socket) do
+    request = {:load_tab, tab, make_ref()}
+
+    socket
+    |> assign(tab_request: request, tab_failure: nil)
+    |> start_async(request, fn -> fetch_tab_data(tab) end)
+  end
+
+  defp tab_name("mcp"), do: "harnesses"
+  defp tab_name(tab), do: tab
 
   defp maybe_load_limits(%{assigns: %{tab: "profiles", limits: nil}} = socket) do
     load_limits(socket)
@@ -154,10 +166,10 @@ defmodule OnticWeb.InstancesLive do
 
   defp maybe_load_limits(socket), do: socket
 
-  defp load_limits(%{assigns: %{domains: domains}} = socket) do
+  defp load_limits(%{assigns: %{domains: domains}} = socket, opts \\ []) do
     if connected?(socket) do
       OnticWeb.Live.Shell.assign_windows(socket, :limits, fn ->
-        Logins.windows(shell_domains: domains || Domains.snapshot(nil))
+        Logins.windows(Keyword.put(opts, :shell_domains, domains || Domains.snapshot(nil)))
       end)
     else
       assign(socket, :limits, AsyncResult.loading())
@@ -238,6 +250,7 @@ defmodule OnticWeb.InstancesLive do
       peers: peers(),
       host: HostCatalog.snapshot(),
       mcpd: Poller.status(),
+      servers: Servers.list(),
       canaries: Map.new(Canary.harnesses(), &{&1, Canary.latest(&1)})
     }
   end
@@ -247,33 +260,48 @@ defmodule OnticWeb.InstancesLive do
     do: Enum.map(Store.list(), &Map.put(&1, :keyless, AgentRpc.missing_keys(&1)))
 
   @impl Phoenix.LiveView
-  def handle_async(:load_tab, {:ok, {tab, data}}, socket) do
-    loaded_tabs = MapSet.put(socket.assigns.loaded_tabs, tab)
+  def handle_async({:load_tab, tab, _} = request, result, socket) do
+    case {socket.assigns.tab_request, result} do
+      {^request, {:ok, data}} ->
+        {:noreply,
+         socket
+         |> assign(data)
+         |> update(:loaded_tabs, &MapSet.put(&1, tab))
+         |> assign(tab_request: nil)}
 
-    socket =
-      socket
-      |> assign(data)
-      |> assign(
-        loaded_tabs: loaded_tabs,
-        tab_loading?: if(socket.assigns.tab == tab, do: false, else: socket.assigns.tab_loading?)
-      )
+      {^request, {:exit, reason}} ->
+        Logger.warning("Could not load /instances tab #{tab}: #{inspect(reason)}")
 
-    {:noreply, socket}
-  end
+        failure = %{
+          what: "Loading #{tab_name(tab)}",
+          error: inspect(reason),
+          at: DateTime.utc_now(),
+          modules: ["OnticWeb.InstancesLive"]
+        }
 
-  def handle_async(:load_tab, {:exit, :shutdown}, socket), do: {:noreply, socket}
-  def handle_async(:load_tab, {:exit, {:shutdown, _reason}}, socket), do: {:noreply, socket}
+        {:noreply, assign(socket, tab_request: nil, tab_failure: failure)}
 
-  def handle_async(:load_tab, {:exit, reason}, socket) do
-    Logger.warning("Could not load /instances tab #{socket.assigns.tab}: #{inspect(reason)}")
-
-    {:noreply,
-     socket
-     |> assign(tab_loading?: false)
-     |> put_flash(:error, "Could not load this tab. Try reloading.")}
+      _stale ->
+        {:noreply, socket}
+    end
   end
 
   @impl Phoenix.LiveView
+  def handle_event(
+        "retry-tab",
+        %{"tab" => tab},
+        %{assigns: %{tab: tab, tab_failure: failure}} = socket
+      )
+      when not is_nil(failure),
+      do: {:noreply, load_tab(socket)}
+
+  def handle_event("retry-tab", _params, socket), do: {:noreply, socket}
+
+  def handle_event("retry-limits", _params, %{assigns: %{tab: "profiles"}} = socket),
+    do: {:noreply, load_limits(socket, force: true)}
+
+  def handle_event("retry-limits", _params, socket), do: {:noreply, socket}
+
   def handle_event("check-now", _params, socket) do
     socket =
       case HostCatalog.refresh() do
@@ -440,8 +468,14 @@ defmodule OnticWeb.InstancesLive do
     end)
   end
 
+  def handle_event("edit-note", params, socket),
+    do: {:noreply, assign(socket, :editing_note, profile_param(params))}
+
+  def handle_event("cancel-note", _params, socket),
+    do: {:noreply, assign(socket, :editing_note, nil)}
+
   def handle_event("profile-note", %{"note" => note} = params, socket) do
-    save_option(socket, params, &Domains.set_profile_note(@actor, &1, note))
+    save_option(socket, params, &Domains.set_profile_note(@actor, &1, note), editing_note: nil)
   end
 
   # A mark only picks where work starts, so it applies at once. Personal to Work
@@ -625,13 +659,16 @@ defmodule OnticWeb.InstancesLive do
     {:noreply, read_host(socket)}
   end
 
-  defp save_option(socket, params, save) do
+  defp save_option(socket, params, save, on_success \\ []) do
     {h, name} = pair = profile_param(params)
 
     if h in Instances.enabled_harnesses() and name in Map.get(socket.assigns.host.profiles, h, []) do
       case save.(pair) do
-        {:ok, _} -> {:noreply, refresh_profiles(socket)}
-        {:error, _} -> {:noreply, put_flash(socket, :error, "Could not save #{name}. Try again.")}
+        {:ok, _} ->
+          {:noreply, socket |> assign(on_success) |> refresh_profiles()}
+
+        {:error, _} ->
+          {:noreply, put_flash(socket, :error, "Could not save #{name}. Try again.")}
       end
     else
       {:noreply,
@@ -641,7 +678,7 @@ defmodule OnticWeb.InstancesLive do
 
   defp refresh_profiles(socket) do
     socket
-    |> assign(domains: Domains.snapshot(nil), limits: nil)
+    |> assign(domains: Domains.snapshot(nil))
     |> read_house()
     |> read_image_gen()
     |> load_limits()
@@ -915,6 +952,13 @@ defmodule OnticWeb.InstancesLive do
 
   @impl Phoenix.LiveView
   def render(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :ready_tab,
+        if(MapSet.member?(assigns.loaded_tabs, assigns.tab), do: assigns.tab)
+      )
+
     ~H"""
     <Layouts.app
       chords={@chords}
@@ -926,15 +970,24 @@ defmodule OnticWeb.InstancesLive do
     >
       <.settings_page id="instances-page" active={@nav_active} tab={@tab}>
         <.page_head crumbs={@crumbs} show_current_crumb={false} />
+        <.failure :if={@tab_failure} id="instances-failure" failure={@tab_failure}>
+          Could not load {tab_name(@tab)}.
+          <:retry>
+            <.button id="instances-retry" size="sm" phx-click="retry-tab" phx-value-tab={@tab}>
+              Retry
+            </.button>
+          </:retry>
+        </.failure>
         <div
-          :if={@loaded? and @tab_loading?}
+          :if={!@ready_tab and !@tab_failure}
           id="instances-loading"
+          role="status"
           class="flex items-center gap-2 py-8 text-body-sm text-graphite"
         >
-          <.spinner size="sm" /> Loading
+          <.spinner size="sm" /> Loading {tab_name(@tab)}
         </div>
         <.machines
-          :if={@loaded? and not @tab_loading? and @tab == "machines" and @instance != nil}
+          :if={@ready_tab == "machines"}
           instance={@instance}
           local_build={@local_build}
           update={@machine_update}
@@ -953,23 +1006,21 @@ defmodule OnticWeb.InstancesLive do
           problem={@problem}
         />
         <.live_component
-          :if={@github_open?}
+          :if={@ready_tab == "machines" and @github_open?}
           module={OnticWeb.InstancesLive.GithubSheet}
           id="github-sheet-component"
           domains={@instance.domains}
         />
         <.live_component
-          :if={@link}
+          :if={@ready_tab == "machines" and @link}
           module={OnticWeb.InstancesLive.LinkSheet}
           id="link-sheet-component"
           name={@link.name}
           local_name={@instance.name}
         />
         <.profiles
-          :if={
-            @loaded? and not @tab_loading? and @tab == "profiles" and @domains != nil and
-              @house != nil and @image_gen != nil
-          }
+          :if={@ready_tab == "profiles"}
+          editing_note={@editing_note}
           host={@host}
           ctx={@ctx}
           domains={@domains}
@@ -987,7 +1038,7 @@ defmodule OnticWeb.InstancesLive do
           image_gen_edit={@image_gen_edit}
         />
         <.skills
-          :if={@loaded? and not @tab_loading? and @tab == "skills" and @domains != nil}
+          :if={@ready_tab == "skills"}
           host={@host}
           hidden={@hidden}
           pins={@pins.skills}
@@ -998,7 +1049,7 @@ defmodule OnticWeb.InstancesLive do
           drift={@drift}
         />
         <.mounts
-          :if={@loaded? and not @tab_loading? and @tab == "mcp" and @domains != nil}
+          :if={@ready_tab == "mcp"}
           host={@host}
           harnesses={for %{on?: true, harness: harness} <- @programs, do: harness}
           canaries={@canaries}
@@ -1015,7 +1066,7 @@ defmodule OnticWeb.InstancesLive do
           </:own_servers>
         </.mounts>
         <.live_component
-          :if={@server_sheet}
+          :if={@ready_tab == "mcp" and @server_sheet}
           module={OnticWeb.InstancesLive.McpServerSheet}
           id="mcp-server-sheet-component"
           server={@server_sheet.server}
@@ -1023,7 +1074,7 @@ defmodule OnticWeb.InstancesLive do
         />
       </.settings_page>
 
-      <.row_context :if={@tab == "mcp"} id="mcp-ctx" ctx={@ctx} />
+      <.row_context :if={@ready_tab == "mcp"} id="mcp-ctx" ctx={@ctx} />
 
       <:toast>
         <.toast
