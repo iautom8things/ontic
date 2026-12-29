@@ -455,9 +455,12 @@ defmodule Ontic.Runtime.Session.Core do
     |> done()
   end
 
-  # Whether the running turn will take another step, so `steer/1` may hand over.
+  # Whether the running turn will take another step, so `steer/1` may hand over and a call
+  # it waits for is open.
   def handle(%{turn: nil} = s, {:next_step, _open?, _now}), do: {s, []}
-  def handle(s, {:next_step, open?, _now}), do: done({put_turn(s, :step?, open?), []})
+
+  def handle(s, {:next_step, open?, _now}),
+    do: {put_turn(s, :step?, open?), []} |> rearm_hang() |> done()
 
   def handle(s, {:steer_result, mid, accepted, now}) do
     s = %{s | steering: Map.delete(s.steering, mid)}
@@ -1863,10 +1866,11 @@ defmodule Ontic.Runtime.Session.Core do
   end
 
   # Re-arms the hang timer while a turn runs and is not waiting on the owner or
-  # already cancelled (whether by hang, stop, or send_now).
+  # already cancelled (whether by hang, stop, or send_now). A reply that ended for a
+  # call waits for it also when the harness hides the call, as Code Mode does.
   defp rearm_hang({%{turn: %{cancel: nil}, status: :running} = s, _} = acc) do
     ms =
-      if s.turn.tools == %{} and s.work == %{},
+      if s.turn.tools == %{} and s.work == %{} and not s.turn.step?,
         do: s.limits.hang_ms,
         else: s.limits.tool_hang_ms
 
