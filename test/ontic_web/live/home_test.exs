@@ -2319,6 +2319,24 @@ defmodule OnticWeb.HomeTest do
   end
 
   @tag spec: "ontic.attention.restart_sessions"
+  test "the card of a change says what it was and what it is now", %{conn: conn} do
+    mcpd!(fn -> [] end)
+
+    refs = %{
+      "fields" => ["name"],
+      "from" => %{"name" => "Case PM"},
+      "to" => %{"name" => "Env PM"}
+    }
+
+    item = item!(:agent_changed, "Changed", refs)
+    id = Row.dom_id(["item", item.id])
+    view = home(conn) |> open_row(id)
+
+    for {word, text} <- [{"Was", "Case PM"}, {"Now", "Env PM"}],
+        do: assert(has_element?(view, "#object-#{id}-changes dd", ~r/#{word}\s+#{text}/))
+  end
+
+  @tag spec: "ontic.attention.restart_sessions"
   test "a changed fact keeps its own two buttons", %{conn: conn} do
     mcpd!(fn -> [] end)
     item = item!(:agent_changed, "Changed a fact", %{"fact_id" => Ecto.UUID.generate()})

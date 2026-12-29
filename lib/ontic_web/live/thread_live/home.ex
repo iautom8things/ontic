@@ -1316,6 +1316,8 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp detail_rows(:agent_changed, rows) do
+    # A changed fact, and a change to a project, name no agent.
+    changes = Map.new(rows, &{&1.id, %{changes: Ontic.Pending.changes(&1.data.item)}})
     agents = for %Row{data: %{item: %{refs: %{"agent_id" => id}}}} = row <- rows, do: {row.id, id}
     outdated = agents |> Enum.map(&elem(&1, 1)) |> Enum.uniq() |> Runtime.outdated_agents()
 
@@ -1323,10 +1325,11 @@ defmodule OnticWeb.ThreadLive.Home do
     here = from a in Agents.Agent, where: a.id in ^ids and is_nil(a.archived_at)
     slugs = Map.new(Repo.all(from a in here, select: {a.id, a.slug}))
 
-    Map.new(agents, fn {row_id, agent_id} ->
-      path = if slug = slugs[agent_id], do: "/chat/" <> slug
-      {row_id, %{outdated?: agent_id in outdated, path: path}}
-    end)
+    for {row_id, agent_id} <- agents, reduce: changes do
+      details ->
+        path = if slug = slugs[agent_id], do: "/chat/" <> slug
+        update_in(details[row_id], &Map.merge(&1, %{outdated?: agent_id in outdated, path: path}))
+    end
   end
 
   defp detail_rows(_kind, _rows), do: %{}
