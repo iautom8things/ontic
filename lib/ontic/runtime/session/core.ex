@@ -298,7 +298,7 @@ defmodule Ontic.Runtime.Session.Core do
           {:status, status(), map()}
           | {:turn_started, map()}
           | {:turn_ended, map()}
-          | {:pointer, map()}
+          | {:pointer, map() | nil}
           | {:tools, map()}
           | {:last_seq, non_neg_integer()}
           | {:mode, :run_free | :ask | :gate_answered}
@@ -1090,7 +1090,7 @@ defmodule Ontic.Runtime.Session.Core do
   defp on_command(acc, {:end, reason}, now), do: end_session(acc, reason, now)
 
   defp on_command({%{turn: nil, turn_seq: 0, queue: []}, _} = acc, :end_unused, now),
-    do: end_session(acc, :idle, now)
+    do: acc |> record({:pointer, nil}) |> end_session(:idle, now)
 
   defp on_command(acc, :end_unused, _now), do: acc
 

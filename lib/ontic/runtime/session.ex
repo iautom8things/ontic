@@ -1782,7 +1782,7 @@ defmodule Ontic.Runtime.Session do
     s
   end
 
-  defp effect({:record, {:pointer, info}}, s) do
+  defp effect({:record, {:pointer, %{} = info}}, s) do
     Records.apply!(s.session, {:pointer, Map.put_new(info, :home, s.launch.profile_home)})
 
     case info do
