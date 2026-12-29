@@ -1518,6 +1518,10 @@ defmodule OnticWeb.ShellComponents do
       const editable = node => node?.isContentEditable || node?.matches?.("input, textarea, select")
       const historyBlocked = () => "picking" in document.documentElement.dataset ||
         document.querySelector(overlay + ', dialog[open], [role=dialog]:not([data-state=closed], [hidden], [aria-hidden=true])')
+      // Cmd+[ and Cmd+] mean nothing in a plain text field and under a sheet, so they do there
+      // what the buttons do. A rich editor indents with them, and a pick and a drawing stay.
+      const historyTaken = path => "picking" in document.documentElement.dataset ||
+        document.querySelector("#annotator[data-state=open]") || path.some(node => node?.isContentEditable)
       const panel = "#fact-panel, #evidence-drawer, #ticket-panel, #ticket-drawer"
       const focusedObject = "[id^='object-'], [data-att-object], [data-hold], .o-sheet, article"
       const waitingRows = "#waiting-index > li[id^='waiting-row-']:not([data-answered])"
@@ -1672,7 +1676,7 @@ defmodule OnticWeb.ShellComponents do
             }
             trim(depth)
             const typing = editable(focus)
-            const navigate = !typing && !historyBlocked()
+            const navigate = !historyTaken([focus])
             const edit = !typing && document.querySelector("#annotator[data-state=open] [data-native-edit]")?.dataset.nativeEdit
             const state = {
               mounted: true,
@@ -1708,9 +1712,15 @@ defmodule OnticWeb.ShellComponents do
           return path.some(editable)
         },
         navigateHistory(event, action) {
-          if (this.typing(event) || historyBlocked()) return
+          // Alt and an arrow move by a word in a field, and a sheet keeps them.
+          const taken = event.altKey ? this.typing(event) || historyBlocked()
+            : historyTaken(event.composedPath?.() ?? [event.target])
+          if (taken) return
           event.preventDefault()
-          if (!event.repeat) document.querySelector('[data-history="' + action + '"]')?.click()
+          if (event.repeat) return
+          const palette = document.getElementById("palette")
+          if (palette?.dataset.state === "open") this.js().setAttribute(palette, "data-state", "closed")
+          document.querySelector('[data-history="' + action + '"]')?.click()
         },
         press(event) {
           if (event.defaultPrevented || event.isComposing) return
@@ -1782,7 +1792,7 @@ defmodule OnticWeb.ShellComponents do
             return
           }
 
-          if (!event.ctrlKey && !event.shiftKey && event.metaKey !== event.altKey) {
+          if (!event.ctrlKey && !event.shiftKey && event.metaKey !== event.altKey && (isMac || event.altKey)) {
             const keys = event.metaKey ? ["[", "]"] : ["ArrowLeft", "ArrowRight"]
             const direction = keys.indexOf(key)
             if (direction >= 0) {

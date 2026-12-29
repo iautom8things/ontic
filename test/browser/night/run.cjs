@@ -576,6 +576,43 @@ const checks = [
       await wait(50)
     }
   }},
+  {name: "Cmd and a bracket go back and forward from the message field and over a sheet", async run({page, open, composer, key}) {
+    await open("Fix duplicate invoice emails")
+    const first = page.url()
+    // A Mac from here on: the palette above opens with this system's own key.
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "platform", {value: "MacIntel"})
+      Object.defineProperty(navigator, "userAgentData", {value: undefined})
+    })
+    await page.reload()
+    await page.locator(".phx-connected").first().waitFor()
+    await composer.waitFor()
+    await page.locator("a[data-thread-row]:visible", {hasText: "Question 1"}).first().click()
+    await until(() => page.url() !== first, "The second thread did not open")
+    const second = page.url()
+    await wait(800)
+    await composer.click()
+    await key("Meta+[")
+    await until(() => page.url() === first, "Back did nothing from the message field")
+    await wait(600)
+    await composer.click()
+    await key("Meta+]")
+    await until(() => page.url() === second, "Forward did nothing from the message field")
+    await wait(600)
+    await page.locator("#inspector-toggle").click()
+    await page.locator("#thread-inspector").waitFor()
+    await key("Meta+[")
+    await until(() => page.url() === first, "Back did nothing beside the Inspector")
+    await wait(600)
+    await page.locator("#thread-rename").click()
+    await page.locator("#thread-title-input").fill("Half a name")
+    await key("Meta+]")
+    await until(() => page.url() === second, "Forward did nothing over a sheet")
+    await page.locator("#thread-rename-sheet").waitFor({state: "hidden"})
+    await page.locator("#comeback-go").click()
+    await until(() => page.url() === first, "The way back to the sheet led elsewhere")
+    await until(async () => await page.locator("#thread-title-input").inputValue() === "Half a name", "The typed name is gone")
+  }},
   {name: "back returns to the place, the caret and the focus", async run({page, open, composer, threads, fromEnd}) {
     await open("Fix duplicate invoice emails")
     await composer.click()
