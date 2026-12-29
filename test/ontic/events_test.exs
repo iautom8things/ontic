@@ -153,17 +153,28 @@ defmodule Ontic.EventsTest do
     assert String.valid?(text)
     refute text =~ "token"
     assert %{text: nil, actor: "Sam"} = Repo.get_by!(Record, key: "b")
-    assert %{actor: nil, url: nil, subject: "thread-1"} = Repo.get_by!(Record, key: "c")
+    # The stub puts the key in the link, not the actor, so only the actor goes.
+    assert %{actor: nil, url: "https:" <> _, subject: "thread-1"} = Repo.get_by!(Record, key: "c")
+  end
+
+  @tag spec: "ontic.events.records"
+  test "each name with a secret is left out, also one the cut would halve", ctx do
+    subscription = active!(ctx.session)
+    use_secrets(impl: __MODULE__.Finds)
+    halved = String.duplicate("x", 195) <> "token-12345"
+    says([event("a", subject: "token-12345", resource: halved), event("b", actor: "unread")])
+    :ok = Events.read(subscription.source_id)
+
+    assert %{subject: nil, resource: nil, actor: "Sam"} = Repo.get_by!(Record, key: "a")
+    assert %{actor: nil, subject: "thread-1"} = Repo.get_by!(Record, key: "b")
   end
 
   defmodule Finds do
     @behaviour Ontic.Secrets
     @impl true
-    def screen("unread", _opts), do: {:error, "no verdict"}
-
     def screen(text, _opts) do
       case String.split(text, "token-12345", parts: 2) do
-        [_clean] -> :clean
+        [clean] -> if clean =~ "unread", do: {:error, "no verdict"}, else: :clean
         [before, _rest] -> {:found, [%{kind: "token", start: String.length(before), length: 11}]}
       end
     end
@@ -237,6 +248,33 @@ defmodule Ontic.EventsTest do
     says([])
     :ok = Events.read(source.id)
     assert Repo.reload!(source).error == nil
+  end
+
+  @tag spec: "ontic.events.source"
+  test "the error of a source holds no secret", ctx do
+    subscription = active!(ctx.session)
+    use_secrets(impl: __MODULE__.Finds)
+    install!(fn _wanted, _cursor -> {:error, "Refused token-12345."} end)
+    assert {:error, "Refused " <> _ = why} = Events.read(subscription.source_id)
+    refute why =~ "token-12345"
+    assert Repo.get!(Source, subscription.source_id).error == why
+  end
+
+  @tag spec: "ontic.events.source"
+  test "a service that asked for time is not asked before it is over", ctx do
+    subscription = active!(ctx.session)
+    install!(fn _wanted, _cursor -> {:wait, 600, "Too many requests."} end)
+    assert Events.read(subscription.source_id) == {:error, "Too many requests."}
+
+    install!(fn _wanted, _cursor -> flunk("asked too early") end)
+    assert Events.read(subscription.source_id) == :ok
+    assert Repo.get!(Source, subscription.source_id).error == "Too many requests."
+
+    says([event("a")])
+    Repo.update_all(Source, set: [wait_until: DateTime.add(DateTime.utc_now(), -1)])
+    :ok = Events.read(subscription.source_id)
+    assert heard(subscription) == ["a"]
+    assert %{error: nil, wait_until: nil} = Repo.get!(Source, subscription.source_id)
   end
 
   @tag spec: "ontic.events.off"
@@ -315,14 +353,114 @@ defmodule Ontic.EventsTest do
     assert Repo.exists?(from s in Subscription, where: s.id == ^subscription.id)
   end
 
+  @tag spec: ["ontic.events.pause", "ontic.events.off"]
+  test "a paused subscription hears nothing, and nothing from the pause after it", ctx do
+    paused = active!(ctx.session)
+    other = active!(ctx.pm)
+    place = {:thread, ctx.thread.id}
+
+    # It is paused and resumed while the source is read: that read counts for nobody.
+    install!(fn _wanted, _cursor ->
+      {:ok, %{status: :paused}} = Events.pause(place, paused.id)
+      {:ok, %{status: :starting}} = Events.resume(place, paused.id)
+      page([event("a")])
+    end)
+
+    assert Events.read(paused.source_id) == :busy
+    says([event("a")])
+    :ok = Events.read(paused.source_id)
+    assert {heard(paused), heard(other)} == {[], ["a"]}
+
+    {:ok, _paused} = Events.pause(place, paused.id)
+    says([event("b")])
+    :ok = Events.read(paused.source_id)
+    assert {heard(paused), heard(other)} == {[], ["a", "b"]}
+
+    # The last one that listens takes the job and the events along, and the paused one stays.
+    {:ok, _ended} = Events.unsubscribe({:agent, ctx.pm.agent_id}, other.id)
+    assert jobs() == []
+    assert Repo.aggregate(Record, :count) == 0
+    assert subscribe!(ctx.session).id == paused.id
+    assert Repo.reload!(paused).status == :paused
+
+    {:ok, %{status: :starting}} = Events.resume(place, paused.id)
+    assert [%{state: "available"}] = jobs()
+    :ok = Events.read(paused.source_id)
+    says([event("b"), event("c")])
+    :ok = Events.read(paused.source_id)
+    assert heard(paused) == ["c"]
+
+    {:ok, _ended} = Events.unsubscribe(place, paused.id)
+    assert Events.resume(place, paused.id) == {:error, "This subscription has ended."}
+    assert Events.pause(place, paused.id) == {:error, "This subscription has ended."}
+  end
+
+  @tag spec: "ontic.events.pause"
+  test "one whose thread moved to the other domain in the pause ends when it is resumed", ctx do
+    paused = active!(ctx.session)
+    {:ok, _paused} = Events.pause({:thread, ctx.thread.id}, paused.id)
+    ctx.thread |> Ecto.Changeset.change(project_id: env_project!().id) |> Repo.update!()
+
+    assert {:error, "This subscription ended" <> _} =
+             Events.resume({:thread, ctx.thread.id}, paused.id)
+
+    assert %{status: :ended, end_reason: "domain_changed"} = Repo.reload!(paused)
+  end
+
+  @tag spec: "ontic.events.subscribe"
+  test "the owner subscribes a place, in the domain of that place", ctx do
+    place = {:thread, ctx.thread.id}
+    {:ok, subscription} = Events.subscribe(place, :owner, %{"provider" => "harbor"})
+    assert %{target_type: :thread, created_by_session_id: nil} = subscription
+    assert subscribe!(ctx.session).id == subscription.id
+
+    assert {:error, why} =
+             Events.subscribe(place, :owner, %{"provider" => "harbor", "workspace" => "home"})
+
+    assert why =~ "northstar"
+  end
+
   @tag spec: "ontic.events.records"
-  test "events are forgotten after a week", ctx do
+  test "an author is from outside unless the adapter knows better", ctx do
+    subscription = active!(ctx.session)
+    says([event("a"), event("b", outside?: nil), event("c", outside?: false)])
+    :ok = Events.read(subscription.source_id)
+
+    assert for(key <- ~w(a b c), do: Repo.get_by!(Record, key: key).outside) == [
+             true,
+             true,
+             false
+           ]
+  end
+
+  @tag spec: "ontic.events.records"
+  test "events are forgotten after a week, also when nothing new comes", ctx do
     subscription = active!(ctx.session)
     says([event("a")])
     :ok = Events.read(subscription.source_id)
     Repo.update_all(Record, set: [inserted_at: DateTime.add(DateTime.utc_now(), -8, :day)])
-    says([event("b")])
+    says([])
     :ok = Events.read(subscription.source_id)
-    assert heard(subscription) == ["b"]
+    assert Repo.aggregate(Record, :count) == 0
+  end
+
+  @tag spec: ["ontic.events.records", "ontic.events.off"]
+  test "the events of a source go with its last subscription, also those of a running read",
+       ctx do
+    first = active!(ctx.session)
+    second = active!(ctx.pm)
+    says([event("a")])
+    :ok = Events.read(first.source_id)
+
+    {:ok, _ended} = Events.unsubscribe({:thread, ctx.thread.id}, first.id)
+    assert heard(second) == ["a"]
+
+    install!(fn _wanted, _cursor ->
+      {:ok, _ended} = Events.unsubscribe({:agent, ctx.pm.agent_id}, second.id)
+      page([event("b")])
+    end)
+
+    assert Events.read(first.source_id) == :busy
+    assert Repo.aggregate(Record, :count) == 0
   end
 end

@@ -30,6 +30,8 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **A subscription runs until somebody ends it.** It also ends when its place is gone or moved to the other domain. Then the reason stays, so that the end can be explained.
 
+**A pause forgets.** A paused subscription begins again as a new one does, silently. What happened meanwhile wakes nobody.
+
 **PR watches stay as they are.** They have their own table and their own way to wake.
 
 ## Decided against

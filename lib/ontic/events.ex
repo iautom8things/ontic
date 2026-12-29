@@ -14,7 +14,8 @@ defmodule Ontic.Events do
   alias Ontic.Jobs.EventPoll
   alias Ontic.Sessions.Session
 
-  @open [:starting, :active]
+  @heard [:starting, :active]
+  @open [:paused | @heard]
   @lock "ontic_events"
   @keep_days 7
   @text_bytes 1_500
@@ -22,15 +23,21 @@ defmodule Ontic.Events do
 
   ## Subscribe
 
-  @doc """
-  Subscribes `session`'s chat, thread or worker to a source. `args` holds provider, workspace,
-  login and filter, with string keys. The same wish again answers the subscription there is.
-  Nothing that happened before counts.
-  """
+  @doc "Subscribes `session`'s own chat, thread or worker (`subscribe/3`)."
   @spec subscribe(Session.t(), map()) :: {:ok, Subscription.t()} | {:error, String.t()}
   def subscribe(%Session{} = session, args) do
-    with {:ok, target} <- Watches.target(session),
-         :ok <- reachable(target),
+    with {:ok, target} <- Watches.target(session), do: subscribe(target, session.id, args)
+  end
+
+  @doc """
+  Subscribes `target` to a source, for the session `by` or for the owner. `args` holds
+  provider, workspace, login and filter, with string keys. The same wish again answers the
+  subscription there is, a paused one too. Nothing that happened before counts.
+  """
+  @spec subscribe(Watches.target(), String.t() | :owner, map()) ::
+          {:ok, Subscription.t()} | {:error, String.t()}
+  def subscribe(target, by, args) do
+    with :ok <- reachable(target),
          domain = domain(target),
          {:ok, name, provider} <- provider(args["provider"]),
          {:ok, account} <- account(provider, domain, args),
@@ -38,14 +45,14 @@ defmodule Ontic.Events do
       Repo.transaction(fn ->
         Repo.advisory_lock!(@lock)
         source = source!(name, account, domain)
-        same(source, target, filter) || start!(source, target, filter, session)
+        same(source, target, filter) || start!(source, target, filter, by)
       end)
     end
   end
 
   defp reachable(target) do
     if reason = gone(target),
-      do: {:error, "No event can reach you: #{Watches.why(reason)}."},
+      do: {:error, "No event can get there: #{Watches.why(reason)}."},
       else: :ok
   end
 
@@ -103,13 +110,13 @@ defmodule Ontic.Events do
     |> Enum.find(&(&1.filter == filter))
   end
 
-  defp start!(source, {type, id}, filter, session) do
+  defp start!(source, {type, id}, filter, by) do
     subscription =
       Repo.insert!(%Subscription{
         source_id: source.id,
         target_type: type,
         target_id: id,
-        created_by_session_id: session.id,
+        created_by_session_id: if(by != :owner, do: by),
         filter: filter
       })
 
@@ -117,19 +124,69 @@ defmodule Ontic.Events do
     subscription
   end
 
+  ## Pause
+
+  @doc "Stops subscription `id` of `target` until `resume/2`. One that has ended is refused."
+  @spec pause(Watches.target(), String.t()) :: {:ok, Subscription.t()} | {:error, String.t()}
+  def pause(target, id) do
+    change(target, id, @heard, :paused, fn subscription ->
+      if wanted?(subscription.source_id),
+        do: turn(subscription.source_id),
+        else: forget(subscription.source_id)
+    end)
+  end
+
+  @doc "Goes on with a paused subscription, silently: nothing from before now counts."
+  @spec resume(Watches.target(), String.t()) :: {:ok, Subscription.t()} | {:error, String.t()}
+  def resume(target, id) do
+    with {:ok, subscription} <- own(target, id),
+         source = Repo.get!(Source, subscription.source_id),
+         reason when is_nil(reason) <- misfit(target, source) do
+      change(target, id, [:paused], :starting, &EventPoll.now(&1.source_id))
+    else
+      {:error, _none} = error ->
+        error
+
+      reason ->
+        {:ok, subscription} = own(target, id)
+        finish([subscription], reason)
+        {:error, "This subscription ended: #{reason}."}
+    end
+  end
+
+  # From one of `from` to `status`. One that is there already stays as it is.
+  defp change(target, id, from, status, then) do
+    with {:ok, %{id: id} = subscription} <- own(target, id) do
+      Repo.transaction(fn ->
+        Repo.advisory_lock!(@lock)
+        set = [status: status, updated_at: DateTime.utc_now()]
+        change = from s in Subscription, where: s.id == ^id and s.status in ^from
+        if Repo.update_all(change, set: set) == {1, nil}, do: then.(subscription)
+        now = Repo.reload!(subscription)
+        if now.status == :ended, do: Repo.rollback("This subscription has ended."), else: now
+      end)
+    end
+  end
+
+  defp own({type, target_id}, id) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %Subscription{} = subscription <-
+           Repo.get_by(Subscription, id: id, target_type: type, target_id: target_id) do
+      {:ok, subscription}
+    else
+      _none -> {:error, "You have no such subscription."}
+    end
+  end
+
   ## End
 
   @doc "Ends subscription `id` of `target`. One that has ended keeps its reason."
   @spec unsubscribe(Watches.target(), String.t()) ::
           {:ok, Subscription.t()} | {:error, String.t()}
-  def unsubscribe({type, target_id}, id) do
-    with {:ok, id} <- Ecto.UUID.cast(id),
-         %Subscription{} = subscription <-
-           Repo.get_by(Subscription, id: id, target_type: type, target_id: target_id) do
+  def unsubscribe(target, id) do
+    with {:ok, subscription} <- own(target, id) do
       finish([subscription], :unsubscribed)
       {:ok, Repo.reload!(subscription)}
-    else
-      _none -> {:error, "You have no such subscription."}
     end
   end
 
@@ -159,7 +216,7 @@ defmodule Ontic.Events do
 
         for id <- subscriptions |> Enum.map(& &1.source_id) |> Enum.uniq(),
             not wanted?(id),
-            do: EventPoll.stop(id)
+            do: forget(id)
 
         :ok
       end)
@@ -167,17 +224,30 @@ defmodule Ontic.Events do
     :ok
   end
 
+  # Nobody hears source `id` any more, so nothing of it stays.
+  defp forget(id) do
+    :ok = EventPoll.stop(id)
+    turn(id, cursor: %{}, error: nil)
+    Repo.delete_all(from r in Record, where: r.source_id == ^id)
+  end
+
+  # A read that still runs from the version before saves nothing more.
+  defp turn(id, set \\ []) do
+    set = [{:updated_at, DateTime.utc_now()} | set]
+    Repo.update_all(from(s in Source, where: s.id == ^id), set: set, inc: [version: 1])
+  end
+
   ## Read
 
-  @doc "Whether somebody subscribes to source `id`."
+  @doc "Whether somebody listens to source `id` now. A paused subscription does not."
   @spec wanted?(String.t()) :: boolean()
-  def wanted?(id), do: Repo.exists?(open(id))
+  def wanted?(id), do: Repo.exists?(heard(id))
 
   @doc """
   Reads source `id` to its end and keeps what is new. `:busy` says that another read of it
   runs or moved the cursor, and nothing of this page was kept. The lock belongs to the process,
   so one that dies leaves none behind, and the next read goes on from the last page that was
-  saved.
+  saved. A service that asked for time is left alone until then.
   """
   @spec read(String.t()) :: :ok | :busy | {:error, String.t()}
   def read(id) do
@@ -194,7 +264,17 @@ defmodule Ontic.Events do
   # Those that start now have heard nothing until the last page of this read is saved.
   defp read_locked(source) do
     starting = for s <- fit(source), s.status == :starting, do: s.id
-    pages(source, starting)
+    answer = if waits?(source), do: :ok, else: pages(source, starting)
+    prune()
+    answer
+  end
+
+  defp waits?(%Source{wait_until: nil}), do: false
+  defp waits?(source), do: DateTime.after?(source.wait_until, DateTime.utc_now())
+
+  defp prune do
+    old = DateTime.add(DateTime.utc_now(), -@keep_days, :day)
+    Repo.delete_all(from r in Record, where: r.inserted_at < ^old)
   end
 
   defp pages(source, starting) do
@@ -208,22 +288,28 @@ defmodule Ontic.Events do
     else
       [] -> :ok
       {:error, :moved} -> :busy
-      {:error, reason} -> failed(source, reason)
+      {:error, reason} -> failed(source, reason, nil)
+      {:wait, seconds, reason} -> failed(source, reason, seconds)
     end
   end
 
-  defp failed(source, reason) do
-    Repo.update_all(from(s in Source, where: s.id == ^source.id), set: [error: clip(reason, 500)])
+  # The reason can hold what the service answered, so it is screened like an event.
+  defp failed(source, reason, seconds) do
+    reason = screened(reason, 500) || "The read failed, and its reason could not be screened."
+    wait_until = seconds && DateTime.add(DateTime.utc_now(), seconds)
+
+    Repo.update_all(from(s in Source, where: s.id == ^source.id),
+      set: [error: reason, wait_until: wait_until]
+    )
+
     {:error, reason}
   end
 
   # The subscriptions that still may hear this source. A thread can move to a project of the
   # other domain, and a target can be gone: both end here, with the reason.
   defp fit(source) do
-    Enum.filter(Repo.all(open(source.id)), fn subscription ->
-      target = {subscription.target_type, subscription.target_id}
-
-      case gone(target) || if(domain(target) != source.domain, do: :domain_changed) do
+    Enum.filter(Repo.all(heard(source.id)), fn subscription ->
+      case misfit({subscription.target_type, subscription.target_id}, source) do
         nil ->
           true
 
@@ -233,6 +319,9 @@ defmodule Ontic.Events do
       end
     end)
   end
+
+  defp misfit(target, source),
+    do: gone(target) || if(domain(target) != source.domain, do: :domain_changed)
 
   # The screening runs a program, so it comes before the transaction.
   defp save(source, page, started) do
@@ -245,6 +334,7 @@ defmodule Ontic.Events do
       end
 
     Repo.transaction(fn ->
+      Repo.advisory_lock!(@lock)
       source = move!(source, page.cursor)
       insert!(found)
 
@@ -271,7 +361,15 @@ defmodule Ontic.Events do
   # Only the read that started from this cursor moves it.
   defp move!(%Source{id: id, version: version} = source, cursor) do
     now = DateTime.utc_now()
-    next = [cursor: cursor, version: version + 1, read_at: now, error: nil, updated_at: now]
+
+    next = [
+      cursor: cursor,
+      version: version + 1,
+      read_at: now,
+      error: nil,
+      wait_until: nil,
+      updated_at: now
+    ]
 
     case Repo.update_all(from(s in Source, where: s.id == ^id and s.version == ^version),
            set: next
@@ -285,8 +383,6 @@ defmodule Ontic.Events do
 
   defp insert!(found) do
     now = DateTime.utc_now()
-    old = DateTime.add(now, -@keep_days, :day)
-    Repo.delete_all(from r in Record, where: r.inserted_at < ^old)
     Repo.insert_all(Record, Enum.map(found, &elem(&1, 0)))
 
     matches =
@@ -304,7 +400,7 @@ defmodule Ontic.Events do
     do:
       Repo.all(from s in Subscription, where: s.id in ^ids and s.status == :active, select: s.id)
 
-  @blank Map.new(~w(kind resource subject actor text url)a, &{&1, nil})
+  @blank Map.new(~w(kind resource subject actor outside text url)a, &{&1, nil})
 
   defp record(source, event, wanted?) do
     kept = if wanted?, do: kept(event), else: @blank
@@ -312,35 +408,41 @@ defmodule Ontic.Events do
     base |> Map.put(:inserted_at, DateTime.utc_now()) |> Map.merge(kept)
   end
 
-  # Words from outside: secrets are taken out before the text is cut, so half of one never
-  # stays, and what cannot be screened is left out.
+  # Words from outside: secrets are taken out before anything is cut, so half of one never
+  # stays, and what cannot be screened is left out. A name with a finding goes as a whole.
   defp kept(event) do
-    names = Map.new(~w(resource subject actor url)a, &{&1, clip(event[&1], @name_bytes)})
+    names = Map.new(~w(resource subject actor url)a, &{&1, event[&1]})
+    # One screening for all, since it runs a program. Only a finding asks for each name.
+    clean? = clean?(names |> Map.values() |> Enum.reject(&is_nil/1) |> Enum.join("\n"))
 
-    if Secrets.screen(Enum.map_join(names, "\n", fn {_field, name} -> name || "" end)) == :clean do
-      names
-    else
-      Map.merge(names, %{actor: nil, url: nil})
-    end
-    |> Map.merge(%{kind: event.kind, text: screened(event[:text])})
+    names
+    |> Map.new(fn {field, name} ->
+      {field, if(name && (clean? or clean?(name)), do: clip(name, @name_bytes))}
+    end)
+    |> Map.merge(%{
+      kind: event.kind,
+      outside: event[:outside?] != false,
+      text: screened(event[:text], @text_bytes)
+    })
   end
 
-  defp screened(nil), do: nil
+  defp clean?(words), do: Secrets.screen(words) == :clean
 
-  defp screened(text) do
+  defp screened(nil, _bytes), do: nil
+
+  defp screened(text, bytes) do
     case Secrets.screen(text) do
-      :clean -> clip(text, @text_bytes)
-      {:found, findings} -> text |> Secrets.redact(findings) |> clip(@text_bytes)
+      :clean -> clip(text, bytes)
+      {:found, findings} -> text |> Secrets.redact(findings) |> clip(bytes)
       {:error, _reason} -> nil
     end
   end
 
-  defp clip(nil, _bytes), do: nil
   defp clip(text, bytes) when byte_size(text) <= bytes, do: text
   defp clip(text, bytes), do: String.byte_slice(text, 0, bytes)
 
-  defp open(source_id),
-    do: from(s in Subscription, where: s.source_id == ^source_id and s.status in ^@open)
+  defp heard(source_id),
+    do: from(s in Subscription, where: s.source_id == ^source_id and s.status in ^@heard)
 
   defp gone({type, id}), do: Watches.gone(%Watches.Watch{target_type: type, target_id: id})
 

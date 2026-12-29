@@ -16,6 +16,7 @@ defmodule Ontic.Repo.Migrations.CreateEventSubscriptions do
       add :version, :integer, null: false, default: 0
       add :read_at, :utc_datetime_usec
       add :error, :text
+      add :wait_until, :utc_datetime_usec
       timestamps()
     end
 
@@ -48,6 +49,7 @@ defmodule Ontic.Repo.Migrations.CreateEventSubscriptions do
       add :resource, :text
       add :subject, :text
       add :actor, :text
+      add :outside, :boolean
       add :text, :text
       add :url, :text
       timestamps(updated_at: false)

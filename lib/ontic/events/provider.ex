@@ -12,7 +12,8 @@ defmodule Ontic.Events.Provider do
   @typedoc """
   One thing that happened. `key` names the object, the action and the change, so the same
   event read twice has the same key and two changes of one object have two. `subject` is what
-  belongs together, such as a thread or an issue.
+  belongs together, such as a thread or an issue. `outside?` is false only when the adapter knows
+  that the author belongs to the workspace's own organization. Left out, it counts as true.
   """
   @type event :: %{
           required(:key) => String.t(),
@@ -21,6 +22,7 @@ defmodule Ontic.Events.Provider do
           optional(:resource) => String.t() | nil,
           optional(:subject) => String.t() | nil,
           optional(:actor) => String.t() | nil,
+          optional(:outside?) => boolean(),
           optional(:text) => String.t() | nil,
           optional(:url) => String.t() | nil
         }
@@ -35,8 +37,12 @@ defmodule Ontic.Events.Provider do
 
   @doc """
   One page of what happened since `cursor` that a filter of `wanted` may match. The cursor is
-  the adapter's own map, `%{}` before the first read. `more?` asks for the next page at once.
+  the adapter's own map, `%{}` before the first read and after everybody left. `more?` asks for
+  the next page at once. `:wait` is for a service that wants no request for so many seconds:
+  nothing asks it until then.
   """
   @callback read(account(), wanted :: [Ontic.Events.Filter.t()], cursor :: map()) ::
-              {:ok, page()} | {:error, String.t()}
+              {:ok, page()}
+              | {:error, String.t()}
+              | {:wait, seconds :: pos_integer(), String.t()}
 end
