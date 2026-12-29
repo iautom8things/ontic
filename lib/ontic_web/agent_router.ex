@@ -181,6 +181,12 @@ defmodule OnticWeb.AgentRouter do
 
     # What this machine remembers about a project (ontic.platform.peer_recall).
     get "/recall", RecallController, :show, log: false
+
+    # The runs of an eval that go to this machine (ontic.evals.runs_elsewhere).
+    post "/evals/runs", EvalsController, :start, log: false
+    get "/evals/runs/:id", EvalsController, :show, log: false
+    post "/evals/runs/:id/taken", EvalsController, :taken, log: false
+    post "/evals/stop", EvalsController, :stop, log: false
   end
 
   # Messages agents here sent to the machine that asks, which it takes

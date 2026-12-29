@@ -128,6 +128,7 @@ defmodule Ontic.Runtime do
   `:builtin_tools`, `:context` and `:folder` in place of the version's, the block and its own
   folder, `:room` for a clean room behind a wall (`Ontic.Evals.Room.clean!/3`), which no other
   kind takes, and `:stand_ins` for a trial of `Ontic.Evals`: a list of answers, empty for none.
+  `:tools` and `:autonomy` take the place of the version's in a trial for a linked machine.
   Every call of one of Ontic's tools then goes to a stand-in (`Ontic.Evals.StandIns`), and the
   session gets the lines and the tools of a chat. An archived thread answers `{:error, :archived}`
   and one that is not the agent's `{:error, :no_thread}`, having written
@@ -1551,7 +1552,7 @@ defmodule Ontic.Runtime do
 
   # A trial tries a text that is not saved (ontic.evals.trial_runs_once).
   defp tried(version, :eval, opts),
-    do: struct!(version, Keyword.take(opts, [:instructions, :builtin_tools]))
+    do: struct!(version, Keyword.take(opts, [:instructions, :builtin_tools, :tools, :autonomy]))
 
   defp tried(version, _kind, _opts), do: version
 

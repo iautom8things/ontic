@@ -1,0 +1,42 @@
+defmodule OnticWeb.Peer.EvalsController do
+  @moduledoc """
+  The trials that a linked machine runs here (ontic.evals.runs_elsewhere), on the agent endpoint
+  behind `OnticWeb.Peer.PeerAuth` with the agent scopes only. The machine and the domain come from
+  the key, never from the request.
+
+    * `POST /peer/v1/agent/evals/runs` - runs one trial (`Ontic.Evals.Guests.start/2`). The
+      answer's `admission` is accepted, existing, busy or ineligible with a `message`. The same
+      `id` again starts nothing.
+    * `GET /peer/v1/agent/evals/runs/:id` - its `state`, and once it ended its `result` and what
+      it left as `carried`.
+    * `POST /peer/v1/agent/evals/runs/:id/taken` - the result is over there, so it goes here.
+    * `POST /peer/v1/agent/evals/stop` - stops the trials `ids` of `experiment_id`.
+  """
+  use OnticWeb, :controller
+
+  alias Ontic.Evals.Guests
+
+  def start(conn, params) do
+    case Guests.start(from(conn), params) do
+      {:ok, answer} -> json(conn, answer)
+      {:error, why} -> conn |> put_status(:unprocessable_entity) |> json(%{error: why})
+    end
+  end
+
+  def show(conn, %{"id" => id}), do: json(conn, Guests.status(from(conn), id))
+
+  def taken(conn, %{"id" => id}) do
+    :ok = Guests.taken(from(conn), id)
+    json(conn, %{ok: true})
+  end
+
+  def stop(conn, %{"experiment_id" => experiment_id, "ids" => ids}) when is_list(ids) do
+    with {:ok, experiment_id} <- Ontic.UUID.cast_text(experiment_id),
+         do: Guests.stop(from(conn), experiment_id, ids)
+
+    json(conn, %{ok: true})
+  end
+
+  defp from(%{assigns: %{peer_name: peer, peer_scope: :agent_work}}), do: {peer, :work}
+  defp from(%{assigns: %{peer_name: peer, peer_scope: :agent_personal}}), do: {peer, :personal}
+end

@@ -50,12 +50,16 @@ surface:
   - lib/ontic/evals/answer.ex
   - lib/ontic/evals/checks.ex
   - lib/ontic/evals/count.ex
+  - lib/ontic/evals/carried.ex
+  - lib/ontic/evals/elsewhere.ex
   - lib/ontic/evals/ending.ex
   - lib/ontic/evals/experiments.ex
   - lib/ontic/evals/folder.ex
   - lib/ontic/evals/folders.ex
   - lib/ontic/evals/citations.ex
   - lib/ontic/evals/grader.ex
+  - lib/ontic/evals/guest.ex
+  - lib/ontic/evals/guests.ex
   - lib/ontic/evals/layers.ex
   - lib/ontic/evals/layers/sent.ex
   - lib/ontic/evals/layers/text.ex
@@ -169,6 +173,9 @@ decisions:
 - id: ontic.evals.trials_with_a_shell
   priority: must
   statement: "When a task of an experiment needs a fence, or its program cannot start without its own tools, every trial of it runs in a clean room behind a wall with the program's own tools, and a check that is a command runs behind the same wall. Where the machine has no wall, start and confirm answer that a fence is needed and start nothing. The made-up secret of a room in the reply, in a call or in the changed files stops the experiment. A login that does not reach the room pauses it at the first run."
+- id: ontic.evals.runs_elsewhere
+  priority: must
+  statement: "An experiment made with a `machine` runs whole on that linked machine, its known cases too, while this one keeps every row, counts and gives the verdict. A trial is asked for on `POST /peer/v1/agent/evals/runs` under its own id, so the same start again answers what became of it and runs nothing, and with no answer the same trial is asked for again on the same machine. The other machine answers accepted, existing, busy or ineligible with the reason. The task never crosses: its checks can be commands, so that machine takes it from its own copy by the digest, and the digest of what it would send must be the planned one. The tried text, the frozen context and the grants do cross, and results name no check. What a trial left is screened for secrets there. A file a diff would hide, one that is no text and one that is too large stay behind and are named. A result there goes once this machine has it, else after 14 days or when the link is removed. A stop is kept until the machine took it, and stops a start that comes after it. An offline machine keeps its trials waiting, and an unlinked one pauses the experiment. Only an experiment whose agent, project and login are of one domain goes out, under that domain's agent key, and an agent whose domain is unknown counts as personal. A clean room does not run there yet."
 - id: ontic.evals.asks_before_a_line_goes
   priority: must
   statement: "When the changed text lacks a line of today's text, `Experiments.start/3` starts nothing, a known case included, and answers `{:asks, lines}` until the caller gives the owner's answer in `:protected?`. A reworded line counts, one that only moved does not, and a change that only adds lines asks nothing. True runs today's text alone, 20 times: one violation reads not followed and clean runs read not known yet. False runs both sides. `never_left_out/0` holds the list that the page shows with the question."
