@@ -161,7 +161,7 @@ defmodule Ontic.CommandRoutines.Next do
     do: saved not in [nil, ""] and now not in [nil, ""] and saved != now
 
   defp interrupted(run, look),
-    do: ending(run, look, "interrupted", "This Mac restarted while it ran.")
+    do: ending(run, look, "interrupted", "This machine restarted while it ran.")
 
   defp failed(run, look, reason), do: %{ending(run, look, "failed", reason) | retry?: true}
 
@@ -194,7 +194,7 @@ defmodule Ontic.CommandRoutines.Next do
   defp exit_reason(127), do: "A program was not found (exit code 127)."
 
   defp exit_reason(137),
-    do: "Something killed it (exit code 137). The Mac may have run out of memory."
+    do: "Something killed it (exit code 137). The machine may have run out of memory."
 
   defp exit_reason(143), do: "Something ended it from outside (exit code 143)."
   defp exit_reason(code) when code > 128, do: "Ended by signal #{code - 128} (exit code #{code})."

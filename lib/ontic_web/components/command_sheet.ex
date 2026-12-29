@@ -588,7 +588,7 @@ defmodule OnticWeb.CommandSheet do
               started
               phx-target={@myself}
             >
-              Runs up to two hours late if this Mac was asleep, else skips. It does not wake the Mac.
+              Runs up to two hours late if this machine was asleep, else skips. It does not wake the machine.
             </.when_field>
 
             <div class="grid gap-1.5">
@@ -823,7 +823,7 @@ defmodule OnticWeb.CommandSheet do
           autocomplete="off"
         />
         <p class="text-meta text-graphite">
-          {limit_help(@params["time_limit_minutes"])}Counts only while this Mac is awake.
+          {limit_help(@params["time_limit_minutes"])}Counts only while this machine is awake.
         </p>
       </div>
       <div class="grid items-start gap-x-3 gap-y-4 desk:grid-cols-2">

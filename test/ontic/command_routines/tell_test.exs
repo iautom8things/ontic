@@ -59,7 +59,7 @@ defmodule Ontic.CommandRoutines.TellTest do
   end
 
   @red [outcome: "failed", exit_code: 1, reason: "Exit code 1."]
-  @missed [outcome: "missed", started_at: nil, reason: "Missed while this Mac was off"]
+  @missed [outcome: "missed", started_at: nil, reason: "Missed while this machine was off"]
 
   describe "decide/3" do
     @describetag spec: "ontic.command_routines.req.told_once"
@@ -113,7 +113,7 @@ defmodule Ontic.CommandRoutines.TellTest do
     end
 
     test "the third scheduled run in a row that never ran counts as a failure" do
-      cut_off = [outcome: "interrupted", reason: "This Mac restarted while it ran."]
+      cut_off = [outcome: "interrupted", reason: "This machine restarted while it ran."]
 
       {kinds, routine} =
         hear(routine(), [{0, @missed}, {24, cut_off}, {48, @missed}, {72, @missed}])
@@ -243,9 +243,9 @@ defmodule Ontic.CommandRoutines.TellTest do
              ~s("Nightly tests" ran out of time at 5:20\u00A0AM after 33 min. Stopped at its limit of 33 min. It has not worked yet.)},
             {@missed, [missed_runs: 2, last_success_at: ~U[2026-11-02 04:47:00Z]],
              ~s("Nightly tests" has not run for its last 3 slots. It last worked on Mon 2 Nov at 4:47\u00A0AM.)},
-            {[outcome: "interrupted", reason: "This Mac restarted while it ran."],
+            {[outcome: "interrupted", reason: "This machine restarted while it ran."],
              [missed_runs: 2],
-             ~s("Nightly tests" has not finished for its last 3 slots. This Mac restarted while it ran. It has not worked yet.)},
+             ~s("Nightly tests" has not finished for its last 3 slots. This machine restarted while it ran. It has not worked yet.)},
             {asked ++ [exit_code: 0], [],
              ~s(The run of "Nightly tests" you started ended at 5:20\u00A0AM after 33 min. Exit code 0.)},
             {asked ++ @red, [],

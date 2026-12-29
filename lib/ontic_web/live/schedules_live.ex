@@ -1605,7 +1605,7 @@ defmodule OnticWeb.SchedulesLive do
                 id="maintenance-empty"
                 class="px-1 text-body-sm text-ink-2"
               >
-                Not scheduled on this Mac.
+                Not scheduled on this machine.
               </p>
               <ul
                 :if={page.maintenance != []}

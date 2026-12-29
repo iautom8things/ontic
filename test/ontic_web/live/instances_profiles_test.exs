@@ -75,7 +75,7 @@ defmodule OnticWeb.InstancesProfilesTest do
            )
 
     assert has_element?(view, "##{profile_row(view, "k3")}-signin", "Not signed in")
-    assert has_element?(view, "#profiles-claude-missing", "Not on this Mac")
+    assert has_element?(view, "#profiles-claude-missing", "Not on this machine")
     assert has_element?(view, "#profiles-claude-missing [data-row-menu]", "personal")
 
     fresh_row = "#" <> profile_row(view, fresh)
@@ -234,7 +234,7 @@ defmodule OnticWeb.InstancesProfilesTest do
     {:ok, view, _html} = live(conn, ~p"/instances?tab=profiles")
     render_async(view)
 
-    assert has_element?(view, "#profiles-work-only", "This Mac serves work only.")
+    assert has_element?(view, "#profiles-work-only", "This machine serves work only.")
     refute has_element?(view, "#profiles-codex [data-profile-row]")
     open_menu(view, profile_row(view, fresh))
     assert has_element?(view, "#profile-ctx-menu")

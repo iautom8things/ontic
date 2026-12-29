@@ -512,7 +512,7 @@ defmodule Ontic.House do
 
     cond do
       pick.profile == nil ->
-        {:error, "Ontic's model has no profile on this Mac. Pick one under Instances."}
+        {:error, "Ontic's model has no profile on this machine. Pick one under Instances."}
 
       not serves?(pick, Threads.domain(thread)) ->
         {:error,

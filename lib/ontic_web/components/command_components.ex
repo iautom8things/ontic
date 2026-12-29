@@ -187,7 +187,7 @@ defmodule OnticWeb.Components.CommandComponents do
     do: {"A program was not found (exit code 127).", String.split(path || "", ":", trim: true)}
 
   def exit_words(137, _path),
-    do: {"Something killed it (exit code 137). The Mac may have run out of memory.", []}
+    do: {"Something killed it (exit code 137). The machine may have run out of memory.", []}
 
   def exit_words(143, _path), do: {"Something ended it from outside (exit code 143).", []}
 
