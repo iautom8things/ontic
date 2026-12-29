@@ -46,10 +46,18 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
     pm_ver = Agents.current_version(Agents.get("triage-pm"))
 
     {:ok, project_a} =
-      Projects.create(:owner, %{name: "Alpha Ops #{u}", slug: "alpha-ops-#{u}", domain: :work})
+      Projects.create(:owner, %{
+        name: "harborview/arrivals #{u}",
+        slug: "alpha-ops-#{u}",
+        domain: :work
+      })
 
     {:ok, project_b} =
-      Projects.create(:owner, %{name: "Beta Ops #{u}", slug: "beta-ops-#{u}", domain: :work})
+      Projects.create(:owner, %{
+        name: "harborview/dispatch #{u}",
+        slug: "beta-ops-#{u}",
+        domain: :work
+      })
 
     {:ok, %{agent: agent_a}} =
       Agents.create(:owner, %{
@@ -459,6 +467,12 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
       assert has_element?(view, "#waiting-row-item-#{n1.id}[data-group='#{project_a.slug}']")
       assert has_element?(view, "#waiting-row-item-#{n2.id}[data-group='#{project_b.slug}']")
 
+      for project <- [project_a, project_b] do
+        label = "#waiting-index [data-group='#{project.slug}'] [title='#{project.name}']"
+        assert has_element?(view, "#{label}.wrap-anywhere wbr")
+        refute has_element?(view, "#{label}.truncate")
+      end
+
       # Project tag omits redundancy when already grouped by project
       refute has_element?(view, "#object-item-#{n1.id}-project")
     end
@@ -662,6 +676,7 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
       now = DateTime.utc_now()
 
       active_ops = %{
+        running?: true,
         active_flows: %{count: 2, running: 1, queued: 1, local: 2, remote: 0},
         running_workers: %{count: 3, local: 1, remote: 2},
         watched_prs: %{count: 2, local: 2, remote: 0, failing: 1},

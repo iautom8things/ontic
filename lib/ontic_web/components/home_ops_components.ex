@@ -34,12 +34,11 @@ defmodule OnticWeb.Components.HomeOpsComponents do
   def live_ops_strip(assigns) do
     ops = assigns.ops
     quiet? = ops.quiet? and assigns.working == 0
-    flows = ops.active_flows.running + ops.active_flows.remote
 
     assigns =
       assign(assigns,
         quiet?: quiet?,
-        runs?: assigns.working + ops.running_workers.count + flows > 0,
+        runs?: assigns.working > 0 or ops.running?,
         show_fleet?: length(assigns.ops.hosts) > 1 or not quiet?
       )
 
@@ -98,7 +97,9 @@ defmodule OnticWeb.Components.HomeOpsComponents do
               class="size-1.75 shrink-0 rounded-round ring-1 ring-graphite ring-inset"
             >
             </i>
-            No agent runs
+            {if @ops.running_workers.count > 0 or @ops.active_flows.count > 0,
+              do: "Waiting",
+              else: "No agent runs"}
           </span>
           <span
             :if={@runs?}

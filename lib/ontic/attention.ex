@@ -311,17 +311,25 @@ defmodule Ontic.Attention do
           sessions =
             from s in Session,
               where: s.id in subquery(active),
-              select: map(s, [:id, :ticket_ref, :project_id, :domain])
+              select: map(s, [:id, :ticket_ref, :project_id, :domain, :status])
 
           Repo.all(
             from w in Worker,
               left_join: s in subquery(sessions),
+              as: :session,
               on: s.ticket_ref == w.ticket_ref,
               where:
                 is_nil(w.stopped_at) and
                   (w.status in [:queued, :starting] or
                      (w.status == :started and not is_nil(s.id))),
-              select: {struct(w, [:project_id, :domain]), s}
+              select:
+                {struct(w, [:project_id, :domain]), s,
+                 w.status == :started and s.status == :running and
+                   not exists(
+                     from h in Hold,
+                       where: ^Hold.asking(now),
+                       where: h.session_id == parent_as(:session).id and h.kind in [:ask, :tool]
+                   )}
           )
         end,
         fn ->
@@ -353,10 +361,12 @@ defmodule Ontic.Attention do
     local_flows_queued = Enum.count(scoped_flows, fn {status, _d} -> status == :queued end)
     local_flows_total = local_flows_running + local_flows_queued
 
-    remote_flows_by_host = remote_active_flows_by_host(enabled_peers, focus)
-    remote_flows_total = remote_flows_by_host |> Map.values() |> Enum.sum()
+    remote_flows = remote_active_flows(enabled_peers, focus)
+    remote_flows_by_host = Enum.frequencies_by(remote_flows, &elem(&1, 0))
+    remote_flows_total = length(remote_flows)
 
-    local_workers = count_workers(worker_rows, focus)
+    local_active_workers = focused_workers(worker_rows, focus)
+    local_workers = length(local_active_workers)
 
     remote_active_workers =
       enabled_peers
@@ -458,6 +468,13 @@ defmodule Ontic.Attention do
       next_wake_at: next_wake_at
     }
 
+    # Working agents come from the focused Your agents list at render time.
+    running? =
+      local_flows_running > 0 or
+        Enum.any?(remote_flows, fn {_, status} -> status == "running" end) or
+        Enum.any?(local_active_workers, &elem(&1, 2)) or
+        Enum.any?(remote_active_workers, &(&1.state == "running"))
+
     quiet? =
       active_flows.count == 0 and running_workers.count == 0 and watched_prs.count == 0
 
@@ -468,17 +485,18 @@ defmodule Ontic.Attention do
       active_watches: active_watches,
       hosts: [local_host | peer_hosts],
       quiet?: quiet?,
+      running?: running?,
       at: now
     }
   end
 
-  defp count_workers(rows, :all), do: length(rows)
-  defp count_workers([], _focus), do: 0
+  defp focused_workers(rows, :all), do: rows
+  defp focused_workers([], _focus), do: []
 
-  defp count_workers(rows, focus) do
+  defp focused_workers(rows, focus) do
     lookup = DomainFocus.lookup(focus: focus)
 
-    Enum.count(rows, fn {worker, session} ->
+    Enum.filter(rows, fn {worker, session, _running?} ->
       # Before the first session, only the worker can name a domain.
       domain =
         DomainFocus.domain_of(%{kind: :worker, session: session}, lookup) ||
@@ -513,23 +531,15 @@ defmodule Ontic.Attention do
   defp ops_domain_matches?(nil, _wanted), do: true
   defp ops_domain_matches?(row_domain, wanted), do: row_domain == wanted
 
-  defp remote_active_flows_by_host(peers, focus) do
+  defp remote_active_flows(peers, focus) do
     for peer <- peers,
         not Remote.down?(peer),
         %{"flows" => flows} <- [Map.get(peer, :snapshot)],
         is_list(flows),
-        into: %{} do
-      count =
-        Enum.count(flows, fn
-          %{"status" => status} = flow when status in ["queued", "running"] ->
-            Remote.in_focus?(Remote.domain(peer, flow), focus)
-
-          _ ->
-            false
-        end)
-
-      {peer.name, count}
-    end
+        %{"status" => status} = flow <- flows,
+        status in ["queued", "running"],
+        Remote.in_focus?(Remote.domain(peer, flow), focus),
+        do: {peer.name, status}
   end
 
   defp pr_watch_failing?(%{status: :errored}), do: true
