@@ -1288,7 +1288,11 @@ defmodule OnticWeb.Components.Surfaces do
           const boundary = this.el.dataset.topBoundary && document.querySelector(this.el.dataset.topBoundary)
           if (boundary && shown(boundary)) tops.push(boundary.getBoundingClientRect().bottom)
           const docks = [...document.querySelectorAll("[data-band=bottom]")].filter(shown).map(e => e.getBoundingClientRect().top)
-          const lo = Math.max(0, ...tops) + GAP, hi = Math.min(window.innerHeight, ...docks) - GAP
+          // A phone on its side has two lines of room between them, so what opens from above the
+          // dock covers it there. What opens from the dock itself opens upward, as elsewhere.
+          const dock = Math.min(window.innerHeight, ...docks)
+          const over = coarse() && window.innerHeight < 500 && a.bottom <= dock
+          const lo = Math.max(0, ...tops) + GAP, hi = (over ? window.innerHeight : dock) - GAP
           const below = hi - (a.bottom + GAP), above = a.top - GAP - lo
           const up = tall > below && above > below
           const room = Math.max(6 * GAP, Math.floor(up ? above : below))

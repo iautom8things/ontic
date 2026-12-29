@@ -3599,6 +3599,13 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* On its side a phone gives the list the whole height under the header, over the composer. */
+@media (pointer: coarse) and (height < 500px) {
+  .o-turn-index {
+    max-height: none;
+  }
+}
+
 /* A switch divider's hairlines (ThreadComponents.entry/1, :switch) fade in
    toward the words in the harness's color, softened toward the line color
    so every harness reads at one calm weight. The right one is mirrored. */
