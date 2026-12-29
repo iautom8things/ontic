@@ -379,7 +379,7 @@ defmodule OnticWeb.Components.PrComponents do
     <polygon
       points={"#{@cx},#{@cy - 8.4} #{@cx + 8.4},#{@cy} #{@cx},#{@cy + 8.4} #{@cx - 8.4},#{@cy}"}
       fill="var(--o-raised)"
-      stroke="var(--o-turn-ink)"
+      stroke="var(--o-graphite)"
       stroke-width="1.55"
       stroke-linejoin="round"
     />
@@ -1048,7 +1048,6 @@ defmodule OnticWeb.Components.PrComponents do
 
   defp review_tone_class(:approved), do: "text-live-ink"
   defp review_tone_class(:changes), do: "text-turn-ink"
-  defp review_tone_class(:needed), do: "text-turn-ink"
   defp review_tone_class(_), do: "text-graphite"
 
   defp merge_tone_class(:clean), do: "text-live-ink"

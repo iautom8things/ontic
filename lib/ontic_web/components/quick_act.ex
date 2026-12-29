@@ -751,7 +751,7 @@ defmodule OnticWeb.QuickAct do
   # The rows' items, oldest first, and how many more Home counts that only its page can
   # settle. A thread's row counts nothing that has no card here.
   defp load(["home"]) do
-    state = Attention.state()
+    state = Attention.state(agents: false, typed: false)
     {peer, local} = Enum.split_with(state.rows, &(&1.source == :peer))
     refs = for %Row{data: %{hold: %Hold{ref: ref}}} <- local, into: MapSet.new(), do: ref
 
@@ -775,7 +775,7 @@ defmodule OnticWeb.QuickAct do
 
   # One that is snoozed, from Home's list of them, to read it or to answer it early.
   defp load(["snoozed:" <> id]) do
-    state = Attention.state()
+    state = Attention.state(agents: false, typed: false)
 
     items =
       case Enum.find(state.snoozed ++ state.rows, &(&1.id == id)) do

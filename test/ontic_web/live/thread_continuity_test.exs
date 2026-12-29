@@ -21,6 +21,7 @@ defmodule OnticWeb.ThreadContinuityTest do
   alias Ontic.Sessions.Session
   alias Ontic.Watches.{Deliver, Watch}
   alias Ontic.Workers.Promise
+  alias OnticWeb.Components.ThreadContextComponents
 
   setup :register_and_log_in_owner
 
@@ -94,6 +95,71 @@ defmodule OnticWeb.ThreadContinuityTest do
       })
 
     fact
+  end
+
+  test "Context waits for the snapshot before reporting what carries across sessions" do
+    render_context = fn snapshot ->
+      render_component(&ThreadContextComponents.inspector_context/1,
+        snapshot: snapshot,
+        now: DateTime.utc_now(),
+        live: true,
+        session: %{id: "current"},
+        thread: %{version: %{harness: :claude}},
+        autonomy_pill: %{run_free?: false, label: "Ask"},
+        guard: %{active_watches: 1, next_run_at: nil}
+      )
+    end
+
+    loading = render_context.(nil)
+    refute loading =~ "Carries across sessions"
+    refute loading =~ "inspector-context-empty"
+    assert loading =~ "context-guard"
+    assert loading =~ "context-autonomy-pill"
+    assert loading =~ "context-autonomy-ask"
+    assert loading =~ "context-mcp-servers-refresh"
+
+    empty = %{
+      checkpoint: nil,
+      facts: %{all: [], kept_count: 0},
+      commitments: [],
+      pr_watches: [],
+      watches: [],
+      workers: []
+    }
+
+    loaded = render_context.(empty)
+    assert loaded =~ "Carries across sessions"
+    assert loaded =~ "Nothing is saved to carry across sessions yet."
+
+    facts =
+      for {id, review, changed} <- [
+            {"new", :unreviewed, false},
+            {"edited", :unreviewed, true},
+            {"known", :confirmed, false}
+          ] do
+        %{
+          id: id,
+          ref: id,
+          subject: "Trail",
+          predicate: "name",
+          object: "Cedar",
+          review: review,
+          agent_changed: changed
+        }
+      end
+
+    populated = render_context.(%{empty | facts: %{all: facts, kept_count: length(facts)}})
+    refute populated =~ "inspector-context-empty"
+    doc = LazyHTML.from_fragment(populated)
+
+    for {id, kind, label} <- [
+          {"new", "quiet", "Unreviewed"},
+          {"edited", "turn", "Changed"},
+          {"known", "done", "Confirmed"}
+        ] do
+      selector = "#context-fact-#{id} [data-variant=text][data-lamp=#{kind}]"
+      assert LazyHTML.text(LazyHTML.query(doc, selector)) =~ label
+    end
   end
 
   test "Inspector Context tab stays inside Inspector, shows autonomy, checkpoint, commitments, PRs, watches, and inline fact Confirm/Retract",
@@ -440,7 +506,7 @@ defmodule OnticWeb.ThreadContinuityTest do
              )
 
     ctx_html =
-      render_component(&OnticWeb.Components.ThreadContextComponents.inspector_context/1, %{
+      render_component(&ThreadContextComponents.inspector_context/1, %{
         snapshot: Ontic.Context.Snapshot.build(agent: pm, project: project, thread_id: thread.id),
         autonomy: Ontic.Autonomy.effective(project, Agents.current_version(pm)),
         project: project,
