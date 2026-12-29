@@ -1193,6 +1193,36 @@ const checks = [
     must(await rows() === had, "The break left " + await rows() + " of " + had + " rows")
     must(await place() === before, "It moved from " + before + " to " + await place())
   }},
+  {name: "going up reads on to the start of the thread", async run({page, open}) {
+    // So high that the first page of the linked thread does not fill it, and nothing scrolls.
+    await page.setViewportSize({width: 1440, height: 3000})
+    const rows = () => page.locator("#entries > *").count(), start = page.locator("#thread-start")
+    for (const title of ["Read the depot's books", "Read the old books"]) {
+      await open(title)
+      await wait(1500)
+      const opened = await rows()
+      await wait(1000)
+      must(await rows() === opened, title + " read older messages by itself")
+      must(!await start.count(), title + " starts too early")
+      if (title === "Read the depot's books") must(await page.locator("#main").evaluate(el => el.scrollHeight <= el.clientHeight), "The first page scrolls")
+      await page.mouse.move(900, 700)
+      for (let n = 0; n < 150 && !await start.count(); n++) {
+        await page.mouse.wheel(0, -900)
+        await wait(100)
+      }
+      must(await start.count(), title + " stops at " + await rows() + " of its rows, opened with " + opened)
+      must(!await page.locator("#show-earlier").count(), "The start has a button for more")
+      await until(() => page.locator("#entries", {hasText: "Question 1 about"}).count(), "The first question is missing")
+    }
+    // A key too, and the words beside the strip.
+    await open("Move to the new bank")
+    const words = page.locator("#thread-rail [data-earlier-turns]")
+    must(/^\d+ earlier turns$/.test((await words.innerText()).trim()), "The number reads " + await words.innerText())
+    const before = await rows()
+    await page.locator("#main").evaluate(el => { el.scrollTop = 0 })
+    await page.locator("body").press("PageUp")
+    await until(async () => await rows() > before, "Page Up at the top reads nothing")
+  }},
   {name: "the history strip shows every turn, also when the page holds none", async run({page, open}) {
     for (const title of ["Read the old books", "Read the bank's books"]) {
       await open(title)
@@ -1231,6 +1261,38 @@ const checks = [
     })
     await page.locator("#thread-rail [data-rail-wait]").waitFor()
     must(await page.locator("#thread-rail [data-rail]").isHidden(), "Two strips at once")
+  }},
+  {name: "a mark far up says how far one click read, and the next one goes on", async run({page, open}) {
+    await open("Read the harbour logs")
+    const box = await page.locator("#thread-rail [data-track]").boundingBox()
+    const title = page.locator("#thread-rail [data-peek] [data-slot=title]"), text = page.locator("#thread-rail [data-peek] [data-slot=text]")
+    const x = box.x + 15
+    let y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    while ((await title.innerText()) !== "Turn 1" && y > 100) {
+      await page.mouse.move(x, y -= 4)
+      await wait(120)
+    }
+    must(await title.innerText() === "Turn 1", "The strip does not reach turn 1")
+    await page.mouse.down()
+    await page.mouse.up()
+    await until(async () => /^Read back to turn \d+ so far\. Click again to go on\.$/.test(await text.innerText()), "It says nothing", 30000)
+    must(await title.innerText() === "Turn 1", "It speaks of " + await title.innerText())
+    // The words stand beside the mark they chose, and it opens the same turn.
+    const card = await page.locator("#thread-rail [data-peek]").boundingBox()
+    await page.mouse.move(x, card.y + card.height / 2)
+    await wait(200)
+    while ((await title.innerText()) !== "Turn 1" && y > 80) {
+      await page.mouse.move(x, y -= 4)
+      await wait(120)
+    }
+    must(/^Read back/.test(await text.innerText()), "The words are gone: " + await text.innerText())
+    await page.mouse.down()
+    await page.mouse.up()
+    const first = page.locator("#entries > *", {hasText: "Question 1 about"})
+    await first.waitFor({timeout: 25000})
+    await until(() => first.evaluate(el =>
+      Math.abs(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom) < 120), "Question 1 is not in view")
   }},
   {name: "an old message names its day", async run({page, open, palette, go, rows, inView}) {
     const day = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun|[A-Z][a-z]{2} \d+,) \d+:\d+/

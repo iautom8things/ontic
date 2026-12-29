@@ -2980,6 +2980,13 @@ defmodule OnticWeb.ThreadComponents do
   defp ask(%Thread{slug: "diagnose"}), do: "Diagnose"
   defp ask(thread), do: Thread.the(thread)
 
+  @doc "Says that nothing comes before the first message on the page."
+  def thread_start(assigns) do
+    ~H"""
+    <p id="thread-start" class="pt-1 pb-3 text-center text-caption text-graphite">Start of thread</p>
+    """
+  end
+
   @doc """
   Calm continuity divider at the top of a handed-off session (`handoff_from_id`),
   styled like switch dividers on `line` and `ink-2` with no box. Summarizes the
@@ -11110,7 +11117,7 @@ defmodule OnticWeb.ThreadComponents do
           type="button"
           intent={:tertiary}
           size="xs"
-          class="pointer-events-auto absolute top-1/2 px-1 font-regular tabular-nums"
+          class="pointer-events-auto absolute top-1/2 block h-auto w-12 px-1 text-start font-regular whitespace-normal tabular-nums"
         >
         </.button>
         <%!-- Sized to its words up to 20rem; a switch's model and effort
@@ -11225,6 +11232,7 @@ defmodule OnticWeb.ThreadComponents do
           // The picked row stays the current one until they scroll the page or close the index.
           const moved = e => {
             this.stop()
+            if (!this.lens) this.unpeek()
             if (!this.sheet?.contains(e.target)) this.picked = null
           }
           this.listeners = [
@@ -11327,11 +11335,13 @@ defmodule OnticWeb.ThreadComponents do
           // A turn the page does not hold has its mark too, in its place, so the spine shows the
           // whole thread at once and none of it moves when that turn comes.
           this.marks = marks = [...Array.from({length: this.unloaded}, (_, n) => ({kind: "you", before: n, text: "", at: ""})), ...marks]
+          const short = !this.peekCard.hidden && this.peeked?.before === this.short && !marks[this.short]?.el
           this.current = -1
           this.unpeek()
           if (this.open()) this.fill()
           this.queue()
           if (this.fetching) this.fetch()
+          else if (short) this.peek(this.short)
         },
         // Where the ruler stands: at rest around the turn in view, centered as a whole,
         // and under the pointer around the lens.
@@ -11412,10 +11422,11 @@ defmodule OnticWeb.ThreadComponents do
           const before = marks[Math.max(this.current, 0)]?.before ?? 0
           this.count.hidden = !(this.unloaded || this.unsure || this.current > NEAR)
           this.count.setAttribute("aria-busy", String(!!this.fetching))
-          this.count.textContent = "↑ " + (this.fetching ? "…" : before + (this.unsure ? "+" : ""))
-          const name = before + (this.unsure ? " or more" : "") + " earlier turn" + (before === 1 ? "" : "s")
+          const turns = " earlier turn" + (before === 1 ? "" : "s")
+          this.count.textContent = this.fetching ? "Loading" : before + (this.unsure ? "+" : "") + turns
+          const name = "Show " + before + (this.unsure ? " or more" : "") + turns
           if (this.count.title !== name) { this.count.title = name; this.count.setAttribute("aria-label", name) }
-          this.count.style.transform = `translateY(${Math.round(top) - 28}px)`
+          this.count.style.transform = `translateY(calc(${Math.round(top) - 12}px - 100%))`
         },
         open() { return this.sheet?.dataset.state === "open" },
         // The landmark in view: the last whose top is above the reading
@@ -11475,7 +11486,7 @@ defmodule OnticWeb.ThreadComponents do
           const hot = this.under(e)
           if (hot === null) return
           const y = e.clientY - this.middle
-          const open = () => { this.lens = {at: hot, y, half: this.rail.clientHeight / 2 - 24, hot}; this.draw() }
+          const open = () => { this.lens = {at: hot, y, half: this.rail.clientHeight / 2 - 56, hot}; this.draw() }
           clearTimeout(this.resting)
           if (!this.lens) {
             open()
@@ -11491,7 +11502,9 @@ defmodule OnticWeb.ThreadComponents do
           const m = this.marks[i], card = this.peekCard
           if (card.hidden || this.peeked !== m) {
             this.peeked = m
-            if (!m.el) this.put(card, m, "Turn " + (m.before + 1), "Not loaded yet. A click goes there.")
+            if (!m.el) this.put(card, m, "Turn " + (m.before + 1), this.short === m.before
+              ? "Read back to turn " + (this.unloaded + 1) + " so far. Click again to go on."
+              : "Not loaded yet. A click goes there.")
             else if (m.kind === "you") this.put(card, m, m.text || "You", m.answer ??= this.answer(m))
             else this.put(card, m, m.kind === "switch" ? m.text : words(this.proto("hold")), m.kind === "switch" ? "" : m.text)
             card.hidden = false
@@ -11603,6 +11616,7 @@ defmodule OnticWeb.ThreadComponents do
         jump(i) {
           const m = this.marks[i]
           this.stop()
+          this.short = null
           if (m && !m.el) {
             this.close()
             this.unpeek()
@@ -11621,8 +11635,15 @@ defmodule OnticWeb.ThreadComponents do
           const i = this.marks.findIndex(m => m.kind === "you" && m.el && m.before === turn)
           if (i >= 0) return this.jump(i)
           const button = document.getElementById("show-earlier"), first = this.entries.firstElementChild?.id
-          if (!button || left === 0 || Date.now() > until || document.getElementById("retry-earlier")) return this.stop()
-          if (first !== from && !button.disabled) {
+          if (!button || document.getElementById("retry-earlier")) return this.stop()
+          if (Date.now() > until || (left === 0 && first !== from && !button.disabled)) {
+            // Far up it takes more than one click, and the card beside the mark says so.
+            this.stop()
+            this.short = turn
+            this.peeked = null
+            return this.peek(turn)
+          }
+          if (left > 0 && first !== from && !button.disabled) {
             Object.assign(this.fetching, {from: first, left: left - 1})
             button.click()
             this.draw()

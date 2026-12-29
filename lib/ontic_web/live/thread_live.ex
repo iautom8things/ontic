@@ -11975,6 +11975,13 @@ defmodule OnticWeb.ThreadLive do
                   <.spinner :if={@earlier_loading != false} size="sm" /> Show earlier
                 </.button>
               </div>
+              <.thread_start :if={
+                @slug != nil and !@loading_history and !@earlier_failure and
+                  match?(
+                    %{cursor: nil, earlier_sessions: [], first_at: %DateTime{}},
+                    @history_page
+                  )
+              } />
               <.since_card
                 :if={@since}
                 since={@since}
@@ -12403,6 +12410,10 @@ defmodule OnticWeb.ThreadLive do
         // How many it may load to find the row they read, and for how long.
         const SEEK_PAGES = 5
         const SEEK_MS = 3000
+        // How near the button for the page before may come until it is read, and how long after
+        // their last move up the next one may follow.
+        const EARLIER_PX = 360
+        const UPWARD_MS = 1000
         const UP = ["ArrowUp", "PageUp", "Home"]
         const DOWN = ["ArrowDown", "PageDown", "End", " "]
         const FIELD = "input, textarea, select, [contenteditable]"
@@ -12451,7 +12462,7 @@ defmodule OnticWeb.ThreadLive do
             this.earlierIO = typeof IntersectionObserver !== "undefined"
               ? new IntersectionObserver(entries => this.onEarlierIntersect(entries), {
                   root: s === document.scrollingElement ? null : s,
-                  rootMargin: "360px 0px 0px 0px"
+                  rootMargin: EARLIER_PX + "px 0px 0px 0px"
                 })
               : null
             this.observedEarlier = null
@@ -12506,9 +12517,15 @@ defmodule OnticWeb.ThreadLive do
               if (this.readingEarlier) this.earlierAnchor = this.visibleAnchor()
               if (down && this.mode !== "end" && (this.dragging || this.down > Date.now()) && this.gap() <= NEAR) this.follow()
             }
+            const upward = () => {
+              this.userScrolledUp = true
+              this.release()
+              this.upwardAt = Date.now()
+              this.readEarlier()
+            }
             const wheel = e => {
               if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX) || this.aside(e.target)) return
-              if (e.deltaY < 0) { this.userScrolledUp = true; this.release() }
+              if (e.deltaY < 0) upward()
               else this.downward()
             }
             const touchStart = e => {
@@ -12522,7 +12539,7 @@ defmodule OnticWeb.ThreadLive do
               const dy = t.clientY - from.y
               if (Math.abs(dy) <= 4 || Math.abs(dy) <= Math.abs(t.clientX - from.x)) return
               this.touch = {x: t.clientX, y: t.clientY}
-              if (dy > 0) { this.userScrolledUp = true; this.release() }
+              if (dy > 0) upward()
               else this.downward()
             }
             const press = e => {
@@ -12537,7 +12554,7 @@ defmodule OnticWeb.ThreadLive do
               const el = e.target instanceof Element ? e.target : document.body
               if (e.defaultPrevented || el.closest(FIELD) || this.aside(el)) return
               if (e.key === " " && el.closest(WIDGET)) return
-              if (UP.includes(e.key) || (e.key === " " && e.shiftKey)) { this.userScrolledUp = true; this.release() }
+              if (UP.includes(e.key) || (e.key === " " && e.shiftKey)) upward()
               else if (DOWN.includes(e.key)) this.downward()
             }
             const select = () => {
@@ -12746,23 +12763,27 @@ defmodule OnticWeb.ThreadLive do
             }
           },
           onEarlierIntersect(entries) {
-            for (const entry of entries) {
-              if (!entry.isIntersecting) continue
-              const btn = entry.target
-              if (
-                this.mode !== "free" ||
-                !this.userScrolledUp ||
-                this.readingEarlier ||
-                this.restoring ||
-                this.el.dataset.loading === "true" ||
-                btn.disabled ||
-                btn.getAttribute("aria-busy") === "true"
-              ) continue
-              this.readingEarlier = true
-              this.earlierAnchor = this.visibleAnchor()
-              this.markEarlierBusy(btn)
-              pushAside("show_earlier", {})
-            }
+            if (entries.some(entry => entry.isIntersecting)) this.readEarlier()
+          },
+          // Loads the page before once they go up and its button is near. The observer speaks only
+          // when the button comes near, so each move up asks too, also where nothing can scroll.
+          readEarlier() {
+            const btn = this.observedEarlier
+            if (
+              !btn?.isConnected ||
+              this.mode !== "free" ||
+              !this.userScrolledUp ||
+              this.readingEarlier ||
+              this.restoring ||
+              this.el.dataset.loading === "true" ||
+              btn.disabled ||
+              btn.getAttribute("aria-busy") === "true" ||
+              btn.getBoundingClientRect().bottom < this.scroller.getBoundingClientRect().top - EARLIER_PX
+            ) return
+            this.readingEarlier = true
+            this.earlierAnchor = this.visibleAnchor()
+            this.markEarlierBusy(btn)
+            pushAside("show_earlier", {})
           },
           watchEarlier() {
             if (!this.earlierIO) return
@@ -12898,6 +12919,7 @@ defmodule OnticWeb.ThreadLive do
               this.earlierAnchor = null
               this.earlier = revision
               this.drawPill()
+              if (Date.now() - (this.upwardAt || 0) < UPWARD_MS) this.later(() => this.readEarlier())
               return
             }
             this.earlier = revision
