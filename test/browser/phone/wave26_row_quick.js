@@ -50,8 +50,8 @@ async page => {
         if (now.out) misses.push(name + " " + id + " leaves its row")
       }
       // A row with all three.
-      const id = await tab.evaluate(() => document.querySelector("#rail-scroll [id$='-quick-archive']")?.id.replace("-quick-archive", ""))
-      const part = what => tab.locator("[id='" + id + (what ? "-quick-" + what : "") + "']")
+      const id = await tab.evaluate(() => document.querySelector("#rail-scroll [data-offers='pin snooze archive']").id.replace("quick-", ""))
+      const part = what => tab.locator("[id='" + (what ? "quick-" + what + "-" : "") + id + "']")
       const focused = () => tab.evaluate(() => document.activeElement.id)
       await part().scrollIntoViewIfNeeded()
       await part().hover({position: {x: 60, y: 8}})
@@ -61,10 +61,13 @@ async page => {
       await part().focus()
       for (const what of ["pin", "snooze", "archive"]) {
         await tab.keyboard.press("Tab")
-        if (await focused() !== id + "-quick-" + what) misses.push(name + " Tab reached " + await focused() + ", not " + what)
+        if (await focused() !== "quick-" + what + "-" + id) misses.push(name + " Tab reached " + await focused() + ", not " + what)
         if (what === "snooze") { await tab.waitForTimeout(200); await shot("focus") }
       }
       if (!(await read(id)).shows) misses.push(name + " shows no buttons for the keyboard")
+      const said = await part("archive").getAttribute("aria-label")
+      const label = await part().evaluate(row => row.querySelector("[data-name]").innerText.replace(/\s+/g, " ").trim())
+      if (said !== "Archive: " + label) misses.push(name + " says " + said + " for " + label)
 
       await tab.keyboard.press("Shift+Tab")
       await tab.keyboard.press("Enter")
@@ -74,7 +77,7 @@ async page => {
       await tab.keyboard.press("Escape")
       await tab.locator("#rail-ctx-menu").waitFor({state: "detached"})
       await tab.waitForTimeout(200)
-      if (await focused() !== id + "-quick-snooze") misses.push(name + " Escape left focus on " + (await focused() || "nothing"))
+      if (await focused() !== "quick-snooze-" + id) misses.push(name + " Escape left focus on " + (await focused() || "nothing"))
 
       await part("archive").focus()
       await tab.keyboard.press("Enter")
@@ -88,11 +91,11 @@ async page => {
       await tab.mouse.move(1000, 500)
       await part("pin").focus()
       await tab.keyboard.press("Enter")
-      await tab.locator("#rail-pins [id='" + id + "-quick-unpin']").waitFor({state: "attached"})
+      await tab.locator("#rail-pins [id='quick-unpin-" + id + "']").waitFor({state: "attached"})
       await tab.waitForTimeout(250)
       const lit = await tab.evaluate(id => document.getElementById(id).getAnimations().length, id)
       if (!lit) misses.push(name + " a new pin does not light")
-      if (!(await focused()).startsWith(id)) misses.push(name + " a pin left focus on " + (await focused() || "nothing"))
+      if (!(await focused()).endsWith(id)) misses.push(name + " a pin left focus on " + (await focused() || "nothing"))
       await shot("pinned")
       await part("unpin").focus()
       await tab.keyboard.press("Enter")

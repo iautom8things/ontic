@@ -95,23 +95,27 @@ defmodule OnticWeb.RailContextMenuTest do
        %{conn: conn, s: s, thread: thread} do
     view = page(conn, "/projects")
     row = "thread-row-" <> thread.id
-    quick = &"##{row} ~ .o-row-quick ##{row}-quick-#{&1}"
+    # The browser puts the buttons there and sends what a click on one means.
+    offers = &"##{row} ~ #quick-#{row}.o-row-quick[data-offers='#{&1}']"
+    click = &(view |> with_target("#rail") |> render_hook("ctx_row", %{"row" => row, "do" => &1}))
 
-    view |> element(quick.("pin")) |> render_click()
+    for act <- ~w(pin unpin snooze archive),
+        do:
+          assert(has_element?(view, "#rail-quick[phx-hook$=RowQuick] button[data-quick=#{act}]"))
+
+    assert has_element?(view, offers.("pin snooze archive"))
+    click.("pin")
     assert_push_event(view, "rail-pinned", %{id: ^row})
     assert %{pinned_at: %DateTime{} = at} = Repo.reload!(thread)
     tick(view)
-    assert has_element?(view, "#rail-pins " <> quick.("unpin"))
+    assert has_element?(view, "#rail-pins " <> offers.("unpin snooze archive"))
 
     # Snooze opens its own page of the row's menu, under the button.
-    assert has_element?(
-             view,
-             quick.("snooze") <> "[data-row-menu='#{row}'][data-menu-page=snooze]"
-           )
+    assert has_element?(view, "#rail-quick [data-quick=snooze][data-menu-page=snooze]")
 
-    from = %{"row" => row, "page" => "snooze", "opener" => row <> "-quick-snooze", "up" => 90}
+    from = %{"row" => row, "page" => "snooze", "opener" => "quick-snooze-" <> row, "up" => 90}
     view |> with_target("#rail") |> render_hook("ctx_open", from)
-    assert has_element?(view, "#rail-ctx-menu[data-opener='#{row}-quick-snooze'][data-up='90']")
+    assert has_element?(view, "#rail-ctx-menu[data-opener='quick-snooze-#{row}'][data-up='90']")
     refute has_element?(view, "#rail-ctx-settle")
     view |> element("#rail-ctx-hour", "In 1 hour") |> render_click()
     assert %{snoozed_until: %DateTime{}, pinned_at: ^at} = Repo.reload!(thread)
@@ -119,13 +123,13 @@ defmodule OnticWeb.RailContextMenuTest do
     assert %{snoozed_until: nil, pinned_at: ^at} = Repo.reload!(thread)
     tick(view)
 
-    view |> element(quick.("archive")) |> render_click()
+    click.("archive")
     assert has_element?(view, "#rail-ctx-archive-form", thread.title)
     refute Repo.reload!(thread).archived_at
     view |> element("#rail-ctx-cancel") |> render_click()
     refute has_element?(view, "#rail-ctx-sheet")
 
-    view |> element(quick.("archive")) |> render_click()
+    click.("archive")
     view |> element("#rail-ctx-archive-form") |> render_submit()
     assert Repo.reload!(thread).archived_at
     refute has_element?(view, "#rail-ctx-sheet")
@@ -133,8 +137,7 @@ defmodule OnticWeb.RailContextMenuTest do
     refute Repo.reload!(thread).archived_at
 
     # An agent's own chat has no archive, Select mode has its checkbox, and /threads its dots.
-    assert has_element?(view, "#thread-row-#{s.pm.slug}-quick-snooze")
-    refute has_element?(view, "#thread-row-#{s.pm.slug}-quick-archive")
+    assert has_element?(view, "#quick-thread-row-#{s.pm.slug}[data-offers='pin snooze']")
     view |> element("#rail-select") |> render_click()
     refute has_element?(view, ".o-row-quick")
     refute conn |> page("/threads") |> has_element?(".o-row-quick")

@@ -108,49 +108,103 @@ defmodule OnticWeb.RailTriage do
 
   attr :row, :map, required: true
   attr :dom, :string, required: true, doc: "the id of the row's link"
-  attr :target, :any, required: true
 
+  @doc """
+  The place of a row's buttons. It only says what the row offers: the browser puts the buttons
+  of `quick_set/1` there, so a row does not send them each time it is drawn.
+  """
   def quick(assigns) do
-    assigns = assign(assigns, actions: quick_for(assigns.row))
+    assigns = assign(assigns, offers: Enum.join(quick_for(assigns.row), " "))
 
     ~H"""
     <div
-      :if={@actions != []}
+      :if={@offers != ""}
+      id={"quick-" <> @dom}
       class="o-row-quick"
+      phx-update="ignore"
+      data-offers={@offers}
       data-waits={(@row[:count] || 0) > 0}
     >
-      <.icon_button
-        :for={action <- @actions}
-        id={"#{@dom}-quick-#{action}"}
-        icon={quick_icon(action)}
-        label={"#{quick_word(action)}: #{@row.label}"}
-        title={quick_word(action)}
-        size="xs"
-        aria-haspopup={quick_opens(action)}
-        data-row-menu={action == :snooze && @dom}
-        data-menu-page={action == :snooze && "snooze"}
-        phx-click={
-          action != :snooze &&
-            JS.push("ctx_row", value: %{row: @dom, do: action}, target: @target)
-        }
-      />
     </div>
     """
   end
 
-  defp quick_icon(:pin), do: "hero-pin-micro"
-  defp quick_icon(:unpin), do: "hero-bookmark-slash-micro"
-  defp quick_icon(:snooze), do: "hero-clock-micro"
-  defp quick_icon(:archive), do: "hero-archive-box-micro"
+  @doc """
+  The buttons that rows offer (`quick/1`), once for the sidebar. The hook copies them into a
+  row when the pointer or focus first comes to it, and again when the row offers something else.
+  """
+  def quick_set(assigns) do
+    ~H"""
+    <div id="rail-quick" phx-hook=".RowQuick" phx-update="ignore" hidden>
+      <.icon_button
+        :for={{action, icon, word, opens} <- quick_buttons()}
+        data-quick={action}
+        icon={icon}
+        label={word}
+        title={word}
+        size="xs"
+        aria-haspopup={opens}
+        data-menu-page={action == :snooze && "snooze"}
+      />
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".RowQuick">
+      import {pushAside} from "@/js/push_aside.js"
+      export default {
+        mounted() {
+          const rail = this.el.closest("#rail")
+          const drawn = new WeakMap()
+          const fill = slot => {
+            const row = slot.parentElement.querySelector(":scope > a")
+            const words = row.querySelector("[data-name]")?.cloneNode(true)
+            words?.querySelector("[data-pinned]")?.remove()
+            const name = (words || row).textContent.replace(/\s+/g, " ").trim()
+            const {offers} = slot.dataset
+            const now = offers + " " + name
+            if (drawn.get(slot) === now && slot.childElementCount) return
+            drawn.set(slot, now)
+            const had = [...slot.children].indexOf(document.activeElement)
+            const buttons = offers.split(" ").map(act => {
+              const button = this.el.querySelector(`[data-quick="${act}"]`).cloneNode(true)
+              button.id = `quick-${act}-${row.id}`
+              button.setAttribute("aria-label", `${button.title}: ${name}`)
+              // The row's menu listens for this one (Surfaces.row_menus/1).
+              if (act === "snooze") button.dataset.rowMenu = row.id
+              return button
+            })
+            slot.replaceChildren(...buttons)
+            if (had >= 0) (buttons[had] || row).focus({preventScroll: true})
+          }
+          const come = e => {
+            const slot = e.target.closest?.(".o-triage-row")?.querySelector(":scope > .o-row-quick")
+            if (slot) fill(slot)
+          }
+          rail.addEventListener("pointerover", come)
+          rail.addEventListener("focusin", come)
+          rail.addEventListener("click", e => {
+            const button = e.target.closest?.(".o-row-quick > [data-quick]")
+            if (!button || button.dataset.rowMenu) return
+            const row = button.closest(".o-triage-row").querySelector(":scope > a")
+            pushAside("ctx_row", {row: row.id, do: button.dataset.quick}, this.el)
+          })
+          // What a row offers can change under the pointer.
+          this.seen = new MutationObserver(changes => {
+            for (const {target} of changes) if (target.childElementCount && target.dataset.offers) fill(target)
+          })
+          this.seen.observe(rail, {subtree: true, attributeFilter: ["data-offers"]})
+        },
+        destroyed() { this.seen.disconnect() },
+      }
+    </script>
+    """
+  end
 
-  defp quick_word(:pin), do: "Pin to top"
-  defp quick_word(:unpin), do: "Unpin"
-  defp quick_word(:snooze), do: "Snooze"
-  defp quick_word(:archive), do: "Archive"
-
-  defp quick_opens(:snooze), do: "menu"
-  defp quick_opens(:archive), do: "dialog"
-  defp quick_opens(_pin), do: nil
+  defp quick_buttons,
+    do: [
+      {:pin, "hero-pin-micro", "Pin to top", nil},
+      {:unpin, "hero-bookmark-slash-micro", "Unpin", nil},
+      {:snooze, "hero-clock-micro", "Snooze", "menu"},
+      {:archive, "hero-archive-box-micro", "Archive", "dialog"}
+    ]
 
   defp send_to(action, row, target) do
     value = %{
