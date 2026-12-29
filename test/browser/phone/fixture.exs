@@ -69,7 +69,7 @@ defmodule Ontic.PhoneProbes do
       "drop-flows" => fn -> Ontic.Repo.delete_all(Ontic.Flows.Run) end
     }
 
-    updates = ~w(on hide show there fails goes done)
+    updates = ~w(on hide show moves back there fails goes done)
     acts = Enum.into(updates, acts, fn step -> {"update-" <> step, fn -> update(step) end} end)
 
     seed_peer(requests)
@@ -884,6 +884,17 @@ defmodule Ontic.PhoneProbes do
 
   defp update("hide"), do: say(%{Everywhere.state() | show: nil})
   defp update("show"), do: say(Everywhere.state())
+
+  # One of the machines of the offer takes the build by itself, and is behind again.
+  defp update("moves") do
+    there("0.2.51")
+    shows!(&(&1.show == :offer and &1.total == 1))
+  end
+
+  defp update("back") do
+    there("0.2.50")
+    shows!(&(&1.show == :offer and &1.total == 2))
+  end
 
   defp update("there") do
     there("0.2.51")
