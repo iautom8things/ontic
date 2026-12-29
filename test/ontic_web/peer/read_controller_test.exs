@@ -1,3 +1,5 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
 defmodule OnticWeb.Peer.ReadControllerTest do
   # What /peer/v1 tells a peer: the snapshot's 256 KiB ceiling, the event
   # stream's ready, heartbeat and coalesced ticks, and a ticket read that
@@ -738,6 +740,54 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     full_snap = read("/peer/v1/snapshot") |> json_response(200)
     assert Enum.any?(full_snap["pr_watches"], &(&1["id"] == personal_pr.id))
     assert full_snap["outbox_summary"]["failed"] >= 1
+  end
+
+  @tag spec: "ontic.web.shell.req.prs_federation"
+  test "a watched pull request names its owner with a mark and what its link needs, or says it is gone" do
+    alias Ontic.{Agents, Repo}
+    alias Ontic.PrWatcher.Watch, as: PrWatch
+
+    pm = Agents.get("triage-pm")
+    pick = Ontic.Agents.Icon.mark_for(pm)
+
+    Ontic.WorkersHelpers.insert_worker!(%{
+      ticket_ref: "bw-owner",
+      title: "Fix the invoice total",
+      domain: :work,
+      repo: "/tmp/bw-owner",
+      status: :started,
+      icon_shape: "cloud",
+      icon_hue: "teal"
+    })
+
+    gone = Ecto.UUID.generate()
+
+    for {kind, ref} <- [agent: pm.id, worker: "bw-owner", agent: gone],
+        do:
+          Repo.insert!(%PrWatch{
+            repo_slug: "northwind/cedar",
+            pr_number: 903,
+            domain: :work,
+            target_kind: kind,
+            target_ref: ref,
+            status: :active,
+            wake_on: PrWatch.default_wake_on(),
+            expires_at: DateTime.add(DateTime.utc_now(), 3600, :second)
+          })
+
+    allow!(["work", "personal"])
+    watches = json_response(read("/peer/v1/snapshot"), 200)["pr_watches"]
+    owner = fn ref -> Enum.find(watches, &(&1["target_ref"] == ref)) end
+
+    assert %{"target_slug" => "triage-pm", "target_gone" => false, "target_mark" => mark} =
+             owner.(pm.id)
+
+    assert mark == %{"shape" => pick.shape, "hue" => pick.hue}
+
+    assert %{"target_slug" => "bw-owner", "target_mark" => %{"shape" => _, "hue" => _}} =
+             owner.("bw-owner")
+
+    assert %{"target_slug" => nil, "target_gone" => true} = owner.(gone)
   end
 
   @tag spec: ["ontic.access.req.peer_read_api", "ontic.access.req.peer_build_and_flows"]

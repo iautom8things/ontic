@@ -160,7 +160,8 @@ defmodule Ontic.Agents.Icon do
   def mark_for(%{kind: :worker_template}), do: :template
   def mark_for(%{kind: :system}), do: :system
   def mark_for(%Ontic.Sessions.Session{kind: :worker}), do: :template
-  def mark_for(%Ontic.Workers.Worker{} = worker), do: stored(worker) || :template
+  # A row of workers or the columns a query took from it.
+  def mark_for(%{ticket_ref: _, icon_shape: _} = worker), do: stored(worker) || :template
   def mark_for({:worker, _ref}), do: :template
   def mark_for(_actor), do: :unknown
 

@@ -843,7 +843,7 @@ defmodule OnticWeb.Components.PrComponents do
             href={"##{@id_prefix}-watcher-#{w.watch_id}"}
             class="inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-full border border-line bg-raised py-0.5 pr-2 pl-1 text-caption font-medium text-ink transition-colors duration-(--o-dur-fast) hover:border-edge hover:bg-hover"
           >
-            <span class="shrink-0"><.agent_mark mark={w.mark} size={14} /></span>
+            <span :if={w.mark} class="shrink-0"><.agent_mark mark={w.mark} size={14} /></span>
             <span class="min-w-0 truncate">{w.name}</span>
           </a>
         </div>
@@ -1842,7 +1842,9 @@ defmodule OnticWeb.Components.PrComponents do
       </.link>
     <% else %>
       <span class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-meta text-graphite">
-        <span class="shrink-0"><.agent_mark mark={@watcher.mark} size={20} /></span>
+        <span :if={@watcher.mark} class="shrink-0">
+          <.agent_mark mark={@watcher.mark} size={20} />
+        </span>
         <span class="min-w-0 truncate">{@watcher.name}</span>
       </span>
     <% end %>
