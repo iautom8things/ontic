@@ -63,6 +63,7 @@ defmodule Ontic.Runtime.Session do
   alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Mcpd.{Client, Policy, Poller, SessionTasks}
   alias Ontic.Ontology.Impact
+  alias Ontic.OwnServers
   alias Ontic.Runtime.{Asks, Gate, Inbox, Launch, Places, Reaper, Records}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Recovery.Background
@@ -685,7 +686,22 @@ defmodule Ontic.Runtime.Session do
     end
   end
 
+  def handle_info({:own_servers_off, back?}, s) do
+    now = DateTime.utc_now()
+    notice = {:notice, %{text: own_servers_off(back?), severity: :error}}
+    noreply(input(s, {:event, notice, now}))
+  end
+
   def handle_info(_message, s), do: noreply(s)
+
+  defp own_servers_off(back?) do
+    "Your MCP servers are off in this session: something changed or switched off the hook that " <>
+      "makes Antigravity ask Ontic before each call. " <>
+      if(back?,
+        do: "Ontic put the hook back. A new session has your servers again.",
+        else: "Ontic could not put it back, so a call could run without asking. End this session."
+      )
+  end
 
   defp finish_idle_check(s, token, busy?) do
     s = %{s | idle_check: nil}
@@ -1415,7 +1431,7 @@ defmodule Ontic.Runtime.Session do
   end
 
   defp send_encoded_prompt(s, {data, hstate, pending, snapshot, sent}, row, after_commit) do
-    s = %{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot}
+    s = guard(%{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot})
 
     case send_stdin_checked(s, data) do
       {:ok, next} ->
@@ -1430,6 +1446,29 @@ defmodule Ontic.Runtime.Session do
         fail_transport(next, row)
     end
   end
+
+  # agy runs a call when its hook is gone, and reads the hook again for each turn. So before a
+  # turn of a session with its own servers, Ontic looks whether the hook still stands. If not,
+  # they are off from this turn on and the hook is back under a new name
+  # (ontic.runtime.own_servers.antigravity_hook).
+  defp guard(%{launch: %{harness: :antigravity, own_servers: %{on?: true}} = launch} = s) do
+    if OwnServers.Antigravity.guarded?(launch) do
+      s
+    else
+      hook = Hook.renew(launch.hook)
+      back? = Hook.write(hook) == :ok
+      {:write, [], hstate} = s.module.command(:drop_own_servers, s.hstate)
+      Rows.update(s.session.id, &Map.merge(&1, %{own_servers?: false, own_reads: %{}}))
+      send(self(), {:own_servers_off, back?})
+
+      launch = %{launch | hook: hook, own_servers: %{launch.own_servers | on?: false}}
+      s = %{s | hstate: hstate, launch: launch}
+      status = Rows.mcp_status(s.session.id) || %{servers: []}
+      publish_status(s, Map.update!(status, :servers, &Enum.reject(&1, fn one -> one[:own?] end)))
+    end
+  end
+
+  defp guard(s), do: s
 
   # What the program was sent goes on record once it has it (ontic.evals.layers_saved).
   defp save_layers(s, {turn, context}) do
@@ -1465,7 +1504,7 @@ defmodule Ontic.Runtime.Session do
   defp effect({:harness, {:prompt, original}}, s) do
     case encode_prompt(s, original) do
       {:ok, {data, hstate, pending, snapshot, sent}} ->
-        s = %{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot}
+        s = guard(%{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot})
 
         case send_stdin_checked(s, data) do
           {:ok, next} ->

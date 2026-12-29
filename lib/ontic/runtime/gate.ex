@@ -176,6 +176,9 @@ defmodule Ontic.Runtime.Gate do
   @spec classify(Call.t(), map()) :: verdict()
   def classify(%Call{} = call, context) do
     cond do
+      call.own? and left_out?(call, context) ->
+        {:deny, "#{call.server} is not mounted for this agent."}
+
       call.own? ->
         own(call, context)
 
@@ -274,6 +277,11 @@ defmodule Ontic.Runtime.Gate do
     source = context |> Map.get(:own_sources, %{}) |> Map.get(server)
     classify(%Call{own?: true, server: server, source: source}, context) == :allow
   end
+
+  # agy starts the project's servers with the owner's and has no switch for one, so the gate
+  # keeps them out (ontic.runtime.own_servers.antigravity_start).
+  defp left_out?(call, %{harness: :antigravity, foreign: foreign}), do: call.server in foreign
+  defp left_out?(_call, _context), do: false
 
   # Run free keeps the mount boundary, the outbox and the domain wall, and
   # lets every other mounted tool run.
@@ -1325,7 +1333,7 @@ defmodule Ontic.Runtime.Gate do
   defp agy_mcp(row, raw, tool) do
     input = Map.get(raw, "input") || Map.get(raw, :input)
 
-    %{gate: %{tool: canonical, input: arguments}} =
+    %{server: server, gate: %{tool: canonical, input: arguments}} =
       Antigravity.tool(%{"name" => tool, "rawInput" => input}, row)
 
     raw =
@@ -1334,14 +1342,23 @@ defmodule Ontic.Runtime.Gate do
       |> Map.put("tool", canonical)
       |> Map.put("input", arguments)
 
-    {canonical, raw}
+    {canonical, name_own(row, raw, server)}
   end
+
+  # agy's lazy call names its server exactly.
+  defp name_own(%{own_servers?: true} = row, raw, server) do
+    raw
+    |> Map.delete(:mcp_server)
+    |> Map.put("mcp_server", %{"name" => server, "source" => row[:own_sources][server]})
+  end
+
+  defp name_own(_row, raw, _server), do: raw
 
   # A host's own hook can post a Claude call to `POST /gate` while Claude's
   # callback asks about it. Claude never reuses a tool-use id, so the first
-  # answer stands for the second.
-  defp hold_once(%{harness: :claude, session_id: session} = row, %{tool_use_id: id} = call, class)
-       when is_binary(id) do
+  # answer stands for the second. So does agy's for a server of its own, within a turn.
+  defp hold_once(%{harness: harness, session_id: session} = row, %{tool_use_id: id} = call, class)
+       when is_binary(id) and (harness == :claude or (harness == :antigravity and call.own?)) do
     # An agent can post to `/gate` too, any tool under any id. So for a server the
     # program has set up itself, an answer stands only for the very same call
     # (ontic.runtime.own_servers.same_call).

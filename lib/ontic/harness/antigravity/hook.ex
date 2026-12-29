@@ -15,25 +15,54 @@ defmodule Ontic.Harness.Antigravity.Hook do
   one more. Each session gets a folder of its own under the state root, readable and not
   writable. The hook carries the session's id in its name, because a hooks file of a project
   can switch off a hook it knows by name. agy reads the file again on each turn, so it stays
-  until the session ends.
+  until the session ends. A session with the owner's own servers on looks at it before each
+  turn (`Ontic.OwnServers.Antigravity.guarded?/1`).
   """
 
   @tools "call_mcp_tool|mcp_.*|list_resources|read_resource"
   @answer ~s({"decision":"force_ask","reason":"Ontic checks this call."})
 
-  @type t :: %{dir: Path.t(), contents: String.t()}
+  @type t :: %{name: String.t(), dir: Path.t(), contents: String.t()}
 
   @doc "The hook of session `id`. Writes nothing."
   @spec new(String.t()) :: t()
-  def new(id) do
+  def new(id), do: named("ontic-#{id}", dir(id))
+
+  @doc "`hook` under a name no hooks file has yet, for one that was changed or switched off."
+  @spec renew(t()) :: t()
+  def renew(%{name: name, dir: dir}), do: named("#{name}-#{Ecto.UUID.generate()}", dir)
+
+  defp named(name, dir) do
     handler = %{"type" => "command", "command" => "echo '#{@answer}'", "timeout" => 10}
 
     contents =
       Jason.encode!(%{
-        "ontic-#{id}" => %{"PreToolUse" => [%{"matcher" => @tools, "hooks" => [handler]}]}
+        name => %{"PreToolUse" => [%{"matcher" => @tools, "hooks" => [handler]}]}
       })
 
-    %{dir: dir(id), contents: contents}
+    %{name: name, dir: dir, contents: contents}
+  end
+
+  @doc "The name agy knows `hook` by."
+  @spec name(t()) :: String.t()
+  def name(%{name: name}), do: name
+
+  @doc """
+  Whether `hook` lies there as `write/1` left it, with nothing beside it and no link in its
+  place: agy would take servers and hooks from any other file in its folder.
+  """
+  @spec intact?(t()) :: boolean()
+  def intact?(%{dir: dir, contents: contents}) do
+    kinds = for path <- [dir, agents(dir), file(dir)], do: kind(path)
+
+    kinds == [{:directory, 0o500}, {:directory, 0o500}, {:regular, 0o400}] and
+      File.ls(dir) == {:ok, [".agents"]} and File.ls(agents(dir)) == {:ok, ["hooks.json"]} and
+      File.read(file(dir)) == {:ok, contents}
+  end
+
+  defp kind(path) do
+    with {:ok, %{type: type, mode: mode}} <- File.lstat(path),
+         do: {type, Bitwise.band(mode, 0o777)}
   end
 
   @doc "The folders and the file of `hook`, outermost first."

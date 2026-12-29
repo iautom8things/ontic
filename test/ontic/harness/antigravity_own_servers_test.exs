@@ -1,0 +1,221 @@
+defmodule Ontic.Harness.AntigravityOwnServersTest do
+  # Sessions on the fake agy with the owner's switch on: which calls to agy's own MCP servers
+  # reach the owner, which are denied, and what a turn does when Ontic's hook is gone.
+  # The capabilities of the last agy are one value for the node, so this runs beside no
+  # other test of agy.
+  use Ontic.RuntimeCase, async: true, group: :agy
+
+  @moduletag :harness
+
+  alias Ontic.{Agents, Domains, Holds, OwnServers, Repo, Runtime}
+  alias Ontic.Harness.{ACP, Antigravity}
+  alias Ontic.Holds.Hold
+  alias Ontic.Runtime.Gate
+  alias Ontic.Runtime.Gate.Rows
+  alias Ontic.Sessions.Session
+
+  @fake Path.expand("../../fixtures/acp/bin/agy", __DIR__)
+  @allow %{"outcome" => "selected", "optionId" => "allow"}
+  @deny %{"outcome" => "selected", "optionId" => "deny"}
+
+  setup %{fake: fake} do
+    home = Ontic.TestTmp.dir!("agy-home")
+    put_env(Ontic.Harness, modules: %{})
+    put_env(Antigravity, home: home)
+    on_exit(fn -> :persistent_term.erase({ACP, :caps, :antigravity}) end)
+
+    log = Path.join(Ontic.TestTmp.dir!("fake-agy"), "agy.log")
+    shim = Path.join(fake.shims, "agy")
+    File.rm(shim)
+    File.write!(shim, "#!/bin/sh\nexport FAKE_AGY_LOG='#{log}'\nexec '#{@fake}' \"$@\"\n")
+    File.chmod!(shim, 0o755)
+
+    servers!(home, "config/mcp_config.json", ["screen"])
+    %{agy_home: home, log: log, project: Ontic.ToolsHelpers.env_project!()}
+  end
+
+  defp servers!(folder, path, names) do
+    path = Path.join(folder, path)
+    File.mkdir_p!(Path.dirname(path))
+    servers = Map.new(names, &{&1, %{"command" => "true"}})
+    File.write!(path, Jason.encode!(%{"mcpServers" => servers}))
+  end
+
+  defp agent!(ctx, attrs \\ []) do
+    base = %{
+      slug: "agy-#{System.unique_integer([:positive])}",
+      name: "Env PM",
+      kind: :chat,
+      project_id: ctx.project.id,
+      harness: :antigravity,
+      model: "gemini-4-hydrogen",
+      profile: "personal",
+      permission: :run_free,
+      instructions: "Cite every claim with its source."
+    }
+
+    {:ok, %{agent: agent}} = Agents.create(:owner, Map.merge(base, Map.new(attrs)))
+    agent
+  end
+
+  # A session whose agent has the switch on.
+  defp on!(ctx, attrs \\ []) do
+    agent = agent!(ctx, attrs)
+    :ok = OwnServers.set(:owner, {:agent, agent.id}, true)
+    start!(agent)
+  end
+
+  defp turn!(id, message_id, text) do
+    say!(id, message_id, text)
+    until_turn_end(id, [])
+  end
+
+  defp until_turn_end(id, acc) do
+    receive do
+      {:session, ^id, {:event, %{event: {kind, _} = event}}}
+      when kind in [:turn_done, :turn_failed] ->
+        Enum.reverse([event | acc])
+
+      {:session, ^id, {:event, %{event: event}}} ->
+        until_turn_end(id, [event | acc])
+    after
+      10_000 -> flunk("no turn end within 10 s; events: #{inspect(Enum.reverse(acc))}")
+    end
+  end
+
+  defp notices(events), do: for({:notice, %{text: text}} <- events, do: text)
+
+  defp replies(log) do
+    for line <- File.stream!(log),
+        %{"stdin" => %{"id" => id, "result" => %{"outcome" => outcome}}} <- [Jason.decode!(line)],
+        do: {id, outcome}
+  end
+
+  defp holds(id), do: Repo.all(from h in Hold, where: h.session_id == ^id, order_by: h.n)
+  defp own(id), do: for(%{own?: true} = one <- Rows.mcp_status(id).servers, do: one)
+
+  @tag spec: "ontic.runtime.own_servers.off_is_today"
+  test "with the switch off every server agy brings is denied, as before", ctx do
+    id = start!(agent!(ctx))
+    events = turn!(id, "m-1", "!callmcp screen click")
+
+    assert replies(ctx.log) == [{"1", @deny}]
+    assert holds(id) == []
+
+    assert "screen loaded though this agent does not mount it. Its tools are denied." in notices(
+             events
+           )
+
+    refute Rows.get(id).own_servers?
+    assert own(id) == []
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  @tag spec: "ontic.runtime.own_servers.asks"
+  test "a call to the owner's server is held, and a yes lets that one call run once", ctx do
+    id = on!(ctx, permission: :ask)
+    events = turn!(id, "m-1", "!callmcp screen click")
+
+    assert replies(ctx.log) == [{"1", @deny}]
+    assert [%Hold{status: :pending} = hold] = holds(id)
+    assert hold.payload["command"] == "click on screen\ntext: hi"
+    refute Enum.any?(notices(events), &(&1 =~ "does not mount"))
+    # agy marks no tool as reading.
+    assert [%{name: "screen", source: "user", reads: []}] = own(id)
+
+    {:ok, _} = Holds.approve(:owner, hold)
+    until_turn_end(id, [])
+    turn!(id, "m-2", "!callmcp screen click\n!callmcp screen click")
+    assert [{"1", @deny}, {"2", @allow}, {"3", @deny}] = replies(ctx.log)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "a server no file tells of has no source and asks, and the project's is denied", ctx do
+    agent = agent!(ctx, permission: :ask)
+    first = start!(agent)
+    cwd = Repo.get!(Session, first).cwd
+    turn!(first, "m-1", "!reply hi")
+    :ok = Runtime.end_session(first)
+    servers!(cwd, ".agents/mcp_config.json", ["repo"])
+
+    :ok = OwnServers.set(:owner, {:agent, agent.id}, true)
+    id = start!(agent)
+    turn!(id, "m-2", "!callmcp elsewhere send\n!callmcp repo drop\n!mcp repo drop")
+
+    assert Enum.map(replies(ctx.log), &elem(&1, 1)) == [@deny, @deny, @deny]
+    assert [%Hold{} = hold] = holds(id)
+    assert hold.payload["command"] =~ "send on elsewhere"
+    assert %{source: nil} = Enum.find(own(id), &(&1.name == "elsewhere"))
+    refute Enum.any?(own(id), &(&1.name == "repo"))
+    assert Rows.get(id).foreign == ["repo"]
+
+    assert [{:notice, %{text: "left out"}}] = Antigravity.opened(%{extra: %{note: "left out"}})
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "Ontic's server and a mount keep their rules, and an outbox write is still denied", ctx do
+    id = on!(ctx, mcpd_mounts: ["slack"])
+
+    turn!(
+      id,
+      "m-1",
+      "!callmcp ontic threads_list\n!callmcp slack slack_post_message\n!callmcp slack slack_search_messages"
+    )
+
+    assert Enum.map(replies(ctx.log), &elem(&1, 1)) == [@allow, @deny, @allow]
+    assert holds(id) == []
+  end
+
+  @tag spec: "ontic.runtime.own_servers.same_call"
+  test "a hook of the owner's that asks the gate first opens no second hold, and an allow for another tool lets nothing through",
+       ctx do
+    id = on!(ctx, permission: :ask)
+    turn!(id, "m-1", "!reply hi")
+    row = Rows.get(id)
+
+    lazy = %{"ServerName" => "screen", "ToolName" => "click", "Arguments" => %{"text" => "hi"}}
+    raw = %{"tool" => "call_mcp_tool", "input" => lazy, "tool_use_id" => "call_1"}
+
+    assert {:allow, _} =
+             Gate.check(row, %{"tool" => "view_file", "input" => %{}, "tool_use_id" => "call_1"})
+
+    assert {:hold, _} = Gate.check(row, raw)
+    turn!(id, "m-2", "!callmcp screen click")
+    assert replies(ctx.log) == [{"1", @deny}]
+    assert [%Hold{}] = holds(id)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_hook"
+  test "a turn that finds the hook changed runs without the own servers, says so and has the hook back",
+       ctx do
+    id = on!(ctx)
+    turn!(id, "m-1", "!reply hi")
+    dir = Path.join([Ontic.Paths.state_dir(), "mcp", "ontic-agy-#{id}"])
+    file = Path.join(dir, ".agents/hooks.json")
+    Enum.each([dir, Path.dirname(file)], &File.chmod!(&1, 0o700))
+    File.rm!(file)
+
+    events = turn!(id, "m-2", "!callmcp screen click")
+
+    assert [off] =
+             Enum.filter(notices(events), &(&1 =~ "Your MCP servers are off in this session"))
+
+    assert off =~ "Ontic put the hook back."
+    assert replies(ctx.log) == [{"1", @deny}]
+    assert holds(id) == []
+    assert own(id) == []
+    refute Rows.get(id).own_servers?
+    assert File.read!(file) =~ "force_ask"
+    assert notices(turn!(id, "m-3", "!reply hi")) == []
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_start"
+  test "a session keeps the domain of its login with the switch on", ctx do
+    for domain <- [:work, :personal] do
+      {:ok, _} = Domains.set_profile_domain(:owner, {:antigravity, "personal"}, domain)
+      id = on!(ctx)
+      assert %{domain: ^domain, own_servers?: true} = Rows.get(id)
+      assert Repo.get!(Session, id).domain == domain
+    end
+  end
+end

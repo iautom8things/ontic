@@ -44,7 +44,8 @@ defmodule Ontic.Harness.Antigravity do
   agy's lazy MCP call, as `mcp__<ServerName>__<ToolName>` with its
   Arguments. An MCP server the definition does not
   mount keeps the session running with its tools denied and one warning
-  line.
+  line. With the owner's switch on, those the owner set up in agy go to the gate as own
+  servers (`Ontic.OwnServers.Antigravity`).
 
   History comes from agy's store, never a second agy
   (`Ontic.Harness.ACP.AgyStore`). The S0a quota error was never observed,
@@ -117,7 +118,7 @@ defmodule Ontic.Harness.Antigravity do
       harness: :antigravity,
       gate: Keyword.get(config(), :gate, Ontic.Runtime.Gate),
       home: home(),
-      extra: %{mcpd: launch.mcpd}
+      extra: %{mcpd: launch.mcpd, note: launch.own_servers && launch.own_servers.note}
     )
   end
 
@@ -210,6 +211,11 @@ defmodule Ontic.Harness.Antigravity do
   def conversation_id(_value), do: nil
 
   ## The ACP callbacks
+
+  @doc "What a session with agy's own MCP servers leaves out, or why they stay off."
+  @impl Ontic.Harness.ACP
+  def opened(%{extra: %{note: "" <> _ = note}}), do: [{:notice, %{text: note, severity: :info}}]
+  def opened(_state), do: []
 
   @impl Ontic.Harness.ACP
   def open_params(:new, state) do
@@ -477,7 +483,7 @@ defmodule Ontic.Harness.Antigravity do
   end
 
   defp mcp("mcp_" <> rest, state) do
-    known = Enum.sort_by(state.mounts ++ state.foreign, &(-String.length(&1)))
+    known = Enum.sort_by(state.mounts ++ state.foreign ++ own(state), &(-String.length(&1)))
 
     case Enum.find(known, &String.starts_with?(rest, Normalize.mcp_name(&1) <> "_")) do
       nil ->
@@ -490,6 +496,11 @@ defmodule Ontic.Harness.Antigravity do
         {server, String.replace_prefix(rest, Normalize.mcp_name(server) <> "_", "")}
     end
   end
+
+  # The servers of agy's own a session or its gate row knows.
+  defp own(%{own: [_ | _] = own}), do: Enum.map(own, & &1.name)
+  defp own(%{own_reads: %{} = reads}), do: Map.keys(reads)
+  defp own(_state), do: []
 
   defp path(call, input) do
     from_locations =

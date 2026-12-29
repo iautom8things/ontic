@@ -4,7 +4,7 @@ defmodule Ontic.Harness.AntigravityTest do
   # that speaks ACP as the recordings do and logs its argv, env and every
   # line it reads; agy's store read from a tmp agy home; and the canary on
   # the fake. No model call and no real agy.
-  use Ontic.RuntimeCase, async: true
+  use Ontic.RuntimeCase, async: true, group: :agy
 
   @moduletag :harness
 
