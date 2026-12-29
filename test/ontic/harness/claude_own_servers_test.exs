@@ -50,7 +50,7 @@ defmodule Ontic.Harness.ClaudeOwnServersTest do
   # and its first init, with the gate row its session keeps.
   defp session!(own \\ @on) do
     %{agent: agent} = env_pm!()
-    agent |> start!() |> program!(own, :run_free)
+    agent |> start!() |> program!(own, :ask)
   end
 
   defp program!(id, own, mode) do
@@ -78,8 +78,10 @@ defmodule Ontic.Harness.ClaudeOwnServersTest do
     {[mcp_status: %{servers: servers}], [], state} =
       status |> put_in(["response", "request_id"], ask["request_id"]) |> feed(state)
 
-    reads = for %{own?: true} = s <- servers, into: %{}, do: {s.name, s.reads}
-    Rows.update(id, &Map.put(&1, :own_reads, reads))
+    own_servers = for %{own?: true} = s <- servers, do: s
+    reads = Map.new(own_servers, &{&1.name, &1.reads})
+    sources = Map.new(own_servers, &{&1.name, &1.source})
+    Rows.update(id, &Map.merge(&1, %{own_reads: reads, own_sources: sources}))
     {events, refresh, state} = feed(init, state)
     assert length(refresh) == if(own, do: 1, else: 0)
     %{id: id, state: state, initialize: initialize, servers: servers, events: events}
@@ -95,25 +97,99 @@ defmodule Ontic.Harness.ClaudeOwnServersTest do
     if input, do: put_in(msg, ["request", "input", "tool_input"], input), else: msg
   end
 
+  defp from_source(msg, source),
+    do: put_in(msg, ["request", "input", "mcp_server", "source"], source)
+
+  defp holds(id), do: Repo.all(from h in Hold, where: h.session_id == ^id, order_by: h.n)
+
   @tag spec: "ontic.runtime.own_servers.asks"
-  test "a tool that reads runs, and one that sends or says nothing is held, in every mode" do
+  test "on Ask me a tool that reads runs, and one that sends or says nothing is held" do
+    %{id: id, state: state} = session!()
+    assert answer(callback("toolu_1_0"), state) == :runs
+
+    assert %{"permissionDecision" => "deny", "permissionDecisionReason" => "Held for " <> _} =
+             answer(callback("toolu_1_1"), state)
+
+    assert %{"permissionDecision" => "deny"} = answer(callback("toolu_1_2"), state)
+    assert [send, unknown] = holds(id)
+    assert send.payload["command"] == "send on mail\nto: ada@example.test\ntext: Hello"
+    assert unknown.payload["command"] == "mystery on mail"
+    assert Holds.thread_server(send) == "mail"
+  end
+
+  @tag spec: "ontic.runtime.own_servers.run_free"
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "in Run free a local server asks nothing, and a connector or an unplaced one still does" do
     %{id: id} = session!()
 
-    for mode <- [:run_free, :gate_answered, :ask] do
+    for mode <- [:run_free, :gate_answered] do
       %{state: state} = program!(id, @on, mode)
-      callback = fn tool -> tool |> callback() |> again("#{tool}_#{mode}") end
-      waiting = from h in Hold, where: h.session_id == ^id, order_by: h.n
+      call = fn tool, n -> tool |> callback() |> again("#{tool}_#{mode}_#{n}") end
 
-      assert answer(callback.("toolu_1_0"), state) == :runs
+      for tool <- ~w(toolu_1_0 toolu_1_1 toolu_1_2),
+          do: assert(answer(call.(tool, 0), state) == :runs)
 
-      assert %{"permissionDecision" => "deny", "permissionDecisionReason" => "Held for " <> _} =
-               answer(callback.("toolu_1_1"), state)
+      before = length(holds(id))
 
-      assert %{"permissionDecision" => "deny"} = answer(callback.("toolu_1_2"), state)
-      assert [send, unknown] = waiting |> Repo.all() |> Enum.take(-2)
-      assert send.payload["command"] == "send on mail\nto: ada@example.test\ntext: Hello"
-      assert unknown.payload["command"] == "mystery on mail"
+      # The call and the report must agree, so neither alone makes a server local.
+      for {source, n} <-
+            Enum.with_index(["claudeai", "plugin", "dynamic", "managed", "project", nil]) do
+        strict = "toolu_1_1" |> call.(n) |> from_source(source)
+        assert %{"permissionDecision" => "deny"} = answer(strict, state)
+      end
+
+      for {source, n} <- Enum.with_index(["claudeai", "plugin", "dynamic", nil], 10) do
+        Rows.update(id, &put_in(&1.own_sources["mail"], source))
+        strict = "toolu_1_1" |> call.(n) |> from_source(source)
+        assert %{"permissionDecision" => "deny"} = answer(strict, state)
+        assert answer(call.("toolu_1_0", n), state) == :runs
+      end
+
+      strict = id |> holds() |> Enum.drop(before)
+      assert length(strict) == 10
+      assert Enum.all?(strict, &(Holds.thread_server(&1) == nil))
     end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.evidence"
+  test "the thread keeps a call that ran without a question, with its input" do
+    %{id: id} = session!()
+    %{state: state} = program!(id, @on, :run_free)
+    assert answer(callback("toolu_1_1"), state) == :runs
+    input = %{"to" => "ada@example.test", "text" => "Hello"}
+
+    use = %{
+      "type" => "tool_use",
+      "id" => "toolu_1_1",
+      "name" => "mcp__mail__send",
+      "input" => input
+    }
+
+    message = %{"id" => "msg_1", "role" => "assistant", "content" => [use]}
+    {events, [], _} = feed(%{"type" => "assistant", "message" => message}, state)
+
+    assert {:tool_started, %{call_id: "toolu_1_1", name: "mcp__mail__send", input: ^input}} =
+             List.keyfind(events, :tool_started, 0)
+
+    assert Rows.verdict(id, "toolu_1_1") == :allow
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "an own server called slack asks each time, wherever it is from" do
+    %{id: id} = session!()
+    %{state: state} = program!(id, @on, :run_free)
+    Rows.update(id, &put_in(&1.own_sources["slack"], "user"))
+
+    slack =
+      "toolu_1_1"
+      |> callback()
+      |> again("toolu_slack")
+      |> put_in(["request", "input", "mcp_server", "name"], "slack")
+      |> put_in(["request", "input", "tool_name"], "mcp__slack__send")
+
+    assert %{"permissionDecision" => "deny"} = answer(slack, state)
+    assert [hold] = holds(id)
+    assert Holds.thread_server(hold) == nil
   end
 
   @tag spec: "ontic.runtime.own_servers.asks"
@@ -253,7 +329,8 @@ defmodule Ontic.Harness.ClaudeOwnServersTest do
 
   @tag spec: "ontic.runtime.own_servers.asks"
   test "a gate that fails denies the call in Run free" do
-    %{state: state} = session!()
+    %{id: id} = session!()
+    %{state: state} = program!(id, @on, :run_free)
 
     defmodule Down do
       def answer(_call, _context), do: raise("down")

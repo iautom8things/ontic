@@ -17,7 +17,13 @@ defmodule Ontic.Harness.CodexOwnServersTest do
 
   @probe Path.expand("../../fixtures/codex/probe_own_servers.jsonl", __DIR__)
   @names ~w(mail my-files open slow)
-  @on %{on?: true, names: @names, calls: :mcp, note: "Left out: ontic__mail."}
+  @on %{
+    on?: true,
+    names: @names,
+    local: @names -- ["open"],
+    calls: :mcp,
+    note: "Left out: ontic__mail."
+  }
 
   defp records, do: @probe |> File.stream!() |> Enum.map(&Jason.decode!/1)
 
@@ -61,7 +67,7 @@ defmodule Ontic.Harness.CodexOwnServersTest do
 
   # A live session whose Codex was started with `own`, after the handshake, with the
   # gate row its session keeps.
-  defp session!(own \\ @on, mode \\ :run_free) do
+  defp session!(own \\ @on, mode \\ :ask) do
     %{agent: agent} = env_pm!()
     id = start!(agent)
     Rows.update(id, &Map.merge(&1, %{mode: mode, own_servers?: own != nil, harness: :codex}))
@@ -104,8 +110,10 @@ defmodule Ontic.Harness.CodexOwnServersTest do
 
   # As `Ontic.Runtime.Session` does with each status.
   defp reads!(id, servers) do
-    reads = for %{own?: true} = s <- servers, into: %{}, do: {s.name, s.reads}
-    Rows.update(id, &Map.put(&1, :own_reads, reads))
+    own = for %{own?: true} = s <- servers, do: s
+    reads = Map.new(own, &{&1.name, &1.reads})
+    sources = Map.new(own, &{&1.name, &1.source})
+    Rows.update(id, &Map.merge(&1, %{own_reads: reads, own_sources: sources}))
   end
 
   # What priv/bin/ontic-gate posts for a call.
@@ -130,10 +138,13 @@ defmodule Ontic.Harness.CodexOwnServersTest do
 
   defp check(id, call), do: id |> Rows.get() |> Gate.check(call) |> elem(0)
 
-  for mode <- [:run_free, :gate_answered, :ask] do
+  # "open" is one nobody could place, so it asks in Run free too.
+  for {mode, local} <- [run_free: :allow, gate_answered: :allow, ask: :hold] do
     @tag spec: "ontic.runtime.own_servers.asks"
+    @tag spec: "ontic.runtime.own_servers.run_free"
     @tag spec: "ontic.runtime.own_servers.codex_hook"
-    test "the recording in #{mode}: only reading runs, also from a script and a subagent" do
+    @tag local: local
+    test "the recording in #{mode}: what runs, also from a script and a subagent", %{local: local} do
       %{id: id, state: state} = session!(@on, unquote(mode))
 
       {verdicts, answers, _} =
@@ -154,21 +165,32 @@ defmodule Ontic.Harness.CodexOwnServersTest do
 
       assert verdicts == [
                {"mcp__mail__look", :allow},
-               {"mcp__mail__send", :hold},
-               {"mcp__mail__send", :hold},
-               {"mcp__mail__mystery", :hold},
+               {"mcp__mail__send", local},
+               {"mcp__mail__send", local},
+               {"mcp__mail__mystery", local},
                {"mcp__open__send", :hold},
                {"mcp__my_files__look", :allow},
-               {"mcp__my_files__send", :hold},
+               {"mcp__my_files__send", local},
                {"mcp__ontic__send", :allow},
                {"mcp__open__send", :hold}
              ]
 
       # The recording let them through, so Codex asked again under the same id.
-      assert answers == ~w(decline decline decline accept)
+      mail = if local == :hold, do: "decline", else: "accept"
+      assert answers == [mail, mail, mail, "accept"]
 
-      assert [_, send | _] = Repo.all(from h in Hold, where: h.session_id == ^id, order_by: h.n)
-      assert send.payload["command"] == "send on mail\nto: dana@example.com\ntext: Hello"
+      holds = Repo.all(from h in Hold, where: h.session_id == ^id, order_by: h.n)
+      servers = holds |> Enum.map(&Holds.thread_server/1) |> Enum.uniq() |> Enum.sort()
+
+      if local == :hold do
+        assert Enum.at(holds, 1).payload["command"] ==
+                 "send on mail\nto: dana@example.com\ntext: Hello"
+
+        assert servers == [nil, "mail", "my-files"]
+      else
+        assert [%{payload: %{"command" => "send on open" <> _}}, _] = holds
+        assert servers == [nil]
+      end
     end
   end
 

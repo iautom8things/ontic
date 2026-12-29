@@ -114,6 +114,14 @@ defmodule Ontic.Harness.Models.Refresh do
   def hooks(exe, env, cwd, flags \\ []),
     do: ask(exe, env, "hooks/list", %{cwds: [cwd]}, flags)
 
+  @doc """
+  The settings Codex would use in `cwd` with `flags`, layer by layer, each with the file
+  it is from. No thread starts. They can hold secrets, so never log them.
+  """
+  @spec config(Path.t(), list(), Path.t(), [String.t()]) :: {:ok, map()} | {:error, failure()}
+  def config(exe, env, cwd, flags \\ []),
+    do: ask(exe, env, "config/read", %{includeLayers: true, cwd: cwd}, flags)
+
   @doc "What Codex says about its login: the result of its `account/read`. No thread starts."
   @spec account(Path.t(), list()) :: {:ok, map()} | {:error, failure()}
   def account(exe, env), do: ask(exe, env, "account/read", %{refreshToken: false})

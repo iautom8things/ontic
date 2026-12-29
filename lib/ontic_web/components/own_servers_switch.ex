@@ -5,8 +5,11 @@ defmodule OnticWeb.OwnServersSwitch do
   Session info for a thread, a worker or a helper, also one on a linked machine. It
   saves the owner's pick itself, there through `OnticWeb.ThreadLive.Act`.
 
-  Give it `chain` (`Ontic.OwnServers.chain/1`), or `remote` with the `instance`, the
-  `slug` and the `state` that machine sent.
+  Under it stand the servers the owner allowed in the thread, each with Ask again, which
+  takes that back (ontic.runtime.own_servers.thread_allow).
+
+  Give it `chain` (`Ontic.OwnServers.chain/1`), with `session` and `servers` while one is
+  live, or `remote` with the `instance`, the `slug` and the `state` that machine sent.
   """
   use OnticWeb, :live_component
 
@@ -36,8 +39,18 @@ defmodule OnticWeb.OwnServersSwitch do
 
   @doc "A thread's switch as a linked machine draws it, or nil where there is none."
   @spec json(map()) :: map() | nil
-  def json(%{version: %{}} = thread), do: thread |> chain() |> OwnServers.state() |> encode()
+  def json(%{version: %{}} = thread) do
+    thread
+    |> chain()
+    |> OwnServers.state()
+    |> encode()
+    |> Map.put("allowed", OwnServers.allowed(session(thread)))
+  end
+
   def json(_thread), do: nil
+
+  defp session(%{key: {:session, id}}), do: id
+  defp session(%{key: key}), do: Ontic.Runtime.lookup(key)
 
   defp encode(%{pick: pick, default: default, on?: on?}),
     do: %{"pick" => pick, "default" => default, "on" => on?}
@@ -48,12 +61,26 @@ defmodule OnticWeb.OwnServersSwitch do
     chain = chain(thread)
 
     case OwnServers.set({:owner, "a linked machine"}, hd(chain), value(pick)) do
-      :ok -> {:ok, chain |> OwnServers.state() |> encode()}
+      :ok -> {:ok, json(thread)}
       {:error, _reason} -> {:error, not_saved()}
     end
   end
 
   def act(_thread, _pick), do: {:error, not_saved()}
+
+  @doc "Takes back Allow in this thread for `server`, as a linked machine asked."
+  @spec ask_again(map(), term()) :: {:ok, map()} | {:error, String.t()}
+  def ask_again(%{version: %{}} = thread, server) when is_binary(server) do
+    with "" <> id <- session(thread),
+         :ok <- OwnServers.ask_again({:owner, "a linked machine"}, id, server) do
+      {:ok, json(thread)}
+    else
+      nil -> {:ok, json(thread)}
+      {:error, _reason} -> {:error, not_saved()}
+    end
+  end
+
+  def ask_again(_thread, _server), do: {:error, not_saved()}
 
   defp value("on"), do: true
   defp value("off"), do: false
@@ -72,13 +99,18 @@ defmodule OnticWeb.OwnServersSwitch do
   end
 
   defp defaults(assigns),
-    do: Map.merge(%{chain: [], remote: nil, harness: nil, servers: nil}, assigns)
+    do: Map.merge(%{chain: [], remote: nil, harness: nil, session: nil, servers: nil}, assigns)
 
   defp state(%{remote: %{state: %{} = json}}), do: decode(json)
   defp state(%{chain: chain}), do: OwnServers.state(chain)
 
   defp decode(json),
-    do: %{pick: json["pick"], default: json["default"] == true, on?: json["on"] == true}
+    do: %{
+      pick: json["pick"],
+      default: json["default"] == true,
+      on?: json["on"] == true,
+      allowed: for("" <> name <- List.wrap(json["allowed"]), do: name)
+    }
 
   @impl Phoenix.LiveComponent
   def handle_event("pick", %{"servers" => pick}, %{assigns: %{remote: nil}} = socket)
@@ -103,6 +135,23 @@ defmodule OnticWeb.OwnServersSwitch do
 
   def handle_event("pick", _params, socket), do: {:noreply, socket}
 
+  # The status that follows draws the list without it.
+  def handle_event("ask_again", %{"server" => server}, %{assigns: %{remote: nil}} = socket) do
+    case OwnServers.ask_again(:owner, socket.assigns.session, server) do
+      :ok -> {:noreply, assign(socket, error: nil)}
+      {:error, _reason} -> {:noreply, assign(socket, error: not_saved())}
+    end
+  end
+
+  def handle_event("ask_again", %{"server" => server}, %{assigns: %{remote: remote}} = socket) do
+    %{instance: instance, slug: slug} = remote
+
+    {:noreply,
+     start_async(socket, :pick, fn ->
+       Fleet.thread_act(instance, slug, "own_servers", %{"ask_again" => server})
+     end)}
+  end
+
   @impl Phoenix.LiveComponent
   def handle_async(:pick, {:ok, {:ok, %{"on" => _} = json}}, socket),
     do: {:noreply, assign(socket, state: decode(json), error: nil)}
@@ -122,6 +171,7 @@ defmodule OnticWeb.OwnServersSwitch do
       assign(assigns,
         why_not: assigns.harness && OwnServers.why_not(assigns.harness),
         setting?: assigns.chain == [:all],
+        allowed: assigns.state[:allowed] || OwnServers.allowed_in(assigns.servers),
         count: length(own)
       )
 
@@ -146,6 +196,29 @@ defmodule OnticWeb.OwnServersSwitch do
         <p :if={@count > 0} id={@id <> "-count"} class="text-meta text-ink">
           {count(@count)}
         </p>
+        <div :if={@allowed != []} id={@id <> "-allowed"} class="grid min-w-0 gap-1 text-meta">
+          <p class="text-pretty text-graphite">
+            Allowed in this thread, without asking until the session ends:
+          </p>
+          <ul class="grid min-w-0 gap-1">
+            <li
+              :for={{server, at} <- Enum.with_index(@allowed)}
+              class="flex min-w-0 flex-wrap items-center gap-x-2"
+            >
+              <span class="min-w-0 font-mono text-ink wrap-anywhere">{server}</span>
+              <.button
+                id={"#{@id}-ask-again-#{at}"}
+                type="button"
+                intent={:tertiary}
+                size="xs"
+                phx-click={JS.push("ask_again", value: %{server: server}, target: @myself)}
+                aria-label={"Ask again for #{server}"}
+              >
+                Ask again
+              </.button>
+            </li>
+          </ul>
+        </div>
         <div :if={@error} role="alert">
           <.field_error>{@error}</.field_error>
         </div>

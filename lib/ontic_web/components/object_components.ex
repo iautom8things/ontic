@@ -947,6 +947,7 @@ defmodule OnticWeb.ObjectComponents do
        when kind in [:draft, :decision_ask, :routine_proposal],
        do: "Withdrawn"
 
+  defp decided_word(%Hold{kind: :tool, result: "Run free let it run."}), do: "Run free"
   defp decided_word(%Hold{status: :approved}), do: "Approved"
   defp decided_word(%Hold{status: :denied}), do: "Denied"
   defp decided_word(%Hold{status: :withdrawn}), do: "Turn ended"
@@ -1030,6 +1031,16 @@ defmodule OnticWeb.ObjectComponents do
   """
   @spec receipt_text(Hold.t()) :: String.t()
   def receipt_text(%Hold{status: :withdrawn, result: result}) when is_binary(result), do: result
+
+  def receipt_text(%Hold{kind: :tool, result: "Allowed in this thread."} = hold),
+    do: "Allowed in this thread #{Stamp.at(hold.updated_at)}."
+
+  def receipt_text(%Hold{kind: :tool, result: "Run free let it run."} = hold),
+    do: "Run free let it run #{Stamp.at(hold.updated_at)}."
+
+  # An Allow once that ended before a call used it (`Ontic.Holds.end_allowances/2`).
+  def receipt_text(%Hold{kind: :tool, result: "Approved, but it did not run." <> _ = ended}),
+    do: ended
 
   def receipt_text(%Hold{kind: :tool, status: :approved, used_at: %DateTime{} = used} = hold),
     do: "Approved #{Stamp.at(hold.updated_at)}. It ran #{Stamp.at(used)}."
@@ -1496,7 +1507,8 @@ defmodule OnticWeb.ObjectComponents do
         asks?: Hold.asking?(assigns.hold),
         id: assigns.prefix <> "hold-" <> assigns.hold.ref,
         change?: assigns.hold.kind == :field_change,
-        what: held_what(assigns.hold)
+        what: held_what(assigns.hold),
+        server: Holds.thread_server(assigns.hold)
       )
 
     ~H"""
@@ -1558,8 +1570,17 @@ defmodule OnticWeb.ObjectComponents do
         <p :if={@hold.payload["cwd"]} class="text-meta text-graphite wrap-anywhere">
           In {@hold.payload["cwd"]}.
         </p>
+        <p :if={@server} id={@id <> "-thread"} class="text-meta text-pretty text-graphite">
+          Allow in this thread lets every tool of
+          <span class="font-mono wrap-anywhere">{@server}</span>
+          run without asking until the session ends. You can take it back in Session info.
+        </p>
         <.remote_note id={@id <> "-note"} note={@note} />
-        <div id={@id <> "-controls"} data-scope="safe" class={controls_class(1)}>
+        <div
+          id={@id <> "-controls"}
+          data-scope="safe"
+          class={controls_class(if(@server, do: 2, else: 1))}
+        >
           <.button
             id={@id <> "-deny"}
             type="button"
@@ -1573,6 +1594,18 @@ defmodule OnticWeb.ObjectComponents do
             Deny
           </.button>
           <.button
+            :if={@server}
+            id={@id <> "-allow-session"}
+            type="button"
+            safe
+            phx-target={@events_to}
+            {click(@remote, "allow_session", %{"phx-click" => "allow_session", "phx-value-hold" => @hold.id})}
+            disabled={@down}
+            class="min-w-0 max-desk:px-2 max-desk:whitespace-normal"
+          >
+            Allow in this thread
+          </.button>
+          <.button
             id={@id <> "-approve"}
             type="button"
             intent={approve_intent(@hold)}
@@ -1580,9 +1613,9 @@ defmodule OnticWeb.ObjectComponents do
             phx-target={@events_to}
             {click(@remote, "approve", %{"phx-click" => "approve", "phx-value-hold" => @hold.id})}
             disabled={@down}
-            class="max-desk:flex-1"
+            class={if(@server, do: "col-span-full", else: "max-desk:flex-1")}
           >
-            Approve
+            {if @server, do: "Allow once", else: "Approve"}
           </.button>
         </div>
       </div>

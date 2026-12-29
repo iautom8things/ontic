@@ -6256,8 +6256,8 @@ defmodule OnticWeb.ThreadLive do
          |> refresh_worker_starts()
          |> put_flash(:error, "The session did not answer in time. Try again.")}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Could not approve. Try again.")}
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, ObjectComponents.approval_failed(reason))}
     end
   end
 
@@ -7414,6 +7414,9 @@ defmodule OnticWeb.ThreadLive do
 
       {:error, :unanswered} ->
         {:noreply, put_flash(socket, :error, "Answer each question to send.")}
+
+      {:error, {:refused, _text} = reason} ->
+        {:noreply, put_flash(socket, :error, ObjectComponents.approval_failed(reason))}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Ontic could not save that decision. Try again.")}

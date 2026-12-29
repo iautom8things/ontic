@@ -1619,9 +1619,14 @@ defmodule Ontic.Runtime.Session do
 
   # The gate reads the mode from the row, so a live pick or a drop changes
   # its answers from the next call (ontic.runtime.floor.run_free_no_floor).
+  # On Ask me no Allow once from before counts for a local own server, and on Run free no
+  # hold of one is left to wait (ontic.runtime.own_servers.run_free).
   defp effect({:record, {:mode, mode}} = record, s) do
+    free? = Gate.run_free?(%{mode: mode})
+    if not free?, do: Ontic.Holds.end_allowances(s.session.id)
     Rows.update(s.session.id, &Map.put(&1, :mode, mode))
     Records.apply!(s.session, elem(record, 1))
+    if free?, do: Asks.run_free(s.session.id)
     s
   end
 
@@ -1730,8 +1735,8 @@ defmodule Ontic.Runtime.Session do
   defp publish_status(s, status) do
     status = if s.ontic_seen?, do: Map.update!(status, :servers, &ontic_connected/1), else: status
     Rows.put_mcp_status(s.session.id, status)
-    put_own_reads(s, status)
-    broadcast(s, {:mcp_status, status})
+    put_own_servers(s, status)
+    broadcast(s, {:mcp_status, Rows.mcp_status(s.session.id) || status})
     s
   end
 
@@ -1750,16 +1755,16 @@ defmodule Ontic.Runtime.Session do
         {:session, s.session.id, payload}
       )
 
-  # Which tools of the program's own servers only read, for the gate
-  # (ontic.runtime.own_servers.asks).
-  defp put_own_reads(%{launch: %{own_servers: %{on?: true}}} = s, status) do
-    reads =
-      for %{own?: true, name: name, reads: reads} <- status.servers, into: %{}, do: {name, reads}
-
-    Rows.update(s.session.id, &Map.put(&1, :own_reads, reads))
+  # Which tools of the program's own servers only read, and where each server comes
+  # from, for the gate (ontic.runtime.own_servers.asks, .local).
+  defp put_own_servers(%{launch: %{own_servers: %{on?: true}}} = s, status) do
+    own = for %{own?: true} = server <- status.servers, do: server
+    reads = Map.new(own, &{&1.name, &1.reads})
+    sources = Map.new(own, &{&1.name, &1[:source]})
+    Rows.update(s.session.id, &Map.merge(&1, %{own_reads: reads, own_sources: sources}))
   end
 
-  defp put_own_reads(_s, _status), do: :ok
+  defp put_own_servers(_s, _status), do: :ok
 
   defp put_foreign(s, foreign) do
     Rows.update(s.session.id, &Map.put(&1, :foreign, foreign))

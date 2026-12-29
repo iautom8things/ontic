@@ -668,7 +668,7 @@ defmodule Ontic.Harness.Claude do
   defp own_server(server, %{own?: true} = state) do
     if ours?(server, state),
       do: %{},
-      else: %{own?: true, reads: reads(server["tools"])}
+      else: %{own?: true, reads: reads(server["tools"]), source: server["source"]}
   end
 
   defp own_server(_server, _state), do: %{}

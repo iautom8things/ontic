@@ -6,8 +6,11 @@ defmodule OnticWeb.OwnServersSwitchTest do
   @moduletag :web_pages
 
   import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 2]
 
-  alias Ontic.{Agents, OwnServers, Threads}
+  alias Ontic.{Agents, FakeHarness, Holds, OwnServers, Threads}
+  alias Ontic.Runtime.Gate
+  alias Ontic.Runtime.Gate.Rows
   alias OnticWeb.OwnServersSwitch
   alias OnticWeb.ThreadLive.{Act, Remote, Thread}
 
@@ -65,6 +68,106 @@ defmodule OnticWeb.OwnServersSwitchTest do
              Act.run(thread, "own_servers", %{"pick" => "x"})
 
     assert OwnServersSwitch.json(%{version: nil}) == nil
+  end
+
+  # A live thread whose program has the owner's "mail", and a connector called "calendar".
+  defp live!(agent) do
+    owner = self()
+    FakeHarness.setup()
+    on_exit(fn -> Ontic.DataCase.stop_sessions_for(owner) end)
+    {:ok, id} = Ontic.Runtime.start_session(agent, [])
+    sources = %{"mail" => "user", "calendar" => "claudeai"}
+    row = %{mode: :ask, harness: :claude, own_servers?: true, own_sources: sources}
+    Rows.update(id, &Map.merge(&1, row))
+
+    servers =
+      for {name, source} <- sources,
+          do: %{name: name, status: :connected, tools: 1, own?: true, reads: [], source: source}
+
+    Rows.put_mcp_status(id, %{servers: servers})
+    id
+  end
+
+  defp call(id, server, source) do
+    n = System.unique_integer([:positive])
+
+    id
+    |> Rows.get()
+    |> Gate.check(%{
+      "tool" => "mcp__#{server}__send",
+      "tool_use_id" => "toolu_#{n}",
+      "input" => %{"to" => "ada@example.test"},
+      "mcp_server" => %{"name" => server, "source" => source}
+    })
+    |> elem(0)
+  end
+
+  defp held(id) do
+    import Ecto.Query
+    Ontic.Repo.one!(from h in Holds.Hold, where: h.session_id == ^id and h.status == :pending)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.thread_allow"
+  test "the card allows a local server in the thread, and Session info takes it back", ctx do
+    %{conn: conn, agent: agent} = ctx
+    id = live!(agent)
+    assert call(id, "mail", "user") == :hold
+    card = "#hold-" <> held(id).ref
+
+    {:ok, view, _html} = live(conn, ~p"/chat/#{agent.slug}")
+    allow = card <> "-allow-session"
+    assert eventually(fn -> has_element?(view, allow, "Allow in this thread") end, 5_000)
+    assert has_element?(view, card <> "-approve", "Allow once")
+    assert has_element?(view, card <> "-deny", "Deny")
+    assert has_element?(view, card <> "-thread", "every tool of mail run without asking")
+
+    view |> element(allow) |> render_click()
+    assert has_element?(view, card <> "-receipt", "Allowed in this thread")
+    assert call(id, "mail", "user") == :allow
+
+    view |> element("#thread-info") |> render_click()
+    allowed = "#session-info-own-servers-allowed"
+    assert eventually(fn -> has_element?(view, allowed, "mail") end, 5_000)
+    view |> element(allowed <> " button", "Ask again") |> render_click()
+    assert eventually(fn -> not has_element?(view, allowed) end, 5_000)
+    assert call(id, "mail", "user") == :hold
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "a connector's card offers Approve and Deny alone", %{conn: conn, agent: agent} do
+    id = live!(agent)
+    assert call(id, "calendar", "claudeai") == :hold
+    card = "#hold-" <> held(id).ref
+    {:ok, view, _html} = live(conn, ~p"/chat/#{agent.slug}")
+    assert eventually(fn -> has_element?(view, card <> "-approve", "Approve") end, 5_000)
+    refute has_element?(view, card <> "-allow-session")
+    refute has_element?(view, card <> "-thread")
+  end
+
+  @tag spec: "ontic.runtime.own_servers.linked"
+  @tag spec: "ontic.runtime.own_servers.thread_allow"
+  test "a linked machine sees what is allowed and takes it back", %{agent: agent} do
+    id = live!(agent)
+    thread = Thread.load(agent.slug)
+    assert %{"own_servers" => %{"allowed" => []}} = Remote.thread_json(thread, nil)
+
+    assert call(id, "mail", "user") == :hold
+    {:ok, _} = Holds.approve({:owner, "peer:laptop"}, held(id), scope: :session)
+    assert %{"own_servers" => %{"allowed" => ["mail"]}} = Remote.thread_json(thread, nil)
+
+    assert {:ok, %{"allowed" => []}} =
+             Act.run(thread, "own_servers", %{"ask_again" => "mail"}, [:work])
+
+    assert call(id, "mail", "user") == :hold
+    assert {:error, _} = Act.run(thread, "own_servers", %{"ask_again" => %{}}, [:work])
+  end
+
+  @tag spec: "ontic.runtime.own_servers.words"
+  test "the words say what Run free does and what an agent on the screen can do" do
+    words = OwnServers.words()
+    assert words =~ "On Run free, the servers from your own settings ask nothing."
+    assert words =~ "Connectors of your account still ask."
+    assert words =~ "can click what you can, Allow and Approve too."
   end
 
   @tag spec: "ontic.runtime.own_servers.words"

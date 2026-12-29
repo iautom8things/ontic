@@ -17,6 +17,10 @@ defmodule Ontic.OwnServers.Codex do
       A server that name could mistake for another stays out.
     * ChatGPT apps stay off, as in every session.
 
+  It also asks Codex which file each server is from. Those that stand in the owner's own
+  config and in no other layer are `local` (ontic.runtime.own_servers.local). One of a
+  plugin or of the machine's administrator is not, nor is any when Codex does not say.
+
   When Codex does not answer, or does not take the hook, the servers stay off and the
   thread says why.
   """
@@ -31,6 +35,7 @@ defmodule Ontic.OwnServers.Codex do
           required(:on?) => boolean(),
           required(:note) => String.t() | nil,
           optional(:names) => [String.t()],
+          optional(:local) => [String.t()],
           optional(:calls) => HookPlan.calls()
         }
 
@@ -50,7 +55,7 @@ defmodule Ontic.OwnServers.Codex do
          {:ok, off, stopped?} <-
            hooks(launch, env, apps ++ CodexProject.trust(folders, "trusted"), calls),
          flags = apps ++ HookPlan.own_argv(calls, off),
-         {:ok, names, project, unsure} <- servers(launch, env, flags, folders) do
+         {:ok, names, local, project, unsure} <- servers(launch, env, flags, folders) do
       note = note(stopped?, names(project), names(unsure))
 
       {:ok,
@@ -62,7 +67,7 @@ defmodule Ontic.OwnServers.Codex do
              Codex.mcp_plan(launch.profile_home, launch.mcpd_mounts)
              | disabled: []
            },
-           own_servers: %{on?: true, names: names, calls: calls, note: note}
+           own_servers: %{on?: true, names: names, local: local, calls: calls, note: note}
        }}
     else
       {:off, why} ->
@@ -130,19 +135,25 @@ defmodule Ontic.OwnServers.Codex do
 
   ## Servers
 
-  # The owner's servers to load, those of the project and those with an unsure name.
+  # The owner's servers to load, which of them are local, those of the project and those
+  # with an unsure name.
   defp servers(launch, env, flags, folders) do
     list = fn level ->
       flags = flags ++ CodexProject.trust(folders, level)
       HookPlan.servers(launch.executable, env, launch.cwd, flags, @list_wait)
     end
 
-    lists =
-      ["untrusted", "trusted"]
-      |> Enum.map(&Task.async(fn -> list.(&1) end))
+    layers = fn ->
+      flags = flags ++ CodexProject.trust(folders, "trusted")
+      Refresh.config(launch.executable, env, launch.cwd, flags)
+    end
+
+    [own, all, config] =
+      [fn -> list.("untrusted") end, fn -> list.("trusted") end, layers]
+      |> Enum.map(&Task.async/1)
       |> Task.await_many(:infinity)
 
-    with [{:ok, own}, {:ok, all}] <- lists,
+    with [{:ok, own}, {:ok, all}] <- [own, all],
          # A server Codex cannot start for its name ends a session of the starter registry.
          true <- not launch.native? or Enum.all?(all, &HookPlan.safe_name?/1) do
       mounts = ["ontic" | launch.mcpd_mounts]
@@ -154,7 +165,7 @@ defmodule Ontic.OwnServers.Codex do
         [] ->
           taken = names(own) ++ mounts
           {sure, unsure} = Enum.split_with(own, &own_name?(&1["name"], taken))
-          {:ok, names(sure), project, unsure}
+          {:ok, names(sure), sure |> Enum.filter(&local?(&1, config)) |> names(), project, unsure}
 
         # Its calls would pass for the agent's own mount.
         [mount | _] ->
@@ -173,6 +184,31 @@ defmodule Ontic.OwnServers.Codex do
       &(&1["enabled"] == true and (HookPlan.safe_name?(&1) or &1["name"] in mounts))
     )
   end
+
+  # The owner's own config defines the server Codex listed, and no other layer that
+  # counts says anything about it.
+  defp local?(%{"name" => name, "transport" => transport}, {:ok, %{"layers" => [_ | _] = layers}}) do
+    {own, others} =
+      layers
+      |> Enum.reject(& &1["disabledReason"])
+      |> Enum.split_with(&match?(%{"name" => %{"type" => "user"}}, &1))
+
+    case Enum.flat_map(own, &defined(&1, name)) do
+      [%{} = server] ->
+        Enum.all?(others, &(defined(&1, name) == [])) and
+          Enum.all?(~w(command url), &(server[&1] == transport[&1]))
+
+      _none_or_several ->
+        false
+    end
+  end
+
+  defp local?(_entry, _no_answer), do: false
+
+  defp defined(%{"config" => %{"mcp_servers" => %{} = servers}}, name),
+    do: servers |> Map.take([name]) |> Map.values()
+
+  defp defined(_layer, _name), do: []
 
   # Whether its login still holds can change from one look to the next.
   defp definition(entry), do: Map.delete(entry, "auth_status")

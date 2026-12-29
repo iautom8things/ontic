@@ -196,6 +196,45 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
     assert %Hold{status: :denied} = Holds.get(hold.ref)
   end
 
+  @tag spec: "ontic.runtime.own_servers.linked"
+  test "Allow in this thread from another machine needs a hold that offers it and the digest", %{
+    hold: hold
+  } do
+    decide = fn hold, digest ->
+      body = %{
+        "idempotency_key" => Ecto.UUID.generate(),
+        "decision" => "allow_session",
+        "digest" => digest
+      }
+
+      send_decision("operator-key", approve_path(hold), body)
+    end
+
+    assert json_response(decide.(hold, digest(hold)), 422)
+
+    changes = [
+      tool: "mcp__mail__send",
+      payload: %{"command" => "send on mail", "own_server" => "mail"}
+    ]
+
+    {:ok, {_change, own}} =
+      Ledger.transact({:system, :test}, "One of the owner's servers", fn _change ->
+        {:ok, hold |> Ecto.Changeset.change(changes) |> Repo.update!()}
+      end)
+
+    assert json_response(decide.(own, "seen-before-it-changed"), 409)
+
+    # Its session is not live, so there is no thread to allow it in.
+    assert %{"error" => "Its session has ended." <> _} =
+             json_response(decide.(own, digest(own)), 409)
+
+    alias Ontic.Runtime.Gate.Rows
+    :ok = Rows.open(own.session_id, %{pid: self(), mode: :ask})
+    assert json_response(decide.(own, digest(own)), 200) == %{"outcome" => "decided"}
+    assert Rows.server_allowed?(own.session_id, "mail")
+    assert %Hold{status: :approved, result: "Allowed in this thread."} = Holds.get(own.ref)
+  end
+
   @tag spec: ["ontic.attention.remote_approvals", "ontic.web.shell.req.prs_federation"]
   test "operator PR watch endpoints enforce operator auth, domain scope, and start/check_now/stop" do
     alias Ontic.PrWatcher.Watch, as: PrWatch

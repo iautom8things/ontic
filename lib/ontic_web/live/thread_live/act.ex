@@ -213,6 +213,10 @@ defmodule OnticWeb.ThreadLive.Act do
   end
 
   # The switch for the program's own MCP servers (ontic.runtime.own_servers.linked).
+  # The session itself tells its pages about a server that asks again.
+  def run(thread, "own_servers", %{"ask_again" => server}, _domains),
+    do: OnticWeb.OwnServersSwitch.ask_again(thread, server)
+
   def run(thread, "own_servers", params, _domains) do
     with {:ok, _state} = saved <- OnticWeb.OwnServersSwitch.act(thread, params["pick"]) do
       broadcast(thread, :switched)

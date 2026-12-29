@@ -42,7 +42,7 @@ defmodule Ontic.Runtime.Gate.Normalize do
     input = if is_map(raw["input"]), do: raw["input"], else: %{}
     env = Map.get(context, :env, %{})
     cwd = resolve(present(raw["cwd"]) || Map.get(context, :cwd), "/", env)
-    {server, mcp_tool, own?} = whose(tool, raw["mcp_server"], context)
+    {server, mcp_tool, own?, source} = whose(tool, raw["mcp_server"], context)
 
     call = %Call{
       tool: tool,
@@ -51,6 +51,7 @@ defmodule Ontic.Runtime.Gate.Normalize do
       server: server,
       mcp_tool: mcp_tool,
       own?: own?,
+      source: source,
       cwd: cwd
     }
 
@@ -72,7 +73,8 @@ defmodule Ontic.Runtime.Gate.Normalize do
   # With the program's own servers on, a server is Ontic's or a mount only when
   # Claude says so by its exact name and as one of the config Ontic gave it
   # ("dynamic"). A tool's prefix proves nothing: a server the owner calls
-  # "ontic__x" has Ontic's prefix too (ontic.runtime.own_servers.exact_name).
+  # "ontic__x" has Ontic's prefix too (ontic.runtime.own_servers.exact_name). Where an
+  # own server comes from counts only when the program said it with this very call.
   defp whose("mcp__" <> rest = tool, given, %{own_servers?: true} = context) do
     ours = ["ontic" | Map.get(context, :mounts, [])]
 
@@ -81,18 +83,19 @@ defmodule Ontic.Runtime.Gate.Normalize do
         prefix = mcp_name(name) <> "__"
         known? = String.starts_with?(rest, prefix)
         tool = if known?, do: String.replace_prefix(rest, prefix, ""), else: rest
-        {name, tool, not (known? and name in ours and given["source"] in [nil, "dynamic"])}
+        own? = not (known? and name in ours and given["source"] in [nil, "dynamic"])
+        {name, tool, own?, if(own? and known?, do: present(given["source"]))}
 
       _unsaid ->
         own = context |> Map.get(:own_reads, %{}) |> Map.keys()
         {name, tool} = server(tool, Map.put(context, :foreign, own))
-        {name, tool, name not in ours or String.contains?(tool, "__")}
+        {name, tool, name not in ours or String.contains?(tool, "__"), nil}
     end
   end
 
   defp whose(tool, _given, context) do
     {server, mcp_tool} = server(tool, context)
-    {server, mcp_tool, false}
+    {server, mcp_tool, false, nil}
   end
 
   # Claude names a server's tools mcp__<name>__<tool>, each character of the

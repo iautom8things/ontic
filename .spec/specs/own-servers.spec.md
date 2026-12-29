@@ -4,13 +4,15 @@ The owner asked on 2026-12-28 for the MCP servers a program has set up itself, a
 
 A program that starts its own servers can send mail or change records with the owner's logins. So the switch is off at first, and each call that does more than read asks the owner first.
 
-What it cannot do: an agent with a shell can use a login straight from the program's files, a server says itself which of its tools only read, and a hook that an agent writes while its session runs is not looked for.
+The owner ruled on 2026-12-28 how often: "Once per thread. Note: once per thread unless runs free is set, then never." That holds for the servers of their own config. The connectors of an account reach mail, chat and calendars, so they ask each time.
+
+What it cannot do: an agent with a shell can use a login straight from the program's files, a server says itself which of its tools only read, and a hook that an agent writes while its session runs is not looked for. An agent that controls the screen can click what the owner can, Allow and Approve included. A local server can reach the same service as a connector, and Ontic goes by where it was set up, not by what it reaches.
 
 ```spec-meta
 id: ontic.runtime.own_servers
 kind: module
 status: draft
-summary: "Ontic.OwnServers keeps the owner's picks in own_server_picks: the setting, and one for each agent, thread, worker or helper. Ontic.OwnServers.Claude and Ontic.OwnServers.Codex say what a session leaves out. The gate runs a tool its server marks as reading and holds every other call. OnticWeb.OwnServersSwitch is the switch."
+summary: "Ontic.OwnServers keeps the owner's picks in own_server_picks: the setting, and one for each agent, thread, worker or helper. Ontic.OwnServers.Claude and Ontic.OwnServers.Codex say what a session leaves out. The gate runs a tool its server marks as reading. It holds every other call, but for a local server in Run free or one the owner allowed in the thread. OnticWeb.OwnServersSwitch is the switch."
 surface:
   - lib/ontic/own_servers.ex
   - lib/ontic/own_servers/pick.ex
@@ -21,6 +23,7 @@ surface:
   - lib/ontic/runtime/hook_plan.ex
   - lib/ontic/runtime/gate.ex
   - lib/ontic/runtime/gate/normalize.ex
+  - lib/ontic/runtime/gate/rows.ex
   - lib/ontic_web/components/own_servers_switch.ex
 decisions:
   - ontic.decision.test_tiers
@@ -41,7 +44,19 @@ decisions:
   statement: "A pick that changes a live session says so in its thread. The program ends after the running turn and its background work, and the next message starts it again with the conversation kept. A chat starts again at once for messages that wait. A worker or a helper reads them first and then ends as an idle one does. A pick taken back before that changes nothing."
 - id: ontic.runtime.own_servers.asks
   priority: must
-  statement: "In every permission mode, a call to an own server runs only when that server marks the tool as reading and not as destructive. Every other call is refused at once and held for the owner, also one with no mark, with marks that contradict each other, or from a server that has not reported yet or lost its connection. Every turn asks for the marks again. A yes counts once, for the same server, tool and input. Nothing is kept as always allowed. The hold shows the tool, the server and each argument: whom it goes to, the subject, the text, then every other. A gate that fails denies the call."
+  statement: "In every permission mode, a call to an own server runs when that server marks the tool as reading and not as destructive. Every other call, but for the two cases of `run_free` and `thread_allow`, is refused at once and held for the owner, also one with no mark, with marks that contradict each other, or from a server that has not reported yet or lost its connection. Every turn asks for the marks again. Allow once counts once, for the same server, tool and input. It is also used up when that call runs without a question, in Run free or by Allow in this thread. An Allow once for a local server that no call used ends when the owner presses Ask again for that server or puts the session back on Ask me. Those of other tools stay. Nothing outlasts the session. The hold shows the tool, the server and each argument: whom it goes to, the subject, the text, then every other. A gate that fails denies the call."
+- id: ontic.runtime.own_servers.local
+  priority: must
+  statement: "An own server is local when the program itself says it comes from the owner's own config, never by its name or an agent's words. For Claude the source must be user, local or project, both with the call and in Claude's last report. For Codex the owner's own config file must define the server Codex listed, and no other layer that counts may say anything about it. Every other server counts as a connector: one of a claude.ai account, a plugin or the machine's administrator, and one whose source is missing or unknown. So does one called slack, jira or mcpd-questions, whose writes go to the outbox as a mount."
+- id: ontic.runtime.own_servers.run_free
+  priority: must
+  statement: "In a thread, worker or helper that runs free, a local server's tools run without a question. A connector's still ask before each call that does more than read. Picking Run free also settles the calls of local servers that wait for the owner in that session, by the same rule of the gate. The receipt says that Run free let the call run, and the agent is told to go on. The calls of every other server stay with the owner. Back on Ask me, a local server that only ran under Run free asks again: having run free allows nothing. A server the owner allowed with Allow in this thread stays allowed through Run free and back, and Session info keeps listing it with Ask again."
+- id: ontic.runtime.own_servers.thread_allow
+  priority: must
+  statement: "On Ask me, the hold of a local server's call offers Allow in this thread beside Allow once and Deny. That lets every tool of that one server run without a question until the session ends. Only the owner gives it and takes it back, here or from a linked machine, and no tool of an agent reaches either. Session info lists the servers allowed and takes each back with Ask again. It leaves no one-time allowance behind. A session that has ended takes none. A connector's hold never offers it, and the gate never honors it for one."
+- id: ontic.runtime.own_servers.evidence
+  priority: must
+  statement: "Every call to an own server stands in the thread's evidence with its tool and input, also one that ran without a question."
 - id: ontic.runtime.own_servers.same_call
   priority: must
   statement: "An answer the gate recorded for a tool-use id stands only for the same server, tool and input. An agent can post to the gate itself, so an allow it got for another tool under that id lets nothing through."
@@ -68,10 +83,10 @@ decisions:
   statement: "Codex sends the hook no exact server name, only the tool's name with every other character as an underscore. A server whose name in that form is another's, starts or ends with an underscore or has two in a row stays out. So the server of each call is certain, and a server called `ontic__mail` never passes for Ontic's."
 - id: ontic.runtime.own_servers.words
   priority: must
-  statement: "Each switch says that reading runs without a question, that what is read can carry instructions, and that Ontic asks before a tool sends or changes something but cannot see what a shell command does. It names how many own servers a live session runs. For a program that cannot have them it gives the reason instead of a switch."
+  statement: "Each switch says that reading runs without a question, that what is read can carry instructions, and that Ontic cannot see what a shell command does. It says that on Ask me a tool that sends or changes something asks first, that in Run free the servers of the owner's own settings ask nothing and an account's connectors still ask, and that an agent that controls the screen can click what the owner can, Allow and Approve too. It names how many own servers a live session runs. For a program that cannot have them it gives the reason instead of a switch."
 - id: ontic.runtime.own_servers.linked
   priority: must
-  statement: "A linked machine shows the switch of a thread, worker or helper there and saves the owner's pick through the thread's acts. A machine that sends no switch gets none drawn."
+  statement: "A linked machine shows the switch of a thread, worker or helper there and saves the owner's pick through the thread's acts. The same goes for the servers allowed in the thread. A machine that sends no switch gets none drawn. A link for one domain that shows a project the owner opened to it offers Allow once and Deny alone, and Allow in this thread from there gets 403."
 ```
 
 ```spec-verification
@@ -82,6 +97,10 @@ decisions:
     - ontic.runtime.own_servers.owner_only
     - ontic.runtime.own_servers.switch_live
     - ontic.runtime.own_servers.asks
+    - ontic.runtime.own_servers.local
+    - ontic.runtime.own_servers.run_free
+    - ontic.runtime.own_servers.thread_allow
+    - ontic.runtime.own_servers.evidence
     - ontic.runtime.own_servers.same_call
     - ontic.runtime.own_servers.exact_name
     - ontic.runtime.own_servers.claude_start

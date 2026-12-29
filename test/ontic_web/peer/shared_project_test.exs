@@ -814,6 +814,42 @@ defmodule OnticWeb.Peer.SharedProjectTest do
                json_response(answer(tool, "tool_hold", "approve"), 200)
     end
 
+    @tag spec: "ontic.runtime.own_servers.linked"
+    test "one call of an own server is answered from there, the whole server is not", c do
+      thread = thread!(c.opened, c.pm, "A plan")
+      row = waiting!(c.pm, thread, c.opened)
+
+      own = fn ->
+        call = %Runtime.Gate.Call{
+          tool: "mcp__mail__send",
+          mcp_tool: "send",
+          server: "mail",
+          own?: true,
+          source: "user"
+        }
+
+        {:ok, hold} = Holds.open_tool(row, call, nil, Ecto.UUID.generate(), true)
+        assert Holds.thread_server(hold) == "mail"
+        hold
+      end
+
+      hold = own.()
+      id = "hold-" <> hold.ref
+      assert [%{"id" => ^id, "detail" => %{"hold" => shown}}] = asks()
+      refute is_map_key(shown["payload"], "own_server")
+      refute inspect(shown) =~ "allow_session"
+
+      assert json_response(answer(id, "tool_hold", "allow_session"), 403)["error"] =~ "Do that on"
+      assert Holds.get(hold.ref).status == :pending
+      assert json_response(answer(id, "tool_hold", "approve"), 200)["outcome"] == "decided"
+      assert %{status: :approved, result: result} = Holds.get(hold.ref)
+      refute result == "Allowed in this thread."
+
+      denied = own.()
+      assert json_response(answer("hold-" <> denied.ref, "tool_hold", "deny"), 200)
+      assert Holds.get(denied.ref).status == :denied
+    end
+
     test "a closed project's question is not listed or counted, and takes no answer", c do
       thread = thread!(c.closed, c.clerk, "Another plan")
       hold = tool!(waiting!(c.clerk, thread, c.closed))

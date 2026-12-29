@@ -76,6 +76,11 @@ defmodule Ontic.Runtime.Gate.Rows do
     {:reply, :ok, forget(monitors, id)}
   end
 
+  def handle_call({:allow_server, id, server}, _from, monitors) do
+    answer = if get(id), do: allow_session!(id, {:own_server, server}), else: {:error, :not_live}
+    {:reply, answer, monitors}
+  end
+
   @impl GenServer
   def handle_info({:DOWN, ref, :process, pid, reason}, monitors) do
     case Enum.find(monitors, fn {_id, monitor} -> monitor == {pid, ref} end) do
@@ -352,15 +357,37 @@ defmodule Ontic.Runtime.Gate.Rows do
   def checked?(session_id, tool_use_id), do: verdict(session_id, tool_use_id) != nil
 
   @doc "Records Allow for this session for a session key (`Ontic.Runtime.Gate.session_key/1`)."
-  @spec allow_session!(String.t(), String.t() | {:cross_domain, atom()}) :: :ok
+  @spec allow_session!(String.t(), String.t() | {:cross_domain | :own_server, term()}) :: :ok
   def allow_session!(session_id, key) do
     :ets.insert(@table, {{:allow, session_id, key}, true})
     :ok
   end
 
   @doc "Whether the owner allowed a session key for this session."
-  @spec session_allowed?(String.t(), String.t() | {:cross_domain, atom()}) :: boolean()
+  @spec session_allowed?(String.t(), String.t() | {:cross_domain | :own_server, term()}) ::
+          boolean()
   def session_allowed?(session_id, key), do: :ets.member(@table, {:allow, session_id, key})
+
+  @doc """
+  Records the owner's Allow in this thread for `server`, one the program has set up
+  itself. It lives as long as the row. The table's owner writes it, as it closes the
+  row, so a session that ended first takes none.
+  """
+  @spec allow_server(String.t(), String.t()) :: :ok | {:error, :not_live}
+  def allow_server(session_id, server),
+    do: GenServer.call(__MODULE__, {:allow_server, session_id, server})
+
+  @doc "Takes back `allow_server/2`, so the next call to `server` asks again."
+  @spec ask_again!(String.t(), String.t()) :: :ok
+  def ask_again!(session_id, server) do
+    :ets.delete(@table, {:allow, session_id, {:own_server, server}})
+    :ok
+  end
+
+  @doc "Whether the owner allowed `server` in this session's thread."
+  @spec server_allowed?(String.t(), String.t()) :: boolean()
+  def server_allowed?(session_id, server),
+    do: session_allowed?(session_id, {:own_server, server})
 
   @doc """
   Records the owner's Allow for this session on a cross-domain message: the
@@ -428,9 +455,21 @@ defmodule Ontic.Runtime.Gate.Rows do
     :ok
   end
 
-  @doc "A live session's MCP server status (`%{servers, updated_at}`), or nil."
+  @doc """
+  A live session's MCP server status (`%{servers, updated_at}`), or nil. Each of the
+  program's own servers says whether the owner allowed it in this thread (`allowed?`).
+  """
   @spec mcp_status(String.t()) :: map() | nil
-  def mcp_status(session_id), do: lookup({:mcp_status, session_id})
+  def mcp_status(session_id) do
+    with %{servers: servers} = status <- lookup({:mcp_status, session_id}) do
+      %{status | servers: Enum.map(servers, &allowed(&1, session_id))}
+    end
+  end
+
+  defp allowed(%{own?: true, name: name} = server, session_id),
+    do: Map.put(server, :allowed?, server_allowed?(session_id, name))
+
+  defp allowed(server, _session_id), do: server
 
   @doc "Records the command a live session's turn started with. Only its own process calls it."
   @spec put_turn_command(String.t(), %{turn: pos_integer(), name: String.t()}) :: :ok

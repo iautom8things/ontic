@@ -824,8 +824,8 @@ defmodule OnticWeb.WorkersLive do
         {:noreply,
          socket |> load() |> put_flash(:error, "The session did not answer in time. Try again.")}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Could not approve. Try again.")}
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, OnticWeb.ObjectComponents.approval_failed(reason))}
     end
   end
 

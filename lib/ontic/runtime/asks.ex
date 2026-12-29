@@ -9,14 +9,15 @@ defmodule Ontic.Runtime.Asks do
   change covers them all.
 
   It also answers a session's waiting asks from the gate when the owner picks
-  Run free for it (`gate_answer/2`, ontic.runtime.floor.live_permission).
+  Run free for it (`gate_answer/2`, ontic.runtime.floor.live_permission), and settles the
+  tool holds that Run free lets run (`run_free/1`).
 
   C3 opens ask holds; this module only closes them.
   """
   import Ecto.Query, only: [from: 2]
   import Ontic.Repo.Dialect, only: [json_text: 2, overlaps: 2]
 
-  alias Ontic.{Ledger, Pending, Repo}
+  alias Ontic.{Holds, Ledger, Pending, Repo}
   alias Ontic.Agents.Presence
   alias Ontic.Holds.Hold
   alias Ontic.Ops.{Cmd, Health, ShipReceipt}
@@ -27,6 +28,7 @@ defmodule Ontic.Runtime.Asks do
 
   @receipt "The session ended before you answered; nothing ran."
   @allowed "Allowed when you switched to Run free."
+  @let_run "Run free let it run."
   # What the ledger's secret screen leaves in place of a secret (Ontic.Secrets).
   @redacted "[redacted]"
   @adhoc_ship_sha_re ~r/\Aadhoc-ship-([0-9a-f]{7,40})(?:-|\z)/i
@@ -730,6 +732,58 @@ defmodule Ontic.Runtime.Asks do
     end
   end
 
+  @doc """
+  Settles the waiting tool holds of live session `session_id` that its gate would let run
+  now, once the owner picks Run free for it (ontic.runtime.own_servers.run_free). Those are
+  calls to local own servers alone: `Ontic.Runtime.Gate.allows_server?/2` asks
+  `Gate.classify/2`, so a connector's stays with the owner. The agent was told to wait, so a
+  job tells it to go on, after this process is free to take the message. Returns the
+  holds it settled.
+  """
+  @spec run_free(String.t()) :: [Hold.t()]
+  def run_free(session_id) do
+    query =
+      from h in Hold,
+        where:
+          h.session_id == ^session_id and h.kind == :tool and
+            not is_nil(json_text(h.payload, "own_server"))
+
+    ids =
+      for %{} = row <- [Rows.get(session_id)],
+          hold <- Repo.all(from h in query, where: h.status == :pending),
+          Gate.allows_server?(Holds.thread_server(hold), row),
+          do: hold.id
+
+    if ids == [],
+      do: [],
+      else: with_pending(from(h in query, where: h.id in ^ids), &let_run/1)
+  end
+
+  # The call runs by the mode, not by an approval, so none is left to spend.
+  defp let_run(holds) do
+    {:ok, {_change, settled}} =
+      Ledger.transact({:system, :gate}, "Run free let #{refs(holds)} run", fn change ->
+        {:ok,
+         for hold <- holds do
+           hold = close!(change, hold, :approved, @let_run, used_at: DateTime.utc_now())
+
+           {:ok, _job} =
+             Oban.insert(
+               Holds.Notify.new(%{
+                 session_id: hold.session_id,
+                 text: Holds.message(hold, :approved, nil),
+                 via: "hold decision",
+                 message_id: "hold-decision:" <> hold.id
+               })
+             )
+
+           hold
+         end}
+      end)
+
+    settled
+  end
+
   defp verdict(_hold, nil), do: :held
 
   defp verdict(%Hold{payload: payload} = hold, row) do
@@ -764,10 +818,11 @@ defmodule Ontic.Runtime.Asks do
     close!(change, hold, status, receipt)
   end
 
-  defp close!(change, hold, status, receipt) do
+  defp close!(change, hold, status, receipt, more \\ []) do
     if hold.kind == :cross_domain, do: Ontic.Messages.withdraw_remote(hold, receipt)
 
-    updated = hold |> Ecto.Changeset.change(status: status, result: receipt) |> Repo.update!()
+    updated =
+      hold |> Ecto.Changeset.change([status: status, result: receipt] ++ more) |> Repo.update!()
 
     for item <- Pending.open_for(:hold, "hold_id", hold.id) do
       item

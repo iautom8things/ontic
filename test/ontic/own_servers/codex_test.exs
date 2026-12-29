@@ -52,6 +52,11 @@ defmodule Ontic.OwnServers.CodexTest do
       Jason.encode!(%{"id" => 2, "result" => %{"data" => rows}})
     )
 
+    File.write!(
+      Path.join(dir, "config"),
+      Jason.encode!(%{"id" => 2, "result" => opts[:config] || %{}})
+    )
+
     exe = Path.join(dir, "codex")
 
     File.write!(exe, """
@@ -60,7 +65,12 @@ defmodule Ontic.OwnServers.CodexTest do
     case "$*" in
       *app-server*)
         read -r _; echo '{"id":1,"result":{}}'
-        read -r _; read -r _; cat '#{dir}/hooks'; echo; sleep 5 ;;
+        read -r _; read -r asked
+        case "$asked" in
+          *config/read*) cat '#{dir}/config' ;;
+          *) cat '#{dir}/hooks' ;;
+        esac
+        echo; sleep 5 ;;
       *'"/"={trust_level="trusted"}'*) cat '#{dir}/trusted' ;;
       *) cat '#{dir}/untrusted' ;;
     esac
@@ -143,6 +153,36 @@ defmodule Ontic.OwnServers.CodexTest do
              {"ONTIC_GATE_BIN", HookPlan.path()},
              {"ONTIC_GATE_TOKEN", "made-up"}
            ]
+  end
+
+  @tag spec: "ontic.runtime.own_servers.local"
+  test "a server is local only when the owner's own config alone defines it" do
+    layer = fn type, servers, extra ->
+      Map.merge(%{"name" => %{"type" => type}, "config" => %{"mcp_servers" => servers}}, extra)
+    end
+
+    x = %{"command" => "x"}
+
+    config = %{
+      "layers" => [
+        %{"name" => %{"type" => "sessionFlags"}, "config" => %{"features" => %{}}},
+        layer.("project", %{"mail" => x}, %{"disabledReason" => "not trusted"}),
+        layer.("user", %{"mail" => x, "both" => x, "other" => %{"command" => "y"}}, %{}),
+        layer.("system", %{"both" => x, "admin" => x}, %{})
+      ]
+    }
+
+    # Codex also lists what a plugin brought, and no layer has that one.
+    list = Enum.map(~w(mail both other admin plugged), &server/1)
+    assert {:ok, started} = list |> launch(list, [@ours], config: config) |> Codex.prepare()
+    assert started.own_servers.names == ~w(mail both other admin plugged)
+    assert started.own_servers.local == ["mail"]
+
+    for config <- [%{}, %{"layers" => nil}, %{"layers" => []}] do
+      assert {:ok, started} = list |> launch(list, [@ours], config: config) |> Codex.prepare()
+      assert started.own_servers.local == []
+      assert length(started.own_servers.names) == 5
+    end
   end
 
   @tag spec: "ontic.runtime.own_servers.codex_names"

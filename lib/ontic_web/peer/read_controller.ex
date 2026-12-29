@@ -63,7 +63,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
   alias OnticWeb.DomainFocus
-  alias OnticWeb.Peer.{PutAway, Scope, ScribeNote}
+  alias OnticWeb.Peer.{OperatorController, PutAway, Scope, ScribeNote}
 
   @coalesce_ms 200
   @heartbeat_ms to_timeout(second: 15)
@@ -403,7 +403,9 @@ defmodule OnticWeb.Peer.ReadController do
         _none -> row_thread(row)
       end
 
-    row |> row_json(domain) |> Map.merge(%{"shared" => true, "thread" => thread})
+    row
+    |> row_json(domain, &OperatorController.opened_detail/1)
+    |> Map.merge(%{"shared" => true, "thread" => thread})
   end
 
   # The agents as they stand without what waits for the owner here, for those in `unseen`.
@@ -600,8 +602,8 @@ defmodule OnticWeb.Peer.ReadController do
 
   # Each waiting item carries what its object shows and the digest of it,
   # which a decision sent back must match (ontic.attention.remote_approvals).
-  defp row_json(row, domain) do
-    detail = OnticWeb.Peer.OperatorController.detail(row)
+  defp row_json(row, domain, detail \\ &OperatorController.detail/1) do
+    detail = detail.(row)
 
     %{
       "domain" => domain,
