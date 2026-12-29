@@ -13,6 +13,40 @@ defmodule OnticWeb.ThreadComponentsTest do
   @thread %{name: "Diagnose", mark: %{shape: 2, hue: 3, dup: false}}
   @at ~U[2026-12-07 06:26:34Z]
 
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "Fast on a linked thread waits for the other machine" do
+    switch = %{
+      models: [],
+      others: [],
+      efforts: [],
+      tier: nil,
+      tiers: [%{id: "fast", name: "Fast"}]
+    }
+
+    doc =
+      render_component(&ThreadComponents.remote_switch/1, harness: :codex, switch: switch)
+      |> LazyHTML.from_fragment()
+
+    selector = "#composer-fast[data-no-optimistic][aria-pressed=false]"
+    assert Enum.count(LazyHTML.query(doc, selector)) == 1
+  end
+
+  @tag spec: "ontic.web.threads.req.permission_toggle"
+  test "Run free waits for the server in both directions" do
+    for {mode, checked, next} <- [{:ask, false, "run_free"}, {:run_free, true, "ask"}] do
+      doc =
+        render_component(&ThreadComponents.permission_toggle/1,
+          id: "permission",
+          thread: %{version: %{permission: :ask}},
+          mode: mode
+        )
+        |> LazyHTML.from_fragment()
+
+      selector = "#permission[role=switch][data-no-optimistic][aria-checked=#{checked}]"
+      assert Enum.count(LazyHTML.query(doc, selector <> "[phx-value-permission=#{next}]")) == 1
+    end
+  end
+
   @tag spec: "ontic.web.threads.req.evidence_fold"
   test "a work thread cannot read personal uploads, remote paths or out-of-root paths" do
     state = Ontic.TestTmp.dir!("project-uploads")
