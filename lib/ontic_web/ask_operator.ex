@@ -6,9 +6,10 @@ defmodule OnticWeb.AskOperator do
   Its session starts when the window opens, so the answer comes sooner. A session that got no
   question ends with the window.
   """
-  alias Ontic.{Operator, Repo, Runtime}
+  alias Ontic.{Operator, Repo, Runtime, Workers}
   alias Ontic.Fleet.Remote
   alias Ontic.Sessions.Session
+  alias Ontic.Workers.Worker
   alias OnticWeb.ThreadLive.Thread
 
   @doc "The Operator here or on the linked `machine`, as the window keeps a receiver, or nil."
@@ -31,12 +32,14 @@ defmodule OnticWeb.AskOperator do
   end
 
   @doc """
-  The Operator for a question about the worker `ref`, which runs now, with a `note` that says
-  so. Nil when `machine` names none, and then the worker is asked.
+  The Operator for a question to the worker `ref`, while that runs, with a `note` that says so.
+  Nil for a worker that can answer for itself, and where the machine names no Operator.
   """
   @spec for_worker(map() | nil) :: map() | nil
-  def for_worker(%{"ref" => ref} = running) when is_binary(ref) do
-    with %{} = to <- receiver(running["instance"]) do
+  def for_worker(%{"ref" => ref} = worker) when is_binary(ref) do
+    machine = worker["instance"]
+
+    with true <- running?(ref, machine), %{} = to <- receiver(machine) do
       # copy: agent
       Map.put(
         to,
@@ -44,10 +47,26 @@ defmodule OnticWeb.AskOperator do
         "This worker runs now and may not be able to answer, so the question comes to you. " <>
           "Read its last output before you answer. Its thread is #{ref}."
       )
+    else
+      _none -> nil
     end
   end
 
   def for_worker(_none), do: nil
+
+  defp running?(ref, nil) do
+    with %Worker{session_id: "" <> _ = id} <- Workers.get(ref),
+         %Session{status: status} <- Repo.get(Session, id),
+         do: status in [:starting, :running],
+         else: (_none -> false)
+  end
+
+  defp running?(ref, machine) do
+    Enum.any?(
+      Remote.workers(),
+      &(&1.instance == machine and &1.ref == ref and &1.state in ~w(starting running))
+    )
+  end
 
   @doc """
   Starts the session of the Operator here for the calling page, and answers the process that

@@ -12,8 +12,8 @@ defmodule OnticWeb.AskSheet do
     * `facts`: its state in short lines, as the page shows it now
     * `to`: its owner as `%{name: _, slug: _}`, and `instance` for one of a linked machine
     * `project` and `domain`: where a new thread starts when `to` has no slug
-    * `running`: the `ref` and `instance` of a worker that runs, so the Operator is asked
-      before `to` (`OnticWeb.AskOperator`)
+    * `worker`: the `ref` and `instance` of the worker behind `to`. While it runs, the Operator
+      is asked before it (`OnticWeb.AskOperator`)
 
   Everything travels with the click, so the message says what the owner saw when they opened the
   window. On send the parts of its row go along, each under a name (`partsOf` in assets/js/ink.js).
@@ -168,7 +168,7 @@ defmodule OnticWeb.AskSheet do
   end
 
   defp receiver_of(subject) do
-    AskOperator.for_worker(subject["running"]) || subject["to"] ||
+    AskOperator.for_worker(subject["worker"]) || subject["to"] ||
       AskTicket.receiver(subject["ticket"])
   end
 

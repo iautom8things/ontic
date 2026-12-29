@@ -1019,7 +1019,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
         link: PrWatchView.pr_href(w),
         hint: "What is holding this up?",
         facts: if(state in [nil, ""], do: [], else: ["State: " <> state]),
-        to: to
+        to: to,
+        worker: if(w.target_kind == :worker, do: %{ref: w.target_ref, instance: row[:instance]})
       }
     end
   end
