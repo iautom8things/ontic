@@ -1,17 +1,13 @@
 defmodule OnticWeb.QuietView do
   @moduledoc "What a page sends its browser when something changes that no part of it reads."
 
-  @spec answers(Phoenix.LiveViewTest.View.t()) :: [map()]
-  def answers(%{pid: pid} = view) do
+  @doc "The answers to `change`, which gets the page's process. Without one, a value nothing reads changes."
+  @spec answers(Phoenix.LiveViewTest.View.t(), (pid() -> any())) :: [map()]
+  def answers(%{pid: pid} = view, change \\ &change_unread/1) do
     # Anything the page still had to say goes out first.
     Phoenix.LiveViewTest.render(view)
-
-    :sys.replace_state(pid, fn state ->
-      %{state | socket: Phoenix.Component.assign(state.socket, :read_by_nothing, make_ref())}
-    end)
-
     :erlang.trace(pid, true, [:send])
-    send(pid, :nothing_new)
+    change.(pid)
     :sys.get_state(pid)
     :erlang.trace(pid, false, [:send])
     ref = :erlang.trace_delivered(pid)
@@ -19,6 +15,14 @@ defmodule OnticWeb.QuietView do
     receive do
       {:trace_delivered, ^pid, ^ref} -> diffs(pid)
     end
+  end
+
+  defp change_unread(pid) do
+    :sys.replace_state(pid, fn state ->
+      %{state | socket: Phoenix.Component.assign(state.socket, :read_by_nothing, make_ref())}
+    end)
+
+    send(pid, :nothing_new)
   end
 
   defp diffs(pid) do

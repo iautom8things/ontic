@@ -122,6 +122,7 @@ defmodule OnticWeb.Rail do
     Nav,
     Preferences,
     RailAway,
+    MachineGauge,
     MachineStrip,
     QuickAct,
     RailList,
@@ -184,7 +185,8 @@ defmodule OnticWeb.Rail do
   machine's CPU load, as the Shell hook does when it moves.
   """
   @spec reload(pid(), HostLoad.t()) :: :ok
-  def reload(pid \\ self(), load), do: send_update(pid, __MODULE__, id: "rail", load: load)
+  def reload(pid \\ self(), load),
+    do: MachineGauge.reload(pid, "rail-machines", Ontic.Instances.name(), load)
 
   @doc """
   Hands the rail on the page in `pid` (the calling page by default) how
@@ -290,25 +292,43 @@ defmodule OnticWeb.Rail do
     end
   end
 
+  # Each change ends in work_out/1, so a render finds its values there. LiveView compares
+  # them with those before, and sends only what reads one that differs. Worked out in the
+  # render, all would count as changed each time.
   @impl Phoenix.LiveComponent
-  def update(%{focus: focus}, socket),
+  def update(assigns, socket) do
+    {:ok, socket} = updated(assigns, socket)
+    {:ok, work_out(socket)}
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_event(event, params, socket) do
+    {:noreply, socket} = handled(event, params, socket)
+    {:noreply, work_out(socket)}
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_async(name, result, socket) do
+    {:noreply, socket} = arrived(name, result, socket)
+    {:noreply, work_out(socket)}
+  end
+
+  defp updated(%{focus: focus}, socket),
     do: {:ok, socket |> assign(:focus, focus) |> drop_filters() |> seed_usage_rings() |> settle()}
 
-  def update(%{mode: mode}, socket),
+  defp updated(%{mode: mode}, socket),
     do: {:ok, socket |> assign(:mode, RailModeCookie.mode(mode)) |> settle()}
 
-  def update(%{load: load}, socket), do: {:ok, assign(socket, :load, load)}
-
-  def update(%{waiting_by: waiting_by}, socket),
+  defp updated(%{waiting_by: waiting_by}, socket),
     do: {:ok, assign(socket, :waiting_by, waiting_by)}
 
-  def update(%{asks: asks}, socket), do: {:ok, assign(socket, :asks, asks)}
+  defp updated(%{asks: asks}, socket), do: {:ok, assign(socket, :asks, asks)}
 
-  def update(%{spaces: true}, socket), do: {:ok, assign(socket, :spaces_at, make_ref())}
+  defp updated(%{spaces: true}, socket), do: {:ok, assign(socket, :spaces_at, make_ref())}
 
-  def update(%{fleet: true}, socket), do: {:ok, socket |> put_fleet() |> drop_filters()}
+  defp updated(%{fleet: true}, socket), do: {:ok, socket |> put_fleet() |> drop_filters()}
 
-  def update(%{projects: children}, socket) do
+  defp updated(%{projects: children}, socket) do
     places =
       for place <- socket.assigns.places do
         if place.key == :projects, do: %{place | children: children}, else: place
@@ -319,7 +339,7 @@ defmodule OnticWeb.Rail do
 
   # New rows read every visit stamped so far, so the threads the owner left
   # read from them again.
-  def update(%{refresh: true, threads: rows}, socket) do
+  defp updated(%{refresh: true, threads: rows}, socket) do
     socket = if socket.assigns.own_rows?, do: assign(socket, :threads, rows), else: socket
 
     {:ok,
@@ -332,7 +352,7 @@ defmodule OnticWeb.Rail do
      |> drop_filters()}
   end
 
-  def update(assigns, socket) do
+  defp updated(assigns, socket) do
     preload = if connected?(socket), do: Shell.take_rail_preload(), else: %{}
 
     {:ok,
@@ -363,7 +383,6 @@ defmodule OnticWeb.Rail do
      |> assign_new(:view, fn -> :inbox end)
      |> assign_new(:machine, fn -> nil end)
      |> assign_new(:project, fn -> project_named(Shell.rail_project()) end)
-     |> assign_new(:load, &HostLoad.current/0)
      |> then(
        &if(Map.has_key?(&1.assigns, :tuck_counts),
          do: &1,
@@ -446,28 +465,27 @@ defmodule OnticWeb.Rail do
     }
   end
 
-  @impl Phoenix.LiveComponent
   # The list keeps the places it was drawn in while the owner uses it.
-  def handle_event("hold_still", %{"on" => on?}, socket) when is_boolean(on?),
+  defp handled("hold_still", %{"on" => on?}, socket) when is_boolean(on?),
     do: {:noreply, assign(socket, :held, if(on?, do: drawn(socket.assigns).list))}
 
-  def handle_event("toggle_settings", _params, socket),
+  defp handled("toggle_settings", _params, socket),
     do: {:noreply, update(socket, :settings_open, &(!&1))}
 
-  def handle_event("close_settings", _params, socket),
+  defp handled("close_settings", _params, socket),
     do: {:noreply, assign(socket, :settings_open, false)}
 
   # The cookie's mode, when this page opened by navigating after a switch.
-  def handle_event("set_rail_mode", %{"mode" => mode}, socket) do
+  defp handled("set_rail_mode", %{"mode" => mode}, socket) do
     Shell.put_rail_mode(mode)
     {:noreply, socket}
   end
 
-  def handle_event("toggle_more", _params, socket),
+  defp handled("toggle_more", _params, socket),
     do: {:noreply, socket |> update(:more?, &(!&1)) |> settle()}
 
-  def handle_event("prefetch_thread", %{"slug" => slug}, socket)
-      when is_binary(slug) and slug != "" do
+  defp handled("prefetch_thread", %{"slug" => slug}, socket)
+       when is_binary(slug) and slug != "" do
     if connected?(socket) and OnticWeb.ThreadLive.Thread.prefetch_enabled?() do
       {:noreply,
        start_async(socket, {:prefetch_thread, slug}, fn ->
@@ -478,41 +496,41 @@ defmodule OnticWeb.Rail do
     end
   end
 
-  def handle_event("prefetch_thread", _params, socket), do: {:noreply, socket}
+  defp handled("prefetch_thread", _params, socket), do: {:noreply, socket}
 
-  def handle_event("toggle_fold", %{"fold" => fold}, socket),
+  defp handled("toggle_fold", %{"fold" => fold}, socket),
     do: {:noreply, RailAway.toggle_fold(socket, fold)}
 
-  def handle_event("go_to_pin", params, socket), do: {:noreply, go_to_pin(socket, params)}
+  defp handled("go_to_pin", params, socket), do: {:noreply, go_to_pin(socket, params)}
 
-  def handle_event("more_away", %{"machine" => machine}, socket),
+  defp handled("more_away", %{"machine" => machine}, socket),
     do: {:noreply, RailAway.more_away(socket, machine)}
 
-  def handle_event(event, params, socket) when event in ~w(toggle_tree open_trees),
+  defp handled(event, params, socket) when event in ~w(toggle_tree open_trees),
     do: {:noreply, tree_event(event, params, socket)}
 
-  def handle_event("dismiss_all", params, socket),
+  defp handled("dismiss_all", params, socket),
     do: {:noreply, RailTriage.dismiss_all(params, socket)}
 
-  def handle_event("mark_replies", %{"until" => until}, socket) do
+  defp handled("mark_replies", %{"until" => until}, socket) do
     rows = RailTriage.drawn_replies(shown(socket.assigns).list, until)
 
     {:noreply,
      rows |> RailTriage.mark_replies(socket) |> update(:held, &RailStill.reading(&1, rows))}
   end
 
-  def handle_event("set_view", %{"view" => view}, socket),
+  defp handled("set_view", %{"view" => view}, socket),
     do: {:noreply, socket |> assign(:view, view(view)) |> settle()}
 
-  def handle_event("pick_machine", %{"name" => name}, socket),
+  defp handled("pick_machine", %{"name" => name}, socket),
     do: {:noreply, socket |> update(:machine, &if(&1 == name, do: nil, else: name)) |> settle()}
 
   # `machine_empty/1`'s button names none.
-  def handle_event("pick_machine", _none, socket),
+  defp handled("pick_machine", _none, socket),
     do: {:noreply, socket |> assign(:machine, nil) |> settle()}
 
   # A second tap, or no project, brings every thread back.
-  def handle_event("filter_project", params, socket) do
+  defp handled("filter_project", params, socket) do
     project = project_named(params["project"])
     project = if project != socket.assigns.project, do: project
 
@@ -525,23 +543,22 @@ defmodule OnticWeb.Rail do
      |> settle()}
   end
 
-  def handle_event("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
+  defp handled("triage", params, socket), do: {:noreply, RailTriage.handle(params, socket)}
 
-  def handle_event("ctx_" <> _ = event, params, socket),
+  defp handled("ctx_" <> _ = event, params, socket),
     do: {:noreply, RailMenu.handle(event, params, socket)}
 
-  def handle_event("select_" <> _ = event, params, socket),
+  defp handled("select_" <> _ = event, params, socket),
     do: {:noreply, RailSelect.event(event, params, socket)}
 
-  def handle_event(event, params, socket), do: {:noreply, group_event(event, params, socket)}
+  defp handled(event, params, socket), do: {:noreply, group_event(event, params, socket)}
 
-  @impl Phoenix.LiveComponent
-  def handle_async({:prefetch_thread, _slug}, _result, socket), do: {:noreply, socket}
+  defp arrived({:prefetch_thread, _slug}, _result, socket), do: {:noreply, socket}
 
-  def handle_async({:put_away, instance}, _result, socket),
+  defp arrived({:put_away, instance}, _result, socket),
     do: {:noreply, RailAway.asked_away(socket, instance)}
 
-  def handle_async({:triage, row}, result, socket),
+  defp arrived({:triage, row}, result, socket),
     do: {:noreply, RailTriage.finished(socket, row, result)}
 
   @doc "The view a segment of #rail-filter names: all, else the inbox."
@@ -662,9 +679,61 @@ defmodule OnticWeb.Rail do
       Enum.flat_map(sections, &elem(&1, 1)),
       Enum.filter(assigns.peer_agents, &Remote.shown?(&1, assigns.focus)),
       assigns.peers,
-      assigns.load,
+      HostLoad.current(),
       DomainFocus.wall(assigns.focus)
     )
+  end
+
+  # What the render reads beside the assigns it is worked out from.
+  defp work_out(%{assigns: assigns} = socket) do
+    peer_projects =
+      Enum.filter(assigns.peer_projects, &Remote.in_focus?(&1.domain, assigns.focus))
+
+    peer_keys = Enum.map(peer_projects, & &1.key)
+    wall = DomainFocus.wall(assigns.focus)
+    %{open: open, machines: machines, picked: picked, list: list} = shown(assigns)
+    ring_machine = machine_of(open, assigns.peers) || if(picked != instance_name(), do: picked)
+
+    places =
+      Enum.map(assigns.places, fn place ->
+        place = focus_children(place, assigns)
+        if place.key == :projects, do: Map.put(place, :peer_keys, peer_keys), else: place
+      end)
+
+    # A project whose page leads to the one here has one row, while this machine lists it.
+    listed =
+      for %{key: :projects, children: children} <- places,
+          child <- children,
+          into: MapSet.new() do
+        {child[:domain], child.key}
+      end
+
+    {twins, peer_projects} =
+      Enum.split_with(peer_projects, &(&1.here? and {&1.domain, &1.slug} in listed))
+
+    socket =
+      assign(socket,
+        twins: Map.new(twins, &{{:projects, "peer:" <> &1.key}, {&1.domain, &1.slug}}),
+        list: list,
+        select_at: select_at(list),
+        home: home_row(assigns.waiting),
+        machines: machines,
+        picked: picked,
+        ring_machine: ring_machine,
+        theirs: rings_of(ring_machine, wall),
+        here: here_tag(machines),
+        open: open,
+        row_link: link_from(assigns.nav_active),
+        open_pin: RailMenu.open_pin(assigns),
+        wall: wall,
+        blank?:
+          open != nil and Enum.any?(Map.get(assigns.threads, "blank", []), &(&1.slug == open)),
+        filterable: filterable(assigns),
+        shown_places: places,
+        projects: Enum.find(places, &(&1.key == :projects))
+      )
+
+    assign(socket, :project_rows, project_rows(socket.assigns, peer_projects))
   end
 
   # The rows under Projects, this machine's first. Each says all that its markup reads, so a
@@ -824,55 +893,6 @@ defmodule OnticWeb.Rail do
   # keys its rows.
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    peer_projects =
-      Enum.filter(assigns.peer_projects, &Remote.in_focus?(&1.domain, assigns.focus))
-
-    peer_keys = Enum.map(peer_projects, & &1.key)
-    wall = DomainFocus.wall(assigns.focus)
-    %{open: open, machines: machines, picked: picked, list: list} = shown(assigns)
-    ring_machine = machine_of(open, assigns.peers) || if(picked != instance_name(), do: picked)
-
-    places =
-      Enum.map(assigns.places, fn place ->
-        place = focus_children(place, assigns)
-        if place.key == :projects, do: Map.put(place, :peer_keys, peer_keys), else: place
-      end)
-
-    # A project whose page leads to the one here has one row, while this machine lists it.
-    listed =
-      for %{key: :projects, children: children} <- places,
-          child <- children,
-          into: MapSet.new() do
-        {child[:domain], child.key}
-      end
-
-    {twins, peer_projects} =
-      Enum.split_with(peer_projects, &(&1.here? and {&1.domain, &1.slug} in listed))
-
-    assigns =
-      assign(assigns,
-        twins: Map.new(twins, &{{:projects, "peer:" <> &1.key}, {&1.domain, &1.slug}}),
-        list: list,
-        select_at: select_at(list),
-        home: home_row(assigns.waiting),
-        machines: machines,
-        picked: picked,
-        ring_machine: ring_machine,
-        theirs: rings_of(ring_machine, wall),
-        here: here_tag(machines),
-        open: open,
-        row_link: link_from(assigns.nav_active),
-        open_pin: RailMenu.open_pin(assigns),
-        wall: wall,
-        blank?:
-          open != nil and Enum.any?(Map.get(assigns.threads, "blank", []), &(&1.slug == open)),
-        filterable: filterable(assigns),
-        shown_places: places,
-        projects: Enum.find(places, &(&1.key == :projects))
-      )
-
-    assigns = assign(assigns, :project_rows, project_rows(assigns, peer_projects))
-
     ~H"""
     <aside
       id="rail"

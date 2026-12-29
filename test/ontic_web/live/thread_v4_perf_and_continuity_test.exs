@@ -7,6 +7,7 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
 
   alias Ontic.{Agents, Projects, Repo, Threads}
   alias Ontic.Harness.History.Claude
+  alias Ontic.Ops.HostLoad
   alias Ontic.Sessions.Session
   alias OnticWeb.Components.ThreadContextComponents
   alias OnticWeb.HookSource
@@ -237,6 +238,23 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
       render_async(view)
       assert OnticWeb.QuietView.answers(view) == []
     end
+  end
+
+  @tag spec: "ontic.web.shell.req.quiet_sidebar"
+  test "a new reading of the machine's load sends the sidebar's gauge alone", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+    render_async(view)
+    load = &HostLoad.snapshot({&1, 1.0, 1.0}, 8)
+    Rail.reload(view.pid, load.(1.0))
+
+    parts = OnticWeb.QuietView.answers(view, &Rail.reload(&1, load.(6.0)))
+    sent = inspect(parts, limit: :infinity, printable_limit: :infinity)
+    assert sent =~ "0.75 times core count"
+
+    # The component each part is of: the gauge's or its sheet's, so none holds a row or a place.
+    {components, _ids, _next} = :sys.get_state(view.pid).components
+    drawn = for %{c: part} <- parts, {cid, _diff} <- part, do: elem(components[cid], 0)
+    assert Enum.uniq(drawn) == [OnticWeb.MachineGauge]
   end
 
   test "PM thread -> Home preserves data-top=\"true\" and ThreadScroll never auto-snaps Home to bottom or arms earlierIO on restore",

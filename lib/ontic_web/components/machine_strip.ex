@@ -31,7 +31,7 @@ defmodule OnticWeb.MachineStrip do
 
   alias Ontic.Fleet.Remote
   alias Ontic.Ops.HostLoad
-  alias OnticWeb.DomainFocus
+  alias OnticWeb.{DomainFocus, MachineGauge}
 
   @type machine :: %{
           name: String.t(),
@@ -157,9 +157,11 @@ defmodule OnticWeb.MachineStrip do
         >
           <.identity machine={m} lit?={@picked == m.name} />
         </.button>
-        <.gauge_button
-          id={dom_id(@id, :load, m.name)}
-          sheet={dom_id(@id, :sheet, m.name)}
+        <.live_component
+          module={MachineGauge}
+          id={MachineGauge.id(@id, :button, m.name)}
+          part={:button}
+          strip={@id}
           machine={m}
         />
       </div>
@@ -350,8 +352,9 @@ defmodule OnticWeb.MachineStrip do
 
   attr :sheet, :string, required: true, doc: "the id of the sheet it opens"
 
+  @doc "The gauge of a machine's line, drawn by `OnticWeb.MachineGauge`."
   # One fixed width, so a new reading never moves the counts.
-  defp gauge_button(assigns) do
+  def gauge_button(assigns) do
     ~H"""
     <.button
       id={@id}
@@ -431,48 +434,64 @@ defmodule OnticWeb.MachineStrip do
       role="dialog"
       aria-labelledby={dom_id(@id, :title, m.name)}
     >
-      <div class="flex items-baseline justify-between gap-3">
-        <h2
-          id={dom_id(@id, :title, m.name)}
-          class="min-w-0 font-mono text-body font-semibold break-words text-ink"
-        >
-          {m.name}<span class="sr-only"> load</span>
-        </h2>
-        <.figure load={m.load} class="shrink-0 text-lead" />
-      </div>
-      <div :if={known?(m.load)} aria-hidden="true" class="grid gap-1.5">
-        <.gauge load={m.load} class="h-2" />
-        <div class="relative flex justify-between text-caption text-graphite tabular-nums">
-          <span>0</span>
-          <span class="absolute left-1/2 -translate-x-1/2">1×</span>
-          <span>2×</span>
-        </div>
-      </div>
-      <div :if={known?(m.load)} class="grid gap-2">
-        <div class="flex items-baseline justify-between gap-3">
-          <h3 class="text-meta font-semibold text-ink">Load average</h3>
-          <span class="text-meta text-graphite tabular-nums">{cores(m.load.cores)}</span>
-        </div>
-        <dl class="grid gap-1 text-meta">
-          <div :for={{span, load} <- averages(m.load)} class="flex justify-between gap-3">
-            <dt class="text-graphite">{span}</dt>
-            <dd class="text-ink tabular-nums">{decimals(load)}</dd>
-          </div>
-        </dl>
-      </div>
-      <p :if={not known?(m.load)} class="text-meta text-graphite">
-        No load reading from this machine.
-      </p>
-      <div
-        class="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-3 text-meta text-ink-2 tabular-nums"
-        data-agents
-      >
-        <%= for {{kind, word}, i} <- Enum.with_index(signals()) do %>
-          <span :if={i > 0} aria-hidden="true" class="text-graphite">·</span>
-          <.signal kind={kind} count={m[kind]} word={word} lit?={m[kind] == 0} spell? />
-        <% end %>
-      </div>
+      <.live_component
+        module={MachineGauge}
+        id={MachineGauge.id(@id, :sheet, m.name)}
+        part={:sheet}
+        strip={@id}
+        machine={m}
+      />
     </.sheet>
+    """
+  end
+
+  attr :strip, :string, required: true, doc: "the strip's id"
+  attr :machine, :map, required: true
+
+  @doc "What stands in a gauge's sheet, drawn by `OnticWeb.MachineGauge`."
+  def reading(assigns) do
+    ~H"""
+    <div class="flex items-baseline justify-between gap-3">
+      <h2
+        id={dom_id(@strip, :title, @machine.name)}
+        class="min-w-0 font-mono text-body font-semibold break-words text-ink"
+      >
+        {@machine.name}<span class="sr-only"> load</span>
+      </h2>
+      <.figure load={@machine.load} class="shrink-0 text-lead" />
+    </div>
+    <div :if={known?(@machine.load)} aria-hidden="true" class="grid gap-1.5">
+      <.gauge load={@machine.load} class="h-2" />
+      <div class="relative flex justify-between text-caption text-graphite tabular-nums">
+        <span>0</span>
+        <span class="absolute left-1/2 -translate-x-1/2">1×</span>
+        <span>2×</span>
+      </div>
+    </div>
+    <div :if={known?(@machine.load)} class="grid gap-2">
+      <div class="flex items-baseline justify-between gap-3">
+        <h3 class="text-meta font-semibold text-ink">Load average</h3>
+        <span class="text-meta text-graphite tabular-nums">{cores(@machine.load.cores)}</span>
+      </div>
+      <dl class="grid gap-1 text-meta">
+        <div :for={{span, load} <- averages(@machine.load)} class="flex justify-between gap-3">
+          <dt class="text-graphite">{span}</dt>
+          <dd class="text-ink tabular-nums">{decimals(load)}</dd>
+        </div>
+      </dl>
+    </div>
+    <p :if={not known?(@machine.load)} class="text-meta text-graphite">
+      No load reading from this machine.
+    </p>
+    <div
+      class="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-3 text-meta text-ink-2 tabular-nums"
+      data-agents
+    >
+      <%= for {{kind, word}, i} <- Enum.with_index(signals()) do %>
+        <span :if={i > 0} aria-hidden="true" class="text-graphite">·</span>
+        <.signal kind={kind} count={@machine[kind]} word={word} lit?={@machine[kind] == 0} spell? />
+      <% end %>
+    </div>
     """
   end
 
