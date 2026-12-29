@@ -735,15 +735,19 @@ defmodule OnticWeb.ArtifactsDrawer do
   end
 
   defp row_title(name) do
-    absolute? =
-      String.contains?(name, "/") and
-        Path.type(Paths.expand_home(name, Paths.home())) == :absolute
+    file = Path.basename(name)
+    ext = Path.extname(file)
 
-    if not String.contains?(name, "://") and (absolute? or name =~ ~r{^\S+/\S+$}) do
-      {Path.basename(name), Paths.condense(Path.dirname(name))}
+    if file != ext and ext =~ ~r/\A\.[a-z]\w*\z/i and file_path?(name) do
+      {file, Paths.condense(Path.dirname(name))}
     else
       {name, nil}
     end
+  end
+
+  defp file_path?(name) do
+    not String.ends_with?(name, "/") and not String.contains?(name, "://") and
+      (name =~ ~r{^\S+/\S+$} or Path.type(Paths.expand_home(name, Paths.home())) == :absolute)
   end
 
   attr :row, :map, required: true

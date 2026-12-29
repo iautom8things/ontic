@@ -213,15 +213,19 @@ defmodule OnticWeb.ArtifactsDrawerTest do
     test "path titles lead with the filename and keep the full path for search and reading",
          ctx do
       session = session!(ctx.pm, ctx.thread)
-      titles = ["/notes/reports/first.md", "~/notes/second draft.md", "reports/third.md"]
+
+      titles = [
+        "/srv/demo/notes/2026-12-28-architecture-notes.md",
+        "~/file.md",
+        "~/notes/second draft.md",
+        "docs/AGENT.md"
+      ]
 
       files =
         for {title, seq} <- Enum.with_index(titles, 1) do
           {exoterm!(session, seq, "file-#{seq}", title), title}
         end
 
-      report = exoterm!(session, 4, "report", "Harbor API report")
-      link = exoterm!(session, 5, "link", "https://example.org/harbor")
       view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
 
       for {key, title} <- files do
@@ -232,12 +236,39 @@ defmodule OnticWeb.ArtifactsDrawerTest do
         assert has_element?(view, "#{pick} .text-graphite", Path.dirname(title))
       end
 
-      assert has_element?(view, "#artifact-pick-#{report} .text-ink", "Harbor API report")
-      assert has_element?(view, "#artifact-pick-#{link} .text-ink", "https://example.org/harbor")
+      view |> form("#artifacts-search", %{q: "/demo/notes"}) |> render_change()
+      assert has_element?(view, "#artifacts-rows .text-ink", "2026-12-28-architecture-notes.md")
+      refute has_element?(view, "#artifacts-rows .text-ink", "AGENT.md")
+    end
 
-      view |> form("#artifacts-search", %{q: "/notes/reports"}) |> render_change()
-      assert has_element?(view, "#artifacts-rows .text-ink", "first.md")
-      refute has_row?(view, report)
+    @tag spec: "ontic.artifacts.drawer"
+    test "titles without a file path stay whole even when they contain slashes", ctx do
+      session = session!(ctx.pm, ctx.thread)
+
+      titles = [
+        "Harbor API report",
+        "https://example.org/harbor.md",
+        "Q1/Q2",
+        "Example.run/1",
+        "/usage vs /chat",
+        "feat/example",
+        "/notes/reports/",
+        "/notes/archive.md/",
+        "/notes/.env",
+        "/",
+        "draft.md"
+      ]
+
+      rows =
+        for {title, seq} <- Enum.with_index(titles, 1) do
+          {exoterm!(session, seq, "report-#{seq}", title), title}
+        end
+
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+
+      for {key, title} <- rows do
+        assert has_element?(view, "#artifact-pick-#{key}:not([title]) .text-ink", title)
+      end
     end
 
     @tag spec: "ontic.artifacts.drawer"
