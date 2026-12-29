@@ -145,7 +145,8 @@ defmodule OnticWeb.ThreadLive.Home do
       home_order: [],
       home_shelves: %{},
       home_batch: [],
-      home_held: false
+      home_held: false,
+      home_drawn: nil
     )
   end
 
@@ -287,17 +288,19 @@ defmodule OnticWeb.ThreadLive.Home do
 
         socket = assign(socket, home_coalesce_dirty: dirty)
         # The page already holds the new rows, so an answered card takes its place now.
-        if mode == :full, do: sync_waiting_stream(socket), else: socket
+        if mode == :full, do: sync_waiting_stream(socket, :if_changed), else: socket
     end
   end
 
-  defp apply_home_refresh(socket, :full), do: load(socket)
+  # Every thread, worker, session and linked machine that moves comes through here, and most
+  # change no row.
+  defp apply_home_refresh(socket, :full), do: load(socket, redraw: :if_changed)
 
   defp apply_home_refresh(socket, :ops) do
     socket
     |> refresh_live_ops()
     |> refresh_changes()
-    |> sync_waiting_stream()
+    |> sync_waiting_stream(:if_changed)
   end
 
   # Shell coalesces presence announcements and consumes them before Home's
@@ -680,7 +683,7 @@ defmodule OnticWeb.ThreadLive.Home do
       )
       |> put_focus()
       |> load_details()
-      |> sync_waiting_stream()
+      |> sync_waiting_stream(Keyword.get(opts, :redraw, :always))
     end
   end
 
@@ -988,9 +991,15 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
+  # A stream sends every row again on each reset, so `:if_changed` leaves out one that would
+  # draw the same. After a tap the reset always goes out, since the browser may have hidden
+  # or locked a row by itself.
+  defp sync_waiting_stream(socket, mode \\ :always)
+
   defp sync_waiting_stream(
          %{assigns: %{home_on: true, attention: %Attention{} = state, home_lead: %{} = lead}} =
-           socket
+           socket,
+         mode
        ) do
     rows = state.rows
     socket = keep_answered(socket, state)
@@ -1031,9 +1040,12 @@ defmodule OnticWeb.ThreadLive.Home do
     # While an answered card stands, the batch buttons stand too, so nothing above it moves.
     kept? = kept != %{}
     batch = if kept?, do: socket.assigns.home_batch, else: batch_buttons(state, lead)
+    drawn = drawn(socket, items, {group_by, row_projects})
+    same? = mode == :if_changed and drawn == socket.assigns.home_drawn
 
     socket
     |> assign(
+      home_drawn: drawn,
       home_batch: batch,
       home_order: Enum.map(rows, & &1.id),
       home_shelves: Map.new(rows, &{&1.id, &1.shelf}),
@@ -1041,10 +1053,22 @@ defmodule OnticWeb.ThreadLive.Home do
       home_held: socket.assigns.home_held and rows != [],
       home_lead: Map.merge(lead, %{kept?: kept?, batch: batch, row_projects: row_projects})
     )
-    |> stream(:home_waiting, items, reset: true)
+    |> then(&if(same?, do: &1, else: stream(&1, :home_waiting, items, reset: true)))
   end
 
-  defp sync_waiting_stream(socket), do: socket
+  defp sync_waiting_stream(socket, _mode), do: socket
+
+  # Everything a row of the index is drawn from (`index/1`).
+  defp drawn(%{assigns: assigns}, items, grouping) do
+    %{
+      items: items,
+      grouping: grouping,
+      day: Stamp.today(),
+      decisions: assigns.home_lead[:decisions],
+      failing: Attention.failing(assigns.attention),
+      kept: Map.take(assigns, ~w(home_open home_details home_names home_approving home_retries)a)
+    }
+  end
 
   # The batch buttons the index shows now. Clear stale stands beside the backlog line instead
   # while there is one.
