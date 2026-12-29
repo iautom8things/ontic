@@ -10983,7 +10983,8 @@ defmodule OnticWeb.ThreadComponents do
   "Last turn" first, which is their newest prompt and has no second row, and "Earlier messages" next while
   `#show-earlier` shows. The row for the turn in view carries aria-current and the 2 px ink bar, and takes focus.
   A pick reveals that entry (`#rail-reveal`) and leaves the sheet open for the next one: Escape,
-  a tap outside or another page closes it.
+  a tap outside or another page closes it. On a wide desk the thread makes room for it
+  (`html[data-turn-index]` in app.css), so it covers no message.
   """
   def turn_index(assigns) do
     ~H"""
@@ -11257,6 +11258,7 @@ defmodule OnticWeb.ThreadComponents do
           if (this.dirty) cancelAnimationFrame(this.dirty)
           clearTimeout(this.resting)
           this.stop()
+          delete document.documentElement.dataset.turnIndex
         },
         // The spine shows only when the lane's text edge leaves the 24 px
         // hanging mark (36 px left of it) 32 px clear of #main's left edge
@@ -11551,10 +11553,21 @@ defmodule OnticWeb.ThreadComponents do
         },
         // The index opens: fill its rows and light the turn in view.
         index() {
-          if (!this.open()) return void (this.picked = null)
+          if (!this.open()) {
+            this.picked = null
+            return requestAnimationFrame(() => this.leave())
+          }
+          document.documentElement.dataset.turnIndex = ""
           this.sync()
           this.fill()
           this.showCurrent()
+        },
+        // The room beside the thread goes once a press is over: a pointer down outside closes
+        // the index, and what they press must not move before the click lands on it.
+        leave() {
+          if (this.open()) return
+          if (!document.querySelector("#thread:active")) return void delete document.documentElement.dataset.turnIndex
+          setTimeout(() => this.leave(), 50)
         },
         // The rows, the newest prompt first. While it is open the list and the focus stay
         // on the rows they were on, whatever comes or goes around them.

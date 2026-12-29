@@ -3623,6 +3623,20 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* While Jump to a turn is open it stands in the Inspector's column and the thread makes room, so
+   it covers no message. The hook sets the mark (.ThreadRail). What takes that side already keeps
+   its own margin, and the list opens over it. Under 1280px the thread would get too narrow. */
+@media (min-width: 80rem) {
+  :where(:root[data-turn-index]) #thread {
+    margin-inline-end: calc(var(--o-layout-drawer) + var(--o-side-end, 0px));
+  }
+
+  :root[data-turn-index] #turn-index {
+    left: auto !important;
+    right: calc(var(--o-sp-2) + var(--o-side-end, 0px)) !important;
+  }
+}
+
 /* A mark and a name on one line of a tight row (Marks.runs_on/1, cut). What has no
    room wraps to a line that is cut off, so a screen reader still has the name: first
    the name, when three letters and an ellipsis do not fit, then the whole tag. */
