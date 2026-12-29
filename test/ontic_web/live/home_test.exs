@@ -817,11 +817,25 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(view, "#waiting-row-#{bw.id}-mark")
     refute has_element?(view, "#waiting-row-#{bw.id}-mark[disabled]")
     assert has_element?(view, "button#lamp-bw", "bw board not answering")
+    assert has_element?(view, "#home-bw-missing", "The other boards are up to date.")
 
     view |> element("#lamp-bw") |> render_click()
     assert has_element?(view, "#source-sheet[data-source=bw]", "A bw board is not answering")
     assert has_element?(view, "#source-sheet-words", "missing until bw can read it")
     assert has_element?(view, "#source-sheet-error", birch <> ": bw failed")
+
+    # The board still fails: the note and its Retry stay. Then it answers, and both go.
+    view |> element("#home-bw-retry", "Retry bw") |> render_click()
+    assert has_element?(view, "#home-bw-retry[disabled]", "Asking bw")
+    render_async(view)
+    assert has_element?(view, "#home-bw-retry:not([disabled])", "Retry bw")
+
+    Agent.update(Ontic.AttentionFakes.Bw, &Map.put(&1, :raise, []))
+    view |> element("#home-bw-retry") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#home-bw-missing")
+    refute has_element?(view, "#home-bw-retry")
+    assert Enum.count(Attention.state().rows, &(&1.kind == :bw)) == 2
   end
 
   @tag spec: "ontic.attention.failing_source_lamp"
@@ -846,6 +860,7 @@ defmodule OnticWeb.HomeTest do
     view = home(conn)
 
     assert has_element?(view, "button#lamp-bw", "bw not answering")
+    assert has_element?(view, "#home-bw-missing", "from the last good check")
     refute has_element?(view, "#lamp-slack")
     assert has_element?(view, "button#lamp-mcpd", "mcpd not answering")
     refute has_element?(view, "#source-sheet")
@@ -1866,8 +1881,10 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(
              view,
              "#home-uncited-codex",
-             "In 2 turns of the last 7 days, Codex answered without citing the facts Ontic gave it."
+             "In 2 turns of the last 7 days, Codex did not say which of Ontic's facts its answer used."
            )
+
+    assert has_element?(view, "#home-uncited-codex-help", "The old replies stay as they are.")
 
     assert has_element?(view, "#rerun-codex[href='/projects/triage?tab=handover#acceptance']")
     refute has_element?(view, "#home-uncited-claude")

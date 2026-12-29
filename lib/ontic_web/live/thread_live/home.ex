@@ -2866,10 +2866,16 @@ defmodule OnticWeb.ThreadLive.Home do
             </.button>
           </div>
           <div :for={{harness, n} <- @lead.uncited} id={"home-uncited-" <> harness} class="grid gap-2">
-            <p class="text-body text-ink">
+            <p class="max-w-(--o-layout-object) text-body text-ink">
               In {turns(n)} of the last {Status.uncited_days()} days,
               <.harness_name harness={harness_key(harness)} />
-              answered without citing the facts Ontic gave it.
+              did not say which of Ontic's facts its answer used.
+            </p>
+            <p
+              id={"home-uncited-" <> harness <> "-help"}
+              class="max-w-(--o-layout-object) text-body-sm text-graphite"
+            >
+              You can leave this: a turn drops out of the count after {Status.uncited_days()} days. Re-run acceptance asks your saved test questions again and opens the results. The old replies stay as they are.
             </p>
             <div>
               <.button
@@ -2900,8 +2906,15 @@ defmodule OnticWeb.ThreadLive.Home do
           <%!-- A lamp opens its source's sheet: a popover under the lamp on the
                desk, a bottom sheet on the phone, over the page and never in
                its flow (Surfaces.sheet/1). --%>
-          <div :if={@failing != [] or @peers_down != []} class="relative">
-            <div id="source-lamps" class="flex flex-wrap gap-2">
+          <div :if={@failing != [] or @peers_down != []} class="relative grid gap-2">
+            <p
+              :if={Keyword.has_key?(@failing, :bw)}
+              id="home-bw-missing"
+              class="max-w-(--o-layout-object) text-body-sm text-ink"
+            >
+              {bw_missing(Attention.partial?(@attention, :bw))}
+            </p>
+            <div id="source-lamps" class="flex flex-wrap items-center gap-2">
               <.peer_lamp :for={peer <- @peers_down} peer={peer} open={@peer_sheet == peer.name} />
               <button
                 :for={{source, _message} <- @failing}
@@ -2933,6 +2946,17 @@ defmodule OnticWeb.ThreadLive.Home do
                   ]}
                 />
               </button>
+              <.button
+                :if={Keyword.has_key?(@failing, :bw)}
+                id="home-bw-retry"
+                type="button"
+                size="sm"
+                phx-click="att_source_retry"
+                phx-value-source="bw"
+                disabled={MapSet.member?(@retrying, :bw)}
+              >
+                <.retry_words name="bw" retrying={MapSet.member?(@retrying, :bw)} />
+              </.button>
             </div>
 
             <.source_sheet
@@ -3659,15 +3683,33 @@ defmodule OnticWeb.ThreadLive.Home do
           phx-value-source={@source}
           disabled={@retrying}
         >
-          <.spinner :if={@retrying} size="md" />
-          <.icon :if={!@retrying} name="hero-arrow-path-mini" class="size-4" />
-          {if(@retrying, do: "Asking #{@name}", else: "Retry #{@name}")}
+          <.retry_words name={@name} retrying={@retrying} />
         </.button>
         <.diagnose id="source-sheet-diagnose" failure={source_failure(assigns)} />
       </div>
     </.sheet>
     """
   end
+
+  attr :name, :string, required: true
+  attr :retrying, :boolean, required: true
+
+  defp retry_words(assigns) do
+    ~H"""
+    <.spinner :if={@retrying} size="md" />
+    <.icon :if={!@retrying} name="hero-arrow-path-mini" class="size-4" />
+    {if(@retrying, do: "Asking #{@name}", else: "Retry #{@name}")}
+    """
+  end
+
+  # What the list may lack while bw does not answer, in part or in whole.
+  defp bw_missing(true),
+    do:
+      "Ontic could not read every bw board, so tickets that need you may be missing here. The other boards are up to date."
+
+  defp bw_missing(false),
+    do:
+      "Ontic could not read your bw boards, so new tickets that need you may be missing here. The tickets shown are from the last good check."
 
   # What the sheet's Diagnose sends.
   defp source_failure(assigns) do
