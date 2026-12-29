@@ -217,9 +217,8 @@ defmodule OnticWeb.Peer.ReadController do
     domains_of = if one, do: Map.new(Repo.all(from p in Project, select: {p.slug, p.domain}))
 
     pr_watches =
-      for watch <- pr_watches_json(now),
+      for watch <- pr_watches_json(now, one),
           pr_keep.(watch),
-          one in [nil, one && Scope.target_domain(watch["target_kind"], watch["target_ref"])],
           do:
             if(one in [nil, domains_of[watch["project"]]],
               do: watch,
@@ -982,9 +981,10 @@ defmodule OnticWeb.Peer.ReadController do
   # Domain-filtered PR watches for peer snapshots: strict safe enums/counts/metadata
   # only (never GitHub-authored title, head_ref, or check names/URLs) so the
   # cross-machine prompt-injection wall stays intact.
-  defp pr_watches_json(now) do
+  defp pr_watches_json(now, one) do
     watches =
       PrWatcher.list()
+      |> Enum.filter(&(one in [nil, one && Scope.watch_domain(&1)]))
       |> Enum.filter(fn w ->
         if w.status in [:merged, :closed, :stopped] do
           ended_at = w.state_changed_at || w.updated_at || w.inserted_at

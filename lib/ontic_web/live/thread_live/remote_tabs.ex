@@ -251,7 +251,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
 
     seen =
       for watch <- Repo.all(from w in PrWatcher.Watch, where: w.id in ^ids),
-          Scope.target_domain(watch.target_kind, watch.target_ref) == focus,
+          Scope.watch_domain(watch) == focus,
           into: MapSet.new(),
           do: watch.id
 

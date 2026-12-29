@@ -432,6 +432,33 @@ defmodule OnticWeb.Peer.ScopeTest do
     end
   end
 
+  test "a pull request whose owner is gone goes by the domain of its repository" do
+    [work, personal] =
+      for domain <- [:work, :personal] do
+        for {kind, number} <- [agent: 1, thread: 2, worker: 3] do
+          insert!(%Watch{
+            repo_slug: "owner/#{domain}",
+            pr_number: number,
+            domain: domain,
+            target_kind: kind,
+            target_ref: Ecto.UUID.generate(),
+            expires_at: DateTime.add(DateTime.utc_now(), 7, :day)
+          })
+        end
+      end
+
+    for {domain, mine, others} <- [{"work", work, personal}, {"personal", personal, work}] do
+      allow!([domain])
+      rows = json_response(call(:get, "/peer/v1/snapshot"), 200)["pr_watches"]
+      assert Enum.map(rows, & &1["id"]) == Enum.map(mine, & &1.id)
+      assert Enum.all?(rows, & &1["target_gone"])
+
+      stop = &call(:post, "/peer/v1/operator/pr_watches/stop", %{"watch_id" => hd(&1).id}).status
+      assert stop.(others) == 403
+      assert stop.(mine) == 200
+    end
+  end
+
   test "what was said is found by its project, with no count of the rest", c do
     stamp = DateTime.to_iso8601(DateTime.utc_now())
 
