@@ -18,19 +18,64 @@ on:
         description: The first two numbers of the version
         type: string
         required: true
+      compile_on:
+        description: A faster runner with the same system, for the code that is the same on every processor
+        type: string
+        default: ""
+
+# Both jobs use the same versions, so the compiled code fits the runtime it is packed with.
+env:
+  MIX_ENV: prod
+  OTP_VERSION: "28.3.1"
+  ELIXIR_VERSION: "1.19.5"
+  ONTIC_DB: ${{ inputs.database }}
+  BUILD: ${{ inputs.database == 'sqlite' && '_build/sqlite' || '_build' }}
 
 jobs:
+  # Compiled Elixir is the same on every processor. Native code comes from the dependencies and from Go,
+  # and the runner of the target builds those itself.
+  compile:
+    if: inputs.compile_on != ''
+    permissions: {}
+    timeout-minutes: 25
+    runs-on: ${{ inputs.compile_on }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: erlef/setup-beam@fc68ffb90438ef2936bbb3251622353b3dcb2f93 # v1.24.0
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+      # The Apple build of main saves this one.
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            deps
+            ${{ env.BUILD }}
+          key: nightly-darwin-arm64-${{ inputs.database }}-otp${{ env.OTP_VERSION }}-ex${{ env.ELIXIR_VERSION }}-${{ hashFiles('mix.lock') }}
+      - run: mix do deps.get --check-locked + deps.compile
+      - name: Name the build by its place on main
+        run: echo "ONTIC_VERSION=${{ inputs.line }}.$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+      - run: mix do compile --warnings-as-errors + assets.deploy
+      - run: tar -czf app.tar.gz "$BUILD/prod/lib/ontic" priv/static
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-${{ inputs.target }}-${{ inputs.database }}
+          path: app.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   pack:
+    needs: compile
+    if: ${{ !cancelled() && !failure() }}
     permissions: {}
     # The Intel runner needs most of an hour when the cached dependencies are gone.
     timeout-minutes: ${{ inputs.target == 'darwin-x86_64' && 90 || 25 }}
     runs-on: ${{ inputs.runner }}
-    env:
-      MIX_ENV: prod
-      OTP_VERSION: "28.3.1"
-      ELIXIR_VERSION: "1.19.5"
-      ONTIC_DB: ${{ inputs.database }}
-      BUILD: ${{ inputs.database == 'sqlite' && '_build/sqlite' || '_build' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -82,7 +127,14 @@ jobs:
         run: |
           echo "ONTIC_VERSION=${{ inputs.line }}.$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
           echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
-      - run: mix do compile --warnings-as-errors + assets.deploy + release
+      - if: inputs.compile_on == ''
+        run: mix do compile --warnings-as-errors + assets.deploy + release
+      - if: inputs.compile_on != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-${{ inputs.target }}-${{ inputs.database }}
+      - if: inputs.compile_on != ''
+        run: tar -xzf app.tar.gz && mix release --no-compile
       - name: Pack it once and start it from an empty home
         run: >-
           python3 -B packaging/nightly.py --database "$ONTIC_DB" --release "$BUILD/prod/rel/ontic"
