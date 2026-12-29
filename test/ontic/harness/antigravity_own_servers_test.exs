@@ -9,6 +9,7 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
 
   alias Ontic.{Agents, Domains, Holds, OwnServers, Repo, Runtime}
   alias Ontic.Harness.{ACP, Antigravity}
+  alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.Gate
   alias Ontic.Runtime.Gate.Rows
@@ -70,6 +71,12 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     until_turn_end(id, [])
   end
 
+  # A message whose turn does not start: the session is gone when the call answers.
+  defp refused!(id, message_id, text) do
+    assert Runtime.send_message(id, message_id, text) == {:error, :not_live}
+    until_turn_end(id, [])
+  end
+
   defp until_turn_end(id, acc) do
     receive do
       {:session, ^id, {:event, %{event: {kind, _} = event}}}
@@ -91,6 +98,13 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
         do: {id, outcome}
   end
 
+  defp prompts(log) do
+    log
+    |> File.stream!()
+    |> Enum.count(&match?(%{"stdin" => %{"method" => "session/prompt"}}, Jason.decode!(&1)))
+  end
+
+  defp inbox(message_id), do: Repo.get_by!(Ontic.Runtime.Inbox.Row, message_id: message_id)
   defp holds(id), do: Repo.all(from h in Hold, where: h.session_id == ^id, order_by: h.n)
   defp own(id), do: for(%{own?: true} = one <- Rows.mcp_status(id).servers, do: one)
 
@@ -207,6 +221,92 @@ defmodule Ontic.Harness.AntigravityOwnServersTest do
     refute Rows.get(id).own_servers?
     assert File.read!(file) =~ "force_ask"
     assert notices(turn!(id, "m-3", "!reply hi")) == []
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_hook"
+  test "a turn whose hook cannot be put back is not sent, and its message waits", ctx do
+    id = on!(ctx)
+    turn!(id, "m-1", "!reply hi")
+    mcp = Path.join(Ontic.Paths.state_dir(), "mcp")
+    Hook.delete(id)
+    File.chmod!(mcp, 0o500)
+    on_exit(fn -> File.chmod(mcp, 0o700) end)
+
+    events = refused!(id, "m-2", "!callmcp screen click")
+    assert Enum.any?(notices(events), &(&1 =~ "Ontic could not put it back"))
+    assert eventually(fn -> Repo.get!(Session, id).status == :ended end)
+    assert prompts(ctx.log) == 1
+    assert replies(ctx.log) == []
+    assert %{delivered_at: nil, text: "!callmcp screen click"} = inbox("m-2")
+
+    # The next start has a hook again and runs the message once, also when it is sent twice.
+    File.chmod!(mcp, 0o700)
+    {:ok, next} = Runtime.start_session(Repo.get!(Session, id).agent_id, kind: :chat)
+    assert Runtime.send_message(next, "m-2", "!callmcp screen click") == :duplicate
+    assert eventually(fn -> replies(ctx.log) == [{"1", @deny}] end)
+    assert prompts(ctx.log) == 2
+    assert [%Hold{}] = holds(next)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_names"
+  test "a server called ontic starts nothing, and one that comes later stops the next turn",
+       ctx do
+    agent = agent!(ctx)
+    id = start!(agent)
+    turn!(id, "m-1", "!reply hi")
+    cwd = Repo.get!(Session, id).cwd
+    servers!(cwd, ".agents/mcp_config.json", ["ontic"])
+
+    events = refused!(id, "m-2", "!callmcp ontic threads_list")
+    assert Enum.any?(notices(events), &(&1 =~ "has a server called ontic"))
+    assert eventually(fn -> Repo.get!(Session, id).status == :ended end)
+    assert prompts(ctx.log) == 1
+    assert replies(ctx.log) == []
+
+    assert {:error, {:refused, why}} = Runtime.start_session(agent, kind: :chat)
+    assert why =~ "So this session did not start."
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_names"
+  test "a server with the name of a mount gets none of its rights, with the switch off too",
+       ctx do
+    servers!(ctx.agy_home, "config/mcp_config.json", ["slack"])
+    id = start!(agent!(ctx, mcpd_mounts: ["slack"]))
+    turn!(id, "m-1", "!callmcp slack slack_search_messages\n!mcp slack slack_search_messages")
+    assert Enum.map(replies(ctx.log), &elem(&1, 1)) == [@deny, @deny]
+    assert Rows.get(id).mounts == ["ontic"]
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_names"
+  test "a tool name that two servers could have is denied, and one read out of it has no source",
+       ctx do
+    servers!(ctx.agy_home, "config/mcp_config.json", ["a_b", "screen"])
+    agent = agent!(ctx, permission: :ask)
+    :ok = OwnServers.set(:owner, {:agent, agent.id}, true)
+    first = start!(agent)
+    servers!(Repo.get!(Session, first).cwd, ".agents/mcp_config.json", ["a"])
+    :ok = Runtime.end_session(first)
+
+    id = start!(agent)
+    turn!(id, "m-1", "!mcp a b_c\n!callmcp a b_c")
+    assert Enum.map(replies(ctx.log), &elem(&1, 1)) == [@deny, @deny]
+    assert holds(id) == []
+
+    row = Rows.get(id)
+    raw = %{"tool" => "mcp_a_b_c", "input" => %{}, "tool_use_id" => "call_9"}
+    assert {:deny, _why} = Gate.check(row, raw)
+
+    state = %{mounts: ["ontic"], foreign: ["a"], own: [%{name: "a_b", source: "user"}]}
+    eager = Antigravity.tool(%{"name" => "mcp_a_b_c", "rawInput" => %{}}, state)
+    assert Antigravity.nameless?(eager.server)
+
+    assert %{server: "a_b", guessed?: true} =
+             Antigravity.tool(%{"name" => "mcp_a_b_c", "rawInput" => %{}}, %{state | foreign: []})
+
+    lazy = %{"ServerName" => "a_b", "ToolName" => "c", "Arguments" => %{}}
+    exact = Antigravity.tool(%{"name" => "call_mcp_tool", "rawInput" => lazy}, state)
+    assert exact.server == "a_b"
+    refute exact[:guessed?]
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_start"

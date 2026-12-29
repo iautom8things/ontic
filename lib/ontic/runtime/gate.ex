@@ -279,8 +279,11 @@ defmodule Ontic.Runtime.Gate do
   end
 
   # agy starts the project's servers with the owner's and has no switch for one, so the gate
-  # keeps them out (ontic.runtime.own_servers.antigravity_start).
-  defp left_out?(call, %{harness: :antigravity, foreign: foreign}), do: call.server in foreign
+  # keeps them out, and a call whose server nobody can tell
+  # (ontic.runtime.own_servers.antigravity_start).
+  defp left_out?(call, %{harness: :antigravity, foreign: foreign}),
+    do: call.server in foreign or Antigravity.nameless?(call.server)
+
   defp left_out?(_call, _context), do: false
 
   # Run free keeps the mount boundary, the outbox and the domain wall, and
@@ -1334,7 +1337,7 @@ defmodule Ontic.Runtime.Gate do
     input = Map.get(raw, "input") || Map.get(raw, :input)
 
     %{server: server, gate: %{tool: canonical, input: arguments}} =
-      Antigravity.tool(%{"name" => tool, "rawInput" => input}, row)
+      called = Antigravity.tool(%{"name" => tool, "rawInput" => input}, row)
 
     raw =
       raw
@@ -1342,17 +1345,19 @@ defmodule Ontic.Runtime.Gate do
       |> Map.put("tool", canonical)
       |> Map.put("input", arguments)
 
-    {canonical, name_own(row, raw, server)}
+    {canonical, name_own(row, raw, server, called[:guessed?] == true)}
   end
 
-  # agy's lazy call names its server exactly.
-  defp name_own(%{own_servers?: true} = row, raw, server) do
+  # agy's lazy call names its server exactly. A name read out of the tool's proves no source.
+  defp name_own(%{own_servers?: true} = row, raw, server, guessed?) do
+    source = if guessed?, do: nil, else: row[:own_sources][server]
+
     raw
     |> Map.delete(:mcp_server)
-    |> Map.put("mcp_server", %{"name" => server, "source" => row[:own_sources][server]})
+    |> Map.put("mcp_server", %{"name" => server, "source" => source})
   end
 
-  defp name_own(_row, raw, _server), do: raw
+  defp name_own(_row, raw, _server, _guessed?), do: raw
 
   # A host's own hook can post a Claude call to `POST /gate` while Claude's
   # callback asks about it. Claude never reuses a tool-use id, so the first

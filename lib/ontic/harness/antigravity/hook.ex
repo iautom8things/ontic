@@ -73,14 +73,18 @@ defmodule Ontic.Harness.Antigravity.Hook do
   @spec write(t() | nil) :: :ok | {:error, File.posix()}
   def write(nil), do: :ok
 
-  def write(%{dir: dir, contents: contents}) do
+  def write(%{dir: dir, contents: contents} = hook) do
     remove(dir)
 
-    with :ok <- File.mkdir_p(agents(dir)),
-         :ok <- File.write(file(dir), contents),
+    # Each part is made new, so none is a link to somewhere else.
+    with :ok <- File.mkdir_p(Path.dirname(dir)),
+         :ok <- File.mkdir(dir),
+         :ok <- File.mkdir(agents(dir)),
+         :ok <- File.write(file(dir), contents, [:exclusive]),
          :ok <- File.chmod(file(dir), 0o400),
-         :ok <- File.chmod(agents(dir), 0o500) do
-      File.chmod(dir, 0o500)
+         :ok <- File.chmod(agents(dir), 0o500),
+         :ok <- File.chmod(dir, 0o500) do
+      if intact?(hook), do: :ok, else: {:error, :eio}
     end
   end
 
@@ -88,10 +92,23 @@ defmodule Ontic.Harness.Antigravity.Hook do
   @spec delete(String.t()) :: :ok
   def delete(id), do: id |> dir() |> remove()
 
-  defp remove(dir) do
-    Enum.each([dir, agents(dir)], &File.chmod(&1, 0o700))
-    _ = File.rm_rf(dir)
-    :ok
+  # An agent may have put a link here. chmod would change what it points to, so a link goes
+  # by itself and only a real folder is opened.
+  defp remove(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :directory}} ->
+        _ = File.chmod(path, 0o700)
+        with {:ok, names} <- File.ls(path), do: Enum.each(names, &remove(Path.join(path, &1)))
+        _ = File.rmdir(path)
+        :ok
+
+      {:ok, _file_or_link} ->
+        _ = File.rm(path)
+        :ok
+
+      {:error, _none} ->
+        :ok
+    end
   end
 
   defp dir(id), do: Path.join([Ontic.Paths.state_dir(), "mcp", "ontic-agy-#{id}"])

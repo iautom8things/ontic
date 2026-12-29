@@ -2470,6 +2470,9 @@ defmodule Ontic.Runtime do
     {:ok, noticed(%{launch | argv: launch.argv ++ guard, codex_mcp_plan: plan}, notice)}
   end
 
+  defp prepare_launch(%Launch{harness: :antigravity} = launch),
+    do: Ontic.OwnServers.Antigravity.prepare(launch)
+
   defp prepare_launch(launch), do: {:ok, launch}
 
   defp codex_project(launch) do

@@ -106,7 +106,9 @@ defmodule Ontic.Harness.ACP do
           required(:summary) => String.t(),
           required(:server) => String.t() | nil,
           required(:gate) => %{tool: String.t(), input: map()},
-          optional(:path) => String.t()
+          optional(:path) => String.t(),
+          optional(:guessed?) => boolean(),
+          optional(:nameless?) => boolean()
         }
 
   @doc "Params of `session/new` (with `:new`), `session/resume` or `session/load`, sessionId aside."
@@ -723,6 +725,7 @@ defmodule Ontic.Harness.ACP do
 
     call =
       name_own(
+        tool,
         %{
           request_id: id,
           tool: tool.gate.tool,
@@ -766,10 +769,12 @@ defmodule Ontic.Harness.ACP do
 
   # With the program's own servers on, the gate goes by the server's exact name. It reads
   # what the harness's own hook recorded for the very same call itself, so the call carries
-  # the id that hook saw. A repeated request gets a check of its own.
-  defp name_own(call, first?, %{own: own} = state) when is_list(own) do
+  # the id that hook saw. A repeated request gets a check of its own. A name Ontic only read
+  # out of the tool's proves no source.
+  defp name_own(tool, call, first?, %{own: own} = state) when is_list(own) do
     if foreign?(call.server, state) do
       source = Enum.find_value(own, &(&1.name == call.server && &1.source))
+      source = if tool[:guessed?], do: nil, else: source
       id = if first?, do: hook_id(call.tool_use_id, state)
 
       Map.merge(call, %{
@@ -781,7 +786,7 @@ defmodule Ontic.Harness.ACP do
     end
   end
 
-  defp name_own(call, _first?, _state), do: call
+  defp name_own(_tool, call, _first?, _state), do: call
 
   # A gate that cannot answer denies: the floor fails closed.
   defp gate_answer(%{mcp_server: _own} = call, _first?, state) do
@@ -1524,12 +1529,12 @@ defmodule Ontic.Harness.ACP do
 
   # A server outside Ontic's and the definition's mounts is foreign: the
   # session runs on, the gate denies its tools and the thread says so once.
-  defp foreign(%{server: server}, state) when is_binary(server) do
+  defp foreign(%{server: server} = tool, state) when is_binary(server) do
     cond do
       server in state.mounts or server in state.foreign ->
         {[], state}
 
-      is_list(state.own) ->
+      is_list(state.own) and tool[:nameless?] != true ->
         unplaced(server, state)
 
       true ->

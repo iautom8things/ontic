@@ -39,7 +39,7 @@ decisions:
   statement: "A program's own servers are what loads when the owner starts it by hand on the same login. The setting is off until the owner turns it on. A thread, an agent, a worker and a helper each have a pick: on, off or none. The nearest pick wins: a thread's, then its agent's, then the setting. A worker's or a helper's comes before its template's. None takes what its starter has. An eval, an extractor and a side chat never load them."
 - id: ontic.runtime.own_servers.off_is_today
   priority: must
-  statement: "With the switch off, Claude, Codex and Antigravity get the same start command, the same hooks and the same answers as before there was a switch. A server the agent does not mount is reported and its tools are denied."
+  statement: "With the switch off, Claude, Codex and Antigravity get the same start command, the same hooks and the same answers as before there was a switch, save a name another server took (ontic.runtime.own_servers.antigravity_names). A server the agent does not mount is reported and its tools are denied."
 - id: ontic.runtime.own_servers.owner_only
   priority: must
   statement: "Only the owner picks, on this machine or a linked one. `Ontic.OwnServers.set/3` refuses every other actor, and no tool reaches it."
@@ -87,10 +87,13 @@ decisions:
   statement: "Codex sends the hook no exact server name, only the tool's name with every other character as an underscore. A server whose name in that form is another's, starts or ends with an underscore or has two in a row stays out. So the server of each call is certain, and a server called `ontic__mail` never passes for Ontic's."
 - id: ontic.runtime.own_servers.antigravity_start
   priority: must
-  statement: "Antigravity starts the owner's servers and the project's, with no switch for one, so the gate tells them apart by the exact name of each call. A server of the owner's settings or of a plugin of theirs is their own. One whose plugin signs in to an account, or that no file tells of, has no source and counts as a connector. A server of the project's folder, up to its repository, is denied and the thread names it: Antigravity starts it in any folder, trusted or not, and keeps no approval for it. Antigravity gives a name to the owner's server first, then to the project's, then to Ontic's. So when either has one called `ontic` or like a mount of the agent, or a settings file cannot be read, the own servers stay off and the thread says why. Antigravity passes on no mark for a tool that only reads, so every tool counts as one that does more."
+  statement: "Antigravity starts the owner's servers and the project's, with no switch for one, so the gate tells them apart by the exact name of each call. A server of the owner's settings or of a plugin of theirs is their own. One whose plugin signs in to an account, or that no file tells of, has no source and counts as a connector. A server of the project's folder, up to its repository, is denied and the thread names it: Antigravity starts it in any folder, trusted or not, and keeps no approval for it. When a settings file cannot be read, the own servers stay off and the thread says why. Antigravity passes on no mark for a tool that only reads, so every tool counts as one that does more."
 - id: ontic.runtime.own_servers.antigravity_hook
   priority: must
-  statement: "Antigravity runs a call when Ontic's hook before it is gone. So before each prompt of a session with the switch on, Ontic checks that the hook's folder holds exactly what it wrote, with the same rights and no link, and that no hooks file of the owner, the project or their plugins names the hook. When one of these fails, the own servers are off for that turn and the rest of the session, the hook is written again under a new name, and the thread shows a warning. A change made while a turn runs is found before the next one."
+  statement: "Antigravity runs a call when Ontic's hook before it is gone, and reads its hooks once for each turn. So before each prompt of a session with the switch on, Ontic checks that the hook's folder holds exactly what it wrote, with the same rights and no link, and that no hooks file of the owner, the project or their plugins names the hook. When one of these fails, the own servers are off for that turn and the rest of the session, the hook is written again under a new name, and the thread shows a warning. When it cannot be written, the turn is not sent, the thread says why, the message waits and the session ends. A change made while a turn runs has no effect on that turn and is found before the next one. Ontic removes a link in the hook's place without following it."
+- id: ontic.runtime.own_servers.antigravity_names
+  priority: must
+  statement: "With the switch on or off, no other server gets the rights of Ontic's own or of a mount through its name. Antigravity gives a name to the owner's server first, then to the project's, then to Ontic's. So a session does not start while the owner's or the project's settings have a server called `ontic`, and it runs without a mount whose name they have, whose calls are then denied. Ontic looks before each prompt, since Antigravity reads the project's servers only then, and a turn that finds one is not sent. Where Antigravity gives only a tool's name, one that two known servers could have is denied, and one read out of it has no source."
 - id: ontic.runtime.own_servers.words
   priority: must
   statement: "Each switch says that reading runs without a question, that what is read can carry instructions, and that Ontic cannot see what a shell command does. It says that on Ask me a tool that sends or changes something asks first, that in Run free the servers of the owner's own settings ask nothing and an account's connectors still ask, and that an agent that controls the screen can click what the owner can, Allow and Approve too. It names how many own servers a live session runs. For a program that cannot have them it gives the reason instead of a switch."
@@ -121,6 +124,7 @@ decisions:
     - ontic.runtime.own_servers.codex_names
     - ontic.runtime.own_servers.antigravity_start
     - ontic.runtime.own_servers.antigravity_hook
+    - ontic.runtime.own_servers.antigravity_names
     - ontic.runtime.own_servers.words
     - ontic.runtime.own_servers.linked
 ```

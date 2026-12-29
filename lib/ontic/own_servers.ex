@@ -244,17 +244,15 @@ defmodule Ontic.OwnServers do
          true <- on?(session),
          {:ok, cwd} <- Launch.cwd(launching, project),
          {:ok, profile} <- Profiles.fetch(version.harness, version.profile) do
-      own_plan(version, profile.home, cwd)
+      own_plan(version.harness, profile.home, cwd)
     else
       _off -> nil
     end
   end
 
   # agy has one home, whatever the profile says.
-  defp own_plan(%{harness: :antigravity} = version, _home, cwd) do
-    mounts = Ontic.Agents.Version.normalize_mounts(Map.get(version, :mcpd_mounts))
-    Antigravity.plan(Ontic.Harness.Antigravity.home(), cwd, mounts)
-  end
+  defp own_plan(:antigravity, _home, cwd),
+    do: Antigravity.plan(Ontic.Harness.Antigravity.home(), cwd)
 
-  defp own_plan(_claude, home, cwd), do: Claude.plan(home, cwd)
+  defp own_plan(:claude, home, cwd), do: Claude.plan(home, cwd)
 end

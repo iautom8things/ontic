@@ -87,6 +87,7 @@ defmodule Ontic.Harness.Antigravity do
   @recorded @recording |> File.read!() |> Jason.decode!() |> get_in(["msg", "result"])
 
   @unnamed "an unnamed MCP server"
+  @unsure "an MCP server with an unsure name"
   @quota ~r/quota|rate.?limit|RESOURCE_EXHAUSTED|\b429\b|usage limit|limit (?:reached|exceeded)/i
   # An error in the log always carries the code of a limit, so there only the
   # words of one count.
@@ -422,7 +423,7 @@ defmodule Ontic.Harness.Antigravity do
   @doc """
   An agy tool call as Ontic reads it. `run_command` is Bash to the gate and
   the thread; `mcp_<server>_<tool>` is `mcp__<server>__<tool>`, the server
-  matched against the session's known servers first; `call_mcp_tool` is
+  matched against the session's known servers first, and denied when two of them match; `call_mcp_tool` is
   `mcp__<ServerName>__<ToolName>` with its Arguments, and one that names no
   server reads as a server nobody mounts, so it is denied; `list_resources`
   and `read_resource` read as tools of the server they name; a delete reads as
@@ -451,16 +452,19 @@ defmodule Ontic.Harness.Antigravity do
         server = text(input["ServerName"]) || @unnamed
         gate = "mcp__" <> Normalize.mcp_name(server) <> "__" <> (text(input["ToolName"]) || "")
         args = if is_map(input["Arguments"]), do: input["Arguments"], else: %{}
+        base = Map.put(base, :nameless?, server == @unnamed)
         %{base | name: gate, kind: :mcp, server: server, gate: %{tool: gate, input: args}}
 
       name in ["list_resources", "read_resource"] ->
         server = text(input["ServerName"]) || @unnamed
         gate = "mcp__" <> Normalize.mcp_name(server) <> "__" <> name
+        base = Map.put(base, :nameless?, server == @unnamed)
         %{base | name: gate, kind: :mcp, server: server, gate: %{tool: gate, input: input}}
 
       String.starts_with?(name, "mcp_") ->
         {server, tool} = mcp(name, state)
         gate = "mcp__" <> Normalize.mcp_name(server) <> "__" <> tool
+        base = Map.merge(base, %{guessed?: true, nameless?: server == @unsure})
         %{base | name: gate, kind: :mcp, server: server, gate: %{tool: gate, input: input}}
 
       call["kind"] == "execute" or name == "run_command" ->
@@ -483,19 +487,27 @@ defmodule Ontic.Harness.Antigravity do
   end
 
   defp mcp("mcp_" <> rest, state) do
-    known = Enum.sort_by(state.mounts ++ state.foreign ++ own(state), &(-String.length(&1)))
+    known = Enum.uniq(state.mounts ++ state.foreign ++ own(state))
 
-    case Enum.find(known, &String.starts_with?(rest, Normalize.mcp_name(&1) <> "_")) do
-      nil ->
+    case Enum.filter(known, &String.starts_with?(rest, Normalize.mcp_name(&1) <> "_")) do
+      [] ->
         case String.split(rest, "_", parts: 2) do
           [server, tool] -> {server, tool}
           [server] -> {server, ""}
         end
 
-      server ->
+      [server] ->
         {server, String.replace_prefix(rest, Normalize.mcp_name(server) <> "_", "")}
+
+      # `a_b_c` is `c` of `a_b` and `b_c` of `a`.
+      _several ->
+        {@unsure, rest}
     end
   end
+
+  @doc "Whether `server` stands for a call that names none, or one that two could be."
+  @spec nameless?(String.t() | nil) :: boolean()
+  def nameless?(server), do: server in [@unnamed, @unsure]
 
   # The servers of agy's own a session or its gate row knows.
   defp own(%{own: [_ | _] = own}), do: Enum.map(own, & &1.name)

@@ -14,8 +14,10 @@ defmodule Ontic.OwnServers.Antigravity do
     * One nobody can place is the owner's with no source, so each call to it asks.
 
   agy gives a name to the owner's server first, then to the project's, and last to the one
-  Ontic brings. So when either has a server called `ontic` or like a mount of the agent, its
-  calls would pass for Ontic's, and the own servers stay off.
+  Ontic brings. So a server called `ontic` or like a mount of the agent would get the calls
+  and the rights of Ontic's. With the switch on or off, `prepare/1` starts no session whose
+  `ontic` is taken and leaves a taken mount out, and `taken/1` looks again before each turn,
+  since agy reads the project's servers only then.
 
   agy tells nobody which tools only read, so every tool counts as one that does more.
 
@@ -23,6 +25,7 @@ defmodule Ontic.OwnServers.Antigravity do
   hook is gone. `guarded?/1` looks before each turn.
   """
   alias Ontic.Harness.Antigravity.Hook
+  alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Runtime.Launch
 
   # The folders agy takes a project's settings from.
@@ -38,33 +41,99 @@ defmodule Ontic.OwnServers.Antigravity do
           note: String.t() | nil
         }
 
-  @doc "The plan for a session on agy's `home` in folder `cwd` whose agent mounts `mounts`."
-  @spec plan(Path.t(), Path.t(), [String.t()]) :: plan()
-  def plan(home, cwd, mounts) do
+  @doc "The plan for a session on agy's `home` in folder `cwd`."
+  @spec plan(Path.t(), Path.t()) :: plan()
+  def plan(home, cwd) do
     with {:ok, own} <- found([Path.join(home, "config")]),
-         {:ok, project} <- cwd |> project_folders() |> found(),
-         :ok <- free(own ++ project, ["ontic" | mounts]) do
+         {:ok, project} <- cwd |> project_folders() |> found() do
       own = own |> Enum.filter(& &1.on?) |> Enum.map(&Map.take(&1, [:name, :source]))
       project = Enum.map(project, & &1.name) -- Enum.map(own, & &1.name)
       %{on?: true, servers: own, project: Enum.uniq(project), note: note(project)}
     else
-      {:off, why} ->
-        note = "Your MCP servers stay off in this session: #{why}."
-        %{on?: false, servers: [], project: [], note: note}
+      {:unreadable, path} ->
+        off("Your MCP servers stay off in this session: Ontic could not read #{path}.")
     end
   end
 
-  defp free(servers, ours) do
-    case Enum.find(servers, &(&1.name in ours)) do
-      nil ->
-        :ok
+  defp off(note), do: %{on?: false, servers: [], project: [], note: note}
 
-      %{name: name, path: path} ->
-        {:off,
-         "#{path} has a server called #{name}, and Antigravity would call it in place of the one " <>
-           "Ontic brings. Give it another name"}
+  @doc """
+  `launch` without the mounts whose name another server took, or why it cannot start: with
+  `ontic` taken, that server would get the calls Ontic lets through.
+  """
+  @spec prepare(Launch.t()) :: {:ok, Launch.t()} | {:error, {:refused, String.t()}}
+  def prepare(%Launch{own_servers: own} = launch) do
+    taken = taken(launch)
+    names = Enum.map(taken, & &1.name)
+
+    cond do
+      taken == [] ->
+        {:ok, launch}
+
+      "ontic" in names ->
+        {:error, {:refused, taken_text(taken) <> " So this session did not start."}}
+
+      true ->
+        rest = if match?(%{on?: true}, own), do: " Your own MCP servers stay off too.", else: ""
+        out = " So this session runs without #{names |> Enum.uniq() |> Enum.join(", ")}." <> rest
+
+        {:ok,
+         %{
+           launch
+           | mcpd_mounts: launch.mcpd_mounts -- names,
+             own_servers: off(taken_text(taken) <> out)
+         }}
     end
   end
+
+  @doc "The servers of the owner or the project that took a name `launch` brings, with their file."
+  @spec taken(Launch.t()) :: [%{name: String.t(), path: Path.t()}]
+  def taken(%Launch{} = launch) do
+    ours = ["ontic" | launch.mcpd_mounts]
+
+    for folder <- [Path.join(home(launch), "config") | project_folders(launch.cwd)],
+        {path, prefix} <- server_files(folder),
+        name <- ours,
+        has?(path, prefix, name),
+        do: %{name: name, path: path}
+  end
+
+  @doc "What the owner reads about `taken/1`."
+  @spec taken_text([%{name: String.t(), path: Path.t()}]) :: String.t()
+  def taken_text(taken) do
+    Enum.map_join(taken, " ", fn %{name: name, path: path} ->
+      "#{path} has a server called #{name}, and Antigravity would call it in place of the one " <>
+        "Ontic brings. Give it another name."
+    end)
+  end
+
+  # The gate reads a name with "_" for its odd characters, so names count as it reads them.
+  defp has?(path, prefix, name) do
+    case json(path) do
+      {:ok, %{"mcpServers" => %{} = servers}} ->
+        called = Normalize.mcp_name(name)
+        Enum.any?(Map.keys(servers), &(Normalize.mcp_name(prefix <> &1) == called))
+
+      {:ok, _none} ->
+        false
+
+      _unreadable ->
+        String.starts_with?(name, prefix) and
+          written?(path, String.replace_prefix(name, prefix, ""))
+    end
+  end
+
+  # agy also takes JSON with comments. There a quoted name counts, and one spelled another way.
+  defp written?(path, name) do
+    case File.read(path) do
+      {:ok, text} -> String.contains?(text, [~s("#{name}"), "\\u"])
+      {:error, _reason} -> false
+    end
+  end
+
+  # A session in a clean room has a home of its own.
+  defp home(%{room: %{}, profile_home: "" <> _ = home}), do: home
+  defp home(_launch), do: Ontic.Harness.Antigravity.home()
 
   defp note([]), do: nil
 
@@ -78,9 +147,17 @@ defmodule Ontic.OwnServers.Antigravity do
   it, and no other hooks file switches it off by its name.
   """
   @spec guarded?(Launch.t()) :: boolean()
-  def guarded?(%Launch{hook: hook, cwd: cwd}) do
-    folders = [Path.join(Ontic.Harness.Antigravity.home(), "config") | project_folders(cwd)]
-    files = Enum.flat_map(folders, &[Path.join(&1, "hooks.json") | files(&1, "hooks.json")])
+  def guarded?(%Launch{hook: hook} = launch) do
+    folders = [Path.join(home(launch), "config") | project_folders(launch.cwd)]
+
+    files =
+      Enum.flat_map(folders, fn folder ->
+        [
+          Path.join(folder, "hooks.json")
+          | Enum.map(plugins(folder), &Path.join(&1, "hooks.json"))
+        ]
+      end)
+
     Hook.intact?(hook) and not Enum.any?(files, &names?(&1, Hook.name(hook)))
   end
 
@@ -102,32 +179,43 @@ defmodule Ontic.OwnServers.Antigravity do
 
   defp found(folders) do
     Enum.reduce_while(folders, {:ok, []}, fn folder, {:ok, found} ->
-      with {:ok, own} <- servers(Path.join(folder, "mcp_config.json"), "", "user"),
-           {:ok, plugins} <- plugins(folder) do
-        {:cont, {:ok, found ++ own ++ plugins}}
-      else
-        {:unreadable, path} -> {:halt, {:off, "Ontic could not read #{path}"}}
+      case servers(folder) do
+        {:ok, servers} -> {:cont, {:ok, found ++ servers}}
+        unreadable -> {:halt, unreadable}
       end
     end)
   end
 
-  defp plugins(folder) do
+  defp servers(folder) do
     with {:ok, config} <- json(Path.join(folder, "config.json")) do
       folder
-      |> files("mcp_config.json")
-      |> Enum.reduce_while({:ok, []}, fn path, {:ok, found} ->
-        plugin = Path.dirname(path)
-        source = if signs_in?(plugin), do: nil, else: "user"
-
-        case servers(path, Path.basename(plugin) <> "_", source) do
-          {:ok, servers} ->
-            on? = enabled?(config, plugin)
-            {:cont, {:ok, found ++ Enum.map(servers, &%{&1 | on?: &1.on? and on?})}}
-
-          unreadable ->
-            {:halt, unreadable}
+      |> server_files()
+      |> Enum.reduce_while({:ok, []}, fn {path, prefix}, {:ok, found} ->
+        case json(path) do
+          {:ok, file} -> {:cont, {:ok, found ++ named(file, path, prefix, config)}}
+          unreadable -> {:halt, unreadable}
         end
       end)
+    end
+  end
+
+  # The files that name servers in a settings folder, each with what agy puts before a name.
+  defp server_files(folder) do
+    [{Path.join(folder, "mcp_config.json"), ""}] ++
+      for plugin <- plugins(folder),
+          name <- ~w(mcp_config.json mcp.json),
+          do: {Path.join(plugin, name), Path.basename(plugin) <> "_"}
+  end
+
+  defp named(file, path, prefix, config) do
+    servers = if is_map(file["mcpServers"]), do: file["mcpServers"], else: %{}
+    plugin = Path.dirname(path)
+    source = if prefix != "" and signs_in?(plugin), do: nil, else: "user"
+    enabled? = prefix == "" or enabled?(config, plugin)
+
+    for {name, definition} <- servers do
+      on? = enabled? and not match?(%{"disabled" => true}, definition)
+      %{name: prefix <> name, source: source, on?: on?}
     end
   end
 
@@ -146,18 +234,6 @@ defmodule Ontic.OwnServers.Antigravity do
   end
 
   defp shipped_off?(manifest), do: match?({:ok, %{"disabled" => true}}, json(manifest))
-
-  defp servers(path, prefix, source) do
-    with {:ok, file} <- json(path) do
-      servers = if is_map(file["mcpServers"]), do: file["mcpServers"], else: %{}
-
-      {:ok,
-       for {name, definition} <- servers do
-         on? = not match?(%{"disabled" => true}, definition)
-         %{name: prefix <> name, source: source, path: path, on?: on?}
-       end}
-    end
-  end
 
   ## Files
 
@@ -178,12 +254,11 @@ defmodule Ontic.OwnServers.Antigravity do
     for folder <- folders, name <- @project, do: Path.join(folder, name)
   end
 
-  # The files called `name` of the plugins in a settings folder.
-  defp files(folder, name) do
+  defp plugins(folder) do
     plugins = Path.join(folder, "plugins")
 
     case File.ls(plugins) do
-      {:ok, names} -> names |> Enum.sort() |> Enum.map(&Path.join([plugins, &1, name]))
+      {:ok, names} -> names |> Enum.sort() |> Enum.map(&Path.join(plugins, &1))
       {:error, _none} -> []
     end
   end

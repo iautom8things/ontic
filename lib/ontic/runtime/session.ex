@@ -686,22 +686,17 @@ defmodule Ontic.Runtime.Session do
     end
   end
 
-  def handle_info({:own_servers_off, back?}, s) do
-    now = DateTime.utc_now()
-    notice = {:notice, %{text: own_servers_off(back?), severity: :error}}
-    noreply(input(s, {:event, notice, now}))
+  def handle_info(:own_servers_off, s) do
+    text =
+      "Your MCP servers are off in this session: something changed or switched off the hook " <>
+        "that makes Antigravity ask Ontic before each call. Ontic put the hook back. A new " <>
+        "session has your servers again."
+
+    notice = {:notice, %{text: text, severity: :error}}
+    noreply(input(s, {:event, notice, DateTime.utc_now()}))
   end
 
   def handle_info(_message, s), do: noreply(s)
-
-  defp own_servers_off(back?) do
-    "Your MCP servers are off in this session: something changed or switched off the hook that " <>
-      "makes Antigravity ask Ontic before each call. " <>
-      if(back?,
-        do: "Ontic put the hook back. A new session has your servers again.",
-        else: "Ontic could not put it back, so a call could run without asking. End this session."
-      )
-  end
 
   defp finish_idle_check(s, token, busy?) do
     s = %{s | idle_check: nil}
@@ -1431,12 +1426,15 @@ defmodule Ontic.Runtime.Session do
   end
 
   defp send_encoded_prompt(s, {data, hstate, pending, snapshot, sent}, row, after_commit) do
-    s = guard(%{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot})
+    s = %{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot}
 
-    case send_stdin_checked(s, data) do
-      {:ok, next} ->
-        next = next |> sync_skills_timer() |> save_layers(sent)
-        run_effects(after_commit, next)
+    with {:ok, s} <- guard(s),
+         {:ok, next} <- send_stdin_checked(s, data) do
+      next = next |> sync_skills_timer() |> save_layers(sent)
+      run_effects(after_commit, next)
+    else
+      {:halt, why} ->
+        halt_turn(s, why, row)
 
       {:error, next} ->
         Logger.error(
@@ -1447,28 +1445,56 @@ defmodule Ontic.Runtime.Session do
     end
   end
 
-  # agy runs a call when its hook is gone, and reads the hook again for each turn. So before a
+  # agy runs a call when its hook is gone, and reads its hooks once for each turn. So before a
   # turn of a session with its own servers, Ontic looks whether the hook still stands. If not,
   # they are off from this turn on and the hook is back under a new name
-  # (ontic.runtime.own_servers.antigravity_hook).
-  defp guard(%{launch: %{harness: :antigravity, own_servers: %{on?: true}} = launch} = s) do
-    if OwnServers.Antigravity.guarded?(launch) do
-      s
-    else
-      hook = Hook.renew(launch.hook)
-      back? = Hook.write(hook) == :ok
-      {:write, [], hstate} = s.module.command(:drop_own_servers, s.hstate)
-      Rows.update(s.session.id, &Map.merge(&1, %{own_servers?: false, own_reads: %{}}))
-      send(self(), {:own_servers_off, back?})
-
-      launch = %{launch | hook: hook, own_servers: %{launch.own_servers | on?: false}}
-      s = %{s | hstate: hstate, launch: launch}
-      status = Rows.mcp_status(s.session.id) || %{servers: []}
-      publish_status(s, Map.update!(status, :servers, &Enum.reject(&1, fn one -> one[:own?] end)))
+  # (ontic.runtime.own_servers.antigravity_hook). With no hook, or with a server in the place
+  # of Ontic's, the turn does not start.
+  defp guard(%{launch: %{harness: :antigravity, own_servers: own} = launch} = s) do
+    case OwnServers.Antigravity.taken(launch) do
+      [] -> if match?(%{on?: true}, own), do: guard_hook(s), else: {:ok, s}
+      taken -> {:halt, OwnServers.Antigravity.taken_text(taken)}
     end
   end
 
-  defp guard(s), do: s
+  defp guard(s), do: {:ok, s}
+
+  defp guard_hook(%{launch: launch} = s) do
+    hook = Hook.renew(launch.hook)
+
+    cond do
+      OwnServers.Antigravity.guarded?(launch) ->
+        {:ok, s}
+
+      Hook.write(hook) == :ok ->
+        {:ok, drop_own_servers(%{s | launch: %{launch | hook: hook}})}
+
+      true ->
+        {:halt,
+         "Something changed the hook that makes Antigravity ask Ontic before each call, and " <>
+           "Ontic could not put it back."}
+    end
+  end
+
+  defp drop_own_servers(%{launch: launch} = s) do
+    {:write, [], hstate} = s.module.command(:drop_own_servers, s.hstate)
+    Rows.update(s.session.id, &Map.merge(&1, %{own_servers?: false, own_reads: %{}}))
+    send(self(), :own_servers_off)
+    s = %{s | hstate: hstate, launch: put_in(launch.own_servers.on?, false)}
+    status = Rows.mcp_status(s.session.id) || %{servers: []}
+    publish_status(s, Map.update!(status, :servers, &Enum.reject(&1, fn one -> one[:own?] end)))
+  end
+
+  # The message waits for the next start, which makes the hook anew or says why it cannot.
+  defp halt_turn(s, why, row) do
+    if row, do: restore_inbox_row(row)
+    text = why <> " So this turn did not start, and the session ends."
+    now = DateTime.utc_now()
+
+    s
+    |> input({:event, {:notice, %{text: text, severity: :error}}, now})
+    |> input({:exit, %{status: nil, reason: :error}, now})
+  end
 
   # What the program was sent goes on record once it has it (ontic.evals.layers_saved).
   defp save_layers(s, {turn, context}) do
@@ -1504,11 +1530,14 @@ defmodule Ontic.Runtime.Session do
   defp effect({:harness, {:prompt, original}}, s) do
     case encode_prompt(s, original) do
       {:ok, {data, hstate, pending, snapshot, sent}} ->
-        s = guard(%{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot})
+        s = %{s | hstate: hstate, pending_brief: pending, truth_snapshot: snapshot}
 
-        case send_stdin_checked(s, data) do
-          {:ok, next} ->
-            next |> sync_skills_timer() |> save_layers(sent)
+        with {:ok, s} <- guard(s),
+             {:ok, next} <- send_stdin_checked(s, data) do
+          next |> sync_skills_timer() |> save_layers(sent)
+        else
+          {:halt, why} ->
+            halt_turn(s, why, nil)
 
           {:error, next} ->
             Logger.error("Harness stdin write failed on prompt for session #{s.session.id}")

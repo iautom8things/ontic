@@ -49,7 +49,7 @@ defmodule Ontic.OwnServers.AntigravityTest do
     put!(ctx.home, "config/plugins/shipped/plugin.json", %{"disabled" => true})
     put!(ctx.home, "config/config.json", %{"plugins" => %{"unused" => %{"enabled" => false}}})
 
-    plan = Antigravity.plan(ctx.home, ctx.cwd, [])
+    plan = Antigravity.plan(ctx.home, ctx.cwd)
     assert %{on?: true, project: [], note: nil} = plan
     assert source(plan) == %{"screen" => "user", "tools_files" => "user", "suite_mail" => nil}
   end
@@ -64,36 +64,75 @@ defmodule Ontic.OwnServers.AntigravityTest do
     put!(ctx.cwd, "_agent/mcp_config.json", servers(["web"]))
     put!(Path.dirname(ctx.repo), ".agents/mcp_config.json", servers(["above"]))
 
-    plan = Antigravity.plan(ctx.home, ctx.cwd, [])
+    plan = Antigravity.plan(ctx.home, ctx.cwd)
     # agy gives the owner's server the name when both have one.
     assert source(plan) == %{"screen" => "user"}
     assert Enum.sort(plan.project) == ~w(kit_db repo web)
     assert plan.note =~ "MCP servers of the project left out"
   end
 
-  @tag spec: "ontic.runtime.own_servers.antigravity_start"
-  test "a server that would take the name of Ontic's or a mount keeps them all off", ctx do
-    path = put!(ctx.home, "config/mcp_config.json", servers(["ontic", "screen"]))
-    assert %{on?: false, servers: [], note: note} = Antigravity.plan(ctx.home, ctx.cwd, [])
-    assert note =~ "Your MCP servers stay off in this session: #{path} has a server called ontic"
+  defp launch(ctx, attrs) do
+    base = %Launch{
+      session_id: "s",
+      harness: :antigravity,
+      executable: "/shims/agy",
+      argv: [],
+      env: [],
+      cwd: ctx.cwd
+    }
 
-    put!(ctx.home, "config/mcp_config.json", servers(["screen"]))
-    put!(ctx.repo, ".agents/mcp_config.json", servers(["slack"]))
-    assert %{on?: true} = Antigravity.plan(ctx.home, ctx.cwd, [])
-    assert %{on?: false} = Antigravity.plan(ctx.home, ctx.cwd, ["slack"])
+    struct!(base, attrs)
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_names"
+  test "nothing starts while a server of the owner or the project is called ontic", ctx do
+    assert {:ok, _} = Antigravity.prepare(launch(ctx, []))
+    commented = ~S({ // mine
+      "mcpServers": {"ontic": {"command": "true"}}})
+    escaped = String.replace(commented, "ontic", ~S(\u006fntic))
+
+    for {folder, file} <- [
+          {ctx.home, "config/mcp_config.json"},
+          {ctx.repo, ".agents/mcp_config.json"},
+          {ctx.cwd, "_agents/mcp_config.json"}
+        ],
+        content <- [servers(["ontic"]), commented, escaped] do
+      path = put!(folder, file, content)
+      assert {:error, {:refused, why}} = Antigravity.prepare(launch(ctx, []))
+      assert why =~ "#{path} has a server called ontic"
+      File.rm!(path)
+    end
+
+    put!(ctx.repo, ".agents/mcp_config.json", "{ // no server of that name")
+    assert {:ok, _} = Antigravity.prepare(launch(ctx, []))
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_names"
+  test "a mount whose name is taken is left out, with the switch on or off", ctx do
+    put!(ctx.repo, ".agents/mcp_config.json", servers(["slack", "a.b"]))
+    put!(ctx.home, "config/plugins/kit/mcp_config.json", servers(["db"]))
+    mounts = ["slack", "jira", "kit_db", "a_b"]
+
+    for own <- [nil, Antigravity.plan(ctx.home, ctx.cwd)] do
+      launch = launch(ctx, mcpd_mounts: mounts, own_servers: own)
+      assert {:ok, %{mcpd_mounts: ["jira"], own_servers: off}} = Antigravity.prepare(launch)
+      assert %{on?: false, servers: [], note: note} = off
+      assert note =~ "has a server called slack"
+      assert note =~ "Your own MCP servers stay off too." == (own != nil)
+    end
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_start"
   test "settings nobody can read keep them off, and an empty file has none", ctx do
     put!(ctx.home, "config/mcp_config.json", "")
-    assert %{on?: true, servers: []} = Antigravity.plan(ctx.home, ctx.cwd, [])
+    assert %{on?: true, servers: []} = Antigravity.plan(ctx.home, ctx.cwd)
 
     for {folder, file} <- [
           {ctx.home, "config/mcp_config.json"},
           {ctx.repo, ".agents/mcp_config.json"}
         ] do
       path = put!(folder, file, "{ // mine")
-      assert %{on?: false, note: note} = Antigravity.plan(ctx.home, ctx.cwd, [])
+      assert %{on?: false, note: note} = Antigravity.plan(ctx.home, ctx.cwd)
       assert note =~ "Ontic could not read #{path}"
       File.rm!(path)
     end
@@ -104,15 +143,7 @@ defmodule Ontic.OwnServers.AntigravityTest do
     :ok = Hook.write(hook)
     on_exit(fn -> hook.name |> String.replace_prefix("ontic-", "") |> Hook.delete() end)
 
-    %Launch{
-      session_id: "s",
-      harness: :antigravity,
-      executable: "/shims/agy",
-      argv: [],
-      env: [],
-      cwd: ctx.cwd,
-      hook: hook
-    }
+    launch(ctx, hook: hook)
   end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_hook"
@@ -146,6 +177,40 @@ defmodule Ontic.OwnServers.AntigravityTest do
       change.()
       if File.dir?(agents), do: Enum.each([agents, dir], &File.chmod!(&1, 0o500))
       refute Antigravity.guarded?(launch)
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.antigravity_hook"
+  test "a link in the hook's place goes, and what it points to keeps its rights", ctx do
+    %{hook: %{dir: dir} = hook} = launch!(ctx)
+    target = Path.join(ctx.home, "target")
+    File.mkdir!(target)
+    File.write!(Path.join(target, "kept"), "mine")
+    File.chmod!(target, 0o500)
+    on_exit(fn -> File.chmod(target, 0o700) end)
+    mode = fn -> Bitwise.band(File.stat!(target).mode, 0o777) end
+
+    put_link = [
+      fn ->
+        Hook.delete(String.replace_prefix(hook.name, "ontic-", ""))
+        File.ln_s!(target, dir)
+      end,
+      fn ->
+        File.chmod!(dir, 0o700)
+        agents = Path.join(dir, ".agents")
+        File.chmod!(agents, 0o700)
+        File.rm_rf!(agents)
+        File.ln_s!(target, agents)
+      end
+    ]
+
+    for link <- put_link do
+      link.()
+      refute Hook.intact?(hook)
+      assert :ok = Hook.write(hook)
+      assert Hook.intact?(hook)
+      assert mode.() == 0o500
+      assert File.read!(Path.join(target, "kept")) == "mine"
     end
   end
 
