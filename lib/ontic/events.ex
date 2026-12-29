@@ -91,7 +91,7 @@ defmodule Ontic.Events do
     from(s in Subscription,
       where: s.target_type == ^type and s.target_id == ^id,
       where: s.status in ^@open or s.ended_at > ^week,
-      order_by: [desc: s.inserted_at, desc: s.id]
+      order_by: [desc: s.inserted_at]
     )
     |> Repo.all()
     |> with_source()
