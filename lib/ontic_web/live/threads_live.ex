@@ -52,6 +52,7 @@ defmodule OnticWeb.ThreadsLive do
     HoldStill,
     MachineStrip,
     Rail,
+    RailAway,
     RailMenu,
     RailPeers,
     RailSelect,
@@ -182,7 +183,7 @@ defmodule OnticWeb.ThreadsLive do
   end
 
   def handle_async({:put_away, instance}, _result, socket),
-    do: {:noreply, Rail.asked_away(socket, instance)}
+    do: {:noreply, RailAway.asked_away(socket, instance)}
 
   def handle_async({:triage, row}, result, socket),
     do: {:noreply, RailTriage.finished(socket, row, result)}
@@ -214,7 +215,7 @@ defmodule OnticWeb.ThreadsLive do
 
     socket =
       socket
-      |> Rail.refresh_tucked()
+      |> RailAway.refresh_tucked()
       |> sync_view_state()
 
     {:noreply, socket}
@@ -268,10 +269,10 @@ defmodule OnticWeb.ThreadsLive do
        params |> RailTriage.mark_replies(socket) |> update(:held, &RailStill.reading(&1, params))}
 
   def handle_event("more_away", %{"machine" => machine}, socket),
-    do: {:noreply, Rail.more_away(socket, machine)}
+    do: {:noreply, RailAway.more_away(socket, machine)}
 
   def handle_event("toggle_fold", %{"fold" => fold}, socket),
-    do: {:noreply, socket |> Rail.toggle_fold(fold) |> sync_view_state()}
+    do: {:noreply, socket |> RailAway.toggle_fold(fold) |> sync_view_state()}
 
   def handle_event("go_to_pin", params, socket),
     do: {:noreply, socket |> Rail.go_to_pin(params) |> sync_view_state()}
@@ -423,7 +424,7 @@ defmodule OnticWeb.ThreadsLive do
 
     socket
     |> assign(peer_agents: RailPeers.put_started(Remote.agents(peers)), peers: states)
-    |> Rail.ask_away()
+    |> RailAway.ask_away()
   end
 
   defp peer_members(assigns) do
@@ -594,13 +595,13 @@ defmodule OnticWeb.ThreadsLive do
               id="threads-machine-empty"
               machine={@picked}
             />
-            <Rail.put_away
+            <RailAway.put_away
               :if={not @threads_loading?}
               prefix="threads"
               aside={@list.aside}
               settled={@settled}
               counts={if(@picked in [nil, Ontic.Instances.name()], do: @tuck_counts)}
-              linked={Rail.shown_away(@linked_away, @picked)}
+              linked={RailAway.shown_away(@linked_away, @picked)}
               folds={@folds}
               view={@view}
               link={&[navigate: &1]}
