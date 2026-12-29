@@ -236,6 +236,41 @@ defmodule Ontic.Runtime.ReaperTest do
              [49, 900, 3601, 183_845]
   end
 
+  # Recorded on macOS 27.3: the seconds each program had run, and its line of ps.
+  @recorded [
+    {1.146, "511   501 S    00:01 /bin/sleep"},
+    {2.382, "512   501 S    00:03 /bin/sleep"},
+    {3.617, "513   501 S    00:03 /bin/sleep"},
+    {1.480, "514   501 S    00:02 /bin/sleep"},
+    {2.713, "515   501 S    00:03 /bin/sleep"},
+    {3.958, "516   501 S    00:04 /bin/sleep"},
+    {1.816, "517   501 S    00:01 /bin/sleep"},
+    {3.041, "518   501 S    00:03 /bin/sleep"}
+  ]
+
+  @tag spec: "ontic.runtime.session.req.hang_timer"
+  test "on macOS a command counts from the moment its turn began, whatever second ps shows" do
+    dir = Ontic.TestTmp.dir!("ps")
+    ps = Path.join(dir, "ps")
+    Ontic.TestEnv.put(Reaper, ps_bin: ps)
+
+    for {ran, line} <- @recorded do
+      File.write!(ps, """
+      #!/bin/sh
+      case "$*" in *etime*) cat <<'END'
+        501     1 S    15:00 claude
+        502   501 S    14:58 mcp-server
+        #{line}
+      END
+      esac
+      """)
+
+      File.chmod!(ps, 0o755)
+      since = DateTime.add(DateTime.utc_now(), -round(ran * 1000), :millisecond)
+      assert {line, Reaper.working("s", 501, since)} == {line, {:ok, ["sleep"]}}
+    end
+  end
+
   test "F5 never selects macOS .app bundles or their descendants even with leaked ONTIC_SESSION" do
     procs = %{
       5 => %{
