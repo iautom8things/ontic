@@ -21,6 +21,7 @@ defmodule Ontic.Agents.Agent do
       :icon_shape,
       :icon_hue,
       :archived_at,
+      :rest,
       :settled_at,
       :snoozed_until,
       :pinned_at
@@ -38,6 +39,8 @@ defmodule Ontic.Agents.Agent do
     field :icon_shape, :string
     field :icon_hue, :string
     field :archived_at, :utc_datetime_usec
+    # Set while the owner uses the chief of staff of another machine (`Ontic.Agents.Rest`).
+    field :rest, :map
     field :settled_at, :utc_datetime_usec
     field :snoozed_until, :utc_datetime_usec
     field :pinned_at, :utc_datetime_usec

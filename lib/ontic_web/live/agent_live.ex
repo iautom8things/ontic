@@ -60,7 +60,7 @@ defmodule OnticWeb.AgentLive do
   }
 
   require Logger
-  alias Ontic.Agents.{Agent, Blueprints, Presence, Version}
+  alias Ontic.Agents.{Agent, Blueprints, Presence, Rest, Version}
   alias Ontic.Evals.Sweeps
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Harness.Models
@@ -68,7 +68,7 @@ defmodule OnticWeb.AgentLive do
   alias Ontic.Projects.{Instance, Lead, Project}
   alias Ontic.Schedules.{Cadence, Schedule}
   alias Ontic.Watches.Watch
-  alias OnticWeb.{AgentComponents, DomainFocus}
+  alias OnticWeb.{AgentComponents, ChiefRest, DomainFocus}
   alias OnticWeb.Live.Shell
   alias OnticWeb.AgentLive.{Diff, Grid, Sent}
 
@@ -120,7 +120,8 @@ defmodule OnticWeb.AgentLive do
        ctx: nil,
        loop_sheet: nil,
        show_archived?: false,
-       archive_toast: nil
+       archive_toast: nil,
+       chief_rest: nil
      )}
   end
 
@@ -228,7 +229,8 @@ defmodule OnticWeb.AgentLive do
           show_loading?: true,
           browse_model: nil,
           refusal: nil,
-          loop_sheet: nil
+          loop_sheet: nil,
+          chief_rest: nil
         )
         |> start_async(:load_agent, fn -> {agent.id, fetch_agent_detail(agent, host)} end)
     end
@@ -305,9 +307,14 @@ defmodule OnticWeb.AgentLive do
       pr_watch_count: pr_watch_count,
       routines: routines,
       watches: watches,
-      sent: sent
+      sent: sent,
+      chiefs: chiefs(agent),
+      paused: if(Rest.machine(agent), do: Rest.paused(agent))
     }
   end
+
+  # The linked machines whose chief of staff the owner can use in place of this one.
+  defp chiefs(agent), do: if(Rest.chief?(agent), do: Rest.machines(), else: [])
 
   defp load(socket, agent) do
     assign(socket, fetch_agent_detail(agent, socket.assigns.host))
@@ -1041,13 +1048,54 @@ defmodule OnticWeb.AgentLive do
       {:ok, restored} ->
         {:noreply,
          socket
-         |> assign(agent: restored, archive_toast: nil)
-         |> put_flash(:info, "Restored #{restored.name}.")}
+         |> assign(archive_toast: nil)
+         |> load(restored)
+         |> put_flash(
+           :info,
+           if(agent.rest, do: "#{restored.name} is back.", else: "Restored #{restored.name}.")
+         )}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not restore #{agent.name}.")}
     end
   end
+
+  def handle_event(
+        "ask_chief_rest",
+        %{"machine" => name},
+        %{assigns: %{live_action: :show, agent: agent}} = socket
+      ) do
+    case Enum.find(chiefs(agent), &(&1.name == name)) do
+      nil ->
+        {:noreply,
+         socket
+         |> assign(chiefs: chiefs(agent))
+         |> put_flash(:error, "#{name} has no Chief of staff now.")}
+
+      machine ->
+        {:noreply, assign(socket, chief_rest: ChiefRest.ask(agent, machine))}
+    end
+  end
+
+  def handle_event("close_chief_rest", _params, socket),
+    do: {:noreply, assign(socket, chief_rest: nil)}
+
+  def handle_event(
+        "rest_chief",
+        _params,
+        %{assigns: %{live_action: :show, agent: agent, chief_rest: %{machine: machine} = ask}} =
+          socket
+      ) do
+    case Rest.start(@actor, agent, machine) do
+      {:ok, rested} ->
+        {:noreply, socket |> assign(chief_rest: nil) |> load(rested)}
+
+      {:error, why} ->
+        {:noreply, assign(socket, chief_rest: %{ask | error: why})}
+    end
+  end
+
+  def handle_event("rest_chief", _params, socket), do: {:noreply, socket}
 
   def handle_event(
         "archive_agent_row",
@@ -1920,6 +1968,11 @@ defmodule OnticWeb.AgentLive do
           sheet={@loop_sheet}
           suggested={Blueprints.suggested_loops(@version.blueprint_role)}
         />
+        <ChiefRest.rest_sheet
+          :if={not @show_loading? and @chief_rest}
+          agent={@agent}
+          ask={@chief_rest}
+        />
       </:overlays>
       <.page id="agent-page" width={:work}>
         <div :if={@show_loading?}>
@@ -1963,8 +2016,20 @@ defmodule OnticWeb.AgentLive do
                 <.icon name="hero-code-bracket-square-mini" class="size-4 text-icon" /> Pull requests
                 <.badge :if={@pr_watch_count > 0} tone={:quiet}>{@pr_watch_count}</.badge>
               </.button>
+              <.button
+                :for={machine <- @chiefs}
+                :if={is_nil(@agent.archived_at)}
+                id={"use-chief-" <> machine.name}
+                type="button"
+                intent={:secondary}
+                size="sm"
+                phx-click="ask_chief_rest"
+                phx-value-machine={machine.name}
+              >
+                Use the one on {machine.name}
+              </.button>
               <.lamp
-                :if={not is_nil(@agent.archived_at)}
+                :if={not is_nil(@agent.archived_at) and !@paused}
                 id="agent-archived-lamp"
                 kind="quiet"
                 variant={:text}
@@ -1972,7 +2037,7 @@ defmodule OnticWeb.AgentLive do
                 Archived
               </.lamp>
               <.button
-                :if={not is_nil(@agent.archived_at)}
+                :if={not is_nil(@agent.archived_at) and !@paused}
                 id="restore-agent"
                 type="button"
                 intent={:recovery}
@@ -2016,6 +2081,13 @@ defmodule OnticWeb.AgentLive do
               </.menu>
             </div>
           </div>
+
+          <ChiefRest.resting_card
+            :if={@paused}
+            agent={@agent}
+            paused={@paused}
+            gone?={Rest.machine(@agent) not in Enum.map(@chiefs, & &1.name)}
+          />
 
           <div class="grid grid-cols-1 items-start gap-4 xl:grid-cols-3">
             <div class="grid min-w-0 grid-cols-1 gap-4 xl:col-span-2">

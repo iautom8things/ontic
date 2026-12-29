@@ -27,7 +27,7 @@ defmodule Ontic.Agents do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Autonomy, Domains, Ledger, Pending, Repo}
-  alias Ontic.Agents.{Agent, Icon, Version}
+  alias Ontic.Agents.{Agent, Icon, Rest, Version}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Harness.Models
   alias Ontic.Mcp.Mounts
@@ -493,7 +493,8 @@ defmodule Ontic.Agents do
   end
 
   @doc """
-  Restores an archived agent to active lists. Owner-only.
+  Restores an archived agent to active lists. Owner-only. For a chief of staff that rests,
+  what paused with it goes on (`Ontic.Agents.Rest`).
   """
   @spec unarchive(Ledger.actor(), Agent.t() | String.t()) :: {:ok, Agent.t()} | {:error, term()}
   def unarchive(actor, agent) do
@@ -507,12 +508,18 @@ defmodule Ontic.Agents do
 
         %Agent{} = existing ->
           Ledger.transact(actor, "Restored agent #{existing.name}", fn _change ->
+            :ok = Rest.go_on(existing)
+
             existing
-            |> Ecto.Changeset.change(archived_at: nil)
+            |> Ecto.Changeset.change(archived_at: nil, rest: nil)
             |> Repo.update()
           end)
           |> unwrap()
           |> tap_broadcast_presence()
+          |> tap(fn
+            {:ok, agent} when existing.rest != nil -> Rest.tell(agent)
+            _other -> :ok
+          end)
       end
     else
       {:error, :owner_only}

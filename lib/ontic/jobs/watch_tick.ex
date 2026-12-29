@@ -46,6 +46,7 @@ defmodule Ontic.Jobs.WatchTick do
   require Logger
 
   alias Ontic.{Repo, Runtime, Watches, Workers}
+  alias Ontic.Agents.Rest
   alias Ontic.Watches.{Deliver, Governance, Watch}
 
   @error_waits [60, 180, 600]
@@ -54,6 +55,8 @@ defmodule Ontic.Jobs.WatchTick do
   # A timer tries every 15 minutes until it is a day late.
   @timer_wait 900
   @move_wait 60
+  # A watch set in the last turn of a chief of staff that rests now.
+  @rest_wait 3600
   @timer_give_up 86_400
 
   @impl Oban.Worker
@@ -152,6 +155,9 @@ defmodule Ontic.Jobs.WatchTick do
 
       Ontic.Ops.Quiet.draining?() ->
         put_off(watch, DateTime.add(now, @drain_wait, :second))
+
+      Rest.resting?({watch.target_type, watch.target_id}) ->
+        put_off(watch, DateTime.add(now, @rest_wait, :second))
 
       slots_full?(watch) ->
         put_off(watch, DateTime.add(now, @worker_wait, :second))

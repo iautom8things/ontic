@@ -78,7 +78,7 @@ defmodule OnticWeb.ThreadLive do
     Threads
   }
 
-  alias Ontic.Agents.Presence
+  alias Ontic.Agents.{Presence, Rest}
   alias Ontic.Bw
   alias Ontic.Context.{Checkpoint, Snapshot}
   alias Ontic.Harness.History.Search
@@ -96,6 +96,7 @@ defmodule OnticWeb.ThreadLive do
   alias OnticWeb.AgentLive.Grid
 
   alias OnticWeb.{
+    ChiefRest,
     Entities,
     EvidenceSource,
     Markdown,
@@ -4566,7 +4567,7 @@ defmodule OnticWeb.ThreadLive do
   defp launch(%{assigns: %{thread: %{record: %{archived_at: %DateTime{}}}}} = socket), do: socket
 
   defp launch(%{assigns: %{session_id: nil, thread: %{kind: :chat} = t}} = socket) do
-    if launching?(socket, t.slug) do
+    if launching?(socket, t.slug) or Rest.machine(t.agent) != nil do
       socket
     else
       agent = t.agent
@@ -11916,6 +11917,7 @@ defmodule OnticWeb.ThreadLive do
             waiting={@waiting}
             home={@live_action == :home}
             chief={@home_chief && !@home_chief.archived_at && @home_chief}
+            operator={Rest.machine(@home_chief) && Ontic.Operator.path()}
           />
           <OnticWeb.WorkerComponents.thread_worker :if={@worker_card} identity={@worker_card.id}>
             <.clock id="thread-worker-clock" targets={WorkerCards.clock_targets(@worker_card)} />
@@ -11990,7 +11992,7 @@ defmodule OnticWeb.ThreadLive do
                 agents_limit={@home_agents_limit}
               />
               <.empty_state
-                :if={@home_chief && @home_chief.archived_at}
+                :if={@home_chief && @home_chief.archived_at && !Rest.machine(@home_chief)}
                 id="home-archived"
                 icon="hero-archive-box"
               >
@@ -12216,8 +12218,12 @@ defmodule OnticWeb.ThreadLive do
               </div>
               <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
             </div>
+            <ChiefRest.resting_line
+              :if={@thread && Rest.machine(@thread.agent)}
+              agent={@thread.agent}
+            />
             <.composer
-              :if={@thread}
+              :if={@thread && !Rest.machine(@thread.agent)}
               slug={@slug}
               running={@status in [:running, :waiting]}
               placeholder={placeholder(@thread)}

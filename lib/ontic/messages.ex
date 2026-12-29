@@ -48,6 +48,7 @@ defmodule Ontic.Messages do
   alias Ontic.Agents.Icon
   alias Ontic.Agents.Agent
   alias Ontic.Agents.Presence
+  alias Ontic.Agents.Rest
   alias Ontic.Domains.{Crossing, ProfileDomain}
   alias Ontic.Fleet.Outbox
   alias Ontic.Holds.Hold
@@ -1261,8 +1262,23 @@ defmodule Ontic.Messages do
   # an agent, then a project's lead. A message from another machine
   # (`{:linked, domain}`) stops there; one sent here goes on to the titles of
   # the threads its sender sees, `:work` ones only or `:all`.
-  defp resolve(to, titles) when is_binary(to), do: exact(to) || by_name(to, titles)
+  defp resolve(to, titles) when is_binary(to) do
+    with {:ok, target} <- exact(to) || by_name(to, titles), do: at_work(target)
+  end
+
   defp resolve(_to, _titles), do: {:error, "to is required."}
+
+  # A chief of staff that rests reads nothing. Who writes to it hears where the other one is.
+  defp at_work(target) do
+    agent =
+      case target do
+        %Session{kind: :chat, agent_id: id} -> Agents.get(id)
+        {:start, %Agent{} = agent, _thread_id} -> agent
+        _other -> nil
+      end
+
+    if Rest.machine(agent), do: {:error, Rest.answer(agent)}, else: {:ok, target}
+  end
 
   # As `resolve/2` for a sender here, and then a name that nearly fits, with a line
   # that says whom it found (ontic.tools.near_names).

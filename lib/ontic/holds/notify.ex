@@ -21,10 +21,13 @@ defmodule Ontic.Holds.Notify do
   require Logger
 
   alias Ontic.{Repo, Runtime, Threads, Watches}
+  alias Ontic.Agents.Rest
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Threads.{Onward, Thread}
   alias Ontic.Watches.{Deliver, Watch}
+
+  @rest_seconds 600
 
   @doc """
   Delivers a system decision notice to `session_id` (or its logical target if
@@ -74,6 +77,8 @@ defmodule Ontic.Holds.Notify do
       {:retry, :recovering} -> {:snooze, 5}
       # Its thread is on the way to another machine.
       {:retry, :moving} -> {:snooze, 60}
+      # Its chief of staff rests, and reads the answer when it is back.
+      {:retry, :resting} -> {:snooze, @rest_seconds}
       {:retry, reason} -> {:error, reason}
     end
   end
@@ -124,7 +129,7 @@ defmodule Ontic.Holds.Notify do
         if match?(%Session{status: :ended}, Deliver.newest(target)) and over?(target) do
           :permanent
         else
-          case open(target) do
+          case if(Rest.resting?(target), do: {:error, :resting}, else: open(target)) do
             {:ok, id} -> send_or_retry(id, text, via, message_id)
             {:error, :not_resumable} -> start_over(target, text, via, message_id)
             {:error, reason} -> failed(reason)

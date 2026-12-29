@@ -14,7 +14,7 @@ defmodule Ontic.Runtime do
   require Logger
 
   alias Ontic.{Agents, Context, Domains, Harness, Repo, Worktrees}
-  alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Agents.{Agent, Rest, Version}
   alias Ontic.Evals.StandIns
   alias Ontic.Harness.{Codex, Models}
   alias Ontic.Mcpd.Keys
@@ -146,14 +146,25 @@ defmodule Ontic.Runtime do
     agent = if is_struct(agent, Agent), do: agent, else: Agents.get(agent)
     kind = (opts[:resume] && opts[:resume].kind) || Keyword.get(opts, :kind, :chat)
 
-    case key(kind, agent, opts) do
-      nil ->
-        launch(agent, kind, opts)
+    with :ok <- at_work(agent, kind) do
+      case key(kind, agent, opts) do
+        nil ->
+          launch(agent, kind, opts)
 
-      key ->
-        with_launch_lock(key, fn -> start_locked(agent, kind, key, opts) end)
+        key ->
+          with_launch_lock(key, fn -> start_locked(agent, kind, key, opts) end)
+      end
     end
   end
+
+  # No chat of a chief of staff starts while it rests (ontic.agents.chief_rest). The caller's
+  # copy of it can be older than the owner's tap.
+  defp at_work(agent, kind) when kind in [:chat, :side_chat] do
+    now = if Rest.chief?(agent), do: Agents.get(agent.id)
+    if Rest.machine(now), do: {:error, {:refused, Rest.refusal(now)}}, else: :ok
+  end
+
+  defp at_work(_agent, _kind), do: :ok
 
   defp start_locked(agent, kind, key, opts) do
     with {:ok, opts} <- refresh_resume(opts) do
