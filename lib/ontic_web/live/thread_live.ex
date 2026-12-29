@@ -6265,7 +6265,7 @@ defmodule OnticWeb.ThreadLive do
          |> sync_inline_hold(hold)
          |> load_thread_trust()
          |> refresh_worker_starts()
-         |> put_flash(:info, "Allowed for this session.")}
+         |> put_flash(:info, hold.result)}
 
       {:error, :decided} ->
         {:noreply,
@@ -7438,7 +7438,7 @@ defmodule OnticWeb.ThreadLive do
     case result do
       {:ok, hold} ->
         broadcast(socket, {:hold, hold})
-        {:noreply, socket |> put_hold(hold) |> put_flash(:info, done)}
+        {:noreply, socket |> put_hold(hold) |> put_flash(:info, done || hold.result)}
 
       {:error, :decided} ->
         {:noreply,
@@ -7484,7 +7484,8 @@ defmodule OnticWeb.ThreadLive do
 
   defp decided("allow_once"), do: "Allowed once."
   defp decided("raise_limit"), do: "Allowed and saved the workspace limit."
-  defp decided("allow_session"), do: "Allowed for this session."
+  # Its result says for how long: this session, or the thread.
+  defp decided("allow_session"), do: nil
   defp decided("approve"), do: "Approved. The agent can run this exact call once."
   defp decided("deny"), do: "Denied."
 

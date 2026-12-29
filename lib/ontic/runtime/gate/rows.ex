@@ -76,8 +76,8 @@ defmodule Ontic.Runtime.Gate.Rows do
     {:reply, :ok, forget(monitors, id)}
   end
 
-  def handle_call({:allow_server, id, server}, _from, monitors) do
-    answer = if get(id), do: allow_session!(id, {:own_server, server}), else: {:error, :not_live}
+  def handle_call({:allow_servers, id, servers}, _from, monitors) do
+    answer = if get(id), do: put_servers(id, servers), else: {:error, :not_live}
     {:reply, answer, monitors}
   end
 
@@ -94,6 +94,16 @@ defmodule Ontic.Runtime.Gate.Rows do
       nil ->
         {:noreply, monitors}
     end
+  end
+
+  defp put_servers(id, servers) do
+    for server <- servers, do: allow_session!(id, {:own_server, server})
+
+    for [server] <- :ets.match(@table, {{:allow, id, {:own_server, :"$1"}}, :_}),
+        server not in servers,
+        do: :ets.delete(@table, {:allow, id, {:own_server, server}})
+
+    :ok
   end
 
   # Session.init closes the row on a launch failure. Recovery owns that outcome.
@@ -369,20 +379,14 @@ defmodule Ontic.Runtime.Gate.Rows do
   def session_allowed?(session_id, key), do: :ets.member(@table, {:allow, session_id, key})
 
   @doc """
-  Records the owner's Allow in this thread for `server`, one the program has set up
-  itself. It lives as long as the row. The table's owner writes it, as it closes the
-  row, so a session that ended first takes none.
+  Sets which of the servers its program has set up itself run by the owner's Allow in this
+  thread, in place of those before. Only `Ontic.OwnServers.Allowances` calls it, which keeps
+  them. The table's owner writes them, as it closes the row, so a session that ended first
+  takes none.
   """
-  @spec allow_server(String.t(), String.t()) :: :ok | {:error, :not_live}
-  def allow_server(session_id, server),
-    do: GenServer.call(__MODULE__, {:allow_server, session_id, server})
-
-  @doc "Takes back `allow_server/2`, so the next call to `server` asks again."
-  @spec ask_again!(String.t(), String.t()) :: :ok
-  def ask_again!(session_id, server) do
-    :ets.delete(@table, {:allow, session_id, {:own_server, server}})
-    :ok
-  end
+  @spec allow_servers(String.t(), [String.t()]) :: :ok | {:error, :not_live}
+  def allow_servers(session_id, servers),
+    do: GenServer.call(__MODULE__, {:allow_servers, session_id, servers})
 
   @doc "Whether the owner allowed `server` in this session's thread."
   @spec server_allowed?(String.t(), String.t()) :: boolean()

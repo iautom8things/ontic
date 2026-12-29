@@ -68,6 +68,7 @@ defmodule Ontic.Workers do
   alias Ontic.Harness.Models
   alias Ontic.Holds.Hold
   alias Ontic.Ontology.TruthRevision
+  alias Ontic.OwnServers.Allowances
   alias Ontic.Pending
   alias Ontic.Pending.Item
   alias Ontic.Projects.{Project, Shared}
@@ -2938,6 +2939,7 @@ defmodule Ontic.Workers do
 
       # Whoever wrote to it before the stop hears that nobody read it.
       if match?({:ok, _}, result), do: Mail.hand_over(ticket_ref)
+      if match?({:ok, _}, result), do: Allowances.forget({:worker, worker.id})
 
       case result do
         {:error, :moved} -> stop(caller, ticket_ref, opts)
@@ -3123,6 +3125,7 @@ defmodule Ontic.Workers do
     case result do
       %Worker{} = worker ->
         _ = Ontic.Watches.cancel_for_target({:worker, ref}, :worker_stopped, worker.stopped_at)
+        :ok = Allowances.forget({:worker, worker.id})
         Presence.announce(%{kind: :worker, ticket_ref: ref, parent_session_id: nil})
 
         why =

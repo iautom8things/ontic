@@ -569,7 +569,8 @@ defmodule OnticWeb.QuickAct do
           {Holds.approve(:owner, id, scope: :once), "Allowed once."}
 
         "allow_session" ->
-          {Holds.approve(:owner, id, scope: :session), "Allowed for this session."}
+          # Its result says for how long: this session, or the thread.
+          {Holds.approve(:owner, id, scope: :session), nil}
 
         "raise_limit" ->
           {Holds.approve(:owner, id, scope: :permanent), "Allowed and saved the workspace limit."}
@@ -634,7 +635,7 @@ defmodule OnticWeb.QuickAct do
     case result do
       {:ok, settled} ->
         tell_thread(socket, settled)
-        said(socket, :info, done)
+        said(socket, :info, done || settled.result)
 
       {:error, :decided} ->
         said(socket, :error, "Already decided elsewhere. Nothing changed.")

@@ -64,6 +64,7 @@ defmodule Ontic.Runtime.Session do
   alias Ontic.Mcpd.{Client, Policy, Poller, SessionTasks}
   alias Ontic.Ontology.Impact
   alias Ontic.OwnServers
+  alias Ontic.OwnServers.Allowances
   alias Ontic.Runtime.{Asks, Gate, Inbox, Launch, Places, Reaper, Records}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Recovery.Background
@@ -230,6 +231,8 @@ defmodule Ontic.Runtime.Session do
       args.session.id,
       gate_row(args.session, launch, args[:side_project], args[:test_callers])
     )
+
+    if match?(%{on?: true}, launch.own_servers), do: Allowances.opened(args.session, launch)
 
     with :ok <- check_module(module),
          :ok <- write_mcp_config(launch.mcp_config),
@@ -1462,6 +1465,8 @@ defmodule Ontic.Runtime.Session do
 
     cond do
       OwnServers.Antigravity.guarded?(launch) ->
+        # agy does not say when it reads its servers again, so Ontic looks at them here too.
+        Allowances.checked(s.session.id, launch)
         {:ok, s}
 
       Hook.write(hook) == :ok ->
@@ -1878,6 +1883,7 @@ defmodule Ontic.Runtime.Session do
     reads = Map.new(own, &{&1.name, &1.reads})
     sources = Map.new(own, &{&1.name, &1[:source]})
     Rows.update(s.session.id, &Map.merge(&1, %{own_reads: reads, own_sources: sources}))
+    Allowances.checked(s.session.id, s.launch)
   end
 
   defp put_own_servers(_s, _status), do: :ok

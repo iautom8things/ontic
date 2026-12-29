@@ -7,7 +7,7 @@ defmodule Ontic.OwnServers.AntigravityTest do
   @moduletag :runtime
 
   alias Ontic.Harness.Antigravity.Hook
-  alias Ontic.OwnServers.Antigravity
+  alias Ontic.OwnServers.{Antigravity, Digest}
   alias Ontic.Runtime.Launch
 
   setup do
@@ -29,6 +29,31 @@ defmodule Ontic.OwnServers.AntigravityTest do
 
   defp servers(names), do: %{"mcpServers" => Map.new(names, &{&1, %{"command" => "true"}})}
   defp source(plan), do: Map.new(plan.servers, &{&1.name, &1.source})
+
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "only a local server has a digest, and none has one when a file cannot be read", ctx do
+    launch = %Launch{
+      session_id: "s",
+      harness: :antigravity,
+      executable: "agy",
+      argv: [],
+      env: [],
+      cwd: ctx.cwd,
+      profile: "personal"
+    }
+
+    kit = %{"twice" => %{"command" => "true"}, "web" => %{"url" => "https://kit.example.test"}}
+    put!(ctx.home, "config/mcp_config.json", servers(["screen", "kit_twice"]))
+    put!(ctx.home, "config/plugins/kit/mcp_config.json", %{"mcpServers" => kit})
+    put!(ctx.repo, ".agents/mcp_config.json", servers(["repo"]))
+
+    assert %{{"screen", "user"} => digest} = digests = Antigravity.digests(launch)
+    assert map_size(digests) == 1
+    assert digest == Digest.of("user", [%{"command" => "true"}])
+
+    put!(ctx.home, "config/plugins/kit/mcp_config.json", "{")
+    assert Antigravity.digests(launch) == %{}
+  end
 
   @tag spec: "ontic.runtime.own_servers.antigravity_start"
   test "a server of the owner's settings is local, and so is a plugin's that a command starts",

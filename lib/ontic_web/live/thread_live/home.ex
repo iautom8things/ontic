@@ -2355,7 +2355,7 @@ defmodule OnticWeb.ThreadLive.Home do
   @spec remote_text(String.t(), String.t()) :: String.t()
   def remote_text("deny", instance), do: "Denied on #{instance}."
   def remote_text("allow_once", instance), do: "Allowed once on #{instance}."
-  def remote_text("allow_session", instance), do: "Allowed for this session on #{instance}."
+  def remote_text("allow_session", instance), do: "Allowed on #{instance}."
   def remote_text("thumbs_up", instance), do: "Thumbs up on #{instance}."
   def remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
   def remote_text("settle", instance), do: "Settled on #{instance}."

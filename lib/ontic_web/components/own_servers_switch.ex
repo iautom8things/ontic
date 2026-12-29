@@ -5,11 +5,11 @@ defmodule OnticWeb.OwnServersSwitch do
   Session info for a thread, a worker or a helper, also one on a linked machine. It
   saves the owner's pick itself, there through `OnticWeb.ThreadLive.Act`.
 
-  Under it stand the servers the owner allowed in the thread, each with Ask again, which
-  takes that back (ontic.runtime.own_servers.thread_allow).
+  Under it stand the servers the owner allowed in the thread, with a session live or not,
+  each with Ask again, which takes that back (ontic.runtime.own_servers.thread_allow).
 
-  Give it `chain` (`Ontic.OwnServers.chain/1`), with `session` and `servers` while one is
-  live, or `remote` with the `instance`, the `slug` and the `state` that machine sent.
+  Give it `chain` (`Ontic.OwnServers.chain/1`), with `thread?` in a thread and `servers`
+  while a session is live, or `remote` with the `instance`, the `slug` and the `state` that machine sent.
   """
   use OnticWeb, :live_component
 
@@ -17,6 +17,7 @@ defmodule OnticWeb.OwnServersSwitch do
 
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.OwnServers
+  alias Ontic.OwnServers.Allowances
 
   @doc "The chain of a thread of this machine, nearest first."
   @spec chain(map()) :: [OwnServers.thing()]
@@ -40,17 +41,11 @@ defmodule OnticWeb.OwnServersSwitch do
   @doc "A thread's switch as a linked machine draws it, or nil where there is none."
   @spec json(map()) :: map() | nil
   def json(%{version: %{}} = thread) do
-    thread
-    |> chain()
-    |> OwnServers.state()
-    |> encode()
-    |> Map.put("allowed", OwnServers.allowed(session(thread)))
+    chain = chain(thread)
+    chain |> OwnServers.state() |> encode() |> Map.put("allowed", Allowances.allowed(hd(chain)))
   end
 
   def json(_thread), do: nil
-
-  defp session(%{key: {:session, id}}), do: id
-  defp session(%{key: key}), do: Ontic.Runtime.lookup(key)
 
   defp encode(%{pick: pick, default: default, on?: on?}),
     do: %{"pick" => pick, "default" => default, "on" => on?}
@@ -71,11 +66,8 @@ defmodule OnticWeb.OwnServersSwitch do
   @doc "Takes back Allow in this thread for `server`, as a linked machine asked."
   @spec ask_again(map(), term()) :: {:ok, map()} | {:error, String.t()}
   def ask_again(%{version: %{}} = thread, server) when is_binary(server) do
-    with "" <> id <- session(thread),
-         :ok <- OwnServers.ask_again({:owner, "a linked machine"}, id, server) do
-      {:ok, json(thread)}
-    else
-      nil -> {:ok, json(thread)}
+    case Allowances.ask_again({:owner, "a linked machine"}, hd(chain(thread)), server) do
+      :ok -> {:ok, json(thread)}
       {:error, _reason} -> {:error, not_saved()}
     end
   end
@@ -93,16 +85,23 @@ defmodule OnticWeb.OwnServersSwitch do
     before = Map.take(socket.assigns, [:chain, :remote])
     socket = socket |> assign_new(:error, fn -> nil end) |> assign(defaults(assigns))
 
-    if Map.take(socket.assigns, [:chain, :remote]) == before,
-      do: {:ok, socket},
-      else: {:ok, assign(socket, state: state(socket.assigns), error: nil)}
+    socket =
+      if Map.take(socket.assigns, [:chain, :remote]) == before,
+        do: socket,
+        else: assign(socket, state: state(socket.assigns), error: nil)
+
+    {:ok, assign(socket, allowed: allowed(socket.assigns))}
   end
 
   defp defaults(assigns),
-    do: Map.merge(%{chain: [], remote: nil, harness: nil, session: nil, servers: nil}, assigns)
+    do: Map.merge(%{chain: [], remote: nil, harness: nil, thread?: false, servers: nil}, assigns)
 
   defp state(%{remote: %{state: %{} = json}}), do: decode(json)
   defp state(%{chain: chain}), do: OwnServers.state(chain)
+
+  defp allowed(%{remote: %{}, state: state}), do: state.allowed
+  defp allowed(%{thread?: true, chain: [own | _]}), do: Allowances.allowed(own)
+  defp allowed(_setting_or_agent), do: []
 
   defp decode(json),
     do: %{
@@ -118,7 +117,7 @@ defmodule OnticWeb.OwnServersSwitch do
     %{chain: chain} = socket.assigns
 
     case OwnServers.set(:owner, hd(chain), value(pick)) do
-      :ok -> {:noreply, assign(socket, state: OwnServers.state(chain), error: nil)}
+      :ok -> {:noreply, socket |> assign(state: OwnServers.state(chain), error: nil) |> listed()}
       {:error, _reason} -> {:noreply, assign(socket, error: not_saved())}
     end
   end
@@ -135,10 +134,9 @@ defmodule OnticWeb.OwnServersSwitch do
 
   def handle_event("pick", _params, socket), do: {:noreply, socket}
 
-  # The status that follows draws the list without it.
   def handle_event("ask_again", %{"server" => server}, %{assigns: %{remote: nil}} = socket) do
-    case OwnServers.ask_again(:owner, socket.assigns.session, server) do
-      :ok -> {:noreply, assign(socket, error: nil)}
+    case Allowances.ask_again(:owner, hd(socket.assigns.chain), server) do
+      :ok -> {:noreply, socket |> assign(error: nil) |> listed()}
       {:error, _reason} -> {:noreply, assign(socket, error: not_saved())}
     end
   end
@@ -154,12 +152,14 @@ defmodule OnticWeb.OwnServersSwitch do
 
   @impl Phoenix.LiveComponent
   def handle_async(:pick, {:ok, {:ok, %{"on" => _} = json}}, socket),
-    do: {:noreply, assign(socket, state: decode(json), error: nil)}
+    do: {:noreply, socket |> assign(state: decode(json), error: nil) |> listed()}
 
   def handle_async(:pick, _failed, socket) do
     {:noreply,
      assign(socket, error: "#{socket.assigns.remote.instance} did not save it. Pick again.")}
   end
+
+  defp listed(socket), do: assign(socket, allowed: allowed(socket.assigns))
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
@@ -171,7 +171,6 @@ defmodule OnticWeb.OwnServersSwitch do
       assign(assigns,
         why_not: assigns.harness && OwnServers.why_not(assigns.harness),
         setting?: assigns.chain == [:all],
-        allowed: assigns.state[:allowed] || OwnServers.allowed_in(assigns.servers),
         count: length(own)
       )
 
@@ -198,7 +197,7 @@ defmodule OnticWeb.OwnServersSwitch do
         </p>
         <div :if={@allowed != []} id={@id <> "-allowed"} class="grid min-w-0 gap-1 text-meta">
           <p class="text-pretty text-graphite">
-            Allowed in this thread, without asking until the session ends:
+            Allowed in this thread until you take it back. A server whose setup changed asks again.
           </p>
           <ul class="grid min-w-0 gap-1">
             <li

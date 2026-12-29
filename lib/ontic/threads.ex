@@ -27,6 +27,7 @@ defmodule Ontic.Threads do
   alias Ontic.Agents.Agent
   alias Ontic.Harness.Models
   alias Ontic.Ops.LocalZone
+  alias Ontic.OwnServers.Allowances
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Records
   alias Ontic.Sessions.Session
@@ -716,6 +717,7 @@ defmodule Ontic.Threads do
       end_live(key, id)
       # Ending the session waits for any watch insertion holding FOR SHARE.
       _ = Ontic.Watches.cancel_for_target(key, :thread_archived)
+      :ok = Allowances.forget(key)
 
       case Repo.get!(Thread, id) do
         %Thread{archived_at: nil} = thread -> set_archived(thread, DateTime.utc_now())
@@ -738,8 +740,10 @@ defmodule Ontic.Threads do
       when not is_nil(at) do
     key = {:thread, id}
     _ = Ontic.Watches.cancel_for_target(key, :thread_archived)
+    ended? = end_live(key, id, :finished, wait_ms)
+    :ok = Allowances.forget(key)
     # Only the processless fallback announces presence on our behalf.
-    if end_live(key, id, :finished, wait_ms), do: tucked(id), else: changed(id)
+    if ended?, do: tucked(id), else: changed(id)
   end
 
   @doc "Brings an archived thread back. Its next message starts a session again."

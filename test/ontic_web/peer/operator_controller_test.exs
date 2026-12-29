@@ -229,7 +229,15 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
              json_response(decide.(own, digest(own)), 409)
 
     alias Ontic.Runtime.Gate.Rows
-    :ok = Rows.open(own.session_id, %{pid: self(), mode: :ask})
+    row = %{pid: self(), mode: :ask, own_holder: {:thread, Ecto.UUID.generate()}}
+    :ok = Rows.open(own.session_id, row)
+
+    # Nobody can say how it is set up.
+    assert %{"error" => "Ontic could not read how mail is set up" <> _} =
+             json_response(decide.(own, digest(own)), 409)
+
+    setup = %{own_sources: %{"mail" => "user"}, own_same: %{{"mail", "user"} => "as-mail"}}
+    :ok = Rows.update(own.session_id, &Map.merge(&1, setup))
     assert json_response(decide.(own, digest(own)), 200) == %{"outcome" => "decided"}
     assert Rows.server_allowed?(own.session_id, "mail")
     assert %Hold{status: :approved, result: "Allowed in this thread."} = Holds.get(own.ref)

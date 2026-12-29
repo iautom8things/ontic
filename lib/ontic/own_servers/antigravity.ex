@@ -28,6 +28,7 @@ defmodule Ontic.OwnServers.Antigravity do
   """
   alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Mcpd.Policy
+  alias Ontic.OwnServers.Digest
   alias Ontic.Runtime.Gate.Normalize
   alias Ontic.Runtime.Launch
 
@@ -51,9 +52,8 @@ defmodule Ontic.OwnServers.Antigravity do
          {:ok, project} <- cwd |> project_folders() |> found() do
       own =
         own
-        |> Enum.filter(& &1.on?)
-        |> Enum.group_by(& &1.name, & &1.source)
-        |> Enum.map(&placed/1)
+        |> on()
+        |> Enum.map(fn {name, all} -> %{name: name, source: placed(all)} end)
 
       project = Enum.map(project, & &1.name) -- Enum.map(own, & &1.name)
       %{on?: true, servers: own, project: Enum.uniq(project), note: note(project)}
@@ -63,8 +63,28 @@ defmodule Ontic.OwnServers.Antigravity do
     end
   end
 
-  defp placed({name, [source]}), do: %{name: name, source: source}
-  defp placed({name, _several}), do: %{name: name, source: nil}
+  defp on(own), do: own |> Enum.filter(& &1.on?) |> Enum.group_by(& &1.name)
+
+  defp placed([%{source: source}]), do: source
+  defp placed(_several), do: nil
+
+  @doc """
+  How each local server of the owner's is set up (`Ontic.OwnServers.Digest`), by its name
+  and source. With a file Ontic cannot read there is none.
+  """
+  @spec digests(Launch.t()) :: Ontic.OwnServers.Allowances.digests()
+  def digests(%Launch{} = launch) do
+    case found([Path.join(home(launch), "config")]) do
+      {:ok, own} ->
+        for {name, [%{source: "" <> _ = source, definition: definition}]} <- on(own),
+            digest = Digest.of(source, [definition]),
+            into: %{},
+            do: {{name, source}, digest}
+
+      {:unreadable, _path} ->
+        %{}
+    end
+  end
 
   defp off(note), do: %{on?: false, servers: [], project: [], note: note}
 
@@ -227,7 +247,7 @@ defmodule Ontic.OwnServers.Antigravity do
     for {name, definition} <- servers do
       on? = enabled? and not match?(%{"disabled" => true}, definition)
       source = if prefix == "" or plugin_local?(name, definition), do: "user"
-      %{name: prefix <> name, source: source, on?: on?}
+      %{name: prefix <> name, source: source, on?: on?, definition: definition}
     end
   end
 

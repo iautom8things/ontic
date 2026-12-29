@@ -26,6 +26,7 @@ defmodule Ontic.OwnServers.Codex do
   """
   alias Ontic.Harness.Codex
   alias Ontic.Harness.Models.Refresh
+  alias Ontic.OwnServers.Digest
   alias Ontic.Runtime.{ChildEnv, CodexProject, HookPlan, Launch}
 
   # Codex looks up each remote server's login for its list.
@@ -36,6 +37,8 @@ defmodule Ontic.OwnServers.Codex do
           required(:note) => String.t() | nil,
           optional(:names) => [String.t()],
           optional(:local) => [String.t()],
+          optional(:digests) => Ontic.OwnServers.Allowances.digests(),
+          optional(:settings) => String.t() | nil,
           optional(:calls) => HookPlan.calls()
         }
 
@@ -50,12 +53,14 @@ defmodule Ontic.OwnServers.Codex do
     env = if launch.native?, do: ChildEnv.native(launch.profile_home), else: launch.env
     folders = CodexProject.folders(launch.cwd)
     apps = ["-c", "features.apps=false"]
+    # Read before Codex reads it, so a change in between counts as one.
+    settings = settings(launch)
 
     with :ok <- intact(),
          {:ok, off, stopped?} <-
            hooks(launch, env, apps ++ CodexProject.trust(folders, "trusted"), calls),
          flags = apps ++ HookPlan.own_argv(calls, off),
-         {:ok, names, local, project, unsure} <- servers(launch, env, flags, folders) do
+         {:ok, names, digests, project, unsure} <- servers(launch, env, flags, folders) do
       note = note(stopped?, names(project), names(unsure))
 
       {:ok,
@@ -67,7 +72,15 @@ defmodule Ontic.OwnServers.Codex do
              Codex.mcp_plan(launch.profile_home, launch.mcpd_mounts)
              | disabled: []
            },
-           own_servers: %{on?: true, names: names, local: local, calls: calls, note: note}
+           own_servers: %{
+             on?: true,
+             names: names,
+             local: for({{name, _source}, _digest} <- digests, do: name),
+             digests: Map.filter(digests, &elem(&1, 1)),
+             settings: settings,
+             calls: calls,
+             note: note
+           }
        }}
     else
       {:off, why} ->
@@ -75,6 +88,34 @@ defmodule Ontic.OwnServers.Codex do
         {:off, %{launch | own_servers: %{on?: false, note: note}}}
     end
   end
+
+  @doc """
+  How each local server is set up (`Ontic.OwnServers.Digest`), as Codex said at the start.
+  Asking it again would start a program, so once the owner's config.toml says anything else
+  that could be about a server, there is none for the rest of the session.
+  """
+  @spec digests(Launch.t()) :: Ontic.OwnServers.Allowances.digests()
+  def digests(%Launch{own_servers: %{digests: digests, settings: "" <> _ = settings}} = launch),
+    do: if(settings(launch) == settings, do: digests, else: %{})
+
+  def digests(_launch), do: %{}
+
+  # Codex itself notes here which folders it trusts, and that says nothing about a server.
+  @trust ~r/^\[projects\.[^\n]*\]\n(?:trust_level = "[a-z]+"\n?)?/m
+
+  # A hash alone, since the file can hold secrets.
+  defp settings(%{profile_home: "" <> _ = home}) do
+    case Ontic.Ops.Disk.read(Path.join(home, "config.toml"), timeout: 2_000) do
+      {:ok, text} ->
+        text = text |> String.replace(@trust, "") |> String.replace(~r/\n\s*\n/, "\n")
+        :sha256 |> :crypto.hash(String.trim(text)) |> Base.encode16()
+
+      {:error, _reason} ->
+        nil
+    end
+  end
+
+  defp settings(_launch), do: nil
 
   # jq before 1.7 rounds a large number, and a yes for one would hold for the next.
   defp intact do
@@ -135,8 +176,8 @@ defmodule Ontic.OwnServers.Codex do
 
   ## Servers
 
-  # The owner's servers to load, which of them are local, those of the project and those
-  # with an unsure name.
+  # The owner's servers to load, how the local ones of them are set up, those of the project
+  # and those with an unsure name.
   defp servers(launch, env, flags, folders) do
     list = fn level ->
       flags = flags ++ CodexProject.trust(folders, level)
@@ -165,7 +206,13 @@ defmodule Ontic.OwnServers.Codex do
         [] ->
           taken = names(own) ++ mounts
           {sure, unsure} = Enum.split_with(own, &own_name?(&1["name"], taken))
-          {:ok, names(sure), sure |> Enum.filter(&local?(&1, config)) |> names(), project, unsure}
+
+          local =
+            for entry <- sure, definition = local(entry, config), into: %{} do
+              {{entry["name"], "user"}, Digest.of("user", [definition])}
+            end
+
+          {:ok, names(sure), local, project, unsure}
 
         # Its calls would pass for the agent's own mount.
         [mount | _] ->
@@ -185,9 +232,9 @@ defmodule Ontic.OwnServers.Codex do
     )
   end
 
-  # The owner's own config defines the server Codex listed, and no other layer that
+  # What the owner's own config says of the server Codex listed, when no other layer that
   # counts says anything about it.
-  defp local?(%{"name" => name, "transport" => transport}, {:ok, %{"layers" => [_ | _] = layers}}) do
+  defp local(%{"name" => name, "transport" => transport}, {:ok, %{"layers" => [_ | _] = layers}}) do
     {own, others} =
       layers
       |> Enum.reject(& &1["disabledReason"])
@@ -195,15 +242,16 @@ defmodule Ontic.OwnServers.Codex do
 
     case Enum.flat_map(own, &defined(&1, name)) do
       [%{} = server] ->
-        Enum.all?(others, &(defined(&1, name) == [])) and
-          Enum.all?(~w(command url), &(server[&1] == transport[&1]))
+        if Enum.all?(others, &(defined(&1, name) == [])) and
+             Enum.all?(~w(command url), &(server[&1] == transport[&1])),
+           do: server
 
       _none_or_several ->
-        false
+        nil
     end
   end
 
-  defp local?(_entry, _no_answer), do: false
+  defp local(_entry, _no_answer), do: nil
 
   defp defined(%{"config" => %{"mcp_servers" => %{} = servers}}, name),
     do: servers |> Map.take([name]) |> Map.values()

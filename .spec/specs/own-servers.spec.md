@@ -14,10 +14,13 @@ What the hook checks for Antigravity guarantee: they guard against mistakes, not
 id: ontic.runtime.own_servers
 kind: module
 status: draft
-summary: "Ontic.OwnServers keeps the owner's picks in own_server_picks: the setting, and one for each agent, thread, worker or helper. Ontic.OwnServers.Claude, Ontic.OwnServers.Codex and Ontic.OwnServers.Antigravity say what a session leaves out. The gate runs a tool its server marks as reading. It holds every other call, but for a local server in Run free or one the owner allowed in the thread. OnticWeb.OwnServersSwitch is the switch."
+summary: "Ontic.OwnServers keeps the owner's picks in own_server_picks: the setting, and one for each agent, thread, worker or helper. Ontic.OwnServers.Claude, Ontic.OwnServers.Codex and Ontic.OwnServers.Antigravity say what a session leaves out. The gate runs a tool its server marks as reading. It holds every other call, but for a local server in Run free or one the owner allowed in the thread. Ontic.OwnServers.Allowances keeps what they allowed in own_server_allowances. OnticWeb.OwnServersSwitch is the switch."
 surface:
   - lib/ontic/own_servers.ex
   - lib/ontic/own_servers/pick.ex
+  - lib/ontic/own_servers/allowance.ex
+  - lib/ontic/own_servers/allowances.ex
+  - lib/ontic/own_servers/digest.ex
   - lib/ontic/own_servers/claude.ex
   - lib/ontic/own_servers/codex.ex
   - lib/ontic/own_servers/antigravity.ex
@@ -52,7 +55,7 @@ decisions:
   statement: "A pick that changes a live session says so in its thread. The program ends after the running turn and its background work, and the next message starts it again with the conversation kept. A chat starts again at once for messages that wait. A worker or a helper reads them first and then ends as an idle one does. A pick taken back before that changes nothing."
 - id: ontic.runtime.own_servers.asks
   priority: must
-  statement: "In every permission mode, a call to an own server runs when that server marks the tool as reading and not as destructive. Every other call, but for the two cases of `run_free` and `thread_allow`, is refused at once and held for the owner, also one with no mark, with marks that contradict each other, or from a server that has not reported yet or lost its connection. Every turn asks for the marks again. Allow once counts once, for the same server, tool and input. It is also used up when that call runs without a question, in Run free or by Allow in this thread. An Allow once for a local server that no call used ends when the owner presses Ask again for that server or puts the session back on Ask me. Those of other tools stay. Nothing outlasts the session. The hold shows the tool, the server and each argument: whom it goes to, the subject, the text, then every other. A gate that fails denies the call."
+  statement: "In every permission mode, a call to an own server runs when that server marks the tool as reading and not as destructive. Every other call, but for the two cases of `run_free` and `thread_allow`, is refused at once and held for the owner, also one with no mark, with marks that contradict each other, or from a server that has not reported yet or lost its connection. Every turn asks for the marks again. Allow once counts once, for the same server, tool and input. It is also used up when that call runs without a question, in Run free or by Allow in this thread. An Allow once for a local server that no call used ends when the owner presses Ask again for that server or puts the session back on Ask me. Those of other tools stay. For Allow once, nothing outlasts the session. The hold shows the tool, the server and each argument: whom it goes to, the subject, the text, then every other. A gate that fails denies the call."
 - id: ontic.runtime.own_servers.local
   priority: must
   statement: "An own server is local when the program itself says it comes from the owner's own config, never by its name or an agent's words. For Claude the source must be user, local or project, both with the call and in Claude's last report. For Codex the owner's own config file must define the server Codex listed, and no other layer that counts may say anything about it. For Antigravity the owner's own settings file must define it, or a plugin in the owner's own folder that starts it with a command, and only one of them may have the name. A plugin's server with a URL, or with neither, is not local, nor is one the plugin calls slack, jira or mcpd-questions. Every other server counts as a connector: one of a claude.ai account, a Claude plugin or the machine's administrator, and one whose source is missing or unknown. So does one called slack, jira or mcpd-questions, whose writes go to the outbox as a mount."
@@ -61,7 +64,13 @@ decisions:
   statement: "In a thread, worker or helper that runs free, a local server's tools run without a question. A connector's still ask before each call that does more than read. Picking Run free also settles the calls of local servers that wait for the owner in that session, by the same rule of the gate. The receipt says that Run free let the call run, and the agent is told to go on. The calls of every other server stay with the owner. Back on Ask me, a local server that only ran under Run free asks again: having run free allows nothing. A server the owner allowed with Allow in this thread stays allowed through Run free and back, and Session info keeps listing it with Ask again."
 - id: ontic.runtime.own_servers.thread_allow
   priority: must
-  statement: "On Ask me, the hold of a local server's call offers Allow in this thread beside Allow once and Deny. That lets every tool of that one server run without a question until the session ends. Only the owner gives it and takes it back, here or from a linked machine, and no tool of an agent reaches either. Session info lists the servers allowed and takes each back with Ask again. It leaves no one-time allowance behind. A session that has ended takes none. A connector's hold never offers it, and the gate never honors it for one."
+  statement: "On Ask me, the hold of a local server's call offers Allow in this thread beside Allow once and Deny. That lets every tool of that one server run without a question until the owner takes it back in Session info, also after the session ended or Ontic started again. It belongs to one thread, agent's own chat, worker or helper. A new thread, a conversation that goes on in another one, a copy on a linked machine and another agent of the project start without it. Only the owner gives it and takes it back, here or from a linked machine, and no tool of an agent reaches either. Session info lists the servers allowed, with a session live or not, and takes each back with Ask again. It leaves no one-time allowance behind. A session that has ended takes no new one. A connector's hold never offers it, and the gate never honors it for one, also when a server that was local became one."
+- id: ontic.runtime.own_servers.same_setup
+  priority: must
+  statement: "Allow in this thread holds while the server is set up as it was then. Ontic keeps a digest of where the server is from, its command, all its arguments, its address and the names of its environment variables and headers. The values of those variables and headers never go into the digest, the database, a log or a notice. Ontic compares the digest when a session opens, each time its program reports its servers, and before each turn of Antigravity, which does not say when it reads them again. With another digest, or when Ontic cannot read how the server is set up, the call asks. So does one of a project's .mcp.json whose approval in Claude the owner took back. A server that changed while a session runs cannot be allowed in the thread until a new session opens, since the program may still run the old one. Codex says how its servers are set up at the start alone, so there any later change to the owner's config.toml, but for the folders it trusts, counts as one until the next session."
+- id: ontic.runtime.own_servers.allowance_ends
+  priority: must
+  statement: "Ask again deletes what the owner allowed. So does a pick that leaves the own servers off for a thread, an agent's own chat, a worker or a helper, for each of them that it turns off, also when the pick was the agent's or the setting. Archiving the thread or the agent and stopping the worker or the helper delete it too. Settling a thread keeps it."
 - id: ontic.runtime.own_servers.evidence
   priority: must
   statement: "Every call to an own server stands in the thread's evidence with its tool and input, also one that ran without a question."
@@ -120,6 +129,8 @@ decisions:
     - ontic.runtime.own_servers.local
     - ontic.runtime.own_servers.run_free
     - ontic.runtime.own_servers.thread_allow
+    - ontic.runtime.own_servers.same_setup
+    - ontic.runtime.own_servers.allowance_ends
     - ontic.runtime.own_servers.evidence
     - ontic.runtime.own_servers.same_call
     - ontic.runtime.own_servers.exact_name

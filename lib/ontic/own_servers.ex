@@ -17,12 +17,12 @@ defmodule Ontic.OwnServers do
   say what a session loads and what it leaves out.
   Every call to such a server meets `Ontic.Runtime.Gate`. It asks the owner before one
   that does more than read, except to a local server (`local?/1`) in Run free or in a
-  thread where the owner allowed that server (`allow/2`).
+  thread where the owner allowed that server (`Ontic.OwnServers.Allowances`).
   """
   import Ecto.Query
 
-  alias Ontic.{Holds, Ledger, Repo, Runtime, Workers}
-  alias Ontic.OwnServers.{Antigravity, Claude, Codex, Pick}
+  alias Ontic.{Ledger, Repo, Runtime, Workers}
+  alias Ontic.OwnServers.{Allowances, Antigravity, Claude, Codex, Pick}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Launch
   alias Ontic.Runtime.Profiles
@@ -125,12 +125,18 @@ defmodule Ontic.OwnServers do
   @doc """
   The owner's pick for `thing`: true, false, or nil for none of its own. Every
   live session it changes starts its program again after its turn, and its thread
-  says so (`Ontic.Runtime.load_own_servers/2`).
+  says so (`Ontic.Runtime.load_own_servers/2`). What was allowed in a thread that is off
+  after it is gone (`Ontic.OwnServers.Allowances.drop_off/1`).
   """
   @spec set(Ledger.actor(), thing(), boolean() | nil) :: :ok | {:error, term()}
   def set(actor, thing, pick) when is_boolean(pick) or is_nil(pick) do
     if owner?(actor) do
-      with {:ok, _} <- Ledger.transact(actor, reason(thing, pick), fn _ -> save(thing, pick) end) do
+      write = fn _change ->
+        with {:ok, _pick} <- save(thing, pick), do: {:ok, Allowances.drop_off(thing)}
+      end
+
+      with {:ok, {_change, holders}} <- Ledger.transact(actor, reason(thing, pick), write) do
+        Allowances.dropped(holders)
         follow(thing)
       end
     else
@@ -138,9 +144,11 @@ defmodule Ontic.OwnServers do
     end
   end
 
-  defp owner?(:owner), do: true
-  defp owner?({:owner, _from}), do: true
-  defp owner?(_agent_or_system), do: false
+  @doc "Whether `actor` is the owner, here or on a linked machine."
+  @spec owner?(Ledger.actor()) :: boolean()
+  def owner?(:owner), do: true
+  def owner?({:owner, _from}), do: true
+  def owner?(_agent_or_system), do: false
 
   defp reason(thing, pick) do
     what = if thing == :all, do: "by default", else: "for one #{elem(thing, 0)}"
@@ -154,62 +162,6 @@ defmodule Ontic.OwnServers do
     (Repo.get_by(Pick, kind: kind, thing_id: id) || %Pick{kind: kind, thing_id: id})
     |> Ecto.Changeset.change(enabled: pick)
     |> Repo.insert_or_update()
-  end
-
-  @doc """
-  Lets `server` run without asking for the rest of the live session `session_id`. Only
-  `Ontic.Holds.approve/3` calls it, for the owner's Allow in this thread.
-  """
-  @spec allow(String.t(), String.t()) :: :ok | {:error, :not_live}
-  def allow(session_id, server) do
-    with :ok <- Rows.allow_server(session_id, server), do: tell(session_id)
-  end
-
-  @doc """
-  The owner takes back Allow in this thread for `server`. Its next call asks again, also
-  one they allowed once that did not run yet.
-  """
-  @spec ask_again(Ledger.actor(), String.t(), String.t()) :: :ok | {:error, term()}
-  def ask_again(actor, session_id, server) do
-    if owner?(actor) do
-      :ok = Rows.ask_again!(session_id, server)
-      :ok = Holds.end_allowances(session_id, server)
-      :ok = tell(session_id)
-
-      with {:ok, _} <-
-             Ledger.transact(actor, "Took back Allow in this thread for #{server}", fn _ ->
-               {:ok, :ok}
-             end),
-           do: :ok
-    else
-      {:error, :owner_only}
-    end
-  end
-
-  @doc "The servers the owner allowed in the thread of the live session `session_id`, by name."
-  @spec allowed(String.t() | nil) :: [String.t()]
-  def allowed(nil), do: []
-  def allowed(session_id), do: session_id |> Rows.mcp_status() |> allowed_in()
-
-  @doc "The same, from the status a page already has."
-  @spec allowed_in(map() | nil) :: [String.t()]
-  def allowed_in(%{servers: servers}),
-    do: for(%{own?: true, allowed?: true, name: name} <- servers, do: name)
-
-  def allowed_in(_none), do: []
-
-  # The thread's page draws the servers from the status, a linked machine from the thread.
-  defp tell(session_id) do
-    for message <- [{:mcp_status, Rows.mcp_status(session_id)}, :own_servers],
-        message != {:mcp_status, nil},
-        do:
-          Phoenix.PubSub.broadcast(
-            Ontic.PubSub,
-            Runtime.topic(session_id),
-            {:session, session_id, message}
-          )
-
-    :ok
   end
 
   # A session with no program has nothing to end: its next start reads the pick.

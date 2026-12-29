@@ -36,6 +36,41 @@ defmodule Ontic.OwnServers.ClaudeTest do
     assert plan(home, repo) == %{on?: true, skip: [], hooks_off?: false, note: nil}
   end
 
+  @tag spec: "ontic.runtime.own_servers.same_setup"
+  test "each server has a digest by name and source, and none when a file cannot be read", ctx do
+    %{home: home, repo: repo, root: root} = ctx
+    digests = fn -> Claude.digests(home, repo) end
+    mine = &Map.merge(servers(["mail"]), %{projects: %{repo => servers(&1)}})
+    put!(root, "home/.claude.json", mine.(["mail", "notes"]))
+    put!(repo, ".mcp.json", servers(["mail", "build"]))
+    refute Enum.any?(digests.(), &match?({{_name, "project"}, _digest}, &1))
+
+    put!(home, "settings.json", %{enabledMcpjsonServers: ["mail", "build"]})
+    first = digests.()
+
+    assert first |> Map.keys() |> Enum.sort() == [
+             {"build", "project"},
+             {"mail", "local"},
+             {"mail", "project"},
+             {"mail", "user"},
+             {"notes", "local"}
+           ]
+
+    assert first |> Map.values() |> Enum.uniq() |> length() == 5
+
+    put!(root, "home/.claude.json", mine.(["mail"]) |> Map.put(:numStartups, 7))
+    assert digests.() == Map.delete(first, {"notes", "local"})
+
+    # Two definitions for one name: either could be the one Claude takes.
+    put!(home, ".claude.json", %{mcpServers: %{"mail" => %{command: "other"}}})
+    second = digests.()
+    assert second[{"mail", "user"}] != first[{"mail", "user"}]
+    assert second[{"mail", "local"}] == first[{"mail", "local"}]
+
+    put!(repo, ".mcp.json", "{")
+    assert digests.() == %{}
+  end
+
   @tag spec: "ontic.runtime.own_servers.project_servers"
   test "a project's server is left out until the owner approved it in Claude", ctx do
     %{home: home, repo: repo, root: root} = ctx

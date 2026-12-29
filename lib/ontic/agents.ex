@@ -31,6 +31,7 @@ defmodule Ontic.Agents do
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Harness.Models
   alias Ontic.Mcpd.Sync, as: McpdSync
+  alias Ontic.OwnServers.Allowances
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Gate.Rows, as: GateRows
 
@@ -470,6 +471,7 @@ defmodule Ontic.Agents do
                 |> Repo.update()
               end)
               |> unwrap()
+              |> tap(fn _archived -> Allowances.forget({:agent, existing.id}) end)
               |> tap_broadcast_presence()
           end
       end
