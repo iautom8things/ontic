@@ -225,7 +225,9 @@ defmodule OnticWeb.ThreadsLive do
     do: {:noreply, RailTriage.dismiss_all(params, socket)}
 
   def handle_event("mark_replies", params, socket),
-    do: {:noreply, RailTriage.mark_replies(params, socket)}
+    do:
+      {:noreply,
+       params |> RailTriage.mark_replies(socket) |> update(:held, &RailStill.reading(&1, params))}
 
   def handle_event("more_away", %{"machine" => machine}, socket),
     do: {:noreply, Rail.more_away(socket, machine)}

@@ -8,8 +8,9 @@ defmodule OnticWeb.RailStill do
 
   @doc """
   `list` (`OnticWeb.Rail.list/2`) in the places of `held`, the one they hold. A row that left
-  the list goes, a pinned one goes to the pins, and what is new stands last under New.
-  `unfolded` holds the keys of the rows whose branch shows.
+  the list goes, a pinned one goes to the pins, and what is new stands last under New. A
+  reply they marked read here (`reading/2`) stands where it belongs at once, and Undo brings
+  it back to the place it had. `unfolded` holds the keys of the rows whose branch shows.
   """
   @spec keep(map(), map() | nil, Enumerable.t()) :: map()
   def keep(list, nil, _unfolded), do: list
@@ -27,7 +28,8 @@ defmodule OnticWeb.RailStill do
       unfolded: unfolded
     }
 
-    old_needs = redraw_all(needs(held), now)
+    read = read(list, entries, held[:reading])
+    old_needs = redraw_all(needs(held), %{now | rows: Map.drop(now.rows, read)})
     days = for day <- held.days, do: %{day | entries: redraw_all(day.entries, now)}
 
     drawn =
@@ -35,8 +37,9 @@ defmodule OnticWeb.RailStill do
       |> Enum.flat_map(&drawn(&1, now))
       |> MapSet.new()
 
+    days = days |> Enum.reject(&(&1.entries == [])) |> put_back(list.days, drawn, read)
+    drawn = MapSet.union(drawn, MapSet.new(read))
     new = Enum.flat_map(entries, &undrawn(&1, drawn))
-    days = Enum.reject(days, &(&1.entries == []))
 
     %{
       list
@@ -44,6 +47,61 @@ defmodule OnticWeb.RailStill do
           (held.needs && old_needs != [] && put_needs(held.needs, list.needs, old_needs)) || nil,
         days: if(new == [], do: days, else: days ++ [%{key: "new", label: "New", entries: new}])
     }
+  end
+
+  @doc "`held` once the owner marked `rows`, a `mark_replies` event's, read in the list."
+  @spec reading(map() | nil, map()) :: map() | nil
+  def reading(%{} = held, %{"rows" => rows}) when is_list(rows) do
+    asked = for %{"slug" => slug} = row <- rows, into: MapSet.new(), do: {row["instance"], slug}
+    Map.update(held, :reading, asked, &MapSet.union(&1, asked))
+  end
+
+  def reading(held, _params), do: held
+
+  # The keys of the rows they marked read that need them no more.
+  defp read(_list, _entries, nil), do: []
+
+  defp read(list, entries, reading) do
+    unread = for entry <- needs(list), row <- tops(entry), into: MapSet.new(), do: row.key
+
+    for entry <- entries,
+        row <- tops(entry),
+        {row[:instance], row[:there] || row.slug} in reading and row.key not in unread,
+        do: row.key
+  end
+
+  # Those rows among the days they stand in now, each above the first entry that follows it there.
+  defp put_back(days, _now, _drawn, []), do: days
+
+  defp put_back(days, now, drawn, read) do
+    read = MapSet.new(read)
+
+    for {day, nth} <- Enum.with_index(now),
+        entry <- day.entries,
+        back <- undrawn(entry, drawn),
+        Enum.all?(tops(back), &(&1.key in read)),
+        reduce: days do
+      days ->
+        if Enum.any?(days, &(&1.key == day.key)) do
+          for old <- days, do: if(old.key == day.key, do: put_among(old, back, day), else: old)
+        else
+          later = now |> Enum.drop(nth + 1) |> MapSet.new(& &1.key)
+          {above, below} = Enum.split_while(days, &(&1.key not in later))
+          above ++ [%{day | entries: [back]} | below]
+        end
+    end
+  end
+
+  defp put_among(old, back, day) do
+    at =
+      for {entry, at} <- Enum.with_index(day.entries),
+          row <- tops(entry),
+          into: %{},
+          do: {row.key, at}
+
+    place = fn entry -> entry |> tops() |> Enum.map(&Map.get(at, &1.key, -1)) |> Enum.max() end
+    {above, below} = Enum.split_while(old.entries, &(place.(&1) <= place.(back)))
+    %{old | entries: above ++ [back | below]}
   end
 
   defp needs(%{needs: %{entries: entries}}), do: entries
