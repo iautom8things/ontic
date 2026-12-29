@@ -127,7 +127,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
   @page 50
   @found_in 500
 
-  @typedoc "The opened board: `found` is nil until the worktrees were read, `say` what a post got back."
+  @typedoc "The opened board: `found` is nil until the worktrees were read, `say` what a post or a delete got back, `deleting?` whether it asks before it goes."
   @type board :: %{
           id: String.t(),
           tab: String.t(),
@@ -135,7 +135,8 @@ defmodule OnticWeb.ThreadLive.Swarm do
           earlier?: boolean(),
           found: map() | nil,
           opened: %{String.t() => :loading | String.t() | map()},
-          say: String.t() | nil
+          say: String.t() | nil,
+          deleting?: boolean()
         }
 
   @doc "The board of the swarm `id` on `tab`, with what `before` had when it is the same one."
@@ -148,7 +149,7 @@ defmodule OnticWeb.ThreadLive.Swarm do
         %{before | tab: tab}
 
       _other ->
-        %{id: id, tab: tab, found: nil, opened: %{}, say: nil}
+        %{id: id, tab: tab, found: nil, opened: %{}, say: nil, deleting?: false}
         |> Map.merge(page(id, limit: @page))
     end
   end
@@ -182,6 +183,13 @@ defmodule OnticWeb.ThreadLive.Swarm do
       {:ok, answer} -> {:ok, newer(%{board | say: answer.note})}
       {:error, why} -> {:error, %{board | say: why}}
     end
+  end
+
+  @doc "Deletes the board as the owner."
+  @spec delete(board()) :: :ok | {:error, board()}
+  def delete(board) do
+    with {:error, why} <- Swarms.delete(Workers.owner(), board.id),
+         do: {:error, %{board | say: why, deleting?: false}}
   end
 
   @doc "The row of a changed file on the board, by where it stands, whose it is and its path."
@@ -297,6 +305,9 @@ defmodule OnticWeb.ThreadLive.Swarm do
     |> listen(id)
     |> assign(swarms: Map.put(known(socket), id, view))
   end
+
+  @doc "Lets go of a swarm that was deleted."
+  def drop(socket, id), do: assign(socket, swarms: Map.delete(known(socket), id))
 
   # A page that comes back to a thread holds its topic already.
   defp listen(socket, id) do

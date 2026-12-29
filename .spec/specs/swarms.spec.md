@@ -70,6 +70,9 @@ decisions:
 - id: ontic.swarms.end
   priority: must
   statement: "Only the coordinator and the owner finish or stop a swarm. Both first end it and take back the wakes that still wait, in one transaction. Finish keeps a summary, answers who still works or had such a wake, stops workers that still queue and lets the others end their turn. Stop then stops each worker, also in a swarm that is finished, which keeps its summary. An agent that names no swarm stops the one it leads or led last. A worker whose session a wake opened in the meantime is stopped again. Worktrees and branches stay after both."
+- id: ontic.swarms.delete
+  priority: must
+  statement: "Only the owner deletes a board (`delete/2`), on the machine that has it, once the swarm is finished or stopped, and no tool offers it. The swarm goes with its members, posts and mentions, and the members' threads, branches and worktrees stay. In the same transaction each machine with a member is told the end once more with `deleted`: it stops what the end stops and takes its small row of the swarm away. An older Ontic reads the end alone and keeps that row, which has the goal and the names of the members and no post."
 ```
 
 ```spec-verification
@@ -88,4 +91,5 @@ decisions:
     - ontic.swarms.quiet
     - ontic.swarms.read
     - ontic.swarms.end
+    - ontic.swarms.delete
 ```

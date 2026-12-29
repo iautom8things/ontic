@@ -195,9 +195,61 @@ defmodule OnticWeb.SwarmComponents do
         members={@swarm.members}
         say={@board.say}
       />
+      <.delete :if={@over? and !@swarm.home} swarm={@swarm} board={@board} />
     </.sheet>
     """
   end
+
+  attr :swarm, :map, required: true
+  attr :board, :map, required: true
+
+  # It asks once and says what goes. Nothing brings a board back.
+  defp delete(assigns) do
+    ~H"""
+    <footer id="swarm-foot" class="shrink-0 border-t border-line px-4 py-3 pb-safe-sheet">
+      <.refusal :if={@board.say} id="swarm-say" class="mb-2">{@board.say}</.refusal>
+      <.button
+        :if={!@board.deleting?}
+        id="swarm-delete"
+        type="button"
+        intent={:tertiary}
+        class="-ml-2.5"
+        phx-click="swarm_delete"
+      >
+        Delete board
+      </.button>
+      <div :if={@board.deleting?} id="swarm-deletes" class="grid gap-3">
+        <p class="text-pretty text-body-sm text-ink">
+          Delete this board for good? {goes(@swarm.newest)} The members' threads, branches and worktrees stay.
+        </p>
+        <div class="flex flex-wrap justify-end gap-2">
+          <.button
+            id="swarm-keep"
+            type="button"
+            intent={:tertiary}
+            phx-click="swarm_keep"
+            phx-mounted={JS.focus()}
+          >
+            Cancel
+          </.button>
+          <.button
+            id="swarm-delete-now"
+            type="button"
+            intent={:irreversible}
+            phx-click="swarm_delete_now"
+            phx-disable-with="Deleting"
+          >
+            Delete board
+          </.button>
+        </div>
+      </div>
+    </footer>
+    """
+  end
+
+  defp goes(nil), do: "Its list of members goes."
+  defp goes(%{n: 1}), do: "Its one post and its list of members go."
+  defp goes(%{n: n}), do: "Its #{n} posts and its list of members go."
 
   attr :home, :map, required: true
   attr :members, :list, required: true

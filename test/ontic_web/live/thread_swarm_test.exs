@@ -6,7 +6,7 @@ defmodule OnticWeb.ThreadSwarmTest do
   @moduletag :web_threads
 
   import Phoenix.LiveViewTest
-  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 2]
+  import Ontic.RuntimeCase, only: [await_event: 2, eventually: 1, eventually: 2]
 
   alias Ontic.{Agents, Attachments, FakeHarness, Repo, Runtime, ToolsHelpers}
   alias Ontic.Swarms.{Member, Mention, Post, Swarm}
@@ -138,6 +138,12 @@ defmodule OnticWeb.ThreadSwarmTest do
     render_click(view, "inspect_tab", %{"tab" => "work"})
     render_async(view, 5_000)
     assert has_element?(view, "#insp-swarm-#{swarm.id}", "1 working, 5 idle")
+
+    # A deleted board takes its card and its line in Activity with it.
+    swarm |> Ecto.Changeset.change(status: :stopped) |> Repo.update!()
+    :ok = Ontic.Swarms.delete(Ontic.Workers.owner(), swarm.id)
+    assert eventually(fn -> not has_element?(view, card) end)
+    refute has_element?(view, "#insp-swarm-" <> swarm.id)
   end
 
   @tag spec: "ontic.web.threads.req.swarm_card"
@@ -542,6 +548,40 @@ defmodule OnticWeb.ThreadSwarmTest do
     refute has_element?(view, "#swarm-home-open")
     assert has_element?(view, "#swarm-member-review")
     for gone <- ~w(#swarm-form #swarm-tabs #swarm-empty), do: refute(has_element?(view, gone))
+  end
+
+  @tag spec: "ontic.web.threads.req.swarm_board"
+  test "the owner deletes a board that is over, after it said what goes",
+       %{conn: conn, swarm: swarm} = context do
+    member!(context, "rates", :idle)
+
+    for n <- 1..2,
+        do: Repo.insert!(%Post{swarm_id: swarm.id, n: n, by: :owner, text: "Post #{n}"})
+
+    open = ~p"/chat/triage-pm?swarm=#{swarm.id}"
+    {:ok, view, _html} = live(conn, open)
+    render_async(view, 5_000)
+    refute has_element?(view, "#swarm-delete")
+
+    swarm |> Ecto.Changeset.change(status: :finished) |> Repo.update!()
+    {:ok, view, _html} = live(conn, open)
+    {:ok, other, _html} = live(conn, open)
+    for page <- [view, other], do: render_async(page, 5_000)
+
+    view |> element("#swarm-delete") |> render_click()
+    assert has_element?(view, "#swarm-deletes", "Its 2 posts and its list of members go.")
+    view |> element("#swarm-keep") |> render_click()
+    assert has_element?(view, "#swarm-delete")
+    assert Ontic.Swarms.get(swarm.id)
+
+    view |> element("#swarm-delete") |> render_click()
+    view |> element("#swarm-delete-now") |> render_click()
+    assert_patch(view, ~p"/chat/triage-pm")
+    refute Ontic.Swarms.get(swarm.id)
+    refute has_element?(view, "#swarm-room")
+    # A page that had it open closes it too.
+    assert eventually(fn -> not has_element?(other, "#swarm-room") end)
+    assert Repo.get_by!(Worker, ticket_ref: "pay-rates")
   end
 
   @tag spec: "ontic.web.threads.req.swarm_board"

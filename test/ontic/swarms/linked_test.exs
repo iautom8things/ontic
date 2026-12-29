@@ -523,6 +523,27 @@ defmodule Ontic.Swarms.LinkedTest do
     assert length(prompts(log, "bw-9k1")) == 1
   end
 
+  @tag spec: "ontic.swarms.delete"
+  test "a deleted board goes on the member's machine too, after its worker was stopped", %{pm: pm} do
+    home = asked!(pm)
+    seat!(home)
+    assert {:ok, %{status: :stopped}} = Swarms.stop(pm, nil)
+    assert :ok = Swarms.delete(Workers.owner(), home)
+    refute Swarms.get(home)
+    assert [:ok, :ok] = work!()
+    # The stop had not gone out yet, so the one message says both.
+    assert [deleted] = sent("end")
+    clear!()
+    id = member_here!(pm)
+    body = deleted.body |> Jason.decode!() |> Map.put("swarm", id)
+    assert {:error, _} = hand!(%{deleted | body: Jason.encode!(body)}, %{instance: "nas"})
+    assert {:ok, _} = hand!(%{deleted | body: Jason.encode!(body)})
+    work!()
+    refute Swarms.get(id)
+    assert eventually(fn -> Workers.live_session("bw-9k1") == nil end)
+    assert worker!("bw-9k1").stopped_at
+  end
+
   @tag spec: "ontic.swarms.linked"
   test "a machine that knows no swarms, or not this domain, gets no member", %{pm: pm} do
     member = [%{handle: "api", ticket_ref: "bw-9k1", machine: "annex"}]

@@ -54,6 +54,43 @@ defmodule Ontic.SwarmsTest do
     end
   end
 
+  describe "delete" do
+    @tag spec: "ontic.swarms.delete"
+    test "the owner deletes a board that is over, and nobody else does" do
+      swarm = swarm(%{status: :stopped})
+      api = member(swarm, "api")
+      post(swarm, 1, member_id: api.id)
+      :ok = Swarms.subscribe(swarm.id)
+      id = swarm.id
+
+      coordinator = %{Ontic.Workers.owner() | actor: {:agent, Ecto.UUID.generate()}}
+      assert {:error, "Only the owner" <> _} = Swarms.delete(coordinator, id)
+      assert Swarms.get(id)
+
+      assert :ok = Swarms.delete(Ontic.Workers.owner(), id)
+      assert_receive {:swarm_changed, ^id}
+      refute Swarms.get(id)
+      assert Swarms.posts(id) == []
+      # A look that was due, and a second tap, find nothing.
+      assert Ontic.Swarms.Wakes.look(id) == :quiet
+      assert {:error, _none} = Swarms.delete(Ontic.Workers.owner(), id)
+    end
+
+    @tag spec: "ontic.swarms.delete"
+    test "a board that runs, or that another machine has, stays" do
+      running = swarm()
+      there = swarm(%{status: :finished, home: "cedar"})
+
+      assert {:error, "This swarm still runs" <> _} =
+               Swarms.delete(Ontic.Workers.owner(), running.id)
+
+      assert {:error, "The board of this swarm is on cedar" <> _} =
+               Swarms.delete(Ontic.Workers.owner(), there.id)
+
+      assert Swarms.get(running.id) && Swarms.get(there.id)
+    end
+  end
+
   describe "reads" do
     @tag spec: "ontic.swarms.reads"
     test "handles name workers by ref, the newest one, never the coordinator" do
