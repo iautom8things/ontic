@@ -1,7 +1,9 @@
 defmodule Ontic.Domains.AntigravityTest do
+  # async: false -- it empties the seed tables, whose lock deadlocks with tests beside it
+  #
   # Antigravity's one login was `personal` and is `default`. What was private before the
   # upgrade is private after it, on each kind of machine, and no choice of the owner is lost.
-  use Ontic.DataCase, async: true
+  use Ontic.DataCase, async: false
 
   @moduletag :domains
 
