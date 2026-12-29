@@ -34,9 +34,9 @@ defmodule OnticWeb.ThreadsLive do
   here as there.
 
   The open threads of the owner's other machines stand among this machine's
-  rows (`OnticWeb.Rail.peer_rows/4`, #peer-thread-<instance>--<slug>), from
+  rows (`OnticWeb.RailPeers.peer_rows/4`, #peer-thread-<instance>--<slug>), from
   their last snapshots, and move when the Shell hook says the fleet changed. A group's members on those
-  machines draw inside it, as in the rail (`OnticWeb.Rail.peer_members/3`,
+  machines draw inside it, as in the rail (`OnticWeb.RailPeers.peer_members/3`,
   ontic.web.shell.req.remote_group_members), from the same snapshots.
   """
   use OnticWeb, :live_view
@@ -46,7 +46,18 @@ defmodule OnticWeb.ThreadsLive do
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
   alias Ontic.ThreadGroups
-  alias OnticWeb.{DomainFocus, HoldStill, MachineStrip, Rail, RailMenu, RailSelect, RailStill}
+
+  alias OnticWeb.{
+    DomainFocus,
+    HoldStill,
+    MachineStrip,
+    Rail,
+    RailMenu,
+    RailPeers,
+    RailSelect,
+    RailStill
+  }
+
   alias OnticWeb.{RailTriage, ShellCache}
   alias OnticWeb.Live.Shell
 
@@ -309,7 +320,7 @@ defmodule OnticWeb.ThreadsLive do
     {threads, hidden} = focus(assigns.threads, assigns.domain_focus)
     {members, away} = peer_members(assigns)
 
-    peers = Rail.peer_rows(assigns.peer_agents, members ++ away, assigns.domain_focus)
+    peers = RailPeers.peer_rows(assigns.peer_agents, members ++ away, assigns.domain_focus)
 
     sections = for {key, _label} <- Shell.groups(), do: {key, Map.get(threads, key, [])}
     socket = put_machines(socket)
@@ -323,7 +334,7 @@ defmodule OnticWeb.ThreadsLive do
         index: assigns.thread_groups,
         members: members,
         peers: peers,
-        known: Rail.known(assigns.threads, assigns.peer_agents),
+        known: RailPeers.known(assigns.threads, assigns.peer_agents),
         pins?: "pins" in assigns.folds,
         focus: assigns.domain_focus,
         asks: Attention.thread_places(assigns.attention),
@@ -408,16 +419,16 @@ defmodule OnticWeb.ThreadsLive do
   # over the network.
   defp put_fleet(socket, true) do
     peers = Store.list()
-    states = Enum.map(peers, &Rail.peer_state/1)
+    states = Enum.map(peers, &RailPeers.peer_state/1)
 
     socket
-    |> assign(peer_agents: Rail.put_started(Remote.agents(peers)), peers: states)
+    |> assign(peer_agents: RailPeers.put_started(Remote.agents(peers)), peers: states)
     |> Rail.ask_away()
   end
 
   defp peer_members(assigns) do
     assigns.thread_groups.remote
-    |> Rail.peer_members(assigns.peer_agents, assigns.peers)
+    |> RailPeers.peer_members(assigns.peer_agents, assigns.peers)
     |> Enum.split_with(&Remote.shown?(&1, assigns.domain_focus))
   end
 

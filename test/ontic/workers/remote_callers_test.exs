@@ -172,14 +172,14 @@ defmodule Ontic.Workers.RemoteCallersTest do
           Map.put(peer, :snapshot, snapshot)
         end
         |> Ontic.Fleet.Remote.agents()
-        |> OnticWeb.Rail.put_started()
+        |> OnticWeb.RailPeers.put_started()
 
       sections = for {key, _label} <- OnticWeb.Live.Shell.groups(), do: {key, []}
 
       list =
         OnticWeb.Rail.list(sections,
           index: Ontic.ThreadGroups.empty(),
-          peers: OnticWeb.Rail.peer_rows(agents, [], :all)
+          peers: OnticWeb.RailPeers.peer_rows(agents, [], :all)
         )
 
       rows = for %{entries: entries} <- [list.needs | list.days], {:row, row} <- entries, do: row

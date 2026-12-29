@@ -583,7 +583,7 @@ defmodule OnticWeb.ProjectLive do
 
     assign(socket,
       peer_leads: peers.leads,
-      peer_threads: OnticWeb.Rail.peer_rows(peers.threads, [], :all)
+      peer_threads: OnticWeb.RailPeers.peer_rows(peers.threads, [], :all)
     )
     |> Leading.put(project)
     |> SetUp.ask(project)

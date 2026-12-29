@@ -12,7 +12,7 @@ defmodule OnticWeb.RailInboxTest do
   alias Ontic.{Agents, FleetStub, Repo, Sessions, Threads, ToolsHelpers}
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
-  alias OnticWeb.{MachineStrip, Rail, RailTriage}
+  alias OnticWeb.{MachineStrip, Rail, RailPeers, RailTriage}
   alias OnticWeb.ThreadLive.Act
 
   setup :register_and_log_in_owner
@@ -65,7 +65,7 @@ defmodule OnticWeb.RailInboxTest do
     )
   end
 
-  defp peer_rows(agents, open \\ nil), do: Rail.peer_rows(agents, [], :all, open)
+  defp peer_rows(agents, open \\ nil), do: RailPeers.peer_rows(agents, [], :all, open)
 
   defp list(sections, opts \\ []) do
     sections = for {key, _} <- OnticWeb.Live.Shell.groups(), do: {key, sections[key] || []}

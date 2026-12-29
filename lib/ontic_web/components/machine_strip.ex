@@ -52,7 +52,7 @@ defmodule OnticWeb.MachineStrip do
   This machine, then each peer that is online, with the counts of `rows` (this
   machine's, after the domain focus) and `agents` (`Ontic.Fleet.Remote.agents/1`,
   after the focus too), and the peers out of reach with when each was last heard. `peers` are
-  `OnticWeb.Rail.peer_state/2`'s and `load` is `Ontic.Ops.HostLoad.current/0`'s.
+  `OnticWeb.RailPeers.peer_state/2`'s and `load` is `Ontic.Ops.HostLoad.current/0`'s.
   Each row counts, however deep it stands in the tree. `wall` is the domain the focus keeps
   (`OnticWeb.DomainFocus.wall/1`): a machine online that serves only the other one is
   left out while nothing on it needs the owner.

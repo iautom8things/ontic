@@ -201,7 +201,7 @@ defmodule OnticWeb.RemoteGroupMembersTest do
   test "chats no snapshot names each keep a row while their machine is away" do
     peers = [%{name: "annex", status: :offline, enabled: true, allowed_domains: [:work]}]
     members = for id <- ~w(a b), do: %{peer: "annex", peer_key: "chat:" <> id, group_id: "g"}
-    rows = OnticWeb.Rail.peer_members(members, [], peers)
+    rows = OnticWeb.RailPeers.peer_members(members, [], peers)
     assert rows |> Enum.uniq_by(&{&1.slug, &1.id}) |> length() == 2
   end
 

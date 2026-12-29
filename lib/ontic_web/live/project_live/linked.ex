@@ -172,7 +172,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   defp threads(agents) do
     agents
     |> Enum.filter(&(&1.open and !&1.lead? and match?("thread:" <> _, &1.peer_key)))
-    |> OnticWeb.Rail.peer_rows([], :all)
+    |> OnticWeb.RailPeers.peer_rows([], :all)
   end
 
   # What the machine last sent wins over the read, which is older.
