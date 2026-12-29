@@ -4,6 +4,7 @@ defmodule Ontic.Evals.ElsewhereTest do
   use Ontic.RuntimeCase, async: true
   use Oban.Testing, repo: Ontic.Repo
 
+  import Ecto.Query, only: [from: 2]
   import OnticWeb.ConnCase, only: [build_conn: 0]
   import Phoenix.ConnTest, only: [dispatch: 5]
   import Plug.Conn, only: [put_req_header: 3]
@@ -180,12 +181,58 @@ defmodule Ontic.Evals.ElsewhereTest do
     assert [_, _] = Repo.preload(trial, :checks, force: true).checks
   end
 
+  test "a machine that gives no answer hears of two runs, and the page says why until it does",
+       c do
+    task!(c.folder)
+    {experiment, _} = started!(c)
+    [first, second, third | _] = Experiments.trials(experiment.id)
+    behind = Repo.update!(Ecto.Changeset.change(experiment!(c), status: :waiting))
+    carry!(fn _path, _conn -> :lost end)
+    for trial <- [first, second, third, first], do: {:snooze, _} = TrialRunner.perform(trial.id)
+
+    assert Guest |> Repo.all() |> Enum.map(& &1.id) |> Enum.sort() ==
+             Enum.sort([first.id, second.id])
+
+    reasons = fn -> for e <- [experiment, behind], do: Experiments.get(e.id).status_reason end
+    assert [why, why] = reasons.()
+    assert why =~ "could not reach annex"
+
+    # The answers that got lost come with the next try.
+    carry!()
+    assert {:snooze, _} = TrialRunner.perform(first.id)
+    assert reasons.() == [nil, nil]
+
+    # So does the reason when it is gone while a run is there.
+    carry!(fn _path, _conn -> :lost end)
+    assert {:snooze, _} = TrialRunner.perform(first.id)
+    assert [_, "" <> _] = reasons.()
+    carry!()
+    assert {:snooze, _} = TrialRunner.perform(first.id)
+    assert reasons.() == [nil, nil]
+  end
+
+  test "more runs that got no answer than places do not wait for each other", c do
+    task!(c.folder)
+    {experiment, _} = started!(c)
+    [_, _, _ | _] = trials = Enum.take(Experiments.trials(experiment.id), 3)
+    ids = Enum.map(trials, & &1.id)
+    marked = from t in Ontic.Evals.Trial, where: t.id in ^ids
+    # Two of them checked for a place at the same moment, and every answer was lost.
+    {3, _} = Repo.update_all(marked, set: [machine: "annex"])
+    drain()
+    assert Enum.all?(Repo.all(marked), &(&1.status == :ended and &1.ending == :finished))
+    assert %{status: :done} = Experiments.get(experiment.id)
+  end
+
   test "a machine that is off keeps the run waiting, and one that is unlinked holds it", c do
     task!(c.folder)
     {experiment, trial} = started!(c)
     online!(%{status: :offline})
     assert {:snooze, _} = TrialRunner.perform(trial.id)
     assert Repo.all(Guest) == []
+
+    assert %{status: :running, status_reason: "annex is offline."} =
+             Experiments.get(experiment.id)
 
     File.write!(Instances.peers_path(), "[]")
     assert :ok = TrialRunner.perform(trial.id)
@@ -294,7 +341,9 @@ defmodule Ontic.Evals.ElsewhereTest do
 
     link!(["work"])
     online!()
-    assert {:error, {:off, "annex is not linked for this."}} = Experiments.start(planned, "owner")
+
+    assert {:error, {:off, "annex is not linked for personal agents."}} =
+             Experiments.start(planned, "owner")
 
     # On a login of work a personal agent stays here, whatever the link serves.
     on_work = %{planned | profile: "work"}

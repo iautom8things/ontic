@@ -16,7 +16,11 @@ defmodule OnticWeb.StudioExample do
     do: [asks_first(), running(), shorter(), greeting(), sources(), repo_tasks(), long_files()]
 
   def experiment(id),
-    do: Enum.find([planned(true), planned(false), shorter_plan() | experiments()], &(&1.id == id))
+    do:
+      Enum.find(
+        [planned(true), planned(false), shorter_plan(), elsewhere(), away() | experiments()],
+        &(&1.id == id)
+      )
 
   def run(id, task_id, side, n) do
     with %{} = experiment <- experiment(id),
@@ -47,6 +51,32 @@ defmodule OnticWeb.StudioExample do
            rough: false
          }}
     })
+  end
+
+  # Planned for another machine, whose program has not run the known cases yet.
+  defp elsewhere do
+    machines = [
+      {"laptop", nil},
+      {"buildbox", nil},
+      {"cedar", "cedar is offline."},
+      {"annex", "annex is not linked for work agents."}
+    ]
+
+    planned(false)
+    |> Map.merge(%{
+      id: "elsewhere",
+      machine: "buildbox",
+      machines:
+        for {name, why} <- machines do
+          %{name: name, here: name == "laptop", picked: name == "buildbox", why: why}
+        end
+    })
+  end
+
+  # Its machine gives no answer.
+  defp away do
+    why = "Ontic could not reach buildbox: the connection was closed."
+    Map.merge(running(), %{id: "away", machine: "buildbox", reason: why})
   end
 
   # A change that takes a line away, so the owner is asked first.
@@ -101,6 +131,7 @@ defmodule OnticWeb.StudioExample do
   def start_from(_agent), do: nil
 
   def step(_id, _step, _protected), do: :ok
+  def place("elsewhere", _name), do: {:error, "This is an example."}
   def plan("helper", %{today: _, text: _, task: _}), do: {:ok, "planned-first"}
 
   defp asks_first do
@@ -269,7 +300,7 @@ defmodule OnticWeb.StudioExample do
 
   # What a run did, told once for a pass and once for a failure.
   defp story(score, side, ending) do
-    machine = if side in ~w(antigravity grok), do: "buildbox", else: "laptop"
+    machine = if side in ~w(claude codex), do: "laptop", else: "buildbox"
 
     start = [
       %{at: 2, kind: :read, title: "Reads the ticket"},
@@ -340,7 +371,8 @@ defmodule OnticWeb.StudioExample do
       seconds: seconds,
       tokens: tokens,
       machine: machine,
-      files: files(score)
+      files: files(score),
+      left_out: if(side == "new", do: [%{path: ".env", why: "It may hold secrets."}], else: [])
     }
   end
 

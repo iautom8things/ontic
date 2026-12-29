@@ -226,6 +226,15 @@ defmodule OnticWeb.StudioLive do
   def handle_event("protected", %{"answer" => answer}, socket) when answer in ~w(yes no),
     do: {:noreply, assign(socket, protected: answer == "yes", refusal: nil)}
 
+  def handle_event("machine", %{"machine" => name}, socket) do
+    %{id: id} = socket.assigns.experiment
+
+    refusal =
+      with(:ok <- source().place(id, name), do: nil, else: ({:error, words} -> words))
+
+    {:noreply, assign(socket, experiment: source().experiment(id), refusal: refusal)}
+  end
+
   def handle_event("step", _params, socket) do
     %{id: id, next: {step, _takes}} = socket.assigns.experiment
 
@@ -643,7 +652,7 @@ defmodule OnticWeb.StudioLive do
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0">
-          <p class="text-body text-ink">{stands(@experiment.status)}</p>
+          <p class="text-body text-ink">{stands(@experiment)}</p>
           <p :if={@experiment[:reason]} id="studio-reason" class="text-body-sm text-ink-2">
             {@experiment.reason}
           </p>
@@ -669,6 +678,14 @@ defmodule OnticWeb.StudioLive do
     </div>
     """
   end
+
+  # What runs elsewhere has a reason while its machine gives no answer.
+  defp stands(%{status: status, machine: "" <> _ = machine, reason: "" <> _})
+       when status in [:waiting, :running],
+       do: "It waits for #{machine}."
+
+  defp stands(%{status: :running, machine: "" <> _ = machine}), do: "It runs on #{machine} now."
+  defp stands(%{status: status}), do: stands(status)
 
   defp stands(:planned), do: "Planned. No run has started."
   defp stands(:waiting), do: "The known cases run first. Then this one starts by itself."
@@ -757,12 +774,46 @@ defmodule OnticWeb.StudioLive do
             </.radio_list>
           </form>
         </section>
+        <form
+          :if={(@experiment[:machines] || []) != []}
+          id="studio-machines"
+          phx-change="machine"
+          class="px-4"
+        >
+          <.radio_list id="studio-machine" legend="Where it runs">
+            <.radio_card
+              :for={machine <- @experiment.machines}
+              :if={machine.picked or !machine.why}
+              id={"studio-machine-#{machine.name}"}
+              name="machine"
+              value={machine.name}
+              label={machine.name}
+              description={machine.here && "This machine"}
+              checked={machine.picked}
+              in_list
+            />
+          </.radio_list>
+          <ul
+            :if={off(@experiment.machines) != []}
+            id="studio-machines-off"
+            class="mt-2 grid gap-0.5 text-meta text-graphite"
+          >
+            <li :for={why <- off(@experiment.machines)} class="wrap-anywhere">{why}</li>
+          </ul>
+        </form>
         <section :if={!@asks || @protected != nil} class="grid gap-2 px-4">
           <h3 class="text-meta font-semibold text-ink-2">What it takes</h3>
           <dl id="studio-takes" class="grid border-t border-line text-body-sm">
+            <.takes :if={@step == :confirm and @experiment[:machine] != nil} label="Machine">
+              {@experiment.machine}
+            </.takes>
             <.takes
               :if={@start.known_cases > 0}
-              label="Two known cases, once for this version of the program"
+              label={
+                if @experiment[:machine],
+                  do: "Two known cases, once for the program on #{@experiment.machine}",
+                  else: "Two known cases, once for this version of the program"
+              }
             >
               up to {@start.known_cases} runs
             </.takes>
@@ -817,6 +868,9 @@ defmodule OnticWeb.StudioLive do
     </.sheet>
     """
   end
+
+  # Why machines cannot take the runs. What holds for all of them stands there once.
+  defp off(machines), do: for(%{why: "" <> _ = why} <- machines, uniq: true, do: why)
 
   attr :label, :string, required: true
   slot :inner_block, required: true
@@ -948,7 +1002,7 @@ defmodule OnticWeb.StudioLive do
     ~H"""
     <section
       id="studio-result"
-      class="grid gap-4 rounded-obj border border-line bg-raised p-4 desk:grid-cols-2 desk:gap-8 desk:p-5"
+      class="mb-4 grid gap-4 rounded-obj border border-line bg-raised p-4 desk:grid-cols-2 desk:gap-8 desk:p-5"
     >
       <div class="grid content-start gap-1.5">
         <.verdict verdict={@experiment.verdict} />
@@ -1142,6 +1196,8 @@ defmodule OnticWeb.StudioLive do
           side={side}
           files={run.files}
           unknown={run[:files_unknown]}
+          left_out={run[:left_out] || []}
+          machine={run.machine}
           from={from}
           open={open(run.files, from, @open)}
         />
