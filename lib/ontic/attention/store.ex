@@ -1,6 +1,6 @@
 defmodule Ontic.Attention.Store do
   @moduledoc """
-  The last read of each polled source home shows: bw and Slack, which
+  The last read of each polled source home shows: bw, which
   `Ontic.Attention.refresh/1` reads, and mcpd, whose cards
   `Ontic.Mcpd.Poller` reads every 5 seconds and which this store only
   dates (ontic.attention.refresh_cadence). For each it keeps the items
@@ -20,7 +20,7 @@ defmodule Ontic.Attention.Store do
   use GenServer
 
   @table __MODULE__
-  @sources [:mcpd, :bw, :slack]
+  @sources [:mcpd, :bw]
   @first_retry 60
   @max_retry 300
 
@@ -65,7 +65,7 @@ defmodule Ontic.Attention.Store do
   end
 
   @doc "A source as the last refresh left it."
-  @spec get(:mcpd | :bw | :slack) :: source()
+  @spec get(:mcpd | :bw) :: source()
   def get(source) when source in @sources do
     case :ets.whereis(@table) do
       :undefined ->
@@ -88,7 +88,7 @@ defmodule Ontic.Attention.Store do
   answer.
   """
   @spec put(
-          :mcpd | :bw | :slack,
+          :mcpd | :bw,
           {:ok, [map()]} | {:partial, [map()], String.t()} | {:error, String.t()},
           DateTime.t()
         ) :: source()
@@ -97,8 +97,8 @@ defmodule Ontic.Attention.Store do
   end
 
   @doc "Clears a source's automatic retry delay while keeping its last check."
-  @spec clear_backoff(:bw | :slack) :: :ok
-  def clear_backoff(source) when source in [:bw, :slack] do
+  @spec clear_backoff(:bw) :: :ok
+  def clear_backoff(:bw = source) do
     GenServer.call(__MODULE__, {:clear_backoff, store_key(source)})
   end
 

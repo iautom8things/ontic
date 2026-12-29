@@ -1535,8 +1535,6 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
-  defp settled("slack-" <> id), do: acked(Repo.get_by(Ontic.Attention.Ack, kind: :slack, key: id))
-
   defp settled("bw-" <> _ref = id) do
     from(a in Ontic.Attention.Ack, where: a.kind == :bw, select: a.key)
     |> Repo.all()
@@ -1645,13 +1643,6 @@ defmodule OnticWeb.Peer.OperatorController do
       "marker" => ticket.marker
     })
   end
-
-  def detail(%Row{kind: :slack, data: %{conversation: c}}),
-    do: %{
-      "link" => Attention.slack_link(c),
-      "kind" => to_string(c.kind),
-      "marker" => c.marker
-    }
 
   def detail(%Row{kind: :question, data: %{hold: %Hold{} = hold} = data}) do
     base = %{"hold" => hold_json(hold)}
@@ -1884,7 +1875,7 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   defp run(%Row{kind: kind} = row, "mark_handled", actor, _peer, _params)
-       when kind in [:bw, :slack, :quota, :update_failed],
+       when kind in [:bw, :quota, :update_failed],
        do: Attention.ack(row, actor: actor)
 
   defp run(%Row{kind: :handover, data: %{item: item}}, "approve", actor, _peer, _params) do

@@ -55,7 +55,7 @@ defmodule Ontic.Fleet.Remote do
 
   @kinds ~w(draft tool_hold ask question decision_ask routine_proposal field_change
             cross_domain card report digest
-            conflict proposal agent_changed note handover bw slack quota
+            conflict proposal agent_changed note handover bw quota
             update_approval update_failed)a
   # What a thread itself waits on, the holds this machine's own rows count. The rest stands
   # on Home alone.
@@ -98,7 +98,6 @@ defmodule Ontic.Fleet.Remote do
     digest: ~w(thumbs_up),
     proposal: ~w(approve settle),
     bw: ~w(mark_handled),
-    slack: ~w(mark_handled),
     quota: ~w(mark_handled),
     note: ~w(settle),
     handover: ~w(approve settle),
@@ -110,7 +109,7 @@ defmodule Ontic.Fleet.Remote do
 
   # The kinds Home settles or opens rather than decides, whose detail says
   # where each opens on its machine.
-  @home_kinds ~w(bw slack question quota conflict agent_changed note handover)a
+  @home_kinds ~w(bw question quota conflict agent_changed note handover)a
 
   # The decisions only a peer that says `home_actions` takes; an older
   # one answers them 422.
@@ -374,7 +373,7 @@ defmodule Ontic.Fleet.Remote do
   what its object draws from the peer's detail: the `hold`, a draft's
   `signoff` view or the `card`, with the `digest` a decision sends back,
   and for a row Home settles its `meta` (`ref`, `board`, `link`,
-  `project_slug`, `chat_slug`, `slack_kind`, `path`, `marker`,
+  `project_slug`, `chat_slug`, `path`, `marker`,
   `restore?`, `skip?`, the `sources` a handover step asks to approve, a
   `conflict` with its sides, the `changes` of an agent), empty
   from an older snapshot (ontic.attention.remote_home_actions). Only a
@@ -549,7 +548,7 @@ defmodule Ontic.Fleet.Remote do
   defp detail(_kind, _detail), do: %{}
 
   # Where a row Home settles opens on its machine, from its detail: a
-  # ticket's ref, board and link and its project, a Slack link, a chat
+  # ticket's ref, board and link and its project, a chat
   # slug, a project and a path. Anything missing or malformed is left out,
   # so an older snapshot reads as an empty map.
   defp meta(:proposal, %{"skip" => true}), do: %{skip?: true}
@@ -561,7 +560,6 @@ defmodule Ontic.Fleet.Remote do
       link: url(detail["link"]),
       project_slug: present(detail["project_slug"]),
       chat_slug: present(detail["chat_slug"]),
-      slack_kind: atom(detail["kind"], [:dm, :mention]),
       path: present(detail["path"]),
       marker: present(detail["marker"]),
       restore?: detail["restore"] == true,
@@ -691,7 +689,6 @@ defmodule Ontic.Fleet.Remote do
 
   defp who(_item, "mcpd", _marks), do: %{tile: :mcpd}
   defp who(_item, "bw", _marks), do: %{tile: :ticket}
-  defp who(_item, "slack", _marks), do: %{tile: :slack}
   defp who(%{"kind" => "update_" <> _}, _source, _marks), do: %{tile: :update}
   defp who(_item, _source, _marks), do: %{tile: :person}
 
