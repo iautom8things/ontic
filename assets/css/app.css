@@ -308,7 +308,7 @@
   --o-update-row: calc(var(--o-hit) + var(--o-sp-1));
 }
 
-#shell:has(~ * > #phone-update-button) {
+#shell:has(~ #phone-dock > * > #phone-update-button) {
   --o-over-tabbar: var(--o-update-row);
 }
 

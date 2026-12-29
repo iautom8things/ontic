@@ -452,4 +452,35 @@ defmodule OnticWeb.ShellTest do
              )
     end
   end
+
+  # A child that comes or goes makes the patch take out and put back every child after it.
+  @tag spec: "ontic.web.shell.req.phone_tabbar"
+  test "a thread and Home have the same neighbours of the rail and in it" do
+    conn = register_and_log_in_owner(%{conn: build_conn()}).conn
+    s = Ontic.ToolsHelpers.seed!()
+    {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Bar Garden"}, by: :owner)
+    {:ok, home, _html} = live(conn, ~p"/")
+    {:ok, open, _html} = live(conn, ~p"/chat/#{thread.id}")
+
+    assert has_element?(home, "#tabbar")
+    refute has_element?(open, "#tabbar")
+    refute has_element?(home, "#rail-pin-open")
+    assert has_element?(open, "#rail-pin-open")
+
+    for parent <- [":has(> #shell)", "#rail"] do
+      ids = child_ids(home, parent)
+      assert length(ids) > 3
+      assert child_ids(open, parent) == ids
+    end
+  end
+
+  defp child_ids(view, parent) do
+    view
+    |> render()
+    |> LazyHTML.from_document()
+    |> LazyHTML.query(parent)
+    |> LazyHTML.child_nodes()
+    |> LazyHTML.filter("[id]")
+    |> LazyHTML.attribute("id")
+  end
 end

@@ -96,14 +96,18 @@ defmodule OnticWeb.Layouts do
       </div>
     </div>
     <div id="page-overlays" class="contents">{render_slot(@overlays)}</div>
-    <%!-- A thread has no tab bar, so on the phone it has no Update button either. --%>
-    <.live_component
-      :if={not thread?(@nav_active)}
-      module={OnticWeb.UpdateButton}
-      id={OnticWeb.UpdateButton.id(:phone)}
-      place={:phone}
-    />
-    <.tabbar nav_active={@nav_active} waiting={@waiting} />
+    <%!-- A thread has no tab bar, so on the phone it has no Update button either. The place
+         stays on every page: without it the patch takes out each element after the two and
+         puts it back, which closes an open search dialog and lays out the whole rail again. --%>
+    <div id="phone-dock" class="contents desk:hidden">
+      <.live_component
+        :if={not thread?(@nav_active)}
+        module={OnticWeb.UpdateButton}
+        id={OnticWeb.UpdateButton.id(:phone)}
+        place={:phone}
+      />
+      <.tabbar nav_active={@nav_active} waiting={@waiting} />
+    </div>
     <.more_sheet
       nav_active={@nav_active}
       current_path={@current_path}
