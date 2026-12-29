@@ -331,7 +331,8 @@ defmodule OnticWeb.RemoteObjectTest do
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.every_card_clears"]
   test "every kind of card has a control that clears it, from this machine and from a linked one" do
     kinds = drawn_kinds()
-    assert Remote.kinds() -- kinds == []
+    # Home leaves both to the Update button (ontic.web.shell.req.update_button).
+    assert Remote.kinds() -- kinds == [:update_approval, :update_failed]
 
     for kind <- kinds do
       {data, detail} = least(kind)

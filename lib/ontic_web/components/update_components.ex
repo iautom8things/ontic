@@ -13,7 +13,6 @@ defmodule OnticWeb.UpdateComponents do
   import OnticWeb.Components.Surfaces, only: [menu: 1]
   import Phoenix.LiveView, only: [put_flash: 3]
 
-  alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote
   alias Ontic.Stamp
   alias Ontic.Updates.{Machine, Updater}
@@ -183,108 +182,6 @@ defmodule OnticWeb.UpdateComponents do
       <dd class="wrap-anywhere text-ink">{render_slot(@inner_block)}</dd>
     </div>
     """
-  end
-
-  @doc """
-  The machines on an approval's card: how far each is, with Restart now while it
-  waits for its agents, and Update now where the update did not go in.
-  """
-  attr :id, :string, required: true
-  attr :row, :string, required: true, doc: "the card's row, which its taps name"
-  attr :machines, :list, required: true, doc: "`t:Ontic.Attention.Updates.machine/0`"
-  attr :problems, :map, default: %{}, doc: "why the last tap did nothing, by machine"
-  attr :sending, :boolean, default: false
-
-  def machine_steps(assigns) do
-    ~H"""
-    <ul id={@id} class="grid min-w-0 divide-y divide-line">
-      <li
-        :for={machine <- @machines}
-        id={@id <> "-" <> Row.dom_id([machine.name])}
-        data-stage={Updater.stage(machine.status)}
-        class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-2 first:pt-0 last:pb-0"
-      >
-        <div class="grid min-w-0 flex-1 basis-48 gap-0.5">
-          <p class="truncate text-body-sm font-semibold text-ink">{machine.name}</p>
-          <.lamp kind={step_kind(machine)} variant={:text}>{step(machine)}</.lamp>
-          <p
-            :if={note = @problems[machine.name] || step_note(machine)}
-            class="text-meta text-pretty wrap-anywhere text-graphite"
-          >
-            {note}
-          </p>
-        </div>
-        <.button
-          :for={{ask, words} <- List.wrap(step_action(machine))}
-          id={@id <> "-" <> Row.dom_id([machine.name, ask])}
-          type="button"
-          size="sm"
-          intent={:secondary}
-          phx-click="att_update"
-          phx-value-row={@row}
-          phx-value-ask={ask}
-          phx-value-machine={machine.name}
-          phx-disable-with="Asking"
-          disabled={@sending}
-        >
-          {words}
-        </.button>
-      </li>
-    </ul>
-    <p
-      :if={Enum.any?(@machines, &match?({"restart", _}, step_action(&1)))}
-      id={@id <> "-note"}
-      class="text-meta text-pretty text-graphite"
-    >
-      Restart now stops the running turns. They go on after it.
-    </p>
-    """
-  end
-
-  defp step(%{status: status, down: down}) do
-    case {Updater.stage(status), down} do
-      {:ask, true} -> "Offline, not approved"
-      {:ask, false} -> "Waits for your approval"
-      {:approved, _} -> "Approved"
-      {:quiet, true} -> "Approved, does not answer"
-      {:quiet, false} -> quiet_line(status)
-      {:installing, _} -> "Installing"
-      {:runs, _} -> "Runs " <> Updater.name(status.runs)
-      {:stopped, _} -> "Not installed"
-    end
-  end
-
-  defp step_kind(%{status: status, down: down}) do
-    case Updater.stage(status) do
-      :ask -> if(down, do: "quiet", else: "turn")
-      :runs -> "done"
-      :stopped -> "stuck"
-      _under_way -> "live"
-    end
-  end
-
-  defp step_note(%{status: status, down: down} = machine) do
-    case {Updater.stage(status), down} do
-      {:ask, _} when not machine.here? -> elsewhere(machine.name)
-      {:ask, true} -> "Approve it once it is back."
-      {:ask, false} -> if status.asked, do: "The files changed again since you approved."
-      {:approved, false} -> "It gets the build now."
-      {:quiet, true} -> "It restarts for the update, or it is offline."
-      {:installing, _} -> "Ontic restarts. A large database takes longer."
-      {:stopped, _} -> status.waiting.text
-      _nothing -> nil
-    end
-  end
-
-  defp step_action(%{down: true}), do: nil
-  defp step_action(%{here?: false}), do: nil
-
-  defp step_action(%{status: status}) do
-    case Updater.stage(status) do
-      :quiet -> {"restart", "Restart now"}
-      :stopped -> {"now", "Update now"}
-      _none -> nil
-    end
   end
 
   # As `OnticWeb.Peer.Scope` words its refusal.

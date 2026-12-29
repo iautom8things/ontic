@@ -200,7 +200,6 @@ defmodule Ontic.Attention do
     stuck_sessions = stuck_session_rows(stuck_chat_sessions, who, names, threads, handled)
 
     bw_projects = if projects == [], do: preloaded_projects, else: projects
-    update = Ontic.Updates.Machine.status()
 
     rows =
       Enum.concat([
@@ -219,8 +218,8 @@ defmodule Ontic.Attention do
         quota_rows(quota_sessions, who, names, threads, handled),
         stuck_sessions,
         if(fleet?,
-          do: fleet_rows(update, sources, acks),
-          else: Updates.rows(update)
+          do: fleet_rows(sources, acks),
+          else: Updates.rows(Ontic.Updates.Machine.status())
         )
       ])
       |> sort()
@@ -236,7 +235,7 @@ defmodule Ontic.Attention do
           else: []
         ),
       sources: sources,
-      count: Enum.count(rows, &waits?/1),
+      count: length(rows),
       at: now
     }
 
@@ -256,22 +255,13 @@ defmodule Ontic.Attention do
     end
   end
 
-  @doc "Whether the row waits on the owner. An update they approved only says how it goes."
-  @spec waits?(Row.t()) :: boolean()
-  def waits?(%Row{data: %{waits?: waits?}}), do: waits?
-  def waits?(%Row{}), do: true
-
-  # An approval draws once, with every machine that waits for it, and a Slack
-  # conversation or a shared ticket once, whichever machines see it.
-  defp fleet_rows(update, sources, acks) do
-    peers = FleetStore.list()
-    told = for peer <- peers, Remote.updates(peer), do: peer.name
-
-    Updates.rows(update, peers) ++
-      (peers
-       |> Remote.rows()
-       |> Enum.reject(&(&1.kind == :update_approval and &1.data.instance in told))
-       |> Shared.once(sources.bw.items, sources.slack.items, acks))
+  # The Update button on every page says all of it, so an older Ontic alone gets a row. A Slack
+  # conversation or a shared ticket draws once, whichever machines see it.
+  defp fleet_rows(sources, acks) do
+    FleetStore.list()
+    |> Remote.rows()
+    |> Enum.reject(&(&1.kind in [:update_approval, :update_failed]))
+    |> Shared.once(sources.bw.items, sources.slack.items, acks)
   end
 
   @doc "How many rows of the Waiting on you index wait on the owner now."

@@ -101,12 +101,9 @@ defmodule OnticWeb.PaletteComponents do
     if connected?(socket) do
       rows = socket.assigns.attention.rows
       # What waits on the owner is found under every focus.
-      requests = Enum.filter(rows, &Attention.waits?/1)
-      waiting? = rows != []
-
-      if {requests, waiting?} != socket.private[:palette_requests] do
-        send_update(__MODULE__, id: "palette-content", requests: requests, waiting?: waiting?)
-        put_private(socket, :palette_requests, {requests, waiting?})
+      if rows != socket.private[:palette_requests] do
+        send_update(__MODULE__, id: "palette-content", requests: rows, waiting?: rows != [])
+        put_private(socket, :palette_requests, rows)
       else
         socket
       end
