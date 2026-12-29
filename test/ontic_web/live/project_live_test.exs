@@ -158,7 +158,8 @@ defmodule OnticWeb.ProjectLiveTest do
 
     # cedar holds the link open from its side, and this machine never opens it.
     :ok = Ontic.Fleet.Line.open("cedar", [])
-    Ontic.FleetStub.peer!("cedar", %{status: :offline, last_seen_at: ~U[2025-02-03 10:00:00Z]})
+    cedar = %{status: :offline, last_seen_at: ~U[2025-02-03 10:00:00Z]}
+    Ontic.FleetStub.peer!("cedar", Map.merge(cedar, %{enabled: false, they_connect: true}))
     {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
     render_async(view)
     assert has_element?(view, "#lead-pin", "On cedar since")
@@ -277,6 +278,31 @@ defmodule OnticWeb.ProjectLiveTest do
     render_async(view)
     assert has_element?(view, "#chat-lead[href='/chat/#{old.id}']")
     refute has_element?(view, "#chat-lead-there")
+  end
+
+  @tag spec: "ontic.web.project.req.lead_pick"
+  test "a host this machine cannot open, though it still reaches this one, can be taken over",
+       %{conn: conn} do
+    project = place_project!()
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.write_key!("cedar", "a-key-for-tests")
+    snapshot = leading(project, %{"lead_pin" => pin(3, "cedar")})
+    {:ok, _project} = Projects.LeadPin.learn(project, pin(3, "cedar"), "cedar")
+    :ok = Ontic.Fleet.Line.open("cedar", [])
+    Ontic.FleetStub.peer!("cedar", %{status: :offline, snapshot: snapshot})
+
+    {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}")
+    assert has_element?(view, "#lead-pin", "Offline · on cedar since")
+
+    assert has_element?(
+             view,
+             "#lead-notice",
+             "This machine cannot open cedar, but cedar still reaches it. This machine can take over."
+           )
+
+    view |> element("#notice-host-here", "Make this machine host") |> render_click()
+    assert has_element?(view, "#lead-pin", "n this machine since")
+    refute has_element?(view, "#lead-notice")
   end
 
   @tag spec: "ontic.web.project.req.lead_pick"
