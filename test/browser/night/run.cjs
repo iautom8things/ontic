@@ -1080,7 +1080,7 @@ const checks = [
         await wait(300)
         const wrong = await page.locator("#thread-header").evaluate(head => {
           const box = el => el.getBoundingClientRect()
-          const buttons = [...head.querySelectorAll("#permission-switch, #inspector-toggle, #thread-info, #thread-more-toggle")].map(box)
+          const buttons = [...head.querySelectorAll("#permission-switch, #jump-last-sent, #inspector-toggle, #thread-info, #thread-more-toggle")].map(box)
           const line = head.querySelector("#thread-state").parentElement
           for (const el of line.querySelectorAll("li, a, button, span")) {
             const own = box(el), list = el.closest("ul")

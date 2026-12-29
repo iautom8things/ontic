@@ -69,14 +69,12 @@ defmodule OnticWeb.ThreadLastSeenTest do
          "ontic.web.threads.req.last_seen_spot",
          "ontic.web.threads.req.last_sent_jump"
        ]
-  test "both buttons wait hidden, and the hook says why a jump landed nowhere", ctx do
+  test "Last turn stands in the header, and the hook says why a jump landed nowhere", ctx do
     view = open(ctx.conn, ~p"/chat/triage-pm")
     assert has_element?(view, "#thread-return[inert] #return-live [data-words]")
-    # Last turn stands in the composer's own row, never over the thread.
-    last =
-      "#composer-dock > #dock-band > #last-sent[inert] > #jump-last-sent[aria-label='Last turn']"
-
+    last = "#thread-header > #last-sent:not([inert]) > #jump-last-sent[aria-label='Last turn']"
     assert has_element?(view, last, "Last turn")
+    refute has_element?(view, "#composer-dock #last-sent")
 
     for {why, words} <- [
           {"none", "You have not sent a message in this thread."},

@@ -71,6 +71,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       tuck_kind: 1,
       turn_index: 1,
       thread_rail: 1,
+      last_sent: 1,
       archived_line: 1,
       decision_receipt: 1,
       memory_receipt: 1,
@@ -4407,6 +4408,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         phx-click="toggle_diff"
         class="max-desk:hidden"
       />
+      <.last_sent />
       <.button
         :if={activity?(@remote)}
         id="inspector-toggle"

@@ -90,7 +90,7 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
   end
 
   @tag spec: ["ontic.web.threads.req.last_sent_jump", "ontic.web.shell.req.question_line"]
-  test "the ask pill, another thread's question and Last turn share the dock in reading order" do
+  test "the ask pill and another thread's question share the dock in reading order" do
     row = %Row{
       id: "ask",
       group: :waiting,
@@ -120,11 +120,7 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
     assert attr(doc, "#ask-pill", "class") =~
              "@max-2xl:group-has-[[data-return]:not([inert])]/band:basis-full"
 
-    assert attr(
-             doc,
-             "#dock-band > #ask-pill + #question-line + #last-sent > button",
-             "aria-label"
-           ) == "Last turn"
+    assert attr(doc, "#dock-band > #ask-pill + #question-line", "id") == "question-line"
 
     assert attr(doc, "#question-line [data-question] button:first-of-type", "aria-label") ==
              "Answer Port desk"

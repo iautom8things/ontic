@@ -325,10 +325,9 @@ async page => {
     }
     check(await gap(14) && await gap(-10) && !(await gap(-14)) && !(await gap(10)) && await gap(20), "Pill hysteresis")
     if (phone) check(await el("#thread-return").evaluate(p => {
-      // The row ends with it, or with Last turn beside it, at the card's right edge.
+      // The row ends with it at the card's right edge.
       const card = document.getElementById("composer-card").getBoundingClientRect()
-      const last = document.querySelector("#last-sent:not([inert])") || p
-      return Math.abs(card.right - last.getBoundingClientRect().right) <= 1
+      return Math.abs(card.right - p.getBoundingClientRect().right) <= 1
     }), "Pill edge")
     await page.evaluate(() => {
       const row = document.createElement("section")
