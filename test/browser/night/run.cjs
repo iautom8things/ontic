@@ -175,7 +175,7 @@ async function stuckRows({page, ask, go}, to, size) {
   const row = title => page.locator(".o-triage-row:visible", {has: page.locator("a[data-presence=stuck]", {hasText: title})}).first()
   const look = title => row(title).evaluate(el => {
     const box = part => el.querySelector(part)?.getBoundingClientRect()
-    const cut = [...el.querySelectorAll("[data-name], [data-name] > *, [data-instance] .truncate, [data-word]")]
+    const cut = [...el.querySelectorAll("[data-name], [data-name] > *, [data-instance] > span:last-child, [data-word]")]
       .filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" || e.scrollHeight > e.clientHeight + 3 && getComputedStyle(e).display !== "inline")
       .map(e => e.textContent.trim())
     const middle = at => at && at.top + at.height / 2
@@ -1333,6 +1333,8 @@ const checks = [
     // Read, the many replies leave a list that fits the window, as most sidebars do.
     const replies = page.locator("#rail-mark-replies")
     if (await replies.count()) await replies.click()
+    // A mouse on the list would hold the rows in their places.
+    await page.mouse.move(900, 500)
     await until(async () => await threads.count() < 25, "The replies stay", 5000)
     const fold = "#tree-fold-" + await top.getAttribute("id")
     // Every frame: each row's link, and the arrow, count and buttons beside it, against every other row.
