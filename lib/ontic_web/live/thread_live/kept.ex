@@ -11,8 +11,9 @@ defmodule OnticWeb.ThreadLive.Kept do
   can be cancelled, which returns the text.
 
   A message the thread refuses stays kept with the reason on its bubble, and
-  is tried again. When its machine closed the thread to this one it is never sent, and the
-  bubble stays with its text until they take it back.
+  is tried again. Those behind it say that they wait for it, and carry its id as `behind`.
+  When its machine closed the thread to this one it is never sent, and the bubble stays with
+  its text until they take it back.
 
   The first message of a thread opened from another one (`Ontic.Threads.Child`) goes the same
   way, with `opens: true`. It waits for nothing but the thread's own worktree.
@@ -64,7 +65,7 @@ defmodule OnticWeb.ThreadLive.Kept do
       |> new(if opts[:opens], do: [], else: [schedule_in: @soon])
       |> Oban.insert!()
 
-    entry = entry(job)
+    entry = entry(job, refused_ahead(place))
     broadcast(place, {:said, entry})
     entry
   end
@@ -81,7 +82,8 @@ defmodule OnticWeb.ThreadLive.Kept do
   @spec entries(place()) :: [map()]
   def entries(place) do
     # One its session has already shows in the thread from there.
-    for job <- kept(place), not taken?(job.args["message_id"]), do: entry(job)
+    ahead = refused_ahead(place)
+    for job <- kept(place), not taken?(job.args["message_id"]), do: entry(job, ahead)
   end
 
   @doc "Takes the message back: its text, or `:gone` once it was sent."
@@ -91,6 +93,7 @@ defmodule OnticWeb.ThreadLive.Kept do
          {1, _} <-
            Repo.delete_all(from j in Oban.Job, where: j.id == ^id and j.state != "executing") do
       broadcast(place(args), {:unsaid, message_id})
+      tell_later(place(args), id, refused_ahead(place(args)))
       {:ok, args["text"]}
     else
       _sent -> :gone
@@ -137,7 +140,7 @@ defmodule OnticWeb.ThreadLive.Kept do
       with {:ok, files} <- files(instance, slug, attachments(args)),
            body = args |> Map.take(["text", "message_id"]) |> Map.merge(files),
            {:ok, _answer} <- Remote.thread_action(instance, slug, :send, body) do
-        sent(place, args)
+        sent(place, args, job)
       else
         {:error, reason} when reason in [:offline, :timeout, :updating] -> away(place, job)
         {:error, {:refused, words}} -> refused(place, job, words)
@@ -153,7 +156,7 @@ defmodule OnticWeb.ThreadLive.Kept do
         {:snooze, @soon}
 
       taken?(args["message_id"]) ->
-        sent(slug, args)
+        sent(slug, args, job)
 
       thread = Thread.load(slug) ->
         start_and_send(thread, args, job)
@@ -185,6 +188,7 @@ defmodule OnticWeb.ThreadLive.Kept do
            ) do
       # A page that opened in between still read the message as kept.
       broadcast(thread.slug, {:sent, entry})
+      tell_later(thread.slug, job.id, nil)
       :ok
     else
       {:error, reason} ->
@@ -202,8 +206,9 @@ defmodule OnticWeb.ThreadLive.Kept do
 
   defp why_not(thread, reason), do: Thread.start_refusal(thread, reason)
 
-  defp sent(place, args) do
+  defp sent(place, args, job) do
     broadcast(place, {:said, %{entry(args, DateTime.utc_now()) | kept: nil, queued: false}})
+    tell_later(place, job.id, nil)
     :ok
   end
 
@@ -217,13 +222,28 @@ defmodule OnticWeb.ThreadLive.Kept do
 
   defp refused(place, job, words) do
     note(place, job, "refused", words)
+    tell_later(place, job.id, refused_ahead(place))
     {:snooze, @refused}
   end
 
   # That machine does not let this one write there, so no later try is taken either.
   defp closed(place, job, words) do
     note(place, job, "closed", words)
+    tell_later(place, job.id, nil)
     {:snooze, @closed}
+  end
+
+  # What became of job `id` changes what those behind it wait for: `ahead`, or nothing.
+  defp tell_later(place, id, ahead) do
+    for job <- jobs(place), job.id > id, do: broadcast(place, {:said, entry(job, ahead)})
+  end
+
+  # The oldest message that waits, once it is refused. It holds up all behind it.
+  defp refused_ahead(place) do
+    case jobs(place) do
+      [%{args: %{"refused" => _words}} = job | _later] -> job
+      _none -> nil
+    end
   end
 
   defp note(place, %{id: id, args: args} = job, key, value) do
@@ -258,6 +278,18 @@ defmodule OnticWeb.ThreadLive.Kept do
 
   defp entry(%Oban.Job{args: args, inserted_at: at}), do: entry(args, at || DateTime.utc_now())
 
+  defp entry(%Oban.Job{} = job, nil), do: entry(job)
+
+  defp entry(%Oban.Job{id: id} = job, %Oban.Job{id: ahead, args: first}) do
+    if ahead < id and not is_map_key(job.args, "closed") do
+      by = first["instance"] || "this thread"
+      words = "Waits for the message before it, which #{by} refused"
+      %{entry(job) | kept: words, behind: first["message_id"]}
+    else
+      entry(job)
+    end
+  end
+
   defp entry(args, at) do
     %{
       id: "you-" <> args["message_id"],
@@ -267,6 +299,7 @@ defmodule OnticWeb.ThreadLive.Kept do
       at: at,
       queued: true,
       kept: note(args),
+      behind: nil,
       attachments: attachments(args)
     }
   end

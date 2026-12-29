@@ -3350,6 +3350,17 @@ defmodule OnticWeb.ThreadComponents do
           >
             Cancel
           </.button>
+          <.button
+            :if={@entry[:behind]}
+            type="button"
+            id={"cancel-before-" <> @entry.message_id}
+            intent={:tertiary}
+            size="xs"
+            phx-click="cancel_queued"
+            phx-value-message_id={@entry.behind}
+          >
+            Cancel the one before
+          </.button>
         </span>
         <span :if={!@entry.queued && @entry.at}>{Stamp.stamp(@entry.at)}</span>
         <span :if={!@entry.queued && @entry[:read_at]} data-read>

@@ -365,6 +365,7 @@ defmodule OnticWeb.AskSheetTest do
     say(view, "Hello")
     assert_receive {:posted, _path, %{"message_id" => first}}
     assert has_element?(view, "#shell-ask-error", "This thread is archived.")
+    assert has_element?(view, "#shell-ask-thread[href='/instances/annex/chat/billing-pm']")
 
     say(view, "Hello")
     assert_receive {:posted, _path, %{"message_id" => ^first}}

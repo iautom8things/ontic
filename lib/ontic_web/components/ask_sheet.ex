@@ -331,8 +331,12 @@ defmodule OnticWeb.AskSheet do
 
   # The same message id, so a machine that took it and answered late does not get it twice.
   defp keep(%{"instance" => instance} = to, mid, text) do
-    Kept.keep(place(to), mid, text)
-    {{:sent, to, "#{name(to)} gets your message when #{instance} answers again."}, false}
+    words =
+      if Kept.keep(place(to), mid, text).behind,
+        do: "Your message waits for the one before it, which #{instance} refused.",
+        else: "#{name(to)} gets your message when #{instance} answers again."
+
+    {{:sent, to, words}, false}
   end
 
   defp start(instance, %{"project" => project, "domain" => domain})
@@ -472,6 +476,15 @@ defmodule OnticWeb.AskSheet do
               <p :if={@form_error} id={@id <> "-error"} role="alert" class="text-meta text-stuck-ink">
                 {@form_error}
               </p>
+              <.button
+                :if={@form_error && @to["slug"]}
+                id={@id <> "-thread"}
+                navigate={path(@to)}
+                size="sm"
+                class="justify-self-start"
+              >
+                Open the thread
+              </.button>
               <div class="flex items-center justify-between gap-3">
                 <p class="text-caption text-graphite">
                   {@subject["goes"] || "Its link, its state and what its row shows go along."}
