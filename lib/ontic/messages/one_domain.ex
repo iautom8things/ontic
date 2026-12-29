@@ -8,10 +8,13 @@ defmodule Ontic.Messages.OneDomain do
   without one to that of their login. The owner can open one project to these links
   (`Ontic.Projects.Shared`). That project's agents then write over them and hear the answer.
   The switch is read on the machine that has the project.
+
+  The chief of staff's own chats write over a link for work only (`Ontic.Messages.Chief`).
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Autonomy, Identity, Instances, Repo, Threads, Workers}
+  alias Ontic.{Autonomy, Identity, Instances, Messages, Repo, Threads, Workers}
+  alias Ontic.Messages.Chief
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Sessions.Session
 
@@ -33,6 +36,14 @@ defmodule Ontic.Messages.OneDomain do
   def leave(message, [only]) do
     sender = message.sender_session_id && Repo.get(Session, message.sender_session_id)
 
+    if chief?(sender, message, only),
+      do: Chief.leave(message),
+      else: leave(message, sender, only)
+  end
+
+  def leave(message, _both), do: {:ok, message.sender_domain}
+
+  defp leave(message, sender, only) do
     case standing(sender, message.sender_domain, only) do
       {:closed, _project?} = closed ->
         {:error, refusal(message.target_instance, closed, only)}
@@ -46,7 +57,19 @@ defmodule Ontic.Messages.OneDomain do
     end
   end
 
-  def leave(message, _both), do: {:ok, message.sender_domain}
+  @doc "Whether `message` goes over a link for `allowed` as the chief of staff's own."
+  @spec chief?(map(), [domain()]) :: boolean()
+  def chief?(%{sender_session_id: "" <> _ = id} = message, [only]),
+    do: Session |> Repo.get(id) |> chief?(message, only)
+
+  def chief?(_message, _both), do: false
+
+  # A row that waits stands under the link's domain already, so its login is read from the
+  # session. One that may go there anyway goes like any other.
+  defp chief?(sender, message, only) do
+    Chief.writes?(sender, message, only) and
+      match?({:closed, _project?}, standing(sender, Messages.session_domain(sender), only))
+  end
 
   @doc """
   How a message that came over a link for `only` stands to `target`, a recipient as

@@ -43,6 +43,9 @@ defmodule OnticWeb.Peer.AgentController do
       sender's machine and domain come from the key. It answers the
       session it reached and its name there; a recipient in the other
       domain answers 409 with that domain, and anything refused 422.
+    * `POST /peer/v1/agent/messages/from-chief` - the same for one of the chief of staff there
+      over a link for work only (ontic.domains.req.chief_messages). It takes the work key and
+      text alone.
     * `POST /peer/v1/agent/messages/file` - a piece of a file that goes with such a message
       and comes before it (ontic.tools.message_files): `message_id`, `sha256`, `bytes`,
       `offset` and `data` in base64. It answers `have`, the bytes of it that are here.
@@ -248,8 +251,18 @@ defmodule OnticWeb.Peer.AgentController do
       else: :work
   end
 
-  def deliver(conn, params) do
+  def from_chief(%{assigns: %{peer_scope: :agent_work}} = conn, params),
+    do: deliver(conn, params, true)
+
+  def from_chief(conn, _params),
+    do: reply(conn, {:error, "The chief of staff's messages come with the key for work."})
+
+  def deliver(conn, params), do: deliver(conn, params, false)
+
+  defp deliver(conn, params, chief?) do
     message = %{
+      from_chief: chief?,
+      by_chief: params["by_chief"] == true,
       instance: conn.assigns.peer_name,
       domain: domain(conn),
       message_id: params["message_id"],

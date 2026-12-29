@@ -152,8 +152,14 @@ defmodule Ontic.Fleet.AgentRpc do
           | {:refused, String.t()}
           | {:error, String.t()}
   def deliver_message(peer, domain, message, from) do
-    with {:ok, response} <- call(peer, domain, :post, "/messages/deliver", message, from) do
+    chief? = message["from_chief"] == true
+    path = if chief?, do: "/messages/from-chief", else: "/messages/deliver"
+
+    with {:ok, response} <- call(peer, domain, :post, path, message, from) do
       case response do
+        {:ok, %Req.Response{status: 404}} when chief? ->
+          {:refused, Ontic.Messages.Chief.outdated(peer.name)}
+
         {:ok, %Req.Response{status: 409, body: %{"domain" => d} = body}}
         when d in ["work", "personal"] ->
           {:cross_domain, String.to_existing_atom(d), body["target_name"]}

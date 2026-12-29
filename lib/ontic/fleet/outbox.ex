@@ -32,7 +32,7 @@ defmodule Ontic.Fleet.Outbox do
   alias Ontic.Fleet.{AgentRpc, Answer}
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.PeerOutboxDrain
-  alias Ontic.Messages.{Files, OneDomain, Relay}
+  alias Ontic.Messages.{Chief, Files, OneDomain, Relay}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
 
@@ -588,6 +588,17 @@ defmodule Ontic.Fleet.Outbox do
   @doc "What the target machine reads of a row."
   @spec wire(t()) :: map()
   def wire(%__MODULE__{} = row) do
+    if chief?(row),
+      do: Chief.wire(row, agent_name(row.sender_agent_id)),
+      else: row |> plain_wire() |> Chief.mark(row)
+  end
+
+  defp chief?(row) do
+    {_mode, allowed} = pull_policy(row.target_instance)
+    OneDomain.chief?(row, allowed)
+  end
+
+  defp plain_wire(row) do
     message = %{
       "message_id" => row.message_id,
       "to" => row.target_ref,
@@ -721,7 +732,8 @@ defmodule Ontic.Fleet.Outbox do
         cross_domain(peer, row, domain, target_name, again?)
 
       {:refused, why} ->
-        failed!(row, why, notify: refusal(peer))
+        # Its own words for an older Ontic there are no peer's.
+        failed!(row, why, notify: why == Chief.outdated(peer.name) or refusal(peer))
 
       {:error, why} ->
         retry!(row, why)
@@ -874,8 +886,10 @@ defmodule Ontic.Fleet.Outbox do
       end
 
     result =
-      if domain in allowed do
+      if message["from_chief"] == true or domain in allowed do
         Messages.receive_remote(%{
+          from_chief: message["from_chief"] == true,
+          by_chief: message["by_chief"] == true,
           instance: name,
           domain: domain,
           message_id: id,
@@ -1086,6 +1100,10 @@ defmodule Ontic.Fleet.Outbox do
 
   defp apply_receipt(_row, _result), do: :ok
 
-  defp refused_there!(%{target_instance: name} = row, why),
-    do: failed!(row, why |> Answer.named(name) |> String.slice(0, 500), notify: refusal(name))
+  # An older Ontic refuses the chief of staff's message as any personal one.
+  defp refused_there!(%{target_instance: name} = row, why) do
+    old? = why == takes_none(Ontic.Instances.name(), :personal) and chief?(row)
+    why = if old?, do: Chief.outdated(name), else: Answer.named(why, name)
+    failed!(row, String.slice(why, 0, 500), notify: old? or refusal(name))
+  end
 end

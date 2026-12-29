@@ -126,7 +126,7 @@ defmodule Ontic.Messages.OneDomainTest do
     end
 
     test "names no switch when it comes from no project", %{seeded: s} do
-      sender = caller(s.chief)
+      sender = caller(s.chief, %{kind: :helper})
       assert {:error, why} = write(sender)
       assert why =~ "so the message stays here."
       refute why =~ "switch"

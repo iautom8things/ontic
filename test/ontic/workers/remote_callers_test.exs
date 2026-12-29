@@ -442,7 +442,11 @@ defmodule Ontic.Workers.RemoteCallersTest do
         {:get, "/threads"},
         {:get, "/sessions/#{Ecto.UUID.generate()}"}
       ],
-      "may_write_here" => [{:post, "/messages/deliver"}, {:post, "/workers/message"}],
+      "may_write_here" => [
+        {:post, "/messages/deliver"},
+        {:post, "/messages/from-chief"},
+        {:post, "/workers/message"}
+      ],
       "may_start_here" => [
         {:post, "/workers/start"},
         {:post, "/workers/stop"},
