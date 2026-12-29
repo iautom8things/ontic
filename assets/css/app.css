@@ -3380,9 +3380,11 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   background-image: linear-gradient(to right, transparent, color-mix(in srgb, currentColor var(--o-mix-person-ring), var(--o-line)));
 }
 
-/* At 1120px the 56px toolbar, a rail of at most 448px and the 360px Inspector leave 256px for the thread. */
+/* At 1120px the 56px toolbar, a rail of at most 448px and the 360px Inspector leave 256px for the thread.
+   The Diff drawer takes the same column until its wide view. */
 @media (min-width: 70rem) {
-  #thread[data-inspector-open] {
+  #thread[data-inspector-open],
+  body:has(#diff-sheet.o-inspector) #thread {
     margin-inline-end: var(--o-layout-drawer);
   }
 

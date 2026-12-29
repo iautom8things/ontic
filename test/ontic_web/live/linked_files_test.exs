@@ -369,8 +369,13 @@ defmodule OnticWeb.LinkedFilesTest do
     # Cmd+D closes it and opens it again.
     render_hook(view, "toggle_diff", %{})
     refute has_element?(view, "#diff-sheet")
+
+    # An open Inspector makes room for it.
+    render_hook(view, "inspect_tab", %{"tab" => "usage"})
+    assert has_element?(view, "#thread-inspector")
     render_hook(view, "toggle_diff", %{})
     assert has_element?(view, "#diff-sheet")
+    refute has_element?(view, "#thread-inspector")
   end
 
   @tag spec: "ontic.web.threads.req.linked_diff"

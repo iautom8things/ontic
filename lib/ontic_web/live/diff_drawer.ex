@@ -652,7 +652,7 @@ defmodule OnticWeb.DiffDrawer do
         role="dialog"
         aria-labelledby="diff-title"
         data-diff-sheet
-        class={@wide && "o-diff-wide"}
+        class={[if(@wide, do: "o-diff-wide", else: "o-inspector")]}
       >
         <.drawer {assigns} />
       </.sheet>

@@ -138,7 +138,7 @@ defmodule OnticWeb.DiffDrawerTest do
 
     assert_received {:diff_stub, :list, _root}
     assert has_element?(view, "#diff-drawer-toggle[aria-expanded=true]")
-    assert has_element?(view, "#diff-sheet[role=dialog]")
+    assert has_element?(view, "#diff-sheet.o-inspector[role=dialog]")
     assert has_element?(view, "#diff-file-0[aria-expanded=false]", "lib/a.ex")
     assert has_element?(view, "#diff-file-0", "+2")
 
@@ -164,7 +164,7 @@ defmodule OnticWeb.DiffDrawerTest do
     refute has_element?(view, "#diff-file-1 button")
 
     view |> element("#diff-wide") |> render_click()
-    assert has_element?(view, "#diff-sheet.o-diff-wide")
+    assert has_element?(view, "#diff-sheet.o-diff-wide:not(.o-inspector)")
 
     view |> element("#diff-scope-branch") |> render_click()
     render_async(view)
@@ -306,10 +306,13 @@ defmodule OnticWeb.DiffDrawerTest do
     {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
     assert has_element?(view, "#header-diff-toggle")
 
-    # Toggle open from desktop header icon button.
+    # Toggle open from desktop header icon button. An open Inspector makes room.
+    view |> element("#inspector-toggle") |> render_click()
+    assert has_element?(view, "#thread-inspector")
     view |> element("#header-diff-toggle") |> render_click()
     render_async(view)
     assert has_element?(view, "#diff-sheet")
+    refute has_element?(view, "#thread-inspector")
 
     # Expand all opens multiple files at once.
     view |> element("#diff-expand-all") |> render_click()
