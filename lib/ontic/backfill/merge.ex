@@ -350,12 +350,25 @@ defmodule Ontic.Backfill.Merge do
   defp node({actor, run, scope}, kind, name) do
     case known(run, scope, kind, name) ||
            Ontology.create_node(actor, %{kind: kind, name: name, project_id: run.project_id}) do
-      %Node{} = node -> in_domain(node, scope)
-      {:ok, node} -> in_domain(node, scope)
-      {:error, {:unknown_kind, kind}} -> {:error, "#{kind} is no approved kind"}
-      {:error, {:proposed_kind, kind}} -> {:error, "#{kind} is no approved kind"}
-      {:error, {:screen_unfinished, _, _} = reason} -> stop_pass!(reason)
-      {:error, reason} -> {:error, "the node could not be resolved: #{inspect(reason)}"}
+      %Node{} = node ->
+        in_domain(node, scope)
+
+      {:ok, node} ->
+        in_domain(node, scope)
+
+      {:error, {:unknown_kind, kind}} ->
+        {:error, "#{kind} is no approved kind"}
+
+      {:error, {:proposed_kind, kind}} ->
+        {:error, "#{kind} is no approved kind"}
+
+      {:error, {:screen_unfinished, _, _} = reason} ->
+        stop_pass!(reason)
+
+      {:error, reason} ->
+        {:error,
+         "the node could not be found or made. " <>
+           Ontic.Reason.words(reason, "A node of the import")}
     end
   end
 
@@ -587,7 +600,8 @@ defmodule Ontic.Backfill.Merge do
   defp refusal_note(_link_kind, {:value_not_allowed, key, value, allowed}),
     do: "#{key} takes one of #{Enum.join(allowed, ", ")}, and #{inspect(value)} is none of them"
 
-  defp refusal_note(_link_kind, reason), do: "the merge could not write it: #{inspect(reason)}"
+  defp refusal_note(_link_kind, reason),
+    do: "the merge could not write it. " <> Ontic.Reason.words(reason, "A fact of the import")
 
   defp resolved(at, %{object: {:name, kind, name}} = class) do
     case node(at, kind, name) do

@@ -31,7 +31,10 @@ defmodule Ontic.Jobs.Backfill.Start do
     error ->
       if job.attempt >= job.max_attempts,
         do:
-          Backfill.start_failed(run_id, "The start job stopped on #{inspect(error.__struct__)}.")
+          Backfill.start_failed(
+            run_id,
+            "The start stopped. " <> Ontic.Reason.words(error, "The start of an import")
+          )
 
       reraise error, __STACKTRACE__
   end

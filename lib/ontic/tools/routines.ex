@@ -154,7 +154,8 @@ defmodule Ontic.Tools.Routines do
         {:error, message}
 
       {:error, reason} ->
-        {:error, "Could not propose routine (#{inspect(reason)})."}
+        {:error,
+         "Could not propose the routine. " <> Ontic.Reason.words(reason, "Propose the routine")}
     end
   end
 
@@ -193,7 +194,8 @@ defmodule Ontic.Tools.Routines do
         {:error, message}
 
       {:error, reason} ->
-        {:error, "Could not propose the command (#{inspect(reason)})."}
+        {:error,
+         "Could not propose the command. " <> Ontic.Reason.words(reason, "Propose the command")}
     end
   end
 
@@ -216,7 +218,8 @@ defmodule Ontic.Tools.Routines do
         {:error, message}
 
       {:error, reason} ->
-        {:error, "Could not propose the command (#{inspect(reason)})."}
+        {:error,
+         "Could not propose the command. " <> Ontic.Reason.words(reason, "Propose the command")}
     end
   end
 
@@ -247,7 +250,8 @@ defmodule Ontic.Tools.Routines do
         {:error, message}
 
       {:error, reason} ->
-        {:error, "Could not activate the command (#{inspect(reason)})."}
+        {:error,
+         "Could not activate the command. " <> Ontic.Reason.words(reason, "Activate the command")}
     end
   end
 
@@ -403,7 +407,8 @@ defmodule Ontic.Tools.Routines do
         {:error, Ontic.Tools.Render.error(changeset)}
 
       {:error, reason} ->
-        {:error, "Could not activate routine (#{inspect(reason)})."}
+        {:error,
+         "Could not activate the routine. " <> Ontic.Reason.words(reason, "Activate the routine")}
     end
   end
 
@@ -437,7 +442,8 @@ defmodule Ontic.Tools.Routines do
         {:error, "Ontic could not screen that routine proposal for secrets. Try again."}
 
       {:error, reason} ->
-        {:error, "Could not propose routine (#{inspect(reason)})."}
+        {:error,
+         "Could not propose the routine. " <> Ontic.Reason.words(reason, "Propose the routine")}
     end
   end
 

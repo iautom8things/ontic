@@ -726,6 +726,30 @@ defmodule Ontic.Harness.ACPTest do
       assert [{:notice, _}, {:turn_done, %{stop: :context_exhausted}}] = events
       assert log =~ "context_exhausted"
 
+      for {data, stop} <- [
+            {%{"kind" => "contextWindowExceeded"}, :context_exhausted},
+            {%{"kind" => "other"}, :turn_error}
+          ] do
+        {prompt, state} = open() |> prompt!()
+        wordless = %{"code" => -32_603, "data" => data}
+
+        {{events, [], _}, log} =
+          ExUnit.CaptureLog.with_log(fn ->
+            feed(%{"jsonrpc" => "2.0", "id" => prompt["id"], "error" => wordless}, state)
+          end)
+
+        assert [{:notice, %{text: text}}, {:turn_done, %{stop: ^stop}}] = events
+        assert text =~ "it gave no reason in words"
+        assert log =~ "sent an error without a message: code -32603, keys code, data"
+      end
+
+      for mod <- [Antigravity, Grok] do
+        data = %{"status" => "RESOURCE_EXHAUSTED", "reset" => "2026-12-30T03:00:00Z"}
+
+        assert {:quota, ~U[2026-12-30 03:00:00Z], _detail} =
+                 mod.failure(%{"code" => 429, "data" => data}, open())
+      end
+
       assert ACP.handshake_wait_ms() == 30_000
       assert Antigravity.handshake_wait_ms() == 30_000
       assert Grok.handshake_wait_ms() == 30_000

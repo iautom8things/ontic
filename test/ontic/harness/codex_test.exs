@@ -2332,6 +2332,33 @@ defmodule Ontic.Harness.CodexTest do
       assert Codex.classify_exit(137, "", state) == :crashed
     end
 
+    test "an error without a message still counts as a limit, and the log names only its keys" do
+      {:write, _, starting} =
+        Codex.command({:prompt, %{message_id: "m-1", text: "Hi", context: nil}}, ready())
+
+      [id] = for {id, :turn_start} <- starting.requests, do: id
+      refused = fn error -> Codex.handle_line(line(%{"id" => id, "error" => error}), starting) end
+
+      # The reset stands beside the message, and Codex's own text names it.
+      limit = %{
+        "codexErrorInfo" => "usageLimitExceeded",
+        "additionalDetails" => "try again at Dec 5th, 2026 3:05 PM"
+      }
+
+      {{events, [], _}, _log} = ExUnit.CaptureLog.with_log(fn -> refused.(limit) end)
+
+      assert [{:turn_failed, %{reason: :quota, reset_at: %DateTime{}, detail: detail}}] = events
+      assert detail == "Codex is at its usage limit."
+
+      {{events, [], _}, log} =
+        ExUnit.CaptureLog.with_log(fn -> refused.(%{"code" => -32_602, "hint" => "x"}) end)
+
+      assert [{:notice, %{text: "Codex refused the prompt: it gave no reason in words."}}, _] =
+               events
+
+      assert log =~ "Codex sent an error without a message: code -32602, keys code, hint"
+    end
+
     test "prompts with filesystem paths or URLs never wait on skills/list; slash/dollar skills arm and flush timeout" do
       Ontic.TestEnv.put(Codex, skills_wait_ms: 2_500)
       {_, state} = started()

@@ -250,10 +250,9 @@ defmodule Ontic.Mcpd.HTTP do
     end
   end
 
-  # A transport error names its reason only: an exception struct can carry
-  # the request, and the request carries the token.
-  defp reason(%Req.TransportError{reason: reason}), do: inspect(reason)
-  defp reason(%{__struct__: module}), do: inspect(module)
+  # Words only: an exception struct can carry the request, and the request
+  # carries the token.
+  defp reason(exception), do: Ontic.Reason.connection(exception)
 
   # The JSON-RPC message with this id, from a JSON body or an SSE stream.
   defp message(response, id) do

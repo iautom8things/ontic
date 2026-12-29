@@ -423,7 +423,9 @@ defmodule Ontic.PrWatcher do
             {:error, reason}
 
           {:error, reason} ->
-            {:error, "Ontic could not schedule the PR poll (#{inspect(reason)})."}
+            {:error,
+             "Ontic could not plan the check of that pull request. " <>
+               Ontic.Reason.words(reason, "Planning a PR check")}
         end
     end
   end

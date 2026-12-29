@@ -285,7 +285,7 @@ defmodule OnticWeb.Peer.OperatorController do
           reply(conn, 422, %{error: "No GitHub account is set for that domain."})
 
         {:error, reason} ->
-          reply(conn, 422, %{error: inspect(reason)})
+          reply(conn, 422, %{error: Ontic.Reason.words(reason, "A PR check")})
       end
     end
   end
@@ -303,7 +303,7 @@ defmodule OnticWeb.Peer.OperatorController do
           reply(conn, 410, %{error: "That pull request watch is already gone."})
 
         {:error, reason} ->
-          reply(conn, 422, %{error: inspect(reason)})
+          reply(conn, 422, %{error: Ontic.Reason.words(reason, "Ending a PR watch")})
       end
     end
   end

@@ -378,7 +378,7 @@ defmodule Ontic.Fleet.AgentRpc do
         result
 
       {:DOWN, ^mon, :process, ^runner, reason} ->
-        {:unsure, "Ontic could not reach #{peer.name}: #{inspect(reason)}"}
+        {:unsure, Ontic.Reason.unreachable(peer.name, reason)}
     after
       timeout ->
         Process.demonitor(mon, [:flush])
@@ -492,5 +492,5 @@ defmodule Ontic.Fleet.AgentRpc do
     do: {:error, Answer.words(status, name, method != :get)}
 
   defp answer({:error, exception}, name, _domain, _method),
-    do: {:error, "Ontic could not reach #{name}: #{Exception.message(exception)}"}
+    do: {:error, Ontic.Reason.unreachable(name, exception)}
 end

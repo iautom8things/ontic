@@ -450,7 +450,7 @@ defmodule Ontic.Holds.Draft do
          }}
 
       {:error, reason} ->
-        {:error, "The draft was not saved: #{inspect(reason)}."}
+        {:error, "The draft was not saved. " <> Ontic.Reason.words(reason, "Saving a draft")}
     end
   end
 

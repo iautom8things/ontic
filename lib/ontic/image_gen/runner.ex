@@ -253,7 +253,7 @@ defmodule Ontic.ImageGen.Runner do
   end
 
   defp words(reason) when is_binary(reason), do: reason
-  defp words(reason), do: inspect(reason)
+  defp words(reason), do: Ontic.Reason.words(reason, "Making an image")
 
   defp label(harness), do: Ontic.Harness.label(harness)
 end

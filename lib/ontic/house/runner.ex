@@ -245,10 +245,10 @@ defmodule Ontic.House.Runner do
   defp tail(err), do: ": " <> (err |> String.trim() |> String.slice(-300, 300))
 
   defp exit_words({:exit_status, status}), do: "exit status #{status}"
-  defp exit_words(reason), do: inspect(reason)
+  defp exit_words(reason), do: "no exit status. " <> words(reason)
 
   defp words(reason) when is_binary(reason), do: reason
-  defp words(reason), do: inspect(reason)
+  defp words(reason), do: Ontic.Reason.words(reason, "Ontic's model")
 
   defp label(harness), do: Ontic.Harness.label(harness)
 end

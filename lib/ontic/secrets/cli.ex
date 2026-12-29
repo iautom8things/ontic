@@ -99,7 +99,7 @@ defmodule Ontic.Secrets.CLI do
         {:error, "secret-scan could not run"}
 
       {:error, why} ->
-        {:error, "secret-scan could not start (#{inspect(why)})"}
+        {:error, "secret-scan could not start. " <> Ontic.Reason.words(why, "secret-scan")}
     end
   end
 

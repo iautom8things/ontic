@@ -800,7 +800,7 @@ defmodule Ontic.Flows do
       rescue
         error -> {:error, Exception.message(error)}
       catch
-        kind, reason -> {:error, "#{kind}: #{inspect(reason)}"}
+        _kind, reason -> {:error, Ontic.Reason.words(reason, "A flow step")}
       end
 
     case result do
@@ -887,14 +887,19 @@ defmodule Ontic.Flows do
 
             {:error, reason} ->
               _ = Runtime.end_session(session_id, :error)
-              {:error, "Could not deliver prompt to step session: #{inspect(reason)}"}
+
+              {:error,
+               "The step's session did not take its prompt. " <>
+                 Ontic.Reason.words(reason, "The prompt of a flow step")}
           end
 
         {:error, {:refused, why}} ->
           {:error, why}
 
         {:error, reason} ->
-          {:error, "Could not start step session: #{inspect(reason)}"}
+          {:error,
+           "The step's session did not start. " <>
+             Ontic.Reason.words(reason, "The start of a flow step")}
       end
     end
   end
@@ -1431,8 +1436,7 @@ defmodule Ontic.Flows do
   defp screen_outcome(_other), do: {:error, :invalid_outcome}
 
   defp format_error(reason) when is_binary(reason), do: String.trim(reason)
-  defp format_error(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp format_error(reason), do: inspect(reason)
+  defp format_error(reason), do: Ontic.Reason.words(reason, "A flow step")
 
   defp cast_uuid(id, error_reason) do
     case Ecto.UUID.cast(id) do
@@ -1600,7 +1604,12 @@ defmodule Ontic.Flows.StepWatcher do
     do: deliver_turn_answer(state, latest_answer(state))
 
   defp handle_event({:turn_failed, info}, state) do
-    finish(state, {:error, "Step turn failed (#{inspect(Map.get(info, :reason))})"})
+    finish(
+      state,
+      {:error,
+       "The step's turn failed. " <>
+         Ontic.Reason.words(Map.get(info, :reason), "The turn of a flow step")}
+    )
   end
 
   defp handle_event(_event, state), do: {:noreply, state}

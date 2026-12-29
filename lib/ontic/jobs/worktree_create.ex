@@ -105,7 +105,9 @@ defmodule Ontic.Jobs.WorktreeCreate do
               _ =
                 made(
                   thread,
-                  {:error, "Worktree setup stopped on #{inspect(error.__struct__)}."},
+                  {:error,
+                   "The worktree's setup stopped. " <>
+                     Ontic.Reason.words(error, "A worktree's setup")},
                   job.args["back"]
                 )
             end

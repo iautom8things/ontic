@@ -728,7 +728,10 @@ defmodule OnticWeb.PrsLive do
                 {:noreply,
                  socket
                  |> assign(ctx: nil)
-                 |> put_flash(:error, "Could not queue check: #{inspect(reason)}")}
+                 |> put_flash(
+                   :error,
+                   "The check was not queued. " <> Ontic.Reason.words(reason, "A PR check")
+                 )}
             end
         end
     end
@@ -774,7 +777,10 @@ defmodule OnticWeb.PrsLive do
             {:noreply,
              socket
              |> assign(ctx: nil)
-             |> put_flash(:error, "Could not stop watching: #{inspect(reason)}")}
+             |> put_flash(
+               :error,
+               "Ontic still watches it. " <> Ontic.Reason.words(reason, "Ending a PR watch")
+             )}
         end
     end
   end

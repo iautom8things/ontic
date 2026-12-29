@@ -986,7 +986,7 @@ defmodule Ontic.Harness.Codex do
   end
 
   defp error_text(%{"message" => message}) when is_binary(message), do: message
-  defp error_text(error), do: inspect(error)
+  defp error_text(error), do: Ontic.Reason.wordless(error, "Codex")
 
   ## Notifications
 
@@ -1890,10 +1890,11 @@ defmodule Ontic.Harness.Codex do
   defp status_401?(_info), do: false
 
   defp quota(error, state) do
-    text = error_text(error)
+    text =
+      if is_binary(error["message"]), do: error["message"], else: "Codex is at its usage limit."
 
     {reset_at, detail} =
-      case reset_in_text(text, DateTime.utc_now()) do
+      case reset_in_text(error["message"] || inspect(error), DateTime.utc_now()) do
         %DateTime{} = at ->
           {at, text}
 

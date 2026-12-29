@@ -945,7 +945,12 @@ defmodule OnticWeb.WorkersLive do
         {:noreply, put_flash(socket, :error, "No GitHub account is set for that domain.")}
 
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Could not queue check: #{inspect(reason)}")}
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "The check was not queued. " <> Ontic.Reason.words(reason, "A PR check")
+         )}
     end
   end
 
@@ -966,7 +971,12 @@ defmodule OnticWeb.WorkersLive do
          |> put_flash(:error, "That pull request watch was already stopped.")}
 
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Could not stop watching: #{inspect(reason)}")}
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Ontic still watches it. " <> Ontic.Reason.words(reason, "Ending a PR watch")
+         )}
     end
   end
 
