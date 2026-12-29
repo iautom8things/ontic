@@ -83,6 +83,7 @@ defmodule Ontic.Holds do
   @deletes [:delete, :remote_delete, :sql_delete]
 
   @turn_receipt "The turn ended before you answered; nothing ran."
+  @in_thread "Allowed in this thread."
 
   @doc "The deny text the gate answers a held call with."
   @spec held_text(Hold.t()) :: String.t()
@@ -135,10 +136,12 @@ defmodule Ontic.Holds do
   one `holds` row and one hold pending item in one ledger change by the
   session's agent, which screens the command. A screen cut short twice
   opens nothing and answers `{:error, {:screen_unfinished, fields, why}}`.
+  With `thread?` the owner can also allow the call's server for the whole thread, and
+  the hold keeps its name (`thread_server/1`).
   """
-  @spec open_tool(map(), Ontic.Runtime.Gate.Call.t(), atom() | nil, String.t()) ::
+  @spec open_tool(map(), Ontic.Runtime.Gate.Call.t(), atom() | nil, String.t(), boolean()) ::
           {:ok, Hold.t()} | {:error, {:screen_unfinished, [String.t()], String.t()}}
-  def open_tool(row, call, class, digest) do
+  def open_tool(row, call, class, digest, thread? \\ false) do
     actor = actor(row)
     command = command(call)
     label = class_label(class)
@@ -149,17 +152,29 @@ defmodule Ontic.Holds do
       tool: call.tool,
       digest: digest,
       target: clip(command),
-      payload: %{
-        "command" => command,
-        "cwd" => call.cwd,
-        "paths" => call.paths,
-        "tool_use_id" => call.tool_use_id
-      },
+      payload:
+        Map.merge(
+          %{
+            "command" => command,
+            "cwd" => call.cwd,
+            "paths" => call.paths,
+            "tool_use_id" => call.tool_use_id
+          },
+          if(thread?, do: %{"own_server" => call.server}, else: %{})
+        ),
       summary: "#{Pending.who(actor)} wants to run #{clip(command)}: #{label}.",
-      offers: ~w(approve deny),
+      offers: if(thread?, do: ~w(approve allow_session deny), else: ~w(approve deny)),
       row: row
     })
   end
+
+  @doc """
+  The server a tool hold offers to allow for the whole thread, or nil. Only a local one
+  of the program's own servers has it (ontic.runtime.own_servers.thread_allow).
+  """
+  @spec thread_server(Hold.t()) :: String.t() | nil
+  def thread_server(%Hold{kind: :tool, payload: %{"own_server" => "" <> server}}), do: server
+  def thread_server(_hold), do: nil
 
   @doc "Requests a one-time decision exception without storing the patch."
   def open_patch(row, summary, digest, receipt) do
@@ -811,7 +826,9 @@ defmodule Ontic.Holds do
   The owner approves a hold. Options: `:via` (`:ontic`, `:mcpd_inbox` or `:slack`)
   and, for an ask or a cross-domain message, `scope: :once` (Allow once,
   the default) or `scope: :session` (Allow for this session, only where an
-  ask offers it). A workspace limit also offers `scope: :permanent`.
+  ask offers it). On a tool hold that offers it (`thread_server/1`), `scope: :session`
+  is Allow in this thread: the server runs without asking until the session ends. A
+  workspace limit also offers `scope: :permanent`.
   An ordinary ask
   whose request no longer waits answers `{:error, :decided}`, and one whose
   live session did not answer in time `{:error, :not_live}`, writing nothing.
@@ -1282,6 +1299,16 @@ defmodule Ontic.Holds do
 
   defp offered(%Hold{kind: :decision_ask}, :approved, _opts), do: {:error, :not_offered}
 
+  defp offered(%Hold{kind: :tool} = hold, :approved, opts) do
+    cond do
+      opts[:answers] -> {:error, :not_offered}
+      opts[:scope] != :session -> :ok
+      is_nil(thread_server(hold)) -> {:error, :not_offered}
+      Rows.get(hold.session_id) -> :ok
+      true -> {:error, {:refused, "Its session has ended. Choose Allow once instead."}}
+    end
+  end
+
   defp offered(_hold, _status, opts),
     do: if(opts[:answers], do: {:error, :not_offered}, else: :ok)
 
@@ -1311,6 +1338,17 @@ defmodule Ontic.Holds do
 
   defp reach_harness(%Hold{kind: :question} = hold, :denied, _note, _opts, persist),
     do: answer_waiting(hold, :deny, dismissed_text(), persist)
+
+  # Allow in this thread counts once it is written. A session that ended meanwhile takes
+  # none, so the call asks again.
+  defp reach_harness(%Hold{kind: :tool} = hold, :approved, _note, opts, persist) do
+    with {:ok, _} = result <- persist.() do
+      if opts[:scope] == :session,
+        do: Ontic.OwnServers.allow(hold.session_id, thread_server(hold))
+
+      result
+    end
+  end
 
   defp reach_harness(_hold, _status, _note, _opts, persist), do: persist.()
 
@@ -1468,7 +1506,7 @@ defmodule Ontic.Holds do
                  decided_via: Keyword.get(opts, :via, :ontic),
                  result: summary,
                  updated_at: now
-               ] ++ kept_answers(hold, opts) ++ extra_sets
+               ] ++ kept_answers(hold, opts) ++ spent(hold, status, opts, now) ++ extra_sets
            ) do
         {1, [decided]} ->
           if status == :approved and decided.kind == :field_change,
@@ -1558,6 +1596,13 @@ defmodule Ontic.Holds do
 
   defp kept_answers(_hold, _opts), do: []
 
+  # Allow in this thread lets the call run by itself. A one-time allowance beside it
+  # would still count after the owner took that back.
+  defp spent(%Hold{kind: :tool}, :approved, opts, now),
+    do: if(opts[:scope] == :session, do: [used_at: now], else: [])
+
+  defp spent(_hold, _status, _opts, _now), do: []
+
   defp result(%Hold{kind: :question}, :approved, _note, _opts), do: "Answered."
   defp result(%Hold{kind: :question}, :denied, _note, _opts), do: "Dismissed."
 
@@ -1574,8 +1619,12 @@ defmodule Ontic.Holds do
 
   # The receipt adds the decision's time after the last sentence, so the
   # approval comes last: "The agent can run it once. Approved at 09:12."
-  defp result(%Hold{kind: :tool}, :approved, _note, _opts),
-    do: "The agent can run it once. Approved."
+  defp result(%Hold{kind: :tool}, :approved, _note, opts),
+    do:
+      if(opts[:scope] == :session,
+        do: @in_thread,
+        else: "The agent can run it once. Approved."
+      )
 
   defp result(_hold, :approved, _note, _opts), do: "Approved."
   defp result(_hold, :denied, nil, _opts), do: "Denied."
@@ -1853,6 +1902,18 @@ defmodule Ontic.Holds do
   "Hold h-31 denied: <note>."
   """
   @spec message(Hold.t(), :approved | :denied, String.t() | nil) :: String.t()
+  def message(%Hold{result: @in_thread} = hold, :approved, _note) do
+    """
+    Hold #{hold.ref} approved. Run it now.
+
+    ```
+    #{hold.payload["command"]}
+    ```
+
+    Calls to #{thread_server(hold)} run without asking until this session ends or the owner takes that back.\
+    """
+  end
+
   def message(hold, :approved, _note) do
     """
     Hold #{hold.ref} approved. Run it now.

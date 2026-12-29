@@ -11,8 +11,10 @@ defmodule Ontic.Runtime.Gate do
     * Starting an agent outside Ontic (`:outside_agent`, e.g. `claude -p`,
       `codex exec`, `agents spawn`, `agx`, or configured terminal runners): hold.
     * A tool of an MCP server the definition does not mount: deny. When the
-      owner switched on the program's own servers (`Ontic.OwnServers`), one of
-      theirs runs if it only reads and is held otherwise, with no class.
+      owner switched on the program's own servers (`Ontic.OwnServers`), one that
+      comes from the owner's own config runs. One of an account connector, or of a
+      server nobody can place, runs if it only reads and is held otherwise, with
+      no class.
     * Slack, Jira and mcpd-questions writes: deny toward the outbox.
     * A rival call from a work session: deny (the domain wall).
 
@@ -21,7 +23,9 @@ defmodule Ontic.Runtime.Gate do
 
     * Ontic's own tools: allow, in every permission mode.
     * A tool of an MCP server the definition does not mount, a claude.ai
-      connector included: deny, "<server> is not mounted for this agent."
+      connector included: deny, "<server> is not mounted for this agent." With the
+      program's own servers on, one that only reads runs and any other is held,
+      until the owner allows a server of their own config in the thread.
     * Mounted MCP tools follow the mcpd manifest snapshot and session domain.
       Slack, Jira and mcpd-questions calls without a read hint go to the outbox.
       The named interactive tools get their approval in mcpd.
@@ -153,6 +157,8 @@ defmodule Ontic.Runtime.Gate do
       autonomy: Autonomy.effective(opts[:autonomy], nil),
       own_servers?: opts[:own_servers?] == true,
       own_reads: %{},
+      own_sources: %{},
+      own_allowed: [],
       mode: opts[:mode],
       env: env
     }
@@ -227,13 +233,35 @@ defmodule Ontic.Runtime.Gate do
 
   ## MCP tools
 
-  # A server the program has set up itself, in every permission mode. A tool that
-  # its server marks as reading runs. Any other asks the owner, and so does one
-  # nobody described (ontic.runtime.own_servers.asks).
+  # A server the program has set up itself. A tool that its server marks as reading
+  # runs. Any other asks the owner, and so does one nobody described
+  # (ontic.runtime.own_servers.asks). Only a local server runs without a question: in
+  # Run free, or once the owner allowed it in this thread.
   defp own(call, context) do
     reads = context |> Map.get(:own_reads, %{}) |> Map.get(call.server, [])
-    if call.mcp_tool in reads, do: :allow, else: {:hold, nil}
+
+    cond do
+      call.mcp_tool in reads -> :allow
+      not local?(call, context) -> {:hold, nil}
+      run_free?(context) -> :allow
+      call.server in Map.get(context, :own_allowed, []) -> :allow
+      true -> {:hold, nil}
+    end
   end
+
+  @doc """
+  Whether `call` goes to a local server: one the program has set up itself, from the
+  owner's own config (ontic.runtime.own_servers.local). The program must say so twice,
+  with the call and in its last report. An account connector is none, nor is a server
+  nobody can place, nor one with the name of a server whose writes go to the outbox.
+  """
+  @spec local?(Call.t(), map()) :: boolean()
+  def local?(%Call{own?: true, server: server, source: source}, context) do
+    OwnServers.local?(source) and Map.get(context, :own_sources, %{})[server] == source and
+      not Policy.outbox?(server)
+  end
+
+  def local?(_call, _context), do: false
 
   # Run free keeps the mount boundary, the outbox and the domain wall, and
   # lets every other mounted tool run.
@@ -1140,6 +1168,8 @@ defmodule Ontic.Runtime.Gate do
         Normalize.call(raw, row)
       end
 
+    row = if call.own?, do: Map.put(row, :own_allowed, own_allowed(row, call)), else: row
+
     answer =
       case classify(call, row) do
         :allow ->
@@ -1157,6 +1187,9 @@ defmodule Ontic.Runtime.Gate do
     Rows.checked!(row.session_id, call.tool_use_id, elem(answer, 0))
     answer
   end
+
+  defp own_allowed(row, %Call{server: server}),
+    do: if(Rows.server_allowed?(row.session_id, server), do: [server], else: [])
 
   defp autonomous_mcp_write?(%Call{server: server, mcp_tool: tool, input: input}, row)
        when is_binary(server) and is_binary(tool) do
@@ -1222,7 +1255,7 @@ defmodule Ontic.Runtime.Gate do
 
   # Codex's hook sends no exact server name, only its spelling in the tool's. The start
   # left out each server of the owner's whose spelling could be another's
-  # (ontic.runtime.own_servers.codex_names).
+  # (ontic.runtime.own_servers.codex_names), so the name found here says where it is from.
   defp hook_tool(%{harness: :codex, own_servers?: true} = row, raw, "mcp__" <> rest = tool) do
     ours = ["ontic" | row[:mounts] || []]
     called = &(OwnServers.Codex.called(&1) <> "__")
@@ -1242,7 +1275,10 @@ defmodule Ontic.Runtime.Gate do
       {tool,
        raw
        |> Map.drop([:tool, :mcp_server])
-       |> Map.merge(%{"tool" => tool, "mcp_server" => %{"name" => name}})}
+       |> Map.merge(%{
+         "tool" => tool,
+         "mcp_server" => %{"name" => name, "source" => (row[:own_sources] || %{})[name]}
+       })}
     end
   end
 
@@ -1319,7 +1355,7 @@ defmodule Ontic.Runtime.Gate do
         {:allow, nil}
 
       :none ->
-        case Holds.open_tool(row, call, class, digest) do
+        case Holds.open_tool(row, call, class, digest, local?(call, row)) do
           {:ok, hold} -> {:hold, Holds.held_text(hold)}
           {:error, reason} -> {:deny, unheld(reason)}
         end

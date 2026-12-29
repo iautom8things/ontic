@@ -86,7 +86,7 @@ defmodule Ontic.Fleet.Remote do
   @decisions %{
     ask: ~w(allow_once allow_session deny),
     cross_domain: ~w(allow_once allow_session deny),
-    tool_hold: ~w(approve deny),
+    tool_hold: ~w(approve allow_session deny),
     field_change: ~w(approve deny),
     draft: ~w(approve deny),
     card: ~w(approve deny),
@@ -193,6 +193,8 @@ defmodule Ontic.Fleet.Remote do
           data.hold.payload["crosses_project"] == false,
         kind != :ask or decision != "allow_session" or
           "allow_session" in (data.hold.payload["offers"] || []),
+        kind != :tool_hold or decision != "allow_session" or
+          Ontic.Holds.thread_server(data.hold) != nil,
         decision not in @home_decisions or data.home_actions?,
         decision != "restore" or data.meta[:restore?] == true,
         kind != :handover or offers_step?(decision, data.meta),

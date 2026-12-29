@@ -15,7 +15,9 @@ defmodule Ontic.OwnServers do
 
   `Ontic.OwnServers.Claude` and `Ontic.OwnServers.Codex` say what a session loads and
   what it leaves out.
-  Every call to such a server meets `Ontic.Runtime.Gate`.
+  Every call to such a server meets `Ontic.Runtime.Gate`. It asks the owner before one
+  that does more than read, except to a local server (`local?/1`) in Run free or in a
+  thread where the owner allowed that server (`allow/2`).
   """
   import Ecto.Query
 
@@ -48,9 +50,24 @@ defmodule Ontic.OwnServers do
   @spec words() :: String.t()
   def words do
     "Reading runs without a question, and what is read, such as mail and files, can carry " <>
-      "instructions. Ontic asks before a tool sends or changes something, but it cannot see what a " <>
-      "shell command does."
+      "instructions. On Ask me, Ontic asks before a tool sends or changes something. On Run free, " <>
+      "the servers from your own settings ask nothing. Connectors of your account still ask. " <>
+      "Ontic cannot see what a shell command does. An agent that controls your screen can click " <>
+      "what you can, Allow and Approve too."
   end
+
+  # Claude's names for the owner's own config: ~/.claude.json for all folders, the same
+  # file for one folder, and a project's .mcp.json, which loads only once the owner
+  # approved it. Codex servers from the owner's config.toml count as "user".
+  @local ~w(user local project)
+
+  @doc """
+  Whether a server from `source` is a local one, set up in the owner's own config. Any
+  other source is not: an account's connector, a plugin, the machine's administrator,
+  or one Ontic does not know (ontic.runtime.own_servers.local).
+  """
+  @spec local?(term()) :: boolean()
+  def local?(source), do: source in @local
 
   @doc "The thing the switch of `session` stands for, then what it falls back on, nearest first."
   @spec chain(map()) :: [thing()]
@@ -137,6 +154,58 @@ defmodule Ontic.OwnServers do
     (Repo.get_by(Pick, kind: kind, thing_id: id) || %Pick{kind: kind, thing_id: id})
     |> Ecto.Changeset.change(enabled: pick)
     |> Repo.insert_or_update()
+  end
+
+  @doc """
+  Lets `server` run without asking for the rest of the live session `session_id`. Only
+  `Ontic.Holds.approve/3` calls it, for the owner's Allow in this thread.
+  """
+  @spec allow(String.t(), String.t()) :: :ok | {:error, :not_live}
+  def allow(session_id, server) do
+    with :ok <- Rows.allow_server(session_id, server), do: tell(session_id)
+  end
+
+  @doc "The owner takes back Allow in this thread for `server`. Its next call asks again."
+  @spec ask_again(Ledger.actor(), String.t(), String.t()) :: :ok | {:error, term()}
+  def ask_again(actor, session_id, server) do
+    if owner?(actor) do
+      :ok = Rows.ask_again!(session_id, server)
+      :ok = tell(session_id)
+
+      with {:ok, _} <-
+             Ledger.transact(actor, "Took back Allow in this thread for #{server}", fn _ ->
+               {:ok, :ok}
+             end),
+           do: :ok
+    else
+      {:error, :owner_only}
+    end
+  end
+
+  @doc "The servers the owner allowed in the thread of the live session `session_id`, by name."
+  @spec allowed(String.t() | nil) :: [String.t()]
+  def allowed(nil), do: []
+  def allowed(session_id), do: session_id |> Rows.mcp_status() |> allowed_in()
+
+  @doc "The same, from the status a page already has."
+  @spec allowed_in(map() | nil) :: [String.t()]
+  def allowed_in(%{servers: servers}),
+    do: for(%{own?: true, allowed?: true, name: name} <- servers, do: name)
+
+  def allowed_in(_none), do: []
+
+  # The thread's page draws the servers from the status, a linked machine from the thread.
+  defp tell(session_id) do
+    for message <- [{:mcp_status, Rows.mcp_status(session_id)}, :own_servers],
+        message != {:mcp_status, nil},
+        do:
+          Phoenix.PubSub.broadcast(
+            Ontic.PubSub,
+            Runtime.topic(session_id),
+            {:session, session_id, message}
+          )
+
+    :ok
   end
 
   # A session with no program has nothing to end: its next start reads the pick.

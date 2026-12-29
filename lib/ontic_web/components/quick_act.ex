@@ -447,7 +447,8 @@ defmodule OnticWeb.QuickAct do
   defp actions(:question), do: ~w(answer_question dismiss_question)
   defp actions(:ask), do: ~w(allow_once allow_session raise_limit deny)
   defp actions(:cross_domain), do: ~w(allow_once allow_session deny)
-  defp actions(kind) when kind in [:tool, :field_change], do: ~w(approve deny)
+  defp actions(:tool), do: ~w(approve allow_session deny)
+  defp actions(:field_change), do: ~w(approve deny)
   defp actions(_kind), do: []
 
   # A Scribe proposal reads its source again first, so no approval holds the page.

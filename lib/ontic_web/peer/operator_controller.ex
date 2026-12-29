@@ -127,7 +127,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # What a peer's object draws of a hold's payload: an ask's call and
   # offers, a held command and where it runs, a cross-domain message, a
   # field change, a question's prompts, and a draft's text.
-  @payload_keys ~w(offers soft_limit crosses_project command input cwd sender target owner_target sender_domain target_domain text
+  @payload_keys ~w(offers own_server soft_limit crosses_project command input cwd sender target owner_target sender_domain target_domain text
                    field to table body kind questions)
 
   @decision_keys ~w(topic question options recommendation impact project_slug)
@@ -777,6 +777,11 @@ defmodule OnticWeb.Peer.OperatorController do
           nil ->
             follow(conn, s)
         end
+
+      # The owner allowed one of their MCP servers in this thread, or took that back.
+      {:session, ^id, :own_servers} when is_binary(id) ->
+        send(self(), {:thread, nil, :switched})
+        follow(conn, s)
 
       # Someone asked beside this thread, so this stream watches the answer too.
       {:thread, _topic, :side_chat} ->
@@ -1785,6 +1790,7 @@ defmodule OnticWeb.Peer.OperatorController do
        when kind in [:tool_hold, :field_change] do
     case decision do
       "deny" -> Holds.deny(actor, hold.ref, params["note"])
+      "allow_session" -> Holds.approve(actor, hold.ref, scope: :session)
       "approve" -> Holds.approve(actor, hold.ref)
     end
   end

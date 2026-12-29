@@ -117,6 +117,10 @@ defmodule Ontic.Mcpd.Policy do
     end
   end
 
+  @doc "Whether `server` has the name of one whose writes go to the outbox."
+  @spec outbox?(String.t()) :: boolean()
+  def outbox?(server), do: String.downcase(server) in @outbound
+
   defp lifecycle(server),
     do: Map.get(@lifecycle, server) || Map.get(Config.host().mcpd_lifecycle(), server, [])
 

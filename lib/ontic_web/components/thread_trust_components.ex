@@ -486,6 +486,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   defp hold_row_actions(%{hold: %{kind: kind}} = assigns)
        when kind in [:tool, :cross_domain, :field_change] do
+    assigns = assign(assigns, offers_session?: offers_session?(assigns.hold))
+
     ~H"""
     <div class="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
       <.button
@@ -500,6 +502,17 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         Deny
       </.button>
       <.button
+        :if={@offers_session?}
+        id={"#{@id_prefix}-session-#{@hold.id}"}
+        type="button"
+        size="xs"
+        safe
+        phx-click="allow_session_hold"
+        phx-value-id={@hold.id}
+      >
+        Allow in this thread
+      </.button>
+      <.button
         id={"#{@id_prefix}-approve-#{@hold.id}"}
         type="button"
         size="xs"
@@ -508,7 +521,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         phx-click="approve_hold"
         phx-value-id={@hold.id}
       >
-        Approve
+        {if @offers_session?, do: "Allow once", else: "Approve"}
       </.button>
     </div>
     """
@@ -617,7 +630,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     is_list(offers) and ("allow_session" in offers or :allow_session in offers)
   end
 
-  defp offers_session?(_), do: false
+  defp offers_session?(hold), do: Ontic.Holds.thread_server(hold) != nil
 
   defp hold_row_title(%Hold{kind: :decision_ask} = hold) do
     payload = hold.payload || %{}
@@ -2227,7 +2240,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         phx-click="allow_session_hold"
         phx-value-id={@hold.id}
       >
-        Allow for session
+        {if @kind == :tool, do: "Allow in this thread", else: "Allow for session"}
       </:actions>
       <:actions
         :if={@direct_approve?}
@@ -2237,7 +2250,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         phx-click="approve_hold"
         phx-value-id={@hold.id}
       >
-        {if @kind == :ask, do: "Allow once", else: "Approve"}
+        {if @kind == :ask or @offers_session?, do: "Allow once", else: "Approve"}
       </:actions>
       <:actions
         :if={@question_dismiss?}

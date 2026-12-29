@@ -299,6 +299,7 @@ defmodule Ontic.Harness.Codex do
       mounts: Enum.uniq(["ontic" | mounts]),
       expected: Enum.uniq(["ontic" | mounts] ++ names),
       own: names,
+      local: Map.get(own, :local, []),
       calls: own[:calls],
       launch_notices: Enum.map(notices, &{:notice, %{text: &1, severity: :info}}),
       foreign: [],
@@ -910,7 +911,14 @@ defmodule Ontic.Harness.Codex do
   end
 
   defp own_server(name, reads, state),
-    do: if(name in state.own, do: %{own?: true, reads: reads}, else: %{})
+    do:
+      if(name in state.own,
+        do: %{own?: true, reads: reads, source: source(name, state)},
+        else: %{}
+      )
+
+  # Codex names no origin in its reports. `Ontic.OwnServers.Codex` read it at the start.
+  defp source(name, state), do: if(name in state.local, do: "user")
 
   # The tools their server marks as reading and not as destructive, by the name Codex
   # gives a call. Two tools can share one, and then both must read.
