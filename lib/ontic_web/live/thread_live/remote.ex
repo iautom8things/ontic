@@ -1652,7 +1652,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     cond do
       divider != nil ->
-        socket = socket |> put(pending_switch: %{key: key}) |> add(divider)
+        socket = socket |> put(pending_switch: %{key: key, entry: divider}) |> add(divider)
         # A message sent before that machine named the pick goes under it.
         if was,
           do: socket,
@@ -1697,12 +1697,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # A session that slept wakes on the pick, and the line this page drew for it stays, with
   # the time it woke.
-  defp woke(
-         %{assigns: %{remote: %{pending_switch: %{key: key}, status: status} = remote}} = socket
-       )
+  defp woke(%{assigns: %{remote: %{pending_switch: %{entry: entry}, status: status}}} = socket)
        when status not in [nil, :ended] do
     socket
-    |> stream_insert(:entries, switch(remote.thread.next_switch, DateTime.utc_now(), key))
+    |> stream_insert(:entries, %{entry | at: DateTime.utc_now()})
     |> put(pending_switch: nil)
     |> ran()
   end

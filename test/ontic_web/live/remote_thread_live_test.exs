@@ -1471,6 +1471,35 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.switch_dividers"
+  test "a session wakes under a pick after a rename, and after the pick went away", %{conn: conn} do
+    annex_thread!(fn "rename" -> %{"title" => "Tunnel is back"} end)
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+
+    record = %{"id" => @thread_id, "title" => "Fix the tunnel"}
+    fields = %{"slug" => @thread_id, "name" => "Fix the tunnel", "record" => record}
+    thread = fn next -> next |> picked_thread() |> Map.merge(fields) end
+    ended = %{"session_id" => "s-1", "status" => "ended"}
+    picked = page(Map.put(ended, "thread", thread.(next_switch(%{"harness" => "codex"}))))
+    wakes = %{"session_id" => "s-1", "status" => "running"}
+
+    emit(stream, "page", picked)
+    assert [line] = dividers(view)
+    view |> form("#thread-title-form", %{title: "Tunnel is back"}) |> render_submit()
+    render_async(view)
+    refute has_element?(view, "##{line} [data-stamp]")
+    emit(stream, "status", wakes)
+    assert dividers(view) == [line]
+    assert has_element?(view, "##{line} [data-stamp]")
+
+    emit(stream, "page", picked)
+    assert [_line] = dividers(view)
+    emit(stream, "thread", thread.(nil))
+    assert dividers(view) == []
+    emit(stream, "status", wakes)
+    assert dividers(view) == []
+  end
+
+  @tag spec: "ontic.web.threads.req.switch_dividers"
   test "a message sent on the pick stands under its divider before annex says it back",
        %{conn: conn} do
     next = next_switch(%{"harness" => "codex"})
