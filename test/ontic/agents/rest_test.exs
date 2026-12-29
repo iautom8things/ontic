@@ -19,6 +19,8 @@ defmodule Ontic.Agents.RestTest do
 
   setup %{seeded: s} do
     put_env(Ontic.Watches, ready: true)
+    # Or Home waits for this machine in every test after these.
+    on_exit(fn -> Store.replace([]) end)
     linked!("annex")
     {:ok, chief: s.chief, pm: s.pm}
   end
