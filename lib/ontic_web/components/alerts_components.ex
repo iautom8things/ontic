@@ -20,10 +20,16 @@ defmodule OnticWeb.AlertsComponents do
   tabs to one alert, and three or more new items within 10 seconds read
   as one "N things wait on you". In the macOS app, which has no web
   Notification API, the hook posts to its onticNotify bridge instead.
+
+  A test alert shows at once, also in front and in quiet hours, and
+  `alerts_tested` says what became of it, which the sheet shows beside the
+  button. A system replaces an alert with the same id without a sound or a
+  banner, so each test has an id of its own.
   """
   use OnticWeb, :live_component
 
   alias Ontic.Agents.Presence
+  alias Ontic.Stamp
 
   @defaults %{
     "on" => false,
@@ -35,6 +41,7 @@ defmodule OnticWeb.AlertsComponents do
   }
   @permissions ~w(default granted denied unsupported)
   @switches ~w(on waiting stuck quiet)
+  @results ~w(app shown held denied unsupported)
   @clock ~r/\A([01]\d|2[0-3]):[0-5]\d\z/
 
   @doc "The settings a device starts with."
@@ -68,7 +75,8 @@ defmodule OnticWeb.AlertsComponents do
          permission: "default",
          loaded?: false,
          open?: false,
-         anchor: "#rail-settings"
+         anchor: "#rail-settings",
+         tested: nil
        )}
 
   @impl Phoenix.LiveComponent
@@ -84,7 +92,7 @@ defmodule OnticWeb.AlertsComponents do
   # Settings row when that control left with the popover it sat in.
   def handle_event("alerts_open", params, socket) do
     anchor = if params["anchor"] == "settings-alerts-open", do: "#settings-alerts-open"
-    noreply(assign(socket, open?: true, anchor: anchor || "#rail-settings"))
+    noreply(assign(socket, open?: true, anchor: anchor || "#rail-settings", tested: nil))
   end
 
   def handle_event("alerts_close", _params, socket), do: noreply(assign(socket, open?: false))
@@ -110,6 +118,9 @@ defmodule OnticWeb.AlertsComponents do
 
     socket |> put_settings(settings) |> noreply()
   end
+
+  def handle_event("alerts_tested", %{"result" => result}, socket) when result in @results,
+    do: noreply(assign(socket, tested: {result, DateTime.utc_now()}))
 
   def handle_event(_event, _params, socket), do: noreply(socket)
 
@@ -209,9 +220,7 @@ defmodule OnticWeb.AlertsComponents do
             <div class="grid min-w-0 gap-0.5">
               <p class="text-body-sm font-semibold text-ink">Quiet hours</p>
               <p id="alerts-quiet-help" class="text-caption text-graphite">
-                No alerts from {Ontic.Stamp.wall(@settings["from"])} to {Ontic.Stamp.wall(
-                  @settings["to"]
-                )}. Quiet hours follow this device’s clock.
+                No alerts from {Stamp.wall(@settings["from"])} to {Stamp.wall(@settings["to"])}. Quiet hours follow this device’s clock.
               </p>
             </div>
             <.switch
@@ -235,7 +244,7 @@ defmodule OnticWeb.AlertsComponents do
             <.time_field id="alerts-to" name="to" label="To" value={@settings["to"]} up />
           </.form>
         </div>
-        <div class="border-t border-line pt-3">
+        <div class="grid justify-items-start gap-2 border-t border-line pt-3">
           <.button
             id="alerts-test"
             type="button"
@@ -245,6 +254,13 @@ defmodule OnticWeb.AlertsComponents do
           >
             Send a test alert
           </.button>
+          <%!-- On the desk the sheet grows upwards: above the button, the line never moves it. --%>
+          <p
+            id="alerts-test-result"
+            role="status"
+            class="text-caption text-graphite empty:hidden desk:order-first"
+            phx-no-format
+          >{tested(@tested)}</p>
         </div>
       </.sheet>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Alerts">
@@ -253,6 +269,7 @@ defmodule OnticWeb.AlertsComponents do
         const WEEK = 7 * 24 * 3600 * 1000
         const BURST_MS = 10 * 1000
         const BURST = 3
+        const SHOW_MS = 3000
 
         const bridge = () => window.webkit?.messageHandlers?.onticNotify
         const permission = () =>
@@ -280,7 +297,7 @@ defmodule OnticWeb.AlertsComponents do
             this.settings = read(KEY, {})
             this.primed = false
             this.recent = []
-            this.pushEventTo(this.el, "alerts_load", {settings: this.settings, permission: permission()})
+            this.load()
             this.handleEvent("alerts_save", settings => {
               this.settings = settings
               localStorage.setItem(KEY, JSON.stringify(settings))
@@ -296,10 +313,17 @@ defmodule OnticWeb.AlertsComponents do
                   this.pushEventTo(this.el, "alerts_permission", {permission: answer}))
               }
               if (event.target.closest("#alerts-test")) {
-                this.notify({id: "ontic-test", title: "Ontic", body: "Alerts from Ontic look like this.", path: location.pathname})
+                const id = `ontic-test:${Date.now()}`
+                this.notify({id, title: "Ontic", body: "Alerts from Ontic look like this.", path: location.pathname})
+                  .then(result => this.pushEventTo(this.el, "alerts_tested", {result}))
               }
             }
             document.addEventListener("click", this.tapped)
+          },
+          // The server's new process knows no settings until the browser sends them again.
+          reconnected() { this.load() },
+          load() {
+            this.pushEventTo(this.el, "alerts_load", {settings: this.settings, permission: permission()})
           },
           destroyed() {
             document.removeEventListener("click", this.tapped)
@@ -326,27 +350,58 @@ defmodule OnticWeb.AlertsComponents do
             const now = Date.now()
             this.recent = this.recent.filter(at => now - at < BURST_MS).concat(due.map(() => now))
             if (this.recent.length >= BURST) {
-              this.notify({id: "ontic-burst", title: `${this.recent.length} things wait on you`, body: "", path: "/"})
+              // One alert a minute, the same in every tab.
+              this.notify({id: `ontic-burst:${Math.floor(now / 60000)}`, title: `${this.recent.length} things wait on you`, body: "", path: "/"})
             } else {
               for (const item of due) this.notify(item)
             }
           },
-          notify({id, title, body, path}) {
+          // Resolves to what became of the alert: "app" when macOS has it, "shown", "held"
+          // when the browser reports no show, "denied" or "unsupported".
+          async notify({id, title, body, path}) {
             const app = bridge()
-            if (app) return app.postMessage({id, title, body, path})
-            if (permission() !== "granted") return
-            const note = new Notification(title, {body, tag: id})
+            if (app) {
+              app.postMessage({id, title, body, path})
+              return "app"
+            }
+            const allowed = permission()
+            if (allowed !== "granted") return allowed === "unsupported" ? allowed : "denied"
+            let note
+            // Chrome on Android has the class and throws when a page uses it.
+            try { note = new Notification(title, {body, tag: id}) } catch (_e) { return "unsupported" }
             note.onclick = () => {
               window.focus()
               this.js().navigate(path)
               note.close()
             }
+            return new Promise(done => {
+              note.onshow = () => done("shown")
+              note.onerror = () => done("held")
+              setTimeout(() => done("held"), SHOW_MS)
+            })
           }
         }
       </script>
     </div>
     """
   end
+
+  # What became of the last test alert. The time makes a second tap show.
+  defp tested(nil), do: nil
+
+  defp tested({"app", at}),
+    do:
+      "Handed to macOS at #{Stamp.clock(at)}. If you see nothing, open System Settings, Notifications, Ontic and allow alerts. macOS can also hide them during a Focus or while the screen is shared."
+
+  defp tested({"shown", at}),
+    do:
+      "Sent at #{Stamp.clock(at)}. If you see nothing, allow alerts from this browser in your system's settings, and check that Do Not Disturb is off."
+
+  defp tested({"held", at}),
+    do:
+      "Not shown at #{Stamp.clock(at)}. The browser or the system held it back. Allow alerts from this browser in your system's settings."
+
+  defp tested({permission, _at}), do: "Not sent. " <> help(permission)
 
   @doc "The line under the main switch, by what this device permits."
   @spec help(String.t()) :: String.t()
