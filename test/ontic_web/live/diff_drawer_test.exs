@@ -119,6 +119,15 @@ defmodule OnticWeb.DiffDrawerTest do
     refute has_element?(home, "#diff-drawer-toggle")
   end
 
+  @tag spec: "ontic.git_diff.drawer"
+  test "beside Last turn, the branch label drops only the origin prefix" do
+    assert %{label: "Branch vs main", tooltip: "Branch vs origin/main"} =
+             DiffDrawer.branch_option("origin/main", true)
+
+    assert %{label: "Branch vs upstream/main"} = DiffDrawer.branch_option("upstream/main", true)
+    assert %{label: "Branch"} = DiffDrawer.branch_option(nil, true)
+  end
+
   @tag spec: ["ontic.git_diff.drawer", "ontic.git_diff.scopes", "ontic.git_diff.secret_safety"]
   test "open, it lists files, holds secrets and binaries, switches scope, and closes on thread move",
        ctx do
@@ -329,11 +338,17 @@ defmodule OnticWeb.DiffDrawerTest do
     assert has_element?(view, "#diff-file-0[aria-expanded=false]")
     assert has_element?(view, "#diff-file-1[aria-expanded=false]")
 
-    # Opening from a turn's evidence link scopes DiffDrawer to Last turn files,
-    # and the scope bar wraps cleanly within max-w-full so narrow drawers never clip.
+    # Long refs can still wrap. The full base stays accessible beside Last turn.
     render_hook(view, "open_diff_turn", %{"files" => ["lib/b.ex"]})
     render_async(view)
     assert has_element?(view, "#diff-scope-turn", "Last turn")
+
+    assert has_element?(
+             view,
+             ~s(#diff-scope-branch[aria-label="Branch vs origin/main"][title="Branch vs origin/main"]),
+             "Branch vs main"
+           )
+
     assert has_element?(view, "#diff-scope.flex-wrap.max-w-full")
     assert has_element?(view, "#diff-close[data-overlay-close]")
     assert has_element?(view, "#diff-file-0", "lib/b.ex")
