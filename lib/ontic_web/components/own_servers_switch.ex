@@ -189,9 +189,7 @@ defmodule OnticWeb.OwnServersSwitch do
           options={options(@state, @setting?)}
           class="justify-self-start"
         />
-        <p class="text-meta text-pretty text-graphite">
-          {what(@harness)} {OwnServers.words()}
-        </p>
+        <.words id={@id} harness={@harness} />
         <p :if={@count > 0} id={@id <> "-count"} class="text-meta text-ink">
           {count(@count)}
         </p>
@@ -237,20 +235,87 @@ defmodule OnticWeb.OwnServersSwitch do
     [%{value: "default", label: default} | options(state, true)]
   end
 
+  # What each mode asks and what stays risky, in sight. The rest of what a program does
+  # with its servers is a tap away. It promises nothing more than the gate does
+  # (ontic.runtime.own_servers.words).
+  attr :id, :string, required: true
+  attr :harness, :atom, required: true
+
+  defp words(assigns) do
+    ~H"""
+    <p class="text-meta text-pretty text-ink">{what(@harness)}</p>
+    <dl class="grid min-w-0 grid-cols-rows gap-x-3 gap-y-1 text-meta">
+      <%= for {mode, says} <- modes(@harness) do %>
+        <dt class="font-semibold text-ink">{mode}</dt>
+        <dd class="text-pretty text-graphite">{says}</dd>
+      <% end %>
+    </dl>
+    <div class="grid min-w-0 justify-items-start gap-1">
+      <.disclosure_button
+        id={@id <> "-more"}
+        controls={@id <> "-details"}
+        show="Show details"
+        hide="Hide details"
+        display="grid"
+      />
+      <ul
+        id={@id <> "-details"}
+        class="hidden max-w-(--o-measure) list-disc gap-1 pl-5 text-meta text-pretty text-graphite"
+      >
+        <li :for={line <- details(@harness)}>{line}</li>
+      </ul>
+    </div>
+    """
+  end
+
   defp what(nil),
-    do:
-      "Sessions also load the MCP servers and connectors you set up in Claude, and the MCP servers you set up in Codex and Antigravity. A project's own servers and ChatGPT apps stay off in Codex for now. Antigravity starts a project's own servers, and Ontic refuses their calls."
+    do: "On lets agents use the MCP servers you set up in Claude, Codex and Antigravity."
 
-  defp what(:codex),
-    do:
-      "Also loads the MCP servers you set up in Codex. A project's own servers and ChatGPT apps stay off for now."
+  defp what(harness), do: "On lets it use the MCP servers you set up in #{harness_text(harness)}."
 
-  defp what(:antigravity),
-    do:
-      "Also loads the MCP servers you set up in Antigravity. A plugin's server that a command starts counts as one of your own settings. One with a web address asks each time, in Run free too. Antigravity does not say which tools only read, so those ask like the others. It starts a project's own servers as well, and Ontic refuses their calls."
+  defp modes(harness),
+    do: [{"Ask me", ask_me(harness)}, {"Run free", run_free(harness)}, {"Risk", risk()}]
 
-  defp what(harness),
-    do: "Also loads the MCP servers and connectors you set up in #{harness_text(harness)}."
+  defp ask_me(:antigravity),
+    do: "Asks before every tool, since Antigravity does not say which ones only read."
+
+  defp ask_me(_harness),
+    do: "Reads without asking. Asks before a tool sends or changes something."
+
+  defp run_free(:antigravity),
+    do: "Servers from your settings do not ask. A plugin's server with a web address does."
+
+  defp run_free(:codex), do: "Servers from your settings do not ask."
+
+  defp run_free(_harness),
+    do: "Servers from your settings do not ask. Connectors of your account do."
+
+  defp risk do
+    "What an agent reads can carry instructions. One that controls your screen can click " <>
+      "Allow and Approve too."
+  end
+
+  defp details(harness), do: program(harness) ++ ["Ontic cannot see what a shell command does."]
+
+  defp program(nil) do
+    Enum.flat_map([:claude, :codex, :antigravity], &program/1) ++
+      ["Antigravity does not say which tools only read, so on Ask me it asks before every tool."]
+  end
+
+  defp program(:claude), do: ["Claude also brings the connectors of your account."]
+
+  defp program(:codex),
+    do: ["Codex: a project's own servers and ChatGPT apps stay off for now."]
+
+  defp program(:antigravity) do
+    [
+      "Antigravity: a plugin's server that a command starts counts as one of your own settings, " <>
+        "and one with a web address asks each time.",
+      "Antigravity also starts a project's own servers, and Ontic refuses their calls."
+    ]
+  end
+
+  defp program(_other), do: []
 
   defp count(1), do: "This session runs 1 of your servers."
 

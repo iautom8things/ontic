@@ -2912,11 +2912,13 @@ defmodule OnticWeb.InstancesComponents do
         id="your-mcp-servers"
         class={["grid gap-2 py-4 desk:px-4", section_class()]}
       >
-        <h2 class="text-body font-semibold text-ink">Your MCP servers</h2>
+        <div>
+          <h2 class="text-body font-semibold text-ink">Your MCP servers</h2>
+          <p class="text-meta text-pretty text-graphite">
+            The default. Each agent, thread, worker and helper can have its own.
+          </p>
+        </div>
         {render_slot(@own_servers)}
-        <p class="text-meta text-graphite">
-          This is the default. Each agent, thread, worker and helper has a switch of its own.
-        </p>
       </section>
 
       <div id="mcp-daemon" class="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
@@ -3264,8 +3266,8 @@ defmodule OnticWeb.InstancesComponents do
 
   defp drift_words(1, :skills), do: "1 skill drifted"
   defp drift_words(n, :skills), do: "#{n} skills drifted"
-  defp drift_words(1, :mounts), do: "1 mount drifted"
-  defp drift_words(n, :mounts), do: "#{n} mounts drifted"
+  defp drift_words(1, :mounts), do: "1 MCP server drifted"
+  defp drift_words(n, :mounts), do: "#{n} MCP servers drifted"
 
   @doc """
   What the tab head says of a peer that cannot report: an older release
@@ -3273,7 +3275,7 @@ defmodule OnticWeb.InstancesComponents do
   """
   @spec catalog_note(term(), :skills | :mounts) :: String.t()
   def catalog_note(:older, :skills), do: "does not report skills yet"
-  def catalog_note(:older, :mounts), do: "does not report its mounts yet"
+  def catalog_note(:older, :mounts), do: "runs a version that does not report its MCP servers"
   def catalog_note({:offline, nil}, _kind), do: "has not reported yet"
   def catalog_note({:offline, at}, _kind), do: "last reported #{Ontic.Stamp.at(at)}"
 

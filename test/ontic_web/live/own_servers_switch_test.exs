@@ -42,7 +42,7 @@ defmodule OnticWeb.OwnServersSwitchTest do
     %{conn: conn, agent: agent} = ctx
     {:ok, settings, html} = live(conn, ~p"/instances?tab=mcp")
     html = html <> render_async(settings)
-    assert html =~ "Reading runs without a question"
+    assert html =~ "Reads without asking."
     assert has_element?(settings, "#own-servers-pick-off[aria-checked=true]")
     settings |> element("#own-servers-pick-on") |> render_click()
     assert OwnServers.state([:all]).on?
@@ -209,20 +209,26 @@ defmodule OnticWeb.OwnServersSwitchTest do
   end
 
   @tag spec: "ontic.runtime.own_servers.words"
-  test "the words say what Run free does and what an agent on the screen can do" do
-    words = OwnServers.words()
-    assert words =~ "On Run free, the servers from your own settings ask nothing."
-    assert words =~ "Connectors of your account still ask."
-    assert words =~ "can click what you can, Allow and Approve too."
-  end
+  test "each switch says what a mode asks and what stays risky, and the rest is a tap away" do
+    for harness <- [nil, :claude, :codex, :antigravity] do
+      html =
+        render_component(OnticWeb.OwnServersSwitch, id: "own", chain: [:all], harness: harness)
 
-  @tag spec: "ontic.runtime.own_servers.words"
-  test "the setting names each program, and Antigravity's switch what its servers do" do
-    html = &render_component(OnticWeb.OwnServersSwitch, [id: "own", chain: [:all]] ++ &1)
-    assert html.([]) =~ "Codex and Antigravity"
+      [seen, details] = String.split(html, ~s(id="own-details"))
+      assert details =~ ~r/\A\s+class="hidden /
+      assert details =~ "Ontic cannot see what a shell command does."
+      assert seen =~ "Servers from your settings do not ask."
+      assert seen =~ "can carry instructions"
+      assert seen =~ "can click Allow and Approve too."
 
-    assert html.(harness: :antigravity) =~
-             "One with a web address asks each time, in Run free too."
+      assert seen =~
+               if(harness == :antigravity, do: "before every tool", else: "Reads without asking.")
+
+      assert seen =~ "Connectors of your account do." == harness in [nil, :claude]
+      assert seen =~ "web address does" == (harness == :antigravity)
+      assert details =~ "Ontic refuses their calls" == harness in [nil, :antigravity]
+      assert details =~ "ChatGPT apps stay off" == harness in [nil, :codex]
+    end
   end
 
   @tag spec: "ontic.runtime.own_servers.words"
